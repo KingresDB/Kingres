@@ -1973,6 +1973,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/live-transfers/incoming/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview an incoming transfer from another PostgreSQL
+         * @description Added in 0.54.0 (the number is taken at the merge; the incoming direction of the live transfer, phase 24). Connects to the source (a connection of purpose
+         *     `source`, read only, through the egress rule), reads its facts and answers the report of the preflight with the proposal of the distribution assistant for every
+         *     table: its kind, its size, whether it has a key. Nothing is recorded and nothing is made on any server. The `digest` of the report is what `startIncomingTransfer`
+         *     takes in `preflightDigest`. 422 `source_not_ready`, `source_version_unsupported`, `transfer_connection_failed` and the other codes of the preflight are blockers
+         *     in the report and not errors of the call. Needs `liveTransfer.enabled` and a request over TLS.
+         */
+        post: operations["previewIncomingTransfer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/live-transfers/incoming": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start an incoming transfer from another PostgreSQL
+         * @description Added in 0.54.0 (the number is taken at the merge). Runs the preflight again and, when it has no blocker and every acknowledgement it asks for is named in
+         *     `acknowledge`, records the transfer and answers 201 with it (state `ready`, then `preparing`); the keeper then makes the slot and the private database, copies
+         *     the tables and follows the source until the cutover. 422 `preflight_failed` carries the blockers and the open acknowledgements; 409 `preflight_stale`: the facts
+         *     changed since `preflightDigest` was read; 409 `transfer_in_progress`: the database name has an active transfer; 422 `validation_failed` on `/connectionId` when
+         *     there is no such connection of purpose `source`. Needs `liveTransfer.enabled` and a request over TLS.
+         */
+        post: operations["startIncomingTransfer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/live-transfers/{transferId}": {
         parameters: {
             query?: never;
@@ -2016,6 +2064,58 @@ export interface paths {
          *     Answers 200 with the transfer in the state `abandoning`. 409 `conflict`: the transfer is already over. 422 `unprocessable`: `removeTargetTables` together with `targetGone`. Needs `liveTransfer.enabled` and a request over TLS.
          */
         post: operations["abandonLiveTransfer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/live-transfers/{transferId}/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a live transfer. */
+                transferId: components["parameters"]["TransferId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get the report of an incoming transfer
+         * @description Added in 0.54.0 (the number is taken at the merge). The transfer, its report, and every table with its state, the rows copied and applied, and the way the applier
+         *     writes it (`path`: `net` or `rowwise`, with the reason ChoosePath gave), the lag of the stream in bytes and seconds, the WAL the source retains for the slot, and, after a
+         *     cutover, whether the level was reached and the verification. 404 for a transfer that does not exist or is an outgoing one. Needs `liveTransfer.enabled` and a request over TLS.
+         */
+        get: operations["getIncomingTransferReport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/live-transfers/{transferId}/cutover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a live transfer. */
+                transferId: components["parameters"]["TransferId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cut an incoming transfer over
+         * @description Added in 0.54.0 (the number is taken at the merge). Asks for the cutover of a streaming incoming transfer: the writers of the source must be stopped (`confirm`
+         *     has to be exactly `the writers of the source are stopped`), the applier catches up to the level, the foreign keys are made, the database is verified (`counts`, or `checksums`
+         *     which reads the whole database on both sides and is downtime; there is no way to skip the check) and the transfer finishes. Answers 200 with the transfer; the work is a task of the transfer.
+         *     422 `acknowledgement_missing` on `/confirm` when the text is not the one asked for or `acknowledgeLedgerRestart` is missing for a transfer that enables ledger tables; 409
+         *     `transfer_not_ready` when the transfer is not `streaming`; 409 `cutover_not_level` when the stream has not reached the point (the answer carries the lag). Needs `liveTransfer.enabled` and a request over TLS.
+         */
+        post: operations["cutoverIncomingTransfer"];
         delete?: never;
         options?: never;
         head?: never;
@@ -7664,6 +7764,8 @@ export interface components {
          *
          *     Added in 0.50.0 (phase 23, clone and snapshot): 403 `clone_snapshot_disabled` (the part is switched off in the settings); 409 `source_busy`, `database_task_running`, `database_closed`, `closure_task_running`, `closure_deadline`, `plan_changed`, `shared_blocks_required`, `servers_mixed_versions`, `in_doubt_transactions`, `layout_changed`, `server_unreachable`, `sync_apply_in_use`, `ledger_in_use`, `extension_version_required`, `standby_replay_too_long`, `tablespace_in_use`, `truncate_trigger_present`, `snapshot_limit`, `snapshot_not_ready`, `topology_changed`, `settings_changed`, `logical_slots_present`, `table_is_ledger`, `table_not_supported`, `table_has_code`, `table_referenced`, `table_changed`, `table_has_snapshots`, `restore_violates_constraints` and `restore_count_mismatch` (the problem names the server, the instance, the table or the object that causes it; the codes of the operations that are added later in this revision are listed here so that a client can show them); `insufficient_disk` is now used (it names the server and the instance). A plan asked more than once in ten seconds is 429 `rate_limited`.
          *     Added in 0.52.0 (live transfer, phase 24): 403 `live_transfer_disabled` (the cluster setting `liveTransfer.enabled` is off); 409 `transfer_in_progress` (an active transfer of the database blocks the change, and the switch cannot go off while a transfer is active) `connection_in_use` (an active transfer uses the connection) `preflight_stale` (the facts changed since the digest of the preflight was read) and `target_unreachable` (a rotation of the replication password cannot reach the target; nothing was changed); 422 `credential_seal_unavailable` (a server that can lead does not answer or cannot open the key of the credential store, so a login of another server cannot be stored), `address_refused` (the address is a loopback, link-local, unspecified or multicast address, typed or resolved, or an address of this cluster), `preflight_failed` (the start of an outgoing push has a blocker or an open acknowledgement; `errors` names each item), and `transfer_connection_failed` (a test of a connection failed; `detail` names the first check that failed (the address, the connection, TLS, the login or the database) and is never a text of the other server).
+         *     Added in 0.54.0 (the incoming direction of the live transfer): 409 `transfer_not_ready` (the state of the transfer does not allow the operation) and `cutover_not_level` (the stream has not reached the point of the cutover; the lag is in the detail); 422 `acknowledgement_missing` (the confirmation text of a cutover is not the one asked for, or a needed acknowledgement is missing).
+         *
          *
          *     Added in 0.35.0 (extension management, phase 15; the `KE` SQLSTATE of the sharding extension is in `detail`): 422 `extension_not_listed` (`KE001`: the name or the version is not in the registry) and `extension_refused` (`KE002`: the registry refuses it, `detail` has the reason); 409 `server_requirement_missing` (`KE004`: a library, a file or a setting that a server needs is missing, `detail` names the server), `feature_locked` (`KE006`: the database uses a feature that the extension cannot live next to, or `KE007`: a feature is locked by an extension; `reasons` names the objects or the extension), `extension_has_dependents` (`KE008`: objects depend on the extension, `reasons` lists them, there is no cascade) and, for a task, `preload_rolled_back` (an instance did not come back with the new preload list and got the previous one). A difference of versions or files between servers (`KE003`) is the existing 409 `extension_version_mismatch`. An install, update or remove on a cluster whose sharding extension has no cluster-wide install yet is 422 `unsupported_operation`.
          *     Added in 0.51.0 (phase 8, atomic visibility; not released), the refusals of `setAtomicVisibility`, each with the reasons in `Problem.reasons`: 422 `av_objects_missing` (a primary lacks functions or tables of the sharding extension that atomic visibility needs; no version number is compared); 409 `av_node_unreachable`, `av_cluster_not_ready`, `av_settings_differ`, `av_window_action` (the action on an overrun of the prepare window is not rollback on every node), `av_overrun_recent` (a prepare phase longer than the window was counted recently), `av_prepared_too_old` (a kingres prepared transaction older than the window or the gap exists), `av_invalid_transition` (a stage skipped, or the mode it is in) and `av_ack_timeout` (a node did not acknowledge the cluster state). The task failures carry the same codes.
@@ -7711,7 +7813,7 @@ export interface components {
          *     system database was stopped on purpose; start it with `startThisServerInstance`).
          * @enum {string}
          */
-        ProblemCode: "bad_request" | "validation_failed" | "unauthenticated" | "invalid_credentials" | "session_expired" | "csrf_token_invalid" | "forbidden" | "setup_token_invalid" | "not_found" | "method_not_allowed" | "conflict" | "already_exists" | "immutable_field" | "rebalance_in_progress" | "operation_in_progress" | "task_not_cancellable" | "last_admin" | "role_in_use" | "optimistic_lock_failed" | "no_replica_available" | "instance_already_running" | "instance_already_stopped" | "server_owns_buckets" | "server_hosts_map_group" | "last_server" | "server_group_not_empty" | "ledger_entry_pending" | "quorum_unavailable" | "system_database_stopped" | "unprocessable" | "sql_error" | "unsupported_operation" | "node_state_invalid" | "node_uninitialized" | "map_group_unavailable" | "leader_unavailable" | "rate_limited" | "service_unavailable" | "internal_error" | "certificate_revoked" | "certificate_authority_unavailable" | "internal_api_disabled" | "workbench_busy" | "config_parameter_unknown" | "config_parameter_managed" | "config_parameter_refused" | "config_level_not_allowed" | "config_value_below_floor" | "config_change_superseded" | "config_restart_order_conflict" | "nothing_pending" | "nothing_to_rebalance" | "rebalance_not_running" | "cluster_inconsistent" | "version_mismatch" | "failover_in_progress" | "group_degraded" | "insufficient_disk" | "no_receiving_server" | "replicas_cannot_be_kept" | "sharding_mode_in_use" | "schema_not_distributable" | "schema_pinned" | "schema_move_in_progress" | "bucket_busy" | "split_unsupported" | "failover_needs_decision" | "lease_settings_differ" | "ledger_not_published" | "origin_prefix_locked" | "signing_key_missing" | "last_signing_key" | "chain_not_diverged" | "ledger_witness_policy_invalid" | "ledger_epoch_refused" | "table_not_eligible" | "extension_unavailable" | "extension_version_mismatch" | "sketch_hash_mismatch" | "extension_missing" | "conversion_refused" | "partition_policy_conflict" | "data_transfer_disabled" | "insecure_transport" | "transfer_quota_exceeded" | "upload_incomplete" | "upload_offset_mismatch" | "chunk_too_large" | "upload_checksum_mismatch" | "import_header_mismatch" | "import_ledger_policy" | "import_too_large" | "import_end_marker" | "export_untrusted_code" | "export_not_readable" | "large_objects_present" | "schema_unrecognised" | "archive_invalid" | "archive_incompatible" | "archive_statement_refused" | "ledger_restart_not_acknowledged" | "extension_not_listed" | "extension_refused" | "server_requirement_missing" | "extension_has_dependents" | "feature_locked" | "preload_rolled_back" | "clone_snapshot_disabled" | "source_busy" | "database_task_running" | "database_closed" | "closure_task_running" | "closure_deadline" | "plan_changed" | "shared_blocks_required" | "servers_mixed_versions" | "in_doubt_transactions" | "layout_changed" | "server_unreachable" | "sync_apply_in_use" | "ledger_in_use" | "extension_version_required" | "standby_replay_too_long" | "tablespace_in_use" | "truncate_trigger_present" | "snapshot_limit" | "snapshot_not_ready" | "topology_changed" | "settings_changed" | "logical_slots_present" | "table_is_ledger" | "table_not_supported" | "table_has_code" | "table_referenced" | "table_changed" | "table_has_snapshots" | "restore_violates_constraints" | "restore_count_mismatch" | "backup_disabled" | "backup_setting_conflict" | "repository_belongs_to_another_cluster" | "repository_unreachable" | "repository_on_data_disk" | "schedule_interval_too_short" | "wal_device_choice_required" | "wal_device_too_small" | "target_not_allowed" | "archive_gap" | "plan_stale" | "restore_in_progress" | "new_name_exists" | "scratch_no_room" | "restore_promoted" | "older_generation" | "credentials_missing" | "key_check_failed" | "key_sheet_unchecked" | "repository_full" | "engine_major_mismatch" | "av_objects_missing" | "av_node_unreachable" | "av_cluster_not_ready" | "av_settings_differ" | "av_window_action" | "av_overrun_recent" | "av_prepared_too_old" | "av_invalid_transition" | "av_ack_timeout" | "live_transfer_disabled" | "transfer_in_progress" | "credential_seal_unavailable" | "address_refused" | "connection_in_use" | "preflight_failed" | "preflight_stale" | "target_unreachable" | "transfer_connection_failed" | "secret_generation_mismatch" | "secret_in_use" | "secret_servers_unavailable" | "cluster_upgrade_in_progress" | "upgrade_in_progress" | "upgrade_blocked" | "upgrade_check_unavailable" | "upgrade_fetch_unavailable" | "upgrade_not_consistent" | "key_withdrawn" | "statement_invalid" | "use_cancel_upgrade" | "upgrade_upload_order" | "warmup_disabled" | "warmup_setting_conflict" | "warm_budget_exceeded" | "table_not_warmable" | "newest_not_supported" | "policy_binding_ok" | "adopt_stale" | "table_not_found" | "revision_conflict" | "warmup_run_in_progress" | "warmup_run_finished" | "warmup_no_target" | "extension_untrusted" | "warmup_busy" | "advice_stale" | "advice_cannot_fit" | "memory_lowering_not_acknowledged" | "memory_override_present" | "memory_shares_present" | "memory_change_staged" | "nothing_staged" | "preload_worker_slots" | "wal_directory_unusable" | "wal_move_system_database" | "wal_move_switchover_required" | "wal_move_in_progress" | "warmup_database_off" | "memory_ceiling_exceeded" | "memory_overcommitted" | "autoprewarm_not_available" | "adoption_refused";
+        ProblemCode: "bad_request" | "validation_failed" | "unauthenticated" | "invalid_credentials" | "session_expired" | "csrf_token_invalid" | "forbidden" | "setup_token_invalid" | "not_found" | "method_not_allowed" | "conflict" | "already_exists" | "immutable_field" | "rebalance_in_progress" | "operation_in_progress" | "task_not_cancellable" | "last_admin" | "role_in_use" | "optimistic_lock_failed" | "no_replica_available" | "instance_already_running" | "instance_already_stopped" | "server_owns_buckets" | "server_hosts_map_group" | "last_server" | "server_group_not_empty" | "ledger_entry_pending" | "quorum_unavailable" | "system_database_stopped" | "unprocessable" | "sql_error" | "unsupported_operation" | "node_state_invalid" | "node_uninitialized" | "map_group_unavailable" | "leader_unavailable" | "rate_limited" | "service_unavailable" | "internal_error" | "certificate_revoked" | "certificate_authority_unavailable" | "internal_api_disabled" | "workbench_busy" | "config_parameter_unknown" | "config_parameter_managed" | "config_parameter_refused" | "config_level_not_allowed" | "config_value_below_floor" | "config_change_superseded" | "config_restart_order_conflict" | "nothing_pending" | "nothing_to_rebalance" | "rebalance_not_running" | "cluster_inconsistent" | "version_mismatch" | "failover_in_progress" | "group_degraded" | "insufficient_disk" | "no_receiving_server" | "replicas_cannot_be_kept" | "sharding_mode_in_use" | "schema_not_distributable" | "schema_pinned" | "schema_move_in_progress" | "bucket_busy" | "split_unsupported" | "failover_needs_decision" | "lease_settings_differ" | "ledger_not_published" | "origin_prefix_locked" | "signing_key_missing" | "last_signing_key" | "chain_not_diverged" | "ledger_witness_policy_invalid" | "ledger_epoch_refused" | "table_not_eligible" | "extension_unavailable" | "extension_version_mismatch" | "sketch_hash_mismatch" | "extension_missing" | "conversion_refused" | "partition_policy_conflict" | "data_transfer_disabled" | "insecure_transport" | "transfer_quota_exceeded" | "upload_incomplete" | "upload_offset_mismatch" | "chunk_too_large" | "upload_checksum_mismatch" | "import_header_mismatch" | "import_ledger_policy" | "import_too_large" | "import_end_marker" | "export_untrusted_code" | "export_not_readable" | "large_objects_present" | "schema_unrecognised" | "archive_invalid" | "archive_incompatible" | "archive_statement_refused" | "ledger_restart_not_acknowledged" | "extension_not_listed" | "extension_refused" | "server_requirement_missing" | "extension_has_dependents" | "feature_locked" | "preload_rolled_back" | "clone_snapshot_disabled" | "source_busy" | "database_task_running" | "database_closed" | "closure_task_running" | "closure_deadline" | "plan_changed" | "shared_blocks_required" | "servers_mixed_versions" | "in_doubt_transactions" | "layout_changed" | "server_unreachable" | "sync_apply_in_use" | "ledger_in_use" | "extension_version_required" | "standby_replay_too_long" | "tablespace_in_use" | "truncate_trigger_present" | "snapshot_limit" | "snapshot_not_ready" | "topology_changed" | "settings_changed" | "logical_slots_present" | "table_is_ledger" | "table_not_supported" | "table_has_code" | "table_referenced" | "table_changed" | "table_has_snapshots" | "restore_violates_constraints" | "restore_count_mismatch" | "backup_disabled" | "backup_setting_conflict" | "repository_belongs_to_another_cluster" | "repository_unreachable" | "repository_on_data_disk" | "schedule_interval_too_short" | "wal_device_choice_required" | "wal_device_too_small" | "target_not_allowed" | "archive_gap" | "plan_stale" | "restore_in_progress" | "new_name_exists" | "scratch_no_room" | "restore_promoted" | "older_generation" | "credentials_missing" | "key_check_failed" | "key_sheet_unchecked" | "repository_full" | "engine_major_mismatch" | "av_objects_missing" | "av_node_unreachable" | "av_cluster_not_ready" | "av_settings_differ" | "av_window_action" | "av_overrun_recent" | "av_prepared_too_old" | "av_invalid_transition" | "av_ack_timeout" | "live_transfer_disabled" | "transfer_in_progress" | "credential_seal_unavailable" | "address_refused" | "connection_in_use" | "preflight_failed" | "preflight_stale" | "transfer_not_ready" | "cutover_not_level" | "acknowledgement_missing" | "target_unreachable" | "transfer_connection_failed" | "secret_generation_mismatch" | "secret_in_use" | "secret_servers_unavailable" | "cluster_upgrade_in_progress" | "upgrade_in_progress" | "upgrade_blocked" | "upgrade_check_unavailable" | "upgrade_fetch_unavailable" | "upgrade_not_consistent" | "key_withdrawn" | "statement_invalid" | "use_cancel_upgrade" | "upgrade_upload_order" | "warmup_disabled" | "warmup_setting_conflict" | "warm_budget_exceeded" | "table_not_warmable" | "newest_not_supported" | "policy_binding_ok" | "adopt_stale" | "table_not_found" | "revision_conflict" | "warmup_run_in_progress" | "warmup_run_finished" | "warmup_no_target" | "extension_untrusted" | "warmup_busy" | "advice_stale" | "advice_cannot_fit" | "memory_lowering_not_acknowledged" | "memory_override_present" | "memory_shares_present" | "memory_change_staged" | "nothing_staged" | "preload_worker_slots" | "wal_directory_unusable" | "wal_move_system_database" | "wal_move_switchover_required" | "wal_move_in_progress" | "warmup_database_off" | "memory_ceiling_exceeded" | "memory_overcommitted" | "autoprewarm_not_available" | "adoption_refused";
         /** @description One invalid field of a request. */
         ValidationIssue: {
             /** @description JSON Pointer (RFC 6901) to the invalid property of the request body, or the name of the invalid query or path parameter. */
@@ -13249,7 +13351,7 @@ export interface components {
          *     From 0.51.0 (phase 8, not released) also the operations `setAtomicVisibility`, `killAtomicVisibility` and `unkillAtomicVisibility`, and the events that the manager writes with actor `system` and source `system`: `atomicVisibilityNotReady` (a gap was entered for a database: the cluster was marked not ready; `details` give the reason and the catalog version), `atomicVisibilityReady` (the readiness was restored), `atomicVisibilityModeChanged` (a stage of a mode task finished; `details` give from, to, scope and the task), `atomicVisibilityKillApplied` (the kill switch was applied to the nodes; resource type `cluster`; `details` give the state and the servers that were pending) and `atomicVisibilityPromotion` (a group was promoted; `details` tell whether the failover proved completeness).
          * @enum {string}
          */
-        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "setAtomicVisibility" | "killAtomicVisibility" | "unkillAtomicVisibility" | "atomicVisibilityNotReady" | "atomicVisibilityReady" | "atomicVisibilityModeChanged" | "atomicVisibilityKillApplied" | "atomicVisibilityPromotion" | "autoFailover" | "createServerGroup" | "createTransferConnection" | "updateTransferConnection" | "deleteTransferConnection" | "testTransferConnection" | "startLiveTransfer" | "abandonLiveTransfer" | "rotateLiveTransferSecret" | "setLiveTransferSequences" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "adoptDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "addLedgerWitness" | "updateLedgerWitness" | "removeLedgerWitness" | "updateLedgerWitnessSettings" | "updateLedgerNotarySettings" | "startLedgerAggregateEpoch" | "abandonLedgerAggregateEpochStart" | "resendLedgerAggregateEpochClosing" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "updateBackupSettings" | "createBackupRepository" | "probeBackupRepository" | "expireBackups" | "startBackupRun" | "verifyBackup" | "createBackupSchedule" | "updateBackupSchedule" | "deleteBackupSchedule" | "createRestorePoint" | "rebuildBackupCatalog" | "enableBackup" | "disableBackup" | "planRestore" | "startRestore" | "resumeRestore" | "rollbackRestore" | "takeOverRestore" | "cleanupRestore" | "setBackupRepositoryCredentials" | "checkBackupKey" | "setBackupRetention" | "setServerBackupSettings" | "liveTransfer.slotDropped" | "liveTransfer.broken" | "liveTransfer.cleanup" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "updateCloneSnapshotSettings" | "reopenDatabase" | "cloneDatabase" | "createDatabaseSnapshot" | "updateDatabaseSnapshot" | "deleteDatabaseSnapshot" | "revertDatabaseToSnapshot" | "cloneDatabaseFromSnapshot" | "createTableSnapshot" | "updateTableSnapshot" | "deleteTableSnapshot" | "revertTableToSnapshot" | "language.untrusted.enable" | "language.untrusted.disable" | "package.set.changed" | "setLdapBindSecret" | "activateLdapBindSecret" | "deleteLdapBindSecret" | "confirmLdapBindPasswordChanged" | "discardStagedSecret" | "confirmSecretRotated" | "rekeyServerStore" | "secret.stage" | "secret.activate" | "secret.discard" | "secret.delete" | "secret.rekey" | "secret.use" | "secret.unreadable" | "secret.bindingMismatch" | "secret.pushRefused" | "getUpgradePreflight" | "updateUpgradeSettings" | "checkUpgrade" | "fetchUpgradeRelease" | "startUpgrade" | "pauseUpgrade" | "resumeUpgrade" | "cancelUpgrade" | "declareUpgradeConsistent" | "restoreUpgradePrimaries" | "addUpgradeKey" | "retireUpgradeKey" | "createUpgradeUpload" | "deleteUpgradeUpload" | "updateWarmupSettings" | "setServerWarmupSettings" | "setWarmupDatabase" | "putWarmPolicy" | "deleteWarmPolicy" | "adoptWarmPolicy" | "startWarmupRun" | "pauseWarmupRun" | "resumeWarmupRun" | "applyMemoryAdvice" | "revertStagedMemory" | "pauseAllWarming" | "moveWalDirectory" | "refreshWarmupReport" | "refreshHostReport" | "stopAutoPrewarm" | "warmupKeeperPass" | "walMoveLocalRecovery" | "warmupExtensionInstalled" | "warmupExtensionRemoved";
+        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "setAtomicVisibility" | "killAtomicVisibility" | "unkillAtomicVisibility" | "atomicVisibilityNotReady" | "atomicVisibilityReady" | "atomicVisibilityModeChanged" | "atomicVisibilityKillApplied" | "atomicVisibilityPromotion" | "autoFailover" | "createServerGroup" | "createTransferConnection" | "updateTransferConnection" | "deleteTransferConnection" | "testTransferConnection" | "startLiveTransfer" | "previewIncomingTransfer" | "startIncomingTransfer" | "cutoverIncomingTransfer" | "abandonLiveTransfer" | "rotateLiveTransferSecret" | "setLiveTransferSequences" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "adoptDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "addLedgerWitness" | "updateLedgerWitness" | "removeLedgerWitness" | "updateLedgerWitnessSettings" | "updateLedgerNotarySettings" | "startLedgerAggregateEpoch" | "abandonLedgerAggregateEpochStart" | "resendLedgerAggregateEpochClosing" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "updateBackupSettings" | "createBackupRepository" | "probeBackupRepository" | "expireBackups" | "startBackupRun" | "verifyBackup" | "createBackupSchedule" | "updateBackupSchedule" | "deleteBackupSchedule" | "createRestorePoint" | "rebuildBackupCatalog" | "enableBackup" | "disableBackup" | "planRestore" | "startRestore" | "resumeRestore" | "rollbackRestore" | "takeOverRestore" | "cleanupRestore" | "setBackupRepositoryCredentials" | "checkBackupKey" | "setBackupRetention" | "setServerBackupSettings" | "liveTransfer.slotDropped" | "liveTransfer.broken" | "liveTransfer.cleanup" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "updateCloneSnapshotSettings" | "reopenDatabase" | "cloneDatabase" | "createDatabaseSnapshot" | "updateDatabaseSnapshot" | "deleteDatabaseSnapshot" | "revertDatabaseToSnapshot" | "cloneDatabaseFromSnapshot" | "createTableSnapshot" | "updateTableSnapshot" | "deleteTableSnapshot" | "revertTableToSnapshot" | "language.untrusted.enable" | "language.untrusted.disable" | "package.set.changed" | "setLdapBindSecret" | "activateLdapBindSecret" | "deleteLdapBindSecret" | "confirmLdapBindPasswordChanged" | "discardStagedSecret" | "confirmSecretRotated" | "rekeyServerStore" | "secret.stage" | "secret.activate" | "secret.discard" | "secret.delete" | "secret.rekey" | "secret.use" | "secret.unreadable" | "secret.bindingMismatch" | "secret.pushRefused" | "getUpgradePreflight" | "updateUpgradeSettings" | "checkUpgrade" | "fetchUpgradeRelease" | "startUpgrade" | "pauseUpgrade" | "resumeUpgrade" | "cancelUpgrade" | "declareUpgradeConsistent" | "restoreUpgradePrimaries" | "addUpgradeKey" | "retireUpgradeKey" | "createUpgradeUpload" | "deleteUpgradeUpload" | "updateWarmupSettings" | "setServerWarmupSettings" | "setWarmupDatabase" | "putWarmPolicy" | "deleteWarmPolicy" | "adoptWarmPolicy" | "startWarmupRun" | "pauseWarmupRun" | "resumeWarmupRun" | "applyMemoryAdvice" | "revertStagedMemory" | "pauseAllWarming" | "moveWalDirectory" | "refreshWarmupReport" | "refreshHostReport" | "stopAutoPrewarm" | "warmupKeeperPass" | "walMoveLocalRecovery" | "warmupExtensionInstalled" | "warmupExtensionRemoved";
         /** @description The request of `cloneDatabase` (phase 23). Closed. */
         CloneDatabaseRequest: {
             /** @description The name of the new database. It must not start with `kingres_import_`, `kingres_clone_`, `kingres_snap_` or `kingres_transfer_`. */
@@ -18115,6 +18217,134 @@ export interface components {
              */
             targetGone?: boolean;
         };
+        /** @description Added in 0.54.0. The distribution of one table of an incoming transfer. */
+        LiveTransferIncomingDistribution: {
+            column?: string;
+            /** @description The table, as schema.name, whose rows this one is placed with. */
+            colocateWith?: string;
+            bucketCount?: number;
+        };
+        /** @description Added in 0.54.0. The choice for one table of the source. `kind` is `local`, `reference` or `distributed`; `excluded` leaves the table out. */
+        LiveTransferIncomingChoice: {
+            schema: string;
+            name: string;
+            /** @enum {string} */
+            kind?: "local" | "reference" | "distributed";
+            distribution?: components["schemas"]["LiveTransferIncomingDistribution"];
+            excluded?: boolean;
+        };
+        /**
+         * @description Added in 0.54.0. The body of previewIncomingTransfer and startIncomingTransfer. `tables` empty means every table of the source's selected schemas; otherwise a table that is not listed is
+         *     excluded. `preflightDigest`, when given, makes the start fail with 409 `preflight_stale` if the facts changed since the report was read.
+         */
+        LiveTransferIncomingStart: {
+            /** @description The final name of the new database. */
+            databaseName: string;
+            /**
+             * Format: int64
+             * @description A connection of purpose `source`.
+             */
+            connectionId: number;
+            /** @description Overrides the database that the connection names. */
+            sourceDatabase?: string;
+            tables?: components["schemas"]["LiveTransferIncomingChoice"][];
+            /** @description The ids of the open items of the report that the person accepts. */
+            acknowledge?: string[];
+            /** @description A publication that the source's administrator made; empty means that the transfer makes its own. */
+            sourcePublication?: string;
+            preflightDigest?: string;
+        };
+        /** @description Added in 0.54.0. One table in the preview and in the report of an incoming transfer. */
+        LiveTransferIncomingTable: {
+            schema: string;
+            name: string;
+            /** @enum {string} */
+            kind: "local" | "reference" | "distributed";
+            /** Format: int64 */
+            sizeBytes: number;
+            hasKey: boolean;
+            proposal?: components["schemas"]["LiveTransferIncomingChoice"];
+            /**
+             * @description How the applier writes the table; absent before the table is made on the cluster.
+             * @enum {string}
+             */
+            path?: "net" | "rowwise";
+            /** @description The reason of the path: referenced_by_foreign_key, user_triggers, ledger_table, target_has_extra_columns, rules, append_only_table or no_dependency_on_the_row. */
+            pathReason?: string;
+            /** @enum {string} */
+            state?: "pending" | "copying" | "copied" | "excluded" | "failed";
+            /** Format: int64 */
+            rowsCopied?: number;
+            /** Format: int64 */
+            rowsApplied?: number;
+            lastCode?: string;
+        };
+        /** @description Added in 0.54.0. One item of the preflight report. `severity` is `blocker` (the transfer cannot start), `acknowledge` (it cannot start until `given`) or `note`. */
+        LiveTransferIncomingReportItem: {
+            id: string;
+            /** @enum {string} */
+            severity: "blocker" | "acknowledge" | "note";
+            subject?: string;
+            /** @description A sentence made of codes and numbers */
+            detail?: string;
+            /** @description A statement the source's administrator may run to remove the blocker. */
+            statement?: string;
+            given?: boolean;
+        };
+        /** @description Added in 0.54.0. The report of an incoming transfer (the answer of getIncomingTransferReport). */
+        LiveTransferIncomingReport: {
+            summary: components["schemas"]["LiveTransfer"];
+            report: {
+                digest: string;
+                items: components["schemas"]["LiveTransferIncomingReportItem"][];
+                canStart: boolean;
+            };
+            tables: components["schemas"]["LiveTransferIncomingTable"][];
+            /**
+             * Format: int64
+             * @description Absent while the stream does not run.
+             */
+            lagBytes?: number;
+            /** Format: int64 */
+            lagSeconds?: number;
+            /**
+             * Format: int64
+             * @description The WAL the source keeps for the main slot.
+             */
+            retainedBytes?: number;
+            /** @description True when the last cutover reached the level. */
+            level: boolean;
+            /** @enum {string} */
+            verification?: "counts" | "checksums";
+            /** @description The tables whose verification differed. */
+            differing?: string[];
+            /** Format: date-time */
+            at: string;
+        };
+        /** @description Added in 0.54.0. The answer of previewIncomingTransfer. */
+        LiveTransferIncomingPreview: {
+            report: {
+                digest: string;
+                items: components["schemas"]["LiveTransferIncomingReportItem"][];
+                canStart: boolean;
+            };
+            /** @description The `server_version_num` of the source. */
+            sourceVersion: number;
+            tables: components["schemas"]["LiveTransferIncomingTable"][];
+        };
+        /** @description Added in 0.54.0. The body of cutoverIncomingTransfer. */
+        LiveTransferIncomingCutover: {
+            /** @description Exactly `the writers of the source are stopped`. */
+            confirm: string;
+            /**
+             * @description `checksums` reads the whole database on the source and on the cluster; that time is downtime.
+             * @default counts
+             * @enum {string}
+             */
+            verification?: "counts" | "checksums";
+            /** @default false */
+            acknowledgeLedgerRestart?: boolean;
+        };
         /** @description The settings of the check for a newer release (added in 0.39.0, phase 19). */
         UpgradeSettings: {
             /** @description The manager leader asks GitHub for a newer release at the interval. Default false. */
@@ -21201,6 +21431,70 @@ export interface operations {
             503: components["responses"]["ServiceUnavailable"];
         };
     };
+    previewIncomingTransfer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LiveTransferIncomingStart"];
+            };
+        };
+        responses: {
+            /** @description The report and the proposal. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LiveTransferIncomingPreview"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    startIncomingTransfer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LiveTransferIncomingStart"];
+            };
+        };
+        responses: {
+            /** @description Recorded; the keeper prepares it. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LiveTransfer"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
     getLiveTransfer: {
         parameters: {
             query?: never;
@@ -21247,6 +21541,70 @@ export interface operations {
         };
         responses: {
             /** @description The transfer, in the state abandoning. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LiveTransfer"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getIncomingTransferReport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a live transfer. */
+                transferId: components["parameters"]["TransferId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The report. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LiveTransferIncomingReport"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    cutoverIncomingTransfer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a live transfer. */
+                transferId: components["parameters"]["TransferId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LiveTransferIncomingCutover"];
+            };
+        };
+        responses: {
+            /** @description The transfer, in the state cutover. */
             200: {
                 headers: {
                     [name: string]: unknown;

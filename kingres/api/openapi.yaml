@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: KingresDB Management API
-  version: 0.53.0
+  version: 0.54.0
   summary: REST API of the KingresDB management panel, CLI and manager.
   description: |
     The single REST API served by `kingresd` on every KingresDB server. The web panel
@@ -2811,6 +2811,68 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /live-transfers/incoming/preview:
+    post:
+      operationId: previewIncomingTransfer
+      summary: Preview an incoming transfer from another PostgreSQL
+      description: |
+        Added in 0.54.0 (the number is taken at the merge; the incoming direction of the live transfer, phase 24). Connects to the source (a connection of purpose
+        `source`, read only, through the egress rule), reads its facts and answers the report of the preflight with the proposal of the distribution assistant for every
+        table: its kind, its size, whether it has a key. Nothing is recorded and nothing is made on any server. The `digest` of the report is what `startIncomingTransfer`
+        takes in `preflightDigest`. 422 `source_not_ready`, `source_version_unsupported`, `transfer_connection_failed` and the other codes of the preflight are blockers
+        in the report and not errors of the call. Needs `liveTransfer.enabled` and a request over TLS.
+      tags: [LiveTransfer]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LiveTransferIncomingStart' }
+      responses:
+        '200':
+          description: The report and the proposal.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveTransferIncomingPreview' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /live-transfers/incoming:
+    post:
+      operationId: startIncomingTransfer
+      summary: Start an incoming transfer from another PostgreSQL
+      description: |
+        Added in 0.54.0 (the number is taken at the merge). Runs the preflight again and, when it has no blocker and every acknowledgement it asks for is named in
+        `acknowledge`, records the transfer and answers 201 with it (state `ready`, then `preparing`); the keeper then makes the slot and the private database, copies
+        the tables and follows the source until the cutover. 422 `preflight_failed` carries the blockers and the open acknowledgements; 409 `preflight_stale`: the facts
+        changed since `preflightDigest` was read; 409 `transfer_in_progress`: the database name has an active transfer; 422 `validation_failed` on `/connectionId` when
+        there is no such connection of purpose `source`. Needs `liveTransfer.enabled` and a request over TLS.
+      tags: [LiveTransfer]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LiveTransferIncomingStart' }
+      responses:
+        '201':
+          description: Recorded; the keeper prepares it.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveTransfer' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /live-transfers/{transferId}:
     parameters:
       - $ref: '#/components/parameters/TransferId'
@@ -2853,6 +2915,63 @@ paths:
       responses:
         '200':
           description: The transfer, in the state abandoning.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveTransfer' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /live-transfers/{transferId}/report:
+    parameters:
+      - $ref: '#/components/parameters/TransferId'
+    get:
+      operationId: getIncomingTransferReport
+      summary: Get the report of an incoming transfer
+      description: |
+        Added in 0.54.0 (the number is taken at the merge). The transfer, its report, and every table with its state, the rows copied and applied, and the way the applier
+        writes it (`path`: `net` or `rowwise`, with the reason ChoosePath gave), the lag of the stream in bytes and seconds, the WAL the source retains for the slot, and, after a
+        cutover, whether the level was reached and the verification. 404 for a transfer that does not exist or is an outgoing one. Needs `liveTransfer.enabled` and a request over TLS.
+      tags: [LiveTransfer]
+      x-required-role: kingres_ops
+      responses:
+        '200':
+          description: The report.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveTransferIncomingReport' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /live-transfers/{transferId}/cutover:
+    parameters:
+      - $ref: '#/components/parameters/TransferId'
+    post:
+      operationId: cutoverIncomingTransfer
+      summary: Cut an incoming transfer over
+      description: |
+        Added in 0.54.0 (the number is taken at the merge). Asks for the cutover of a streaming incoming transfer: the writers of the source must be stopped (`confirm`
+        has to be exactly `the writers of the source are stopped`), the applier catches up to the level, the foreign keys are made, the database is verified (`counts`, or `checksums`
+        which reads the whole database on both sides and is downtime; there is no way to skip the check) and the transfer finishes. Answers 200 with the transfer; the work is a task of the transfer.
+        422 `acknowledgement_missing` on `/confirm` when the text is not the one asked for or `acknowledgeLedgerRestart` is missing for a transfer that enables ledger tables; 409
+        `transfer_not_ready` when the transfer is not `streaming`; 409 `cutover_not_level` when the stream has not reached the point (the answer carries the lag). Needs `liveTransfer.enabled` and a request over TLS.
+      tags: [LiveTransfer]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LiveTransferIncomingCutover' }
+      responses:
+        '200':
+          description: The transfer, in the state cutover.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LiveTransfer' }
@@ -11592,6 +11711,8 @@ components:
 
         Added in 0.50.0 (phase 23, clone and snapshot): 403 `clone_snapshot_disabled` (the part is switched off in the settings); 409 `source_busy`, `database_task_running`, `database_closed`, `closure_task_running`, `closure_deadline`, `plan_changed`, `shared_blocks_required`, `servers_mixed_versions`, `in_doubt_transactions`, `layout_changed`, `server_unreachable`, `sync_apply_in_use`, `ledger_in_use`, `extension_version_required`, `standby_replay_too_long`, `tablespace_in_use`, `truncate_trigger_present`, `snapshot_limit`, `snapshot_not_ready`, `topology_changed`, `settings_changed`, `logical_slots_present`, `table_is_ledger`, `table_not_supported`, `table_has_code`, `table_referenced`, `table_changed`, `table_has_snapshots`, `restore_violates_constraints` and `restore_count_mismatch` (the problem names the server, the instance, the table or the object that causes it; the codes of the operations that are added later in this revision are listed here so that a client can show them); `insufficient_disk` is now used (it names the server and the instance). A plan asked more than once in ten seconds is 429 `rate_limited`.
         Added in 0.52.0 (live transfer, phase 24): 403 `live_transfer_disabled` (the cluster setting `liveTransfer.enabled` is off); 409 `transfer_in_progress` (an active transfer of the database blocks the change, and the switch cannot go off while a transfer is active) `connection_in_use` (an active transfer uses the connection) `preflight_stale` (the facts changed since the digest of the preflight was read) and `target_unreachable` (a rotation of the replication password cannot reach the target; nothing was changed); 422 `credential_seal_unavailable` (a server that can lead does not answer or cannot open the key of the credential store, so a login of another server cannot be stored), `address_refused` (the address is a loopback, link-local, unspecified or multicast address, typed or resolved, or an address of this cluster), `preflight_failed` (the start of an outgoing push has a blocker or an open acknowledgement; `errors` names each item), and `transfer_connection_failed` (a test of a connection failed; `detail` names the first check that failed (the address, the connection, TLS, the login or the database) and is never a text of the other server).
+        Added in 0.54.0 (the incoming direction of the live transfer): 409 `transfer_not_ready` (the state of the transfer does not allow the operation) and `cutover_not_level` (the stream has not reached the point of the cutover; the lag is in the detail); 422 `acknowledgement_missing` (the confirmation text of a cutover is not the one asked for, or a needed acknowledgement is missing).
+
 
         Added in 0.35.0 (extension management, phase 15; the `KE` SQLSTATE of the sharding extension is in `detail`): 422 `extension_not_listed` (`KE001`: the name or the version is not in the registry) and `extension_refused` (`KE002`: the registry refuses it, `detail` has the reason); 409 `server_requirement_missing` (`KE004`: a library, a file or a setting that a server needs is missing, `detail` names the server), `feature_locked` (`KE006`: the database uses a feature that the extension cannot live next to, or `KE007`: a feature is locked by an extension; `reasons` names the objects or the extension), `extension_has_dependents` (`KE008`: objects depend on the extension, `reasons` lists them, there is no cascade) and, for a task, `preload_rolled_back` (an instance did not come back with the new preload list and got the previous one). A difference of versions or files between servers (`KE003`) is the existing 409 `extension_version_mismatch`. An install, update or remove on a cluster whose sharding extension has no cluster-wide install yet is 422 `unsupported_operation`.
         Added in 0.51.0 (phase 8, atomic visibility; not released), the refusals of `setAtomicVisibility`, each with the reasons in `Problem.reasons`: 422 `av_objects_missing` (a primary lacks functions or tables of the sharding extension that atomic visibility needs; no version number is compared); 409 `av_node_unreachable`, `av_cluster_not_ready`, `av_settings_differ`, `av_window_action` (the action on an overrun of the prepare window is not rollback on every node), `av_overrun_recent` (a prepare phase longer than the window was counted recently), `av_prepared_too_old` (a kingres prepared transaction older than the window or the gap exists), `av_invalid_transition` (a stage skipped, or the mode it is in) and `av_ack_timeout` (a node did not acknowledge the cluster state). The task failures carry the same codes.
@@ -11813,6 +11934,9 @@ components:
         - connection_in_use
         - preflight_failed
         - preflight_stale
+        - transfer_not_ready
+        - cutover_not_level
+        - acknowledgement_missing
         - target_unreachable
         - transfer_connection_failed
         - secret_generation_mismatch
@@ -19159,6 +19283,9 @@ components:
         - deleteTransferConnection
         - testTransferConnection
         - startLiveTransfer
+        - previewIncomingTransfer
+        - startIncomingTransfer
+        - cutoverIncomingTransfer
         - abandonLiveTransfer
         - rotateLiveTransferSecret
         - setLiveTransferSequences
@@ -24643,6 +24770,114 @@ components:
         removeTargetTables: { type: boolean, default: false, description: Also drop the tables on the target that still carry the marker of this transfer. }
         dropUntrackedSlots: { type: array, items: { type: string }, description: Names of slots of the form of a tablesync slot that no record claims, to be dropped. }
         targetGone: { type: boolean, default: false, description: 'The administrator says the target will never answer again. The target is not contacted and the cluster does not verify that it is gone: its subscriptions, tables, sequences, types and domains are recorded as left (a target that is still reachable keeps its subscriptions and its apply workers keep retrying; drop them by hand with `ALTER SUBSCRIPTION ... DISABLE`, `ALTER SUBSCRIPTION ... SET (slot_name = NONE)` and `DROP SUBSCRIPTION`), the source is cleaned as always, and the transfer ends `abandoned` with the objects left on the target named in `stateDetail` (`target_gone: ...`). Cannot be combined with `removeTargetTables` (422). Without it an abandon waits for the target.' }
+    LiveTransferIncomingDistribution:
+      type: object
+      description: Added in 0.54.0. The distribution of one table of an incoming transfer.
+      additionalProperties: false
+      properties:
+        column: { type: string }
+        colocateWith: { type: string, description: 'The table, as schema.name, whose rows this one is placed with.' }
+        bucketCount: { type: integer, minimum: 1, maximum: 4096 }
+    LiveTransferIncomingChoice:
+      type: object
+      description: Added in 0.54.0. The choice for one table of the source. `kind` is `local`, `reference` or `distributed`; `excluded` leaves the table out.
+      additionalProperties: false
+      required: [schema, name]
+      properties:
+        schema: { type: string }
+        name: { type: string }
+        kind: { type: string, enum: [local, reference, distributed] }
+        distribution: { $ref: '#/components/schemas/LiveTransferIncomingDistribution' }
+        excluded: { type: boolean }
+    LiveTransferIncomingStart:
+      type: object
+      description: |
+        Added in 0.54.0. The body of previewIncomingTransfer and startIncomingTransfer. `tables` empty means every table of the source's selected schemas; otherwise a table that is not listed is
+        excluded. `preflightDigest`, when given, makes the start fail with 409 `preflight_stale` if the facts changed since the report was read.
+      additionalProperties: false
+      required: [databaseName, connectionId]
+      properties:
+        databaseName: { type: string, maxLength: 63, description: The final name of the new database. }
+        connectionId: { type: integer, format: int64, description: A connection of purpose `source`. }
+        sourceDatabase: { type: string, description: 'Overrides the database that the connection names.' }
+        tables:
+          type: array
+          items: { $ref: '#/components/schemas/LiveTransferIncomingChoice' }
+        acknowledge: { type: array, items: { type: string }, description: The ids of the open items of the report that the person accepts. }
+        sourcePublication: { type: string, description: A publication that the source's administrator made; empty means that the transfer makes its own. }
+        preflightDigest: { type: string }
+    LiveTransferIncomingTable:
+      type: object
+      description: Added in 0.54.0. One table in the preview and in the report of an incoming transfer.
+      required: [schema, name, kind, sizeBytes, hasKey]
+      properties:
+        schema: { type: string }
+        name: { type: string }
+        kind: { type: string, enum: [local, reference, distributed] }
+        sizeBytes: { type: integer, format: int64 }
+        hasKey: { type: boolean }
+        proposal: { $ref: '#/components/schemas/LiveTransferIncomingChoice' }
+        path: { type: string, enum: [net, rowwise], description: How the applier writes the table; absent before the table is made on the cluster. }
+        pathReason: { type: string, description: 'The reason of the path: referenced_by_foreign_key, user_triggers, ledger_table, target_has_extra_columns, rules, append_only_table or no_dependency_on_the_row.' }
+        state: { type: string, enum: [pending, copying, copied, excluded, failed] }
+        rowsCopied: { type: integer, format: int64 }
+        rowsApplied: { type: integer, format: int64 }
+        lastCode: { type: string }
+    LiveTransferIncomingReportItem:
+      type: object
+      description: Added in 0.54.0. One item of the preflight report. `severity` is `blocker` (the transfer cannot start), `acknowledge` (it cannot start until `given`) or `note`.
+      required: [id, severity]
+      properties:
+        id: { type: string }
+        severity: { type: string, enum: [blocker, acknowledge, note] }
+        subject: { type: string }
+        detail: { type: string, description: A sentence made of codes and numbers, never the text of another server. }
+        statement: { type: string, description: A statement the source's administrator may run to remove the blocker. }
+        given: { type: boolean }
+    LiveTransferIncomingReport:
+      type: object
+      description: Added in 0.54.0. The report of an incoming transfer (the answer of getIncomingTransferReport).
+      required: [summary, report, tables, level, at]
+      properties:
+        summary: { $ref: '#/components/schemas/LiveTransfer' }
+        report:
+          type: object
+          required: [digest, items, canStart]
+          properties:
+            digest: { type: string }
+            items: { type: array, items: { $ref: '#/components/schemas/LiveTransferIncomingReportItem' } }
+            canStart: { type: boolean }
+        tables: { type: array, items: { $ref: '#/components/schemas/LiveTransferIncomingTable' } }
+        lagBytes: { type: integer, format: int64, description: Absent while the stream does not run. }
+        lagSeconds: { type: integer, format: int64 }
+        retainedBytes: { type: integer, format: int64, description: The WAL the source keeps for the main slot. }
+        level: { type: boolean, description: True when the last cutover reached the level. }
+        verification: { type: string, enum: [counts, checksums] }
+        differing: { type: array, items: { type: string }, description: The tables whose verification differed. }
+        at: { type: string, format: date-time }
+    LiveTransferIncomingPreview:
+      type: object
+      description: Added in 0.54.0. The answer of previewIncomingTransfer.
+      required: [report, sourceVersion, tables]
+      properties:
+        report:
+          type: object
+          required: [digest, items, canStart]
+          properties:
+            digest: { type: string }
+            items: { type: array, items: { $ref: '#/components/schemas/LiveTransferIncomingReportItem' } }
+            canStart: { type: boolean }
+        sourceVersion: { type: integer, description: The `server_version_num` of the source. }
+        tables: { type: array, items: { $ref: '#/components/schemas/LiveTransferIncomingTable' } }
+    LiveTransferIncomingCutover:
+      type: object
+      description: Added in 0.54.0. The body of cutoverIncomingTransfer.
+      additionalProperties: false
+      required: [confirm]
+      properties:
+        confirm: { type: string, description: 'Exactly `the writers of the source are stopped`.' }
+        verification: { type: string, enum: [counts, checksums], default: counts, description: '`checksums` reads the whole database on the source and on the cluster; that time is downtime.' }
+        acknowledgeLedgerRestart: { type: boolean, default: false }
     UpgradeSettings:
       type: object
       description: The settings of the check for a newer release (added in 0.39.0, phase 19).

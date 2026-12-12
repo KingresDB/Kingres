@@ -42,6 +42,10 @@ type TransferRule struct {
 	Address string `json:"address"`
 	// Wide is the acknowledgement (wide_target_network) of a network wider than /24 (IPv4) or /64 (IPv6).
 	Wide bool `json:"wide,omitempty"`
+	// Reject makes the rule the other kind: the role of the person who asked for an INCOMING transfer is refused every login to the private database of that
+	// transfer, over TLS and without (hostssl and hostnossl, address all), so the database that the cluster writes into is reached by the router's node sessions
+	// and by nobody else. Role is then any role name (not a keyword, not the service role); Address and Wide are not used.
+	Reject bool `json:"reject,omitempty"`
 }
 
 // TransferRules are the rules of every outgoing transfer, with the revision of the set as a whole (one counter per cluster).
@@ -68,6 +72,9 @@ func (t TransferRules) Validate() error {
 }
 
 func (r TransferRule) line() (string, error) {
+	if r.Reject {
+		return r.rejectLines()
+	}
 	if !transferRoleRE.MatchString(r.Role) {
 		return "", invalid("role %q is not the role of a transfer", trunc(r.Role))
 	}
@@ -291,4 +298,34 @@ func (m *Manager) TransferDamaged(id int) error {
 		return v.(error)
 	}
 	return nil
+}
+
+// rejectLines is the pair of lines of a reject rule. Both connection types are written (a connection is hostssl or it is not), so no login of the role reaches the
+// database whatever the client asks for; the lines come before the rules of the administrator, so a wide accept of the administrator cannot let the role in.
+func (r TransferRule) rejectLines() (string, error) {
+	if r.Address != "" || r.Wide {
+		return "", invalid("a reject rule names no address")
+	}
+	for _, kw := range []string{"all", "replication", "sameuser", "samerole", "samegroup"} {
+		if r.Database == kw {
+			return "", invalid("database %q is a keyword of pg_hba.conf, not the name of a database", trunc(r.Database))
+		}
+	}
+	if r.Role == "all" || r.Role == ServiceRole || r.Role == "" {
+		return "", invalid("a reject rule names the role of a person, not %q", trunc(r.Role))
+	}
+	db, err := hbaName(r.Database)
+	if err != nil {
+		return "", err
+	}
+	role, err := hbaName(r.Role)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("hostssl   %s %s all reject\nhostnossl %s %s all reject\n", db, role, db, role), nil
+}
+
+// RejectTransferRule is the rule that refuses the role of the requester of an incoming transfer the private database of the transfer.
+func RejectTransferRule(database, role string) TransferRule {
+	return TransferRule{Database: database, Role: role, Reject: true}
 }

@@ -236,6 +236,10 @@ const (
 	PreflightFailed           Code = "preflight_failed"
 	PreflightStale            Code = "preflight_stale"
 	TargetUnreachable         Code = "target_unreachable"
+	// Contract 0.54.0 (the incoming direction of the live transfer).
+	TransferNotReady       Code = "transfer_not_ready"
+	CutoverNotLevel        Code = "cutover_not_level"
+	AcknowledgementMissing Code = "acknowledgement_missing"
 	// Contract 0.41.0 (phase 20: Warm-up).
 	WarmupDisabled                Code = "warmup_disabled"
 	WarmupSettingConflict         Code = "warmup_setting_conflict"
@@ -568,6 +572,9 @@ var specs = map[Code]struct {
 	PreflightFailed:           {422, "The preflight found a blocker", "preflight-failed"},
 	PreflightStale:            {409, "The preflight is out of date", "preflight-stale"},
 	TargetUnreachable:         {409, "The target does not answer", "target-unreachable"},
+	TransferNotReady:          {409, "The transfer is not in a state that allows this", "transfer-not-ready"},
+	CutoverNotLevel:           {409, "The stream has not reached the point of the cutover", "cutover-not-level"},
+	AcknowledgementMissing:    {422, "An acknowledgement is missing", "acknowledgement-missing"},
 }
 
 // New returns a Problem for the code with the standard status, title and

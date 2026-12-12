@@ -250,3 +250,48 @@ func TestSetSequencesFailsWhenASequenceFailed(t *testing.T) {
 		}
 	}
 }
+
+func TestIncomingTransferCommands(t *testing.T) {
+	cases := []struct {
+		name         string
+		args         []string
+		method, path string
+		body         string
+	}{
+		{"preview", []string{"live-transfer", "preview-incoming", "app", "--connection", "4", "--source-database", "shop", "--acknowledge", "insert_only:public.log"}, "POST", "/api/v1/live-transfers/incoming/preview",
+			`{"databaseName":"app","connectionId":4,"sourceDatabase":"shop","acknowledge":["insert_only:public.log"]}`},
+		{"start", []string{"live-transfer", "start-incoming", "app", "--connection", "4", "--preflight-digest", "d1", "--source-publication", "mypub",
+			"--tables", `[{"schema":"public","name":"orders","kind":"distributed","distribution":{"column":"id","bucketCount":64}},{"schema":"public","name":"tmp","excluded":true}]`}, "POST", "/api/v1/live-transfers/incoming",
+			`{"databaseName":"app","connectionId":4,"tables":[{"schema":"public","name":"orders","kind":"distributed","distribution":{"column":"id","bucketCount":64}},{"schema":"public","name":"tmp","excluded":true}],"sourcePublication":"mypub","preflightDigest":"d1"}`},
+		{"report", []string{"live-transfer", "report", "9"}, "GET", "/api/v1/live-transfers/9/report", ""},
+		{"cutover", []string{"live-transfer", "cutover", "9", "--confirm", "the writers of the source are stopped", "--verification", "checksums"}, "POST", "/api/v1/live-transfers/9/cutover",
+			`{"confirm":"the writers of the source are stopped","verification":"checksums"}`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte) {
+				writeJSONBody(w, 200, `{"transferId":9,"state":"streaming","tables":[]}`)
+			})
+			e := newEnv(t, f)
+			if code, out, errs := e.run(c.args...); code != ExitOK {
+				t.Fatalf("exit %d\n%s%s", code, out, errs)
+			}
+			r := f.last()
+			if r.Method != c.method || r.Path != c.path {
+				t.Errorf("%s %s, want %s %s", r.Method, r.Path, c.method, c.path)
+			}
+			if c.body == "" {
+				if len(r.Body) != 0 {
+					t.Errorf("unexpected body %s", r.Body)
+				}
+			} else if got, want := string(normJSON(t, r.Body)), string(normJSON(t, []byte(c.body))); got != want {
+				t.Errorf("body\n got %s\nwant %s", got, want)
+			}
+		})
+	}
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte) { writeJSONBody(w, 200, `{}`) })
+	e := newEnv(t, f)
+	if code, _, _ := e.run("live-transfer", "cutover", "9"); code == ExitOK {
+		t.Error("a cutover without --confirm was sent")
+	}
+}
