@@ -8,6 +8,16 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
+## [0.4.1] - Unreleased
+
+### Fixed
+
+- A single server reaches its own node (issue 68). The instance now gets the rule that admits the server's own certificate at its own network address and the cluster certificate settings (`ssl` files and `kingres_shard.node_conninfo`) at the setup of the cluster, and at the start of a server set up by 0.4.0. Before, only adding a second server wrote them, so on one server the restore points, the deadlock detector and the recovery of prepared transactions failed every two seconds with `no pg_hba.conf entry` / `no password supplied`.
+- A restore-point step of a backup run that took no restore point ends as skipped, with the error, and the task of the run ends with a warning that the run cannot be the base of a cluster restore (issue 69). The run is still usable for a group restore.
+- The plan of a restore refuses what the start refuses: an instance restore of the map group, a taken new name and a restore that is under way (issue 70). The full restore of a cluster of one server through restore points is described in the operator guide; a cluster restore to `latest` or to a time stays refused.
+- Every target time of a restore is read as RFC 3339 (`Z`, offsets, fractions) and converted once to `YYYY-MM-DD HH:MM:SS[.ffffff]+00:00` before the plan digest and before `recovery_target_time`; an unreadable time is refused at plan time (issue 71).
+- A change of `archive.timeoutSeconds` is applied to `archive_timeout` of every instance by a reload, on every server (issue 72). The plan of a restore to a time refuses a target later than the newest archived WAL (`target_not_allowed`) and notes the end of the archive for an earlier one.
+
 ## [0.4.0] - 2026-12-12
 
 Released 2026-12-12, for PostgreSQL 18.7 and PostgreSQL 19.0, tagged `kingres-0.4.0-pg18` and `kingres-0.4.0-pg19`. It is a large release: backup and restore (phase 22), clone and snapshot of a database and of a table (phase 23), live transfer of a database to another PostgreSQL server (phase 24), atomic visibility of distributed transactions and the multi-node ledger with witnesses and a notary (phase 8), the shared credential store, adoption of a database that SQL made, the upgrade of a Kubernetes cluster by the operator, and separate Debian 12 and Debian 13 packages. It also fixes the issues 57, 58, 59, 61 and 66 and answers issue 67.
