@@ -31,7 +31,6 @@ type Observer interface {
 // Item codes of the report of a Debezium kind.
 const (
 	itemTableMissing   = "source_not_ready:table_missing"
-	itemGTIDRule       = "position_rule_not_built:gtid"
 	itemNoGTID         = "no_gtid"
 	itemTypeRefused    = "type_refused"
 	itemForwardNotDone = "type_refused:forward_not_built"
@@ -142,7 +141,7 @@ func (d *Driver) dbzReport(ctx context.Context, m cdcstore.Mirror, s cdcstore.So
 		switch s.Kind {
 		case "mysql", "mariadb":
 			if res.Head.Position.GTID != "" && len(res.Head.Position.Order) == 0 && strings.Contains(res.Head.Text, ":") {
-				add(itemGTIDRule, cdcnative.SevBlocker, "", "The source numbers its transactions with GTIDs; the rule that tells an applied transaction from a replayed one for a GTID set is not built into this server yet (a MySQL source with GTID mode off is carried; MariaDB always has GTIDs).")
+				// GTID: the position is the executed set (cce.GTIDContains), nothing to acknowledge
 			} else if s.Kind == "mysql" {
 				add(itemNoGTID, cdcnative.SevAcknowledge, "", "The source has no GTID: the position is the binary log file and offset, and a failover of the source ends the mirror.")
 			}

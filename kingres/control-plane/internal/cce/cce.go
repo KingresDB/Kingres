@@ -184,8 +184,8 @@ func PostgresPosition(lsn uint64) Position {
 }
 
 // Covered says whether the transaction at txn is already in a state whose progress is progress (it is skipped, never applied twice). It is implemented for the
-// kinds whose rule is a comparison of Order: PostgreSQL, SQL Server, MySQL without GTID; Oracle and DB2 also look at the ties of an equal order. A kind whose
-// rule needs the GTID set (MySQL with GTID, MariaDB) is the business of its producer's package and returns an error here.
+// kinds whose rule is a comparison of Order: PostgreSQL, SQL Server, MySQL without GTID; Oracle and DB2 also look at the ties of an equal order. MySQL with GTID and
+// MariaDB use the executed set (GTIDContains).
 func Covered(progress, txn Position, txnID string) (bool, error) {
 	if progress.Kind != txn.Kind {
 		return false, fmt.Errorf("cce: positions of different kinds (%s, %s)", progress.Kind, txn.Kind)
@@ -206,10 +206,12 @@ func Covered(progress, txn Position, txnID string) (bool, error) {
 		}
 		return false, nil
 	case KindMySQL, KindMariaDB:
-		if progress.GTID == "" && txn.GTID == "" {
+		if txn.GTID == "" {
+			// the snapshot's transactions and a source without GTID: the order
 			return bytes.Compare(txn.Order, progress.Order) <= 0, nil
 		}
-		return false, fmt.Errorf("cce: the GTID rule of %s is evaluated by its own package", txn.Kind)
+		// the executed set rule (gtid.go): a member of the progress's set is applied already
+		return GTIDContains(txn.Kind, progress.GTID, txn.GTID)
 	}
 	return false, fmt.Errorf("cce: unknown kind %q", txn.Kind)
 }

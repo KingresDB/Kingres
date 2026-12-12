@@ -44,6 +44,8 @@ type Options struct {
 	SpoolMemBytes int64
 	// HandshakeTimeout is the time the runner has to say hello and ready (default 15 s: the runner itself ends 10 s after a missing Start).
 	HandshakeTimeout time.Duration
+	// OnRows receives the Rows frames of an observer session that carries a Verify (RunObserver).
+	OnRows func(*Rows) error
 }
 
 type unacked struct {
@@ -387,6 +389,25 @@ func (c *Client) loop() {
 			c.routeOrHandle(v.ID, v)
 		case *Observed:
 			c.routeOrHandle(v.ID, v)
+		case *Catalog:
+			c.routeOrHandle(v.ID, v)
+		case *Writers:
+			c.routeOrHandle(v.ID, v)
+		case *Count:
+			c.routeOrHandle(v.ID, v)
+		case *Rows:
+			// rows are many: the waiter is waited for (an observer session has no stream that this could stop)
+			c.obsMu.Lock()
+			ch := c.waiters[v.ID]
+			c.obsMu.Unlock()
+			if ch == nil {
+				continue
+			}
+			select {
+			case ch <- v:
+			case <-c.done:
+				return
+			}
 		default:
 			if c.handler != nil {
 				c.handler(fr)
@@ -489,6 +510,9 @@ type ObserveResult struct {
 	Retention  *Retention
 	Head       *Head
 	Structures []*cce.Structure
+	Catalog    *Catalog
+	Writers    *Writers
+	Count      *Count
 }
 
 // Observe asks a streaming session for read-only facts over its own connection and waits for the answers (the runner answers `Retention`, `Head`, one
@@ -508,10 +532,29 @@ func (c *Client) Observe(ctx context.Context, what, tables []string) (*ObserveRe
 	if err := c.wr.Write(NewObserve(id, what, tables)); err != nil {
 		return nil, err
 	}
-	return collect(ctx, ch, c.done)
+	return collect(ctx, ch, c.done, nil)
 }
 
-func collect(ctx context.Context, ch chan Frame, done chan struct{}) (*ObserveResult, error) {
+// ObserveVerifyRows asks a streaming session for the rows of one table (the verification of a cutover); onRows is called for every Rows frame, in order.
+func (c *Client) ObserveVerifyRows(ctx context.Context, v VerifySpec, onRows func(*Rows) error) (*ObserveResult, error) {
+	c.obsMu.Lock()
+	c.obsID++
+	id := c.obsID
+	ch := make(chan Frame, 256)
+	c.waiters[id] = ch
+	c.obsMu.Unlock()
+	defer func() {
+		c.obsMu.Lock()
+		delete(c.waiters, id)
+		c.obsMu.Unlock()
+	}()
+	if err := c.wr.Write(NewObserveVerify(id, v)); err != nil {
+		return nil, err
+	}
+	return collect(ctx, ch, c.done, onRows)
+}
+
+func collect(ctx context.Context, ch chan Frame, done chan struct{}, onRows func(*Rows) error) (*ObserveResult, error) {
 	r := &ObserveResult{}
 	for {
 		select {
@@ -523,6 +566,18 @@ func collect(ctx context.Context, ch chan Frame, done chan struct{}) (*ObserveRe
 				r.Head = v
 			case *ObservedStructure:
 				r.Structures = append(r.Structures, v.Structure)
+			case *Catalog:
+				r.Catalog = v
+			case *Writers:
+				r.Writers = v
+			case *Count:
+				r.Count = v
+			case *Rows:
+				if onRows != nil {
+					if err := onRows(v); err != nil {
+						return r, err
+					}
+				}
 			case *Observed:
 				return r, nil
 			case *Error:
@@ -557,7 +612,7 @@ func RunObserver(ctx context.Context, rwc io.ReadWriteCloser, o Options) (*Obser
 	}
 	oc := make(chan outcome, 1)
 	go func() {
-		r, err := collect(ctx, ch, c.done)
+		r, err := collect(ctx, ch, c.done, o.OnRows)
 		oc <- outcome{r, err}
 	}()
 	for {

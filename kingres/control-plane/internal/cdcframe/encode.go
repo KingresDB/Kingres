@@ -86,6 +86,8 @@ type ObserveFrame struct {
 	Properties map[string]any `json:"properties,omitempty"`
 	What       []string       `json:"what"`
 	Tables     []string       `json:"tables,omitempty"`
+	// Verify asks for the rows of one table (what: "verify"), the cutover only.
+	Verify *VerifySpec `json:"verify,omitempty"`
 }
 
 // The things Observe can ask for.

@@ -42,6 +42,31 @@ func SnapshotOrder(kind cce.Kind, n uint64) []byte {
 	return b
 }
 
+// StreamOrder is the order of a transaction or heartbeat of the stream of a kind whose positions have none of their own (MySQL with GTID, MariaDB): the first four bytes are
+// 0 0 0 1, so it is above every snapshot order, and the last eight count the items. The order only fences the progress row and orders the applier's groups; whether a
+// transaction was applied already is decided by the executed GTID set (cce.Covered).
+func StreamOrder(kind cce.Kind, n uint64) []byte {
+	b := SnapshotOrder(kind, n)
+	b[len(b)-9] = 1
+	return b
+}
+
+// orderCounter reads the counter of an order made by SnapshotOrder or StreamOrder: the number, and whether it is a stream order.
+func orderCounter(o []byte) (n uint64, stream, ok bool) {
+	if len(o) < 9 {
+		return 0, false, false
+	}
+	for _, c := range o[:len(o)-9] {
+		if c != 0 {
+			return 0, false, false
+		}
+	}
+	if o[len(o)-9] > 1 {
+		return 0, false, false
+	}
+	return binary.BigEndian.Uint64(o[len(o)-8:]), o[len(o)-9] == 1, true
+}
+
 // DebeziumConfig is what the opener needs from the process around it.
 type DebeziumConfig struct {
 	// Dial opens a connection to the runner (a unix socket); the process on the other end is the runner of one mirror.
@@ -103,7 +128,15 @@ func (d *Debezium) Open(ctx context.Context, a OpenArgs) (*Opened, error) {
 		return nil, err
 	}
 	s.cli = cli
-	s.next = 1
+	s.next, s.streamNext = 1, 1
+	if n, stream, ok := orderCounter(a.Start.Order); ok {
+		// the counters go on above the committed order: a snapshot that is read again after a crash must not be taken for a replay
+		if stream {
+			s.streamNext = n + 1
+		} else {
+			s.next = n + 1
+		}
+	}
 	s.start = a.Start
 	d.mu.Lock()
 	if d.sessions == nil {
@@ -150,6 +183,8 @@ type DbzSession struct {
 	levels     map[string]chan levelAnswer
 	copying    map[string]bool // tables whose snapshot is not complete yet
 	next       uint64          // the next snapshot order
+	streamNext uint64          // the next order of a stream item that has none of its own (GTID kinds)
+	lastOrder  []byte          // the order of the last transaction or heartbeat handed to the applier
 	lastSnap   cce.Position
 	snapOver   bool
 	onComplete func(table string, at cce.Position)
@@ -216,6 +251,7 @@ func (s *DbzSession) Next(ctx context.Context) (cce.Item, error) {
 				s.mu.Lock()
 				s.next++
 				s.lastSnap = v.Position
+				s.lastOrder = append(s.lastOrder[:0], v.Position.Order...)
 				var done []string
 				rows := map[string]int{}
 				for _, e := range v.Events {
@@ -239,17 +275,44 @@ func (s *DbzSession) Next(ctx context.Context) (cce.Item, error) {
 				return v, nil
 			}
 			s.streamStarted()
+			if v.Final {
+				s.stamp(&v.Position)
+			}
 			return v, nil
 		case *cce.Heartbeat:
 			if len(v.Position.Order) == 0 && v.Position.GTID == "" {
 				continue // a position of the snapshot phase: it moves nothing
 			}
 			s.streamStarted()
+			s.stamp(&v.Position)
 			return v, nil
 		}
 		return it, nil
 	}
 }
+
+// stamp gives a position of the stream that has a GTID and no order the next StreamOrder and remembers the last order handed out.
+func (s *DbzSession) stamp(p *cce.Position) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p.Kind != "" && len(p.Order) == 0 && p.GTID != "" {
+		p.Order = StreamOrder(s.kind, s.streamNext)
+		s.streamNext++
+	}
+	if len(p.Order) > 0 {
+		s.lastOrder = append(s.lastOrder[:0], p.Order...)
+	}
+}
+
+// LastOrder is the order of the last transaction or heartbeat handed to the applier (nil before the first).
+func (s *DbzSession) LastOrder() []byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]byte(nil), s.lastOrder...)
+}
+
+// Kind is the kind of the session's source.
+func (s *DbzSession) Kind() cce.Kind { return s.kind }
 
 // streamStarted ends the snapshot: a table that sent no row is complete (it was empty) at the position of the last transaction of the snapshot.
 func (s *DbzSession) streamStarted() {

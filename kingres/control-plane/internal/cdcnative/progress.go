@@ -111,7 +111,16 @@ func (s MirrorStore) FenceLast(prev, next applier.Progress) (string, []any) {
 }
 
 // Advance implements applier.ProgressStore.
+// For MySQL with GTID and for MariaDB the position of the row carries the executed set: the GTID of the last transaction (or the set a heartbeat carries) is added to it.
+// The set of the row only grows; the order is the producer's counter (cdcrun.Debezium) that fences the row.
 func (s MirrorStore) Advance(prev applier.Progress, last cce.Position) applier.Progress {
+	if (last.Kind == cce.KindMySQL || last.Kind == cce.KindMariaDB) && last.GTID != "" {
+		if merged, err := cce.GTIDUnion(last.Kind, prev.Position.GTID, last.GTID); err == nil {
+			last.GTID = merged
+		}
+	} else if last.Kind == cce.KindMySQL || last.Kind == cce.KindMariaDB {
+		last.GTID = prev.Position.GTID
+	}
 	return applier.Progress{Position: last, Term: prev.Term, Seq: prev.Seq + 1}
 }
 
