@@ -88,9 +88,25 @@ func (rt *liveInRuntime) capIdle(ctx context.Context, max int64, settingPaused b
 	if err != nil {
 		return
 	}
+	// The observer of the stream measures a transfer only once it streams: the copy of a long table holds the slot back as well, so the copying ones are measured here whether
+	// their goroutines run or not (review H2).
+	copying, err := rt.krec().InStates(ctx, livetransfer.StateCopying)
+	if err != nil {
+		return
+	}
+	isCopying := map[int64]bool{}
+	for _, id := range copying {
+		isCopying[id] = true
+		ids = append(ids, id)
+	}
+	seen := map[int64]bool{}
 	for _, id := range ids {
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
 		rt.mu.Lock()
-		running := rt.runs[id] != nil
+		running := rt.runs[id] != nil && !isCopying[id]
 		last := rt.idleRead[id]
 		rt.mu.Unlock()
 		if running || time.Since(last) < time.Minute {

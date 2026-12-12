@@ -107,6 +107,10 @@ func (rt *liveInRuntime) Reconcile(ctx context.Context) error {
 	if set, serr := rt.settings(ctx); serr == nil && set.Paused {
 		ids = nil
 	}
+	// the beat first: the housekeeping below can take minutes (the janitor reaches other servers) and must not look like a leader that stopped (review M1)
+	rt.mu.Lock()
+	rt.beat = time.Now()
+	rt.mu.Unlock()
 	rt.submitFinishes(ctx)
 	rt.keep(ctx)
 	want := map[int64]bool{}
@@ -384,7 +388,7 @@ func (rt *liveInRuntime) streamPhase(ctx context.Context, r liveInRecord) error 
 	}
 	rcv := intransfer.NewReceiver(rc)
 	defer func() { _ = rc.Close(context.WithoutCancel(ctx)) }()
-	cmd, err := livetransfer.StartReplicationCommand(r.ID, livetransfer.LSN(from))
+	cmd, err := livetransfer.StartReplicationCommand(r.ID, livetransfer.LSN(from), r.publicationNames()...)
 	if err != nil {
 		return err
 	}

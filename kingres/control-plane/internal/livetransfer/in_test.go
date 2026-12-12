@@ -35,7 +35,7 @@ func TestIncomingNamesAndCommands(t *testing.T) {
 		t.Error(c)
 	}
 	p, err := CreateSourcePublication(7, []Table{{Schema: "public", Name: "t"}}, true)
-	if err != nil || p.SQL != `CREATE PUBLICATION "kingres_xfer_7" FOR TABLE "public"."t" WITH (publish = 'insert, update, delete', publish_via_partition_root = true)` {
+	if err != nil || p.SQL != `CREATE PUBLICATION "kingres_xfer_7" FOR TABLE "public"."t" WITH (publish = 'insert, update, delete, truncate', publish_via_partition_root = true)` {
 		t.Errorf("%+v %v", p, err)
 	}
 	if _, err := CreateSourcePublication(7, nil, false); err == nil {

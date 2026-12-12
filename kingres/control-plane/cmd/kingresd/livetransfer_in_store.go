@@ -354,3 +354,32 @@ func (r liveInRecords) SetNotValid(ctx context.Context, id int64, names []string
 		return err
 	})
 }
+
+// publicationNames are the publications that the stream of the transfer reads: the one that the source's administrator made and named, else the transfer's own, which
+// carries the tables with a key, and the insert-only one of the tables without a key (each exists only when it has tables).
+func (r liveInRecord) publicationNames() []string {
+	if r.Options.SourcePublication != "" {
+		return []string{r.Options.SourcePublication}
+	}
+	var keyed, keyless bool
+	for _, t := range r.Options.Tables {
+		if t.State == "excluded" {
+			continue
+		}
+		if t.HasKey {
+			keyed = true
+		} else {
+			keyless = true
+		}
+	}
+	var out []string
+	if keyed || !keyless {
+		n, _ := livetransfer.SourcePublicationName(r.ID)
+		out = append(out, n)
+	}
+	if keyless {
+		n, _ := livetransfer.InsertOnlyPublicationName(r.ID)
+		out = append(out, n)
+	}
+	return out
+}

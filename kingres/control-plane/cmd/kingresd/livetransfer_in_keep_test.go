@@ -336,3 +336,17 @@ func settingsOf(max int64, days int, paused bool) func(context.Context) (api.Liv
 		return api.LiveTransferSettings{MaxRetainedWalBytes: max, RetentionDays: days, Paused: paused}, nil
 	}
 }
+
+// The copy of a long table holds the slot back before the stream measures anything (review H2): a copying transfer is measured whether its goroutines run or not.
+func TestCapIdleMeasuresATransferThatIsCopying(t *testing.T) {
+	rec := &fakeKeepRecords{sums: map[int64]livetransfer.Summary{1: {ID: 1, Direction: "in", State: livetransfer.StateCopying}}}
+	stp := &fakeKeepSteps{}
+	rt := keepRuntime(rec, stp)
+	cancelled := false
+	rt.runs[1] = func() { cancelled = true }
+	rt.retainedOf = func(context.Context, liveInRecord) (int64, bool) { return 900, true }
+	rt.capIdle(context.Background(), 800, false)
+	if rec.sums[1].State != livetransfer.StateBroken || !cancelled || len(stp.dropped) != 1 {
+		t.Errorf("state %s cancelled %v dropped %v", rec.sums[1].State, cancelled, stp.dropped)
+	}
+}

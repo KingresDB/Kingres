@@ -175,7 +175,7 @@ func (s liveInSteps) Structure(ctx context.Context, id int64) error {
 		return err
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
-	_, err = s.o.IncomingRunStatements(ctx, conn, "structure", strings.Join(r.Progress.Structure.Pre, ";\n")+";\n", nil, false)
+	_, err = s.o.IncomingRunStatements(ctx, conn, priv, "structure", strings.Join(r.Progress.Structure.Pre, ";\n")+";\n", nil, false)
 	return err
 }
 
@@ -257,20 +257,56 @@ func (s liveInSteps) Source(ctx context.Context, id int64) error {
 		if err := j.Plan(ctx, o); err != nil {
 			return err
 		}
-		ok, err := s.pubExists(ctx, conn, pub)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			var tabs []livetransfer.Table
-			for _, t := range r.Tables {
-				tabs = append(tabs, livetransfer.Table{Schema: t.Schema, Name: t.Name})
+		keyless := map[string]bool{}
+		for _, t := range r.Options.Tables {
+			if t.State != "excluded" && !t.HasKey {
+				keyless[t.Schema+"."+t.Name] = true
 			}
-			st, err := livetransfer.CreateSourcePublication(id, tabs, false)
+		}
+		var keyed, nokey []livetransfer.Table
+		for _, t := range r.Tables {
+			if keyless[t.Schema+"."+t.Name] {
+				nokey = append(nokey, livetransfer.Table{Schema: t.Schema, Name: t.Name})
+			} else {
+				keyed = append(keyed, livetransfer.Table{Schema: t.Schema, Name: t.Name})
+			}
+		}
+		// A table without a key is never in the publication that publishes updates: the source's own UPDATE and DELETE on it would fail (review H1).
+		if len(keyed) > 0 {
+			ok, err := s.pubExists(ctx, conn, pub)
 			if err != nil {
 				return err
 			}
-			if _, err := conn.Exec(ctx, st.SQL).ReadAll(); err != nil {
+			if !ok {
+				st, err := livetransfer.CreateSourcePublication(id, keyed, false)
+				if err != nil {
+					return err
+				}
+				if _, err := conn.Exec(ctx, st.SQL).ReadAll(); err != nil {
+					return err
+				}
+			}
+		}
+		if len(nokey) > 0 {
+			ipub, _ := livetransfer.InsertOnlyPublicationName(id)
+			io := livetransfer.Object{Side: livetransfer.SideSource, Kind: livetransfer.KindPublication, Name: ipub, Group: -1, State: livetransfer.ObjPlanned}
+			if err := j.Plan(ctx, io); err != nil {
+				return err
+			}
+			ok, err := s.pubExists(ctx, conn, ipub)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				st, err := livetransfer.CreateInsertOnlyPublication(id, nokey, false)
+				if err != nil {
+					return err
+				}
+				if _, err := conn.Exec(ctx, st.SQL).ReadAll(); err != nil {
+					return err
+				}
+			}
+			if err := j.Mark(ctx, io, livetransfer.ObjCreated); err != nil {
 				return err
 			}
 		}
@@ -370,7 +406,7 @@ func (s liveInSteps) Indexes(ctx context.Context, id int64) error {
 		return err
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
-	_, err = s.o.IncomingRunStatements(ctx, conn, "indexes", strings.Join(r.Progress.Structure.Indexes, ";\n")+";\n", nil, true)
+	_, err = s.o.IncomingRunStatements(ctx, conn, priv, "indexes", strings.Join(r.Progress.Structure.Indexes, ";\n")+";\n", nil, true)
 	return err
 }
 
@@ -449,7 +485,9 @@ func (s liveInSteps) teardownSource(ctx context.Context, r liveInRecord, id int6
 	}
 	so, haveSlot := has(livetransfer.KindSlot, slot)
 	po, havePub := has(livetransfer.KindPublication, pub)
-	if haveSlot || havePub {
+	ipub, _ := livetransfer.InsertOnlyPublicationName(id)
+	io, haveIns := has(livetransfer.KindPublication, ipub)
+	if haveSlot || havePub || haveIns {
 		conn, err := s.src.openReplication(ctx, r.ConnectionID, r.Options.SourceDatabase)
 		if err != nil {
 			return err
@@ -480,6 +518,14 @@ func (s liveInSteps) teardownSource(ctx context.Context, r liveInRecord, id int6
 				return err
 			}
 			if err := j.Mark(ctx, po, livetransfer.ObjDropped); err != nil {
+				return err
+			}
+		}
+		if haveIns {
+			if _, err := conn.Exec(ctx, livetransfer.DropPublicationNamed(ipub).SQL).ReadAll(); err != nil {
+				return err
+			}
+			if err := j.Mark(ctx, io, livetransfer.ObjDropped); err != nil {
 				return err
 			}
 		}

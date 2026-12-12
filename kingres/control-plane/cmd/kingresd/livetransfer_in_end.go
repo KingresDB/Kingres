@@ -164,7 +164,7 @@ func (s liveInSteps) CutKeys(ctx context.Context, id int64, in livetransfer.Task
 	for _, f := range fks {
 		all = append(all, f.sql)
 	}
-	if _, err := s.o.IncomingRunStatements(ctx, conn, "foreign keys", strings.Join(all, ";\n")+";\n", nil, true); err != nil {
+	if _, err := s.o.IncomingRunStatements(ctx, conn, priv, "foreign keys", strings.Join(all, ";\n")+";\n", nil, true); err != nil {
 		return err
 	}
 	var left []string

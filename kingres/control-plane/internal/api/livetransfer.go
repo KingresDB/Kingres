@@ -299,8 +299,8 @@ type LiveTransferIncomingReport struct {
 
 // LiveTransferIncomingCutover is the body of cutoverIncomingTransfer.
 type LiveTransferIncomingCutover struct {
-	Confirm                  string `json:"confirm"`
-	Verification             string `json:"verification,omitempty"`
-	AcknowledgeLedgerRestart bool   `json:"acknowledgeLedgerRestart,omitempty"`
+	Confirm                  string   `json:"confirm"`
+	Verification             string   `json:"verification,omitempty"`
+	AcknowledgeLedgerRestart bool     `json:"acknowledgeLedgerRestart,omitempty"`
 	Acknowledge              []string `json:"acknowledge,omitempty"`
 }

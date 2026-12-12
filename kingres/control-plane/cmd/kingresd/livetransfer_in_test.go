@@ -5,6 +5,7 @@ package main
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/applier"
@@ -39,5 +40,30 @@ func TestInCodesNeverCarryText(t *testing.T) {
 func TestSplitQualifiedName(t *testing.T) {
 	if s, n := splitQualifiedName("public.a.b"); s != "public" || n != "a.b" {
 		t.Error(s, n)
+	}
+}
+
+func TestPublicationNamesOfAnIncomingTransfer(t *testing.T) {
+	keyed := livetransfer.InTableReport{Schema: "public", Name: "a", HasKey: true}
+	keyless := livetransfer.InTableReport{Schema: "public", Name: "b"}
+	gone := livetransfer.InTableReport{Schema: "public", Name: "c", State: "excluded"}
+	cases := []struct {
+		name string
+		r    liveInRecord
+		want string
+	}{
+		{"own, keyed only", liveInRecord{ID: 7, Options: liveInOptions{Tables: []livetransfer.InTableReport{keyed, gone}}}, "kingres_xfer_7"},
+		{"own, both", liveInRecord{ID: 7, Options: liveInOptions{Tables: []livetransfer.InTableReport{keyed, keyless}}}, "kingres_xfer_7,kingres_xfer_7_i"},
+		{"own, keyless only: no publication that does not exist", liveInRecord{ID: 7, Options: liveInOptions{Tables: []livetransfer.InTableReport{keyless}}}, "kingres_xfer_7_i"},
+		{"the administrator's publication is the one that is read (review H3)", liveInRecord{ID: 7, Options: liveInOptions{SourcePublication: "mypub", Tables: []livetransfer.InTableReport{keyed, keyless}}}, "mypub"},
+	}
+	for _, c := range cases {
+		if got := strings.Join(c.r.publicationNames(), ","); got != c.want {
+			t.Errorf("%s: %s, want %s", c.name, got, c.want)
+		}
+		cmd, err := livetransfer.StartReplicationCommand(c.r.ID, 0x10, c.r.publicationNames()...)
+		if err != nil || !strings.Contains(cmd, "publication_names '"+c.want+"'") {
+			t.Errorf("%s: %s %v", c.name, cmd, err)
+		}
 	}
 }

@@ -173,7 +173,7 @@ var encodingRE = regexp.MustCompile(`^[A-Za-z0-9_]{1,32}$`)
 // success would be the start of a database that this task did not make). The database is owned by the service role, and PUBLIC loses CONNECT at once: nobody
 // but the service role can connect until the step that needs the importing role gives it access.
 func (o *Ops) createPrivateLocal(ctx context.Context, op importCreateOp) error {
-	if !importdb.HasPrefix(op.Name) || !dbNameRE.MatchString(op.Name) || protectedDB[op.Name] {
+	if !importOrTransferName(op.Name) || !dbNameRE.MatchString(op.Name) || protectedDB[op.Name] {
 		return errors.New("this database name cannot be created")
 	}
 	if !encodingRE.MatchString(op.Encoding) || (op.LcCollate != "" && !localeRE.MatchString(op.LcCollate)) || (op.LcCtype != "" && !localeRE.MatchString(op.LcCtype)) {
@@ -212,7 +212,7 @@ func (o *Ops) createPrivateLocal(ctx context.Context, op importCreateOp) error {
 // setupPrivateLocal installs, in the private database of this server, the schemas and the extensions of the closed list (never kingres_shard: it is installed
 // by the step that registers the nodes), as the service role, and gives the importing role USAGE on their schemas.
 func (o *Ops) setupPrivateLocal(ctx context.Context, op importCreateOp) error {
-	if !importdb.HasPrefix(op.Name) || !dbNameRE.MatchString(op.Name) {
+	if !importOrTransferName(op.Name) || !dbNameRE.MatchString(op.Name) {
 		return errors.New("this database cannot be set up")
 	}
 	if len(op.Extensions) == 0 && len(op.Schemas) == 0 {

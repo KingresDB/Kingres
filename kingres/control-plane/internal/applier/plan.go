@@ -39,7 +39,7 @@ func (p Path) String() string {
 
 // TargetFacts is what the applier knows of the target table, read once from the catalog of the target (by the preflight and again at the start of the stream).
 type TargetFacts struct {
-	// ReferencedByForeignKey: another table has a foreign key to this table (any action: a delete of the parent cascades, nulls, or is refused).
+	// ReferencedByForeignKey: a foreign key points at this table or starts from it (the keys exist on the target only after a cutover that failed and let the stream start again: a child written by net effect after its parent was deleted would break the key; review H4) (any action: a delete of the parent cascades, nulls, or is refused).
 	ReferencedByForeignKey bool
 	// HasUserTriggers: a trigger that is neither an internal one (a foreign key's) nor the mirror guard (IsGuardTrigger) is on the table.
 	HasUserTriggers bool
