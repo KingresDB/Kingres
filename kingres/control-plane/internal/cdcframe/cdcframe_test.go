@@ -129,6 +129,10 @@ func decodeCorpus(t *testing.T, path string) corpusStats {
 			if v.Nonce == "" || v.ReadPosition == "" {
 				t.Fatalf("%s:%d: level answer %+v", path, line, v)
 			}
+		case *LevelUnprovable: // only Db2 answers a level frame so (P25-17)
+			if kind != string(cce.KindDB2) || v.Nonce == "" || v.Reason == "" {
+				t.Fatalf("%s:%d: level unprovable %+v for %s", path, line, v, kind)
+			}
 		case *Unknown:
 			t.Fatalf("%s:%d: frame type %q is not known to the decoder", path, line, v.Type)
 		default:
