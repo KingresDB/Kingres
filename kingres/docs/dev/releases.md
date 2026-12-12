@@ -138,6 +138,10 @@ Decided by the project owner on 2026-12-02 ([ADR 0060](../adr/0060-a-vanished-se
 - Checked on `kingres-19` after the merge: the tree builds with assertions enabled and without a compiler warning, the core regression suite passes, and the in-tree suites of the extensions pass (319 passed, 0 failed, 2 skipped: the test that needs an installation of the other major, and the columnar upgrade test that needs an older installation). The integration suite of the control plane runs against 19.0 installations from then on.
 - `kingres-19` is no longer a pre-release branch. The first release, 0.1.0, was tagged from the two branches on 2026-11-28 (`kingres-0.1.0-pg18`, `kingres-0.1.0-pg19`).
 
+## The release 0.4.1 (not released yet)
+
+0.4.1 is the first patch release of the 0.4 line. It changes no migration and no extension version script: REST contract 0.54.0 (descriptions, plus the failover readiness of every group in the replication topology that 0.4.0 documented but did not send), migrations 0050 to 0059, `kingres_shard` 0.12, `kingres_timepart` 0.5, as in 0.4.0. The CHANGELOG has the text; the date and the tags are set in the commit that is tagged.
+
 ## The release 0.4.0 (2026-12-12)
 
 0.4.0 is the fourth minor release (2026-12-12). It is made for both majors by the release script, with the tags `kingres-0.4.0-pg18` and `kingres-0.4.0-pg19` (they name the commits), and the images `kingres/kingres:0.4.0-pg18` and `-pg19` go to Docker Hub and to GitHub Packages. The operator image `kingres/operator:0.4.0` and the two Helm charts go the same way.

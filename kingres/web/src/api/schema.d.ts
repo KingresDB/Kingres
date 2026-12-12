@@ -9005,7 +9005,13 @@ export interface components {
             kind: string;
             message: string;
         };
-        /** @description Added in 0.10.0. Whether a failover of the group would be possible now, computed by the leader from its last standby check and the liveness view without a network call per request; never `possible` while a failover runs. */
+        /**
+         * @description Added in 0.10.0. Whether a failover of the group would be possible now, computed by the leader from its own records without a call to another server (0.54.0 text: the answer is the choice and the data loss verdict of the planner of `failoverServer`, taken on the lag of the last standby check, and the refusals of its preflight that need no call to a server).
+         *
+         *     `candidateServerId` and `dataLossVerdict` are those of the dry run: the candidate order is the one of the planner (the position, then a synchronous standby, a `potential` one before an `async` one, the preferred server, the ring distance, the standby id), a check older than 30 seconds, a group that did not stream a synchronous standby at its last check and an unreadable standby (not running, or its lag not known) give `possible` or `unknown`, and a database that commits asynchronously gives `asyncOnly`. A `possible` of `true` says that none of the refusals that are checked applies and that a standby would be promoted; unless `dataLossVerdict` is `none` the request needs `allowDataLoss`. `blockers` carry the codes of the request: `failover_in_progress`, `rebalance_in_progress`, `quorum_unavailable`, `cluster_inconsistent` (a standby that is not in the catalog, or a dead primary that the leader has no proof of a standby for), `no_replica_available` and `standby_unreadable`.
+         *
+         *     Not checked, because each needs a call to a server: that every server reports the same lease settings and a version that reports them (`lease_settings_differ`, `version_mismatch`), that a watchdog runs next to the primary, the synchronous names that the primary lists, the registration of a standby in every database, and the real positions of the standbys. The dry run of `failoverServer` makes all of them and is the answer that counts. The field is left out when the state it needs cannot be read.
+         */
         FailoverReadiness: {
             possible: boolean;
             candidateServerId: string | null;

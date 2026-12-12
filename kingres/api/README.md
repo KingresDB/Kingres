@@ -466,6 +466,8 @@ None.
 
 - The descriptions of `getAtomicVisibility`, `setAtomicVisibility`, `killAtomicVisibility`, `unkillAtomicVisibility`, the tag `Atomic visibility`, the problem codes `av_*`, the schemas of atomic visibility and the text of the audit events say "released in 0.4.0" instead of "not released". The schemas that carried the working number 0.36.0 say 0.51.0, the revision in which they entered the contract. This is the "released in 0.4.0" of the phase 8 text of the 0.51.0 entry below; nothing of the contract of 0.4.0 changes.
 
+- The description of `FailoverReadiness` (`ShardGroup.failover`, in the contract since 0.10.0) says what the server computes now: the choice and the data loss verdict of the planner of `failoverServer` on the lag of the last standby check, and the refusals of its preflight that need no call to a server (`failover_in_progress`, `rebalance_in_progress`, `quorum_unavailable`, `cluster_inconsistent`, `no_replica_available`, `standby_unreadable`). It lists the checks that are not made (lease settings, version, watchdog, the synchronous names of the primary, the registration in every database, the real positions) and says that the dry run is the answer that counts. The 0.4.0 server did not send the field at all; no member, enum value or code changes.
+
 ### 0.53.0
 
 Revision for issue 66 (the open alert counts of the cluster overview; released in 0.4.0). The number was taken at its merge into the 0.4.0 line, on top of 0.52.0 of phase 24.
