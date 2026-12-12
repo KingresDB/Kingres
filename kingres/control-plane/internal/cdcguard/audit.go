@@ -227,6 +227,9 @@ func Audit(exp Expected, obs Obs) []Finding {
 				add(name, FTriggerWrongShape, fmt.Sprintf("%s has type %d", tr.Name, tr.Type))
 			}
 		}
+		if t.Table.Reference {
+			continue // no trigger can exist on a reference table (P25-16): the grants above are what the audit has
+		}
 		if !rowOK {
 			add(name, FTriggerMissing, TriggerName)
 		}

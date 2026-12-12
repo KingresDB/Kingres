@@ -32,7 +32,7 @@ func TestSetupAndTableSteps(t *testing.T) {
 	if strings.Contains(strings.ToUpper(all), "SECURITY DEFINER") || strings.Contains(strings.ToUpper(all), "SUPERUSER ") && !strings.Contains(all, "NOSUPERUSER") {
 		t.Error("the roles must not be superusers and the function not security definer")
 	}
-	steps, err := TableSteps(spec(), Table{"public", "orders"}, KindDistributed)
+	steps, err := TableSteps(spec(), Table{Schema: "public", Name: "orders"}, KindDistributed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,16 +62,26 @@ func TestSetupAndTableSteps(t *testing.T) {
 			t.Errorf("a trigger of a distributed table is made on every node: %s", st.Scope)
 		}
 	}
-	ref, _ := TableSteps(spec(), Table{"public", "refs"}, KindReference)
+	// decision P25-16: a reference table has no trigger (the router refuses it), only the privileges
+	ref, _ := TableSteps(spec(), Table{Schema: "public", Name: "refs"}, KindReference)
+	if len(ref) == 0 {
+		t.Fatal("a reference table has the privilege steps")
+	}
 	for _, st := range ref {
-		if st.Kind == "trigger" && st.Scope != ScopeEachNode {
-			t.Errorf("a trigger of a reference table is made on every node: %s", st.Scope)
+		if st.Kind == "trigger" {
+			t.Errorf("a reference table has a trigger step: %s", st.Name)
+		}
+	}
+	rel, _ := ReleaseSteps(spec(), Table{Schema: "public", Name: "refs"}, KindReference, "bob")
+	for _, st := range rel {
+		if st.Kind == "trigger" {
+			t.Errorf("the release of a reference table has a trigger step")
 		}
 	}
 }
 
 func TestStepsRefuseBadNames(t *testing.T) {
-	if _, err := TableSteps(spec(), Table{"public", "x\x00y"}, KindLocal); err == nil {
+	if _, err := TableSteps(spec(), Table{Schema: "public", Name: "x\x00y"}, KindLocal); err == nil {
 		t.Error("NUL in a table name")
 	}
 	bad := spec()
@@ -85,11 +95,11 @@ func TestStepsRefuseBadNames(t *testing.T) {
 		t.Error("mirror id 0")
 	}
 	// a hostile name is quoted, never spliced
-	steps, err := TableSteps(spec(), Table{`p"; DROP TABLE x; --`, "t"}, KindLocal)
+	steps, err := TableSteps(spec(), Table{Schema: `p"; DROP TABLE x; --`, Name: "t"}, KindLocal)
 	if err == nil && strings.Contains(Statements(steps), `p"; DROP`) {
 		t.Error("a name broke out of its quotes")
 	}
-	rel, err := ReleaseSteps(spec(), Table{"public", "orders"}, KindDistributed, "app")
+	rel, err := ReleaseSteps(spec(), Table{Schema: "public", Name: "orders"}, KindDistributed, "app")
 	if err != nil || !strings.Contains(Statements(rel), `ALTER TABLE "public"."orders" OWNER TO "app"`) {
 		t.Errorf("release: %v", err)
 	}
@@ -102,7 +112,7 @@ func TestStepsRefuseBadNames(t *testing.T) {
 	if !strings.Contains(Statements(dr), `DROP ROLE IF EXISTS "kingres_mirror_apply_7"`) {
 		t.Error("drop roles")
 	}
-	if own, _ := OwnerSQL(spec(), Table{"public", "orders"}); own != `ALTER TABLE "public"."orders" OWNER TO "kingres_mirror_7"` {
+	if own, _ := OwnerSQL(spec(), Table{Schema: "public", Name: "orders"}); own != `ALTER TABLE "public"."orders" OWNER TO "kingres_mirror_7"` {
 		t.Errorf("owner: %s", own)
 	}
 	if len(GuardFunctionDigest()) != 64 {
@@ -115,7 +125,7 @@ func cleanObs() Obs {
 		Node: "n1", FuncExists: true, FuncOwner: "kingresd", FuncBodyDigest: GuardFunctionDigest(), FuncConfig: "{search_path=pg_catalog,pg_temp}",
 		OwnerRoleExists: true, ApplyRoleExists: true, ApplyCanLogin: true, ApplyRoleMembers: []string{"kingresd"},
 		Tables: []TableObs{{
-			Table: Table{"public", "orders"}, Exists: true, OID: 100, Owner: "kingres_mirror_7",
+			Table: Table{Schema: "public", Name: "orders"}, Exists: true, OID: 100, Owner: "kingres_mirror_7",
 			ACL: []ACLEntry{{"kingres_mirror_apply_7", "SELECT"}, {"kingres_mirror_apply_7", "INSERT"}, {"kingres_mirror_apply_7", "UPDATE"},
 				{"kingres_mirror_apply_7", "DELETE"}, {"kingres_mirror_apply_7", "TRUNCATE"}, {"reader", "SELECT"}},
 			Triggers: []TriggerObs{
@@ -189,5 +199,27 @@ func TestAudit(t *testing.T) {
 	a, b := Audit(exp, o), Audit(exp, o)
 	if len(a) != len(b) || a[0] != b[0] {
 		t.Error("unstable order")
+	}
+}
+
+// Decision P25-16: on a reference table no trigger is expected, and a write-capable grant is still found (the keeper turns it into an alert).
+func TestAuditReferenceTable(t *testing.T) {
+	exp := Expected{MirrorID: 7, ServiceRole: "kingresd", TableOIDs: map[string]int64{"public.orders": 100}}
+	o := cleanObs()
+	o.Tables = append([]TableObs(nil), o.Tables...)
+	o.Tables[0].Table.Reference = true
+	o.Tables[0].ACL = append([]ACLEntry(nil), o.Tables[0].ACL...)
+	o.Tables[0].Triggers = nil
+	if f := Audit(exp, o); len(f) != 0 {
+		t.Fatalf("a reference table without a trigger raised findings: %v", f)
+	}
+	o.Tables[0].ACL = append(o.Tables[0].ACL, ACLEntry{"bob", "INSERT"})
+	o.WriteAllDataMember = []string{"wad"}
+	got := map[string]bool{}
+	for _, f := range Audit(exp, o) {
+		got[f.Code] = true
+	}
+	if !got[FOtherCanWrite] || !got[FWriteAllDataMember] || got[FTriggerMissing] {
+		t.Errorf("findings %v", got)
 	}
 }

@@ -34,6 +34,9 @@ func ApplyRole(id int64) string { return fmt.Sprintf("kingres_mirror_apply_%d", 
 type Table struct {
 	Schema string
 	Name   string
+	// Reference marks a reference table: the router cannot carry a trigger on it (trial X11), so only the privileges bind there (decision P25-16, option (b)): the steps have no
+	// trigger and the audit expects none, and a write-capable grant or membership of pg_write_all_data is the finding that the keeper turns into an alert.
+	Reference bool
 }
 
 // Spec is what the statements are made from.
@@ -168,6 +171,9 @@ func TableSteps(s Spec, t Table, kind TableKind) ([]Step, error) {
 		nameLit, _ := sqlx.QuoteLiteral(trigName)
 		return "DO $kg$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger WHERE tgrelid = " + qLit + "::regclass AND tgname = " + nameLit + " AND NOT tgisinternal) THEN " + create + "; END IF; END $kg$"
 	}
+	if kind == KindReference || t.Reference {
+		return steps, nil
+	}
 	// a statement trigger is its own object: PostgreSQL allows one name per table, so the truncate trigger has a name of its own
 	steps = append(steps,
 		mk("trigger", name+" row", createIfMissing(TriggerName, "CREATE TRIGGER "+trg.String()+" BEFORE INSERT OR UPDATE OR DELETE ON "+q.String()+" FOR EACH ROW EXECUTE FUNCTION "+sch.String()+".guard("+applyLit+")"), scope),
@@ -202,6 +208,12 @@ func ReleaseSteps(s Spec, t Table, kind TableKind, newOwner string) ([]Step, err
 		trigScope = ScopeEachNode // the router refuses DROP TRIGGER on a distributed table and every trigger on a reference table
 	}
 	name := t.Schema + "." + t.Name
+	if kind == KindReference || t.Reference {
+		return []Step{
+			mk("table_privileges", name, "REVOKE ALL ON "+q.String()+" FROM "+apply.String()),
+			mk("owner", name, "ALTER TABLE "+q.String()+" OWNER TO "+no.String()),
+		}, nil
+	}
 	return []Step{
 		mk("trigger", name+" row", "DROP TRIGGER IF EXISTS "+sqlx.MustIdent(TriggerName).String()+" ON "+q.String(), trigScope),
 		mk("trigger", name+" truncate", "DROP TRIGGER IF EXISTS "+sqlx.MustIdent(TriggerName+"_truncate").String()+" ON "+q.String(), trigScope),

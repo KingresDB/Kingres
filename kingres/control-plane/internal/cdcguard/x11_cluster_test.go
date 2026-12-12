@@ -143,7 +143,7 @@ func TestGuardOnDistributedTables(t *testing.T) {
 
 	// the guard on both tables: owner, privileges, triggers (made on the first server; the others are looked at)
 	kinds := map[string]cdcguard.TableKind{"orders": cdcguard.KindDistributed, "refs": cdcguard.KindReference}
-	for _, tb := range []cdcguard.Table{{Schema: "public", Name: "orders"}, {Schema: "public", Name: "refs"}} {
+	for _, tb := range []cdcguard.Table{{Schema: "public", Name: "orders"}, {Schema: "public", Name: "refs", Reference: true}} {
 		own, _ := cdcguard.OwnerSQL(spec, tb)
 		steps, _ := cdcguard.TableSteps(spec, tb, kinds[tb.Name])
 		run(t, svc[0], own)
@@ -159,7 +159,7 @@ func TestGuardOnDistributedTables(t *testing.T) {
 			}
 		}
 	}
-	tables := []cdcguard.Table{{Schema: "public", Name: "orders"}, {Schema: "public", Name: "refs"}}
+	tables := []cdcguard.Table{{Schema: "public", Name: "orders"}, {Schema: "public", Name: "refs", Reference: true}}
 	exp := cdcguard.Expected{MirrorID: 7, ServiceRole: "kingresd"}
 	// what the guard looks like on every server after it was made as the steps say: the owner and the privileges made through the router on the map group primary reach every
 	// server, the triggers were made on every server by themselves; only the reference table has no triggers (finding X11, see the notes)
@@ -186,6 +186,35 @@ func TestGuardOnDistributedTables(t *testing.T) {
 			if n := count(t, s, `SELECT count(*) FROM public.refs`); n != 20 {
 				t.Errorf("server %d sees %d rows of refs, want 20", i, n)
 			}
+		}
+	})
+
+	t.Run("the applier's net-effect form (update as DELETE ANY plus INSERT unnest in one transaction) passes the guard", func(t *testing.T) {
+		a := c.Nodes[0].ServicePG("gd")
+		run(t, a, `SET ROLE kingres_mirror_apply_7`)
+		tx, err := a.Begin(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(context.Background(), `DELETE FROM public.orders WHERE id = ANY($1)`, []int64{10, 11, 12}); err != nil {
+			t.Fatalf("applier DELETE ANY: %v", err)
+		}
+		if _, err := tx.Exec(context.Background(), `INSERT INTO public.orders SELECT * FROM unnest($1::int[], $2::text[])`, []int32{10, 11, 12}, []string{"moved", "moved", "moved"}); err != nil {
+			t.Fatalf("applier INSERT unnest: %v", err)
+		}
+		if err := tx.Commit(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		for i, s := range svc {
+			if n := count(t, s, `SELECT count(*) FROM public.orders WHERE v = 'moved'`); n != 3 {
+				t.Errorf("server %d sees %d moved rows, want 3", i, n)
+			}
+		}
+		// the same statements as another role are refused
+		b := c.Nodes[0].ServicePG("gd")
+		run(t, b, `SET ROLE boss`)
+		if _, err := b.Exec(context.Background(), `DELETE FROM public.orders WHERE id = ANY($1)`, []int64{10}); err == nil {
+			t.Errorf("a role other than the applier deleted through the router")
 		}
 	})
 
