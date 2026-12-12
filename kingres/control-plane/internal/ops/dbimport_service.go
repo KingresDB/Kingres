@@ -603,7 +603,7 @@ func (o *Ops) countRows(ctx context.Context, conn *pgx.Conn, a *archiveFile) str
 
 // importSequencesLocal raises the sequences to the values: setval(seq, greatest(value, the state here)). A sequence that this server does not have is skipped.
 func (o *Ops) importSequencesLocal(ctx context.Context, op importSeqOp) error {
-	if !strings.HasPrefix(op.Name, privatePrefix) || !dbNameRE.MatchString(op.Name) {
+	if !importdb.HasPrefix(op.Name) || !dbNameRE.MatchString(op.Name) {
 		return errors.New("this database cannot be changed")
 	}
 	c, err := o.Service.ServiceConn(ctx, op.Name)
