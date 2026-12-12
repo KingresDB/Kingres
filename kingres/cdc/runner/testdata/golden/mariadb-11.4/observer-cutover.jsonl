@@ -2,6 +2,6 @@
 {"t":"ready","kind":"mariadb","sourceVersion":"11.4.14-MariaDB-ubu2404-log","sourceId":"server_id:2","capabilities":["txnMetadata","snapshotInitial","snapshotIncremental","beforeImage","levelAnswer"]}
 {"t":"catalog","id":1,"foreignKeys":[{"name":"fk_c","table":"src.child","columns":["pid"],"refTable":"src.parent","refColumns":["id"],"onDelete":"CASCADE","onUpdate":"RESTRICT","enforced":true}],"sequences":[{"name":"src.parent.id","table":"src.parent","column":"id","kind":"autoIncrement","lastValue":null,"nextValue":"5","increment":1,"cycle":false,"columnType":"int(11)"},{"name":"src.child.id","table":"src.child","column":"id","kind":"autoIncrement","lastValue":null,"nextValue":"5","increment":1,"cycle":false,"columnType":"bigint(20)"}],"sizes":{"src.parent":32768,"src.child":32768},"notCarried":["src.parent: index ux","src.child: constraint ck_p","src.child: index ix_pid"]}
 {"t":"writers","id":1,"sessions":[]}
-{"t":"count","id":1,"table":"src.child","rows":4,"isolation":"repeatable read, consistent snapshot"}
+{"t":"count","id":1,"table":"src.child","rows":4,"isolation":"repeatable read, consistent snapshot","oneSnapshot":true}
 {"t":"rows","id":1,"table":"src.child","rows":[["1","1"],["2","2"],["3","2"],["4","3"]],"last":true}
 {"t":"observed","id":1}

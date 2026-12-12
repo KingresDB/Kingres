@@ -2,6 +2,6 @@
 {"t":"ready","kind":"oracle","sourceVersion":"23.26.4.0.0","sourceId":"95182949:FREEPDB1","capabilities":["txnMetadata","snapshotInitial","snapshotIncremental","beforeImage","levelAnswer"]}
 {"t":"catalog","id":1,"foreignKeys":[{"name":"FK_C","table":"APP.CHILD","columns":["PID"],"refTable":"APP.PARENT","refColumns":["ID"],"onDelete":"CASCADE","onUpdate":"NO ACTION","enforced":true}],"sequences":[{"name":"APP.ISEQ$$_73736","table":"APP.PARENT","column":"ID","kind":"identity","lastValue":null,"nextValue":"50","increment":2,"cycle":false,"columnType":"NUMBER"},{"name":"APP.SQ1","table":"APP.CHILD","column":"ID","kind":"sequence","lastValue":null,"nextValue":"200","increment":5,"cycle":false,"columnType":"NUMBER"}],"sizes":{"APP.PARENT":65536,"APP.CHILD":65536},"notCarried":["APP.PARENT: index UX","APP.CHILD: index IX_PID","APP.CHILD: constraint CK_P","APP.CHILD: trigger TR_C"]}
 {"t":"writers","id":1,"sessions":["APP (sqlplus@dde191581732 (TNS V1-V3), session 176, 3 undo records)"]}
-{"t":"count","id":1,"table":"APP.CHILD","rows":2,"isolation":"read only, read consistent"}
+{"t":"count","id":1,"table":"APP.CHILD","rows":2,"isolation":"read only, read consistent","oneSnapshot":true}
 {"t":"rows","id":1,"table":"APP.CHILD","rows":[["105","10"],["100","10"]],"last":true}
 {"t":"observed","id":1}

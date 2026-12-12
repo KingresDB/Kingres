@@ -32,6 +32,8 @@ final class CutoverReads {
 
     private final Frames fr;
     private final String kind;
+    /** Whether the read transaction of the verification sees one snapshot for the count and the rows (set by begin). */
+    private boolean oneSnapshot;
 
     CutoverReads(Frames fr, String kind) {
         this.fr = fr;
@@ -360,6 +362,7 @@ final class CutoverReads {
             cnt.put("table", table);
             cnt.put("rows", rows);
             cnt.put("isolation", isolation);
+            cnt.put("oneSnapshot", oneSnapshot); // M10: false = the count and the rows are separate statements and a commit between them shows as a difference
             fr.write(cnt);
             if (!"counts".equals(level)) {
                 StringBuilder sel = new StringBuilder("SELECT ");
@@ -396,6 +399,7 @@ final class CutoverReads {
                 case "mariadb":
                     s.execute("SET SESSION time_zone = '+00:00'"); // a TIMESTAMP is read as UTC
                     s.execute("START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY");
+                    oneSnapshot = true;
                     return "repeatable read, consistent snapshot";
                 case "sqlserver": {
                     boolean snap = false;
@@ -405,6 +409,7 @@ final class CutoverReads {
                     c.rollback(); // the query above started a transaction, and snapshot isolation must be set before the first statement of one
                     if (snap) {
                         s.execute("SET TRANSACTION ISOLATION LEVEL SNAPSHOT");
+                        oneSnapshot = true;
                         return "snapshot";
                     }
                     s.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
@@ -413,6 +418,7 @@ final class CutoverReads {
                 }
                 case "oracle":
                     s.execute("SET TRANSACTION READ ONLY");
+                    oneSnapshot = true; // a read only transaction sees the database as of its start, for every statement
                     return "read only, read consistent";
                 case "db2":
                     s.execute("SET CURRENT LOCK TIMEOUT 10");
@@ -423,6 +429,47 @@ final class CutoverReads {
         }
     }
 
+    /** One row (or one column value) is above what a frame can carry (M4). The applier gets the code row_too_large with the table and the column. */
+    static final class RowTooLarge extends RuntimeException {
+        RowTooLarge(String message) {
+            super(message);
+        }
+    }
+
+    /** The bytes a text takes in a JSON frame at most: UTF-8, a control character as a six byte escape, a quote or a backslash as two. */
+    static int jsonBytes(String s) {
+        int n = 2;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < 0x20) {
+                n += 6;
+            } else if (c == '"' || c == '\\') {
+                n += 2;
+            } else if (c < 0x80) {
+                n += 1;
+            } else if (c < 0x800) {
+                n += 2;
+            } else {
+                n += 3; // a surrogate pair is two chars of three bytes here: four bytes in UTF-8, so this over-counts by two, never under
+            }
+        }
+        return n;
+    }
+
+    /** The point in time (System.nanoTime) before which the next frame may not be sent so that total bytes since started stay under maxMBps (M8: no overflow of a long, for any table size a long can count in bytes). */
+    static long throttleDue(long startedNanos, long totalBytes, long maxMBps) {
+        // 1 MB/s is one byte per 1000 ns: the quotient is taken first so that no product can overflow, and a time that no long can hold saturates
+        long q = totalBytes / maxMBps;
+        long nanos = q > Long.MAX_VALUE / 1000 ? Long.MAX_VALUE : q * 1000 + totalBytes % maxMBps * 1000 / maxMBps;
+        return nanos > Long.MAX_VALUE - startedNanos ? Long.MAX_VALUE : startedNanos + nanos;
+    }
+
+    /** A frame of rows holds at most this many bytes of values (a quarter of the frame bound, see BYTES_PER_FRAME) and never more than the bound allows with its own fields. */
+    private static long rowCap() {
+        int max = Integer.getInteger("kingres.cdc.frameMaxBytes", 8 << 20);
+        return max - Math.min(64 * 1024, max / 8);
+    }
+
     private void sendRows(ResultSet rs, long id, String table, long maxMBps) throws SQLException, IOException {
         ResultSetMetaData md = rs.getMetaData();
         int n = md.getColumnCount();
@@ -430,12 +477,41 @@ final class CutoverReads {
         for (int i = 0; i < n; i++) {
             types[i] = new CutoverCanon.Col(md, i + 1);
         }
+        long cap = rowCap();
         ObjectNode frame = null;
         ArrayNode batch = null;
         int bytes = 0;
         long started = System.nanoTime();
         long total = 0;
         while (rs.next()) {
+            String[] vals = new String[n];
+            long rowBytes = 0;
+            for (int i = 0; i < n; i++) {
+                try {
+                    vals[i] = CutoverCanon.canon(kind, rs, i + 1, types[i]);
+                } catch (Convert.Unrepresentable e) {
+                    throw new SQLException("column " + md.getColumnName(i + 1) + " of " + table + ": " + e.getMessage());
+                }
+                rowBytes += vals[i] == null ? 5 : jsonBytes(vals[i]) + 1;
+            }
+            if (rowBytes + 64 > cap) { // a row that no frame can carry: said by name, never an IOException of the writer
+                int worst = 0;
+                long worstBytes = -1;
+                for (int i = 0; i < n; i++) {
+                    long b = vals[i] == null ? 0 : jsonBytes(vals[i]);
+                    if (b > worstBytes) {
+                        worstBytes = b;
+                        worst = i;
+                    }
+                }
+                throw new RowTooLarge("a row of table " + table + " is " + rowBytes + " bytes in a frame, above the frame bound of " + Integer.getInteger("kingres.cdc.frameMaxBytes", 8 << 20)
+                    + " bytes (cdc.frameMaxBytes); the largest column is " + md.getColumnName(worst + 1) + " (" + worstBytes + " bytes): raise cdc.frameMaxBytes or leave the column out of the verification");
+            }
+            if (frame != null && bytes + rowBytes > cap) { // this row does not fit with the others: they go first
+                total += send(frame, false, bytes);
+                frame = null;
+                throttle(started, total, maxMBps);
+            }
             if (frame == null) {
                 frame = Frames.JSON.createObjectNode();
                 frame.put("t", "rows");
@@ -445,37 +521,18 @@ final class CutoverReads {
                 bytes = 0;
             }
             ArrayNode row = batch.addArray();
-            for (int i = 0; i < n; i++) {
-                String s;
-                try {
-                    s = CutoverCanon.canon(kind, rs, i + 1, types[i]);
-                } catch (Convert.Unrepresentable e) {
-                    throw new SQLException("column " + md.getColumnName(i + 1) + " of " + table + ": " + e.getMessage());
-                }
+            for (String s : vals) {
                 if (s == null) {
                     row.addNull();
                 } else {
                     row.add(s);
-                    bytes += s.length() + 4;
                 }
             }
+            bytes += rowBytes;
             if (batch.size() >= ROWS_PER_FRAME || bytes >= BYTES_PER_FRAME) {
-                frame.put("last", false);
-                fr.write(frame);
-                total += bytes;
+                total += send(frame, false, bytes);
                 frame = null;
-                if (maxMBps > 0) { // the throttle: the bytes sent so far may not run ahead of the allowed rate
-                    long due = started + total * 1_000_000_000L / (maxMBps * 1_000_000L);
-                    long wait = (due - System.nanoTime()) / 1_000_000L;
-                    if (wait > 0) {
-                        try {
-                            Thread.sleep(wait);
-                        } catch (InterruptedException e) {
-                            Thread.currentThread().interrupt();
-                            throw new IOException("interrupted");
-                        }
-                    }
-                }
+                throttle(started, total, maxMBps);
             }
         }
         if (frame == null) {
@@ -487,5 +544,26 @@ final class CutoverReads {
         }
         frame.put("last", true);
         fr.write(frame);
+    }
+
+    private long send(ObjectNode frame, boolean last, int bytes) throws IOException {
+        frame.put("last", last);
+        fr.write(frame);
+        return bytes;
+    }
+
+    private static void throttle(long started, long total, long maxMBps) throws IOException {
+        if (maxMBps <= 0) {
+            return;
+        }
+        long wait = (throttleDue(started, total, maxMBps) - System.nanoTime()) / 1_000_000L; // the bytes sent so far may not run ahead of the allowed rate
+        if (wait > 0) {
+            try {
+                Thread.sleep(wait);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("interrupted");
+            }
+        }
     }
 }
