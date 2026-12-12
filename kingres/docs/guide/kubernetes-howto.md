@@ -14,11 +14,11 @@ This is the step-by-step guide for people who run Kubernetes and have not used K
 | [4. Install on a real cluster](#4-install-on-a-real-cluster) | The operator path, the chart path, TLS, the CA key |
 | [5. Sign in and connect](#5-sign-in-and-connect) | Console, `kingres-cli`, applications |
 | [6. Day 2](#6-day-2) | Scaling, configuration, failover, node drain, backups, metrics, logs |
-| [7. Upgrade (manual in 0.3.x)](#7-upgrade-in-03x-it-is-manual) | The procedure, and 0.3.0 to 0.3.1 |
+| [7. Upgrade (manual into 0.4.0, by the operator after)](#7-upgrade-manual-into-040-by-the-operator-from-040) | The operator's upgrade, the manual procedure, and 0.3.0 to 0.3.1 |
 | [8. Remove a cluster, keep or lose the data](#8-remove-a-cluster-keep-or-lose-the-data) | Uninstall in both paths |
 | [9. When something is wrong](#9-when-something-is-wrong) | Symptoms, causes, commands |
 | [10. Field reference](#10-field-reference) | Every value of both charts and every field of the resource |
-| [11. Known limits of 0.3.x on Kubernetes](#11-known-limits-of-03x-on-kubernetes) | What it does not do yet |
+| [11. Known limits on Kubernetes](#11-known-limits-on-kubernetes) | What it does not do yet |
 
 ---
 
@@ -383,7 +383,7 @@ There are two different things, and both matter.
 
 ### 5.1 The console
 
-The console and the REST API are one origin on port 8091, HTTPS only. In 0.3.x you reach it with a port-forward, a Service of type `LoadBalancer`/`NodePort` (`services.console.type`), or the console Ingress.
+The console and the REST API are one origin on port 8091, HTTPS only. You reach it with a port-forward, a Service of type `LoadBalancer`/`NodePort` (`services.console.type`), or the console Ingress.
 
 ```sh
 kubectl -n db port-forward svc/kdb-console 8091:8091        # https://localhost:8091
@@ -514,7 +514,7 @@ For planned maintenance of a node: first switch over the groups the server leads
 
 ### 6.6 Backups (physical and logical, by hand)
 
-KingresDB makes no backups for you in 0.3.x: there is no schedule, no archive configuration and no point-in-time recovery set up by the product, and **managed backup is planned for 0.4.0**. What exists is in [operator-guide.md](operator-guide.md) section 7 and works on Kubernetes with the same tools:
+KingresDB 0.4.0 has a managed backup and restore (schedules, a WAL archive, point-in-time recovery; [operator-guide.md](operator-guide.md) section 7a); it is off until an administrator switches it on in the console or with `kingres-cli backup enable`, and it needs a repository (a directory or an S3-compatible bucket). A restore of a **cluster** is not available inside a container ([kubernetes.md](kubernetes.md)); the backup on pods was not run on Kubernetes for this release, so read [limitations.md](limitations.md) ("Backup and restore") before you rely on it. Releases before 0.4.0 have none of it. The manual ways below ([operator-guide.md](operator-guide.md) section 7) work on Kubernetes with the same tools:
 
 - **A snapshot of the volumes is not a backup of a cluster of several groups**, and a namespace is not a backup: deleting it deletes the claims.
 - **Physical:** `pg_basebackup -h SERVER-ADDRESS -U ROLE-WITH-REPLICATION -D DIR -X stream`, one per server's primary, with a replication rule on the network access page, and a coordinated restore point (`SELECT * FROM kingres.create_restore_point('name')` on the map group primary) so that a restore of every server gives a state with no half-committed transaction. Run it from a Job or pod of your own with the same image (`kingres/kingres:0.4.0-pg18`), reaching a server by its pod name `kdb-0.kingres-hl.db.svc`, 5432, with the network policy and the rule allowing it, writing to a volume that is **not** the server's data volume **[not run]**. The pod has a read-only root file system, so do not `kubectl exec` a basebackup onto `/tmp` (1 GiB, in memory limits) or the data volume.
@@ -533,9 +533,11 @@ Raise the counter: `kubectl -n db patch kingresclusters.db.kingresdb.com prod --
 
 ---
 
-## 7. Upgrade in 0.3.x: it is manual
+## 7. Upgrade: manual into 0.4.0, by the operator from 0.4.0
 
-**There is no console upgrade and no operator upgrade of a cluster of pods in 0.3.0.** The Upgrade page of the console (phase 19) does not offer a cluster of pods, and the operator reports the condition `UpgradeUnsupported` and changes nothing. The step from 0.3.x into 0.4.0 is this manual procedure (run on kind on PostgreSQL 18 and 19 on 2026-12-10), because the image run is a task of the running `kingresd` and a 0.3.x cluster has none. From 0.4.0 the operator upgrades a cluster by an image run: see "Upgrade by the operator" in [kubernetes.md](kubernetes.md). You replace the image and restart the pods yourself, one at a time, for the manual step. There is **no rollback**; the backup is the way back.
+**From 0.4.0 the operator upgrades a cluster of images** (release 0.4.0 to a later release, same PostgreSQL major): you change `spec.version` and `spec.image.digest`, approve the staged revision in `spec.update.approve`, and the operator starts an image run of `kingresd`, which keeps the order of the servers, the preflight and the extension updates. The steps, the approval fields, the image check (`spec.update.imageCheck: Pod`), the refusals and what to do when it stops are in "Upgrade by the operator" in [kubernetes.md](kubernetes.md). The rest of this section is the **manual procedure**, which is still the way into 0.4.0 and the way for a cluster that has no image run.
+
+**There is no console upgrade and no operator upgrade of a cluster of pods in 0.3.x.** The Upgrade page of the console (phase 19) does not offer a cluster of pods, and the operator reports the condition `UpgradeUnsupported` and changes nothing. The step from 0.3.x into 0.4.0 is this manual procedure (run on kind on PostgreSQL 18 and 19 on 2026-12-10), because the image run is a task of the running `kingresd` and a 0.3.x cluster has none. From 0.4.0 the operator upgrades a cluster by an image run: see "Upgrade by the operator" in [kubernetes.md](kubernetes.md). You replace the image and restart the pods yourself, one at a time, for the manual step. There is **no rollback**; the backup is the way back.
 
 ### 7.1 Before you start
 
@@ -636,7 +638,7 @@ First look: `kubectl -n db get pods,pvc,job`, then `kubectl -n db describe kingr
 | `Degraded`, a server `dead` | Pod down, node lost, or the instance cannot start | `kubectl get pods -o wide`; a pod `Terminating` on a lost node: taint the node `out-of-service` or delete it ([6.4](#64-failover-in-kubernetes)); `kubectl logs POD -c kingresd` |
 | `PdbOverrideNeeded` | The cluster has been unhealthy for 15 minutes and the budget went back to 1 | A drain is allowed again although a server is down; decide by hand or delete the budget |
 | `CaKeyNotEscrowed` | The escrow is on but not complete (no ready standby of the map group yet) | Wait for a standby; check `getCaEscrow`; with the escrow off, copy the key ([4.5](#45-the-ca-keys)) |
-| `UpgradeUnsupported` | You changed `spec.version`; the operator does not upgrade in 0.3.x | Use [section 7](#7-upgrade-in-03x-it-is-manual); it is a statement, not an error |
+| `UpgradeUnsupported` | You changed `spec.version`; the operator of 0.3.x does not upgrade, and a cluster that runs 0.3.x has no image run (the reason `NoImageRun`) | Use [section 7](#7-upgrade-manual-into-040-by-the-operator-from-040); it is a statement, not an error |
 | Pod `Running` but never `Ready` | `/readyz` answers 503: the server's own primary has failed over to another server, or it is still resuming (the startup probe waits up to 300 s) | `kubectl logs POD -c kingresd`; `kingres-cli server list`; wait, or see the failover state |
 | `CrashLoopBackOff`, `permission denied` on `/var/lib/kingres` | The storage class ignores `fsGroup` | Use a class that honours `fsGroup`, or an init step of your own that sets ownership to 10001 (not provided) |
 | Pod killed (`OOMKilled`) | The memory limit is too low for the worst case | Raise `resources.memory` (and restart the pods one by one); each OOM is a hard stop of every instance in the pod |
@@ -792,8 +794,8 @@ Chart `version` and `appVersion` equal the KingresDB version (0.4.0). `kubeVersi
 | `spec.networkPolicy.enabled` | bool | true | |
 | `spec.networkPolicy.clientSelectors`, `.consoleSelectors` | list of `{namespaceSelector, podSelector}` (max 32) | | Peers for 5432, for 8091 |
 | `spec.networkPolicy.operatorSelector` | `{namespaceSelector, podSelector}` | the operator's pods | |
-| `spec.update.imageCheck` | `Manual`, `Pod` | `Manual` | For the update run, which 0.3.x does not have |
-| `spec.update.approve.*` | | | `revision`, `imageDigest`, `backupConfirmed`, `acceptedOutages`, `acceptVisibilityGap`, `typedVersion`: for the update run, **unused in 0.3.x** |
+| `spec.update.imageCheck` | `Manual`, `Pod` | `Manual` | For the update run of 0.4.0: `Pod` makes one short-lived pod per node that hosts a server and checks the approved digest before the run starts (needs `imageCheck.enabled=true` on the operator chart) |
+| `spec.update.approve.*` | | | `revision`, `imageDigest`, `backupConfirmed`, `acceptedOutages`, `acceptVisibilityGap`, `typedVersion`: the approval of a staged revision for the update run of 0.4.0 (unused by the operator of 0.3.x); each revision is approved on its own |
 
 Status (read only): `phase` (`Forming`, `Ready`, `Degraded`, `Updating`, `Scaling`, `Blocked`), `clusterId`, `version`, `formation.phase`, `servers[]` (`name`, `serverId`, `pod`, `state`, `version`, `managerLeader`), `scale`, `update`, `orphanedVolumes`, `certificateExpiresAt`, `autoFailover.enabled`, `alerts.critical`/`warning`, `operatorPasswordRotation`, `conditions[]`. Condition types: `Available`, `Formed`, `Healthy`, `Progressing`, `RestartRequired`, `UpdatePending`, `Blocked`, `CaKeyNotEscrowed`, `PdbOverrideNeeded`, `CertificateExpiring`, `AutoFailoverOff`, `UpgradeUnsupported`, `DrainWaiting`, `ConsoleBlocked`, `CertificateBlocked`.
 
@@ -819,11 +821,11 @@ The Deployment runs `manager --leader-elect=true --leader-election-namespace=<re
 
 ---
 
-## 11. Known limits of 0.3.x on Kubernetes
+## 11. Known limits on Kubernetes
 
 - **The charts are not in a chart repository:** install them from the source tree of the tag, or from the OCI artifacts on GitHub Packages (from 0.3.1: `oci://ghcr.io/kingresdb/charts/kingres-cluster` and `.../kingres-operator`). (The operator image is on Docker Hub and GitHub Packages: `kingres/operator:0.3.0` and every release from 0.3.1.)
-- **Upgrades are manual.** The operator reports `UpgradeUnsupported`; the console upgrade does not offer a cluster of pods. There is no rollback.
-- **No managed backup** (0.4.0). A snapshot of the volumes is not a backup of a cluster of several groups.
+- **The step into 0.4.0 is manual.** The operator of 0.3.x reports `UpgradeUnsupported` and a cluster that runs 0.3.x has no image run; from 0.4.0 the operator upgrades by an image run, and the console upgrade still does not offer a cluster of pods. There is no rollback.
+- **A restore of a cluster is not available in a container.** Managed backup is in 0.4.0, but the restore of a cluster is not available in a container and the backup was not run on pods; a snapshot of the volumes is not a backup of a cluster of several groups.
 - **The chart alone does not drain on scale-down, and does not restart pods** after a template change; you do both by hand (the operator drains, and restarts nothing either).
 - **Not proved on a cluster:** storage classes other than the local provisioner, managed Kubernetes services, an ARM image (there is none), Pod Security with the chart on PostgreSQL 19. The node drain (6.5) ran on kind on 2026-12-06.
 - **One cluster per namespace**; a cluster cannot be renamed; the PostgreSQL major cannot change; `initial.*` and `replication` are applied once.

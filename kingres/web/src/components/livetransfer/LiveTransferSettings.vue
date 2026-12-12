@@ -201,7 +201,7 @@ function reset(): void {
       <FormField
         v-slot="slot"
         label="Tables copied at once"
-        hint="1 to 16. Tables that one incoming transfer copies in parallel."
+        hint="1 to 16. Tables that one transfer copies in parallel."
         :error="err('copyWorkers')"
       >
         <input

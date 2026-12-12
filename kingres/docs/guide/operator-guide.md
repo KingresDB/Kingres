@@ -62,13 +62,16 @@ Every server serves the console on its console address (default `127.0.0.1:8091`
 | Shards | Shard groups, colocation groups and the bucket distribution |
 | Rebalance | Plan, start, stop and watch a rebalance; reports of earlier runs |
 | Replication | The topology of primaries and standbys, switchover, the settings of automatic failover, reports of failovers |
-| Databases, Database | Create a database (sharding by rows, schemas or both; durability; ledger), see its tables and schemas, the approximate aggregates card, and the transfers panel |
+| Databases, Database | Create a database (sharding by rows, schemas or both; durability; ledger), see its tables and schemas, the approximate aggregates card, and the transfers panel. 0.4.0 adds the Clone and Snapshots tabs ([section 19](#19-clone-and-snapshots)), the band of databases that the control plane does not manage with its **Adopt** button ([section 18](#18-adopting-a-database-that-sql-made-issue-59-rest-contract-0460)), and the orphan snapshots |
+| Atomic visibility (`/databases/NAME/atomic-visibility`) | The stage of atomic visibility of one database, what blocks the next stage, and the kill switch ([section 20](#20-atomic-visibility-of-distributed-transactions-phase-8-released-in-040)); off by default |
 | Table | The page of one table: distribution, partitions, storage format, partition policy, the tasks that changed it, export and import |
-| Security | Roles, memberships, grants, network access rules (`pg_hba`) |
+| Security | Roles, memberships, grants, network access rules (`pg_hba`), the certificate authority, the audit log, and (0.4.0) the stored secrets with the trusted table owners ([credential-store.md](credential-store.md)) |
+| Backup (0.4.0) | Overview, repositories, archive, backups, restore, schedules and restore points, settings ([section 7a](#7a-backup-and-restore-phase-22-new-in-040)); off until switched on |
+| Warm-up | Warm tables, the memory advice, runs and the automatic prewarm ([section 17](#17-warm-up-and-memory-phase-20-rest-contract-0410)); off until an administrator switches it on |
 | Configuration | PostgreSQL parameters per cluster, group or server, with a preview, history and revert; the Time tab |
-| Ledger | Status, digests, verification, signing keys, publication, anchor targets and records, client keys |
+| Ledger | Status, digests, verification, signing keys, publication, anchor targets and records, client keys, and (0.4.0) the witnesses, the notary and the epochs of the multi-node ledger ([section 20](#20-atomic-visibility-of-distributed-transactions-phase-8-released-in-040)) |
 | Workbench | Run SQL against a database |
-| Settings | Cluster settings: default replica count, automatic failover, rebalance and its automatic mode, data transfer, and the analytics owner switch |
+| Settings | Cluster settings: default replica count, automatic failover, rebalance and its automatic mode, data transfer, clone and snapshots, the outgoing live transfers ([section 21](#21-live-transfer-of-a-database)) and the analytics owner switch. Sub-pages: Extensions (`/settings/extensions`, [section 15](#15-extensions)) and Upgrade (`/settings/upgrade`, [upgrade.md](upgrade.md); on a cluster of container images it explains that the operator does the upgrade) |
 | Alerts, Tasks, Logs | What needs attention, what is running, the logs of every server |
 | This server | The local instance: start, stop, restart, settings, leaving the cluster |
 
@@ -106,6 +109,7 @@ kingres-cli server drain 10.0.0.3 --remove-when-done --wait --wait-timeout 2h
 - **Transfers.** `table export --out FILE` and `database export --out FILE` wait for the task, download the file and check its SHA-256; a broken download continues when you run the same command again. `table import --file`, `database import --file` and `database validate-archive --file` upload the file in chunks (continued with `--resume-upload ID`) and then start the task (sections 12 and 13). The cluster setting `dataTransfer.enabled` must be on, and the server must serve HTTPS.
 - **Extensions and the preload list.** `extension catalog` lists the registry (what is listed, refused, bundled), `extension show NAME` one entry (with its description and its conflicts with other extensions), `extension packages` the files of every server against the registry's digests. For a database: `database extension list`, `database extension-catalogue` (every extension with its blockers and its state on every server) and `database feature-set` (which features of KingresDB the database uses and what an extension locks). `database extension plan-switch DATABASE NAME --state on|off` says what a change would do without doing it; `install`, `update --version V` and `remove` (with `--dry-run` to list the dependents) start the task that makes the change on every server, and `--wait` follows it. The cluster-wide preload list is `preload show`, `preload plan --libraries a,b` (the order of the restarts), `preload check` and `preload set --libraries a,b --restart --acknowledge-downtime`; an empty `--libraries ''` means no extra library.
 - **Backup and restore (0.4.0).** `backup enable`, `disable`, `status`, `settings`, `server-settings`, `repository` (`create`, `create-s3`, `credentials`, `check-key`, `probe`), `run`, `expire`, `verify`, `schedule`, `restore-point`, `catalog rebuild` and `restore` (`plan`, `table`, `database`, `instance`, `cluster`, `resume`, `rollback`, `takeover`, `cleanup`, `list`, `show`) are described in [section 7a](#7a-backup-and-restore-phase-22-new-in-040). The keys are read from a file or the environment, never from an argument; `backup archive abandon --local`, `backup summaries off --local` and `backup restore rollback-local` work on the server with no sign-in.
+- **Clone, snapshots, atomic visibility, stored secrets and live transfer (0.4.0).** `database clone plan` and `clone`, `database snapshot ...`, `table snapshot ...`, `database reopen` and `settings clone-snapshot show|set` are in [section 19](#19-clone-and-snapshots); `atomic-visibility status|set|kill|unkill` in [section 20](#20-atomic-visibility-of-distributed-transactions-phase-8-released-in-040); `live-transfer ...` in [section 21](#21-live-transfer-of-a-database); `secret list|show|rekey|confirm-rotated|discard` and `ldap-secret ...` in [credential-store.md](credential-store.md); `upgrade upload add|show|delete` in [upgrade.md](upgrade.md). A secret is read from a file or the standard input, never from an argument.
 - **Every other operation.** `kingres-cli api list` shows all operations of the contract the binary was built from and the command that calls each; `kingres-cli api call OPERATION --path NAME=VALUE --data JSON` calls any of them. The operations that have no command of their own (first-run setup of a node, local pages of a server, ledger key and anchor-target administration, partition policies) are listed with the reason in `internal/cli/coverage.go`.
 
 
@@ -622,7 +626,7 @@ What this gives, and what it does not. The password is in no instance directory,
 
 A restart takes up every staged change of the instance, so the restart that you start for another reason (a preload change, a memory change) also takes up a changed keytab path; read the list of changes that the confirmation shows.
 
-### 16.3 Procedural languages and the confirmation (not in 0.3.0: no language is built yet)
+### 16.3 Procedural languages and the confirmation (not in 0.3.x or 0.4.0: no language is built yet)
 
 PL/Python (`plpython3u`) and PL/Perl (`plperl`, `plperlu`) are entries of the extension registry that need their **optional package** (`plpython`, `plperl`) on **every** server, because a function in a language must exist on every node of the placement and on every standby. The registry of this revision has no language entry yet: the project owner approves the list, and the mechanics below work for whatever entries it gets.
 
@@ -634,7 +638,7 @@ PL/Python (`plpython3u`) and PL/Perl (`plperl`, `plperlu`) are entries of the ex
 
 The workbench of the console does not run a statement that names the access-rule views or the functions that read files of the server (`pg_hba_file_rules`, `pg_read_file`, `pg_ls_*` and the like); this is a second line of defence, the first is that it refuses a role that may read server files.
 
-### 16.4 JIT (not in 0.3.0)
+### 16.4 JIT (not in 0.3.x or 0.4.0)
 
 JIT is the optional package `jit`. A server without it ignores `jit = on` (the provider is not there, which PostgreSQL treats as JIT off). `jit`, `jit_above_cost`, `jit_inline_above_cost`, `jit_optimize_above_cost`, `jit_expressions` and `jit_tuple_deforming` can be set at every level and reload without a restart. `jit_provider` is refused (it loads code), and `jit_debugging_support`, `jit_dump_bitcode` and `jit_profiling_support` are refused as developer options. LLVM keeps compiled code in the memory of a long-lived backend, so backends that have used JIT are larger; for pooled connections raise `jit_above_cost` rather than leave the default. Whether `jit` is on by default is decided by the forced-JIT test run (question Q5); until that has passed, set it explicitly.
 

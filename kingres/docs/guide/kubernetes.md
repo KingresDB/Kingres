@@ -74,7 +74,7 @@ These are procedures for you; the operator will do them.
   While the pods differ the cluster is mixed: see the mixed-version rules of [upgrade.md](upgrade.md) (distributed scans fail until the extensions are updated; no server is added or removed; no switchover). There is no rollback; the backup is the way back. The test `kingres/deploy/test/upgrade/test-upgrade.sh` runs exactly these steps on a cluster of pods (on kind with `run-kind.sh`).
 - **A change of the memory limit** is restarted the same way.
 - **A lost node.** A pod on an unreachable node stays `Terminating`; the chart never force-deletes it. Once you know the node is gone, taint it `node.kubernetes.io/out-of-service` (Kubernetes 1.28 and newer), or delete the node object. Failover is `kingresd`'s: it is off by default, so fail the groups over by hand or switch it on in the console.
-- **Backup.** A snapshot of the volumes is not a backup of a cluster of several groups. A namespace is not a backup either: deleting it deletes the claims.
+- **Backup.** Release 0.4.0 has a managed backup and restore ([operator-guide.md](operator-guide.md), section 7a), off until switched on; it was not run on Kubernetes for the release, and a restore of a cluster is not available in a container. A snapshot of the volumes is not a backup of a cluster of several groups. A namespace is not a backup either: deleting it deletes the claims.
 
 `helm uninstall` leaves the volume claims and the Secrets. Installing again with the same name in the same namespace adopts the cluster.
 
