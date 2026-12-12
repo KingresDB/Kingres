@@ -177,8 +177,15 @@ final class CutoverCatalog {
         }
         try {
             for (String[] r : rows(c, "SELECT col.name, dc.definition, ty.name FROM sys.default_constraints dc JOIN sys.columns col ON col.object_id = dc.parent_object_id AND col.column_id = dc.parent_column_id "
-                + "JOIN sys.types ty ON ty.user_type_id = col.user_type_id WHERE dc.parent_object_id = " + obj + " AND dc.definition LIKE N'%NEXT VALUE FOR%'", s, n)) {
+                + "JOIN sys.types ty ON ty.user_type_id = col.user_type_id WHERE dc.parent_object_id = " + obj + "", s, n)) {
+                if (r[1] == null) { // without VIEW DEFINITION the definition is NULL
+                    detail.put("defaults:" + t, "the definition of a default is not visible to the connector user: grant VIEW DEFINITION to find the sequences that columns use");
+                    continue;
+                }
                 Matcher m = MS_NEXT.matcher(r[1]);
+                if (!r[1].toUpperCase(java.util.Locale.ROOT).contains("NEXT VALUE FOR")) {
+                    continue;
+                }
                 if (!m.find()) {
                     nc.add(t + ": default " + r[0] + " uses a sequence that was not read");
                     continue;
