@@ -8,6 +8,12 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
+## [0.4.1] - Unreleased
+
+### Security
+
+- GHSA-3924-r96c-gp9w (CVE-2026-141514, Dependabot alert 14, low): the development dependency `minimatch` of the web console is raised from 11.0.9 to 11.0.12 in `web/package-lock.json` (no change to `package.json`; the parents' existing ranges allow it, and the copy 5.1.9 under `@redocly/openapi-core` is outside the vulnerable range 11.0.6 to 11.0.9). `minimatch` is used only by ESLint, `typescript-eslint` and `js-beautify` on a developer's machine; it was never in the production build, so the console shipped inside `kingresd` is not affected (checked: no `minimatch` in `web/dist/`). `npm audit` and `npm audit --omit=dev` report 0 vulnerabilities.
+
 ## [0.4.0] - 2026-12-12
 
 Released 2026-12-12, for PostgreSQL 18.7 and PostgreSQL 19.0, tagged `kingres-0.4.0-pg18` and `kingres-0.4.0-pg19`. It is a large release: backup and restore (phase 22), clone and snapshot of a database and of a table (phase 23), live transfer of a database to another PostgreSQL server (phase 24), atomic visibility of distributed transactions and the multi-node ledger with witnesses and a notary (phase 8), the shared credential store, adoption of a database that SQL made, the upgrade of a Kubernetes cluster by the operator, and separate Debian 12 and Debian 13 packages. It also fixes the issues 57, 58, 59, 61 and 66 and answers issue 67.
