@@ -23,8 +23,7 @@ const goldenGlob = "../../../cdc/runner/testdata/golden/*/*.jsonl"
 // legacyHeartbeats lists the corpora recorded before the runner numbered its heartbeats (cce.Heartbeat.Seq); their heartbeats must be refused with exactly
 // that reason. Empty a name from this list when the corpus is re-recorded.
 var legacyHeartbeats = map[string]bool{
-	"oracle-23":    true,
-	"mariadb-11.4": true,
+	"oracle-23": true,
 }
 
 // pendingKinds have no corpus yet (step 5 records SQL Server).

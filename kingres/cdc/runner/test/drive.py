@@ -35,6 +35,7 @@ def main():
     a.add_argument("--after", action="append", default=[], help="SECS:command run in a shell after SECS seconds")
     a.add_argument("--signal", action="append", default=[], help="SECS:json signal frame")
     a.add_argument("--level", action="append", default=[], help="SECS:command whose output is the target of a level frame")
+    a.add_argument("--kill-frames", type=int, default=0, help="end the run (as a kill of the runner) after this many txn frames, fragments included")
     a.add_argument("--noack", action="store_true")
     a.add_argument("--jopt", action="append", default=[])
     a.add_argument("--observe", help="WHAT[,WHAT] (retention,head,structure): an observer session instead of a stream; the tables come from the start file")
@@ -94,6 +95,7 @@ def main():
     out = open(args.out, "w") if args.out else None
     end = time.time() + args.secs
     final = 0
+    nframes = 0
     def watchdog():
         while time.time() < end:
             time.sleep(0.5)
@@ -123,6 +125,10 @@ def main():
             out.write(line + "\n")
         else:
             print(line[:300])
+        if f.get("t") == "txn":
+            nframes += 1
+            if args.kill_frames and nframes >= args.kill_frames:
+                break
         if f.get("t") == "txn" and f.get("final"):
             final += 1
             if not args.noack:

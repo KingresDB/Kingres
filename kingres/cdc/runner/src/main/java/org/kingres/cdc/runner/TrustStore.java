@@ -34,6 +34,11 @@ final class TrustStore {
         }
     }
 
+    /** The runtime's own trust store. MariaDB Connector/J with a verifying ssl mode and no trust store accepted a self-signed server certificate (found in the MariaDB trials of p25run3), so for MariaDB the runner always names a trust store: the source's root certificate when given, and this one otherwise. */
+    static Made jvmDefault() {
+        return new Made(Path.of(System.getProperty("java.home"), "lib", "security", "cacerts"), "changeit");
+    }
+
     static Made make(String pem, Path dir, String mirrorId) {
         if (pem == null || pem.isBlank() || pem.length() > 256 * 1024) {
             throw new Props.Rejected("sslRootCert is empty or too large");

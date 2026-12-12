@@ -115,6 +115,9 @@ final class Observer {
             String stateDir = System.getProperty("kingres.cdc.state", System.getenv().getOrDefault("STATE_DIRECTORY", "."));
             trust = TrustStore.make(spec.get("sslRootCert").asText(), java.nio.file.Path.of(stateDir), "observer");
         }
+        if (trust == null && !plain && "mariadb".equals(kind)) {
+            trust = TrustStore.jvmDefault();
+        }
         String url;
         switch (kind) {
             case "mysql":

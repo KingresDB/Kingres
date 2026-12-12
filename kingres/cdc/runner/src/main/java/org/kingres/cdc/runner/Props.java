@@ -123,6 +123,9 @@ final class Props {
             }
             trust = TrustStore.make(spec.get("sslRootCert").asText(), java.nio.file.Path.of(stateDir), mirrorId);
         }
+        if (trust == null && !testPlain && "mariadb".equals(kind)) {
+            trust = TrustStore.jvmDefault();
+        }
         if ("sqlserver".equals(kind)) {
             p.put("driver.encrypt", testPlain ? "false" : "true");
             p.put("driver.trustServerCertificate", "false");
