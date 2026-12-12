@@ -182,6 +182,10 @@ func (rt *liveInRuntime) run(ctx context.Context, id int64) {
 		if err != nil && ctx.Err() == nil {
 			rt.log.Warn("an incoming transfer stopped a pass", "transfer", id, "error", err)
 			_ = rt.rec.SetDetail(context.WithoutCancel(ctx), id, codeOf(err))
+			if errors.Is(err, errStructureChanged) {
+				// found before the stream opened (the digests no longer fit): the same pause as one found in the stream
+				_, _ = rt.rec.Move(context.WithoutCancel(ctx), id, r.State, livetransfer.StatePaused, "structure_changed")
+			}
 		}
 		rt.pause(ctx, id, err)
 	}
