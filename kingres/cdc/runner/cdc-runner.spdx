@@ -98,8 +98,8 @@ PackageChecksum: SHA256: dacc58b2c3d2fa8d4bddc1acb881e78d6cf7c137dd78bc1d67f6aca
 PackageLicenseConcluded: BSD-3-Clause
 
 PackageName: com.microsoft.sqlserver:mssql-jdbc
-PackageVersion: 12.4.2.jre8
-PackageChecksum: SHA256: 246b7a4978383a4f9ccccc06a4393dc5d570fd64a434b781c6a82170cdd69911
+PackageVersion: 12.10.2.jre11
+PackageChecksum: SHA256: dbf27d0d7ff85f133bbc80b0282ec2cd4d1fa1f0954033dd6bbd68612a1c0a6e
 PackageLicenseConcluded: MIT License
 
 PackageName: io.debezium:debezium-api
