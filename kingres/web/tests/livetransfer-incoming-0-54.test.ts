@@ -16,7 +16,10 @@ const bodies: { path: string; body: Record<string, unknown> }[] = []
 mockServer.events.on('request:start', async ({ request }) => {
   const path = new URL(request.url).pathname
   if (request.method === 'POST' && path.includes('/live-transfers'))
-    bodies.push({ path, body: (await request.clone().json()) as Record<string, unknown> })
+    bodies.push({
+      path,
+      body: JSON.parse((await request.clone().text()) || '{}') as Record<string, unknown>,
+    })
 })
 beforeEach(() => {
   bodies.length = 0
@@ -145,7 +148,8 @@ describe('the incoming transfers in the console', () => {
     expect(d.getByText(/that time is downtime/i)).toBeInTheDocument()
     const go = d.getByRole('button', { name: /^cut over$/i })
     expect(go).toBeDisabled()
-    await user.type(d.getByRole('textbox'), 'the writers of the source are stopped')
+    const confirmBox = d.getAllByRole('textbox').find((e) => e.dataset.testid !== 'it-notvalid')!
+    await user.type(confirmBox, 'the writers of the source are stopped')
     expect(go).toBeEnabled()
     await user.click(go)
     await waitFor(() => expect(screen.getByTestId('it-state-1')).toHaveTextContent('cutover'))
@@ -159,5 +163,26 @@ describe('the incoming transfers in the console', () => {
     seed('copying')
     await renderApp('/settings')
     expect(await screen.findByTestId('it-cutover-1')).toHaveAttribute('aria-disabled', 'true')
+  })
+
+  it('pauses a streaming transfer and resumes it, and sends the keys that may stay NOT VALID with the cutover', async () => {
+    seed('streaming')
+    const user = userEvent.setup()
+    await renderApp('/settings')
+    await user.click(await screen.findByTestId('it-pause-1'))
+    await waitFor(() => expect(screen.getByTestId('it-state-1')).toHaveTextContent('paused'))
+    expect(bodies.at(-1)?.path).toBe('/api/v1/live-transfers/1/pause')
+    await user.click(await screen.findByTestId('it-resume-1'))
+    await waitFor(() => expect(screen.getByTestId('it-state-1')).toHaveTextContent('streaming'))
+    expect(bodies.at(-1)?.path).toBe('/api/v1/live-transfers/1/resume')
+
+    await user.click(screen.getByTestId('it-cutover-1'))
+    const d = within(await screen.findByRole('dialog'))
+    await user.type(d.getByTestId('it-notvalid'), 'ib_a_id_fkey')
+    const confirmBox = d.getAllByRole('textbox').find((e) => e.dataset.testid !== 'it-notvalid')!
+    await user.type(confirmBox, 'the writers of the source are stopped')
+    await user.click(d.getByRole('button', { name: /^cut over$/i }))
+    await waitFor(() => expect(screen.getByTestId('it-state-1')).toHaveTextContent('cutover'))
+    expect(bodies.at(-1)?.body.acknowledge).toEqual(['not_valid_constraints:ib_a_id_fkey'])
   })
 })

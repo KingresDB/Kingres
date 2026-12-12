@@ -122,6 +122,12 @@ function setKind(t: { schema: string; name: string }, kind: string): void {
   if (kind !== 'distributed') delete c.distribution
   else c.distribution ??= { column: '' }
 }
+function setLedger(t: { schema: string; name: string }, mode: string): void {
+  const c = choices.value[key(t)]
+  if (!c) return
+  if (mode === '') delete c.ledger
+  else c.ledger = mode as LiveTransferIncomingChoice['ledger']
+}
 function setExcluded(t: { schema: string; name: string }, excluded: boolean): void {
   const c = choices.value[key(t)]
   if (c) c.excluded = excluded
@@ -153,12 +159,21 @@ const pathLabel = (path?: string): string =>
 const cutting = ref<LiveTransfer | null>(null)
 const verification = ref<'counts' | 'checksums'>('counts')
 const ledger = ref(false)
+// the keys that may stay NOT VALID when the copied rows violate them: names separated by commas
+const notValidAcks = (): string[] | undefined => {
+  const names = notValid.value
+    .split(',')
+    .map((n) => n.trim())
+    .filter((n) => n !== '')
+  return names.length ? names.map((n) => `not_valid_constraints:${n}`) : undefined
+}
 const cutover = useMutation({
   mutationFn: (t: LiveTransfer) =>
     endpoints.cutoverIncomingTransfer(t.transferId, {
       confirm: CONFIRM_TEXT,
       verification: verification.value,
       acknowledgeLedgerRestart: ledger.value || undefined,
+      acknowledge: notValidAcks(),
     }),
   onSuccess: () => {
     cutting.value = null
@@ -169,8 +184,21 @@ function openCutover(t: LiveTransfer): void {
   cutover.reset()
   verification.value = 'counts'
   ledger.value = false
+  notValid.value = ''
   cutting.value = t
 }
+
+// --- pause and resume (the copy or the stream stops; the slot stays on the source)
+const pause = useMutation({
+  mutationFn: (t: LiveTransfer) => endpoints.pauseLiveTransfer(t.transferId),
+  onSettled: refresh,
+})
+const resume = useMutation({
+  mutationFn: (t: LiveTransfer) => endpoints.resumeLiveTransfer(t.transferId),
+  onSettled: refresh,
+})
+const PAUSABLE = ['copying', 'streaming']
+const notValid = ref('')
 
 // --- abandon
 const abandoning = ref<LiveTransfer | null>(null)
@@ -245,6 +273,25 @@ const abandon = useMutation({
                   @click="openCutover(t)"
                 >
                   Cut over
+                </GateButton>
+                <GateButton
+                  v-if="t.stateDetail?.startsWith('paused_by_admin:')"
+                  op="resumeLiveTransfer"
+                  small
+                  :data-testid="`it-resume-${t.transferId}`"
+                  @click="resume.mutate(t)"
+                >
+                  Resume
+                </GateButton>
+                <GateButton
+                  v-else
+                  op="pauseLiveTransfer"
+                  small
+                  :disabled="!PAUSABLE.includes(t.state)"
+                  :data-testid="`it-pause-${t.transferId}`"
+                  @click="pause.mutate(t)"
+                >
+                  Pause
                 </GateButton>
                 <GateButton
                   op="abandonLiveTransfer"
@@ -345,6 +392,7 @@ const abandon = useMutation({
                 <th scope="col">Size</th>
                 <th scope="col">Kind</th>
                 <th scope="col">Distribution column</th>
+                <th scope="col">Ledger</th>
                 <th scope="col">Leave out</th>
               </tr>
             </thead>
@@ -377,6 +425,19 @@ const abandon = useMutation({
                     :disabled="choices[key(t)]?.excluded"
                     @input="setColumn(t, ($event.target as HTMLInputElement).value)"
                   />
+                </td>
+                <td>
+                  <select
+                    class="input"
+                    :aria-label="`Ledger mode of ${key(t)}`"
+                    :value="choices[key(t)]?.ledger ?? ''"
+                    :disabled="choices[key(t)]?.excluded"
+                    @change="setLedger(t, ($event.target as HTMLSelectElement).value)"
+                  >
+                    <option value="">not a ledger table</option>
+                    <option value="append_only">ledger, append only</option>
+                    <option value="updatable">ledger, updatable</option>
+                  </select>
                 </td>
                 <td>
                   <input
@@ -515,6 +576,10 @@ const abandon = useMutation({
     <label class="check">
       <input v-model="ledger" type="checkbox" data-testid="it-ledger" /> The history of the ledger
       tables starts at the finish (needed when the transfer enables ledger tables)
+    </label>
+    <label class="stack">
+      Foreign keys that may stay NOT VALID when copied rows violate them (names, comma separated)
+      <input v-model="notValid" class="input" data-testid="it-notvalid" />
     </label>
     <ProblemNotice v-if="cutover.error.value" :error="cutover.error.value" />
   </ConfirmDialog>

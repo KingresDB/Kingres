@@ -580,6 +580,8 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   previewIncomingTransfer: 'Read the source of an incoming transfer',
   startIncomingTransfer: 'Start an incoming transfer',
   cutoverIncomingTransfer: 'Cut an incoming transfer over',
+  pauseLiveTransfer: 'Pause an incoming transfer',
+  resumeLiveTransfer: 'Resume an incoming transfer',
   abandonLiveTransfer: 'Abandon a live transfer',
   rotateLiveTransferSecret: 'Rotate the replication password of a live transfer',
   setLiveTransferSequences: 'Set the sequences of the target of a live transfer',

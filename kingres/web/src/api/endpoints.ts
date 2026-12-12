@@ -204,6 +204,10 @@ export const endpoints = {
         body,
       }),
     ),
+  pauseLiveTransfer: (transferId: number) =>
+    j(api.POST('/live-transfers/{transferId}/pause', { params: { path: { transferId } } })),
+  resumeLiveTransfer: (transferId: number) =>
+    j(api.POST('/live-transfers/{transferId}/resume', { params: { path: { transferId } } })),
   startLiveTransfer: (body: S['LiveTransferStart']) => j(api.POST('/live-transfers', { body })),
   abandonLiveTransfer: (transferId: number, body: S['LiveTransferAbandon']) =>
     j(
