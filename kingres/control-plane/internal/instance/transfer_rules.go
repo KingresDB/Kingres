@@ -227,7 +227,7 @@ func listHas(list, name string) bool {
 		return true
 	}
 	for _, part := range strings.Split(list, ",") {
-		if strings.Trim(part, `"`) == name {
+		if strings.Trim(strings.TrimPrefix(part, "+"), `"`) == name { // a member of a "+" role is not known to this model: the role itself matches
 			return true
 		}
 	}
@@ -322,7 +322,8 @@ func (r TransferRule) rejectLines() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("hostssl   %s %s all reject\nhostnossl %s %s all reject\n", db, role, db, role), nil
+	// "+" names the role and every role that is a member of it: a member inherits CONNECT on the database and could create what the applier's SET ROLE then runs (review M3)
+	return fmt.Sprintf("hostssl   %s +%s all reject\nhostnossl %s +%s all reject\n", db, role, db, role), nil
 }
 
 // RejectTransferRule is the rule that refuses the role of the requester of an incoming transfer the private database of the transfer.

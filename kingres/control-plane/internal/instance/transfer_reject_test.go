@@ -24,7 +24,7 @@ func TestRejectRuleOrderAndShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ssl, nossl := `hostssl   "kingres_transfer_7_ab12cd34" "alice" all reject`, `hostnossl "kingres_transfer_7_ab12cd34" "alice" all reject`
+	ssl, nossl := `hostssl   "kingres_transfer_7_ab12cd34" +"alice" all reject`, `hostnossl "kingres_transfer_7_ab12cd34" +"alice" all reject`
 	at := func(s string) int { return strings.Index(text, s) }
 	node, svc, a, b, admin := at("cert map=kingres_nodes"), at("local   all  kingresd"), at(ssl), at(nossl), at("scram-sha-256\nhost")
 	if node < 0 || svc < 0 || a < 0 || b < 0 || admin < 0 || !(node < svc && svc < a && a < b) {

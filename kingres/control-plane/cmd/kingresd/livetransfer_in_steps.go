@@ -419,7 +419,13 @@ func (s liveInSteps) Streaming(ctx context.Context, id int64) error {
 // the publication that the transfer made, the rule, and the private database.
 func (s liveInSteps) Teardown(ctx context.Context, id int64) error {
 	// A transfer whose database was renamed is finished, not undone: the abandon finishes the removal of what the source holds.
-	if cur, err := s.rec.Get(ctx, id); err == nil && cur.Detail != nil && *cur.Detail == "renamed" {
+	if cur, err := s.rec.Get(ctx, id); err == nil && cur.Detail != nil && (*cur.Detail == "renamed" || *cur.Detail == detailRenaming) {
+		if *cur.Detail == detailRenaming {
+			// the rename was begun on some servers: it is finished on all of them, the transfer is not undone
+			if err := s.FinRename(ctx, id); err != nil {
+				return err
+			}
+		}
 		if r, _, err := s.load(ctx, id); err == nil {
 			if err := s.teardownSource(ctx, r, id); err != nil {
 				return err

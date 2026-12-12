@@ -326,6 +326,9 @@ func (o *Ops) IncomingCheckStart(ctx context.Context, name, role string) error {
 	if ok {
 		return problem.Validation("The database name is taken.", problem.FieldError{Field: "/databaseName", Message: "a database of this name exists on this server", Code: "exists"})
 	}
+	if strings.HasPrefix(role, "kingres_") {
+		return problem.Validation("The requesting role is not valid.", problem.FieldError{Field: "/actor", Message: "a role whose name starts with kingres_ belongs to the cluster; a transfer is started by a person's role", Code: "invalid_value"})
+	}
 	return o.refuseDangerousImporter(ctx, role)
 }
 

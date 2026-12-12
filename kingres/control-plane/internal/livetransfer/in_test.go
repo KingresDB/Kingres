@@ -272,3 +272,14 @@ func TestPreflightInLedgerTablesNeedTheirAcknowledgement(t *testing.T) {
 		t.Error("the digest ignores the ledger tables")
 	}
 }
+
+func TestPreflightInRefusesTheSchemasOfTheCluster(t *testing.T) {
+	for _, s := range []string{"kingres", "kingres_transfer", "kingres_x"} {
+		in := goodIn()
+		in.Tables = []SourceTable{{Schema: s, Name: "a", HasKey: true, Persistence: 'p'}}
+		in.Selected = []string{s + ".a"}
+		if r := PreflightIn(in, nil); r.CanStart {
+			t.Errorf("a table in the schema %s was accepted", s)
+		}
+	}
+}

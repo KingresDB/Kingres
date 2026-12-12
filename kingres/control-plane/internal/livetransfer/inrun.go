@@ -117,6 +117,9 @@ func PreflightIn(in InInput, acks []string) Report {
 			continue
 		}
 		total += t.SizeBytes
+		if t.Schema == "kingres" || strings.HasPrefix(t.Schema, "kingres_") {
+			add(Item{ID: ItemSchemaRefused, Severity: Blocker, Subject: name, Detail: "a schema named kingres or kingres_* belongs to the cluster (the progress of the stream lives in kingres_transfer)"})
+		}
 		if t.Persistence != 'p' {
 			add(Item{ID: ItemUnloggedTable, Severity: Blocker, Subject: name, Detail: "an unlogged or temporary table is not on a stream"})
 		}

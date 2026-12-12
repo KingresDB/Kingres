@@ -20,3 +20,16 @@ func TestForeignKeyStatementsAreUnderstood(t *testing.T) {
 		t.Error("a check is no foreign key")
 	}
 }
+
+func TestForeignKeyStatementsWithQuotedNamesAreUnderstood(t *testing.T) {
+	for st, want := range map[string][2]string{
+		`ALTER TABLE ONLY public.ib ADD CONSTRAINT ib_a_fkey FOREIGN KEY (a) REFERENCES public.ia(id);`:      {"public.ib", "ib_a_fkey"},
+		`ALTER TABLE ONLY "My Schema"."Order Lines" ADD CONSTRAINT "fk 1" FOREIGN KEY (a) REFERENCES t(id);`: {`"My Schema"."Order Lines"`, `"fk 1"`},
+		`ALTER TABLE ONLY "S"."a.b" ADD CONSTRAINT x FOREIGN KEY (a) REFERENCES t(id);`:                      {`"S"."a.b"`, "x"},
+	} {
+		m := fkRe.FindStringSubmatch(st)
+		if m == nil || m[1] != want[0] || m[2] != want[1] {
+			t.Errorf("%s: %v", st, m)
+		}
+	}
+}

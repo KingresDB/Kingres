@@ -59,6 +59,16 @@ func TestLiveTransferIncomingLedgerPauseAndNotValidKey(t *testing.T) {
 	f.leader.Login(clustertest.AdminUser, clustertest.AdminPass)
 	f.wait(id, 8*time.Minute, "streaming")
 
+	// a member of the requesting role inherits CONNECT on the private database and is refused all the same (review M3)
+	if _, err := f.c.Nodes[0].ServicePG("postgres").Exec(ctx, "CREATE ROLE inmember LOGIN PASSWORD 'Mem-Passw0rd-1' IN ROLE inuser"); err != nil {
+		t.Fatal(err)
+	}
+	defer f.c.Nodes[0].ServicePG("postgres").Exec(context.Background(), "DROP ROLE IF EXISTS inmember")
+	if mc, err := f.c.Nodes[0].PG(ctx, "inmember", "Mem-Passw0rd-1", privateNameOf(t, f.c, id)); err == nil {
+		_ = mc.Close(ctx)
+		t.Error("a member of the requesting role can log in to the private database")
+	}
+
 	// pause: the stream stops and the slot stays; changes made meanwhile are applied after the resume
 	f.leader.Expect(200, "POST", fmt.Sprintf("/live-transfers/%d/pause", id), nil)
 	f.wait(id, time.Minute, "paused")

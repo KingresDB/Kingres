@@ -26,6 +26,9 @@ import (
 // detailLevel is the state detail of a cutover that has reached the level: the runtime stops the receiver and the applier while it is set.
 const detailLevel = "level"
 
+// detailRenaming is the detail from the start of the rename of the private database on the servers; detailRenamed when it is done on all of them.
+const detailRenaming = "renaming"
+
 // cutoverPoll is how long the wait for the level sleeps between two readings.
 var cutoverPoll = 2 * time.Second
 
@@ -130,7 +133,7 @@ func (s liveInSteps) CutLevel(ctx context.Context, id int64, _ livetransfer.Task
 	return nil
 }
 
-var fkRe = regexp.MustCompile(`(?is)^\s*ALTER\s+TABLE\s+(?:ONLY\s+)?(\S+)\s+ADD\s+CONSTRAINT\s+("(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)\s+FOREIGN\s+KEY`)
+var fkRe = regexp.MustCompile(`(?is)^\s*ALTER\s+TABLE\s+(?:ONLY\s+)?((?:"(?:[^"]|"")+"|[^\s".]+)(?:\.(?:"(?:[^"]|"")+"|[^\s".]+))?)\s+ADD\s+CONSTRAINT\s+("(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)\s+FOREIGN\s+KEY`)
 
 // CutKeys implements InSteps: every foreign key is made NOT VALID (the rows were copied at different instants and the applier ran as origin), then validated one at a
 // time, as the requesting role through the router. A violation names the constraint and stops the cutover; the stream is restarted when the cutover is asked again.
@@ -147,7 +150,10 @@ func (s liveInSteps) CutKeys(ctx context.Context, id int64, in livetransfer.Task
 		return err
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
-	type fk struct{ table, name, sql string }
+	type fk struct {
+		table, name, sql string
+		sourceNotValid   bool // the source itself had the key NOT VALID: it stays so (review M7)
+	}
 	var fks []fk
 	for _, st := range r.Progress.Structure.ForeignKeys {
 		m := fkRe.FindStringSubmatch(st)
@@ -155,10 +161,11 @@ func (s liveInSteps) CutKeys(ctx context.Context, id int64, in livetransfer.Task
 			return errors.New("a foreign key of the structure is not understood")
 		}
 		sql := strings.TrimRight(strings.TrimSpace(st), "; \n")
-		if !strings.HasSuffix(strings.ToUpper(sql), "NOT VALID") {
+		nv := strings.HasSuffix(strings.ToUpper(sql), "NOT VALID")
+		if !nv {
 			sql += "\n NOT VALID"
 		}
-		fks = append(fks, fk{m[1], m[2], sql})
+		fks = append(fks, fk{m[1], m[2], sql, nv})
 	}
 	var all []string
 	for _, f := range fks {
@@ -169,6 +176,9 @@ func (s liveInSteps) CutKeys(ctx context.Context, id int64, in livetransfer.Task
 	}
 	var left []string
 	for _, f := range fks {
+		if f.sourceNotValid {
+			continue
+		}
 		if _, err := conn.Exec(ctx, "ALTER TABLE "+f.table+" VALIDATE CONSTRAINT "+f.name); err != nil {
 			code := "foreign_key_not_valid"
 			var pe interface{ SQLState() string }
@@ -420,6 +430,10 @@ func (s liveInSteps) FinRename(ctx context.Context, id int64) error {
 		if t.Proposal != nil && t.Proposal.Distribution != nil && t.Proposal.Distribution.BucketCount > buckets {
 			buckets = t.Proposal.Distribution.BucketCount
 		}
+	}
+	// recorded before the first server is touched: an abandon that comes in between rolls the rename forward on every server instead of dropping the private name on the others (review M6)
+	if err := s.rec.SetDetail(ctx, id, detailRenaming); err != nil {
+		return err
 	}
 	if err := s.o.IncomingRename(ctx, priv, r.Database, r.Options.Role, buckets); err != nil {
 		return err
