@@ -114,6 +114,8 @@ def main():
                 if f.get("final"):
                     stats["txns"] += 1
                     stats["lag"].append(f["_rx"] - f["commitTime"] / 1e6)
+                    b = stats.setdefault("series", {}).setdefault(int(f["_rx"] - (stats["first"] or f["_rx"])) // 5 * 5, [0, 0.0])
+                    b[0] += len(f.get("events", [])); b[1] = max(b[1], f["_rx"] - f["commitTime"] / 1e6)
                     stats["first"] = stats["first"] or f["_rx"]
                     stats["last"] = f["_rx"]
             line = None
@@ -152,6 +154,7 @@ def main():
         json.dump({"events": stats["events"], "txns": stats["txns"], "seconds": span,
                    "eventsPerSec": stats["events"] / span if span else 0, "txnsPerSec": stats["txns"] / span if span else 0,
                    "lagP50": lag[len(lag) // 2] if lag else None, "lagP99": lag[int(len(lag) * 0.99)] if lag else None, "lagMax": lag[-1] if lag else None,
-                   "rssMaxBytes": max(stats["rss"]) if stats["rss"] else None}, open(args.sr1, "w"))
+                   "rssMaxBytes": max(stats["rss"]) if stats["rss"] else None,
+                   "series": [[k, v[0], round(v[1], 2)] for k, v in sorted(stats.get("series", {}).items())]}, open(args.sr1, "w"))
 
 main()
