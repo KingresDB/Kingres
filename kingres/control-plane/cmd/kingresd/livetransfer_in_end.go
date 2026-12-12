@@ -311,6 +311,83 @@ func (s liveInSteps) CutVerify(ctx context.Context, id int64, in livetransfer.Ta
 	return nil
 }
 
+// quietVerdict says what the quiet re-check found: pending is the number of transactions of the published tables that committed on the source above the level, open the
+// number of transactions that are open on the source database and wrote (they would commit after the slot is gone). back is true when the transfer must go back to the
+// cutover so that the stream applies what is pending; a transaction that is only open is waited for (the administrator stops the writer, the finish is asked again).
+func quietVerdict(pending, open int64) (refuse, back bool, reason string) {
+	switch {
+	case pending > 0:
+		return true, true, fmt.Sprintf("writers_active: %d transaction(s) of the published tables committed on the source after the level that the cutover proved. The stream will apply them; stop every writer of the source and ask for the cutover again, or abandon the transfer.", pending)
+	case open > 0:
+		return true, false, fmt.Sprintf("writers_active: %d transaction(s) that wrote are open on the source database. Stop or end them; the finish is tried again by itself, or abandon the transfer.", open)
+	}
+	return false, false, ""
+}
+
+// sourceQuiet reads, on a fresh connection, what happened on the source above level: the commits that the slot has not delivered (a peek does not move the slot) and the open
+// writers.
+func (s liveInSteps) sourceQuiet(ctx context.Context, r liveInRecord, level uint64) (pending, open int64, err error) {
+	sc, _, err := s.src.openSQL(ctx, r.ConnectionID, r.Options.SourceDatabase)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer func() { _ = sc.Close(context.WithoutCancel(ctx)) }()
+	slot, _ := livetransfer.SourceMainSlot(r.ID)
+	lvl := livetransfer.LSN(level).String()
+	// a commit message (C) carries the end of its commit as lsn; the transfer proved the level at the end of the last commit it applied
+	q := "SELECT count(*) FROM pg_catalog.pg_logical_slot_peek_binary_changes($1, NULL, NULL, 'proto_version', '1', 'publication_names', $2) WHERE get_byte(data, 0) = 67 AND lsn > $3::pg_catalog.pg_lsn"
+	pubs := strings.Join(r.publicationNames(), ",")
+	for i := 0; ; i++ {
+		err = sc.QueryRow(ctx, q, slot, pubs, lvl).Scan(&pending)
+		var pe interface{ SQLState() string }
+		if err == nil || !errors.As(err, &pe) || pe.SQLState() != "55006" || i >= 20 {
+			break // 55006: the slot is still held by the stopping walsender
+		}
+		select {
+		case <-ctx.Done():
+			return 0, 0, ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+	// an open writer holds the exclusive lock of its transaction id and a lock on a relation of this database; pg_locks, unlike pg_stat_activity, shows every session to every role
+	err = sc.QueryRow(ctx, `SELECT (SELECT count(DISTINCT t.pid) FROM pg_catalog.pg_locks t JOIN pg_catalog.pg_locks r ON r.pid = t.pid AND r.locktype = 'relation' AND r.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
+			WHERE t.locktype = 'transactionid' AND t.mode = 'ExclusiveLock' AND t.granted AND t.pid <> pg_backend_pid())
+		+ (SELECT count(*) FROM pg_catalog.pg_prepared_xacts WHERE database = current_database())`).Scan(&open)
+	return pending, open, err
+}
+
+// FinQuiet implements InSteps: the first step of the finish, while the progress row still exists. The transfer proved the level at the cutover, and the verification and the
+// finish come minutes later; a writer that was not stopped, or a transaction that was open, would be lost when the slot goes. Nothing is final before this step passes.
+func (s liveInSteps) FinQuiet(ctx context.Context, id int64) error {
+	r, priv, err := s.load(ctx, id)
+	if err != nil {
+		return err
+	}
+	if r.Progress.Quiet != "" {
+		return nil // passed in an earlier try of the finish
+	}
+	level, err := s.appliedLSN(ctx, id, priv)
+	if err != nil {
+		return err
+	}
+	pending, open, err := s.sourceQuiet(ctx, r, level)
+	if err != nil {
+		return err
+	}
+	if refuse, back, reason := quietVerdict(pending, open); refuse {
+		_ = s.rec.SetDetail(context.WithoutCancel(ctx), id, "writers_active")
+		if back {
+			// the stream runs again in the cutover and applies what is pending; the cutover is asked for again after the writers are stopped
+			_, _ = s.rec.Move(context.WithoutCancel(ctx), id, livetransfer.StateFinishing, livetransfer.StateCutover, "writers_active")
+		}
+		return problem.New(problem.CutoverNotLevel, reason)
+	}
+	return s.rec.SetQuiet(ctx, id, livetransfer.LSN(level).String())
+}
+
 // FinSequences implements InSteps: for every sequence of the private database, setval(seq, greatest(the source's last_value, max(owning column))) on every node.
 func (s liveInSteps) FinSequences(ctx context.Context, id int64) error {
 	r, priv, err := s.load(ctx, id)

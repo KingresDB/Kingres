@@ -36,6 +36,8 @@ type liveInProgress struct {
 	C0        string               `json:"c0,omitempty"`
 	// NotValid are the foreign keys that stayed NOT VALID at the cutover because the administrator acknowledged their violation.
 	NotValid []string `json:"notValid,omitempty"`
+	// Quiet is the level (the applied position) at which the quiet re-check before the finish passed; empty until it did (review M5).
+	Quiet string `json:"quiet,omitempty"`
 }
 
 // liveInRecord is an incoming transfer as the steps and the runtime read it.
@@ -351,6 +353,14 @@ func (r liveInRecords) SetNotValid(ctx context.Context, id int64, names []string
 	}
 	return r.records.Run(ctx, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `UPDATE kingres_cp.live_transfer SET progress = coalesce(progress, '{}'::jsonb) || jsonb_build_object('notValid', $2::text::jsonb), updated_at = now() WHERE transfer_id = $1`, id, string(b))
+		return err
+	})
+}
+
+// SetQuiet records that the source was quiet above the level.
+func (r liveInRecords) SetQuiet(ctx context.Context, id int64, level string) error {
+	return r.records.Run(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE kingres_cp.live_transfer SET progress = coalesce(progress, '{}'::jsonb) || jsonb_build_object('quiet', $2::text), updated_at = now() WHERE transfer_id = $1`, id, level)
 		return err
 	})
 }

@@ -35,6 +35,7 @@ const (
 	StepInCutKeys   StepID = "in.cut.keys"
 	StepInCutVerify StepID = "in.cut.verify"
 
+	StepInFinQuiet     StepID = "in.fin.quiet"
 	StepInFinSequences StepID = "in.fin.sequences"
 	StepInFinLedger    StepID = "in.fin.ledger"
 	StepInFinViews     StepID = "in.fin.views"
@@ -67,6 +68,7 @@ func init() {
 		{id: StepInCutVerify, name: "Verify the counts or the checksums", interruptible: true},
 	}
 	taskSteps[KindInFinish] = []stepSpec{
+		{id: StepInFinQuiet, name: "Check that the source is quiet"},
 		{id: StepInFinSequences, name: "Set the sequences on every node"},
 		{id: StepInFinLedger, name: "Enable the ledger tables"},
 		{id: StepInFinViews, name: "Refresh the materialized views"},
@@ -99,6 +101,9 @@ type InSteps interface {
 	CutKeys(ctx context.Context, id int64, in TaskInput) error
 	// CutVerify compares the source and the cluster (counts or checksums; there is no way to skip it) and moves the transfer to finishing.
 	CutVerify(ctx context.Context, id int64, in TaskInput) error
+	// FinQuiet is the re-check before anything is made final: no transaction of the published tables has committed on the source above the level that the cutover proved,
+	// and none is open. It refuses with cutover_not_level (writers_active); changes that were already committed send the transfer back to the cutover (review M5).
+	FinQuiet(ctx context.Context, id int64) error
 	// FinSequences sets the sequences on every node.
 	FinSequences(ctx context.Context, id int64) error
 	// FinLedger makes the tables that the request marked ledger tables (their history starts here) and verifies the new chains.
@@ -126,6 +131,12 @@ var _ Driver = InDriver{}
 func (d InDriver) Do(ctx context.Context, step StepID, in TaskInput) error {
 	if d.Steps == nil {
 		return Unavailable{}.Do(ctx, step, in)
+	}
+	if h := StepHook; h != nil { // nil in a product build (see outdriver.go)
+		h(ctx, step)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 	}
 	id := in.TransferID
 	var err error
@@ -156,6 +167,8 @@ func (d InDriver) Do(ctx context.Context, step StepID, in TaskInput) error {
 		return d.Steps.CutKeys(ctx, id, in)
 	case StepInCutVerify:
 		return d.Steps.CutVerify(ctx, id, in)
+	case StepInFinQuiet:
+		return d.Steps.FinQuiet(ctx, id)
 	case StepInFinSequences:
 		return d.Steps.FinSequences(ctx, id)
 	case StepInFinLedger:
@@ -214,7 +227,7 @@ func (r Router) Do(ctx context.Context, step StepID, in TaskInput) error {
 
 func (r Router) incoming(ctx context.Context, step StepID, id int64) (bool, error) {
 	switch step {
-	case StepInRecheck, StepInPrivate, StepInRules, StepInStructure, StepInDistribute, StepInSource, StepInProgress, StepInCopying, StepInIndexes, StepInStreaming, StepInCutLevel, StepInCutKeys, StepInCutVerify, StepInFinSequences, StepInFinLedger, StepInFinViews, StepInFinRename, StepInFinSource:
+	case StepInRecheck, StepInPrivate, StepInRules, StepInStructure, StepInDistribute, StepInSource, StepInProgress, StepInCopying, StepInIndexes, StepInStreaming, StepInCutLevel, StepInCutKeys, StepInCutVerify, StepInFinQuiet, StepInFinSequences, StepInFinLedger, StepInFinViews, StepInFinRename, StepInFinSource:
 		return true, nil
 	case StepAbandonAccess, StepAbandonTeardown:
 		if r.Direction == nil {

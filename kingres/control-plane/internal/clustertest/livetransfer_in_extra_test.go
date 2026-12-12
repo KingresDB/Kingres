@@ -6,6 +6,7 @@ package clustertest_test
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -267,5 +268,70 @@ func TestLiveTransferIncomingThroughTheCLI(t *testing.T) {
 	var v string
 	if err := f.c.Nodes[0].ServicePG("landed").QueryRow(ctx, "SELECT v FROM public.ia WHERE id = 5001").Scan(&v); err != nil || v != "by_cli" {
 		t.Errorf("the last change did not arrive: %q %v", v, err)
+	}
+}
+
+// TestLiveTransferIncomingQuietRecheckBeforeTheFinish: the cutover proved the level, then a writer of the source was not stopped (review M5). The finish is held before its
+// first step. A transaction that is open and wrote makes the finish refuse with writers_active and wait (the transfer stays finishing, nothing is final, the slot stays); when
+// that transaction commits, the changes are above the level, the transfer goes back to the cutover, the stream applies them, and the cutover asked again ends with the data equal.
+func TestLiveTransferIncomingQuietRecheckBeforeTheFinish(t *testing.T) {
+	ctx := context.Background()
+	hold := t.TempDir()
+	t.Setenv("KINGRES_TEST_LIVE_STEP_DIR", hold)
+	f := newIncomingFixture(t)
+	id := f.start()
+	f.wait(id, 8*time.Minute, "streaming")
+	if err := os.WriteFile(filepath.Join(hold, "live.hold"), []byte("in.fin.quiet"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.leader.Expect(200, "POST", fmt.Sprintf("/live-transfers/%d/cutover", id), map[string]any{"confirm": "the writers of the source are stopped", "verification": "counts"})
+	until(t, 8*time.Minute, "the finish to reach its first step", func() bool {
+		b, err := os.ReadFile(filepath.Join(hold, "live.at"))
+		return err == nil && strings.TrimSpace(string(b)) == "in.fin.quiet"
+	})
+	// the writer that was not stopped: a transaction that wrote and is still open
+	wc := f.src.admin("srcdb")
+	defer wc.Close(ctx)
+	if _, err := wc.Exec(ctx, "BEGIN"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wc.Exec(ctx, "INSERT INTO public.ia VALUES (9001, 1, 'late')"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(hold, "live.hold")); err != nil {
+		t.Fatal(err)
+	}
+	until(t, 3*time.Minute, "the finish to refuse with writers_active", func() bool {
+		cur := f.leader.Expect(200, "GET", fmt.Sprintf("/live-transfers/%d", id), nil)
+		if cur["state"] == "finished" {
+			t.Fatalf("the finish went through with an open writer: %v", cur)
+		}
+		return cur["state"] == "finishing" && fmt.Sprint(cur["stateDetail"]) == "writers_active"
+	})
+	if n := f.dbCount("landed"); n != 0 {
+		t.Fatalf("the final database exists on %d servers although the finish was refused", n)
+	}
+	if n := f.sourceLeft(); n == 0 {
+		t.Fatal("the slot of the source is gone although the finish was refused")
+	}
+	// the writer commits: its changes are above the level, so the transfer goes back to the cutover
+	if _, err := wc.Exec(ctx, "COMMIT"); err != nil {
+		t.Fatal(err)
+	}
+	until(t, 3*time.Minute, "the transfer to go back to the cutover", func() bool {
+		cur := f.leader.Expect(200, "GET", fmt.Sprintf("/live-transfers/%d", id), nil)
+		if cur["state"] == "finished" {
+			t.Fatalf("the finish went through with changes above the level: %v", cur)
+		}
+		return cur["state"] == "cutover" && fmt.Sprint(cur["stateDetail"]) == "writers_active"
+	})
+	f.leader.Expect(200, "POST", fmt.Sprintf("/live-transfers/%d/cutover", id), map[string]any{"confirm": "the writers of the source are stopped", "verification": "checksums"})
+	f.wait(id, 10*time.Minute, "finished")
+	var want, got string
+	if err := f.sc.QueryRow(ctx, finishStateQ).Scan(&want); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.c.Nodes[0].ServicePG("landed").QueryRow(ctx, finishStateQ).Scan(&got); err != nil || got != want {
+		t.Fatalf("the late change was lost:\nsource  %s\ncluster %s (%v)", want, got, err)
 	}
 }

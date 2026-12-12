@@ -3,7 +3,10 @@
 
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestForeignKeyStatementsAreUnderstood(t *testing.T) {
 	for _, c := range []struct{ sql, table, name string }{
@@ -31,5 +34,19 @@ func TestForeignKeyStatementsWithQuotedNamesAreUnderstood(t *testing.T) {
 		if m == nil || m[1] != want[0] || m[2] != want[1] {
 			t.Errorf("%s: %v", st, m)
 		}
+	}
+}
+
+func TestQuietVerdict(t *testing.T) {
+	if refuse, _, _ := quietVerdict(0, 0); refuse {
+		t.Fatal("a quiet source is not refused")
+	}
+	refuse, back, reason := quietVerdict(3, 0)
+	if !refuse || !back || !strings.HasPrefix(reason, "writers_active:") {
+		t.Fatalf("committed changes above the level send the transfer back to the cutover: %v %v %q", refuse, back, reason)
+	}
+	refuse, back, reason = quietVerdict(0, 2)
+	if !refuse || back || !strings.HasPrefix(reason, "writers_active:") {
+		t.Fatalf("an open writer is waited for, not sent back: %v %v %q", refuse, back, reason)
 	}
 }
