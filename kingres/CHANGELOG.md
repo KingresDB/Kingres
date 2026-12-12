@@ -90,10 +90,6 @@ Released 2026-12-13, for PostgreSQL 18.7 and PostgreSQL 19.0, tagged `kingres-0.
 - **Removing a dead server while an add that waits for it is paused no longer waits for the add.** A paused `server.add` does not hold the turn against the trust step of a removal or the cleanup of a failed add; the server it adds stays in the trust lists those steps write. Another add still waits for it.
 - **Rebalance: the drain wait reads the note about moved buckets once in 20 seconds** instead of at every look (it read every sharded database every 2 seconds).
 
-### Upgrade
-
-- A restore plan made on 0.4.0 with a time target that is not in the normal form (for example a time ending in `Z`, or with an offset other than `+00:00`) must be planned again on 0.4.1: the target is now written in one form, so the digest of the plan changes and the old digest is answered `plan_stale`.
-
 ### Security
 
 - GHSA-3924-r96c-gp9w (CVE-2026-141514, Dependabot alert 14, low): the development dependency `minimatch` of the web console is raised from 11.0.9 to 11.0.12 in `web/package-lock.json` (no change to `package.json`; the parents' existing ranges allow it, and the copy 5.1.9 under `@redocly/openapi-core` is outside the vulnerable range 11.0.6 to 11.0.9). `minimatch` is used only by ESLint, `typescript-eslint` and `js-beautify` on a developer's machine; it was never in the production build, so the console shipped inside `kingresd` is not affected (checked: no `minimatch` in `web/dist/`). `npm audit` and `npm audit --omit=dev` report 0 vulnerabilities.
@@ -106,6 +102,7 @@ How a 0.4.0 installation moves to 0.4.1 is in [docs/guide/upgrade.md](docs/guide
 - Replace the package (or the image) of the same major on every server, one at a time, the manager leader last. No migration, no extension update and no restart of the instances is needed: the preload list and the internal API are those of 0.4.0.
 - A Debian host takes the `+deb12` or `+deb13` file of 0.4.1 by hand: the signed manifest does not list the Debian files (ADR 0076).
 - On Kubernetes upgrade the operator chart first, then change `spec.version` and `spec.image.digest` and approve the staged revision; the operator does the image run.
+- A restore plan made on 0.4.0 with a time target that is not in the normal form (for example a time ending in `Z`, or with an offset other than `+00:00`) must be planned again on 0.4.1: the target is now written in one form, so the digest of the plan changes and the old digest is answered `plan_stale`.
 
 ## [0.4.0] - 2026-12-12
 
