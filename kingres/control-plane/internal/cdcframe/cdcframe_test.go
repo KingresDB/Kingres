@@ -192,7 +192,7 @@ func TestGoldenCorpora(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			st := decodeCorpus(t, f)
 			if strings.Contains(name, "/observer") {
-				if st.observer < 4 {
+				if st.observer < 2 { // the sequence corpora hold one catalog frame and its observed
 					t.Fatalf("observer corpus too thin: %+v", st)
 				}
 				return

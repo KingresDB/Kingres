@@ -255,7 +255,8 @@ func TestFragmentOrderAndSequenceAreChecked(t *testing.T) {
 		"another transaction":   {txnFrame(1, 0, false, 1), txnFrame(2, 1, true, 1)},
 		"a gap in seq":          {txnFrame(1, 0, true, 1), txnFrame(3, 0, true, 1)},
 		"first seq not 1":       {txnFrame(2, 0, true, 1)},
-		"structure inside":      {txnFrame(1, 0, false, 1), structureFrame},
+		"heartbeat inside":      {txnFrame(1, 0, false, 1), map[string]any{"t": "heartbeat", "seq": 2, "position": map[string]any{"kind": "oracle", "order": "5", "token": map[string]any{}}, "commitTime": 1}},
+		"snapshot chunk inside": {txnFrame(1, 0, false, 1), txnFrame(1, 0, true, 1)},
 	}
 	for name, frames := range cases {
 		frames := frames
@@ -389,5 +390,117 @@ func TestObserveInsideAStreamingSession(t *testing.T) {
 	var e *Error
 	if !errors.As(err, &e) || e.Code != "observe_failed" || r == nil || r.Retention == nil {
 		t.Fatalf("%+v %v", r, err)
+	}
+}
+
+// H2: a runner cannot know that a later event of a large transaction touches a table that has no structure yet, so a Structure may arrive between the
+// fragments of a transaction. It is delivered at once (before the transaction, which is delivered whole at its final fragment), in memory and with the spool.
+func TestStructureBetweenFragmentsIsDelivered(t *testing.T) {
+	second := map[string]any{"t": "structure", "structureId": 2, "table": map[string]any{"schema": "s", "name": "u"},
+		"columns": []any{map[string]any{"name": "a", "ordinal": 1, "sourceType": "VARCHAR", "keyOrdinal": 1}}}
+	for _, spool := range []bool{false, true} {
+		name := "memory"
+		if spool {
+			name = "spool"
+		}
+		t.Run(name, func(t *testing.T) {
+			fr, conn := newPair(t)
+			go func() {
+				fr.handshake("oracle", "start")
+				fr.drain()
+				_ = fr.wr.Write(structureFrame)
+				_ = fr.wr.Write(txnFrame(1, 0, false, 100))
+				_ = fr.wr.Write(second)
+				_ = fr.wr.Write(txnFrame(1, 1, false, 100))
+				_ = fr.wr.Write(second)
+				_ = fr.wr.Write(txnFrame(1, 2, true, 100))
+				_ = fr.wr.Write(txnFrame(2, 0, true, 100))
+			}()
+			o := startOpts()
+			if spool {
+				o.SpoolDir, o.SpoolMemBytes = t.TempDir(), 16<<10
+			}
+			c, err := Open(context.Background(), conn, o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			var got []string
+			for len(got) < 5 {
+				it, err := c.Next(ctx)
+				if err != nil {
+					t.Fatalf("after %v: %v", got, err)
+				}
+				switch v := it.(type) {
+				case *cce.Structure:
+					got = append(got, fmt.Sprintf("structure%d", v.ID))
+				case *cce.Txn:
+					got = append(got, fmt.Sprintf("txn%d/%d", v.Seq, len(v.Events)))
+				}
+			}
+			want := []string{"structure1", "structure2", "structure2", "txn1/3", "txn2/1"}
+			if fmt.Sprint(got) != fmt.Sprint(want) {
+				t.Fatalf("got %v want %v", got, want)
+			}
+		})
+	}
+}
+
+// L11: a request without a deadline does not wait for ever when the runner's connection ends.
+func TestObserveFailsWhenTheReaderEnds(t *testing.T) {
+	fr, conn := newPair(t)
+	go func() {
+		fr.handshake("mysql", "start")
+		_, _ = fr.rd.Payload() // the observe frame
+		_ = fr.c.Close()       // the runner crashes
+	}()
+	c, err := Open(context.Background(), conn, startOpts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	res := make(chan error, 1)
+	go func() {
+		_, err := c.Observe(context.Background(), []string{ObserveRetention}, nil)
+		res <- err
+	}()
+	select {
+	case err := <-res:
+		if err == nil {
+			t.Fatal("no error")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Observe without a deadline did not return after the reader ended")
+	}
+}
+
+// L11: a request that is answered with more than 256 frames loses none of them, and its Observed arrives.
+func TestObserveOfManyTablesLosesNoFrame(t *testing.T) {
+	fr, conn := newPair(t)
+	go func() {
+		fr.handshake("mysql", "start")
+		_, _ = fr.rd.Payload()
+		for i := 0; i < 400; i++ {
+			s := map[string]any{}
+			for k, v := range structureFrame {
+				s[k] = v
+			}
+			s["observeId"] = 1
+			_ = fr.wr.Write(s)
+		}
+		_ = fr.wr.Write(map[string]any{"t": "observed", "id": 1})
+	}()
+	c, err := Open(context.Background(), conn, startOpts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	r, err := c.Observe(ctx, []string{ObserveStructure}, []string{"s.t"})
+	if err != nil || len(r.Structures) != 400 {
+		t.Fatalf("%v %v", r, err)
 	}
 }
