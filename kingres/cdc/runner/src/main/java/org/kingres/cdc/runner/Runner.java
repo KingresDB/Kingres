@@ -1,0 +1,578 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+package org.kingres.cdc.runner;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.debezium.embedded.Connect;
+import io.debezium.engine.ChangeEvent;
+import io.debezium.engine.DebeziumEngine;
+import java.io.FileDescriptor;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.apache.kafka.connect.data.Field;
+import org.apache.kafka.connect.data.Schema;
+import org.apache.kafka.connect.data.Struct;
+import org.apache.kafka.connect.source.SourceRecord;
+
+/**
+ * The runner of phase 25 (design section 8): one process for one mirror (or one observer session). It speaks the
+ * framed protocol on its standard input and output (the accepted connection of the socket unit), starts one
+ * Debezium engine from the closed property list, converts the records into CCE frames, and holds them in a bounded
+ * window until the applier acknowledges them. It never decides a position: the token it was started with came from
+ * kingresd, and the offsets the engine keeps are in memory and are not read by anyone.
+ */
+public final class Runner {
+    static final int CCE_VERSION = 1;
+    static final String RUNNER_VERSION = "0.1.0";
+
+    private final Frames fr;
+    private final long inflightCap;
+    private final int frameMax;
+    private final Object winLock = new Object();
+    private long inflight;
+    private final ArrayDeque<long[]> windowQ = new ArrayDeque<>(); // {seq, bytes}
+    private volatile long lastRx = System.nanoTime();
+    private final AtomicBoolean done = new AtomicBoolean();
+
+    // per-run state (the engine thread only)
+    private String kind;
+    private String prefix;
+    private String password = "";
+    private long seq;
+    private final Map<String, int[]> structIds = new HashMap<>(); // table -> {structureId}
+    private final Map<String, String> structDigest = new HashMap<>();
+    private int nextStructId = 1;
+    private Open open;
+    private final List<ObjectNode> snapEvents = new ArrayList<>();
+    private Object snapOffset;
+    private long snapBytes;
+    private volatile DebeziumEngine<ChangeEvent<SourceRecord, SourceRecord>> engine;
+    private volatile String lastLevelNonce;
+
+    private static final class Open {
+        String id;
+        final List<ObjectNode> events = new ArrayList<>();
+        long bytes;
+        int fragment;
+        long received;
+    }
+
+    Runner(Frames fr, long inflightCap, int frameMax) {
+        this.fr = fr;
+        this.inflightCap = inflightCap;
+        this.frameMax = frameMax;
+    }
+
+    public static void main(String[] args) throws Exception {
+        OutputStream real = new java.io.BufferedOutputStream(new FileOutputStream(FileDescriptor.out), 1 << 16);
+        System.setOut(System.err); // no library may write on the frame stream (design section 8)
+        int frameMax = Integer.getInteger("kingres.cdc.frameMaxBytes", 8 << 20);
+        long inflight = Long.getLong("kingres.cdc.inflightBytes", 32L << 20);
+        Frames fr = new Frames(System.in, real, frameMax);
+        int rc = new Runner(fr, inflight, frameMax).run();
+        System.err.flush();
+        System.exit(rc);
+    }
+
+    int run() throws Exception {
+        List<String> bad = Convert.selfTest();
+        if (!bad.isEmpty()) {
+            error("conversion_selftest_failed", String.join("; ", bad));
+            return 3;
+        }
+        if (!peerAllowed()) {
+            error("peer_refused", "the peer of the connection is not the service user");
+            return 4;
+        }
+        Thread startGuard = new Thread(() -> {
+            try {
+                Thread.sleep(10_000);
+            } catch (InterruptedException e) {
+                return;
+            }
+            if (engine == null) {
+                System.err.println("no Start within 10 s");
+                Runtime.getRuntime().halt(5);
+            }
+        }, "start-guard");
+        startGuard.setDaemon(true);
+        startGuard.start();
+
+        JsonNode hello = fr.read();
+        if (hello == null || !"hello".equals(hello.path("t").asText()) || hello.path("cceVersion").asInt() != CCE_VERSION) {
+            error("runner_incompatible", "protocol version differs");
+            return 2;
+        }
+        ObjectNode h = Frames.JSON.createObjectNode();
+        h.put("t", "hello");
+        h.put("cceVersion", CCE_VERSION);
+        h.put("producer", "runner");
+        h.put("producerVersion", RUNNER_VERSION);
+        fr.write(h);
+        JsonNode start = fr.read();
+        if (start == null || !"start".equals(start.path("t").asText())) {
+            error("bad_start", "the first frame after hello must be start");
+            return 2;
+        }
+        Thread alive = new Thread(this::aliveLoop, "alive");
+        alive.setDaemon(true);
+        alive.start();
+        Thread wd = new Thread(this::watchdog, "watchdog");
+        wd.setDaemon(true);
+        wd.start();
+        try {
+            startEngine(start);
+        } catch (IllegalArgumentException e) {
+            error("property_rejected", redact(e.getMessage()));
+            return 2;
+        }
+        // the reader loop of the applier's frames
+        while (true) {
+            JsonNode f = fr.read();
+            lastRx = System.nanoTime();
+            if (f == null) {
+                break; // end of file: the applier is gone, stop
+            }
+            switch (f.path("t").asText()) {
+                case "ack":
+                    release(f.path("upToSeq").asLong());
+                    break;
+                case "stop":
+                    shutdown();
+                    return 0;
+                case "signal":
+                    signal(f);
+                    break;
+                case "keepalive":
+                    break;
+                default:
+                    error("unknown_frame", f.path("t").asText());
+            }
+        }
+        shutdown();
+        return 0;
+    }
+
+    private boolean peerAllowed() {
+        try {
+            java.nio.channels.Channel c = System.inheritedChannel();
+            String want = System.getenv("KINGRES_CDC_PEER_USER");
+            if (c instanceof java.nio.channels.SocketChannel sc && want != null) {
+                Object p = sc.getOption(jdk.net.ExtendedSocketOptions.SO_PEERCRED);
+                return p instanceof jdk.net.UnixDomainPrincipal u && u.user().getName().equals(want);
+            }
+        } catch (Exception e) {
+            return false;
+        }
+        return true;
+    }
+
+    private void startEngine(JsonNode start) throws Exception {
+        kind = start.path("kind").asText();
+        String mirror = start.path("mirrorId").asText();
+        JsonNode token = start.get("token");
+        MemoryOffsetStore.seed = token == null || token.isNull() ? null : Frames.JSON.writeValueAsString(token);
+        JsonNode spec = start.get("properties");
+        password = spec.path("password").asText("");
+        String stateDir = System.getProperty("kingres.cdc.state", System.getenv().getOrDefault("STATE_DIRECTORY", "."));
+        Properties p = Props.build(kind, mirror, spec, stateDir);
+        prefix = p.getProperty("topic.prefix");
+        KingresNotificationChannel.handler = n -> {
+            try {
+                ObjectNode m = Frames.JSON.createObjectNode();
+                m.put("t", "snapshotMark");
+                m.put("type", n.getType());
+                m.put("aggregateType", n.getAggregateType());
+                m.set("data", Frames.JSON.valueToTree(n.getAdditionalData()));
+                fr.write(m);
+            } catch (IOException e) {
+                System.err.println("snapshot mark not sent: " + e.getMessage());
+            }
+        };
+        ExecutorService ex = Executors.newSingleThreadExecutor(r -> new Thread(r, "engine"));
+        DebeziumEngine<ChangeEvent<SourceRecord, SourceRecord>> e = DebeziumEngine.create(Connect.class)
+            .using(p)
+            .using((success, message, error) -> {
+                if (!done.get()) {
+                    String code = success ? "engine_ended" : mapFailure(message, error);
+                    try {
+                        error(code, redact(message));
+                    } catch (IOException ignored) {
+                        // the connection is gone
+                    }
+                    Runtime.getRuntime().halt(success ? 0 : 1);
+                }
+            })
+            .notifying(this::handleBatch)
+            .build();
+        engine = e;
+        ex.execute(e);
+    }
+
+    private String mapFailure(String message, Throwable t) {
+        String m = String.valueOf(message) + (t == null ? "" : " " + t);
+        if (m.contains("no longer available") || m.contains("Could not find first log file name")
+            || m.contains("purged") || m.contains("not available") && m.contains("binlog")) {
+            return "position_lost";
+        }
+        if (t instanceof Convert.Unrepresentable || m.contains("Unrepresentable")) {
+            return "unrepresentable_value";
+        }
+        return "engine_failed";
+    }
+
+    private void handleBatch(List<ChangeEvent<SourceRecord, SourceRecord>> records,
+                             DebeziumEngine.RecordCommitter<ChangeEvent<SourceRecord, SourceRecord>> committer) throws InterruptedException {
+        try {
+            for (ChangeEvent<SourceRecord, SourceRecord> ce : records) {
+                handle(ce.value());
+                committer.markProcessed(ce);
+            }
+            flushSnapshot();
+            committer.markBatchFinished();
+        } catch (IOException | RuntimeException ex) {
+            try {
+                error(ex instanceof Convert.Unrepresentable ? "unrepresentable_value" : "conversion_failed", redact(ex.getMessage()));
+            } catch (IOException ignored) {
+                // gone
+            }
+            Runtime.getRuntime().halt(1);
+        }
+    }
+
+    // ---------------------------------------------------------------- records
+
+    void handle(SourceRecord r) throws IOException {
+        String topic = r.topic();
+        if (topic.equals(prefix + ".transaction")) {
+            transaction(r);
+        } else if (topic.startsWith("__debezium-heartbeat")) {
+            heartbeat(r);
+        } else if (topic.equals(prefix)) {
+            schemaChange(r);
+        } else if (r.value() instanceof Struct v && v.schema().field("op") != null) {
+            data(r, v);
+        }
+    }
+
+    private void transaction(SourceRecord r) throws IOException {
+        Struct v = (Struct) r.value();
+        String status = v.getString("status");
+        String id = v.getString("id");
+        if ("BEGIN".equals(status)) {
+            flushSnapshot();
+            open = new Open();
+            open.id = id;
+            return;
+        }
+        if (open == null || !open.id.equals(id)) {
+            return; // the END of the transaction we were resumed after (R3): nothing to send
+        }
+        long expected = 0;
+        List<Struct> dcs = v.getArray("data_collections");
+        if (dcs != null) {
+            for (Struct dc : dcs) {
+                expected += dc.getInt64("event_count");
+            }
+        }
+        if (expected != open.received) {
+            error("txn_incomplete", "transaction " + id + " has " + open.received + " events, END says " + expected);
+            Runtime.getRuntime().halt(1);
+        }
+        Open o = open;
+        open = null;
+        long commitMicros = v.getInt64("ts_ms") * 1000L;
+        emitTxn(o.id, o.events, o.fragment, true, commitMicros, position(r, o.id, false));
+    }
+
+    private ObjectNode position(SourceRecord r, String gtid, boolean snapshot) {
+        ObjectNode p = Frames.JSON.createObjectNode();
+        p.put("kind", kind);
+        if (gtid != null) {
+            p.put("gtid", gtid);
+        }
+        Map<String, ?> off = r.sourceOffset();
+        p.set("token", Frames.JSON.valueToTree(off));
+        if (off.get("file") != null) {
+            p.put("file", String.valueOf(off.get("file")));
+            p.put("pos", Long.parseLong(String.valueOf(off.get("pos"))));
+        }
+        if (snapshot) {
+            p.put("snapshot", true);
+        }
+        return p;
+    }
+
+    private void data(SourceRecord r, Struct v) throws IOException {
+        String op = v.getString("op");
+        Struct src = v.getStruct("source");
+        String schema = src.schema().field("schema") != null && src.getString("schema") != null ? src.getString("schema") : src.getString("db");
+        String table = src.getString("table");
+        Schema rowSchema = (v.schema().field("after") != null ? v.schema().field("after") : v.schema().field("before")).schema();
+        String key = schema + "." + table;
+        ObjectNode ev = Frames.JSON.createObjectNode();
+        ev.put("op", op);
+        int sid = "t".equals(op) ? (structIds.containsKey(key) ? structIds.get(key)[0] : 0) : structure(key, schema, table, rowSchema, r.keySchema());
+        ev.put("structureId", sid);
+        List<Field> cols = rowSchema.fields();
+        long bytes = 64;
+        if (v.get("before") != null && !"r".equals(op) && !"c".equals(op)) {
+            Struct b = v.getStruct("before");
+            if (b != null) {
+                ev.set("before", Convert.row(b, cols));
+                bytes += ev.get("before").toString().length();
+            }
+        }
+        Struct a = v.schema().field("after") == null ? null : v.getStruct("after");
+        if (a != null) {
+            ev.set("after", Convert.row(a, cols));
+            bytes += ev.get("after").toString().length();
+        }
+        if ("r".equals(op)) {
+            String s = src.getString("snapshot");
+            ObjectNode sn = ev.putObject("snapshot");
+            sn.put("last", "last".equals(s) || "last_in_data_collection".equals(s));
+            sn.put("table", key);
+            if (open == null) {
+                snapEvents.add(ev);
+                snapOffset = position(r, null, true);
+                snapBytes += bytes;
+                if (snapEvents.size() >= 500 || snapBytes > frameMax / 3) {
+                    flushSnapshot();
+                }
+                return;
+            }
+        }
+        if (open != null) {
+            ev.put("ord", open.received);
+            open.received++;
+            open.events.add(ev);
+            open.bytes += bytes;
+            if (open.bytes > frameMax / 3) { // a large transaction goes out in fragments
+                emitTxn(open.id, new ArrayList<>(open.events), open.fragment++, false, 0, null);
+                open.events.clear();
+                open.bytes = 0;
+            }
+            return;
+        }
+        // an event outside any transaction (a truncate; an engine that sends no BEGIN/END): its own Txn at its own position
+        ev.put("ord", 0);
+        String id = src.schema().field("gtid") != null && src.getString("gtid") != null ? src.getString("gtid")
+            : "pos-" + r.sourceOffset().get("file") + ":" + r.sourceOffset().get("pos");
+        List<ObjectNode> one = new ArrayList<>();
+        one.add(ev);
+        emitTxn(id, one, 0, true, src.getInt64("ts_ms") * 1000L, position(r, id, false));
+    }
+
+    private int structure(String key, String schema, String table, Schema rowSchema, Schema keySchema) throws IOException {
+        ObjectNode d = Convert.descriptor(schema, table, rowSchema, keySchema, 0);
+        String digest = d.get("digest").asText();
+        int[] id = structIds.get(key);
+        if (id != null && digest.equals(structDigest.get(key))) {
+            return id[0];
+        }
+        int sid = nextStructId++;
+        d.put("structureId", sid);
+        structIds.put(key, new int[] {sid});
+        structDigest.put(key, digest);
+        fr.write(d);
+        return sid;
+    }
+
+    private void flushSnapshot() throws IOException {
+        if (snapEvents.isEmpty()) {
+            return;
+        }
+        List<ObjectNode> ev = new ArrayList<>(snapEvents);
+        for (int i = 0; i < ev.size(); i++) {
+            ev.get(i).put("ord", i);
+        }
+        snapEvents.clear();
+        snapBytes = 0;
+        emitTxn("snapshot-" + (seq + 1), ev, 0, true, System.currentTimeMillis() * 1000L, (ObjectNode) snapOffset);
+    }
+
+    private void emitTxn(String id, List<ObjectNode> events, int fragment, boolean fin, long commitMicros, ObjectNode pos)
+        throws IOException {
+        ObjectNode t = Frames.JSON.createObjectNode();
+        t.put("t", "txn");
+        t.put("txnId", id);
+        long mySeq = fin ? ++seq : seq + 1;
+        t.put("seq", mySeq);
+        t.put("fragment", fragment);
+        t.put("final", fin);
+        if (fin) {
+            t.put("commitTime", commitMicros);
+            t.set("position", pos);
+        }
+        ArrayNode ea = t.putArray("events");
+        for (ObjectNode e : events) {
+            ea.add(e);
+        }
+        long size = Frames.JSON.writeValueAsBytes(t).length + 4L;
+        acquire(size);
+        synchronized (winLock) {
+            windowQ.add(new long[] {mySeq, size});
+        }
+        fr.write(t);
+    }
+
+    private void heartbeat(SourceRecord r) throws IOException {
+        if (open != null || !snapEvents.isEmpty()) {
+            return; // a position taken inside a transaction would be past something a crash loses (section 4)
+        }
+        ObjectNode h = Frames.JSON.createObjectNode();
+        h.put("t", "heartbeat");
+        h.set("position", position(r, null, false));
+        Struct v = (Struct) r.value();
+        h.put("commitTime", v.getInt64("ts_ms") * 1000L);
+        fr.write(h);
+    }
+
+    private void schemaChange(SourceRecord r) throws IOException {
+        if (!(r.value() instanceof Struct v) || v.schema().field("ddl") == null) {
+            return;
+        }
+        String ddl = v.getString("ddl");
+        if (ddl != null && ddl.length() > 8192) {
+            ddl = ddl.substring(0, 8192);
+        }
+        List<Struct> tcs = v.schema().field("tableChanges") == null ? null : v.getArray("tableChanges");
+        if (tcs == null || tcs.isEmpty()) {
+            sendSchemaChange(null, "other", ddl, r);
+            return;
+        }
+        for (Struct tc : tcs) {
+            String k = tc.getString("type").toLowerCase(java.util.Locale.ROOT);
+            sendSchemaChange(tc.getString("id"), k, ddl, r);
+        }
+    }
+
+    private void sendSchemaChange(String table, String k, String ddl, SourceRecord r) throws IOException {
+        ObjectNode s = Frames.JSON.createObjectNode();
+        s.put("t", "schemaChange");
+        s.put("table", table == null ? "" : table.replace("\"", "").replace("`", ""));
+        s.put("kind", k);
+        s.put("text", ddl == null ? "" : ddl);
+        s.set("position", position(r, null, false));
+        fr.write(s);
+    }
+
+    // ---------------------------------------------------------------- window, signals, supervision
+
+    private void acquire(long bytes) {
+        synchronized (winLock) {
+            while (inflight > 0 && inflight + bytes > inflightCap && !done.get()) {
+                try {
+                    winLock.wait(1000);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+            inflight += bytes;
+        }
+    }
+
+    private void release(long upToSeq) {
+        synchronized (winLock) {
+            while (!windowQ.isEmpty() && windowQ.peekFirst()[0] <= upToSeq) {
+                inflight -= windowQ.pollFirst()[1];
+            }
+            winLock.notifyAll();
+        }
+    }
+
+    private void signal(JsonNode f) throws IOException {
+        DebeziumEngine<?> e = engine;
+        if (e == null) {
+            return;
+        }
+        String type = f.path("type").asText();
+        if (!type.equals("execute-snapshot") && !type.equals("stop-snapshot") && !type.equals("pause-snapshot")
+            && !type.equals("resume-snapshot")) {
+            error("signal_refused", type);
+            return;
+        }
+        Map<String, Object> add = new HashMap<>();
+        e.getSignaler().signal(new DebeziumEngine.Signal(f.path("id").asText(), type, f.path("data").toString(), add));
+    }
+
+    private void aliveLoop() {
+        while (!done.get()) {
+            try {
+                Thread.sleep(5000);
+                ObjectNode a = Frames.JSON.createObjectNode();
+                a.put("t", "alive");
+                Runtime rt = Runtime.getRuntime();
+                a.put("rssBytes", rt.totalMemory() - rt.freeMemory());
+                synchronized (winLock) {
+                    a.put("queuedBytes", inflight);
+                }
+                a.put("connectorState", engine == null ? "starting" : "running");
+                fr.write(a);
+            } catch (Exception e) {
+                return;
+            }
+        }
+    }
+
+    private void watchdog() {
+        while (!done.get()) {
+            try {
+                Thread.sleep(2000);
+            } catch (InterruptedException e) {
+                return;
+            }
+            if (System.nanoTime() - lastRx > 60_000_000_000L) {
+                System.err.println("no frame from kingresd for 60 s");
+                Runtime.getRuntime().halt(6);
+            }
+        }
+    }
+
+    private void shutdown() {
+        done.set(true);
+        synchronized (winLock) {
+            winLock.notifyAll();
+        }
+        try {
+            if (engine != null) {
+                engine.close();
+            }
+        } catch (IOException ignored) {
+            // closing
+        }
+    }
+
+    private void error(String code, String message) throws IOException {
+        ObjectNode e = Frames.JSON.createObjectNode();
+        e.put("t", "error");
+        e.put("code", code);
+        e.put("message", message == null ? "" : message);
+        fr.write(e);
+    }
+
+    /** Removes the password (and anything that looks like one inside the text) from a message before it leaves the process. */
+    String redact(String m) {
+        if (m == null) {
+            return "";
+        }
+        if (!password.isEmpty()) {
+            m = m.replace(password, "***");
+        }
+        return m.length() > 2000 ? m.substring(0, 2000) : m;
+    }
+}

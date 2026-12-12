@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+package org.kingres.cdc.runner;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.Set;
+import java.util.TreeMap;
+
+/**
+ * The closed property list (design section 8, rule C9). kingresd sends values for a closed set of names; the runner
+ * rejects any name outside the set for the kind and any value of a wrong shape, and fills in the fixed properties
+ * itself. Nothing here is free-form and nothing a user typed reaches the connector as a property name.
+ */
+final class Props {
+    private Props() {}
+
+    static final Set<String> KINDS = Set.of("mysql", "mariadb", "sqlserver", "oracle", "db2");
+
+    /** The names kingresd may send (all kinds); kind-specific ones are checked below. */
+    private static final Set<String> COMMON = Set.of("host", "port", "user", "password", "database", "tables", "columnsExcluded",
+        "snapshotMode", "snapshotLocking", "snapshotThreads", "chunkSize", "heartbeatSeconds", "ssl", "sslRootCert", "signalTable");
+    private static final Map<String, Set<String>> SPECIFIC = Map.of(
+        "mysql", Set.of("serverId"), "mariadb", Set.of("serverId"),
+        "sqlserver", Set.of("databaseNames"), "oracle", Set.of("pdb", "sid", "service"), "db2", Set.of());
+    private static final Set<String> SNAPSHOT_MODES = Set.of("initial", "initial_only", "no_data", "recovery");
+
+    static final Map<String, String> CONNECTOR = Map.of(
+        "mysql", "io.debezium.connector.mysql.MySqlConnector",
+        "mariadb", "io.debezium.connector.mariadb.MariaDbConnector",
+        "sqlserver", "io.debezium.connector.sqlserver.SqlServerConnector",
+        "oracle", "io.debezium.connector.oracle.OracleConnector",
+        "db2", "io.debezium.connector.db2.Db2Connector");
+
+    static final class Rejected extends IllegalArgumentException {
+        Rejected(String m) {
+            super(m);
+        }
+    }
+
+    /** Builds the connector's property map; stateDir is where the schema history lives (a cache, never read for a position). */
+    static Properties build(String kind, String mirrorId, JsonNode spec, String stateDir) {
+        if (!KINDS.contains(kind)) {
+            throw new Rejected("unknown kind");
+        }
+        Set<String> allowed = new java.util.HashSet<>(COMMON);
+        allowed.addAll(SPECIFIC.get(kind));
+        for (Iterator<String> it = spec.fieldNames(); it.hasNext();) {
+            String n = it.next();
+            if (!allowed.contains(n)) {
+                throw new Rejected("property not in the closed list for " + kind + ": " + n);
+            }
+        }
+        if (!mirrorId.matches("[A-Za-z0-9_-]{1,64}")) {
+            throw new Rejected("bad mirror id");
+        }
+        Properties p = new Properties();
+        // fixed
+        p.put("name", "kingres-" + mirrorId);
+        p.put("connector.class", CONNECTOR.get(kind));
+        p.put("topic.prefix", "k" + mirrorId.replace('-', '_'));
+        p.put("tombstones.on.delete", "false");
+        p.put("provide.transaction.metadata", "true");
+        p.put("include.schema.changes", "true");
+        p.put("skipped.operations", "none"); // truncates are skipped by default; rule E4 needs them
+        p.put("event.processing.failure.handling.mode", "fail");
+        p.put("errors.max.retries", "0");
+        p.put("decimal.handling.mode", "string");
+        p.put("bigint.unsigned.handling.mode", "precise");
+        p.put("column.propagate.source.type", ".*");
+        p.put("include.unknown.datatypes", "false");
+        p.put("offset.storage", MemoryOffsetStore.class.getName());
+        p.put("offset.flush.interval.ms", "1000");
+        p.put("schema.history.internal", "io.debezium.storage.file.history.FileSchemaHistory");
+        p.put("schema.history.internal.file.filename", stateDir + "/" + mirrorId + "-history.dat");
+        p.put("max.batch.size", "2048");
+        p.put("max.queue.size", "8192");
+        p.put("poll.interval.ms", "100");
+        // connection
+        p.put("database.hostname", str(spec, "host", true, "[A-Za-z0-9._:-]{1,255}"));
+        p.put("database.port", Integer.toString(num(spec, "port", 1, 65535)));
+        p.put("database.user", str(spec, "user", true, "[^\\u0000\\n\\r]{1,128}"));
+        p.put("database.password", str(spec, "password", true, "[^\\u0000]{0,1024}"));
+        if (spec.has("serverId")) {
+            p.put("database.server.id", Long.toString(lng(spec, "serverId", 1, 4294967295L)));
+        }
+        String ssl = spec.has("ssl") ? spec.get("ssl").asText() : "verify-full";
+        boolean testPlain = "disabled".equals(ssl) && "1".equals(System.getenv("KINGRES_CDC_TEST_PLAINTEXT"));
+        if (!testPlain && !Set.of("verify-full", "verify-ca").contains(ssl)) {
+            throw new Rejected("ssl mode");
+        }
+        // TODO(step 3/6): the root certificate of the source (sslRootCert) becomes an in-memory trust store; until then a
+        // verifying mode is passed to the connector as is and a source without it cannot be reached.
+        if ("mysql".equals(kind)) {
+            p.put("database.ssl.mode", testPlain ? "disabled" : ("verify-full".equals(ssl) ? "verify_identity" : "verify_ca"));
+        } else if ("mariadb".equals(kind)) {
+            p.put("database.ssl.mode", testPlain ? "disable" : ssl);
+        }
+        // what to read
+        List<String> tables = new ArrayList<>();
+        for (JsonNode t : spec.get("tables")) {
+            tables.add(t.asText());
+        }
+        if (tables.isEmpty()) {
+            throw new Rejected("no tables");
+        }
+        StringBuilder inc = new StringBuilder();
+        for (String t : tables) {
+            if (!t.matches("[A-Za-z0-9_$.#-]{1,200}")) {
+                throw new Rejected("table name shape: " + t);
+            }
+            inc.append(inc.length() == 0 ? "" : ",").append(t.replace(".", "\\."));
+        }
+        p.put("table.include.list", inc.toString());
+        if (spec.has("columnsExcluded")) {
+            StringBuilder ex = new StringBuilder();
+            for (JsonNode c : spec.get("columnsExcluded")) {
+                if (!c.asText().matches("[A-Za-z0-9_$.#-]{1,300}")) {
+                    throw new Rejected("column name shape");
+                }
+                ex.append(ex.length() == 0 ? "" : ",").append(c.asText().replace(".", "\\."));
+            }
+            p.put("column.exclude.list", ex.toString());
+        }
+        // snapshot
+        String sm = spec.has("snapshotMode") ? spec.get("snapshotMode").asText() : "initial";
+        if (!SNAPSHOT_MODES.contains(sm)) {
+            throw new Rejected("snapshot mode (when_needed and the others are forbidden): " + sm);
+        }
+        p.put("snapshot.mode", sm);
+        p.put("incremental.snapshot.chunk.size", Integer.toString(spec.has("chunkSize") ? num(spec, "chunkSize", 128, 100000) : 1024));
+        p.put("snapshot.max.threads", Integer.toString(spec.has("snapshotThreads") ? num(spec, "snapshotThreads", 1, 16) : 1));
+        p.put("signal.enabled.channels", spec.has("signalTable") ? "in-process,source" : "in-process");
+        p.put("notification.enabled.channels", "kingres");
+        if (spec.has("signalTable")) {
+            p.put("signal.data.collection", str(spec, "signalTable", true, "[A-Za-z0-9_$.#-]{1,200}"));
+        }
+        if (spec.has("heartbeatSeconds")) {
+            p.put("heartbeat.interval.ms", Integer.toString(num(spec, "heartbeatSeconds", 1, 3600) * 1000));
+        }
+        return new TreeMapProps(p);
+    }
+
+    /** Properties whose toString never shows the password (a property map is never logged, section 3 C12). */
+    private static final class TreeMapProps extends Properties {
+        TreeMapProps(Properties src) {
+            putAll(src);
+        }
+
+        @Override
+        public synchronized String toString() {
+            Map<Object, Object> m = new TreeMap<>(this);
+            m.replaceAll((k, v) -> String.valueOf(k).contains("password") ? "***" : v);
+            return m.toString();
+        }
+    }
+
+    private static String str(JsonNode s, String n, boolean required, String re) {
+        JsonNode v = s.get(n);
+        if (v == null || v.isNull()) {
+            if (required) {
+                throw new Rejected("missing " + n);
+            }
+            return "";
+        }
+        if (!v.isTextual() || !v.asText().matches(re)) {
+            throw new Rejected("value shape of " + n);
+        }
+        return v.asText();
+    }
+
+    private static int num(JsonNode s, String n, int lo, int hi) {
+        return (int) lng(s, n, lo, hi);
+    }
+
+    private static long lng(JsonNode s, String n, long lo, long hi) {
+        JsonNode v = s.get(n);
+        if (v == null || !v.isIntegralNumber() || v.asLong() < lo || v.asLong() > hi) {
+            throw new Rejected("value of " + n);
+        }
+        return v.asLong();
+    }
+}

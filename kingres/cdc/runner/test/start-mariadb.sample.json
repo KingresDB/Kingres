@@ -1,0 +1,1 @@
+{"kind":"mariadb","mirrorId":"m1","properties":{"host":"127.0.0.1","port":33114,"user":"dbz","password":"dbzpw","serverId":5102,"ssl":"disabled","tables":["src.t1"],"snapshotMode":"initial","heartbeatSeconds":5}}
