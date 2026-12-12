@@ -35,6 +35,13 @@ type Options struct {
 	MaxFrame   int
 	SpoolQuota int64
 	Handler    func(Frame)
+	// SpoolDir turns the disk spool on: a transaction that arrives in fragments and grows above SpoolMemBytes (default DefaultSpoolMemBytes) is written to a
+	// file in this directory and delivered as a *cce.Txn with Spooled set and no Events; the file is removed when the transaction is acknowledged or the client
+	// is closed. The bytes on disk count against SpoolQuota (cluster setting liveTransfer.spoolQuotaBytes, default 10 GiB), so a transaction as large as the
+	// quota is the only one that can still stop a mirror. The directory belongs to one mirror, inside the kingres-cdc state directory; call CleanSpool on it
+	// before Open. Without SpoolDir everything is assembled in memory under SpoolQuota as before.
+	SpoolDir      string
+	SpoolMemBytes int64
 	// HandshakeTimeout is the time the runner has to say hello and ready (default 15 s: the runner itself ends 10 s after a missing Start).
 	HandshakeTimeout time.Duration
 }
@@ -42,6 +49,42 @@ type Options struct {
 type unacked struct {
 	seq   uint64
 	bytes int64
+	spool *spooledTxn // released when the transaction is acknowledged
+}
+
+// assembly is a fragmented transaction while the receiver has a spool directory: the raw payloads in memory up to Options.SpoolMemBytes, then a file.
+type assembly struct {
+	id       string
+	seq      uint64
+	fragment int
+	events   int
+	raw      [][]byte
+	rawBytes int64
+	sp       *spoolFile
+}
+
+func (a *assembly) add(payload []byte, events int, dir string, mem int64) error {
+	if a.sp == nil && a.rawBytes+int64(len(payload)) > mem {
+		sp, err := newSpoolFile(dir)
+		if err != nil {
+			return err
+		}
+		for _, r := range a.raw {
+			if err := sp.add(r, 0); err != nil {
+				sp.abort()
+				return err
+			}
+		}
+		a.sp, a.raw, a.rawBytes = sp, nil, 0
+		a.sp.events = a.events
+	}
+	a.events += events
+	if a.sp != nil {
+		return a.sp.add(payload, events)
+	}
+	a.raw = append(a.raw, append([]byte(nil), payload...))
+	a.rawBytes += int64(len(payload))
+	return nil
 }
 
 type result struct {
@@ -68,6 +111,9 @@ type Client struct {
 	ready   *Ready
 	handler func(Frame)
 	quota   int64
+
+	spoolDir string
+	memBytes int64
 
 	out  chan result
 	done chan struct{}
@@ -98,7 +144,10 @@ func Open(ctx context.Context, rwc io.ReadWriteCloser, o Options) (*Client, erro
 	if o.HandshakeTimeout <= 0 {
 		o.HandshakeTimeout = 15 * time.Second
 	}
-	c := &Client{rwc: rwc, rd: NewReader(rwc, o.MaxFrame), wr: NewWriter(rwc, o.MaxFrame), handler: o.Handler, quota: o.SpoolQuota,
+	if o.SpoolMemBytes <= 0 {
+		o.SpoolMemBytes = DefaultSpoolMemBytes
+	}
+	c := &Client{rwc: rwc, rd: NewReader(rwc, o.MaxFrame), wr: NewWriter(rwc, o.MaxFrame), handler: o.Handler, quota: o.SpoolQuota, spoolDir: o.SpoolDir, memBytes: o.SpoolMemBytes,
 		out: make(chan result), done: make(chan struct{}), waiters: map[uint64]chan Frame{}}
 	c.cond = sync.NewCond(&c.mu)
 	if o.Observe != nil {
@@ -185,6 +234,8 @@ func frameBytes(n int) int64 { return int64(n) + 4 }
 func (c *Client) loop() {
 	defer close(c.out)
 	var cur *cce.Txn
+	var asm *assembly
+	defer func() { asm.discard() }()
 	var lastSeq uint64
 	deliver := func(it cce.Item, err error) bool {
 		select {
@@ -229,7 +280,7 @@ func (c *Client) loop() {
 		}
 		switch v := fr.(type) {
 		case *cce.Structure:
-			if cur != nil {
+			if cur != nil || asm != nil {
 				fail(errors.New("cdcframe: a structure inside a fragmented transaction"))
 				return
 			}
@@ -237,42 +288,61 @@ func (c *Client) loop() {
 				return
 			}
 		case *cce.Txn:
-			if !v.Final {
-				if cur == nil {
-					if v.Fragment != 0 {
-						fail(fmt.Errorf("cdcframe: transaction %s starts with fragment %d", v.ID, v.Fragment))
-						return
+			var whole *cce.Txn
+			var sp *spooledTxn
+			if c.spoolDir != "" {
+				w, s, done, err := c.assemble(&asm, v, payload)
+				if err != nil {
+					fail(err)
+					return
+				}
+				if !done {
+					c.mu.Lock()
+					c.asm += n
+					c.held += n
+					c.mu.Unlock()
+					continue
+				}
+				whole, sp = w, s
+			} else {
+				if !v.Final {
+					if cur == nil {
+						if v.Fragment != 0 {
+							fail(fmt.Errorf("cdcframe: transaction %s starts with fragment %d", v.ID, v.Fragment))
+							return
+						}
+						cur = v
+					} else {
+						if v.ID != cur.ID || v.Seq != cur.Seq || v.Fragment != cur.Fragment+1 {
+							fail(fmt.Errorf("cdcframe: fragment %d of %s (seq %d) after fragment %d of %s (seq %d)", v.Fragment, v.ID, v.Seq, cur.Fragment, cur.ID, cur.Seq))
+							return
+						}
+						cur.Events = append(cur.Events, v.Events...)
+						cur.Fragment = v.Fragment
 					}
-					cur = v
-				} else {
+					c.mu.Lock()
+					c.asm += n
+					c.held += n
+					c.mu.Unlock()
+					continue
+				}
+				whole = v
+				if cur != nil {
 					if v.ID != cur.ID || v.Seq != cur.Seq || v.Fragment != cur.Fragment+1 {
-						fail(fmt.Errorf("cdcframe: fragment %d of %s (seq %d) after fragment %d of %s (seq %d)", v.Fragment, v.ID, v.Seq, cur.Fragment, cur.ID, cur.Seq))
+						fail(fmt.Errorf("cdcframe: final fragment %d of %s (seq %d) after fragment %d of %s (seq %d)", v.Fragment, v.ID, v.Seq, cur.Fragment, cur.ID, cur.Seq))
 						return
 					}
 					cur.Events = append(cur.Events, v.Events...)
-					cur.Fragment = v.Fragment
-				}
-				c.mu.Lock()
-				c.asm += n
-				c.held += n
-				c.mu.Unlock()
-				continue
-			}
-			whole := v
-			if cur != nil {
-				if v.ID != cur.ID || v.Seq != cur.Seq || v.Fragment != cur.Fragment+1 {
-					fail(fmt.Errorf("cdcframe: final fragment %d of %s (seq %d) after fragment %d of %s (seq %d)", v.Fragment, v.ID, v.Seq, cur.Fragment, cur.ID, cur.Seq))
+					cur.Position, cur.CommitTime, cur.Final = v.Position, v.CommitTime, true
+					whole, cur = cur, nil
+					whole.Fragment = 0
+				} else if v.Fragment != 0 {
+					fail(fmt.Errorf("cdcframe: transaction %s ends with fragment %d and no earlier one", v.ID, v.Fragment))
 					return
 				}
-				cur.Events = append(cur.Events, v.Events...)
-				cur.Position, cur.CommitTime, cur.Final = v.Position, v.CommitTime, true
-				whole, cur = cur, nil
-				whole.Fragment = 0
-			} else if v.Fragment != 0 {
-				fail(fmt.Errorf("cdcframe: transaction %s ends with fragment %d and no earlier one", v.ID, v.Fragment))
-				return
 			}
 			if whole.Seq != lastSeq+1 {
+				sp.release()
 				fail(fmt.Errorf("%w: %d after %d", ErrSequence, whole.Seq, lastSeq))
 				return
 			}
@@ -281,13 +351,13 @@ func (c *Client) loop() {
 			total := c.asm + n
 			c.asm = 0
 			c.held += n
-			c.pending = append(c.pending, unacked{whole.Seq, total})
+			c.pending = append(c.pending, unacked{whole.Seq, total, sp})
 			c.mu.Unlock()
 			if !deliver(whole, nil) {
 				return
 			}
 		case *cce.Heartbeat:
-			if cur != nil {
+			if cur != nil || asm != nil {
 				fail(errors.New("cdcframe: a heartbeat inside a fragmented transaction"))
 				return
 			}
@@ -298,7 +368,7 @@ func (c *Client) loop() {
 			lastSeq = v.Seq
 			c.mu.Lock()
 			c.held += n
-			c.pending = append(c.pending, unacked{v.Seq, n})
+			c.pending = append(c.pending, unacked{v.Seq, n, nil})
 			c.mu.Unlock()
 			if !deliver(v, nil) {
 				return
@@ -373,6 +443,7 @@ func (c *Client) Ack(ctx context.Context, upToSeq uint64) error {
 	c.mu.Lock()
 	for len(c.pending) > 0 && c.pending[0].seq <= upToSeq {
 		c.held -= c.pending[0].bytes
+		c.pending[0].spool.release()
 		c.pending = c.pending[1:]
 	}
 	c.cond.Broadcast()
@@ -398,6 +469,9 @@ func (c *Client) Close() error {
 		return nil
 	}
 	c.closed = true
+	for _, p := range c.pending {
+		p.spool.release()
+	}
 	close(c.done)
 	c.cond.Broadcast()
 	c.mu.Unlock()
