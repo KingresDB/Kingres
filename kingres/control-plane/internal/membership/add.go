@@ -699,7 +699,12 @@ func (m *Manager) stepAddPrepare(ctx context.Context, env *task.Env) error {
 // trustEverywhere sends every active server (and the pending one named
 // withPending, which already has its instance) the servers it must trust.
 func (m *Manager) trustEverywhere(ctx context.Context, env *task.Env, withPending, without string) error {
-	infos, err := m.peerInfos(ctx, withPending, without)
+	return m.trustEverywhereWith(ctx, env, []string{withPending}, without)
+}
+
+// trustEverywhereWith is trustEverywhere for several pending servers.
+func (m *Manager) trustEverywhereWith(ctx context.Context, env *task.Env, pending []string, without string) error {
+	infos, err := m.peerInfosWith(ctx, pending, without)
 	if err != nil {
 		return err
 	}
@@ -942,7 +947,7 @@ func (m *Manager) addFailed(ctx context.Context, t task.Task) {
 	// The cleanup rewrites the trust list of every server (the active ones without the failed one): it takes the same turn as the steps of an add, or an add that is between its trust
 	// step and its record would be dropped from the list by it. The failed task counts as working for the gate until this function has returned (addTaskLive).
 	tctx, tcancel := context.WithTimeout(context.WithoutCancel(ctx), addCleanupGrace)
-	terr := m.takeAddTurn(tctx, t.ID)
+	terr := m.takeCleanupTurn(tctx, t.ID, nil)
 	tcancel()
 	if terr != nil {
 		m.log().Error("the cleanup of a failed server.add did not get its turn", "server", in.ServerID, "error", terr)
@@ -959,7 +964,8 @@ func (m *Manager) addFailed(ctx context.Context, t task.Task) {
 	}
 	m.log().Warn("cleaning up after a failed server.add", "server", in.ServerID)
 	// 1. The others stop trusting it.
-	if infos, err := m.peerInfos(ctx, "", in.ServerID); err == nil && terr == nil {
+	keep, kerr := m.pausedAddServers(ctx, t.ID)
+	if infos, err := m.peerInfosWith(ctx, keep, in.ServerID); err == nil && terr == nil && kerr == nil {
 		rules, tlsReq, rerr := m.rules(ctx)
 		if rerr == nil {
 			for _, p := range infos {
