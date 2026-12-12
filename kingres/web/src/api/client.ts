@@ -129,6 +129,16 @@ export function parseRetryAfter(value: string | null): number | null {
 }
 
 /**
+ * A list answer that has nothing in it can come as `items: null` (a Go nil slice: 0.4.0 did it for the check reports of a ledger
+ * database), which the contract does not allow and which broke `flatMap` and `.length` in the pages (C04). It is read as [].
+ */
+function emptyLists<T>(data: T): T {
+  if (typeof data === 'object' && data !== null && 'items' in data && data.items === null)
+    return { ...data, items: [] }
+  return data
+}
+
+/**
  * Awaits an openapi-fetch call and returns its data, or throws an ApiError.
  * Every query, mutation and task poll goes through this, so components never see raw responses,
  * and an answer that says "the session is gone" is noticed in one place whoever asked.
@@ -147,7 +157,7 @@ export async function unwrap<T>(
   } catch (cause) {
     throw cause instanceof ApiError ? cause : networkError(cause)
   }
-  if (result.response.ok) return result.data as T
+  if (result.response.ok) return emptyLists(result.data) as T
   const retryAfter = parseRetryAfter(result.response.headers.get('Retry-After'))
   const error = isProblem(result.error)
     ? new ApiError(result.error, false, retryAfter)

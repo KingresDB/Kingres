@@ -65,7 +65,7 @@ export async function fetchAllPages<T>(
       page = -1
       continue
     }
-    items.push(...result.items)
+    items.push(...(result.items ?? []))
     cursor = result.nextCursor ?? undefined
     if (!cursor) return { items, moreNotShown: false, ...(restarted ? { restarted } : {}) }
   }
@@ -911,7 +911,8 @@ export function usePagedQuery<T>(
     refetchInterval: refetchInterval === undefined ? undefined : every(refetchInterval),
     enabled: computed(() => toValue(enabled)),
   })
-  const items = computed(() => query.data.value?.pages.flatMap((p) => p.items) ?? [])
+  // A server may send `items: null` for an empty list (Go nil slice, 0.4.0 check reports): flatMap would make one null item of it (C04).
+  const items = computed(() => query.data.value?.pages.flatMap((p) => p.items ?? []) ?? [])
   const completeness = computed(() => mergeCompleteness(query.data.value?.pages ?? []))
 
   /** True after a refused cursor sent the list back to its first page. */
