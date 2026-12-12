@@ -170,7 +170,15 @@ func TestRuntimeStart(t *testing.T) {
 	if _, err := rt.Start(context.Background(), KindRelease, 0, by, map[string]any{"databaseName": "d", "tables": []string{"app.t"}}); err != nil || got.subj != "release:d" || got.in.Owner != "alice" {
 		t.Errorf("release: %+v %v", got, err)
 	}
-	for _, k := range []string{KindPrepare, KindStop, KindCutover, KindFinish, KindPreflight} {
+	if _, err := rt.Start(context.Background(), KindStop, 4, by, map[string]any{"tables": "keep"}); err != nil || got.in.Owner != "alice" || got.subj != "4" {
+		t.Errorf("stop: %+v %v", got, err)
+	}
+	for _, k := range []string{KindPrepare, KindSnapshotTable} {
+		if _, err := rt.Start(context.Background(), k, 4, by, nil); err != nil || got.kind != k {
+			t.Errorf("%s: %+v %v", k, got, err)
+		}
+	}
+	for _, k := range []string{KindCutover, KindFinish, KindPreflight} {
 		_, err := rt.Start(context.Background(), k, 4, by, nil)
 		var p *problem.Problem
 		if !errors.As(err, &p) || p.Code != problem.RunnerUnavailable {

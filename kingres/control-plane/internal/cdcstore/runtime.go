@@ -143,3 +143,12 @@ func (r Records) TableApprovals(ctx context.Context, id int64) (map[string]strin
 	})
 	return out, err
 }
+
+// PutObject records an object of a mirror before it is made (state planned) and after (created, dropped or left); the same object is updated, never recorded twice.
+func (r Records) PutObject(ctx context.Context, id int64, side, kind, name, state string) error {
+	return r.Run(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `WITH u AS (UPDATE kingres_cp.cdc_mirror_object SET state = $5, updated_at = now() WHERE mirror_id = $1 AND side = $2 AND kind = $3 AND name = $4 RETURNING 1)
+			INSERT INTO kingres_cp.cdc_mirror_object (mirror_id, side, kind, name, state) SELECT $1, $2, $3, $4, $5 WHERE NOT EXISTS (SELECT 1 FROM u)`, id, side, kind, name, state)
+		return err
+	})
+}

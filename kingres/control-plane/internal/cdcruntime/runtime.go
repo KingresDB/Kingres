@@ -79,6 +79,9 @@ type Driver struct {
 	Records     Records
 	Nodes       Nodes
 	ServiceRole string
+	// Run and Sources are the native mirror's side (cdc.prepare, cdc.snapshot.table, cdc.stop); nil: those kinds answer runner_unavailable.
+	Run     RunRecords
+	Sources Sources
 	// Audit records an event of the system (never a secret or a value); nil records none.
 	Audit func(ctx context.Context, action string, details map[string]any)
 }
@@ -95,9 +98,12 @@ func unavailable(string) stepSpec {
 }
 
 var steps = map[string][]stepSpec{
-	KindGuardRepair: {{"compare", (*Driver).compare}, {"remake", (*Driver).remake}, {"record", (*Driver).recordRepair}},
-	KindAbandon:     {{"remove", (*Driver).abandon}},
-	KindRelease:     {{"find", (*Driver).findOrphans}, {"release", (*Driver).release}},
+	KindGuardRepair:   {{"compare", (*Driver).compare}, {"remake", (*Driver).remake}, {"record", (*Driver).recordRepair}},
+	KindAbandon:       {{"remove", (*Driver).abandon}},
+	KindRelease:       {{"find", (*Driver).findOrphans}, {"release", (*Driver).release}},
+	KindPrepare:       {{"begin", (*Driver).prepareBegin}, {"source", (*Driver).prepareSource}, {"tables", (*Driver).prepareTables}, {"guard", (*Driver).prepareGuard}},
+	KindSnapshotTable: {{"begin", (*Driver).snapshotBegin}, {"tables", (*Driver).snapshotTables}},
+	KindStop:          {{"begin", (*Driver).stopBegin}, {"source", (*Driver).stopSource}, {"tables", (*Driver).stopTables}, {"finish", (*Driver).stopFinish}},
 }
 
 // Definitions returns the task definitions of the twelve kinds over the driver (nil: every step answers that it is not built).
@@ -273,27 +279,8 @@ func (d *Driver) release(ctx context.Context, in TaskInput) error {
 			continue // released already
 		}
 		spec := cdcguard.Spec{MirrorID: id, ServiceRole: d.ServiceRole}
-		kind := cdcguard.KindDistributed
-		rs, err := cdcguard.ReleaseSteps(spec, cdcguard.Table{Schema: schema, Name: name}, kind, in.Owner)
-		if err != nil {
+		if err := d.releaseTable(ctx, spec, in.Database, servers, schema, name, cdcguard.KindDistributed, in.Owner); err != nil {
 			return err
-		}
-		var router, node []string
-		for _, s := range rs {
-			if s.Scope == cdcguard.ScopeEachNode {
-				node = append(node, s.SQL)
-			} else {
-				router = append(router, s.SQL)
-			}
-		}
-		// the triggers go on every node first, then the privileges and the owner through the router
-		for _, srv := range servers {
-			if err := d.Nodes.Exec(ctx, in.Database, srv, node); err != nil {
-				return fmt.Errorf("releasing %s on %s: %w", t, srv, err)
-			}
-		}
-		if err := d.Nodes.Router(ctx, in.Database, router); err != nil {
-			return fmt.Errorf("releasing %s: %w", t, err)
 		}
 		if d.Audit != nil {
 			d.Audit(ctx, "releaseCdcMirrorTables", map[string]any{"database": in.Database, "table": t, "mirrorId": id})
@@ -316,7 +303,7 @@ type Runtime struct {
 	PGTestFn func(ctx context.Context, src cdcstore.Source) (api.CdcSourceTest, error)
 }
 
-var supported = map[string]bool{KindGuardRepair: true, KindRelease: true, KindAbandon: true}
+var supported = map[string]bool{KindGuardRepair: true, KindRelease: true, KindAbandon: true, KindPrepare: true, KindSnapshotTable: true, KindStop: true}
 
 // Start creates the task of a kind for a mirror. A kind that needs the runner answers 503 runner_unavailable and creates nothing.
 func (r *Runtime) Start(ctx context.Context, kind string, mirrorID int64, by cdcstore.Actor, input map[string]any) (task.Task, error) {
@@ -342,6 +329,9 @@ func (r *Runtime) Start(ctx context.Context, kind string, mirrorID int64, by cdc
 			return task.Task{}, err
 		}
 		in.Database = m.Database
+		if kind == KindStop {
+			in.Owner = by.Name // the owner of the tables that are kept
+		}
 	}
 	t, err := r.StartFn(ctx, kind, subjectType, subj, in, by.Name)
 	if errors.Is(err, task.ErrSubjectBusy) {
@@ -367,4 +357,29 @@ func (r *Runtime) TestSource(ctx context.Context, src cdcstore.Source) (api.CdcS
 		return api.CdcSourceTest{}, problem.New(problem.RunnerUnavailable, "The runner of mirrors is not built into this server yet.").WithRetryAfter(30)
 	}
 	return r.TestSourceFn(ctx, src)
+}
+
+// releaseTable removes the guard of one table and gives it to the owner: the triggers on every server first, then the privileges and the owner through the router.
+func (d *Driver) releaseTable(ctx context.Context, spec cdcguard.Spec, database string, servers []string, schema, name string, kind cdcguard.TableKind, owner string) error {
+	rs, err := cdcguard.ReleaseSteps(spec, cdcguard.Table{Schema: schema, Name: name}, kind, owner)
+	if err != nil {
+		return err
+	}
+	var router, node []string
+	for _, s := range rs {
+		if s.Scope == cdcguard.ScopeEachNode {
+			node = append(node, s.SQL)
+		} else {
+			router = append(router, s.SQL)
+		}
+	}
+	for _, srv := range servers {
+		if err := d.Nodes.Exec(ctx, database, srv, node); err != nil {
+			return fmt.Errorf("releasing %s.%s on %s: %w", schema, name, srv, err)
+		}
+	}
+	if err := d.Nodes.Router(ctx, database, router); err != nil {
+		return fmt.Errorf("releasing %s.%s: %w", schema, name, err)
+	}
+	return nil
 }

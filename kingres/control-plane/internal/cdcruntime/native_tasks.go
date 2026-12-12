@@ -1,0 +1,586 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package cdcruntime
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cce"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcguard"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdckeeper"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcmirror"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcnative"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
+)
+
+// Sources opens the connections to the source of a mirror; kingresd builds them from the source record and its secret, which never reach this package.
+type Sources interface {
+	Dialer(ctx context.Context, m cdcstore.Mirror) (cdcnative.Dialer, error)
+}
+
+// RunRecords is the part of the records that the native tasks use beyond Records.
+type RunRecords interface {
+	Records
+	GetSource(ctx context.Context, id int64) (cdcstore.Source, error)
+	Transition(ctx context.Context, id int64, req cdcmirror.Request, detail string) (cdcstore.Mirror, error)
+	SystemTransition(ctx context.Context, id int64, to cdcmirror.State, code, detail string) (cdcstore.Mirror, error)
+	BeginTableSnapshot(ctx context.Context, id int64, schema, table, method string) error
+	PutObject(ctx context.Context, id int64, side, kind, name, state string) error
+}
+
+// StopWait is how long cdc.stop waits for the walsender of the slot to end before it gives up (the runner is stopped by the keeper when the state is stopping).
+var StopWait = 90 * time.Second
+
+func (d *Driver) native() error {
+	if d.Run == nil || d.Sources == nil {
+		return problem.New(problem.RunnerUnavailable, "The native reader of mirrors is not wired into this server.")
+	}
+	return nil
+}
+
+// nativeMirror loads the mirror and refuses a source that this reader does not run: the four Debezium kinds need the runner, which is a separate increment.
+func (d *Driver) nativeMirror(ctx context.Context, in TaskInput) (cdcstore.Mirror, cdcstore.Source, error) {
+	if err := d.native(); err != nil {
+		return cdcstore.Mirror{}, cdcstore.Source{}, err
+	}
+	m, err := d.Run.GetMirror(ctx, in.MirrorID)
+	if err != nil {
+		return m, cdcstore.Source{}, err
+	}
+	s, err := d.Run.GetSource(ctx, m.SourceID)
+	if err != nil {
+		return m, s, err
+	}
+	if s.Kind != "postgres" {
+		return m, s, problem.New(problem.RunnerUnavailable, "The runner of the "+s.Kind+" kind is not built into this server yet.")
+	}
+	return m, s, nil
+}
+
+func tableSources(recs []cdcstore.TableRecord) [][2]string {
+	var out [][2]string
+	for _, r := range recs {
+		if r.State != "excluded" && r.State != "released" {
+			out = append(out, [2]string{r.SourceSchema, r.SourceTable})
+		}
+	}
+	return out
+}
+
+// ---- cdc.prepare ---------------------------------------------------------------------------------------------------------------------------------------------------------
+
+// prepareBegin: ready -> preparing (the request's edge), after the checks that need no side effect.
+func (d *Driver) prepareBegin(ctx context.Context, in TaskInput) error {
+	m, _, err := d.nativeMirror(ctx, in)
+	if err != nil {
+		return err
+	}
+	recs, err := d.Run.ListTables(ctx, m.ID)
+	if err != nil {
+		return err
+	}
+	if len(tableSources(recs)) == 0 {
+		return problem.New(problem.Conflict, "The mirror has no table.")
+	}
+	switch m.State {
+	case "preparing":
+		return nil // the task runs again
+	case "ready":
+		_, err = d.Run.Transition(ctx, m.ID, cdcmirror.ReqStart, "")
+		return err
+	}
+	return problem.New(problem.Conflict, "The mirror is "+m.State+": it cannot be prepared.")
+}
+
+// failPrepare moves the mirror to failed with the reason (nothing is running); what was made is released by cdc.stop or cdc.abandon from the list of objects.
+func (d *Driver) failPrepare(ctx context.Context, id int64, err error) error {
+	if err == nil {
+		return nil
+	}
+	if _, terr := d.Run.SystemTransition(context.WithoutCancel(ctx), id, cdcmirror.Failed, "prepare_failed", clipText(err.Error())); terr != nil {
+		return fmt.Errorf("%w (and the state could not be set to failed: %v)", err, terr)
+	}
+	return err
+}
+
+func clipText(s string) string {
+	if len(s) > 400 {
+		return s[:400]
+	}
+	return s
+}
+
+// prepareSource makes the publication and the slot on the source and the progress row on the target at the slot's consistent point. A slot that exists without a progress row is
+// the leftover of a run that died between the two: the row is made at the slot's confirmed position, which is the consistent point while nothing has read the slot.
+func (d *Driver) prepareSource(ctx context.Context, in TaskInput) (err error) {
+	m, _, err := d.nativeMirror(ctx, in)
+	if err != nil {
+		return err
+	}
+	defer func() { err = d.failPrepare(ctx, m.ID, err) }()
+	recs, err := d.Run.ListTables(ctx, m.ID)
+	if err != nil {
+		return err
+	}
+	dl, err := d.Sources.Dialer(ctx, m)
+	if err != nil {
+		return err
+	}
+	q, err := dl.Query(ctx)
+	if err != nil {
+		return fmt.Errorf("the source: %w", err)
+	}
+	defer q.Close(context.Background())
+	name := cdcnative.SlotName(m.ID)
+	pub, err := cdcnative.CreatePublicationSQL(m.ID, tableSources(recs))
+	if err != nil {
+		return err
+	}
+	if err := d.Run.PutObject(ctx, m.ID, "source", "publication", name, "planned"); err != nil {
+		return err
+	}
+	var have bool
+	if err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_publication WHERE pubname = $1)`, name).Scan(&have); err != nil {
+		return err
+	}
+	if !have {
+		if _, err := q.Exec(ctx, pub); err != nil {
+			return fmt.Errorf("the publication: %w", err)
+		}
+	}
+	if err := d.Run.PutObject(ctx, m.ID, "source", "publication", name, "created"); err != nil {
+		return err
+	}
+	if err := d.Run.PutObject(ctx, m.ID, "source", "slot", name, "planned"); err != nil {
+		return err
+	}
+	slot, err := cdcnative.ReadSlot(ctx, q, m.ID)
+	if err != nil {
+		return err
+	}
+	var lsn uint64
+	if slot.Exists {
+		lsn = slot.ConfirmedFlush
+	} else {
+		if lsn, err = createSlot(ctx, dl, m.ID); err != nil {
+			return fmt.Errorf("the slot: %w", err)
+		}
+	}
+	if err := d.Run.PutObject(ctx, m.ID, "source", "slot", name, "created"); err != nil {
+		return err
+	}
+	// the progress row: idempotent, made on the map group's primary through the router, once
+	if err := d.Run.PutObject(ctx, m.ID, "target", "progress_row", fmt.Sprint(m.ID), "planned"); err != nil {
+		return err
+	}
+	stmts := []string{}
+	for _, s := range cdcnative.ProgressDDL {
+		stmts = append(stmts, s)
+	}
+	start := cce.PostgresPosition(lsn)
+	pj, _ := sqlx.QuoteLiteral(cdcnative.EncodePosition(start))
+	stmts = append(stmts, fmt.Sprintf(`INSERT INTO kingres_mirror.progress (mirror_id, term, commit_seq, position, "order", restore_epoch) VALUES (%d, %d, 0, %s::jsonb, '\x%s'::bytea, %d) ON CONFLICT (mirror_id) DO NOTHING`,
+		m.ID, m.Term, pj, hex.EncodeToString(start.Order), m.RestoreEpoch))
+	if err := d.Nodes.Router(ctx, m.Database, stmts); err != nil {
+		return fmt.Errorf("the progress row: %w", err)
+	}
+	return d.Run.PutObject(ctx, m.ID, "target", "progress_row", fmt.Sprint(m.ID), "created")
+}
+
+func createSlot(ctx context.Context, dl cdcnative.Dialer, id int64) (uint64, error) {
+	rc, err := dl.Replication(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer rc.Close(context.Background())
+	cmd, err := cdcnative.CreateSlotCommand(id)
+	if err != nil {
+		return 0, err
+	}
+	rs, err := rc.Exec(ctx, cmd).ReadAll()
+	if err != nil {
+		return 0, err
+	}
+	if len(rs) == 0 || len(rs[0].Rows) == 0 || len(rs[0].Rows[0]) < 2 {
+		return 0, errors.New("the slot command gave no consistent point")
+	}
+	var hi, lo uint32
+	if _, err := fmt.Sscanf(string(rs[0].Rows[0][1]), "%X/%X", &hi, &lo); err != nil {
+		return 0, fmt.Errorf("the consistent point %q is not an LSN", string(rs[0].Rows[0][1]))
+	}
+	return uint64(hi)<<32 | uint64(lo), nil
+}
+
+// prepareTables makes the roles, then every target table owned by the owner role (an existing table is a name collision unless this mirror made it), distributed or reference
+// while it is empty.
+func (d *Driver) prepareTables(ctx context.Context, in TaskInput) (err error) {
+	m, _, err := d.nativeMirror(ctx, in)
+	if err != nil {
+		return err
+	}
+	defer func() { err = d.failPrepare(ctx, m.ID, err) }()
+	if err := cdckeeper.Repair(ctx, d.Nodes, m, d.ServiceRole, nil); err != nil { // the setup steps only: roles, schema, function
+		return err
+	}
+	recs, err := d.Run.ListTables(ctx, m.ID)
+	if err != nil {
+		return err
+	}
+	dl, err := d.Sources.Dialer(ctx, m)
+	if err != nil {
+		return err
+	}
+	q, err := dl.Query(ctx)
+	if err != nil {
+		return fmt.Errorf("the source: %w", err)
+	}
+	defer q.Close(context.Background())
+	spec := cdckeeper.SpecOf(m, d.ServiceRole)
+	owner := cdcguard.OwnerRole(m.ID)
+	for _, r := range recs {
+		if r.State == "excluded" || r.State == "released" {
+			continue
+		}
+		tn := r.TargetSchema + "." + r.TargetTable
+		have, err := d.Nodes.TableOwner(ctx, m.Database, r.TargetSchema, r.TargetTable)
+		if err != nil {
+			return err
+		}
+		if have == owner {
+			continue // made by an earlier run of this task
+		}
+		if have != "" {
+			return problem.New(problem.NameCollision, "The target table "+tn+" exists already; the generator never adopts a table.")
+		}
+		sh, err := cdcnative.ReadShape(ctx, q, r.SourceSchema, r.SourceTable)
+		if err != nil {
+			return err
+		}
+		ddl, err := cdcnative.CreateTableSQL(r.TargetSchema, r.TargetTable, sh, r.InsertOnly)
+		if err != nil {
+			return problem.New(problem.Conflict, err.Error())
+		}
+		if err := d.Run.PutObject(ctx, m.ID, "target", "table", tn, "planned"); err != nil {
+			return err
+		}
+		stmts := []string{ddl}
+		qt, _ := sqlx.QualifiedIdent(r.TargetSchema, r.TargetTable)
+		lit, _ := sqlx.QuoteLiteral(qt.String())
+		switch r.Kind {
+		case "distributed":
+			col := distributionColumn(r, sh)
+			if col == "" {
+				return problem.New(problem.Conflict, "The table "+tn+" has no distribution column.")
+			}
+			cl, _ := sqlx.QuoteLiteral(col)
+			stmts = append(stmts, "SELECT kingres.create_distributed_table("+lit+"::regclass, "+cl+")")
+		case "reference":
+			stmts = append(stmts, "SELECT kingres.create_reference_table("+lit+"::regclass)")
+		}
+		os, err := cdcguard.OwnerSQL(spec, cdcguard.Table{Schema: r.TargetSchema, Name: r.TargetTable})
+		if err != nil {
+			return err
+		}
+		stmts = append(stmts, os)
+		if err := d.Nodes.Router(ctx, m.Database, stmts); err != nil {
+			return fmt.Errorf("the table %s: %w", tn, err)
+		}
+		if err := d.Run.PutObject(ctx, m.ID, "target", "table", tn, "created"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func distributionColumn(r cdcstore.TableRecord, sh cdcnative.TableShape) string {
+	var dist struct {
+		Column             string `json:"column"`
+		DistributionColumn string `json:"distributionColumn"`
+	}
+	_ = json.Unmarshal(r.Distribution, &dist)
+	switch {
+	case dist.Column != "":
+		return dist.Column
+	case dist.DistributionColumn != "":
+		return dist.DistributionColumn
+	case len(sh.Key) > 0:
+		return sh.Key[0]
+	}
+	return ""
+}
+
+// prepareGuard makes the privileges and the triggers of every table, then hands the tables to the snapshot: state snapshotting.
+func (d *Driver) prepareGuard(ctx context.Context, in TaskInput) (err error) {
+	m, _, err := d.nativeMirror(ctx, in)
+	if err != nil {
+		return err
+	}
+	defer func() { err = d.failPrepare(ctx, m.ID, err) }()
+	recs, err := d.Run.ListTables(ctx, m.ID)
+	if err != nil {
+		return err
+	}
+	if err := cdckeeper.Repair(ctx, d.Nodes, m, d.ServiceRole, cdckeeper.TablesOf(recs)); err != nil {
+		return err
+	}
+	for _, r := range recs {
+		if r.State == "excluded" || r.State == "released" {
+			continue
+		}
+		if err := d.Run.PutObject(ctx, m.ID, "target", "trigger", r.TargetSchema+"."+r.TargetTable, "created"); err != nil {
+			return err
+		}
+		if err := d.Run.BeginTableSnapshot(ctx, m.ID, r.SourceSchema, r.SourceTable, "incremental"); err != nil {
+			return err
+		}
+	}
+	if _, err := d.Run.SystemTransition(ctx, m.ID, cdcmirror.Snapshotting, "prepared", ""); err != nil {
+		return err
+	}
+	return d.audit("startCdcMirror", map[string]any{"mirrorId": m.ID})
+}
+
+func (d *Driver) audit(action string, details map[string]any) error {
+	if d.Audit != nil {
+		d.Audit(context.Background(), action, details)
+	}
+	return nil
+}
+
+// ---- cdc.snapshot.table ----------------------------------------------------------------------------------------------------------------------------------------------------
+
+// snapshotBegin sets the mirror snapshotting (the request's edge) when it is not.
+func (d *Driver) snapshotBegin(ctx context.Context, in TaskInput) error {
+	m, _, err := d.nativeMirror(ctx, in)
+	if err != nil {
+		return err
+	}
+	if m.State == "snapshotting" {
+		return nil
+	}
+	_, err = d.Run.Transition(ctx, m.ID, cdcmirror.ReqResnapshot, "")
+	return err
+}
+
+func wantedTables(in TaskInput) map[string]bool {
+	out := map[string]bool{}
+	switch v := in.Request["tables"].(type) {
+	case []string:
+		for _, s := range v {
+			out[s] = true
+		}
+	case []any:
+		for _, s := range v {
+			if t, ok := s.(string); ok {
+				out[t] = true
+			}
+		}
+	}
+	return out
+}
+
+// snapshotTables empties each table (as the applier role: the guard refuses everyone else), forgets its cursor in the progress row, and sets it snapshotting; the keeper's
+// runner reads the new copy list and starts the table again (decision P25-8, empty and reload).
+func (d *Driver) snapshotTables(ctx context.Context, in TaskInput) error {
+	m, _, err := d.nativeMirror(ctx, in)
+	if err != nil {
+		return err
+	}
+	recs, err := d.Run.ListTables(ctx, m.ID)
+	if err != nil {
+		return err
+	}
+	want := wantedTables(in)
+	role := sqlx.MustIdent(cdcguard.ApplyRole(m.ID)).String()
+	for _, r := range recs {
+		name := r.SourceSchema + "." + r.SourceTable
+		if r.State == "excluded" || r.State == "released" || (len(want) > 0 && !want[name]) {
+			continue
+		}
+		q, err := sqlx.QualifiedIdent(r.TargetSchema, r.TargetTable)
+		if err != nil {
+			return err
+		}
+		lit, _ := sqlx.QuoteLiteral(name)
+		stmts := []string{
+			"SET ROLE " + role,
+			"TRUNCATE " + q.String(),
+			"RESET ROLE",
+			fmt.Sprintf(`UPDATE kingres_mirror.progress SET snapshot_cursors = jsonb_build_object('cursors', coalesce(snapshot_cursors->'cursors', '{}'::jsonb) - %s, 'done', coalesce((SELECT jsonb_agg(x) FROM jsonb_array_elements(coalesce(snapshot_cursors->'done', '[]'::jsonb)) x WHERE x <> to_jsonb(%s::text)), '[]'::jsonb)) WHERE mirror_id = %d`, lit, lit, m.ID),
+		}
+		if err := d.Nodes.Router(ctx, m.Database, stmts); err != nil {
+			return fmt.Errorf("emptying %s: %w", name, err)
+		}
+		if err := d.Run.BeginTableSnapshot(ctx, m.ID, r.SourceSchema, r.SourceTable, "incremental"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ---- cdc.stop ------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+func (d *Driver) stopBegin(ctx context.Context, in TaskInput) error {
+	m, _, err := d.nativeMirror(ctx, in)
+	if err != nil {
+		return err
+	}
+	if m.State == "stopping" || m.State == "stopped" {
+		return nil
+	}
+	_, err = d.Run.Transition(ctx, m.ID, cdcmirror.ReqStop, "")
+	return err
+}
+
+// stopSource drops the slot and the publication once the walsender is gone (the keeper stops the runner as soon as the state is stopping).
+func (d *Driver) stopSource(ctx context.Context, in TaskInput) error {
+	m, _, err := d.nativeMirror(ctx, in)
+	if err != nil {
+		return err
+	}
+	if m.State == "stopped" {
+		return nil
+	}
+	dl, err := d.Sources.Dialer(ctx, m)
+	if err != nil {
+		return err
+	}
+	q, err := dl.Query(ctx)
+	if err != nil {
+		return fmt.Errorf("the source: %w", err)
+	}
+	defer q.Close(context.Background())
+	end := time.Now().Add(StopWait)
+	for {
+		slot, err := cdcnative.ReadSlot(ctx, q, m.ID)
+		if err != nil {
+			return err
+		}
+		if !slot.Exists || !slot.Active {
+			break
+		}
+		if time.Now().After(end) {
+			return problem.New(problem.Conflict, "The slot of the source is still in use; the stop is repeated.")
+		}
+		select {
+		case <-time.After(time.Second):
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	for _, s := range cdcnative.DropSlotSQL(m.ID) {
+		if _, err := q.Exec(ctx, s); err != nil {
+			return err
+		}
+	}
+	name := cdcnative.SlotName(m.ID)
+	for _, k := range []string{"slot", "publication"} {
+		if err := d.Run.PutObject(ctx, m.ID, "source", k, name, "dropped"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// stopTables gives the tables to the requesting role (keep) or drops them (drop), then removes the progress row and the roles.
+func (d *Driver) stopTables(ctx context.Context, in TaskInput) error {
+	m, _, err := d.nativeMirror(ctx, in)
+	if err != nil {
+		return err
+	}
+	if m.State == "stopped" {
+		return nil
+	}
+	mode, _ := in.Request["tables"].(string)
+	if mode == "" {
+		mode = "keep"
+	}
+	if mode != "keep" && mode != "drop" {
+		return problem.Validation("The request is not valid.", problem.FieldError{Field: "/tables", Message: "must be keep or drop", Code: "enum"})
+	}
+	if mode == "keep" && in.Owner == "" {
+		return problem.New(problem.OwnerRoleInvalid, "The requesting role is not known.")
+	}
+	recs, err := d.Run.ListTables(ctx, m.ID)
+	if err != nil {
+		return err
+	}
+	servers, err := d.Nodes.Servers(ctx, m.Database)
+	if err != nil {
+		return err
+	}
+	spec := cdcguard.Spec{MirrorID: m.ID, ServiceRole: d.ServiceRole}
+	for _, r := range recs {
+		if r.State == "released" {
+			continue
+		}
+		tn := r.TargetSchema + "." + r.TargetTable
+		cur, err := d.Nodes.TableOwner(ctx, m.Database, r.TargetSchema, r.TargetTable)
+		if err != nil {
+			return err
+		}
+		if cur == "" {
+			continue // the table is gone already (dropped by an earlier run, or never made)
+		}
+		if mode == "drop" {
+			q, err := sqlx.QualifiedIdent(r.TargetSchema, r.TargetTable)
+			if err != nil {
+				return err
+			}
+			if err := d.Nodes.Router(ctx, m.Database, []string{"DROP TABLE " + q.String()}); err != nil {
+				return fmt.Errorf("dropping %s: %w", tn, err)
+			}
+			_ = d.Run.PutObject(ctx, m.ID, "target", "table", tn, "dropped")
+			continue
+		}
+		if cur != cdcguard.OwnerRole(m.ID) {
+			continue // released already
+		}
+		kind := cdcguard.TableKind(r.Kind)
+		if r.Kind == "schema" {
+			kind = cdcguard.KindLocal
+		}
+		if err := d.releaseTable(ctx, spec, m.Database, servers, r.TargetSchema, r.TargetTable, kind, in.Owner); err != nil {
+			return err
+		}
+	}
+	stmts := []string{fmt.Sprintf(`DELETE FROM kingres_mirror.progress WHERE mirror_id = %d`, m.ID)}
+	if err := d.Nodes.Router(ctx, m.Database, stmts); err != nil {
+		return fmt.Errorf("the progress row: %w", err)
+	}
+	_ = d.Run.PutObject(ctx, m.ID, "target", "progress_row", fmt.Sprint(m.ID), "dropped")
+	drop, err := cdcguard.DropRoleSteps(spec)
+	if err != nil {
+		return err
+	}
+	var rs []string
+	for _, s := range drop {
+		rs = append(rs, s.SQL)
+	}
+	// every server has the roles of the mirror (they are made by the setup on each); the roles are cluster-wide for a single instance, per instance otherwise
+	for _, srv := range servers {
+		if err := d.Nodes.Exec(ctx, m.Database, srv, rs); err != nil {
+			return fmt.Errorf("dropping the roles on %s: %w", srv, err)
+		}
+	}
+	return nil
+}
+
+func (d *Driver) stopFinish(ctx context.Context, in TaskInput) error {
+	if err := d.native(); err != nil {
+		return err
+	}
+	if _, err := d.Run.SystemTransition(ctx, in.MirrorID, cdcmirror.Stopped, "stopped", strings.TrimSpace(fmt.Sprint(in.Request["tables"]))); err != nil {
+		return err
+	}
+	return d.audit("stopCdcMirror", map[string]any{"mirrorId": in.MirrorID, "tables": in.Request["tables"]})
+}

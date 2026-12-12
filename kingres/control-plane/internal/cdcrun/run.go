@@ -141,10 +141,11 @@ func (r *Runner) refresh(ctx context.Context, s *state) error {
 }
 
 type effects struct {
-	r  *Runner
-	s  *state
-	mg func() *cdcnative.Merger
-	sw *Switcher
+	copying map[string]bool
+	r       *Runner
+	s       *state
+	mg      func() *cdcnative.Merger
+	sw      *Switcher
 }
 
 func split(name string) (string, string) {
@@ -184,6 +185,7 @@ func (e *effects) RestartSnapshot(ctx context.Context, table string) error {
 		return err
 	}
 	e.s.set(table, "snapshotting", "")
+	e.copying[table] = true
 	e.sw.Forget(table)
 	if m := e.mg(); m != nil {
 		m.Restart(table)
@@ -195,7 +197,15 @@ func lenient(state string) bool { return state == "pending" || state == "snapsho
 
 // Run applies the stream of the source to the target until it must stop. A nil return means the context ended or the mirror left the running states; the supervisor decides
 // about every other return.
-func (r *Runner) Run(ctx context.Context) (retErr error) {
+func (r *Runner) Run(parent context.Context) (retErr error) {
+	ctx, cancelRun := context.WithCancelCause(parent)
+	defer cancelRun(nil)
+	defer func() {
+		// a table was set snapshotting while the run goes (cdc.snapshot.table): the run ends and starts again with the new copy list
+		if errors.Is(context.Cause(ctx), ErrRestart) && parent.Err() == nil && retErr == nil {
+			retErr = ErrRestart
+		}
+	}()
 	st := &state{}
 	if err := r.refresh(ctx, st); err != nil {
 		return err
@@ -224,6 +234,7 @@ func (r *Runner) Run(ctx context.Context) (retErr error) {
 		}
 	}
 	var all, copy []string
+	copying := map[string]bool{}
 	for n, e := range st.tables {
 		switch e.rec.State {
 		case "excluded", "released":
@@ -232,6 +243,7 @@ func (r *Runner) Run(ctx context.Context) (retErr error) {
 		}
 		if lenient(e.rec.State) {
 			copy = append(copy, n)
+			copying[n] = true
 		}
 	}
 	log := &cdcnative.CursorLog{}
@@ -257,7 +269,7 @@ func (r *Runner) Run(ctx context.Context) (retErr error) {
 			_ = r.Store.AddRows(ctx, r.MirrorID, sc, tb, int64(rows), 0)
 		}
 	}
-	fx := &effects{r: r, s: st, mg: func() *cdcnative.Merger { return mg }, sw: sw}
+	fx := &effects{copying: copying, r: r, s: st, mg: func() *cdcnative.Merger { return mg }, sw: sw}
 	gate := &Gate{In: mg, Settings: st.settings, Tables: st, Effects: fx}
 	store := cdcnative.MirrorStore{MirrorID: r.MirrorID, RestoreEpoch: st.m.RestoreEpoch, Log: log}
 	ap := &applier.Applier{Planner: &applier.Planner{Tables: map[int]*applier.Table{}}, Store: store, Role: cdcguard.ApplyRole(r.MirrorID), Term: st.m.Term}
@@ -290,6 +302,13 @@ func (r *Runner) Run(ctx context.Context) (retErr error) {
 				lastRefresh = time.Now()
 				if err := r.refresh(ctx, st); err == nil {
 					r.afterGroup(ctx, st)
+					st.mu.Lock()
+					for n, e := range st.tables {
+						if e.rec.State == "snapshotting" && !copying[n] {
+							cancelRun(ErrRestart)
+						}
+					}
+					st.mu.Unlock()
 				}
 			}
 		}}
