@@ -50,7 +50,7 @@ procedure before you rely on it.
 **Web console.**  Every server serves a web console on its REST port:
 the health of the cluster, servers and standbys, databases and shards, the
 ledger, failover and rebalancing, roles, settings and the SQL workbench.  The
-screenshot is the dashboard of the console of release 0.2.2 on a three-server
+screenshot is the dashboard of the console of release 0.4.0 on a three-server
 demo cluster.  The [Console Tour](https://github.com/KingresDB/Kingres/wiki/Console-Tour)
 on the wiki walks through every area with a screenshot.
 
