@@ -89,6 +89,16 @@ func optInt(s *string) (*int64, error) {
 	return &v, nil
 }
 
+// mirrorTables are the source tables of the mirror: an observer session of the runner is opened with the table list of the mirror (its properties need one), also for the
+// reads that name no table.
+func (c *dbzCutSource) mirrorTables(ctx context.Context) []string {
+	recs, err := c.d.Run.ListTables(ctx, c.m.ID)
+	if err != nil {
+		return nil
+	}
+	return tableNames(recs)
+}
+
 // Catalog asks the observer for the catalog and the structures of the mirrored tables.
 func (c *dbzCutSource) Catalog(ctx context.Context, recs []cdcstore.TableRecord) (SourceCatalog, error) {
 	cat := SourceCatalog{Shapes: map[string]cdcnative.TableShape{}, Bytes: map[string]int64{}}
@@ -157,7 +167,7 @@ func (c *dbzCutSource) Level(ctx context.Context, mirrorID int64, nonce string) 
 	if c.ByQuietWindow() {
 		return cce.Position{Kind: sess.Kind(), Order: sess.LastOrder()}, nil
 	}
-	res, err := c.d.Observer.Observe(ctx, c.m, c.s, nil, []string{cdcframe.ObserveHead})
+	res, err := c.d.Observer.Observe(ctx, c.m, c.s, c.mirrorTables(ctx), []string{cdcframe.ObserveHead})
 	if err != nil {
 		return cce.Position{}, fmt.Errorf("the head of the source: %w", err)
 	}
@@ -182,7 +192,7 @@ func (c *dbzCutSource) Level(ctx context.Context, mirrorID int64, nonce string) 
 }
 
 func (c *dbzCutSource) Writers(ctx context.Context) ([]string, error) {
-	res, err := c.d.Observer.Observe(ctx, c.m, c.s, nil, []string{cdcframe.ObserveWriters})
+	res, err := c.d.Observer.Observe(ctx, c.m, c.s, c.mirrorTables(ctx), []string{cdcframe.ObserveWriters})
 	if err != nil {
 		return nil, err
 	}

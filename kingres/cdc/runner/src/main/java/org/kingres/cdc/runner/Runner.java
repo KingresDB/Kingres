@@ -467,7 +467,8 @@ public final class Runner {
     private ObjectNode position(Map<String, ?> off, String gtid, boolean snapshot) {
         ObjectNode p = Frames.JSON.createObjectNode();
         p.put("kind", kind);
-        if (gtid != null && ("mysql".equals(kind) || "mariadb".equals(kind))) { // only the GTID kinds have one; the others are ordered by "order" and tied by the transaction id
+        boolean gtidOn = "mariadb".equals(kind) || ("mysql".equals(kind) && off.get("gtids") != null && !String.valueOf(off.get("gtids")).isBlank());
+        if (gtid != null && gtidOn) { // only the GTID kinds have one (MySQL with GTID mode off is ordered by its binary log coordinates and its transaction id is not a GTID); the others are ordered by "order" and tied by the transaction id
             p.put("gtid", gtid);
         }
         p.set("token", Frames.JSON.valueToTree(off));
@@ -500,7 +501,15 @@ public final class Runner {
         }
         ObjectNode ev = Frames.JSON.createObjectNode();
         ev.put("op", op);
-        int sid = "t".equals(op) ? (structIds.containsKey(key) ? structIds.get(key)[0] : 0) : structure(key, schema, table, rowSchema, r.keySchema());
+        int sid;
+        if (!"t".equals(op)) {
+            sid = structure(key, schema, table, rowSchema, r.keySchema());
+        } else if (structIds.containsKey(key)) {
+            sid = structIds.get(key)[0];
+        } else {
+            // a truncate that is the first event of the table in this process (a restart replays it): the record has no key schema, so the structure is read from the source
+            sid = structureFromSource(key, schema, table);
+        }
         ev.put("structureId", sid);
         List<Field> cols = rowSchema.fields();
         long bytes = 64;
@@ -551,6 +560,27 @@ public final class Runner {
         List<ObjectNode> one = new ArrayList<>();
         one.add(ev);
         emitTxn(id, one, 0, true, src.getInt64("ts_ms") * 1000L, position(r, id, false));
+    }
+
+    /** The structure of a table that no row of this process has named yet, read from the source's catalog (the observer's read); 0 when it cannot be read. */
+    private int structureFromSource(String key, String schema, String table) throws IOException {
+        if (streamSpec == null) {
+            return 0;
+        }
+        Observer o = new Observer(fr, kind, streamSpec);
+        try (java.sql.Connection c = o.connect()) {
+            ObjectNode d = o.structure(c, 0, schema + "." + table);
+            d.remove("observeId");
+            int sid = nextStructId++;
+            d.put("structureId", sid);
+            structIds.put(key, new int[] {sid});
+            structDigest.put(key, ""); // a row of the table later brings the connector's own descriptor, which replaces this one under a new id
+            fr.write(d);
+            return sid;
+        } catch (java.sql.SQLException e) {
+            System.err.println("structure of " + key + " not read: " + e.getMessage());
+            return 0;
+        }
     }
 
     private int structure(String key, String schema, String table, Schema rowSchema, Schema keySchema) throws IOException {

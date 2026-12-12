@@ -68,7 +68,7 @@ func TestCdcMirrorMySQLEndToEnd(t *testing.T) {
 	for _, n := range c.Nodes {
 		n.Login(clustertest.AdminUser, clustertest.AdminPass)
 	}
-	leader.Expect(200, "PATCH", "/settings/cluster", map[string]any{"cdc": map[string]any{"enabled": true}})
+	leader.Expect(200, "PATCH", "/settings/cluster", map[string]any{"cdc": map[string]any{"enabled": true, "heartbeatSeconds": 10}})
 	made := leader.Expect(201, "POST", "/cdc/sources", map[string]any{"name": "srcmy", "kind": "mysql", "host": "127.0.0.1", "port": pnum, "databaseName": "src",
 		"userName": "dbz", "sslmode": "verify-full", "password": "dbzpw", "rootCertificate": string(ca)})
 	srcID := int64(made["sourceId"].(float64))
@@ -161,6 +161,15 @@ func TestCdcMirrorMySQLEndToEnd(t *testing.T) {
 	}
 
 	// a truncate on the source blocks the table and pauses the mirror (P25-6, P25-11); the target keeps its rows
+	// the first heartbeat of the stream (cdc.heartbeatSeconds, set to 10 s above; 60 s by default) gives the progress row the connector's token; a restart before it reads the snapshot again
+	time.Sleep(14 * time.Second)
+	{
+		chk := leader.ServicePG("mdb")
+		var pos string
+		_ = chk.QueryRow(ctx, "select position::text||' / '||\"order\"::text from kingres_mirror.progress").Scan(&pos)
+		chk.Close(ctx)
+		t.Logf("progress before the truncate: %s", pos)
+	}
 	my("TRUNCATE TABLE src.notes")
 	deadline := time.Now().Add(2 * time.Minute)
 	for time.Now().Before(deadline) {
