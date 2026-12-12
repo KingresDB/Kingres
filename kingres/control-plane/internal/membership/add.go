@@ -709,9 +709,8 @@ func (m *Manager) trustEverywhere(ctx context.Context, env *task.Env, withPendin
 	}
 	req := wire.TrustRequest{Peers: infos, Rules: rules, TLSRequired: tlsReq}
 	for _, p := range infos {
-		if p.ServerID == withPending {
-			continue // it was created with the full list
-		}
+		// The pending server is sent the list as well: it was created with the list of that time, and the request is idempotent, so a list that changed since (an add that was recorded
+		// meanwhile, a restart, a new leader) reaches it.
 		if err := m.waitUnreachable(ctx, env, p.ServerID, "applying the trust rules", func() error { return m.trustOn(ctx, p.ServerID, req) }); err != nil {
 			return fmt.Errorf("applying the trust rules on %s: %w", p.ServerID, err)
 		}

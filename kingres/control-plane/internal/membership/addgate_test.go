@@ -5,6 +5,9 @@ package membership
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -276,4 +279,186 @@ func TestRemoveTrustStepTakesTheTurnForEveryCaller(t *testing.T) {
 		}
 	})
 	eventually(t, 2*time.Second, "the turn is given back", func() bool { return m.gateHolder() == 0 })
+}
+
+// storeTask is an add task as the store has it, with n steps over.
+func storeTask(id int64, state task.State, n int) task.Task {
+	steps := make([]task.StepState, 7)
+	for i := range steps {
+		steps[i] = task.StepState{State: task.StepPending}
+		if i < n {
+			steps[i].State = task.StepDone
+		}
+	}
+	return task.Task{ID: id, Kind: KindAdd, State: state, Steps: steps, UpdatedAt: time.Now(), SubjectType: "server", SubjectID: fmt.Sprintf("srv-%d", id)}
+}
+
+// storeGate makes a gate whose tasks are the ones of a fake store.
+func storeGate(ts ...task.Task) (*Manager, *sync.Mutex, *[]task.Task) {
+	m := &Manager{}
+	var mu sync.Mutex
+	store := ts
+	m.addGate.get = func(_ context.Context, id int64) (task.Task, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, t := range store {
+			if t.ID == id {
+				return t, nil
+			}
+		}
+		return task.Task{}, task.ErrNotFound
+	}
+	m.addGate.list = func(context.Context) ([]task.Task, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]task.Task(nil), store...), nil
+	}
+	return m, &mu, &store
+}
+
+// After a restart or a change of the leader the gate in memory is empty; an add that is past its preparation (its instance was created from an older peer list) still has its turn, and
+// another add must wait for it, whatever its state is: pending (claimed again), running or paused (review F5).
+func TestServerAddGateIsRebuiltFromTheStore(t *testing.T) {
+	for _, st := range []task.State{task.Pending, task.Running, task.Paused} {
+		t.Run(string(st), func(t *testing.T) {
+			m, _, _ := storeGate(storeTask(7, st, 3), storeTask(8, task.Pending, 1))
+			short, c := context.WithTimeout(context.Background(), 600*time.Millisecond)
+			defer c()
+			if err := m.takeAddTurn(short, 8); err == nil {
+				t.Fatal("an add that had not prepared took the turn of an add that is past its preparation")
+			}
+			// The one that is past its preparation goes on at once.
+			if err := m.takeAddTurn(context.Background(), 7); err != nil {
+				t.Fatal(err)
+			}
+			if h := m.gateHolder(); h != 7 {
+				t.Fatalf("holder %d, want 7", h)
+			}
+		})
+	}
+}
+
+// Two adds that are past their preparation (tasks of the old overlapping behaviour) do not wait for each other for ever: the lower id goes first.
+func TestServerAddGateTwoPastPreparationDoNotDeadlock(t *testing.T) {
+	m, _, _ := storeGate(storeTask(7, task.Running, 3), storeTask(9, task.Running, 2))
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := m.takeAddTurn(ctx, 7); err != nil {
+		t.Fatalf("the lower one did not go on: %v", err)
+	}
+	short, c := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer c()
+	if err := m.takeAddTurn(short, 9); err == nil {
+		t.Fatal("the higher one took the turn while the lower one holds it")
+	}
+	m.releaseAddTurn(7)
+	// 7 is recorded (6 steps over): nothing blocks 9 any more.
+	m2, mu, store := storeGate(storeTask(7, task.Running, 3), storeTask(9, task.Running, 2))
+	mu.Lock()
+	(*store)[0] = storeTask(7, task.Done, 7)
+	mu.Unlock()
+	if err := m2.takeAddTurn(ctx, 9); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A recorded add (its record step is over) does not hold the turn.
+func TestServerAddGateRecordedAddDoesNotHold(t *testing.T) {
+	m, _, _ := storeGate(storeTask(7, task.Running, 6), storeTask(8, task.Pending, 1))
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := m.takeAddTurn(ctx, 8); err != nil {
+		t.Fatalf("an add that is recorded kept another one waiting: %v", err)
+	}
+}
+
+// Waiting adds are served in the order of their task ids, whatever the order in which they asked (review F6).
+func TestServerAddWaitersAreServedInTaskIdOrder(t *testing.T) {
+	m := &Manager{}
+	m.addGate.get = newFakeTasks().get
+	ctx := context.Background()
+	if err := m.takeAddTurn(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var order []int64
+	var wg sync.WaitGroup
+	for _, id := range []int64{9, 4, 6} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := m.takeAddTurn(ctx, id); err != nil {
+				t.Error(err)
+				return
+			}
+			mu.Lock()
+			order = append(order, id)
+			mu.Unlock()
+			m.releaseAddTurn(id)
+		}()
+		// let each one register before the next asks
+		eventually(t, 2*time.Second, "waiter registered", func() bool {
+			m.addGate.mu.Lock()
+			defer m.addGate.mu.Unlock()
+			_, ok := m.addGate.waiting[id]
+			return ok
+		})
+	}
+	m.releaseAddTurn(1)
+	wg.Wait()
+	if len(order) != 3 || order[0] != 4 || order[1] != 6 || order[2] != 9 {
+		t.Fatalf("served in the order %v, want [4 6 9]", order)
+	}
+}
+
+// A waiting add says what it waits for (the detail of the task) and the log warns when the wait is long (review F6).
+func TestServerAddWaiterSaysWhatItWaitsForAndWarns(t *testing.T) {
+	old := addGateWarnAfter
+	addGateWarnAfter = 100 * time.Millisecond
+	defer func() { addGateWarnAfter = old }()
+	var buf syncBuffer
+	m := &Manager{Log: slog.New(slog.NewTextHandler(&buf, nil))}
+	m.addGate.get = func(_ context.Context, id int64) (task.Task, error) { return storeTask(id, task.Running, 3), nil }
+	ctx := context.Background()
+	if err := m.takeAddTurn(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var told []string
+	done := make(chan error, 1)
+	go func() {
+		done <- m.waitAddTurn(ctx, 2, func(by task.Task) {
+			mu.Lock()
+			told = append(told, fmt.Sprintf("Waiting for %s of %s", by.Kind, by.SubjectID))
+			mu.Unlock()
+		})
+	}()
+	eventually(t, 3*time.Second, "the warning", func() bool { return strings.Contains(buf.String(), "waited a long time") })
+	mu.Lock()
+	got := append([]string(nil), told...)
+	mu.Unlock()
+	if len(got) != 1 || got[0] != "Waiting for server.add of srv-1" {
+		t.Fatalf("detail %q", got)
+	}
+	m.releaseAddTurn(1)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }
