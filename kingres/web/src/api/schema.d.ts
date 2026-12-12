@@ -4578,7 +4578,9 @@ export interface paths {
         };
         /**
          * Get the WAL directory of a server
-         * @description Added in 0.41.0 (phase 20). The WAL directory of each instance of the server, its file system type and marker state, free space against the computed need, the size of the WAL and the state of an unfinished move. The one GET of this phase that asks a server: that one server, file metadata only (no session), single flight per server and cached 10 seconds. It is reachable while Warm-up is off, like the resume and the cancel of a move. 404 `not_found`.
+         * @description From 0.4.1 a server that does not answer within 4 seconds (it is down, or the network to it is) is answered 409 `server_unreachable` at once, with no `Retry-After`, so that a client does not ask again every few seconds; before, the answer was 503 after the full wait of the call. The 503 stays for a server that answers and cannot be read now.
+         *
+         *     Added in 0.41.0 (phase 20). The WAL directory of each instance of the server, its file system type and marker state, free space against the computed need, the size of the WAL and the state of an unfinished move. The one GET of this phase that asks a server: that one server, file metadata only (no session), single flight per server and cached 10 seconds. It is reachable while Warm-up is off, like the resume and the cancel of a move. 404 `not_found`.
          */
         get: operations["getWalDirectory"];
         put?: never;
@@ -24926,6 +24928,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];
         };
