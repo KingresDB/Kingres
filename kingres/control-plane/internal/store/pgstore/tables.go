@@ -8,7 +8,6 @@ import (
 	"errors"
 	"sort"
 	"sync"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -629,14 +628,6 @@ func (s *Store) addDistributedTotals(ctx context.Context, h *dbHandle, cat *cata
 			names = append(names, pgx.Identifier{t.Schema, t.Name}.Sanitize())
 		}
 	}
-	type sums struct {
-		rows, bytes int64
-		rowsKnown   bool
-	}
-	type answer struct {
-		by  map[string]sums
-		err error
-	}
 	groups := make([]int32, 0, len(cat.groups))
 	for g := range cat.groups {
 		if g != home {
@@ -644,8 +635,21 @@ func (s *Store) addDistributedTotals(ctx context.Context, h *dbHandle, cat *cata
 		}
 	}
 	sort.Slice(groups, func(i, j int) bool { return groups[i] < groups[j] })
-	answers := make([]answer, len(groups))
-	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	key := totalsKey(h.name, home, names)
+	answers, cached := s.totals.get(key, groups, s.now())
+	if !cached {
+		answers = s.askOtherGroups(ctx, h, cat, groups, names)
+		s.totals.put(key, groups, answers, s.now())
+	}
+	s.fillTotals(ts, locals, answers)
+}
+
+// askOtherGroups reads the figures of the tables from the primary of every group in groups, in parallel. A group whose primary is on a dead or suspect server is not asked: its figures stay
+// unknown, as they do when it does not answer.
+func (s *Store) askOtherGroups(ctx context.Context, h *dbHandle, cat *catalog, groups []int32, names []string) []groupAnswer {
+	answers := make([]groupAnswer, len(groups))
+	silent := s.silentServers(ctx, cat)
+	cctx, cancel := context.WithTimeout(ctx, totalsWait)
 	defer cancel()
 	var wg sync.WaitGroup
 	for i, g := range groups {
@@ -655,6 +659,10 @@ func (s *Store) addDistributedTotals(ctx context.Context, h *dbHandle, cat *cata
 			pr, ok := cat.activePrimary(g)
 			if !ok {
 				answers[i].err = errors.New("no active primary")
+				return
+			}
+			if sv := cat.byNode[pr.ID]; sv != nil && silent[sv.ID] {
+				answers[i].err = errors.New("the server of the primary does not answer")
 				return
 			}
 			c, err := s.connectInstanceDB(cctx, pr.Host, pr.Port, h.name)
@@ -675,7 +683,7 @@ func (s *Store) addDistributedTotals(ctx context.Context, h *dbHandle, cat *cata
 				return
 			}
 			defer rows.Close()
-			by := map[string]sums{}
+			by := map[string]groupSums{}
 			for rows.Next() {
 				var rel string
 				var n *int64
@@ -684,7 +692,7 @@ func (s *Store) addDistributedTotals(ctx context.Context, h *dbHandle, cat *cata
 					answers[i].err = err
 					return
 				}
-				v := sums{bytes: b, rowsKnown: n != nil}
+				v := groupSums{bytes: b, rowsKnown: n != nil}
 				if n != nil {
 					v.rows = *n
 				}
@@ -694,6 +702,11 @@ func (s *Store) addDistributedTotals(ctx context.Context, h *dbHandle, cat *cata
 		}()
 	}
 	wg.Wait()
+	return answers
+}
+
+// fillTotals puts the sums over this group and the answers of the others into the tables of the page.
+func (s *Store) fillTotals(ts []api.Table, locals map[string][2]*int64, answers []groupAnswer) {
 	for i := range ts {
 		key := ts[i].Schema + "." + ts[i].Name
 		loc, ok := locals[key]

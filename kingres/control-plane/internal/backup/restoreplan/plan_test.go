@@ -485,6 +485,16 @@ func TestATargetTimeAfterTheArchiveIsRefused(t *testing.T) {
 	if _, err := Build(context.Background(), in); code(err) != CodeTargetNotAllowed {
 		t.Fatalf("a target after the archive: %v", err)
 	}
+	in = f.inputs(Request{Kind: KindTable, Target: Target{Type: TargetTime, Time: time.Now().Add(30 * time.Second).UTC().Format(time.RFC3339)}, Database: "shop", Table: "orders", NewName: "o2"}, b)
+	_, err := Build(context.Background(), in)
+	if code(err) != CodeTargetNotAllowed || !strings.Contains(err.Error(), "not archived yet") {
+		t.Fatalf("a target 30 s after the archive: %v", err)
+	}
+	// a target a moment after the listing time is inside the tolerance (clock skew, a segment not yet listed)
+	in = f.inputs(Request{Kind: KindTable, Target: Target{Type: TargetTime, Time: time.Now().Add(2 * time.Second).UTC().Format(time.RFC3339)}, Database: "shop", Table: "orders", NewName: "o2"}, b)
+	if _, err := Build(context.Background(), in); err != nil {
+		t.Fatalf("a target inside the tolerance: %v", err)
+	}
 	in = f.inputs(Request{Kind: KindTable, Target: Target{Type: TargetTime, Time: time.Now().Add(-1 * time.Hour).UTC().Format(time.RFC3339)}, Database: "shop", Table: "orders", NewName: "o2"}, b)
 	plan, err := Build(context.Background(), in)
 	if err != nil {

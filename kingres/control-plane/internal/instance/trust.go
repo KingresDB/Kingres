@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -23,6 +24,9 @@ const NodeMap = "kingres_nodes"
 
 // TrustFile is the name of the file in an instance directory that records the
 // other servers the instance trusts. It is public information.
+// plainRoleRE is a role name that pg_hba.conf carries without quotes.
+var plainRoleRE = regexp.MustCompile(`^[a-z_][a-z0-9_]{0,62}$`)
+
 const TrustFile = "kingres-nodes.json"
 
 // SettingsFile is the name of the file that records the managed settings the
@@ -34,6 +38,10 @@ const SettingsFile = "kingres-settings.json"
 type NodePeer struct {
 	ServerID string   `json:"serverId"`
 	CIDRs    []string `json:"cidrs"`
+	// Roles, when set, limits the certificate rules of this peer to connections as these roles (plain names): the rules of the server itself on a cluster of one server are limited to
+	// the service role, so that the clients of the host that come from its own address and have no certificate meet the password rules (review of 0.4.1, H1). Empty: every role (the
+	// servers of a cluster).
+	Roles []string `json:"roles,omitempty"`
 }
 
 // NodeTrust is the set of servers an instance accepts certificate
@@ -54,6 +62,11 @@ func (t NodeTrust) Validate() error {
 		if len(p.CIDRs) == 0 {
 			return invalid("server %q has no address", trunc(p.ServerID))
 		}
+		for _, r := range p.Roles {
+			if !plainRoleRE.MatchString(r) {
+				return invalid("role %q cannot be written into pg_hba.conf as a plain name", trunc(r))
+			}
+		}
 		for _, c := range p.CIDRs {
 			if _, err := netip.ParsePrefix(c); err != nil {
 				return invalid("address %q is not a CIDR network", trunc(c))
@@ -68,7 +81,8 @@ func (t NodeTrust) Validate() error {
 // instead of falling through, so the rules only ever apply to TLS connections
 // from the servers' networks.
 func (t NodeTrust) hbaLines() string {
-	seen := map[string]bool{}
+	// users is the user field of the rules of a network: every role as soon as one peer of it has no limit, else the roles the peers name.
+	users := map[string]map[string]bool{}
 	var cidrs []string
 	for _, p := range t.Peers {
 		for _, c := range p.CIDRs {
@@ -77,22 +91,41 @@ func (t NodeTrust) hbaLines() string {
 				continue
 			}
 			s := pf.Masked().String()
-			if !seen[s] {
-				seen[s] = true
+			cur, seen := users[s]
+			if !seen {
 				cidrs = append(cidrs, s)
+				cur = map[string]bool{}
+				users[s] = cur
+			}
+			if len(p.Roles) == 0 {
+				cur["all"] = true
+			}
+			for _, r := range p.Roles {
+				cur[r] = true
 			}
 		}
+	}
+	userField := func(c string) string {
+		if users[c]["all"] {
+			return "all"
+		}
+		var rs []string
+		for r := range users[c] {
+			rs = append(rs, r)
+		}
+		sort.Strings(rs)
+		return strings.Join(rs, ",")
 	}
 	sort.Strings(cidrs)
 	var sb strings.Builder
 	for _, c := range cidrs {
-		fmt.Fprintf(&sb, "hostssl   all all %s cert map=%s\n", c, NodeMap)
+		fmt.Fprintf(&sb, "hostssl   all %s %s cert map=%s\n", userField(c), c, NodeMap)
 	}
 	// Replication connections (pg_basebackup and the walreceiver of a standby, design
 	// ha-phase5 part A) are matched by their own database keyword: "all" never covers
 	// "replication". The same certificate map authenticates them.
 	for _, c := range cidrs {
-		fmt.Fprintf(&sb, "hostssl   replication all %s cert map=%s\n", c, NodeMap)
+		fmt.Fprintf(&sb, "hostssl   replication %s %s cert map=%s\n", userField(c), c, NodeMap)
 	}
 	return sb.String()
 }

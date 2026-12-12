@@ -38,7 +38,7 @@ func refreshPlan(old instance.NodeTrust, resolved map[string][]string) (next ins
 			next.Peers = append(next.Peers, p)
 			continue
 		}
-		next.Peers = append(next.Peers, instance.NodePeer{ServerID: p.ServerID, CIDRs: cidrs})
+		next.Peers = append(next.Peers, instance.NodePeer{ServerID: p.ServerID, CIDRs: cidrs, Roles: p.Roles})
 		changed = append(changed, p.ServerID)
 	}
 	return next, changed

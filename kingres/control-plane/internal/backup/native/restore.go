@@ -38,6 +38,8 @@ func run(ctx context.Context, bin, name string, args ...string) (string, error) 
 	return s, nil
 }
 
+var shortZoneRE = regexp.MustCompile(`[0-9:.]([+-][0-9]{2}(?:[0-9]{2})?)$`)
+
 var (
 	lsnRE  = regexp.MustCompile(`^[0-9A-Fa-f]{1,8}/[0-9A-Fa-f]{1,8}$`)
 	nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
@@ -47,7 +49,19 @@ var (
 
 // NormalRecoveryTime reads an RFC 3339 time (a Z or an offset, fractions) and writes it the way recovery_target_time reads it: UTC, a space, microseconds, +00:00.
 func NormalRecoveryTime(v string) (string, error) {
-	t, err := time.Parse("2006-01-02 15:04:05Z07:00", strings.Replace(v, "T", " ", 1))
+	v = strings.Replace(v, "T", " ", 1)
+	// the forms that timeRE lets through and PostgreSQL reads: +03, +0330 and +03:30
+	if m := shortZoneRE.FindStringSubmatchIndex(v); m != nil {
+		z := v[m[2]:m[3]]
+		switch len(z) {
+		case 3:
+			z += ":00"
+		case 5:
+			z = z[:3] + ":" + z[3:]
+		}
+		v = v[:m[2]] + z
+	}
+	t, err := time.Parse("2006-01-02 15:04:05Z07:00", v)
 	if err != nil {
 		return "", err
 	}
