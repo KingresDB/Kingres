@@ -96,8 +96,12 @@ final class CutoverReads {
         }
         for (String t : tables) {
             String[] sp = split(t);
-            // the foreign keys whose child is this table: one row per column, in order
-            try (PreparedStatement ps = c.prepareStatement(
+            // the foreign keys whose child is this table: one row per column, in order (MariaDB shows the rules and the constraints in information_schema
+            // only to a user with a table privilege other than SELECT, so its foreign keys and checks are read from SHOW CREATE TABLE, which SELECT allows)
+            if ("mariadb".equals(kind)) {
+                mariaCreate(c, t, sp, fks, notCarried);
+            }
+            if (!"mariadb".equals(kind)) try (PreparedStatement ps = c.prepareStatement(
                 "SELECT k.CONSTRAINT_NAME, k.COLUMN_NAME, k.REFERENCED_TABLE_SCHEMA, k.REFERENCED_TABLE_NAME, k.REFERENCED_COLUMN_NAME, r.DELETE_RULE, r.UPDATE_RULE "
                     + "FROM information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r "
                     + "ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND r.TABLE_NAME = k.TABLE_NAME "
@@ -175,7 +179,7 @@ final class CutoverReads {
                     }
                 }
             }
-            try (PreparedStatement ps = c.prepareStatement("SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND CONSTRAINT_TYPE = 'CHECK' ORDER BY 1")) {
+            if (!"mariadb".equals(kind)) try (PreparedStatement ps = c.prepareStatement("SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND CONSTRAINT_TYPE = 'CHECK' ORDER BY 1")) {
                 ps.setString(1, sp[0]);
                 ps.setString(2, sp[1]);
                 try (ResultSet rs = ps.executeQuery()) {
@@ -197,6 +201,44 @@ final class CutoverReads {
             }
         }
         return o;
+    }
+
+    private static final java.util.regex.Pattern CREATE_FK = java.util.regex.Pattern.compile(
+        "^CONSTRAINT `([^`]+)` FOREIGN KEY \\(([^)]*)\\) REFERENCES (?:`([^`]+)`\\.)?`([^`]+)` \\(([^)]*)\\)(?: ON DELETE (CASCADE|SET NULL|SET DEFAULT|RESTRICT|NO ACTION))?(?: ON UPDATE (CASCADE|SET NULL|SET DEFAULT|RESTRICT|NO ACTION))?,?$");
+    private static final java.util.regex.Pattern CREATE_CHECK = java.util.regex.Pattern.compile("^CONSTRAINT `([^`]+)` CHECK ");
+
+    private static void names(ObjectNode f, String key, String list) {
+        ArrayNode a = f.putArray(key);
+        for (String x : list.split("`\\s*,\\s*`")) {
+            a.add(x.replace("`", "").trim());
+        }
+    }
+
+    /** The foreign keys (child side) and the check constraints of a MariaDB table from its CREATE statement; a clause left out means RESTRICT (what MariaDB itself reports). */
+    private void mariaCreate(Connection c, String t, String[] sp, ArrayNode fks, ArrayNode notCarried) throws SQLException {
+        String ddl;
+        try (Statement s = c.createStatement(); ResultSet rs = s.executeQuery("SHOW CREATE TABLE " + ident(sp[0]) + "." + ident(sp[1]))) {
+            ddl = rs.next() ? rs.getString(2) : "";
+        }
+        for (String line : ddl.split("\\r?\\n")) {
+            String l = line.trim();
+            java.util.regex.Matcher m = CREATE_FK.matcher(l);
+            if (m.matches()) {
+                ObjectNode f = fks.addObject();
+                f.put("name", m.group(1));
+                f.put("table", t);
+                names(f, "columns", m.group(2));
+                f.put("refTable", (m.group(3) == null ? sp[0] : m.group(3)) + "." + m.group(4));
+                names(f, "refColumns", m.group(5));
+                f.put("onDelete", m.group(6) == null ? "RESTRICT" : m.group(6));
+                f.put("onUpdate", m.group(7) == null ? "RESTRICT" : m.group(7));
+                f.put("enforced", true);
+            } else if (CREATE_CHECK.matcher(l).find()) {
+                java.util.regex.Matcher n = CREATE_CHECK.matcher(l);
+                n.find();
+                notCarried.add(t + ": constraint " + n.group(1));
+            }
+        }
     }
 
     // ------------------------------------------------------------------------------------------ writers
@@ -279,7 +321,7 @@ final class CutoverReads {
                 sel.append(" FROM ").append(from);
                 try (Statement rsS = c.createStatement(ResultSet.TYPE_FORWARD_ONLY, ResultSet.CONCUR_READ_ONLY)) {
                     rsS.setQueryTimeout(STATEMENT_TIMEOUT_SECONDS);
-                    rsS.setFetchSize(my() ? Integer.MIN_VALUE : 2000); // streamed, not held in memory
+                    rsS.setFetchSize("mysql".equals(kind) ? Integer.MIN_VALUE : 2000); // streamed (MySQL) or fetched in chunks, not held in memory
                     try (ResultSet rs = rsS.executeQuery(sel.toString())) {
                         sendRows(rs, id, table, maxMBps);
                     }

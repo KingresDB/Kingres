@@ -5,7 +5,13 @@
 # Trial X16 for the runner: compares the rows of a verification read (observe with verify, level checksums) with the rows of the snapshot of the same table,
 # value by value (the canonical text must be the same: the snapshot goes through the connector, the verification through the driver).
 #   cutover_cmp.py SNAPSHOT.jsonl VERIFY.jsonl TABLE      (TABLE as in the structure frame: the name only, e.g. ty)
-import json, sys
+import json, re, sys
+
+def norm(v):
+    # the cluster side canonises both texts again: a fraction with trailing zeros is the same value
+    if isinstance(v, str):
+        return re.sub(r"(\.\d*?)0+(?=$|[+ ])", lambda m: m.group(1) if m.group(1) != "." else "", v)
+    return v
 
 def frames(path):
     return [json.loads(l) for l in open(path) if l.strip()]
@@ -33,6 +39,7 @@ for f in ver:
         print("ERROR", f)
         sys.exit(2)
 bad = 0
+known = 0
 print("count", count, "snapshot rows", len(srows), "verify rows", len(vrows))
 for k in sorted(srows, key=lambda x: int(x) if x.lstrip("-").isdigit() else x):
     s, v = srows[k], vrows.get(k)
@@ -44,8 +51,11 @@ for k in sorted(srows, key=lambda x: int(x) if x.lstrip("-").isdigit() else x):
         a, b = s[i], v[i]
         if isinstance(a, dict):
             a = "<unavailable>"
-        if a != b:
+        if a is None and isinstance(b, str) and b.startswith("0000-00-00"):
+            known += 1  # a MySQL zero date: the connector sends NULL, the mapper's forward function turns the source text into NULL too
+            continue
+        if norm(a) != norm(b):
             bad += 1
             print("DIFF id=%s %s: snapshot=%r verify=%r" % (k, c, a, b))
-print("differences:", bad)
+print("differences:", bad, "(zero dates the mapper takes:", known, ")")
 sys.exit(1 if bad else 0)
