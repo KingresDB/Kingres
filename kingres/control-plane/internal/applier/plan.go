@@ -174,7 +174,19 @@ func (p *Planner) Plan(txns []*cce.Txn) ([]Stmt, error) {
 				continue
 			}
 			if len(t.Structure.Key()) == 0 {
-				return nil, fmt.Errorf("%w: %s", ErrNoKey, t.Structure.Table)
+				// a table without a key is insert-only (acknowledged at the start): an insert is written as it comes, a change that needs a key stops the applier
+				if ev.Op != cce.OpInsert && ev.Op != cce.OpRead {
+					return nil, fmt.Errorf("%w: %s", ErrNoKey, t.Structure.Table)
+				}
+				if err := flushRow(); err != nil {
+					return nil, err
+				}
+				in, err := insertStmt(t, []cce.Row{ev.After})
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, in)
+				continue
 			}
 			if t.Path == PathRowwise {
 				if rowwise != nil && rowwise.table != t {

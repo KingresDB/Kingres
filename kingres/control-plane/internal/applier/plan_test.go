@@ -4,6 +4,7 @@
 package applier
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -119,7 +120,7 @@ func TestErrors(t *testing.T) {
 		t.Fatal("an update after a delete must be row_missing")
 	}
 	p2 := &Planner{Tables: map[int]*Table{1: {Schema: "p", Name: "n", Types: []string{"int"}, Structure: &cce.Structure{Columns: []cce.Column{{Name: "x"}}}}}}
-	if _, err := p2.Plan([]*cce.Txn{txn(cce.Event{Op: cce.OpInsert, After: cce.Row{cce.T("1")}})}); err == nil {
+	if _, err := p2.Plan([]*cce.Txn{txn(cce.Event{Op: cce.OpDelete, Before: cce.Row{cce.T("1")}})}); err == nil {
 		t.Fatal("a table without a key")
 	}
 }
@@ -168,5 +169,22 @@ func TestSkipThroughDropsWhatTheCopyHas(t *testing.T) {
 	}
 	if *ss[0].Args[0].([]*string)[0] != "2" {
 		t.Fatalf("the wrong row survived: %v", ss[0].Args)
+	}
+}
+
+func TestKeylessTableIsInsertOnly(t *testing.T) {
+	nk := tbl(PathNet)
+	nk.Structure.Columns[0].KeyOrdinal = 0
+	p := &Planner{Tables: map[int]*Table{1: nk}}
+	ss, err := p.Plan([]*cce.Txn{txn(cce.Event{Op: cce.OpInsert, After: row("1", "a", "b")}, cce.Event{Op: cce.OpInsert, After: row("1", "a", "b")})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := kinds(ss); got != "cc" {
+		t.Fatalf("statements %q, wanted cc", got)
+	}
+	_, err = p.Plan([]*cce.Txn{txn(cce.Event{Op: cce.OpUpdate, After: row("1", "a2", "b")})})
+	if !errors.Is(err, ErrNoKey) {
+		t.Fatalf("an update of a keyless table must stop the applier, got %v", err)
 	}
 }
