@@ -6,8 +6,6 @@ package livetransfer
 import (
 	"context"
 	"errors"
-
-	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 )
 
 // The task kinds and steps of the incoming direction (design section 10). No task of this feature is in a failover exclusion (rule R5). The cutover and the
@@ -33,8 +31,14 @@ const (
 	StepInIndexes   StepID = "in.indexes"
 	StepInStreaming StepID = "in.streaming"
 
-	StepInCutover StepID = "in.cutover"
-	StepInFinish  StepID = "in.finish"
+	StepInCutLevel  StepID = "in.cut.level"
+	StepInCutKeys   StepID = "in.cut.keys"
+	StepInCutVerify StepID = "in.cut.verify"
+
+	StepInFinSequences StepID = "in.fin.sequences"
+	StepInFinViews     StepID = "in.fin.views"
+	StepInFinRename    StepID = "in.fin.rename"
+	StepInFinSource    StepID = "in.fin.source"
 )
 
 // InTaskKinds are the kinds of the incoming direction.
@@ -56,8 +60,17 @@ func init() {
 		{id: StepInIndexes, name: "Create the secondary indexes", interruptible: true},
 		{id: StepInStreaming, name: "Start the stream"},
 	}
-	taskSteps[KindInCutover] = []stepSpec{{id: StepInCutover, name: "Wait for the level, make the foreign keys, verify", interruptible: true}}
-	taskSteps[KindInFinish] = []stepSpec{{id: StepInFinish, name: "Set the sequences, rename the database, remove the objects of the source", irreversible: true}}
+	taskSteps[KindInCutover] = []stepSpec{
+		{id: StepInCutLevel, name: "Wait until the stream is level with the source", interruptible: true},
+		{id: StepInCutKeys, name: "Make and validate the foreign keys", interruptible: true},
+		{id: StepInCutVerify, name: "Verify the counts or the checksums", interruptible: true},
+	}
+	taskSteps[KindInFinish] = []stepSpec{
+		{id: StepInFinSequences, name: "Set the sequences on every node"},
+		{id: StepInFinViews, name: "Refresh the materialized views"},
+		{id: StepInFinRename, name: "Give the database its final name", irreversible: true},
+		{id: StepInFinSource, name: "Remove the objects of the source and the rule", irreversible: true},
+	}
 }
 
 // InSteps is the work of the incoming steps; the real implementation is in kingresd (it reaches the source, the router and the instance manager). Every
@@ -78,6 +91,20 @@ type InSteps interface {
 	Indexes(ctx context.Context, id int64) error
 	// Streaming moves the transfer to streaming.
 	Streaming(ctx context.Context, id int64) error
+	// CutLevel moves the transfer to cutover, waits for the level (the confirmation was given), and stops the applier.
+	CutLevel(ctx context.Context, id int64, in TaskInput) error
+	// CutKeys makes the foreign keys NOT VALID and validates them one at a time.
+	CutKeys(ctx context.Context, id int64) error
+	// CutVerify compares the source and the cluster (counts or checksums; there is no way to skip it) and moves the transfer to finishing.
+	CutVerify(ctx context.Context, id int64, in TaskInput) error
+	// FinSequences sets the sequences on every node.
+	FinSequences(ctx context.Context, id int64) error
+	// FinViews refreshes the materialized views and removes the progress schema.
+	FinViews(ctx context.Context, id int64) error
+	// FinRename gives the private database its final name on every server.
+	FinRename(ctx context.Context, id int64) error
+	// FinSource removes the slot, the publication of the transfer and the rule, and ends the transfer as finished.
+	FinSource(ctx context.Context, id int64) error
 	// Teardown is the abandon of an incoming transfer: the slot, the publication that the transfer made, the private database and the rule.
 	Teardown(ctx context.Context, id int64) error
 	// SourceExists is the Recover of the slot step.
@@ -85,9 +112,6 @@ type InSteps interface {
 	// PrepareFailed is told when the prepare ended with an error: it ends the transfer as failed so that the janitor removes what was made.
 	PrepareFailed(ctx context.Context, id int64, step StepID, cause error)
 }
-
-// ErrInNotBuilt is the answer of the steps that this stage does not have.
-var ErrInNotBuilt = problem.New(problem.UnsupportedOp, "The cutover and the finish of an incoming transfer are not built yet.")
 
 // InDriver is the Driver of the incoming steps.
 type InDriver struct{ Steps InSteps }
@@ -122,8 +146,20 @@ func (d InDriver) Do(ctx context.Context, step StepID, in TaskInput) error {
 		return d.Steps.Indexes(ctx, id)
 	case StepInStreaming:
 		return d.Steps.Streaming(ctx, id)
-	case StepInCutover, StepInFinish:
-		return ErrInNotBuilt
+	case StepInCutLevel:
+		return d.Steps.CutLevel(ctx, id, in)
+	case StepInCutKeys:
+		return d.Steps.CutKeys(ctx, id)
+	case StepInCutVerify:
+		return d.Steps.CutVerify(ctx, id, in)
+	case StepInFinSequences:
+		return d.Steps.FinSequences(ctx, id)
+	case StepInFinViews:
+		return d.Steps.FinViews(ctx, id)
+	case StepInFinRename:
+		return d.Steps.FinRename(ctx, id)
+	case StepInFinSource:
+		return d.Steps.FinSource(ctx, id)
 	case StepAbandonAccess:
 		return d.Steps.Rules(ctx, id, false)
 	case StepAbandonTeardown:
@@ -172,7 +208,7 @@ func (r Router) Do(ctx context.Context, step StepID, in TaskInput) error {
 
 func (r Router) incoming(ctx context.Context, step StepID, id int64) (bool, error) {
 	switch step {
-	case StepInRecheck, StepInPrivate, StepInRules, StepInStructure, StepInDistribute, StepInSource, StepInProgress, StepInCopying, StepInIndexes, StepInStreaming, StepInCutover, StepInFinish:
+	case StepInRecheck, StepInPrivate, StepInRules, StepInStructure, StepInDistribute, StepInSource, StepInProgress, StepInCopying, StepInIndexes, StepInStreaming, StepInCutLevel, StepInCutKeys, StepInCutVerify, StepInFinSequences, StepInFinViews, StepInFinRename, StepInFinSource:
 		return true, nil
 	case StepAbandonAccess, StepAbandonTeardown:
 		if r.Direction == nil {
