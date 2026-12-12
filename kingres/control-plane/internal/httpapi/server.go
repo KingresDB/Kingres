@@ -182,11 +182,12 @@ const (
 
 // Server is the HTTP handler of kingresd.
 type Server struct {
-	deps    Deps
-	log     *slog.Logger
-	now     func() time.Time
-	ready   atomic.Bool
-	handler http.Handler
+	deps      Deps
+	log       *slog.Logger
+	now       func() time.Time
+	readiness readinessCache
+	ready     atomic.Bool
+	handler   http.Handler
 
 	routes []Route
 
