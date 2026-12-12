@@ -4,6 +4,7 @@
 // The one place that turns API errors (RFC 9457 `Problem`) into text for people.
 // Clients branch on `Problem.code`, never on the HTTP status or the English `title`.
 import type { Problem, ProblemCode } from './types'
+import { plainRepositoryText } from '@/lib/backup-text'
 
 /** An error response from the API, or a failure to reach it. */
 export class ApiError extends Error {
@@ -1517,15 +1518,29 @@ export function describeProblem(error: unknown): ProblemView {
   }
   const p = error.problem
   // A code this panel does not know (a newer server) still shows the server's own explanation.
-  const entry: Entry = entries[p.code] ?? { ...unknownEntry, withDetail: true }
+  const known = entries[p.code]
+  // A check of a backup repository that this panel has no words for: its code is turned into a sentence.
+  const repositoryCode = !known && String(p.code).startsWith('repository_')
+  const entry: Entry =
+    known ??
+    (repositoryCode
+      ? {
+          tone: 'warning',
+          heading: 'The repository cannot be used',
+          message: plainRepositoryText(
+            p.detail?.startsWith(String(p.code)) ? p.detail : `${p.code}: ${p.detail ?? ''}`,
+          ),
+        }
+      : { ...unknownEntry, withDetail: true })
   const fieldErrors: Record<string, string> = {}
   for (const issue of p.errors ?? []) {
-    if (!(issue.field in fieldErrors)) fieldErrors[issue.field] = issue.message
+    if (!(issue.field in fieldErrors)) fieldErrors[issue.field] = plainRepositoryText(issue.message)
   }
   let message = entry.message
   // For SQL errors the server's text is the useful part; elsewhere it is an addition.
   if (p.code === 'sql_error' && p.detail) message = p.detail
-  else if (entry.withDetail && p.detail) message = `${entry.message} ${p.detail}`
+  else if (entry.withDetail && p.detail)
+    message = `${entry.message} ${plainRepositoryText(p.detail)}`
   // A change that is refused with 503 has one more known cause, which a read does not have.
   if (p.code === 'service_unavailable' && error.method !== null && isWrite(error.method))
     message = `${message} For a change, one cause is that the audit log cannot be written: the server then refuses the change before it does anything, so nothing was changed.`

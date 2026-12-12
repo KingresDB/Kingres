@@ -20,6 +20,24 @@ const props = defineProps<{ overview: Overview }>()
 const runs = useBackupRuns(() => props.overview.enabled)
 const disabling = ref(false)
 const restarting = ref(false)
+// The servers of the restart are fixed when the dialog opens: the card disappears from the overview as soon as the first instance
+// has restarted, and the dialog (with the progress of its task) must not go with it (C18).
+const restartServerIds = ref<string[]>([])
+function openRestart(): void {
+  restartServerIds.value = [...(card.value?.serverIds ?? [])]
+  restarting.value = true
+}
+const runTone = (state: string): string =>
+  state === 'complete'
+    ? 'tone-ok'
+    : state === 'running'
+      ? 'tone-info'
+      : state === 'partial'
+        ? 'tone-warning'
+        : 'tone-danger'
+/** A partial run is said as such: some groups were backed up and some were not. */
+const runLabel = (state: string): string =>
+  state === 'partial' ? 'Partial: some groups were not backed up' : state
 const lastRuns = computed(() => runs.items.value.slice(0, 5))
 const card = computed(() => props.overview.archiving?.restart)
 const staged = computed(() => (card.value?.staged ?? []).filter((s) => s.name !== 'archive_mode'))
@@ -69,7 +87,7 @@ const staged = computed(() => (card.value?.staged ?? []).filter((s) => s.name !=
             op="restartPendingInstances"
             variant="danger"
             data-testid="restart-archiving"
-            @click="restarting = true"
+            @click="openRestart"
             >Restart these instances now</GateButton
           >
           <span class="muted"
@@ -130,14 +148,9 @@ const staged = computed(() => (card.value?.staged ?? []).filter((s) => s.name !=
                 <td>
                   <span
                     class="badge"
-                    :class="
-                      r.state === 'complete'
-                        ? 'tone-ok'
-                        : r.state === 'running'
-                          ? 'tone-info'
-                          : 'tone-danger'
-                    "
-                    >{{ r.state }}</span
+                    :class="runTone(r.state)"
+                    :data-testid="`run-state-${r.id}`"
+                    >{{ runLabel(r.state) }}</span
                   >
                 </td>
               </tr>
@@ -163,8 +176,8 @@ const staged = computed(() => (card.value?.staged ?? []).filter((s) => s.name !=
     </section>
     <DisableBackupDialog v-if="disabling" @close="disabling = false" />
     <RestartPendingDialog
-      v-if="restarting && card"
-      :server-ids="card.serverIds"
+      v-if="restarting"
+      :server-ids="restartServerIds"
       @close="restarting = false"
     />
   </div>
