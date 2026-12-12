@@ -8,6 +8,14 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
+## [0.4.1] - unreleased
+
+Not released. The first patch release of the 0.4 line, made from the maintenance branches; the date and the tags are set in the commit that is tagged.
+
+### Fixed
+
+- **Two `server.add` tasks that ran at the same time left the trust rules wrong (found on the 0.4.0 image by adding servers 2 and 3 without waiting).** Every add task runs in its own goroutine and the peer list of an add is the active servers plus the server being added, so two overlapping adds each created their instance and applied the trust rules from a list that held the other new server in neither; the last request to the primary replaced the list of the one before, each node trusted only itself and one peer, and the standby could not reach its primary ("the primary cannot be reached"). The add tasks now take turns from the preparation of the instance to the record of the server (`internal/membership/addgate.go`): the second one waits, as a running task, until the first one is recorded, failed, canceled or paused, and then sees it as an active server. Tests: `TestServerAddTasksTakeTurns`, `TestServerAddTurnOfAnEndedTaskIsTaken`.
+
 ## [0.4.0] - 2026-12-12
 
 Released 2026-12-12, for PostgreSQL 18.7 and PostgreSQL 19.0, tagged `kingres-0.4.0-pg18` and `kingres-0.4.0-pg19`. It is a large release: backup and restore (phase 22), clone and snapshot of a database and of a table (phase 23), live transfer of a database to another PostgreSQL server (phase 24), atomic visibility of distributed transactions and the multi-node ledger with witnesses and a notary (phase 8), the shared credential store, adoption of a database that SQL made, the upgrade of a Kubernetes cluster by the operator, and separate Debian 12 and Debian 13 packages. It also fixes the issues 57, 58, 59, 61 and 66 and answers issue 67.

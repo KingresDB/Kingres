@@ -102,6 +102,9 @@ type Manager struct {
 
 	gatherMu   sync.Mutex
 	gatherAuth map[string]*gatherAuth
+
+	// addGate makes the server.add tasks that run at the same time take turns (addgate.go).
+	addGate addGate
 }
 
 func (m *Manager) log() *slog.Logger {
@@ -542,11 +545,11 @@ func (m *Manager) hasActiveTask(ctx context.Context, eng *task.Engine, serverID 
 func (m *Manager) addDefinition() task.Definition {
 	return task.Definition{Kind: KindAdd, Steps: []task.Step{
 		{Name: "Wait for the new server to hold its certificate", Run: m.stepAddWait},
-		{Name: "Prepare the instance on the new server", Run: m.stepAddPrepare},
-		{Name: "Trust the new server on every server", Run: m.stepAddTrust},
-		{Name: "Copy roles and databases", Run: m.stepAddGlobals},
-		{Name: "Register the server in every sharded database", Irreversible: true, Run: m.stepAddRegister},
-		{Name: "Record the server", Run: m.stepAddRecord},
+		{Name: "Prepare the instance on the new server", Run: m.inAddTurn(m.stepAddPrepare)},
+		{Name: "Trust the new server on every server", Run: m.inAddTurn(m.stepAddTrust)},
+		{Name: "Copy roles and databases", Run: m.inAddTurn(m.stepAddGlobals)},
+		{Name: "Register the server in every sharded database", Irreversible: true, Run: m.inAddTurn(m.stepAddRegister)},
+		{Name: "Record the server", Run: m.inAddTurn(m.stepAddRecord, true)},
 		{Name: "Finish and distribute the server directory", Run: m.stepAddFinish},
 	}, OnFail: m.addFailed}
 }
@@ -930,6 +933,7 @@ func (m *Manager) distributeRevocations(ctx context.Context) error {
 // registered anywhere (design D4): the other servers stop trusting it, it is
 // told to discard what it created, and what was signed for it is revoked.
 func (m *Manager) addFailed(ctx context.Context, t task.Task) {
+	defer m.releaseAddTurn(t.ID)
 	in, err := inputOf[addInput](t)
 	if err != nil {
 		return
