@@ -76,7 +76,7 @@ type Result struct {
 }
 
 // ApplyGroup applies the transactions in one cluster transaction: BEGIN, the session settings, the fence's read as the service role, SET ROLE, the statements of
-// the plan, RESET ROLE, the fence's update, COMMIT, all queued in one pipeline. The transactions must be in commit order. A transaction that the progress covers is
+// the plan, RESET ROLE, the fence's update, all queued in one pipeline; the results are checked (rows affected, fence) and only then COMMIT is sent (a second round trip, because the pipeline cannot be told to commit only when the counts are right). The transactions must be in commit order. A transaction that the progress covers is
 // skipped. The group commits or nothing of it does.
 func (a *Applier) ApplyGroup(ctx context.Context, c Conn, txns []*cce.Txn) (Result, error) {
 	role, err := sqlx.NewIdent(a.Role)
@@ -114,6 +114,7 @@ func (a *Applier) ApplyGroup(ctx context.Context, c Conn, txns []*cce.Txn) (Resu
 	}
 	last := rest[len(rest)-1].Position
 	next := a.Store.Advance(*known, last)
+	next.Term = a.Term
 	b := &pgx.Batch{}
 	b.Queue("BEGIN")
 	b.Queue("SET LOCAL session_replication_role = origin")
@@ -130,10 +131,10 @@ func (a *Applier) ApplyGroup(ctx context.Context, c Conn, txns []*cce.Txn) (Resu
 	b.Queue("RESET ROLE")
 	lsql, largs := a.Store.FenceLast(*known, next)
 	b.Queue(lsql, largs...)
-	b.Queue("COMMIT")
+
 	res := c.SendBatch(ctx, b)
 	var berr error
-	total := 11 + len(stmts)
+	total := 10 + len(stmts)
 	for i := 0; i < total && berr == nil; i++ {
 		switch {
 		case i == 6: // the fence's read
@@ -165,9 +166,25 @@ func (a *Applier) ApplyGroup(ctx context.Context, c Conn, txns []*cce.Txn) (Resu
 	if berr == nil {
 		berr = cerr
 	}
+	if berr == nil {
+		// the COMMIT is its own round trip: the checks above (rows affected, the fence) are made on the results before anything is committed
+		_, berr = c.Exec(ctx, "COMMIT")
+	}
 	if berr != nil {
 		_, _ = c.Exec(context.WithoutCancel(ctx), "ROLLBACK")
 		a.Known = nil
+		// a failed guard of the fence is a not-null violation: read the row to say whether a newer leader holds it or it moved behind this applier's back
+		var pe *pgconn.PgError
+		if errors.As(berr, &pe) && pe.Code == "23502" {
+			if cur, rerr := a.ReadProgress(ctx, c); rerr == nil {
+				if ferr := CheckFence(cur, a.Term); ferr != nil {
+					return Result{}, ferr
+				}
+				if !sameProgress(cur, *known) {
+					return Result{}, fmt.Errorf("%w: the row holds %v seq %d, remembered %v seq %d", ErrStale, cur.Position.Order, cur.Seq, known.Position.Order, known.Seq)
+				}
+			}
+		}
 		return Result{}, berr
 	}
 	a.Known = &next

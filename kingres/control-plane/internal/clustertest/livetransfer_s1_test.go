@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/applier"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cce"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clustertest"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 )
@@ -82,63 +82,29 @@ func s1Stream(rng *rand.Rand, n int, live map[string]map[int64]string, next map[
 	return out
 }
 
-// s1Plan turns the events of a group of source transactions into statements in source order: only consecutive events of one table and kind merge, and a run is split
-// at the first key that is already in it (the rule that a merged statement never holds a key twice).
-type s1Stmt struct {
-	sql  string
-	args []any
-	rows int64
-}
-
-func s1Plan(txns []s1Txn, ins map[string]string) []s1Stmt {
-	var out []s1Stmt
-	type run struct {
-		table string
-		op    byte
-		keys  map[int64]bool
-		ids   []string
-		ten   []string
-		vs    []string
-		idn   []int64
-	}
-	var cur *run
-	flush := func() {
-		if cur == nil {
-			return
-		}
-		switch cur.op {
-		case 'c':
-			out = append(out, s1Stmt{sql: ins[cur.table], args: []any{cur.ids, cur.ten, cur.vs}, rows: int64(len(cur.ids))})
-		case 'd':
-			out = append(out, s1Stmt{sql: "DELETE FROM public." + cur.table + " WHERE id = ANY($1::bigint[])", args: []any{cur.idn}, rows: int64(len(cur.idn))})
-		}
-		cur = nil
-	}
+// s1CCE converts the events of a source transaction to the common change-event format (structure ids 1 and 2).
+func s1CCE(txns []s1Txn, lsn *uint64) []*cce.Txn {
+	id := map[string]int{"s1orders": 1, "s1items": 2}
+	var out []*cce.Txn
 	for _, tx := range txns {
+		*lsn++
+		t := &cce.Txn{ID: strconv.FormatUint(*lsn, 10), Position: cce.PostgresPosition(*lsn), Seq: *lsn, Final: true}
 		for _, e := range tx.events {
-			if e.op == 'u' { // one statement a row, in a pipeline
-				flush()
-				out = append(out, s1Stmt{sql: "UPDATE public." + e.table + " SET tenant = $1, v = $2 WHERE id = $3::bigint", args: []any{strconv.Itoa(e.tenant), e.v, strconv.FormatInt(e.id, 10)}, rows: 1})
-				continue
-			}
-			if cur != nil && (cur.table != e.table || cur.op != e.op || cur.keys[e.id]) {
-				flush()
-			}
-			if cur == nil {
-				cur = &run{table: e.table, op: e.op, keys: map[int64]bool{}}
-			}
-			cur.keys[e.id] = true
+			row := cce.Row{cce.T(strconv.FormatInt(e.id, 10)), cce.T(strconv.Itoa(e.tenant)), cce.T(e.v)}
+			ev := cce.Event{Op: cce.Op(e.op), StructureID: id[e.table]}
 			switch e.op {
 			case 'c':
-				cur.ids = append(cur.ids, strconv.FormatInt(e.id, 10))
-				cur.ten = append(cur.ten, strconv.Itoa(e.tenant))
-				cur.vs = append(cur.vs, e.v)
-			case 'd':
-				cur.idn = append(cur.idn, e.id)
+				ev.After = row
+			case 'u':
+				ev.Before = cce.Row{cce.T(strconv.FormatInt(e.id, 10)), cce.U, cce.U}
+				ev.After = row
+			default:
+				ev.Before = cce.Row{cce.T(strconv.FormatInt(e.id, 10)), cce.U, cce.U}
 			}
+			t.Events = append(t.Events, ev)
 		}
+		out = append(out, t)
 	}
-	flush()
 	return out
 }
 
@@ -186,8 +152,8 @@ func TestLiveTransferS1ApplierThroughput(t *testing.T) {
 	}
 	// the progress row of the applier: a local table on the map group's primary (the cluster transaction that writes it and the distributed tables is one two-phase transaction)
 	q("create schema kingres_transfer")
-	q("create table kingres_transfer.progress (transfer_id bigint primary key, commit_lsn bigint not null, term bigint not null)")
-	q("insert into kingres_transfer.progress values (1, 0, 1)")
+	q("create table kingres_transfer.progress (transfer_id bigint primary key, commit_lsn pg_lsn not null, term bigint not null, commit_seq bigint not null default 0)")
+	q("insert into kingres_transfer.progress values (1, '0/0', 1, 0)")
 	for i := range c.Nodes {
 		conn := c.Nodes[i].ServicePG("s1db")
 		_, _ = conn.Exec(ctx, "SET kingres_shard.enable_routing = off")
@@ -245,7 +211,20 @@ func TestLiveTransferS1ApplierThroughput(t *testing.T) {
 		}
 	}
 	rng := rand.New(rand.NewSource(24))
-	var lsn int64
+	var lsn uint64
+	mkTable := func(id int, name string) *applier.Table {
+		return &applier.Table{Schema: "public", Name: name, Types: []string{"bigint", "int", "text"}, Path: applier.PathNet,
+			Structure: &cce.Structure{ID: id, Table: cce.TableName{Schema: "public", Name: name}, Columns: []cce.Column{{Name: "id", KeyOrdinal: 1, SourceType: "bigint"}, {Name: "tenant", SourceType: "int"}, {Name: "v", SourceType: "text"}}}}
+	}
+	ap := &applier.Applier{
+		Planner: &applier.Planner{Tables: map[int]*applier.Table{1: mkTable(1, "s1orders"), 2: mkTable(2, "s1items")}, BatchRows: 1000},
+		Store:   applier.PGTransferStore{TransferID: 1}, Role: "s1user", Term: 1,
+	}
+	if os.Getenv("KINGRES_S1_MODE") == "rowwise" {
+		for _, tb := range ap.Planner.Tables {
+			tb.Path = applier.PathRowwise
+		}
+	}
 	results := []string{}
 	for _, g := range sizes {
 		stream := s1Stream(rng, nTxns, live, next)
@@ -257,49 +236,15 @@ func TestLiveTransferS1ApplierThroughput(t *testing.T) {
 			if end > len(stream) {
 				end = len(stream)
 			}
-			var stmts []s1Stmt
-			if os.Getenv("KINGRES_S1_MODE") == "coalesce" {
-				stmts = s1PlanCoalesced(stream[off:end], ins, 1000)
-			} else {
-				stmts = s1Plan(stream[off:end], ins)
-			}
-			nStmts += len(stmts)
 			for _, tx := range stream[off:end] {
 				nEvents += len(tx.events)
 			}
-			prev := lsn
-			lsn += int64(end - off)
-			b := &pgx.Batch{}
-			b.Queue("BEGIN")
-			b.Queue("SET LOCAL ROLE s1user")
-			b.Queue("SELECT commit_lsn, term FROM kingres_transfer.progress WHERE transfer_id = $1 FOR UPDATE", int64(1))
-			for _, s := range stmts {
-				b.Queue(s.sql, s.args...)
-			}
-			b.Queue("UPDATE kingres_transfer.progress SET commit_lsn = $1 WHERE transfer_id = $2 AND commit_lsn = $3 AND term = $4", lsn, int64(1), prev, int64(1))
-			b.Queue("COMMIT")
-			res := coord.SendBatch(ctx, b)
-			var berr error
-			for i := 0; i < 2+1+len(stmts)+1+1 && berr == nil; i++ {
-				if i == 2 {
-					var l, tm int64
-					berr = res.QueryRow().Scan(&l, &tm)
-					if berr == nil && l != prev {
-						berr = fmt.Errorf("fence: progress %d, expected %d", l, prev)
-					}
-					continue
-				}
-				tag, e := res.Exec()
-				berr = e
-				if berr == nil && i >= 3 && i < 3+len(stmts) && tag.RowsAffected() != stmts[i-3].rows {
-					berr = fmt.Errorf("row_missing: %q affected %d rows, wanted %d", stmts[i-3].sql, tag.RowsAffected(), stmts[i-3].rows)
-				}
-			}
-			_ = res.Close()
-			if berr != nil {
+			res, err := ap.ApplyGroup(ctx, coord, s1CCE(stream[off:end], &lsn))
+			if err != nil {
 				_, _ = coord.Exec(ctx, "ROLLBACK")
-				t.Fatalf("group size %d: cluster transaction %d: %v", g, cluster, berr)
+				t.Fatalf("group size %d: cluster transaction %d: %v", g, cluster, err)
 			}
+			nStmts += res.Statements
 			cluster++
 		}
 		el := time.Since(start)
@@ -347,81 +292,4 @@ func TestLiveTransferS1ApplierThroughput(t *testing.T) {
 		}
 	}
 	t.Logf("S1 summary:\n%s", strings.Join(results, "\n"))
-}
-
-// s1PlanCoalesced is the plan of a group of source transactions by the net effect on every key (the whole group commits as one cluster transaction, so only the state at
-// its end is seen): an insert that is deleted later in the group is not applied, several updates of a key are one, and the rows that exist already and change are
-// written as a delete of their keys followed by the insert of the new rows (the router refuses UPDATE ... FROM unnest). Every statement carries one table's keys once.
-func s1PlanCoalesced(txns []s1Txn, ins map[string]string, batchRows int) []s1Stmt {
-	type net struct {
-		kind byte // 'i' insert, 'r' replace (existing key, new row), 'd' delete
-		ten  int
-		v    string
-	}
-	state := map[string]map[int64]*net{}
-	order := []string{}
-	for _, tx := range txns {
-		for _, e := range tx.events {
-			m := state[e.table]
-			if m == nil {
-				m = map[int64]*net{}
-				state[e.table] = m
-				order = append(order, e.table)
-			}
-			s := m[e.id]
-			switch e.op {
-			case 'c':
-				if s != nil && s.kind == 'd' { // a key deleted earlier in the group and inserted again: the existing row is replaced
-					s.kind, s.ten, s.v = 'r', e.tenant, e.v
-				} else {
-					m[e.id] = &net{kind: 'i', ten: e.tenant, v: e.v}
-				}
-			case 'u':
-				if s == nil {
-					m[e.id] = &net{kind: 'r', ten: e.tenant, v: e.v}
-				} else {
-					s.ten, s.v = e.tenant, e.v
-				}
-			case 'd':
-				switch {
-				case s == nil || s.kind == 'r':
-					m[e.id] = &net{kind: 'd'}
-				case s.kind == 'i':
-					delete(m, e.id)
-				}
-			}
-		}
-	}
-	var out []s1Stmt
-	for _, tb := range order {
-		var del []int64
-		var ids, ten, vs []string
-		keys := make([]int64, 0, len(state[tb]))
-		for k := range state[tb] {
-			keys = append(keys, k)
-		}
-		sort.Slice(keys, func(i, j int) bool { return keys[i] < keys[j] })
-		for _, k := range keys {
-			s := state[tb][k]
-			if s.kind == 'd' || s.kind == 'r' {
-				del = append(del, k)
-			}
-			if s.kind == 'i' || s.kind == 'r' {
-				ids = append(ids, strconv.FormatInt(k, 10))
-				ten = append(ten, strconv.Itoa(s.ten))
-				vs = append(vs, s.v)
-			}
-		}
-		for len(del) > 0 {
-			n := min(batchRows, len(del))
-			out = append(out, s1Stmt{sql: "DELETE FROM public." + tb + " WHERE id = ANY($1::bigint[])", args: []any{del[:n]}, rows: int64(n)})
-			del = del[n:]
-		}
-		for len(ids) > 0 {
-			n := min(batchRows, len(ids))
-			out = append(out, s1Stmt{sql: ins[tb], args: []any{ids[:n], ten[:n], vs[:n]}, rows: int64(n)})
-			ids, ten, vs = ids[n:], ten[n:], vs[n:]
-		}
-	}
-	return out
 }

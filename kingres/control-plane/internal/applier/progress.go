@@ -29,7 +29,8 @@ type ProgressStore interface {
 	FenceFirst() (sql string, args []any)
 	// Read turns the row that FenceFirst returned into the progress.
 	Read(r RowScanner) (Progress, error)
-	// FenceLast is the last statement: the new progress, written only if the row still holds prev.
+	// FenceLast is the last statement: the new progress, written only if the row still holds prev and the applier's term (next.Term). When the guard fails the
+	// statement MUST raise an error on the server: the COMMIT is queued behind it in the same pipeline and the client sees the results only afterwards.
 	FenceLast(prev, next Progress) (sql string, args []any)
 	// Advance gives the progress after the transaction at position, which committed with the group (seq rises by one).
 	Advance(prev Progress, last cce.Position) Progress
@@ -98,8 +99,10 @@ func (s PGTransferStore) Read(r RowScanner) (Progress, error) {
 func (s PGTransferStore) FenceLast(prev, next Progress) (string, []any) {
 	prevLSN, _ := cce.OrderLSN(prev.Position.Order)
 	nextLSN, _ := cce.OrderLSN(next.Position.Order)
-	return "UPDATE kingres_transfer.progress SET commit_lsn = $1::pg_lsn, commit_seq = commit_seq + 1 WHERE transfer_id = $2 AND commit_lsn = $3::pg_lsn AND term = $4 AND commit_seq = $5",
-		[]any{lsnText(nextLSN), s.TransferID, lsnText(prevLSN), prev.Term, prev.Seq}
+	// The guard is inside the statement: the new position is NULL (a not-null violation, 23502, which aborts the cluster transaction on the server, before the COMMIT
+	// that is queued behind it in the same pipeline) unless the row still holds the position and sequence that were read and the applier's own term.
+	return "UPDATE kingres_transfer.progress SET commit_lsn = CASE WHEN commit_lsn = $3::pg_lsn AND term = $4 AND commit_seq = $5 THEN $1::pg_lsn END, commit_seq = commit_seq + 1 WHERE transfer_id = $2",
+		[]any{lsnText(nextLSN), s.TransferID, lsnText(prevLSN), next.Term, prev.Seq}
 }
 
 // Advance implements ProgressStore.

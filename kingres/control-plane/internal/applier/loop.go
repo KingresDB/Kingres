@@ -123,7 +123,7 @@ func (l *Loop) Run(ctx context.Context) error {
 			}
 			group = append(group, v)
 		case *cce.Heartbeat:
-			group = append(group, &cce.Txn{ID: "heartbeat", Position: v.Position, CommitTime: v.CommitTime, Final: true})
+			group = append(group, &cce.Txn{ID: "heartbeat", Position: v.Position, CommitTime: v.CommitTime, Seq: v.Seq, Final: true})
 		}
 		return false, nil
 	}

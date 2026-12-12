@@ -98,7 +98,9 @@ func (s *Source) Next(ctx context.Context) (cce.Item, error) {
 		if msg == nil {
 			if !s.inTx && s.lastEnd > 0 && time.Since(s.lastBeat) >= s.HeartbeatEvery && s.lastEnd > s.lastCommitEnd() {
 				s.lastBeat = time.Now()
-				return &cce.Heartbeat{Position: cce.PostgresPosition(uint64(s.lastEnd)), CommitTime: time.Now()}, nil
+				s.seq++
+				s.ends[s.seq] = s.lastEnd
+				return &cce.Heartbeat{Position: cce.PostgresPosition(uint64(s.lastEnd)), CommitTime: time.Now(), Seq: s.seq}, nil
 			}
 			continue
 		}
