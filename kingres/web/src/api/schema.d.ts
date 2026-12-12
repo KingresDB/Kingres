@@ -128,7 +128,9 @@ export interface paths {
          *     that answered `login`: the same value presented to another server of the cluster is answered
          *     401 `unauthenticated`, and a restart of the server ends its sessions. A client that talks to several
          *     servers (a load balancer, a failover to another address) signs in once per server and keeps one
-         *     credential per address. Whichever server a request reaches, the cluster operations in it are run by
+         *     credential per address. A role may hold at most 20 live sessions at one server; the 21st sign-in
+         *     ends the oldest one, whose next request is answered 401 (a script that signs in at every run
+         *     loses its earlier tokens this way, long before `expiresAt`). Whichever server a request reaches, the cluster operations in it are run by
          *     the manager leader for the role of the session.
          */
         post: operations["login"];
