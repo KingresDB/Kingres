@@ -29,7 +29,13 @@ import type { HttpHandler } from 'msw'
 import type { components } from '@/api/schema'
 import { operations, type OperationId } from '@/api/operations.generated'
 import type { Alert, Database, Problem, Role, Table, Task } from '@/api/types'
-import { addressRefused, liveSwitches, liveTest, liveTransferErrors } from './livetransfer'
+import {
+  addressRefused,
+  incomingPreview,
+  liveSwitches,
+  liveTest,
+  liveTransferErrors,
+} from './livetransfer'
 import { applyTrustedOwners, trustedOwnersInfo } from './trustedOwners'
 import {
   accepted,
@@ -185,6 +191,19 @@ function liveConnectionOf(c: Ctx): S['TransferConnection'] {
 }
 
 /** Every operation of the tag LiveTransfer answers 403 while the switch is off (rule R1). */
+/** The connection of an incoming transfer is a connection of purpose source (422 on /connectionId otherwise). */
+function incomingSource(c: Ctx, id: number): void {
+  const conn = c.s.liveConnections.find((x) => x.connectionId === id)
+  if (!conn || conn.purpose !== 'source')
+    throw validationFailed([
+      {
+        field: '/connectionId',
+        message: 'there is no such connection of purpose source',
+        code: 'not_found',
+      },
+    ])
+}
+
 function liveOn(c: Ctx): void {
   if (!c.s.settings.liveTransfer?.enabled)
     throw problem(
@@ -2236,6 +2255,98 @@ paths: {}
       }
       c.s.liveTransfers.push(t)
       return created(t)
+    },
+    // --- live transfer: the incoming direction (0.54.0)
+    previewIncomingTransfer: (c) => {
+      liveOn(c)
+      const b = body<S['LiveTransferIncomingStart']>(c)
+      incomingSource(c, b.connectionId)
+      return ok(incomingPreview(b))
+    },
+    startIncomingTransfer: (c) => {
+      liveOn(c)
+      const b = body<S['LiveTransferIncomingStart']>(c)
+      incomingSource(c, b.connectionId)
+      const rep = incomingPreview(b).report
+      const open = rep.items.filter(
+        (i) =>
+          i.severity === 'blocker' ||
+          (i.severity === 'acknowledge' && !(b.acknowledge ?? []).includes(i.id)),
+      )
+      if (b.preflightDigest && b.preflightDigest !== rep.digest)
+        throw problem('preflight_stale', 'The facts changed since the report was read.')
+      if (open.length > 0)
+        throw problem(
+          'preflight_failed',
+          'The preflight has a blocker or an acknowledgement that was not given.',
+        )
+      const live = c.s.liveTransfers.some(
+        (x) =>
+          x.databaseName === b.databaseName &&
+          !['finished', 'abandoned', 'failed', 'expired'].includes(x.state),
+      )
+      if (live)
+        throw problem('transfer_in_progress', 'The database already has an active transfer.')
+      const now = new Date().toISOString()
+      const t: S['LiveTransfer'] = {
+        transferId: c.s.nextLiveTransfer++,
+        direction: 'in',
+        mode: null,
+        databaseName: b.databaseName,
+        connectionId: b.connectionId,
+        state: 'copying',
+        stateDetail: null,
+        createdBy: c.s.session?.username ?? 'system',
+        createdAt: now,
+        updatedAt: now,
+        expiresAt: null,
+      }
+      c.s.liveTransfers.push(t)
+      return created(t)
+    },
+    getIncomingTransferReport: (c) => {
+      liveOn(c)
+      const t = c.s.liveTransfers.find((x) => x.transferId === Number(c.params.transferId))
+      if (!t || t.direction !== 'in') throw problem('not_found', 'There is no such transfer.')
+      const streaming = ['streaming', 'cutover', 'finishing', 'finished'].includes(t.state)
+      const tables = incomingPreview({
+        databaseName: t.databaseName,
+        connectionId: t.connectionId ?? 0,
+      }).tables.map((x) => ({
+        ...x,
+        path: x.hasKey ? (x.name === 'order_lines' ? 'rowwise' : 'net') : undefined,
+        pathReason: x.hasKey
+          ? x.name === 'order_lines'
+            ? 'referenced_by_foreign_key'
+            : 'no_dependency_on_the_row'
+          : undefined,
+        state: streaming ? 'copied' : 'copying',
+        rowsCopied: streaming ? 120000 : 40000,
+        rowsApplied: streaming ? 311 : 0,
+      })) as S['LiveTransferIncomingTable'][]
+      return ok({
+        summary: t,
+        report: incomingPreview({ databaseName: t.databaseName, connectionId: 0 }).report,
+        tables,
+        lagBytes: streaming ? 4096 : undefined,
+        lagSeconds: streaming ? 2 : undefined,
+        retainedBytes: 1048576,
+        level: t.state === 'cutover',
+        at: new Date().toISOString(),
+      } satisfies S['LiveTransferIncomingReport'])
+    },
+    cutoverIncomingTransfer: (c) => {
+      liveOn(c)
+      const t = c.s.liveTransfers.find((x) => x.transferId === Number(c.params.transferId))
+      if (!t || t.direction !== 'in') throw problem('not_found', 'There is no such transfer.')
+      const b = body<S['LiveTransferIncomingCutover']>(c)
+      if (b.confirm !== 'the writers of the source are stopped')
+        throw problem('acknowledgement_missing', 'The confirmation text is not the one asked for.')
+      if (t.state !== 'streaming')
+        throw problem('transfer_not_ready', 'The transfer is not streaming.')
+      t.state = 'cutover'
+      t.updatedAt = new Date().toISOString()
+      return ok(t)
     },
     abandonLiveTransfer: (c) => {
       liveOn(c)
