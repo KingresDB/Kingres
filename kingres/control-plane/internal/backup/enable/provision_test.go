@@ -174,3 +174,15 @@ func TestApplyArchiveTimeoutChangesOnlyWhatDiffers(t *testing.T) {
 		t.Errorf("repeated: %v %d", got, m.reloads)
 	}
 }
+
+// A leader of release 0.4.0 does not send archive.timeoutSeconds (0): the follower keeps the value it has (review of 0.4.1, M1).
+func TestApplyArchiveTimeoutIgnoresAnAbsentValue(t *testing.T) {
+	m := newFake()
+	m.blocks[1] = &instance.BackupBlock{Instance: 1, TimeoutSeconds: 300}
+	for _, v := range []int{0, -5} {
+		got, err := enable.ApplyArchiveTimeout(context.Background(), m, []int{1}, v)
+		if err != nil || len(got) != 0 || m.blocks[1].TimeoutSeconds != 300 || m.reloads != 0 {
+			t.Fatalf("value %d: %v %v %+v reloads %d", v, got, err, m.blocks[1], m.reloads)
+		}
+	}
+}
