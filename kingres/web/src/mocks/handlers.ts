@@ -24,6 +24,8 @@ import { ldapSecretHandlers } from './ldapsecrets'
 import { storedSecretHandlers } from './storedsecrets'
 import { upgradeHandlers } from './upgrade'
 import { adoptionHandlers } from './adoption'
+import { cdcHandlers, cdcOf } from './cdc'
+import { cdcSettingsErrors, cdcSwitches, mergeCdcSettings } from './cdc-data'
 import { AGGREGATE_SIZE, anchoringOf, digestAnchorsOf, l7, publicationOf } from './ledger-view'
 import type { HttpHandler } from 'msw'
 import type { components } from '@/api/schema'
@@ -1477,6 +1479,7 @@ export function createHandlers(): HttpHandler[] {
     ...storedSecretHandlers(),
     ...upgradeHandlers(),
     ...adoptionHandlers(),
+    ...cdcHandlers(),
     ...transferHandlers((rec, t) =>
       (rec.extraColumns?.[t.name] ?? columnsFor(rec, t)).map((col) => col.name),
     ),
@@ -3334,6 +3337,9 @@ paths: {}
       }
       const lt = b.liveTransfer
       if (lt !== undefined) errors.push(...liveTransferErrors(lt as Record<string, unknown>))
+      const cdcUpdate = b.cdc
+      if (cdcUpdate !== undefined)
+        errors.push(...cdcSettingsErrors(cdcUpdate as Record<string, unknown>))
       if (errors.length) throw validationFailed(errors)
       if (
         (b.features?.sharding === false && s.settings.features.sharding) ||
@@ -3348,6 +3354,28 @@ paths: {}
           )
         if (!b.liveTransfer.enabled && liveSwitches.active > 0)
           throw problem('transfer_in_progress', 'A live transfer is active.')
+      }
+      if (typeof b.cdc?.enabled === 'boolean') {
+        if (b.cdc.enabled && !cdcSwitches.sealed)
+          throw problem(
+            'credential_seal_unavailable',
+            'Every server that can lead needs a readable key of the credential store before mirroring is switched on.',
+          )
+        if (
+          !b.cdc.enabled &&
+          cdcOf(s).mirrors.some((m) =>
+            [
+              'preparing',
+              'snapshotting',
+              'streaming',
+              'degraded',
+              'paused',
+              'cutover',
+              'finishing',
+            ].includes(m.m.state),
+          )
+        )
+          throw problem('mirror_active', 'A mirror is active.')
       }
       const cur = s.settings
       // 0.7.0: a replica count (even the current one) starts the standby check, a task that adds or removes standbys
@@ -3394,6 +3422,7 @@ paths: {}
           ...cur.liveTransfer,
           ...Object.fromEntries(Object.entries(b.liveTransfer).filter(([, v]) => v !== undefined)),
         }
+      if (b.cdc && cur.cdc) cur.cdc = mergeCdcSettings(cur.cdc, b.cdc)
       if (b.clock?.maxDifferenceMs !== undefined)
         cur.clock = { maxDifferenceMs: b.clock.maxDifferenceMs }
       if (b.features?.sharding && !cur.features.sharding) {

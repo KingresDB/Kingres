@@ -1184,6 +1184,7 @@ A group `cdc`: `cdc source create|list|get|update|delete|test`, `cdc mirror crea
 | `cdcSourceLag` | mirror | warning | the source's own capture is behind (SQL Server and DB2) |
 | `cdcSecretUnsealed` | server | warning | phase 24's R4 for this feature |
 | `cdcConnectionHint` | mirror | info | a server was added, so the source's firewall may need its address (section 22) |
+| `cdcReferenceWritable` | mirror and table | warning | decision P25-16 (2026-12-12): a role other than the applier can write to a mirrored **reference table** (a write-capable grant), or a non-superuser is a member of `pg_write_all_data` while the mirror has a reference table; nothing but privileges binds a reference table, so this alert is the net. Raised by the keeper from the guard audit (`other_role_can_write`, `owner_can_write`, `public_privilege`, `pg_write_all_data_member`) |
 
 **Metrics** (Prometheus text of `kingresd`, registered when the service starts, so absent while off, C1): `kingres_cdc_mirrors{state}`, `kingres_cdc_lag_seconds{mirror}` (the age of the last applied transaction's source commit time: the source's clock; skew is the writer's note), `kingres_cdc_lag_bytes{mirror}` (PostgreSQL only), `kingres_cdc_applied_transactions_total`, `kingres_cdc_applied_events_total{op}`, `kingres_cdc_skipped_events_total{table}` (blocked tables), `kingres_cdc_snapshot_rows_total`, `kingres_cdc_snapshot_progress{mirror,table}`, `kingres_cdc_runner_restarts_total`, `kingres_cdc_runner_rss_bytes`, `kingres_cdc_retention_headroom_seconds{mirror}`, `kingres_cdc_source_lag_seconds{mirror}`, `kingres_cdc_errors_total{code}`, `kingres_cdc_truncates_applied_total{mirror}`, `kingres_cdc_cutover_phase{mirror}`, `kingres_cdc_verify_rows_total{mirror,side}`, `kingres_cdc_verify_seconds{mirror}`. Labels are numeric ids, never a host or a table name.
 
@@ -1416,6 +1417,15 @@ All fourteen questions are answered and **none is open**. The ids are kept for t
 | X17 | `ALTER TABLE ... ADD GENERATED ... AS IDENTITY` is **not supported on distributed tables** (0A000) and so makes no new table; `setval` of a sequence works through the router and changes nothing of the table. |
 | X18 | A foreign key between distributed tables with `NOT VALID`, then `VALIDATE CONSTRAINT`, works and does **not** make a new table (the table's oid, owner and triggers are the same on every server). Foreign keys to reference and local tables were not tried. |
 | X14, and X17/X18 on the source kinds | Not run yet. |
+
+### Built in the keeper increment (2026-12-12)
+
+- `internal/cdckeeper`: the guard audit of every guarded mirror on every group primary, one report (audit event `cdc.guardBroken`, journal line, `cdc.guard.repair` task) per changed finding set, the alerts `cdcBroken`, `cdcRetentionLost` (from `position_lost`), `cdcTableBlocked`, `mirrorGuardBroken`, `cdcReferenceWritable`, `cdcBehind` (when a lag is known), `cdcSecretUnsealed`, and the metrics `kingres_cdc_mirrors{state}`, `kingres_cdc_guard_findings{mirror}`, `kingres_cdc_keeper_passes_total`, `kingres_cdc_errors_total`, `kingres_cdc_guard_broken_total`. The keeper job runs every 10 s (the design says 5 s; the audit reads every node). The other alerts of this section need the runner and the observers.
+- The table-operation loss found by trial X11 (a change of the bucket count makes a new table and loses the triggers) is refused at the task level by row B of the matrix; if it happens anyway the audit finds `trigger_missing` and the repair remakes it.
+- A server that is added gets the guard before a bucket arrives: `rebalance.PG.BeforeMove` asks the keeper to make the roles, the function and the node-level triggers on the target group before each move (a refusal skips the move with the reason `beforeMoveRefused`).
+- `cdc.abandon` removes the record of a mirror with no recorded objects left; `cdc.release` releases an orphan guard (the mirror id is read from the owner role `kingres_mirror_<id>` of the table) and gives the tables to the requesting role; the other task kinds answer `runner_unavailable` until the runner exists.
+- A secret that is being written to the credential store for a source is listed in `kingres_cp.cdc_secret_pending` (migration 0060), because the table of phase 24 has a kind check and a sweep of its own.
+- The exclusion rows are migration 0061 (`KX031` to `KX033` stand for `KX-P25-A`, `-B` and `-C`; provisional) and `cdcstore/exclusion_test.go` runs the trigger and `cdcnames.Refuses` on every state and operation (PostgreSQL 18 and 19).
 
 ### Relies on other phases (for the integrator)
 

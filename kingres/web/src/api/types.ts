@@ -262,3 +262,12 @@ export type PreloadUpdateRequest = S['PreloadUpdateRequest']
 export type InstallExtensionRequest = S['InstallExtensionRequest']
 export type PreloadPlan = S['PreloadPlan']
 export type PreloadInstanceState = S['PreloadInstanceState']
+
+// --- mirrors (phase 25, contract 0.54.0)
+export type CdcSource = S['CdcSource']
+export type CdcSourceKind = S['CdcSourceKind']
+export type CdcMirror = S['CdcMirror']
+export type CdcMirrorTable = S['CdcMirrorTable']
+export type CdcMirrorSettings = S['CdcMirrorSettings']
+export type CdcEvent = S['CdcEvent']
+export type CdcCutover = S['CdcCutover']

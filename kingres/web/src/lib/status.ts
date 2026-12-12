@@ -19,7 +19,11 @@ import type {
   ClusterOverview,
   DataExport,
   DataUpload,
+  CdcMirror,
+  CdcMirrorTable,
 } from '@/api/types'
+
+type CdcMirrorState = CdcMirror['state']
 import { safeText } from './safe-text'
 
 /**
@@ -857,3 +861,33 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
 export function auditActionLabel(action: string): string {
   return (AUDIT_ACTION_LABEL as Record<string, string>)[action] ?? action
 }
+
+/** The state of a mirror (phase 25, contract 0.54.0). A state that a newer server adds gets the neutral badge. */
+export const CDC_MIRROR_STATE: Record<CdcMirrorState, StatusMeta> = tolerant({
+  draft: { tone: 'neutral', icon: RING, label: 'Draft' },
+  preflight: { tone: 'info', icon: HALF, label: 'Being checked' },
+  ready: { tone: 'info', icon: DOT, label: 'Ready to start' },
+  preparing: { tone: 'info', icon: HALF, label: 'Preparing' },
+  snapshotting: { tone: 'info', icon: HALF, label: 'Copying tables' },
+  streaming: { tone: 'ok', icon: OK, label: 'Streaming' },
+  degraded: { tone: 'warn', icon: WARN, label: 'Degraded' },
+  paused: { tone: 'warn', icon: WARN, label: 'Paused' },
+  stopping: { tone: 'info', icon: HALF, label: 'Stopping' },
+  stopped: { tone: 'neutral', icon: RING, label: 'Stopped' },
+  cutover: { tone: 'info', icon: CLOCK, label: 'Cutover' },
+  finishing: { tone: 'info', icon: HALF, label: 'Finishing' },
+  finished: { tone: 'ok', icon: OK, label: 'Finished' },
+  broken: { tone: 'danger', icon: BAD, label: 'Broken' },
+  failed: { tone: 'danger', icon: BAD, label: 'Failed' },
+})
+
+/** The state of one table of a mirror. */
+export const CDC_TABLE_STATE: Record<CdcMirrorTable['state'], StatusMeta> = tolerant({
+  pending: { tone: 'neutral', icon: RING, label: 'Waiting' },
+  snapshotting: { tone: 'info', icon: HALF, label: 'Being copied' },
+  mirrored: { tone: 'ok', icon: OK, label: 'Mirrored' },
+  blocked: { tone: 'warn', icon: WARN, label: 'Blocked' },
+  failed: { tone: 'danger', icon: BAD, label: 'Failed' },
+  excluded: { tone: 'neutral', icon: RING, label: 'Left out' },
+  released: { tone: 'neutral', icon: RING, label: 'Released' },
+})

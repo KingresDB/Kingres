@@ -49,6 +49,7 @@ import {
   type TransferState,
 } from './transfer-data'
 import { defaultLiveTransferSettings } from './livetransfer'
+import { defaultCdcSettings } from './cdc-data'
 
 type S = components['schemas']
 
@@ -1000,6 +1001,7 @@ export function createMockState(options: { uninitialized?: boolean } = {}): Mock
       restart: { required: false, serverIds: [] },
       dataTransfer: defaultDataTransferSettings(),
       liveTransfer: defaultLiveTransferSettings(),
+      cdc: defaultCdcSettings(),
     },
     failover: { reports: [], runs: [] },
     drain: null,

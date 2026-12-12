@@ -13,6 +13,7 @@ import { syncLedgerAlerts } from './ledger-view'
 import { createMockState, mockConfig, tickTasks, tickHa, findTask, type MockState } from './state'
 import { resetTransferSwitches } from './transfer-data'
 import { resetBackupMock } from './backup'
+import { cdcSwitches, cdcTest } from './cdc-data'
 
 let state: MockState = createMockState()
 
@@ -77,6 +78,9 @@ export function resetMockState(options: { uninitialized?: boolean } = {}): MockS
   mockConfig.leaseDurationMs = 10000
   mockConfig.defaultStatementTimeoutMs = 30000
   resetTransferSwitches()
+  cdcSwitches.sealed = true
+  cdcSwitches.packageMissing = false
+  cdcTest.code = 'ok'
   return state
 }
 
