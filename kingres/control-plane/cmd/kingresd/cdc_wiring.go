@@ -87,7 +87,6 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 	if o.CdcCapability == nil {
 		o.CdcCapability = o.CdcCapabilityFromPackages
 	}
-	cdcCapabilityHook(o)
 	setting := func(ctx context.Context) (map[string]any, error) {
 		cs, err := pg.ClusterSettings(ctx)
 		return cs.Cdc, err
@@ -95,6 +94,7 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 	var supervisor *cdcrun.Supervisor
 	runMetrics := &cdcrun.Metrics{}
 	runtime := &cdcruntime.Runtime{Records: records, StartFn: o.StartTask}
+	runtime.Capability = func(ctx context.Context) ([]string, error) { no, _, err := o.CdcCapability(ctx); return no, err }
 	if o.Creds != nil {
 		guard := &transferconn.Guard{ClusterAddrs: func(ctx context.Context) ([]netip.Addr, error) { return transferconn.ClusterAddrs(ctx, pg.Servers) }}
 		sources := &cdcsource.Service{Records: records, Local: o.Creds.Local, Guard: guard}

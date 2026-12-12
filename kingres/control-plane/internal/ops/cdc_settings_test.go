@@ -51,11 +51,12 @@ func TestCdcSettingsAreValidated(t *testing.T) {
 	}
 }
 
-// The switch cannot go on while a server lacks the capability or a sealed store, and the answer names the servers.
+// The switch cannot go on while a server lacks a sealed store, and the answer names the servers. A server without the package of change data capture no longer stops the
+// switch (main-session decision of 2026-12-12: only the Debezium source kinds need the package, and they are checked when a mirror is created or started).
 func TestCdcSwitchOnNeedsEveryServer(t *testing.T) {
 	o := &Ops{CdcCapability: func(context.Context) ([]string, []string, error) { return []string{"s2"}, nil, nil }}
-	if p := problemOf(t, cdcUpdate(t, o, `{"enabled": true}`)); p.Status != 422 || p.Code != problem.Unprocessable {
-		t.Errorf("a server without the capability: %+v", p)
+	if p := problemOf(t, cdcUpdate(t, o, `{"enabled": true}`)); p.Code != problem.UnsupportedOp {
+		t.Errorf("a server without the package must not stop the switch: %+v", p)
 	}
 	o = &Ops{CdcCapability: func(context.Context) ([]string, []string, error) { return nil, []string{"s3"}, nil }}
 	if p := problemOf(t, cdcUpdate(t, o, `{"enabled": true}`)); p.Code != problem.CredentialSealUnavailable {

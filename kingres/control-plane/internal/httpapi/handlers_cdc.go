@@ -36,6 +36,8 @@ type CdcRuntime interface {
 	Servers(ctx context.Context) ([]api.CdcServer, error)
 	// TestSource runs the checks of a source and returns them; the code is "ok" or the first check that failed.
 	TestSource(ctx context.Context, src cdcstore.Source) (api.CdcSourceTest, error)
+	// RequireCapability refuses a source kind that needs the package of change data capture while a server lacks it (422 package_missing); a postgres source needs none.
+	RequireCapability(ctx context.Context, sourceKind string) error
 }
 
 func cdcOp(op contract.Operation) bool { return op.Tag == tagCdc }
@@ -448,6 +450,9 @@ func (s *Server) createCdcMirror(c *call, w http.ResponseWriter, r *http.Request
 	if err != nil {
 		return err
 	}
+	if err := s.requireCdcCapability(r.Context(), rec, req.SourceID); err != nil {
+		return err
+	}
 	by, err := s.cdcActor(r.Context(), c)
 	if err != nil {
 		return err
@@ -695,6 +700,17 @@ func (s *Server) startCdcTask(c *call, w http.ResponseWriter, r *http.Request, k
 func (s *Server) startCdcMirror(c *call, w http.ResponseWriter, r *http.Request) error {
 	id, err := mirrorID(r)
 	if err != nil {
+		return err
+	}
+	rec, err := s.cdcRecords()
+	if err != nil {
+		return err
+	}
+	cur, err := rec.GetMirror(r.Context(), id)
+	if err != nil {
+		return cdcsource.Problem(err)
+	}
+	if err := s.requireCdcCapability(r.Context(), rec, cur.SourceID); err != nil {
 		return err
 	}
 	var req api.CdcMirrorStart
@@ -1032,4 +1048,17 @@ func (s *Server) getCdcCutover(c *call, w http.ResponseWriter, r *http.Request) 
 		Options: cut.Options, LevelTarget: cut.LevelTarget, LevelReached: cut.LevelReached, ProofAt: cut.ProofAt, Verification: cut.Verification, ConfirmedBy: cut.ConfirmedBy,
 		ConfirmedAt: cut.ConfirmedAt, FinishedAt: cut.FinishedAt, LastCode: cut.LastCode})
 	return nil
+}
+
+// requireCdcCapability refuses (422 package_missing) a mirror of a source kind that needs the package of change data capture while a server lacks it; a PostgreSQL source needs
+// none. It is asked where a mirror is created and where one is started (main-session decision of 2026-12-12).
+func (s *Server) requireCdcCapability(ctx context.Context, rec cdcstore.Records, sourceID int64) error {
+	if s.deps.Cdc == nil {
+		return nil
+	}
+	src, err := rec.GetSource(ctx, sourceID)
+	if err != nil {
+		return cdcsource.Problem(err)
+	}
+	return s.deps.Cdc.RequireCapability(ctx, src.Kind)
 }

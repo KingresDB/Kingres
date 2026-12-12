@@ -15,8 +15,8 @@ import (
 )
 
 // The cluster settings of change data capture (phase 25, design section 15) are checked here: every value against the table of internal/cdcsettings, and the switch
-// cdc.enabled against the rules of C1: it cannot go off while a mirror is active (409 mirror_active), and it cannot go on while a server lacks the capability or, when a
-// stored secret is needed, a sealed store (422 credential_seal_unavailable).
+// cdc.enabled against the rules of C1: it cannot go off while a mirror is active (409 mirror_active), and it cannot go on while a server lacks a sealed credential store
+// (422 credential_seal_unavailable).
 
 // cdcActiveStates are the states in which a mirror holds something on the source, the cluster or the target; the switch cannot go off while one is in them.
 const cdcInactiveStates = `('draft', 'preflight', 'ready', 'stopped', 'finished', 'failed')`
@@ -41,16 +41,14 @@ func (o *Ops) cdcSwitchOn(ctx context.Context) error {
 	if o.CdcCapability == nil {
 		return nil
 	}
-	noCap, unsealed, err := o.CdcCapability(ctx)
+	// The package of change data capture (Java and Debezium) is needed only by the Debezium source kinds, so the switch no longer asks for it (main-session decision of
+	// 2026-12-12): the capability is checked where a mirror of such a kind is created or started (Runtime.RequireCapability). The sealed store is still asked for here.
+	_, unsealed, err := o.CdcCapability(ctx)
 	if err != nil {
 		return err
 	}
-	if err := cdcsettings.CheckSwitchOn(noCap, unsealed); err != nil {
-		code := problem.Unprocessable
-		if len(noCap) == 0 {
-			code = problem.CredentialSealUnavailable
-		}
-		return problem.New(code, err.Error())
+	if err := cdcsettings.CheckSwitchOn(nil, unsealed); err != nil {
+		return problem.New(problem.CredentialSealUnavailable, err.Error())
 	}
 	return nil
 }

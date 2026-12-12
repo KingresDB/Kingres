@@ -19,7 +19,7 @@ type cdcFlag struct {
 
 // cdcSettingFlags lists the settings with their flags, in the order of the table of the server (TestCdcFlagsAreTheSettings compares them).
 var cdcSettingFlags = []cdcFlag{
-	{"enabled", "enabled", "bool", "switch change data capture on or off (on needs every server that can lead to report the capability and to open the key of the credential store; off needs no active mirror)"},
+	{"enabled", "enabled", "bool", "switch change data capture on or off (on needs every server that can lead to open the key of the credential store; off needs no active mirror; the package kingres-cdc is needed only by a mirror of a MySQL, MariaDB, SQL Server, Oracle or Db2 source)"},
 	{"paused", "paused", "bool", "stop the appliers and the runners at a transaction boundary (positions stay)"},
 	{"max-mirrors", "maxMirrors", "int", "mirrors in an active state at once, 1 to 16"},
 	{"give-way", "giveWay", "bool", "the applier gives way to the cluster's own operations"},
@@ -101,7 +101,7 @@ func init() {
 	}
 	specs = append(specs,
 		Spec{Name: "cdc settings", Short: "the settings of change data capture (off until switched on)", Op: "getClusterSettings", Cols: settingsCols},
-		Spec{Name: "cdc enable", Short: "switch change data capture on (every server that can lead needs the capability and a readable key of the credential store)", Op: "updateClusterSettings",
+		Spec{Name: "cdc enable", Short: "switch change data capture on (every server that can lead needs a readable key of the credential store)", Op: "updateClusterSettings",
 			Fixed: map[string]any{"cdc": map[string]any{"enabled": true}}},
 		Spec{Name: "cdc disable", Short: "switch change data capture off (refused while a mirror is active)", Op: "updateClusterSettings",
 			Fixed: map[string]any{"cdc": map[string]any{"enabled": false}}},

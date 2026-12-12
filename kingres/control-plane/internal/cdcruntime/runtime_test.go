@@ -189,3 +189,20 @@ func TestRuntimeStart(t *testing.T) {
 		t.Error("servers without a runner")
 	}
 }
+
+// Only a Debezium kind needs the package: a PostgreSQL source passes with no package anywhere, another kind is refused naming the servers that lack it.
+func TestRequireCapabilityOnlyForDebeziumKinds(t *testing.T) {
+	r := &Runtime{Capability: func(context.Context) ([]string, error) { return []string{"s2", "s3"}, nil }}
+	if err := r.RequireCapability(context.Background(), "postgres"); err != nil {
+		t.Fatalf("a postgres source needs no package: %v", err)
+	}
+	err := r.RequireCapability(context.Background(), "mysql")
+	var p *problem.Problem
+	if !errors.As(err, &p) || p.Code != problem.PackageMissing || !strings.Contains(p.Detail, "s2, s3") {
+		t.Fatalf("a mysql source must be refused with package_missing naming the servers: %v", err)
+	}
+	r.Capability = func(context.Context) ([]string, error) { return nil, nil }
+	if err := r.RequireCapability(context.Background(), "mysql"); err != nil {
+		t.Fatalf("every server has the package: %v", err)
+	}
+}

@@ -290,7 +290,7 @@ func CheckSwitchOff(activeMirrors int) error {
 	return nil
 }
 
-// CheckSwitchOn decides whether cdc.enabled may be set to true: every server reports the capability (section 23) and, while a stored secret is needed, every server reports
+// CheckSwitchOn decides whether cdc.enabled may be set to true: the package of a Debezium kind is no part of it since 2026-12-12 (the caller passes nil); while a stored secret is needed, every server reports
 // sealed (phase 24's R4).
 func CheckSwitchOn(serversWithoutCapability []string, sealedMissing []string) error {
 	if len(serversWithoutCapability) > 0 {

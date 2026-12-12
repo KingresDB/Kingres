@@ -304,6 +304,8 @@ type Runtime struct {
 	TestSourceFn func(ctx context.Context, src cdcstore.Source) (api.CdcSourceTest, error)
 	// PGTestFn tests a source of kind postgres natively (the reader of phase 24 needs no runner); nil: the kind answers like the others.
 	PGTestFn func(ctx context.Context, src cdcstore.Source) (api.CdcSourceTest, error)
+	// Capability lists the servers that lack the package of change data capture (Debezium kinds only); nil: no gate.
+	Capability func(ctx context.Context) ([]string, error)
 }
 
 var supported = map[string]bool{KindGuardRepair: true, KindPreflight: true, KindRelease: true, KindAbandon: true, KindPrepare: true, KindSnapshotTable: true, KindStop: true}
@@ -383,6 +385,23 @@ func (d *Driver) releaseTable(ctx context.Context, spec cdcguard.Spec, database 
 	}
 	if err := d.Nodes.Router(ctx, database, router); err != nil {
 		return fmt.Errorf("releasing %s.%s: %w", schema, name, err)
+	}
+	return nil
+}
+
+// RequireCapability refuses a source kind that needs the optional package of change data capture (Java and Debezium) when a server lacks it. A native PostgreSQL mirror needs no
+// package (main-session decision of 2026-12-12), so cdc.enabled no longer asks for it; the check is made where a mirror of a Debezium kind is created or started and names the
+// servers that lack the package (422 package_missing). A nil Capability answers nothing (a build or a test that has no package gate).
+func (r *Runtime) RequireCapability(ctx context.Context, sourceKind string) error {
+	if sourceKind == "postgres" || r.Capability == nil {
+		return nil
+	}
+	missing, err := r.Capability(ctx)
+	if err != nil {
+		return err
+	}
+	if len(missing) > 0 {
+		return problem.New(problem.PackageMissing, "A mirror of a "+sourceKind+" source needs the package kingres-cdc on every server; these servers lack it: "+strings.Join(missing, ", ")+".")
 	}
 	return nil
 }

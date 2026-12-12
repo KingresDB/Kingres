@@ -21,7 +21,6 @@ import (
 func TestCdcMirrorPostgresEndToEnd(t *testing.T) {
 	ctx := context.Background()
 	t.Setenv("KINGRES_TEST_LIVE_ALLOW_LOOPBACK", "1")
-	t.Setenv("KINGRES_TEST_CDC_CAPABILITY", "1")
 	c := clustertest.FormTLS(t, 3, nil, func(leader *clustertest.Node) {
 		body := leader.Expect(202, "POST", "/databases", map[string]any{"name": "mdb", "sharding": map[string]any{"enabled": true, "bucketCount": 12}})
 		leader.WaitTaskDone(clustertest.TaskID(body), 4*time.Minute)
