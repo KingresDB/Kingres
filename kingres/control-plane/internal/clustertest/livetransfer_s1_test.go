@@ -17,7 +17,6 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/applier"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cce"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clustertest"
-	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 )
 
 // Gating trial S1 of phase 24 (design sections 11 and 22, M1): the throughput of the applier. A recorded stream of source transactions (inserts, updates and deletes of
@@ -172,14 +171,9 @@ func TestLiveTransferS1ApplierThroughput(t *testing.T) {
 			}
 		}
 	}
-	cols := []livetransfer.Col{{Name: "id", Type: "bigint"}, {Name: "tenant", Type: "int"}, {Name: "v", Type: "text"}}
 	ins := map[string]string{}
 	for _, tb := range []string{"s1orders", "s1items"} {
-		s, err := livetransfer.InsertBatch("public", tb, cols)
-		if err != nil {
-			t.Fatal(err)
-		}
-		ins[tb] = s
+		ins[tb] = `INSERT INTO "public"."` + tb + `" ("id", "tenant", "v") OVERRIDING SYSTEM VALUE SELECT u."id"::bigint, u."tenant"::int, u."v"::text FROM unnest($1::text[], $2::text[], $3::text[]) AS u("id", "tenant", "v")`
 	}
 	coord := c.Nodes[0].ServicePG("s1db")
 	next := map[string]*int64{"s1orders": new(int64), "s1items": new(int64)}
