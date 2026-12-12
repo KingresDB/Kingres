@@ -10,6 +10,7 @@
 package applier
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"regexp"
@@ -90,6 +91,9 @@ type Table struct {
 	// Types[i] is the type of column i on the target, written as the catalog prints it; it is the cast of the text values.
 	Types []string
 	Path  Path
+	// SkipThrough is the position (cce.Position.Order) of the table's copy: an event of a transaction whose position is at or below it is in the copy already and is dropped
+	// (design section 11, rule Decide). Empty: nothing is dropped.
+	SkipThrough []byte
 }
 
 // Stmt is a statement of the plan.
@@ -150,6 +154,9 @@ func (p *Planner) Plan(txns []*cce.Txn) ([]Stmt, error) {
 			t := p.Tables[ev.StructureID]
 			if t == nil {
 				return nil, fmt.Errorf("%w: an event for structure %d that was not announced", ErrPlan, ev.StructureID)
+			}
+			if len(t.SkipThrough) > 0 && bytes.Compare(tx.Position.Order, t.SkipThrough) <= 0 {
+				continue
 			}
 			if ev.Op == cce.OpTruncate {
 				if err := flushRow(); err != nil {

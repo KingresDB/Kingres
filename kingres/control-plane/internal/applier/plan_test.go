@@ -153,3 +153,20 @@ func TestChoosePath(t *testing.T) {
 		}
 	}
 }
+
+func TestSkipThroughDropsWhatTheCopyHas(t *testing.T) {
+	tb := tbl(PathNet)
+	tb.SkipThrough = cce.LSNOrder(0x20)
+	p := &Planner{Tables: map[int]*Table{1: tb}}
+	old := txn(cce.Event{Op: cce.OpInsert, After: row("1", "a", "b")})
+	old.Position = cce.PostgresPosition(0x20) // at the copy position: in the copy already
+	newer := txn(cce.Event{Op: cce.OpInsert, After: row("2", "a", "b")})
+	newer.Position = cce.PostgresPosition(0x21)
+	ss, err := p.Plan([]*cce.Txn{old, newer})
+	if err != nil || len(ss) != 1 || ss[0].Rows != 1 {
+		t.Fatalf("%+v %v", ss, err)
+	}
+	if *ss[0].Args[0].([]*string)[0] != "2" {
+		t.Fatalf("the wrong row survived: %v", ss[0].Args)
+	}
+}
