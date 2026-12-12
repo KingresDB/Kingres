@@ -9,6 +9,7 @@ import { resetMockState } from '@/mocks/http'
 import { mockConfig } from '@/mocks/state'
 import { taskPolling } from '@/composables/useTask'
 import { setCsrfToken, setSetupToken } from '@/api/client'
+import { setConsoleSecure } from '@/lib/transport'
 import { disposeBuiltApps } from './helpers'
 
 expect.extend(axeMatchers)
@@ -18,6 +19,8 @@ configure({ asyncUtilTimeout: 30_000 })
 beforeAll(() => mockServer.listen({ onUnhandledFrame: 'error' }))
 beforeEach(() => {
   resetMockState()
+  // The tests run on an address that jsdom calls http; the transfer actions need https (C20), so they say it is.
+  setConsoleSecure(true)
   mockConfig.taskDurationMs = 60
   mockConfig.latencyMs = 0
   taskPolling.intervalMs = 25

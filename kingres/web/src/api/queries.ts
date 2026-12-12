@@ -835,12 +835,15 @@ export const useLedgerNotary = (enabled: MaybeRefOrGetter<boolean> = true) =>
   })
 
 /** 0.51.0: the epoch of the aggregate log of a database (frozen or not). */
-export const useLedgerAggregateEpoch = (name: MaybeRefOrGetter<string>) =>
+export const useLedgerAggregateEpoch = (
+  name: MaybeRefOrGetter<string>,
+  enabled: MaybeRefOrGetter<boolean> = true,
+) =>
   useQuery({
     queryKey: computed(() => keys.ledgerEpoch(toValue(name))),
     queryFn: () => endpoints.getLedgerAggregateEpoch(toValue(name)),
     refetchInterval: every(POLL.normal),
-    enabled: computed(() => toValue(name) !== ''),
+    enabled: computed(() => toValue(name) !== '' && toValue(enabled)),
   })
 
 /** 0.11.0: the client keys of a database (a server may answer 422 `unsupported_operation`: extension older than 0.3, or not built). */

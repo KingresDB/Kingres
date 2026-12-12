@@ -16,7 +16,8 @@ import { formatDateTime } from '@/lib/format'
 
 type Overview = components['schemas']['BackupOverview']
 const props = defineProps<{ overview: Overview }>()
-const runs = useBackupRuns()
+// The run list answers 409 while backup is off: it is not asked then.
+const runs = useBackupRuns(() => props.overview.enabled)
 const disabling = ref(false)
 const restarting = ref(false)
 const lastRuns = computed(() => runs.items.value.slice(0, 5))

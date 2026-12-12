@@ -279,7 +279,8 @@ function storageBlocked(t: Table): string {
               >Open ledger</RouterLink
             >
           </div>
-          <ApproximateAggregatesCard :database-name="name" />
+          <!-- The setting exists only for a database the control plane manages (the server answers 404 for another one). -->
+          <ApproximateAggregatesCard v-if="db.managed" :database-name="name" />
         </section>
 
         <SchemasSection :database-name="name" :mode="db.sharding.mode" />
