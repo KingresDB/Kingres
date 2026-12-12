@@ -360,7 +360,8 @@ final class CutoverCatalog {
     }
 
     private static void db2(Connection c, String t, String s, String n, ArrayNode fks, ArrayNode seqs, ObjectNode sizes, ArrayNode nc, ObjectNode detail) throws SQLException {
-        for (String[] r : rows(c, "SELECT CONSTNAME, TRIM(REFTABSCHEMA) || '.' || REFTABNAME, DELETERULE, UPDATERULE, ENFORCED, FK_COLNAMES, PK_COLNAMES FROM SYSCAT.REFERENCES WHERE TABSCHEMA = ? AND TABNAME = ? ORDER BY CONSTNAME", s, n)) {
+        for (String[] r : rows(c, "SELECT r.CONSTNAME, TRIM(r.REFTABSCHEMA) || '.' || r.REFTABNAME, r.DELETERULE, r.UPDATERULE, COALESCE(k.ENFORCED, 'Y'), r.FK_COLNAMES, r.PK_COLNAMES FROM SYSCAT.REFERENCES r "
+            + "LEFT JOIN SYSCAT.TABCONST k ON k.CONSTNAME = r.CONSTNAME AND k.TABSCHEMA = r.TABSCHEMA AND k.TABNAME = r.TABNAME WHERE r.TABSCHEMA = ? AND r.TABNAME = ? ORDER BY r.CONSTNAME", s, n)) {
             fk(fks, r[0], t, names(r[5]), r[1].replaceAll("\\s+", ""), names(r[6]), r[2], r[3], "Y".equals(r[4]));
         }
         for (String[] r : rows(c, "SELECT a.COLNAME, CAST(a.NEXTCACHEFIRSTVALUE AS VARCHAR(40)), a.INCREMENT, a.CYCLE, c.TYPENAME FROM SYSCAT.COLIDENTATTRIBUTES a "

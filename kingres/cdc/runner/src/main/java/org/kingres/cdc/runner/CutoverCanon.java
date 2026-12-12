@@ -353,11 +353,9 @@ final class CutoverCanon {
             case "BLOB":
                 return bin(rs, i);
             case "DATE":
-                return date(rs, i);
             case "TIME":
-                return timeOfDay(rs, i);
-            case "TIMESTAMP":
-                return stamp(rs, i);
+            case "TIMESTAMP": // the driver's own text: every digit of a TIMESTAMP(12), no zone of the JVM involved (the getters of the driver fail on a NULL)
+                return rs.getString(i);
             default:
                 throw unknown(c);
         }
