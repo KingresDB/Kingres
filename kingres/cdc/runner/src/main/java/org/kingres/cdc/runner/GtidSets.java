@@ -26,9 +26,18 @@ final class GtidSets {
                 return coversMysql(processed, target);
             case "oracle":
                 return processed != null && !processed.isBlank() && Long.parseLong(processed.trim()) >= Long.parseLong(target.trim());
-            default: // sqlserver, db2: a log sequence number as fixed width hex groups, comparable as text
+            case "db2": // the log sequence number of the commit sequence (the last hex group of a:b:c) against the head, the database's CURRENT_LSN in decimal or the same a:b:c text
+                return processed != null && !processed.equalsIgnoreCase("null") && db2Lsn(processed) >= db2Lsn(target);
+            default: // sqlserver: a log sequence number as fixed width hex groups, comparable as text
                 return processed != null && !processed.equalsIgnoreCase("null") && processed.toLowerCase(java.util.Locale.ROOT).compareTo(target.trim().toLowerCase(java.util.Locale.ROOT)) >= 0;
         }
+    }
+
+    /** The LSN of a Db2 position: the last hex group of "a:b:c", or a plain decimal number. */
+    static long db2Lsn(String s) {
+        String t = s.trim();
+        int i = t.lastIndexOf(':');
+        return i >= 0 ? Long.parseUnsignedLong(t.substring(i + 1), 16) : Long.parseLong(t);
     }
 
     private static Map<String, List<long[]>> parse(String s) {

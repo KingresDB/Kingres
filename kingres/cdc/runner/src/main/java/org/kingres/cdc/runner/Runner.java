@@ -70,6 +70,7 @@ public final class Runner {
         long bytes;
         int fragment;
         long received;
+        Map<String, ?> lastOffset; // the offset of the last data event of the transaction (Db2: the END record carries the next transaction's position, see transaction())
     }
 
     Runner(Frames fr, long inflightCap, int frameMax) {
@@ -305,9 +306,10 @@ public final class Runner {
         }
         Open o = open;
         open = null;
-        processedGtids = processedOf(kind, r.sourceOffset(), o.id);
+        Map<String, ?> endOff = "db2".equals(kind) && o.lastOffset != null ? o.lastOffset : r.sourceOffset();
+        processedGtids = processedOf(kind, endOff, o.id);
         long commitMicros = v.getInt64("ts_ms") * 1000L;
-        emitTxn(o.id, o.events, o.fragment, true, commitMicros, position(r, o.id, false));
+        emitTxn(o.id, o.events, o.fragment, true, commitMicros, position(endOff, o.id, false));
         if (levelNonce != null) {
             checkLevel();
         }
@@ -339,12 +341,15 @@ public final class Runner {
     }
 
     private ObjectNode position(SourceRecord r, String gtid, boolean snapshot) {
+        return position(r.sourceOffset(), gtid, snapshot);
+    }
+
+    private ObjectNode position(Map<String, ?> off, String gtid, boolean snapshot) {
         ObjectNode p = Frames.JSON.createObjectNode();
         p.put("kind", kind);
         if (gtid != null && ("mysql".equals(kind) || "mariadb".equals(kind))) { // only the GTID kinds have one; the others are ordered by "order" and tied by the transaction id
             p.put("gtid", gtid);
         }
-        Map<String, ?> off = r.sourceOffset();
         p.set("token", Frames.JSON.valueToTree(off));
         String ord = orderOf(kind, off);
         if (ord != null) {
@@ -407,6 +412,7 @@ public final class Runner {
             }
         }
         if (open != null) {
+            open.lastOffset = r.sourceOffset();
             ev.put("ord", open.received);
             open.received++;
             open.events.add(ev);

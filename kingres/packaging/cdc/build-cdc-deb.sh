@@ -9,14 +9,14 @@
 # the pin in packaging/build/versions.env), the launcher, the units, the driver script, the notices and the SBOM.
 # The package depends on kingres at exactly the same version and on no Java package of the distribution.
 #
-# Usage: build-cdc-deb.sh --runner DIR --jre-archive FILE --version V --pg-major N [--revision N] [--epoch SECONDS] [--out DIR] [--lint]
+# Usage: build-cdc-deb.sh [--root-only DIR] --runner DIR --jre-archive FILE --version V --pg-major N [--revision N] [--epoch SECONDS] [--out DIR] [--lint]
 #   --runner       the OUT directory of cdc/runner/build-runner.sh (kingres-cdc-runner.jar and lib/)
 #   --jre-archive  the Temurin archive named by CDC_JRE_URL (downloaded by the caller into the offline cache)
 #   --version      the product version, as in the main package (for example 0.4.0)
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "${here}/../.." && pwd)"
-runner="" jre="" version="" pgmajor="" revision=1 epoch="" out="" lint=0
+runner="" jre="" version="" pgmajor="" revision=1 epoch="" out="" lint=0 rootonly=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --runner) runner="$2"; shift 2 ;;
@@ -27,6 +27,7 @@ while [ "$#" -gt 0 ]; do
         --epoch) epoch="$2"; shift 2 ;;
         --out) out="$2"; shift 2 ;;
         --lint) lint=1; shift ;;
+        --root-only) rootonly="$2"; out="${out:-$2.out}"; shift 2 ;;
         *) echo "build-cdc-deb.sh: unknown argument $1" >&2; exit 2 ;;
     esac
 done
@@ -61,6 +62,11 @@ cp -r "${o}/jre/legal" "${d}/legal-temurin"
 install -m 0644 "${here}/lintian-overrides" "${root}/usr/share/lintian/overrides/kingres-cdc"
 find "${root}" -type d -exec chmod 0755 {} +
 find "${d}" -type f -exec chmod 0644 {} +
+if [ -n "${rootonly}" ]; then # the package root only, for build-cdc-rpm.sh (the RPM carries the same files)
+    mkdir -p "${rootonly}"
+    cp -a "${root}/." "${rootonly}/"
+    exit 0
+fi
 ctl="${root}/DEBIAN"
 mkdir -p "${ctl}"
 install -m 0755 "${here}/postinst" "${here}/prerm" "${here}/postrm" "${ctl}/"

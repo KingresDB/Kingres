@@ -100,6 +100,9 @@ final class Props {
             p.put("lob.enabled", "false"); // decision P25-2: no LOB columns; a LOB value in a change is the marker "unavailable"
             p.put("snapshot.locking.mode", "none"); // the snapshot reads as of an SCN; no table lock (section 9)
         }
+        if ("db2".equals(kind)) {
+            p.put("database.dbname", str(spec, "database", true, "[A-Za-z0-9_$#]{1,128}"));
+        }
         if (spec.has("databaseNames")) {
             p.put("database.names", str(spec, "databaseNames", true, "[A-Za-z0-9_$#@-]{1,128}"));
         }

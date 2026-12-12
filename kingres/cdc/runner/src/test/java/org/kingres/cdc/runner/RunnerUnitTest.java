@@ -107,6 +107,10 @@ class RunnerUnitTest {
     void lsnAndScnPositions() {
         assertTrue(GtidSets.covers("sqlserver", "0000002a:00000e18:0003", "0000002a:00000e18:0002"));
         assertFalse(GtidSets.covers("sqlserver", "0000002a:00000e18:0001", "0000002a:00000e18:0002"));
+        assertTrue(GtidSets.covers("db2", "00000000:000021c2:0000000000052669", "337513"), "0x52669 is 337513");
+        assertFalse(GtidSets.covers("db2", "00000000:000021c2:0000000000052669", "337514"));
+        assertTrue(GtidSets.covers("db2", "00000000:000021c2:0000000000052669", "00000000:00000000:0000000000052600"));
+        assertFalse(GtidSets.covers("db2", null, "5"));
         assertTrue(GtidSets.covers("oracle", "100200", "100199"));
         assertFalse(GtidSets.covers("oracle", "100199", "100200"));
     }
