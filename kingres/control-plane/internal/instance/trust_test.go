@@ -83,3 +83,41 @@ func TestNodeConninfoAndTLSSettings(t *testing.T) {
 		t.Error("the managed configuration must not carry a key password")
 	}
 }
+
+// The certificate rules of a peer with roles name only those roles; a network that a peer without roles also names stays open to every role (review of 0.4.1, H1).
+func TestNodeRulesLimitedToRoles(t *testing.T) {
+	own := NodePeer{ServerID: "kingres-1", CIDRs: []string{"10.1.2.3/32", "127.0.0.1/32", "::1/128"}, Roles: []string{ServiceRole}}
+	text, err := RenderHBAWithNodes(nil, false, NodeTrust{Peers: []NodePeer{own}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"hostssl   all kingresd 10.1.2.3/32 cert map=kingres_nodes",
+		"hostssl   all kingresd 127.0.0.1/32 cert map=kingres_nodes",
+		"hostssl   all kingresd ::1/128 cert map=kingres_nodes",
+		"hostssl   replication kingresd 10.1.2.3/32 cert map=kingres_nodes",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "hostssl   all all ") {
+		t.Errorf("a rule for every role:\n%s", text)
+	}
+	// a second server whose address is the same network (no roles) opens it to every role; its own network stays open as it was
+	other := NodePeer{ServerID: "kingres-2", CIDRs: []string{"10.1.2.3/32", "10.1.2.4/32"}}
+	text, _ = RenderHBAWithNodes(nil, false, NodeTrust{Peers: []NodePeer{own, other}})
+	for _, want := range []string{"hostssl   all all 10.1.2.3/32 cert", "hostssl   all all 10.1.2.4/32 cert", "hostssl   all kingresd 127.0.0.1/32 cert"} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in\n%s", want, text)
+		}
+	}
+	// without roles the text is the one of 0.4.0
+	text, _ = RenderHBAWithNodes(nil, false, NodeTrust{Peers: []NodePeer{other}})
+	if !strings.Contains(text, "hostssl   all all 10.1.2.4/32 cert map=kingres_nodes") {
+		t.Errorf("the rule of a peer changed:\n%s", text)
+	}
+	if err := (NodeTrust{Peers: []NodePeer{{ServerID: "a", CIDRs: []string{"10.0.0.1/32"}, Roles: []string{`bad"role`}}}}).Validate(); err == nil {
+		t.Error("a role that cannot be written was accepted")
+	}
+}
