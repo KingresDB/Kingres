@@ -3020,7 +3020,7 @@ paths:
       summary: Resume a paused incoming transfer
       description: |
         Added in 0.54.0 (the number is taken at the merge). Takes a transfer that an administrator paused back to the state it was paused in (`copying` or `streaming`); the stream
-        starts again from the position of the slot that the cluster confirmed. A transfer that paused itself (`structure_changed`) is not resumed: restart the transfer.
+        starts again from the position of the slot that the cluster confirmed. A transfer that paused itself (`structure_changed`, `change_not_carried`) is not resumed: restart the transfer; one that gave up its postcopy (`postcopy_failed:<code>`) is resumed, and the postcopy is asked for again.
         409 `transfer_not_ready` when the transfer is not paused by an administrator. 422 `unsupported_operation` for an outgoing transfer. Needs `liveTransfer.enabled` and a request over TLS.
       tags: [LiveTransfer]
       x-required-role: kingres_admin
