@@ -58,6 +58,8 @@ Not released. The first patch release of the 0.4 line, made from the maintenance
 
 - The status of the ledger (GET /ledger/status and the status of a database) now carries `publication` and `anchoring`, which contract 0.11.0 defined but no server ever filled, so the console said that the server does not report them (C20b; the same missing-field pattern as the failover readiness fix); the publication state is off, ok or diverged and the anchoring state none, ok, behind or failed; a published log names its database in the new optional field `database`.
 
+- The failover and restore plans carry the state of each candidate standby (C17): no candidate had one, so the console showed every standby as "not streaming"; a streaming standby that the primary lists as synchronous is `quorum`, one it does not list is `async`, and a standby that does not stream or a primary that cannot be read gives null.
+
 ## [0.4.0] - 2026-12-12
 
 Released 2026-12-12, for PostgreSQL 18.7 and PostgreSQL 19.0, tagged `kingres-0.4.0-pg18` and `kingres-0.4.0-pg19`. It is a large release: backup and restore (phase 22), clone and snapshot of a database and of a table (phase 23), live transfer of a database to another PostgreSQL server (phase 24), atomic visibility of distributed transactions and the multi-node ledger with witnesses and a notary (phase 8), the shared credential store, adoption of a database that SQL made, the upgrade of a Kubernetes cluster by the operator, and separate Debian 12 and Debian 13 packages. It also fixes the issues 57, 58, 59, 61 and 66 and answers issue 67.
