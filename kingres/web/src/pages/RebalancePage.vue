@@ -5,7 +5,7 @@
 import { computed, ref } from 'vue'
 import SafeName from '@/components/SafeName.vue'
 import TableWrap from '@/components/TableWrap.vue'
-import { useMutation, useQueryClient } from '@tanstack/vue-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import PageHeader from '@/components/PageHeader.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
@@ -18,6 +18,7 @@ import RebalanceAutomaticCard from '@/components/RebalanceAutomaticCard.vue'
 import { endpoints } from '@/api/endpoints'
 import {
   keys,
+  POLL,
   useClusterSettings,
   useDatabases,
   useRebalanceReports,
@@ -36,6 +37,17 @@ const settings = useClusterSettings()
 
 const st = computed(() => status.data.value)
 const running = computed(() => st.value?.state === 'running' || st.value?.state === 'stopping')
+// One figure for a run on every surface: the percent of the task is what the Tasks page and the task dialogs show, so the bar
+// of this page reads the task too (the status has its own estimate, which differed; C16). The estimate is the fallback.
+const runTask = useQuery({
+  queryKey: computed(() => keys.task(st.value?.taskId ?? -1)),
+  queryFn: () => endpoints.getTask(st.value?.taskId as number),
+  enabled: computed(() => running.value && (st.value?.taskId ?? null) !== null),
+  refetchInterval: POLL.fast,
+})
+const percent = computed(
+  () => runTask.data.value?.progress.percent ?? st.value?.progress?.percent ?? 0,
+)
 
 const STATE_META: Record<RebalanceStatus['state'], StatusMeta> = tolerant({
   idle: { tone: 'neutral', icon: '○', label: 'Idle' },
@@ -254,7 +266,7 @@ const stoppedByText = computed(() =>
                 >, {{ st.progress.movesSkipped }} skipped</template
               ></span
             >
-            <span class="num">{{ Math.round(st.progress.percent) }}%</span>
+            <span class="num">{{ Math.round(percent) }}%</span>
           </div>
           <div
             class="progress"
@@ -262,9 +274,9 @@ const stoppedByText = computed(() =>
             aria-label="Rebalance progress"
             aria-valuemin="0"
             aria-valuemax="100"
-            :aria-valuenow="Math.round(st.progress.percent)"
+            :aria-valuenow="Math.round(percent)"
           >
-            <span :style="{ width: `${st.progress.percent}%` }" />
+            <span :style="{ width: `${percent}%` }" />
           </div>
           <p class="muted">{{ formatBytes(st.progress.bytesMoved) }} moved</p>
         </template>
@@ -316,11 +328,7 @@ const stoppedByText = computed(() =>
           </table>
         </TableWrap>
         <p class="sr-only" aria-live="polite" role="status">
-          {{
-            running && st.progress
-              ? `Rebalance ${Math.round(st.progress.percent)} percent done.`
-              : ''
-          }}
+          {{ running && st.progress ? `Rebalance ${Math.round(percent)} percent done.` : '' }}
         </p>
       </section>
 
