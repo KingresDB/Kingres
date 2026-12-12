@@ -62,6 +62,9 @@ type PG struct {
 	// waits for a lock is waited for beyond it, up to MaxCallWait (default 5 min).
 	GuardHold   time.Duration
 	MaxCallWait time.Duration
+	// BeforeMove is asked before each move for the target group of a database; a refusal skips the move (phase 25: the write guard of a mirror is made on the target before a
+	// bucket arrives there). nil: no check.
+	BeforeMove func(ctx context.Context, database string, group int32) error
 	// afterGuard is called with the guard held, before the call (tests).
 	afterGuard func(ctx context.Context)
 	Log        *slog.Logger
@@ -333,6 +336,11 @@ func (b *PG) ServerOf(ctx context.Context, db string, group int32) string {
 // CheckMove implements Backend: the lease state of both groups, a synchronous
 // standby that is missing, the disk of the target.
 func (b *PG) CheckMove(ctx context.Context, m Move) error {
+	if b.BeforeMove != nil {
+		if err := b.BeforeMove(ctx, m.Database, m.To); err != nil {
+			return &SkipError{Reason: SkipBeforeMove, Detail: err.Error()}
+		}
+	}
 	if b.Leases != nil {
 		for _, g := range []int32{m.From, m.To} {
 			if b.Leases(g) == "lost" {

@@ -61,6 +61,9 @@ var notMatterKinds = map[string]bool{
 	"upgrade.fetch": true,
 	// Phase 24: the preflight only reads.
 	"transfer.preflight": true,
+	// Phase 25: the applier of a mirror is write load that warming does not wait for, and the other steps of the tasks only read or touch a guard (design section 22).
+	"cdc.preflight": true, "cdc.prepare": true, "cdc.snapshot.table": true, "cdc.stop": true, "cdc.guard.repair": true, "cdc.resumeAfterRestore": true, "cdc.release": true,
+	"cdc.abandon": true, "cdc.cutover.plan": true, "cdc.cutover": true, "cdc.cutover.cancel": true, "cdc.finish": true,
 	// Phase 16: the stored LDAP bind password is a small file on each server and a rewrite of pg_hba.conf; it touches no instance and no buffer.
 	"ldapSecret.stage": true, "ldapSecret.activate": true, "ldapSecret.delete": true,
 	// Issue 59: the adoption of a database registers a row of the control plane and reads the servers; it moves no data and restarts no instance.

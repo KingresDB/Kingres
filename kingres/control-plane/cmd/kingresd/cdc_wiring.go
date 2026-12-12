@@ -7,13 +7,23 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strconv"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdckeeper"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcruntime"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsource"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/credsvc"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/scheduler"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store/pgstore"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/transferconn"
 )
 
 // cdcSecretSweepAge is how long a secret of a source stays on the list before the sweep removes it when no row names it: longer than any write of a login takes (the same
@@ -50,4 +60,69 @@ func sweepCdcSecrets(ctx context.Context, o *ops.Ops, records cdcstore.Records, 
 	if removed > 0 || len(failed) > 0 {
 		log.Info("the sweep of the secrets of the sources", "removed", removed, "left", len(failed))
 	}
+}
+
+// cdcKeeperEvery is the period of the keeper pass of the mirrors. The design names 5 s; the pass reads the catalog of every node for every mirror, so this first
+// increment takes 10 s (a pass that finds nothing changed does one read per node and mirror).
+const cdcKeeperEvery = 10 * time.Second
+
+// wireCdc connects the mirrors (phase 25) to the manager leader: the driver of the task kinds, the runtime that the handlers call, the keeper job (guard audit and repair,
+// the alerts, the audit events, the metrics), the sweep of the pending secrets, and the hook that makes the guard on the target of a bucket move before the move starts.
+// Parts that need the runner (the source, the snapshot, the stream) are not wired here: their task kinds answer runner_unavailable.
+func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, pg *pgstore.Store, records cdcstore.Records, log *slog.Logger) (*cdcruntime.Runtime, error) {
+	nodes := &cdcNodes{topology: cachedTopology(pg.ReplicationTopology, 5*time.Second), dial: pg.ConnectGroupPrimary,
+		service: func(ctx context.Context, db string) (*pgx.Conn, error) { return o.Service.ServiceConn(ctx, db) }}
+	auditFn := func(ctx context.Context, action string, details map[string]any) {
+		if o.Audit != nil {
+			o.Audit(ctx, audit.Event{Actor: "system", Source: "system", Action: action, ResourceType: "cdc", ResourceID: "keeper", Outcome: audit.OutcomeSuccess, Details: details})
+		}
+	}
+	driver := &cdcruntime.Driver{Records: records, Nodes: nodes, ServiceRole: instance.ServiceRole, Audit: auditFn}
+	o.CdcDriver = driver
+	runtime := &cdcruntime.Runtime{Records: records, StartFn: o.StartTask}
+
+	setting := func(ctx context.Context) (map[string]any, error) {
+		cs, err := pg.ClusterSettings(ctx)
+		return cs.Cdc, err
+	}
+	keeper := &cdckeeper.Keeper{
+		Records: records, Nodes: nodes, Sink: cdcAlerts{sysAlerts{sys: sys}}, ServiceRole: instance.ServiceRole,
+		LagWarnSeconds: func(ctx context.Context) (int, error) {
+			s, err := setting(ctx)
+			if v, ok := s["lagWarnSeconds"].(float64); ok {
+				return int(v), err
+			}
+			return 0, err
+		},
+		Audit: auditFn,
+		Event: records.AppendEvent,
+		Repair: func(ctx context.Context, id int64) error {
+			_, err := runtime.Start(ctx, cdcruntime.KindGuardRepair, id, cdcstore.Actor{Name: "system"}, nil)
+			return err
+		},
+	}
+	if o.Creds != nil {
+		cs := transferconn.NewCredStore(o.Creds)
+		keeper.Unsealed = cs.NotReady
+	}
+	o.CdcMetrics = keeper.Metrics.WriteText
+	o.CdcGuardReady = func(ctx context.Context, database string, group int32) error {
+		return keeper.EnsureServer(ctx, database, "group:"+strconv.Itoa(int(group)))
+	}
+	if err := sched.Add(scheduler.Job{Name: "cdc.secretsweep", Every: liveSecretSweepEvery, Jitter: 0.1,
+		Run: func(ctx context.Context, _ scheduler.Term) error {
+			sweepCdcSecrets(ctx, o, records, log)
+			return nil
+		}}); err != nil {
+		return nil, err
+	}
+	err := sched.Add(scheduler.Job{Name: "cdc.keeper", Every: cdcKeeperEvery, Jitter: 0.1,
+		Run: func(ctx context.Context, _ scheduler.Term) error {
+			if _, err := keeper.Pass(ctx); err != nil {
+				log.Warn("a pass of the keeper of the mirrors failed", "error", err)
+				return err
+			}
+			return nil
+		}})
+	return runtime, err
 }

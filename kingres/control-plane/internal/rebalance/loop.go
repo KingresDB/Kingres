@@ -120,6 +120,7 @@ const (
 const (
 	SkipTargetDiskLow  = "targetDiskLow"
 	SkipGroupDegraded  = "groupDegraded"
+	SkipBeforeMove     = "beforeMoveRefused"
 	SkipGroupLeaseLost = "groupLeaseLost"
 )
 

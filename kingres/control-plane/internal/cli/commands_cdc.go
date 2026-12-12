@@ -113,7 +113,7 @@ func init() {
 			Flags:  cdcSourceFlags(true),
 			Secret: &SecretSpec{Flag: "password-file", Env: "KINGRES_CDC_PASSWORD", Body: "password", What: "password of the source", Optional: true}},
 		Spec{Name: "cdc source update", Short: "change a source; a new kind, host, port, user, database, container or instance needs the secret given again", Op: "updateCdcSource", Args: []ArgSpec{cdcSourceArg},
-			Long: "The password is read only from the file named by --password-file ('-' is the standard input): the environment is never read here, so a variable set for another command cannot rotate this one.",
+			Long:   "The password is read only from the file named by --password-file ('-' is the standard input): the environment is never read here, so a variable set for another command cannot rotate this one.",
 			Flags:  cdcSourceFlags(false),
 			Secret: &SecretSpec{Flag: "password-file", Body: "password", What: "password of the source", Optional: true, FileOnly: true}},
 		Spec{Name: "cdc source delete", Short: "delete a source and its secrets (refused while a mirror uses it)", Op: "deleteCdcSource", Args: []ArgSpec{cdcSourceArg}, Confirm: "delete the source %s"},

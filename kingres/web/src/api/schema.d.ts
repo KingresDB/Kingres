@@ -11250,7 +11250,7 @@ export interface components {
                 kind?: string;
                 /** @description Added in 0.31.0, optional. The schema, for kind `schema`; a name can be any text, so show it as text. */
                 schemaName?: string | null;
-                /** @description Added in 0.9.0, optional. For outcome `skipped`: `stopped` (cancelled by a stop), `targetDiskLow`, `groupDegraded` or `groupLeaseLost`. Clients must tolerate other values. */
+                /** @description Added in 0.9.0, optional. For outcome `skipped`: `stopped` (cancelled by a stop), `targetDiskLow`, `groupDegraded`, `groupLeaseLost` or (0.54.0) `beforeMoveRefused` (the write guard of a mirror could not be made on the target). Clients must tolerate other values. */
                 skipReason?: string | null;
                 /**
                  * Format: int64
