@@ -247,3 +247,28 @@ func TestPreflightInNeedsRightsToMakeThePublication(t *testing.T) {
 		t.Fatalf("%+v", rep)
 	}
 }
+
+func TestPreflightInLedgerTablesNeedTheirAcknowledgement(t *testing.T) {
+	in := goodIn()
+	in.Ledger = map[string]string{"public.a": LedgerAppendOnly}
+	r := PreflightIn(in, nil)
+	if r.CanStart {
+		t.Fatal("a ledger table started without its acknowledgement")
+	}
+	var found bool
+	for _, it := range r.Items {
+		if it.ID == ItemLedgerRestart && it.Severity == Acknowledge && !it.Given && it.Subject == "public.a" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("%+v", r.Items)
+	}
+	if r2 := PreflightIn(in, []string{ItemLedgerRestart}); !r2.CanStart {
+		t.Fatalf("%+v", r2.Items)
+	}
+	// the digest depends on the marked tables, so a report read before the choice is stale
+	if PreflightIn(goodIn(), nil).Digest == r.Digest {
+		t.Error("the digest ignores the ledger tables")
+	}
+}

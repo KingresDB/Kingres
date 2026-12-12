@@ -76,6 +76,8 @@ type InInput struct {
 	NoCreate bool
 	// StructureDigests is the digest of every table of the source (schema.name to hex), so a change of structure between the report and the start makes the report stale.
 	StructureDigests map[string]string
+	// Ledger is the mode (append_only or updatable) of every selected table that the administrator marked to become a ledger table at the finish.
+	Ledger map[string]string
 }
 
 // PreflightIn evaluates the facts of a source. acks are the ids that the request named; an item of insert-only tables is named
@@ -167,6 +169,15 @@ func PreflightIn(in InInput, acks []string) Report {
 			}
 			add(Item{ID: ItemSourceRole, Severity: Blocker, Subject: "publication", Detail: detail + "; the administrator of the source makes the publication and the request names it (sourcePublication)", Statement: stmt})
 		}
+	}
+	if len(in.Ledger) > 0 {
+		var names []string
+		for q := range in.Ledger {
+			names = append(names, q)
+		}
+		sort.Strings(names)
+		add(Item{ID: ItemLedgerRestart, Severity: Acknowledge, Given: given[ItemLedgerRestart], Subject: strings.Join(names, ", "),
+			Detail: "these tables become ledger tables at the finish: the copy has no history that proves the data was not changed before (acknowledge " + ItemLedgerRestart + ")"})
 	}
 	if in.LargeObjects > 0 {
 		it := Item{ID: ItemLargeObjects, Severity: Blocker, Detail: fmt.Sprintf("%d large objects are not carried", in.LargeObjects)}

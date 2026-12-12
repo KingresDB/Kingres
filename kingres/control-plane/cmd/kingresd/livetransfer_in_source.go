@@ -127,6 +127,16 @@ func (s liveInSource) read(ctx context.Context, req livetransfer.InStartRequest,
 		}
 	}
 	bp := intransfer.BuildParams{CopyWorkers: set.CopyWorkers, AllowedExt: allowed}
+	for _, r := range reports {
+		if r.State != "excluded" && r.Proposal != nil && r.Proposal.Ledger != "" {
+			if bp.Ledger == nil {
+				bp.Ledger = map[string]string{}
+				// the ledger tables are made at the finish, but the extension is installed with the private database
+				out.Extensions = append(out.Extensions, ops.ImportExtension{Name: "kingres_ledger", Schema: "kingres"})
+			}
+			bp.Ledger[r.Schema+"."+r.Name] = r.Proposal.Ledger
+		}
+	}
 	if withDump {
 		pre, post, derr := s.dump(ctx, req, c, facts.Major)
 		if derr != nil {

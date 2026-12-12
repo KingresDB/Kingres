@@ -9,6 +9,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/importdb"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/transfer"
@@ -202,4 +205,61 @@ func (o *Ops) IncomingDatabaseExists(ctx context.Context, name string) (bool, er
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
 	return dbExists(ctx, c, name)
+}
+
+// IncomingLedger is a table to make a ledger table at the finish; Mode is append_only or updatable.
+type IncomingLedger struct{ Schema, Name, Mode string }
+
+// IncomingEnableLedger makes the tables ledger tables in the private database (the rows were loaded first: ledger_enable enters them as the first entries of a new
+// chain, as the import does), then verifies the new chains; any finding fails the step. The requesting role is out of the database while it runs and is let in again
+// at the end (the next steps read through the router as that role). The step is run again after a failover: a table that is a ledger table already is skipped.
+func (o *Ops) IncomingEnableLedger(ctx context.Context, priv, role string, items []IncomingLedger) error {
+	if !importdb.HasPrefix(priv) {
+		return errors.New("this database cannot be changed")
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	if err := o.IncomingAccess(ctx, priv, role, false); err != nil {
+		return err
+	}
+	c, err := o.serviceConnFor(ctx, priv)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	if err := requireExtensions(ctx, c, true, extguard.Ledger); err != nil {
+		return err
+	}
+	extSchema := map[string]string{}
+	for _, it := range items {
+		if it.Mode != "append_only" && it.Mode != "updatable" {
+			return errors.New("a ledger table has a mode that is not known")
+		}
+		rel := qualifiedText(it.Schema, it.Name)
+		if rel == "" {
+			return errors.New("a table has a name that is not valid")
+		}
+		var done bool
+		if err := c.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM kingres.ledger_table WHERE relid = $1::pg_catalog.text::pg_catalog.regclass)`, rel).Scan(&done); err != nil {
+			return transfer.SafeError(err)
+		}
+		if done {
+			continue
+		}
+		if err := wrapTrust(withTrustedTable(ctx, c, it.Schema, it.Name, role, extSchema, func(tx pgx.Tx) error {
+			_, e := tx.Exec(ctx, `SELECT kingres.ledger_enable($1::pg_catalog.text::pg_catalog.regclass, $2::pg_catalog.text)`, rel, it.Mode)
+			return e
+		}), it.Schema, it.Name); err != nil {
+			return err
+		}
+	}
+	findings, verr := ledgerVerifyLocked(ctx, c, role, extSchema)
+	if verr != nil {
+		return wrapTrust(verr, "", "")
+	}
+	if findings > 0 {
+		return transfer.Errorf(transfer.CodeVerification, false, "ledger_verify reports %d findings on the new chain", findings)
+	}
+	return o.IncomingAccess(ctx, priv, role, true)
 }

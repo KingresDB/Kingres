@@ -36,6 +36,7 @@ const (
 	StepInCutVerify StepID = "in.cut.verify"
 
 	StepInFinSequences StepID = "in.fin.sequences"
+	StepInFinLedger    StepID = "in.fin.ledger"
 	StepInFinViews     StepID = "in.fin.views"
 	StepInFinRename    StepID = "in.fin.rename"
 	StepInFinSource    StepID = "in.fin.source"
@@ -67,6 +68,7 @@ func init() {
 	}
 	taskSteps[KindInFinish] = []stepSpec{
 		{id: StepInFinSequences, name: "Set the sequences on every node"},
+		{id: StepInFinLedger, name: "Enable the ledger tables"},
 		{id: StepInFinViews, name: "Refresh the materialized views"},
 		{id: StepInFinRename, name: "Give the database its final name", irreversible: true},
 		{id: StepInFinSource, name: "Remove the objects of the source and the rule", irreversible: true},
@@ -93,12 +95,14 @@ type InSteps interface {
 	Streaming(ctx context.Context, id int64) error
 	// CutLevel moves the transfer to cutover, waits for the level (the confirmation was given), and stops the applier.
 	CutLevel(ctx context.Context, id int64, in TaskInput) error
-	// CutKeys makes the foreign keys NOT VALID and validates them one at a time.
-	CutKeys(ctx context.Context, id int64) error
+	// CutKeys makes the foreign keys NOT VALID and validates them one at a time; a key that fails and is named by an acknowledgement not_valid_constraints:<name> stays NOT VALID.
+	CutKeys(ctx context.Context, id int64, in TaskInput) error
 	// CutVerify compares the source and the cluster (counts or checksums; there is no way to skip it) and moves the transfer to finishing.
 	CutVerify(ctx context.Context, id int64, in TaskInput) error
 	// FinSequences sets the sequences on every node.
 	FinSequences(ctx context.Context, id int64) error
+	// FinLedger makes the tables that the request marked ledger tables (their history starts here) and verifies the new chains.
+	FinLedger(ctx context.Context, id int64) error
 	// FinViews refreshes the materialized views and removes the progress schema.
 	FinViews(ctx context.Context, id int64) error
 	// FinRename gives the private database its final name on every server.
@@ -149,11 +153,13 @@ func (d InDriver) Do(ctx context.Context, step StepID, in TaskInput) error {
 	case StepInCutLevel:
 		return d.Steps.CutLevel(ctx, id, in)
 	case StepInCutKeys:
-		return d.Steps.CutKeys(ctx, id)
+		return d.Steps.CutKeys(ctx, id, in)
 	case StepInCutVerify:
 		return d.Steps.CutVerify(ctx, id, in)
 	case StepInFinSequences:
 		return d.Steps.FinSequences(ctx, id)
+	case StepInFinLedger:
+		return d.Steps.FinLedger(ctx, id)
 	case StepInFinViews:
 		return d.Steps.FinViews(ctx, id)
 	case StepInFinRename:
@@ -208,7 +214,7 @@ func (r Router) Do(ctx context.Context, step StepID, in TaskInput) error {
 
 func (r Router) incoming(ctx context.Context, step StepID, id int64) (bool, error) {
 	switch step {
-	case StepInRecheck, StepInPrivate, StepInRules, StepInStructure, StepInDistribute, StepInSource, StepInProgress, StepInCopying, StepInIndexes, StepInStreaming, StepInCutLevel, StepInCutKeys, StepInCutVerify, StepInFinSequences, StepInFinViews, StepInFinRename, StepInFinSource:
+	case StepInRecheck, StepInPrivate, StepInRules, StepInStructure, StepInDistribute, StepInSource, StepInProgress, StepInCopying, StepInIndexes, StepInStreaming, StepInCutLevel, StepInCutKeys, StepInCutVerify, StepInFinSequences, StepInFinLedger, StepInFinViews, StepInFinRename, StepInFinSource:
 		return true, nil
 	case StepAbandonAccess, StepAbandonTeardown:
 		if r.Direction == nil {

@@ -25,9 +25,10 @@ func (rt *liveInRuntime) keep(ctx context.Context) {
 		return
 	}
 	rt.capRetention(ctx, set.MaxRetainedWalBytes)
+	rt.capIdle(ctx, set.MaxRetainedWalBytes, set.Paused)
 	rt.janitor(ctx)
 	if set.RetentionDays > 0 {
-		if _, err := rt.rec.PurgeEnded(ctx, set.RetentionDays); err != nil {
+		if _, err := rt.krec().PurgeEnded(ctx, set.RetentionDays); err != nil {
 			rt.log.Warn("the ended incoming transfers could not be purged", "error", codeOf(err))
 		}
 	}
@@ -48,31 +49,104 @@ func (rt *liveInRuntime) capRetention(ctx context.Context, max int64) {
 	}
 	rt.mu.Unlock()
 	for _, id := range over {
-		cur, err := rt.rec.Get(ctx, id)
-		if err != nil {
-			continue
-		}
-		moved, err := rt.rec.Move(ctx, id, cur.State, livetransfer.StateBroken, livetransfer.CodeRetentionCap)
-		if err != nil || !moved {
-			continue
-		}
-		rt.mu.Lock()
-		if c := rt.runs[id]; c != nil {
-			c()
-			delete(rt.runs, id)
-		}
-		rt.mu.Unlock()
-		if r, _, err := rt.steps.load(ctx, id); err == nil {
-			if err := rt.steps.teardownSource(ctx, r, id); err != nil {
-				rt.log.Warn("the slot of a transfer over its WAL cap could not be dropped yet", "transfer", id, "error", codeOf(err))
-			}
+		rt.breakOverCap(ctx, id)
+	}
+}
+
+// breakOverCap ends one transfer that passed the cap: its slot is dropped and the transfer is broken with the code.
+func (rt *liveInRuntime) breakOverCap(ctx context.Context, id int64) {
+	cur, err := rt.krec().Get(ctx, id)
+	if err != nil {
+		return
+	}
+	moved, err := rt.krec().Move(ctx, id, cur.State, livetransfer.StateBroken, livetransfer.CodeRetentionCap)
+	if err != nil || !moved {
+		return
+	}
+	rt.mu.Lock()
+	if c := rt.runs[id]; c != nil {
+		c()
+		delete(rt.runs, id)
+	}
+	rt.mu.Unlock()
+	if r, _, err := rt.kstp().load(ctx, id); err == nil {
+		if err := rt.kstp().teardownSource(ctx, r, id); err != nil {
+			rt.log.Warn("the slot of a transfer over its WAL cap could not be dropped yet", "transfer", id, "error", codeOf(err))
 		}
 	}
 }
 
+// capIdle keeps the cap on the WAL of a transfer whose goroutines do not run: one that is paused (by an administrator or by itself, as for structure_changed) and, while the
+// setting liveTransfer.paused is on, every one that would run. The source still keeps WAL for the slot, so nothing else measures it. The measure is made at most once a minute
+// for each transfer.
+func (rt *liveInRuntime) capIdle(ctx context.Context, max int64, settingPaused bool) {
+	states := []string{livetransfer.StatePaused}
+	if settingPaused {
+		states = append(states, livetransfer.StateCopying, livetransfer.StateStreaming, livetransfer.StateCutover)
+	}
+	ids, err := rt.krec().InStates(ctx, states...)
+	if err != nil {
+		return
+	}
+	for _, id := range ids {
+		rt.mu.Lock()
+		running := rt.runs[id] != nil
+		last := rt.idleRead[id]
+		rt.mu.Unlock()
+		if running || time.Since(last) < time.Minute {
+			continue
+		}
+		rt.mu.Lock()
+		if rt.idleRead == nil {
+			rt.idleRead = map[int64]time.Time{}
+		}
+		rt.idleRead[id] = time.Now()
+		rt.mu.Unlock()
+		r, err := rt.krec().Load(ctx, id)
+		if err != nil {
+			continue
+		}
+		measure := rt.readRetained
+		if rt.retainedOf != nil {
+			measure = rt.retainedOf
+		}
+		retained, ok := measure(ctx, r)
+		if !ok {
+			continue
+		}
+		st := rt.statsOf(id)
+		st.mu.Lock()
+		st.RetainedBytes, st.At = &retained, time.Now()
+		st.mu.Unlock()
+		if livetransfer.CheckRetention(retained, max) == livetransfer.CapStop {
+			rt.breakOverCap(ctx, id)
+		}
+	}
+}
+
+// readRetained reads, on the source, how much WAL the main slot of a transfer holds back.
+func (rt *liveInRuntime) readRetained(ctx context.Context, r liveInRecord) (int64, bool) {
+	slot, err := livetransfer.SourceMainSlot(r.ID)
+	if err != nil {
+		return 0, false
+	}
+	rctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	sc, _, err := rt.src.openSQL(rctx, r.ConnectionID, r.Options.SourceDatabase)
+	if err != nil {
+		return 0, false
+	}
+	defer func() { _ = sc.Close(context.WithoutCancel(rctx)) }()
+	var retained *int64
+	if err := sc.QueryRow(rctx, `SELECT (SELECT pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn)::int8 FROM pg_replication_slots WHERE slot_name = $1)`, slot).Scan(&retained); err != nil || retained == nil {
+		return 0, false
+	}
+	return *retained, true
+}
+
 // janitor repeats the removal of what an ended transfer left on the source and in the cluster, every pass, until the journal says that it is gone.
 func (rt *liveInRuntime) janitor(ctx context.Context) {
-	ended, err := rt.rec.EndedWithObjects(ctx)
+	ended, err := rt.krec().EndedWithObjects(ctx)
 	if err != nil {
 		return
 	}
@@ -90,9 +164,9 @@ func (rt *liveInRuntime) janitor(ctx context.Context) {
 		jctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		var err error
 		if state == livetransfer.StateFinished {
-			err = rt.steps.cleanFinished(jctx, id)
+			err = rt.kstp().cleanFinished(jctx, id)
 		} else {
-			err = rt.steps.teardown(jctx, id)
+			err = rt.kstp().teardown(jctx, id)
 		}
 		cancel()
 		rt.mu.Lock()
@@ -110,11 +184,11 @@ func (rt *liveInRuntime) janitor(ctx context.Context) {
 
 // Facts gives the keeper the incoming transfers as the alerts judge them.
 func (rt *liveInRuntime) Facts(ctx context.Context) []livetransfer.TransferFacts {
-	list, err := rt.rec.List(ctx)
+	list, err := rt.krec().List(ctx)
 	if err != nil {
 		return nil
 	}
-	ended, _ := rt.rec.EndedWithObjects(ctx)
+	ended, _ := rt.krec().EndedWithObjects(ctx)
 	var out []livetransfer.TransferFacts
 	for _, s := range list {
 		if s.Direction != "in" {
@@ -166,4 +240,36 @@ func (rt *liveInRuntime) Facts(ctx context.Context) []livetransfer.TransferFacts
 		out = append(out, f)
 	}
 	return out
+}
+
+// keepRecords and keepSteps are what the housekeeping of a pass needs; the runtime gives its own records and steps, a test gives fakes.
+type keepRecords interface {
+	Get(ctx context.Context, id int64) (livetransfer.Summary, error)
+	Move(ctx context.Context, id int64, from, to, detail string) (bool, error)
+	InStates(ctx context.Context, states ...string) ([]int64, error)
+	Load(ctx context.Context, id int64) (liveInRecord, error)
+	List(ctx context.Context) ([]livetransfer.Summary, error)
+	EndedWithObjects(ctx context.Context) (map[int64]string, error)
+	PurgeEnded(ctx context.Context, days int) (int64, error)
+}
+
+type keepSteps interface {
+	load(ctx context.Context, id int64) (liveInRecord, string, error)
+	teardownSource(ctx context.Context, r liveInRecord, id int64) error
+	teardown(ctx context.Context, id int64) error
+	cleanFinished(ctx context.Context, id int64) error
+}
+
+func (rt *liveInRuntime) krec() keepRecords {
+	if rt.keepRec != nil {
+		return rt.keepRec
+	}
+	return rt.rec
+}
+
+func (rt *liveInRuntime) kstp() keepSteps {
+	if rt.keepStp != nil {
+		return rt.keepStp
+	}
+	return rt.steps
 }

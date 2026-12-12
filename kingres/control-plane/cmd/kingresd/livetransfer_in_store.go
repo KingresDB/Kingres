@@ -34,6 +34,8 @@ type liveInProgress struct {
 	Columns   map[string][]string  `json:"columns"` // the columns of each table that the copy reads (a generated column is not carried)
 	Major     int                  `json:"major"`
 	C0        string               `json:"c0,omitempty"`
+	// NotValid are the foreign keys that stayed NOT VALID at the cutover because the administrator acknowledged their violation.
+	NotValid []string `json:"notValid,omitempty"`
 }
 
 // liveInRecord is an incoming transfer as the steps and the runtime read it.
@@ -336,4 +338,19 @@ func (r liveInRecords) PurgeEnded(ctx context.Context, days int) (int64, error) 
 		return err
 	})
 	return n, err
+}
+
+// SetNotValid records the foreign keys that the cutover left NOT VALID (an empty list clears the record).
+func (r liveInRecords) SetNotValid(ctx context.Context, id int64, names []string) error {
+	if names == nil {
+		names = []string{}
+	}
+	b, err := json.Marshal(names)
+	if err != nil {
+		return err
+	}
+	return r.records.Run(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE kingres_cp.live_transfer SET progress = coalesce(progress, '{}'::jsonb) || jsonb_build_object('notValid', $2::text::jsonb), updated_at = now() WHERE transfer_id = $1`, id, string(b))
+		return err
+	})
 }

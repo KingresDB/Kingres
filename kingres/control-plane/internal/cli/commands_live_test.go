@@ -264,6 +264,12 @@ func TestIncomingTransferCommands(t *testing.T) {
 			"--tables", `[{"schema":"public","name":"orders","kind":"distributed","distribution":{"column":"id","bucketCount":64}},{"schema":"public","name":"tmp","excluded":true}]`}, "POST", "/api/v1/live-transfers/incoming",
 			`{"databaseName":"app","connectionId":4,"tables":[{"schema":"public","name":"orders","kind":"distributed","distribution":{"column":"id","bucketCount":64}},{"schema":"public","name":"tmp","excluded":true}],"sourcePublication":"mypub","preflightDigest":"d1"}`},
 		{"report", []string{"live-transfer", "report", "9"}, "GET", "/api/v1/live-transfers/9/report", ""},
+		{"pause", []string{"live-transfer", "pause", "9"}, "POST", "/api/v1/live-transfers/9/pause", ""},
+		{"resume", []string{"live-transfer", "resume", "9"}, "POST", "/api/v1/live-transfers/9/resume", ""},
+		{"cutover acknowledging a key", []string{"live-transfer", "cutover", "9", "--confirm", "the writers of the source are stopped", "--acknowledge", "not_valid_constraints:fk1,not_valid_constraints:fk2", "--acknowledge-ledger-restart"}, "POST", "/api/v1/live-transfers/9/cutover",
+			`{"confirm":"the writers of the source are stopped","acknowledge":["not_valid_constraints:fk1","not_valid_constraints:fk2"],"acknowledgeLedgerRestart":true}`},
+		{"ledger table in the choice", []string{"live-transfer", "preview-incoming", "app", "--connection", "4", "--tables", `[{"schema":"public","name":"log","ledger":"append_only"}]`}, "POST", "/api/v1/live-transfers/incoming/preview",
+			`{"databaseName":"app","connectionId":4,"tables":[{"schema":"public","name":"log","ledger":"append_only"}]}`},
 		{"cutover", []string{"live-transfer", "cutover", "9", "--confirm", "the writers of the source are stopped", "--verification", "checksums"}, "POST", "/api/v1/live-transfers/9/cutover",
 			`{"confirm":"the writers of the source are stopped","verification":"checksums"}`},
 	}

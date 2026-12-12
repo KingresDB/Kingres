@@ -18232,6 +18232,11 @@ export interface components {
             kind?: "local" | "reference" | "distributed";
             distribution?: components["schemas"]["LiveTransferIncomingDistribution"];
             excluded?: boolean;
+            /**
+             * @description Makes the table a ledger table at the finish; its history starts there. The start then needs the acknowledgement `ledger_restart` and the cutover `acknowledgeLedgerRestart`.
+             * @enum {string}
+             */
+            ledger?: "append_only" | "updatable";
         };
         /**
          * @description Added in 0.54.0. The body of previewIncomingTransfer and startIncomingTransfer. `tables` empty means every table of the source's selected schemas; otherwise a table that is not listed is
@@ -18342,8 +18347,13 @@ export interface components {
              * @enum {string}
              */
             verification?: "counts" | "checksums";
-            /** @default false */
+            /**
+             * @description Required when a table of the transfer was marked as a ledger table: the history of that table starts at the finish.
+             * @default false
+             */
             acknowledgeLedgerRestart?: boolean;
+            /** @description Each `not_valid_constraints:<name>` lets the foreign key of that name stay NOT VALID when the copied rows violate it (the cutover stops and names the constraint otherwise). */
+            acknowledge?: string[];
         };
         /** @description The settings of the check for a newer release (added in 0.39.0, phase 19). */
         UpgradeSettings: {

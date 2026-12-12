@@ -190,6 +190,10 @@ func ApplyChoices(f SourceFacts, prop []livetransfer.InTableReport, choices []li
 			problems = append(problems, "kind_unknown: "+q)
 			continue
 		}
+		if c.Ledger != "" && c.Ledger != livetransfer.LedgerAppendOnly && c.Ledger != livetransfer.LedgerUpdatable {
+			problems = append(problems, "ledger_mode_unknown: "+q)
+			continue
+		}
 		reports[i].Kind = c.Kind
 		cc := c
 		reports[i].Proposal = &cc

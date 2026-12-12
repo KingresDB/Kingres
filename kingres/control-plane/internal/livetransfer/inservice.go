@@ -24,6 +24,9 @@ type InService interface {
 	// Cutover asks for the cutover: the confirmation is checked (ErrNotConfirmed), the transfer must be streaming (ErrNotStreaming), and the task
 	// transfer.in.cutover is submitted.
 	Cutover(ctx context.Context, id int64, req InCutoverRequest) (Summary, error)
+	// Pause stops the stream (or the copy) of a copying or streaming transfer at the next pass of the keeper; the slot stays and its WAL cap still runs. Resume goes back.
+	Pause(ctx context.Context, id int64) (Summary, error)
+	Resume(ctx context.Context, id int64) (Summary, error)
 }
 
 // ConfirmWritersStopped is the text that the cutover of an incoming transfer must carry (rule R7); the console shows it and the person types it.
@@ -56,7 +59,15 @@ type InTableChoice struct {
 	Kind         string          `json:"kind,omitempty"`
 	Distribution *InDistribution `json:"distribution,omitempty"`
 	Excluded     bool            `json:"excluded,omitempty"`
+	// Ledger makes the table a ledger table at the finish: append_only or updatable. Its history starts there (ADR 0028); the request must acknowledge it.
+	Ledger string `json:"ledger,omitempty"`
 }
+
+// The modes of a ledger table that a transfer may enable at its finish.
+const (
+	LedgerAppendOnly = "append_only"
+	LedgerUpdatable  = "updatable"
+)
 
 // InStartRequest is the body of the preview and of the start of an incoming transfer after the handler has checked its shape.
 type InStartRequest struct {
@@ -123,4 +134,6 @@ type InCutoverRequest struct {
 	Verification string // counts (default) or checksums
 	// AcknowledgeLedgerRestart is given when the request enabled ledger tables: their history starts at the finish (phase 14c).
 	AcknowledgeLedgerRestart bool
+	// Acknowledge lists not_valid_constraints:<name> for each foreign key that may stay NOT VALID because the copied rows violate it (design section 13).
+	Acknowledge []string
 }

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
@@ -22,6 +23,8 @@ func (s *Server) liveInHandlers() map[string]handlerFunc {
 		"startIncomingTransfer":     s.startIncomingTransfer,
 		"getIncomingTransferReport": s.getIncomingTransferReport,
 		"cutoverIncomingTransfer":   s.cutoverIncomingTransfer,
+		"pauseLiveTransfer":         s.pauseLiveTransfer,
+		"resumeLiveTransfer":        s.resumeLiveTransfer,
 	}
 }
 
@@ -61,7 +64,12 @@ func inRequestOf(req api.LiveTransferIncomingStart) (livetransfer.InStartRequest
 		default:
 			errs = append(errs, problem.FieldError{Field: "/tables/" + itoa(i) + "/kind", Message: "must be local, reference or distributed", Code: "invalid_value"})
 		}
-		c := livetransfer.InTableChoice{Schema: t.Schema, Name: t.Name, Kind: t.Kind, Excluded: t.Excluded}
+		switch t.Ledger {
+		case "", livetransfer.LedgerAppendOnly, livetransfer.LedgerUpdatable:
+		default:
+			errs = append(errs, problem.FieldError{Field: "/tables/" + itoa(i) + "/ledger", Message: "must be append_only or updatable", Code: "invalid_value"})
+		}
+		c := livetransfer.InTableChoice{Schema: t.Schema, Name: t.Name, Kind: t.Kind, Excluded: t.Excluded, Ledger: t.Ledger}
 		if t.Distribution != nil {
 			if t.Distribution.BucketCount < 0 || t.Distribution.BucketCount > 4096 {
 				errs = append(errs, problem.FieldError{Field: "/tables/" + itoa(i) + "/distribution/bucketCount", Message: "must be 1 to 4096", Code: "out_of_range"})
@@ -82,7 +90,7 @@ func choiceOf(c *livetransfer.InTableChoice) *api.LiveTransferIncomingChoice {
 	if c == nil {
 		return nil
 	}
-	o := &api.LiveTransferIncomingChoice{Schema: c.Schema, Name: c.Name, Kind: c.Kind, Excluded: c.Excluded}
+	o := &api.LiveTransferIncomingChoice{Schema: c.Schema, Name: c.Name, Kind: c.Kind, Excluded: c.Excluded, Ledger: c.Ledger}
 	if c.Distribution != nil {
 		o.Distribution = &api.LiveTransferIncomingDistribution{Column: c.Distribution.Column, ColocateWith: c.Distribution.ColocateWith, BucketCount: c.Distribution.BucketCount}
 	}
@@ -195,11 +203,48 @@ func (s *Server) cutoverIncomingTransfer(c *call, w http.ResponseWriter, r *http
 	default:
 		return problem.Validation("The cutover is not valid.", problem.FieldError{Field: "/verification", Message: "must be counts or checksums; there is no way to skip the check", Code: "invalid_value"})
 	}
+	for i, a := range body.Acknowledge {
+		if name, ok := strings.CutPrefix(a, "not_valid_constraints:"); !ok || name == "" {
+			return problem.Validation("The cutover is not valid.", problem.FieldError{Field: "/acknowledge/" + itoa(i), Message: "must be not_valid_constraints:<name>", Code: "invalid_value"})
+		}
+	}
 	if s.deps.LiveIn == nil {
 		return problem.New(problem.NotFound, "There is no such transfer.")
 	}
 	c.addDetails(map[string]any{"transferId": id, "verification": body.Verification, "acknowledgeLedgerRestart": body.AcknowledgeLedgerRestart})
-	t, err := s.deps.LiveIn.Cutover(r.Context(), id, livetransfer.InCutoverRequest{Confirm: body.Confirm, Verification: body.Verification, AcknowledgeLedgerRestart: body.AcknowledgeLedgerRestart})
+	t, err := s.deps.LiveIn.Cutover(r.Context(), id, livetransfer.InCutoverRequest{Confirm: body.Confirm, Verification: body.Verification, AcknowledgeLedgerRestart: body.AcknowledgeLedgerRestart, Acknowledge: body.Acknowledge})
+	if err != nil {
+		return liveInErr(err)
+	}
+	s.writeJSON(w, r, http.StatusOK, transferOf(t))
+	return nil
+}
+
+// pauseLiveTransfer and resumeLiveTransfer stop and start again the copy or the stream of an incoming transfer.
+func (s *Server) pauseLiveTransfer(c *call, w http.ResponseWriter, r *http.Request) error {
+	return s.pauseOrResume(c, w, r, true)
+}
+
+func (s *Server) resumeLiveTransfer(c *call, w http.ResponseWriter, r *http.Request) error {
+	return s.pauseOrResume(c, w, r, false)
+}
+
+func (s *Server) pauseOrResume(c *call, w http.ResponseWriter, r *http.Request, pause bool) error {
+	id, err := transferID(r)
+	if err != nil {
+		return err
+	}
+	svc, err := s.liveIn()
+	if err != nil {
+		return err
+	}
+	c.addDetails(map[string]any{"transferId": id})
+	var t livetransfer.Summary
+	if pause {
+		t, err = svc.Pause(r.Context(), id)
+	} else {
+		t, err = svc.Resume(r.Context(), id)
+	}
 	if err != nil {
 		return liveInErr(err)
 	}

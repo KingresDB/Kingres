@@ -134,7 +134,7 @@ var fkRe = regexp.MustCompile(`(?is)^\s*ALTER\s+TABLE\s+(?:ONLY\s+)?(\S+)\s+ADD\
 
 // CutKeys implements InSteps: every foreign key is made NOT VALID (the rows were copied at different instants and the applier ran as origin), then validated one at a
 // time, as the requesting role through the router. A violation names the constraint and stops the cutover; the stream is restarted when the cutover is asked again.
-func (s liveInSteps) CutKeys(ctx context.Context, id int64) error {
+func (s liveInSteps) CutKeys(ctx context.Context, id int64, in livetransfer.TaskInput) error {
 	r, priv, err := s.load(ctx, id)
 	if err != nil {
 		return err
@@ -167,18 +167,49 @@ func (s liveInSteps) CutKeys(ctx context.Context, id int64) error {
 	if _, err := s.o.IncomingRunStatements(ctx, conn, "foreign keys", strings.Join(all, ";\n")+";\n", nil, true); err != nil {
 		return err
 	}
+	var left []string
 	for _, f := range fks {
 		if _, err := conn.Exec(ctx, "ALTER TABLE "+f.table+" VALIDATE CONSTRAINT "+f.name); err != nil {
 			code := "foreign_key_not_valid"
 			var pe interface{ SQLState() string }
-			if errors.As(err, &pe) && pe.SQLState() == "23503" {
+			isViolation := errors.As(err, &pe) && pe.SQLState() == "23503"
+			if isViolation {
 				code = "foreign_key_violation"
 			}
+			// The administrator may accept the violation of one named key (design section 13): the key stays NOT VALID, new rows are still checked against it.
+			if isViolation && acknowledgedNotValid(in.Acknowledge, f.name) {
+				left = append(left, unquoteIdent(f.name))
+				continue
+			}
 			_ = s.rec.SetDetail(context.WithoutCancel(ctx), id, code+": "+f.name)
-			return problem.New(problem.Conflict, fmt.Sprintf("The foreign key %s of %s cannot be validated (%s); fix the rows or abandon the transfer.", f.name, f.table, code))
+			msg := fmt.Sprintf("The foreign key %s of %s cannot be validated (%s); fix the rows, abandon the transfer", f.name, f.table, code)
+			if isViolation {
+				msg += " or ask for the cutover again with the acknowledgement " + notValidPrefix + unquoteIdent(f.name)
+			}
+			return problem.New(problem.Conflict, msg+".")
 		}
 	}
-	return nil
+	return s.rec.SetNotValid(ctx, id, left)
+}
+
+// notValidPrefix starts the acknowledgement of a foreign key that stays NOT VALID.
+const notValidPrefix = "not_valid_constraints:"
+
+func unquoteIdent(n string) string {
+	if len(n) >= 2 && n[0] == '"' && n[len(n)-1] == '"' {
+		return strings.ReplaceAll(n[1:len(n)-1], `""`, `"`)
+	}
+	return n
+}
+
+func acknowledgedNotValid(acks []string, name string) bool {
+	want := notValidPrefix + unquoteIdent(name)
+	for _, a := range acks {
+		if a == want {
+			return true
+		}
+	}
+	return false
 }
 
 var sessionFormats = []string{"SET DateStyle = 'ISO'", "SET IntervalStyle = 'postgres'", "SET extra_float_digits = 3", "SET bytea_output = 'hex'", "SET TimeZone = 'UTC'"}
@@ -421,6 +452,12 @@ func (s liveInSteps) FinSource(ctx context.Context, id int64) error {
 	if r.Options.SourcePublication != "" {
 		detail = "drop_publication: DROP PUBLICATION " + r.Options.SourcePublication
 	}
+	if len(r.Progress.NotValid) > 0 {
+		if detail != "" {
+			detail += "; "
+		}
+		detail += "not_valid_constraints: " + strings.Join(r.Progress.NotValid, ", ")
+	}
 	moved, err := s.rec.Move(ctx, id, livetransfer.StateFinishing, livetransfer.StateFinished, detail)
 	if err != nil {
 		return err
@@ -430,4 +467,24 @@ func (s liveInSteps) FinSource(ctx context.Context, id int64) error {
 		return nil
 	}
 	return nil
+}
+
+// FinLedger implements InSteps: the tables that the request marked become ledger tables in the private database, as the import does it (the rows are entered as the first
+// entries of a new chain), and the new chains are verified. It runs before the materialized views and the rename, so a failure leaves the private database as it was.
+func (s liveInSteps) FinLedger(ctx context.Context, id int64) error {
+	r, priv, err := s.load(ctx, id)
+	if err != nil {
+		return err
+	}
+	var items []ops.IncomingLedger
+	for _, t := range r.Options.Tables {
+		if t.State == "excluded" || t.Proposal == nil || t.Proposal.Ledger == "" {
+			continue
+		}
+		items = append(items, ops.IncomingLedger{Schema: t.Schema, Name: t.Name, Mode: t.Proposal.Ledger})
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	return s.o.IncomingEnableLedger(ctx, priv, r.Options.Role, items)
 }

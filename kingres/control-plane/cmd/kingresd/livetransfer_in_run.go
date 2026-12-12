@@ -72,6 +72,12 @@ type liveInRuntime struct {
 	active     map[int64]int
 	lastFinish map[int64]time.Time
 	passes     map[int64]int
+	idleRead   map[int64]time.Time
+	// keepRec and keepStp replace rec and steps in the housekeeping when set (tests).
+	keepRec keepRecords
+	keepStp keepSteps
+	// retainedOf replaces the read of the WAL that a slot holds on the source (tests).
+	retainedOf func(ctx context.Context, r liveInRecord) (int64, bool)
 }
 
 func (rt *liveInRuntime) statsOf(id int64) *liveInStats {
@@ -96,6 +102,10 @@ func (rt *liveInRuntime) Reconcile(ctx context.Context) error {
 	ids, err := rt.rec.InRunning(ctx)
 	if err != nil {
 		return err
+	}
+	// the cluster-wide switch liveTransfer.paused stops every receiver, applier and copier at the next pass; slots stay and the cap on their WAL still runs (capIdle)
+	if set, serr := rt.settings(ctx); serr == nil && set.Paused {
+		ids = nil
 	}
 	rt.submitFinishes(ctx)
 	rt.keep(ctx)

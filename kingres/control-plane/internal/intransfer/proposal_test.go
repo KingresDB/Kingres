@@ -149,3 +149,21 @@ func TestStructureAsTheStreamDescribesIt(t *testing.T) {
 		t.Errorf("%+v", st.Columns)
 	}
 }
+
+func TestApplyChoicesLedgerMode(t *testing.T) {
+	f := SourceFacts{Tables: []SourceTableFacts{tbl("public", "a", 10, "id"), tbl("public", "b", 10, "id")}}
+	prop := Propose(f, 0)
+	rep, sel, probs := ApplyChoices(f, prop, []livetransfer.InTableChoice{
+		{Schema: "public", Name: "a", Kind: KindLocal, Ledger: livetransfer.LedgerAppendOnly},
+		{Schema: "public", Name: "b", Kind: KindLocal, Ledger: "sealed"}})
+	if strings.Join(sel, ",") != "public.a" || len(probs) != 1 || !strings.Contains(probs[0], "ledger_mode_unknown: public.b") {
+		t.Fatalf("%v %v", sel, probs)
+	}
+	if rep[0].Proposal == nil || rep[0].Proposal.Ledger != livetransfer.LedgerAppendOnly {
+		t.Errorf("%+v", rep[0].Proposal)
+	}
+	in := BuildInInput(livetransfer.InInput{}, sel, BuildParams{Ledger: map[string]string{"public.a": livetransfer.LedgerAppendOnly}})
+	if in.Ledger["public.a"] != livetransfer.LedgerAppendOnly {
+		t.Errorf("%+v", in.Ledger)
+	}
+}
