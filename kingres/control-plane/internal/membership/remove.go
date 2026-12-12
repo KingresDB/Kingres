@@ -75,7 +75,7 @@ func (m *Manager) removeDefinition() task.Definition {
 		{Name: "End the publication of the ledger chains of the server", Run: m.stepRemoveLedger},
 		{Name: "Remove the standbys of the server", Run: m.stepRemoveStandbys},
 		{Name: "Unregister the server in every database", Run: m.stepRemoveUnregister},
-		{Name: "Remove the server from the managed rules of the others", Run: m.inAddTurn(m.stepRemoveTrust, true)},
+		{Name: "Remove the server from the managed rules of the others", Run: m.stepRemoveTrust},
 		// The certificate is revoked before the step that cannot be undone (CP2-14): a task
 		// that fails at the revocation (the CA key went away) then leaves a server that is
 		// still there but cut off, never a server that is gone with a valid certificate.
@@ -266,7 +266,16 @@ func (m *Manager) unregisterNodeOn(ctx context.Context, c *pgx.Conn, db, host st
 	return nil
 }
 
+// stepRemoveTrust takes every server of the cluster out of the trust list of the others except the one that goes. It rewrites the list of every server from the active servers, so it takes the
+// same turn as the steps of server.add (addgate.go) in every caller (server.remove and server.leave), and gives it back when it has run, whatever the result: a retry takes it again.
 func (m *Manager) stepRemoveTrust(ctx context.Context, env *task.Env) error {
+	if err := m.takeAddTurn(ctx, env.Task.ID); err != nil {
+		return err
+	}
+	defer m.releaseAddTurn(env.Task.ID)
+	if m.removeTrustNow != nil {
+		return m.removeTrustNow(ctx, env)
+	}
 	in, err := inputOf[removeInput](env.Task)
 	if err != nil {
 		return err

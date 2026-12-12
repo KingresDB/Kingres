@@ -240,3 +240,40 @@ func TestRemoveTrustStepWaitsForAnAddInProgress(t *testing.T) {
 	}
 	eventually(t, 2*time.Second, "the remove gives the turn back", func() bool { return m.gateHolder() == 0 })
 }
+
+// Every caller of the trust step of a removal gets the turn: server.remove and server.leave both run stepRemoveTrust as their step (review F2).
+func TestRemoveTrustStepTakesTheTurnForEveryCaller(t *testing.T) {
+	m := &Manager{}
+	m.addGate.get = newFakeTasks().get
+	ran := make(chan struct{})
+	m.removeTrustNow = func(context.Context, *task.Env) error {
+		if h := m.gateHolder(); h != 2 {
+			t.Errorf("the body ran while task %d held the turn", h)
+		}
+		close(ran)
+		return nil
+	}
+	ctx := context.Background()
+	if err := m.takeAddTurn(ctx, 1); err != nil { // an add is between Prepare and Record
+		t.Fatal(err)
+	}
+	go func() { _ = m.stepRemoveTrust(ctx, &task.Env{Task: task.Task{ID: 2, Kind: KindLeave}}) }()
+	never(t, 600*time.Millisecond, "the trust step of a leave ran while an add was in progress", func() bool {
+		select {
+		case <-ran:
+			return true
+		default:
+			return false
+		}
+	})
+	m.releaseAddTurn(1)
+	eventually(t, 3*time.Second, "the leave trust step runs after the add", func() bool {
+		select {
+		case <-ran:
+			return true
+		default:
+			return false
+		}
+	})
+	eventually(t, 2*time.Second, "the turn is given back", func() bool { return m.gateHolder() == 0 })
+}

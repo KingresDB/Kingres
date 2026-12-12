@@ -105,6 +105,8 @@ type Manager struct {
 
 	// addGate makes the server.add tasks that run at the same time take turns (addgate.go).
 	addGate addGate
+	// removeTrustNow is the seam of the tests for the body of stepRemoveTrust.
+	removeTrustNow func(ctx context.Context, env *task.Env) error
 }
 
 func (m *Manager) log() *slog.Logger {
