@@ -154,8 +154,15 @@ func (s liveInSource) read(ctx context.Context, req livetransfer.InStartRequest,
 			}
 			bp.RefusedSchema = append(bp.RefusedSchema, out.Structure.Refused...)
 			// the allow-list of the import for the functions that expressions call (the whole check, against pg_proc, is made when the structure is made)
-			all := strings.Join(out.Structure.Pre, ";\n") + ";\n" + strings.Join(out.Structure.Indexes, ";\n") + ";\n" + strings.Join(out.Structure.ForeignKeys, ";\n") + ";\n"
-			fns, ferr := ops.FunctionsOf(all)
+			var all strings.Builder
+			for _, part := range [][]string{out.Structure.Pre, out.Structure.Indexes, out.Structure.ForeignKeys} {
+				for _, s := range part {
+					if strings.TrimSpace(s) != "" {
+						all.WriteString(s + ";\n")
+					}
+				}
+			}
+			fns, ferr := ops.FunctionsOf(all.String())
 			if ferr != nil {
 				return out, ferr
 			}

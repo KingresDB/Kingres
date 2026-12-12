@@ -162,6 +162,9 @@ func (o *Ops) IncomingServiceConn(ctx context.Context, name string) (*pgx.Conn, 
 // A refusal of the grammar or of the server ends it; the error names the kind, the position and the code, never the text. It returns the number run. With idempotent an
 // object that exists already (42P07, 42710) is taken as made by an earlier run.
 func (o *Ops) IncomingRunStatements(ctx context.Context, conn *pgx.Conn, priv, name, sql string, skip map[string]bool, idempotent bool) (int, error) {
+	if strings.Trim(sql, "; \t\r\n") == "" {
+		return 0, nil // nothing to run (an empty list of statements joined)
+	}
 	if err := o.IncomingCheckFunctions(ctx, priv, sql); err != nil {
 		return 0, err
 	}

@@ -3,7 +3,10 @@
 
 package ops
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 // A CHECK, a default or a view of the source that calls a function of the import's deny list is found by the preflight (review C1).
 func TestFunctionsOfTheSourceAreFoundAndTheDeniedOnesRefused(t *testing.T) {
@@ -34,5 +37,13 @@ func TestOnlyAnImportOrATransferNameIsAcceptedByTheImportCalls(t *testing.T) {
 		if importOrTransferName(n) != want {
 			t.Errorf("%s: %v", n, !want)
 		}
+	}
+}
+
+func TestAnEmptyListOfStatementsRunsNothing(t *testing.T) {
+	var o *Ops
+	n, err := o.IncomingRunStatements(context.Background(), nil, "db", "indexes", ";\n", nil, true)
+	if err != nil || n != 0 {
+		t.Fatalf("n=%d err=%v", n, err)
 	}
 }
