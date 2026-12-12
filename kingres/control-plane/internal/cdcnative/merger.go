@@ -75,8 +75,15 @@ type Merger struct {
 	OnChunk func(table string, rows int, lastKey []string, last bool)
 	// OnLevel is called for a level marker that the stream delivered, with the position after it.
 	OnLevel func(Mark, cce.Position)
+	// Log, when set, receives the cursors after every chunk (see CursorLog); Resume is the state read from the progress row after a restart.
+	Log *CursorLog
+	// OnComplete is called when the last chunk of a table was made, with the position of its transaction: the table may become mirrored once the committed position passes it.
+	OnComplete func(table string, at cce.Position)
+	Resume     Cursors
 
-	queue   []string // tables still to copy; the first is the one in progress
+	queue   []string        // tables still to copy; the first is the one in progress
+	done    []string        // tables complete (kept for the cursor log)
+	dropped map[string]bool // tables whose snapshot was restarted while a chunk of them was in the window: that chunk is dropped
 	cursor  map[string][]string
 	want    uint64 // the id of the mark that is expected next (the Merger's own; marks of other ids, written before a restart, are ignored)
 	phase   string // "", MarkLow (a low mark was written), MarkHigh (a high mark was written)
@@ -100,8 +107,19 @@ type window struct {
 
 // Start gives the tables to copy, in order, and writes the first low mark. It is called once, before Next.
 func (m *Merger) Start(ctx context.Context, tables []string) error {
-	m.queue = append([]string(nil), tables...)
+	m.queue = nil
 	m.cursor = map[string][]string{}
+	m.dropped = map[string]bool{}
+	for _, t := range tables {
+		if m.Resume.IsDone(t) {
+			m.done = append(m.done, t)
+			continue
+		}
+		m.queue = append(m.queue, t)
+		if k := m.Resume.Keys[t]; len(k) > 0 {
+			m.cursor[t] = append([]string(nil), k...)
+		}
+	}
 	m.byID = map[int]*cce.Structure{}
 	m.sentOwn = map[string]int{}
 	m.nextID = uint64(time.Now().UnixNano())
@@ -263,6 +281,11 @@ func (m *Merger) signal(ctx context.Context, s *cce.Signal) error {
 func (m *Merger) close(ctx context.Context, pos cce.Position) error {
 	w := m.win
 	m.win = nil
+	if m.dropped[w.table] {
+		// the snapshot of the table was restarted (a truncate arrived) while this chunk was read: its rows are from before it
+		delete(m.dropped, w.table)
+		return m.writeLow(ctx)
+	}
 	st, err := m.Chunks.Structure(w.table)
 	if err != nil {
 		return err
@@ -312,8 +335,45 @@ func (m *Merger) close(ctx context.Context, pos cce.Position) error {
 	if w.chunk.Last {
 		m.queue = m.queue[1:]
 		delete(m.cursor, w.table)
+		m.done = append(m.done, w.table)
+		if m.OnComplete != nil {
+			m.OnComplete(w.table, pos)
+		}
+	}
+	if m.Log != nil {
+		m.Log.Record(pos.Order, m.snapshotCursors())
 	}
 	return m.writeLow(ctx)
+}
+
+func (m *Merger) snapshotCursors() Cursors {
+	c := Cursors{Keys: map[string][]string{}, Done: append([]string(nil), m.done...)}
+	for t, k := range m.cursor {
+		c.Keys[t] = append([]string(nil), k...)
+	}
+	return c
+}
+
+// Restart starts the snapshot of a table again from its first key (a truncate of the source arrived for a table that is being copied, design E4). The chunk that is in the
+// window for it, if any, is dropped; a table that was complete is copied again after the others.
+func (m *Merger) Restart(table string) {
+	delete(m.cursor, table)
+	for i, d := range m.done {
+		if d == table {
+			m.done = append(m.done[:i], m.done[i+1:]...)
+			break
+		}
+	}
+	in := false
+	for _, q := range m.queue {
+		in = in || q == table
+	}
+	if !in {
+		m.queue = append(m.queue, table)
+	}
+	if m.win != nil && m.win.table == table {
+		m.dropped[table] = true
+	}
 }
 
 func keyParts(st *cce.Structure, r cce.Row) []string {

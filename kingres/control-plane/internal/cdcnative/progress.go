@@ -33,6 +33,8 @@ var ProgressDDL = []string{
 type MirrorStore struct {
 	MirrorID     int64
 	RestoreEpoch int64
+	// Log, when set, gives the snapshot cursors that go into the row with the group that commits up to a position (design section 7, the resume of a snapshot).
+	Log *CursorLog
 }
 
 // positionJSON is the text of a position in the row: complete (a delta for a large position is not made: the positions of PostgreSQL are small).
@@ -98,6 +100,12 @@ func (s MirrorStore) Read(r applier.RowScanner) (applier.Progress, error) {
 // FenceLast implements applier.ProgressStore. The guard is inside the statement: the new order is NULL (a not-null violation, 23502, which aborts the cluster
 // transaction on the server before the COMMIT that is queued behind it) unless the row still holds the order, the sequence, the epoch and the applier's own term.
 func (s MirrorStore) FenceLast(prev, next applier.Progress) (string, []any) {
+	if s.Log != nil {
+		if c, ok := s.Log.At(next.Position.Order); ok {
+			return `UPDATE kingres_mirror.progress SET "order" = CASE WHEN "order" = $3::bytea AND term = $4::bigint AND commit_seq = $5::bigint AND restore_epoch = $6::bigint THEN $1::bytea END, position = $2::jsonb, commit_seq = commit_seq + 1, snapshot_cursors = $8::jsonb, updated_at = now() WHERE mirror_id = $7::bigint`,
+				[]any{next.Position.Order, EncodePosition(next.Position), prev.Position.Order, next.Term, prev.Seq, s.RestoreEpoch, s.MirrorID, string(c.JSON())}
+		}
+	}
 	return `UPDATE kingres_mirror.progress SET "order" = CASE WHEN "order" = $3::bytea AND term = $4::bigint AND commit_seq = $5::bigint AND restore_epoch = $6::bigint THEN $1::bytea END, position = $2::jsonb, commit_seq = commit_seq + 1, updated_at = now() WHERE mirror_id = $7::bigint`,
 		[]any{next.Position.Order, EncodePosition(next.Position), prev.Position.Order, next.Term, prev.Seq, s.RestoreEpoch, s.MirrorID}
 }
