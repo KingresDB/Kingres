@@ -62,6 +62,7 @@ public final class Runner {
     private volatile String levelNonce;
     private volatile String levelTarget;
     private String processedGtids = "";
+    private String signalKey; // schema.table of the signal table, whose events are never sent on
 
     private static final class Open {
         String id;
@@ -193,6 +194,10 @@ public final class Runner {
         MemoryOffsetStore.seed = token == null || token.isNull() ? null : Frames.JSON.writeValueAsString(token);
         JsonNode spec = start.get("properties");
         password = spec.path("password").asText("");
+        if (spec.has("signalTable")) {
+            String[] sp = spec.get("signalTable").asText().split("\\.");
+            signalKey = sp.length >= 2 ? sp[sp.length - 2] + "." + sp[sp.length - 1] : spec.get("signalTable").asText();
+        }
         String stateDir = System.getProperty("kingres.cdc.state", System.getenv().getOrDefault("STATE_DIRECTORY", "."));
         Properties p = Props.build(kind, mirror, spec, stateDir);
         prefix = p.getProperty("topic.prefix");
@@ -323,7 +328,8 @@ public final class Runner {
             case "oracle":
                 return String.valueOf(off.get("scn"));
             default:
-                return String.valueOf(off.get("change_lsn") != null ? off.get("change_lsn") : off.get("commit_lsn"));
+                Object c = off.get("commit_lsn");
+                return c == null || "NULL".equals(String.valueOf(c)) ? null : String.valueOf(c);
         }
     }
 
@@ -356,6 +362,12 @@ public final class Runner {
         String table = src.getString("table");
         Schema rowSchema = (v.schema().field("after") != null ? v.schema().field("after") : v.schema().field("before")).schema();
         String key = schema + "." + table;
+        if (key.equals(signalKey)) { // an event of the signal table is the connector's own bookkeeping: counted for the END check, never sent
+            if (open != null) {
+                open.received++;
+            }
+            return;
+        }
         ObjectNode ev = Frames.JSON.createObjectNode();
         ev.put("op", op);
         int sid = "t".equals(op) ? (structIds.containsKey(key) ? structIds.get(key)[0] : 0) : structure(key, schema, table, rowSchema, r.keySchema());
@@ -379,7 +391,7 @@ public final class Runner {
             ObjectNode sn = ev.putObject("snapshot");
             sn.put("last", "last".equals(s) || "last_in_data_collection".equals(s));
             sn.put("table", key);
-            if (open == null) {
+            {
                 snapEvents.add(ev);
                 snapOffset = position(r, null, true);
                 snapBytes += bytes;
@@ -484,6 +496,15 @@ public final class Runner {
     private synchronized void checkLevel() {
         String nonce = levelNonce;
         if (nonce == null || open != null || !snapEvents.isEmpty()) {
+            return;
+        }
+        if (levelTarget == null || levelTarget.isBlank()) {
+            levelNonce = null;
+            try {
+                error("level_target_empty", "the level target is empty");
+            } catch (IOException ignored) {
+                // gone
+            }
             return;
         }
         if (!GtidSets.covers(kind, processedGtids, levelTarget)) {

@@ -27,7 +27,7 @@ final class GtidSets {
             case "oracle":
                 return processed != null && !processed.isBlank() && Long.parseLong(processed.trim()) >= Long.parseLong(target.trim());
             default: // sqlserver, db2: a log sequence number as fixed width hex groups, comparable as text
-                return processed != null && !processed.equals("null") && processed.toLowerCase(java.util.Locale.ROOT).compareTo(target.trim().toLowerCase(java.util.Locale.ROOT)) >= 0;
+                return processed != null && !processed.equalsIgnoreCase("null") && processed.toLowerCase(java.util.Locale.ROOT).compareTo(target.trim().toLowerCase(java.util.Locale.ROOT)) >= 0;
         }
     }
 

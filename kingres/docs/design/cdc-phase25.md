@@ -1477,6 +1477,22 @@ Files: `packaging/cdc/` (`kingres-cdc.socket`, `kingres-cdc@.service`, `kingres-
 | Lock file and checker | `build-runner.sh` builds the runner in the JDK 21 container image, and `tools/lock.py check` fails the build for a jar that is not in the lock, a jar whose SHA-256 differs, or a licence outside the allow-list (Apache, MIT, BSD, public domain; the exceptions MariaDB Connector/J, `jakarta.transaction-api`, `jsr305` are named in the tool with the reason). `--update-lock` rewrites the lock and the SPDX list (a reviewed change). `maven:3-eclipse-temurin-21` is used by tag: **pinning the image by digest and the Maven version in `versions.env` is still to do** |
 | Not done in this step | The optional-package split of `packages.manifest` (the cdc package is built from its own inputs and does not come out of the staged PostgreSQL tree, so nothing in `split-packages.sh` is needed: **recorded as the way the split is done for this package**); the helper's installation of the set (phase 19's Go code); the RPMs; the stub runner (the real runner is used instead: it speaks the protocol and is faster to keep right); `POST /host/cdc` (Go side) |
 
+### Step 5 results for SQL Server (agent p25run, 2026-12-12)
+
+Tested against SQL Server 2022 (container image `mcr.microsoft.com/mssql/server:2022-latest`, 3 GB cap) with the bundled runtime and Debezium 3.7.1.Final. SQL Server 2025 is outside the tested list of the pinned Debezium line and was not tried.
+
+| Trial | Result |
+|---|---|
+| Setup | SQL Server Agent running, `sp_cdc_enable_db`, `sp_cdc_enable_table` per table, a role for the capture user, `SELECT` on `dbo` and `cdc` and `VIEW DATABASE STATE` for the reading user. The product creates nothing on the source. |
+| Snapshot, stream, resume (R3) | Pass. The transaction id is the commit LSN; `position.order` is `commit_lsn`. DATETIME2(7) keeps seven digits. |
+| Latency | About 1.2 s with the capture job `pollinginterval` set to 1 s (the default is 5 s, so the default adds up to 5 s). |
+| Level answer (R7, X15) | The comparator works (LSN text compare on `commit_lsn`). `fn_cdc_get_max_lsn()` lags the log head, so a correct source head must come from the log (`sys.dm_db_log_stats`) and then wait for capture to pass it. The runner answers `level_target_empty` for an empty target instead of passing. |
+| Read-only incremental snapshot (X9) | Works with a signal table created by the DBA (`signalTable` setting, in-process signal). Chunk rows are sent as snapshot events; the connector's only source writes are inserts into the signal table. |
+| Heartbeat | `change_lsn` is the text `NULL` on a heartbeat; the runner ignores it and uses `commit_lsn`. |
+| Fixed in the runner | Chunk rows read inside a watermark transaction were counted against the END event count (false `txn_incomplete`); signal-table events are counted but never sent on; chunk rows go to the snapshot batch. |
+
+Not done for SQL Server: the golden corpus (`testdata/golden/sqlserver-2022`), the cleanup-job interaction with a long stop, and the long-open-transaction resume case.
+
 ### Relies on other phases (for the integrator)
 
 | On | What |
