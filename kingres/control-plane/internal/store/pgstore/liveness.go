@@ -4,6 +4,7 @@
 package pgstore
 
 import (
+	"context"
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ha"
@@ -40,4 +41,16 @@ func (s *Store) lastHeartbeat(id string) *time.Time {
 	}
 	t = t.UTC()
 	return &t
+}
+
+// deadServers names the servers that are dead by the same rule as the server list (statusOf and withLiveness): the catalog calls them inactive, or the
+// heartbeats have been missing for the failure timeout.
+func (s *Store) deadServers(_ context.Context, cat *catalog) map[string]bool {
+	dead := map[string]bool{}
+	for _, sv := range cat.servers {
+		if s.withLiveness(sv.ID, statusOf(sv, 0, false)) == "dead" {
+			dead[sv.ID] = true
+		}
+	}
+	return dead
 }

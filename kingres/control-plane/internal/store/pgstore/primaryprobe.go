@@ -170,7 +170,14 @@ func (s *Store) runProbe(ctx context.Context, st *probeState, f chan struct{}, h
 // does not say that the instance is up (a server whose container was killed and restarted answers heartbeats while its instance does not start, and until a
 // failover moves the role the catalog is unchanged), so the health of the cluster looks at the instances too (issue 65).
 func (s *Store) unreachablePrimaries(ctx context.Context, cat *catalog) map[int32]bool {
-	down := map[int32]bool{}
+	down, _ := s.probePrimaries(ctx, cat)
+	return down
+}
+
+// probePrimaries is unreachablePrimaries that also names the groups whose primary could not be asked (the caller gave up before an answer): their state is
+// unknown, which is not the same as up.
+func (s *Store) probePrimaries(ctx context.Context, cat *catalog) (down, unknown map[int32]bool) {
+	down, unknown = map[int32]bool{}, map[int32]bool{}
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	for g := range cat.groups {
@@ -182,15 +189,18 @@ func (s *Store) unreachablePrimaries(ctx context.Context, cat *catalog) map[int3
 		go func() {
 			defer wg.Done()
 			d, known := s.primaryDown(ctx, pr.Host+":"+strconv.Itoa(pr.Port), pr.Host, pr.Port)
-			if known && d && ctx.Err() == nil {
-				mu.Lock()
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case !known || ctx.Err() != nil:
+				unknown[g] = true
+			case d:
 				down[g] = true
-				mu.Unlock()
 			}
 		}()
 	}
 	wg.Wait()
-	return down
+	return down, unknown
 }
 
 // clusterHealth is the overall health of a summary whose servers and buckets are counted. unreachable is the number of groups whose active primary does not
@@ -199,7 +209,7 @@ func clusterHealth(sum store.ClusterSummary, unreachable int) string {
 	switch {
 	case sum.Buckets.Unavailable > 0 || !sum.MapGroupAvailable:
 		return "critical"
-	case unreachable > 0 || sum.Buckets.UnderReplicated > 0 || sum.Servers.Dead > 0 || sum.Servers.Suspect > 0 || sum.Servers.Draining > 0 || sum.Servers.PendingRebalance > 0:
+	case unreachable > 0 || sum.Buckets.UnderReplicated > 0 || sum.Buckets.Unknown > 0 || sum.UnderReplicatedGroups > 0 || sum.Servers.Dead > 0 || sum.Servers.Suspect > 0 || sum.Servers.Draining > 0 || sum.Servers.PendingRebalance > 0:
 		return "degraded"
 	}
 	return "healthy"

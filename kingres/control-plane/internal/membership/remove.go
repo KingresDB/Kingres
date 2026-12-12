@@ -266,7 +266,18 @@ func (m *Manager) unregisterNodeOn(ctx context.Context, c *pgx.Conn, db, host st
 	return nil
 }
 
+// stepRemoveTrust takes every server of the cluster out of the trust list of the others except the one that goes. It rewrites the list of every server from the active servers, so it takes the
+// same turn as the steps of server.add (addgate.go) in every caller (server.remove and server.leave), and gives it back when it has run, whatever the result: a retry takes it again.
 func (m *Manager) stepRemoveTrust(ctx context.Context, env *task.Env) error {
+	if err := m.waitAddTurn(ctx, env.Task.ID, func(by task.Task) {
+		_ = env.SetDetail(ctx, fmt.Sprintf("Waiting for %s of %s", by.Kind, by.SubjectID))
+	}); err != nil {
+		return err
+	}
+	defer m.releaseAddTurn(env.Task.ID)
+	if m.removeTrustNow != nil {
+		return m.removeTrustNow(ctx, env)
+	}
 	in, err := inputOf[removeInput](env.Task)
 	if err != nil {
 		return err

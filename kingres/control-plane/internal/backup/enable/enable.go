@@ -171,3 +171,34 @@ func Disable(ctx context.Context, m Instances, dataDir string, insts []Instance)
 func RemoveBlock(ctx context.Context, m Instances, id int) error {
 	return m.UpdateManaged(ctx, id, func(s *instance.ManagedSettings) error { s.Backup = nil; return nil })
 }
+
+// ApplyArchiveTimeout sets archive_timeout on the instances that have a block of the archive: a change of archive.timeoutSeconds reaches the managed file and the running
+// instance (archive_timeout is read at a reload, so nothing is restarted; issue 72). An instance whose block is off or missing is left alone, and one whose block holds the value
+// already is not reloaded. It returns the ids of the instances that changed.
+func ApplyArchiveTimeout(ctx context.Context, m Instances, ids []int, seconds int) ([]int, error) {
+	var changed []int
+	for _, id := range ids {
+		did := false
+		err := m.UpdateManaged(ctx, id, func(s *instance.ManagedSettings) error {
+			if s.Backup == nil || s.Backup.Off || s.Backup.TimeoutSeconds == seconds {
+				return nil
+			}
+			b := *s.Backup
+			b.TimeoutSeconds = seconds
+			s.Backup = &b
+			did = true
+			return nil
+		})
+		if err != nil {
+			return changed, fmt.Errorf("instance %d: the managed settings: %w", id, err)
+		}
+		if !did {
+			continue
+		}
+		changed = append(changed, id)
+		if _, err := reload(ctx, m, id); err != nil {
+			return changed, fmt.Errorf("instance %d: reload: %w", id, err)
+		}
+	}
+	return changed, nil
+}

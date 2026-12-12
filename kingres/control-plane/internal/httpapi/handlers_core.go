@@ -349,6 +349,10 @@ func (s *Server) login(c *call, w http.ResponseWriter, r *http.Request) error {
 
 	roles, err := s.deps.Authenticator.Authenticate(r.Context(), req.Username, req.Password)
 	switch {
+	case errors.Is(err, auth.ErrNoClusterRole):
+		ev.Outcome = audit.OutcomeDenied
+		ev.Details["reason"] = "no_cluster_role"
+		return problem.New(problem.NoClusterRole, noClusterRoleText)
 	case errors.Is(err, auth.ErrInvalidCredentials):
 		ev.Details["reason"] = "invalid_credentials"
 		return problem.New(problem.InvalidCredentials, "The user name or password is wrong.").
@@ -360,7 +364,7 @@ func (s *Server) login(c *call, w http.ResponseWriter, r *http.Request) error {
 	case len(roles) == 0:
 		ev.Outcome = audit.OutcomeDenied
 		ev.Details["reason"] = "no_cluster_role"
-		return problem.New(problem.Forbidden, "The role is not a member of any KingresDB cluster role.")
+		return problem.New(problem.NoClusterRole, noClusterRoleText)
 	}
 
 	proof := s.proofKey(r.Context(), req.Username, req.Password)
@@ -415,3 +419,6 @@ func (s *Server) getSession(c *call, w http.ResponseWriter, r *http.Request) err
 	s.writeJSON(w, r, http.StatusOK, out)
 	return nil
 }
+
+// noClusterRoleText is the sentence of 403 no_cluster_role: the password was right, so saying why the sign-in fails reveals nothing to anybody who does not know it.
+const noClusterRoleText = "The password is correct, but this PostgreSQL role is not a member of any KingresDB cluster role (kingres_admin, kingres_ops, kingres_readonly or kingres_stats), so it cannot sign in to the console or the API. Ask a cluster administrator to grant it one."

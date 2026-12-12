@@ -65,7 +65,7 @@ export async function fetchAllPages<T>(
       page = -1
       continue
     }
-    items.push(...result.items)
+    items.push(...(result.items ?? []))
     cursor = result.nextCursor ?? undefined
     if (!cursor) return { items, moreNotShown: false, ...(restarted ? { restarted } : {}) }
   }
@@ -81,8 +81,24 @@ export const POLL = { fast: 3_000, normal: 10_000, slow: 30_000 } as const
  */
 export const every =
   (ms: number) =>
-  (query: { state: { error: unknown } }): number | false =>
-    isUnsupported(query.state.error) ? false : ms
+  (query: {
+    state: { error: unknown; status?: string; errorUpdateCount?: number }
+  }): number | false =>
+    isUnsupported(query.state.error) || isServerUnreachable(query.state.error)
+      ? false
+      : query.state.status === 'error'
+        ? backedOff(ms, query.state.errorUpdateCount ?? 1)
+        : ms
+
+/** A read of a dead server answers 409 server_unreachable after a few seconds; asking again does not change the answer, so polling stops (the person reloads when the server is back). */
+function isServerUnreachable(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 409 && error.code === 'server_unreachable'
+}
+
+/** The interval after a failed read: twice as long for each failure, at most one minute (a dead server is not asked every few seconds). */
+export function backedOff(ms: number, failures: number): number {
+  return Math.max(ms, Math.min(60_000, ms * 2 ** Math.min(Math.max(failures, 0), 6)))
+}
 
 export const keys = {
   nodeState: ['nodeState'] as const,
@@ -824,12 +840,15 @@ export const useLedgerNotary = (enabled: MaybeRefOrGetter<boolean> = true) =>
   })
 
 /** 0.51.0: the epoch of the aggregate log of a database (frozen or not). */
-export const useLedgerAggregateEpoch = (name: MaybeRefOrGetter<string>) =>
+export const useLedgerAggregateEpoch = (
+  name: MaybeRefOrGetter<string>,
+  enabled: MaybeRefOrGetter<boolean> = true,
+) =>
   useQuery({
     queryKey: computed(() => keys.ledgerEpoch(toValue(name))),
     queryFn: () => endpoints.getLedgerAggregateEpoch(toValue(name)),
     refetchInterval: every(POLL.normal),
-    enabled: computed(() => toValue(name) !== ''),
+    enabled: computed(() => toValue(name) !== '' && toValue(enabled)),
   })
 
 /** 0.11.0: the client keys of a database (a server may answer 422 `unsupported_operation`: extension older than 0.3, or not built). */
@@ -897,7 +916,8 @@ export function usePagedQuery<T>(
     refetchInterval: refetchInterval === undefined ? undefined : every(refetchInterval),
     enabled: computed(() => toValue(enabled)),
   })
-  const items = computed(() => query.data.value?.pages.flatMap((p) => p.items) ?? [])
+  // A server may send `items: null` for an empty list (Go nil slice, 0.4.0 check reports): flatMap would make one null item of it (C04).
+  const items = computed(() => query.data.value?.pages.flatMap((p) => p.items ?? []) ?? [])
   const completeness = computed(() => mergeCompleteness(query.data.value?.pages ?? []))
 
   /** True after a refused cursor sent the list back to its first page. */

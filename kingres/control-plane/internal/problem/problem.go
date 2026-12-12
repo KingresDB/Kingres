@@ -280,6 +280,8 @@ const (
 	UpgradeUploadOrder       Code = "upgrade_upload_order"
 	// Contract 0.46.0 (issue 59, adoption of a database).
 	AdoptionRefused Code = "adoption_refused"
+	// Contract 0.54.0 (release 0.4.1): the password is right and the role has no cluster role.
+	NoClusterRole Code = "no_cluster_role"
 )
 
 // FieldError is one entry of the "errors" extension (schema ValidationIssue).
@@ -557,6 +559,7 @@ var specs = map[Code]struct {
 	UseCancelUpgrade:                  {422, "An upgrade is ended with cancelUpgrade", "use-cancel-upgrade"},
 	UpgradeUploadOrder:                {409, "The sums and the note come first", "upgrade-upload-order"},
 	AdoptionRefused:                   {409, "The database cannot be adopted", "adoption-refused"},
+	NoClusterRole:                     {403, "No cluster role", "no-cluster-role"},
 
 	// live transfer (contract 0.52.0)
 	LiveTransferDisabled:      {403, "Live transfer is disabled", "live-transfer-disabled"},

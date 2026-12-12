@@ -247,7 +247,7 @@ describe('the preview', () => {
     const note = d.getByTestId('restart-note')
     expect(note).toHaveTextContent('Nothing is restarted by this change')
     expect(note).toHaveTextContent('downtime for its shard group')
-    expect(note).toHaveTextContent('Failover is not available yet')
+    expect(note).toHaveTextContent('Nothing takes over while an instance restarts')
     const steps = within(d.getByTestId('restart-order'))
       .getAllByRole('listitem')
       .map((li) => li.textContent)
@@ -678,7 +678,9 @@ describe('restarting what waits', () => {
     const d = await open(user)
     const note = d.getByTestId('downtime-note')
     expect(note).toHaveTextContent('Restarting a primary is downtime for its shard group')
-    expect(note).toHaveTextContent('Failover is not available yet, so nothing takes over')
+    expect(note).toHaveTextContent(
+      'Nothing takes over while an instance restarts, with or without automatic failover',
+    )
     expect(await d.findByTestId('waiting-servers')).toHaveTextContent(
       '10.0.0.12: waits for shared_buffers',
     )

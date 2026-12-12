@@ -6,7 +6,9 @@
 # Copyright (c) 2026, RooyeKhat Media Co
 #
 # W6, bulk load of the kv shape (design 8.2). Usage:
-#   run.sh --connstr STR --out DIR [--rows 100000] [--streams 4] [--seconds 10] [--clients 4] [--distributed]
+#   run.sh --connstr STR --out DIR [--rows 100000] [--streams 4] [--seconds 10] [--clients 4] [--multirow-tx N] [--distributed]
+# --multirow-tx N stops the multi-row phase after N transactions of 1000 rows (N a multiple of --clients) instead of after --seconds: the rows loaded no longer
+# depend on the speed of the machine, so a run of the Tier 0 size (design 5.3 rule 5) fits the budget file system.
 # Four loads, each timed: COPY in one stream, COPY in N streams, multi-row INSERT by pgbench, INSERT ... SELECT on the server. The CSV parts are
 # written before the clock starts and are not part of the time. The rows loaded are counted; a count that differs from the rows sent stops the run.
 # The WAL bytes written are read from pg_stat_wal of the instance the string names (P1); a cluster's other instances are read by the driver.
@@ -15,9 +17,10 @@ here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=../common/lib.sh
 . "${here}/../common/lib.sh"
 STREAMS=4
+MULTIROW_TX=0   # total transactions of the multi-row phase; 0 keeps it bound by time (--seconds), as the measurement of a rate needs
 args=()
 while [ $# -gt 0 ]; do
-  case "$1" in --streams) STREAMS="$2"; shift 2 ;; *) args+=("$1"); shift ;; esac
+  case "$1" in --streams) STREAMS="$2"; shift 2 ;; --multirow-tx) MULTIROW_TX="$2"; shift 2 ;; *) args+=("$1"); shift ;; esac
 done
 parse_common "${args[@]}"
 [ "${STREAMS}" -ge 1 ] || die "--streams must be positive"
@@ -72,14 +75,31 @@ measure copy_n_streams kv_n "${ROWS}" many
 fresh_table kv2
 w0="$(wal_bytes)"
 mapfile -t flags < <(pgbench_flags "${OUT}/w6")
+t0="$(now_ms)"
+if [ "${MULTIROW_TX}" -gt 0 ]; then
+  [ $(( MULTIROW_TX % CLIENTS )) -eq 0 ] || die "--multirow-tx ${MULTIROW_TX} is not a multiple of --clients ${CLIENTS}"
+  swapped=()
+  skip=0
+  for f in "${flags[@]}"; do
+    if [ "${skip}" -eq 1 ]; then skip=0; swapped+=("$(( MULTIROW_TX / CLIENTS ))"); continue; fi
+    case "${f}" in
+      -T) swapped+=("-t"); skip=1; continue ;;
+      -T[0-9]*) swapped+=("-t" "$(( MULTIROW_TX / CLIENTS ))"); continue ;;
+      --time=*) swapped+=("--transactions=$(( MULTIROW_TX / CLIENTS ))"); continue ;;
+    esac
+    swapped+=("${f}")
+  done
+  flags=("${swapped[@]}")
+fi
 cmd=(pgbench "${flags[@]}" -D n=0 -f "${here}/w6_multirow.sql" "${CONNSTR}")
 printf 'COMMAND=%q ' "${cmd[@]}" >"${OUT}/run.env"; printf '\nSCRIPTS_HASH=%s\nSAMPLING=%s\n' "$(script_hash "${here}/w6_multirow.sql")" "${SAMPLING}" >>"${OUT}/run.env"
 "${cmd[@]}" >"${OUT}/w6.pgbench.txt" 2>&1 || die "pgbench failed, see ${OUT}/w6.pgbench.txt"
 w1="$(wal_bytes)"
+t1="$(now_ms)"
 tx="$(script_transactions "${OUT}/w6.pgbench.txt" 1)"
 got="$(psql_q "${CONNSTR}" "SELECT count(*) FROM kv2")"
 [ "${got}" = "$(( tx * 1000 ))" ] || die "multi-row: ${got} rows after ${tx} transactions of 1000"
-figure multirow_rows_per_s "$(( got / SECONDS_RUN ))" rows/s
+if [ "${MULTIROW_TX}" -gt 0 ]; then ms=$(( t1 - t0 )); [ "${ms}" -ge 1 ] || ms=1; figure multirow_rows_per_s "$(( got * 1000 / ms ))" rows/s; else figure multirow_rows_per_s "$(( got / SECONDS_RUN ))" rows/s; fi
 figure multirow_wal_bytes_per_row "$(( (w1 - w0) / got ))" B/row
 
 fresh_table kv_sel

@@ -93,7 +93,7 @@ func Probe(ctx context.Context, dataDir string, sampleBytes int64) Result {
 	}
 	defer src.Close()
 	const small = 8 << 20
-	if err := fill(ctx, src, small); err != nil {
+	if _, err := fill(ctx, src, small, time.Time{}); err != nil {
 		return res
 	}
 	dst, err := os.OpenFile(b, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
@@ -112,38 +112,72 @@ func Probe(ctx context.Context, dataDir string, sampleBytes int64) Result {
 	return res
 }
 
-// fill writes n bytes of data that does not compress to f and syncs it.
-func fill(ctx context.Context, f *os.File, n int64) error {
+// syncEvery is how much the probe writes before it syncs and drops what it wrote from the cache. One sync at the end of a sample of gigabytes (before 0.4.1) sent the
+// whole sample to the disk at once, which stalls the fsync of the WAL of the instances on the same file system for seconds (C03); a sync every 32 MiB keeps the dirty
+// data of the probe small and the disk busy evenly, and dropping the written pages from the cache makes the copy read the disk and not the memory, so that the figure
+// is the disk's.
+const syncEvery = 32 << 20
+
+// sampleBudget bounds the time of the whole speed measurement (writing the sample and copying it). The plan of a clone or a snapshot waits for it, and a disk that
+// is slow must not make the plan wait for a minute: the measurement stops when it is used up and the speed is taken from what was copied (0 when too little was).
+const sampleBudget = 8 * time.Second
+
+// minMeasured is the least number of bytes a speed is taken from.
+const minMeasured = 64 << 20
+
+// fill writes n bytes of data that does not compress to f and syncs it, every syncEvery bytes and at the end. It stops early, without an error, when the deadline passes
+// (a zero deadline is none); the first answer is how many bytes were written.
+func fill(ctx context.Context, f *os.File, n int64, deadline time.Time) (int64, error) {
 	buf := make([]byte, 1<<20)
 	for i := range buf {
 		buf[i] = byte(i*131 + 7)
 	}
-	for w := int64(0); w < n; {
+	var w, synced int64
+	for w < n {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return w, ctx.Err()
+		}
+		if !deadline.IsZero() && time.Now().After(deadline) {
+			break
 		}
 		chunk := int64(len(buf))
 		if n-w < chunk {
 			chunk = n - w
 		}
 		if _, err := f.Write(buf[:chunk]); err != nil {
-			return err
+			return w, err
 		}
 		w += chunk
+		if w-synced >= syncEvery {
+			if err := f.Sync(); err != nil {
+				return w, err
+			}
+			_ = unix.Fadvise(int(f.Fd()), synced, w-synced, unix.FADV_DONTNEED)
+			synced = w
+		}
 	}
-	return f.Sync()
+	if err := f.Sync(); err != nil {
+		return w, err
+	}
+	_ = unix.Fadvise(int(f.Fd()), synced, w-synced, unix.FADV_DONTNEED)
+	return w, nil
 }
 
-// copySpeed writes a sample, syncs it, copies it with copy_file_range, syncs the copy and returns bytes per second of the copy (0 when anything fails).
+// copySpeed writes a sample, syncs it, copies it with copy_file_range, syncs the copy and returns bytes per second of the copy (0 when anything fails or when less than
+// minMeasured bytes were copied inside the budget).
 func copySpeed(ctx context.Context, base string, size int64) int64 {
 	sa, sb := base+"sample_a", base+"sample_b"
 	defer func() { _ = os.Remove(sa); _ = os.Remove(sb) }()
+	deadline := time.Now().Add(sampleBudget)
+	least := min(int64(minMeasured), size)
 	src, err := os.OpenFile(sa, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return 0
 	}
 	defer src.Close()
-	if fill(ctx, src, size) != nil {
+	// Half of the budget for writing the sample; what was written by then is what is copied.
+	size, err = fill(ctx, src, size, time.Now().Add(sampleBudget/2))
+	if err != nil || size < least {
 		return 0
 	}
 	dst, err := os.OpenFile(sb, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
@@ -155,25 +189,38 @@ func copySpeed(ctx context.Context, base string, size int64) int64 {
 		return 0
 	}
 	start := time.Now()
-	var done int64
+	var done, synced int64
 	for done < size {
 		if ctx.Err() != nil {
 			return 0
 		}
-		n, err := unix.CopyFileRange(int(src.Fd()), nil, int(dst.Fd()), nil, int(min(size-done, 64<<20)), 0)
+		if time.Now().After(deadline) {
+			break
+		}
+		n, err := unix.CopyFileRange(int(src.Fd()), nil, int(dst.Fd()), nil, int(min(size-done, syncEvery)), 0)
 		if err != nil || n == 0 {
 			return 0
 		}
 		done += int64(n)
+		if done-synced >= syncEvery {
+			if dst.Sync() != nil {
+				return 0
+			}
+			_ = unix.Fadvise(int(dst.Fd()), synced, done-synced, unix.FADV_DONTNEED)
+			synced = done
+		}
 	}
 	if dst.Sync() != nil {
+		return 0
+	}
+	if done < least {
 		return 0
 	}
 	el := time.Since(start)
 	if el <= 0 {
 		el = time.Microsecond
 	}
-	return int64(float64(size) / el.Seconds())
+	return int64(float64(done) / el.Seconds())
 }
 
 // MemoryBytes is the memory of the server (MemTotal of /proc/meminfo), 0 when it cannot be read: the sample of the speed is then the smallest.

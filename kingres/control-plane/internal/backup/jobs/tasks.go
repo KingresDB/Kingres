@@ -778,6 +778,25 @@ func (t *Tasks) finishRunStep(ctx context.Context, env *task.Env) error {
 	if state != "complete" {
 		return fail("run_"+state, "the backup run is %s: %s", state, strings.Join(bad, "; "))
 	}
+	// A run whose restore point after it was not taken ends with a warning (issue 69): the detail of the task is what the operator reads.
+	var after pointDoc
+	if perr := t.Sys(ctx, func(c *pgx.Conn) error {
+		run, err := catalog.RunOfTask(ctx, c, env.Task.ID)
+		if err != nil {
+			return err
+		}
+		raw, err := catalog.RunSection(ctx, c, run.ID, sectionPointAfter)
+		if err != nil || len(raw) == 0 {
+			after = pointDoc{State: "failed", Note: "the step of the restore point did not record a point"}
+			return nil
+		}
+		_ = json.Unmarshal(raw, &after)
+		return nil
+	}); perr == nil {
+		if w := notBaseWarning(after); w != "" {
+			_ = env.SetDetail(ctx, w)
+		}
+	}
 	return nil
 }
 

@@ -305,7 +305,7 @@ describe('keyboard and focus', () => {
     const user = userEvent.setup()
     await renderApp('/servers')
     const row = await screen.findByTestId('server-row-10.0.0.12')
-    const opener = within(row).getByRole('button', { name: /failover/i })
+    const opener = within(row).getByRole('button', { name: /fail ?over/i })
     await user.click(opener)
     const dialog = await screen.findByRole('dialog', { name: /fail over server/i })
     await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true))

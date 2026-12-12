@@ -21,6 +21,8 @@ export interface UpgradeState {
   uploads: S['UpgradeUpload'][]
   // A cluster whose servers run from the container image under the Kubernetes operator (contract 0.48.0); awaiting is the server an image run waits for.
   image?: boolean
+  /** The servers run from the image with no orchestrator (plain Docker): `orchestrator: none`. */
+  plainDocker?: boolean
   awaiting?: string
 }
 
@@ -77,7 +79,12 @@ function status(s: MockState): S['UpgradeStatus'] {
       helperPresent: true,
       storeVerified: u.checked,
       keys: u.keys.filter((k) => k.state === 'trusted').map((k) => k.fingerprint),
-      ...(u.image ? { fromImage: true, orchestrator: 'kubernetes' as const } : {}),
+      ...(u.image
+        ? {
+            fromImage: true,
+            orchestrator: u.plainDocker ? ('none' as const) : ('kubernetes' as const),
+          }
+        : {}),
     })),
     ...(u.checked ? { available: release() } : {}),
     ...(run ? { taskId: run.task.id } : {}),

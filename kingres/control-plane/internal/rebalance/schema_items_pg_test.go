@@ -37,7 +37,7 @@ func schemaStub(t *testing.T, e *guardEnv) *pgx.Conn {
 		`CREATE TABLE kingres.bucket_map (colocation_id int, bucket int, group_id int, state text NOT NULL DEFAULT 'active')`,
 		`CREATE TABLE kingres.node (node_id int, group_id int, host text, port int, role text, is_active bool, should_have_shards bool)`,
 		`CREATE TABLE kingres.dist_schema (nsp regnamespace PRIMARY KEY, colocation_id int)`,
-		`CREATE TABLE kingres.bucket_move (move_id bigserial PRIMARY KEY, colocation_id int, bucket int, source_group int, target_group int, phase text, detail text, started_at timestamptz DEFAULT now())`,
+		`CREATE TABLE kingres.bucket_move (move_id bigserial PRIMARY KEY, colocation_id int, bucket int, source_group int, target_group int, phase text, detail text, started_at timestamptz DEFAULT now(), cleanup_after timestamptz)`,
 		`CREATE TABLE kingres.stub_schemas (group_id int, schema_name text, colocation_id int, state text, size_bytes bigint, blocker text)`,
 		`CREATE TABLE kingres.call_log (fn text, arg text, target int)`,
 		`INSERT INTO kingres.colocation VALUES (1, 'hash'), (5, 'schema'), (6, 'schema')`,
@@ -224,11 +224,15 @@ func TestADrainDoesNotEndWhileASchemaRemainsOnTheServer(t *testing.T) {
 	if _, err := stub.Exec(ctx, `UPDATE kingres.bucket_map SET group_id = 3 WHERE colocation_id = 6`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := stub.Exec(ctx, `INSERT INTO kingres.bucket_move (colocation_id, bucket, source_group, target_group, phase) VALUES (6, 0, 1, 3, 'cleaning')`); err != nil {
+	if _, err := stub.Exec(ctx, `INSERT INTO kingres.bucket_move (colocation_id, bucket, source_group, target_group, phase, cleanup_after) VALUES (6, 0, 1, 3, 'cleaning', '2026-12-12 14:33:10+00')`); err != nil {
 		t.Fatal(err)
 	}
 	if n, err = s.bucketsOn(ctx, "10.0.0.1"); err != nil || n != 1 {
 		t.Fatalf("a schema in cleaning: %d %v", n, err)
+	}
+	// the task detail says why the count is not 0 when GET /servers shows no bucket (C01): the bucket has moved and only its old copy waits
+	if note := s.cleanNote(ctx, "10.0.0.1"); !strings.Contains(note, "1 of them already moved away") || !strings.Contains(note, "move_cleanup_delay") || !strings.Contains(note, "the last at 14:33:10 UTC") {
+		t.Fatalf("the note of a move in cleaning: %q", note)
 	}
 	if _, err := stub.Exec(ctx, `UPDATE kingres.bucket_move SET phase = 'done'`); err != nil {
 		t.Fatal(err)

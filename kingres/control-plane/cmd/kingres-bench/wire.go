@@ -30,6 +30,13 @@ func wireCluster() {
 	}
 	trialFor = func(root string) (bench.TrialMachine, error) {
 		cfg := avworld.MachineConfig{Root: root, BenchDir: benchDir(os.Getenv)}
+		if v := os.Getenv("KINGRES_BENCH_BUDGET_BYTES"); v != "" {
+			n, err := strconv.ParseInt(v, 10, 64)
+			if err != nil || n <= 0 || n > bench.BudgetBytes {
+				return nil, fmt.Errorf("KINGRES_BENCH_BUDGET_BYTES %q is not a size from 1 to %d", v, bench.BudgetBytes)
+			}
+			cfg.BudgetBytes = n
+		}
 		if os.Geteuid() != 0 {
 			cfg.Elevate = []string{"sudo", "-n"}
 		}

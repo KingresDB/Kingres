@@ -3,10 +3,11 @@
 <script setup lang="ts">
 // Shows an API error. The wording comes from describeProblem (keyed on Problem.code).
 // "Not available on this server version yet" is shown as calm information, not as a failure.
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, watch } from 'vue'
 import SafeName from './SafeName.vue'
 import { safeText } from '@/lib/safe-text'
 import { ApiError, describeProblem } from '@/api/problem'
+import { claimOnce, releaseOnce, isFirstOfOnce } from '@/lib/notice-once'
 
 const props = defineProps<{ error: unknown }>()
 const emit = defineEmits<{ retry: [] }>()
@@ -16,6 +17,19 @@ const view = computed(() => describeProblem(props.error))
 const reasons = computed(() =>
   props.error instanceof ApiError ? (props.error.problem.reasons ?? []).slice(0, 50) : [],
 )
+// A problem that is about the whole server (no manager leader) is said once on a page, not in every card that failed because of it.
+const once = computed(() => view.value.code === 'leader_unavailable')
+const ticket = Symbol('notice')
+watch(
+  once,
+  (on) => {
+    if (on) claimOnce('leader_unavailable', ticket)
+    else releaseOnce('leader_unavailable', ticket)
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => releaseOnce('leader_unavailable', ticket))
+const repeated = computed(() => once.value && !isFirstOfOnce('leader_unavailable', ticket))
 const icon = computed(() =>
   view.value.tone === 'info' ? 'ⓘ' : view.value.tone === 'warning' ? '▲' : '✖',
 )
@@ -23,7 +37,11 @@ const toneClass = computed(() => `tone-${view.value.tone === 'warning' ? 'warn' 
 </script>
 
 <template>
+  <p v-if="repeated" class="muted" data-testid="problem-repeated" :data-code="view.code">
+    Not available: there is no manager leader (see the notice on this page).
+  </p>
   <div
+    v-else
     class="notice"
     :class="toneClass"
     :role="view.tone === 'info' ? 'status' : 'alert'"

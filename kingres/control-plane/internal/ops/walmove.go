@@ -604,13 +604,24 @@ func (o *Ops) GetWalDirectory(ctx context.Context, server string) (WalDirectoryS
 		return WalDirectoryState{}, err
 	}
 	out := WalDirectoryState{ServerID: server, WalRoot: walcheck.Root, Instances: []WalDirectoryInstance{}}
-	list, ok, err := o.serverPreloadInstances(ctx, server)
+	// A server that does not answer is a state of that server, not a fault of this call: the answer is quick and says so (409, no Retry-After), because a client that is told
+	// to try again in 5 seconds does so for as long as the page is open (C09: four and more polls against a dead server).
+	uctx, stop := context.WithTimeout(ctx, walUnreachableAfter)
+	defer stop()
+	unreachable := problem.New(problem.ServerUnreachable, "Server "+server+" does not answer, so its WAL directory cannot be read. Nothing is known about the directory until the server is back.")
+	list, ok, err := o.serverPreloadInstances(uctx, server)
 	if err != nil || !ok {
+		if uctx.Err() != nil || (err != nil && server != o.ServerHost) {
+			return out, unreachable
+		}
 		return out, problem.New(problem.ServiceUnavailable, "The server cannot be read now.").WithRetryAfter(5)
 	}
 	cid, _ := o.clusterID(ctx)
-	chk, err := remote.WalCheck(ctx, server, wire.WalCheckRequest{Directory: walcheck.Root, ClusterID: cid, ServerID: server})
+	chk, err := remote.WalCheck(uctx, server, wire.WalCheckRequest{Directory: walcheck.Root, ClusterID: cid, ServerID: server})
 	if err != nil {
+		if uctx.Err() != nil || server != o.ServerHost {
+			return out, unreachable
+		}
 		return out, problem.New(problem.ServiceUnavailable, "The server cannot be read now.").WithRetryAfter(5)
 	}
 	out.Mounted = chk.Mounted
@@ -696,3 +707,6 @@ func (o *Ops) WalDeviceFacts(ctx context.Context, server string) (free int64, in
 	}
 	return chk.FreeBytes, instances, standbys, instances > 0
 }
+
+// walUnreachableAfter is how long a read of the WAL directory of another server waits for it before it says that the server does not answer.
+const walUnreachableAfter = 4 * time.Second

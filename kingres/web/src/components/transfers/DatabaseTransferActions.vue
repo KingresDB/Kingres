@@ -9,6 +9,7 @@ import GateButton from '@/components/GateButton.vue'
 import ExportDatabaseDialog from './ExportDatabaseDialog.vue'
 import ValidateArchiveDialog from './ValidateArchiveDialog.vue'
 import { useClusterSettings, useTasks } from '@/api/queries'
+import { consoleIsSecure, INSECURE_TRANSFER_REASON } from '@/lib/transport'
 
 const props = defineProps<{ databaseName: string }>()
 const settings = useClusterSettings()
@@ -21,6 +22,7 @@ const running = computed(() =>
 )
 const exportReason = computed(() => {
   if (off.value) return 'Data transfer is turned off for this cluster (Settings, Data transfer).'
+  if (!consoleIsSecure()) return INSECURE_TRANSFER_REASON
   const mine = running.value.some(
     (t) =>
       (t.kind === 'database.export' && t.subject?.id === props.databaseName) ||
@@ -29,7 +31,11 @@ const exportReason = computed(() => {
   return mine ? 'Waiting for the operation on this database to end.' : ''
 })
 const validateReason = computed(() =>
-  off.value ? 'Data transfer is turned off for this cluster (Settings, Data transfer).' : '',
+  off.value
+    ? 'Data transfer is turned off for this cluster (Settings, Data transfer).'
+    : consoleIsSecure()
+      ? ''
+      : INSECURE_TRANSFER_REASON,
 )
 const open = ref<'export' | 'validate' | null>(null)
 </script>

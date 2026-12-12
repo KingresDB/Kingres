@@ -65,7 +65,7 @@ describe('Servers page', () => {
     const user = userEvent.setup()
     await renderApp('/servers')
     const row2 = await screen.findByTestId('server-row-10.0.0.12')
-    await user.click(within(row2).getByRole('button', { name: /failover/i }))
+    await user.click(within(row2).getByRole('button', { name: /fail ?over/i }))
     const dialog = await screen.findByRole('dialog', { name: /fail over server/i })
     expect(within(dialog).getByText(/hand over to their standbys/i)).toBeInTheDocument()
 

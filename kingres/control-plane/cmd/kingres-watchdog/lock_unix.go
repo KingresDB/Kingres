@@ -10,6 +10,10 @@ import (
 	"syscall"
 )
 
+// lockFile is the file that holds the lock. It must stay referenced for the life of the process: an unreferenced os.File is closed by its finalizer when the garbage collector runs,
+// and closing the descriptor releases the lock.
+var lockFile *os.File
+
 // takeLock takes an exclusive lock that lives as long as the process; false when
 // another process holds it.
 func takeLock(path string) bool {
@@ -21,7 +25,8 @@ func takeLock(path string) bool {
 		_ = f.Close()
 		return false
 	}
-	return true // f stays open (and locked) until the process ends
+	lockFile = f
+	return true
 }
 
 // alive reports whether a process with this pid exists (signal 0 sends nothing).

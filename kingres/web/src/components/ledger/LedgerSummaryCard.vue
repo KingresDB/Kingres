@@ -14,7 +14,7 @@ import NotAvailable from '@/components/NotAvailable.vue'
 import { useAlerts, useLedgerStatusList } from '@/api/queries'
 import { ledgerCard } from '@/lib/ledger-card'
 import { NOT_ANCHORED_TEXT } from '@/lib/ledger-signing'
-import { alertKindLabel, LEDGER_STATE, SEVERITY, type StatusMeta } from '@/lib/status'
+import { alertKindLabel, alertTitle, LEDGER_STATE, SEVERITY, type StatusMeta } from '@/lib/status'
 import { formatAgo } from '@/lib/format'
 import { useSessionStore } from '@/stores/session'
 
@@ -71,7 +71,7 @@ const STATE: Record<'off' | 'attention' | 'notAnchored' | 'healthy', StatusMeta>
           <StatusBadge :meta="SEVERITY[card.worstAlert.severity]" />
           <span
             ><SafeName :value="alertKindLabel(card.worstAlert.kind)" kind="text" :max="120" />:
-            <SafeName :value="card.worstAlert.title" kind="text" :max="160"
+            <SafeName :value="alertTitle(card.worstAlert)" kind="text" :max="160"
           /></span>
         </p>
         <ul v-if="card.reasons.length" class="plain">

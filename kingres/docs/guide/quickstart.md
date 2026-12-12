@@ -4,7 +4,7 @@
 
 This page takes you from nothing to a running KingresDB, first one node and then three. It uses the Debian package on Ubuntu 24.04 (amd64); on Debian 12 or 13 (since 0.4.0) use the file with `+deb12` or `+deb13` in its name, for example `kingres_<version>+pg18-<revision>+deb12_amd64.deb`, and the same commands. For a container, for the other PostgreSQL major, or for a build from source, see [install.md](install.md).
 
-Download the package from the release page of your major ([kingres-0.4.0-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.4.0-pg18) or [kingres-0.4.0-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.4.0-pg19)) and check it with `sha256sum -c --ignore-missing kingres-SHA256SUMS` first; [install.md](install.md#download-a-release) shows how.
+Download the package from the release page of your major ([kingres-0.4.1-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.4.1-pg18) or [kingres-0.4.1-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.4.1-pg19)) and check it with `sha256sum -c --ignore-missing kingres-SHA256SUMS` first; [install.md](install.md#download-a-release) shows how.
 
 Choose the major first: `kingres_<version>+pg18-<revision>_amd64.deb` (PostgreSQL 18) or `kingres_<version>+pg19-<revision>_amd64.deb` (PostgreSQL 19); on Debian add `+deb12` or `+deb13` before `_amd64` (`kingres_<version>+pg18-<revision>+deb12_amd64.deb`). Only one can be installed on a machine, and all servers of a cluster must use the same one.
 
@@ -13,7 +13,7 @@ Choose the major first: `kingres_<version>+pg18-<revision>_amd64.deb` (PostgreSQ
 1. Install the package. The service starts by itself.
 
    ```
-   sudo apt install ./kingres_0.4.0+pg18-1_amd64.deb
+   sudo apt install ./kingres_0.4.1+pg18-1_amd64.deb
    ```
 
 2. Read the one-time setup token. The node is uninitialized and its console listens on `127.0.0.1:8091` only.
@@ -87,7 +87,7 @@ A cluster is formed by joining servers to the first one. Install the same packag
        -d '{"address":"db2.example.com:8091","setupToken":"<token of db2>"}'
      ```
 
-     The answer is a task (`server.add`); follow it with `GET /api/v1/tasks/{id}` or on the Tasks page. Get `$TOKEN` from `POST /api/v1/auth/login` with `"issueToken": true`. To pin the new server's certificate, send its SHA-256 in `X-Kingres-Pin-Sha256`.
+     The answer is a task (`server.add`); follow it with `GET /api/v1/tasks/{id}` or on the Tasks page. Get `$TOKEN` from `POST /api/v1/auth/login` with `"issueToken": true`. `POST /servers` refuses a first contact that is not pinned (400, `/expectedFingerprint` required). Pin the new server's certificate by sending its SHA-256 in the header `X-Kingres-Pin-Sha256` (or in `expectedFingerprint`), or set `"allowUnpinned": true` to trust whatever answers. The fingerprint is `internalFingerprint` of `GET /api/v1/setup/state` on the new server, and that field is shown only when the request carries the header `X-Setup-Token` with the setup token of that server.
    - **From the new server** (its own setup wizard: **Join cluster**), with its setup token, the address of a member and the administrator of the cluster.
 
 4. Check the cluster on the Dashboard and the Servers page. Each server shows its shard group, its role and its health.

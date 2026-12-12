@@ -6,6 +6,15 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 ---
+## 2026-12-12 (branch rel041): the release step of 0.4.1 (versions, date, texts, goldens)
+
+- **What the release commit changes.** `kingres_version` 0.4.1 (`meson.build`); `version` and `appVersion` 0.4.1 of both Helm charts and the golden renderings of the chart tests (made again with `go test -update`); the default image tags of the chart tests and of the operator builder test; the CHANGELOG heading `## [0.4.1] - 2026-12-13` with the release lead, the issues 68 to 72, the contract, the system database and the extensions, "Upgrade", and the empty `## [Unreleased]` above it; the current release in the READMEs, the guide, the Kubernetes pages and `releases.md`; "From 0.4.0 to 0.4.1" in the upgrade guide; the contract entry 0.54.0 in `api/README.md` (it said descriptions only and "None" under Additive, although the revision adds `BucketCounts.unknown`, `ClusterSummary.underReplicatedGroups`, the code `no_cluster_role` and the 409 of `getWalDirectory`).
+- **The date 2026-12-13 is provisional** and is changed by the coordinator if publishing slips (the CHANGELOG heading, the READMEs, the guide pages and `releases.md` name it; `release.sh` gate 6c checks the heading).
+- **Not changed on purpose.** The upgrade manifest template (`packaging/release/upgrade-manifest.in.json`): no extension version, no `min_from`, no routing setting changes. The filter of `release.sh` that keeps the Debian target packages out of the manifest ("remove this filter in the first release after 0.4.0") is left as it is: removing it is a decision for the coordinator (a 0.3.x node refuses a manifest with the key `deb12-amd64`).
+- Not done here: the signing, the push, the release pages and the registries (the coordinator).
+
+---
+
 ## 2026-12-08 (late, branch rc040): the release step of 0.4.0 (versions, dates, texts, goldens), provisional date
 
 - **What the release-step commit changes.** `kingres_version` 0.4.0 (`meson.build`); `version` and `appVersion` 0.4.0 of both Helm charts and the golden renderings of the chart tests (made again with `go test -update`, helm 3.22.1: only the chart label and the image tags changed, 11 files); the default image tags of the chart tests (`render_test.go`, `operator_chart_test.go`, the operator values file of the multi-namespace test); the CHANGELOG heading `## [0.4.0] - 2026-12-10` with a new empty `[Unreleased]` above it, a lead, **Upgrade** and **Known issues** parts; the current release in the READMEs, the guide, `limitations.md`, the Kubernetes pages, the packaging READMEs and the example versions of the upgrade test scripts; the section of 0.4.0 in `releases.md`; chapter 20 of the operator guide (it said "not released: a draft, the extension side is not built"; the extension side is `kingres_shard` 0.12 and the chapter now says the feature is released and off by default).

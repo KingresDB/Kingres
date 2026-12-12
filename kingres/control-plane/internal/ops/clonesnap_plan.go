@@ -323,12 +323,13 @@ func (o *Ops) storageOfInstance(ctx, pctx context.Context, m *instance.Manager, 
 	in.DatabaseBytes, in.FileCopyMethodEffective, in.FileCopyMethodHasClone, in.TablespaceInUse, in.ReplayLagBytes = facts.Bytes, facts.Method, facts.HasClone, facts.Tablespace, facts.ReplayLag
 	in.RemoteApply = facts.RemoteApply
 
-	r, _ := o.probes.Get(dir, func() storageprobe.Result {
+	key := probeKey(fs.Device, dir)
+	r, _ := o.probes.Get(key, func() storageprobe.Result {
 		return storageprobe.Probe(pctx, dir, storageprobe.SampleBytes(storageprobe.MemoryBytes()))
 	})
 	if pctx.Err() != nil {
 		// The budget ended during the probe: what it measured is not kept, so the next plan measures again.
-		o.probes.Forget(dir)
+		o.probes.Forget(key)
 	}
 	in.BlocksShare, in.CopyBytesPerSecond = r.Share, r.CopyBytesPerSecond
 	if !r.At.IsZero() {
@@ -398,4 +399,14 @@ func (o *Ops) CleanProbeFiles() int {
 // DatabaseClonePlanOf is DatabaseClonePlan with the parts of the request as separate arguments (the form the HTTP layer calls).
 func (o *Ops) DatabaseClonePlanOf(ctx context.Context, db, mode, from, strategy, purpose string) (clonesnap.Plan, error) {
 	return o.DatabaseClonePlan(ctx, ClonePlanRequest{Database: db, Mode: mode, From: from, Strategy: strategy, snapshot: purpose == "snapshot"})
+}
+
+// probeKey is what the probes are kept under: the device of the data directory, so that the instances of one server on the same file system (the primary of a
+// group and the standby of another) share one probe. The cache runs one probe at a time, so a probe for each instance made the plan of a server wait for two of
+// them, 8 seconds each (C03: the plan of a clone took 20 seconds). A directory whose device is not known is its own key.
+func probeKey(device, dir string) string {
+	if device == "" {
+		return dir
+	}
+	return "device:" + device
 }

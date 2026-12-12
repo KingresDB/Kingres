@@ -12,7 +12,12 @@ import { LEASE_STATE } from '@/lib/status'
 import { formatLease } from '@/lib/lease'
 import type { GroupLease } from '@/api/types'
 
-const props = defineProps<{ lease: GroupLease | undefined }>()
+const props = defineProps<{
+  lease: GroupLease | undefined
+  /** How many standbys the group lists. `enforced` is what the server that runs the primary decided, which can differ for a while. */
+  standbyCount?: number
+}>()
+const hasStandby = computed(() => (props.standbyCount ?? 0) > 0)
 const state = computed(() => props.lease?.state)
 const remaining = computed(() => formatLease(props.lease?.remainingMillis))
 </script>
@@ -37,15 +42,15 @@ const remaining = computed(() => formatLease(props.lease?.remainingMillis))
       </p>
       <p v-if="lease.state === 'held'" data-testid="lease-text">
         The primary on server <SafeName :value="lease.holder ?? ''" kind="text" :max="60" /> holds
-        the lease<template v-if="remaining">
-          ; <span data-testid="lease-remaining">{{ remaining }}</span> left when this page was last
+        the lease<template v-if="remaining"
+          >; <span data-testid="lease-remaining">{{ remaining }}</span> left when this page was last
           refreshed (it is renewed every two seconds)</template
         >.
       </p>
       <p v-else-if="lease.state === 'granted'" data-testid="lease-text">
         The server that answered granted the lease to server
-        <SafeName :value="lease.holder ?? ''" kind="text" :max="60" /><template v-if="remaining">
-          ; <span data-testid="lease-remaining">{{ remaining }}</span> left when this page was last
+        <SafeName :value="lease.holder ?? ''" kind="text" :max="60" /><template v-if="remaining"
+          >; <span data-testid="lease-remaining">{{ remaining }}</span> left when this page was last
           refreshed</template
         >. It does not run this primary itself, so this is what it knows, not a check of the
         primary.
@@ -57,9 +62,16 @@ const remaining = computed(() => formatLease(props.lease?.remainingMillis))
         again when the lease is obtained again.
       </p>
       <p v-else-if="lease.state === 'lost'" data-testid="lease-text">
-        <strong>The lease was lost, but the primary keeps running.</strong> This group has no
-        standby, so stopping its only copy would help nobody; the alert "Primary lost its lease" is
-        the only effect.
+        <strong>The lease was lost, but the primary keeps running.</strong>
+        <template v-if="hasStandby"
+          >The group lists a standby, but the server that runs the primary does not count one as
+          ready, so it does not stop the primary; the alert "Primary lost its lease" is the only
+          effect.</template
+        >
+        <template v-else
+          >This group has no standby, so stopping its only copy would help nobody; the alert
+          "Primary lost its lease" is the only effect.</template
+        >
       </p>
       <p v-else data-testid="lease-text">
         No server holds a lease for this group as far as the server that answered knows.
@@ -68,6 +80,10 @@ const remaining = computed(() => formatLease(props.lease?.remainingMillis))
         <template v-if="lease.enforced"
           >Enforced: the group has a standby, so a primary that loses the lease is
           stopped.</template
+        >
+        <template v-else-if="hasStandby"
+          >Watched only: the group lists a standby, but the server that runs the primary does not
+          count one as ready, so losing the lease raises an alert and nothing is stopped.</template
         >
         <template v-else
           >Watched only: the group has no standby, so losing the lease raises an alert and nothing

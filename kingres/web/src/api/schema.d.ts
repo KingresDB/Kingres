@@ -120,6 +120,7 @@ export interface paths {
          *     response also contains a bearer token for the CLI. The role must have `LOGIN` and be a member
          *     of at least one of the four cluster roles. The response also carries the cluster name and id so that
          *     every signed-in user (including one with only `kingres_stats`) can render the application shell.
+         *     A role whose password is right but that is in no cluster role is answered 403 `no_cluster_role` (from 0.4.1; before, 401 `invalid_credentials`, which read like a wrong password); a wrong password, an unknown role and a role that cannot log in are all 401 `invalid_credentials`, so the answer does not tell whether a role exists.
          *     Rate limited (429).
          *
          *     **A session belongs to the server that created it** (stated in 0.6.0; the server always behaved
@@ -127,7 +128,9 @@ export interface paths {
          *     that answered `login`: the same value presented to another server of the cluster is answered
          *     401 `unauthenticated`, and a restart of the server ends its sessions. A client that talks to several
          *     servers (a load balancer, a failover to another address) signs in once per server and keeps one
-         *     credential per address. Whichever server a request reaches, the cluster operations in it are run by
+         *     credential per address. A role may hold at most 20 live sessions at one server; the 21st sign-in
+         *     ends the oldest one, whose next request is answered 401 (a script that signs in at every run
+         *     loses its earlier tokens this way, long before `expiresAt`). Whichever server a request reaches, the cluster operations in it are run by
          *     the manager leader for the role of the session.
          */
         post: operations["login"];
@@ -2537,7 +2540,7 @@ export interface paths {
         };
         /**
          * Read the atomic visibility of distributed transactions of a database
-         * @description Added in 0.51.0 (phase 8, part 1; **not released**). Design: `kingres/docs/design/phase8-atomic-visibility.md`.
+         * @description Added in 0.51.0 (phase 8; released in 0.4.0). Design: `kingres/docs/design/phase8-atomic-visibility.md`.
          *     The state the manager keeps for the database and what every node says about it: the mode (`off`, `record`, `observe`, `enforce`) and the scope (`autocommit`, `statements`), the cluster readiness and the reason it is
          *     not ready, the first group and node that keep covered statements from reading (`blocking`), one entry per node, the effective settings with their problems, the metrics of the nodes summed over the cluster
          *     (counters since the start of each node), the kill switch, and `switch`: what the next stage up needs now and whether a request for it would be accepted. The nodes are asked when the request is made, in parallel; a
@@ -2547,7 +2550,7 @@ export interface paths {
         get: operations["getAtomicVisibility"];
         /**
          * Change the mode of atomic visibility of a database, one stage at a time
-         * @description Added in 0.51.0 (phase 8, **not released**). Starts the task `atomicVisibility.setMode` (subject `database`, so one task at a time per database, and not while another `database.*` task runs on it).
+         * @description Added in 0.51.0 (phase 8, released in 0.4.0). Starts the task `atomicVisibility.setMode` (subject `database`, so one task at a time per database, and not while another `database.*` task runs on it).
          *     The stages are `off`, `record`, `observe`, `enforce`; **going up is one stage at a time** and going down may skip stages. The request is checked at once and refused with the code of the first reason and
          *     all the reasons in `reasons` (`Problem.reasons`): 409 `av_invalid_transition` (a stage skipped, the mode it is in already, the scope `statements` outside `enforce`), 422 `av_objects_missing` (a primary lacks
          *     functions or tables of `kingres_shard` that atomic visibility needs), 409 `av_node_unreachable`, 409 `av_cluster_not_ready` (a group or the cluster is not ready, a node has not acknowledged the cluster state, a node is young or reports a clock anomaly, recording has
@@ -2578,7 +2581,7 @@ export interface paths {
         put?: never;
         /**
          * Switch atomic visibility off on every node at once (the kill switch)
-         * @description Added in 0.51.0 (phase 8, **not released**). Sets `kingres_shard.atomic_visibility_kill` on every instance of every server and reloads: every statement that starts afterwards runs as without the
+         * @description Added in 0.51.0 (phase 8, released in 0.4.0). Sets `kingres_shard.atomic_visibility_kill` on every instance of every server and reloads: every statement that starts afterwards runs as without the
          *     feature; running statements finish; **recording goes on** (a row costs little and keeps the evidence continuous), so no gap is entered and `DELETE` of the switch is safe. The wanted state is stored first and the nodes are
          *     told in parallel; the answer lists the servers that have not applied it yet (`pendingServerIds`), and the manager tells them again until they have. The request is idempotent: a second call keeps who and when. It is
          *     not per database and it is not a task. The answer is 200.
@@ -2586,7 +2589,7 @@ export interface paths {
         post: operations["killAtomicVisibility"];
         /**
          * Take the kill switch of atomic visibility off
-         * @description Added in 0.51.0 (phase 8, **not released**). The reverse of `POST`: statements that start after the reload use the mode of their database again. Idempotent, 200, the same answer.
+         * @description Added in 0.51.0 (phase 8, released in 0.4.0). The reverse of `POST`: statements that start after the reload use the mode of their database again. Idempotent, 200, the same answer.
          */
         delete: operations["unkillAtomicVisibility"];
         options?: never;
@@ -4577,7 +4580,9 @@ export interface paths {
         };
         /**
          * Get the WAL directory of a server
-         * @description Added in 0.41.0 (phase 20). The WAL directory of each instance of the server, its file system type and marker state, free space against the computed need, the size of the WAL and the state of an unfinished move. The one GET of this phase that asks a server: that one server, file metadata only (no session), single flight per server and cached 10 seconds. It is reachable while Warm-up is off, like the resume and the cancel of a move. 404 `not_found`.
+         * @description From 0.4.1 a server that does not answer within 4 seconds (it is down, or the network to it is) is answered 409 `server_unreachable` at once, with no `Retry-After`, so that a client does not ask again every few seconds; before, the answer was 503 after the full wait of the call. The 503 stays for a server that answers and cannot be read now.
+         *
+         *     Added in 0.41.0 (phase 20). The WAL directory of each instance of the server, its file system type and marker state, free space against the computed need, the size of the WAL and the state of an unfinished move. The one GET of this phase that asks a server: that one server, file metadata only (no session), single flight per server and cached 10 seconds. It is reachable while Warm-up is off, like the resume and the cancel of a move. 404 `not_found`.
          */
         get: operations["getWalDirectory"];
         put?: never;
@@ -7656,6 +7661,8 @@ export interface components {
         /**
          * @description Stable machine-readable error code. Clients branch on this, not on `title` or `detail`.
          *
+         *     Added in 0.54.0 (release 0.4.1): 403 `no_cluster_role` (`login`: the user name and the password are right, and the PostgreSQL role is not a member of any cluster role, so it cannot use the console or this API; it is answered only after the password has been verified, so it tells nobody that a role exists).
+         *
          *     Added in 0.46.0 (issue 59): 409 `adoption_refused` (the database cannot be adopted; `checks` has the refusing checks).
          *
          *     Added in 0.41.0 (phase 20; Warm-up): 409 `warmup_disabled` (the master switch or the switch of the part that the operation needs is off; `detail` names it), `warm_budget_exceeded` (the policy does not fit the budget of an instance; `instances` has the figures), `table_not_warmable`, `newest_not_supported`, `policy_binding_ok`, `adopt_stale`, `table_not_found`, `revision_conflict`, `warmup_run_in_progress`, `warmup_run_finished`, `warmup_no_target`, `extension_untrusted`, `advice_stale`, `advice_cannot_fit`, `memory_lowering_not_acknowledged`, `memory_override_present`, `memory_shares_present`, `memory_change_staged`, `nothing_staged`, `preload_worker_slots`, `wal_directory_unusable`, `wal_move_system_database`, `wal_move_switchover_required`, `wal_move_in_progress`, `warmup_database_off`, `memory_ceiling_exceeded`, `memory_overcommitted`, `autoprewarm_not_available`; 422 `warmup_setting_conflict`; 503 `warmup_busy` (with `Retry-After`: the session cap of an instance or a single-flight reading).
@@ -7666,7 +7673,7 @@ export interface components {
          *     Added in 0.52.0 (live transfer, phase 24): 403 `live_transfer_disabled` (the cluster setting `liveTransfer.enabled` is off); 409 `transfer_in_progress` (an active transfer of the database blocks the change, and the switch cannot go off while a transfer is active) `connection_in_use` (an active transfer uses the connection) `preflight_stale` (the facts changed since the digest of the preflight was read) and `target_unreachable` (a rotation of the replication password cannot reach the target; nothing was changed); 422 `credential_seal_unavailable` (a server that can lead does not answer or cannot open the key of the credential store, so a login of another server cannot be stored), `address_refused` (the address is a loopback, link-local, unspecified or multicast address, typed or resolved, or an address of this cluster), `preflight_failed` (the start of an outgoing push has a blocker or an open acknowledgement; `errors` names each item), and `transfer_connection_failed` (a test of a connection failed; `detail` names the first check that failed (the address, the connection, TLS, the login or the database) and is never a text of the other server).
          *
          *     Added in 0.35.0 (extension management, phase 15; the `KE` SQLSTATE of the sharding extension is in `detail`): 422 `extension_not_listed` (`KE001`: the name or the version is not in the registry) and `extension_refused` (`KE002`: the registry refuses it, `detail` has the reason); 409 `server_requirement_missing` (`KE004`: a library, a file or a setting that a server needs is missing, `detail` names the server), `feature_locked` (`KE006`: the database uses a feature that the extension cannot live next to, or `KE007`: a feature is locked by an extension; `reasons` names the objects or the extension), `extension_has_dependents` (`KE008`: objects depend on the extension, `reasons` lists them, there is no cascade) and, for a task, `preload_rolled_back` (an instance did not come back with the new preload list and got the previous one). A difference of versions or files between servers (`KE003`) is the existing 409 `extension_version_mismatch`. An install, update or remove on a cluster whose sharding extension has no cluster-wide install yet is 422 `unsupported_operation`.
-         *     Added in 0.51.0 (phase 8, atomic visibility; not released), the refusals of `setAtomicVisibility`, each with the reasons in `Problem.reasons`: 422 `av_objects_missing` (a primary lacks functions or tables of the sharding extension that atomic visibility needs; no version number is compared); 409 `av_node_unreachable`, `av_cluster_not_ready`, `av_settings_differ`, `av_window_action` (the action on an overrun of the prepare window is not rollback on every node), `av_overrun_recent` (a prepare phase longer than the window was counted recently), `av_prepared_too_old` (a kingres prepared transaction older than the window or the gap exists), `av_invalid_transition` (a stage skipped, or the mode it is in) and `av_ack_timeout` (a node did not acknowledge the cluster state). The task failures carry the same codes.
+         *     Added in 0.51.0 (phase 8, atomic visibility; released in 0.4.0), the refusals of `setAtomicVisibility`, each with the reasons in `Problem.reasons`: 422 `av_objects_missing` (a primary lacks functions or tables of the sharding extension that atomic visibility needs; no version number is compared); 409 `av_node_unreachable`, `av_cluster_not_ready`, `av_settings_differ`, `av_window_action` (the action on an overrun of the prepare window is not rollback on every node), `av_overrun_recent` (a prepare phase longer than the window was counted recently), `av_prepared_too_old` (a kingres prepared transaction older than the window or the gap exists), `av_invalid_transition` (a stage skipped, or the mode it is in) and `av_ack_timeout` (a node did not acknowledge the cluster state). The task failures carry the same codes.
          *
          *     Added in 0.19.0 (data transfer): 403 `data_transfer_disabled` (the cluster setting is off) and `insecure_transport` (the request did not arrive over TLS); 409 `transfer_quota_exceeded` (the staging quota or the number of running transfers; `Retry-After` for the second), `upload_incomplete` and `upload_offset_mismatch` (the response header `Upload-Offset` has the right offset); 413 `chunk_too_large`; 422 `upload_checksum_mismatch`, `import_header_mismatch`, `import_ledger_policy`, `import_too_large` (a file above 2 GiB decompressed: split it), `import_end_marker` (an unquoted `.` line) and `export_untrusted_code`. An expired file is 410 with the code `not_found`. The error text of a data transfer never carries a value, a row or text of the server. Clients must tolerate codes they do not know.
          *
@@ -7711,7 +7718,7 @@ export interface components {
          *     system database was stopped on purpose; start it with `startThisServerInstance`).
          * @enum {string}
          */
-        ProblemCode: "bad_request" | "validation_failed" | "unauthenticated" | "invalid_credentials" | "session_expired" | "csrf_token_invalid" | "forbidden" | "setup_token_invalid" | "not_found" | "method_not_allowed" | "conflict" | "already_exists" | "immutable_field" | "rebalance_in_progress" | "operation_in_progress" | "task_not_cancellable" | "last_admin" | "role_in_use" | "optimistic_lock_failed" | "no_replica_available" | "instance_already_running" | "instance_already_stopped" | "server_owns_buckets" | "server_hosts_map_group" | "last_server" | "server_group_not_empty" | "ledger_entry_pending" | "quorum_unavailable" | "system_database_stopped" | "unprocessable" | "sql_error" | "unsupported_operation" | "node_state_invalid" | "node_uninitialized" | "map_group_unavailable" | "leader_unavailable" | "rate_limited" | "service_unavailable" | "internal_error" | "certificate_revoked" | "certificate_authority_unavailable" | "internal_api_disabled" | "workbench_busy" | "config_parameter_unknown" | "config_parameter_managed" | "config_parameter_refused" | "config_level_not_allowed" | "config_value_below_floor" | "config_change_superseded" | "config_restart_order_conflict" | "nothing_pending" | "nothing_to_rebalance" | "rebalance_not_running" | "cluster_inconsistent" | "version_mismatch" | "failover_in_progress" | "group_degraded" | "insufficient_disk" | "no_receiving_server" | "replicas_cannot_be_kept" | "sharding_mode_in_use" | "schema_not_distributable" | "schema_pinned" | "schema_move_in_progress" | "bucket_busy" | "split_unsupported" | "failover_needs_decision" | "lease_settings_differ" | "ledger_not_published" | "origin_prefix_locked" | "signing_key_missing" | "last_signing_key" | "chain_not_diverged" | "ledger_witness_policy_invalid" | "ledger_epoch_refused" | "table_not_eligible" | "extension_unavailable" | "extension_version_mismatch" | "sketch_hash_mismatch" | "extension_missing" | "conversion_refused" | "partition_policy_conflict" | "data_transfer_disabled" | "insecure_transport" | "transfer_quota_exceeded" | "upload_incomplete" | "upload_offset_mismatch" | "chunk_too_large" | "upload_checksum_mismatch" | "import_header_mismatch" | "import_ledger_policy" | "import_too_large" | "import_end_marker" | "export_untrusted_code" | "export_not_readable" | "large_objects_present" | "schema_unrecognised" | "archive_invalid" | "archive_incompatible" | "archive_statement_refused" | "ledger_restart_not_acknowledged" | "extension_not_listed" | "extension_refused" | "server_requirement_missing" | "extension_has_dependents" | "feature_locked" | "preload_rolled_back" | "clone_snapshot_disabled" | "source_busy" | "database_task_running" | "database_closed" | "closure_task_running" | "closure_deadline" | "plan_changed" | "shared_blocks_required" | "servers_mixed_versions" | "in_doubt_transactions" | "layout_changed" | "server_unreachable" | "sync_apply_in_use" | "ledger_in_use" | "extension_version_required" | "standby_replay_too_long" | "tablespace_in_use" | "truncate_trigger_present" | "snapshot_limit" | "snapshot_not_ready" | "topology_changed" | "settings_changed" | "logical_slots_present" | "table_is_ledger" | "table_not_supported" | "table_has_code" | "table_referenced" | "table_changed" | "table_has_snapshots" | "restore_violates_constraints" | "restore_count_mismatch" | "backup_disabled" | "backup_setting_conflict" | "repository_belongs_to_another_cluster" | "repository_unreachable" | "repository_on_data_disk" | "schedule_interval_too_short" | "wal_device_choice_required" | "wal_device_too_small" | "target_not_allowed" | "archive_gap" | "plan_stale" | "restore_in_progress" | "new_name_exists" | "scratch_no_room" | "restore_promoted" | "older_generation" | "credentials_missing" | "key_check_failed" | "key_sheet_unchecked" | "repository_full" | "engine_major_mismatch" | "av_objects_missing" | "av_node_unreachable" | "av_cluster_not_ready" | "av_settings_differ" | "av_window_action" | "av_overrun_recent" | "av_prepared_too_old" | "av_invalid_transition" | "av_ack_timeout" | "live_transfer_disabled" | "transfer_in_progress" | "credential_seal_unavailable" | "address_refused" | "connection_in_use" | "preflight_failed" | "preflight_stale" | "target_unreachable" | "transfer_connection_failed" | "secret_generation_mismatch" | "secret_in_use" | "secret_servers_unavailable" | "cluster_upgrade_in_progress" | "upgrade_in_progress" | "upgrade_blocked" | "upgrade_check_unavailable" | "upgrade_fetch_unavailable" | "upgrade_not_consistent" | "key_withdrawn" | "statement_invalid" | "use_cancel_upgrade" | "upgrade_upload_order" | "warmup_disabled" | "warmup_setting_conflict" | "warm_budget_exceeded" | "table_not_warmable" | "newest_not_supported" | "policy_binding_ok" | "adopt_stale" | "table_not_found" | "revision_conflict" | "warmup_run_in_progress" | "warmup_run_finished" | "warmup_no_target" | "extension_untrusted" | "warmup_busy" | "advice_stale" | "advice_cannot_fit" | "memory_lowering_not_acknowledged" | "memory_override_present" | "memory_shares_present" | "memory_change_staged" | "nothing_staged" | "preload_worker_slots" | "wal_directory_unusable" | "wal_move_system_database" | "wal_move_switchover_required" | "wal_move_in_progress" | "warmup_database_off" | "memory_ceiling_exceeded" | "memory_overcommitted" | "autoprewarm_not_available" | "adoption_refused";
+        ProblemCode: "bad_request" | "validation_failed" | "unauthenticated" | "invalid_credentials" | "session_expired" | "csrf_token_invalid" | "forbidden" | "setup_token_invalid" | "not_found" | "method_not_allowed" | "conflict" | "already_exists" | "immutable_field" | "rebalance_in_progress" | "operation_in_progress" | "task_not_cancellable" | "last_admin" | "role_in_use" | "optimistic_lock_failed" | "no_replica_available" | "instance_already_running" | "instance_already_stopped" | "server_owns_buckets" | "server_hosts_map_group" | "last_server" | "server_group_not_empty" | "ledger_entry_pending" | "quorum_unavailable" | "system_database_stopped" | "unprocessable" | "sql_error" | "unsupported_operation" | "node_state_invalid" | "node_uninitialized" | "map_group_unavailable" | "leader_unavailable" | "rate_limited" | "service_unavailable" | "internal_error" | "certificate_revoked" | "certificate_authority_unavailable" | "internal_api_disabled" | "workbench_busy" | "config_parameter_unknown" | "config_parameter_managed" | "config_parameter_refused" | "config_level_not_allowed" | "config_value_below_floor" | "config_change_superseded" | "config_restart_order_conflict" | "nothing_pending" | "nothing_to_rebalance" | "rebalance_not_running" | "cluster_inconsistent" | "version_mismatch" | "failover_in_progress" | "group_degraded" | "insufficient_disk" | "no_receiving_server" | "replicas_cannot_be_kept" | "sharding_mode_in_use" | "schema_not_distributable" | "schema_pinned" | "schema_move_in_progress" | "bucket_busy" | "split_unsupported" | "failover_needs_decision" | "lease_settings_differ" | "ledger_not_published" | "origin_prefix_locked" | "signing_key_missing" | "last_signing_key" | "chain_not_diverged" | "ledger_witness_policy_invalid" | "ledger_epoch_refused" | "table_not_eligible" | "extension_unavailable" | "extension_version_mismatch" | "sketch_hash_mismatch" | "extension_missing" | "conversion_refused" | "partition_policy_conflict" | "data_transfer_disabled" | "insecure_transport" | "transfer_quota_exceeded" | "upload_incomplete" | "upload_offset_mismatch" | "chunk_too_large" | "upload_checksum_mismatch" | "import_header_mismatch" | "import_ledger_policy" | "import_too_large" | "import_end_marker" | "export_untrusted_code" | "export_not_readable" | "large_objects_present" | "schema_unrecognised" | "archive_invalid" | "archive_incompatible" | "archive_statement_refused" | "ledger_restart_not_acknowledged" | "extension_not_listed" | "extension_refused" | "server_requirement_missing" | "extension_has_dependents" | "feature_locked" | "preload_rolled_back" | "clone_snapshot_disabled" | "source_busy" | "database_task_running" | "database_closed" | "closure_task_running" | "closure_deadline" | "plan_changed" | "shared_blocks_required" | "servers_mixed_versions" | "in_doubt_transactions" | "layout_changed" | "server_unreachable" | "sync_apply_in_use" | "ledger_in_use" | "extension_version_required" | "standby_replay_too_long" | "tablespace_in_use" | "truncate_trigger_present" | "snapshot_limit" | "snapshot_not_ready" | "topology_changed" | "settings_changed" | "logical_slots_present" | "table_is_ledger" | "table_not_supported" | "table_has_code" | "table_referenced" | "table_changed" | "table_has_snapshots" | "restore_violates_constraints" | "restore_count_mismatch" | "backup_disabled" | "backup_setting_conflict" | "repository_belongs_to_another_cluster" | "repository_unreachable" | "repository_on_data_disk" | "schedule_interval_too_short" | "wal_device_choice_required" | "wal_device_too_small" | "target_not_allowed" | "archive_gap" | "plan_stale" | "restore_in_progress" | "new_name_exists" | "scratch_no_room" | "restore_promoted" | "older_generation" | "credentials_missing" | "key_check_failed" | "key_sheet_unchecked" | "repository_full" | "engine_major_mismatch" | "av_objects_missing" | "av_node_unreachable" | "av_cluster_not_ready" | "av_settings_differ" | "av_window_action" | "av_overrun_recent" | "av_prepared_too_old" | "av_invalid_transition" | "av_ack_timeout" | "live_transfer_disabled" | "transfer_in_progress" | "credential_seal_unavailable" | "address_refused" | "connection_in_use" | "preflight_failed" | "preflight_stale" | "target_unreachable" | "transfer_connection_failed" | "secret_generation_mismatch" | "secret_in_use" | "secret_servers_unavailable" | "cluster_upgrade_in_progress" | "upgrade_in_progress" | "upgrade_blocked" | "upgrade_check_unavailable" | "upgrade_fetch_unavailable" | "upgrade_not_consistent" | "key_withdrawn" | "statement_invalid" | "use_cancel_upgrade" | "upgrade_upload_order" | "warmup_disabled" | "warmup_setting_conflict" | "warm_budget_exceeded" | "table_not_warmable" | "newest_not_supported" | "policy_binding_ok" | "adopt_stale" | "table_not_found" | "revision_conflict" | "warmup_run_in_progress" | "warmup_run_finished" | "warmup_no_target" | "extension_untrusted" | "warmup_busy" | "advice_stale" | "advice_cannot_fit" | "memory_lowering_not_acknowledged" | "memory_override_present" | "memory_shares_present" | "memory_change_staged" | "nothing_staged" | "preload_worker_slots" | "wal_directory_unusable" | "wal_move_system_database" | "wal_move_switchover_required" | "wal_move_in_progress" | "warmup_database_off" | "memory_ceiling_exceeded" | "memory_overcommitted" | "autoprewarm_not_available" | "adoption_refused" | "no_cluster_role";
         /** @description One invalid field of a request. */
         ValidationIssue: {
             /** @description JSON Pointer (RFC 6901) to the invalid property of the request body, or the name of the invalid query or path parameter. */
@@ -8437,6 +8444,8 @@ export interface components {
             moving: number;
             /** @description Buckets in state `orphan` (left-over shards awaiting cleanup). */
             orphan: number;
+            /** @description Added in 0.54.0, optional (always present from 0.4.1). Buckets in a shard group whose primary could not be asked, or runs on a server that is late with its heartbeats (suspect). Their state is neither available nor unavailable; `unavailable` counts the buckets of the groups whose primary is on a dead server or does not accept connections, from the live state of the servers and not only from the catalog. */
+            unknown?: number;
         };
         /**
          * @description Why a rebalance is needed.
@@ -8468,6 +8477,8 @@ export interface components {
             unsupported?: boolean;
             /** @description Added in 0.35.0, optional. One sentence per reason; empty when unsupported is false. */
             unsupportedReasons?: string[];
+            /** @description Added in 0.54.0, optional (always present from 0.4.1). The number of shard groups with a live primary and fewer live standbys than the replica count (the setting, at most one standby per other server), also when no bucket is in them. A cluster whose standbys failed to form is `degraded` for this reason. */
+            underReplicatedGroups?: number;
             /**
              * Format: uuid
              * @description Cluster identifier; null when the node state carries no cluster identity.
@@ -8653,7 +8664,7 @@ export interface components {
             buckets: components["schemas"]["BucketHolding"];
             /**
              * Format: int64
-             * @description Data size on this server; null when not available.
+             * @description Data size on this server; null when not available. In 0.4.1 it is always null, because kingresd does not measure the size of the data of a server (the limit is in the guide, limitations). The used bytes of the file system of the data directory are in `resources.diskUsedBytes`, and the sizes of the databases in `getDatabase`.
              */
             sizeBytes: number | null;
             /** @description Largest replay lag of any standby on this server. */
@@ -9005,7 +9016,13 @@ export interface components {
             kind: string;
             message: string;
         };
-        /** @description Added in 0.10.0. Whether a failover of the group would be possible now, computed by the leader from its last standby check and the liveness view without a network call per request; never `possible` while a failover runs. */
+        /**
+         * @description Added in 0.10.0. Whether a failover of the group would be possible now, computed by the leader from its own records without a call to another server (0.54.0 text: the answer is the choice and the data loss verdict of the planner of `failoverServer`, taken on the lag of the last standby check, and the refusals of its preflight that need no call to a server).
+         *
+         *     `candidateServerId` and `dataLossVerdict` are those of the dry run: the candidate order is the one of the planner (the position, then a synchronous standby, a `potential` one before an `async` one, the preferred server, the ring distance, the standby id), a check older than 30 seconds, a group that did not stream a synchronous standby at its last check and an unreadable standby (not running, or its lag not known) give `possible` or `unknown`, and a database that commits asynchronously gives `asyncOnly`. A `possible` of `true` says that none of the refusals that are checked applies and that a standby would be promoted; unless `dataLossVerdict` is `none` the request needs `allowDataLoss`. `blockers` carry the codes of the request: `failover_in_progress`, `rebalance_in_progress`, `quorum_unavailable`, `cluster_inconsistent` (a standby that is not in the catalog, or a dead primary that the leader has no proof of a standby for), `no_replica_available` and `standby_unreadable`.
+         *
+         *     Not checked, because each needs a call to a server: that every server reports the same lease settings and a version that reports them (`lease_settings_differ`, `version_mismatch`), that a watchdog runs next to the primary, the synchronous names that the primary lists, the registration of a standby in every database, and the real positions of the standbys. The dry run of `failoverServer` makes all of them and is the answer that counts. The field is left out when the state it needs cannot be read.
+         */
         FailoverReadiness: {
             possible: boolean;
             candidateServerId: string | null;
@@ -9467,12 +9484,12 @@ export interface components {
             homeShardGroupId: number | null;
             /**
              * Format: int64
-             * @description Estimated row count over all shards; null when not available.
+             * @description Estimated row count over all shards; null when not available. From 0.4.1 a distributed table has it when every shard group answered and has been analysed (the sum of the planner estimates of the leaves on all groups; a reference table has the figures of its copy). It is null while a group does not answer, so a partial sum is never shown as a total.
              */
             estimatedRows: number | null;
             /**
              * Format: int64
-             * @description Table size over all shards (primary copies); null when not available.
+             * @description Table size over all shards (primary copies); null when not available. From 0.4.1 a distributed table has it when every shard group answered (the sum of the leaves on all groups; a reference table has the size of its copy); null otherwise.
              */
             sizeBytes: number | null;
             /** @description Added in 0.50.0 (phase 23), optional. The snapshots of the table in any state but `failed`; absent when there is none. */
@@ -10633,7 +10650,7 @@ export interface components {
              */
             errorRate?: number;
         };
-        /** @description Added in 0.36.0 (not released). One reason a change of the mode is refused, or one thing that blocks. It has the shape of `TableBlocker`. */
+        /** @description Added in 0.51.0 (phase 8, released in 0.4.0). One reason a change of the mode is refused, or one thing that blocks. It has the shape of `TableBlocker`. */
         AtomicVisibilityReason: {
             /** @description The problem code the refusal carries, for example `av_cluster_not_ready` or `av_settings_differ`. */
             code: string;
@@ -10642,7 +10659,7 @@ export interface components {
             /** @description Human-readable text. */
             message: string;
         };
-        /** @description Added in 0.36.0 (not released). What one node reported for the database. The members after `reachable` are null when the node did not answer, and `detail` then says why. */
+        /** @description Added in 0.51.0 (phase 8, released in 0.4.0). What one node reported for the database. The members after `reachable` are null when the node did not answer, and `detail` then says why. */
         AtomicVisibilityNode: {
             /** Format: int32 */
             nodeId: number;
@@ -10679,7 +10696,7 @@ export interface components {
             /** @description Why the node did not answer */
             detail: string | null;
         };
-        /** @description Added in 0.36.0 (not released). The first group and node that keep covered statements from reading, with the reason. */
+        /** @description Added in 0.51.0 (phase 8, released in 0.4.0). The first group and node that keep covered statements from reading, with the reason. */
         AtomicVisibilityBlocking: {
             /** Format: int32 */
             shardGroupId: number | null;
@@ -10694,7 +10711,7 @@ export interface components {
             message: string;
         };
         /**
-         * @description Added in 0.51.0 (not released). The effective settings of the feature (durations in milliseconds) and what is wrong with them. They are the settings `kingres_shard.dtx_window`, `dtx_window_action`, `av_slop`, `av_wait_timeout`,
+         * @description Added in 0.51.0 (phase 8, released in 0.4.0). The effective settings of the feature (durations in milliseconds) and what is wrong with them. They are the settings `kingres_shard.dtx_window`, `dtx_window_action`, `av_slop`, `av_wait_timeout`,
          *     `av_max_rounds`, `av_young_wait`, `dtx_member_retention`, `dtx_member_max_rows`, `av_max_parts`, `atomic_visibility_avoid_repartition` and `atomic_visibility_strict`; `wtMs` is derived (2 * (dtxWindowMs + slopMs)).
          *     The checks: `dtx_window` 100 ms to 30 s, `av_slop` 10 ms to 5 s, `av_wait_timeout` from `av_slop` to 10 min, `av_max_rounds` 1 to 1000, `av_young_wait` at least `Wt + dtx_window`, `dtx_member_retention` at least `2 * Wt`
          *     and at most 24 h, `dtx_member_max_rows` 1000 to 10^9, `av_max_parts` 2 to 16.
@@ -10727,7 +10744,7 @@ export interface components {
             settingsValid: boolean;
             settingsProblems: components["schemas"]["AtomicVisibilityReason"][];
         };
-        /** @description Added in 0.36.0 (not released). One metric of the nodes summed over the cluster; counters count from the start of each node, the ages are the maximum. */
+        /** @description Added in 0.51.0 (phase 8, released in 0.4.0). One metric of the nodes summed over the cluster; counters count from the start of each node, the ages are the maximum. */
         AtomicVisibilityMetric: {
             /** @description One of `av_validations_total` (label `result`), `av_statements_not_covered_total` (label `reason`), `av_rounds_sum`, `av_rounds_count`, `av_wait_seconds_sum`, `av_wait_seconds_count`, `av_errors_total` (label `sqlstate`), `av_shadow_violations_total`, `av_decided_pending_age_seconds`, `dtx_member_rows`, `dtx_window_overrun_total`; the Prometheus names have the prefix `kingres_`. Clients tolerate names they do not know. */
             name: string;
@@ -10736,7 +10753,7 @@ export interface components {
             };
             value: number;
         };
-        /** @description Added in 0.36.0 (not released). The cluster-wide kill switch. */
+        /** @description Added in 0.51.0 (phase 8, released in 0.4.0). The cluster-wide kill switch. */
         AtomicVisibilityKill: {
             active: boolean;
             /**
@@ -10749,7 +10766,7 @@ export interface components {
             /** @description The servers that have not applied the state yet; the manager tells them again until they have. */
             pendingServerIds: components["schemas"]["ServerId"][];
         };
-        /** @description Added in 0.36.0 (not released). What the next stage up needs now. */
+        /** @description Added in 0.51.0 (phase 8, released in 0.4.0). What the next stage up needs now. */
         AtomicVisibilitySwitch: {
             /**
              * @description The next stage
@@ -10760,7 +10777,7 @@ export interface components {
             allowed: boolean;
             reasons: components["schemas"]["AtomicVisibilityReason"][];
         };
-        /** @description Added in 0.51.0 (not released). The response of `getAtomicVisibility`. */
+        /** @description Added in 0.51.0 (phase 8, released in 0.4.0). The response of `getAtomicVisibility`. */
         AtomicVisibility: {
             database: string;
             /** @enum {string} */
@@ -10786,7 +10803,7 @@ export interface components {
             /** @description True when some node did not answer. */
             partial: boolean;
         };
-        /** @description Added in 0.51.0 (not released). The body of `setAtomicVisibility`; closed. */
+        /** @description Added in 0.51.0 (phase 8, released in 0.4.0). The body of `setAtomicVisibility`; closed. */
         SetAtomicVisibilityRequest: {
             /** @enum {string} */
             mode: "off" | "record" | "observe" | "enforce";
@@ -13246,7 +13263,7 @@ export interface components {
          *     `failure`. Read-only operations are not audited except `executeQuery` and (0.19.0) `downloadDataExport`, because it is where data leaves. From 0.19.0 also `dataTransfer.completed` (a data transfer task ended, written by the task) and `dataTransfer.purged` (the janitor deleted staged files), actor `system`. An upload chunk is not an event. From 0.52.0 (phase 24) the keeper of the live transfer writes `liveTransfer.slotDropped` (a slot was dropped at the cap or after the idle time, with the transfer id, the server, the slot and the reason code), `liveTransfer.broken` (a transfer was broken, with its id and code) and `liveTransfer.cleanup` (a pass of the janitor, with the objects still left), actor `system`; none carries a secret or a text of another server.
          *     From 0.51.0 also `addLedgerWitness`, `updateLedgerWitness`, `removeLedgerWitness` and `updateLedgerWitnessSettings`. From 0.51.0 also `updateLedgerNotarySettings`.
          *     From 0.34.0 also `releaseMapGroupHold` (written by the local command `kingresd -release-map-hold`, which ends the hold of the primary of the map group on the server of the old leader when no server can: source `cli`, actor `system`, resource type `shardGroup`, resource id `0`; `details` name the lost server, the server the command ran on and the operating system user; `outcome` is `failure` when the command was refused after it began). From 0.40.0 also `language.untrusted.enable` and `language.untrusted.disable` (written in addition to `installDatabaseExtension` and `removeDatabaseExtension` when an untrusted language is switched on or off: the language, the database, the role, the reason and the servers) and `package.set.changed` (actor `system`: a package appeared on or disappeared from a server; the server and the names). From 0.35.0 also `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `planDatabaseExtensionSwitch`, `setPreloadLibraries` , `checkPreloadLibraries` and `planPreloadLibraries`; the entry names the extension, the versions and the libraries and never a statement.
-         *     From 0.51.0 (phase 8, not released) also the operations `setAtomicVisibility`, `killAtomicVisibility` and `unkillAtomicVisibility`, and the events that the manager writes with actor `system` and source `system`: `atomicVisibilityNotReady` (a gap was entered for a database: the cluster was marked not ready; `details` give the reason and the catalog version), `atomicVisibilityReady` (the readiness was restored), `atomicVisibilityModeChanged` (a stage of a mode task finished; `details` give from, to, scope and the task), `atomicVisibilityKillApplied` (the kill switch was applied to the nodes; resource type `cluster`; `details` give the state and the servers that were pending) and `atomicVisibilityPromotion` (a group was promoted; `details` tell whether the failover proved completeness).
+         *     From 0.51.0 (phase 8, released in 0.4.0) also the operations `setAtomicVisibility`, `killAtomicVisibility` and `unkillAtomicVisibility`, and the events that the manager writes with actor `system` and source `system`: `atomicVisibilityNotReady` (a gap was entered for a database: the cluster was marked not ready; `details` give the reason and the catalog version), `atomicVisibilityReady` (the readiness was restored), `atomicVisibilityModeChanged` (a stage of a mode task finished; `details` give from, to, scope and the task), `atomicVisibilityKillApplied` (the kill switch was applied to the nodes; resource type `cluster`; `details` give the state and the servers that were pending) and `atomicVisibilityPromotion` (a group was promoted; `details` tell whether the failover proved completeness).
          * @enum {string}
          */
         AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "setAtomicVisibility" | "killAtomicVisibility" | "unkillAtomicVisibility" | "atomicVisibilityNotReady" | "atomicVisibilityReady" | "atomicVisibilityModeChanged" | "atomicVisibilityKillApplied" | "atomicVisibilityPromotion" | "autoFailover" | "createServerGroup" | "createTransferConnection" | "updateTransferConnection" | "deleteTransferConnection" | "testTransferConnection" | "startLiveTransfer" | "abandonLiveTransfer" | "rotateLiveTransferSecret" | "setLiveTransferSequences" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "adoptDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "addLedgerWitness" | "updateLedgerWitness" | "removeLedgerWitness" | "updateLedgerWitnessSettings" | "updateLedgerNotarySettings" | "startLedgerAggregateEpoch" | "abandonLedgerAggregateEpochStart" | "resendLedgerAggregateEpochClosing" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "updateBackupSettings" | "createBackupRepository" | "probeBackupRepository" | "expireBackups" | "startBackupRun" | "verifyBackup" | "createBackupSchedule" | "updateBackupSchedule" | "deleteBackupSchedule" | "createRestorePoint" | "rebuildBackupCatalog" | "enableBackup" | "disableBackup" | "planRestore" | "startRestore" | "resumeRestore" | "rollbackRestore" | "takeOverRestore" | "cleanupRestore" | "setBackupRepositoryCredentials" | "checkBackupKey" | "setBackupRetention" | "setServerBackupSettings" | "liveTransfer.slotDropped" | "liveTransfer.broken" | "liveTransfer.cleanup" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "updateCloneSnapshotSettings" | "reopenDatabase" | "cloneDatabase" | "createDatabaseSnapshot" | "updateDatabaseSnapshot" | "deleteDatabaseSnapshot" | "revertDatabaseToSnapshot" | "cloneDatabaseFromSnapshot" | "createTableSnapshot" | "updateTableSnapshot" | "deleteTableSnapshot" | "revertTableToSnapshot" | "language.untrusted.enable" | "language.untrusted.disable" | "package.set.changed" | "setLdapBindSecret" | "activateLdapBindSecret" | "deleteLdapBindSecret" | "confirmLdapBindPasswordChanged" | "discardStagedSecret" | "confirmSecretRotated" | "rekeyServerStore" | "secret.stage" | "secret.activate" | "secret.discard" | "secret.delete" | "secret.rekey" | "secret.use" | "secret.unreadable" | "secret.bindingMismatch" | "secret.pushRefused" | "getUpgradePreflight" | "updateUpgradeSettings" | "checkUpgrade" | "fetchUpgradeRelease" | "startUpgrade" | "pauseUpgrade" | "resumeUpgrade" | "cancelUpgrade" | "declareUpgradeConsistent" | "restoreUpgradePrimaries" | "addUpgradeKey" | "retireUpgradeKey" | "createUpgradeUpload" | "deleteUpgradeUpload" | "updateWarmupSettings" | "setServerWarmupSettings" | "setWarmupDatabase" | "putWarmPolicy" | "deleteWarmPolicy" | "adoptWarmPolicy" | "startWarmupRun" | "pauseWarmupRun" | "resumeWarmupRun" | "applyMemoryAdvice" | "revertStagedMemory" | "pauseAllWarming" | "moveWalDirectory" | "refreshWarmupReport" | "refreshHostReport" | "stopAutoPrewarm" | "warmupKeeperPass" | "walMoveLocalRecovery" | "warmupExtensionInstalled" | "warmupExtensionRemoved";
@@ -14756,7 +14773,7 @@ export interface components {
             complete?: boolean;
             /** @description Added in 0.7.0, optional. The shard groups whose chains are not in `chains`; empty when `complete`. */
             uncoveredShardGroupIds?: number[];
-            /** @description Added in 0.11.0, optional. Publication of this database's logs. */
+            /** @description Added in 0.11.0, optional. Publication of this database's logs. Filled by the server from 0.54.0 (before, no server sent it); absent when the answering server cannot read the publication. */
             publication?: {
                 /** @description Whether publication is enabled. */
                 enabled: boolean;
@@ -14768,7 +14785,7 @@ export interface components {
                 /** @description One of `off`, `ok`, `behind`, `diverged`. Clients must tolerate values they do not know. */
                 state: string;
             };
-            /** @description Added in 0.11.0, optional. Anchoring of this database's aggregate. */
+            /** @description Added in 0.11.0, optional. Anchoring of this database's aggregate. Filled by the server from 0.54.0 (before, no server sent it), from the enabled anchor targets of the cluster; absent when the answering server cannot read them. */
             anchoring?: {
                 /** @description Enabled targets. */
                 targets: number;
@@ -15688,6 +15705,8 @@ export interface components {
              * @enum {string}
              */
             kind: "chain" | "aggregate";
+            /** @description Added in 0.54.0, optional. The database of the log; absent for a log that belongs to none. */
+            database?: string;
             /** @description The origin of the log. */
             origin: string;
             /**
@@ -24919,6 +24938,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];
         };

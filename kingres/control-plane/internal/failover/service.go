@@ -171,12 +171,14 @@ func (s *Service) Plan(ctx context.Context, in Input) (Plan, error) {
 			out.Groups = append(out.Groups, gp)
 			continue
 		}
+		listed, listedOK := r.primaryNamesOf(ctx, in.oldOf(g), g)
 		reads := make([]Candidate, 0, len(ready))
 		for _, st := range ready {
 			cctx, cancel := context.WithTimeout(ctx, orDur(r.PositionTimeout, 5*time.Second))
 			pos, err := r.Peers.Position(cctx, st.Server, g)
 			cancel()
 			cd := Candidate{StandbyID: st.ID, Server: st.Server, Readable: err == nil, Pos: pos, Preferred: r.Plan.Preferred(ctx, g, st.Server), RingDist: r.Plan.Ring(in.oldOf(g), st.Server)}
+			cd.SyncState = syncStateOf(listed, listedOK, st.ID, err == nil && pos.ReceiverState == "streaming")
 			switch {
 			case err != nil:
 				cd.Err = err.Error()
@@ -943,4 +945,19 @@ func pausedSince(ctx context.Context, c *pgx.Conn, id int64) (map[int32]time.Tim
 		out[g] = at
 	}
 	return out, rows.Err()
+}
+
+// syncStateOf is the state of a standby as its primary lists it (C17: no candidate carried a state, so the plans showed every standby as not streaming). A standby that
+// streams and is in the synchronous list of the primary is "quorum" (the list is ANY 1 (...)); one that streams and is not in it is "async"; one that does not stream, or
+// when the list could not be read (a dead primary, a server that does not answer), has no state ("").
+func syncStateOf(listed []int64, listedOK bool, id int64, streaming bool) string {
+	if !streaming || !listedOK {
+		return ""
+	}
+	for _, l := range listed {
+		if l == id {
+			return "quorum"
+		}
+	}
+	return "async"
 }

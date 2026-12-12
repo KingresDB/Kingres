@@ -154,7 +154,24 @@ func (t *Tasks) clearFailingAlert(ctx context.Context) {
 	}
 }
 
-// pointStep is the step of a run that takes the restore point before or after it. It never fails the run: a run whose point could not be taken goes on, and says so.
+// pointStepResult is how the step ends: done when a point was taken; skipped, with the reason (the error of the point) as the detail of the task, when none was taken. A step that
+// took no point never ends as done (issue 69).
+func pointStepResult(section string, doc pointDoc) error {
+	if doc.State == "taken" {
+		return nil
+	}
+	return task.Skip(fmt.Sprintf("restore point %s: no restore point was taken: %s", strings.TrimPrefix(section, "restorePoint"), firstNonEmpty(doc.Error, doc.Note, doc.State)))
+}
+
+// notBaseWarning is the warning that ends the task of a run whose restore point after it was not taken (empty when it was taken, or the cluster has no sharding and so no cluster restore).
+func notBaseWarning(after pointDoc) string {
+	if after.State == "taken" || after.State == "skipped" {
+		return ""
+	}
+	return "warning: no restore point was taken after this run, so it cannot be the base of a cluster restore (it can still be used to restore one group): " + firstNonEmpty(after.Error, after.Note, "the restore point failed")
+}
+
+// pointStep is the step of a run that takes the restore point before or after it. It never fails the run: a run whose point could not be taken goes on, and says so; the step ends as skipped, with the error.
 func (t *Tasks) pointStep(section, trigger string) func(ctx context.Context, env *task.Env) error {
 	return func(ctx context.Context, env *task.Env) error {
 		if err := checkHeld(ctx); err != nil {
@@ -199,6 +216,9 @@ func (t *Tasks) pointStep(section, trigger string) func(ctx context.Context, env
 		})
 		if err != nil {
 			return fmt.Errorf("recording the restore point of the run: %w", err)
+		}
+		if perr := pointStepResult(section, doc); perr != nil {
+			return perr // the engine records the step as skipped and keeps the reason as the detail of the task
 		}
 		_ = env.SetDetail(ctx, fmt.Sprintf("restore point %s: %s %s", strings.TrimPrefix(section, "restorePoint"), doc.State, firstNonEmpty(doc.Name, doc.Error, doc.Note)))
 		return nil
