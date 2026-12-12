@@ -298,7 +298,7 @@ func (s *Service) stepDrainEmpty(ctx context.Context, env *task.Env, rows *PGRow
 		if left == 0 {
 			return nil
 		}
-		note := privateNote(private)
+		note := privateNote(private) + s.cleanNote(ctx, o.DrainServer)
 		// A move that has switched keeps its bucket counted until its old copy is dropped (after kingres_shard.move_cleanup_delay). The extension's worker does that
 		// on the map group primary; the wait asks for it too (the ordinary call, which keeps the delay), so that the end of the drain does not depend on that worker alone.
 		if time.Since(cleaned) > 20*time.Second {
@@ -579,6 +579,41 @@ func (s *Service) schemaNote(ctx context.Context, server string) string {
 		return ""
 	}
 	return fmt.Sprintf(", %d of them distributed schemas", n)
+}
+
+// cleanNote words how many of the buckets that remain on the server have moved away already and only wait for the removal of their old copy
+// ("" when none, or when it cannot be read). GET /servers counts the buckets a server owns, so it already shows 0 for them; the drain ends only when the old
+// copy is gone, which the sharding extension does after kingres_shard.move_cleanup_delay (10 minutes by default), so the detail says that and when.
+func (s *Service) cleanNote(ctx context.Context, server string) string {
+	dbs, err := s.Backend.Databases(ctx, Options{WithPrivate: true})
+	if err != nil {
+		return ""
+	}
+	n := 0
+	var last time.Time
+	for _, db := range dbs {
+		var k int
+		var at *time.Time
+		err := s.Backend.withShard(ctx, db, func(c *pgx.Conn) error {
+			return c.QueryRow(ctx, `SELECT count(*), max(mv.cleanup_after) FROM kingres.bucket_move mv JOIN kingres.node n ON n.group_id = mv.source_group AND n.role = 'primary' AND n.is_active AND n.host = $1
+				WHERE mv.phase = 'cleaning'`, server).Scan(&k, &at)
+		})
+		if err != nil {
+			continue
+		}
+		n += k
+		if at != nil && at.After(last) {
+			last = *at
+		}
+	}
+	if n == 0 {
+		return ""
+	}
+	note := fmt.Sprintf(", %d of them already moved away and only wait for the removal of their old copy (kingres_shard.move_cleanup_delay", n)
+	if !last.IsZero() {
+		note += ", the last at " + last.UTC().Format("15:04:05") + " UTC"
+	}
+	return note + ")"
 }
 
 // privateNote words the buckets that the private database of an import holds ("" when none): such a database is kept after a failed import (keepOnFailure) and its

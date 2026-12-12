@@ -344,6 +344,11 @@ func (o *Ops) applyStatusOfAll(ctx context.Context, own api.NetworkApplyStatus, 
 	})
 	if rev, ok := recorded[own.ServerID]; ok && own.AppliedRevision < rev {
 		own.AppliedRevision = rev
+	} else if !ok && own.AppliedRevision == 0 && own.Error == nil {
+		// The server that made the cluster wrote the stored rules itself while it was set up, in this process, and has not been the target of a change since:
+		// its memory still says 0 (the start-up path that sets it only runs for a server that is already a member). Like every other unrecorded server it
+		// holds the stored revision.
+		own.AppliedRevision = current
 	}
 	out = append(out, own)
 	if o.Fanout == nil {
