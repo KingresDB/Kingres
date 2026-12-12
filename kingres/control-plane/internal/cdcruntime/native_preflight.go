@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcmirror"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcnative"
@@ -128,8 +129,11 @@ func (d *Driver) checkStart(ctx context.Context, m cdcstore.Mirror, in TaskInput
 	if digest != base.Digest {
 		return problem.New(problem.PreflightStale, "The source or the selection changed since the preflight that was read: run the preflight again.")
 	}
-	if blockers, _ := base.Blockers(); blockers > 0 {
-		return problem.New(problem.Conflict, "The preflight has a blocker: run it again after the source is fixed.")
+	var blockers []map[string]string
+	for _, it := range base.Items {
+		if it.Severity == cdcnative.SevBlocker {
+			blockers = append(blockers, map[string]string{"id": it.ID, "subject": it.Subject, "text": it.Text})
+		}
 	}
 	given := optionsAcks(m)
 	for k := range ackList(in.Request["acknowledge"]) {
@@ -141,9 +145,48 @@ func (d *Driver) checkStart(ctx context.Context, m cdcstore.Mirror, in TaskInput
 			open = append(open, cdcnative.AckCode(it.ID, it.Subject))
 		}
 	}
+	sort.Strings(open)
+	if len(blockers) > 0 {
+		// the blockers and the acknowledgements still open are both told, so that one answer says everything the person has to do
+		p := problem.New(problem.PreflightFailed, fmt.Sprintf("The preflight has %d blockers and %d acknowledgements are open; fix the source and run the preflight again.", len(blockers), len(open))).WithBlockers(blockers)
+		for _, a := range open {
+			p.Errors = append(p.Errors, problem.FieldError{Field: "/acknowledge", Message: "the item " + a + " needs its acknowledgement", Code: "ack_required"})
+		}
+		return p
+	}
 	if len(open) > 0 {
-		sort.Strings(open)
-		return problem.Validation("The request is not valid.", problem.FieldError{Field: "/acknowledge", Message: "the item " + open[0] + " needs its acknowledgement", Code: "ack_required"})
+		var fes []problem.FieldError
+		for _, a := range open {
+			fes = append(fes, problem.FieldError{Field: "/acknowledge", Message: "the item " + a + " needs its acknowledgement", Code: "ack_required"})
+		}
+		p := problem.New(problem.AckRequired, fmt.Sprintf("%d acknowledgements are open: %s.", len(open), strings.Join(open, ", ")))
+		p.Errors = fes
+		return p
 	}
 	return nil
+}
+
+// CheckStart is the check of the start as the answer of the request (409 preflight_stale, 422 preflight_failed with the blockers and the open acknowledgements, 422 ack_required with
+// every open acknowledgement), made before the task is created so that a refused start leaves no failed task behind. A source that is not PostgreSQL is checked by the task of the
+// runner; the check is the same one that cdc.prepare makes again as its first step.
+func (d *Driver) CheckStart(ctx context.Context, mirrorID int64, req map[string]any) error {
+	if d.Run == nil || d.Sources == nil {
+		return nil
+	}
+	m, err := d.Run.GetMirror(ctx, mirrorID)
+	if err != nil {
+		return err
+	}
+	s, err := d.Run.GetSource(ctx, m.SourceID)
+	if err != nil {
+		return err
+	}
+	if s.Kind != "postgres" {
+		return nil
+	}
+	chk := d.checkStart
+	if d.startCheck != nil {
+		chk = d.startCheck
+	}
+	return chk(ctx, m, TaskInput{MirrorID: mirrorID, Request: req})
 }

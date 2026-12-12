@@ -36,6 +36,7 @@ type Supervisor struct {
 	mu   sync.Mutex
 	runs map[int64]*runState
 	obs  map[int64]*obsState
+	acts map[int64]*Activity
 }
 
 type runState struct {
@@ -143,6 +144,9 @@ func (s *Supervisor) start(ctx context.Context, id int64, r *Runner) {
 	rctx, cancel := context.WithCancel(ctx)
 	rs := &runState{cancel: cancel, done: make(chan struct{})}
 	s.runs[id] = rs
+	if r.Activity == nil {
+		r.Activity = s.activityLocked(id)
+	}
 	minGap := s.MinRestart
 	if minGap <= 0 {
 		minGap = 3 * time.Second
@@ -229,4 +233,23 @@ func (s *Supervisor) StopAll() {
 		o.cancel()
 		delete(s.obs, id)
 	}
+}
+
+// Activity returns the activity record of a mirror's stream (made on first use, kept across restarts of the runner, so that a restart does not look like a new leader).
+func (s *Supervisor) Activity(id int64) *Activity {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.activityLocked(id)
+}
+
+func (s *Supervisor) activityLocked(id int64) *Activity {
+	if s.acts == nil {
+		s.acts = map[int64]*Activity{}
+	}
+	a := s.acts[id]
+	if a == nil {
+		a = NewActivity(time.Now())
+		s.acts[id] = a
+	}
+	return a
 }

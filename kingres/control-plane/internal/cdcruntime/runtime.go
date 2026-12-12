@@ -14,10 +14,14 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdccutover"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdckeeper"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcrun"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsettings"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsource"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
@@ -82,8 +86,15 @@ type Driver struct {
 	Nodes       Nodes
 	ServiceRole string
 	// Run and Sources are the native mirror's side (cdc.prepare, cdc.snapshot.table, cdc.stop); nil: those kinds answer runner_unavailable.
-	Run     RunRecords
-	Sources Sources
+	Run RunRecords
+	// Cut, Target, Settings, Stream and CutSource are the cutover's side: its records, a session on the target database as the service role (through the router), the
+	// cluster settings, the live view of the stream of a mirror on this server, and the source of a cutover (nil: the native PostgreSQL source over Sources).
+	Cut       CutRecords
+	Target    func(ctx context.Context, database string) (*pgx.Conn, error)
+	Settings  func(ctx context.Context) (cdcsettings.Settings, error)
+	Stream    func(mirrorID int64) *cdcrun.Activity
+	CutSource func(ctx context.Context, m cdcstore.Mirror, s cdcstore.Source) (CutoverSource, error)
+	Sources   Sources
 	// Audit records an event of the system (never a secret or a value); nil records none.
 	Audit func(ctx context.Context, action string, details map[string]any)
 }
@@ -107,6 +118,11 @@ var steps = map[string][]stepSpec{
 	KindPrepare:       {{"begin", (*Driver).prepareBegin}, {"source", (*Driver).prepareSource}, {"tables", (*Driver).prepareTables}, {"guard", (*Driver).prepareGuard}},
 	KindSnapshotTable: {{"begin", (*Driver).snapshotBegin}, {"tables", (*Driver).snapshotTables}},
 	KindStop:          {{"begin", (*Driver).stopBegin}, {"source", (*Driver).stopSource}, {"tables", (*Driver).stopTables}, {"finish", (*Driver).stopFinish}},
+	KindCutoverPlan:   {{"plan", (*Driver).cutoverPlan}},
+	KindCutover: {{"begin", (*Driver).cutoverBegin}, {"level", (*Driver).cutoverLevel}, {"verify", (*Driver).cutoverVerify}, {"sequences", (*Driver).cutoverSequences},
+		{"foreignKeys", (*Driver).cutoverForeignKeys}},
+	KindCutoverCancel: {{"cancel", (*Driver).cutoverCancel}},
+	KindFinish:        {{"prove", (*Driver).finishProve}, {"commit", (*Driver).finishCommit}, {"source", (*Driver).finishSource}, {"tables", (*Driver).finishTables}, {"end", (*Driver).finishEnd}},
 }
 
 // Definitions returns the task definitions of the twelve kinds over the driver (nil: every step answers that it is not built).
@@ -306,9 +322,11 @@ type Runtime struct {
 	PGTestFn func(ctx context.Context, src cdcstore.Source) (api.CdcSourceTest, error)
 	// Capability lists the servers that lack the package of change data capture (Debezium kinds only); nil: no gate.
 	Capability func(ctx context.Context) ([]string, error)
+	// CheckStartFn is the check of the start made in the request (Driver.CheckStart).
+	CheckStartFn func(ctx context.Context, mirrorID int64, req map[string]any) error
 }
 
-var supported = map[string]bool{KindGuardRepair: true, KindPreflight: true, KindRelease: true, KindAbandon: true, KindPrepare: true, KindSnapshotTable: true, KindStop: true}
+var supported = map[string]bool{KindGuardRepair: true, KindPreflight: true, KindRelease: true, KindAbandon: true, KindPrepare: true, KindSnapshotTable: true, KindStop: true, KindCutoverPlan: true, KindCutover: true, KindCutoverCancel: true, KindFinish: true}
 
 // Start creates the task of a kind for a mirror. A kind that needs the runner answers 503 runner_unavailable and creates nothing.
 func (r *Runtime) Start(ctx context.Context, kind string, mirrorID int64, by cdcstore.Actor, input map[string]any) (task.Task, error) {
@@ -334,8 +352,14 @@ func (r *Runtime) Start(ctx context.Context, kind string, mirrorID int64, by cdc
 			return task.Task{}, err
 		}
 		in.Database = m.Database
-		if kind == KindStop {
-			in.Owner = by.Name // the owner of the tables that are kept
+		if kind == KindStop || kind == KindCutoverPlan {
+			in.Owner = by.Name // the owner of the tables that are kept; the requester of a plan
+		}
+		if kind == KindFinish {
+			in.Owner, _ = input["owner"].(string)
+			if in.Owner == "" {
+				in.Owner = by.Name
+			}
 		}
 	}
 	t, err := r.StartFn(ctx, kind, subjectType, subj, in, by.Name)
@@ -404,4 +428,13 @@ func (r *Runtime) RequireCapability(ctx context.Context, sourceKind string) erro
 		return problem.New(problem.PackageMissing, "A mirror of a "+sourceKind+" source needs the package kingres-cdc on every server; these servers lack it: "+strings.Join(missing, ", ")+".")
 	}
 	return nil
+}
+
+// CheckStart answers the check of the start for the REST handler (409 preflight_stale, 422 preflight_failed or ack_required with the blockers and the open acknowledgements);
+// nil CheckStartFn answers nothing and leaves the check to the task.
+func (r *Runtime) CheckStart(ctx context.Context, mirrorID int64, req map[string]any) error {
+	if r.CheckStartFn == nil {
+		return nil
+	}
+	return r.CheckStartFn(ctx, mirrorID, req)
 }

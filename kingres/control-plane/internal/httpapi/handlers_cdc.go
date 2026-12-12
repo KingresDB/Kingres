@@ -38,6 +38,8 @@ type CdcRuntime interface {
 	TestSource(ctx context.Context, src cdcstore.Source) (api.CdcSourceTest, error)
 	// RequireCapability refuses a source kind that needs the package of change data capture while a server lacks it (422 package_missing); a postgres source needs none.
 	RequireCapability(ctx context.Context, sourceKind string) error
+	// CheckStart makes the check of the start in the request: 409 preflight_stale, 422 preflight_failed (with the blockers) or ack_required (with every open acknowledgement).
+	CheckStart(ctx context.Context, mirrorID int64, req map[string]any) error
 }
 
 func cdcOp(op contract.Operation) bool { return op.Tag == tagCdc }
@@ -717,7 +719,16 @@ func (s *Server) startCdcMirror(c *call, w http.ResponseWriter, r *http.Request)
 	if err := s.decodeStrict(w, r, &req); err != nil {
 		return err
 	}
-	return s.startCdcTask(c, w, r, "cdc.prepare", id, map[string]any{"preflightDigest": req.PreflightDigest, "acknowledge": req.Acknowledge}, cdcmirror.ReqStart)
+	if _, err := cdcmirror.Apply(cdcmirror.State(cur.State), cdcmirror.ReqStart); err != nil {
+		return cdcsource.Problem(err)
+	}
+	in := map[string]any{"preflightDigest": req.PreflightDigest, "acknowledge": req.Acknowledge}
+	if s.deps.Cdc != nil {
+		if err := s.deps.Cdc.CheckStart(r.Context(), id, in); err != nil {
+			return err
+		}
+	}
+	return s.startCdcTask(c, w, r, "cdc.prepare", id, in, cdcmirror.ReqStart)
 }
 
 func (s *Server) stopCdcMirror(c *call, w http.ResponseWriter, r *http.Request) error {

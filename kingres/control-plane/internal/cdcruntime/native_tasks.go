@@ -458,6 +458,11 @@ func (d *Driver) stopSource(ctx context.Context, in TaskInput) error {
 	if m.State == "stopped" {
 		return nil
 	}
+	return d.stopSourceIn(ctx, m)
+}
+
+// stopSourceIn waits for the walsender of the slot to end, then drops the slot and the publication the mirror made.
+func (d *Driver) stopSourceIn(ctx context.Context, m cdcstore.Mirror) error {
 	dl, err := d.Sources.Dialer(ctx, m)
 	if err != nil {
 		return err
@@ -485,6 +490,10 @@ func (d *Driver) stopSource(ctx context.Context, in TaskInput) error {
 			return ctx.Err()
 		}
 	}
+	// the source may have been made read-only for the cutover (its writers are stopped that way): this session may write what it made, and nothing else
+	if _, err := q.Exec(ctx, "SET default_transaction_read_only = off"); err != nil {
+		return err
+	}
 	for _, s := range cdcnative.DropSlotSQL(m.ID) {
 		if _, err := q.Exec(ctx, s); err != nil {
 			return err
@@ -508,6 +517,11 @@ func (d *Driver) stopTables(ctx context.Context, in TaskInput) error {
 	if m.State == "stopped" {
 		return nil
 	}
+	return d.stopTablesIn(ctx, m, in)
+}
+
+// stopTablesIn is the body of stopTables for a mirror that is loaded (the finish of a cutover keeps the tables the same way).
+func (d *Driver) stopTablesIn(ctx context.Context, m cdcstore.Mirror, in TaskInput) error {
 	mode, _ := in.Request["tables"].(string)
 	if mode == "" {
 		mode = "keep"

@@ -178,12 +178,16 @@ func TestRuntimeStart(t *testing.T) {
 			t.Errorf("%s: %+v %v", k, got, err)
 		}
 	}
-	for _, k := range []string{KindCutover, KindFinish} {
-		_, err := rt.Start(context.Background(), k, 4, by, nil)
-		var p *problem.Problem
-		if !errors.As(err, &p) || p.Code != problem.RunnerUnavailable {
-			t.Errorf("%s: %v", k, err)
+	for _, k := range []string{KindCutoverPlan, KindCutover, KindCutoverCancel, KindFinish} {
+		if _, err := rt.Start(context.Background(), k, 4, by, map[string]any{"owner": "bob"}); err != nil || got.kind != k {
+			t.Errorf("%s: %+v %v", k, got, err)
 		}
+	}
+	if _, err := rt.Start(context.Background(), KindFinish, 4, by, map[string]any{"owner": "bob"}); err != nil || got.in.Owner != "bob" {
+		t.Errorf("finish owner: %+v %v", got, err)
+	}
+	if _, err := rt.Start(context.Background(), KindCutoverPlan, 4, by, nil); err != nil || got.in.Owner != "alice" {
+		t.Errorf("plan owner: %+v %v", got, err)
 	}
 	if _, err := rt.Servers(context.Background()); err == nil {
 		t.Error("servers without a runner")

@@ -218,6 +218,7 @@ func ReleaseSteps(s Spec, t Table, kind TableKind, newOwner string) ([]Step, err
 		return []Step{
 			mk("table_privileges", name, "REVOKE ALL ON "+q.String()+" FROM "+apply.String()),
 			mk("owner", name, "ALTER TABLE "+q.String()+" OWNER TO "+no.String()),
+			mk("owner_privileges", name, "GRANT ALL ON "+q.String()+" TO "+no.String()), // the guard left the owner role with SELECT only: the table is ordinary again
 		}, nil
 	}
 	return []Step{
@@ -225,6 +226,7 @@ func ReleaseSteps(s Spec, t Table, kind TableKind, newOwner string) ([]Step, err
 		mk("trigger", name+" truncate", "DROP TRIGGER IF EXISTS "+sqlx.MustIdent(TriggerName+"_truncate").String()+" ON "+q.String(), trigScope),
 		mk("table_privileges", name, "REVOKE ALL ON "+q.String()+" FROM "+apply.String()),
 		mk("owner", name, "ALTER TABLE "+q.String()+" OWNER TO "+no.String()),
+		mk("owner_privileges", name, "GRANT ALL ON "+q.String()+" TO "+no.String()), // the guard left the owner role with SELECT only: the table is ordinary again
 	}, nil
 }
 

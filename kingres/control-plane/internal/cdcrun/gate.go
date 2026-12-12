@@ -72,6 +72,8 @@ type Gate struct {
 
 	mu   sync.Mutex
 	byID map[int]string
+	// applied counts the rows of the stream that passed the gate, by table, until TakeApplied (the snapshot rows are counted as copied by the merger).
+	applied map[string]int64
 }
 
 var _ cce.Source = (*Gate)(nil)
@@ -132,6 +134,9 @@ func (g *Gate) txn(ctx context.Context, t *cce.Txn) (cce.Item, error) {
 		}
 		switch d.Action {
 		case cdcmirror.ActApply:
+			if ev.Op != cce.OpRead {
+				g.count(name)
+			}
 			kept = append(kept, ev)
 		case cdcmirror.ActApplyTruncate:
 			kept = append(kept, ev)
@@ -199,4 +204,23 @@ func Anomaly(err error) (table, code string, ok bool) {
 		}
 	}
 	return "", "", false
+}
+
+func (g *Gate) count(table string) {
+	g.mu.Lock()
+	if g.applied == nil {
+		g.applied = map[string]int64{}
+	}
+	g.applied[table]++
+	g.mu.Unlock()
+}
+
+// TakeApplied returns the rows that passed the gate since the last call, by source table, and starts again from zero. The runner adds them to rows_applied after the group that
+// carried them committed; a group that failed and was read again is counted again (the counter is a progress figure, not an audit).
+func (g *Gate) TakeApplied() map[string]int64 {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out := g.applied
+	g.applied = nil
+	return out
 }

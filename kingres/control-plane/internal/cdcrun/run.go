@@ -56,6 +56,8 @@ type Runner struct {
 	MaxWait time.Duration
 	// Metrics, when set, is told the lag in bytes after every group.
 	Metrics *Metrics
+	// Activity, when set, is told every item the stream delivers (the cutover's proof of the level reads it).
+	Activity *Activity
 }
 
 // ErrRestart asks the supervisor to start the run again at once (a table was blocked and the mirror goes on without it).
@@ -274,7 +276,11 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 	store := cdcnative.MirrorStore{MirrorID: r.MirrorID, RestoreEpoch: st.m.RestoreEpoch, Log: log}
 	ap := &applier.Applier{Planner: &applier.Planner{Tables: map[int]*applier.Table{}}, Store: store, Role: cdcguard.ApplyRole(r.MirrorID), Term: st.m.Term}
 	var lastRefresh time.Time
-	lp := &applier.Loop{A: ap, Conn: tc, Src: gate, MaxTxns: r.MaxTxns, MaxWait: r.MaxWait,
+	var loopSrc cce.Source = gate
+	if r.Activity != nil {
+		loopSrc = &activitySource{Source: gate, A: r.Activity}
+	}
+	lp := &applier.Loop{A: ap, Conn: tc, Src: loopSrc, MaxTxns: r.MaxTxns, MaxWait: r.MaxWait,
 		OnStructure: func(s *cce.Structure) (*applier.Table, error) {
 			name := s.Table.String()
 			st.mu.Lock()
@@ -294,6 +300,10 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 		OnGroup: func(res applier.Result) {
 			if r.Metrics != nil {
 				r.Metrics.Applied(r.MirrorID, res)
+			}
+			for n, k := range gate.TakeApplied() {
+				sc, tb := split(n)
+				_ = r.Store.AddRows(ctx, r.MirrorID, sc, tb, 0, k)
 			}
 			if _, err := sw.Committed(ctx, res.Progress.Position); err != nil {
 				r.Log.Warn("a table could not be recorded as mirrored", "mirror", r.MirrorID, "error", err)
@@ -341,7 +351,7 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 
 func running(state string) bool {
 	switch state {
-	case "snapshotting", "streaming", "degraded":
+	case "snapshotting", "streaming", "degraded", "cutover": // the stream goes on during a cutover: the level is proved on it
 		return true
 	}
 	return false
@@ -357,7 +367,7 @@ func (r *Runner) afterGroup(ctx context.Context, s *state) {
 	}
 	s.mu.Unlock()
 	want := cdcmirror.MirrorStateAfterTables(cdcmirror.OnBlocked(m.OnBlockedTable), ts)
-	if string(want) != m.State && running(m.State) {
+	if string(want) != m.State && running(m.State) && m.State != "cutover" {
 		if _, err := r.Store.SystemTransition(ctx, r.MirrorID, want, "tables_changed", ""); err != nil {
 			r.Log.Warn("the state of the mirror could not be moved", "mirror", r.MirrorID, "error", err)
 		}

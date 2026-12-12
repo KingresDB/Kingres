@@ -19,6 +19,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdckeeper"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcrun"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcruntime"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsettings"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsource"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/credsvc"
@@ -83,6 +84,17 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 	}
 	driver := &cdcruntime.Driver{Records: records, Nodes: nodes, ServiceRole: instance.ServiceRole, Audit: auditFn}
 	driver.Run = records
+	driver.Cut = records
+	driver.Target = func(ctx context.Context, db string) (*pgx.Conn, error) { return o.Service.ServiceConn(ctx, db) }
+	driver.Settings = func(ctx context.Context) (cdcsettings.Settings, error) {
+		var s cdcsettings.Settings
+		err := sys(ctx, func(c *pgx.Conn) error {
+			var e error
+			s, e = cdcsettings.Load(ctx, c)
+			return e
+		})
+		return s, err
+	}
 	o.CdcDriver = driver
 	if o.CdcCapability == nil {
 		o.CdcCapability = o.CdcCapabilityFromPackages
@@ -94,6 +106,7 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 	var supervisor *cdcrun.Supervisor
 	runMetrics := &cdcrun.Metrics{}
 	runtime := &cdcruntime.Runtime{Records: records, StartFn: o.StartTask}
+	runtime.CheckStartFn = driver.CheckStart
 	runtime.Capability = func(ctx context.Context) ([]string, error) { no, _, err := o.CdcCapability(ctx); return no, err }
 	if o.Creds != nil {
 		guard := &transferconn.Guard{ClusterAddrs: func(ctx context.Context) ([]netip.Addr, error) { return transferconn.ClusterAddrs(ctx, pg.Servers) }}
@@ -108,6 +121,7 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 				}
 				return 20 << 30
 			}, log)
+		driver.Stream = supervisor.Activity
 		runtime.PGTestFn = func(ctx context.Context, src cdcstore.Source) (api.CdcSourceTest, error) {
 			return cdcruntime.TestPGSource(ctx, guard.Probe, sources.Use, src)
 		}

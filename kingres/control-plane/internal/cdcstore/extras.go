@@ -167,7 +167,7 @@ func (r Records) LastSettingsChange(ctx context.Context, mirrorID int64) (by str
 // ObjectsLeft counts the objects a mirror made (or planned to make) that are not recorded as dropped: the abandon of a mirror refuses while there are some.
 func (r Records) ObjectsLeft(ctx context.Context, mirrorID int64) (n int, err error) {
 	err = r.Run(ctx, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `SELECT count(*) FROM kingres_cp.cdc_mirror_object WHERE mirror_id = $1 AND state <> 'dropped'`, mirrorID).Scan(&n)
+		return tx.QueryRow(ctx, `SELECT count(*) FROM kingres_cp.cdc_mirror_object WHERE mirror_id = $1 AND state NOT IN ('dropped','left')`, mirrorID).Scan(&n)
 	})
 	return n, err
 }
