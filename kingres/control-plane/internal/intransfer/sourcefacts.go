@@ -306,7 +306,9 @@ func structureOf(t SourceTableFacts) *cce.Structure {
 		}
 		n++
 		col := cce.Column{Name: c.Name, Ordinal: n, SourceType: c.Type, Nullable: true}
-		if t.HasKey && key[c.Name] {
+		// REPLICA IDENTITY FULL: pgoutput flags every column as part of the key, so the stream describes the table that way (the applier cannot carry its
+		// updates: the report asks for the insert-only acknowledgement, HasKey is false)
+		if (t.HasKey && key[c.Name]) || t.Identity == 'f' {
 			keyN++
 			col.KeyOrdinal = keyN
 		}
@@ -354,7 +356,7 @@ func readPublication(ctx context.Context, q Querier, f *SourceFacts, name string
 FROM pg_publication_rel pr JOIN pg_publication pb ON pb.oid = pr.prpubid WHERE pb.pubname = $1`, name).Scan(&p.HasRowFilter, &p.HasColumnList); err != nil {
 		return fmt.Errorf("intransfer: the row filters of the publication cannot be read: %w", err)
 	}
-	rows, err := q.Query(ctx, `SELECT schemaname::text || '.' || tablename::text FROM pg_get_publication_tables($1) ORDER BY 1`, name)
+	rows, err := q.Query(ctx, `SELECT n.nspname::text || '.' || c.relname::text FROM pg_get_publication_tables($1) p JOIN pg_class c ON c.oid = p.relid JOIN pg_namespace n ON n.oid = c.relnamespace ORDER BY 1`, name)
 	if err != nil {
 		return fmt.Errorf("intransfer: the tables of the publication cannot be read: %w", err)
 	}
