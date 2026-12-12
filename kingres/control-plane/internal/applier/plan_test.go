@@ -128,7 +128,7 @@ func TestCompositeKeyAndHostileNames(t *testing.T) {
 	tb := &Table{Schema: `s"x`, Name: "t; drop", Types: []string{"int", "int", "text"}, Structure: &cce.Structure{ID: 1, Columns: []cce.Column{{Name: "a", KeyOrdinal: 1}, {Name: `b"c`, KeyOrdinal: 2}, {Name: "v"}}}}
 	p := &Planner{Tables: map[int]*Table{1: tb}}
 	ss, err := p.Plan([]*cce.Txn{txn(cce.Event{Op: cce.OpDelete, Before: cce.Row{cce.T("1"), cce.T("2"), cce.N}})})
-	if err != nil || !strings.Contains(ss[0].SQL, `"b""c" = $2::text::int`) || !strings.Contains(ss[0].SQL, `"s""x"."t; drop"`) {
+	if err != nil || !strings.Contains(ss[0].SQL, `"b""c" = $2::int`) || !strings.Contains(ss[0].SQL, `"s""x"."t; drop"`) {
 		t.Fatalf("%v %+v", err, ss)
 	}
 }

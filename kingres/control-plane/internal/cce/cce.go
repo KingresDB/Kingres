@@ -87,8 +87,10 @@ type Column struct {
 	// KeyOrdinal is the place of the column in the key, counted from 1; 0 when the column is not part of the key.
 	KeyOrdinal int
 	Generated  bool
-	Unsigned   bool
-	Charset    string
+	// IdentityAlways: GENERATED ALWAYS AS IDENTITY on the target; written by an insert (OVERRIDING SYSTEM VALUE) and never in the SET of an update (PostgreSQL refuses it).
+	IdentityAlways bool
+	Unsigned       bool
+	Charset        string
 }
 
 // TableName is a table as the source spells it.
