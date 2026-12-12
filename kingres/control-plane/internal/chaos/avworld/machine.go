@@ -164,7 +164,11 @@ func (m *Machine) elevated(args ...string) (string, []string) {
 //
 // which is the only step of the campaign that needs it.
 func (m *Machine) MountBudget(ctx context.Context) (string, bench.Sampler, error) {
-	if _, err := os.Stat(m.cfg.File); os.IsNotExist(err) {
+	if fi, err := os.Stat(m.cfg.File); err == nil && m.cfg.BudgetBytes > 0 && fi.Size() != m.cfg.BudgetBytes {
+		// The size is the one of the creation: the file system is never re-created or grown (budget-fs.sh), so a size that was asked for later cannot be given. Say so, instead of
+		// running on the old size and reporting the new one.
+		return "", nil, fmt.Errorf("the budget file %s is %d bytes and %d bytes were asked for (KINGRES_BENCH_BUDGET_BYTES): the size is fixed when the file is made; remove the file by hand (unmounted, after looking at it) or unset the size", m.cfg.File, fi.Size(), m.cfg.BudgetBytes)
+	} else if os.IsNotExist(err) {
 		create := []string{m.script("rig/budget-fs.sh"), "create", m.cfg.Root, m.cfg.File}
 		if m.cfg.BudgetBytes > 0 {
 			create = append(create, strconv.FormatInt(m.cfg.BudgetBytes, 10))
@@ -542,12 +546,14 @@ func (m *Machine) makeLauncherDirs() error {
 func isCoreFile(path string) bool {
 	f, err := os.Open(path)
 	if err != nil {
-		return false
+		return dumpName(filepath.Base(path))
 	}
 	defer f.Close()
 	var h [18]byte
 	if _, err := io.ReadFull(f, h[:]); err != nil {
-		return false
+		// A dump that was cut short (the disk was full, or the process was killed while it was written) or an empty one has no header to read: by the name the kernel gives
+		// (core, or core and the pid) it is still the trace of a crash that the limit of zero should have prevented.
+		return dumpName(filepath.Base(path))
 	}
 	if h[0] != 0x7f || h[1] != 'E' || h[2] != 'L' || h[3] != 'F' {
 		return false
@@ -557,4 +563,21 @@ func isCoreFile(path string) bool {
 		return h[16] == 0 && h[17] == 4
 	}
 	return h[16] == 4 && h[17] == 0
+}
+
+// dumpName says whether a name is one that the kernel gives a core dump by default: core, or core. and the pid (a name like core.go or core.js is not).
+func dumpName(n string) bool {
+	if n == "core" {
+		return true
+	}
+	rest, ok := strings.CutPrefix(n, "core.")
+	if !ok || rest == "" {
+		return false
+	}
+	for _, c := range rest {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }

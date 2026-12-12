@@ -174,14 +174,27 @@ func TestCoreFiles(t *testing.T) {
 	// a source file, a script, an empty file and an executable with the name of a core are not core dumps; a dump that has the pid of the process in its name is
 	_ = os.WriteFile(filepath.Join(m.cfg.Root, "core.go"), []byte("package core\n"), 0o600)
 	_ = os.WriteFile(filepath.Join(m.cfg.Root, "core.js"), []byte("export {}\n"), 0o600)
-	_ = os.WriteFile(filepath.Join(m.cfg.Root, "core.123"), nil, 0o600)
 	_ = os.WriteFile(filepath.Join(m.cfg.Root, "core.exe"), elf(2), 0o600)
+	_ = os.WriteFile(filepath.Join(m.cfg.Root, "core.txt"), nil, 0o600)
+	_ = os.WriteFile(filepath.Join(m.cfg.Root, "core.12x"), []byte("x"), 0o600)
 	if c, _ := m.CoreFiles(); len(c) != 0 {
 		t.Fatalf("files that are not core dumps were listed: %v", c)
 	}
 	_ = os.WriteFile(filepath.Join(m.cfg.Root, "core.123"), elf(4), 0o600)
 	if c, _ := m.CoreFiles(); len(c) != 1 || filepath.Base(c[0]) != "core.123" {
 		t.Fatalf("%v", c)
+	}
+	// A zero-length or truncated dump (no header to read) is a dump by its name: core, or core and digits.
+	_ = os.Remove(filepath.Join(m.cfg.Root, "core.123"))
+	_ = os.WriteFile(filepath.Join(m.cfg.Root, "core"), nil, 0o600)
+	_ = os.WriteFile(filepath.Join(m.cfg.Root, "core.456"), elf(4)[:10], 0o600)
+	c, _ := m.CoreFiles()
+	got := map[string]bool{}
+	for _, p := range c {
+		got[filepath.Base(p)] = true
+	}
+	if len(c) != 2 || !got["core"] || !got["core.456"] {
+		t.Fatalf("an empty or truncated dump was missed: %v", c)
 	}
 }
 
@@ -294,5 +307,33 @@ func TestRefusalsNeverRunDryAndNeverAsRoot(t *testing.T) {
 	argv = nil
 	if _, err := m.Refusals(context.Background()); err == nil || len(argv) != 0 {
 		t.Fatalf("as root: %v, %d calls", err, len(argv))
+	}
+}
+
+// A budget size that is asked for when the file exists already cannot be given (the file system is never re-created or grown): the mount says so instead of running on the old size.
+func TestMountRefusesABudgetSizeThatDiffersFromTheFile(t *testing.T) {
+	m, calls, _ := machine(t)
+	if err := os.WriteFile(m.cfg.File, make([]byte, 4096), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.cfg.BudgetBytes = 1 << 30
+	_, _, err := m.MountBudget(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "KINGRES_BENCH_BUDGET_BYTES") {
+		t.Fatalf("a size that differs from the file was accepted: %v", err)
+	}
+	if len(*calls) != 0 {
+		t.Fatalf("something ran before the refusal: %v", *calls)
+	}
+	// The same size, or none asked for, is accepted.
+	m.cfg.BudgetBytes = 4096
+	if _, _, err := m.MountBudget(context.Background()); err != nil {
+		t.Fatalf("the size of the file was refused: %v", err)
+	}
+	for _, d := range launcherDirs {
+		_ = os.Remove(filepath.Join(m.cfg.Root, d))
+	}
+	m.cfg.BudgetBytes = 0
+	if _, _, err := m.MountBudget(context.Background()); err != nil {
+		t.Fatalf("no size asked for was refused: %v", err)
 	}
 }

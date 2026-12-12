@@ -81,6 +81,22 @@ if [ "${DRY_RUN}" -eq 0 ] && command -v mountpoint >/dev/null 2>&1 && mountpoint
   mkdir -p "${root}/home" "${root}/tmp" "${root}/cache" "${root}/gocache" "${root}/gotmp" "${root}/test"
 fi
 
+# Not mounted: HOME, TMPDIR and the caches name directories that do not exist, and every command but the one that mounts the budget (kingres-bench selftest) would fail late with an error
+# about a missing path. Refuse early, and say why. A root that already holds the directories (made by an earlier mount of the same root, or by hand) is accepted.
+if [ "${DRY_RUN}" -eq 0 ]; then
+  mounted=0
+  command -v mountpoint >/dev/null 2>&1 && mountpoint -q "${root}" && mounted=1
+  if [ "${mounted}" -eq 0 ]; then
+    mounts=0
+    for a in "${cmd[@]}"; do [ "${a}" != "selftest" ] || mounts=1; done
+    if [ "${mounts}" -eq 0 ]; then
+      for d in home tmp cache gocache gotmp test; do
+        [ -d "${root}/${d}" ] || die "${root} is not a mounted budget and ${root}/${d} does not exist: mount the budget first (kingres-bench selftest makes the file system and the directories); refused"
+      done
+    fi
+  fi
+fi
+
 run ${prefix[@]+"${prefix[@]}"} env -i "${env_args[@]}" \
   timeout --kill-after=10 "${timeout_s}" \
   prlimit --core=0:0 \

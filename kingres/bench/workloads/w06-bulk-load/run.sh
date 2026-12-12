@@ -82,7 +82,11 @@ if [ "${MULTIROW_TX}" -gt 0 ]; then
   skip=0
   for f in "${flags[@]}"; do
     if [ "${skip}" -eq 1 ]; then skip=0; swapped+=("$(( MULTIROW_TX / CLIENTS ))"); continue; fi
-    if [ "${f}" = "-T" ]; then swapped+=("-t"); skip=1; continue; fi
+    case "${f}" in
+      -T) swapped+=("-t"); skip=1; continue ;;
+      -T[0-9]*) swapped+=("-t" "$(( MULTIROW_TX / CLIENTS ))"); continue ;;
+      --time=*) swapped+=("--transactions=$(( MULTIROW_TX / CLIENTS ))"); continue ;;
+    esac
     swapped+=("${f}")
   done
   flags=("${swapped[@]}")
