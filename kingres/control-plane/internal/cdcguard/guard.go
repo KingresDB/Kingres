@@ -160,7 +160,8 @@ func TableSteps(s Spec, t Table, kind TableKind) ([]Step, error) {
 	}
 	steps := []Step{
 		// found by the trial X18: a schema other than public gives no USAGE to a role that is not its owner, so the applier could not reach its tables
-		mk("table_privileges", name, "GRANT USAGE ON SCHEMA "+ns.String()+" TO "+apply.String()),
+		// the router carries a table grant to the nodes but not a grant on the schema: this one runs on every node (found by the MySQL trial: the truncate before a snapshot was refused on a worker)
+		mk("table_privileges", name, "GRANT USAGE ON SCHEMA "+ns.String()+" TO "+apply.String(), ScopeEachNode),
 		mk("table_privileges", name, "REVOKE ALL ON "+q.String()+" FROM PUBLIC"),
 		mk("table_privileges", name, "REVOKE ALL ON "+q.String()+" FROM "+own.String()),
 		mk("table_privileges", name, "GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON "+q.String()+" TO "+apply.String()),
