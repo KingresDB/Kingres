@@ -7,11 +7,13 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/netip"
 	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdckeeper"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcruntime"
@@ -83,6 +85,13 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 		o.CdcCapability = o.CdcCapabilityFromPackages
 	}
 	runtime := &cdcruntime.Runtime{Records: records, StartFn: o.StartTask}
+	if o.Creds != nil {
+		guard := &transferconn.Guard{ClusterAddrs: func(ctx context.Context) ([]netip.Addr, error) { return transferconn.ClusterAddrs(ctx, pg.Servers) }}
+		sources := &cdcsource.Service{Records: records, Local: o.Creds.Local, Guard: guard}
+		runtime.PGTestFn = func(ctx context.Context, src cdcstore.Source) (api.CdcSourceTest, error) {
+			return cdcruntime.TestPGSource(ctx, guard.Probe, sources.Use, src)
+		}
+	}
 
 	setting := func(ctx context.Context) (map[string]any, error) {
 		cs, err := pg.ClusterSettings(ctx)

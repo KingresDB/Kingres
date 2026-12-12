@@ -312,6 +312,8 @@ type Runtime struct {
 	// Servers and TestSource are the parts that need the runner; nil answers runner_unavailable.
 	ServersFn    func(ctx context.Context) ([]api.CdcServer, error)
 	TestSourceFn func(ctx context.Context, src cdcstore.Source) (api.CdcSourceTest, error)
+	// PGTestFn tests a source of kind postgres natively (the reader of phase 24 needs no runner); nil: the kind answers like the others.
+	PGTestFn func(ctx context.Context, src cdcstore.Source) (api.CdcSourceTest, error)
 }
 
 var supported = map[string]bool{KindGuardRepair: true, KindRelease: true, KindAbandon: true}
@@ -358,6 +360,9 @@ func (r *Runtime) Servers(ctx context.Context) ([]api.CdcServer, error) {
 
 // TestSource implements the handler's interface.
 func (r *Runtime) TestSource(ctx context.Context, src cdcstore.Source) (api.CdcSourceTest, error) {
+	if src.Kind == "postgres" && r.PGTestFn != nil {
+		return r.PGTestFn(ctx, src)
+	}
 	if r.TestSourceFn == nil {
 		return api.CdcSourceTest{}, problem.New(problem.RunnerUnavailable, "The runner of mirrors is not built into this server yet.").WithRetryAfter(30)
 	}
