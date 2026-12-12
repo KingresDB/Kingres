@@ -8,6 +8,7 @@ import (
 	"sort"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/wire"
 )
 
@@ -36,7 +37,9 @@ func withOwnPeer(recorded []string, self string) ([]string, bool) {
 // network address of the machine or container; the sharding extension (restore points, the
 // deadlock detector, the recovery of prepared transactions) connects there. The rules that
 // ApplyTrust writes are made on the first server added, so a cluster of one server never had
-// them. It does nothing when the recorded trust already names this server, and it keeps every
+// them. The rules of the server itself are limited to the service role (kingresd): the extension reaches its own node as that role (restore points, the background workers) and every other
+// role, a client of the host that connects to the own address or to loopback with TLS and a password, finds no certificate rule and meets the password rules as before (review of 0.4.1, H1).
+// It does nothing when the recorded trust already names this server, and it keeps every
 // peer the instance already trusts. rules and tlsRequired are the stored network rules.
 func (s *Service) EnsureOwnTrust(ctx context.Context, rules []api.NetworkAccessRule, tlsRequired bool) (bool, error) {
 	if !s.Enabled() || !s.mgr.Exists(NodeID) || s.cfg.ServerHost == "" {
@@ -52,7 +55,7 @@ func (s *Service) EnsureOwnTrust(ctx context.Context, rules []api.NetworkAccessR
 	for _, id := range ids {
 		req.Peers = append(req.Peers, wire.PeerInfo{ServerID: id})
 	}
-	if err := s.applyTrustLocked(ctx, req); err != nil {
+	if err := s.applyTrustLimited(ctx, req, s.cfg.ServerHost, []string{instance.ServiceRole}); err != nil {
 		return false, err
 	}
 	return true, nil

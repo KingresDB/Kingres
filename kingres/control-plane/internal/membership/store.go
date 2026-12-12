@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"time"
 
@@ -106,6 +107,11 @@ func (m *Manager) listServers(ctx context.Context) ([]serverRow, error) {
 // ones, and the pending one named by withPending; except the one named by
 // without. This server's own address comes from the peer directory.
 func (m *Manager) peerInfos(ctx context.Context, withPending, without string) ([]wire.PeerInfo, error) {
+	return m.peerInfosWith(ctx, []string{withPending}, without)
+}
+
+// peerInfosWith is peerInfos for several pending servers.
+func (m *Manager) peerInfosWith(ctx context.Context, pending []string, without string) ([]wire.PeerInfo, error) {
 	rows, err := m.listServers(ctx)
 	if err != nil {
 		return nil, err
@@ -115,7 +121,7 @@ func (m *Manager) peerInfos(ctx context.Context, withPending, without string) ([
 		if r.ID == without {
 			continue
 		}
-		if r.Status != StatusActive && r.ID != withPending {
+		if r.Status != StatusActive && !slices.Contains(pending, r.ID) {
 			continue
 		}
 		p := wire.PeerInfo{ServerID: r.ID, PGPort: r.PGPort, InternalAddress: r.InternalAddress, Ordinal: r.Ordinal}

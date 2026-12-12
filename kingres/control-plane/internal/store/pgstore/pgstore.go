@@ -85,6 +85,8 @@ type Store struct {
 	probeSem chan struct{}
 	probed   map[string]*probeState
 	mono     func() time.Duration // replaces the monotonic clock of the probe cache in a test
+	// totals keeps the figures of the other groups for a page of distributed tables for a few seconds (totalscache.go).
+	totals totalsCache
 }
 
 var _ store.Store = (*Store)(nil)

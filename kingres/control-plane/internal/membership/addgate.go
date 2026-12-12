@@ -60,8 +60,18 @@ func (m *Manager) takeAddTurn(ctx context.Context, id int64) error {
 	return m.waitAddTurn(ctx, id, nil)
 }
 
+// takeCleanupTurn is takeAddTurn for the steps that only remove a server from the trust lists (the trust step of a removal, the cleanup of a failed add): a paused add does not hold the
+// turn against them, because a paused add may wait for the very server that is being removed (review of 0.4.1, M4). They keep the pending servers of the paused adds in the lists (pausedAddServers).
+func (m *Manager) takeCleanupTurn(ctx context.Context, id int64, onWait func(by task.Task)) error {
+	return m.waitTurn(ctx, id, onWait, true)
+}
+
 // waitAddTurn is takeAddTurn that tells onWait (when set) which task it waits for, each time that task changes.
 func (m *Manager) waitAddTurn(ctx context.Context, id int64, onWait func(by task.Task)) error {
+	return m.waitTurn(ctx, id, onWait, false)
+}
+
+func (m *Manager) waitTurn(ctx context.Context, id int64, onWait func(by task.Task), skipPaused bool) error {
 	g := &m.addGate
 	g.mu.Lock()
 	if g.waiting == nil {
@@ -78,7 +88,7 @@ func (m *Manager) waitAddTurn(ctx context.Context, id int64, onWait func(by task
 	var told int64
 	warned := false
 	for {
-		by := m.turnBlocker(ctx, id)
+		by := m.turnBlocker(ctx, id, skipPaused)
 		if by == 0 {
 			return nil
 		}
@@ -106,7 +116,7 @@ func (m *Manager) waitAddTurn(ctx context.Context, id int64, onWait func(by task
 }
 
 // turnBlocker returns the id of the task that keeps the task from its turn, or 0 after it has taken the gate for it.
-func (m *Manager) turnBlocker(ctx context.Context, id int64) int64 {
+func (m *Manager) turnBlocker(ctx context.Context, id int64, skipPaused bool) int64 {
 	g := &m.addGate
 	g.mu.Lock()
 	h := g.holder
@@ -114,14 +124,14 @@ func (m *Manager) turnBlocker(ctx context.Context, id int64) int64 {
 	if h == id {
 		return 0
 	}
-	if h != 0 && m.addTaskLive(ctx, h) {
+	if h != 0 && m.addTaskLive(ctx, h, skipPaused) {
 		return h
 	}
 	selfPast := false
 	if self, err := m.readTask(ctx, id); err == nil {
 		selfPast = pastPrepare(self)
 	}
-	d, derr := m.derivedHolder(ctx, id, selfPast)
+	d, derr := m.derivedHolder(ctx, id, selfPast, skipPaused)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.holder != h && g.holder != 0 && g.holder != id {
@@ -148,23 +158,14 @@ func (m *Manager) turnBlocker(ctx context.Context, id int64) int64 {
 
 // derivedHolder returns the task of the store, other than id, that is between its preparation and its record, and that must go on before the task. A task that is itself past its
 // preparation only gives way to a lower id (two of them cannot be told apart otherwise, and both would wait for the other).
-func (m *Manager) derivedHolder(ctx context.Context, id int64, selfPast bool) (int64, error) {
-	var ts []task.Task
-	switch {
-	case m.addGate.list != nil:
-		var err error
-		if ts, err = m.addGate.list(ctx); err != nil {
-			return 0, err
-		}
-	case m.Ops != nil && m.Ops.Engine() != nil:
-		var err error
-		if ts, err = m.Ops.Engine().List(ctx, 500); err != nil {
-			return 0, err
-		}
+func (m *Manager) derivedHolder(ctx context.Context, id int64, selfPast, skipPaused bool) (int64, error) {
+	ts, err := m.listTasks(ctx)
+	if err != nil {
+		return 0, err
 	}
 	var low int64
 	for _, t := range ts {
-		if t.ID == id || !pastPrepare(t) || (selfPast && t.ID > id) {
+		if t.ID == id || !pastPrepare(t) || (selfPast && t.ID > id) || (skipPaused && t.State == task.Paused) {
 			continue
 		}
 		if low == 0 || t.ID < low {
@@ -185,13 +186,15 @@ func (m *Manager) releaseAddTurn(id int64) {
 
 // addTaskLive says whether the holder task still works: it is pending, running or paused, or it is a server.add that failed less than addCleanupGrace ago and has not given the turn
 // back yet (the engine records a failure before its cleanup runs, and the cleanup rewrites the trust list). When the task cannot be read it counts as working: the next ask decides.
-func (m *Manager) addTaskLive(ctx context.Context, id int64) bool {
+func (m *Manager) addTaskLive(ctx context.Context, id int64, skipPaused bool) bool {
 	t, err := m.readTask(ctx, id)
 	if err != nil {
 		return ctx.Err() == nil && !errors.Is(err, task.ErrNotFound)
 	}
 	switch t.State {
-	case task.Pending, task.Running, task.Paused:
+	case task.Paused:
+		return !skipPaused
+	case task.Pending, task.Running:
 		return true
 	case task.Failed:
 		return t.Kind == KindAdd && time.Since(t.UpdatedAt) < addCleanupGrace
@@ -229,4 +232,36 @@ func (m *Manager) inAddTurn(step func(context.Context, *task.Env) error, release
 		}
 		return err
 	}
+}
+
+// listTasks reads the tasks of the store (the seam of the tests: addGate.list).
+func (m *Manager) listTasks(ctx context.Context) ([]task.Task, error) {
+	switch {
+	case m.addGate.list != nil:
+		return m.addGate.list(ctx)
+	case m.Ops != nil && m.Ops.Engine() != nil:
+		return m.Ops.Engine().List(ctx, 500)
+	}
+	return nil, nil
+}
+
+// pausedAddServers returns the ids of the servers that paused server.add tasks (other than task except) are adding past their preparation. A step that rewrites the trust lists without
+// holding the turn against a paused add keeps these servers in them: the add may be resumed after its own trust step and does not send the list again (review of 0.4.1, M4).
+func (m *Manager) pausedAddServers(ctx context.Context, except int64) ([]string, error) {
+	ts, err := m.listTasks(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, t := range ts {
+		if t.ID == except || t.State != task.Paused || !pastPrepare(t) {
+			continue
+		}
+		if in, err := inputOf[addInput](t); err == nil && in.ServerID != "" {
+			out = append(out, in.ServerID)
+		} else if t.SubjectID != "" {
+			out = append(out, t.SubjectID)
+		}
+	}
+	return out, nil
 }

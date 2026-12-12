@@ -290,6 +290,7 @@ func (s *Service) stepDrainEmpty(ctx context.Context, env *task.Env, rows *PGRow
 	}
 	deadline := time.Now().Add(s.drainWait())
 	var cleaned time.Time
+	var cleanText noteEvery
 	for {
 		left, private, err := s.bucketsOnWithPrivate(ctx, o.DrainServer)
 		if err != nil {
@@ -298,7 +299,7 @@ func (s *Service) stepDrainEmpty(ctx context.Context, env *task.Env, rows *PGRow
 		if left == 0 {
 			return nil
 		}
-		note := privateNote(private) + s.cleanNote(ctx, o.DrainServer)
+		note := privateNote(private) + cleanText.get(time.Now(), 20*time.Second, func() string { return s.cleanNote(ctx, o.DrainServer) })
 		// A move that has switched keeps its bucket counted until its old copy is dropped (after kingres_shard.move_cleanup_delay). The extension's worker does that
 		// on the map group primary; the wait asks for it too (the ordinary call, which keeps the delay), so that the end of the drain does not depend on that worker alone.
 		if time.Since(cleaned) > 20*time.Second {
@@ -623,4 +624,17 @@ func privateNote(private []string) string {
 		return ""
 	}
 	return ", some of them in the kept private database of a failed import (" + strings.Join(private, ", ") + "; drop it)"
+}
+
+// noteEvery keeps a text that is costly to make (cleanNote reads every sharded database) and makes it again after a while; the wait of a drain looks every 2 seconds.
+type noteEvery struct {
+	at   time.Time
+	text string
+}
+
+func (n *noteEvery) get(now time.Time, every time.Duration, fn func() string) string {
+	if n.at.IsZero() || now.Sub(n.at) >= every {
+		n.at, n.text = now, fn()
+	}
+	return n.text
 }

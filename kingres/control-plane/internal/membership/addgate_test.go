@@ -462,3 +462,49 @@ func (s *syncBuffer) String() string {
 	defer s.mu.Unlock()
 	return s.b.String()
 }
+
+// A paused add holds the turn against other adds, but not against the trust step of a removal and the cleanup of a failed add: the add may wait for the very server that is removed, and
+// the removal would wait for the add for ever (review of 0.4.1, M4). The paused add's server stays in the lists the removal writes.
+func TestPausedAddDoesNotBlockTheRemovalOfTheServerItWaitsFor(t *testing.T) {
+	m, mu, store := storeGate(storeTask(7, task.Paused, 2), storeTask(9, task.Running, 0))
+	ctx := context.Background()
+	if err := m.takeAddTurn(ctx, 7); err != nil { // the paused add holds the gate in memory
+		t.Fatal(err)
+	}
+	short, c := context.WithTimeout(ctx, 600*time.Millisecond)
+	if err := m.takeAddTurn(short, 9); err == nil {
+		t.Fatal("another add took the turn of a paused add")
+	}
+	c()
+	ran := make(chan struct{})
+	m.removeTrustNow = func(context.Context, *task.Env) error { close(ran); return nil }
+	done := make(chan error, 1)
+	go func() { done <- m.stepRemoveTrust(ctx, &task.Env{Task: task.Task{ID: 12, Kind: KindRemove}}) }()
+	select {
+	case <-ran:
+	case <-time.After(3 * time.Second):
+		t.Fatal("the trust step of a removal waited for a paused add")
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 2*time.Second, "the turn is given back", func() bool { return m.gateHolder() == 0 })
+	keep, err := m.pausedAddServers(ctx, 12)
+	if err != nil || len(keep) != 1 || keep[0] != "srv-7" {
+		t.Fatalf("the servers of paused adds: %v %v", keep, err)
+	}
+	// the resumed add takes its turn again after the removal
+	mu.Lock()
+	(*store)[0].State = task.Running
+	mu.Unlock()
+	if err := m.takeAddTurn(ctx, 7); err != nil {
+		t.Fatal(err)
+	}
+	// the cleanup of a failed add is not held back by another paused add either
+	mu.Lock()
+	(*store)[0].State = task.Paused // paused again, and it holds the gate
+	mu.Unlock()
+	if err := m.takeCleanupTurn(ctx, 20, nil); err != nil {
+		t.Fatalf("the cleanup of a failed add waited for a paused add: %v", err)
+	}
+}

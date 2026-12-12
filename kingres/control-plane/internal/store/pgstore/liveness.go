@@ -54,3 +54,16 @@ func (s *Store) deadServers(_ context.Context, cat *catalog) map[string]bool {
 	}
 	return dead
 }
+
+// silentServers names the servers that are dead or suspect by the rule of the server list. A connection to one of them can only wait for its timeout, so a page that asks every
+// group does not ask the groups whose primary is on one (review of 0.4.1, M3).
+func (s *Store) silentServers(_ context.Context, cat *catalog) map[string]bool {
+	out := map[string]bool{}
+	for _, sv := range cat.servers {
+		switch s.withLiveness(sv.ID, statusOf(sv, 0, false)) {
+		case "dead", "suspect":
+			out[sv.ID] = true
+		}
+	}
+	return out
+}

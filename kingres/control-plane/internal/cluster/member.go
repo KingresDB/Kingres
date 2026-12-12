@@ -330,6 +330,11 @@ func (s *Service) ApplyTrust(ctx context.Context, req wire.TrustRequest) error {
 
 // applyTrustLocked is ApplyTrust for a caller that holds trustMu.
 func (s *Service) applyTrustLocked(ctx context.Context, req wire.TrustRequest) error {
+	return s.applyTrustLimited(ctx, req, "", nil)
+}
+
+// applyTrustLimited is applyTrustLocked where the certificate rules of the server named own (this server itself, EnsureOwnTrust) are limited to the roles; "" is none.
+func (s *Service) applyTrustLimited(ctx context.Context, req wire.TrustRequest, own string, roles []string) error {
 	if !s.Enabled() || !s.mgr.Exists(NodeID) {
 		return errors.New("this server has no instance")
 	}
@@ -339,7 +344,7 @@ func (s *Service) applyTrustLocked(ctx context.Context, req wire.TrustRequest) e
 		if err != nil {
 			return err
 		}
-		trust.Peers = append(trust.Peers, instance.NodePeer{ServerID: p.ServerID, CIDRs: cidrs})
+		trust.Peers = append(trust.Peers, instance.NodePeer{ServerID: p.ServerID, CIDRs: cidrs, Roles: limitFor(own, roles, p.ServerID)})
 	}
 	for _, id := range s.ruleIDs() {
 		if err := s.mgr.SetTrust(id, trust); err != nil {
@@ -558,4 +563,12 @@ func seedPreload(m *instance.Manager, extra []string) error {
 		return nil
 	}
 	return m.SetExtraPreload(extra)
+}
+
+// limitFor returns the roles the certificate rules of server id are limited to: those of the limited server (own), none for every other one.
+func limitFor(own string, roles []string, id string) []string {
+	if own != "" && id == own {
+		return roles
+	}
+	return nil
 }

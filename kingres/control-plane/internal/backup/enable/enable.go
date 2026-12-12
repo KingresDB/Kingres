@@ -176,6 +176,10 @@ func RemoveBlock(ctx context.Context, m Instances, id int) error {
 // instance (archive_timeout is read at a reload, so nothing is restarted; issue 72). An instance whose block is off or missing is left alone, and one whose block holds the value
 // already is not reloaded. It returns the ids of the instances that changed.
 func ApplyArchiveTimeout(ctx context.Context, m Instances, ids []int, seconds int) ([]int, error) {
+	// A value of 0 or less is "not sent": a leader of release 0.4.0 in a rolling upgrade does not know the field, and archive_timeout 0 would switch the forced segment switch off.
+	if seconds <= 0 {
+		return nil, nil
+	}
 	var changed []int
 	for _, id := range ids {
 		did := false
