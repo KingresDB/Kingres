@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -37,6 +38,9 @@ type liveInStats struct {
 	RetainedBytes *int64
 	Applied       int64
 	At            time.Time
+	// BehindSince is when the lag went above the warning size; Changed lists the tables whose structure the source changed.
+	BehindSince time.Time
+	Changed     []string
 }
 
 func (s *liveInStats) snapshot() (map[string][2]string, *int64, *int64, *int64) {
@@ -67,6 +71,7 @@ type liveInRuntime struct {
 	// active counts the goroutines of the stream of a transfer that have not returned; lastFinish is when the finish task of a transfer was asked for last.
 	active     map[int64]int
 	lastFinish map[int64]time.Time
+	passes     map[int64]int
 }
 
 func (rt *liveInRuntime) statsOf(id int64) *liveInStats {
@@ -93,6 +98,7 @@ func (rt *liveInRuntime) Reconcile(ctx context.Context) error {
 		return err
 	}
 	rt.submitFinishes(ctx)
+	rt.keep(ctx)
 	want := map[int64]bool{}
 	for _, id := range ids {
 		want[id] = true
@@ -416,6 +422,11 @@ func (rt *liveInRuntime) streamPhase(ctx context.Context, r liveInRecord) error 
 	case errors.As(err, &rm):
 		_, _ = rt.rec.Move(context.WithoutCancel(ctx), r.ID, r.State, livetransfer.StateBroken, "row_missing")
 	case errors.Is(err, errStructureChanged):
+		if _, tbl, ok := strings.Cut(err.Error(), ": "); ok {
+			st.mu.Lock()
+			st.Changed = append(st.Changed, tbl)
+			st.mu.Unlock()
+		}
 		_, _ = rt.rec.Move(context.WithoutCancel(ctx), r.ID, r.State, livetransfer.StatePaused, "structure_changed")
 	}
 	return err

@@ -495,3 +495,19 @@ func (s liveInSteps) PrepareFailed(ctx context.Context, id int64, step livetrans
 	}
 	_ = s.journal(id).Transition(ctx, livetransfer.StateFailed, "prepare_failed:"+string(step))
 }
+
+// cleanFinished is the janitor's work for a transfer that finished: what the source holds, and the rule.
+func (s liveInSteps) cleanFinished(ctx context.Context, id int64) error {
+	r, _, err := s.load(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := s.teardownSource(ctx, r, id); err != nil {
+		return err
+	}
+	j := s.journal(id)
+	if err := livetransfer.RemoveInRules(ctx, j, livetransfer.RecordsInRules{Records: s.records}, livetransfer.RuleApplierFunc(s.o.ApplyTransferRulesEverywhere), id); err != nil {
+		return err
+	}
+	return nil
+}

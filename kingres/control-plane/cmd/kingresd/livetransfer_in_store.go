@@ -301,3 +301,39 @@ func (r liveInRecords) InRunning(ctx context.Context) ([]int64, error) {
 	})
 	return ids, err
 }
+
+// EndedWithObjects lists the incoming transfers that are over and still have an object of the source or of the cluster that is not dropped: the janitor's work.
+func (r liveInRecords) EndedWithObjects(ctx context.Context) (map[int64]string, error) {
+	out := map[int64]string{}
+	err := r.records.Run(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT t.transfer_id, t.state FROM kingres_cp.live_transfer t WHERE t.direction = 'in' AND t.state IN ('abandoned', 'failed', 'finished', 'expired')
+			AND EXISTS (SELECT 1 FROM kingres_cp.live_transfer_object o WHERE o.transfer_id = t.transfer_id AND o.state <> 'dropped')`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id int64
+			var st string
+			if err := rows.Scan(&id, &st); err != nil {
+				return err
+			}
+			out[id] = st
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+// PurgeEnded deletes the records of incoming transfers that ended more than days ago and have nothing left to remove (liveTransfer.retentionDays); it returns how many.
+func (r liveInRecords) PurgeEnded(ctx context.Context, days int) (int64, error) {
+	var n int64
+	err := r.records.Run(ctx, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `DELETE FROM kingres_cp.live_transfer t WHERE t.direction = 'in' AND t.state IN ('abandoned', 'failed', 'finished', 'expired')
+			AND t.updated_at < now() - make_interval(days => $1)
+			AND NOT EXISTS (SELECT 1 FROM kingres_cp.live_transfer_object o WHERE o.transfer_id = t.transfer_id AND o.state <> 'dropped')`, days)
+		n = tag.RowsAffected()
+		return err
+	})
+	return n, err
+}

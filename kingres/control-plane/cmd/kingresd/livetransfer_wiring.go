@@ -137,6 +137,7 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 		Store: store, Groups: readers, Needs: readers, Servers: readers,
 		Janitor: livetransfer.RunJanitor{Factory: factory, Finished: func(ctx context.Context, id int64) (bool, error) { return transferFinished(ctx, records, id) }},
 		Sink:    liveAlerts{sysAlerts{sys: sys}},
+		Extra:   inRT.Facts,
 	}
 	keeper.Audit = func(ctx context.Context, action string, details map[string]any) {
 		if o.Audit != nil {
