@@ -124,3 +124,7 @@ Also built: a cap on the WAL that the main slot holds (`liveTransfer.maxRetained
 - Large objects are not carried (an acknowledgement is needed to start); unlogged and temporary tables are refused.
 
 See also [limitations.md](limitations.md).
+
+### What was tested
+
+Cluster tests, each on a PG18 and a PG19 cluster with a source built from this tree (PG18 and PG19): the whole life to `finished` with data compared by md5, a verification failure and the abandon, an abandon while copying, a pause on a structure change, the stream on a three-server cluster. The whole life to `finished` was also run with sources from the official images `postgres:15`, `16` and `17` (into a PG18 cluster; PG17 also into a PG19 cluster). The source must have a locale that the servers of the cluster also have (the private database is made with the source's locale; a missing locale is refused). Sources of other majors than 15 to 19 are refused; a source of an older major than this cluster's `pg_dump` is read by that `pg_dump`.

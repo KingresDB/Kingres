@@ -24,7 +24,7 @@ import (
 )
 
 // startSourcePG is the source of an incoming transfer: the build under test, or, when KINGRES_P24_SOURCE_IMAGE names an official image (postgres:15, 16 or 17),
-// that image in a container (memory capped, its own name, removed at the end). Both present a TLS certificate for 127.0.0.1 and have wal_level logical.
+// that image in a container (initdb with the locale C.UTF-8: the cluster makes the private database with the locale of the source, so a source whose locale the servers lack is refused) (memory capped, its own name, removed at the end). Both present a TLS certificate for 127.0.0.1 and have wal_level logical.
 func startSourcePG(t *testing.T, root string, clusterCA []byte, nodeCert, nodeKey string) *externalPG {
 	img := os.Getenv("KINGRES_P24_SOURCE_IMAGE")
 	if img == "" {
@@ -65,7 +65,7 @@ func startSourcePG(t *testing.T, root string, clusterCA []byte, nodeCert, nodeKe
 	// the key must belong to the postgres user with mode 0600: copy it in the container before the server starts
 	boot := "mkdir -p /ssl && cp /certs/server.crt /certs/server.key /ssl/ && chown postgres:postgres /ssl/* && chmod 600 /ssl/server.key && exec docker-entrypoint.sh postgres " +
 		"-c ssl=on -c ssl_cert_file=/ssl/server.crt -c ssl_key_file=/ssl/server.key -c wal_level=logical -c max_wal_senders=16 -c max_replication_slots=16 -c password_encryption=scram-sha-256"
-	out, err := exec.Command("docker", "run", "-d", "--name", e.container, "--memory", "1g", "-e", "POSTGRES_PASSWORD="+e.password, "-p", fmt.Sprintf("127.0.0.1:%d:5432", e.port),
+	out, err := exec.Command("docker", "run", "-d", "--name", e.container, "--memory", "1g", "-e", "POSTGRES_PASSWORD="+e.password, "-e", "POSTGRES_INITDB_ARGS=--locale=C.UTF-8 -E UTF8", "-p", fmt.Sprintf("127.0.0.1:%d:5432", e.port),
 		"-v", certs+":/certs:ro", "--entrypoint", "bash", img, "-c", boot).CombinedOutput()
 	if err != nil {
 		t.Fatalf("docker run: %v: %s", err, out)
