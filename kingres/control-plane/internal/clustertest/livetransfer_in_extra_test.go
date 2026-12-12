@@ -135,3 +135,81 @@ func TestLiveTransferIncomingLedgerPauseAndNotValidKey(t *testing.T) {
 		t.Errorf("a change made while the transfer was paused did not arrive: %q %v", v, err)
 	}
 }
+
+// TestLiveTransferIncomingLeaderRestartInTheStream: the process of the leader is killed in the middle of the stream, the source goes on writing, and the server is started
+// again; the stream resumes from the progress row (a replay is dropped, nothing is skipped) and the cutover verifies by checksums that the cluster equals the source.
+func TestLiveTransferIncomingLeaderRestartInTheStream(t *testing.T) {
+	ctx := context.Background()
+	f := newIncomingFixture(t)
+	id := f.start()
+	f.wait(id, 8*time.Minute, "streaming")
+	f.sx("INSERT INTO public.ia SELECT g, g % 5, 'a' || g FROM generate_series(301, 600) g")
+	f.sx("UPDATE public.ia SET v = 'u1' WHERE id BETWEEN 1 AND 100")
+	f.leader.Kill()
+	f.sx("INSERT INTO public.ia SELECT g, g % 5, 'b' || g FROM generate_series(601, 900) g")
+	f.sx("DELETE FROM public.ib WHERE id > 40")
+	f.sx("UPDATE public.ia SET v = 'u2' WHERE id BETWEEN 50 AND 150")
+	f.leader.Start()
+	until(t, 3*time.Minute, "the restarted server to take a sign-in", func() bool { return f.leader.Login(clustertest.AdminUser, clustertest.AdminPass) })
+	f.sx("INSERT INTO public.ia SELECT g, g % 5, 'c' || g FROM generate_series(901, 1000) g")
+	f.wait(id, 5*time.Minute, "streaming")
+	f.leader.Expect(200, "POST", fmt.Sprintf("/live-transfers/%d/cutover", id), map[string]any{"confirm": "the writers of the source are stopped", "verification": "checksums"})
+	f.wait(id, 10*time.Minute, "finished")
+	var want, got string
+	if err := f.sc.QueryRow(ctx, finishStateQ).Scan(&want); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.c.Nodes[0].ServicePG("landed").QueryRow(ctx, finishStateQ).Scan(&got); err != nil || got != want {
+		t.Fatalf("the data differs after the restart:\nsource  %s\ncluster %s (%v)", want, got, err)
+	}
+}
+
+// TestLiveTransferIncomingSequenceOfADistributedTable: a serial column of a distributed table: after the finish the sequence on every node is ahead of the source's and of
+// the largest value of the column, so the next insert gets a new value.
+func TestLiveTransferIncomingSequenceOfADistributedTable(t *testing.T) {
+	ctx := context.Background()
+	f := newIncomingFixture(t)
+	f.sx("CREATE TABLE public.dq (id serial PRIMARY KEY, v text)")
+	f.sx("INSERT INTO public.dq (v) SELECT 'd' || g FROM generate_series(1, 500) g")
+	f.sx("SELECT nextval('public.dq_id_seq') FROM generate_series(1, 100)") // the sequence is ahead of the column
+	f.sx("ALTER TABLE public.dq OWNER TO puller")
+	f.sx("ALTER SEQUENCE public.dq_id_seq OWNER TO puller")
+	if !f.leader.Login("inuser", "IN-Passw0rd-user-1") {
+		t.Fatal("login")
+	}
+	tables := []any{
+		map[string]any{"schema": "public", "name": "ia", "kind": "local"}, map[string]any{"schema": "public", "name": "ib", "kind": "local"},
+		map[string]any{"schema": "public", "name": "sq", "kind": "local"},
+		map[string]any{"schema": "public", "name": "dq", "kind": "distributed", "distribution": map[string]any{"column": "id", "bucketCount": 12}}}
+	out := f.leader.Expect(201, "POST", "/live-transfers/incoming", map[string]any{"databaseName": "landed", "connectionId": f.conn, "tables": tables})
+	id := int64(out["transferId"].(float64))
+	f.leader.Login(clustertest.AdminUser, clustertest.AdminPass)
+	f.wait(id, 8*time.Minute, "streaming")
+	f.sx("INSERT INTO public.dq (v) SELECT 'late' || g FROM generate_series(1, 20) g")
+	f.leader.Expect(200, "POST", fmt.Sprintf("/live-transfers/%d/cutover", id), map[string]any{"confirm": "the writers of the source are stopped", "verification": "counts"})
+	f.wait(id, 10*time.Minute, "finished")
+	var srcLast int64
+	if err := f.sc.QueryRow(ctx, "SELECT last_value FROM public.dq_id_seq").Scan(&srcLast); err != nil {
+		t.Fatal(err)
+	}
+	rc, err := f.c.Nodes[0].PG(ctx, "inuser", "IN-Passw0rd-user-1", "landed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rc.Close(ctx)
+	seen := map[int64]bool{}
+	for i := 0; i < 30; i++ {
+		var v int64
+		if err := rc.QueryRow(ctx, "INSERT INTO public.dq (v) VALUES ('new') RETURNING id").Scan(&v); err != nil {
+			t.Fatalf("insert %d: %v", i, err)
+		}
+		if v <= srcLast || seen[v] {
+			t.Fatalf("the new id %d is not past the source's last value %d, or repeats", v, srcLast)
+		}
+		seen[v] = true
+	}
+	var n int
+	if err := rc.QueryRow(ctx, "SELECT count(*) FROM public.dq").Scan(&n); err != nil || n != 550 {
+		t.Errorf("rows: %d %v", n, err)
+	}
+}
