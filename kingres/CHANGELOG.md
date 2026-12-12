@@ -52,6 +52,8 @@ Not released. The first patch release of the 0.4 line, made from the maintenance
 
 - The restart task (config.restart) names the instance it is restarting and how far the plan is in its detail, so that it is not silent during a long stop and start; a partial backup run is already recorded as partial by the server (the list reading it as complete was the console).
 
+- The quick start says that adding a server needs the pinned certificate and that internalFingerprint of the setup state is shown only with the setup token header.
+
 ## [0.4.0] - 2026-12-12
 
 Released 2026-12-12, for PostgreSQL 18.7 and PostgreSQL 19.0, tagged `kingres-0.4.0-pg18` and `kingres-0.4.0-pg19`. It is a large release: backup and restore (phase 22), clone and snapshot of a database and of a table (phase 23), live transfer of a database to another PostgreSQL server (phase 24), atomic visibility of distributed transactions and the multi-node ledger with witnesses and a notary (phase 8), the shared credential store, adoption of a database that SQL made, the upgrade of a Kubernetes cluster by the operator, and separate Debian 12 and Debian 13 packages. It also fixes the issues 57, 58, 59, 61 and 66 and answers issue 67.

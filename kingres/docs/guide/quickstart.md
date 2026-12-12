@@ -87,7 +87,7 @@ A cluster is formed by joining servers to the first one. Install the same packag
        -d '{"address":"db2.example.com:8091","setupToken":"<token of db2>"}'
      ```
 
-     The answer is a task (`server.add`); follow it with `GET /api/v1/tasks/{id}` or on the Tasks page. Get `$TOKEN` from `POST /api/v1/auth/login` with `"issueToken": true`. To pin the new server's certificate, send its SHA-256 in `X-Kingres-Pin-Sha256`.
+     The answer is a task (`server.add`); follow it with `GET /api/v1/tasks/{id}` or on the Tasks page. Get `$TOKEN` from `POST /api/v1/auth/login` with `"issueToken": true`. `POST /servers` refuses a first contact that is not pinned (400, `/expectedFingerprint` required). Pin the new server's certificate by sending its SHA-256 in the header `X-Kingres-Pin-Sha256` (or in `expectedFingerprint`), or set `"allowUnpinned": true` to trust whatever answers. The fingerprint is `internalFingerprint` of `GET /api/v1/setup/state` on the new server, and that field is shown only when the request carries the header `X-Setup-Token` with the setup token of that server.
    - **From the new server** (its own setup wizard: **Join cluster**), with its setup token, the address of a member and the administrator of the cluster.
 
 4. Check the cluster on the Dashboard and the Servers page. Each server shows its shard group, its role and its health.
