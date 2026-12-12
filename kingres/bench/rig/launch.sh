@@ -74,7 +74,10 @@ if command -v systemd-run >/dev/null 2>&1 && [ "${DRY_RUN}" -eq 0 ] && systemd-r
   prefix=(systemd-run --user --scope -p MemoryMax=4G)
 fi
 
-if [ "${DRY_RUN}" -eq 0 ]; then
+# The directories that the environment above names are made inside the budget file system, once it is mounted. Before the mount the root must stay empty (the marker
+# only): a directory made here would make the mount refuse the root (checkMountRoot of the machine, review M5), and the mount would hide it. The command that mounts the
+# budget (kingres-bench selftest) makes the same directories itself right after the mount (Machine.MountBudget).
+if [ "${DRY_RUN}" -eq 0 ] && command -v mountpoint >/dev/null 2>&1 && mountpoint -q "${root}"; then
   mkdir -p "${root}/home" "${root}/tmp" "${root}/cache" "${root}/gocache" "${root}/gotmp" "${root}/test"
 fi
 

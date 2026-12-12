@@ -45,6 +45,13 @@ func TestMountCreatesOnceAndElevatesOnlyTheMount(t *testing.T) {
 	if len(*calls) != 2 || !strings.HasPrefix((*calls)[0], "bash /bench/rig/budget-fs.sh create") || !strings.HasPrefix((*calls)[1], "sudo -n bash /bench/rig/budget-fs.sh mount") {
 		t.Fatalf("calls %v: the create needs no root, the mount does", *calls)
 	}
+	// the budget file system is not really mounted in this test, so what the first call made in the root is removed again
+	for _, d := range launcherDirs {
+		if _, err := os.Stat(filepath.Join(m.cfg.Root, d)); err != nil {
+			t.Fatalf("%s was not made after the mount: %v", d, err)
+		}
+		_ = os.Remove(filepath.Join(m.cfg.Root, d))
+	}
 	// the file now exists: a second call does not create again
 	if err := os.WriteFile(m.cfg.File, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -164,10 +171,26 @@ func TestCoreFiles(t *testing.T) {
 	if c, _ := m.CoreFiles(); len(c) != 0 {
 		t.Fatalf("%v", c)
 	}
+	// a source file, a script, an empty file and an executable with the name of a core are not core dumps; a dump that has the pid of the process in its name is
+	_ = os.WriteFile(filepath.Join(m.cfg.Root, "core.go"), []byte("package core\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(m.cfg.Root, "core.js"), []byte("export {}\n"), 0o600)
 	_ = os.WriteFile(filepath.Join(m.cfg.Root, "core.123"), nil, 0o600)
-	if c, _ := m.CoreFiles(); len(c) != 1 {
+	_ = os.WriteFile(filepath.Join(m.cfg.Root, "core.exe"), elf(2), 0o600)
+	if c, _ := m.CoreFiles(); len(c) != 0 {
+		t.Fatalf("files that are not core dumps were listed: %v", c)
+	}
+	_ = os.WriteFile(filepath.Join(m.cfg.Root, "core.123"), elf(4), 0o600)
+	if c, _ := m.CoreFiles(); len(c) != 1 || filepath.Base(c[0]) != "core.123" {
 		t.Fatalf("%v", c)
 	}
+}
+
+// elf is the start of a little endian ELF file of the given type (4 is a core dump, 2 an executable).
+func elf(typ byte) []byte {
+	h := make([]byte, 64)
+	copy(h, []byte{0x7f, 'E', 'L', 'F', 2, 1, 1})
+	h[16] = typ
+	return h
 }
 
 // The refusals run real scripts; they exist only on the Linux rig, where the whole of them is run by campaign.sh offline and trial.

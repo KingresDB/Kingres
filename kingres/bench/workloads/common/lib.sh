@@ -51,7 +51,7 @@ script_transactions() {
   if grep -q '^SQL script ' "${out}"; then
     awk -v n="${n}" '$0 ~ "^SQL script " n ":" { f = 1; next } f && /transactions/ { print $2; exit }' "${out}"
   else
-    awk '/^number of transactions actually processed:/ { print $NF }' "${out}"
+    awk '/^number of transactions actually processed:/ { sub(/\/.*/, "", $NF); print $NF }' "${out}"   # a run counted in transactions (-t) prints 8/8
   fi
 }
 
