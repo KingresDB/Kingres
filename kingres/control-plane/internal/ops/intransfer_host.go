@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/importdb"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlshape"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/transfer"
@@ -298,4 +299,28 @@ func (o *Ops) IncomingDropPrivate(ctx context.Context, name string) error {
 		}
 	}
 	return first
+}
+
+// IncomingCheckStart refuses what cannot start an incoming transfer before anything is recorded: a final name that is not a database name of a client or that is
+// taken, and a requesting role that the import would refuse (SUPERUSER, REPLICATION, BYPASSRLS, access to files or programs).
+func (o *Ops) IncomingCheckStart(ctx context.Context, name, role string) error {
+	if !dbNameRE.MatchString(name) || protectedDB[name] || importdb.HasPrefix(name) {
+		return problem.Validation("The database name is not valid.", problem.FieldError{Field: "/databaseName", Message: "must match ^[a-z_][a-z0-9_]{0,62}$, not be a system database and not start with a private prefix", Code: "pattern"})
+	}
+	if o.Service == nil {
+		return errors.New("the service role is not available")
+	}
+	c, err := o.Service.ServiceConn(ctx, "postgres")
+	if err != nil {
+		return err
+	}
+	ok, err := dbExists(ctx, c, name)
+	_ = c.Close(context.WithoutCancel(ctx))
+	if err != nil {
+		return err
+	}
+	if ok {
+		return problem.Validation("The database name is taken.", problem.FieldError{Field: "/databaseName", Message: "a database of this name exists on this server", Code: "exists"})
+	}
+	return o.refuseDangerousImporter(ctx, role)
 }
