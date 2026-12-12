@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"testing"
 	"time"
 
@@ -139,10 +140,16 @@ func TestGuardThroughMovesAndForeignKeys(t *testing.T) {
 		}
 		leader.WaitTaskDone(clustertest.TaskID(b), 5*time.Minute)
 		items := cdcguard.Table{Schema: "ds", Name: "items"}
-		if bad := opsGuardTable(t, svc, svc, spec, items, cdcguard.KindDistributed); len(bad) > 0 {
+		noGuard := os.Getenv("KINGRES_X18_NOGUARD") != "" // the control run: the same move of a schema without the guard
+		if noGuard {
+			run(t, a, `RESET ROLE`)
+			run(t, svc[0], `INSERT INTO ds.items SELECT g, 'i' FROM generate_series(1, 50) g`)
+		} else if bad := opsGuardTable(t, svc, svc, spec, items, cdcguard.KindDistributed); len(bad) > 0 {
 			t.Logf("X11 moveSchema: the guard of a table of a distributed schema: %v", bad)
 		}
-		run(t, a, `SET ROLE kingres_mirror_apply_7`, `INSERT INTO ds.items SELECT g, 'i' FROM generate_series(1, 50) g`)
+		if !noGuard {
+			run(t, a, `SET ROLE kingres_mirror_apply_7`, `INSERT INTO ds.items SELECT g, 'i' FROM generate_series(1, 50) g`)
+		}
 		target := g2
 		st, b = leader.Do("POST", "/databases/gd/schemas/ds/moves", map[string]any{"targetShardGroupId": target}, nil)
 		if st != 202 {
