@@ -27,8 +27,11 @@ func (f *fake) Next(ctx context.Context) (pgoutput.Message, pgoutput.LSN, error)
 	f.msgs, f.ends = f.msgs[1:], f.ends[1:]
 	return m, e, nil
 }
-func (f *fake) Ack(ctx context.Context, l pgoutput.LSN) error { f.acked = append(f.acked, l); return nil }
-func (f *fake) Close() error                                  { return nil }
+func (f *fake) Ack(ctx context.Context, l pgoutput.LSN) error {
+	f.acked = append(f.acked, l)
+	return nil
+}
+func (f *fake) Close() error { return nil }
 
 func tup(vals ...string) pgoutput.Tuple {
 	var t pgoutput.Tuple
