@@ -110,16 +110,21 @@ Also built: a cap on the WAL that the main slot holds (`liveTransfer.maxRetained
 - **What the net path does better**: a swap of two unique values inside one group is applied (all deletes come before the inserts), also under an exclusion constraint; a table written one row at a time stops with a unique violation on such a swap unless its constraint is deferrable.
 - **The foreign keys are made at the cutover, not before**: the applier runs as the origin and tables are copied at different instants, so a key made earlier could meet a parent row that the later copy of the parent no longer has.
 
+### What was added after the first build
+
+- **Ledger tables are carried as ledger tables.** `--tables` takes a `ledger` mode (`append_only` or `updatable`) per table. The preview adds the acknowledgement `ledger_restart` (the chain of the ledger starts again on the target; the history of the source is not carried), and the cutover needs `acknowledgeLedgerRestart` as a second, separate acknowledgement. The finish enables the ledger on every such table after the sequences (step `in.fin.ledger`), verifies it, and then gives the access back. A table of the schema `kingres` or `kingres_*` on the source blocks the start.
+- **A foreign-key violation at the cutover can be acknowledged.** The cutover stops and names the constraint (`foreign_key_violation: <name>`). Repeating it with `--acknowledge not_valid_constraints:<name>[,<name>]` leaves exactly those keys `NOT VALID` on the target (new rows are checked, old rows are not) and the finished record names them (`not_valid_constraints: ...`).
+- **Pause and resume.** `kingres-cli live-transfer pause <id>` and `resume <id>` (and the two REST operations) stop and restart the copy or the stream. A pause is allowed only while copying or streaming. A paused transfer keeps its slot, so the WAL it holds is measured once a minute and the cap still applies; a table that was being copied is copied again from its start. A pause for `structure_changed` is not resumable. The setting `liveTransfer.paused` pauses every transfer.
+- **A table without a key** is carried through a second, insert-only publication (`kingres_xfer_<id>_i`), so an `UPDATE` or `DELETE` on the source is not refused by the source. An update or delete of such a table on the source is not carried (it stops the applier with `ErrNoKey`). `TRUNCATE` is published for the keyed tables. A publication that the administrator names is used as it is; one that lacks `truncate` is not detected, so a truncate on the source is then not carried.
+- **A function in a `CHECK`, a default or an index of the source is checked against the same deny list as the import** (for example `set_config`), at the preview (it blocks) and again before every statement of the structure, the indexes and the keys.
+- **A table that has a foreign key, in either direction, is written one row at a time**, so a delete of a child and then its parent after a failed cutover is applied in order.
+- **The rules of the private database are applied again** by the keeper every two minutes, so a standby that was promoted later gets the rule that refuses the other logins of the requesting role (the rule names the group role as `+role`).
+
 ### What is not built, or not tested
 
-- **Ledger tables are not enabled at the finish**, and the request has no ledger choice (`acknowledgeLedgerRestart` is carried but unused). A ledger table of the source is not carried as a ledger.
-- **A foreign-key violation has no acknowledgement path**: the cutover stops and names the constraint; fix the data on the source or abandon.
-- **There is no pause or resume of an incoming transfer** (the console and the CLI offer none; only the pause that the transfer makes itself, for `structure_changed`; a cutover that does not reach the level in time ends with `cutover_not_level` and the lag, and the stream goes on).
-- **A restart of the leader in the middle of a stream was not tested** by a cluster test (the design of the term and the progress row covers it; the unit tests of the loop and the fence test a replay and a newer term).
 - **The private database is made by the import's machinery**, not by the task `database.create`, and the tables are distributed directly, not by tasks `table.distribute`: so the failover pause of those two tasks is not used (decision of the build, design B30).
 - **The source structure is the one at the start.** A change on the source of a table in the transfer pauses it (`structure_changed`); adopting the change or re-copying one table is not built, restart the transfer.
-- **A table with `REPLICA IDENTITY FULL` and a table without a key** are carried insert-only (acknowledged); an update or delete of it stops the applier (`ErrNoKey`).
-- **The distribution of a sequence that a distributed table owns** was not tested by a cluster test (only a local table's sequence).
+- **A table with `REPLICA IDENTITY FULL`** is carried insert-only like a keyless table (see above).
 - A copy that is interrupted starts again; the snapshot belongs to the session. A long copy holds a transaction open on the source.
 - Large objects are not carried (an acknowledgement is needed to start); unlogged and temporary tables are refused.
 
