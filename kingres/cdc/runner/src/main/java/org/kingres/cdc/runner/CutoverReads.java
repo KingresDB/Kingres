@@ -169,6 +169,9 @@ final class CutoverReads {
                     }
                 }
             }
+            if ("mariadb".equals(kind)) {
+                mariaSequences(c, t, sp, seqs, notCarried);
+            }
             // what the cutover does not make: indexes other than the primary key, triggers
             try (PreparedStatement ps = c.prepareStatement("SELECT DISTINCT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME <> 'PRIMARY' ORDER BY 1")) {
                 ps.setString(1, sp[0]);
@@ -206,6 +209,51 @@ final class CutoverReads {
     private static final java.util.regex.Pattern CREATE_FK = java.util.regex.Pattern.compile(
         "^CONSTRAINT `([^`]+)` FOREIGN KEY \\(([^)]*)\\) REFERENCES (?:`([^`]+)`\\.)?`([^`]+)` \\(([^)]*)\\)(?: ON DELETE (CASCADE|SET NULL|SET DEFAULT|RESTRICT|NO ACTION))?(?: ON UPDATE (CASCADE|SET NULL|SET DEFAULT|RESTRICT|NO ACTION))?,?$");
     private static final java.util.regex.Pattern CREATE_CHECK = java.util.regex.Pattern.compile("^CONSTRAINT `([^`]+)` CHECK ");
+
+    /** A column default of the form nextval(`schema`.`seq`) or nextval(`seq`) in MariaDB's information_schema. */
+    private static final java.util.regex.Pattern MARIA_NEXTVAL = java.util.regex.Pattern.compile(
+        "(?i)^nextval\\(\\s*(?:`((?:[^`]|``)+)`\\s*\\.\\s*)?`((?:[^`]|``)+)`\\s*\\)$");
+
+    /** A column whose default takes the next value of a MariaDB SEQUENCE object: the sequence is read as a table (NEXT_NOT_CACHED_VALUE is the first number after the cached range, so it is at or above anything handed out). A sequence that cannot be read is said in notCarried. */
+    private void mariaSequences(Connection c, String t, String[] sp, ArrayNode seqs, ArrayNode notCarried) throws SQLException {
+        List<String[]> cols = new ArrayList<>();
+        try (PreparedStatement ps = c.prepareStatement("SELECT COLUMN_NAME, COLUMN_DEFAULT, COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND COLUMN_DEFAULT LIKE '%nextval(%'")) {
+            ps.setString(1, sp[0]);
+            ps.setString(2, sp[1]);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    cols.add(new String[] {rs.getString(1), rs.getString(2), rs.getString(3)});
+                }
+            }
+        }
+        for (String[] col : cols) {
+            java.util.regex.Matcher m = MARIA_NEXTVAL.matcher(col[1].trim());
+            if (!m.matches()) {
+                notCarried.add(t + ": default " + col[0] + " uses a sequence that was not read");
+                continue;
+            }
+            String sch = m.group(1) == null ? sp[0] : m.group(1).replace("``", "`");
+            String name = m.group(2).replace("``", "`");
+            try (Statement s = c.createStatement(); ResultSet rs = s.executeQuery("SELECT NEXT_NOT_CACHED_VALUE, INCREMENT, CYCLE_OPTION FROM " + ident(sch) + "." + ident(name))) {
+                if (!rs.next()) {
+                    notCarried.add(t + ": default " + col[0] + " uses a sequence that was not read");
+                    continue;
+                }
+                ObjectNode q = seqs.addObject();
+                q.put("name", sch + "." + name);
+                q.put("table", t);
+                q.put("column", col[0]);
+                q.put("kind", "sequence");
+                q.putNull("lastValue");
+                q.put("nextValue", rs.getString(1));
+                q.put("increment", rs.getLong(2));
+                q.put("cycle", rs.getLong(3) != 0);
+                q.put("columnType", col[2] == null ? "" : col[2]);
+            } catch (SQLException e) {
+                notCarried.add(t + ": default " + col[0] + " uses sequence " + sch + "." + name + " that was not read (" + e.getMessage() + ")");
+            }
+        }
+    }
 
     private static void names(ObjectNode f, String key, String list) {
         ArrayNode a = f.putArray(key);
