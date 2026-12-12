@@ -25,9 +25,11 @@ final class GtidSets {
             case "mysql":
                 return coversMysql(processed, target);
             case "oracle":
-                return processed != null && !processed.isBlank() && Long.parseLong(processed.trim()) >= Long.parseLong(target.trim());
+                long want = Long.parseLong(target.trim()); // the target is parsed first: a text that is no position is refused whatever has been read
+                return processed != null && !processed.isBlank() && Long.parseLong(processed.trim()) >= want;
             case "db2": // the log sequence number of the commit sequence (the last hex group of a:b:c) against the head, the database's CURRENT_LSN in decimal or the same a:b:c text
-                return processed != null && !processed.equalsIgnoreCase("null") && db2Lsn(processed) >= db2Lsn(target);
+                long wantLsn = db2Lsn(target);
+                return processed != null && !processed.equalsIgnoreCase("null") && db2Lsn(processed) >= wantLsn;
             default: // sqlserver: a log sequence number as fixed width hex groups, comparable as text
                 return processed != null && !processed.equalsIgnoreCase("null") && processed.toLowerCase(java.util.Locale.ROOT).compareTo(target.trim().toLowerCase(java.util.Locale.ROOT)) >= 0;
         }

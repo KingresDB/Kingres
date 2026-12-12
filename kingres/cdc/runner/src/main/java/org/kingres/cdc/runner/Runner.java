@@ -33,7 +33,7 @@ import org.apache.kafka.connect.source.SourceRecord;
  * window until the applier acknowledges them. It never decides a position: the token it was started with came from
  * kingresd, and the offsets the engine keeps are in memory and are not read by anyone.
  */
-public final class Runner {
+public class Runner {
     static final int CCE_VERSION = 1;
     static final String RUNNER_VERSION = "0.1.0";
 
@@ -54,14 +54,18 @@ public final class Runner {
     private final Map<String, int[]> structIds = new HashMap<>(); // table -> {structureId}
     private final Map<String, String> structDigest = new HashMap<>();
     private int nextStructId = 1;
-    private Open open;
+    // Written by the engine thread, read by the reader thread (a Level frame): volatile, and the order of the writes is the proof of a level answer (see transaction())
+    private volatile Open open;
     private final List<ObjectNode> snapEvents = new ArrayList<>();
+    private volatile int snapCount; // snapEvents.size(), readable from the reader thread
+    private volatile boolean started; // a Start or Observe frame arrived: the start guard is over
+    private final List<Long> snapSizes = new ArrayList<>();
     private Object snapOffset;
     private long snapBytes;
     private volatile DebeziumEngine<ChangeEvent<SourceRecord, SourceRecord>> engine;
     private volatile String levelNonce;
     private volatile String levelTarget;
-    private String processedGtids = "";
+    private volatile String processedGtids = ""; // set only after the Txn that reaches it is written (H1)
     private volatile JsonNode streamSpec; // the connection properties of the streaming session, for Observe frames
     private String signalKey; // schema.table of the signal table, whose events are never sent on
 
@@ -107,9 +111,9 @@ public final class Runner {
             } catch (InterruptedException e) {
                 return;
             }
-            if (engine == null) {
+            if (!started) { // the guard covers the peer's hello and Start only: what the runner does after a Start (the identity read, the engine build) has its own bounds
                 System.err.println("no Start within 10 s");
-                Runtime.getRuntime().halt(5);
+                halt(5);
             }
         }, "start-guard");
         startGuard.setDaemon(true);
@@ -127,6 +131,7 @@ public final class Runner {
         h.put("producerVersion", RUNNER_VERSION);
         fr.write(h);
         JsonNode start = fr.read();
+        started = true;
         if (start != null && "observe".equals(start.path("t").asText())) {
             return runObserver(start);
         }
@@ -155,7 +160,19 @@ public final class Runner {
         }
         // the reader loop of the applier's frames
         while (true) {
-            JsonNode f = fr.read();
+            JsonNode f;
+            try {
+                f = fr.read();
+            } catch (IOException | RuntimeException e) { // a malformed or over-size frame from the peer (L1): end the session at once, the engine thread would keep the JVM alive
+                System.err.println("bad frame from kingresd: " + redact(String.valueOf(e)));
+                try {
+                    error("bad_frame", redact(e.getMessage()));
+                } catch (IOException ignored) {
+                    // gone
+                }
+                shutdown();
+                return 1;
+            }
             lastRx = System.nanoTime();
             if (f == null) {
                 break; // end of file: the applier is gone, stop
@@ -168,17 +185,7 @@ public final class Runner {
                     shutdown();
                     return 0;
                 case "level":
-                    if (!levelProvable(kind)) { // owner decision P25-17: the Db2 connector has no heartbeat, so the level cannot be proved
-                        ObjectNode u = Frames.JSON.createObjectNode();
-                        u.put("t", "levelUnprovable");
-                        u.put("nonce", f.path("nonce").asText());
-                        u.put("reason", "db2_no_heartbeat");
-                        fr.write(u);
-                        break;
-                    }
-                    levelNonce = f.path("nonce").asText();
-                    levelTarget = f.path("target").asText();
-                    checkLevel();
+                    level(f);
                     break;
                 case "signal":
                     signal(f);
@@ -194,6 +201,28 @@ public final class Runner {
         }
         shutdown();
         return 0;
+    }
+
+    /** A Level frame of the applier (R7), on the reader thread. The target is written before the nonce: the engine thread tests the nonce first. */
+    void level(JsonNode f) throws IOException {
+        if (!levelProvable(kind)) { // owner decision P25-17: the Db2 connector has no heartbeat, so the level cannot be proved
+            ObjectNode u = Frames.JSON.createObjectNode();
+            u.put("t", "levelUnprovable");
+            u.put("nonce", f.path("nonce").asText());
+            u.put("reason", "db2_no_heartbeat");
+            fr.write(u);
+            return;
+        }
+        levelTarget = f.path("target").asText();
+        levelNonce = f.path("nonce").asText();
+        checkLevel();
+    }
+
+    /** Test seam: the state a runner has after startEngine, for a runner that was not started through run(). */
+    void setState(String k, String topicPrefix, String signalTable) {
+        kind = k;
+        prefix = topicPrefix;
+        signalKey = signalTable;
     }
 
     /** The capabilities of the producer for a kind (design section 4, Hello): Db2 has no levelAnswer (P25-17). */
@@ -240,10 +269,12 @@ public final class Runner {
         try {
             Props.build(kind, req.path("mirrorId").asText(), spec, System.getProperty("kingres.cdc.state", System.getenv().getOrDefault("STATE_DIRECTORY", ".")));
             sendReady();
-            lastRx = System.nanoTime();
-            Thread wd = new Thread(this::watchdog, "watchdog");
-            wd.setDaemon(true);
-            wd.start();
+            // A read of the source (a COUNT(*) or the rows of a large table for the verification) can run for hours and kingresd
+            // sends nothing meanwhile, so there is no silence watchdog here (H3): a reader thread takes what comes, ends the
+            // session on Stop or on the end of the connection, and a write to a closed connection ends it too.
+            Thread rd = new Thread(this::observerReader, "observer-reader");
+            rd.setDaemon(true);
+            rd.start();
             new Observer(fr, kind, spec).answer(req);
         } catch (IllegalArgumentException e) {
             error("property_rejected", redact(e.getMessage()));
@@ -252,6 +283,21 @@ public final class Runner {
         // the applier ends the session with Stop (or by closing the connection); 10 s at most
         done.set(true);
         return 0;
+    }
+
+    /** The frames of the applier in an observer session: all ignored but Stop and the end of the connection, which end the process (a read of the source may be running). */
+    private void observerReader() {
+        try {
+            while (true) {
+                JsonNode f = fr.read();
+                if (f == null || "stop".equals(f.path("t").asText())) {
+                    break;
+                }
+            }
+        } catch (IOException | RuntimeException e) {
+            System.err.println("bad frame from kingresd: " + redact(String.valueOf(e)));
+        }
+        halt(0);
     }
 
     private void observeInStream(JsonNode req) {
@@ -263,7 +309,7 @@ public final class Runner {
             try {
                 new Observer(fr, kind, spec).answer(req);
             } catch (IOException | RuntimeException e) {
-                System.err.println("observe: " + e);
+                System.err.println("observe: " + redact(String.valueOf(e)));
             }
         }, "observe");
         t.setDaemon(true);
@@ -271,17 +317,33 @@ public final class Runner {
     }
 
     private boolean peerAllowed() {
+        return peerAllowed(System.getenv("KINGRES_CDC_PEER_USER"));
+    }
+
+    /**
+     * A peer is checked whenever the service names the user it expects (the unit and the container launcher always do). With no
+     * name set (a test harness that pipes the frames through standard input) nothing is checked; with a name set, an inherited
+     * channel that is not a socket, or none at all, is refused (L4: it used to pass).
+     */
+    boolean peerAllowed(String want) {
+        if (want == null) {
+            return true;
+        }
         try {
-            java.nio.channels.Channel c = System.inheritedChannel();
-            String want = System.getenv("KINGRES_CDC_PEER_USER");
-            if (c instanceof java.nio.channels.SocketChannel sc && want != null) {
+            java.nio.channels.Channel c = inheritedChannel();
+            if (c instanceof java.nio.channels.SocketChannel sc) {
                 Object p = sc.getOption(jdk.net.ExtendedSocketOptions.SO_PEERCRED);
                 return p instanceof jdk.net.UnixDomainPrincipal u && u.user().getName().equals(want);
             }
         } catch (Exception e) {
             return false;
         }
-        return true;
+        return false;
+    }
+
+    /** Test seam. */
+    java.nio.channels.Channel inheritedChannel() throws IOException {
+        return System.inheritedChannel();
     }
 
     private void startEngine(JsonNode start) throws Exception {
@@ -305,6 +367,9 @@ public final class Runner {
                 ObjectNode m = Frames.JSON.createObjectNode();
                 m.put("t", "snapshotMark");
                 m.put("type", n.getType());
+                // L10: this frame is written by the connector's notification thread and can overtake rows of the same table that are still
+                // queued (design section 8): a table with rows is complete at the event whose snapshot.last is true, and only a table with
+                // no row at all needs a mark. The frame itself is unchanged so that the recorded corpora stay valid.
                 m.put("aggregateType", n.getAggregateType());
                 m.set("data", Frames.JSON.valueToTree(n.getAdditionalData()));
                 fr.write(m);
@@ -326,7 +391,7 @@ public final class Runner {
                     } catch (IOException ignored) {
                         // the connection is gone
                     }
-                    Runtime.getRuntime().halt(success ? 0 : 1);
+                    halt(success ? 0 : 1);
                 }
             })
             .notifying(this::handleBatch)
@@ -371,12 +436,35 @@ public final class Runner {
             committer.markBatchFinished();
         } catch (IOException | RuntimeException ex) {
             try {
-                error(ex instanceof Convert.Unrepresentable ? "unrepresentable_value" : "conversion_failed", redact(ex.getMessage()));
+                error(codeOf(ex), redact(ex.getMessage()));
             } catch (IOException ignored) {
                 // gone
             }
-            Runtime.getRuntime().halt(1);
+            halt(1);
         }
+    }
+
+    /** A failure that ends the session with a code of its own (txn_incomplete, row_too_large). */
+    static final class Fatal extends RuntimeException {
+        final String code;
+
+        Fatal(String code, String message) {
+            super(message);
+            this.code = code;
+        }
+    }
+
+    static String codeOf(Exception ex) {
+        if (ex instanceof Fatal f) {
+            return f.code;
+        }
+        return ex instanceof Convert.Unrepresentable ? "unrepresentable_value" : "conversion_failed";
+    }
+
+    /** Ends the process at once (no shutdown hooks run): the trust store files made for the drivers are removed first (M9). */
+    static void halt(int rc) {
+        TrustStore.cleanup();
+        Runtime.getRuntime().halt(rc);
     }
 
     // ---------------------------------------------------------------- records
@@ -399,9 +487,13 @@ public final class Runner {
         String status = v.getString("status");
         String id = v.getString("id");
         if ("BEGIN".equals(status)) {
+            if (open != null) { // the connectors deliver one transaction at a time: a second BEGIN would silently drop the events buffered so far (M2)
+                throw new Fatal("txn_incomplete", "transaction " + id + " begins while " + open.id + " is open with " + open.received + " events");
+            }
             flushSnapshot();
-            open = new Open();
-            open.id = id;
+            Open nw = new Open();
+            nw.id = id;
+            open = nw;
             return;
         }
         if (open == null || !open.id.equals(id)) {
@@ -415,16 +507,28 @@ public final class Runner {
             }
         }
         if (expected != open.received) {
-            error("txn_incomplete", "transaction " + id + " has " + open.received + " events, END says " + expected);
-            Runtime.getRuntime().halt(1);
+            throw new Fatal("txn_incomplete", "transaction " + id + " has " + open.received + " events, END says " + expected);
         }
         Open o = open;
-        open = null;
-        Map<String, ?> endOff = ("db2".equals(kind) || "sqlserver".equals(kind)) && o.lastOffset != null ? o.lastOffset : r.sourceOffset();
-        processedGtids = processedOf(kind, endOff, o.id);
+        boolean positional = "db2".equals(kind) || "sqlserver".equals(kind);
+        if (positional && o.lastOffset == null) {
+            // Only events of the signal table (never sent on): the END record of these two kinds carries the position of the NEXT
+            // transaction, which is not ours to commit (M1). Nothing is sent and nothing advances; the next transaction or heartbeat moves the position.
+            open = null;
+            if (levelNonce != null) {
+                checkLevel();
+            }
+            return;
+        }
+        Map<String, ?> endOff = positional ? o.lastOffset : r.sourceOffset();
+        String processed = processedOf(kind, endOff, o.id);
         long commitMicros = v.getInt64("ts_ms") * 1000L;
+        // H1: the transaction stays "open" and the processed position stays behind until the Txn frame is written. emitTxn can wait for the
+        // window, and a Level frame that arrived meanwhile must not be answered before the last Txn it covers.
         emitTxn(o.id, o.events, o.fragment, true, commitMicros, position(endOff, o.id, false));
-        if (levelNonce != null) {
+        processedGtids = processed;
+        open = null;
+        if (levelNonce != null) { // after the writes above: either this thread sees the nonce, or the reader thread sees open == null
             checkLevel();
         }
     }
@@ -505,39 +609,44 @@ public final class Runner {
             Struct b = v.getStruct("before");
             if (b != null) {
                 ev.set("before", Convert.row(b, cols));
-                bytes += ev.get("before").toString().length();
+                bytes += jsonBytes(ev.get("before"));
             }
         }
         Struct a = v.schema().field("after") == null ? null : v.getStruct("after");
         if (a != null) {
             ev.set("after", Convert.row(a, cols));
-            bytes += ev.get("after").toString().length();
+            bytes += jsonBytes(ev.get("after"));
+        }
+        if (bytes > frameCap()) { // M4: sizes are serialized bytes, and one event that cannot fit in any frame is said by name
+            throw new Fatal("row_too_large", rowTooLarge(key, ev, cols, bytes));
         }
         if ("r".equals(op)) {
             String s = src.getString("snapshot");
             ObjectNode sn = ev.putObject("snapshot");
             sn.put("last", "last".equals(s) || "last_in_data_collection".equals(s));
             sn.put("table", key);
-            {
-                snapEvents.add(ev);
-                snapOffset = position(r, null, true);
-                snapBytes += bytes;
-                if (snapEvents.size() >= 500 || snapBytes > frameMax / 3) {
-                    flushSnapshot();
-                }
-                return;
+            snapEvents.add(ev);
+            snapSizes.add(bytes);
+            snapCount = snapEvents.size();
+            snapOffset = position(r, null, true);
+            snapBytes += bytes;
+            if (snapEvents.size() >= 500 || snapBytes > frameMax / 3) {
+                flushSnapshot();
             }
+            return;
         }
-        if (open != null) {
-            open.lastOffset = r.sourceOffset();
-            ev.put("ord", open.received);
-            open.received++;
-            open.events.add(ev);
-            open.bytes += bytes;
-            if (open.bytes > frameMax / 3) { // a large transaction goes out in fragments
-                emitTxn(open.id, new ArrayList<>(open.events), open.fragment++, false, 0, null);
-                open.events.clear();
-                open.bytes = 0;
+        Open o = open;
+        if (o != null) {
+            if (!o.events.isEmpty() && o.bytes + bytes > frameCap()) { // this event does not fit with the others: they go first
+                emitFragment(o);
+            }
+            o.lastOffset = r.sourceOffset();
+            ev.put("ord", o.received);
+            o.received++;
+            o.events.add(ev);
+            o.bytes += bytes;
+            if (o.bytes > frameMax / 3) { // a large transaction goes out in fragments
+                emitFragment(o);
             }
             return;
         }
@@ -565,17 +674,74 @@ public final class Runner {
         return sid;
     }
 
-    private void flushSnapshot() throws IOException {
-        if (snapEvents.isEmpty()) {
+    /** The serialized size of a JSON value, in bytes (M4: the frame bound is in bytes, a character can be up to six). */
+    static long jsonBytes(com.fasterxml.jackson.databind.JsonNode n) throws IOException {
+        return Frames.JSON.writeValueAsBytes(n).length;
+    }
+
+    /** What one event may weigh: the frame bound less the room of the frame's own fields. */
+    long frameCap() {
+        return frameMax - Math.min(64 * 1024, frameMax / 8);
+    }
+
+    private String rowTooLarge(String table, ObjectNode ev, List<Field> cols, long bytes) throws IOException {
+        String worst = "";
+        long worstBytes = -1;
+        for (String img : new String[] {"before", "after"}) {
+            JsonNode row = ev.get(img);
+            for (int i = 0; row != null && i < row.size() && i < cols.size(); i++) {
+                long b = jsonBytes(row.get(i));
+                if (b > worstBytes) {
+                    worstBytes = b;
+                    worst = cols.get(i).name();
+                }
+            }
+        }
+        return "a change of table " + table + " is " + bytes + " bytes, above the frame bound of " + frameMax + " bytes (cdc.frameMaxBytes); the largest column is "
+            + worst + " (" + worstBytes + " bytes): raise cdc.frameMaxBytes or leave the column out of the mirror";
+    }
+
+    /** Sends the events collected so far of a large transaction as a fragment that is not final. */
+    private void emitFragment(Open o) throws IOException {
+        emitTxn(o.id, new ArrayList<>(o.events), o.fragment++, false, 0, null);
+        o.events.clear();
+        o.bytes = 0;
+    }
+
+    /**
+     * Sends the buffered snapshot rows (initial or incremental) as Txn frames of their own. While fragments of a transaction are
+     * in flight nothing else may take a sequence number between them (H2: the receiver checks every fragment against the number
+     * of its transaction), so the rows wait for the final fragment; they are sent at the end of the batch or at the next BEGIN.
+     */
+    void flushSnapshot() throws IOException {
+        Open o = open;
+        if (snapEvents.isEmpty() || o != null && o.fragment > 0) {
             return;
         }
         List<ObjectNode> ev = new ArrayList<>(snapEvents);
-        for (int i = 0; i < ev.size(); i++) {
-            ev.get(i).put("ord", i);
-        }
+        List<Long> sz = new ArrayList<>(snapSizes);
+        ObjectNode pos = (ObjectNode) snapOffset;
         snapEvents.clear();
+        snapSizes.clear();
         snapBytes = 0;
-        emitTxn("snapshot-" + (seq + 1), ev, 0, true, System.currentTimeMillis() * 1000L, (ObjectNode) snapOffset);
+        int from = 0;
+        long acc = 0;
+        for (int i = 0; i <= ev.size(); i++) {
+            boolean end = i == ev.size();
+            if (!end && i > from && acc + sz.get(i) > frameMax / 3 || end && i > from) {
+                List<ObjectNode> part = new ArrayList<>(ev.subList(from, i));
+                for (int k = 0; k < part.size(); k++) {
+                    part.get(k).put("ord", k);
+                }
+                emitTxn("snapshot-" + (seq + 1), part, 0, true, System.currentTimeMillis() * 1000L, pos);
+                from = i;
+                acc = 0;
+            }
+            if (!end) {
+                acc += sz.get(i);
+            }
+        }
+        snapCount = 0;
     }
 
     void emitTxn(String id, List<ObjectNode> events, int fragment, boolean fin, long commitMicros, ObjectNode pos)
@@ -610,7 +776,7 @@ public final class Runner {
     }
 
     void heartbeat(SourceRecord r) throws IOException {
-        if (open != null || !snapEvents.isEmpty()) {
+        if (open != null || snapCount > 0) {
             return; // a position taken inside a transaction would be past something a crash loses (section 4)
         }
         processedGtids = processedOf(kind, r.sourceOffset(), null);
@@ -631,7 +797,7 @@ public final class Runner {
     /** The answer to a Level frame (R7): sent once the reading has passed the target, after every Txn up to there. */
     private synchronized void checkLevel() {
         String nonce = levelNonce;
-        if (nonce == null || open != null || !snapEvents.isEmpty()) {
+        if (nonce == null || open != null || snapCount > 0) {
             return;
         }
         if (levelTarget == null || levelTarget.isBlank()) {
@@ -643,7 +809,20 @@ public final class Runner {
             }
             return;
         }
-        if (!GtidSets.covers(kind, processedGtids, levelTarget)) {
+        String reached = processedGtids;
+        boolean covered;
+        try {
+            covered = GtidSets.covers(kind, reached, levelTarget);
+        } catch (RuntimeException e) { // a target that is not a position of this kind (a NumberFormatException of the Oracle or Db2 text, L9): an answer for the applier, not the end of the runner
+            levelNonce = null;
+            try {
+                error("level_target_invalid", "the level target is not a position of the " + kind + " kind");
+            } catch (IOException ignored) {
+                // gone
+            }
+            return;
+        }
+        if (!covered) {
             return;
         }
         levelNonce = null;
@@ -651,7 +830,7 @@ public final class Runner {
             ObjectNode a = Frames.JSON.createObjectNode();
             a.put("t", "levelReached");
             a.put("nonce", nonce);
-            a.put("readPosition", processedGtids);
+            a.put("readPosition", reached);
             fr.write(a);
         } catch (IOException e) {
             System.err.println("level answer not sent: " + e.getMessage());
@@ -723,8 +902,93 @@ public final class Runner {
             error("signal_refused", type);
             return;
         }
+        JsonNode spec = streamSpec;
+        java.util.Set<String> tables = new java.util.HashSet<>();
+        if (spec != null) {
+            for (JsonNode t : spec.path("tables")) {
+                tables.add(t.asText());
+            }
+        }
+        String bad = signalDataProblem(type, f.get("data"), tables);
+        if (bad != null) {
+            error("signal_refused", type + ": " + bad);
+            return;
+        }
         Map<String, Object> add = new HashMap<>();
-        e.getSignaler().signal(new DebeziumEngine.Signal(f.path("id").asText(), type, f.path("data").toString(), add));
+        e.getSignaler().signal(new DebeziumEngine.Signal(f.path("id").asText(), type, f.has("data") ? f.get("data").toString() : "{}", add));
+    }
+
+    private static final java.util.regex.Pattern SIGNAL_ID = java.util.regex.Pattern.compile("[A-Za-z0-9_$.#-]{1,200}");
+    private static final String FILTER_COL = "[`\"\\[]?[A-Za-z0-9_$#]{1,128}[`\"\\]]?";
+    private static final String FILTER_LIT = "(?:-?[0-9]{1,40}(?:\\.[0-9]{1,40})?|'[^'\\\\;\\u0000-\\u001f]{0,200}')";
+    private static final String FILTER_TERM = FILTER_COL + " ?(?:=|<>|!=|<=|>=|<|>) ?" + FILTER_LIT;
+    private static final java.util.regex.Pattern SIGNAL_FILTER = java.util.regex.Pattern.compile(FILTER_TERM + "(?: AND " + FILTER_TERM + "){0,15}");
+
+    /** A table of the mirror, as the spec names it or with the connector's database part in front of it. */
+    private static boolean inMirror(java.util.Set<String> mirror, String name) {
+        for (String m : mirror) {
+            if (name.equals(m) || name.endsWith("." + m)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The closed list for the data of a signal (C9, L3): only the names the product uses, tables that are in the mirror, a chunk
+     * type of the two Debezium knows, and conditions made only of a column, a comparison and a number or a plain quoted text joined
+     * by AND. Returns the reason for a refusal, or null.
+     */
+    static String signalDataProblem(String type, JsonNode data, java.util.Set<String> mirrorTables) {
+        if (data == null || data.isNull() || data.isMissingNode()) {
+            return null;
+        }
+        if (!data.isObject()) {
+            return "data is not an object";
+        }
+        if (type.equals("pause-snapshot") || type.equals("resume-snapshot")) {
+            return data.size() == 0 ? null : "this signal takes no data";
+        }
+        for (java.util.Iterator<String> it = data.fieldNames(); it.hasNext();) {
+            String n = it.next();
+            if (!java.util.Set.of("data-collections", "type", "additional-conditions", "surrogate-key").contains(n)) {
+                return "data name not in the closed list: " + n;
+            }
+        }
+        JsonNode dc = data.get("data-collections");
+        if (dc != null) {
+            if (!dc.isArray() || dc.size() > 1000) {
+                return "data-collections is not a list";
+            }
+            for (JsonNode t : dc) {
+                if (!t.isTextual() || !SIGNAL_ID.matcher(t.asText()).matches() || !inMirror(mirrorTables, t.asText())) {
+                    return "a data collection that is not a table of the mirror";
+                }
+            }
+        }
+        JsonNode ty = data.get("type");
+        if (ty != null && !(ty.isTextual() && (ty.asText().equals("incremental") || ty.asText().equals("blocking")))) {
+            return "type must be incremental or blocking";
+        }
+        JsonNode sk = data.get("surrogate-key");
+        if (sk != null && !(sk.isTextual() && SIGNAL_ID.matcher(sk.asText()).matches())) {
+            return "surrogate-key shape";
+        }
+        JsonNode ac = data.get("additional-conditions");
+        if (ac != null) {
+            if (!ac.isArray() || ac.size() > 1000) {
+                return "additional-conditions is not a list";
+            }
+            for (JsonNode c : ac) {
+                JsonNode t = c.get("data-collection");
+                JsonNode fl = c.get("filter");
+                if (!c.isObject() || c.size() != 2 || t == null || fl == null || !t.isTextual() || !fl.isTextual()
+                    || !inMirror(mirrorTables, t.asText()) || !SIGNAL_FILTER.matcher(fl.asText()).matches()) {
+                    return "an additional condition outside the closed grammar";
+                }
+            }
+        }
+        return null;
     }
 
     private void aliveLoop() {
@@ -755,7 +1019,7 @@ public final class Runner {
             }
             if (System.nanoTime() - lastRx > 60_000_000_000L) {
                 System.err.println("no frame from kingresd for 60 s");
-                Runtime.getRuntime().halt(6);
+                halt(6);
             }
         }
     }
@@ -797,10 +1061,14 @@ public final class Runner {
     }
 
     String redact(String m) {
+        return redact(m, password);
+    }
+
+    static String redact(String m, String password) {
         if (m == null) {
             return "";
         }
-        if (!password.isEmpty()) {
+        if (password != null && !password.isEmpty()) {
             m = m.replace(password, "***");
         }
         return m.length() > 2000 ? m.substring(0, 2000) : m;
