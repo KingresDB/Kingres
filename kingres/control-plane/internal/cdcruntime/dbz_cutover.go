@@ -4,9 +4,12 @@
 package cdcruntime
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"time"
 
@@ -188,7 +191,36 @@ func (c *dbzCutSource) Level(ctx context.Context, mirrorID int64, nonce string) 
 		}
 		return cce.Position{}, problem.New(problem.CutoverNotLevel, "level_late: the stream did not reach the head of the source: "+err.Error())
 	}
-	return cce.Position{Kind: sess.Kind(), Order: sess.LastOrder(), GTID: res.Head.Text}, nil
+	// the answer of the runner is not proof that every transaction up to the head was written to the client yet (review H1): the point the target must reach is the head
+	// itself, as an order (binary log coordinates) or as a GTID set, and not only the last item that was handed to the applier
+	pos := cce.Position{Kind: sess.Kind(), Order: sess.LastOrder()}
+	if o, ok := binlogOrder(res.Head.Text); ok {
+		if bytes.Compare(o, pos.Order) > 0 {
+			pos.Order = o
+		}
+	} else if pos.Kind == cce.KindMySQL || pos.Kind == cce.KindMariaDB {
+		pos.GTID = res.Head.Text
+	}
+	return pos, nil
+}
+
+var binlogText = regexp.MustCompile(`^.+\.(\d+):(\d+)$`)
+
+// binlogOrder reads the head of a MySQL without GTID ("mysql-bin.000003:210547") as the order the stream gives its positions (file number, offset).
+func binlogOrder(text string) ([]byte, bool) {
+	m := binlogText.FindStringSubmatch(text)
+	if m == nil {
+		return nil, false
+	}
+	n, err1 := strconv.ParseUint(m[1], 10, 32)
+	p, err2 := strconv.ParseUint(m[2], 10, 63)
+	if err1 != nil || err2 != nil {
+		return nil, false
+	}
+	b := make([]byte, 12)
+	binary.BigEndian.PutUint32(b, uint32(n))
+	binary.BigEndian.PutUint64(b[4:], p)
+	return b, true
 }
 
 func (c *dbzCutSource) Writers(ctx context.Context) ([]string, error) {

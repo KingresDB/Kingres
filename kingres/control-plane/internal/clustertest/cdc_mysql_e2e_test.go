@@ -110,7 +110,7 @@ func TestCdcMirrorMySQLEndToEnd(t *testing.T) {
 			"SELECT CONCAT(COUNT(*), ':', COALESCE(MD5(GROUP_CONCAT(CONCAT(id,'|',COALESCE(body,'~')) ORDER BY id SEPARATOR ',')),'')) FROM src.notes;")
 	}
 	tgtState := func() string {
-		chk := leader.ServicePG("mdb")
+		chk := leader.MustPG(clustertest.AdminUser, clustertest.AdminPass, "mdb") // an administrator: the service role has no rights on the tables after the finish
 		defer chk.Close(ctx)
 		var out []string
 		for _, q := range []string{
@@ -231,14 +231,18 @@ func TestCdcMirrorMySQLEndToEnd(t *testing.T) {
 		if res["state"] == "done" || !strings.Contains(fmt.Sprint(res["error"]), "writers_active") && !strings.Contains(fmt.Sprint(res["error"]), "cutover_not_level") {
 			t.Fatalf("a writer that was not stopped must be found by the level: %v", res)
 		}
-		failTask("cutover", leader.WaitTaskDone(clustertest.TaskID(leader.Expect(202, "POST", mpath+"/cutover", req)), 10*time.Minute))
+		cres := leader.WaitTaskDone(clustertest.TaskID(leader.Expect(202, "POST", mpath+"/cutover", req)), 10*time.Minute)
+		if cres["state"] != "done" {
+			t.Logf("the cutover record after the failure: %v", leader.Expect(200, "GET", mpath+"/cutover", nil))
+		}
+		failTask("cutover", cres)
 		cut = leader.Expect(200, "GET", mpath+"/cutover", nil)
 		t.Logf("cutover record: phase %v verification %v", cut["phase"], cut["verification"])
 		failTask("finish", leader.WaitTaskDone(clustertest.TaskID(leader.Expect(202, "POST", mpath+"/finish", map[string]any{"confirm": "finish the mirror: this cannot be undone", "owner": clustertest.AdminUser})), 8*time.Minute))
 		if m = leader.Expect(200, "GET", mpath, nil); m["state"] != "finished" {
 			t.Fatalf("after the finish the mirror is %v (%v)\n%s", m["state"], m["stateDetail"], leader.LogTail(80))
 		}
-		chk := leader.ServicePG("mdb")
+		chk := leader.MustPG(clustertest.AdminUser, clustertest.AdminPass, "mdb")
 		defer chk.Close(ctx)
 		var srcItems, items int
 		_, _ = fmt.Sscan(my("SELECT COUNT(*) FROM src.items"), &srcItems)

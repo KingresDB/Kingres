@@ -107,3 +107,13 @@ func TestOnlyDb2FallsBackToTheQuietWindow(t *testing.T) {
 		t.Fatal("capture intervals")
 	}
 }
+
+func TestBinlogHeadBecomesTheOrderOfTheStream(t *testing.T) {
+	o, ok := binlogOrder("mysql-bin.000003:210547")
+	if !ok || len(o) != 12 || o[3] != 3 || o[9] != 3 || o[10] != 0x36 || o[11] != 0x73 {
+		t.Fatalf("%x %v", o, ok)
+	}
+	if _, ok := binlogOrder("3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5"); ok {
+		t.Fatal("a GTID set was read as binary log coordinates")
+	}
+}

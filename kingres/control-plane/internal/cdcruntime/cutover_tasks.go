@@ -518,7 +518,13 @@ func (d *Driver) proveLevel(ctx context.Context, m cdcstore.Mirror, src CutoverS
 			if err != nil {
 				return out, err
 			}
-			if pr.Pos.Kind == p.Kind && bytes.Compare(pr.Pos.Order, p.Order) >= 0 {
+			covered := pr.Pos.Kind == p.Kind && bytes.Compare(pr.Pos.Order, p.Order) >= 0
+			if covered && p.GTID != "" && (p.Kind == cce.KindMySQL || p.Kind == cce.KindMariaDB) {
+				// the target must hold the head's executed set, not only the order of the last item handed over (review H1)
+				ok, gerr := cce.GTIDContains(p.Kind, pr.Pos.GTID, p.GTID)
+				covered = gerr == nil && ok
+			}
+			if covered {
 				reached, out.ReachedAt, out.Committed = true, now, pr.Pos
 				pf.Reached(nonce, now, false)
 			}
