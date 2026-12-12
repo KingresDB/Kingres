@@ -15,6 +15,8 @@ export class ApiError extends Error {
   readonly synthetic: boolean
   /** Whole seconds from the `Retry-After` header of the answer, when it had one. */
   readonly retryAfterSeconds: number | null
+  /** The HTTP method of the request that failed, when the client knows it (set by `unwrap`). */
+  method: string | null = null
 
   constructor(problem: Problem, synthetic = false, retryAfterSeconds: number | null = null) {
     super(problem.detail ?? problem.title)
@@ -1478,7 +1480,7 @@ const entries: Record<ProblemCode, Entry> = {
     tone: 'danger',
     heading: 'Service unavailable',
     message:
-      'The server cannot answer right now. If you asked for a change, one cause is that the audit log cannot be written: the server then refuses the change before it does anything, so nothing was changed. Try again; if it persists, look at the disk and the log of the server.',
+      'The server cannot answer right now. Try again; if it persists, look at the state of the server and its log.',
     retryable: true,
     withDetail: true,
   },
@@ -1495,6 +1497,9 @@ const unknownEntry: Entry = {
   heading: 'Something went wrong',
   message: 'An unexpected error occurred in the panel.',
 }
+
+const isWrite = (method: string): boolean =>
+  !['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase())
 
 /** Turns any thrown value into text the UI can show. */
 export function describeProblem(error: unknown): ProblemView {
@@ -1521,6 +1526,9 @@ export function describeProblem(error: unknown): ProblemView {
   // For SQL errors the server's text is the useful part; elsewhere it is an addition.
   if (p.code === 'sql_error' && p.detail) message = p.detail
   else if (entry.withDetail && p.detail) message = `${entry.message} ${p.detail}`
+  // A change that is refused with 503 has one more known cause, which a read does not have.
+  if (p.code === 'service_unavailable' && error.method !== null && isWrite(error.method))
+    message = `${message} For a change, one cause is that the audit log cannot be written: the server then refuses the change before it does anything, so nothing was changed.`
   return {
     code: p.code,
     tone: entry.tone,

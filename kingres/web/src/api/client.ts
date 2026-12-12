@@ -76,6 +76,9 @@ function pathSerializer(pathname: string, params: Record<string, unknown>): stri
   return defaultPathSerializer(pathname, params)
 }
 
+/** The method of the request that a response answers; `unwrap` puts it on the error, so that the words can tell a read from a change. */
+const methods = new WeakMap<Response, string>()
+
 export const api = createClient<paths>({
   baseUrl: baseUrl(),
   credentials: 'same-origin',
@@ -89,7 +92,9 @@ export const api = createClient<paths>({
     else request.signal.addEventListener('abort', fromCaller, { once: true })
     inFlight.add(controller)
     try {
-      return await globalThis.fetch(new Request(request, { signal: controller.signal }))
+      const response = await globalThis.fetch(new Request(request, { signal: controller.signal }))
+      methods.set(response, request.method)
+      return response
     } catch (cause) {
       throw networkError(cause)
     } finally {
@@ -159,6 +164,7 @@ export async function unwrap<T>(
         true,
         retryAfter,
       )
+  error.method = methods.get(result.response) ?? null
   if (isSessionLost(error) && options.keepSession !== true) reportSessionLost()
   if (error.code === 'system_database_stopped') reportSystemDatabaseStopped()
   throw error

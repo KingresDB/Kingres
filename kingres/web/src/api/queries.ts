@@ -81,8 +81,19 @@ export const POLL = { fast: 3_000, normal: 10_000, slow: 30_000 } as const
  */
 export const every =
   (ms: number) =>
-  (query: { state: { error: unknown } }): number | false =>
-    isUnsupported(query.state.error) ? false : ms
+  (query: {
+    state: { error: unknown; status?: string; errorUpdateCount?: number }
+  }): number | false =>
+    isUnsupported(query.state.error)
+      ? false
+      : query.state.status === 'error'
+        ? backedOff(ms, query.state.errorUpdateCount ?? 1)
+        : ms
+
+/** The interval after a failed read: twice as long for each failure, at most one minute (a dead server is not asked every few seconds). */
+export function backedOff(ms: number, failures: number): number {
+  return Math.max(ms, Math.min(60_000, ms * 2 ** Math.min(Math.max(failures, 0), 6)))
+}
 
 export const keys = {
   nodeState: ['nodeState'] as const,
