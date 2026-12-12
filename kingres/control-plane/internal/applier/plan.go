@@ -150,57 +150,58 @@ func (p *Planner) Plan(txns []*cce.Txn) ([]Stmt, error) {
 	}
 	var netOrder []int
 	for _, tx := range txns {
-		for _, ev := range tx.Events {
+		if err := tx.EachEvent(func(evp *cce.Event) error {
+			ev := *evp // a spooled event is valid during the call only; the plan keeps what it needs
 			t := p.Tables[ev.StructureID]
 			if t == nil {
-				return nil, fmt.Errorf("%w: an event for structure %d that was not announced", ErrPlan, ev.StructureID)
+				return fmt.Errorf("%w: an event for structure %d that was not announced", ErrPlan, ev.StructureID)
 			}
 			if len(t.SkipThrough) > 0 && bytes.Compare(tx.Position.Order, t.SkipThrough) <= 0 {
-				continue
+				return nil
 			}
 			if ev.Op == cce.OpTruncate {
 				if err := flushRow(); err != nil {
-					return nil, err
+					return err
 				}
 				q, err := sqlx.QualifiedIdent(t.Schema, t.Name)
 				if err != nil {
-					return nil, err
+					return err
 				}
 				// a truncate ends the net effect of the table so far: what came before it is gone
 				if st := states[ev.StructureID]; st != nil {
 					st.net = nil
 				}
 				out = append(out, Stmt{SQL: "TRUNCATE " + q.String(), Kind: 't', Table: t.Schema + "." + t.Name, Rows: -1})
-				continue
+				return nil
 			}
 			if len(t.Structure.Key()) == 0 {
 				// a table without a key is insert-only (acknowledged at the start): an insert is written as it comes, a change that needs a key stops the applier
 				if ev.Op != cce.OpInsert && ev.Op != cce.OpRead {
-					return nil, fmt.Errorf("%w: %s", ErrNoKey, t.Structure.Table)
+					return fmt.Errorf("%w: %s", ErrNoKey, t.Structure.Table)
 				}
 				if err := flushRow(); err != nil {
-					return nil, err
+					return err
 				}
 				in, err := insertStmt(t, []cce.Row{ev.After})
 				if err != nil {
-					return nil, err
+					return err
 				}
 				out = append(out, in)
-				continue
+				return nil
 			}
 			if t.Path == PathRowwise {
 				if rowwise != nil && rowwise.table != t {
 					if err := flushRow(); err != nil {
-						return nil, err
+						return err
 					}
 				}
 				if rowwise == nil {
 					rowwise = &rowRun{table: t}
 				}
 				if err := rowwise.add(ev, &out, p.rows()); err != nil {
-					return nil, err
+					return err
 				}
-				continue
+				return nil
 			}
 			st := states[ev.StructureID]
 			if st == nil {
@@ -214,8 +215,11 @@ func (p *Planner) Plan(txns []*cce.Txn) ([]Stmt, error) {
 				}
 			}
 			if err := st.net.add(ev); err != nil {
-				return nil, err
+				return err
 			}
+			return nil
+		}); err != nil {
+			return nil, err
 		}
 	}
 	if err := flushRow(); err != nil {

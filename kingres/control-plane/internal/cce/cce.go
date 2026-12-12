@@ -220,8 +220,10 @@ type Txn struct {
 	Position   Position
 	CommitTime time.Time
 	// Seq is local to the connection and rises by one per transaction; Ack names the last one whose cluster transaction committed.
-	Seq      uint64
-	Events   []Event
+	Seq    uint64
+	Events []Event
+	// Spooled is set instead of Events for a transaction too large to hold in memory: its events are read back one by one (see spooled.go). Use EachEvent.
+	Spooled  SpooledEvents
 	Fragment int
 	Final    bool
 }
