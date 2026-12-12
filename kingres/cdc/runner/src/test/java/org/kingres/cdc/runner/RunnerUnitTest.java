@@ -251,4 +251,14 @@ class RunnerUnitTest {
         assertEquals("838:59:59", Convert.time(838L * 3600_000_000_000L + 59 * 60_000_000_000L + 59_000_000_000L));
         assertEquals("2026-01-02 03:04:05.5+00", Convert.tstz("2026-01-02T05:04:05.5+02:00"));
     }
+
+    @Test
+    void everyKindHasAnIdentityQueryForTheHello() {
+        for (String k : new String[] {"mysql", "mariadb", "sqlserver", "oracle", "db2"}) {
+            String[] q = Observer.identityQueries(k);
+            org.junit.jupiter.api.Assertions.assertNotNull(q, k);
+            assertTrue(q[0].startsWith("SELECT") && q[1].startsWith("SELECT"), k);
+        }
+        org.junit.jupiter.api.Assertions.assertNull(Observer.identityQueries("postgres"));
+    }
 }

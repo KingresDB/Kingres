@@ -97,6 +97,11 @@ final class Observer {
     }
 
     Connection connect() throws SQLException {
+        DriverManager.setLoginTimeout(10);
+        return connectNoLogin();
+    }
+
+    private Connection connectNoLogin() throws SQLException {
         String host = text("host", "[A-Za-z0-9._:-]{1,255}");
         int port = spec.path("port").asInt();
         Properties p = new Properties();
@@ -160,7 +165,6 @@ final class Observer {
             default:
                 throw new IllegalArgumentException("kind");
         }
-        DriverManager.setLoginTimeout(10);
         return DriverManager.getConnection(url, p);
     }
 
@@ -380,6 +384,70 @@ final class Observer {
             throw new SQLException("table " + table + " not found or not visible to the connector user");
         }
         return d;
+    }
+
+
+    // ------------------------------------------------------------------------------------------ identity (hello: sourceVersion, sourceId)
+
+    /**
+     * The server's version text and the identity of the source as design section 4 names it (MySQL server_uuid, SQL Server database_id and server name,
+     * Oracle container DBID and name, Db2 database name, MariaDB server_id: MariaDB has no uuid and continues by GTID anyway). One read-only connection,
+     * login timeout 5 s; a field that cannot be read is left out, never guessed. Used by the ready frame.
+     */
+    ObjectNode identity() {
+        ObjectNode o = Frames.JSON.createObjectNode();
+        String[] q = identityQueries(kind);
+        if (q == null) {
+            return o;
+        }
+        try {
+            DriverManager.setLoginTimeout(5);
+            try (Connection c = connectNoLogin()) {
+                c.setReadOnly(true);
+                put(o, "sourceVersion", c, q[0], q.length > 2 ? q[2] : null);
+                put(o, "sourceId", c, q[1], q.length > 3 ? q[3] : null);
+            }
+        } catch (SQLException | RuntimeException e) {
+            System.err.println("identity not read: " + e.getMessage());
+        }
+        return o;
+    }
+
+    private static void put(ObjectNode o, String name, Connection c, String sql, String fallback) {
+        for (String s : new String[] {sql, fallback}) {
+            if (s == null) {
+                continue;
+            }
+            try {
+                String v = str(c, s);
+                if (v != null && !v.isBlank()) {
+                    o.put(name, v);
+                    return;
+                }
+            } catch (SQLException e) {
+                // try the fallback
+            }
+        }
+    }
+
+    static String[] identityQueries(String kind) {
+        switch (kind) {
+            case "mysql":
+                return new String[] {"SELECT VERSION()", "SELECT @@server_uuid"};
+            case "mariadb":
+                return new String[] {"SELECT VERSION()", "SELECT CONCAT('server_id:', @@server_id)"};
+            case "sqlserver":
+                return new String[] {"SELECT CAST(SERVERPROPERTY('ProductVersion') AS varchar(64)) + ' ' + CAST(SERVERPROPERTY('Edition') AS varchar(128))",
+                    "SELECT CAST(DB_ID() AS varchar(11)) + ':' + CAST(@@SERVERNAME AS varchar(256))"};
+            case "oracle":
+                return new String[] {"SELECT version_full FROM product_component_version WHERE ROWNUM = 1",
+                    "SELECT SYS_CONTEXT('USERENV', 'CON_DBID') || ':' || SYS_CONTEXT('USERENV', 'CON_NAME') FROM dual",
+                    "SELECT version FROM product_component_version WHERE ROWNUM = 1", null};
+            case "db2":
+                return new String[] {"SELECT service_level FROM TABLE(sysproc.env_get_inst_info())", "SELECT CURRENT SERVER FROM sysibm.sysdummy1"};
+            default:
+                return null;
+        }
     }
 
     // ------------------------------------------------------------------------------------------ helpers

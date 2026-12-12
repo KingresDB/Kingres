@@ -209,10 +209,17 @@ public final class Runner {
         return c;
     }
 
+    /** sourceVersion and sourceId of the hello (design section 4): one read-only query each, left out when unreadable. */
+    private ObjectNode sourceIdentity() {
+        JsonNode spec = streamSpec;
+        return spec == null ? Frames.JSON.createObjectNode() : new Observer(fr, kind, spec).identity();
+    }
+
     private void sendReady() throws IOException {
         ObjectNode r = Frames.JSON.createObjectNode();
         r.put("t", "ready");
         r.put("kind", kind);
+        r.setAll(sourceIdentity());
         ArrayNode caps = r.putArray("capabilities");
         for (String c : capabilities(kind)) {
             caps.add(c);
@@ -229,6 +236,7 @@ public final class Runner {
             return 2;
         }
         password = spec.path("password").asText("");
+        streamSpec = spec;
         try {
             Props.build(kind, req.path("mirrorId").asText(), spec, System.getProperty("kingres.cdc.state", System.getenv().getOrDefault("STATE_DIRECTORY", ".")));
             sendReady();
