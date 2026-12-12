@@ -32,6 +32,7 @@ def main():
     a.add_argument("--txns", type=int, default=0, help="stop after this many final txn frames")
     a.add_argument("--after", action="append", default=[], help="SECS:command run in a shell after SECS seconds")
     a.add_argument("--signal", action="append", default=[], help="SECS:json signal frame")
+    a.add_argument("--level", action="append", default=[], help="SECS:command whose output is the target of a level frame")
     a.add_argument("--noack", action="store_true")
     a.add_argument("--jopt", action="append", default=[])
     args = a.parse_args()
@@ -51,6 +52,12 @@ def main():
     for spec in args.signal:
         secs, js = spec.split(":", 1)
         threading.Timer(float(secs), lambda j=js: send(p, json.loads(j))).start()
+    def do_level(cmd):
+        t = subprocess.check_output(cmd, shell=True).decode().strip()
+        send(p, {"t": "level", "nonce": "n%d" % int(time.time()), "target": t, "sentAt": time.time()})
+    for spec in args.level:
+        secs, cmd = spec.split(":", 1)
+        threading.Timer(float(secs), lambda c=cmd: do_level(c)).start()
     out = open(args.out, "w") if args.out else None
     end = time.time() + args.secs
     final = 0
@@ -63,6 +70,7 @@ def main():
         f = recv(p)
         if f is None:
             break
+        f["_rx"] = round(time.time(), 3)
         line = json.dumps(f, separators=(",", ":"))
         if out:
             out.write(line + "\n")

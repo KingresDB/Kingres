@@ -66,6 +66,8 @@ final class Convert {
                     return Long.toString(((Number) v).longValue());
                 case "org.apache.kafka.connect.data.Decimal":
                     return ((BigDecimal) v).toPlainString();
+                case "io.debezium.data.Bits":
+                    return bits(s, v);
                 case "io.debezium.data.Json":
                 case "io.debezium.data.Enum":
                 case "io.debezium.data.EnumSet":
@@ -94,6 +96,26 @@ final class Convert {
             default:
                 throw new Unrepresentable("unsupported connect type " + s.type());
         }
+    }
+
+    /** A BIT(n) value: the connector sends the bytes little-endian; the CCE carries the bit string, most significant bit first, n digits. */
+    static String bits(Schema s, Object v) {
+        byte[] b = v instanceof ByteBuffer ? hexBytes((ByteBuffer) v) : (byte[]) v;
+        int len = Integer.parseInt(s.parameters().get("length"));
+        StringBuilder sb = new StringBuilder(len);
+        for (int i = len - 1; i >= 0; i--) {
+            int byteIx = i / 8;
+            boolean on = byteIx < b.length && ((b[byteIx] >> (i % 8)) & 1) == 1;
+            sb.append(on ? (char) 49 : (char) 48);
+        }
+        return sb.toString();
+    }
+
+    private static byte[] hexBytes(ByteBuffer bb) {
+        ByteBuffer d = bb.duplicate();
+        byte[] r = new byte[d.remaining()];
+        d.get(r);
+        return r;
     }
 
     static String text(String s) {
@@ -265,6 +287,7 @@ final class Convert {
         chk(bad, "bool", value(Schema.BOOLEAN_SCHEMA, true), "t");
         chk(bad, "bytes", hex(new byte[] {(byte) 0xAB, 0x01}), "ab01");
         chk(bad, "decimal", value(org.apache.kafka.connect.data.Decimal.schema(0), new BigDecimal("1E+3")), "1000");
+        chk(bad, "bits", bits(io.debezium.data.Bits.schema(12), new byte[] {(byte) 0xA5, 0x0F}), "111110100101");
         chk(bad, "epoch", Instant.EPOCH.toString(), "1970-01-01T00:00:00Z");
         return bad;
     }

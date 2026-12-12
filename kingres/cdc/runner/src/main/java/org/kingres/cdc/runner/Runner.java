@@ -59,7 +59,9 @@ public final class Runner {
     private Object snapOffset;
     private long snapBytes;
     private volatile DebeziumEngine<ChangeEvent<SourceRecord, SourceRecord>> engine;
-    private volatile String lastLevelNonce;
+    private volatile String levelNonce;
+    private volatile String levelTarget;
+    private String processedGtids = "";
 
     private static final class Open {
         String id;
@@ -152,6 +154,11 @@ public final class Runner {
                 case "stop":
                     shutdown();
                     return 0;
+                case "level":
+                    levelNonce = f.path("nonce").asText();
+                    levelTarget = f.path("target").asText();
+                    checkLevel();
+                    break;
                 case "signal":
                     signal(f);
                     break;
@@ -293,8 +300,12 @@ public final class Runner {
         }
         Open o = open;
         open = null;
+        processedGtids = GtidSets.add(kind, String.valueOf(r.sourceOffset().get("gtids")), o.id);
         long commitMicros = v.getInt64("ts_ms") * 1000L;
         emitTxn(o.id, o.events, o.fragment, true, commitMicros, position(r, o.id, false));
+        if (levelNonce != null) {
+            checkLevel();
+        }
     }
 
     private ObjectNode position(SourceRecord r, String gtid, boolean snapshot) {
@@ -433,12 +444,38 @@ public final class Runner {
         if (open != null || !snapEvents.isEmpty()) {
             return; // a position taken inside a transaction would be past something a crash loses (section 4)
         }
+        processedGtids = String.valueOf(r.sourceOffset().get("gtids"));
+        if (levelNonce != null) {
+            checkLevel();
+        }
         ObjectNode h = Frames.JSON.createObjectNode();
         h.put("t", "heartbeat");
         h.set("position", position(r, null, false));
         Struct v = (Struct) r.value();
         h.put("commitTime", v.getInt64("ts_ms") * 1000L);
         fr.write(h);
+    }
+
+
+    /** The answer to a Level frame (R7): sent once the reading has passed the target, after every Txn up to there. */
+    private synchronized void checkLevel() {
+        String nonce = levelNonce;
+        if (nonce == null || open != null || !snapEvents.isEmpty()) {
+            return;
+        }
+        if (!GtidSets.covers(kind, processedGtids, levelTarget)) {
+            return;
+        }
+        levelNonce = null;
+        try {
+            ObjectNode a = Frames.JSON.createObjectNode();
+            a.put("t", "levelReached");
+            a.put("nonce", nonce);
+            a.put("readPosition", processedGtids);
+            fr.write(a);
+        } catch (IOException e) {
+            System.err.println("level answer not sent: " + e.getMessage());
+        }
     }
 
     private void schemaChange(SourceRecord r) throws IOException {

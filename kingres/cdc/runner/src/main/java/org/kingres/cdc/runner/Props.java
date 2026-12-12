@@ -23,7 +23,7 @@ final class Props {
 
     /** The names kingresd may send (all kinds); kind-specific ones are checked below. */
     private static final Set<String> COMMON = Set.of("host", "port", "user", "password", "database", "tables", "columnsExcluded",
-        "snapshotMode", "snapshotLocking", "snapshotThreads", "chunkSize", "heartbeatSeconds", "ssl", "sslRootCert", "signalTable");
+        "readOnly", "snapshotMode", "snapshotLocking", "snapshotThreads", "chunkSize", "heartbeatSeconds", "ssl", "sslRootCert", "signalTable");
     private static final Map<String, Set<String>> SPECIFIC = Map.of(
         "mysql", Set.of("serverId"), "mariadb", Set.of("serverId"),
         "sqlserver", Set.of("databaseNames"), "oracle", Set.of("pdb", "sid", "service"), "db2", Set.of());
@@ -134,6 +134,12 @@ final class Props {
         p.put("snapshot.mode", sm);
         p.put("incremental.snapshot.chunk.size", Integer.toString(spec.has("chunkSize") ? num(spec, "chunkSize", 128, 100000) : 1024));
         p.put("snapshot.max.threads", Integer.toString(spec.has("snapshotThreads") ? num(spec, "snapshotThreads", 1, 16) : 1));
+        if (spec.has("readOnly") && spec.get("readOnly").asBoolean()) {
+            if (!"mysql".equals(kind) && !"mariadb".equals(kind)) {
+                throw new Rejected("readOnly incremental snapshot is not available for " + kind);
+            }
+            p.put("read.only", "true"); // the binlog connectors: watermarks from the GTID set, nothing is written to the source
+        }
         p.put("signal.enabled.channels", spec.has("signalTable") ? "in-process,source" : "in-process");
         p.put("notification.enabled.channels", "kingres");
         if (spec.has("signalTable")) {
