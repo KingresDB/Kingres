@@ -1496,7 +1496,7 @@ Tested against SQL Server 2022 (container image `mcr.microsoft.com/mssql/server:
 | Heartbeat | `change_lsn` is the text `NULL` on a heartbeat; the runner ignores it and uses `commit_lsn`. |
 | Fixed in the runner | Chunk rows read inside a watermark transaction were counted against the END event count (false `txn_incomplete`); signal-table events are counted but never sent on; chunk rows go to the snapshot batch. |
 
-Not done for SQL Server: the golden corpus (`testdata/golden/sqlserver-2022`), the cleanup-job interaction with a long stop, and the long-open-transaction resume case.
+SQL Server cleanup job, long open transaction and goldens: done by p25run3, see "Step results of p25run3" below.
 
 ### Step 5 results for Oracle (agent p25run2, 2026-12-12)
 
@@ -1546,7 +1546,7 @@ MySQL 8.4 container, `--default-time-zone=+05:30`, TLS on with the container's o
 - **TLS trust store (`sslRootCert`):** with `ssl: verify-ca` and the server CA in `sslRootCert` the connection works; with a different CA, and with no CA, the runner ends with `engine_failed` (the connector's message carries no cause text: "Failed to establish connection with the database: "). Both fail loudly, nothing is read.
 - **Non-UTC server zone (+05:30):** `TIMESTAMP` values come out as the exact UTC instant (`2026-07-01 12:00:00` local is `06:30:00+00`; `2026-03-08 02:30` is `2026-03-07 21:00+00`); `DATETIME(6)` is untouched (`1000-01-01 00:00:00.000001` kept).
 - **Unicode:** CJK, emoji (4-byte), right-to-left text, backslash and both quote characters, a 50 character accented string: all exact, in the snapshot and in the stream. A string with U+0000 stops the runner with `unrepresentable_value` (a PostgreSQL text cannot hold it): by design.
-- **Not done in this part:** observer session frames (Observe, Retention, Head, Structure), SR1 throughput, the same trials on MariaDB (the code is the same, the trial scripts are kind-neutral), SQL Server golden frames, the cleanup job against a long stop and the long-open-transaction resume.
+- **Done later by p25run3:** observer session frames, SR1, the MariaDB trials, SQL Server goldens, the cleanup job and the long-open-transaction resume (section "Step results of p25run3" below).
 
 ### Relies on other phases (for the integrator)
 
@@ -1581,3 +1581,38 @@ Tables need a primary key (or are append-only); a structure change stops that ta
 | "Kubernetes: where the runner runs in a pod cluster" | Refused in the first release; what a later increment needs is named | section 22 |
 | "Performance: a throughput gate like S1" | SC1 is S1 run on the CCE (one trial serves both), SR1 per connector | section 26 |
 | "The release: not decided" | **Decided (P25-1): one release for all six sources, after phase 24**; the release number is set when it is planned; a source whose gating trial fails is a question to the owner | sections 1 and 27 |
+
+### Step results of p25run3 (2026-12-12)
+
+**Decided first:** the Db2 cutover level is unprovable (P25-17, owner answers and ADR 0063 item 8). The runner answers a `level` frame on Db2 with `levelUnprovable` and leaves `levelAnswer` out of its `ready` capabilities; the cluster side requires the acknowledgement `level_by_quiet_window` and the `checksums` verification. The runner never reads `IBMSNAP_REGISTER.SYNCHPOINT`.
+
+**Cluster-side decoder (`internal/cdcframe`).** `Reader`/`Decode` turn runner frames into `internal/cce` types (Hello, Structure, Txn, Heartbeat with `Seq`, the `{"unavailable":true}` marker, per-kind positions: SCN to 8 bytes, SQL Server hex to 10 bytes, Db2 hex to 16 bytes, GTID). `Client` implements `cce.Source`: handshake (hello, hello, start or observe, ready), fragment assembly, sequence checks, `Ack` releasing held bytes, `Observe` routing, `RunObserver`. The golden test decodes every corpus of all five kinds, including the observer corpora. Unit tests with a fake runner cover the quota, the handshake timeout and error frames; `-race` passes.
+
+**Receiver stops reading at the quota (confirmed and tested).** The client reads no further frame while the held bytes are at `SpoolQuota` (default 256 MiB) and returns `ErrSpoolQuota` for a transaction larger than the quota. The runner's memory bound (`cdc.inflightBytes`) therefore rests on this. No disk spool exists yet: fragments are assembled in memory under that quota (see notes for p24in2). The runner window has a unit test: a transaction larger than `cdc.inflightBytes` flows, and the window still blocks the next one.
+
+**Runner changes.** `ready` frame with capabilities; heartbeat `seq`; `gtid` written for the MySQL kinds only; goldens of mysql, mariadb and sqlserver re-recorded (oracle-23 still has heartbeats without `seq`, db2-11.5 unchanged: both need a live container). The observer session frames are built (`Observer.java`): `retention`, `head`, `structure`, `observed`.
+- MySQL/MariaDB: retention from `binlog_expire_logs_seconds` and the oldest file; `oldestLogTime` is not readable by SQL and is left out (`detail` says so).
+- SQL Server: retention from `msdb.dbo.cdc_jobs` and `oldestLogTime` from the cdc minimum LSN; head from `sys.dm_db_log_stats`. A user without `SELECT ON msdb.dbo.cdc_jobs` and `VIEW SERVER PERFORMANCE STATE` still works: retention carries `detail` ("not readable"), head falls back to `fn_cdc_get_max_lsn` (it lags the log; `detail.source` says so). The preflight text must list both grants.
+- Oracle and Db2 observer queries are written but untested (no container in this step); observer TLS for Oracle and Db2 is refused unless the plaintext test mode is on.
+
+**Defects found and fixed.**
+- SQL Server and Db2: the END record carries the commit LSN of the next transaction, so a non-last transaction's position was too high and a resume from its token would skip the next transaction. The position is now taken from the last data event's offset. Verified: each transaction's `order` equals its own commit LSN, and resume from the token of the middle of three transactions delivers the last two exactly once.
+- MariaDB: Connector/J with `ssl verify-ca` and no trust store accepted a self-signed certificate for the JDBC snapshot and the observer (only the binlog client refused). The runner now always names a trust store for MariaDB (the JVM default when `sslRootCert` is empty). No CA and a wrong CA now fail loudly with the PKIX reason.
+- Empty error text on a failed connection validation: `probe()` repeats the connection once and appends the driver's reason to `engine_failed`.
+
+**Trials.**
+- MariaDB 11.4 (all pass): kill in a 400000 row transaction (400000 distinct ids, fragment 0 byte-identical on resume); X5 kill and resume (20000 of 20000, none missing); TLS (see the defect above); zone +05:30; unicode.
+- SQL Server 2022: cleanup job against a long stop: with retention 1 minute and the job run after a 90 s wait, a resume from the old token fails loudly with `position_lost`. Long open transaction: a transaction opened first and committed last (80 s) is delivered exactly once, after the transactions that committed before it; heartbeats stay below it. A write transaction open on a captured table blocks the connector's initial snapshot, so start the runner first.
+
+**SR1 (gate: 5000 events/s, p99 lag under 5 s, RSS under heap + 256 MiB; heap 512 MiB):**
+
+| Connector | Events/s | p99 lag | Max RSS | Load |
+|---|---|---|---|---|
+| MySQL 8.4 | 31500 | 0.61 s | 542 MB | 4 procedure writers |
+| MariaDB 11.4 | 21000 | 1.18 s | 554 MB | the same |
+| SQL Server 2022 | 584 (writer-limited) | 1.18 s | 270 MB | 4 sqlcmd writers, 195 txn/s |
+| Oracle, Db2 | not measured | | | no container in this step |
+
+The SQL Server figure measures the writers, not the runner (lag stayed near 0.2 s); the 5000 events/s gate is **not proven** for SQL Server, Oracle or Db2.
+
+**Not done:** SR1 for SQL Server at load, Oracle and Db2; Oracle golden re-record (heartbeat `seq`); the untested Oracle and Db2 observer queries and their TLS; MySQL `oldestLogTime`; `sourceId`/`sourceVersion` in the hello (only `kind` and capabilities arrive, in `ready`); a disk spool.
