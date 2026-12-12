@@ -79,6 +79,9 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 	}
 	driver := &cdcruntime.Driver{Records: records, Nodes: nodes, ServiceRole: instance.ServiceRole, Audit: auditFn}
 	o.CdcDriver = driver
+	if o.CdcCapability == nil {
+		o.CdcCapability = o.CdcCapabilityFromPackages
+	}
 	runtime := &cdcruntime.Runtime{Records: records, StartFn: o.StartTask}
 
 	setting := func(ctx context.Context) (map[string]any, error) {
