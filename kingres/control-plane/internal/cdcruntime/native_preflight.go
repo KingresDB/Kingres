@@ -121,11 +121,17 @@ func (d *Driver) preflightRun(ctx context.Context, in TaskInput) error {
 // checkStart is the check of the start (cdc.prepare, first step): the digest of the request is the digest of the report made now (409 preflight_stale: the source changed since
 // the person read the report), no blocker is left, and every acknowledgement item is named by the options of the mirror or the request (422 ack_required, naming the item).
 func (d *Driver) checkStart(ctx context.Context, m cdcstore.Mirror, in TaskInput) error {
-	digest, _ := in.Request["preflightDigest"].(string)
 	base, err := d.report(ctx, m, optionsAcks(m))
 	if err != nil {
 		return err
 	}
+	return startAnswer(base, in, optionsAcks(m))
+}
+
+// startAnswer is the decision of checkStart over the report made now: the digest of the request equals the digest of the report (409 preflight_stale), no blocker is left and
+// every acknowledgement item is given by the options of the mirror (given) or the request (422 preflight_failed with the blockers and the open items, or 422 ack_required).
+func startAnswer(base cdcnative.Report, in TaskInput, given map[string]bool) error {
+	digest, _ := in.Request["preflightDigest"].(string)
 	if digest != base.Digest {
 		return problem.New(problem.PreflightStale, "The source or the selection changed since the preflight that was read: run the preflight again.")
 	}
@@ -135,7 +141,6 @@ func (d *Driver) checkStart(ctx context.Context, m cdcstore.Mirror, in TaskInput
 			blockers = append(blockers, map[string]string{"id": it.ID, "subject": it.Subject, "text": it.Text})
 		}
 	}
-	given := optionsAcks(m)
 	for k := range ackList(in.Request["acknowledge"]) {
 		given[k] = true
 	}
