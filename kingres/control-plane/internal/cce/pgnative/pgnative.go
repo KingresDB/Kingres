@@ -36,6 +36,8 @@ type Source struct {
 	types TypeName
 	// HeartbeatEvery is the longest an idle stream goes without a heartbeat (default 60 s).
 	HeartbeatEvery time.Duration
+	// SignalPrefix is the prefix of the logical messages that become cce.Signal items (phase 25: "kingres-cdc"); empty: no message is delivered.
+	SignalPrefix string
 
 	queue    []cce.Item
 	seq      uint64
@@ -136,6 +138,12 @@ func (s *Source) handle(msg pgoutput.Message) error {
 			s.queue = append(s.queue, st)
 		}
 		s.rels[m.ID] = m
+	case pgoutput.LogicalMessage:
+		// only the messages of the feature, and only the non-transactional ones (they are sent where they are in the log, between the transactions that committed before
+		// and after them); a message of anything else is not for this stream
+		if !m.Transactional && s.SignalPrefix != "" && m.Prefix == s.SignalPrefix {
+			s.queue = append(s.queue, &cce.Signal{Prefix: m.Prefix, Content: append([]byte(nil), m.Content...), Position: cce.PostgresPosition(uint64(m.LSN) + 1)})
+		}
 	case pgoutput.Begin:
 		s.inTx = true
 		s.cur = &cce.Txn{ID: strconv.FormatUint(uint64(m.XID), 10), CommitTime: m.Time, Final: true}

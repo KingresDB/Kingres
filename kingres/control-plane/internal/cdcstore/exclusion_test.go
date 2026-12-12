@@ -16,10 +16,10 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
 )
 
-// sqlState of each placeholder code of the migration 0061 (taken at the merge).
+// sqlState of each placeholder code of the migration 0062 (taken at the merge).
 var exclusionState = map[string]string{cdcnames.CodeA: "KX031", cdcnames.CodeB: "KX032", cdcnames.CodeC: "KX033"}
 
-// TestExclusionRowsMatchTheGoRules runs the trigger of migration 0061 and cdcnames.Refuses on the same cases: every operation that a row names, in every state of a
+// TestExclusionRowsMatchTheGoRules runs the trigger of migration 0062 and cdcnames.Refuses on the same cases: every operation that a row names, in every state of a
 // mirror, against a mirrored table and an unrelated one, with and without endMirrors. A change of one is a change of the other (the same rule as phase 23's test).
 func TestExclusionRowsMatchTheGoRules(t *testing.T) {
 	r, db := newRecords(t)

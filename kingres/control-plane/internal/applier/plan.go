@@ -94,6 +94,9 @@ type Table struct {
 	// SkipThrough is the position (cce.Position.Order) of the table's copy: an event of a transaction whose position is at or below it is in the copy already and is dropped
 	// (design section 11, rule Decide). Empty: nothing is dropped.
 	SkipThrough []byte
+	// Lenient is set while a table of a mirror is being snapshotted (design E3): a delete of a row that is not there yet is not the anomaly row_missing, because the row
+	// may still arrive with a chunk (and a chunk that read it later does not carry it).
+	Lenient bool
 }
 
 // Stmt is a statement of the plan.
@@ -268,6 +271,8 @@ type netEntry struct {
 	kind netKind
 	row  cce.Row // the full row for i and r; the sent columns (Unavailable for the others) for p
 	key  []string
+	// upsert marks a replace that came from a snapshot row (OpRead): the delete of its key is not counted.
+	upsert bool
 }
 
 type netTable struct {
@@ -321,7 +326,7 @@ func (n *netTable) add(ev cce.Event) error {
 		cur := n.entries[k]
 		switch {
 		case ev.Op == cce.OpRead:
-			n.put(k, &netEntry{kind: nkReplace, row: ev.After, key: keyParts(s, ev.After)})
+			n.put(k, &netEntry{kind: nkReplace, row: ev.After, key: keyParts(s, ev.After), upsert: true})
 		case cur != nil && cur.kind == nkDelete:
 			n.put(k, &netEntry{kind: nkReplace, row: ev.After, key: cur.key})
 		case cur != nil:
@@ -412,7 +417,7 @@ func overlayKeepUnavail(base, new cce.Row) cce.Row {
 
 func (n *netTable) stmts(batch int) ([]Stmt, error) {
 	t := n.t
-	var del [][]string
+	var del, rep [][]string
 	var ins []cce.Row
 	var part []*netEntry
 	for _, k := range n.order {
@@ -421,7 +426,13 @@ func (n *netTable) stmts(batch int) ([]Stmt, error) {
 		case nkDelete:
 			del = append(del, e.key)
 		case nkReplace:
-			del = append(del, e.key)
+			// a replace from a snapshot row is an upsert (design E3: the portable form is a delete of the key and an insert): the delete may find no row, so its count
+			// is not checked; so is any replace while the table is being snapshotted
+			if e.upsert || t.Lenient {
+				rep = append(rep, e.key)
+			} else {
+				del = append(del, e.key)
+			}
 			ins = append(ins, e.row)
 		case nkInsert:
 			ins = append(ins, e.row)
@@ -430,14 +441,25 @@ func (n *netTable) stmts(batch int) ([]Stmt, error) {
 		}
 	}
 	var out []Stmt
-	for len(del) > 0 {
-		c := min(batch, len(del))
-		s, err := deleteStmts(t, del[:c])
-		if err != nil {
-			return nil, err
+	for _, run := range []struct {
+		keys    [][]string
+		checked bool
+	}{{del, !t.Lenient}, {rep, false}} {
+		keys := run.keys
+		for len(keys) > 0 {
+			c := min(batch, len(keys))
+			s, err := deleteStmts(t, keys[:c])
+			if err != nil {
+				return nil, err
+			}
+			if !run.checked {
+				for i := range s {
+					s[i].Rows = -1
+				}
+			}
+			out = append(out, s...)
+			keys = keys[c:]
 		}
-		out = append(out, s...)
-		del = del[c:]
 	}
 	for len(ins) > 0 {
 		c := min(batch, len(ins))
@@ -452,6 +474,9 @@ func (n *netTable) stmts(batch int) ([]Stmt, error) {
 		s, err := updateStmt(t, e.row)
 		if err != nil {
 			return nil, err
+		}
+		if t.Lenient {
+			s.Rows = -1
 		}
 		out = append(out, s)
 	}

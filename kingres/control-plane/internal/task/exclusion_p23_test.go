@@ -415,7 +415,7 @@ func TestP23EveryTaskKindOfTheContractIsClassified(t *testing.T) {
 		task.KindDatabaseSnapshotDelete: "choice 9: a delete is related only to the going back and the clone that use the snapshot",
 		task.KindTableSnapshotDelete:    "choice 9: a delete is related only to the table going back that uses the snapshot",
 	}
-	// phase 25: the tasks of a mirror are in no row (rule C14); what a mirror record refuses is the trigger of migration 0061, tested with cdcnames.Refuses
+	// phase 25: the tasks of a mirror are in no row (rule C14); what a mirror record refuses is the trigger of migration 0062, tested with cdcnames.Refuses
 	for _, k := range []string{"cdc.preflight", "cdc.prepare", "cdc.snapshot.table", "cdc.stop", "cdc.guard.repair", "cdc.resumeAfterRestore", "cdc.release", "cdc.abandon", "cdc.cutover.plan", "cdc.cutover", "cdc.cutover.cancel", "cdc.finish"} {
 		neither[k] = "a task of a mirror: in no row of clone and snapshot (C14)"
 	}

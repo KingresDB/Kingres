@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 
-// Package cdcstore reads and writes the records of phase 25 (migration 0060, design section 14): the sources, the mirrors, their tables, the journal and the cutover
+// Package cdcstore reads and writes the records of phase 25 (migration 0061, design section 14): the sources, the mirrors, their tables, the journal and the cutover
 // record. Every change of a mirror's state goes through cdcmirror.Apply inside the transaction that holds the row (SELECT ... FOR UPDATE), so two requests cannot both
 // take an edge, and every answer that is a refusal carries the code of the design (an *Error). No record holds a secret: the source's secret is a slot of the shared
 // credential store and the record keeps its id and generation.

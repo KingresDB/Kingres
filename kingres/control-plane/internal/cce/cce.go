@@ -249,6 +249,16 @@ type Hello struct {
 // Item is what a Source delivers: *Structure, *Txn or *Heartbeat (further kinds of item are added by phase 25 and are ignored by a consumer that does not know them).
 type Item interface{ item() }
 
+// Signal is a message that this product's own writer put into the source's log for the stream to carry in order (PostgreSQL: a non-transactional logical message with
+// the prefix of the feature; the watermarks of the incremental snapshot, the marker of the level of a cutover). Position is just after the message, so a transaction
+// whose commit ends at the message's own place is before it. A consumer that does not know the item ignores it (Item).
+type Signal struct {
+	Prefix   string
+	Content  []byte
+	Position Position
+}
+
+func (*Signal) item()    {}
 func (*Structure) item() {}
 func (*Txn) item()       {}
 func (*Heartbeat) item() {}
