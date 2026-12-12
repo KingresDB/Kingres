@@ -460,6 +460,9 @@ func Decode(payload []byte) (Frame, error) {
 		}
 		return &Observed{ID: x.ID}, nil
 	}
+	if f, ok, err := decodeCutoverFrame(head.T, payload); ok {
+		return f, err
+	}
 	return &Unknown{Type: head.T, Raw: append(json.RawMessage(nil), payload...)}, nil
 }
 

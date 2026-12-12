@@ -1,0 +1,7 @@
+{"t":"hello","cceVersion":1,"producer":"runner","producerVersion":"0.1.0"}
+{"t":"ready","kind":"mysql","sourceVersion":"8.4.13","sourceId":"cfd50834-f64e-11f1-89ad-52eb293d422c","capabilities":["txnMetadata","snapshotInitial","snapshotIncremental","beforeImage","levelAnswer"]}
+{"t":"catalog","id":1,"foreignKeys":[{"name":"fk_c","table":"src.child","columns":["pid"],"refTable":"src.parent","refColumns":["id"],"onDelete":"CASCADE","onUpdate":"RESTRICT","enforced":true}],"sequences":[{"name":"src.parent.id","table":"src.parent","column":"id","kind":"autoIncrement","lastValue":null,"nextValue":"6","increment":1,"cycle":false,"columnType":"int"},{"name":"src.child.id","table":"src.child","column":"id","kind":"autoIncrement","lastValue":null,"nextValue":"5","increment":1,"cycle":false,"columnType":"bigint"}],"sizes":{"src.parent":32768,"src.child":32768},"notCarried":["src.parent: index ux","src.child: index ix_pid","src.child: constraint ck_p"]}
+{"t":"writers","id":1,"sessions":[]}
+{"t":"count","id":1,"table":"src.child","rows":2,"isolation":"repeatable read, consistent snapshot"}
+{"t":"rows","id":1,"table":"src.child","rows":[["3","2"],["4","3"]],"last":true}
+{"t":"observed","id":1}

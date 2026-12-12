@@ -55,7 +55,7 @@ final class Observer {
             }
             tables.add(t.asText());
         }
-        try (Connection c = connect()) {
+        try (Connection c = connect(what.contains("verify"))) {
             c.setReadOnly(true);
             if (what.contains("retention")) {
                 fr.write(retention(c, id, tables));
@@ -66,6 +66,22 @@ final class Observer {
             if (what.contains("structure")) {
                 for (String t : tables) {
                     fr.write(structure(c, id, t));
+                }
+            }
+            if (what.contains("catalog") || what.contains("writers") || what.contains("verify")) { // the reads of the cutover (design sections 4 and 6)
+                if (!CutoverReads.built(kind)) {
+                    error(id, "cutover_reads_not_built", "the cutover reads of the " + kind + " kind are not built in this version of the runner");
+                    return;
+                }
+                CutoverReads cr = new CutoverReads(fr, kind);
+                if (what.contains("catalog")) {
+                    fr.write(cr.catalog(c, id, tables));
+                }
+                if (what.contains("writers")) {
+                    fr.write(cr.writers(c, id));
+                }
+                if (what.contains("verify")) {
+                    cr.verify(c, id, req.path("verify"));
                 }
             }
             ObjectNode o = Frames.JSON.createObjectNode();
@@ -97,11 +113,20 @@ final class Observer {
     }
 
     Connection connect() throws SQLException {
+        return connect(false);
+    }
+
+    /** rows: the connection of a verification read, which wants the drivers' plain column types (no TINYINT(1) as a boolean, no YEAR as a date). */
+    Connection connect(boolean rows) throws SQLException {
         DriverManager.setLoginTimeout(10);
-        return connectNoLogin();
+        return connectNoLogin(rows);
     }
 
     private Connection connectNoLogin() throws SQLException {
+        return connectNoLogin(false);
+    }
+
+    private Connection connectNoLogin(boolean rows) throws SQLException {
         String host = text("host", "[A-Za-z0-9._:-]{1,255}");
         int port = spec.path("port").asInt();
         Properties p = new Properties();
@@ -128,6 +153,11 @@ final class Observer {
             case "mysql":
                 url = "jdbc:mysql://" + host + ":" + port + "/?connectTimeout=10000&socketTimeout=60000";
                 p.setProperty("sslMode", plain ? "DISABLED" : "verify-full".equals(ssl) ? "VERIFY_IDENTITY" : "VERIFY_CA");
+                if (rows) {
+                    p.setProperty("tinyInt1isBit", "false");
+                    p.setProperty("transformedBitIsBoolean", "false");
+                    p.setProperty("yearIsDateType", "false");
+                }
                 if (trust != null) {
                     p.setProperty("trustCertificateKeyStoreUrl", trust.path.toUri().toString());
                     p.setProperty("trustCertificateKeyStorePassword", trust.password);
@@ -137,6 +167,11 @@ final class Observer {
             case "mariadb":
                 url = "jdbc:mariadb://" + host + ":" + port + "/?connectTimeout=10000&socketTimeout=60000";
                 p.setProperty("sslMode", plain ? "disable" : ssl);
+                if (rows) {
+                    p.setProperty("tinyInt1isBit", "false");
+                    p.setProperty("transformedBitIsBoolean", "false");
+                    p.setProperty("yearIsDateType", "false");
+                }
                 if (trust != null) {
                     p.setProperty("trustStore", trust.path.toString());
                     p.setProperty("trustStorePassword", trust.password);

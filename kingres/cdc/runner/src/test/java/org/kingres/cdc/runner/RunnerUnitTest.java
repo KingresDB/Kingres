@@ -261,4 +261,16 @@ class RunnerUnitTest {
         }
         org.junit.jupiter.api.Assertions.assertNull(Observer.identityQueries("postgres"));
     }
+
+    @Test
+    void theCutoverReadsKnowEveryKindAndTheirTextsAreTheSnapshotsTexts() {
+        for (String k : new String[] {"mysql", "mariadb", "sqlserver", "oracle", "db2"}) {
+            assertTrue(CutoverReads.built(k), k);
+        }
+        assertEquals(false, CutoverReads.built("postgres"));
+        // MySQL TIME: sign, hours above 24, fraction without trailing zeros (the snapshot's text)
+        assertEquals("-838:59:59", CutoverCanon.timeText("-838:59:59.000000"));
+        assertEquals("00:00:00.000001", CutoverCanon.timeText("00:00:00.000001"));
+        assertEquals("838:59:59.5", CutoverCanon.timeText("838:59:59.500000"));
+    }
 }

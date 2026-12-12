@@ -39,6 +39,7 @@ def main():
     a.add_argument("--noack", action="store_true")
     a.add_argument("--jopt", action="append", default=[])
     a.add_argument("--observe", help="WHAT[,WHAT] (retention,head,structure): an observer session instead of a stream; the tables come from the start file")
+    a.add_argument("--verify", help="JSON of the verify field of the observe frame (use with --observe verify[,catalog,writers])")
     a.add_argument("--sr1", help="write a throughput and lag summary (JSON) to this file instead of storing frames")
     args = a.parse_args()
     start = json.load(open(args.start))
@@ -66,8 +67,11 @@ def main():
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
     send(p, {"t": "hello", "cceVersion": 1})
     if args.observe:
-        send(p, {"t": "observe", "id": 1, "kind": start["kind"], "mirrorId": start["mirrorId"], "properties": start["properties"],
-                 "what": args.observe.split(","), "tables": start["properties"]["tables"]})
+        req = {"t": "observe", "id": 1, "kind": start["kind"], "mirrorId": start["mirrorId"], "properties": start["properties"],
+               "what": args.observe.split(","), "tables": start["properties"]["tables"]}
+        if args.verify:
+            req["verify"] = json.loads(args.verify)
+        send(p, req)
     else:
         send(p, start)
     stats = {"events": 0, "txns": 0, "lag": [], "rss": [], "first": None, "last": None, "bytes": 0}
