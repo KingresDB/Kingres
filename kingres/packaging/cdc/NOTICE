@@ -1,0 +1,6 @@
+kingres-cdc bundles the following (the full lists are cdc-runner.spdx and legal-temurin/):
+- Debezium (Apache License 2.0), its connectors for MySQL, MariaDB, SQL Server, Oracle and Db2, and the libraries in the lock file.
+- Microsoft JDBC Driver for SQL Server (MIT).
+- MariaDB Connector/J (LGPL-2.1-or-later), shipped as an unmodified, replaceable jar in /opt/kingres-cdc/lib/lib/.
+- Eclipse Temurin JRE (GPL-2.0 with the Classpath Exception), unmodified, in /opt/kingres-cdc/jre/.
+Not shipped, supplied by the administrator: the drivers of Oracle, IBM Db2 and MySQL (kingres-cdc-driver).

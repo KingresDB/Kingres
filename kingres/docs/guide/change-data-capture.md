@@ -1,0 +1,138 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (c) 2026, RooyeKhat Media Co -->
+# Mirroring and migrating from other databases (change data capture, phase 25)
+
+This page is for the administrator who wants to keep a table or a database of **another** database server mirrored into a KingresDB cluster, and later to turn that mirror into a finished migration. The sources are PostgreSQL (15 to 19), MySQL, MariaDB, SQL Server, Oracle and Db2. The design is [../design/cdc-phase25.md](../design/cdc-phase25.md); the decisions are [ADR 0063](../adr/0063-change-data-capture-is-one-release-for-six-sources-with-a-bundled-java-runtime-and-a-cutover-for-every-source.md).
+
+**State of this page.** Phase 25 is **not released**: it ships in one release for all six sources (planned after 0.4.0), and the release does not go out until every source has passed its trial. This page is written from the design and from the trials of the **runner**, the Java program that reads the four non-PostgreSQL sources. Everything it says about what a source needs and what it cannot carry was seen in a trial unless it carries the word **not tried**. How the console and the REST operations present the mirror is described in the design (sections 16 and 19) and in the console when the release is built; this page does not repeat them. Times and figures are from trials on a developer machine against one container per engine, not from production.
+
+## What a mirror is
+
+A mirror copies the selected tables of a source database into your cluster, first as one consistent snapshot, then by following the source's change log, **one source transaction at a time**: a transaction is applied whole or not at all, in the source's commit order. The mirrored tables are **read-only** for everyone except the applier. A mirror runs for months if you want; it can also end as a **cutover**, after which the tables are ordinary tables (see "Cutover").
+
+What a mirror is not: a backup, a global snapshot across tables, or a way to write back to the source. **The product writes nothing to the source**, with one exception that you acknowledge (Oracle's flush table, below), and it never runs a statement that changes the source's settings, its logging or its capture jobs: the preflight prints the statements and you run them.
+
+## What you install
+
+- **PostgreSQL sources** need nothing more: the mirror reads the source through logical replication.
+- **MySQL, MariaDB, SQL Server, Oracle and Db2** need the optional package **`kingres-pgNN-cdc`** (or the image variant `kingres:<version>-pgNN-cdc`) on **every server** of the cluster, because the leader of the mirror can move to any of them. It carries the reader (Debezium) and its **own Java runtime** (one vendor build of Java 21, a few tens of megabytes compressed); it does not use or depend on any Java you have installed. A fix of the runtime is a patch release of the package. The package never starts anything by itself: a reader starts when a mirror needs it, under its own system user and a sandbox, and holds the source's credentials only for as long as it runs.
+- **JDBC drivers.** The SQL Server and MariaDB drivers are in the package. **The MySQL, Oracle and Db2 drivers are supplied by you**, on every server, because their licences do not let the project ship them (MySQL's until a legal check says otherwise): get `mysql-connector-j`, an Oracle `ojdbc` jar and IBM's `jcc` jar from their vendors and, as root on each server, run
+
+  ```
+  kingres-cdc-driver add --kind oracle /path/ojdbc11.jar --sha256 <the checksum the vendor published>
+  kingres-cdc-driver list
+  ```
+
+  (`--kind` is `oracle`, `db2` or `mysql`). The script checks that the file is a ZIP archive, **never runs or loads it**, copies it into a root-owned directory and records its SHA-256. There is **no upload through the console**: a file the service could write would let a database superuser of the cluster put code into the reader, which holds the source's password. A mirror records the digest of the driver it started with; if the digest on a server differs, the mirror refuses to start there until an administrator acknowledges it. Trials used `ojdbc11` 23.5.0 against Oracle 23ai and `jcc` 11.5.9.0 against Db2 11.5. **Not tried:** `ojdbc8` against Oracle 19c.
+- **The source's TLS.** The connection to the source is verified (`verify-full` or `verify-ca`) with the **root certificate you store with the source**. For MySQL, MariaDB and SQL Server a wrong or missing root certificate fails loudly with the driver's reason. **MariaDB with no root certificate stored uses the Java runtime's own trust store (never "trust anything").** **Not tried:** TLS to Oracle (`tcps`) and to Db2 with a trust store: the test switch that allows a plain connection is for the project's own trials and is not available in a release.
+- **Self-managed servers only are tested.** Amazon RDS and Aurora, Azure SQL, Google Cloud SQL and Oracle on RDS differ in privileges and in how retention is set. They may work; the project has not tested them and support for them is best effort.
+
+## What every source needs, and what the preflight reads
+
+Before a mirror starts, the preflight connects with the source user, reads (never writes) the version, the settings, the privileges, the selected tables with their keys and types, and the log's retention, and tells you what the first snapshot will do to the source. A missing prerequisite is a **blocker** with the exact statement for you to run; a thing that only degrades the picture is a **warning**.
+
+- **Every table needs a primary key**, or is mirrored as append-only if you say so. A table without a key is refused otherwise.
+- **A change of a mirrored table's structure** (add, drop or change a column) **stops that table** until you re-snapshot it; a re-snapshot empties the table first, so its readers see an empty table while it is reloaded.
+- **A source's log that is gone** (purged before the mirror read it) ends the mirror loudly as `position_lost`; nothing resumes from a later position by itself. You re-snapshot.
+- **Heartbeats** keep an idle source's position moving, so log rotation alone does not lose a quiet mirror. A mirror that is paused or slow while the source is busy is not helped by them: the source's retention is the clock, and the console shows the headroom.
+- **A truncate of a source table** pauses the whole mirror by default until you decide (apply it, or exclude the table); `onTruncate = apply` makes the target follow. A source that does not report truncates is refused unless you acknowledge it or the comparison is switched on.
+
+## Per source
+
+### MySQL (8.0 and 8.4) and MariaDB (10.6 to 11.8; trials ran on 11.4)
+
+| Item | What is needed |
+|---|---|
+| Binary log | `log_bin` on, `binlog_format = ROW`, `binlog_row_image = FULL`. MySQL also `gtid_mode = ON` and `enforce_gtid_consistency = ON` (without GTID the mirror needs the acknowledgement `no_gtid`, and a failover of the source then ends it). MariaDB has GTIDs always. |
+| Permissions | `SELECT` on the tables, `RELOAD`, `SHOW DATABASES`, `REPLICATION SLAVE` and `REPLICATION CLIENT` (MariaDB: `BINLOG MONITOR` instead of `REPLICATION CLIENT`). |
+| Driver | MySQL: **you supply** `mysql-connector-j`. MariaDB: in the package. |
+| Retention | `binlog_expire_logs_seconds` (MySQL default 30 days; MariaDB `expire_logs_days`, default never). Under `cdc.retentionMinSeconds` (one day) the preflight asks for the acknowledgement `short_retention`. The runner cannot read the oldest log's time by SQL, so the headroom for these two kinds uses the setting and the oldest file, and the observer says so. |
+| Writes to the source | **None**: the incremental snapshot runs in read-only mode with the GTID. |
+| What the snapshot does | A global read lock for a moment, or the least locking mode, and one long consistent read. |
+
+Findings from the trials of types (every one is checked by the preflight or by the canary where it can be): `BIGINT UNSIGNED`, `DECIMAL(40,10)`, `DOUBLE`, `DATETIME(6)`, `TIMESTAMP(6)`, `TIME` from -838:59:59, `ENUM`, `SET`, `JSON` and binary types come across exactly. **Exceptions you must know:**
+
+- **`FLOAT` is read with six significant digits by the snapshot** (the server's own text of a float) while the binlog is exact, so a `FLOAT` column can differ between the copy and later changes: use `DOUBLE`, or acknowledge the mapping.
+- **A zero date (`0000-00-00`)**: MySQL turns it into `NULL` **silently**, MariaDB stops the snapshot loudly. The preflight counts zero dates in the selected tables; do not mirror them without cleaning them first.
+- A value with a **NUL character** in a string is refused (`unrepresentable_value`), by design, because PostgreSQL text cannot hold it.
+- `BIT(n)` arrives as n binary digits; MariaDB's `JSON` is its `LONGTEXT` alias.
+- Not carried: tables without a key, spatial types and virtual generated columns (**not tried**), a binary log with transaction compression (**not tried**), tables with a generated invisible primary key. `MyISAM` tables are carried but are not transactional at the source.
+- Time zones: a `TIMESTAMP` is carried as the exact UTC instant (tried with a server zone of +05:30). Non-ASCII text (CJK, emoji, right-to-left, combining marks, quotes and backslashes) is exact when the source's character set can hold it.
+
+### SQL Server (2017 to 2022 tried; 2025 not tried; Standard, Enterprise and Developer editions; not Express)
+
+| Item | What is needed |
+|---|---|
+| Edition and Agent | SQL Server Agent running: the capture and cleanup are Agent jobs, and Express has no Agent. |
+| CDC enabled | `sys.sp_cdc_enable_db` on the database and `sys.sp_cdc_enable_table` on each table. **The product never runs them**; the preflight prints the statements. |
+| Permissions | `db_datareader` on the database, membership of each capture instance's gating role (if it has one), `VIEW DATABASE STATE`. **Optional, for the monitoring only:** `SELECT` on `msdb.dbo.cdc_jobs` and `VIEW SERVER PERFORMANCE STATE`. Without them the mirror runs, the preflight shows a **warning**, the retention is reported as not readable and the head position comes from `fn_cdc_get_max_lsn`, which lags the log (the answer says so). |
+| Captured columns | A capture instance holds the columns that existed when it was made. A column added later is **not captured** until a second capture instance exists; the mirror's structure check finds it and stops the table. |
+| Retention | The cleanup job's retention (default three days). A cleanup that ran during a long stop makes the resume fail loudly as `position_lost` (tried: retention one minute, job run after 90 seconds). |
+| Not carried | Tables without a key, `sql_variant`, `hierarchyid`, spatial types and `xml` unless acknowledged; memory-optimised tables; a `TRUNCATE` is refused by SQL Server on a CDC table. |
+
+**Latency.** The capture job polls the log. With its default `pollinginterval` of 5 seconds a change reaches the mirror up to about 5 seconds after its commit; with the interval set to 1 second the trial measured about 1.2 seconds. The mirror cannot be faster than the capture job. **A transaction that is open for a long time** is delivered once, after the transactions that committed before it, and the heartbeat position stays below it (tried with an 80-second transaction). A write transaction held open on a captured table blocks the connector's initial snapshot: start the mirror first.
+
+### Oracle (19c, 21c, 23ai; LogMiner; trials ran on 23ai Free, a CDB with a PDB; not tried: 19c, 21c, RAC, a non-CDB)
+
+| Item | What is needed |
+|---|---|
+| Archive log and logging | `ARCHIVELOG` mode (needs a restart of the source, so you do it), minimal supplemental logging at the database level, and **all columns** (database level or per table). The preflight prints the statements. |
+| Permissions | The connector's list: `CREATE SESSION`, `SET CONTAINER`, `SELECT` on the tables and on the `V_$` views LogMiner uses, `LOGMINING`, `EXECUTE` on `DBMS_LOGMNR` and `DBMS_LOGMNR_D`, `SELECT ANY TRANSACTION`, `FLASHBACK ANY TABLE`, `CREATE TABLE` in its own schema. |
+| **Writes to the source** | **The connector creates one table in its own schema and writes to it** (a flush table, so that LogMiner sees the redo). This is the only reader that writes by itself, so the mirror needs the acknowledgement **`connector_writes:oracle`** and the preflight prints the table. Without it the runner refuses to start (`property_rejected`). |
+| Driver | **You supply** an Oracle `ojdbc` jar (`ojdbc11` tried). |
+| LOB columns | **Oracle without LOBs.** `CLOB`, `NCLOB` and `BLOB` are not carried: an unchanged LOB arrives as the marker "unavailable", so a table with a LOB column is a **blocker** unless you **exclude the column** (acknowledged; the target table lacks it). `LONG`, `LONG RAW`, `XMLTYPE`, `BFILE`, object types, nested tables, `VARRAY` and virtual columns are not carried either. |
+| Retention | There is no retention setting: archived logs stay until the deletion policy or pressure on the recovery area removes them. The headroom is read from `v$archived_log`. |
+| Structure changes | In the trial the connector saw `ALTER TABLE ... ADD` and sent the new structure before the next row; a DDL from another container, `MODIFY` and rename were **not tried**. The mirror's own structure check is the net. |
+| The snapshot | A flashback query as of one SCN: the undo must cover the snapshot's duration (`ORA-01555` otherwise); no table locks. |
+| Latency | Under a second to a few seconds from commit on an active source; commit times have whole-second resolution. |
+
+### Db2 for Linux, Unix and Windows (11.5; SQL Replication capture, not z/OS or i)
+
+Db2 has the longest list of limits; read it before you choose it.
+
+| Item | What is needed |
+|---|---|
+| The capture | The ASN capture program is running and each table is registered (change data table). **The product never runs the setup.** A table registered before the capture program ever ran stays **inactive (state `I`)** and is refused: register while the capture runs, then `ASNCDCSERVICES('reinit')`. |
+| Logging | Archive logging on the database (`LOGARCHMETH1`). |
+| Permissions | `SELECT` on the capture tables and the source tables, `EXECUTE` on the `ASNCDC` procedures the reader calls. |
+| Driver | **You supply** IBM's `jcc` jar (11.5.9.0 tried). |
+| Retention | The capture's `RETENTION_LIMIT` (default seven days) prunes the change data tables whether or not they were read. |
+
+**Known limits of Db2 (from the trials):**
+
+1. **A truncate is invisible.** The ASN capture does not log it, so the target keeps the rows. A Db2 mirror is refused unless you acknowledge this (`truncate_not_visible:db2`) or the comparison is switched on.
+2. **A table with a `BOOLEAN` column is refused**: such a column stops the capture program **for every table**.
+3. **`CLOB`, `BLOB` and `DBCLOB` columns** arrive as "unavailable" in every change (the snapshot carries them), so such a table is a blocker unless the column is excluded.
+4. **`TIMESTAMP(12)` is cut to nine digits** silently by the connector: an acknowledged mapping (`timestamp_over_9`). `DECFLOAT` `NaN` or `Infinity` stops the snapshot loudly.
+5. **Latency is 30 to 60 seconds.** The capture writes its change tables at its commit interval (default 30 s) and the reader sees only what the capture has committed.
+6. **A key update arrives as a delete and an insert**, not as one update.
+7. **The cutover level cannot be proved** (next section).
+
+### PostgreSQL (15 to 19)
+
+The same as the incoming live transfer ([live-transfer.md](live-transfer.md)): `wal_level = logical`, a role with `REPLICATION` and `SELECT`, free slots, and the source's own administrator's publication if you use one. A mirror keeps its slot for months, so the cap on retained WAL (`liveTransfer.maxRetainedWalBytes`) is the only protection of the source's disk: set it knowingly. A **failover of the source** loses the slot (unless the source made it a failover slot) and ends the mirror as `position_lost`.
+
+## Target tables of the mirror
+
+- A mirrored table is **distributed** or a **reference table** of your cluster. **A reference table is read-only by privileges only**: a distributed table also has a guard that fires for a write by any role, but a reference table has no guard (decision P25-16). Anyone you have granted write on a mirrored reference table can change it, and the mirror will fail its next comparison. The audit raises the alert **`cdcReferenceWritable`** when such a grant exists; do not grant it.
+- A database **superuser can still write** a mirrored table deliberately; that is detected (at the catalog level and by the optional drift check), not prevented, because KingresDB does not patch PostgreSQL.
+
+## Cutover: a mirror becomes a migration
+
+A cutover is offered for **every** source. You stop the writers at the source; the mirror catches up and **proves** it has seen the last committed change (the level); a quiet window follows in which no transaction of a selected table may arrive; the target is **compared** with the source (`counts`, `keys`, or `checksums`); sequences and identity values are set (with the margin `cdc.cutover.sequenceMargin`); the foreign keys among the mirrored tables are made; and on a second request the guard is removed and the tables become ordinary tables of the role you name. It creates no index and only the foreign keys among the mirrored tables, and it cannot finish over a failed comparison.
+
+**Db2: the cutover by quiet window plus checksums (decision P25-17).** The Db2 reader has no heartbeat and its position moves only with data, so while the source is idle it cannot prove that it has read everything up to a given point. The cutover for Db2 therefore does not use the level proof. It needs the acknowledgement **`level_by_quiet_window`** and a comparison of at least **`checksums`**: you stop the writers, wait out a quiet window of `max(cdc.cutover.quietSeconds, 2 x the capture's commit interval + polling)` (**60 seconds or more** with the default 30-second commit interval), and the checksums decide. The runner answers a level request on Db2 with "unprovable" and never reads the capture's synchronisation point. For the other kinds the level is proved by the stream.
+
+## Source retention and the loud stop
+
+The product cannot change a source's retention, so for the four non-PostgreSQL kinds it **measures, warns and stops loudly**: the alert `cdcRetentionRisk` fires when the headroom is under half of the retention (critical under a fifth); a log that is already gone ends the mirror as `position_lost` and applies nothing; the console then offers the re-snapshot with its confirmation and an estimate. A paused mirror's clock is the same as a running one's.
+
+## What a large transaction does
+
+A source transaction is delivered to the cluster whole, in fragments of at most `cdc.frameMaxBytes` (8 MiB). The receiver keeps a transaction of that size in memory up to a few megabytes, and **above that writes it to a spool file in the reader's state directory**, counted against `liveTransfer.spoolQuotaBytes`; the file is removed when the transaction is acknowledged. A transaction larger than the whole quota ends the mirror loudly instead of waiting for ever. Tried: a 400,000-row transaction on MySQL arrived through the spool with every event, one file at a time, and the file was gone after the acknowledgement. The reader itself stops reading the source when its window of unacknowledged bytes is full (`cdc.inflightBytes`, default 32 MiB), so a slow target slows the source reader and does not grow its memory.
+
+**Measured throughput (one reader, 512 MiB heap, three row changes per transaction, parallel writers on the same machine):** see the table at the end of the design's step results; the figures differ widely by engine and are limited by the source's writer or log reader as much as by the product. They are measurements of one developer machine, not a guarantee.
+
+## What is not done
+
+Tables without a key; Oracle LOBs; a structure change without a re-snapshot; managed cloud services (untested); Kubernetes; a mirror as a backup. Nothing of phase 25 ships before all six sources pass their trials.

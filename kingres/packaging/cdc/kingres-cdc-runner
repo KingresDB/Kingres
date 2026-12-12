@@ -1,0 +1,29 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# Launcher of the change data capture runner (phase 25, design section 13).  Runs the bundled Java runtime by its
+# absolute path with fixed options; it never looks at PATH or JAVA_HOME.  The connection of the socket is the standard
+# input and output of this process and of the JVM.
+set -eu
+ROOT=${KINGRES_CDC_ROOT:-/opt/kingres-cdc}
+CONF=${KINGRES_CDC_CONF:-/etc/kingres/cdc-runner.conf}
+STATE=${STATE_DIRECTORY:-/var/lib/kingres-cdc/state}
+HEAP_MB=512
+EXTRA_JVM_OPTS=""
+# shellcheck disable=SC1090
+[ -r "$CONF" ] && . "$CONF"
+case "$HEAP_MB" in *[!0-9]* | "") echo "kingres-cdc-runner: bad HEAP_MB" >&2; exit 2 ;; esac
+for o in $EXTRA_JVM_OPTS; do
+    case "$o" in
+        -agentlib* | -agentpath* | -javaagent* | -Xrunjdwp* | -Xdebug | -XX:+HeapDumpOnOutOfMemoryError | -Dcom.sun.management*) echo "kingres-cdc-runner: option $o is not allowed" >&2; exit 2 ;;
+    esac
+done
+mkdir -p "$STATE/tmp"
+# The class path is fixed before the kind of the source is known: the runner's jars and every kind's driver directory.
+# A connector chooses its JDBC driver by the URL it builds, and the runner checks the digests of the kind's drivers (start frame).
+CP="$ROOT/lib/kingres-cdc-runner.jar:$ROOT/lib/lib/*:$ROOT/drivers/mysql/*:$ROOT/drivers/oracle/*:$ROOT/drivers/db2/*"
+# shellcheck disable=SC2086
+exec "$ROOT/jre/bin/java" -Xmx"${HEAP_MB}"m -XX:+ExitOnOutOfMemoryError -XX:-UsePerfData \
+    -Djava.io.tmpdir="$STATE/tmp" -Duser.timezone=UTC -Dfile.encoding=UTF-8 -Dkingres.cdc.state="$STATE" -Dkingres.cdc.root="$ROOT" \
+    $EXTRA_JVM_OPTS -cp "$CP" org.kingres.cdc.runner.Runner

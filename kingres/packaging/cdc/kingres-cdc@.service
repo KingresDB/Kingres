@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# One runner (a JVM) for one connection of kingres-cdc.socket (phase 25, design section 13).  The accepted
+# connection is the standard input and output of the process; the runner reads and writes its frames there and
+# exits at the end of the connection.  It runs as its own user, with no capability, no new privilege, a read-only
+# file system but its own state directory, and it cannot read the service's data.  Started only by the socket
+# (RefuseManualStart): kingresd never calls systemctl.
+[Unit]
+Description=KingresDB change data capture runner (%i)
+Documentation=https://github.com/KingresDB/Kingres
+RefuseManualStart=yes
+
+[Service]
+Type=simple
+User=kingres-cdc
+Group=kingres-cdc
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+ExecStart=/opt/kingres-cdc/bin/kingres-cdc-runner
+Environment=KINGRES_CDC_PEER_USER=kingres
+UMask=0077
+KillMode=control-group
+TimeoutStopSec=30
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+# The JVM's JIT needs a writable and executable mapping.
+MemoryDenyWriteExecute=no
+IPAddressDeny=127.0.0.0/8 ::1/128 169.254.0.0/16 fe80::/10 224.0.0.0/4 ff00::/8 0.0.0.0/8
+StateDirectory=kingres-cdc/state
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/kingres-cdc/state
+ReadOnlyPaths=/opt/kingres-cdc /etc/kingres/cdc-runner.conf
+InaccessiblePaths=/var/lib/kingres /etc/kingres /run/kingres
+Slice=kingres-cdc.slice
+MemoryMax=1536M
+TasksMax=512
+LimitNOFILE=8192
+LimitCORE=0
+OOMScoreAdjust=300

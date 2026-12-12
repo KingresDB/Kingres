@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+package org.kingres.cdc.runner;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.util.Properties;
+import org.junit.jupiter.api.Test;
+
+class RunnerUnitTest {
+    private static JsonNode spec(String json) throws IOException {
+        return Frames.JSON.readTree(json);
+    }
+
+    private static final String BASE = "{\"host\":\"db.example\",\"port\":3306,\"user\":\"u\",\"password\":\"secret-pw\",\"serverId\":5001,"
+        + "\"ssl\":\"verify-full\",\"tables\":[\"src.t1\"]";
+
+    @Test
+    void selfTestHasNoFailure() {
+        assertEquals(java.util.List.of(), Convert.selfTest());
+    }
+
+    @Test
+    void closedListBuildsAndFixesTheDangerousOnes() throws Exception {
+        Properties p = Props.build("mysql", "m1", spec(BASE + "}"), "/state");
+        assertEquals("none", p.getProperty("skipped.operations"));
+        assertEquals("false", p.getProperty("tombstones.on.delete"));
+        assertEquals("true", p.getProperty("provide.transaction.metadata"));
+        assertEquals("initial", p.getProperty("snapshot.mode"));
+        assertEquals("src\\.t1", p.getProperty("table.include.list"));
+        assertEquals("verify_identity", p.getProperty("database.ssl.mode"));
+        assertFalse(p.stringPropertyNames().contains("heartbeat.action.query"));
+        assertFalse(p.toString().contains("secret-pw"), "a property map is never printed with the password");
+    }
+
+    @Test
+    void refusesWhatIsNotInTheList() throws Exception {
+        assertThrows(Props.Rejected.class, () -> Props.build("mysql", "m1", spec(BASE + ",\"heartbeat.action.query\":\"x\"}"), "/s"));
+        assertThrows(Props.Rejected.class, () -> Props.build("mysql", "m1", spec(BASE + ",\"snapshotMode\":\"when_needed\"}"), "/s"));
+        assertThrows(Props.Rejected.class, () -> Props.build("mysql", "m1", spec(BASE + ",\"snapshotMode\":\"never\"}"), "/s"));
+        assertThrows(Props.Rejected.class, () -> Props.build("mysql", "m1", spec(BASE.replace("verify-full", "disabled") + "}"), "/s"),
+            "a plain connection needs the test switch");
+        assertThrows(Props.Rejected.class, () -> Props.build("mysql", "../x", spec(BASE + "}"), "/s"));
+        assertThrows(Props.Rejected.class, () -> Props.build("sqlserver", "m1", spec(BASE + "}"), "/s"), "serverId is not a SQL Server property");
+        assertThrows(Props.Rejected.class, () -> Props.build("db2", "m1", spec(BASE.replace(",\"serverId\":5001", "") + ",\"readOnly\":true}"), "/s"));
+    }
+
+    private static final String ORA = "{\"host\":\"db.example\",\"port\":1521,\"user\":\"c##u\",\"password\":\"pw\",\"database\":\"FREE\","
+        + "\"pdb\":\"FREEPDB1\",\"ssl\":\"verify-full\",\"tables\":[\"APP.T1\"]";
+
+    @Test
+    void oracleNeedsTheAcknowledgementOfItsOwnWrites() throws Exception {
+        assertThrows(Props.Rejected.class, () -> Props.build("oracle", "o1", spec(ORA + "}"), "/s"));
+        assertThrows(Props.Rejected.class, () -> Props.build("oracle", "o1", spec(ORA + ",\"acknowledge\":[\"connector_writes:mysql\"]}"), "/s"));
+        assertThrows(Props.Rejected.class, () -> Props.build("oracle", "o1", spec(ORA + ",\"acknowledge\":\"connector_writes:oracle\"}"), "/s"));
+        Properties p = Props.build("oracle", "o1", spec(ORA + ",\"acknowledge\":[\"connector_writes:oracle\"]}"), "/s");
+        assertEquals("false", p.getProperty("lob.enabled"));
+        assertEquals("FREEPDB1", p.getProperty("database.pdb.name"));
+        assertEquals("none", p.getProperty("snapshot.locking.mode"));
+        // the other kinds do not need it
+        Props.build("mysql", "m1", spec(BASE + "}"), "/s");
+    }
+
+    @Test
+    void oracleOrderIsTheCommitScnAndTheUnavailableMarkerIsRecognised() {
+        assertEquals("2294997", Runner.orderOf("oracle", java.util.Map.of("commit_scn", "2294997:1:010009004d020000")));
+        assertEquals("77", Runner.orderOf("oracle", java.util.Map.of("commit_scn", "77")));
+        assertEquals(null, Runner.orderOf("oracle", java.util.Map.of("scn", "1")));
+        assertTrue(Convert.isUnavailable("__debezium_unavailable_value"));
+        assertTrue(Convert.isUnavailable(java.nio.ByteBuffer.wrap("__debezium_unavailable_value".getBytes(java.nio.charset.StandardCharsets.UTF_8))));
+        assertFalse(Convert.isUnavailable("x"));
+        assertFalse(Convert.isUnavailable(null));
+    }
+
+    private static final String CA = "-----BEGIN CERTIFICATE-----\\n"
+        + "MIIBizCCATGgAwIBAgIUJXnhK6lkSq69Ilyofvo9YNqfOJwwCgYIKoZIzj0EAwIw\\n"
+        + "GjEYMBYGA1UEAwwPa2luZ3Jlcy10ZXN0LWNhMCAXDTI2MTIxMjEyNTc1NloYDzIx\\n"
+        + "MjYxMTE4MTI1NzU2WjAaMRgwFgYDVQQDDA9raW5ncmVzLXRlc3QtY2EwWTATBgcq\\n"
+        + "hkjOPQIBBggqhkjOPQMBBwNCAAShAnLODiF3gd6lL5aSd1oIKhUpSr54mXuUJHMF\\n"
+        + "XNb4GRUCMl4q8w4Hzhh2lgbfLvg82tMESMU1zUPYV2fezoPwo1MwUTAdBgNVHQ4E\\n"
+        + "FgQUCcA+wu4/f8jKa0immobo/yPYmmQwHwYDVR0jBBgwFoAUCcA+wu4/f8jKa0im\\n"
+        + "mobo/yPYmmQwDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNIADBFAiEAt/gt\\n"
+        + "u33WBwLj2Sy4cHdPKGcpA5VHR11QSe99fezOpR0CIBA6WCRwZZ9vgElXJr45HZ3u\\n"
+        + "9IA1ggeRWfBs80f8a/E+\\n-----END CERTIFICATE-----\\n";
+
+    @Test
+    void theRootCertificateBecomesATrustStoreFileOnlyForTheKindsThatHaveBeenProven(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        Properties p = Props.build("mysql", "m1", spec(BASE + ",\"sslRootCert\":\"" + CA + "\"}"), dir.toString());
+        java.nio.file.Path f = java.nio.file.Path.of(p.getProperty("database.ssl.truststore"));
+        assertTrue(java.nio.file.Files.exists(f));
+        assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(java.nio.file.Files.getPosixFilePermissions(f)));
+        java.security.KeyStore ks = java.security.KeyStore.getInstance("PKCS12");
+        try (java.io.InputStream in = java.nio.file.Files.newInputStream(f)) {
+            ks.load(in, p.getProperty("database.ssl.truststore.password").toCharArray());
+        }
+        assertEquals(1, ks.size());
+        assertFalse(p.toString().contains(p.getProperty("database.ssl.truststore.password")), "the trust store password is never printed");
+        assertThrows(Props.Rejected.class, () -> Props.build("mysql", "m1", spec(BASE + ",\"sslRootCert\":\"-----BEGIN PRIVATE KEY-----\\nAA\\n-----END PRIVATE KEY-----\"}"), dir.toString()));
+        assertThrows(Props.Rejected.class, () -> Props.build("mysql", "m1", spec(BASE + ",\"sslRootCert\":\"not a certificate\"}"), dir.toString()));
+        assertThrows(Props.Rejected.class, () -> Props.build("oracle", "o1", spec(ORA + ",\"acknowledge\":[\"connector_writes:oracle\"],\"sslRootCert\":\"" + CA + "\"}"), dir.toString()));
+    }
+
+    @Test
+    void driversMustMatchTheManifestAtStart(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
+        DriverCheck.verify(root); // no drivers directory: nothing to check
+        java.nio.file.Path d = java.nio.file.Files.createDirectories(root.resolve("drivers/mysql"));
+        java.nio.file.Path j = d.resolve("mysql-connector.jar");
+        java.nio.file.Files.write(j, new byte[] {'P', 'K', 3, 4, 1, 2, 3});
+        String sha = DriverCheck.sha256(j);
+        assertThrows(DriverCheck.Mismatch.class, () -> DriverCheck.verify(root), "a jar the manifest does not name");
+        java.nio.file.Path mf = root.resolve("drivers.manifest");
+        java.nio.file.Files.writeString(mf, "mysql\tmysql-connector.jar\t7\t" + sha + "\t1.0\t2026-12-12T00:00:00Z\n");
+        DriverCheck.verify(root);
+        java.nio.file.Files.write(j, new byte[] {'P', 'K', 3, 4, 1, 2, 4});
+        assertThrows(DriverCheck.Mismatch.class, () -> DriverCheck.verify(root), "same size, other bytes");
+        java.nio.file.Files.write(j, new byte[] {'P', 'K', 3, 4, 1, 2, 3});
+        DriverCheck.verify(root);
+        java.nio.file.Files.write(d.resolve("planted.jar"), new byte[] {1});
+        assertThrows(DriverCheck.Mismatch.class, () -> DriverCheck.verify(root), "a planted second jar");
+    }
+
+    @Test
+    void tableNamesAreChecked() {
+        assertThrows(Props.Rejected.class, () -> Props.build("mysql", "m1",
+            spec(BASE.replace("\"src.t1\"", "\"src.t1,.*\"") + "}"), "/s"));
+    }
+
+    @Test
+    void mysqlGtidSetsMergeAdjacentIntervals() {
+        String u = "1f175f5f-f616-11f1-a83b-82a8f1df7139";
+        assertTrue(GtidSets.covers("mysql", u + ":1-31," + u + ":32", u + ":1-32"));
+        assertFalse(GtidSets.covers("mysql", u + ":1-31", u + ":1-32"));
+        assertTrue(GtidSets.covers("mysql", u + ":1-5:7-9", u + ":2-4"));
+        assertFalse(GtidSets.covers("mysql", u + ":1-5:7-9", u + ":6"));
+        assertTrue(GtidSets.covers("mysql", "", ""));
+    }
+
+    @Test
+    void mariaGtidIsPerDomainAndServer() {
+        assertTrue(GtidSets.covers("mariadb", "0-2-47", "0-2-46"));
+        assertFalse(GtidSets.covers("mariadb", "0-2-45", "0-2-46"));
+        assertFalse(GtidSets.covers("mariadb", "0-3-99", "0-2-46"));
+        assertTrue(GtidSets.covers("mariadb", "0-2-5,1-2-9", "0-2-5,1-2-8"));
+    }
+
+    @Test
+    void lsnAndScnPositions() {
+        assertTrue(GtidSets.covers("sqlserver", "0000002a:00000e18:0003", "0000002a:00000e18:0002"));
+        assertFalse(GtidSets.covers("sqlserver", "0000002a:00000e18:0001", "0000002a:00000e18:0002"));
+        assertTrue(GtidSets.covers("db2", "00000000:000021c2:0000000000052669", "337513"), "0x52669 is 337513");
+        assertFalse(GtidSets.covers("db2", "00000000:000021c2:0000000000052669", "337514"));
+        assertTrue(GtidSets.covers("db2", "00000000:000021c2:0000000000052669", "00000000:00000000:0000000000052600"));
+        assertFalse(GtidSets.covers("db2", null, "5"));
+        assertTrue(GtidSets.covers("oracle", "100200", "100199"));
+        assertFalse(GtidSets.covers("oracle", "100199", "100200"));
+    }
+
+    @Test
+    void framesRoundTripAndRefuseOversizedFrames() throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        Frames w = new Frames(new ByteArrayInputStream(new byte[0]), out, 1024);
+        w.write(java.util.Map.of("t", "ack", "upToSeq", 7));
+        Frames r = new Frames(new ByteArrayInputStream(out.toByteArray()), new ByteArrayOutputStream(), 1024);
+        assertEquals(7, r.read().get("upToSeq").asInt());
+        assertEquals(null, r.read(), "a clean end of file is null");
+        byte[] big = {0, 0, 4, 1};
+        assertThrows(IOException.class, () -> new Frames(new ByteArrayInputStream(big), new ByteArrayOutputStream(), 1024).read());
+        assertThrows(IOException.class, () -> w.write("x".repeat(2000)));
+    }
+
+    private static java.util.List<com.fasterxml.jackson.databind.node.ObjectNode> events(int bytes) {
+        com.fasterxml.jackson.databind.node.ObjectNode e = Frames.JSON.createObjectNode();
+        e.put("op", "c");
+        e.put("structureId", 1);
+        e.putArray("after").add("x".repeat(bytes));
+        return java.util.List.of(e);
+    }
+
+    private static com.fasterxml.jackson.databind.node.ObjectNode pos() {
+        com.fasterxml.jackson.databind.node.ObjectNode p = Frames.JSON.createObjectNode();
+        p.put("kind", "oracle");
+        return p;
+    }
+
+    /** A transaction above cdc.inflightBytes must flow (found by X5): only the final fragment is counted, and a lone transaction above the cap passes. */
+    @Test
+    void aTransactionLargerThanTheWindowFlowsAndTheWindowStillBlocksTheNextOne() throws Exception {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        Runner r = new Runner(new Frames(new ByteArrayInputStream(new byte[0]), out, 1 << 20), 1000, 1 << 20);
+        java.util.concurrent.ExecutorService ex = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            // 6 fragments of about 600 bytes: 3600 bytes, far above the cap of 1000, no acknowledgement can come before the final one
+            java.util.concurrent.Future<?> big = ex.submit(() -> {
+                for (int i = 0; i < 5; i++) {
+                    r.emitTxn("t1", events(600), i, false, 0, null);
+                }
+                r.emitTxn("t1", events(1500), 5, true, 1L, pos());
+                return null;
+            });
+            big.get(5, java.util.concurrent.TimeUnit.SECONDS); // a window that counted the fragments would block here for ever
+            // the window holds the big transaction (seq 1, above the cap): the next one waits for its acknowledgement
+            java.util.concurrent.Future<?> next = ex.submit(() -> {
+                r.emitTxn("t2", events(10), 0, true, 2L, pos());
+                return null;
+            });
+            try {
+                next.get(400, java.util.concurrent.TimeUnit.MILLISECONDS);
+                org.junit.jupiter.api.Assertions.fail("the window did not block the next transaction");
+            } catch (java.util.concurrent.TimeoutException expected) {
+                // blocked, as the back-pressure must
+            }
+            r.release(1);
+            next.get(5, java.util.concurrent.TimeUnit.SECONDS);
+            // seven frames: six fragments of t1, then t2; the sequence numbers are 1 and 2 (fragments carry the number of their transaction)
+            Frames in = new Frames(new ByteArrayInputStream(out.toByteArray()), new ByteArrayOutputStream(), 1 << 20);
+            long[] seqs = new long[7];
+            for (int i = 0; i < 7; i++) {
+                seqs[i] = in.read().get("seq").asLong();
+            }
+            assertEquals(java.util.List.of(1L, 1L, 1L, 1L, 1L, 1L, 2L), java.util.Arrays.stream(seqs).boxed().toList());
+        } finally {
+            ex.shutdownNow();
+        }
+    }
+
+    /** MariaDB Connector/J accepted a self-signed server certificate when no trust store was named (found by the MariaDB TLS trial): the runner always names one. */
+    @Test
+    void mariadbAlwaysNamesATrustStore() throws Exception {
+        Properties p = Props.build("mariadb", "m1", spec(BASE + "}"), "/state");
+        String ts = p.getProperty("database.ssl.truststore");
+        org.junit.jupiter.api.Assertions.assertNotNull(ts);
+        assertTrue(ts.endsWith("cacerts"), ts);
+        assertEquals("changeit", p.getProperty("database.ssl.truststore.password"));
+        assertEquals("verify-full", p.getProperty("database.ssl.mode"));
+    }
+
+    @Test
+    void conversionsOfTheTrickyFamilies() {
+        assertEquals("-0", Convert.flt(-0.0d));
+        assertEquals("NaN", Convert.flt(Double.NaN));
+        assertEquals("-Infinity", Convert.flt(Double.NEGATIVE_INFINITY));
+        assertEquals("1000", new java.math.BigDecimal("1E+3").toPlainString());
+        assertThrows(Convert.Unrepresentable.class, () -> Convert.text("a\u0000b"));
+        assertEquals("838:59:59", Convert.time(838L * 3600_000_000_000L + 59 * 60_000_000_000L + 59_000_000_000L));
+        assertEquals("2026-01-02 03:04:05.5+00", Convert.tstz("2026-01-02T05:04:05.5+02:00"));
+    }
+
+    @Test
+    void everyKindHasAnIdentityQueryForTheHello() {
+        for (String k : new String[] {"mysql", "mariadb", "sqlserver", "oracle", "db2"}) {
+            String[] q = Observer.identityQueries(k);
+            org.junit.jupiter.api.Assertions.assertNotNull(q, k);
+            assertTrue(q[0].startsWith("SELECT") && q[1].startsWith("SELECT"), k);
+        }
+        org.junit.jupiter.api.Assertions.assertNull(Observer.identityQueries("postgres"));
+    }
+}

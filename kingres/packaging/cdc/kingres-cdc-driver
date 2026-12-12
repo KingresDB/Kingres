@@ -1,0 +1,70 @@
+#!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# kingres-cdc-driver: puts a JDBC driver that the user supplies (Oracle, IBM Db2, MySQL: decisions D3 and P25-3) into the
+# root-owned drivers tree of the change data capture runner and records its digest (phase 25, design section 12).
+# Run by root on every server; never by a unit and never by kingresd.  The file is never run or loaded here.
+#
+#   kingres-cdc-driver add --kind oracle|db2|mysql FILE.jar [--sha256 HEX]
+#   kingres-cdc-driver remove --kind KIND FILENAME
+#   kingres-cdc-driver list
+set -euo pipefail
+ROOT=${KINGRES_CDC_ROOT:-/opt/kingres-cdc}
+MANIFEST="$ROOT/drivers.manifest"
+die() { echo "kingres-cdc-driver: $*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || [ -n "${KINGRES_CDC_DRIVER_TEST:-}" ] || die "must be run by root"
+kinds="oracle db2 mysql"
+own="-o root -g root"
+[ "$(id -u)" = 0 ] || own=""  # only the test switch gets here without root: the file keeps the caller as owner
+valid_kind() { for k in $kinds; do [ "$k" = "$1" ] && return 0; done; return 1; }
+cmd=${1:-}; shift || true
+kind="" sha="" file=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --kind) kind=${2:-}; shift 2 ;;
+        --sha256) sha=${2:-}; shift 2 ;;
+        -*) die "unknown option $1" ;;
+        *) [ -z "$file" ] || die "one file at a time"; file=$1; shift ;;
+    esac
+done
+case "$cmd" in
+    add)
+        valid_kind "$kind" || die "--kind must be one of: $kinds"
+        [ -f "$file" ] && [ ! -L "$file" ] || die "$file is not a regular file"
+        name=$(basename "$file")
+        case "$name" in *[!A-Za-z0-9._+-]* | .* ) die "file name not allowed: $name" ;; esac
+        case "$name" in *.jar) ;; *) die "the file must be a .jar" ;; esac
+        [ "$(head -c 4 "$file" | od -An -tx1 | tr -d ' ')" = "504b0304" ] || die "$name is not a ZIP archive"
+        have=$(sha256sum "$file" | cut -d' ' -f1)
+        if [ -n "$sha" ] && [ "$sha" != "$have" ]; then die "SHA-256 differs: file $have, given $sha"; fi
+        impl=""
+        if command -v unzip >/dev/null 2>&1; then
+            mf=$(unzip -p "$file" META-INF/MANIFEST.MF 2>/dev/null) || die "$name has no Java manifest"
+            impl=$(printf '%s\n' "$mf" | tr -d '\r' | sed -n 's/^Implementation-Version: *//p' | head -1)
+        fi
+        install -d -m 0755 "$ROOT/drivers/$kind"
+        install -m 0644 $own "$file" "$ROOT/drivers/$kind/$name"
+        tmp=$(mktemp "$MANIFEST.XXXXXX")
+        { [ -f "$MANIFEST" ] && grep -v "^$kind	$name	" "$MANIFEST" || true; } >"$tmp"
+        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$kind" "$name" "$(stat -c %s "$file")" "$have" "$impl" "$(date -u +%FT%TZ)" >>"$tmp"
+        chmod 0644 "$tmp"; mv "$tmp" "$MANIFEST"
+        echo "added $kind/$name sha256=$have"
+        ;;
+    remove)
+        valid_kind "$kind" || die "--kind must be one of: $kinds"
+        [ -n "$file" ] || die "name the file"
+        name=$(basename "$file")
+        rm -f -- "$ROOT/drivers/$kind/$name"
+        if [ -f "$MANIFEST" ]; then
+            tmp=$(mktemp "$MANIFEST.XXXXXX")
+            grep -v "^$kind	$name	" "$MANIFEST" >"$tmp" || true
+            chmod 0644 "$tmp"; mv "$tmp" "$MANIFEST"
+        fi
+        echo "removed $kind/$name"
+        ;;
+    list)
+        [ -f "$MANIFEST" ] && cat "$MANIFEST" || true
+        ;;
+    *) die "usage: kingres-cdc-driver add|remove|list (see the header of this script)" ;;
+esac

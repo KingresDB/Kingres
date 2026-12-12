@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# kingres/packaging/cdc/build-cdc-deb.sh
+#
+# Builds kingres-cdc_<version>+pg<major>-<revision>_amd64.deb, the optional package of phase 25 (design section 13):
+# the runner and the jars of the lock file, the bundled Java runtime (the vendor's unmodified JRE image, checked against
+# the pin in packaging/build/versions.env), the launcher, the units, the driver script, the notices and the SBOM.
+# The package depends on kingres at exactly the same version and on no Java package of the distribution.
+#
+# Usage: build-cdc-deb.sh [--root-only DIR] --runner DIR --jre-archive FILE --version V --pg-major N [--revision N] [--epoch SECONDS] [--out DIR] [--lint]
+#   --runner       the OUT directory of cdc/runner/build-runner.sh (kingres-cdc-runner.jar and lib/)
+#   --jre-archive  the Temurin archive named by CDC_JRE_URL (downloaded by the caller into the offline cache)
+#   --version      the product version, as in the main package (for example 0.4.0)
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+repo="$(cd "${here}/../.." && pwd)"
+runner="" jre="" version="" pgmajor="" revision=1 epoch="" out="" lint=0 rootonly=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --runner) runner="$2"; shift 2 ;;
+        --jre-archive) jre="$2"; shift 2 ;;
+        --version) version="$2"; shift 2 ;;
+        --pg-major) pgmajor="$2"; shift 2 ;;
+        --revision) revision="$2"; shift 2 ;;
+        --epoch) epoch="$2"; shift 2 ;;
+        --out) out="$2"; shift 2 ;;
+        --lint) lint=1; shift ;;
+        --root-only) rootonly="$2"; out="${out:-$2.out}"; shift 2 ;;
+        *) echo "build-cdc-deb.sh: unknown argument $1" >&2; exit 2 ;;
+    esac
+done
+die() { printf 'build-cdc-deb.sh: error: %s\n' "$*" >&2; exit 1; }
+[ -d "${runner}" ] && [ -f "${runner}/kingres-cdc-runner.jar" ] || die "--runner must be the output directory of build-runner.sh"
+[ -f "${jre}" ] || die "--jre-archive is required"
+[ -n "${version}" ] && [ -n "${pgmajor}" ] || die "--version and --pg-major are required"
+[ -n "${out}" ] || die "--out is required"
+[ -n "${epoch}" ] || epoch="$(git -C "${repo}" log -1 --format=%ct 2>/dev/null || date +%s)"
+# shellcheck source=../build/versions.env
+. "${repo}/packaging/build/versions.env"
+have="$(sha256sum "${jre}" | cut -d' ' -f1)"
+[ "${have}" = "${CDC_JRE_SHA256_X64}" ] || die "the runtime archive has SHA-256 ${have}; the pin is ${CDC_JRE_SHA256_X64}"
+full="${version}+pg${pgmajor}-${revision}"
+work="$(mktemp -d "${out%/}.work.XXXXXX")"
+trap 'rm -rf "${work}"' EXIT
+root="${work}/root"
+o="${root}/opt/kingres-cdc"
+install -d -m 0755 "${o}/bin" "${o}/lib/lib" "${o}/jre" "${o}/drivers/oracle" "${o}/drivers/db2" "${o}/drivers/mysql"
+tar -xzf "${jre}" -C "${o}/jre" --strip-components=1
+install -m 0644 "${runner}/kingres-cdc-runner.jar" "${o}/lib/kingres-cdc-runner.jar"
+install -m 0644 "${runner}"/lib/*.jar "${o}/lib/lib/"
+install -m 0755 "${here}/kingres-cdc-runner" "${here}/kingres-cdc-driver" "${o}/bin/"
+install -d -m 0755 "${root}/etc/kingres" "${root}/usr/lib/systemd/system" "${root}/usr/share/doc/kingres-cdc" "${root}/usr/share/lintian/overrides"
+install -m 0644 "${here}/cdc-runner.conf" "${root}/etc/kingres/cdc-runner.conf"
+install -m 0644 "${here}/kingres-cdc.socket" "${here}/kingres-cdc@.service" "${root}/usr/lib/systemd/system/"
+d="${root}/usr/share/doc/kingres-cdc"
+install -m 0644 "${repo}/cdc/runner/cdc-runner.lock" "${repo}/cdc/runner/cdc-runner.spdx" "${d}/"
+install -m 0644 "${here}/copyright" "${here}/NOTICE" "${d}/"
+cp "${o}/jre/NOTICE" "${d}/NOTICE.temurin"
+cp -r "${o}/jre/legal" "${d}/legal-temurin"
+install -m 0644 "${here}/lintian-overrides" "${root}/usr/share/lintian/overrides/kingres-cdc"
+find "${root}" -type d -exec chmod 0755 {} +
+find "${d}" -type f -exec chmod 0644 {} +
+if [ -n "${rootonly}" ]; then # the package root only, for build-cdc-rpm.sh (the RPM carries the same files)
+    mkdir -p "${rootonly}"
+    cp -a "${root}/." "${rootonly}/"
+    exit 0
+fi
+ctl="${root}/DEBIAN"
+mkdir -p "${ctl}"
+install -m 0755 "${here}/postinst" "${here}/prerm" "${here}/postrm" "${ctl}/"
+printf '/etc/kingres/cdc-runner.conf\n' >"${ctl}/conffiles"
+( cd "${root}" && find . -path ./DEBIAN -prune -o -type f -print0 | sort -z | xargs -0 md5sum | sed 's# \./# #' ) >"${ctl}/md5sums"
+size="$(du -sk --exclude=DEBIAN "${root}" | cut -f1)"
+cat >"${ctl}/control" <<CTL
+Package: kingres-cdc
+Version: ${full}
+Architecture: amd64
+Maintainer: Mohammad Rasoul Kazemi (RooyeKhat) <rooyekhat.media@gmail.com>
+Installed-Size: ${size}
+Depends: kingres (= ${full}), adduser, init-system-helpers (>= 1.62)
+Section: database
+Priority: optional
+Homepage: https://github.com/KingresDB/Kingres
+Description: KingresDB change data capture from MySQL, MariaDB, SQL Server, Oracle and DB2
+ The runner of phase 25: a Java program around Debezium that reads the change log
+ of another database and hands it to kingresd. The package carries its own Java
+ runtime (Eclipse Temurin ${CDC_JRE_VERSION}, unmodified) under /opt/kingres-cdc/jre and
+ uses nothing of the distribution's Java. The JDBC drivers of Oracle, IBM Db2 and
+ MySQL are not part of it; add them with kingres-cdc-driver.
+ .
+ It installs an inert socket unit; nothing runs until the feature is switched on.
+CTL
+find "${root}" -exec touch -h --date="@${epoch}" {} +
+export SOURCE_DATE_EPOCH="${epoch}"
+mkdir -p "${out}"
+deb="${out}/kingres-cdc_${full}_amd64.deb"
+rm -f "${deb}"
+dpkg-deb --root-owner-group -Zxz -z6 --build "${root}" "${deb}"
+printf 'built %s (%s bytes)\n' "${deb}" "$(stat -c %s "${deb}")"
+if [ "${lint}" = 1 ]; then
+    command -v lintian >/dev/null || die "lintian is not installed"
+    lintian --info --display-info --fail-on error --tag-display-limit 0 "${deb}" | tee "${out}/lintian-cdc.txt"
+fi
