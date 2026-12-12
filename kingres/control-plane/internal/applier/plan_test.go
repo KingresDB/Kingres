@@ -188,3 +188,20 @@ func TestKeylessTableIsInsertOnly(t *testing.T) {
 		t.Fatalf("an update of a keyless table must stop the applier, got %v", err)
 	}
 }
+
+// A reference table is written on every node, where a value converted through its text form is refused: its insert is a VALUES list of typed parameters.
+func TestReferenceTableInsertIsATypedValuesList(t *testing.T) {
+	tb := tbl(PathNet)
+	tb.Values = true
+	p := &Planner{Tables: map[int]*Table{1: tb}}
+	ss, err := p.Plan([]*cce.Txn{txn(cce.Event{Op: cce.OpInsert, After: row("1", "a", "b")}, cce.Event{Op: cce.OpInsert, After: row("2", "x", "y")})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kinds(ss) != "c" || strings.Contains(ss[0].SQL, "unnest") || !strings.Contains(ss[0].SQL, "VALUES ($1::bigint, $2::text, $3::text), ($4::bigint, $5::text, $6::text)") {
+		t.Fatalf("the insert of a reference table: %+v", ss)
+	}
+	if len(ss[0].Args) != 6 || ss[0].Rows != 2 {
+		t.Fatalf("args %d rows %d", len(ss[0].Args), ss[0].Rows)
+	}
+}

@@ -40,9 +40,13 @@ func TestFilterDropsCoveredAndKeepsOrder(t *testing.T) {
 	if err != nil || n != 0 || len(rest) != 1 {
 		t.Fatalf("%v %d %v", rest, n, err)
 	}
-	// a kind whose rule lives with its producer is an error, not a silent drop
-	if _, _, err := Filter(Progress{Position: cce.Position{Kind: cce.KindMySQL, GTID: "x"}}, []*cce.Txn{{ID: "a", Position: cce.Position{Kind: cce.KindMySQL}}}); err == nil {
-		t.Error("a GTID position was compared")
+	// MySQL with GTID: the executed set decides (cce.GTIDContains), not the order
+	gp := Progress{Position: cce.Position{Kind: cce.KindMySQL, GTID: "3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5"}}
+	rest, n, err = Filter(gp, []*cce.Txn{
+		{ID: "a", Position: cce.Position{Kind: cce.KindMySQL, GTID: "3e11fa47-71ca-11e1-9e33-c80aa9429562:5"}},
+		{ID: "b", Position: cce.Position{Kind: cce.KindMySQL, GTID: "3e11fa47-71ca-11e1-9e33-c80aa9429562:6"}}})
+	if err != nil || n != 1 || len(rest) != 1 || rest[0].ID != "b" {
+		t.Fatalf("a GTID set: %v %d %v", rest, n, err)
 	}
 }
 

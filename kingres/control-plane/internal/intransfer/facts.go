@@ -93,6 +93,16 @@ FROM pg_attribute a WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdroppe
 			return nil, applier.Choice{}, err
 		}
 	}
+	// a reference table is written on every node: its insert takes typed parameters (applier.Table.Values)
+	var hasShard bool
+	if err := q.QueryRow(ctx, "SELECT to_regclass('kingres.dist_table') IS NOT NULL").Scan(&hasShard); err != nil {
+		return nil, applier.Choice{}, err
+	}
+	if hasShard {
+		if err := q.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM kingres.dist_table WHERE relid = $1::oid::regclass AND method = 'reference')", oid).Scan(&t.Values); err != nil {
+			return nil, applier.Choice{}, err
+		}
+	}
 	ch := applier.ChoosePath(f)
 	t.Path = ch.Path
 	return t, ch, nil

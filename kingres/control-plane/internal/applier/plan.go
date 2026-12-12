@@ -97,6 +97,9 @@ type Table struct {
 	// Lenient is set while a table of a mirror is being snapshotted (design E3): a delete of a row that is not there yet is not the anomaly row_missing, because the row
 	// may still arrive with a chunk (and a chunk that read it later does not carry it).
 	Lenient bool
+	// Values: the target is a reference table, whose write runs on every node and so cannot convert a text through its text form (the router refuses a CoerceViaIO
+	// in it): the insert is a VALUES list of typed parameters in place of the unnest of text arrays.
+	Values bool
 }
 
 // Stmt is a statement of the plan.
@@ -682,6 +685,9 @@ func text(v cce.Value) *string {
 
 // insertStmt is INSERT ... SELECT ... FROM unnest(text arrays): the batch form of the router. Identity ALWAYS columns are written with OVERRIDING SYSTEM VALUE.
 func insertStmt(t *Table, rows []cce.Row) (Stmt, error) {
+	if t.Values {
+		return insertValuesStmt(t, rows)
+	}
 	q, err := sqlx.QualifiedIdent(t.Schema, t.Name)
 	if err != nil {
 		return Stmt{}, err
@@ -815,3 +821,48 @@ const GuardTriggerName = "kingres_mirror_guard"
 
 // IsGuardTrigger reports whether a trigger of the target is the mirror guard.
 func IsGuardTrigger(name string) bool { return name == GuardTriggerName }
+
+// insertValuesStmt is INSERT ... VALUES ($1::type, ...), ... : the form for a reference table, where every parameter is typed by its cast and no value is converted
+// through its text form (the write of a reference table runs on every node and is shipped only if nothing in it depends on the session's settings).
+func insertValuesStmt(t *Table, rows []cce.Row) (Stmt, error) {
+	q, err := sqlx.QualifiedIdent(t.Schema, t.Name)
+	if err != nil {
+		return Stmt{}, err
+	}
+	cols := carried(t)
+	if len(rows)*len(cols) > 65000 {
+		return Stmt{}, fmt.Errorf("%w: %d rows of %d columns are more parameters than a statement takes", ErrPlan, len(rows), len(cols))
+	}
+	var names []string
+	var types []string
+	for _, i := range cols {
+		id, err := sqlx.NewIdent(t.Structure.Columns[i].Name)
+		if err != nil {
+			return Stmt{}, err
+		}
+		ty, err := colType(t, i)
+		if err != nil {
+			return Stmt{}, err
+		}
+		names = append(names, id.String())
+		types = append(types, ty)
+	}
+	var args []any
+	var tuples []string
+	for _, r := range rows {
+		var ph []string
+		for n, i := range cols {
+			if i >= len(r) {
+				return Stmt{}, fmt.Errorf("%w: a row has %d values, the structure %d columns", ErrPlan, len(r), len(t.Structure.Columns))
+			}
+			if r[i].State == cce.Unavailable {
+				return Stmt{}, fmt.Errorf("%w: a value that was not sent cannot be inserted", ErrPlan)
+			}
+			args = append(args, text(r[i]))
+			ph = append(ph, fmt.Sprintf("$%d::%s", len(args), types[n]))
+		}
+		tuples = append(tuples, "("+strings.Join(ph, ", ")+")")
+	}
+	return Stmt{SQL: fmt.Sprintf("INSERT INTO %s (%s) OVERRIDING SYSTEM VALUE VALUES %s", q, strings.Join(names, ", "), strings.Join(tuples, ", ")),
+		Args: args, Rows: int64(len(rows)), Kind: 'c', Table: t.Schema + "." + t.Name}, nil
+}
