@@ -111,9 +111,9 @@ type InReport struct {
 	// RetainedBytes is the WAL the source keeps for the main slot.
 	RetainedBytes *int64 `json:"retainedBytes,omitempty"`
 	// Level is true when the last cutover reached the level (section 11); Verification is the mode and the tables that differed.
-	Level        bool     `json:"level"`
-	Verification string   `json:"verification,omitempty"`
-	Differing    []string `json:"differing,omitempty"`
+	Level        bool      `json:"level"`
+	Verification string    `json:"verification,omitempty"`
+	Differing    []string  `json:"differing,omitempty"`
 	At           time.Time `json:"at"`
 }
 
