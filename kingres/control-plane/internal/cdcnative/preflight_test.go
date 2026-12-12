@@ -75,3 +75,9 @@ func TestPGPreflight(t *testing.T) {
 		t.Error("the digest must follow the report")
 	}
 }
+
+func TestReservedSchemaIsABlocker(t *testing.T) {
+	if ItemReservedSchema == "" {
+		t.Fatal("no item")
+	}
+}

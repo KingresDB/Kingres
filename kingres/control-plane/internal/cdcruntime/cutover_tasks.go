@@ -399,7 +399,12 @@ func (d *Driver) cutoverBegin(ctx context.Context, in TaskInput) error {
 		}
 	}
 	if m.State == string(cdccutover.Cutover) {
-		return nil // asked again: the stored request is kept, the steps are idempotent
+		tc, err := d.Target(ctx, m.Database)
+		if err != nil {
+			return fmt.Errorf("the target: %w", err)
+		}
+		defer func() { _ = tc.Close(context.WithoutCancel(ctx)) }()
+		return d.dropForeignKeys(ctx, m, tc) // asked again: the stored request is kept, the steps are idempotent
 	}
 	recs, err := d.Run.ListTables(ctx, m.ID)
 	if err != nil {
@@ -827,29 +832,8 @@ func (d *Driver) cutoverCancel(ctx context.Context, in TaskInput) error {
 		return fmt.Errorf("the target: %w", err)
 	}
 	defer func() { _ = tc.Close(context.WithoutCancel(ctx)) }()
-	fks, err := d.Cut.ListObjects(ctx, m.ID, "foreign_key")
-	if err != nil {
+	if err := d.dropForeignKeys(ctx, m, tc); err != nil {
 		return err
-	}
-	for _, o := range fks {
-		tbl, con, ok := strings.Cut(o.Name, "|")
-		if !ok || o.Side != "target" {
-			continue
-		}
-		q, err := sqlx.QualifiedIdent(strings.SplitN(tbl, ".", 2)[0], strings.SplitN(tbl, ".", 2)[1])
-		if err != nil {
-			return err
-		}
-		id, err := sqlx.NewIdent(con)
-		if err != nil {
-			return err
-		}
-		if _, err := tc.Exec(ctx, "ALTER TABLE "+q.String()+" DROP CONSTRAINT IF EXISTS "+id.String()); err != nil {
-			return fmt.Errorf("removing the foreign key %s: %w", o.Name, err)
-		}
-		if err := d.Cut.PutObject(ctx, m.ID, "target", "foreign_key", o.Name, "dropped"); err != nil {
-			return err
-		}
 	}
 	ids, err := d.Cut.ListObjects(ctx, m.ID, "identity")
 	if err != nil {
@@ -961,6 +945,12 @@ func (d *Driver) finishCommit(ctx context.Context, in TaskInput) error {
 	if m.State == string(cdccutover.Finishing) || m.State == string(cdccutover.Finished) {
 		return nil
 	}
+	// the last look before the point of no return (review of phase 24, M5): nothing of a selected table may have arrived above the point of the level since the proof
+	if cut, err := d.Cut.OpenCutover(ctx, m.ID); err == nil && d.Stream != nil && len(cut.LevelTarget) > 0 {
+		if p, err := cdcnative.DecodePosition(string(cut.LevelTarget)); err == nil && d.Stream(m.ID).View().DataAbove(p.Order) {
+			return d.failCut(ctx, m.ID, problem.New(problem.CutoverNotLevel, "writers_active: a transaction of a selected table arrived after the proof; nothing was removed."))
+		}
+	}
 	if err := d.Cut.UpdateCutover(ctx, m.ID, cdcstore.CutoverUpdate{Phase: "finishing"}); err != nil {
 		return cutStoreErr(err)
 	}
@@ -1037,4 +1027,34 @@ func sourceStatements(s cdcstore.Source) []string {
 		out = append(out, "DROP any publication that was made by hand for the mirror (the slot and the publication that the product made are already dropped)")
 	}
 	return out
+}
+
+// dropForeignKeys removes the foreign keys that the cutover made (a cancel, and a request that asks again: the stream goes on while a cutover is open, and a foreign key on the
+// target would make the applier meet its rows in an order the source never had, review of phase 24, H4).
+func (d *Driver) dropForeignKeys(ctx context.Context, m cdcstore.Mirror, tc *pgx.Conn) error {
+	fks, err := d.Cut.ListObjects(ctx, m.ID, "foreign_key")
+	if err != nil {
+		return err
+	}
+	for _, o := range fks {
+		tbl, con, ok := strings.Cut(o.Name, "|")
+		if !ok || o.Side != "target" {
+			continue
+		}
+		q, err := sqlx.QualifiedIdent(strings.SplitN(tbl, ".", 2)[0], strings.SplitN(tbl, ".", 2)[1])
+		if err != nil {
+			return err
+		}
+		id, err := sqlx.NewIdent(con)
+		if err != nil {
+			return err
+		}
+		if _, err := tc.Exec(ctx, "ALTER TABLE "+q.String()+" DROP CONSTRAINT IF EXISTS "+id.String()); err != nil {
+			return fmt.Errorf("removing the foreign key %s: %w", o.Name, err)
+		}
+		if err := d.Cut.PutObject(ctx, m.ID, "target", "foreign_key", o.Name, "dropped"); err != nil {
+			return err
+		}
+	}
+	return nil
 }

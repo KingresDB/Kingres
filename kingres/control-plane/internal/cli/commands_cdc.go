@@ -124,7 +124,7 @@ func init() {
 			Args: []ArgSpec{cdcSourceArg}, Cols: []Col{{Head: "result", Path: "code"}, {Head: "source version", Path: "serverVersion"}, {Head: "checks", Path: "checks"}}},
 
 		Spec{Name: "cdc mirror list", Short: "the mirrors with their state, lag and position", Op: "listCdcMirrors", Items: "items", Cols: cdcMirrorCols},
-		Spec{Name: "cdc mirror show", Short: "one mirror: state and reason, settings, lag, position and the summary of its tables", Op: "getCdcMirror", Args: []ArgSpec{cdcMirrorArg}},
+		Spec{Name: "cdc mirror show", Short: "one mirror: state and reason, settings, lag, position, the summary of its tables and the report of the last preflight (field preflight: blockers, acknowledgements, notes, digest)", Op: "getCdcMirror", Args: []ArgSpec{cdcMirrorArg}},
 		Spec{Name: "cdc mirror create", Short: "record a mirror as a draft (nothing is connected or made)", Op: "createCdcMirror", Args: []ArgSpec{{Name: "NAME", Body: "name"}},
 			Flags: []FlagSpec{{Name: "source", Body: "sourceId", Kind: "int", Help: "the id of the source", Required: true},
 				{Name: "database", Body: "databaseName", Kind: "string", Help: "the target database of this cluster", Required: true},

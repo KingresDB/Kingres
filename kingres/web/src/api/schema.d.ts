@@ -19374,6 +19374,10 @@ export interface components {
             options: {
                 [key: string]: unknown;
             };
+            /** @description The report of the last preflight (the items, the way each table is copied and the digest that the start names). Absent before the first preflight. */
+            preflight?: {
+                [key: string]: unknown;
+            };
             /** @description The age of the last applied transaction of the source. Null when none was applied yet. */
             lagSeconds: number | null;
             /** @description The committed position in its display form. */

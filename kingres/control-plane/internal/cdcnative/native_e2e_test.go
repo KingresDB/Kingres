@@ -69,11 +69,13 @@ func TestIncrementalSnapshotWhileTheSourceWrites(t *testing.T) {
 
 	const mirror = int64(7)
 	tables := [][2]string{{"public", "ia"}, {"public", "ib"}, {"public", "ic"}}
-	pub, err := cdcnative.CreatePublicationSQL(mirror, tables)
+	pubs, err := cdcnative.CreatePublicationsSQL(mirror, tables, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	exec(sc, pub)
+	for _, p := range pubs {
+		exec(sc, p)
+	}
 	main, err := intransfer.ConnectReplication(ctx, src.DSN("postgres"))
 	if err != nil {
 		t.Fatal(err)

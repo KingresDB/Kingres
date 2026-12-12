@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cce"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdckeeper"
@@ -149,7 +151,20 @@ func (d *Driver) prepareSource(ctx context.Context, in TaskInput) (err error) {
 	}
 	defer q.Close(context.Background())
 	name := cdcnative.SlotName(m.ID)
-	pub, err := cdcnative.CreatePublicationSQL(m.ID, tableSources(recs))
+	// a table with no key goes to the publication that publishes inserts only (a table with no replica identity in the other would make the source's own updates fail)
+	var keyed, keyless [][2]string
+	for _, t := range tableSources(recs) {
+		sh, err := cdcnative.ReadShape(ctx, q, t[0], t[1])
+		if err != nil {
+			return err
+		}
+		if len(sh.Key) == 0 {
+			keyless = append(keyless, t)
+		} else {
+			keyed = append(keyed, t)
+		}
+	}
+	pubs, err := cdcnative.CreatePublicationsSQL(m.ID, keyed, keyless)
 	if err != nil {
 		return err
 	}
@@ -161,7 +176,7 @@ func (d *Driver) prepareSource(ctx context.Context, in TaskInput) (err error) {
 		return err
 	}
 	if !have {
-		if _, err := q.Exec(ctx, pub); err != nil {
+		if err := execAll(ctx, q, pubs); err != nil {
 			return fmt.Errorf("the publication: %w", err)
 		}
 	}
@@ -605,4 +620,19 @@ func (d *Driver) stopFinish(ctx context.Context, in TaskInput) error {
 		return err
 	}
 	return d.audit("stopCdcMirror", map[string]any{"mirrorId": in.MirrorID, "tables": in.Request["tables"]})
+}
+
+// execAll runs the statements in one transaction.
+func execAll(ctx context.Context, q *pgx.Conn, stmts []string) error {
+	tx, err := q.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	for _, s := range stmts {
+		if _, err := tx.Exec(ctx, s); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }

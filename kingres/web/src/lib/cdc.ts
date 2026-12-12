@@ -103,9 +103,9 @@ function readItems(v: unknown): PreflightItem[] {
   })
 }
 
-/** The report of the preflight as the mirror record holds it (`options.preflight`), or null while there has been none. */
-export function readPreflight(mirror: Pick<CdcMirror, 'options'>): PreflightReport | null {
-  const p = mirror.options.preflight as Record<string, unknown> | undefined
+/** The report of the preflight as the mirror record holds it (the `preflight` field of the record; older records held it in `options.preflight`), or null while there has been none. */
+export function readPreflight(mirror: Pick<CdcMirror, 'options' | 'preflight'>): PreflightReport | null {
+  const p = (mirror.preflight ?? mirror.options.preflight) as Record<string, unknown> | undefined
   if (!p || typeof p.digest !== 'string') return null
   const est = (p.estimates ?? {}) as Record<string, unknown>
   return {

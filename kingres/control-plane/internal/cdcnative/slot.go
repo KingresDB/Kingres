@@ -51,7 +51,7 @@ func StartCommand(mirrorID int64, lsn uint64) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	lit, err := sqlx.QuoteLiteral(SlotName(mirrorID))
+	lit, err := sqlx.QuoteLiteral(SlotName(mirrorID) + "," + InsertPublicationName(mirrorID))
 	if err != nil {
 		return "", err
 	}
@@ -65,5 +65,44 @@ func DropSlotSQL(mirrorID int64) []string {
 	return []string{
 		"SELECT pg_catalog.pg_drop_replication_slot(slot_name) FROM pg_catalog.pg_replication_slots WHERE slot_name = " + lit + " AND NOT active",
 		"DROP PUBLICATION IF EXISTS " + n.String(),
+		"DROP PUBLICATION IF EXISTS " + sqlx.MustIdent(InsertPublicationName(mirrorID)).String(),
 	}
+}
+
+// InsertPublicationName is the second publication of a mirror: the tables with no key, which publish inserts only. A table with no replica identity in a publication that
+// publishes updates or deletes makes every UPDATE and DELETE of the source's own application fail, so such a table must never be in the first one (review of phase 24, H1).
+func InsertPublicationName(mirrorID int64) string { return SlotName(mirrorID) + "_ins" }
+
+// CreatePublicationsSQL makes both publications in the order to run them in one transaction: the first for the tables with a key (every action), the second for the tables with no
+// key (inserts only). Both exist after it, one of them possibly with no table, because the stream is started naming both.
+func CreatePublicationsSQL(mirrorID int64, keyed, keyless [][2]string) ([]string, error) {
+	n, err := sqlx.NewIdent(SlotName(mirrorID))
+	if err != nil {
+		return nil, err
+	}
+	ni, err := sqlx.NewIdent(InsertPublicationName(mirrorID))
+	if err != nil {
+		return nil, err
+	}
+	out := []string{
+		"CREATE PUBLICATION " + n.String() + " WITH (publish = 'insert, update, delete, truncate')",
+		"CREATE PUBLICATION " + ni.String() + " WITH (publish = 'insert')",
+	}
+	for _, g := range []struct {
+		name   string
+		tables [][2]string
+	}{{n.String(), keyed}, {ni.String(), keyless}} {
+		var qs []string
+		for _, t := range g.tables {
+			q, err := qualified(t[0], t[1])
+			if err != nil {
+				return nil, err
+			}
+			qs = append(qs, q)
+		}
+		if len(qs) > 0 {
+			out = append(out, "ALTER PUBLICATION "+g.name+" ADD TABLE "+strings.Join(qs, ", "))
+		}
+	}
+	return out, nil
 }

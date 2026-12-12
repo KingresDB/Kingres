@@ -22,20 +22,21 @@ const (
 
 // The ids of the items. An id that ends in ":<subject>" is the acknowledgement code of the closed list of the design (section 16).
 const (
-	ItemVersion      = "source_version_unsupported"
-	ItemWALLevel     = "source_not_ready:wal_level"
-	ItemReplication  = "source_not_ready:replication_role"
-	ItemSlots        = "source_not_ready:slots"
-	ItemSenders      = "source_not_ready:senders"
-	ItemNoTables     = "source_not_ready:no_tables"
-	ItemNoKey        = "tables_without_key"
-	ItemInsertOnly   = "insert_only"
-	ItemUnlogged     = "type_refused:unlogged_table"
-	ItemIdentityFull = "type_refused:replica_identity_full"
-	ItemLogMessage   = "source_log_message"
-	ItemNoEmit       = "source_not_ready:emit_message_privilege"
-	ItemRetentionCap = "retention_by_cap"
-	ItemNotTested    = "managed_services_untested"
+	ItemVersion        = "source_version_unsupported"
+	ItemWALLevel       = "source_not_ready:wal_level"
+	ItemReplication    = "source_not_ready:replication_role"
+	ItemSlots          = "source_not_ready:slots"
+	ItemSenders        = "source_not_ready:senders"
+	ItemNoTables       = "source_not_ready:no_tables"
+	ItemNoKey          = "tables_without_key"
+	ItemInsertOnly     = "insert_only"
+	ItemUnlogged       = "type_refused:unlogged_table"
+	ItemIdentityFull   = "type_refused:replica_identity_full"
+	ItemReservedSchema = "name_refused:reserved_schema"
+	ItemLogMessage     = "source_log_message"
+	ItemNoEmit         = "source_not_ready:emit_message_privilege"
+	ItemRetentionCap   = "retention_by_cap"
+	ItemNotTested      = "managed_services_untested"
 )
 
 // Item is one line of the report.
@@ -119,6 +120,10 @@ func PGPreflight(f intransfer.SourceFacts, req PreflightRequest) Report {
 	for _, q := range f.Selected {
 		t, ok := f.Table(q)
 		if !ok {
+			continue
+		}
+		if s, _, ok := strings.Cut(q, "."); ok && (s == "kingres" || strings.HasPrefix(s, "kingres_") || s == "pg_catalog" || s == "information_schema") {
+			add(ItemReservedSchema, SevBlocker, q, "The schema of the table is one that the product keeps for itself (kingres, kingres_*) and cannot be mirrored.")
 			continue
 		}
 		switch {

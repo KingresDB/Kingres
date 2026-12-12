@@ -58,6 +58,9 @@ type Runner struct {
 	Metrics *Metrics
 	// Activity, when set, is told every item the stream delivers (the cutover's proof of the level reads it).
 	Activity *Activity
+	// MaxInflightEvents bounds how far the reading side runs ahead of the commits (0: 40000 events).
+	MaxInflightEvents int
+	flight            *Inflight
 }
 
 // ErrRestart asks the supervisor to start the run again at once (a table was blocked and the mirror goes on without it).
@@ -277,8 +280,11 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 	ap := &applier.Applier{Planner: &applier.Planner{Tables: map[int]*applier.Table{}}, Store: store, Role: cdcguard.ApplyRole(r.MirrorID), Term: st.m.Term}
 	var lastRefresh time.Time
 	var loopSrc cce.Source = gate
+	r.flight = &Inflight{Max: r.MaxInflightEvents}
 	if r.Activity != nil {
-		loopSrc = &activitySource{Source: gate, A: r.Activity}
+		loopSrc = &activitySource{Source: gate, A: r.Activity, F: r.flight}
+	} else {
+		loopSrc = &activitySource{Source: gate, A: NewActivity(time.Now()), F: r.flight}
 	}
 	lp := &applier.Loop{A: ap, Conn: tc, Src: loopSrc, MaxTxns: r.MaxTxns, MaxWait: r.MaxWait,
 		OnStructure: func(s *cce.Structure) (*applier.Table, error) {
@@ -301,6 +307,7 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 			if r.Metrics != nil {
 				r.Metrics.Applied(r.MirrorID, res)
 			}
+			r.flight.Committed(res.Progress.Position.Order)
 			for n, k := range gate.TakeApplied() {
 				sc, tb := split(n)
 				_ = r.Store.AddRows(ctx, r.MirrorID, sc, tb, 0, k)
