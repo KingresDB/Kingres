@@ -325,6 +325,11 @@ func (s *Service) SetIdentRefresh(f func() error) {
 func (s *Service) ApplyTrust(ctx context.Context, req wire.TrustRequest) error {
 	s.trustMu.Lock()
 	defer s.trustMu.Unlock()
+	return s.applyTrustLocked(ctx, req)
+}
+
+// applyTrustLocked is ApplyTrust for a caller that holds trustMu.
+func (s *Service) applyTrustLocked(ctx context.Context, req wire.TrustRequest) error {
 	if !s.Enabled() || !s.mgr.Exists(NodeID) {
 		return errors.New("this server has no instance")
 	}

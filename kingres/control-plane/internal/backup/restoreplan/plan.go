@@ -162,6 +162,16 @@ func ParseTime(s string) (time.Time, error) {
 	return t, nil
 }
 
+// NormalTime is the one form of a target time (issue 71): UTC, a space between the date and the time, microseconds at most (PostgreSQL keeps no more) and the zone
+// written as +00:00, the form that recovery_target_time reads whatever the request said (a Z, an offset, fractions). Two spellings of one instant give one plan digest.
+func NormalTime(s string) (string, error) {
+	t, err := ParseTime(s)
+	if err != nil {
+		return "", err
+	}
+	return t.UTC().Truncate(time.Microsecond).Format("2006-01-02 15:04:05.999999") + "+00:00", nil
+}
+
 // PointNode is one primary of a restore point.
 type PointNode struct {
 	NodeID     int    `json:"nodeId"`
@@ -353,6 +363,15 @@ func Build(ctx context.Context, in Inputs) (Plan, error) {
 	req := in.Request
 	if err := req.Validate(); err != nil {
 		return Plan{}, err
+	}
+	if req.Target.Type == TargetTime {
+		// once, before the digest and before anything reaches recovery_target_time
+		nt, err := NormalTime(req.Target.Time)
+		if err != nil {
+			return Plan{}, &Invalid{"target.time", err.Error()}
+		}
+		req.Target.Time = nt
+		in.Request = req
 	}
 	var plan Plan
 	plan.Kind, plan.Target, plan.Request = req.Kind, req.Target, req
@@ -553,6 +572,12 @@ func planGroup(ctx context.Context, in Inputs, g Group, point *Point) (GroupPlan
 		gp.Target = GroupTarget{Kind: "time", Value: req.Target.Time}
 		if err := proveToEnd(ctx, in.Store, g.Lineage, rec, segFor(rec), &gp); err != nil {
 			return gp, err
+		}
+		// A target later than the newest segment of the archive can never be reached: the recovery ends before it and the restore fails after its download (issue 72). The plan
+		// refuses it, as the start does. A target inside the last segment is not known to be reachable either (the commit that it needs may be in WAL that was not archived yet): the
+		// plan says so in a note.
+		if !gp.LastArchivedAt.IsZero() && t.After(gp.LastArchivedAt) {
+			return gp, &Refusal{CodeTargetNotAllowed, fmt.Sprintf("the target time %s is later than the newest archived WAL of group %d (segment %s, archived at %s): the archive does not reach it", req.Target.Time, g.GroupID, gp.LastArchivedSegment, gp.LastArchivedAt.Format(time.RFC3339))}
 		}
 	default: // latest
 		path, err := pathToNewest(ctx, in.Store, g.Lineage, g.Backups, segFor)
@@ -892,6 +917,13 @@ func serverPlans(in Inputs, groups []GroupPlan, plan *Plan) []ServerPlan {
 func fillText(in Inputs, plan *Plan, point *Point) {
 	req := in.Request
 	plan.Rewinds.LedgerChains = []string{}
+	if req.Target.Type == TargetTime {
+		for _, g := range plan.Groups {
+			if !g.LastArchivedAt.IsZero() {
+				plan.Notes = append(plan.Notes, fmt.Sprintf("group %d: the archive holds WAL up to segment %s, archived at %s; the restore ends at the target time only if a commit at or after it is in that WAL (on a quiet server the last commits may still be in WAL that was not archived yet: archive.timeoutSeconds sets how long that can last)", g.GroupID, g.LastArchivedSegment, g.LastArchivedAt.Format(time.RFC3339)))
+			}
+		}
+	}
 	switch req.Kind {
 	case KindCluster:
 		plan.Reissues.Sequences = true
