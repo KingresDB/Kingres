@@ -1,0 +1,15 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+# kingres-cdc: refuses removal while a runner process runs (a script cannot see the system database); stops the socket.
+set -e
+case "$1" in
+    remove | deconfigure)
+        if [ -d /run/systemd/system ] && systemctl list-units --no-legend 'kingres-cdc@*.service' 2>/dev/null | grep -q .; then
+            echo "kingres-cdc: a runner is running; stop the mirror that uses it first" >&2
+            exit 1
+        fi
+        [ -d /run/systemd/system ] && systemctl stop kingres-cdc.socket >/dev/null 2>&1 || true
+        ;;
+esac
+exit 0

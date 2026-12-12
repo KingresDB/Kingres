@@ -23,8 +23,9 @@ def recv(p):
 
 def main():
     a = argparse.ArgumentParser()
-    a.add_argument("--java", required=True)
-    a.add_argument("--cp", required=True)
+    a.add_argument("--java")
+    a.add_argument("--launcher", help="run this launcher script instead of java -cp (the package test)")
+    a.add_argument("--cp")
     a.add_argument("--start", required=True)
     a.add_argument("--token")
     a.add_argument("--secs", type=float, default=30)
@@ -42,7 +43,8 @@ def main():
         start["token"] = json.load(open(args.token))
     env = dict(os.environ)
     env["KINGRES_CDC_TEST_PLAINTEXT"] = "1"
-    p = subprocess.Popen([args.java] + args.jopt + ["-cp", args.cp, "org.kingres.cdc.runner.Runner"],
+    cmd = [args.launcher] if args.launcher else [args.java] + args.jopt + ["-cp", args.cp, "org.kingres.cdc.runner.Runner"]
+    p = subprocess.Popen(cmd,
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
     send(p, {"t": "hello", "cceVersion": 1})
     send(p, start)

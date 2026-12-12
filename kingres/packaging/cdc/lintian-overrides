@@ -1,0 +1,17 @@
+# Decisions of the kingres-cdc package.
+# An application tree under /opt, with its own Java runtime (decision P25-4), as the main package is one.
+kingres-cdc: dir-or-file-in-opt [opt/kingres-cdc/*]
+# The runtime is the vendor's unmodified build: its libraries, RUNPATHs and embedded notices are the vendor's.
+kingres-cdc: embedded-library
+kingres-cdc: custom-library-search-path [opt/kingres-cdc/jre/*]
+kingres-cdc: package-contains-vcs-control-file [opt/kingres-cdc/jre/*]
+kingres-cdc: statically-linked-binary [opt/kingres-cdc/jre/*]
+kingres-cdc: unstripped-binary-or-object [opt/kingres-cdc/jre/*]
+kingres-cdc: no-shared-library-for-binary [opt/kingres-cdc/jre/*]
+kingres-cdc: shared-library-lacks-prerequisites [opt/kingres-cdc/jre/*]
+kingres-cdc: library-not-linked-against-libc [opt/kingres-cdc/jre/*]
+kingres-cdc: executable-not-elf-or-script [opt/kingres-cdc/jre/*]
+kingres-cdc: script-not-executable [opt/kingres-cdc/jre/*]
+kingres-cdc: arch-independent-package-contains-binary-or-object [opt/kingres-cdc/*]
+kingres-cdc: package-installs-java-bytecode [opt/kingres-cdc/*]
+kingres-cdc: bad-whitespace-in-control-field
