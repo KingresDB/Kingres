@@ -79,6 +79,53 @@ class RunnerUnitTest {
         assertFalse(Convert.isUnavailable(null));
     }
 
+    private static final String CA = "-----BEGIN CERTIFICATE-----\\n"
+        + "MIIBizCCATGgAwIBAgIUJXnhK6lkSq69Ilyofvo9YNqfOJwwCgYIKoZIzj0EAwIw\\n"
+        + "GjEYMBYGA1UEAwwPa2luZ3Jlcy10ZXN0LWNhMCAXDTI2MTIxMjEyNTc1NloYDzIx\\n"
+        + "MjYxMTE4MTI1NzU2WjAaMRgwFgYDVQQDDA9raW5ncmVzLXRlc3QtY2EwWTATBgcq\\n"
+        + "hkjOPQIBBggqhkjOPQMBBwNCAAShAnLODiF3gd6lL5aSd1oIKhUpSr54mXuUJHMF\\n"
+        + "XNb4GRUCMl4q8w4Hzhh2lgbfLvg82tMESMU1zUPYV2fezoPwo1MwUTAdBgNVHQ4E\\n"
+        + "FgQUCcA+wu4/f8jKa0immobo/yPYmmQwHwYDVR0jBBgwFoAUCcA+wu4/f8jKa0im\\n"
+        + "mobo/yPYmmQwDwYDVR0TAQH/BAUwAwEB/zAKBggqhkjOPQQDAgNIADBFAiEAt/gt\\n"
+        + "u33WBwLj2Sy4cHdPKGcpA5VHR11QSe99fezOpR0CIBA6WCRwZZ9vgElXJr45HZ3u\\n"
+        + "9IA1ggeRWfBs80f8a/E+\\n-----END CERTIFICATE-----\\n";
+
+    @Test
+    void theRootCertificateBecomesATrustStoreFileOnlyForTheKindsThatHaveBeenProven(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        Properties p = Props.build("mysql", "m1", spec(BASE + ",\"sslRootCert\":\"" + CA + "\"}"), dir.toString());
+        java.nio.file.Path f = java.nio.file.Path.of(p.getProperty("database.ssl.truststore"));
+        assertTrue(java.nio.file.Files.exists(f));
+        assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(java.nio.file.Files.getPosixFilePermissions(f)));
+        java.security.KeyStore ks = java.security.KeyStore.getInstance("PKCS12");
+        try (java.io.InputStream in = java.nio.file.Files.newInputStream(f)) {
+            ks.load(in, p.getProperty("database.ssl.truststore.password").toCharArray());
+        }
+        assertEquals(1, ks.size());
+        assertFalse(p.toString().contains(p.getProperty("database.ssl.truststore.password")), "the trust store password is never printed");
+        assertThrows(Props.Rejected.class, () -> Props.build("mysql", "m1", spec(BASE + ",\"sslRootCert\":\"-----BEGIN PRIVATE KEY-----\\nAA\\n-----END PRIVATE KEY-----\"}"), dir.toString()));
+        assertThrows(Props.Rejected.class, () -> Props.build("mysql", "m1", spec(BASE + ",\"sslRootCert\":\"not a certificate\"}"), dir.toString()));
+        assertThrows(Props.Rejected.class, () -> Props.build("oracle", "o1", spec(ORA + ",\"acknowledge\":[\"connector_writes:oracle\"],\"sslRootCert\":\"" + CA + "\"}"), dir.toString()));
+    }
+
+    @Test
+    void driversMustMatchTheManifestAtStart(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
+        DriverCheck.verify(root); // no drivers directory: nothing to check
+        java.nio.file.Path d = java.nio.file.Files.createDirectories(root.resolve("drivers/mysql"));
+        java.nio.file.Path j = d.resolve("mysql-connector.jar");
+        java.nio.file.Files.write(j, new byte[] {'P', 'K', 3, 4, 1, 2, 3});
+        String sha = DriverCheck.sha256(j);
+        assertThrows(DriverCheck.Mismatch.class, () -> DriverCheck.verify(root), "a jar the manifest does not name");
+        java.nio.file.Path mf = root.resolve("drivers.manifest");
+        java.nio.file.Files.writeString(mf, "mysql\tmysql-connector.jar\t7\t" + sha + "\t1.0\t2026-12-12T00:00:00Z\n");
+        DriverCheck.verify(root);
+        java.nio.file.Files.write(j, new byte[] {'P', 'K', 3, 4, 1, 2, 4});
+        assertThrows(DriverCheck.Mismatch.class, () -> DriverCheck.verify(root), "same size, other bytes");
+        java.nio.file.Files.write(j, new byte[] {'P', 'K', 3, 4, 1, 2, 3});
+        DriverCheck.verify(root);
+        java.nio.file.Files.write(d.resolve("planted.jar"), new byte[] {1});
+        assertThrows(DriverCheck.Mismatch.class, () -> DriverCheck.verify(root), "a planted second jar");
+    }
+
     @Test
     void tableNamesAreChecked() {
         assertThrows(Props.Rejected.class, () -> Props.build("mysql", "m1",

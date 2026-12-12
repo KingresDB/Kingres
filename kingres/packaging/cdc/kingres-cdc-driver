@@ -15,6 +15,8 @@ MANIFEST="$ROOT/drivers.manifest"
 die() { echo "kingres-cdc-driver: $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || [ -n "${KINGRES_CDC_DRIVER_TEST:-}" ] || die "must be run by root"
 kinds="oracle db2 mysql"
+own="-o root -g root"
+[ "$(id -u)" = 0 ] || own=""  # only the test switch gets here without root: the file keeps the caller as owner
 valid_kind() { for k in $kinds; do [ "$k" = "$1" ] && return 0; done; return 1; }
 cmd=${1:-}; shift || true
 kind="" sha="" file=""
@@ -42,7 +44,7 @@ case "$cmd" in
             impl=$(printf '%s\n' "$mf" | tr -d '\r' | sed -n 's/^Implementation-Version: *//p' | head -1)
         fi
         install -d -m 0755 "$ROOT/drivers/$kind"
-        install -m 0644 -o root -g root "$file" "$ROOT/drivers/$kind/$name"
+        install -m 0644 $own "$file" "$ROOT/drivers/$kind/$name"
         tmp=$(mktemp "$MANIFEST.XXXXXX")
         { [ -f "$MANIFEST" ] && grep -v "^$kind	$name	" "$MANIFEST" || true; } >"$tmp"
         printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$kind" "$name" "$(stat -c %s "$file")" "$have" "$impl" "$(date -u +%FT%TZ)" >>"$tmp"

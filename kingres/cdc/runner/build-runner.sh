@@ -32,7 +32,8 @@ mkdir -p "${work}/m2" "${work}/src"
 work="$(cd "${work}" && pwd)"
 cp -r "${here}/pom.xml" "${here}/src" "${work}/src/"
 docker="${DOCKER:-docker}"
-image="${CDC_BUILD_IMAGE:-maven:3-eclipse-temurin-21}"
+# maven:3-eclipse-temurin-21 as pulled on 2026-12-12, pinned by digest so that the build tool is the same every time
+image="${CDC_BUILD_IMAGE:-maven@sha256:cb4a3b073836d89b4d9d5589abac7d3d4bf1fc68fb748a8aae5c5b31ae877f9c}"
 run() {
     "${docker}" run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp/h -v "${work}/src:/w" -v "${work}/m2:/tmp/h/.m2" -w /w "${image}" "$@"
 }

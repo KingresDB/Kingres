@@ -25,5 +25,5 @@ mkdir -p "$STATE/tmp"
 CP="$ROOT/lib/kingres-cdc-runner.jar:$ROOT/lib/lib/*:$ROOT/drivers/mysql/*:$ROOT/drivers/oracle/*:$ROOT/drivers/db2/*"
 # shellcheck disable=SC2086
 exec "$ROOT/jre/bin/java" -Xmx"${HEAP_MB}"m -XX:+ExitOnOutOfMemoryError -XX:-UsePerfData \
-    -Djava.io.tmpdir="$STATE/tmp" -Duser.timezone=UTC -Dfile.encoding=UTF-8 -Dkingres.cdc.state="$STATE" \
+    -Djava.io.tmpdir="$STATE/tmp" -Duser.timezone=UTC -Dfile.encoding=UTF-8 -Dkingres.cdc.state="$STATE" -Dkingres.cdc.root="$ROOT" \
     $EXTRA_JVM_OPTS -cp "$CP" org.kingres.cdc.runner.Runner

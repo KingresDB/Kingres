@@ -114,11 +114,26 @@ final class Props {
         if (!testPlain && !Set.of("verify-full", "verify-ca").contains(ssl)) {
             throw new Rejected("ssl mode");
         }
-        // TODO(step 3/6): the root certificate of the source (sslRootCert) becomes an in-memory trust store; until then a
-        // verifying mode is passed to the connector as is and a source without it cannot be reached.
+        // the root certificate of the source: a trust store made from the PEM text of the start frame (never a path)
+        TrustStore.Made trust = null;
+        if (spec.has("sslRootCert") && !testPlain) {
+            if (!Set.of("mysql", "mariadb", "sqlserver").contains(kind)) {
+                // not proven for Oracle (tcps and a wallet or trust store) or Db2 (sslConnection and a certificate location)
+                throw new Rejected("sslRootCert is not supported for " + kind + " in this version");
+            }
+            trust = TrustStore.make(spec.get("sslRootCert").asText(), java.nio.file.Path.of(stateDir), mirrorId);
+        }
         if ("sqlserver".equals(kind)) {
             p.put("driver.encrypt", testPlain ? "false" : "true");
             p.put("driver.trustServerCertificate", "false");
+            if (trust != null) {
+                p.put("driver.trustStore", trust.path.toString());
+                p.put("driver.trustStorePassword", trust.password);
+            }
+        }
+        if (trust != null && ("mysql".equals(kind) || "mariadb".equals(kind))) {
+            p.put("database.ssl.truststore", trust.path.toString());
+            p.put("database.ssl.truststore.password", trust.password);
         }
         if ("mysql".equals(kind)) {
             p.put("database.ssl.mode", testPlain ? "disabled" : ("verify-full".equals(ssl) ? "verify_identity" : "verify_ca"));
@@ -205,7 +220,7 @@ final class Props {
         @Override
         public synchronized String toString() {
             Map<Object, Object> m = new TreeMap<>(this);
-            m.replaceAll((k, v) -> String.valueOf(k).contains("password") ? "***" : v);
+            m.replaceAll((k, v) -> String.valueOf(k).toLowerCase(java.util.Locale.ROOT).contains("password") ? "***" : v);
             return m.toString();
         }
     }

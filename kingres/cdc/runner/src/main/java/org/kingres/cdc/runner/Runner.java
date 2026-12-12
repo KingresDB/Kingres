@@ -137,7 +137,14 @@ public final class Runner {
         wd.setDaemon(true);
         wd.start();
         try {
+            String root = System.getProperty("kingres.cdc.root");
+            if (root != null) { // the launcher always sets it; a test harness that puts the drivers on the class path itself does not
+                DriverCheck.verify(java.nio.file.Path.of(root));
+            }
             startEngine(start);
+        } catch (DriverCheck.Mismatch e) {
+            error("driver_digest_mismatch", e.getMessage());
+            return 2;
         } catch (IllegalArgumentException e) {
             error("property_rejected", redact(e.getMessage()));
             return 2;
