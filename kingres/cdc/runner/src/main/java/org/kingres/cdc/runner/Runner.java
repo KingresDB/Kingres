@@ -300,11 +300,30 @@ public final class Runner {
         }
         Open o = open;
         open = null;
-        processedGtids = GtidSets.add(kind, String.valueOf(r.sourceOffset().get("gtids")), o.id);
+        processedGtids = processedOf(kind, r.sourceOffset(), o.id);
         long commitMicros = v.getInt64("ts_ms") * 1000L;
         emitTxn(o.id, o.events, o.fragment, true, commitMicros, position(r, o.id, false));
         if (levelNonce != null) {
             checkLevel();
+        }
+    }
+
+    /** The ordering key of a record for the kinds that have no GTID: the commit LSN or SCN as the connector writes it. */
+    static String orderOf(String kind, Map<String, ?> off) {
+        Object v = "oracle".equals(kind) ? off.get("commit_scn") : off.get("commit_lsn");
+        return v == null ? null : String.valueOf(v);
+    }
+
+    /** What a level answer compares: the executed GTID set (MySQL kinds) or the position the reading has reached. */
+    static String processedOf(String kind, Map<String, ?> off, String txnId) {
+        switch (kind) {
+            case "mysql":
+            case "mariadb":
+                return GtidSets.add(kind, String.valueOf(off.get("gtids")), txnId);
+            case "oracle":
+                return String.valueOf(off.get("scn"));
+            default:
+                return String.valueOf(off.get("change_lsn") != null ? off.get("change_lsn") : off.get("commit_lsn"));
         }
     }
 
@@ -316,6 +335,10 @@ public final class Runner {
         }
         Map<String, ?> off = r.sourceOffset();
         p.set("token", Frames.JSON.valueToTree(off));
+        String ord = orderOf(kind, off);
+        if (ord != null) {
+            p.put("order", ord);
+        }
         if (off.get("file") != null) {
             p.put("file", String.valueOf(off.get("file")));
             p.put("pos", Long.parseLong(String.valueOf(off.get("pos"))));
@@ -444,7 +467,7 @@ public final class Runner {
         if (open != null || !snapEvents.isEmpty()) {
             return; // a position taken inside a transaction would be past something a crash loses (section 4)
         }
-        processedGtids = String.valueOf(r.sourceOffset().get("gtids"));
+        processedGtids = processedOf(kind, r.sourceOffset(), null);
         if (levelNonce != null) {
             checkLevel();
         }

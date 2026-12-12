@@ -85,6 +85,9 @@ final class Props {
         p.put("database.port", Integer.toString(num(spec, "port", 1, 65535)));
         p.put("database.user", str(spec, "user", true, "[^\\u0000\\n\\r]{1,128}"));
         p.put("database.password", str(spec, "password", true, "[^\\u0000]{0,1024}"));
+        if (spec.has("databaseNames")) {
+            p.put("database.names", str(spec, "databaseNames", true, "[A-Za-z0-9_$#@-]{1,128}"));
+        }
         if (spec.has("serverId")) {
             p.put("database.server.id", Long.toString(lng(spec, "serverId", 1, 4294967295L)));
         }
@@ -95,6 +98,10 @@ final class Props {
         }
         // TODO(step 3/6): the root certificate of the source (sslRootCert) becomes an in-memory trust store; until then a
         // verifying mode is passed to the connector as is and a source without it cannot be reached.
+        if ("sqlserver".equals(kind)) {
+            p.put("driver.encrypt", testPlain ? "false" : "true");
+            p.put("driver.trustServerCertificate", "false");
+        }
         if ("mysql".equals(kind)) {
             p.put("database.ssl.mode", testPlain ? "disabled" : ("verify-full".equals(ssl) ? "verify_identity" : "verify_ca"));
         } else if ("mariadb".equals(kind)) {

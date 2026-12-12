@@ -19,7 +19,16 @@ final class GtidSets {
         if (target == null || target.isBlank()) {
             return true;
         }
-        return "mariadb".equals(kind) ? coversMaria(processed, target) : coversMysql(processed, target);
+        switch (kind) {
+            case "mariadb":
+                return coversMaria(processed, target);
+            case "mysql":
+                return coversMysql(processed, target);
+            case "oracle":
+                return processed != null && !processed.isBlank() && Long.parseLong(processed.trim()) >= Long.parseLong(target.trim());
+            default: // sqlserver, db2: a log sequence number as fixed width hex groups, comparable as text
+                return processed != null && !processed.equals("null") && processed.toLowerCase(java.util.Locale.ROOT).compareTo(target.trim().toLowerCase(java.util.Locale.ROOT)) >= 0;
+        }
     }
 
     private static Map<String, List<long[]>> parse(String s) {
