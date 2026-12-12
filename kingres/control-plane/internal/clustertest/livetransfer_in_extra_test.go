@@ -151,6 +151,9 @@ func TestLiveTransferIncomingLeaderRestartInTheStream(t *testing.T) {
 	f.sx("UPDATE public.ia SET v = 'u2' WHERE id BETWEEN 50 AND 150")
 	f.leader.Start()
 	until(t, 3*time.Minute, "the restarted server to take a sign-in", func() bool { return f.leader.Login(clustertest.AdminUser, clustertest.AdminPass) })
+	// the sign-in of the requesting role is held in the memory of the server only: after a restart the cutover needs it again
+	until(t, time.Minute, "the requesting role to sign in again", func() bool { return f.leader.Login("inuser", "IN-Passw0rd-user-1") })
+	f.leader.Login(clustertest.AdminUser, clustertest.AdminPass)
 	f.sx("INSERT INTO public.ia SELECT g, g % 5, 'c' || g FROM generate_series(901, 1000) g")
 	f.wait(id, 5*time.Minute, "streaming")
 	f.leader.Expect(200, "POST", fmt.Sprintf("/live-transfers/%d/cutover", id), map[string]any{"confirm": "the writers of the source are stopped", "verification": "checksums"})

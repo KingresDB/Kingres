@@ -105,7 +105,7 @@ func (f *incomingFixture) wait(id int64, d time.Duration, want string) map[strin
 		}
 		time.Sleep(3 * time.Second)
 	}
-	f.t.Fatalf("the transfer is %v (%v), wanted %s\n%s\nsource log:\n%s", last["state"], last["stateDetail"], want, f.leader.LogTail(120), f.src.log())
+	f.t.Fatalf("the transfer is %v (%v), wanted %s\n%s\nsource log:\n%s", last["state"], last["stateDetail"], want, f.leader.LogTail(9000), f.src.log())
 	return nil
 }
 

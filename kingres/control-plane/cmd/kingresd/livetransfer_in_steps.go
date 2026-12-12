@@ -59,6 +59,7 @@ func (r liveInRecord) request() livetransfer.InStartRequest {
 		c := livetransfer.InTableChoice{Schema: t.Schema, Name: t.Name, Kind: t.Kind}
 		if t.Proposal != nil {
 			c.Distribution = t.Proposal.Distribution
+			c.Ledger = t.Proposal.Ledger // the ledger mode is part of the digest of the report
 		}
 		req.Tables = append(req.Tables, c)
 	}

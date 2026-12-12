@@ -15,7 +15,7 @@ import (
 func TestInRecordRequestKeepsTheEffectiveChoices(t *testing.T) {
 	r := liveInRecord{ID: 3, Database: "landed", ConnectionID: 9, Options: liveInOptions{Acknowledge: []string{"insert_only:public.nk"}, SourcePublication: "mypub",
 		Tables: []livetransfer.InTableReport{
-			{Schema: "public", Name: "a", Kind: "distributed", Proposal: &livetransfer.InTableChoice{Schema: "public", Name: "a", Kind: "distributed", Distribution: &livetransfer.InDistribution{Column: "id"}}},
+			{Schema: "public", Name: "a", Kind: "distributed", Proposal: &livetransfer.InTableChoice{Schema: "public", Name: "a", Kind: "distributed", Distribution: &livetransfer.InDistribution{Column: "id"}, Ledger: livetransfer.LedgerAppendOnly}},
 			{Schema: "public", Name: "gone", Kind: "local", State: "excluded"},
 			{Schema: "public", Name: "b", Kind: "local"},
 		}}}
@@ -25,6 +25,9 @@ func TestInRecordRequestKeepsTheEffectiveChoices(t *testing.T) {
 	}
 	if len(req.Tables) != 2 || req.Tables[0].Distribution == nil || req.Tables[0].Distribution.Column != "id" || req.Tables[1].Name != "b" {
 		t.Errorf("the excluded table must not be in the request: %+v", req.Tables)
+	}
+	if req.Tables[0].Ledger != livetransfer.LedgerAppendOnly {
+		t.Errorf("the ledger mode is lost: the recheck would give another digest than the start: %+v", req.Tables[0])
 	}
 }
 
