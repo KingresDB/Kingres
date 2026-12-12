@@ -38,6 +38,7 @@ type CutRecords interface {
 	SetTablesReleased(ctx context.Context, mirrorID int64) error
 	ListObjects(ctx context.Context, mirrorID int64, kind string) ([]cdcstore.Object, error)
 	LeaveObjects(ctx context.Context, mirrorID int64) error
+	RecordProgress(ctx context.Context, id int64, seq int64, position json.RawMessage) error
 	PutObject(ctx context.Context, id int64, side, kind, name, state string) error
 }
 
@@ -178,8 +179,7 @@ func (d *Driver) makePlan(ctx context.Context, m cdcstore.Mirror, src CutoverSou
 		Mirrored:     func(t string) bool { _, ok := cat.Shapes[t]; return ok },
 		IsPrimaryKey: func(t string, cols []string) bool { return samePK(cat.Shapes[t].Key, cols) },
 		RouterAccepts: func(fk cdccutover.SourceFK) bool {
-			// a reference table cannot refer to a distributed one (the router keeps a reference table complete on every server); the other pairs are tried when made
-			return !(p.ByName[fk.Table].Kind == "reference" && p.ByName[fk.RefTable].Kind != "reference")
+			return routerAcceptsFK(fk, p.ByName[fk.Table], p.ByName[fk.RefTable], cat.Shapes[fk.Table], cat.Shapes[fk.RefTable])
 		}}
 	for _, fk := range cat.FKs {
 		dec := cdccutover.ClassifyFK(fk, fkc)
@@ -307,13 +307,14 @@ func loadOptions(c cdcstore.Cutover) (cutOptions, error) {
 type progressRow struct {
 	Pos     cce.Position
 	Epoch   int64
+	Seq     int64
 	Updated time.Time
 }
 
 func readProgress(ctx context.Context, tc *pgx.Conn, id int64) (progressRow, error) {
 	var txt string
 	var r progressRow
-	if err := tc.QueryRow(ctx, `SELECT position::text, restore_epoch, updated_at FROM kingres_mirror.progress WHERE mirror_id = $1`, id).Scan(&txt, &r.Epoch, &r.Updated); err != nil {
+	if err := tc.QueryRow(ctx, `SELECT position::text, restore_epoch, commit_seq, updated_at FROM kingres_mirror.progress WHERE mirror_id = $1`, id).Scan(&txt, &r.Epoch, &r.Seq, &r.Updated); err != nil {
 		return r, fmt.Errorf("the progress row: %w", err)
 	}
 	p, err := cdcnative.DecodePosition(txt)
@@ -333,7 +334,7 @@ func durabilityOf(setting string) cdccutover.Durability {
 
 // facts reads what the readiness check needs, at the moment of the request.
 func (d *Driver) facts(ctx context.Context, m cdcstore.Mirror, recs []cdcstore.TableRecord, owner string) (cdccutover.Facts, error) {
-	f := cdccutover.Facts{State: cdccutover.State(m.State), EveryServerHasPackage: true, RecordPositionMatches: true}
+	f := cdccutover.Facts{State: cdccutover.State(m.State), EveryServerHasPackage: true}
 	for _, r := range recs {
 		st := cdccutover.TableState(r.State)
 		if st == cdccutover.TableReleased {
@@ -351,6 +352,7 @@ func (d *Driver) facts(ctx context.Context, m cdcstore.Mirror, recs []cdcstore.T
 		return f, err
 	}
 	f.RestoreEpochMatches = pr.Epoch == m.RestoreEpoch
+	f.RecordPositionMatches = pr.Seq >= m.RecordSeq
 	var sc string
 	if err := tc.QueryRow(ctx, `SHOW synchronous_commit`).Scan(&sc); err != nil {
 		return f, err
@@ -1057,4 +1059,28 @@ func (d *Driver) dropForeignKeys(ctx context.Context, m cdcstore.Mirror, tc *pgx
 		}
 	}
 	return nil
+}
+
+// RecordProgress is the keeper's write of the record position (design section 22): it reads the progress row of a native mirror that is running and records its commit_seq, so
+// that a target restored from an older backup (a row behind the record) is seen by the cutover's readiness check (progress_behind_record). It only moves forward.
+func (d *Driver) RecordProgress(ctx context.Context, m cdcstore.Mirror) error {
+	if d.Cut == nil || d.Target == nil {
+		return nil
+	}
+	switch m.State {
+	case "streaming", "degraded", "paused", "cutover":
+	default:
+		return nil
+	}
+	tc, err := d.Target(ctx, m.Database)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tc.Close(context.WithoutCancel(ctx)) }()
+	var seq int64
+	var pos string
+	if err := tc.QueryRow(ctx, `SELECT commit_seq, position::text FROM kingres_mirror.progress WHERE mirror_id = $1`, m.ID).Scan(&seq, &pos); err != nil {
+		return fmt.Errorf("the progress row: %w", err)
+	}
+	return d.Cut.RecordProgress(ctx, m.ID, seq, json.RawMessage(pos))
 }

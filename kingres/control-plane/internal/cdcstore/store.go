@@ -267,14 +267,16 @@ type Mirror struct {
 	Options        json.RawMessage `json:"options"`
 	Progress       json.RawMessage `json:"progress,omitempty"`
 	// Preflight is the report of the last preflight (nil before the first).
-	Preflight json.RawMessage `json:"preflight,omitempty"`
-	Term           int64           `json:"-"`
-	RestoreEpoch   int64           `json:"-"`
-	CreatedBy      string          `json:"createdBy"`
-	CreatedAt      time.Time       `json:"createdAt"`
-	UpdatedAt      time.Time       `json:"updatedAt"`
-	StartedAt      *time.Time      `json:"startedAt,omitempty"`
-	StoppedAt      *time.Time      `json:"stoppedAt,omitempty"`
+	Preflight    json.RawMessage `json:"preflight,omitempty"`
+	Term         int64           `json:"-"`
+	RestoreEpoch int64           `json:"-"`
+	// RecordSeq is the commit_seq of the progress row that the keeper last saw (kingres_cp.cdc_mirror.record_seq); the progress row of the target must never be behind it.
+	RecordSeq int64      `json:"-"`
+	CreatedBy string     `json:"createdBy"`
+	CreatedAt time.Time  `json:"createdAt"`
+	UpdatedAt time.Time  `json:"updatedAt"`
+	StartedAt *time.Time `json:"startedAt,omitempty"`
+	StoppedAt *time.Time `json:"stoppedAt,omitempty"`
 }
 
 // MirrorInput is the request of createCdcMirror (the tables are added by AddTables).
@@ -301,12 +303,12 @@ func orDefault(v, d string, allowed ...string) (string, error) {
 	return "", refuse(CodeBadInput, "the value "+v+" is not one of "+fmt.Sprint(allowed))
 }
 
-const mirrorCols = `mirror_id, name, source_id, database_name, state, coalesce(state_detail,''), name_case, on_truncate, on_blocked_table, snapshot_mode, options, progress, preflight, term, restore_epoch,
+const mirrorCols = `mirror_id, name, source_id, database_name, state, coalesce(state_detail,''), name_case, on_truncate, on_blocked_table, snapshot_mode, options, progress, preflight, term, restore_epoch, record_seq,
 	created_by, created_at, updated_at, started_at, stopped_at`
 
 func scanMirror(r pgx.Row) (Mirror, error) {
 	var m Mirror
-	err := r.Scan(&m.ID, &m.Name, &m.SourceID, &m.Database, &m.State, &m.StateDetail, &m.NameCase, &m.OnTruncate, &m.OnBlockedTable, &m.SnapshotMode, &m.Options, &m.Progress, &m.Preflight, &m.Term, &m.RestoreEpoch,
+	err := r.Scan(&m.ID, &m.Name, &m.SourceID, &m.Database, &m.State, &m.StateDetail, &m.NameCase, &m.OnTruncate, &m.OnBlockedTable, &m.SnapshotMode, &m.Options, &m.Progress, &m.Preflight, &m.Term, &m.RestoreEpoch, &m.RecordSeq,
 		&m.CreatedBy, &m.CreatedAt, &m.UpdatedAt, &m.StartedAt, &m.StoppedAt)
 	return m, err
 }

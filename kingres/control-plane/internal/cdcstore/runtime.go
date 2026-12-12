@@ -169,3 +169,12 @@ func (r Records) PutPreflight(ctx context.Context, id int64, report json.RawMess
 		return journal(ctx, tx, id, "preflight_done", "", json.RawMessage(report))
 	})
 }
+
+// RecordProgress writes the commit_seq of the progress row of the target and its position as the last that the keeper saw (design section 22: a target restored from an older
+// backup shows a progress row behind this record). The record only moves forward: a call with an older seq changes nothing.
+func (r Records) RecordProgress(ctx context.Context, id int64, seq int64, position json.RawMessage) error {
+	return r.Run(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE kingres_cp.cdc_mirror SET record_seq = $2, record_position = $3::jsonb WHERE mirror_id = $1 AND record_seq < $2`, id, seq, string(position))
+		return err
+	})
+}

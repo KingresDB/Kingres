@@ -174,6 +174,13 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 					log.Warn("the runners of the mirrors could not be reconciled", "error", err)
 				}
 			}
+			if ms, err := records.ListMirrors(ctx); err == nil {
+				for _, m := range ms { // the record position of design section 22: a failure is not a failure of the pass
+					if err := driver.RecordProgress(ctx, m); err != nil {
+						log.Debug("the progress of a mirror could not be recorded", "mirror", m.ID, "error", err)
+					}
+				}
+			}
 			if _, err := keeper.Pass(ctx); err != nil {
 				log.Warn("a pass of the keeper of the mirrors failed", "error", err)
 				return err
