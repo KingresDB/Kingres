@@ -397,6 +397,7 @@ func (s *Server) listLedgerStatus(c *call, w http.ResponseWriter, r *http.Reques
 		return s.storeProblem(r, err, "")
 	}
 	s.completeLedgerStatus(c, r, "listLedgerStatus", nil, items)
+	s.fillLedgerExtras(r.Context(), items)
 	for i := range items {
 		normalizeLedgerCoverage(&items[i])
 	}
@@ -416,6 +417,7 @@ func (s *Server) getLedgerStatus(c *call, w http.ResponseWriter, r *http.Request
 	}
 	one := []api.LedgerStatus{v}
 	s.completeLedgerStatus(c, r, "getLedgerStatus", map[string]string{"databaseName": db}, one)
+	s.fillLedgerExtras(r.Context(), one)
 	v = one[0]
 	normalizeLedgerCoverage(&v)
 	if v.Chains == nil {

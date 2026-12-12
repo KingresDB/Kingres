@@ -559,7 +559,7 @@ var specs = map[Code]struct {
 	UseCancelUpgrade:                  {422, "An upgrade is ended with cancelUpgrade", "use-cancel-upgrade"},
 	UpgradeUploadOrder:                {409, "The sums and the note come first", "upgrade-upload-order"},
 	AdoptionRefused:                   {409, "The database cannot be adopted", "adoption-refused"},
-	NoClusterRole: {403, "No cluster role", "no-cluster-role"},
+	NoClusterRole:                     {403, "No cluster role", "no-cluster-role"},
 
 	// live transfer (contract 0.52.0)
 	LiveTransferDisabled:      {403, "Live transfer is disabled", "live-transfer-disabled"},

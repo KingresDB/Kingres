@@ -56,6 +56,8 @@ Not released. The first patch release of the 0.4 line, made from the maintenance
 
 - Tokens and cookies (C21): the login description now says that a role holds at most 20 live sessions per server, so that a script that signs in at every run loses its older tokens before expiresAt; a token also ends at a restart of the server that issued it, as before (checked: a leader change does not touch sessions, they are in the memory of the issuing server).
 
+- The status of the ledger (GET /ledger/status and the status of a database) now carries `publication` and `anchoring`, which contract 0.11.0 defined but no server ever filled, so the console said that the server does not report them (C20b; the same missing-field pattern as the failover readiness fix); the publication state is off, ok or diverged and the anchoring state none, ok, behind or failed; a published log names its database in the new optional field `database`.
+
 ## [0.4.0] - 2026-12-12
 
 Released 2026-12-12, for PostgreSQL 18.7 and PostgreSQL 19.0, tagged `kingres-0.4.0-pg18` and `kingres-0.4.0-pg19`. It is a large release: backup and restore (phase 22), clone and snapshot of a database and of a table (phase 23), live transfer of a database to another PostgreSQL server (phase 24), atomic visibility of distributed transactions and the multi-node ledger with witnesses and a notary (phase 8), the shared credential store, adoption of a database that SQL made, the upgrade of a Kubernetes cluster by the operator, and separate Debian 12 and Debian 13 packages. It also fixes the issues 57, 58, 59, 61 and 66 and answers issue 67.

@@ -21022,7 +21022,7 @@ components:
           items: { type: integer, format: int32, minimum: 0 }
         publication:
           type: object
-          description: Added in 0.11.0, optional. Publication of this database's logs.
+          description: "Added in 0.11.0, optional. Publication of this database's logs. Filled by the server from 0.54.0 (before, no server sent it); absent when the answering server cannot read the publication."
           required: [enabled, lastCheckpointAt, state]
           properties:
             enabled: { type: boolean, description: Whether publication is enabled. }
@@ -21030,7 +21030,7 @@ components:
             state: { type: string, description: 'One of `off`, `ok`, `behind`, `diverged`. Clients must tolerate values they do not know.' }
         anchoring:
           type: object
-          description: Added in 0.11.0, optional. Anchoring of this database's aggregate.
+          description: "Added in 0.11.0, optional. Anchoring of this database's aggregate. Filled by the server from 0.54.0 (before, no server sent it), from the enabled anchor targets of the cluster; absent when the answering server cannot read them."
           required: [targets, newestAnchoredAt, state]
           properties:
             targets: { type: integer, minimum: 0, description: Enabled targets. }
@@ -22150,6 +22150,7 @@ components:
       required: [kind, origin, size, lastCheckpointAt, state]
       properties:
         kind: { type: string, enum: [chain, aggregate], description: A chain log (one per shard group and epoch) or an aggregate log (one per database). }
+        database: { type: string, description: "Added in 0.54.0, optional. The database of the log; absent for a log that belongs to none." }
         origin: { type: string, description: The origin of the log. }
         size: { type: integer, format: int64, minimum: 0, description: Size of the log. }
         lastCheckpointAt:

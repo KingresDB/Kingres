@@ -14767,7 +14767,7 @@ export interface components {
             complete?: boolean;
             /** @description Added in 0.7.0, optional. The shard groups whose chains are not in `chains`; empty when `complete`. */
             uncoveredShardGroupIds?: number[];
-            /** @description Added in 0.11.0, optional. Publication of this database's logs. */
+            /** @description Added in 0.11.0, optional. Publication of this database's logs. Filled by the server from 0.54.0 (before, no server sent it); absent when the answering server cannot read the publication. */
             publication?: {
                 /** @description Whether publication is enabled. */
                 enabled: boolean;
@@ -14779,7 +14779,7 @@ export interface components {
                 /** @description One of `off`, `ok`, `behind`, `diverged`. Clients must tolerate values they do not know. */
                 state: string;
             };
-            /** @description Added in 0.11.0, optional. Anchoring of this database's aggregate. */
+            /** @description Added in 0.11.0, optional. Anchoring of this database's aggregate. Filled by the server from 0.54.0 (before, no server sent it), from the enabled anchor targets of the cluster; absent when the answering server cannot read them. */
             anchoring?: {
                 /** @description Enabled targets. */
                 targets: number;
@@ -15699,6 +15699,8 @@ export interface components {
              * @enum {string}
              */
             kind: "chain" | "aggregate";
+            /** @description Added in 0.54.0, optional. The database of the log; absent for a log that belongs to none. */
+            database?: string;
             /** @description The origin of the log. */
             origin: string;
             /**

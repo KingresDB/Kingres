@@ -245,7 +245,7 @@ func (c *Collector) Publication(ctx context.Context) (api.LedgerPublication, err
 		return out, serviceDown(c, "logs", err)
 	}
 	for _, l := range logs {
-		pl := api.LedgerPublicationLog{Kind: l.Kind, Origin: l.Origin, Size: l.Size, State: l.State}
+		pl := api.LedgerPublicationLog{Kind: l.Kind, Database: l.Database, Origin: l.Origin, Size: l.Size, State: l.State}
 		if l.SignedAt != nil {
 			t := l.SignedAt.UTC()
 			pl.LastCheckpointAt = &t
