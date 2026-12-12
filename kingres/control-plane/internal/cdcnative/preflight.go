@@ -174,20 +174,7 @@ func PGPreflight(f intransfer.SourceFacts, req PreflightRequest) Report {
 		add(ItemRetentionCap, SevNote, "", "max_slot_wal_keep_size at the source is "+f.MaxSlotWALKeep+"; a slot that falls behind it is invalidated and the mirror is lost (position_lost).")
 	}
 	add(ItemNotTested, SevNote, "", "Only self-managed PostgreSQL servers are tested; a managed service may work (decision P25-9).")
-	sort.SliceStable(r.Items, func(i, j int) bool { return r.Items[i].ID+r.Items[i].Subject < r.Items[j].ID+r.Items[j].Subject })
-	h := sha256.New()
-	for _, it := range r.Items {
-		fmt.Fprintf(h, "%s\x00%s\x00%s\x00%t\n", it.ID, it.Severity, it.Subject, it.Given)
-	}
-	keys := make([]string, 0, len(r.Methods))
-	for k := range r.Methods {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		fmt.Fprintf(h, "%s=%s\n", k, r.Methods[k])
-	}
-	r.Digest = hex.EncodeToString(h.Sum(nil))
+	r.Finish()
 	return r
 }
 
@@ -205,3 +192,22 @@ func AckCode(id, subject string) string {
 
 // CanEmitMessageQuery reads, from the catalog and without trying the write, whether the source's role may call pg_logical_emit_message (trial X8).
 const CanEmitMessageQuery = `SELECT has_function_privilege('pg_catalog.pg_logical_emit_message(boolean, text, text, boolean)', 'EXECUTE')`
+
+// Finish sorts the items and sets the digest of the report: of the items (id, severity, subject, whether it is given) and the methods, so that a change of the source or of
+// the acknowledgements makes another digest.
+func (r *Report) Finish() {
+	sort.SliceStable(r.Items, func(i, j int) bool { return r.Items[i].ID+r.Items[i].Subject < r.Items[j].ID+r.Items[j].Subject })
+	h := sha256.New()
+	for _, it := range r.Items {
+		fmt.Fprintf(h, "%s\x00%s\x00%s\x00%t\n", it.ID, it.Severity, it.Subject, it.Given)
+	}
+	keys := make([]string, 0, len(r.Methods))
+	for k := range r.Methods {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		fmt.Fprintf(h, "%s=%s\n", k, r.Methods[k])
+	}
+	r.Digest = hex.EncodeToString(h.Sum(nil))
+}

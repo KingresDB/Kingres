@@ -95,6 +95,8 @@ type Driver struct {
 	Stream    func(mirrorID int64) *cdcrun.Activity
 	CutSource func(ctx context.Context, m cdcstore.Mirror, s cdcstore.Source) (CutoverSource, error)
 	Sources   Sources
+	// Observer is the observer session of the runner of the Debezium kinds (nil: those kinds answer runner_unavailable).
+	Observer Observer
 	// Audit records an event of the system (never a secret or a value); nil records none.
 	Audit func(ctx context.Context, action string, details map[string]any)
 }

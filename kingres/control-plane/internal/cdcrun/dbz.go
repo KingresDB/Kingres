@@ -1,0 +1,316 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package cdcrun
+
+import (
+	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cce"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcframe"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
+)
+
+// The reading side of the Debezium kinds (design section 8): the runner process is a JVM that the keeper starts by connecting to the socket of the package, and
+// cdcframe.Client is the cce.Source that talks to it. This file adapts that source to the run loop of this package (the snapshot, the positions that the connector gives a
+// snapshot, the answer to the level of a cutover).
+
+// SnapshotOrder is the order that stands for the snapshot of a kind that has orders. The connector gives a snapshot no position of its own: the rows are the state at the point
+// where the stream starts, and the first transaction of the stream is above it. The applier needs an order that rises with every group (a transaction that is not above the
+// committed order is a replay and is dropped), so the snapshot's transactions get an order below every real one of the kind: zero bytes of the kind's width but the last
+// eight, which count the transactions. A real order of the kinds has a non-zero byte in its first four (a binlog file number, a log sequence of a virtual log file, a commit
+// SCN above 2^32 on any database that has been used) so it is above every number this counter will reach.
+func SnapshotOrder(kind cce.Kind, n uint64) []byte {
+	w := 12
+	switch kind {
+	case cce.KindSQLServer:
+		w = 10
+	case cce.KindDB2:
+		w = 16
+	case cce.KindOracle:
+		w = 8
+	}
+	b := make([]byte, w)
+	binary.BigEndian.PutUint64(b[w-8:], n)
+	return b
+}
+
+// DebeziumConfig is what the opener needs from the process around it.
+type DebeziumConfig struct {
+	// Dial opens a connection to the runner (a unix socket); the process on the other end is the runner of one mirror.
+	Dial func(ctx context.Context) (io.ReadWriteCloser, error)
+	// Start builds the Start frame of a mirror: its kind, the properties of the closed list (the password in them is in memory only), the tables and the token to resume
+	// from (nil for the first start).
+	Start func(ctx context.Context, m cdcstore.Mirror, tables []string, token []byte) (cdcframe.StartFrame, error)
+	// SpoolDir is the directory of the disk spool of a mirror ("" turns the spool off); SpoolQuota the bound of the receiver in bytes (0: the default).
+	SpoolDir   func(mirrorID int64) string
+	SpoolQuota int64
+	Log        *slog.Logger
+}
+
+// Debezium opens the sources of the Debezium kinds and keeps the live session of each mirror, for the proof of the level.
+type Debezium struct {
+	Config DebeziumConfig
+
+	mu       sync.Mutex
+	sessions map[int64]*DbzSession
+}
+
+// Session is the live session of a mirror, or nil when none is open.
+func (d *Debezium) Session(mirrorID int64) *DbzSession {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.sessions[mirrorID]
+}
+
+// Open implements the Open of Runner.
+func (d *Debezium) Open(ctx context.Context, a OpenArgs) (*Opened, error) {
+	if len(a.Start.Token) == 0 && len(a.Copy) > 0 && a.Reset != nil {
+		// a start that never reached the stream (a first start, or a crash during the snapshot): the connector reads every table again, so the target begins empty
+		if err := a.Reset(ctx, a.Copy); err != nil {
+			return nil, fmt.Errorf("emptying the tables before the snapshot: %w", err)
+		}
+	}
+	sf, err := d.Config.Start(ctx, a.Mirror, a.Tables, a.Start.Token)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := d.Config.Dial(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("the runner of the change data capture package cannot be reached: %w", err)
+	}
+	s := &DbzSession{mirror: a.Mirror.ID, kind: sf.Kind, levels: map[string]chan levelAnswer{}, copying: map[string]bool{}}
+	for _, t := range a.Copy {
+		s.copying[t] = true
+	}
+	opts := cdcframe.Options{Start: &sf, Handler: s.handle}
+	if d.Config.SpoolDir != nil {
+		if dir := d.Config.SpoolDir(a.Mirror.ID); dir != "" {
+			_ = cdcframe.CleanSpool(dir)
+			opts.SpoolDir = dir
+		}
+	}
+	opts.SpoolQuota = d.Config.SpoolQuota
+	cli, err := cdcframe.Open(ctx, conn, opts)
+	if err != nil {
+		return nil, err
+	}
+	s.cli = cli
+	s.next = 1
+	s.start = a.Start
+	d.mu.Lock()
+	if d.sessions == nil {
+		d.sessions = map[int64]*DbzSession{}
+	}
+	d.sessions[a.Mirror.ID] = s
+	d.mu.Unlock()
+	return &Opened{
+		Source: s,
+		SetHooks: func(onComplete func(string, cce.Position), onChunk func(string, int)) {
+			s.onComplete, s.onChunk = onComplete, onChunk
+		},
+		Restart: func(table string) {
+			if d.Config.Log != nil {
+				d.Config.Log.Warn("a table of a mirror of this kind is read again only by a new start of the mirror", "mirror", a.Mirror.ID, "table", table)
+			}
+		},
+		Closer: func() error {
+			d.mu.Lock()
+			if d.sessions[a.Mirror.ID] == s {
+				delete(d.sessions, a.Mirror.ID)
+			}
+			d.mu.Unlock()
+			return s.cli.Close()
+		},
+	}, nil
+}
+
+type levelAnswer struct {
+	readPosition string
+	unprovable   bool
+	reason       string
+}
+
+// DbzSession is one open session with a runner. It is the cce.Source of the run loop: it passes the items of the client and corrects what the connector leaves out of the
+// position of a snapshot.
+type DbzSession struct {
+	cli    *cdcframe.Client
+	mirror int64
+	kind   cce.Kind
+	start  cce.Position
+
+	mu         sync.Mutex
+	levels     map[string]chan levelAnswer
+	copying    map[string]bool // tables whose snapshot is not complete yet
+	next       uint64          // the next snapshot order
+	lastSnap   cce.Position
+	snapOver   bool
+	onComplete func(table string, at cce.Position)
+	onChunk    func(table string, rows int)
+}
+
+var _ cce.Source = (*DbzSession)(nil)
+
+func (s *DbzSession) handle(f cdcframe.Frame) {
+	switch v := f.(type) {
+	case *cdcframe.LevelReached:
+		s.answer(v.Nonce, levelAnswer{readPosition: v.ReadPosition})
+	case *cdcframe.LevelUnprovable:
+		s.answer(v.Nonce, levelAnswer{unprovable: true, reason: v.Reason})
+	}
+}
+
+func (s *DbzSession) answer(nonce string, a levelAnswer) {
+	s.mu.Lock()
+	ch := s.levels[nonce]
+	s.mu.Unlock()
+	if ch != nil {
+		select {
+		case ch <- a:
+		default:
+		}
+	}
+}
+
+// Hello implements cce.Source.
+func (s *DbzSession) Hello() cce.Hello { return s.cli.Hello() }
+
+// Ack implements cce.Source.
+func (s *DbzSession) Ack(ctx context.Context, up uint64) error { return s.cli.Ack(ctx, up) }
+
+// Close implements cce.Source.
+func (s *DbzSession) Close() error { return s.cli.Close() }
+
+func isSnapshot(t *cce.Txn) bool {
+	if len(t.Events) == 0 {
+		return false
+	}
+	for _, e := range t.Events {
+		if e.Op != cce.OpRead || e.Snapshot == nil {
+			return false
+		}
+	}
+	return true
+}
+
+// Next implements cce.Source. A transaction of the snapshot gets the next order of SnapshotOrder and no token (a restart before the stream starts reads everything again, never
+// from the connector's own half-made snapshot offset); the table of the last row of a snapshot is reported complete at that transaction's position; the first transaction or
+// heartbeat of the stream reports the tables that sent no row (empty tables) complete at the position of the last snapshot transaction.
+func (s *DbzSession) Next(ctx context.Context) (cce.Item, error) {
+	for {
+		it, err := s.cli.Next(ctx)
+		if err != nil {
+			return it, err
+		}
+		switch v := it.(type) {
+		case *cce.Txn:
+			if isSnapshot(v) {
+				v.Position = cce.Position{Kind: s.kind, Order: SnapshotOrder(s.kind, s.next)}
+				s.mu.Lock()
+				s.next++
+				s.lastSnap = v.Position
+				var done []string
+				rows := map[string]int{}
+				for _, e := range v.Events {
+					rows[e.Snapshot.ID]++
+					if e.Snapshot.Last && s.copying[e.Snapshot.ID] {
+						delete(s.copying, e.Snapshot.ID)
+						done = append(done, e.Snapshot.ID)
+					}
+				}
+				s.mu.Unlock()
+				for t, n := range rows {
+					if s.onChunk != nil {
+						s.onChunk(t, n)
+					}
+				}
+				for _, t := range done {
+					if s.onComplete != nil {
+						s.onComplete(t, v.Position)
+					}
+				}
+				return v, nil
+			}
+			s.streamStarted()
+			return v, nil
+		case *cce.Heartbeat:
+			if len(v.Position.Order) == 0 && v.Position.GTID == "" {
+				continue // a position of the snapshot phase: it moves nothing
+			}
+			s.streamStarted()
+			return v, nil
+		}
+		return it, nil
+	}
+}
+
+// streamStarted ends the snapshot: a table that sent no row is complete (it was empty) at the position of the last transaction of the snapshot.
+func (s *DbzSession) streamStarted() {
+	s.mu.Lock()
+	if s.snapOver {
+		s.mu.Unlock()
+		return
+	}
+	s.snapOver = true
+	at := s.lastSnap
+	if len(at.Order) == 0 {
+		at = cce.Position{Kind: s.kind, Order: SnapshotOrder(s.kind, 0)}
+	}
+	var empty []string
+	for t := range s.copying {
+		empty = append(empty, t)
+	}
+	s.copying = map[string]bool{}
+	s.mu.Unlock()
+	for _, t := range empty {
+		if s.onComplete != nil {
+			s.onComplete(t, at)
+		}
+	}
+}
+
+// ErrLevelUnprovable is returned by Level for a kind that cannot prove it (Db2, decision P25-17).
+var ErrLevelUnprovable = errors.New("the runner of this kind cannot prove the level")
+
+// Level asks the runner whether its reading has passed target (a position of the kind in the text the runner knows) and waits for the answer and for the applier to have
+// acknowledged every transaction that the runner sent before it (the client holds nothing that is not acknowledged). It returns the position the runner says it has read.
+func (s *DbzSession) Level(ctx context.Context, nonce, target string, wait time.Duration) (string, error) {
+	ch := make(chan levelAnswer, 1)
+	s.mu.Lock()
+	s.levels[nonce] = ch
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.levels, nonce)
+		s.mu.Unlock()
+	}()
+	if err := s.cli.Send(cdcframe.NewLevel(nonce, target)); err != nil {
+		return "", err
+	}
+	tctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	var a levelAnswer
+	select {
+	case a = <-ch:
+	case <-tctx.Done():
+		return "", tctx.Err()
+	}
+	if a.unprovable {
+		return "", fmt.Errorf("%w: %s", ErrLevelUnprovable, a.reason)
+	}
+	for s.cli.Held() > 0 {
+		select {
+		case <-time.After(50 * time.Millisecond):
+		case <-tctx.Done():
+			return "", tctx.Err()
+		}
+	}
+	return a.readPosition, nil
+}

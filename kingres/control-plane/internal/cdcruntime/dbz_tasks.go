@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package cdcruntime
+
+import (
+	"context"
+	"encoding/hex"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cce"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcframe"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcmap"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcnative"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcrun"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
+)
+
+// The tasks of the mirrors of the Debezium kinds (MySQL, MariaDB, SQL Server, Oracle, Db2). The reading side is the runner process; what a task needs from the source it asks of
+// an observer session of that runner. The source gets no object from the product at the start (no slot, no publication), so the preparation makes only the target.
+
+// Observer is the observer session of the runner (design section 8): short, read-only, with the credentials in its start frame.
+type Observer interface {
+	Observe(ctx context.Context, m cdcstore.Mirror, src cdcstore.Source, tables, what []string) (*cdcframe.ObserveResult, error)
+}
+
+// Item codes of the report of a Debezium kind.
+const (
+	itemTableMissing   = "source_not_ready:table_missing"
+	itemGTIDRule       = "position_rule_not_built:gtid"
+	itemNoGTID         = "no_gtid"
+	itemTypeRefused    = "type_refused"
+	itemForwardNotDone = "type_refused:forward_not_built"
+	itemObserver       = "source_not_ready:observer"
+)
+
+func debeziumKind(k string) bool {
+	switch k {
+	case "mysql", "mariadb", "sqlserver", "oracle", "db2":
+		return true
+	}
+	return false
+}
+
+// dbzStructures reads the live structure of the selected tables, the head and the retention of the source.
+func (d *Driver) dbzObserve(ctx context.Context, m cdcstore.Mirror, s cdcstore.Source, recs []cdcstore.TableRecord) (*cdcframe.ObserveResult, error) {
+	if d.Observer == nil {
+		return nil, problem.New(problem.RunnerUnavailable, "The runner of the "+s.Kind+" kind is not wired into this server.")
+	}
+	var names []string
+	for _, t := range tableSources(recs) {
+		names = append(names, t[0]+"."+t[1])
+	}
+	res, err := d.Observer.Observe(ctx, m, s, names, []string{cdcframe.ObserveHead, cdcframe.ObserveRetention, cdcframe.ObserveStructure})
+	if err != nil {
+		return nil, fmt.Errorf("the observer of the source: %w", err)
+	}
+	return res, nil
+}
+
+// shapeOf makes the shape of the target table from a structure of the source through the type mapping; the refusals are returned as the codes of the report.
+func shapeOf(kind cdcmap.Kind, st *cce.Structure) (cdcnative.TableShape, []cdcmap.Mapping, []string) {
+	var sh cdcnative.TableShape
+	var maps []cdcmap.Mapping
+	var refusals []string
+	key := map[int]string{}
+	for _, c := range st.Columns {
+		mp := cdcmap.Map(kind, cdcmap.Column{Name: c.Name, SourceType: c.SourceType, Length: c.Length, Precision: c.Precision, Scale: c.Scale, Unsigned: c.Unsigned, Charset: c.Charset, Nullable: c.Nullable}, cdcmap.Options{})
+		maps = append(maps, mp)
+		if mp.Outcome == cdcmap.Refused {
+			refusals = append(refusals, c.Name+":"+mp.Refusal)
+		}
+		sh.Columns = append(sh.Columns, cdcnative.ShapeColumn{Name: c.Name, Type: mp.Target, NotNull: !c.Nullable, Identity: c.IdentityAlways})
+		if c.KeyOrdinal > 0 {
+			key[c.KeyOrdinal] = c.Name
+		}
+	}
+	for n := 1; ; n++ {
+		k, ok := key[n]
+		if !ok {
+			break
+		}
+		sh.Key = append(sh.Key, k)
+	}
+	return sh, maps, refusals
+}
+
+func mapKind(k string) cdcmap.Kind { return cdcmap.Kind(k) }
+
+// dbzReport makes the report of a mirror of a Debezium kind: the tables the observer sees, their keys, the types the mapping carries, the position rule.
+func (d *Driver) dbzReport(ctx context.Context, m cdcstore.Mirror, s cdcstore.Source, acks map[string]bool) (cdcnative.Report, error) {
+	recs, err := d.Run.ListTables(ctx, m.ID)
+	if err != nil {
+		return cdcnative.Report{}, err
+	}
+	res, err := d.dbzObserve(ctx, m, s, recs)
+	if err != nil {
+		return cdcnative.Report{}, err
+	}
+	var r cdcnative.Report
+	r.Methods = map[string]string{}
+	add := func(id, sev, subject, text string) {
+		it := cdcnative.Item{ID: id, Severity: sev, Subject: subject, Text: text}
+		if sev == cdcnative.SevAcknowledge {
+			it.Given = acks[cdcnative.AckCode(id, subject)]
+		}
+		r.Items = append(r.Items, it)
+	}
+	have := map[string]*cce.Structure{}
+	for _, st := range res.Structures {
+		have[st.Table.String()] = st
+	}
+	for _, t := range tableSources(recs) {
+		name := t[0] + "." + t[1]
+		st, ok := have[name]
+		if !ok {
+			add(itemTableMissing, cdcnative.SevBlocker, name, "The table "+name+" is not found at the source (or the user cannot see it).")
+			continue
+		}
+		r.Methods[name] = "initial"
+		sh, maps, refusals := shapeOf(mapKind(s.Kind), st)
+		for _, f := range refusals {
+			add(itemTypeRefused, cdcnative.SevBlocker, name+"."+f, "The column "+f+" cannot be carried to the target.")
+		}
+		for i, mp := range maps {
+			if mp.Forward != "" {
+				add(itemForwardNotDone, cdcnative.SevBlocker, name+"."+st.Columns[i].Name, "The conversion "+string(mp.Forward)+" of this column is not built into this server yet.")
+			}
+			for _, code := range mp.Acks {
+				add("type:"+name+"."+st.Columns[i].Name+":"+code, cdcnative.SevAcknowledge, "", mp.Note)
+			}
+		}
+		if len(sh.Key) == 0 {
+			add(cdcnative.ItemInsertOnly, cdcnative.SevAcknowledge, name, "The table has no primary key: only its inserts are carried; an update or a delete blocks it.")
+		}
+	}
+	if res.Head != nil {
+		switch s.Kind {
+		case "mysql", "mariadb":
+			if res.Head.Position.GTID != "" && len(res.Head.Position.Order) == 0 && strings.Contains(res.Head.Text, ":") {
+				add(itemGTIDRule, cdcnative.SevBlocker, "", "The source numbers its transactions with GTIDs; the rule that tells an applied transaction from a replayed one for a GTID set is not built into this server yet (a MySQL source with GTID mode off is carried; MariaDB always has GTIDs).")
+			} else if s.Kind == "mysql" {
+				add(itemNoGTID, cdcnative.SevAcknowledge, "", "The source has no GTID: the position is the binary log file and offset, and a failover of the source ends the mirror.")
+			}
+		}
+	}
+	if res.Retention != nil && res.Retention.RetentionSeconds >= 0 && res.Retention.RetentionSeconds < 3*24*3600 {
+		add("short_retention:"+fmt.Sprint(res.Retention.RetentionSeconds), cdcnative.SevAcknowledge, "", "The source keeps its log for only a short time; a mirror that falls behind it is lost.")
+	}
+	add(cdcnative.ItemNotTested, cdcnative.SevNote, "", "Only self-managed servers are tested (decision P25-9).")
+	r.Finish()
+	return r, nil
+}
+
+// dbzShapes reads the shapes of the selected tables, by source name, with the refusals as an error.
+func (d *Driver) dbzShapes(ctx context.Context, m cdcstore.Mirror, s cdcstore.Source, recs []cdcstore.TableRecord) (map[string]cdcnative.TableShape, error) {
+	res, err := d.dbzObserve(ctx, m, s, recs)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]cdcnative.TableShape{}
+	for _, st := range res.Structures {
+		sh, _, refusals := shapeOf(mapKind(s.Kind), st)
+		if len(refusals) > 0 {
+			return nil, problem.New(problem.Conflict, "The table "+st.Table.String()+" has columns that cannot be carried: "+strings.Join(refusals, ", "))
+		}
+		out[st.Table.String()] = sh
+	}
+	return out, nil
+}
+
+// dbzPrepareSource makes the progress row at the first position of the snapshot; nothing is made at the source.
+func (d *Driver) dbzPrepareSource(ctx context.Context, m cdcstore.Mirror, s cdcstore.Source) error {
+	if err := d.Run.PutObject(ctx, m.ID, "target", "progress_row", fmt.Sprint(m.ID), "planned"); err != nil {
+		return err
+	}
+	var stmts []string
+	stmts = append(stmts, cdcnative.ProgressDDL...)
+	start := cce.Position{Kind: cce.Kind(s.Kind), Order: cdcrun.SnapshotOrder(cce.Kind(s.Kind), 0)}
+	pj, _ := sqlx.QuoteLiteral(cdcnative.EncodePosition(start))
+	stmts = append(stmts, fmt.Sprintf(`INSERT INTO kingres_mirror.progress (mirror_id, term, commit_seq, position, "order", restore_epoch) VALUES (%d, %d, 0, %s::jsonb, '\x%s'::bytea, %d) ON CONFLICT (mirror_id) DO NOTHING`,
+		m.ID, m.Term, pj, hex.EncodeToString(start.Order), m.RestoreEpoch))
+	if err := d.Nodes.Router(ctx, m.Database, stmts); err != nil {
+		return fmt.Errorf("the progress row: %w", err)
+	}
+	return d.Run.PutObject(ctx, m.ID, "target", "progress_row", fmt.Sprint(m.ID), "created")
+}
+
+func sortedKeys(m map[string]cdcnative.TableShape) []string {
+	var k []string
+	for n := range m {
+		k = append(k, n)
+	}
+	sort.Strings(k)
+	return k
+}

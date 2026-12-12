@@ -44,8 +44,8 @@ type RunRecords interface {
 var StopWait = 90 * time.Second
 
 func (d *Driver) native() error {
-	if d.Run == nil || d.Sources == nil {
-		return problem.New(problem.RunnerUnavailable, "The native reader of mirrors is not wired into this server.")
+	if d.Run == nil || (d.Sources == nil && d.Observer == nil) {
+		return problem.New(problem.RunnerUnavailable, "The reader of mirrors is not wired into this server.")
 	}
 	return nil
 }
@@ -63,7 +63,7 @@ func (d *Driver) nativeMirror(ctx context.Context, in TaskInput) (cdcstore.Mirro
 	if err != nil {
 		return m, s, err
 	}
-	if s.Kind != "postgres" {
+	if s.Kind != "postgres" && !(debeziumKind(s.Kind) && d.Observer != nil) {
 		return m, s, problem.New(problem.RunnerUnavailable, "The runner of the "+s.Kind+" kind is not built into this server yet.")
 	}
 	return m, s, nil
@@ -132,11 +132,14 @@ func clipText(s string) string {
 // prepareSource makes the publication and the slot on the source and the progress row on the target at the slot's consistent point. A slot that exists without a progress row is
 // the leftover of a run that died between the two: the row is made at the slot's confirmed position, which is the consistent point while nothing has read the slot.
 func (d *Driver) prepareSource(ctx context.Context, in TaskInput) (err error) {
-	m, _, err := d.nativeMirror(ctx, in)
+	m, src, err := d.nativeMirror(ctx, in)
 	if err != nil {
 		return err
 	}
 	defer func() { err = d.failPrepare(ctx, m.ID, err) }()
+	if src.Kind != "postgres" {
+		return d.dbzPrepareSource(ctx, m, src)
+	}
 	recs, err := d.Run.ListTables(ctx, m.ID)
 	if err != nil {
 		return err
@@ -246,7 +249,7 @@ func createSlot(ctx context.Context, dl cdcnative.Dialer, id int64) (uint64, err
 // prepareTables makes the roles, then every target table owned by the owner role (an existing table is a name collision unless this mirror made it), distributed or reference
 // while it is empty.
 func (d *Driver) prepareTables(ctx context.Context, in TaskInput) (err error) {
-	m, _, err := d.nativeMirror(ctx, in)
+	m, src, err := d.nativeMirror(ctx, in)
 	if err != nil {
 		return err
 	}
@@ -258,15 +261,33 @@ func (d *Driver) prepareTables(ctx context.Context, in TaskInput) (err error) {
 	if err != nil {
 		return err
 	}
-	dl, err := d.Sources.Dialer(ctx, m)
-	if err != nil {
-		return err
+	var shapeOf func(r cdcstore.TableRecord) (cdcnative.TableShape, error)
+	if src.Kind != "postgres" {
+		shapes, err := d.dbzShapes(ctx, m, src, recs)
+		if err != nil {
+			return err
+		}
+		shapeOf = func(r cdcstore.TableRecord) (cdcnative.TableShape, error) {
+			sh, ok := shapes[r.SourceSchema+"."+r.SourceTable]
+			if !ok {
+				return sh, problem.New(problem.Conflict, "The table "+r.SourceSchema+"."+r.SourceTable+" is not found at the source.")
+			}
+			return sh, nil
+		}
+	} else {
+		dl, err := d.Sources.Dialer(ctx, m)
+		if err != nil {
+			return err
+		}
+		q, err := dl.Query(ctx)
+		if err != nil {
+			return fmt.Errorf("the source: %w", err)
+		}
+		defer q.Close(context.Background())
+		shapeOf = func(r cdcstore.TableRecord) (cdcnative.TableShape, error) {
+			return cdcnative.ReadShape(ctx, q, r.SourceSchema, r.SourceTable)
+		}
 	}
-	q, err := dl.Query(ctx)
-	if err != nil {
-		return fmt.Errorf("the source: %w", err)
-	}
-	defer q.Close(context.Background())
 	spec := cdckeeper.SpecOf(m, d.ServiceRole)
 	owner := cdcguard.OwnerRole(m.ID)
 	for _, r := range recs {
@@ -284,7 +305,7 @@ func (d *Driver) prepareTables(ctx context.Context, in TaskInput) (err error) {
 		if have != "" {
 			return problem.New(problem.NameCollision, "The target table "+tn+" exists already; the generator never adopts a table.")
 		}
-		sh, err := cdcnative.ReadShape(ctx, q, r.SourceSchema, r.SourceTable)
+		sh, err := shapeOf(r)
 		if err != nil {
 			return err
 		}
@@ -414,9 +435,12 @@ func wantedTables(in TaskInput) map[string]bool {
 // snapshotTables empties each table (as the applier role: the guard refuses everyone else), forgets its cursor in the progress row, and sets it snapshotting; the keeper's
 // runner reads the new copy list and starts the table again (decision P25-8, empty and reload).
 func (d *Driver) snapshotTables(ctx context.Context, in TaskInput) error {
-	m, _, err := d.nativeMirror(ctx, in)
+	m, src, err := d.nativeMirror(ctx, in)
 	if err != nil {
 		return err
+	}
+	if src.Kind != "postgres" {
+		return problem.New(problem.RunnerUnavailable, "A table of a mirror of the "+src.Kind+" kind cannot be copied again on its own in this version: the mirror is stopped and started again.")
 	}
 	recs, err := d.Run.ListTables(ctx, m.ID)
 	if err != nil {
@@ -466,12 +490,12 @@ func (d *Driver) stopBegin(ctx context.Context, in TaskInput) error {
 
 // stopSource drops the slot and the publication once the walsender is gone (the keeper stops the runner as soon as the state is stopping).
 func (d *Driver) stopSource(ctx context.Context, in TaskInput) error {
-	m, _, err := d.nativeMirror(ctx, in)
+	m, src, err := d.nativeMirror(ctx, in)
 	if err != nil {
 		return err
 	}
-	if m.State == "stopped" {
-		return nil
+	if m.State == "stopped" || src.Kind != "postgres" {
+		return nil // the product made nothing at a source of the other kinds; the runner ends with the state
 	}
 	return d.stopSourceIn(ctx, m)
 }

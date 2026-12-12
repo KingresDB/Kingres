@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/netip"
+	"os"
 	"strconv"
 	"time"
 
@@ -113,7 +114,9 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 		sources := &cdcsource.Service{Records: records, Local: o.Creds.Local, Guard: guard}
 		dialers := &cdcDialers{sources: sources, guard: guard}
 		driver.Sources = dialers
-		supervisor = newCdcSupervisor(records, dialers, func(ctx context.Context, db string) (*pgx.Conn, error) { return o.Service.ServiceConn(ctx, db) }, runMetrics,
+		driver.Observer = debeziumObserver{d: dialers}
+		dbz := newDebezium(dialers, records, driver.Settings, os.Getenv("KINGRES_CDC_SPOOL_DIR"), log)
+		supervisor = newCdcSupervisor(records, dialers, dbz, func(ctx context.Context, db string) (*pgx.Conn, error) { return o.Service.ServiceConn(ctx, db) }, runMetrics,
 			func(ctx context.Context) int64 {
 				s, _ := setting(ctx)
 				if v, ok := s["maxRetainedWalBytes"].(float64); ok && v > 0 {

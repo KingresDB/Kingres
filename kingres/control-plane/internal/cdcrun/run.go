@@ -22,6 +22,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcnative"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/intransfer"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 )
 
 // Store is the part of the records that a running mirror uses (cdcstore.Records).
@@ -43,8 +44,10 @@ type Store interface {
 type Runner struct {
 	Store    Store
 	MirrorID int64
-	// Dial opens the connections to the source.
+	// Dial opens the connections to the source (the native PostgreSQL reader).
 	Dial cdcnative.Dialer
+	// Open, when set, opens the source of a kind that the runner process reads (the Debezium kinds) instead of the native reader.
+	Open func(ctx context.Context, a OpenArgs) (*Opened, error)
 	// Target opens a session on the target database as the service role (the applier writes through it with SET ROLE to the applier role of the mirror).
 	Target func(ctx context.Context) (*pgx.Conn, error)
 	Log    *slog.Logger
@@ -149,7 +152,7 @@ type effects struct {
 	copying map[string]bool
 	r       *Runner
 	s       *state
-	mg      func() *cdcnative.Merger
+	restart func(table string)
 	sw      *Switcher
 }
 
@@ -192,8 +195,8 @@ func (e *effects) RestartSnapshot(ctx context.Context, table string) error {
 	e.s.set(table, "snapshotting", "")
 	e.copying[table] = true
 	e.sw.Forget(table)
-	if m := e.mg(); m != nil {
-		m.Restart(table)
+	if e.restart != nil {
+		e.restart(table)
 	}
 	return nil
 }
@@ -252,12 +255,20 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 		}
 	}
 	log := &cdcnative.CursorLog{}
-	sess, err := cdcnative.Open(ctx, r.Dial, cdcnative.SessionOptions{MirrorID: r.MirrorID, Tables: all, Copy: copy, Start: start, Resume: resume, ChunkRows: r.ChunkRows,
-		HeartbeatEvery: r.HeartbeatEvery, Log: log})
+	var op *Opened
+	if r.Open != nil {
+		op, err = r.Open(ctx, OpenArgs{Mirror: st.m, Start: start, Tables: all, Copy: copy, Reset: func(ctx context.Context, names []string) error { return r.emptyTables(ctx, tc, st, names) }})
+	} else {
+		var sess *cdcnative.Session
+		if sess, err = cdcnative.Open(ctx, r.Dial, cdcnative.SessionOptions{MirrorID: r.MirrorID, Tables: all, Copy: copy, Start: start, Resume: resume, ChunkRows: r.ChunkRows,
+			HeartbeatEvery: r.HeartbeatEvery, Log: log}); err == nil {
+			op = nativeOpened(sess)
+		}
+	}
 	if err != nil {
 		return r.classifyOpen(ctx, err)
 	}
-	defer sess.Close()
+	defer op.Close()
 	sw := &Switcher{Mark: func(ctx context.Context, name string, at cce.Position) error {
 		sc, tb := split(name)
 		if err := r.Store.MarkTableMirrored(ctx, r.MirrorID, sc, tb, []byte(cdcnative.EncodePosition(at))); err != nil {
@@ -266,16 +277,14 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 		st.set(name, "mirrored", "")
 		return nil
 	}}
-	mg := sess.Merger
-	mg.OnComplete = sw.SnapshotComplete
-	mg.OnChunk = func(table string, rows int, _ []string, _ bool) {
+	op.SetHooks(sw.SnapshotComplete, func(table string, rows int) {
 		if rows > 0 {
 			sc, tb := split(table)
 			_ = r.Store.AddRows(ctx, r.MirrorID, sc, tb, int64(rows), 0)
 		}
-	}
-	fx := &effects{copying: copying, r: r, s: st, mg: func() *cdcnative.Merger { return mg }, sw: sw}
-	gate := &Gate{In: mg, Settings: st.settings, Tables: st, Effects: fx}
+	})
+	fx := &effects{copying: copying, r: r, s: st, restart: op.Restart, sw: sw}
+	gate := &Gate{In: op.Source, Settings: st.settings, Tables: st, Effects: fx}
 	store := cdcnative.MirrorStore{MirrorID: r.MirrorID, RestoreEpoch: st.m.RestoreEpoch, Log: log}
 	ap := &applier.Applier{Planner: &applier.Planner{Tables: map[int]*applier.Table{}}, Store: store, Role: cdcguard.ApplyRole(r.MirrorID), Term: st.m.Term}
 	var lastRefresh time.Time
@@ -410,4 +419,31 @@ func (r *Runner) classifyOpen(ctx context.Context, err error) error {
 		return nil
 	}
 	return err
+}
+
+// emptyTables empties the target tables of the named source tables as the applier role (the guard refuses everyone else).
+func (r *Runner) emptyTables(ctx context.Context, tc *pgx.Conn, s *state, names []string) error {
+	role, err := sqlx.NewIdent(cdcguard.ApplyRole(r.MirrorID))
+	if err != nil {
+		return err
+	}
+	for _, n := range names {
+		s.mu.Lock()
+		e := s.tables[n]
+		s.mu.Unlock()
+		if e == nil {
+			continue
+		}
+		q, err := sqlx.QualifiedIdent(e.rec.TargetSchema, e.rec.TargetTable)
+		if err != nil {
+			return err
+		}
+		for _, stmt := range []string{"SET ROLE " + role.String(), "TRUNCATE " + q.String(), "RESET ROLE"} {
+			if _, err := tc.Exec(ctx, stmt); err != nil {
+				_, _ = tc.Exec(context.WithoutCancel(ctx), "RESET ROLE")
+				return fmt.Errorf("emptying %s: %w", n, err)
+			}
+		}
+	}
+	return nil
 }

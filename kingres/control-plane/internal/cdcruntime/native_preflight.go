@@ -47,6 +47,9 @@ func optionsAcks(m cdcstore.Mirror) map[string]bool {
 
 // report reads the facts of the source for the selected tables and makes the report with the given acknowledgements.
 func (d *Driver) report(ctx context.Context, m cdcstore.Mirror, acks map[string]bool) (cdcnative.Report, error) {
+	if src, err := d.Run.GetSource(ctx, m.SourceID); err == nil && src.Kind != "postgres" {
+		return d.dbzReport(ctx, m, src, acks)
+	}
 	recs, err := d.Run.ListTables(ctx, m.ID)
 	if err != nil {
 		return cdcnative.Report{}, err
@@ -186,7 +189,7 @@ func (d *Driver) CheckStart(ctx context.Context, mirrorID int64, req map[string]
 	if err != nil {
 		return err
 	}
-	if s.Kind != "postgres" {
+	if s.Kind != "postgres" && !(debeziumKind(s.Kind) && d.Observer != nil) {
 		return nil
 	}
 	chk := d.checkStart

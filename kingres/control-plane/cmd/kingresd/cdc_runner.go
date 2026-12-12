@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -68,13 +69,21 @@ func (d *cdcDialers) Dialer(_ context.Context, m cdcstore.Mirror) (cdcnative.Dia
 }
 
 // newCdcSupervisor makes the supervisor of the runners of the PostgreSQL mirrors.
-func newCdcSupervisor(records cdcstore.Records, d *cdcDialers, service func(ctx context.Context, db string) (*pgx.Conn, error), metrics *cdcrun.Metrics, maxRetained func(ctx context.Context) int64, log *slog.Logger) *cdcrun.Supervisor {
+func newCdcSupervisor(records cdcstore.Records, d *cdcDialers, dbz *cdcrun.Debezium, service func(ctx context.Context, db string) (*pgx.Conn, error), metrics *cdcrun.Metrics, maxRetained func(ctx context.Context) int64, log *slog.Logger) *cdcrun.Supervisor {
 	return &cdcrun.Supervisor{
 		Records: records, Log: log, Metrics: metrics, MaxRetainedBytes: maxRetained,
 		Runner: func(ctx context.Context, m cdcstore.Mirror) (*cdcrun.Runner, error) {
 			src, err := records.GetSource(ctx, m.SourceID)
-			if err != nil || src.Kind != "postgres" {
-				return nil, err // another kind: not run here
+			if err != nil {
+				return nil, err
+			}
+			if src.Kind != "postgres" {
+				if dbz == nil {
+					return nil, nil
+				}
+				db := m.Database
+				return &cdcrun.Runner{Store: records, MirrorID: m.ID, Log: log, Metrics: metrics, Open: dbz.Open,
+					Target: func(ctx context.Context) (*pgx.Conn, error) { return service(ctx, db) }}, nil
 			}
 			dial, err := d.Dialer(ctx, m)
 			if err != nil {
@@ -85,6 +94,9 @@ func newCdcSupervisor(records cdcstore.Records, d *cdcDialers, service func(ctx 
 				Target: func(ctx context.Context) (*pgx.Conn, error) { return service(ctx, db) }}, nil
 		},
 		ObserveSlot: func(ctx context.Context, m cdcstore.Mirror) (cdcnative.SlotState, error) {
+			if src, err := records.GetSource(ctx, m.SourceID); err != nil || src.Kind != "postgres" {
+				return cdcnative.SlotState{}, errors.New("no slot: the source is not PostgreSQL")
+			}
 			c, err := d.open(ctx, m.SourceID, false)
 			if err != nil {
 				return cdcnative.SlotState{}, err
