@@ -18,6 +18,9 @@ kinds="oracle db2 mysql"
 own="-o root -g root"
 [ "$(id -u)" = 0 ] || own=""  # only the test switch gets here without root: the file keeps the caller as owner
 valid_kind() { for k in $kinds; do [ "$k" = "$1" ] && return 0; done; return 1; }
+# The manifest without the line of one kind and name, compared as plain text: a dot or a plus in a file name is not a pattern
+# (grep -v with the name in a pattern could drop the line of another file). The values go in by the environment so that no backslash is read.
+drop_line() { K="$1" N="$2" awk -F'\t' '!($1 == ENVIRON["K"] && $2 == ENVIRON["N"])'; }
 cmd=${1:-}; shift || true
 kind="" sha="" file=""
 while [ "$#" -gt 0 ]; do
@@ -46,7 +49,7 @@ case "$cmd" in
         install -d -m 0755 "$ROOT/drivers/$kind"
         install -m 0644 $own "$file" "$ROOT/drivers/$kind/$name"
         tmp=$(mktemp "$MANIFEST.XXXXXX")
-        { [ -f "$MANIFEST" ] && grep -v "^$kind	$name	" "$MANIFEST" || true; } >"$tmp"
+        { [ -f "$MANIFEST" ] && drop_line "$kind" "$name" <"$MANIFEST" || true; } >"$tmp"
         printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$kind" "$name" "$(stat -c %s "$file")" "$have" "$impl" "$(date -u +%FT%TZ)" >>"$tmp"
         chmod 0644 "$tmp"; mv "$tmp" "$MANIFEST"
         echo "added $kind/$name sha256=$have"
@@ -58,7 +61,7 @@ case "$cmd" in
         rm -f -- "$ROOT/drivers/$kind/$name"
         if [ -f "$MANIFEST" ]; then
             tmp=$(mktemp "$MANIFEST.XXXXXX")
-            grep -v "^$kind	$name	" "$MANIFEST" >"$tmp" || true
+            drop_line "$kind" "$name" <"$MANIFEST" >"$tmp" || true
             chmod 0644 "$tmp"; mv "$tmp" "$MANIFEST"
         fi
         echo "removed $kind/$name"

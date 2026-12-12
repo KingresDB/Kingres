@@ -88,7 +88,8 @@ exit 0
 
 %postun
 if [ "$1" = 0 ]; then
-    rm -rf /var/lib/kingres-cdc /opt/kingres-cdc/drivers /opt/kingres-cdc/drivers.manifest
+    # the state is a cache; the drivers the administrator added and their manifest stay, as with the Debian package on remove (L7)
+    rm -rf /var/lib/kingres-cdc
 fi
 [ -d /run/systemd/system ] && systemctl daemon-reload >/dev/null 2>&1 || :
 exit 0

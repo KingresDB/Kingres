@@ -12,8 +12,10 @@ STATE=${STATE_DIRECTORY:-/var/lib/kingres-cdc/state}
 HEAP_MB=512
 EXTRA_JVM_OPTS=""
 # shellcheck disable=SC1090
-[ -r "$CONF" ] && . "$CONF"
+if [ -r "$CONF" ]; then . "$CONF"; else echo "kingres-cdc-runner: $CONF is not readable: the built-in defaults are used (heap ${HEAP_MB} MB)" >&2; fi
 case "$HEAP_MB" in *[!0-9]* | "") echo "kingres-cdc-runner: bad HEAP_MB" >&2; exit 2 ;; esac
+# the unit caps the whole service at 1536 MB (MemoryMax): the heap leaves at least 512 MB for the runtime itself, the driver and the thread stacks
+if [ "$HEAP_MB" -lt 128 ] || [ "$HEAP_MB" -gt 1024 ]; then echo "kingres-cdc-runner: HEAP_MB must be between 128 and 1024 (the unit allows 1536 MB in all)" >&2; exit 2; fi
 for o in $EXTRA_JVM_OPTS; do
     case "$o" in
         -agentlib* | -agentpath* | -javaagent* | -Xrunjdwp* | -Xdebug | -XX:+HeapDumpOnOutOfMemoryError | -Dcom.sun.management*) echo "kingres-cdc-runner: option $o is not allowed" >&2; exit 2 ;;

@@ -46,6 +46,12 @@ expect_fail "a directory is refused" "${drv}" add --kind mysql "${work}"
 expect_fail "an unknown option is refused" "${drv}" add --kind mysql --evil "${work}/good.jar"
 expect_fail "no command is refused" "${drv}"
 "${drv}" list | grep -q "good.jar" && ok "list shows the manifest" || fail "list"
+"${drv}" add --kind mysql "${work}/good.jar" >/dev/null 2>&1
+cp "${work}/good.jar" "${work}/g.od.jar"; cp "${work}/good.jar" "${work}/gXod.jar"
+"${drv}" add --kind mysql "${work}/g.od.jar" >/dev/null 2>&1; "${drv}" add --kind mysql "${work}/gXod.jar" >/dev/null 2>&1
+"${drv}" remove --kind mysql g.od.jar >/dev/null 2>&1 || fail "remove a name with a dot"
+grep -q "^mysql	gXod.jar	" "${KINGRES_CDC_ROOT}/drivers.manifest" && ! grep -qF "mysql	g.od.jar	" "${KINGRES_CDC_ROOT}/drivers.manifest" && ok "removing g.od.jar leaves the line of gXod.jar (a dot is not a pattern)" || fail "a dot in a name removed another line"
+"${drv}" remove --kind mysql gXod.jar >/dev/null 2>&1
 "${drv}" remove --kind mysql good.jar >/dev/null 2>&1 || fail "remove"
 [ ! -e "${KINGRES_CDC_ROOT}/drivers/mysql/good.jar" ] && ! grep -q "^mysql	good.jar" "${KINGRES_CDC_ROOT}/drivers.manifest" && ok "remove deletes the file and its line" || fail "remove left something"
 "${drv}" remove --kind mysql "../../etc/passwd" >/dev/null 2>&1
