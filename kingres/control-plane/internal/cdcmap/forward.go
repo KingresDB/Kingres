@@ -132,3 +132,13 @@ func mysqlTime(s string) (*string, error) {
 	}
 	return &c, nil
 }
+
+// TargetInput turns the canonical text of a value into the text that the target's own input function takes (E7): the same text for every family but bytes, whose
+// canonical hex needs the \x prefix of bytea's hex input form (without it the server reads the hex digits as characters). The result is passed as a typed text parameter,
+// never spliced into a statement.
+func TargetInput(f Family, canonical string) string {
+	if f == FamBytes {
+		return "\\x" + canonical
+	}
+	return canonical
+}

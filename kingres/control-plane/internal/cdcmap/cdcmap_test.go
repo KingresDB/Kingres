@@ -486,3 +486,9 @@ func FuzzCanonIdempotent(f *testing.F) {
 }
 
 const goldenRow1Null uint64 = 0xc6c98f5cb5fcc0e8
+
+func TestTargetInput(t *testing.T) {
+	if TargetInput(FamBytes, "00ff") != `\x00ff` || TargetInput(FamText, "x") != "x" || TargetInput(FamInt, "1") != "1" {
+		t.Fatal("TargetInput")
+	}
+}
