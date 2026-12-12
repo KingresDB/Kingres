@@ -68,6 +68,10 @@ func TestLiveTransferIncomingLedgerPauseAndNotValidKey(t *testing.T) {
 		_ = mc.Close(ctx)
 		t.Error("a member of the requesting role can log in to the private database")
 	}
+	// the member must go before the cutover: the cutover refuses a role that has a member that can log in and act as it
+	if _, err := f.c.Nodes[0].ServicePG("postgres").Exec(ctx, "DROP ROLE inmember"); err != nil {
+		t.Fatal(err)
+	}
 
 	// pause: the stream stops and the slot stays; changes made meanwhile are applied after the resume
 	f.leader.Expect(200, "POST", fmt.Sprintf("/live-transfers/%d/pause", id), nil)
@@ -103,7 +107,7 @@ func TestLiveTransferIncomingLedgerPauseAndNotValidKey(t *testing.T) {
 		time.Sleep(3 * time.Second)
 	}
 	if !strings.Contains(fmt.Sprint(d), "foreign_key_violation: ib_a_id_fkey") {
-		t.Fatalf("the cutover does not name the key: %v", d)
+		t.Fatalf("the cutover does not name the key: %v\nreport: %v\n%s", d, f.leader.Expect(200, "GET", fmt.Sprintf("/live-transfers/%d/report", id), nil), f.leader.LogTail(6000))
 	}
 	// the keys exist on the target now and the stream runs again: a parent deleted after its child must not break the key (review H4)
 	f.sx("DELETE FROM public.ib WHERE id = 2")
