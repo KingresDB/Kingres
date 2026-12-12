@@ -3,7 +3,10 @@
 
 package cli
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 // The commands of change data capture (phase 25, contract 0.55.0, tag Cdc): the settings, the sources, the mirrors, their tables, the journal, the cutover and the
 // finish. A password of a source is never an argument: it comes from --password-file (or KINGRES_CDC_PASSWORD on a create), the keys and certificates from files.
@@ -202,4 +205,57 @@ func init() {
 			Fixed:   map[string]any{"confirm": "finish the mirror: this cannot be undone"},
 			Confirm: "finish the mirror %s: this cannot be undone"},
 	)
+}
+
+// cdcInactive are the states in which a mirror holds no connection and no guard that needs stopping (design section 6; rule C1's list of inactive states).
+var cdcInactive = map[string]bool{"draft": true, "preflight": true, "ready": true, "stopped": true, "finished": true, "failed": true}
+
+// cdcStopAllCommand is the emergency path of rule C1: it stops every active mirror and keeps the tables, after one confirmation, with one stopCdcMirror for each. It stops at
+// no mirror's failure: each is tried, the failures are listed and the exit code says that something failed.
+func cdcStopAllCommand() *Command {
+	return &Command{
+		Name:  "cdc mirror stop-all",
+		Short: "stop every active mirror and keep the tables (the emergency stop)",
+		Ops:   []string{"listCdcMirrors", "stopCdcMirror"},
+		Long:  "One confirmation for all; each mirror is stopped with its own task and its tables are kept (the guard is removed and the tables go to the requesting role). Use --yes in a script.",
+		Run: func(c *Ctx, args []string) error {
+			if len(args) > 0 {
+				return usagef("cdc mirror stop-all takes no arguments")
+			}
+			resp, err := c.Call("listCdcMirrors", Request{})
+			if err != nil {
+				return c.problem(err)
+			}
+			v, err := decode(resp.Body)
+			if err != nil {
+				return exitf(ExitFailure, "the list of mirrors is not JSON")
+			}
+			var ids []string
+			items, _ := lookup(v, "items").([]any)
+			for _, it := range items {
+				if !cdcInactive[cell(lookup(it, "state"), "")] {
+					ids = append(ids, cell(lookup(it, "mirrorId"), ""))
+				}
+			}
+			if len(ids) == 0 {
+				fmt.Fprintln(c.Out(), "no active mirror")
+				return nil
+			}
+			if err := c.confirm(fmt.Sprintf("stop %d active mirror(s) and keep their tables", len(ids))); err != nil {
+				return err
+			}
+			var failed []string
+			for _, id := range ids {
+				if _, err := c.startAndWait("stopCdcMirror", Request{Path: map[string]string{"mirrorId": id}, Body: map[string]any{"tables": "keep", "confirm": "stop the mirror"}}); err != nil {
+					failed = append(failed, id+": "+err.Error())
+					continue
+				}
+				fmt.Fprintf(c.Out(), "mirror %s stopped\n", id)
+			}
+			if len(failed) > 0 {
+				return exitf(ExitFailure, "%d of %d mirrors could not be stopped: %s", len(failed), len(ids), strings.Join(failed, "; "))
+			}
+			return nil
+		},
+	}
 }

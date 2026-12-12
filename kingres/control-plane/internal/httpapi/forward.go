@@ -88,7 +88,6 @@ var leaderBoundReads = map[string]bool{
 	// change something and go to the leader as every mutating operation does; the two streaming ones are relayed.
 	// The connections to other servers, and the sealed logins of them, are the leader's (phase 24).
 	"listCdcSources": true, "getCdcSource": true, "listCdcMirrors": true, "getCdcMirror": true, "listCdcMirrorTables": true, "listCdcMirrorEvents": true, "listCdcServers": true, "getCdcCutover": true,
-	"listTransferConnections": true, "getTransferConnection": true, "listLiveTransfers": true, "getLiveTransfer": true,
 	"listTransferConnections": true, "getTransferConnection": true, "listLiveTransfers": true, "getLiveTransfer": true, "getIncomingTransferReport": true,
 	"getDataUpload": true, "listDataExports": true, "getDataExport": true, "downloadDataExport": true,
 	// Warm-up (phase 20): the settings, the policies and the runs are in the leader's system database, and the reports and the WAL state are read by the leader from the servers.

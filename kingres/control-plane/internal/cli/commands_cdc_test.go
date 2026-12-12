@@ -281,3 +281,31 @@ func TestCdcTaskAnswer(t *testing.T) {
 		t.Errorf("exit %d\n%s%s", code, out, errs)
 	}
 }
+
+func TestCdcMirrorStopAll(t *testing.T) {
+	stops := 0
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte) {
+		switch {
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/cdc/mirrors"):
+			writeJSONBody(w, 200, `{"items":[{"mirrorId":1,"state":"streaming"},{"mirrorId":2,"state":"stopped"},{"mirrorId":3,"state":"paused"},{"mirrorId":4,"state":"draft"}]}`)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/stop"):
+			stops++
+			if !strings.Contains(string(body), `"confirm":"stop the mirror"`) || !strings.Contains(string(body), `"tables":"keep"`) {
+				t.Errorf("stop body %s", body)
+			}
+			writeJSONBody(w, 202, `{"id":7,"kind":"cdc.stop","state":"pending"}`)
+		case strings.Contains(r.URL.Path, "/tasks/7"):
+			writeJSONBody(w, 200, `{"id":7,"kind":"cdc.stop","state":"done","percent":100,"steps":[]}`)
+		default:
+			writeJSONBody(w, 200, `{}`)
+		}
+	})
+	e := newEnv(t, f)
+	// without --yes and without a terminal nothing is stopped
+	if code, _, _ := e.run("cdc", "mirror", "stop-all"); code == ExitOK || stops != 0 {
+		t.Fatalf("an unconfirmed emergency stop: exit %d, stops %d", code, stops)
+	}
+	if code, out, errs := e.run("--yes", "cdc", "mirror", "stop-all"); code != ExitOK || stops != 2 || !strings.Contains(out, "mirror 1 stopped") || !strings.Contains(out, "mirror 3 stopped") {
+		t.Fatalf("exit %d stops %d\n%s%s", code, stops, out, errs)
+	}
+}

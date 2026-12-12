@@ -316,7 +316,6 @@ const STATUS: Record<ProblemCode, number> = {
   preflight_failed: 422,
   preflight_stale: 409,
   transfer_not_ready: 409,
-  cutover_not_level: 409,
   acknowledgement_missing: 422,
   target_unreachable: 409,
   insufficient_disk: 409,

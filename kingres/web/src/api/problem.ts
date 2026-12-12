@@ -1328,9 +1328,9 @@ const entries: Record<ProblemCode, Entry> = {
   },
   cutover_not_level: {
     tone: 'warning',
-    heading: 'The mirror is not level with the source',
+    heading: 'Not level with the source',
     message:
-      'The cutover needs the mirror to have every change of the source. Wait until it is level.',
+      'The cutover needs every change of the source to be applied. Make sure the writers of the source are stopped and ask again in a moment.',
     withDetail: true,
   },
   finish_committed: {
@@ -1538,13 +1538,6 @@ const entries: Record<ProblemCode, Entry> = {
     heading: 'The transfer is not ready for this',
     message:
       'The state of the transfer does not allow this operation now. Read its state and try again when it is streaming.',
-  },
-  cutover_not_level: {
-    tone: 'warning',
-    heading: 'The stream has not caught up yet',
-    message:
-      'The changes of the source are not all applied yet. Make sure the writers of the source are stopped and ask again in a moment.',
-    withDetail: true,
   },
   acknowledgement_missing: {
     tone: 'warning',
