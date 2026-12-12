@@ -218,3 +218,32 @@ func TestInTeardownDropsTheSlotFirstAndStopsWhenItCannot(t *testing.T) {
 		t.Errorf("%v %v", err, *log)
 	}
 }
+
+func TestPreflightInNeedsRightsToMakeThePublication(t *testing.T) {
+	in := goodIn()
+	in.NoCreate = true
+	in.Tables[0].NotOwned = true
+	rep := PreflightIn(in, nil)
+	var found bool
+	for _, it := range rep.Items {
+		if it.ID == ItemSourceRole && it.Subject == "publication" && it.Severity == Blocker && it.Statement != "" {
+			found = true
+		}
+	}
+	if !found || rep.CanStart {
+		t.Fatalf("%+v", rep)
+	}
+	// the administrator of the source made a publication: the rights are not needed
+	in.Publication = &SourcePublication{Name: "p", Insert: true, Update: true, Delete: true}
+	if rep := PreflightIn(in, nil); !rep.CanStart {
+		t.Fatalf("%+v", rep)
+	}
+	// a table that the role does not own but that is not selected does not matter
+	in.Publication = nil
+	in.NoCreate = false
+	in.Tables = append(in.Tables, SourceTable{Schema: "public", Name: "other", HasKey: true, Persistence: 'p', NotOwned: true})
+	in.Tables[0].NotOwned = false
+	if rep := PreflightIn(in, nil); !rep.CanStart {
+		t.Fatalf("%+v", rep)
+	}
+}
