@@ -86,7 +86,7 @@ func (d *Driver) cutMirror(ctx context.Context, in TaskInput) (cdcstore.Mirror, 
 	if err != nil {
 		return m, s, err
 	}
-	if s.Kind != "postgres" && d.CutSource == nil {
+	if s.Kind != "postgres" && d.CutSource == nil && !(debeziumKind(s.Kind) && d.Observer != nil && d.Dbz != nil) {
 		return m, s, problem.New(problem.RunnerUnavailable, "The cutover of the "+s.Kind+" kind is not built into this server yet.")
 	}
 	return m, s, nil
@@ -95,6 +95,9 @@ func (d *Driver) cutMirror(ctx context.Context, in TaskInput) (cdcstore.Mirror, 
 func (d *Driver) openCutSource(ctx context.Context, m cdcstore.Mirror, s cdcstore.Source) (CutoverSource, error) {
 	if d.CutSource != nil {
 		return d.CutSource(ctx, m, s)
+	}
+	if debeziumKind(s.Kind) {
+		return d.dbzCutSource(m, s)
 	}
 	if d.Sources == nil {
 		return nil, problem.New(problem.RunnerUnavailable, "The native reader of mirrors is not wired into this server.")
@@ -156,9 +159,14 @@ func (d *Driver) makePlan(ctx context.Context, m cdcstore.Mirror, src CutoverSou
 	p := &cutPlan{Cat: cat, Recs: recs, ByName: map[string]cdcstore.TableRecord{}}
 	p.Plan = cdccutover.Plan{MirrorID: m.ID, Kind: src.Kind(), QuietSeconds: int(set.Int("cutover.quietSeconds")), Margin: margin, Owner: owner,
 		WritersHowTo: cdccutover.WritersHowTo(src.Kind()), NotCarried: cat.NotCarried}
+	byQuiet := false
+	if q, ok := src.(QuietWindowSource); ok && q.ByQuietWindow() {
+		byQuiet = true
+		p.Plan.ByQuietWindow = true
+	}
 	for _, r := range recs {
 		p.ByName[srcName(r)] = r
-		pt := cdccutover.PlanTable{Name: srcName(r), Excluded: r.State == "excluded", Verify: cdcmap.LevelKeys, CannotSee: cdccutover.CannotSee(cdcmap.LevelKeys), EstimatedBytes: cat.Bytes[srcName(r)]}
+		pt := cdccutover.PlanTable{Name: srcName(r), Excluded: r.State == "excluded", Verify: cdccutover.RaiseVerification(cdcmap.LevelKeys, byQuiet), CannotSee: cdccutover.CannotSee(cdccutover.RaiseVerification(cdcmap.LevelKeys, byQuiet)), EstimatedBytes: cat.Bytes[srcName(r)]}
 		if r.State == "released" {
 			continue
 		}
@@ -477,7 +485,11 @@ func (d *Driver) proveLevel(ctx context.Context, m cdcstore.Mirror, src CutoverS
 		return out, problem.New(problem.RunnerUnavailable, "The stream of the mirror cannot be observed by this server.")
 	}
 	set := d.settings(ctx)
-	window := cdccutover.QuietWindow(src.Kind(), time.Duration(set.Int("cutover.quietSeconds"))*time.Second, 0, 0)
+	quiet := time.Duration(set.Int("cutover.quietSeconds")) * time.Second
+	window := cdccutover.QuietWindow(src.Kind(), quiet, CaptureInterval(src.Kind()), 0)
+	if q, ok := src.(QuietWindowSource); ok && q.ByQuietWindow() {
+		window = cdccutover.FallbackWindow(src.Kind(), quiet, CaptureInterval(src.Kind()), 0)
+	}
 	wait := time.Duration(set.Int("cutoverWaitMinutes")) * time.Minute
 	tc, err := d.Target(ctx, m.Database)
 	if err != nil {
@@ -610,11 +622,19 @@ func (d *Driver) cutoverVerify(ctx context.Context, in TaskInput) error {
 		}
 		sh := cat.Shapes[name]
 		lv := opts.levelOf(name)
+		if q, ok := src.(QuietWindowSource); ok {
+			lv = cdccutover.RaiseVerification(lv, q.ByQuietWindow())
+		}
 		sd, err := src.Digest(ctx, r, sh, lv)
 		if err != nil {
 			return d.failCut(ctx, m.ID, problem.New(problem.VerificationFailed, "The source side of "+name+" could not be read: "+clipText(err.Error())))
 		}
-		td, err := RunDigest(ctx, tc, pgx.RepeatableRead, r.TargetSchema, r.TargetTable, digestColumns(lv, sh), "")
+		var td cdcmap.TableDigest
+		if tdg, ok := src.(TargetDigester); ok {
+			td, err = tdg.TargetDigest(ctx, tc, r, sh, lv)
+		} else {
+			td, err = RunDigest(ctx, tc, pgx.RepeatableRead, r.TargetSchema, r.TargetTable, digestColumns(lv, sh), "")
+		}
 		if err != nil {
 			return d.failCut(ctx, m.ID, problem.New(problem.VerificationFailed, "The target side of "+name+" could not be read: "+clipText(err.Error())))
 		}

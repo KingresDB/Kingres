@@ -103,6 +103,21 @@ func (o debeziumObserver) Observe(ctx context.Context, m cdcstore.Mirror, _ cdcs
 	return cdcframe.RunObserver(octx, conn, cdcframe.Options{Observe: &f})
 }
 
+func (o debeziumObserver) ObserveVerify(ctx context.Context, m cdcstore.Mirror, _ cdcstore.Source, spec cdcframe.VerifySpec, onRows func(*cdcframe.Rows) error) (*cdcframe.ObserveResult, error) {
+	src, props, err := o.d.cdcSpec(ctx, m, []string{spec.Table}, "initial", 10, nil)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := dialCdcRunner(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("the runner of the change data capture package cannot be reached: %w", err)
+	}
+	f := cdcframe.NewObserveSession(1, cce.Kind(src.Kind), cdcMirrorRunnerID(m.ID), props, []string{cdcframe.ObserveVerify}, []string{spec.Table})
+	f.Verify = &spec
+	// a table is read for as long as it takes (the throttle is the runner's); the session ends with the context
+	return cdcframe.RunObserver(ctx, conn, cdcframe.Options{Observe: &f, OnRows: onRows})
+}
+
 // newDebezium makes the opener of the runs of the Debezium kinds.
 func newDebezium(d *cdcDialers, records cdcstore.Records, settings func(ctx context.Context) (cdcsettings.Settings, error), stateDir string, log *slog.Logger) *cdcrun.Debezium {
 	return &cdcrun.Debezium{Config: cdcrun.DebeziumConfig{

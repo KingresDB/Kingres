@@ -97,6 +97,8 @@ type Driver struct {
 	Sources   Sources
 	// Observer is the observer session of the runner of the Debezium kinds (nil: those kinds answer runner_unavailable).
 	Observer Observer
+	// Dbz is the opener of the runs of the Debezium kinds; the cutover asks it for the live session of a mirror (the proof of the level).
+	Dbz *cdcrun.Debezium
 	// Audit records an event of the system (never a secret or a value); nil records none.
 	Audit func(ctx context.Context, action string, details map[string]any)
 }

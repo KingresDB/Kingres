@@ -26,6 +26,8 @@ import (
 // Observer is the observer session of the runner (design section 8): short, read-only, with the credentials in its start frame.
 type Observer interface {
 	Observe(ctx context.Context, m cdcstore.Mirror, src cdcstore.Source, tables, what []string) (*cdcframe.ObserveResult, error)
+	// ObserveVerify reads one table for the verification of a cutover: onRows gets the Rows frames in order, the result holds the count.
+	ObserveVerify(ctx context.Context, m cdcstore.Mirror, src cdcstore.Source, spec cdcframe.VerifySpec, onRows func(*cdcframe.Rows) error) (*cdcframe.ObserveResult, error)
 }
 
 // Item codes of the report of a Debezium kind.

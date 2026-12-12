@@ -116,6 +116,7 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 		driver.Sources = dialers
 		driver.Observer = debeziumObserver{d: dialers}
 		dbz := newDebezium(dialers, records, driver.Settings, os.Getenv("KINGRES_CDC_SPOOL_DIR"), log)
+		driver.Dbz = dbz
 		supervisor = newCdcSupervisor(records, dialers, dbz, func(ctx context.Context, db string) (*pgx.Conn, error) { return o.Service.ServiceConn(ctx, db) }, runMetrics,
 			func(ctx context.Context) int64 {
 				s, _ := setting(ctx)
