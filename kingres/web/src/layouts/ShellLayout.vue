@@ -47,11 +47,43 @@ const signOutReason =
   'Signing out is not possible while the system database is stopped: the server cannot end the session now. Start the instance first.'
 const narrow = useMediaQuery('(max-width: 860px)')
 
+/**
+ * The order of the menu. `router.getRoutes()` sorts by how specific a path is, which put Extensions and Upgrade (settings/...) before the
+ * Dashboard (0.4.0); the menu says what it wants: the dashboard first, the things that hold data, the work, then the settings.
+ */
+const NAV_ORDER = [
+  'Dashboard',
+  'Servers',
+  'Databases',
+  'Shards',
+  'Replication',
+  'Rebalance',
+  'Security',
+  'Ledger',
+  'Backup',
+  'Query workbench',
+  'Tasks',
+  'Alerts',
+  'Logs',
+  'Settings',
+  'Configuration',
+  'Extensions',
+  'Upgrade',
+  'Warm-up',
+  'This server',
+  'Local logs',
+]
+const navRank = (title: string): number => {
+  const i = NAV_ORDER.indexOf(title)
+  return i === -1 ? NAV_ORDER.length : i
+}
+
 function itemsFor(scope: 'cluster' | 'server') {
   return router
     .getRoutes()
     .filter((r) => r.meta.nav === scope && r.meta.operation && session.can(r.meta.operation))
     .map((r) => ({ name: String(r.name), path: r.path, title: r.meta.title ?? String(r.name) }))
+    .sort((a, b) => navRank(a.title) - navRank(b.title))
 }
 const clusterItems = computed(() => itemsFor('cluster'))
 const serverItems = computed(() => itemsFor('server'))

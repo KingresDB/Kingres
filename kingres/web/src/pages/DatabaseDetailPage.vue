@@ -227,7 +227,9 @@ function storageBlocked(t: Table): string {
               <dt>Bucket count</dt>
               <dd>
                 <NullableValue :value="db.sharding.bucketCount" />
-                <span class="muted">(fixed)</span>
+                <span v-if="typeof db.sharding.bucketCount === 'number'" class="muted"
+                  >(fixed)</span
+                >
               </dd>
               <dt>Durability</dt>
               <dd>

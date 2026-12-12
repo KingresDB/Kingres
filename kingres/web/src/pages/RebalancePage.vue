@@ -349,7 +349,10 @@ const stoppedByText = computed(() =>
           <label for="rb-strategy">Strategy</label>
           <select id="rb-strategy" v-model="strategy" :disabled="running">
             <option value="">
-              The cluster setting ({{ settings.data.value?.rebalance.strategy ?? 'byBucketCount' }})
+              The cluster setting ({{
+                STRATEGY_LABEL[settings.data.value?.rebalance.strategy ?? 'byBucketCount'] ??
+                settings.data.value?.rebalance.strategy
+              }})
             </option>
             <option value="byBucketCount">By bucket count</option>
             <option value="byDiskSize">By disk size</option>

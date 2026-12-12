@@ -24,6 +24,15 @@ interface Limit {
   options?: string[]
 }
 
+/** The words for the values of the choices: the setting holds the name the server uses. */
+const OPTION_LABEL: Record<string, string> = {
+  auto: 'Automatic',
+  fileCopy: 'File copy',
+  walLog: 'WAL log',
+  clone: 'Clone (share blocks)',
+  copy: 'Copy',
+}
+
 const GROUPS: { id: Group; title: string; off: string; limits: Limit[] }[] = [
   {
     id: 'clone',
@@ -34,14 +43,14 @@ const GROUPS: { id: Group; title: string; off: string; limits: Limit[] }[] = [
         group: 'clone',
         key: 'strategy',
         label: 'Strategy',
-        hint: 'auto, fileCopy or walLog.',
+        hint: 'Automatic, file copy or WAL log.',
         options: ['auto', 'fileCopy', 'walLog'],
       },
       {
         group: 'clone',
         key: 'fileCopyMethod',
         label: 'File copy method',
-        hint: 'auto, clone or copy. Auto clones where the probe finds that blocks can be shared.',
+        hint: 'Automatic, clone or copy. Automatic clones where the probe finds that blocks can be shared.',
         options: ['auto', 'clone', 'copy'],
       },
       {
@@ -254,7 +263,7 @@ function submit(): void {
           :error="errorFor(g.id, l.key)"
         >
           <select v-if="l.options" v-bind="slot" v-model="form[path(g.id, l.key)]" class="input">
-            <option v-for="o in l.options" :key="o" :value="o">{{ o }}</option>
+            <option v-for="o in l.options" :key="o" :value="o">{{ OPTION_LABEL[o] ?? o }}</option>
           </select>
           <input
             v-else

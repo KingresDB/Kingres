@@ -479,6 +479,8 @@ export const TASK_KIND_LABEL: Record<TaskKind, string> = {
  */
 export function taskSubjectText(subject: { type: string; id: string }): string {
   if (subject.type === 'ledgerKey' && subject.id === 'signing') return 'Signing keys of the ledger'
+  // The type and the id are the same word for a task of the whole cluster ('cluster cluster'): say it once.
+  if (subject.id === subject.type) return subject.type
   return `${subject.type} ${subject.id}`
 }
 

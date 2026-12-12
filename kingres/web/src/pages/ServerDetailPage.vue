@@ -135,7 +135,7 @@ function saveGroup(): void {
         op="failoverServer"
         :variant="s?.status === 'dead' ? 'primary' : 'default'"
         @click="dialog = 'failover'"
-        >{{ s?.status === 'dead' ? 'Fail over' : 'Failover' }}</GateButton
+        >Fail over</GateButton
       >
       <GateButton op="removeServer" variant="danger" @click="dialog = 'remove'">Remove</GateButton>
     </template>
