@@ -156,6 +156,18 @@ func TestGuardThroughMovesAndForeignKeys(t *testing.T) {
 			t.Fatalf("X11 moveSchema: answered %d %v", st, b)
 		}
 		leader.WaitTaskDone(clustertest.TaskID(b), 6*time.Minute)
+		// the rows came over (the copy applies as the owner of the subscription, not as the owner of the guarded table) and the guard is still what stops a write
+		for i, s := range svc {
+			if n := count(t, s, `SELECT count(*) FROM ds.items`); n != 50 {
+				t.Errorf("after the move of ds server %d sees %d rows of ds.items, want 50", i, n)
+			}
+		}
+		if !noGuard {
+			run(t, a, `UPDATE ds.items SET v = 'after' WHERE id = 1`) // the applier still writes
+			if _, err := c.Nodes[0].ServicePG("gd").Exec(context.Background(), `UPDATE ds.items SET v = 'boss' WHERE id = 2`); err == nil {
+				t.Errorf("X11: the service role wrote to a guarded table of the moved schema")
+			}
+		}
 		after := opsAudit(t, svc, []cdcguard.Table{items})
 		t.Logf("X11 moveSchema: audit findings after the move of ds to group %d: %v", target, after)
 		if len(after) > 0 {

@@ -10,6 +10,8 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ### Fixed
 
+- **`kingres_shard` 0.13: the move of a distributed schema keeps a guarded table (phase 25).** The task of `kingres.move_schema` of a schema that held a table with the read-only guard of a mirror never ended (it stayed in `catching_up`): PostgreSQL applies the copy of a subscription with the privileges of the owner of the table, and the owner of a guarded table has none by design, and the emptying of the old copy (`TRUNCATE`) met the guard trigger. `kingres.internal_create_move_subscription` now makes the subscription of a move with `run_as_owner = true` (the move applies as its own superuser) and `kingres.internal_schema_shells` empties the shells with `session_replication_role = replica` inside the move; no other role gets any right. Update script `kingres_shard--0.12--0.13.sql` (a node updates 0.12 to 0.13); the install script `kingres_shard--0.13.sql` is generated; the scripts of 0.12 and before are unchanged.
+
 - **`packaging/release/registry-digests.sh` reads the digest with `--format '{{json .Manifest.Digest}}'`**: with docker buildx 0.30 the plain template `{{.Manifest.Digest}}` prints the whole default view, so the script refused every digest ("is not sha256:<64 hex characters>"). Found at the release of 0.4.0, whose digest list was made with this fix applied to a copy of the script (the tag is unchanged).
 
 ### Documentation

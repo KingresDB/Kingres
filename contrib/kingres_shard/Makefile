@@ -64,7 +64,8 @@ DATA = kingres_shard--0.1.sql kingres_shard--0.2.sql kingres_shard--0.3.sql \
 	kingres_shard--0.8--0.9.sql kingres_shard--0.9.sql \
 	kingres_shard--0.9--0.10.sql kingres_shard--0.10.sql \
 	kingres_shard--0.10--0.11.sql kingres_shard--0.11.sql \
-	kingres_shard--0.11--0.12.sql kingres_shard--0.12.sql
+	kingres_shard--0.11--0.12.sql kingres_shard--0.12.sql \
+	kingres_shard--0.12--0.13.sql kingres_shard--0.13.sql
 
 REGRESS = version av_interface catalog ext_registry bucket_for bucket_lookup bucket_layout distribute distribute_rows sequence_options online_refusals routing_single security \
 	utility_guard routing_decisions reference ddl_single rebalance_plan plan_strategies bulk_plans pushdown_shippable pushdown_plans repartition_plans merge_plans schema_catalog table_lock upgrade pg_facts
