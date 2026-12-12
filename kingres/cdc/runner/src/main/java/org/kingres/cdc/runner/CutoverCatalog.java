@@ -264,9 +264,14 @@ final class CutoverCatalog {
         }
         List<String> identity = new ArrayList<>();
         for (String[] r : rows(c, "SELECT i.column_name, sq.sequence_name, TO_CHAR(sq.last_number), sq.increment_by, sq.cycle_flag, tc.data_type FROM all_tab_identity_cols i "
-            + "JOIN all_sequences sq ON sq.sequence_owner = i.owner AND sq.sequence_name = i.sequence_name "
+            + "LEFT JOIN all_sequences sq ON sq.sequence_owner = i.owner AND sq.sequence_name = i.sequence_name "
             + "JOIN all_tab_columns tc ON tc.owner = i.owner AND tc.table_name = i.table_name AND tc.column_name = i.column_name WHERE i.owner = ? AND i.table_name = ?", s, n)) {
             identity.add(r[0]);
+            if (r[2] == null) { // the sequence behind the identity column is not visible: ALL_SEQUENCES lists only the sequences the user may use
+                nc.add(t + ": identity " + r[0] + " not read (the connector user needs SELECT ANY SEQUENCE)");
+                detail.put("sequences:" + t, "the identity sequence is not visible to the connector user: grant SELECT ANY SEQUENCE");
+                continue;
+            }
             // LAST_NUMBER is the first number after the cached range: at or above anything handed out
             seq(seqs, s + "." + r[1], t, r[0], "identity", null, r[2], num(r[3], 1), "Y".equals(r[4]), r[5]);
         }
@@ -280,10 +285,10 @@ final class CutoverCatalog {
             }
             List<String[]> q = rows(c, "SELECT TO_CHAR(last_number), increment_by, cycle_flag FROM all_sequences WHERE sequence_owner = ? AND sequence_name = ?", m.group(1).toUpperCase(java.util.Locale.ROOT), m.group(2).toUpperCase(java.util.Locale.ROOT));
             if (q.isEmpty()) {
-                nc.add(t + ": default " + r[0] + " uses a sequence that was not read");
+                nc.add(t + ": default " + r[0] + " uses a sequence that was not read (the connector user needs SELECT ANY SEQUENCE)");
                 continue;
             }
-            seq(seqs, m.group(1) + "." + m.group(2), t, r[0], "sequence", null, q.get(0)[0], num(q.get(0)[1], 1), "Y".equals(q.get(0)[2]), r[2]);
+            seq(seqs, m.group(1).toUpperCase(java.util.Locale.ROOT) + "." + m.group(2).toUpperCase(java.util.Locale.ROOT), t, r[0], "sequence", null, q.get(0)[0], num(q.get(0)[1], 1), "Y".equals(q.get(0)[2]), r[2]);
         }
         long size = 0;
         try {
@@ -312,7 +317,14 @@ final class CutoverCatalog {
                 nc.add(t + ": constraint " + r[0]);
             }
         }
-        for (String[] r : rows(c, "SELECT trigger_name FROM all_triggers WHERE table_owner = ? AND table_name = ? ORDER BY trigger_name", s, n)) {
+        List<String[]> trg;
+        try { // ALL_TRIGGERS shows a user only the triggers of tables it has object privileges on (SELECT ANY TABLE is not enough): DBA_TRIGGERS needs SELECT_CATALOG_ROLE
+            trg = rows(c, "SELECT trigger_name FROM dba_triggers WHERE table_owner = ? AND table_name = ? ORDER BY trigger_name", s, n);
+        } catch (SQLException e) {
+            trg = rows(c, "SELECT trigger_name FROM all_triggers WHERE table_owner = ? AND table_name = ? ORDER BY trigger_name", s, n);
+            detail.put("triggers", "listed from ALL_TRIGGERS: a trigger is missing from the list unless the connector user has SELECT_CATALOG_ROLE");
+        }
+        for (String[] r : trg) {
             nc.add(t + ": trigger " + r[0]);
         }
     }
