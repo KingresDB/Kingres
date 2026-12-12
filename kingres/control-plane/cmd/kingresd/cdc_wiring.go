@@ -87,6 +87,7 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 	if o.CdcCapability == nil {
 		o.CdcCapability = o.CdcCapabilityFromPackages
 	}
+	cdcCapabilityHook(o)
 	setting := func(ctx context.Context) (map[string]any, error) {
 		cs, err := pg.ClusterSettings(ctx)
 		return cs.Cdc, err
@@ -151,7 +152,9 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 	}
 	err := sched.Add(scheduler.Job{Name: "cdc.keeper", Every: cdcKeeperEvery, Jitter: 0.1,
 		Run: func(ctx context.Context, _ scheduler.Term) error {
-			if supervisor != nil {
+			if on, _ := func() (bool, error) { s, err := setting(ctx); on, _ := s["enabled"].(bool); return on, err }(); supervisor != nil && !on {
+				supervisor.StopAll() // rule C1: off means no goroutine of the feature
+			} else if supervisor != nil {
 				// the runners belong to the term: ctx ends with it
 				if err := supervisor.Reconcile(ctx); err != nil {
 					log.Warn("the runners of the mirrors could not be reconciled", "error", err)

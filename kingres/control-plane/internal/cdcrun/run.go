@@ -325,6 +325,7 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 		return nil
 	}
 	if tbl, code, ok := Anomaly(err); ok {
+		_ = r.Store.AppendEvent(ctx, r.MirrorID, "anomaly", tbl, map[string]string{"code": code, "error": clip(err.Error())})
 		return r.onAnomaly(ctx, st, tbl, code)
 	}
 	var ee *cdcnative.ErrRestoreEpoch

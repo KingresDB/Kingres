@@ -162,14 +162,34 @@ func (k *Keeper) audit(ctx context.Context, m cdcstore.Mirror, tables []GuardTab
 	}
 	exp := cdcguard.Expected{MirrorID: m.ID, ServiceRole: k.ServiceRole, TableOIDs: oids(m)}
 	var out []cdcguard.Finding
+	held := map[string]bool{} // a table of the kind local that some server holds
 	for _, srv := range servers {
 		obs, err := k.Nodes.Observe(ctx, m.Database, srv, m.ID, plain(tables))
 		if err != nil {
 			return nil, false
 		}
+		for _, ot := range obs.Tables {
+			if ot.Exists {
+				held[ot.Table.Schema+"."+ot.Table.Name] = true
+			}
+		}
 		out = append(out, cdcguard.Audit(exp, obs)...)
 	}
-	return out, true
+	// a local table lives on one server only: the others do not have it, which is no finding while one server does
+	local := map[string]bool{}
+	for _, gt := range tables {
+		if gt.Kind == cdcguard.KindLocal {
+			local[gt.Table.Schema+"."+gt.Table.Name] = true
+		}
+	}
+	kept := out[:0]
+	for _, f := range out {
+		if f.Code == cdcguard.FTableMissing && local[f.Table] && held[f.Table] {
+			continue
+		}
+		kept = append(kept, f)
+	}
+	return kept, true
 }
 
 // oids: the OID of a table is recorded in the progress summary when the guard is made; none known means the audit does not compare it.

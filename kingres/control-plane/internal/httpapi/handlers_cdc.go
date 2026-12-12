@@ -916,7 +916,15 @@ func (s *Server) excludeCdcTable(c *call, w http.ResponseWriter, r *http.Request
 
 func (s *Server) applyCdcTruncate(c *call, w http.ResponseWriter, r *http.Request) error {
 	return s.cdcTableOp(c, w, r, func(rec cdcstore.Records, id int64, sc, t string) error {
-		return rec.ApproveTruncate(r.Context(), id, sc, t)
+		if err := rec.ApproveTruncate(r.Context(), id, sc, t); err != nil {
+			return err
+		}
+		// "apply it now" (design E4): a mirror that paused because of this table resumes, and the transaction is applied once with its truncate
+		if m, err := rec.GetMirror(r.Context(), id); err == nil && m.State == "paused" && strings.HasPrefix(m.StateDetail, sc+"."+t+" ") {
+			_, err = rec.Transition(r.Context(), id, cdcmirror.ReqResume, "")
+			return err
+		}
+		return nil
 	})
 }
 

@@ -115,14 +115,25 @@ func Repair(ctx context.Context, n Nodes, m cdcstore.Mirror, serviceRole string,
 			router = append(router, s)
 		}
 	}
+	servers, err := n.Servers(ctx, m.Database)
+	if err != nil {
+		return fmt.Errorf("the servers of the database: %w", err)
+	}
+	// The roles, the schema and the function are objects of each server's instance: the router does not carry a role to the other servers, and an ALTER ... OWNER of a table
+	// that it does carry fails there when the role is missing. They are made on every server first (trial of the end-to-end run), then the router steps run.
+	setup, err := cdcguard.SetupSteps(SpecOf(m, serviceRole))
+	if err != nil {
+		return err
+	}
+	for _, srv := range servers {
+		if err := n.Exec(ctx, m.Database, srv, sqls(setup)); err != nil {
+			return fmt.Errorf("the guard setup on %s: %w", srv, err)
+		}
+	}
 	if len(router) > 0 {
 		if err := n.Router(ctx, m.Database, sqls(router)); err != nil {
 			return fmt.Errorf("the guard through the router: %w", err)
 		}
-	}
-	servers, err := n.Servers(ctx, m.Database)
-	if err != nil {
-		return fmt.Errorf("the servers of the database: %w", err)
 	}
 	for _, srv := range servers {
 		if err := n.Exec(ctx, m.Database, srv, sqls(node)); err != nil {

@@ -235,8 +235,12 @@ func DropRoleSteps(s Spec) ([]Step, error) {
 	}
 	svc := sqlx.MustIdent(s.ServiceRole)
 	apply, own := sqlx.MustIdent(ApplyRole(s.MirrorID)), sqlx.MustIdent(OwnerRole(s.MirrorID))
+	applyLit, _ := sqlx.QuoteLiteral(ApplyRole(s.MirrorID))
 	return []Step{
 		mk("membership", ApplyRole(s.MirrorID)+" from "+s.ServiceRole, "REVOKE "+apply.String()+" FROM "+svc.String()),
+		// the applier role owns nothing, but it holds privileges (the guard schema and function, the tables of a mirror that was stopped with its tables kept): DROP OWNED BY removes
+		// them, and only them, so the role can go. The owner role is not given this: it may still own tables.
+		mk("role_privileges", ApplyRole(s.MirrorID), "DO $kg$ BEGIN IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = "+applyLit+") THEN DROP OWNED BY "+apply.String()+"; END IF; END $kg$"),
 		mk("role", ApplyRole(s.MirrorID), "DROP ROLE IF EXISTS "+apply.String()),
 		mk("role", OwnerRole(s.MirrorID), "DROP ROLE IF EXISTS "+own.String()),
 	}, nil

@@ -497,7 +497,26 @@ func (r *rowRun) flush(out *[]Stmt, batch int) error {
 		return nil
 	}
 	switch r.kind {
-	case cce.OpInsert, cce.OpRead:
+	case cce.OpRead:
+		// a row of a snapshot is an upsert (design E3): the delete of its key may find nothing (the stream may have written the row already, or not yet)
+		var keys [][]string
+		for _, row := range r.rows {
+			keys = append(keys, keyParts(r.table.Structure, row))
+		}
+		for len(keys) > 0 {
+			c := min(batch, len(keys))
+			s, err := deleteStmts(r.table, keys[:c])
+			if err != nil {
+				return err
+			}
+			for i := range s {
+				s[i].Rows = -1
+			}
+			*out = append(*out, s...)
+			keys = keys[c:]
+		}
+		fallthrough
+	case cce.OpInsert:
 		rows := r.rows
 		for len(rows) > 0 {
 			c := min(batch, len(rows))
@@ -519,6 +538,11 @@ func (r *rowRun) flush(out *[]Stmt, batch int) error {
 			if err != nil {
 				return err
 			}
+			if r.table.Lenient { // a delete of a row that is not copied yet (design E3)
+				for i := range s {
+					s[i].Rows = -1
+				}
+			}
 			*out = append(*out, s...)
 			keys = keys[c:]
 		}
@@ -531,9 +555,6 @@ func (r *rowRun) flush(out *[]Stmt, batch int) error {
 func (r *rowRun) add(ev cce.Event, out *[]Stmt, batch int) error {
 	s := r.table.Structure
 	kind := ev.Op
-	if kind == cce.OpRead {
-		kind = cce.OpInsert
-	}
 	switch ev.Op {
 	case cce.OpUpdate:
 		if err := r.flush(out, batch); err != nil {
@@ -565,9 +586,29 @@ func (r *rowRun) add(ev cce.Event, out *[]Stmt, batch int) error {
 				return nil
 			}
 		}
+		if r.table.Lenient && !hasUnavailable(ev.After) {
+			// the table is being snapshotted (design E3): the row may not be copied yet, so the update is an upsert (a delete of the key that may find nothing, then the insert)
+			st, err := deleteStmts(r.table, [][]string{keyParts(s, ev.After)})
+			if err != nil {
+				return err
+			}
+			for i := range st {
+				st[i].Rows = -1
+			}
+			*out = append(*out, st...)
+			in, err := insertStmt(r.table, []cce.Row{ev.After})
+			if err != nil {
+				return err
+			}
+			*out = append(*out, in)
+			return nil
+		}
 		st, err := updateStmt(r.table, ev.After)
 		if err != nil {
 			return err
+		}
+		if r.table.Lenient {
+			st.Rows = -1
 		}
 		*out = append(*out, st)
 		return nil

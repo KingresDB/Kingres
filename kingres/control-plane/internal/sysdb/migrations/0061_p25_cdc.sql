@@ -140,3 +140,9 @@ CREATE TABLE kingres_cp.cdc_secret_pending (
     secret_id  text PRIMARY KEY,
     created_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- The credential store's index of secrets (0050, released) lists the kinds it may hold: the kind of a mirror source joins it. The constraint is replaced by one with the same name
+-- and the old list plus 'cdc-source'; the rows that exist satisfy it.
+ALTER TABLE kingres_cp.secret_ref DROP CONSTRAINT secret_ref_kind_check;
+ALTER TABLE kingres_cp.secret_ref ADD CONSTRAINT secret_ref_kind_check
+    CHECK (kind IN ('ldap.bind', 'backup.s3', 'backup.repokey', 'transfer.connection', 'transfer.role', 'cdc-source'));
