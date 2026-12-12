@@ -21,7 +21,8 @@
 #   --majors LIST      the PostgreSQL majors whose images exist (default "18 19")
 #   --dry-run          read and check the digests, print the list, write nothing
 #
-# The command that reads a digest is KINGRES_REGISTRY_DIGEST_CMD (default: docker buildx imagetools inspect --format '{{.Manifest.Digest}}'); it is called with the image reference
+# The command that reads a digest is KINGRES_REGISTRY_DIGEST_CMD (default: docker buildx imagetools inspect --format '{{json .Manifest.Digest}}', quotes removed:
+# buildx 0.30 prints its whole default view for the plain template '{{.Manifest.Digest}}'); it is called with the image reference
 # and prints "sha256:<64 hex>". The test replaces it.
 #
 # The first line of the list is a marker (kingres-image-digests-v1, the hash of the text "kingres image digests, format 1") that says what the list is, so that it is not taken for the checksums of
@@ -66,7 +67,8 @@ read_digest() {
     if [ -n "${KINGRES_REGISTRY_DIGEST_CMD:-}" ]; then
         d="$("${KINGRES_REGISTRY_DIGEST_CMD}" "${ref}")" || die "the registry did not answer for ${ref}"
     else
-        d="$(docker buildx imagetools inspect "${ref}" --format '{{.Manifest.Digest}}')" || die "the registry did not answer for ${ref}"
+        d="$(docker buildx imagetools inspect "${ref}" --format '{{json .Manifest.Digest}}')" || die "the registry did not answer for ${ref}"
+        d="${d//\"/}"
     fi
     [[ "${d}" =~ ^sha256:[0-9a-f]{64}$ ]] || die "the digest of ${ref} is not sha256:<64 hex characters>: '${d:0:80}'"
     printf '%s' "${d}"
