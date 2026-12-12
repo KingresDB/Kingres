@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: KingresDB Management API
-  version: 0.54.0
+  version: 0.55.0
   summary: REST API of the KingresDB management panel, CLI and manager.
   description: |
     The single REST API served by `kingresd` on every KingresDB server. The web panel
@@ -102,7 +102,7 @@ tags:
   - name: LiveTransfer
     description: "Added in 0.52.0. The live transfer of a database, in and out (phase 24). Every operation needs `kingres_ops` or `kingres_admin`, the cluster setting `liveTransfer.enabled` (403 `live_transfer_disabled`) and a request over TLS. This revision has the connections to other servers. The logins of the connections and the password of the replication role of a push are secrets of the shared credential store (see `listSecrets`): sealed on every server that can lead, bound to the address they may be sent to, never returned, never in the system database. `liveTransfer.enabled` cannot be switched on (422 `credential_seal_unavailable`) while a server that can lead does not answer or cannot open the key of its store; while it is off every operation of the tag answers 403 `live_transfer_disabled`."
   - name: Cdc
-    description: "Added in 0.54.0 (phase 25, not released). Change data capture: a permanent read-only mirror of another database (PostgreSQL, MySQL, MariaDB, SQL Server, Oracle or Db2) in a database of this cluster, and the cutover that turns the mirror into ordinary tables. Every operation needs `kingres_ops` or `kingres_admin`, the cluster setting `cdc.enabled` (403 `cdc_disabled`) and a request over TLS. The secret of a source is a secret of the shared credential store (kind `cdc-source`): sealed on every server that can lead, bound to the address it may be sent to, never returned, never in the system database."
+    description: "Added in 0.55.0 (phase 25, not released). Change data capture: a permanent read-only mirror of another database (PostgreSQL, MySQL, MariaDB, SQL Server, Oracle or Db2) in a database of this cluster, and the cutover that turns the mirror into ordinary tables. Every operation needs `kingres_ops` or `kingres_admin`, the cluster setting `cdc.enabled` (403 `cdc_disabled`) and a request over TLS. The secret of a source is a secret of the shared credential store (kind `cdc-source`): sealed on every server that can lead, bound to the address it may be sent to, never returned, never in the system database."
   - name: Extensions
     description: Third-party PostgreSQL extensions and the preload list (0.35.0, phase 15). The reviewed registry, the switches of a database, its feature set, and the tasks that install, update and remove an extension on every server or change the cluster-wide `shared_preload_libraries`.
   - name: Backup
@@ -2813,6 +2813,68 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /live-transfers/incoming/preview:
+    post:
+      operationId: previewIncomingTransfer
+      summary: Preview an incoming transfer from another PostgreSQL
+      description: |
+        Added in 0.54.0 (the number is taken at the merge; the incoming direction of the live transfer, phase 24). Connects to the source (a connection of purpose
+        `source`, read only, through the egress rule), reads its facts and answers the report of the preflight with the proposal of the distribution assistant for every
+        table: its kind, its size, whether it has a key. Nothing is recorded and nothing is made on any server. The `digest` of the report is what `startIncomingTransfer`
+        takes in `preflightDigest`. 422 `source_not_ready`, `source_version_unsupported`, `transfer_connection_failed` and the other codes of the preflight are blockers
+        in the report and not errors of the call. Needs `liveTransfer.enabled` and a request over TLS.
+      tags: [LiveTransfer]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LiveTransferIncomingStart' }
+      responses:
+        '200':
+          description: The report and the proposal.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveTransferIncomingPreview' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /live-transfers/incoming:
+    post:
+      operationId: startIncomingTransfer
+      summary: Start an incoming transfer from another PostgreSQL
+      description: |
+        Added in 0.54.0 (the number is taken at the merge). Runs the preflight again and, when it has no blocker and every acknowledgement it asks for is named in
+        `acknowledge`, records the transfer and answers 201 with it (state `ready`, then `preparing`); the keeper then makes the slot and the private database, copies
+        the tables and follows the source until the cutover. 422 `preflight_failed` carries the blockers and the open acknowledgements; 409 `preflight_stale`: the facts
+        changed since `preflightDigest` was read; 409 `transfer_in_progress`: the database name has an active transfer; 422 `validation_failed` on `/connectionId` when
+        there is no such connection of purpose `source`. Needs `liveTransfer.enabled` and a request over TLS.
+      tags: [LiveTransfer]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LiveTransferIncomingStart' }
+      responses:
+        '201':
+          description: Recorded; the keeper prepares it.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveTransfer' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /live-transfers/{transferId}:
     parameters:
       - $ref: '#/components/parameters/TransferId'
@@ -2855,6 +2917,63 @@ paths:
       responses:
         '200':
           description: The transfer, in the state abandoning.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveTransfer' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /live-transfers/{transferId}/report:
+    parameters:
+      - $ref: '#/components/parameters/TransferId'
+    get:
+      operationId: getIncomingTransferReport
+      summary: Get the report of an incoming transfer
+      description: |
+        Added in 0.54.0 (the number is taken at the merge). The transfer, its report, and every table with its state, the rows copied and applied, and the way the applier
+        writes it (`path`: `net` or `rowwise`, with the reason ChoosePath gave), the lag of the stream in bytes and seconds, the WAL the source retains for the slot, and, after a
+        cutover, whether the level was reached and the verification. 404 for a transfer that does not exist or is an outgoing one. Needs `liveTransfer.enabled` and a request over TLS.
+      tags: [LiveTransfer]
+      x-required-role: kingres_ops
+      responses:
+        '200':
+          description: The report.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveTransferIncomingReport' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /live-transfers/{transferId}/cutover:
+    parameters:
+      - $ref: '#/components/parameters/TransferId'
+    post:
+      operationId: cutoverIncomingTransfer
+      summary: Cut an incoming transfer over
+      description: |
+        Added in 0.54.0 (the number is taken at the merge). Asks for the cutover of a streaming incoming transfer: the writers of the source must be stopped (`confirm`
+        has to be exactly `the writers of the source are stopped`), the applier catches up to the level, the foreign keys are made, the database is verified (`counts`, or `checksums`
+        which reads the whole database on both sides and is downtime; there is no way to skip the check) and the transfer finishes. Answers 200 with the transfer; the work is a task of the transfer.
+        422 `acknowledgement_missing` on `/confirm` when the text is not the one asked for or `acknowledgeLedgerRestart` is missing for a transfer that enables ledger tables; 409
+        `transfer_not_ready` when the transfer is not `streaming`; 409 `cutover_not_level` when the stream has not reached the point (the answer carries the lag). Needs `liveTransfer.enabled` and a request over TLS.
+      tags: [LiveTransfer]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LiveTransferIncomingCutover' }
+      responses:
+        '200':
+          description: The transfer, in the state cutover.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LiveTransfer' }
@@ -10830,7 +10949,7 @@ paths:
       operationId: listCdcSources
       summary: List the sources of a mirror
       description: |
-        Added in 0.54.0 (phase 25, change data capture). The sources (another database that a mirror copies) with the state of their last test. No secret is
+        Added in 0.55.0 (phase 25, change data capture). The sources (another database that a mirror copies) with the state of their last test. No secret is
         returned: `hasPassword` says only whether one is held. Not paginated. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
       tags: [Cdc]
       x-required-role: kingres_ops
@@ -10849,7 +10968,7 @@ paths:
       operationId: createCdcSource
       summary: Save a source
       description: |
-        Added in 0.54.0 (phase 25, change data capture). Saves the address and the login of a source: PostgreSQL, MySQL, MariaDB, SQL Server, Oracle or Db2.
+        Added in 0.55.0 (phase 25, change data capture). Saves the address and the login of a source: PostgreSQL, MySQL, MariaDB, SQL Server, Oracle or Db2.
         The password, the client key, the client certificate and the root certificate are write-only and are stored sealed on every server of the cluster in
         the credential store (kind `cdc-source`), never in the system database. `sslmode` is `verify-full` or `verify-ca`. 422 `address_refused`: the address
         is a loopback, link-local, unspecified or multicast address or an address of this cluster. 422 `credential_seal_unavailable`: a server that can lead
@@ -10882,7 +11001,7 @@ paths:
       operationId: getCdcSource
       summary: Get a source
       description: |
-        Added in 0.54.0 (phase 25, change data capture). One source with the result of its last test. No secret is returned. Needs `cdc.enabled` (403
+        Added in 0.55.0 (phase 25, change data capture). One source with the result of its last test. No secret is returned. Needs `cdc.enabled` (403
         `cdc_disabled` while it is off) and a request over TLS.
       tags: [Cdc]
       x-required-role: kingres_ops
@@ -10902,7 +11021,7 @@ paths:
       operationId: updateCdcSource
       summary: Change a source
       description: |
-        Added in 0.54.0 (phase 25, change data capture). Changes the members that are given. A change of the kind, host, port, user, database, container or
+        Added in 0.55.0 (phase 25, change data capture). Changes the members that are given. A change of the kind, host, port, user, database, container or
         instance needs the secret again in the same request: 422 `secret_rebind_required` otherwise. A new host is checked like a new address (422
         `address_refused`). 409 `mirror_active` while an active mirror uses the source and the change would alter what it connects to. Needs `cdc.enabled`
         (403 `cdc_disabled` while it is off) and a request over TLS.
@@ -10931,7 +11050,7 @@ paths:
       operationId: deleteCdcSource
       summary: Delete a source
       description: |
-        Added in 0.54.0 (phase 25, change data capture). Deletes the source and removes its secret from every server. 409 `source_in_use` while a mirror that
+        Added in 0.55.0 (phase 25, change data capture). Deletes the source and removes its secret from every server. 409 `source_in_use` while a mirror that
         is not deleted uses it. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
       tags: [Cdc]
       x-required-role: kingres_admin
@@ -10951,7 +11070,7 @@ paths:
       operationId: testCdcSource
       summary: Test a source
       description: |
-        Added in 0.54.0 (phase 25, change data capture). The manager leader connects to the source in a session that cannot write and checks, in this order:
+        Added in 0.55.0 (phase 25, change data capture). The manager leader connects to the source in a session that cannot write and checks, in this order:
         the address, the connection, TLS, the login, the version, the privileges, the settings of the source, the driver and the runner on every server. 200
         with `code` (`ok` or the first check that failed) and the checks; the result is kept in the record. **The text of the source is never returned**, only
         a code. 422 `not_available_in_container` where the runner cannot run (a cluster formed by the chart or the operator, or an image without the runner).
@@ -10975,7 +11094,7 @@ paths:
       operationId: listCdcMirrors
       summary: List the mirrors
       description: |
-        Added in 0.54.0 (phase 25, change data capture). The mirrors with their state, lag, position in its display form and a per-table summary. A value that
+        Added in 0.55.0 (phase 25, change data capture). The mirrors with their state, lag, position in its display form and a per-table summary. A value that
         is not known yet (the lag of a mirror that has not started) is `null`, never zero. Not paginated. Needs `cdc.enabled` (403 `cdc_disabled` while it is
         off) and a request over TLS.
       tags: [Cdc]
@@ -10995,7 +11114,7 @@ paths:
       operationId: createCdcMirror
       summary: Create a mirror (draft)
       description: |
-        Added in 0.54.0 (phase 25, change data capture). Records a mirror in the state `draft`: the source, the target database, the tables and their targets,
+        Added in 0.55.0 (phase 25, change data capture). Records a mirror in the state `draft`: the source, the target database, the tables and their targets,
         `nameCase`, `onTruncate` (default `block`, with a per-table override), `onBlockedTable` (default `pause`) and `snapshotMode`. Nothing is connected or
         made. 409 `already_exists`: the name is taken. 422 `validation_failed`. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over
         TLS.
@@ -11026,7 +11145,7 @@ paths:
       operationId: getCdcMirror
       summary: Get a mirror
       description: |
-        Added in 0.54.0 (phase 25, change data capture). One mirror: the state and its reason, the settings, the lag, the position in a display form and the
+        Added in 0.55.0 (phase 25, change data capture). One mirror: the state and its reason, the settings, the lag, the position in a display form and the
         summary of its tables. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
       tags: [Cdc]
       x-required-role: kingres_ops
@@ -11046,7 +11165,7 @@ paths:
       operationId: updateCdcMirror
       summary: Change a mirror
       description: |
-        Added in 0.54.0 (phase 25, change data capture). Changes `nameCase`, `onBlockedTable`, `snapshotMode`, the options or the tables, while the mirror is
+        Added in 0.55.0 (phase 25, change data capture). Changes `nameCase`, `onBlockedTable`, `snapshotMode`, the options or the tables, while the mirror is
         `draft`, `ready` or `paused`. 409 `mirror_active` otherwise. `onTruncate` is changed by `updateCdcMirrorSettings`, which also works on a running
         mirror. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
       tags: [Cdc]
@@ -11074,7 +11193,7 @@ paths:
       operationId: deleteCdcMirror
       summary: Delete a mirror
       description: |
-        Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.abandon` (subject type `cdc`, id the mirror): removes what the mirror made. Only
+        Added in 0.55.0 (phase 25, change data capture). Starts the task `cdc.abandon` (subject type `cdc`, id the mirror): removes what the mirror made. Only
         for a mirror in `draft`, `ready`, `failed` or `stopped`. 409 `cutover_open` in `cutover`, 409 `finish_committed` in `finishing`, 409 `mirror_active`
         otherwise. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
       tags: [Cdc]
@@ -11095,7 +11214,7 @@ paths:
       operationId: updateCdcMirrorSettings
       summary: Change what a mirror does on a truncate
       description: |
-        Added in 0.54.0 (phase 25, change data capture). Changes `onTruncate` (`block` or `apply`) of the mirror and, per table, `inherit`, `block` or
+        Added in 0.55.0 (phase 25, change data capture). Changes `onTruncate` (`block` or `apply`) of the mirror and, per table, `inherit`, `block` or
         `apply`. **It works while the mirror is `snapshotting`, `streaming`, `degraded`, `paused` or in `cutover`** (409 `settings_not_applicable` otherwise),
         takes effect at the next event and is **audited** with the old and the new value and the actor. Any other member is 422. 200 with the values now in
         force. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
@@ -11127,7 +11246,7 @@ paths:
       operationId: preflightCdcMirror
       summary: Run the preflight of a mirror
       description: |
-        Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.preflight` (read only on the source and the target): the report with blockers,
+        Added in 0.55.0 (phase 25, change data capture). Starts the task `cdc.preflight` (read only on the source and the target): the report with blockers,
         acknowledgements, notes, the statements for the administrator of the source (never run by the product), the estimates and a digest. The report is in
         the mirror record. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
       tags: [Cdc]
@@ -11148,7 +11267,7 @@ paths:
       operationId: startCdcMirror
       summary: Start a mirror
       description: |
-        Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.prepare`. Body: the digest of the preflight and the acknowledgement codes. 409
+        Added in 0.55.0 (phase 25, change data capture). Starts the task `cdc.prepare`. Body: the digest of the preflight and the acknowledgement codes. 409
         `preflight_stale`; 422 `ack_required` naming the item; 422 `package_missing` and `driver_missing` naming the server; 422 `not_available_in_container`;
         422 `durability_async`. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
       tags: [Cdc]
@@ -11175,7 +11294,7 @@ paths:
       operationId: pauseCdcMirror
       summary: Pause a mirror
       description: |
-        Added in 0.54.0 (phase 25, change data capture). The applier stops at the next transaction boundary; the position is kept. 409 `mirror_active` in a
+        Added in 0.55.0 (phase 25, change data capture). The applier stops at the next transaction boundary; the position is kept. 409 `mirror_active` in a
         state that cannot be paused. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
       tags: [Cdc]
       x-required-role: kingres_admin
@@ -11199,7 +11318,7 @@ paths:
       operationId: resumeCdcMirror
       summary: Resume a mirror
       description: |
-        Added in 0.54.0 (phase 25, change data capture). Resumes a paused mirror from the committed position. 409 `mirror_active` in a state that cannot be
+        Added in 0.55.0 (phase 25, change data capture). Resumes a paused mirror from the committed position. 409 `mirror_active` in a state that cannot be
         resumed; Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
       tags: [Cdc]
       x-required-role: kingres_admin
@@ -11223,7 +11342,7 @@ paths:
       operationId: stopCdcMirror
       summary: Stop a mirror
       description: |
-        Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.stop`. Body: `tables` (`keep`: remove the guard and give the tables to the
+        Added in 0.55.0 (phase 25, change data capture). Starts the task `cdc.stop`. Body: `tables` (`keep`: remove the guard and give the tables to the
         requesting role; `drop`: drop them) and the confirmation text. A PostgreSQL source loses its slot and publication. Needs `cdc.enabled` (403
         `cdc_disabled` while it is off) and a request over TLS.
       tags: [Cdc]
@@ -11250,7 +11369,7 @@ paths:
       operationId: resnapshotCdcMirror
       summary: Copy tables again
       description: |
-        Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.snapshot.table` for the tables (all when empty). The table is empty and then
+        Added in 0.55.0 (phase 25, change data capture). Starts the task `cdc.snapshot.table` for the tables (all when empty). The table is empty and then
         partial for readers: the acknowledgement `table_unavailable:<table>` is required for each (422 `ack_required`). Needs `cdc.enabled` (403
         `cdc_disabled` while it is off) and a request over TLS.
       tags: [Cdc]
@@ -11277,7 +11396,7 @@ paths:
       operationId: listCdcMirrorTables
       summary: List the tables of a mirror
       description: |
-        Added in 0.54.0 (phase 25, change data capture). Per table: state, code, skipped events, snapshot progress and the truncate setting. Not paginated.
+        Added in 0.55.0 (phase 25, change data capture). Per table: state, code, skipped events, snapshot progress and the truncate setting. Not paginated.
         Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
       tags: [Cdc]
       x-required-role: kingres_ops
@@ -11302,7 +11421,7 @@ paths:
       operationId: retryCdcTable
       summary: Retry a blocked table
       description: |
-        Added in 0.54.0 (phase 25, change data capture). Puts a blocked table back to work. 409 `resnapshot_required` for a table that skipped events (the
+        Added in 0.55.0 (phase 25, change data capture). Puts a blocked table back to work. 409 `resnapshot_required` for a table that skipped events (the
         only way is a new copy). Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
       tags: [Cdc]
       x-required-role: kingres_admin
@@ -11328,7 +11447,7 @@ paths:
       operationId: excludeCdcTable
       summary: Stop mirroring a table
       description: |
-        Added in 0.54.0 (phase 25, change data capture). Leaves the table out of the mirror; its events are skipped from now on and its guard is kept until
+        Added in 0.55.0 (phase 25, change data capture). Leaves the table out of the mirror; its events are skipped from now on and its guard is kept until
         the mirror stops. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
       tags: [Cdc]
       x-required-role: kingres_admin
@@ -11354,7 +11473,7 @@ paths:
       operationId: applyCdcTruncate
       summary: Apply a truncate of the source
       description: |
-        Added in 0.54.0 (phase 25, change data capture). For a table that is `blocked` with the code `truncate_seen` and no skipped event: records the
+        Added in 0.55.0 (phase 25, change data capture). For a table that is `blocked` with the code `truncate_seen` and no skipped event: records the
         one-shot approval and resumes the mirror. 409 `resnapshot_required` for a table that skipped events; 409 `not_blocked_by_truncate` otherwise. Needs
         `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
       tags: [Cdc]
@@ -11379,7 +11498,7 @@ paths:
       operationId: listCdcMirrorEvents
       summary: List the journal of a mirror
       description: |
-        Added in 0.54.0 (phase 25, change data capture). The journal of what a person should see, newest first, paged. Never a secret or a value. Needs
+        Added in 0.55.0 (phase 25, change data capture). The journal of what a person should see, newest first, paged. Never a secret or a value. Needs
         `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
       tags: [Cdc]
       x-required-role: kingres_ops
@@ -11406,7 +11525,7 @@ paths:
       operationId: repairCdcMirrorGuard
       summary: Repair the guard of a mirror
       description: |
-        Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.guard.repair`: remakes a missing guard function, trigger or privilege (the
+        Added in 0.55.0 (phase 25, change data capture). Starts the task `cdc.guard.repair`: remakes a missing guard function, trigger or privilege (the
         statements of the design), after the confirmation. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
       tags: [Cdc]
       x-required-role: kingres_admin
@@ -11432,7 +11551,7 @@ paths:
       operationId: resumeCdcMirrorAfterRestore
       summary: Continue a mirror after a restore
       description: |
-        Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.resumeAfterRestore`. For the kinds whose log holds the position (not
+        Added in 0.55.0 (phase 25, change data capture). Starts the task `cdc.resumeAfterRestore`. For the kinds whose log holds the position (not
         PostgreSQL): checks that the source still has the restored position and continues from it. 409 `restore_unsafe` for PostgreSQL. Needs `cdc.enabled`
         (403 `cdc_disabled` while it is off) and a request over TLS.
       tags: [Cdc]
@@ -11451,7 +11570,7 @@ paths:
       operationId: releaseCdcMirrorTables
       summary: Release orphan tables
       description: |
-        Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.release`: removes the guard of tables whose mirror no longer exists (an orphan
+        Added in 0.55.0 (phase 25, change data capture). Starts the task `cdc.release`: removes the guard of tables whose mirror no longer exists (an orphan
         guard after a restore or a deleted record). Body: the database and the tables. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request
         over TLS.
       tags: [Cdc]
@@ -11475,7 +11594,7 @@ paths:
       operationId: listCdcServers
       summary: List what each server can run
       description: |
-        Added in 0.54.0 (phase 25, change data capture). Per server: the package version, the bundled runtime and its digest, the drivers with digest and
+        Added in 0.55.0 (phase 25, change data capture). Per server: the package version, the bundled runtime and its digest, the drivers with digest and
         version, the socket, the runners and the free memory. A value that the server did not report is `null`. Needs `cdc.enabled` (403 `cdc_disabled` while
         it is off) and a request over TLS.
       tags: [Cdc]
@@ -11498,7 +11617,7 @@ paths:
       operationId: confirmCdcDriver
       summary: Acknowledge a changed driver
       description: |
-        Added in 0.54.0 (phase 25, change data capture). Records the acknowledgement of a driver whose digest changed (`driver_changed`). Needs `cdc.enabled`
+        Added in 0.55.0 (phase 25, change data capture). Records the acknowledgement of a driver whose digest changed (`driver_changed`). Needs `cdc.enabled`
         (403 `cdc_disabled` while it is off) and a request over TLS.
       tags: [Cdc]
       x-required-role: kingres_admin
@@ -11524,7 +11643,7 @@ paths:
       operationId: planCdcCutover
       summary: Plan the cutover
       description: |
-        Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.cutover.plan` (read only on the source and the target). The plan is kept in the
+        Added in 0.55.0 (phase 25, change data capture). Starts the task `cdc.cutover.plan` (read only on the source and the target). The plan is kept in the
         cutover record and is read with `getCdcCutover`. 409 `cutover_not_ready` naming the item. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and
         a request over TLS.
       tags: [Cdc]
@@ -11545,7 +11664,7 @@ paths:
       operationId: cutoverCdcMirror
       summary: Cut over a mirror
       description: |
-        Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.cutover`. Body: the confirmation text "the writers of the source are stopped",
+        Added in 0.55.0 (phase 25, change data capture). Starts the task `cdc.cutover`. Body: the confirmation text "the writers of the source are stopped",
         the digest of the plan, the verification level (`counts`, `keys` or `checksums`; no level skips it), the sequence margin, the role to own the tables
         and the acknowledgements. 409 `plan_stale`, 409 `cutover_not_ready`; 422 `owner_role_invalid`. The task ends with the mirror in `cutover` and its
         report `ready`, or with 409 `cutover_not_level`, 422 `verification_failed` or 422 `fk_unresolved`. Needs `cdc.enabled` (403 `cdc_disabled` while it is
@@ -11571,7 +11690,7 @@ paths:
       operationId: getCdcCutover
       summary: Get the cutover of a mirror
       description: |
-        Added in 0.54.0 (phase 25, change data capture). The record: phase, the level (target and reached), the verification per table (never a value), the
+        Added in 0.55.0 (phase 25, change data capture). The record: phase, the level (target and reached), the verification per table (never a value), the
         objects made and the codes. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
       tags: [Cdc]
       x-required-role: kingres_ops
@@ -11594,7 +11713,7 @@ paths:
       operationId: finishCdcMirror
       summary: Finish a mirror (the point of no return)
       description: |
-        Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.finish`. **This cannot be undone.** Body: the confirmation text and `owner`. 409
+        Added in 0.55.0 (phase 25, change data capture). Starts the task `cdc.finish`. **This cannot be undone.** Body: the confirmation text and `owner`. 409
         `cutover_not_ready` unless the mirror is in `cutover` with the report `ready`; 409 `cutover_not_level` (reason `writers_active`) when the re-proof
         finds a write; 422 `owner_role_invalid`. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
       tags: [Cdc]
@@ -11621,7 +11740,7 @@ paths:
       operationId: cancelCdcCutover
       summary: Cancel a cutover
       description: |
-        Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.cutover.cancel`: accepted in `cutover` before the finish is committed; removes
+        Added in 0.55.0 (phase 25, change data capture). Starts the task `cdc.cutover.cancel`: accepted in `cutover` before the finish is committed; removes
         what the cutover made on the target and sets the mirror back to `streaming`. 409 `finish_committed` afterwards. Needs `cdc.enabled` (403
         `cdc_disabled` while it is off) and a request over TLS.
       tags: [Cdc]
@@ -11668,13 +11787,13 @@ components:
       name: sourceId
       in: path
       required: true
-      description: Added in 0.54.0. The id of a source of a mirror.
+      description: Added in 0.55.0. The id of a source of a mirror.
       schema: { type: integer, format: int64, minimum: 1 }
     CdcMirrorId:
       name: mirrorId
       in: path
       required: true
-      description: Added in 0.54.0. The id of a mirror.
+      description: Added in 0.55.0. The id of a mirror.
       schema: { type: integer, format: int64, minimum: 1 }
     Limit:
       name: limit
@@ -12417,6 +12536,8 @@ components:
 
         Added in 0.50.0 (phase 23, clone and snapshot): 403 `clone_snapshot_disabled` (the part is switched off in the settings); 409 `source_busy`, `database_task_running`, `database_closed`, `closure_task_running`, `closure_deadline`, `plan_changed`, `shared_blocks_required`, `servers_mixed_versions`, `in_doubt_transactions`, `layout_changed`, `server_unreachable`, `sync_apply_in_use`, `ledger_in_use`, `extension_version_required`, `standby_replay_too_long`, `tablespace_in_use`, `truncate_trigger_present`, `snapshot_limit`, `snapshot_not_ready`, `topology_changed`, `settings_changed`, `logical_slots_present`, `table_is_ledger`, `table_not_supported`, `table_has_code`, `table_referenced`, `table_changed`, `table_has_snapshots`, `restore_violates_constraints` and `restore_count_mismatch` (the problem names the server, the instance, the table or the object that causes it; the codes of the operations that are added later in this revision are listed here so that a client can show them); `insufficient_disk` is now used (it names the server and the instance). A plan asked more than once in ten seconds is 429 `rate_limited`.
         Added in 0.52.0 (live transfer, phase 24): 403 `live_transfer_disabled` (the cluster setting `liveTransfer.enabled` is off); 409 `transfer_in_progress` (an active transfer of the database blocks the change, and the switch cannot go off while a transfer is active) `connection_in_use` (an active transfer uses the connection) `preflight_stale` (the facts changed since the digest of the preflight was read) and `target_unreachable` (a rotation of the replication password cannot reach the target; nothing was changed); 422 `credential_seal_unavailable` (a server that can lead does not answer or cannot open the key of the credential store, so a login of another server cannot be stored), `address_refused` (the address is a loopback, link-local, unspecified or multicast address, typed or resolved, or an address of this cluster), `preflight_failed` (the start of an outgoing push has a blocker or an open acknowledgement; `errors` names each item), and `transfer_connection_failed` (a test of a connection failed; `detail` names the first check that failed (the address, the connection, TLS, the login or the database) and is never a text of the other server).
+        Added in 0.54.0 (the incoming direction of the live transfer): 409 `transfer_not_ready` (the state of the transfer does not allow the operation) and `cutover_not_level` (the stream has not reached the point of the cutover; the lag is in the detail); 422 `acknowledgement_missing` (the confirmation text of a cutover is not the one asked for, or a needed acknowledgement is missing).
+
 
         Added in 0.35.0 (extension management, phase 15; the `KE` SQLSTATE of the sharding extension is in `detail`): 422 `extension_not_listed` (`KE001`: the name or the version is not in the registry) and `extension_refused` (`KE002`: the registry refuses it, `detail` has the reason); 409 `server_requirement_missing` (`KE004`: a library, a file or a setting that a server needs is missing, `detail` names the server), `feature_locked` (`KE006`: the database uses a feature that the extension cannot live next to, or `KE007`: a feature is locked by an extension; `reasons` names the objects or the extension), `extension_has_dependents` (`KE008`: objects depend on the extension, `reasons` lists them, there is no cascade) and, for a task, `preload_rolled_back` (an instance did not come back with the new preload list and got the previous one). A difference of versions or files between servers (`KE003`) is the existing 409 `extension_version_mismatch`. An install, update or remove on a cluster whose sharding extension has no cluster-wide install yet is 422 `unsupported_operation`.
         Added in 0.51.0 (phase 8, atomic visibility; not released), the refusals of `setAtomicVisibility`, each with the reasons in `Problem.reasons`: 422 `av_objects_missing` (a primary lacks functions or tables of the sharding extension that atomic visibility needs; no version number is compared); 409 `av_node_unreachable`, `av_cluster_not_ready`, `av_settings_differ`, `av_window_action` (the action on an overrun of the prepare window is not rollback on every node), `av_overrun_recent` (a prepare phase longer than the window was counted recently), `av_prepared_too_old` (a kingres prepared transaction older than the window or the gap exists), `av_invalid_transition` (a stage skipped, or the mode it is in) and `av_ack_timeout` (a node did not acknowledge the cluster state). The task failures carry the same codes.
@@ -12638,6 +12759,9 @@ components:
         - connection_in_use
         - preflight_failed
         - preflight_stale
+        - transfer_not_ready
+        - cutover_not_level
+        - acknowledgement_missing
         - target_unreachable
         - transfer_connection_failed
         - secret_generation_mismatch
@@ -16811,7 +16935,7 @@ components:
                     type:
                       - string
                       - 'null'
-                    description: 'Added in 0.9.0, optional. For outcome `skipped`: `stopped` (cancelled by a stop), `targetDiskLow`, `groupDegraded`, `groupLeaseLost` or (0.54.0) `beforeMoveRefused` (the write guard of a mirror could not be made on the target). Clients must tolerate other values.'
+                    description: 'Added in 0.9.0, optional. For outcome `skipped`: `stopped` (cancelled by a stop), `targetDiskLow`, `groupDegraded`, `groupLeaseLost` or (0.55.0) `beforeMoveRefused` (the write guard of a mirror could not be made on the target). Clients must tolerate other values.'
                   sizeBytes:
                     type: integer
                     format: int64
@@ -20027,6 +20151,9 @@ components:
         - deleteTransferConnection
         - testTransferConnection
         - startLiveTransfer
+        - previewIncomingTransfer
+        - startIncomingTransfer
+        - cutoverIncomingTransfer
         - abandonLiveTransfer
         - rotateLiveTransferSecret
         - setLiveTransferSequences
@@ -25566,6 +25693,114 @@ components:
         removeTargetTables: { type: boolean, default: false, description: Also drop the tables on the target that still carry the marker of this transfer. }
         dropUntrackedSlots: { type: array, items: { type: string }, description: Names of slots of the form of a tablesync slot that no record claims, to be dropped. }
         targetGone: { type: boolean, default: false, description: 'The administrator says the target will never answer again. The target is not contacted and the cluster does not verify that it is gone: its subscriptions, tables, sequences, types and domains are recorded as left (a target that is still reachable keeps its subscriptions and its apply workers keep retrying; drop them by hand with `ALTER SUBSCRIPTION ... DISABLE`, `ALTER SUBSCRIPTION ... SET (slot_name = NONE)` and `DROP SUBSCRIPTION`), the source is cleaned as always, and the transfer ends `abandoned` with the objects left on the target named in `stateDetail` (`target_gone: ...`). Cannot be combined with `removeTargetTables` (422). Without it an abandon waits for the target.' }
+    LiveTransferIncomingDistribution:
+      type: object
+      description: Added in 0.54.0. The distribution of one table of an incoming transfer.
+      additionalProperties: false
+      properties:
+        column: { type: string }
+        colocateWith: { type: string, description: 'The table, as schema.name, whose rows this one is placed with.' }
+        bucketCount: { type: integer, minimum: 1, maximum: 4096 }
+    LiveTransferIncomingChoice:
+      type: object
+      description: Added in 0.54.0. The choice for one table of the source. `kind` is `local`, `reference` or `distributed`; `excluded` leaves the table out.
+      additionalProperties: false
+      required: [schema, name]
+      properties:
+        schema: { type: string }
+        name: { type: string }
+        kind: { type: string, enum: [local, reference, distributed] }
+        distribution: { $ref: '#/components/schemas/LiveTransferIncomingDistribution' }
+        excluded: { type: boolean }
+    LiveTransferIncomingStart:
+      type: object
+      description: |
+        Added in 0.54.0. The body of previewIncomingTransfer and startIncomingTransfer. `tables` empty means every table of the source's selected schemas; otherwise a table that is not listed is
+        excluded. `preflightDigest`, when given, makes the start fail with 409 `preflight_stale` if the facts changed since the report was read.
+      additionalProperties: false
+      required: [databaseName, connectionId]
+      properties:
+        databaseName: { type: string, maxLength: 63, description: The final name of the new database. }
+        connectionId: { type: integer, format: int64, description: A connection of purpose `source`. }
+        sourceDatabase: { type: string, description: 'Overrides the database that the connection names.' }
+        tables:
+          type: array
+          items: { $ref: '#/components/schemas/LiveTransferIncomingChoice' }
+        acknowledge: { type: array, items: { type: string }, description: The ids of the open items of the report that the person accepts. }
+        sourcePublication: { type: string, description: A publication that the source's administrator made; empty means that the transfer makes its own. }
+        preflightDigest: { type: string }
+    LiveTransferIncomingTable:
+      type: object
+      description: Added in 0.54.0. One table in the preview and in the report of an incoming transfer.
+      required: [schema, name, kind, sizeBytes, hasKey]
+      properties:
+        schema: { type: string }
+        name: { type: string }
+        kind: { type: string, enum: [local, reference, distributed] }
+        sizeBytes: { type: integer, format: int64 }
+        hasKey: { type: boolean }
+        proposal: { $ref: '#/components/schemas/LiveTransferIncomingChoice' }
+        path: { type: string, enum: [net, rowwise], description: How the applier writes the table; absent before the table is made on the cluster. }
+        pathReason: { type: string, description: 'The reason of the path: referenced_by_foreign_key, user_triggers, ledger_table, target_has_extra_columns, rules, append_only_table or no_dependency_on_the_row.' }
+        state: { type: string, enum: [pending, copying, copied, excluded, failed] }
+        rowsCopied: { type: integer, format: int64 }
+        rowsApplied: { type: integer, format: int64 }
+        lastCode: { type: string }
+    LiveTransferIncomingReportItem:
+      type: object
+      description: Added in 0.54.0. One item of the preflight report. `severity` is `blocker` (the transfer cannot start), `acknowledge` (it cannot start until `given`) or `note`.
+      required: [id, severity]
+      properties:
+        id: { type: string }
+        severity: { type: string, enum: [blocker, acknowledge, note] }
+        subject: { type: string }
+        detail: { type: string, description: A sentence made of codes and numbers, never the text of another server. }
+        statement: { type: string, description: A statement the source's administrator may run to remove the blocker. }
+        given: { type: boolean }
+    LiveTransferIncomingReport:
+      type: object
+      description: Added in 0.54.0. The report of an incoming transfer (the answer of getIncomingTransferReport).
+      required: [summary, report, tables, level, at]
+      properties:
+        summary: { $ref: '#/components/schemas/LiveTransfer' }
+        report:
+          type: object
+          required: [digest, items, canStart]
+          properties:
+            digest: { type: string }
+            items: { type: array, items: { $ref: '#/components/schemas/LiveTransferIncomingReportItem' } }
+            canStart: { type: boolean }
+        tables: { type: array, items: { $ref: '#/components/schemas/LiveTransferIncomingTable' } }
+        lagBytes: { type: integer, format: int64, description: Absent while the stream does not run. }
+        lagSeconds: { type: integer, format: int64 }
+        retainedBytes: { type: integer, format: int64, description: The WAL the source keeps for the main slot. }
+        level: { type: boolean, description: True when the last cutover reached the level. }
+        verification: { type: string, enum: [counts, checksums] }
+        differing: { type: array, items: { type: string }, description: The tables whose verification differed. }
+        at: { type: string, format: date-time }
+    LiveTransferIncomingPreview:
+      type: object
+      description: Added in 0.54.0. The answer of previewIncomingTransfer.
+      required: [report, sourceVersion, tables]
+      properties:
+        report:
+          type: object
+          required: [digest, items, canStart]
+          properties:
+            digest: { type: string }
+            items: { type: array, items: { $ref: '#/components/schemas/LiveTransferIncomingReportItem' } }
+            canStart: { type: boolean }
+        sourceVersion: { type: integer, description: The `server_version_num` of the source. }
+        tables: { type: array, items: { $ref: '#/components/schemas/LiveTransferIncomingTable' } }
+    LiveTransferIncomingCutover:
+      type: object
+      description: Added in 0.54.0. The body of cutoverIncomingTransfer.
+      additionalProperties: false
+      required: [confirm]
+      properties:
+        confirm: { type: string, description: 'Exactly `the writers of the source are stopped`.' }
+        verification: { type: string, enum: [counts, checksums], default: counts, description: '`checksums` reads the whole database on the source and on the cluster; that time is downtime.' }
+        acknowledgeLedgerRestart: { type: boolean, default: false }
     UpgradeSettings:
       type: object
       description: The settings of the check for a newer release (added in 0.39.0, phase 19).
@@ -25755,11 +25990,11 @@ components:
         expiresAt: { type: string, format: date-time }
     CdcSourceKind:
       type: string
-      description: Added in 0.54.0 (phase 25). The engine of a source.
+      description: Added in 0.55.0 (phase 25). The engine of a source.
       enum: [postgres, mysql, mariadb, sqlserver, oracle, db2]
     CdcSource:
       type: object
-      description: Added in 0.54.0 (phase 25). A source of a mirror, as an administrator described it. No secret is a member of it.
+      description: Added in 0.55.0 (phase 25). A source of a mirror, as an administrator described it. No secret is a member of it.
       required: [sourceId, name, kind, host, port, databaseName, container, instance, userName, sslmode, caDigest, hasPassword, createdBy, createdAt, lastTest]
       properties:
         sourceId: { type: integer, format: int64 }
@@ -25793,7 +26028,7 @@ components:
         items: { type: array, items: { $ref: '#/components/schemas/CdcSource' } }
     CdcSourceCreate:
       type: object
-      description: Added in 0.54.0 (phase 25). A new source. The four secret members are write-only.
+      description: Added in 0.55.0 (phase 25). A new source. The four secret members are write-only.
       additionalProperties: false
       required: [name, kind, host, port, databaseName, userName, sslmode]
       properties:
@@ -25812,7 +26047,7 @@ components:
         rootCertificate: { type: string, writeOnly: true, description: PEM; the certificates that the certificate of the source must chain to. }
     CdcSourceUpdate:
       type: object
-      description: Added in 0.54.0 (phase 25). A partial update. The name cannot change. See `updateCdcSource` for what a change of the address or the login needs.
+      description: Added in 0.55.0 (phase 25). A partial update. The name cannot change. See `updateCdcSource` for what a change of the address or the login needs.
       additionalProperties: false
       minProperties: 1
       properties:
@@ -25830,7 +26065,7 @@ components:
         rootCertificate: { type: string, writeOnly: true }
     CdcSourceTest:
       type: object
-      description: Added in 0.54.0 (phase 25). The result of a test of a source. The text of the source is never part of it.
+      description: Added in 0.55.0 (phase 25). The result of a test of a source. The text of the source is never part of it.
       required: [code, serverVersion, checks]
       properties:
         code: { type: string, description: '`ok`, or the code of the first check that failed.' }
@@ -25846,7 +26081,7 @@ components:
               serverId: { type: [string, 'null'], description: The server that made the check, for the checks that every server makes (the driver, the runner). }
     CdcMirrorState:
       type: string
-      description: Added in 0.54.0 (phase 25). The state of a mirror. Clients must tolerate states they do not know.
+      description: Added in 0.55.0 (phase 25). The state of a mirror. Clients must tolerate states they do not know.
       enum: [draft, preflight, ready, preparing, snapshotting, streaming, degraded, paused, stopping, stopped, cutover, finishing, finished, broken, failed]
     CdcTruncateMode:
       type: string
@@ -25858,7 +26093,7 @@ components:
       enum: [distributed, reference, local, schema]
     CdcMirror:
       type: object
-      description: Added in 0.54.0 (phase 25). A mirror of a source into a database of this cluster.
+      description: Added in 0.55.0 (phase 25). A mirror of a source into a database of this cluster.
       required: [mirrorId, name, sourceId, databaseName, state, stateDetail, nameCase, onTruncate, onBlockedTable, snapshotMode, options, lagSeconds, position, tables, createdBy, createdAt, updatedAt, startedAt, stoppedAt]
       properties:
         mirrorId: { type: integer, format: int64 }
@@ -25893,7 +26128,7 @@ components:
         items: { type: array, items: { $ref: '#/components/schemas/CdcMirror' } }
     CdcMirrorTableSpec:
       type: object
-      description: Added in 0.54.0 (phase 25). A table of a mirror in a request.
+      description: Added in 0.55.0 (phase 25). A table of a mirror in a request.
       additionalProperties: false
       required: [sourceSchema, sourceTable]
       properties:
@@ -25907,7 +26142,7 @@ components:
         onTruncate: { type: string, enum: [inherit, block, apply], default: inherit }
     CdcMirrorCreate:
       type: object
-      description: Added in 0.54.0 (phase 25). A new mirror, recorded as a draft.
+      description: Added in 0.55.0 (phase 25). A new mirror, recorded as a draft.
       additionalProperties: false
       required: [name, sourceId, databaseName]
       properties:
@@ -25922,7 +26157,7 @@ components:
         tables: { type: array, items: { $ref: '#/components/schemas/CdcMirrorTableSpec' } }
     CdcMirrorUpdate:
       type: object
-      description: Added in 0.54.0 (phase 25). A partial update of a mirror that is a draft, ready or paused.
+      description: Added in 0.55.0 (phase 25). A partial update of a mirror that is a draft, ready or paused.
       additionalProperties: false
       minProperties: 1
       properties:
@@ -25933,7 +26168,7 @@ components:
         tables: { type: array, items: { $ref: '#/components/schemas/CdcMirrorTableSpec' } }
     CdcMirrorSettingsUpdate:
       type: object
-      description: Added in 0.54.0 (phase 25). The settings that can change on a running mirror. No other member is accepted.
+      description: Added in 0.55.0 (phase 25). The settings that can change on a running mirror. No other member is accepted.
       additionalProperties: false
       minProperties: 1
       properties:
@@ -25950,7 +26185,7 @@ components:
               onTruncate: { type: string, enum: [inherit, block, apply] }
     CdcMirrorSettings:
       type: object
-      description: Added in 0.54.0 (phase 25). The truncate settings now in force, with who changed them last and when.
+      description: Added in 0.55.0 (phase 25). The truncate settings now in force, with who changed them last and when.
       required: [onTruncate, tables, changedBy, changedAt]
       properties:
         onTruncate: { $ref: '#/components/schemas/CdcTruncateMode' }
@@ -25967,7 +26202,7 @@ components:
         changedAt: { type: [string, 'null'], format: date-time }
     CdcMirrorTable:
       type: object
-      description: Added in 0.54.0 (phase 25). A table of a mirror.
+      description: Added in 0.55.0 (phase 25). A table of a mirror.
       required: [sourceSchema, sourceTable, targetSchema, targetTable, kind, state, insertOnly, blockedCode, skippedEvents, onTruncate, rowsCopied, rowsApplied, lastCode]
       properties:
         sourceSchema: { type: string }
@@ -25990,7 +26225,7 @@ components:
         items: { type: array, items: { $ref: '#/components/schemas/CdcMirrorTable' } }
     CdcEvent:
       type: object
-      description: Added in 0.54.0 (phase 25). An entry of the journal of a mirror. Never a secret or a value of a row.
+      description: Added in 0.55.0 (phase 25). An entry of the journal of a mirror. Never a secret or a value of a row.
       required: [eventId, at, code, table, detail]
       properties:
         eventId: { type: integer, format: int64 }
@@ -26012,7 +26247,7 @@ components:
         confirm: { type: string, description: The confirmation text that the operation names. }
     CdcMirrorStart:
       type: object
-      description: Added in 0.54.0 (phase 25).
+      description: Added in 0.55.0 (phase 25).
       additionalProperties: false
       required: [preflightDigest]
       properties:
@@ -26020,7 +26255,7 @@ components:
         acknowledge: { type: array, items: { type: string, maxLength: 256 }, description: The acknowledgement codes (a closed list; an unknown one is 422). }
     CdcMirrorStop:
       type: object
-      description: Added in 0.54.0 (phase 25).
+      description: Added in 0.55.0 (phase 25).
       additionalProperties: false
       required: [tables, confirm]
       properties:
@@ -26028,7 +26263,7 @@ components:
         confirm: { type: string }
     CdcMirrorResnapshot:
       type: object
-      description: Added in 0.54.0 (phase 25).
+      description: Added in 0.55.0 (phase 25).
       additionalProperties: false
       required: [confirm]
       properties:
@@ -26037,7 +26272,7 @@ components:
         acknowledge: { type: array, items: { type: string, maxLength: 256 } }
     CdcRelease:
       type: object
-      description: Added in 0.54.0 (phase 25).
+      description: Added in 0.55.0 (phase 25).
       additionalProperties: false
       required: [databaseName, tables, confirm]
       properties:
@@ -26046,7 +26281,7 @@ components:
         confirm: { type: string }
     CdcDriverConfirm:
       type: object
-      description: Added in 0.54.0 (phase 25).
+      description: Added in 0.55.0 (phase 25).
       additionalProperties: false
       required: [kind, digest]
       properties:
@@ -26087,7 +26322,7 @@ components:
               freeMemoryBytes: { type: [integer, 'null'], format: int64 }
     CdcCutoverRequest:
       type: object
-      description: Added in 0.54.0 (phase 25).
+      description: Added in 0.55.0 (phase 25).
       additionalProperties: false
       required: [confirm, planDigest, verification, owner]
       properties:
@@ -26100,7 +26335,7 @@ components:
         acknowledge: { type: array, items: { type: string, maxLength: 256 } }
     CdcFinishRequest:
       type: object
-      description: Added in 0.54.0 (phase 25).
+      description: Added in 0.55.0 (phase 25).
       additionalProperties: false
       required: [confirm, owner]
       properties:
@@ -26108,7 +26343,7 @@ components:
         owner: { type: string, maxLength: 63 }
     CdcCutover:
       type: object
-      description: Added in 0.54.0 (phase 25). The cutover record of a mirror. No value of a row is part of it.
+      description: Added in 0.55.0 (phase 25). The cutover record of a mirror. No value of a row is part of it.
       required: [mirrorId, phase, plan, planDigest, plannedBy, plannedAt, options, levelTarget, levelReached, proofAt, verification, confirmedBy, confirmedAt, finishedAt, lastCode]
       properties:
         mirrorId: { type: integer, format: int64 }
@@ -26129,7 +26364,7 @@ components:
     CdcSettings:
       type: object
       description: |
-        Added in 0.54.0 (phase 25). The cluster settings of change data capture (design section 15). Every field is read from the system database at the moment of use
+        Added in 0.55.0 (phase 25). The cluster settings of change data capture (design section 15). Every field is read from the system database at the moment of use
         and none needs a restart. While `enabled` is false every operation of the tag `Cdc` answers 403 `cdc_disabled`. `enabled` cannot go off while a mirror is active
         (409 `mirror_active`) and cannot go on while a server does not report the capability or, when a stored secret is needed, a sealed store (422 `credential_seal_unavailable`).
       required: [enabled, paused, maxMirrors, giveWay, applyGroupTx, applyBatchRows, applyMaxTps, heartbeatSeconds, frameMaxBytes, inflightBytes, maxTransactionBytes, pauseDisconnectMinutes, runnerMaxRestarts, snapshot, cutoverWaitMinutes, cutover, retentionPassSeconds, retentionMinSeconds, structurePollSeconds, guardAuditSeconds, guardRepair, requireNoOtherSuperusers, drift, positionFullEvery, maxRetainedWalBytes, lagWarnSeconds, connectTimeoutSeconds, retentionDays]
@@ -26185,7 +26420,7 @@ components:
         retentionDays: { type: integer, minimum: 1, maximum: 365 }
     CdcSettingsUpdate:
       type: object
-      description: Added in 0.54.0 (phase 25). A partial update of `CdcSettings`; the nested groups are merged. A value outside its range is 422 `validation_failed` with the field.
+      description: Added in 0.55.0 (phase 25). A partial update of `CdcSettings`; the nested groups are merged. A value outside its range is 422 `validation_failed` with the field.
       additionalProperties: false
       minProperties: 1
       properties:

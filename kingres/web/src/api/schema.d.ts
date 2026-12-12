@@ -1973,6 +1973,54 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/live-transfers/incoming/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview an incoming transfer from another PostgreSQL
+         * @description Added in 0.54.0 (the number is taken at the merge; the incoming direction of the live transfer, phase 24). Connects to the source (a connection of purpose
+         *     `source`, read only, through the egress rule), reads its facts and answers the report of the preflight with the proposal of the distribution assistant for every
+         *     table: its kind, its size, whether it has a key. Nothing is recorded and nothing is made on any server. The `digest` of the report is what `startIncomingTransfer`
+         *     takes in `preflightDigest`. 422 `source_not_ready`, `source_version_unsupported`, `transfer_connection_failed` and the other codes of the preflight are blockers
+         *     in the report and not errors of the call. Needs `liveTransfer.enabled` and a request over TLS.
+         */
+        post: operations["previewIncomingTransfer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/live-transfers/incoming": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start an incoming transfer from another PostgreSQL
+         * @description Added in 0.54.0 (the number is taken at the merge). Runs the preflight again and, when it has no blocker and every acknowledgement it asks for is named in
+         *     `acknowledge`, records the transfer and answers 201 with it (state `ready`, then `preparing`); the keeper then makes the slot and the private database, copies
+         *     the tables and follows the source until the cutover. 422 `preflight_failed` carries the blockers and the open acknowledgements; 409 `preflight_stale`: the facts
+         *     changed since `preflightDigest` was read; 409 `transfer_in_progress`: the database name has an active transfer; 422 `validation_failed` on `/connectionId` when
+         *     there is no such connection of purpose `source`. Needs `liveTransfer.enabled` and a request over TLS.
+         */
+        post: operations["startIncomingTransfer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/live-transfers/{transferId}": {
         parameters: {
             query?: never;
@@ -2016,6 +2064,58 @@ export interface paths {
          *     Answers 200 with the transfer in the state `abandoning`. 409 `conflict`: the transfer is already over. 422 `unprocessable`: `removeTargetTables` together with `targetGone`. Needs `liveTransfer.enabled` and a request over TLS.
          */
         post: operations["abandonLiveTransfer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/live-transfers/{transferId}/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a live transfer. */
+                transferId: components["parameters"]["TransferId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Get the report of an incoming transfer
+         * @description Added in 0.54.0 (the number is taken at the merge). The transfer, its report, and every table with its state, the rows copied and applied, and the way the applier
+         *     writes it (`path`: `net` or `rowwise`, with the reason ChoosePath gave), the lag of the stream in bytes and seconds, the WAL the source retains for the slot, and, after a
+         *     cutover, whether the level was reached and the verification. 404 for a transfer that does not exist or is an outgoing one. Needs `liveTransfer.enabled` and a request over TLS.
+         */
+        get: operations["getIncomingTransferReport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/live-transfers/{transferId}/cutover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a live transfer. */
+                transferId: components["parameters"]["TransferId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cut an incoming transfer over
+         * @description Added in 0.54.0 (the number is taken at the merge). Asks for the cutover of a streaming incoming transfer: the writers of the source must be stopped (`confirm`
+         *     has to be exactly `the writers of the source are stopped`), the applier catches up to the level, the foreign keys are made, the database is verified (`counts`, or `checksums`
+         *     which reads the whole database on both sides and is downtime; there is no way to skip the check) and the transfer finishes. Answers 200 with the transfer; the work is a task of the transfer.
+         *     422 `acknowledgement_missing` on `/confirm` when the text is not the one asked for or `acknowledgeLedgerRestart` is missing for a transfer that enables ledger tables; 409
+         *     `transfer_not_ready` when the transfer is not `streaming`; 409 `cutover_not_level` when the stream has not reached the point (the answer carries the lag). Needs `liveTransfer.enabled` and a request over TLS.
+         */
+        post: operations["cutoverIncomingTransfer"];
         delete?: never;
         options?: never;
         head?: never;
@@ -7658,14 +7758,14 @@ export interface paths {
         };
         /**
          * List the sources of a mirror
-         * @description Added in 0.54.0 (phase 25, change data capture). The sources (another database that a mirror copies) with the state of their last test. No secret is
+         * @description Added in 0.55.0 (phase 25, change data capture). The sources (another database that a mirror copies) with the state of their last test. No secret is
          *     returned: `hasPassword` says only whether one is held. Not paginated. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
          */
         get: operations["listCdcSources"];
         put?: never;
         /**
          * Save a source
-         * @description Added in 0.54.0 (phase 25, change data capture). Saves the address and the login of a source: PostgreSQL, MySQL, MariaDB, SQL Server, Oracle or Db2.
+         * @description Added in 0.55.0 (phase 25, change data capture). Saves the address and the login of a source: PostgreSQL, MySQL, MariaDB, SQL Server, Oracle or Db2.
          *     The password, the client key, the client certificate and the root certificate are write-only and are stored sealed on every server of the cluster in
          *     the credential store (kind `cdc-source`), never in the system database. `sslmode` is `verify-full` or `verify-ca`. 422 `address_refused`: the address
          *     is a loopback, link-local, unspecified or multicast address or an address of this cluster. 422 `credential_seal_unavailable`: a server that can lead
@@ -7684,20 +7784,20 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a source of a mirror. */
+                /** @description Added in 0.55.0. The id of a source of a mirror. */
                 sourceId: components["parameters"]["CdcSourceId"];
             };
             cookie?: never;
         };
         /**
          * Get a source
-         * @description Added in 0.54.0 (phase 25, change data capture). One source with the result of its last test. No secret is returned. Needs `cdc.enabled` (403
+         * @description Added in 0.55.0 (phase 25, change data capture). One source with the result of its last test. No secret is returned. Needs `cdc.enabled` (403
          *     `cdc_disabled` while it is off) and a request over TLS.
          */
         get: operations["getCdcSource"];
         /**
          * Change a source
-         * @description Added in 0.54.0 (phase 25, change data capture). Changes the members that are given. A change of the kind, host, port, user, database, container or
+         * @description Added in 0.55.0 (phase 25, change data capture). Changes the members that are given. A change of the kind, host, port, user, database, container or
          *     instance needs the secret again in the same request: 422 `secret_rebind_required` otherwise. A new host is checked like a new address (422
          *     `address_refused`). 409 `mirror_active` while an active mirror uses the source and the change would alter what it connects to. Needs `cdc.enabled`
          *     (403 `cdc_disabled` while it is off) and a request over TLS.
@@ -7706,7 +7806,7 @@ export interface paths {
         post?: never;
         /**
          * Delete a source
-         * @description Added in 0.54.0 (phase 25, change data capture). Deletes the source and removes its secret from every server. 409 `source_in_use` while a mirror that
+         * @description Added in 0.55.0 (phase 25, change data capture). Deletes the source and removes its secret from every server. 409 `source_in_use` while a mirror that
          *     is not deleted uses it. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
          */
         delete: operations["deleteCdcSource"];
@@ -7720,7 +7820,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a source of a mirror. */
+                /** @description Added in 0.55.0. The id of a source of a mirror. */
                 sourceId: components["parameters"]["CdcSourceId"];
             };
             cookie?: never;
@@ -7729,7 +7829,7 @@ export interface paths {
         put?: never;
         /**
          * Test a source
-         * @description Added in 0.54.0 (phase 25, change data capture). The manager leader connects to the source in a session that cannot write and checks, in this order:
+         * @description Added in 0.55.0 (phase 25, change data capture). The manager leader connects to the source in a session that cannot write and checks, in this order:
          *     the address, the connection, TLS, the login, the version, the privileges, the settings of the source, the driver and the runner on every server. 200
          *     with `code` (`ok` or the first check that failed) and the checks; the result is kept in the record. **The text of the source is never returned**, only
          *     a code. 422 `not_available_in_container` where the runner cannot run (a cluster formed by the chart or the operator, or an image without the runner).
@@ -7751,7 +7851,7 @@ export interface paths {
         };
         /**
          * List the mirrors
-         * @description Added in 0.54.0 (phase 25, change data capture). The mirrors with their state, lag, position in its display form and a per-table summary. A value that
+         * @description Added in 0.55.0 (phase 25, change data capture). The mirrors with their state, lag, position in its display form and a per-table summary. A value that
          *     is not known yet (the lag of a mirror that has not started) is `null`, never zero. Not paginated. Needs `cdc.enabled` (403 `cdc_disabled` while it is
          *     off) and a request over TLS.
          */
@@ -7759,7 +7859,7 @@ export interface paths {
         put?: never;
         /**
          * Create a mirror (draft)
-         * @description Added in 0.54.0 (phase 25, change data capture). Records a mirror in the state `draft`: the source, the target database, the tables and their targets,
+         * @description Added in 0.55.0 (phase 25, change data capture). Records a mirror in the state `draft`: the source, the target database, the tables and their targets,
          *     `nameCase`, `onTruncate` (default `block`, with a per-table override), `onBlockedTable` (default `pause`) and `snapshotMode`. Nothing is connected or
          *     made. 409 `already_exists`: the name is taken. 422 `validation_failed`. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over
          *     TLS.
@@ -7776,20 +7876,20 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
         };
         /**
          * Get a mirror
-         * @description Added in 0.54.0 (phase 25, change data capture). One mirror: the state and its reason, the settings, the lag, the position in a display form and the
+         * @description Added in 0.55.0 (phase 25, change data capture). One mirror: the state and its reason, the settings, the lag, the position in a display form and the
          *     summary of its tables. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
          */
         get: operations["getCdcMirror"];
         /**
          * Change a mirror
-         * @description Added in 0.54.0 (phase 25, change data capture). Changes `nameCase`, `onBlockedTable`, `snapshotMode`, the options or the tables, while the mirror is
+         * @description Added in 0.55.0 (phase 25, change data capture). Changes `nameCase`, `onBlockedTable`, `snapshotMode`, the options or the tables, while the mirror is
          *     `draft`, `ready` or `paused`. 409 `mirror_active` otherwise. `onTruncate` is changed by `updateCdcMirrorSettings`, which also works on a running
          *     mirror. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
          */
@@ -7797,7 +7897,7 @@ export interface paths {
         post?: never;
         /**
          * Delete a mirror
-         * @description Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.abandon` (subject type `cdc`, id the mirror): removes what the mirror made. Only
+         * @description Added in 0.55.0 (phase 25, change data capture). Starts the task `cdc.abandon` (subject type `cdc`, id the mirror): removes what the mirror made. Only
          *     for a mirror in `draft`, `ready`, `failed` or `stopped`. 409 `cutover_open` in `cutover`, 409 `finish_committed` in `finishing`, 409 `mirror_active`
          *     otherwise. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
          */
@@ -7812,7 +7912,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -7825,7 +7925,7 @@ export interface paths {
         head?: never;
         /**
          * Change what a mirror does on a truncate
-         * @description Added in 0.54.0 (phase 25, change data capture). Changes `onTruncate` (`block` or `apply`) of the mirror and, per table, `inherit`, `block` or
+         * @description Added in 0.55.0 (phase 25, change data capture). Changes `onTruncate` (`block` or `apply`) of the mirror and, per table, `inherit`, `block` or
          *     `apply`. **It works while the mirror is `snapshotting`, `streaming`, `degraded`, `paused` or in `cutover`** (409 `settings_not_applicable` otherwise),
          *     takes effect at the next event and is **audited** with the old and the new value and the actor. Any other member is 422. 200 with the values now in
          *     force. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
@@ -7838,7 +7938,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -7847,7 +7947,7 @@ export interface paths {
         put?: never;
         /**
          * Run the preflight of a mirror
-         * @description Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.preflight` (read only on the source and the target): the report with blockers,
+         * @description Added in 0.55.0 (phase 25, change data capture). Starts the task `cdc.preflight` (read only on the source and the target): the report with blockers,
          *     acknowledgements, notes, the statements for the administrator of the source (never run by the product), the estimates and a digest. The report is in
          *     the mirror record. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
          */
@@ -7863,7 +7963,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -7872,7 +7972,7 @@ export interface paths {
         put?: never;
         /**
          * Start a mirror
-         * @description Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.prepare`. Body: the digest of the preflight and the acknowledgement codes. 409
+         * @description Added in 0.55.0 (phase 25, change data capture). Starts the task `cdc.prepare`. Body: the digest of the preflight and the acknowledgement codes. 409
          *     `preflight_stale`; 422 `ack_required` naming the item; 422 `package_missing` and `driver_missing` naming the server; 422 `not_available_in_container`;
          *     422 `durability_async`. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
          */
@@ -7888,7 +7988,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -7897,7 +7997,7 @@ export interface paths {
         put?: never;
         /**
          * Pause a mirror
-         * @description Added in 0.54.0 (phase 25, change data capture). The applier stops at the next transaction boundary; the position is kept. 409 `mirror_active` in a
+         * @description Added in 0.55.0 (phase 25, change data capture). The applier stops at the next transaction boundary; the position is kept. 409 `mirror_active` in a
          *     state that cannot be paused. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
          */
         post: operations["pauseCdcMirror"];
@@ -7912,7 +8012,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -7921,7 +8021,7 @@ export interface paths {
         put?: never;
         /**
          * Resume a mirror
-         * @description Added in 0.54.0 (phase 25, change data capture). Resumes a paused mirror from the committed position. 409 `mirror_active` in a state that cannot be
+         * @description Added in 0.55.0 (phase 25, change data capture). Resumes a paused mirror from the committed position. 409 `mirror_active` in a state that cannot be
          *     resumed; Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
          */
         post: operations["resumeCdcMirror"];
@@ -7936,7 +8036,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -7945,7 +8045,7 @@ export interface paths {
         put?: never;
         /**
          * Stop a mirror
-         * @description Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.stop`. Body: `tables` (`keep`: remove the guard and give the tables to the
+         * @description Added in 0.55.0 (phase 25, change data capture). Starts the task `cdc.stop`. Body: `tables` (`keep`: remove the guard and give the tables to the
          *     requesting role; `drop`: drop them) and the confirmation text. A PostgreSQL source loses its slot and publication. Needs `cdc.enabled` (403
          *     `cdc_disabled` while it is off) and a request over TLS.
          */
@@ -7961,7 +8061,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -7970,7 +8070,7 @@ export interface paths {
         put?: never;
         /**
          * Copy tables again
-         * @description Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.snapshot.table` for the tables (all when empty). The table is empty and then
+         * @description Added in 0.55.0 (phase 25, change data capture). Starts the task `cdc.snapshot.table` for the tables (all when empty). The table is empty and then
          *     partial for readers: the acknowledgement `table_unavailable:<table>` is required for each (422 `ack_required`). Needs `cdc.enabled` (403
          *     `cdc_disabled` while it is off) and a request over TLS.
          */
@@ -7986,14 +8086,14 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
         };
         /**
          * List the tables of a mirror
-         * @description Added in 0.54.0 (phase 25, change data capture). Per table: state, code, skipped events, snapshot progress and the truncate setting. Not paginated.
+         * @description Added in 0.55.0 (phase 25, change data capture). Per table: state, code, skipped events, snapshot progress and the truncate setting. Not paginated.
          *     Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
          */
         get: operations["listCdcMirrorTables"];
@@ -8010,7 +8110,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
                 /** @description Schema name. */
                 schemaName: components["parameters"]["SchemaName"];
@@ -8023,7 +8123,7 @@ export interface paths {
         put?: never;
         /**
          * Retry a blocked table
-         * @description Added in 0.54.0 (phase 25, change data capture). Puts a blocked table back to work. 409 `resnapshot_required` for a table that skipped events (the
+         * @description Added in 0.55.0 (phase 25, change data capture). Puts a blocked table back to work. 409 `resnapshot_required` for a table that skipped events (the
          *     only way is a new copy). Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
          */
         post: operations["retryCdcTable"];
@@ -8038,7 +8138,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
                 /** @description Schema name. */
                 schemaName: components["parameters"]["SchemaName"];
@@ -8051,7 +8151,7 @@ export interface paths {
         put?: never;
         /**
          * Stop mirroring a table
-         * @description Added in 0.54.0 (phase 25, change data capture). Leaves the table out of the mirror; its events are skipped from now on and its guard is kept until
+         * @description Added in 0.55.0 (phase 25, change data capture). Leaves the table out of the mirror; its events are skipped from now on and its guard is kept until
          *     the mirror stops. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
          */
         post: operations["excludeCdcTable"];
@@ -8066,7 +8166,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
                 /** @description Schema name. */
                 schemaName: components["parameters"]["SchemaName"];
@@ -8079,7 +8179,7 @@ export interface paths {
         put?: never;
         /**
          * Apply a truncate of the source
-         * @description Added in 0.54.0 (phase 25, change data capture). For a table that is `blocked` with the code `truncate_seen` and no skipped event: records the
+         * @description Added in 0.55.0 (phase 25, change data capture). For a table that is `blocked` with the code `truncate_seen` and no skipped event: records the
          *     one-shot approval and resumes the mirror. 409 `resnapshot_required` for a table that skipped events; 409 `not_blocked_by_truncate` otherwise. Needs
          *     `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
          */
@@ -8095,14 +8195,14 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
         };
         /**
          * List the journal of a mirror
-         * @description Added in 0.54.0 (phase 25, change data capture). The journal of what a person should see, newest first, paged. Never a secret or a value. Needs
+         * @description Added in 0.55.0 (phase 25, change data capture). The journal of what a person should see, newest first, paged. Never a secret or a value. Needs
          *     `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
          */
         get: operations["listCdcMirrorEvents"];
@@ -8119,7 +8219,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -8128,7 +8228,7 @@ export interface paths {
         put?: never;
         /**
          * Repair the guard of a mirror
-         * @description Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.guard.repair`: remakes a missing guard function, trigger or privilege (the
+         * @description Added in 0.55.0 (phase 25, change data capture). Starts the task `cdc.guard.repair`: remakes a missing guard function, trigger or privilege (the
          *     statements of the design), after the confirmation. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
          */
         post: operations["repairCdcMirrorGuard"];
@@ -8143,7 +8243,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -8152,7 +8252,7 @@ export interface paths {
         put?: never;
         /**
          * Continue a mirror after a restore
-         * @description Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.resumeAfterRestore`. For the kinds whose log holds the position (not
+         * @description Added in 0.55.0 (phase 25, change data capture). Starts the task `cdc.resumeAfterRestore`. For the kinds whose log holds the position (not
          *     PostgreSQL): checks that the source still has the restored position and continues from it. 409 `restore_unsafe` for PostgreSQL. Needs `cdc.enabled`
          *     (403 `cdc_disabled` while it is off) and a request over TLS.
          */
@@ -8174,7 +8274,7 @@ export interface paths {
         put?: never;
         /**
          * Release orphan tables
-         * @description Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.release`: removes the guard of tables whose mirror no longer exists (an orphan
+         * @description Added in 0.55.0 (phase 25, change data capture). Starts the task `cdc.release`: removes the guard of tables whose mirror no longer exists (an orphan
          *     guard after a restore or a deleted record). Body: the database and the tables. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request
          *     over TLS.
          */
@@ -8194,7 +8294,7 @@ export interface paths {
         };
         /**
          * List what each server can run
-         * @description Added in 0.54.0 (phase 25, change data capture). Per server: the package version, the bundled runtime and its digest, the drivers with digest and
+         * @description Added in 0.55.0 (phase 25, change data capture). Per server: the package version, the bundled runtime and its digest, the drivers with digest and
          *     version, the socket, the runners and the free memory. A value that the server did not report is `null`. Needs `cdc.enabled` (403 `cdc_disabled` while
          *     it is off) and a request over TLS.
          */
@@ -8212,7 +8312,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -8221,7 +8321,7 @@ export interface paths {
         put?: never;
         /**
          * Acknowledge a changed driver
-         * @description Added in 0.54.0 (phase 25, change data capture). Records the acknowledgement of a driver whose digest changed (`driver_changed`). Needs `cdc.enabled`
+         * @description Added in 0.55.0 (phase 25, change data capture). Records the acknowledgement of a driver whose digest changed (`driver_changed`). Needs `cdc.enabled`
          *     (403 `cdc_disabled` while it is off) and a request over TLS.
          */
         post: operations["confirmCdcDriver"];
@@ -8236,7 +8336,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -8245,7 +8345,7 @@ export interface paths {
         put?: never;
         /**
          * Plan the cutover
-         * @description Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.cutover.plan` (read only on the source and the target). The plan is kept in the
+         * @description Added in 0.55.0 (phase 25, change data capture). Starts the task `cdc.cutover.plan` (read only on the source and the target). The plan is kept in the
          *     cutover record and is read with `getCdcCutover`. 409 `cutover_not_ready` naming the item. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and
          *     a request over TLS.
          */
@@ -8261,21 +8361,21 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
         };
         /**
          * Get the cutover of a mirror
-         * @description Added in 0.54.0 (phase 25, change data capture). The record: phase, the level (target and reached), the verification per table (never a value), the
+         * @description Added in 0.55.0 (phase 25, change data capture). The record: phase, the level (target and reached), the verification per table (never a value), the
          *     objects made and the codes. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
          */
         get: operations["getCdcCutover"];
         put?: never;
         /**
          * Cut over a mirror
-         * @description Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.cutover`. Body: the confirmation text "the writers of the source are stopped",
+         * @description Added in 0.55.0 (phase 25, change data capture). Starts the task `cdc.cutover`. Body: the confirmation text "the writers of the source are stopped",
          *     the digest of the plan, the verification level (`counts`, `keys` or `checksums`; no level skips it), the sequence margin, the role to own the tables
          *     and the acknowledgements. 409 `plan_stale`, 409 `cutover_not_ready`; 422 `owner_role_invalid`. The task ends with the mirror in `cutover` and its
          *     report `ready`, or with 409 `cutover_not_level`, 422 `verification_failed` or 422 `fk_unresolved`. Needs `cdc.enabled` (403 `cdc_disabled` while it is
@@ -8293,7 +8393,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -8302,7 +8402,7 @@ export interface paths {
         put?: never;
         /**
          * Finish a mirror (the point of no return)
-         * @description Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.finish`. **This cannot be undone.** Body: the confirmation text and `owner`. 409
+         * @description Added in 0.55.0 (phase 25, change data capture). Starts the task `cdc.finish`. **This cannot be undone.** Body: the confirmation text and `owner`. 409
          *     `cutover_not_ready` unless the mirror is in `cutover` with the report `ready`; 409 `cutover_not_level` (reason `writers_active`) when the re-proof
          *     finds a write; 422 `owner_role_invalid`. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
          */
@@ -8318,7 +8418,7 @@ export interface paths {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -8327,7 +8427,7 @@ export interface paths {
         put?: never;
         /**
          * Cancel a cutover
-         * @description Added in 0.54.0 (phase 25, change data capture). Starts the task `cdc.cutover.cancel`: accepted in `cutover` before the finish is committed; removes
+         * @description Added in 0.55.0 (phase 25, change data capture). Starts the task `cdc.cutover.cancel`: accepted in `cutover` before the finish is committed; removes
          *     what the cutover made on the target and sets the mirror back to `streaming`. 409 `finish_committed` afterwards. Needs `cdc.enabled` (403
          *     `cdc_disabled` while it is off) and a request over TLS.
          */
@@ -8353,6 +8453,8 @@ export interface components {
          *
          *     Added in 0.50.0 (phase 23, clone and snapshot): 403 `clone_snapshot_disabled` (the part is switched off in the settings); 409 `source_busy`, `database_task_running`, `database_closed`, `closure_task_running`, `closure_deadline`, `plan_changed`, `shared_blocks_required`, `servers_mixed_versions`, `in_doubt_transactions`, `layout_changed`, `server_unreachable`, `sync_apply_in_use`, `ledger_in_use`, `extension_version_required`, `standby_replay_too_long`, `tablespace_in_use`, `truncate_trigger_present`, `snapshot_limit`, `snapshot_not_ready`, `topology_changed`, `settings_changed`, `logical_slots_present`, `table_is_ledger`, `table_not_supported`, `table_has_code`, `table_referenced`, `table_changed`, `table_has_snapshots`, `restore_violates_constraints` and `restore_count_mismatch` (the problem names the server, the instance, the table or the object that causes it; the codes of the operations that are added later in this revision are listed here so that a client can show them); `insufficient_disk` is now used (it names the server and the instance). A plan asked more than once in ten seconds is 429 `rate_limited`.
          *     Added in 0.52.0 (live transfer, phase 24): 403 `live_transfer_disabled` (the cluster setting `liveTransfer.enabled` is off); 409 `transfer_in_progress` (an active transfer of the database blocks the change, and the switch cannot go off while a transfer is active) `connection_in_use` (an active transfer uses the connection) `preflight_stale` (the facts changed since the digest of the preflight was read) and `target_unreachable` (a rotation of the replication password cannot reach the target; nothing was changed); 422 `credential_seal_unavailable` (a server that can lead does not answer or cannot open the key of the credential store, so a login of another server cannot be stored), `address_refused` (the address is a loopback, link-local, unspecified or multicast address, typed or resolved, or an address of this cluster), `preflight_failed` (the start of an outgoing push has a blocker or an open acknowledgement; `errors` names each item), and `transfer_connection_failed` (a test of a connection failed; `detail` names the first check that failed (the address, the connection, TLS, the login or the database) and is never a text of the other server).
+         *     Added in 0.54.0 (the incoming direction of the live transfer): 409 `transfer_not_ready` (the state of the transfer does not allow the operation) and `cutover_not_level` (the stream has not reached the point of the cutover; the lag is in the detail); 422 `acknowledgement_missing` (the confirmation text of a cutover is not the one asked for, or a needed acknowledgement is missing).
+         *
          *
          *     Added in 0.35.0 (extension management, phase 15; the `KE` SQLSTATE of the sharding extension is in `detail`): 422 `extension_not_listed` (`KE001`: the name or the version is not in the registry) and `extension_refused` (`KE002`: the registry refuses it, `detail` has the reason); 409 `server_requirement_missing` (`KE004`: a library, a file or a setting that a server needs is missing, `detail` names the server), `feature_locked` (`KE006`: the database uses a feature that the extension cannot live next to, or `KE007`: a feature is locked by an extension; `reasons` names the objects or the extension), `extension_has_dependents` (`KE008`: objects depend on the extension, `reasons` lists them, there is no cascade) and, for a task, `preload_rolled_back` (an instance did not come back with the new preload list and got the previous one). A difference of versions or files between servers (`KE003`) is the existing 409 `extension_version_mismatch`. An install, update or remove on a cluster whose sharding extension has no cluster-wide install yet is 422 `unsupported_operation`.
          *     Added in 0.51.0 (phase 8, atomic visibility; not released), the refusals of `setAtomicVisibility`, each with the reasons in `Problem.reasons`: 422 `av_objects_missing` (a primary lacks functions or tables of the sharding extension that atomic visibility needs; no version number is compared); 409 `av_node_unreachable`, `av_cluster_not_ready`, `av_settings_differ`, `av_window_action` (the action on an overrun of the prepare window is not rollback on every node), `av_overrun_recent` (a prepare phase longer than the window was counted recently), `av_prepared_too_old` (a kingres prepared transaction older than the window or the gap exists), `av_invalid_transition` (a stage skipped, or the mode it is in) and `av_ack_timeout` (a node did not acknowledge the cluster state). The task failures carry the same codes.
@@ -8400,7 +8502,7 @@ export interface components {
          *     system database was stopped on purpose; start it with `startThisServerInstance`).
          * @enum {string}
          */
-        ProblemCode: "bad_request" | "validation_failed" | "unauthenticated" | "invalid_credentials" | "session_expired" | "csrf_token_invalid" | "forbidden" | "setup_token_invalid" | "not_found" | "method_not_allowed" | "conflict" | "already_exists" | "immutable_field" | "rebalance_in_progress" | "operation_in_progress" | "task_not_cancellable" | "last_admin" | "role_in_use" | "optimistic_lock_failed" | "no_replica_available" | "instance_already_running" | "instance_already_stopped" | "server_owns_buckets" | "server_hosts_map_group" | "last_server" | "server_group_not_empty" | "ledger_entry_pending" | "quorum_unavailable" | "system_database_stopped" | "unprocessable" | "sql_error" | "unsupported_operation" | "node_state_invalid" | "node_uninitialized" | "map_group_unavailable" | "leader_unavailable" | "rate_limited" | "service_unavailable" | "internal_error" | "certificate_revoked" | "certificate_authority_unavailable" | "internal_api_disabled" | "workbench_busy" | "config_parameter_unknown" | "config_parameter_managed" | "config_parameter_refused" | "config_level_not_allowed" | "config_value_below_floor" | "config_change_superseded" | "config_restart_order_conflict" | "nothing_pending" | "nothing_to_rebalance" | "rebalance_not_running" | "cluster_inconsistent" | "version_mismatch" | "failover_in_progress" | "group_degraded" | "insufficient_disk" | "no_receiving_server" | "replicas_cannot_be_kept" | "sharding_mode_in_use" | "schema_not_distributable" | "schema_pinned" | "schema_move_in_progress" | "bucket_busy" | "split_unsupported" | "failover_needs_decision" | "lease_settings_differ" | "ledger_not_published" | "origin_prefix_locked" | "signing_key_missing" | "last_signing_key" | "chain_not_diverged" | "ledger_witness_policy_invalid" | "ledger_epoch_refused" | "table_not_eligible" | "extension_unavailable" | "extension_version_mismatch" | "sketch_hash_mismatch" | "extension_missing" | "conversion_refused" | "partition_policy_conflict" | "data_transfer_disabled" | "insecure_transport" | "transfer_quota_exceeded" | "upload_incomplete" | "upload_offset_mismatch" | "chunk_too_large" | "upload_checksum_mismatch" | "import_header_mismatch" | "import_ledger_policy" | "import_too_large" | "import_end_marker" | "export_untrusted_code" | "export_not_readable" | "large_objects_present" | "schema_unrecognised" | "archive_invalid" | "archive_incompatible" | "archive_statement_refused" | "ledger_restart_not_acknowledged" | "extension_not_listed" | "extension_refused" | "server_requirement_missing" | "extension_has_dependents" | "feature_locked" | "preload_rolled_back" | "clone_snapshot_disabled" | "source_busy" | "database_task_running" | "database_closed" | "closure_task_running" | "closure_deadline" | "plan_changed" | "shared_blocks_required" | "servers_mixed_versions" | "in_doubt_transactions" | "layout_changed" | "server_unreachable" | "sync_apply_in_use" | "ledger_in_use" | "extension_version_required" | "standby_replay_too_long" | "tablespace_in_use" | "truncate_trigger_present" | "snapshot_limit" | "snapshot_not_ready" | "topology_changed" | "settings_changed" | "logical_slots_present" | "table_is_ledger" | "table_not_supported" | "table_has_code" | "table_referenced" | "table_changed" | "table_has_snapshots" | "restore_violates_constraints" | "restore_count_mismatch" | "backup_disabled" | "backup_setting_conflict" | "repository_belongs_to_another_cluster" | "repository_unreachable" | "repository_on_data_disk" | "schedule_interval_too_short" | "wal_device_choice_required" | "wal_device_too_small" | "target_not_allowed" | "archive_gap" | "plan_stale" | "restore_in_progress" | "new_name_exists" | "scratch_no_room" | "restore_promoted" | "older_generation" | "credentials_missing" | "key_check_failed" | "key_sheet_unchecked" | "repository_full" | "engine_major_mismatch" | "av_objects_missing" | "av_node_unreachable" | "av_cluster_not_ready" | "av_settings_differ" | "av_window_action" | "av_overrun_recent" | "av_prepared_too_old" | "av_invalid_transition" | "av_ack_timeout" | "live_transfer_disabled" | "transfer_in_progress" | "credential_seal_unavailable" | "address_refused" | "connection_in_use" | "preflight_failed" | "preflight_stale" | "target_unreachable" | "transfer_connection_failed" | "secret_generation_mismatch" | "secret_in_use" | "secret_servers_unavailable" | "cluster_upgrade_in_progress" | "upgrade_in_progress" | "upgrade_blocked" | "upgrade_check_unavailable" | "upgrade_fetch_unavailable" | "upgrade_not_consistent" | "key_withdrawn" | "statement_invalid" | "use_cancel_upgrade" | "upgrade_upload_order" | "warmup_disabled" | "warmup_setting_conflict" | "warm_budget_exceeded" | "table_not_warmable" | "newest_not_supported" | "policy_binding_ok" | "adopt_stale" | "table_not_found" | "revision_conflict" | "warmup_run_in_progress" | "warmup_run_finished" | "warmup_no_target" | "extension_untrusted" | "warmup_busy" | "advice_stale" | "advice_cannot_fit" | "memory_lowering_not_acknowledged" | "memory_override_present" | "memory_shares_present" | "memory_change_staged" | "nothing_staged" | "preload_worker_slots" | "wal_directory_unusable" | "wal_move_system_database" | "wal_move_switchover_required" | "wal_move_in_progress" | "warmup_database_off" | "memory_ceiling_exceeded" | "memory_overcommitted" | "autoprewarm_not_available" | "adoption_refused" | "cdc_disabled" | "mirror_active" | "source_in_use" | "cutover_not_ready" | "cutover_open" | "settings_not_applicable" | "cutover_not_level" | "verification_failed" | "fk_unresolved" | "owner_role_invalid" | "finish_committed" | "not_blocked_by_truncate" | "secret_rebind_required" | "resnapshot_required" | "durability_async" | "runner_memory_unavailable" | "ack_required" | "package_missing" | "driver_missing" | "driver_changed" | "runner_unavailable" | "runner_incompatible" | "source_not_ready" | "source_version_unsupported" | "type_refused" | "tables_without_key" | "name_collision" | "snapshot_too_long" | "position_lost" | "restore_unsafe" | "not_available_in_container";
+        ProblemCode: "bad_request" | "validation_failed" | "unauthenticated" | "invalid_credentials" | "session_expired" | "csrf_token_invalid" | "forbidden" | "setup_token_invalid" | "not_found" | "method_not_allowed" | "conflict" | "already_exists" | "immutable_field" | "rebalance_in_progress" | "operation_in_progress" | "task_not_cancellable" | "last_admin" | "role_in_use" | "optimistic_lock_failed" | "no_replica_available" | "instance_already_running" | "instance_already_stopped" | "server_owns_buckets" | "server_hosts_map_group" | "last_server" | "server_group_not_empty" | "ledger_entry_pending" | "quorum_unavailable" | "system_database_stopped" | "unprocessable" | "sql_error" | "unsupported_operation" | "node_state_invalid" | "node_uninitialized" | "map_group_unavailable" | "leader_unavailable" | "rate_limited" | "service_unavailable" | "internal_error" | "certificate_revoked" | "certificate_authority_unavailable" | "internal_api_disabled" | "workbench_busy" | "config_parameter_unknown" | "config_parameter_managed" | "config_parameter_refused" | "config_level_not_allowed" | "config_value_below_floor" | "config_change_superseded" | "config_restart_order_conflict" | "nothing_pending" | "nothing_to_rebalance" | "rebalance_not_running" | "cluster_inconsistent" | "version_mismatch" | "failover_in_progress" | "group_degraded" | "insufficient_disk" | "no_receiving_server" | "replicas_cannot_be_kept" | "sharding_mode_in_use" | "schema_not_distributable" | "schema_pinned" | "schema_move_in_progress" | "bucket_busy" | "split_unsupported" | "failover_needs_decision" | "lease_settings_differ" | "ledger_not_published" | "origin_prefix_locked" | "signing_key_missing" | "last_signing_key" | "chain_not_diverged" | "ledger_witness_policy_invalid" | "ledger_epoch_refused" | "table_not_eligible" | "extension_unavailable" | "extension_version_mismatch" | "sketch_hash_mismatch" | "extension_missing" | "conversion_refused" | "partition_policy_conflict" | "data_transfer_disabled" | "insecure_transport" | "transfer_quota_exceeded" | "upload_incomplete" | "upload_offset_mismatch" | "chunk_too_large" | "upload_checksum_mismatch" | "import_header_mismatch" | "import_ledger_policy" | "import_too_large" | "import_end_marker" | "export_untrusted_code" | "export_not_readable" | "large_objects_present" | "schema_unrecognised" | "archive_invalid" | "archive_incompatible" | "archive_statement_refused" | "ledger_restart_not_acknowledged" | "extension_not_listed" | "extension_refused" | "server_requirement_missing" | "extension_has_dependents" | "feature_locked" | "preload_rolled_back" | "clone_snapshot_disabled" | "source_busy" | "database_task_running" | "database_closed" | "closure_task_running" | "closure_deadline" | "plan_changed" | "shared_blocks_required" | "servers_mixed_versions" | "in_doubt_transactions" | "layout_changed" | "server_unreachable" | "sync_apply_in_use" | "ledger_in_use" | "extension_version_required" | "standby_replay_too_long" | "tablespace_in_use" | "truncate_trigger_present" | "snapshot_limit" | "snapshot_not_ready" | "topology_changed" | "settings_changed" | "logical_slots_present" | "table_is_ledger" | "table_not_supported" | "table_has_code" | "table_referenced" | "table_changed" | "table_has_snapshots" | "restore_violates_constraints" | "restore_count_mismatch" | "backup_disabled" | "backup_setting_conflict" | "repository_belongs_to_another_cluster" | "repository_unreachable" | "repository_on_data_disk" | "schedule_interval_too_short" | "wal_device_choice_required" | "wal_device_too_small" | "target_not_allowed" | "archive_gap" | "plan_stale" | "restore_in_progress" | "new_name_exists" | "scratch_no_room" | "restore_promoted" | "older_generation" | "credentials_missing" | "key_check_failed" | "key_sheet_unchecked" | "repository_full" | "engine_major_mismatch" | "av_objects_missing" | "av_node_unreachable" | "av_cluster_not_ready" | "av_settings_differ" | "av_window_action" | "av_overrun_recent" | "av_prepared_too_old" | "av_invalid_transition" | "av_ack_timeout" | "live_transfer_disabled" | "transfer_in_progress" | "credential_seal_unavailable" | "address_refused" | "connection_in_use" | "preflight_failed" | "preflight_stale" | "transfer_not_ready" | "cutover_not_level" | "acknowledgement_missing" | "target_unreachable" | "transfer_connection_failed" | "secret_generation_mismatch" | "secret_in_use" | "secret_servers_unavailable" | "cluster_upgrade_in_progress" | "upgrade_in_progress" | "upgrade_blocked" | "upgrade_check_unavailable" | "upgrade_fetch_unavailable" | "upgrade_not_consistent" | "key_withdrawn" | "statement_invalid" | "use_cancel_upgrade" | "upgrade_upload_order" | "warmup_disabled" | "warmup_setting_conflict" | "warm_budget_exceeded" | "table_not_warmable" | "newest_not_supported" | "policy_binding_ok" | "adopt_stale" | "table_not_found" | "revision_conflict" | "warmup_run_in_progress" | "warmup_run_finished" | "warmup_no_target" | "extension_untrusted" | "warmup_busy" | "advice_stale" | "advice_cannot_fit" | "memory_lowering_not_acknowledged" | "memory_override_present" | "memory_shares_present" | "memory_change_staged" | "nothing_staged" | "preload_worker_slots" | "wal_directory_unusable" | "wal_move_system_database" | "wal_move_switchover_required" | "wal_move_in_progress" | "warmup_database_off" | "memory_ceiling_exceeded" | "memory_overcommitted" | "autoprewarm_not_available" | "adoption_refused" | "cdc_disabled" | "mirror_active" | "source_in_use" | "cutover_not_ready" | "cutover_open" | "settings_not_applicable" | "cutover_not_level" | "verification_failed" | "fk_unresolved" | "owner_role_invalid" | "finish_committed" | "not_blocked_by_truncate" | "secret_rebind_required" | "resnapshot_required" | "durability_async" | "runner_memory_unavailable" | "ack_required" | "package_missing" | "driver_missing" | "driver_changed" | "runner_unavailable" | "runner_incompatible" | "source_not_ready" | "source_version_unsupported" | "type_refused" | "tables_without_key" | "name_collision" | "snapshot_too_long" | "position_lost" | "restore_unsafe" | "not_available_in_container";
         /** @description One invalid field of a request. */
         ValidationIssue: {
             /** @description JSON Pointer (RFC 6901) to the invalid property of the request body, or the name of the invalid query or path parameter. */
@@ -11250,7 +11352,7 @@ export interface components {
                 kind?: string;
                 /** @description Added in 0.31.0, optional. The schema, for kind `schema`; a name can be any text, so show it as text. */
                 schemaName?: string | null;
-                /** @description Added in 0.9.0, optional. For outcome `skipped`: `stopped` (cancelled by a stop), `targetDiskLow`, `groupDegraded`, `groupLeaseLost` or (0.54.0) `beforeMoveRefused` (the write guard of a mirror could not be made on the target). Clients must tolerate other values. */
+                /** @description Added in 0.9.0, optional. For outcome `skipped`: `stopped` (cancelled by a stop), `targetDiskLow`, `groupDegraded`, `groupLeaseLost` or (0.55.0) `beforeMoveRefused` (the write guard of a mirror could not be made on the target). Clients must tolerate other values. */
                 skipReason?: string | null;
                 /**
                  * Format: int64
@@ -13938,7 +14040,7 @@ export interface components {
          *     From 0.51.0 (phase 8, not released) also the operations `setAtomicVisibility`, `killAtomicVisibility` and `unkillAtomicVisibility`, and the events that the manager writes with actor `system` and source `system`: `atomicVisibilityNotReady` (a gap was entered for a database: the cluster was marked not ready; `details` give the reason and the catalog version), `atomicVisibilityReady` (the readiness was restored), `atomicVisibilityModeChanged` (a stage of a mode task finished; `details` give from, to, scope and the task), `atomicVisibilityKillApplied` (the kill switch was applied to the nodes; resource type `cluster`; `details` give the state and the servers that were pending) and `atomicVisibilityPromotion` (a group was promoted; `details` tell whether the failover proved completeness).
          * @enum {string}
          */
-        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "setAtomicVisibility" | "killAtomicVisibility" | "unkillAtomicVisibility" | "atomicVisibilityNotReady" | "atomicVisibilityReady" | "atomicVisibilityModeChanged" | "atomicVisibilityKillApplied" | "atomicVisibilityPromotion" | "autoFailover" | "createServerGroup" | "createTransferConnection" | "updateTransferConnection" | "deleteTransferConnection" | "testTransferConnection" | "startLiveTransfer" | "abandonLiveTransfer" | "rotateLiveTransferSecret" | "setLiveTransferSequences" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "adoptDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "addLedgerWitness" | "updateLedgerWitness" | "removeLedgerWitness" | "updateLedgerWitnessSettings" | "updateLedgerNotarySettings" | "startLedgerAggregateEpoch" | "abandonLedgerAggregateEpochStart" | "resendLedgerAggregateEpochClosing" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "updateBackupSettings" | "createBackupRepository" | "probeBackupRepository" | "expireBackups" | "startBackupRun" | "verifyBackup" | "createBackupSchedule" | "updateBackupSchedule" | "deleteBackupSchedule" | "createRestorePoint" | "rebuildBackupCatalog" | "enableBackup" | "disableBackup" | "planRestore" | "startRestore" | "resumeRestore" | "rollbackRestore" | "takeOverRestore" | "cleanupRestore" | "setBackupRepositoryCredentials" | "checkBackupKey" | "setBackupRetention" | "setServerBackupSettings" | "liveTransfer.slotDropped" | "liveTransfer.broken" | "liveTransfer.cleanup" | "createCdcSource" | "updateCdcSource" | "deleteCdcSource" | "testCdcSource" | "createCdcMirror" | "updateCdcMirror" | "deleteCdcMirror" | "updateCdcMirrorSettings" | "preflightCdcMirror" | "startCdcMirror" | "pauseCdcMirror" | "resumeCdcMirror" | "stopCdcMirror" | "resnapshotCdcMirror" | "retryCdcTable" | "excludeCdcTable" | "applyCdcTruncate" | "repairCdcMirrorGuard" | "resumeCdcMirrorAfterRestore" | "releaseCdcMirrorTables" | "confirmCdcDriver" | "planCdcCutover" | "cutoverCdcMirror" | "finishCdcMirror" | "cancelCdcCutover" | "cdc.broken" | "cdc.positionLost" | "cdc.tableBlocked" | "cdc.truncateApplied" | "cdc.guardBroken" | "cdc.cutoverLevel" | "cdc.cutoverVerified" | "cdc.finished" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "updateCloneSnapshotSettings" | "reopenDatabase" | "cloneDatabase" | "createDatabaseSnapshot" | "updateDatabaseSnapshot" | "deleteDatabaseSnapshot" | "revertDatabaseToSnapshot" | "cloneDatabaseFromSnapshot" | "createTableSnapshot" | "updateTableSnapshot" | "deleteTableSnapshot" | "revertTableToSnapshot" | "language.untrusted.enable" | "language.untrusted.disable" | "package.set.changed" | "setLdapBindSecret" | "activateLdapBindSecret" | "deleteLdapBindSecret" | "confirmLdapBindPasswordChanged" | "discardStagedSecret" | "confirmSecretRotated" | "rekeyServerStore" | "secret.stage" | "secret.activate" | "secret.discard" | "secret.delete" | "secret.rekey" | "secret.use" | "secret.unreadable" | "secret.bindingMismatch" | "secret.pushRefused" | "getUpgradePreflight" | "updateUpgradeSettings" | "checkUpgrade" | "fetchUpgradeRelease" | "startUpgrade" | "pauseUpgrade" | "resumeUpgrade" | "cancelUpgrade" | "declareUpgradeConsistent" | "restoreUpgradePrimaries" | "addUpgradeKey" | "retireUpgradeKey" | "createUpgradeUpload" | "deleteUpgradeUpload" | "updateWarmupSettings" | "setServerWarmupSettings" | "setWarmupDatabase" | "putWarmPolicy" | "deleteWarmPolicy" | "adoptWarmPolicy" | "startWarmupRun" | "pauseWarmupRun" | "resumeWarmupRun" | "applyMemoryAdvice" | "revertStagedMemory" | "pauseAllWarming" | "moveWalDirectory" | "refreshWarmupReport" | "refreshHostReport" | "stopAutoPrewarm" | "warmupKeeperPass" | "walMoveLocalRecovery" | "warmupExtensionInstalled" | "warmupExtensionRemoved";
+        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "setAtomicVisibility" | "killAtomicVisibility" | "unkillAtomicVisibility" | "atomicVisibilityNotReady" | "atomicVisibilityReady" | "atomicVisibilityModeChanged" | "atomicVisibilityKillApplied" | "atomicVisibilityPromotion" | "autoFailover" | "createServerGroup" | "createTransferConnection" | "updateTransferConnection" | "deleteTransferConnection" | "testTransferConnection" | "startLiveTransfer" | "previewIncomingTransfer" | "startIncomingTransfer" | "cutoverIncomingTransfer" | "abandonLiveTransfer" | "rotateLiveTransferSecret" | "setLiveTransferSequences" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "adoptDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "addLedgerWitness" | "updateLedgerWitness" | "removeLedgerWitness" | "updateLedgerWitnessSettings" | "updateLedgerNotarySettings" | "startLedgerAggregateEpoch" | "abandonLedgerAggregateEpochStart" | "resendLedgerAggregateEpochClosing" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "updateBackupSettings" | "createBackupRepository" | "probeBackupRepository" | "expireBackups" | "startBackupRun" | "verifyBackup" | "createBackupSchedule" | "updateBackupSchedule" | "deleteBackupSchedule" | "createRestorePoint" | "rebuildBackupCatalog" | "enableBackup" | "disableBackup" | "planRestore" | "startRestore" | "resumeRestore" | "rollbackRestore" | "takeOverRestore" | "cleanupRestore" | "setBackupRepositoryCredentials" | "checkBackupKey" | "setBackupRetention" | "setServerBackupSettings" | "liveTransfer.slotDropped" | "liveTransfer.broken" | "liveTransfer.cleanup" | "createCdcSource" | "updateCdcSource" | "deleteCdcSource" | "testCdcSource" | "createCdcMirror" | "updateCdcMirror" | "deleteCdcMirror" | "updateCdcMirrorSettings" | "preflightCdcMirror" | "startCdcMirror" | "pauseCdcMirror" | "resumeCdcMirror" | "stopCdcMirror" | "resnapshotCdcMirror" | "retryCdcTable" | "excludeCdcTable" | "applyCdcTruncate" | "repairCdcMirrorGuard" | "resumeCdcMirrorAfterRestore" | "releaseCdcMirrorTables" | "confirmCdcDriver" | "planCdcCutover" | "cutoverCdcMirror" | "finishCdcMirror" | "cancelCdcCutover" | "cdc.broken" | "cdc.positionLost" | "cdc.tableBlocked" | "cdc.truncateApplied" | "cdc.guardBroken" | "cdc.cutoverLevel" | "cdc.cutoverVerified" | "cdc.finished" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "updateCloneSnapshotSettings" | "reopenDatabase" | "cloneDatabase" | "createDatabaseSnapshot" | "updateDatabaseSnapshot" | "deleteDatabaseSnapshot" | "revertDatabaseToSnapshot" | "cloneDatabaseFromSnapshot" | "createTableSnapshot" | "updateTableSnapshot" | "deleteTableSnapshot" | "revertTableToSnapshot" | "language.untrusted.enable" | "language.untrusted.disable" | "package.set.changed" | "setLdapBindSecret" | "activateLdapBindSecret" | "deleteLdapBindSecret" | "confirmLdapBindPasswordChanged" | "discardStagedSecret" | "confirmSecretRotated" | "rekeyServerStore" | "secret.stage" | "secret.activate" | "secret.discard" | "secret.delete" | "secret.rekey" | "secret.use" | "secret.unreadable" | "secret.bindingMismatch" | "secret.pushRefused" | "getUpgradePreflight" | "updateUpgradeSettings" | "checkUpgrade" | "fetchUpgradeRelease" | "startUpgrade" | "pauseUpgrade" | "resumeUpgrade" | "cancelUpgrade" | "declareUpgradeConsistent" | "restoreUpgradePrimaries" | "addUpgradeKey" | "retireUpgradeKey" | "createUpgradeUpload" | "deleteUpgradeUpload" | "updateWarmupSettings" | "setServerWarmupSettings" | "setWarmupDatabase" | "putWarmPolicy" | "deleteWarmPolicy" | "adoptWarmPolicy" | "startWarmupRun" | "pauseWarmupRun" | "resumeWarmupRun" | "applyMemoryAdvice" | "revertStagedMemory" | "pauseAllWarming" | "moveWalDirectory" | "refreshWarmupReport" | "refreshHostReport" | "stopAutoPrewarm" | "warmupKeeperPass" | "walMoveLocalRecovery" | "warmupExtensionInstalled" | "warmupExtensionRemoved";
         /** @description The request of `cloneDatabase` (phase 23). Closed. */
         CloneDatabaseRequest: {
             /** @description The name of the new database. It must not start with `kingres_import_`, `kingres_clone_`, `kingres_snap_` or `kingres_transfer_`. */
@@ -18806,6 +18908,134 @@ export interface components {
              */
             targetGone?: boolean;
         };
+        /** @description Added in 0.54.0. The distribution of one table of an incoming transfer. */
+        LiveTransferIncomingDistribution: {
+            column?: string;
+            /** @description The table, as schema.name, whose rows this one is placed with. */
+            colocateWith?: string;
+            bucketCount?: number;
+        };
+        /** @description Added in 0.54.0. The choice for one table of the source. `kind` is `local`, `reference` or `distributed`; `excluded` leaves the table out. */
+        LiveTransferIncomingChoice: {
+            schema: string;
+            name: string;
+            /** @enum {string} */
+            kind?: "local" | "reference" | "distributed";
+            distribution?: components["schemas"]["LiveTransferIncomingDistribution"];
+            excluded?: boolean;
+        };
+        /**
+         * @description Added in 0.54.0. The body of previewIncomingTransfer and startIncomingTransfer. `tables` empty means every table of the source's selected schemas; otherwise a table that is not listed is
+         *     excluded. `preflightDigest`, when given, makes the start fail with 409 `preflight_stale` if the facts changed since the report was read.
+         */
+        LiveTransferIncomingStart: {
+            /** @description The final name of the new database. */
+            databaseName: string;
+            /**
+             * Format: int64
+             * @description A connection of purpose `source`.
+             */
+            connectionId: number;
+            /** @description Overrides the database that the connection names. */
+            sourceDatabase?: string;
+            tables?: components["schemas"]["LiveTransferIncomingChoice"][];
+            /** @description The ids of the open items of the report that the person accepts. */
+            acknowledge?: string[];
+            /** @description A publication that the source's administrator made; empty means that the transfer makes its own. */
+            sourcePublication?: string;
+            preflightDigest?: string;
+        };
+        /** @description Added in 0.54.0. One table in the preview and in the report of an incoming transfer. */
+        LiveTransferIncomingTable: {
+            schema: string;
+            name: string;
+            /** @enum {string} */
+            kind: "local" | "reference" | "distributed";
+            /** Format: int64 */
+            sizeBytes: number;
+            hasKey: boolean;
+            proposal?: components["schemas"]["LiveTransferIncomingChoice"];
+            /**
+             * @description How the applier writes the table; absent before the table is made on the cluster.
+             * @enum {string}
+             */
+            path?: "net" | "rowwise";
+            /** @description The reason of the path: referenced_by_foreign_key, user_triggers, ledger_table, target_has_extra_columns, rules, append_only_table or no_dependency_on_the_row. */
+            pathReason?: string;
+            /** @enum {string} */
+            state?: "pending" | "copying" | "copied" | "excluded" | "failed";
+            /** Format: int64 */
+            rowsCopied?: number;
+            /** Format: int64 */
+            rowsApplied?: number;
+            lastCode?: string;
+        };
+        /** @description Added in 0.54.0. One item of the preflight report. `severity` is `blocker` (the transfer cannot start), `acknowledge` (it cannot start until `given`) or `note`. */
+        LiveTransferIncomingReportItem: {
+            id: string;
+            /** @enum {string} */
+            severity: "blocker" | "acknowledge" | "note";
+            subject?: string;
+            /** @description A sentence made of codes and numbers */
+            detail?: string;
+            /** @description A statement the source's administrator may run to remove the blocker. */
+            statement?: string;
+            given?: boolean;
+        };
+        /** @description Added in 0.54.0. The report of an incoming transfer (the answer of getIncomingTransferReport). */
+        LiveTransferIncomingReport: {
+            summary: components["schemas"]["LiveTransfer"];
+            report: {
+                digest: string;
+                items: components["schemas"]["LiveTransferIncomingReportItem"][];
+                canStart: boolean;
+            };
+            tables: components["schemas"]["LiveTransferIncomingTable"][];
+            /**
+             * Format: int64
+             * @description Absent while the stream does not run.
+             */
+            lagBytes?: number;
+            /** Format: int64 */
+            lagSeconds?: number;
+            /**
+             * Format: int64
+             * @description The WAL the source keeps for the main slot.
+             */
+            retainedBytes?: number;
+            /** @description True when the last cutover reached the level. */
+            level: boolean;
+            /** @enum {string} */
+            verification?: "counts" | "checksums";
+            /** @description The tables whose verification differed. */
+            differing?: string[];
+            /** Format: date-time */
+            at: string;
+        };
+        /** @description Added in 0.54.0. The answer of previewIncomingTransfer. */
+        LiveTransferIncomingPreview: {
+            report: {
+                digest: string;
+                items: components["schemas"]["LiveTransferIncomingReportItem"][];
+                canStart: boolean;
+            };
+            /** @description The `server_version_num` of the source. */
+            sourceVersion: number;
+            tables: components["schemas"]["LiveTransferIncomingTable"][];
+        };
+        /** @description Added in 0.54.0. The body of cutoverIncomingTransfer. */
+        LiveTransferIncomingCutover: {
+            /** @description Exactly `the writers of the source are stopped`. */
+            confirm: string;
+            /**
+             * @description `checksums` reads the whole database on the source and on the cluster; that time is downtime.
+             * @default counts
+             * @enum {string}
+             */
+            verification?: "counts" | "checksums";
+            /** @default false */
+            acknowledgeLedgerRestart?: boolean;
+        };
         /** @description The settings of the check for a newer release (added in 0.39.0, phase 19). */
         UpgradeSettings: {
             /** @description The manager leader asks GitHub for a newer release at the interval. Default false. */
@@ -19020,11 +19250,11 @@ export interface components {
             expiresAt?: string;
         };
         /**
-         * @description Added in 0.54.0 (phase 25). The engine of a source.
+         * @description Added in 0.55.0 (phase 25). The engine of a source.
          * @enum {string}
          */
         CdcSourceKind: "postgres" | "mysql" | "mariadb" | "sqlserver" | "oracle" | "db2";
-        /** @description Added in 0.54.0 (phase 25). A source of a mirror, as an administrator described it. No secret is a member of it. */
+        /** @description Added in 0.55.0 (phase 25). A source of a mirror, as an administrator described it. No secret is a member of it. */
         CdcSource: {
             /** Format: int64 */
             sourceId: number;
@@ -19059,7 +19289,7 @@ export interface components {
         CdcSourceList: {
             items: components["schemas"]["CdcSource"][];
         };
-        /** @description Added in 0.54.0 (phase 25). A new source. The four secret members are write-only. */
+        /** @description Added in 0.55.0 (phase 25). A new source. The four secret members are write-only. */
         CdcSourceCreate: {
             name: string;
             kind: components["schemas"]["CdcSourceKind"];
@@ -19079,7 +19309,7 @@ export interface components {
             /** @description PEM; the certificates that the certificate of the source must chain to. */
             rootCertificate?: string;
         };
-        /** @description Added in 0.54.0 (phase 25). A partial update. The name cannot change. See `updateCdcSource` for what a change of the address or the login needs. */
+        /** @description Added in 0.55.0 (phase 25). A partial update. The name cannot change. See `updateCdcSource` for what a change of the address or the login needs. */
         CdcSourceUpdate: {
             kind?: components["schemas"]["CdcSourceKind"];
             host?: string;
@@ -19095,7 +19325,7 @@ export interface components {
             clientCertificate?: string;
             rootCertificate?: string;
         };
-        /** @description Added in 0.54.0 (phase 25). The result of a test of a source. The text of the source is never part of it. */
+        /** @description Added in 0.55.0 (phase 25). The result of a test of a source. The text of the source is never part of it. */
         CdcSourceTest: {
             /** @description `ok`, or the code of the first check that failed. */
             code: string;
@@ -19108,7 +19338,7 @@ export interface components {
             }[];
         };
         /**
-         * @description Added in 0.54.0 (phase 25). The state of a mirror. Clients must tolerate states they do not know.
+         * @description Added in 0.55.0 (phase 25). The state of a mirror. Clients must tolerate states they do not know.
          * @enum {string}
          */
         CdcMirrorState: "draft" | "preflight" | "ready" | "preparing" | "snapshotting" | "streaming" | "degraded" | "paused" | "stopping" | "stopped" | "cutover" | "finishing" | "finished" | "broken" | "failed";
@@ -19122,7 +19352,7 @@ export interface components {
          * @enum {string}
          */
         CdcTableKind: "distributed" | "reference" | "local" | "schema";
-        /** @description Added in 0.54.0 (phase 25). A mirror of a source into a database of this cluster. */
+        /** @description Added in 0.55.0 (phase 25). A mirror of a source into a database of this cluster. */
         CdcMirror: {
             /** Format: int64 */
             mirrorId: number;
@@ -19168,7 +19398,7 @@ export interface components {
         CdcMirrorList: {
             items: components["schemas"]["CdcMirror"][];
         };
-        /** @description Added in 0.54.0 (phase 25). A table of a mirror in a request. */
+        /** @description Added in 0.55.0 (phase 25). A table of a mirror in a request. */
         CdcMirrorTableSpec: {
             sourceSchema: string;
             sourceTable: string;
@@ -19188,7 +19418,7 @@ export interface components {
              */
             onTruncate?: "inherit" | "block" | "apply";
         };
-        /** @description Added in 0.54.0 (phase 25). A new mirror, recorded as a draft. */
+        /** @description Added in 0.55.0 (phase 25). A new mirror, recorded as a draft. */
         CdcMirrorCreate: {
             name: string;
             /** Format: int64 */
@@ -19215,7 +19445,7 @@ export interface components {
             };
             tables?: components["schemas"]["CdcMirrorTableSpec"][];
         };
-        /** @description Added in 0.54.0 (phase 25). A partial update of a mirror that is a draft, ready or paused. */
+        /** @description Added in 0.55.0 (phase 25). A partial update of a mirror that is a draft, ready or paused. */
         CdcMirrorUpdate: {
             /** @enum {string} */
             nameCase?: "lower" | "exact";
@@ -19228,7 +19458,7 @@ export interface components {
             };
             tables?: components["schemas"]["CdcMirrorTableSpec"][];
         };
-        /** @description Added in 0.54.0 (phase 25). The settings that can change on a running mirror. No other member is accepted. */
+        /** @description Added in 0.55.0 (phase 25). The settings that can change on a running mirror. No other member is accepted. */
         CdcMirrorSettingsUpdate: {
             onTruncate?: components["schemas"]["CdcTruncateMode"];
             tables?: {
@@ -19238,7 +19468,7 @@ export interface components {
                 onTruncate: "inherit" | "block" | "apply";
             }[];
         };
-        /** @description Added in 0.54.0 (phase 25). The truncate settings now in force, with who changed them last and when. */
+        /** @description Added in 0.55.0 (phase 25). The truncate settings now in force, with who changed them last and when. */
         CdcMirrorSettings: {
             onTruncate: components["schemas"]["CdcTruncateMode"];
             tables: {
@@ -19251,7 +19481,7 @@ export interface components {
             /** Format: date-time */
             changedAt: string | null;
         };
-        /** @description Added in 0.54.0 (phase 25). A table of a mirror. */
+        /** @description Added in 0.55.0 (phase 25). A table of a mirror. */
         CdcMirrorTable: {
             sourceSchema: string;
             sourceTable: string;
@@ -19276,7 +19506,7 @@ export interface components {
         CdcMirrorTableList: {
             items: components["schemas"]["CdcMirrorTable"][];
         };
-        /** @description Added in 0.54.0 (phase 25). An entry of the journal of a mirror. Never a secret or a value of a row. */
+        /** @description Added in 0.55.0 (phase 25). An entry of the journal of a mirror. Never a secret or a value of a row. */
         CdcEvent: {
             /** Format: int64 */
             eventId: number;
@@ -19296,34 +19526,34 @@ export interface components {
             /** @description The confirmation text that the operation names. */
             confirm: string;
         };
-        /** @description Added in 0.54.0 (phase 25). */
+        /** @description Added in 0.55.0 (phase 25). */
         CdcMirrorStart: {
             /** @description The digest of the preflight report that the person read. */
             preflightDigest: string;
             /** @description The acknowledgement codes (a closed list; an unknown one is 422). */
             acknowledge?: string[];
         };
-        /** @description Added in 0.54.0 (phase 25). */
+        /** @description Added in 0.55.0 (phase 25). */
         CdcMirrorStop: {
             /** @enum {string} */
             tables: "keep" | "drop";
             confirm: string;
         };
-        /** @description Added in 0.54.0 (phase 25). */
+        /** @description Added in 0.55.0 (phase 25). */
         CdcMirrorResnapshot: {
             /** @description Source tables as `schema.table`; all when empty. */
             tables?: string[];
             confirm: string;
             acknowledge?: string[];
         };
-        /** @description Added in 0.54.0 (phase 25). */
+        /** @description Added in 0.55.0 (phase 25). */
         CdcRelease: {
             databaseName: string;
             /** @description Tables as `schema.table`. */
             tables: string[];
             confirm: string;
         };
-        /** @description Added in 0.54.0 (phase 25). */
+        /** @description Added in 0.55.0 (phase 25). */
         CdcDriverConfirm: {
             kind: components["schemas"]["CdcSourceKind"];
             /** @description The digest of the driver that the person acknowledges. */
@@ -19351,7 +19581,7 @@ export interface components {
                 freeMemoryBytes: number | null;
             }[];
         };
-        /** @description Added in 0.54.0 (phase 25). */
+        /** @description Added in 0.55.0 (phase 25). */
         CdcCutoverRequest: {
             /** @description The text "the writers of the source are stopped". */
             confirm: string;
@@ -19368,12 +19598,12 @@ export interface components {
             owner: string;
             acknowledge?: string[];
         };
-        /** @description Added in 0.54.0 (phase 25). */
+        /** @description Added in 0.55.0 (phase 25). */
         CdcFinishRequest: {
             confirm: string;
             owner: string;
         };
-        /** @description Added in 0.54.0 (phase 25). The cutover record of a mirror. No value of a row is part of it. */
+        /** @description Added in 0.55.0 (phase 25). The cutover record of a mirror. No value of a row is part of it. */
         CdcCutover: {
             /** Format: int64 */
             mirrorId: number;
@@ -19408,7 +19638,7 @@ export interface components {
             lastCode: string | null;
         };
         /**
-         * @description Added in 0.54.0 (phase 25). The cluster settings of change data capture (design section 15). Every field is read from the system database at the moment of use
+         * @description Added in 0.55.0 (phase 25). The cluster settings of change data capture (design section 15). Every field is read from the system database at the moment of use
          *     and none needs a restart. While `enabled` is false every operation of the tag `Cdc` answers 403 `cdc_disabled`. `enabled` cannot go off while a mirror is active
          *     (409 `mirror_active`) and cannot go on while a server does not report the capability or, when a stored secret is needed, a sealed store (422 `credential_seal_unavailable`).
          */
@@ -19464,7 +19694,7 @@ export interface components {
             connectTimeoutSeconds: number;
             retentionDays: number;
         };
-        /** @description Added in 0.54.0 (phase 25). A partial update of `CdcSettings`; the nested groups are merged. A value outside its range is 422 `validation_failed` with the field. */
+        /** @description Added in 0.55.0 (phase 25). A partial update of `CdcSettings`; the nested groups are merged. A value outside its range is 422 `validation_failed` with the field. */
         CdcSettingsUpdate: {
             enabled?: boolean;
             paused?: boolean;
@@ -19798,9 +20028,9 @@ export interface components {
         };
     };
     parameters: {
-        /** @description Added in 0.54.0. The id of a source of a mirror. */
+        /** @description Added in 0.55.0. The id of a source of a mirror. */
         CdcSourceId: number;
-        /** @description Added in 0.54.0. The id of a mirror. */
+        /** @description Added in 0.55.0. The id of a mirror. */
         CdcMirrorId: number;
         /** @description Maximum number of items to return. */
         Limit: number;
@@ -22394,6 +22624,70 @@ export interface operations {
             503: components["responses"]["ServiceUnavailable"];
         };
     };
+    previewIncomingTransfer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LiveTransferIncomingStart"];
+            };
+        };
+        responses: {
+            /** @description The report and the proposal. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LiveTransferIncomingPreview"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    startIncomingTransfer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LiveTransferIncomingStart"];
+            };
+        };
+        responses: {
+            /** @description Recorded; the keeper prepares it. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LiveTransfer"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
     getLiveTransfer: {
         parameters: {
             query?: never;
@@ -22440,6 +22734,70 @@ export interface operations {
         };
         responses: {
             /** @description The transfer, in the state abandoning. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LiveTransfer"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getIncomingTransferReport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a live transfer. */
+                transferId: components["parameters"]["TransferId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The report. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LiveTransferIncomingReport"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    cutoverIncomingTransfer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The id of a live transfer. */
+                transferId: components["parameters"]["TransferId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LiveTransferIncomingCutover"];
+            };
+        };
+        responses: {
+            /** @description The transfer, in the state cutover. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -30723,7 +31081,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a source of a mirror. */
+                /** @description Added in 0.55.0. The id of a source of a mirror. */
                 sourceId: components["parameters"]["CdcSourceId"];
             };
             cookie?: never;
@@ -30752,7 +31110,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a source of a mirror. */
+                /** @description Added in 0.55.0. The id of a source of a mirror. */
                 sourceId: components["parameters"]["CdcSourceId"];
             };
             cookie?: never;
@@ -30787,7 +31145,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a source of a mirror. */
+                /** @description Added in 0.55.0. The id of a source of a mirror. */
                 sourceId: components["parameters"]["CdcSourceId"];
             };
             cookie?: never;
@@ -30815,7 +31173,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a source of a mirror. */
+                /** @description Added in 0.55.0. The id of a source of a mirror. */
                 sourceId: components["parameters"]["CdcSourceId"];
             };
             cookie?: never;
@@ -30900,7 +31258,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -30929,7 +31287,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -30964,7 +31322,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -30986,7 +31344,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -31021,7 +31379,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -31043,7 +31401,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -31070,7 +31428,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -31100,7 +31458,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -31130,7 +31488,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -31157,7 +31515,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -31184,7 +31542,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -31213,7 +31571,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
                 /** @description Schema name. */
                 schemaName: components["parameters"]["SchemaName"];
@@ -31247,7 +31605,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
                 /** @description Schema name. */
                 schemaName: components["parameters"]["SchemaName"];
@@ -31281,7 +31639,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
                 /** @description Schema name. */
                 schemaName: components["parameters"]["SchemaName"];
@@ -31320,7 +31678,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -31350,7 +31708,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -31377,7 +31735,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -31447,7 +31805,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -31480,7 +31838,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -31502,7 +31860,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -31531,7 +31889,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -31558,7 +31916,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;
@@ -31585,7 +31943,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Added in 0.54.0. The id of a mirror. */
+                /** @description Added in 0.55.0. The id of a mirror. */
                 mirrorId: components["parameters"]["CdcMirrorId"];
             };
             cookie?: never;

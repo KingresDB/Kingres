@@ -100,6 +100,7 @@ export const keys = {
   cdcEvents: (id: number) => ['cdcMirror', id, 'events'] as const,
   cdcCutover: (id: number) => ['cdcMirror', id, 'cutover'] as const,
   cdcServers: ['cdcServers'] as const,
+  incomingReport: (id: number) => ['liveTransferReport', id] as const,
   databases: ['databases'] as const,
   unmanagedDatabases: ['unmanagedDatabases'] as const,
   adoption: (name: string) => ['adoption', name] as const,

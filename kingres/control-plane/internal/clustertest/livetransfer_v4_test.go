@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clustertest"
-	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 )
 
 // Gating trial V4 of phase 24 (design section 21): "SET ROLE of the service session is honoured by the router's node connections". The applier of an incoming
@@ -100,22 +99,11 @@ func TestLiveTransferV4SetRoleThroughRouter(t *testing.T) {
 		return
 	}
 
-	ins, err := livetransfer.InsertBatch("public", "v4orders", []livetransfer.Col{{Name: "id", Type: "bigint"}, {Name: "tenant", Type: "int"}, {Name: "v", Type: "text"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	upd, err := livetransfer.UpdateBatch("public", "v4orders", []livetransfer.Col{{Name: "v", Type: "text"}}, []livetransfer.Col{{Name: "id", Type: "bigint"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	del, err := livetransfer.DeleteBatch("public", "v4orders", []livetransfer.Col{{Name: "id", Type: "bigint"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	refIns, err := livetransfer.InsertBatch("public", "v4ref", []livetransfer.Col{{Name: "id", Type: "int"}, {Name: "v", Type: "text"}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	// the statement forms of design section 11 as first written (unnest); the applier now plans by net effect (design section 24)
+	ins := `INSERT INTO "public"."v4orders" ("id", "tenant", "v") OVERRIDING SYSTEM VALUE SELECT u."id"::bigint, u."tenant"::int, u."v"::text FROM unnest($1::text[], $2::text[], $3::text[]) AS u("id", "tenant", "v")`
+	upd := `UPDATE "public"."v4orders" AS t SET "v" = u."v"::text FROM unnest($1::text[], $2::text[]) AS u("v", "id") WHERE t."id" = u."id"::bigint`
+	del := `DELETE FROM "public"."v4orders" AS t USING unnest($1::text[]) AS u("id") WHERE t."id" = u."id"::bigint`
+	refIns := `INSERT INTO "public"."v4ref" ("id", "v") OVERRIDING SYSTEM VALUE SELECT u."id"::int, u."v"::text FROM unnest($1::text[], $2::text[]) AS u("id", "v")`
 
 	// -- a. the node sessions are opened as the requesting role, d. the statements of the applier are accepted
 	coord := svc[1]
@@ -255,7 +243,7 @@ func TestLiveTransferV4SetRoleThroughRouter(t *testing.T) {
 		t.Fatal(err)
 	}
 	oa, ob, oc := ids(1001, 1100)
-	_, err = c0.Exec(ctx, ins, oa, ob, oc)
+	_, err := c0.Exec(ctx, ins, oa, ob, oc)
 	_, _ = c0.Exec(ctx, "ROLLBACK")
 	var pe *pgconn.PgError
 	switch {

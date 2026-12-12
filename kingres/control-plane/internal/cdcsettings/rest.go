@@ -8,7 +8,7 @@ import (
 	"strings"
 )
 
-// The REST document of the settings (contract 0.54.0, schema CdcSettings) groups the dotted names of the table: snapshot.*, cutover.* and drift.* are nested objects, the
+// The REST document of the settings (contract 0.55.0, schema CdcSettings) groups the dotted names of the table: snapshot.*, cutover.* and drift.* are nested objects, the
 // others are members of the document. The table stays the one list; these functions only change the shape.
 
 // groups are the names of the nested objects.

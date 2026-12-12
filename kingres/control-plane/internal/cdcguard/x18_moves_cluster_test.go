@@ -105,14 +105,14 @@ func TestGuardThroughMovesAndForeignKeys(t *testing.T) {
 		m := c.Nodes[0].ServicePG("gd")
 		defer m.Close(context.Background())
 		var from, to int
-		if err := m.QueryRow(context.Background(), `SELECT group_id FROM kingres.bucket WHERE colocation_id = 1 AND bucket_id = 1`).Scan(&from); err != nil {
-			t.Skipf("the bucket catalogue is not readable as the trial expects: %v", err)
+		if err := m.QueryRow(context.Background(), `SELECT group_id FROM kingres.bucket_map WHERE colocation_id = (SELECT colocation_id FROM kingres.dist_table WHERE relid = 'public.orders'::regclass) AND bucket = 1`).Scan(&from); err != nil {
+			t.Fatalf("the bucket map is not readable: %v", err)
 		}
-		if err := m.QueryRow(context.Background(), `SELECT group_id FROM kingres.shard_group WHERE group_id <> $1 AND NOT is_map_group ORDER BY group_id LIMIT 1`, from).Scan(&to); err != nil {
-			t.Skipf("no other group: %v", err)
+		if err := m.QueryRow(context.Background(), `SELECT group_id FROM kingres.node WHERE role = 'primary' AND should_have_shards AND group_id <> $1 ORDER BY group_id LIMIT 1`, from).Scan(&to); err != nil {
+			t.Fatalf("no other group: %v", err)
 		}
 		var id int64
-		if err := m.QueryRow(context.Background(), `SELECT kingres.move_bucket(1, 1, $1)`, to).Scan(&id); err != nil {
+		if err := m.QueryRow(context.Background(), `SELECT kingres.move_bucket((SELECT colocation_id FROM kingres.dist_table WHERE relid = 'public.orders'::regclass), 1, $1)`, to).Scan(&id); err != nil {
 			t.Fatalf("move_bucket: %v", err)
 		}
 		time.Sleep(15 * time.Second)
@@ -127,10 +127,15 @@ func TestGuardThroughMovesAndForeignKeys(t *testing.T) {
 
 	t.Run("a move of a distributed schema", func(t *testing.T) {
 		run(t, svc[0], `CREATE SCHEMA ds`, `CREATE TABLE ds.items (id int PRIMARY KEY, v text)`)
-		st, b := leader.Do("POST", "/databases/gd/schemas/ds/distribution", map[string]any{}, nil)
+		m := c.Nodes[0].ServicePG("gd")
+		defer m.Close(context.Background())
+		var g1, g2 int
+		if err := m.QueryRow(context.Background(), `SELECT min(group_id), max(group_id) FROM kingres.node WHERE role = 'primary' AND should_have_shards`).Scan(&g1, &g2); err != nil || g1 == g2 {
+			t.Fatalf("two groups are needed: %d %d %v", g1, g2, err)
+		}
+		st, b := leader.Do("PUT", "/databases/gd/schemas/ds/distribution", map[string]any{"shardGroupId": g1}, nil)
 		if st != 202 {
-			t.Logf("X11 moveSchema: the distribution of a schema answered %d %v; trial skipped", st, b)
-			return
+			t.Fatalf("the distribution of a schema answered %d %v", st, b)
 		}
 		leader.WaitTaskDone(clustertest.TaskID(b), 5*time.Minute)
 		items := cdcguard.Table{Schema: "ds", Name: "items"}
@@ -138,17 +143,10 @@ func TestGuardThroughMovesAndForeignKeys(t *testing.T) {
 			t.Logf("X11 moveSchema: the guard of a table of a distributed schema: %v", bad)
 		}
 		run(t, a, `SET ROLE kingres_mirror_apply_7`, `INSERT INTO ds.items SELECT g, 'i' FROM generate_series(1, 50) g`)
-		var target int
-		m := c.Nodes[0].ServicePG("gd")
-		defer m.Close(context.Background())
-		if err := m.QueryRow(context.Background(), `SELECT g.group_id FROM kingres.shard_group g WHERE NOT g.is_map_group AND g.group_id <> (SELECT group_id FROM kingres.schema_distribution WHERE schema_name = 'ds') ORDER BY 1 LIMIT 1`).Scan(&target); err != nil {
-			t.Logf("X11 moveSchema: the target group cannot be read (%v); trial skipped", err)
-			return
-		}
+		target := g2
 		st, b = leader.Do("POST", "/databases/gd/schemas/ds/moves", map[string]any{"targetShardGroupId": target}, nil)
 		if st != 202 {
-			t.Logf("X11 moveSchema: answered %d %v", st, b)
-			return
+			t.Fatalf("X11 moveSchema: answered %d %v", st, b)
 		}
 		leader.WaitTaskDone(clustertest.TaskID(b), 6*time.Minute)
 		after := opsAudit(t, svc, []cdcguard.Table{items})

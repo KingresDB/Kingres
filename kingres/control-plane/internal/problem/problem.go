@@ -269,6 +269,9 @@ const (
 	NotAvailableInContainer  Code = "not_available_in_container"
 	RunnerUnavailable        Code = "runner_unavailable"
 	RunnerMemoryUnavailable  Code = "runner_memory_unavailable"
+	// Contract 0.54.0 (the incoming direction of the live transfer).
+	TransferNotReady       Code = "transfer_not_ready"
+	AcknowledgementMissing Code = "acknowledgement_missing"
 	// Contract 0.41.0 (phase 20: Warm-up).
 	WarmupDisabled                Code = "warmup_disabled"
 	WarmupSettingConflict         Code = "warmup_setting_conflict"
@@ -634,6 +637,8 @@ var specs = map[Code]struct {
 	NotAvailableInContainer:  {422, "Not available in this container", "not-available-in-container"},
 	RunnerUnavailable:        {503, "The runner is not available", "runner-unavailable"},
 	RunnerMemoryUnavailable:  {503, "There is not enough memory for the runner", "runner-memory-unavailable"},
+	TransferNotReady:          {409, "The transfer is not in a state that allows this", "transfer-not-ready"},
+	AcknowledgementMissing:    {422, "An acknowledgement is missing", "acknowledgement-missing"},
 }
 
 // New returns a Problem for the code with the standard status, title and

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// Mirrors (phase 25, contract 0.54.0): the words the console must say exactly (the confirmation texts that the server requires, the note about a
+// Mirrors (phase 25, contract 0.55.0): the words the console must say exactly (the confirmation texts that the server requires, the note about a
 // reference table), what the members of the records that the contract leaves open (`options`, `plan`, `verification`) are read as, and the
 // small decisions that several parts of the console share.
 import type { CdcCutover, CdcEvent, CdcMirror, CdcSource, CdcSourceKind } from '@/api/types'

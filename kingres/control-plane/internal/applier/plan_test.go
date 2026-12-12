@@ -128,7 +128,7 @@ func TestCompositeKeyAndHostileNames(t *testing.T) {
 	tb := &Table{Schema: `s"x`, Name: "t; drop", Types: []string{"int", "int", "text"}, Structure: &cce.Structure{ID: 1, Columns: []cce.Column{{Name: "a", KeyOrdinal: 1}, {Name: `b"c`, KeyOrdinal: 2}, {Name: "v"}}}}
 	p := &Planner{Tables: map[int]*Table{1: tb}}
 	ss, err := p.Plan([]*cce.Txn{txn(cce.Event{Op: cce.OpDelete, Before: cce.Row{cce.T("1"), cce.T("2"), cce.N}})})
-	if err != nil || !strings.Contains(ss[0].SQL, `"b""c" = $2::text::int`) || !strings.Contains(ss[0].SQL, `"s""x"."t; drop"`) {
+	if err != nil || !strings.Contains(ss[0].SQL, `"b""c" = $2::int`) || !strings.Contains(ss[0].SQL, `"s""x"."t; drop"`) {
 		t.Fatalf("%v %+v", err, ss)
 	}
 }
@@ -151,5 +151,22 @@ func TestChoosePath(t *testing.T) {
 		if g := ChoosePath(c.f); g.Path != c.want || g.Reason != c.why || g.Refused != c.ref {
 			t.Errorf("%+v: %+v", c.f, g)
 		}
+	}
+}
+
+func TestSkipThroughDropsWhatTheCopyHas(t *testing.T) {
+	tb := tbl(PathNet)
+	tb.SkipThrough = cce.LSNOrder(0x20)
+	p := &Planner{Tables: map[int]*Table{1: tb}}
+	old := txn(cce.Event{Op: cce.OpInsert, After: row("1", "a", "b")})
+	old.Position = cce.PostgresPosition(0x20) // at the copy position: in the copy already
+	newer := txn(cce.Event{Op: cce.OpInsert, After: row("2", "a", "b")})
+	newer.Position = cce.PostgresPosition(0x21)
+	ss, err := p.Plan([]*cce.Txn{old, newer})
+	if err != nil || len(ss) != 1 || ss[0].Rows != 1 {
+		t.Fatalf("%+v %v", ss, err)
+	}
+	if *ss[0].Args[0].([]*string)[0] != "2" {
+		t.Fatalf("the wrong row survived: %v", ss[0].Args)
 	}
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// Mirrors (phase 25, contract 0.54.0) in the mock: the cluster settings with their ranges and defaults (the keys, ranges and defaults of
+// Mirrors (phase 25, contract 0.55.0) in the mock: the cluster settings with their ranges and defaults (the keys, ranges and defaults of
 // `cdcsettings` in the control plane), the checks that the server makes of an update, and the switches that tests turn. This file imports
 // no value from `state.ts`, so `state.ts` can create the settings without a cycle.
 import type { components } from '@/api/schema'

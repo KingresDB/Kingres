@@ -5,7 +5,7 @@ package cli
 
 import "strings"
 
-// The commands of change data capture (phase 25, contract 0.54.0, tag Cdc): the settings, the sources, the mirrors, their tables, the journal, the cutover and the
+// The commands of change data capture (phase 25, contract 0.55.0, tag Cdc): the settings, the sources, the mirrors, their tables, the journal, the cutover and the
 // finish. A password of a source is never an argument: it comes from --password-file (or KINGRES_CDC_PASSWORD on a create), the keys and certificates from files.
 // A confirmation text that the server asks for is sent by the command that needs it, after the question (or --yes).
 

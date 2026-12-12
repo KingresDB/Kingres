@@ -213,3 +213,92 @@ type LiveTransferSequenceResult struct {
 	Value   int64  `json:"value,omitempty"`
 	Detail  string `json:"detail,omitempty"`
 }
+
+// LiveTransferIncomingDistribution, LiveTransferIncomingChoice and LiveTransferIncomingStart are the body of previewIncomingTransfer and
+// startIncomingTransfer (contract 0.54.0).
+type LiveTransferIncomingDistribution struct {
+	Column       string `json:"column,omitempty"`
+	ColocateWith string `json:"colocateWith,omitempty"`
+	BucketCount  int    `json:"bucketCount,omitempty"`
+}
+
+// LiveTransferIncomingChoice is the choice for one table of the source.
+type LiveTransferIncomingChoice struct {
+	Schema       string                            `json:"schema"`
+	Name         string                            `json:"name"`
+	Kind         string                            `json:"kind,omitempty"`
+	Distribution *LiveTransferIncomingDistribution `json:"distribution,omitempty"`
+	Excluded     bool                              `json:"excluded,omitempty"`
+}
+
+// LiveTransferIncomingStart is the body of previewIncomingTransfer and startIncomingTransfer.
+type LiveTransferIncomingStart struct {
+	DatabaseName      string                       `json:"databaseName"`
+	ConnectionID      int64                        `json:"connectionId"`
+	SourceDatabase    string                       `json:"sourceDatabase,omitempty"`
+	Tables            []LiveTransferIncomingChoice `json:"tables,omitempty"`
+	Acknowledge       []string                     `json:"acknowledge,omitempty"`
+	SourcePublication string                       `json:"sourcePublication,omitempty"`
+	PreflightDigest   string                       `json:"preflightDigest,omitempty"`
+}
+
+// LiveTransferIncomingTable is one table in the preview and in the report.
+type LiveTransferIncomingTable struct {
+	Schema      string                      `json:"schema"`
+	Name        string                      `json:"name"`
+	Kind        string                      `json:"kind"`
+	SizeBytes   int64                       `json:"sizeBytes"`
+	HasKey      bool                        `json:"hasKey"`
+	Proposal    *LiveTransferIncomingChoice `json:"proposal,omitempty"`
+	Path        string                      `json:"path,omitempty"`
+	PathReason  string                      `json:"pathReason,omitempty"`
+	State       string                      `json:"state,omitempty"`
+	RowsCopied  int64                       `json:"rowsCopied,omitempty"`
+	RowsApplied int64                       `json:"rowsApplied,omitempty"`
+	LastCode    string                      `json:"lastCode,omitempty"`
+}
+
+// LiveTransferIncomingReportItem is one item of the preflight report.
+type LiveTransferIncomingReportItem struct {
+	ID        string `json:"id"`
+	Severity  string `json:"severity"`
+	Subject   string `json:"subject,omitempty"`
+	Detail    string `json:"detail,omitempty"`
+	Statement string `json:"statement,omitempty"`
+	Given     bool   `json:"given,omitempty"`
+}
+
+// LiveTransferIncomingPreflight is the report of the preflight.
+type LiveTransferIncomingPreflight struct {
+	Digest   string                           `json:"digest"`
+	Items    []LiveTransferIncomingReportItem `json:"items"`
+	CanStart bool                             `json:"canStart"`
+}
+
+// LiveTransferIncomingPreview is the answer of previewIncomingTransfer.
+type LiveTransferIncomingPreview struct {
+	Report        LiveTransferIncomingPreflight `json:"report"`
+	SourceVersion int                           `json:"sourceVersion"`
+	Tables        []LiveTransferIncomingTable   `json:"tables"`
+}
+
+// LiveTransferIncomingReport is the answer of getIncomingTransferReport.
+type LiveTransferIncomingReport struct {
+	Summary       LiveTransfer                  `json:"summary"`
+	Report        LiveTransferIncomingPreflight `json:"report"`
+	Tables        []LiveTransferIncomingTable   `json:"tables"`
+	LagBytes      *int64                        `json:"lagBytes,omitempty"`
+	LagSeconds    *int64                        `json:"lagSeconds,omitempty"`
+	RetainedBytes *int64                        `json:"retainedBytes,omitempty"`
+	Level         bool                          `json:"level"`
+	Verification  string                        `json:"verification,omitempty"`
+	Differing     []string                      `json:"differing,omitempty"`
+	At            time.Time                     `json:"at"`
+}
+
+// LiveTransferIncomingCutover is the body of cutoverIncomingTransfer.
+type LiveTransferIncomingCutover struct {
+	Confirm                  string `json:"confirm"`
+	Verification             string `json:"verification,omitempty"`
+	AcknowledgeLedgerRestart bool   `json:"acknowledgeLedgerRestart,omitempty"`
+}

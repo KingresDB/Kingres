@@ -160,6 +160,8 @@ type Deps struct {
 	Cdc CdcRuntime
 	// CdcSources lets a process or a test replace parts of the service of the sources (the credential store); nil: the service is built from Ops.
 	CdcSources func(*cdcsource.Service) *cdcsource.Service
+	// LiveIn is the service of the incoming transfers (contract 0.54.0); nil: this build cannot preview or start one.
+	LiveIn livetransfer.InService
 	// MaxBodyBytes limits request bodies.
 	MaxBodyBytes int64
 	// RequestTimeout bounds the processing of one API request.

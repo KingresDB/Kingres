@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2026, RooyeKhat Media Co
 //
-// The 33 operations of the tag `Cdc` (contract 0.54.0, phase 25, mirrors) for the mock API. The mock plays a working runtime: a
+// The 33 operations of the tag `Cdc` (contract 0.55.0, phase 25, mirrors) for the mock API. The mock plays a working runtime: a
 // preflight finds what a preflight finds, a start makes the mirror stream, a truncate that a test plants blocks a table, and the cutover
 // goes through its five steps. It refuses as the server does: 403 `cdc_disabled` while the switch is off, 409 `mirror_active`, the
 // confirmation texts, the acknowledgements. A source never has a secret in any answer.

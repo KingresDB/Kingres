@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-// One mirror (contract 0.54.0, phase 25): the state and its reason, the lag, one row per table, the management panel for what happens on
+// One mirror (contract 0.55.0, phase 25): the state and its reason, the lag, one row per table, the management panel for what happens on
 // a truncate, the guard, the runners, the journal and the buttons. A blocked table pauses the whole mirror and the header says so.
 import { computed, ref } from 'vue'
 import { useQuery } from '@tanstack/vue-query'

@@ -21,7 +21,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/transferconn"
 )
 
-// Change data capture over REST (contract 0.54.0, phase 25, design section 16). The records are read and written here through internal/cdcstore, the secrets of a source through
+// Change data capture over REST (contract 0.55.0, phase 25, design section 16). The records are read and written here through internal/cdcstore, the secrets of a source through
 // internal/cdcsource. The operations that start work (the tasks of design section 18) go through Deps.Cdc; a build without it answers 503 runner_unavailable and changes nothing.
 
 // tagCdc is the tag of the operations of change data capture.

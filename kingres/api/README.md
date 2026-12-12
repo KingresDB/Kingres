@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.54.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.55.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). A running server serves the document of its own build at `GET /api/v1/openapi.yaml` and `/api/v1/openapi.json` (signed in, any role; the release page of a version carries the same file, and `kingres-cli openapi` fetches it). `go generate ./internal/contract` (in `kingres/control-plane`) also writes the compressed copy that `kingresd` embeds, so a change of this file is followed by that command. Lint it and run the mechanical rule check with:
 
 ```
@@ -451,10 +451,10 @@ Tag `Atomic visibility`: four operations for phase 8 (`kingres/docs/design/phase
 
 ## Changelog
 
-### 0.54.0
+### 0.55.0
 
-Revision for phase 25 (change data capture: a permanent read-only mirror of another database, and the cutover; not released). The number is a placeholder on the branch of the phase and is taken at its merge. Summary for the panel:
-33 operations added (391 operations, 306 paths), on top of the 358 of 0.53.0: the tag `Cdc` with `listCdcSources`, `createCdcSource`, `getCdcSource`, `updateCdcSource`, `deleteCdcSource`, `testCdcSource`, `listCdcMirrors`, `createCdcMirror`, `getCdcMirror`, `updateCdcMirror`, `deleteCdcMirror`, `updateCdcMirrorSettings`, `preflightCdcMirror`, `startCdcMirror`, `pauseCdcMirror`, `resumeCdcMirror`, `stopCdcMirror`, `resnapshotCdcMirror`, `listCdcMirrorTables`, `retryCdcTable`, `excludeCdcTable`, `applyCdcTruncate`, `listCdcMirrorEvents`, `repairCdcMirrorGuard`, `resumeCdcMirrorAfterRestore`, `releaseCdcMirrorTables`, `listCdcServers`, `confirmCdcDriver`, `planCdcCutover`, `cutoverCdcMirror`, `getCdcCutover`, `finishCdcMirror` and `cancelCdcCutover`. **No change that is not additive.**
+Revision for phase 25 (change data capture: a permanent read-only mirror of another database, and the cutover; not released). Built on top of 0.54.0 (the incoming direction of the live transfer); the number is a placeholder and is taken at the integration. Summary for the panel:
+33 operations added (395 operations, 310 paths), on top of the 362 of 0.54.0: the tag `Cdc` with `listCdcSources`, `createCdcSource`, `getCdcSource`, `updateCdcSource`, `deleteCdcSource`, `testCdcSource`, `listCdcMirrors`, `createCdcMirror`, `getCdcMirror`, `updateCdcMirror`, `deleteCdcMirror`, `updateCdcMirrorSettings`, `preflightCdcMirror`, `startCdcMirror`, `pauseCdcMirror`, `resumeCdcMirror`, `stopCdcMirror`, `resnapshotCdcMirror`, `listCdcMirrorTables`, `retryCdcTable`, `excludeCdcTable`, `applyCdcTruncate`, `listCdcMirrorEvents`, `repairCdcMirrorGuard`, `resumeCdcMirrorAfterRestore`, `releaseCdcMirrorTables`, `listCdcServers`, `confirmCdcDriver`, `planCdcCutover`, `cutoverCdcMirror`, `getCdcCutover`, `finishCdcMirror` and `cancelCdcCutover`. **No change that is not additive.**
 
 #### Breaking
 
@@ -474,6 +474,25 @@ None.
 #### Documentation
 
 The description of every operation of the tag names its codes; design section 16 of `docs/design/cdc-phase25.md` is the text behind them.
+
+### 0.54.0
+
+Revision for the incoming direction of the live transfer (phase 24; the number is taken at the merge).
+4 operations added (362 operations, 284 paths), on top of the 358 of 0.53.0. **No change that is not additive.**
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- `previewIncomingTransfer` (`POST /live-transfers/incoming/preview`), `startIncomingTransfer` (`POST /live-transfers/incoming`), `getIncomingTransferReport` (`GET /live-transfers/{transferId}/report`) and `cutoverIncomingTransfer` (`POST /live-transfers/{transferId}/cutover`); the shared `listLiveTransfers`, `getLiveTransfer` and `abandonLiveTransfer` serve both directions.
+- Schemas `LiveTransferIncomingStart`, `LiveTransferIncomingChoice`, `LiveTransferIncomingDistribution`, `LiveTransferIncomingPreview`, `LiveTransferIncomingReport`, `LiveTransferIncomingReportItem`, `LiveTransferIncomingTable` and `LiveTransferIncomingCutover`.
+- Problem codes `transfer_not_ready` (409), `cutover_not_level` (409) and `acknowledgement_missing` (422). `AuditAction` gains `previewIncomingTransfer`, `startIncomingTransfer` and `cutoverIncomingTransfer`.
+
+#### Documentation
+
+The description of `Problem.code` names the three new codes; the guide `live-transfer.md` describes the incoming direction.
 
 ### 0.53.0
 

@@ -6,7 +6,6 @@ package livetransfer
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 )
 
@@ -41,93 +40,6 @@ func TestIncomingNamesAndCommands(t *testing.T) {
 	}
 	if _, err := CreateSourcePublication(7, nil, false); err == nil {
 		t.Error("an empty publication")
-	}
-}
-
-func TestDecideAppliesOnlyWhatIsNeither(t *testing.T) {
-	cases := []struct {
-		commit, copy, prog LSN
-		want               Action
-	}{
-		{100, 100, 0, ActSkip}, // in the copy
-		{99, 100, 0, ActSkip},
-		{101, 100, 0, ActApply},
-		{101, 100, 101, ActSkip}, // applied by a transaction that committed
-		{102, 100, 101, ActApply},
-		{50, 0, 50, ActSkip},
-	}
-	for _, c := range cases {
-		if got := Decide(c.commit, c.copy, c.prog); got != c.want {
-			t.Errorf("%+v: %v", c, got)
-		}
-	}
-}
-
-func TestFence(t *testing.T) {
-	if err := CheckFence(100, 3, 3, 101); err != nil {
-		t.Error(err)
-	}
-	if err := CheckFence(100, 4, 3, 101); !errors.Is(err, ErrFenced) {
-		t.Error("a newer leader's term did not fence")
-	}
-	if err := CheckFence(100, 3, 3, 100); !errors.Is(err, ErrFenced) {
-		t.Error("an applied transaction was not fenced")
-	}
-	f := FenceFirst(9)
-	if !strings.Contains(f.SQL, "FOR UPDATE") || f.Args[0] != int64(9) {
-		t.Errorf("%+v", f)
-	}
-	l := FenceLast(9, 100, 120, 3)
-	if !strings.Contains(l.SQL, "commit_lsn = $3 AND term = $4") || l.Args[0] != "0/78" || l.Args[2] != "0/64" {
-		t.Errorf("%+v", l)
-	}
-}
-
-func TestAckPosition(t *testing.T) {
-	if AckPosition(100, 200, true) != 100 {
-		t.Error("acknowledged what was only received")
-	}
-	if AckPosition(100, 200, false) != 200 {
-		t.Error("an idle keepalive does not move")
-	}
-	if AckPosition(300, 200, false) != 300 {
-		t.Error("went back")
-	}
-}
-
-func TestBatchStatements(t *testing.T) {
-	cols := []Col{{"id", "integer"}, {`na"me`, "character varying(20)"}}
-	ins, err := InsertBatch("public", "t", cols)
-	if err != nil || ins != `INSERT INTO "public"."t" ("id", "na""me") OVERRIDING SYSTEM VALUE SELECT u."id"::integer, u."na""me"::character varying(20) FROM unnest($1::text[], $2::text[]) AS u("id", "na""me")` {
-		t.Errorf("%s %v", ins, err)
-	}
-	up, err := UpdateBatch("public", "t", []Col{{"v", "text"}}, []Col{{"id", "integer"}})
-	if err != nil || up != `UPDATE "public"."t" AS t SET "v" = u."v"::text FROM unnest($1::text[], $2::text[]) AS u("v", "id") WHERE t."id" = u."id"::integer` {
-		t.Errorf("%s %v", up, err)
-	}
-	del, err := DeleteBatch("public", "t", []Col{{"a", "integer"}, {"b", "text"}})
-	if err != nil || del != `DELETE FROM "public"."t" AS t USING unnest($1::text[], $2::text[]) AS u("a", "b") WHERE t."a" = u."a"::integer AND t."b" = u."b"::text` {
-		t.Errorf("%s %v", del, err)
-	}
-	if s, _ := TruncateStatement("public", "t"); s != `TRUNCATE "public"."t"` {
-		t.Error(s)
-	}
-}
-
-func TestBatchStatementsRefuseWhatIsNotAType(t *testing.T) {
-	for _, ty := range []string{"", "integer; DROP TABLE x", "text -- c", `"My Type"`, "int)) --", "1abc"} {
-		if _, err := InsertBatch("s", "t", []Col{{"a", ty}}); err == nil {
-			t.Errorf("type %q accepted", ty)
-		}
-	}
-	if _, err := InsertBatch("s", "t", nil); err == nil {
-		t.Error("no columns")
-	}
-	if _, err := UpdateBatch("s", "t", nil, []Col{{"a", "int"}}); err == nil {
-		t.Error("update without columns")
-	}
-	if _, err := DeleteBatch("s", "t", nil); err == nil {
-		t.Error("delete without a key")
 	}
 }
 

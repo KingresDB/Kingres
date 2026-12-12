@@ -191,6 +191,19 @@ export const endpoints = {
       api.POST('/transfer-connections/{connectionId}/test', { params: { path: { connectionId } } }),
     ),
   listLiveTransfers: () => j(api.GET('/live-transfers')),
+  previewIncomingTransfer: (body: S['LiveTransferIncomingStart']) =>
+    j(api.POST('/live-transfers/incoming/preview', { body })),
+  startIncomingTransfer: (body: S['LiveTransferIncomingStart']) =>
+    j(api.POST('/live-transfers/incoming', { body })),
+  getIncomingTransferReport: (transferId: number) =>
+    j(api.GET('/live-transfers/{transferId}/report', { params: { path: { transferId } } })),
+  cutoverIncomingTransfer: (transferId: number, body: S['LiveTransferIncomingCutover']) =>
+    j(
+      api.POST('/live-transfers/{transferId}/cutover', {
+        params: { path: { transferId } },
+        body,
+      }),
+    ),
   startLiveTransfer: (body: S['LiveTransferStart']) => j(api.POST('/live-transfers', { body })),
   abandonLiveTransfer: (transferId: number, body: S['LiveTransferAbandon']) =>
     j(

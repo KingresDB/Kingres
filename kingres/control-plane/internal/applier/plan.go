@@ -10,6 +10,7 @@
 package applier
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"regexp"
@@ -40,7 +41,7 @@ func (p Path) String() string {
 type TargetFacts struct {
 	// ReferencedByForeignKey: another table has a foreign key to this table (any action: a delete of the parent cascades, nulls, or is refused).
 	ReferencedByForeignKey bool
-	// HasUserTriggers: a trigger that is not an internal one (a foreign key's) is on the table.
+	// HasUserTriggers: a trigger that is neither an internal one (a foreign key's) nor the mirror guard (IsGuardTrigger) is on the table.
 	HasUserTriggers bool
 	// ExtraColumns: the table has a column that the stream does not carry and that is not generated (a column added on the target keeps its value in an UPDATE
 	// and gets its default in an insert).
@@ -90,6 +91,9 @@ type Table struct {
 	// Types[i] is the type of column i on the target, written as the catalog prints it; it is the cast of the text values.
 	Types []string
 	Path  Path
+	// SkipThrough is the position (cce.Position.Order) of the table's copy: an event of a transaction whose position is at or below it is in the copy already and is dropped
+	// (design section 11, rule Decide). Empty: nothing is dropped.
+	SkipThrough []byte
 }
 
 // Stmt is a statement of the plan.
@@ -150,6 +154,9 @@ func (p *Planner) Plan(txns []*cce.Txn) ([]Stmt, error) {
 			t := p.Tables[ev.StructureID]
 			if t == nil {
 				return nil, fmt.Errorf("%w: an event for structure %d that was not announced", ErrPlan, ev.StructureID)
+			}
+			if len(t.SkipThrough) > 0 && bytes.Compare(tx.Position.Order, t.SkipThrough) <= 0 {
+				continue
 			}
 			if ev.Op == cce.OpTruncate {
 				if err := flushRow(); err != nil {
@@ -425,11 +432,11 @@ func (n *netTable) stmts(batch int) ([]Stmt, error) {
 	var out []Stmt
 	for len(del) > 0 {
 		c := min(batch, len(del))
-		s, err := deleteStmt(t, del[:c])
+		s, err := deleteStmts(t, del[:c])
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, s)
+		out = append(out, s...)
 		del = del[c:]
 	}
 	for len(ins) > 0 {
@@ -483,11 +490,11 @@ func (r *rowRun) flush(out *[]Stmt, batch int) error {
 		}
 		for len(keys) > 0 {
 			c := min(batch, len(keys))
-			s, err := deleteStmt(r.table, keys[:c])
+			s, err := deleteStmts(r.table, keys[:c])
 			if err != nil {
 				return err
 			}
-			*out = append(*out, s)
+			*out = append(*out, s...)
 			keys = keys[c:]
 		}
 	}
@@ -520,11 +527,11 @@ func (r *rowRun) add(ev cce.Event, out *[]Stmt, batch int) error {
 				if hasUnavailable(ev.After) {
 					return fmt.Errorf("%w: an update that changes the key and does not carry every column", ErrPlan)
 				}
-				st, err := deleteStmt(r.table, [][]string{keyParts(s, ev.Before)})
+				st, err := deleteStmts(r.table, [][]string{keyParts(s, ev.Before)})
 				if err != nil {
 					return err
 				}
-				*out = append(*out, st)
+				*out = append(*out, st...)
 				in, err := insertStmt(r.table, []cce.Row{ev.After})
 				if err != nil {
 					return err
@@ -632,48 +639,50 @@ func insertStmt(t *Table, rows []cce.Row) (Stmt, error) {
 		Args: args, Rows: int64(len(rows)), Kind: 'c', Table: t.Schema + "." + t.Name}, nil
 }
 
-// deleteStmt deletes by key: a single-column key is `key = ANY($1::type[])`, a composite key a disjunction of the conjunctions of its parts (the router refuses
-// DELETE ... USING unnest).
-func deleteStmt(t *Table, keys [][]string) (Stmt, error) {
+// deleteStmts deletes by key. A single-column key is one statement `key = ANY($1::type[])` for the whole run. A composite key is one statement a key with the
+// parts as constants (found by trial V4: the router refuses a disjunction of key parts and DELETE ... USING unnest, "this DELETE spans shard groups", and ships a
+// delete whose key is a constant to the one group that owns it).
+func deleteStmts(t *Table, keys [][]string) ([]Stmt, error) {
 	q, err := sqlx.QualifiedIdent(t.Schema, t.Name)
 	if err != nil {
-		return Stmt{}, err
+		return nil, err
 	}
 	kc := t.Structure.Key()
+	name := t.Schema + "." + t.Name
 	if len(kc) == 1 {
 		id, err := sqlx.NewIdent(t.Structure.Columns[kc[0]].Name)
 		if err != nil {
-			return Stmt{}, err
+			return nil, err
 		}
 		ty, err := colType(t, kc[0])
 		if err != nil {
-			return Stmt{}, err
+			return nil, err
 		}
 		vals := make([]string, len(keys))
 		for i, k := range keys {
 			vals[i] = k[0]
 		}
-		return Stmt{SQL: fmt.Sprintf("DELETE FROM %s WHERE %s = ANY($1::text[]::%s[])", q, id, ty), Args: []any{vals}, Rows: int64(len(keys)), Kind: 'd', Table: t.Schema + "." + t.Name}, nil
+		return []Stmt{{SQL: fmt.Sprintf("DELETE FROM %s WHERE %s = ANY($1::%s[])", q, id, ty), Args: []any{vals}, Rows: int64(len(keys)), Kind: 'd', Table: name}}, nil
 	}
-	var conds []string
-	var args []any
+	var out []Stmt
 	for _, k := range keys {
 		var parts []string
+		var args []any
 		for j, ci := range kc {
 			id, err := sqlx.NewIdent(t.Structure.Columns[ci].Name)
 			if err != nil {
-				return Stmt{}, err
+				return nil, err
 			}
 			ty, err := colType(t, ci)
 			if err != nil {
-				return Stmt{}, err
+				return nil, err
 			}
 			args = append(args, k[j])
-			parts = append(parts, fmt.Sprintf("%s = $%d::text::%s", id, len(args), ty))
+			parts = append(parts, fmt.Sprintf("%s = $%d::%s", id, len(args), ty))
 		}
-		conds = append(conds, "("+strings.Join(parts, " AND ")+")")
+		out = append(out, Stmt{SQL: fmt.Sprintf("DELETE FROM %s WHERE %s", q, strings.Join(parts, " AND ")), Args: args, Rows: 1, Kind: 'd', Table: name})
 	}
-	return Stmt{SQL: fmt.Sprintf("DELETE FROM %s WHERE %s", q, strings.Join(conds, " OR ")), Args: args, Rows: int64(len(keys)), Kind: 'd', Table: t.Schema + "." + t.Name}, nil
+	return out, nil
 }
 
 // updateStmt is the one-row UPDATE of the columns that were sent (not Unavailable, not generated, not part of the key), found by the key.
@@ -689,7 +698,7 @@ func updateStmt(t *Table, row cce.Row) (Stmt, error) {
 		isKey[i] = true
 	}
 	for _, i := range carried(t) {
-		if isKey[i] || row[i].State == cce.Unavailable {
+		if isKey[i] || row[i].State == cce.Unavailable || t.Structure.Columns[i].IdentityAlways {
 			continue
 		}
 		id, err := sqlx.NewIdent(t.Structure.Columns[i].Name)
@@ -701,7 +710,7 @@ func updateStmt(t *Table, row cce.Row) (Stmt, error) {
 			return Stmt{}, err
 		}
 		args = append(args, text(row[i]))
-		sets = append(sets, fmt.Sprintf("%s = $%d::text::%s", id, len(args), ty))
+		sets = append(sets, fmt.Sprintf("%s = $%d::%s", id, len(args), ty))
 	}
 	for _, i := range t.Structure.Key() {
 		id, err := sqlx.NewIdent(t.Structure.Columns[i].Name)
@@ -713,7 +722,7 @@ func updateStmt(t *Table, row cce.Row) (Stmt, error) {
 			return Stmt{}, err
 		}
 		args = append(args, row[i].S)
-		conds = append(conds, fmt.Sprintf("%s = $%d::text::%s", id, len(args), ty))
+		conds = append(conds, fmt.Sprintf("%s = $%d::%s", id, len(args), ty))
 	}
 	if len(sets) == 0 { // only the key (or nothing the target keeps): the row must exist, nothing to change
 		id, _ := sqlx.NewIdent(t.Structure.Columns[t.Structure.Key()[0]].Name)
@@ -721,3 +730,10 @@ func updateStmt(t *Table, row cce.Row) (Stmt, error) {
 	}
 	return Stmt{SQL: fmt.Sprintf("UPDATE %s SET %s WHERE %s", q, strings.Join(sets, ", "), strings.Join(conds, " AND ")), Args: args, Rows: 1, Kind: 'u', Table: t.Schema + "." + t.Name}, nil
 }
+
+// GuardTriggerName is the name of the trigger that the mirror of phase 25 puts on every mirrored table (it refuses a write of any role but the applier's). It tests
+// who writes and never what the operation is, so it does not make a table rowwise: the reader of TargetFacts leaves triggers of this name out of HasUserTriggers.
+const GuardTriggerName = "kingres_mirror_guard"
+
+// IsGuardTrigger reports whether a trigger of the target is the mirror guard.
+func IsGuardTrigger(name string) bool { return name == GuardTriggerName }

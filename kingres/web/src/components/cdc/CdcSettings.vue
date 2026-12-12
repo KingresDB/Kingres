@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-// The settings of mirrors (contract 0.54.0, phase 25) on the Settings page: the switch and the limits an administrator tunes first. The
+// The settings of mirrors (contract 0.55.0, phase 25) on the Settings page: the switch and the limits an administrator tunes first. The
 // other settings are read and changed with the API or kingres-cli. Switching on needs every server that can lead to hold the package and to
 // open the key of the credential store; switching off needs every mirror to be stopped, finished or deleted.
 import { computed, reactive, ref, watch } from 'vue'

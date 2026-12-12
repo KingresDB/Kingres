@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// The types of the tag Cdc (contract 0.54.0, phase 25). The cluster settings of the feature are a nested document whose shape the table of internal/cdcsettings defines
+// The types of the tag Cdc (contract 0.55.0, phase 25). The cluster settings of the feature are a nested document whose shape the table of internal/cdcsettings defines
 // (the schema CdcSettings of the contract lists every member), so ClusterSettings.Cdc and the update are maps and no field is written twice.
 
 // CdcSource is a source of a mirror; no secret is a member.

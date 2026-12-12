@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-// Mirrors (contract 0.54.0, phase 25): a permanent read-only copy of a database of another server, kept current from its log, until the
+// Mirrors (contract 0.55.0, phase 25): a permanent read-only copy of a database of another server, kept current from its log, until the
 // cutover turns it into a migration. The page has three states of its own: Off (the switch is off: nothing runs, nothing is connected),
 // Empty (no mirror yet) and Error (the setting cannot be read, the leader is lost, a server lacks the package, or the cluster is formed by
 // the chart or the operator). `kingres_ops` reads, `kingres_admin` acts.

@@ -1533,6 +1533,25 @@ const entries: Record<ProblemCode, Entry> = {
     heading: 'The preflight is out of date',
     message: 'The cluster or the target changed since the report was read. Read the report again.',
   },
+  transfer_not_ready: {
+    tone: 'warning',
+    heading: 'The transfer is not ready for this',
+    message:
+      'The state of the transfer does not allow this operation now. Read its state and try again when it is streaming.',
+  },
+  cutover_not_level: {
+    tone: 'warning',
+    heading: 'The stream has not caught up yet',
+    message:
+      'The changes of the source are not all applied yet. Make sure the writers of the source are stopped and ask again in a moment.',
+    withDetail: true,
+  },
+  acknowledgement_missing: {
+    tone: 'warning',
+    heading: 'An acknowledgement is missing',
+    message:
+      'The text that confirms the cutover is not the one asked for, or an acknowledgement was not given.',
+  },
   target_unreachable: {
     tone: 'warning',
     heading: 'The target does not answer',
