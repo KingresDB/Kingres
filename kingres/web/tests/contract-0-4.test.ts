@@ -80,6 +80,7 @@ describe('contract 0.4.0', () => {
       '0.50.0', // clone and snapshot of a database and of a table (phase 23)
       '0.51.0', // atomic visibility of distributed transactions, and the ledger witnesses and notary (phase 8)
       '0.52.0', // live transfer out: the settings, the connections and the outgoing transfers (phase 24)
+      '0.54.0', // the texts of phase 8 say that it is released (0.4.1)
       '0.53.0', // the open alert counts of the cluster overview span all servers (issue 66)
     ]).toContain(spec.info.version)
     // 0.8.0 added the eleven operations of the Configuration tag: 100. 0.10.0 added four (getFailoverStatus,
@@ -133,6 +134,7 @@ describe('contract 0.4.0', () => {
       '0.51.0': 346,
       '0.52.0': 358,
       '0.53.0': 358,
+      '0.54.0': 358,
     }
     expect(Object.keys(operations)).toHaveLength(operationsOf[spec.info.version]!)
   })

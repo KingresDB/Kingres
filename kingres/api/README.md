@@ -450,6 +450,22 @@ Tag `Atomic visibility`: four operations for phase 8 (`kingres/docs/design/phase
 
 ## Changelog
 
+### 0.54.0
+
+Revision for the patch release 0.4.1: the texts of the operations and schemas of phase 8 (atomic visibility and the ledger witnesses and notary) said "not released" or "added in 0.36.0 (not released)"; they now say that they were added in 0.51.0 and released in 0.4.0. 0 operations added (358 operations, 280 paths), on top of the 358 of 0.53.0. **No change that is not additive**, and no operation, schema member, enum value or problem code changes: only descriptions. The console types and `kingres-cli` change only in their comments.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+None.
+
+#### Documentation
+
+- The descriptions of `getAtomicVisibility`, `setAtomicVisibility`, `killAtomicVisibility`, `unkillAtomicVisibility`, the tag `Atomic visibility`, the problem codes `av_*`, the schemas of atomic visibility and the text of the audit events say "released in 0.4.0" instead of "not released". The schemas that carried the working number 0.36.0 say 0.51.0, the revision in which they entered the contract. This is the "released in 0.4.0" of the phase 8 text of the 0.51.0 entry below; nothing of the contract of 0.4.0 changes.
+
 ### 0.53.0
 
 Revision for issue 66 (the open alert counts of the cluster overview; released in 0.4.0). The number was taken at its merge into the 0.4.0 line, on top of 0.52.0 of phase 24.
