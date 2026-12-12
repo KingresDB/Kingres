@@ -68,6 +68,22 @@ final class Observer {
                     fr.write(structure(c, id, t));
                 }
             }
+            if (what.contains("catalog") || what.contains("writers") || what.contains("verify")) {
+                if (!CutoverReads.built(kind)) {
+                    error(id, "cutover_reads_not_built", "the cutover reads of the " + kind + " kind are not built in this version of the runner");
+                    return;
+                }
+                CutoverReads cr = new CutoverReads(fr, kind);
+                if (what.contains("catalog")) {
+                    fr.write(cr.catalog(c, id, tables));
+                }
+                if (what.contains("writers")) {
+                    fr.write(cr.writers(c, id));
+                }
+                if (what.contains("verify")) {
+                    cr.verify(c, id, req.path("verify"));
+                }
+            }
             ObjectNode o = Frames.JSON.createObjectNode();
             o.put("t", "observed");
             o.put("id", id);
@@ -273,6 +289,29 @@ final class Observer {
                 text = str(c, "SELECT @@global.gtid_executed").replace("\n", "").replace("\r", "");
                 token.put("gtids", text);
                 pos.put("gtid", ""); // the executed set is in the token; a head has no transaction of its own
+                if (text.isBlank()) { // GTID mode off: the head is the end of the binary log, file and offset (MySQL 8.4 SHOW BINARY LOG STATUS, older SHOW MASTER STATUS)
+                    String file = null;
+                    long offset = 0;
+                    for (String q : new String[] {"SHOW BINARY LOG STATUS", "SHOW MASTER STATUS"}) {
+                        try (Statement s = c.createStatement(); ResultSet rs = s.executeQuery(q)) {
+                            if (rs.next()) {
+                                file = rs.getString(1);
+                                offset = rs.getLong(2);
+                            }
+                            break;
+                        } catch (SQLException e) {
+                            // the other spelling
+                        }
+                    }
+                    if (file == null) {
+                        throw new SQLException("the binary log status is empty (is the binary log on?)");
+                    }
+                    pos.put("file", file);
+                    pos.put("pos", offset);
+                    token.put("file", file);
+                    token.put("pos", offset);
+                    text = file + ":" + offset;
+                }
                 break;
             case "mariadb":
                 text = str(c, "SELECT @@global.gtid_binlog_pos");

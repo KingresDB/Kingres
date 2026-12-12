@@ -192,10 +192,11 @@ type DbzSession struct {
 
 	mu         sync.Mutex
 	levels     map[string]chan levelAnswer
-	copying    map[string]bool // tables whose snapshot is not complete yet
-	next       uint64          // the next snapshot order
-	streamNext uint64          // the next order of a stream item that has none of its own (GTID kinds)
-	lastOrder  []byte          // the order of the last transaction or heartbeat handed to the applier
+	copying    map[string]bool    // tables whose snapshot is not complete yet
+	next       uint64             // the next snapshot order
+	streamNext uint64             // the next order of a stream item that has none of its own (GTID kinds)
+	conv       map[int]*tableConv // by structure id
+	lastOrder  []byte             // the order of the last transaction or heartbeat handed to the applier
 	lastSnap   cce.Position
 	snapOver   bool
 	onComplete func(table string, at cce.Position)
@@ -256,7 +257,18 @@ func (s *DbzSession) Next(ctx context.Context) (cce.Item, error) {
 			return it, err
 		}
 		switch v := it.(type) {
+		case *cce.Structure:
+			s.mu.Lock()
+			if s.conv == nil {
+				s.conv = map[int]*tableConv{}
+			}
+			s.conv[v.ID] = buildConv(s.kind, v)
+			s.mu.Unlock()
+			return v, nil
 		case *cce.Txn:
+			if err := s.convertTxn(v); err != nil {
+				return nil, err
+			}
 			if isSnapshot(v) {
 				v.Position = cce.Position{Kind: s.kind, Order: SnapshotOrder(s.kind, s.next)}
 				s.mu.Lock()

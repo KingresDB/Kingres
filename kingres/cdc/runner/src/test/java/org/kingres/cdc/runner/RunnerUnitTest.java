@@ -143,6 +143,15 @@ class RunnerUnitTest {
     }
 
     @Test
+    void mysqlWithoutGtidComparesBinaryLogCoordinates() {
+        assertTrue(GtidSets.covers("mysql", "mysql-bin.000003:500", "mysql-bin.000003:500"));
+        assertTrue(GtidSets.covers("mysql", "mysql-bin.000004:4", "mysql-bin.000003:900"));
+        assertFalse(GtidSets.covers("mysql", "mysql-bin.000003:499", "mysql-bin.000003:500"));
+        assertFalse(GtidSets.covers("mysql", "mysql-bin.000002:9999", "mysql-bin.000003:4"));
+        assertFalse(GtidSets.covers("mysql", "", "mysql-bin.000003:4"));
+    }
+
+    @Test
     void mariaGtidIsPerDomainAndServer() {
         assertTrue(GtidSets.covers("mariadb", "0-2-47", "0-2-46"));
         assertFalse(GtidSets.covers("mariadb", "0-2-45", "0-2-46"));

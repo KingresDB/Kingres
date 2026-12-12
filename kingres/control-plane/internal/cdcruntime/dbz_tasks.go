@@ -32,11 +32,10 @@ type Observer interface {
 
 // Item codes of the report of a Debezium kind.
 const (
-	itemTableMissing   = "source_not_ready:table_missing"
-	itemNoGTID         = "no_gtid"
-	itemTypeRefused    = "type_refused"
-	itemForwardNotDone = "type_refused:forward_not_built"
-	itemObserver       = "source_not_ready:observer"
+	itemTableMissing = "source_not_ready:table_missing"
+	itemNoGTID       = "no_gtid"
+	itemTypeRefused  = "type_refused"
+	itemObserver     = "source_not_ready:observer"
 )
 
 func debeziumKind(k string) bool {
@@ -128,8 +127,9 @@ func (d *Driver) dbzReport(ctx context.Context, m cdcstore.Mirror, s cdcstore.So
 			add(itemTypeRefused, cdcnative.SevBlocker, name+"."+f, "The column "+f+" cannot be carried to the target.")
 		}
 		for i, mp := range maps {
-			if mp.Forward != "" {
-				add(itemForwardNotDone, cdcnative.SevBlocker, name+"."+st.Columns[i].Name, "The conversion "+string(mp.Forward)+" of this column is not built into this server yet.")
+			if len(mp.Conditional) > 0 {
+				// the forward function is applied between the runner and the applier (cdcrun); the scan of the data for the value it concerns is not built
+				add("conditional_not_scanned:"+name+"."+st.Columns[i].Name, cdcnative.SevNote, "", "The column may hold "+strings.Join(mp.Conditional, ", ")+" (changed on the way, see the type table); the data was not scanned for it.")
 			}
 			for _, code := range mp.Acks {
 				add("type:"+name+"."+st.Columns[i].Name+":"+code, cdcnative.SevAcknowledge, "", mp.Note)

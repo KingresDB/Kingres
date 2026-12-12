@@ -445,6 +445,9 @@ public final class Runner {
         switch (kind) {
             case "mysql":
             case "mariadb":
+                if ("mysql".equals(kind) && (off.get("gtids") == null || String.valueOf(off.get("gtids")).isBlank()) && off.get("file") != null && off.get("pos") != null) {
+                    return off.get("file") + ":" + off.get("pos"); // GTID mode off: the binary log coordinates
+                }
                 return GtidSets.add(kind, String.valueOf(off.get("gtids")), txnId);
             case "oracle":
                 return String.valueOf(off.get("scn"));

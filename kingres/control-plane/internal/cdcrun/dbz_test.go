@@ -47,3 +47,32 @@ func TestStampGivesGTIDPositionsAnOrder(t *testing.T) {
 		t.Fatal("changed a real order")
 	}
 }
+
+func TestConvertsForwardAndBytesBetweenTheRunnerAndTheApplier(t *testing.T) {
+	st := &cce.Structure{ID: 3, Table: cce.TableName{Schema: "s", Name: "t"}, Columns: []cce.Column{
+		{Name: "id", SourceType: "INT", KeyOrdinal: 1},
+		{Name: "blob", SourceType: "BLOB", Nullable: true},
+		{Name: "d", SourceType: "DATETIME", Nullable: true, Length: 6},
+		{Name: "tm", SourceType: "TIME", Nullable: true},
+	}}
+	s := &DbzSession{kind: cce.KindMySQL, conv: map[int]*tableConv{3: buildConv(cce.KindMySQL, st)}}
+	tx := &cce.Txn{Events: []cce.Event{{StructureID: 3, Op: cce.OpInsert, After: cce.Row{cce.T("1"), cce.T("0aff"), cce.T("0000-00-00 00:00:00"), cce.T("26:30:00")}}}}
+	if err := s.convertTxn(tx); err != nil {
+		t.Fatal(err)
+	}
+	r := tx.Events[0].After
+	if r[0].S != "1" || r[1].S != `\x0aff` {
+		t.Fatalf("%+v", r)
+	}
+	if r[2].State != cce.Null {
+		t.Fatalf("a zero date of a nullable column is NULL: %+v", r[2])
+	}
+	if r[3].S == "26:30:00" || r[3].State != cce.Text {
+		t.Fatalf("a MySQL TIME becomes an interval: %+v", r[3])
+	}
+	// an unchanged value stays unavailable and a null stays null
+	tx = &cce.Txn{Events: []cce.Event{{StructureID: 3, Op: cce.OpUpdate, Before: cce.Row{cce.T("1"), cce.U, cce.N, cce.N}, After: cce.Row{cce.T("1"), cce.U, cce.N, cce.N}}}}
+	if err := s.convertTxn(tx); err != nil || tx.Events[0].After[1].State != cce.Unavailable || tx.Events[0].After[2].State != cce.Null {
+		t.Fatalf("%+v %v", tx.Events[0].After, err)
+	}
+}

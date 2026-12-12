@@ -23,6 +23,9 @@ final class GtidSets {
             case "mariadb":
                 return coversMaria(processed, target);
             case "mysql":
+                if (isBinlogPosition(target)) { // a source with GTID mode off: the level is the binary log file and offset
+                    return processed != null && isBinlogPosition(processed) && compareBinlog(processed, target) >= 0;
+                }
                 return coversMysql(processed, target);
             case "oracle":
                 return processed != null && !processed.isBlank() && Long.parseLong(processed.trim()) >= Long.parseLong(target.trim());
@@ -31,6 +34,19 @@ final class GtidSets {
             default: // sqlserver: a log sequence number as fixed width hex groups, comparable as text
                 return processed != null && !processed.equalsIgnoreCase("null") && processed.toLowerCase(java.util.Locale.ROOT).compareTo(target.trim().toLowerCase(java.util.Locale.ROOT)) >= 0;
         }
+    }
+
+    /** "mysql-bin.000003:1234": a binary log file name ending in its number, a colon and the offset (a GTID set has a 36 character uuid before its colon). */
+    static boolean isBinlogPosition(String s) {
+        return s != null && s.trim().matches("[^:\\s,]+\\.\\d+:\\d+");
+    }
+
+    /** Compares two binary log positions: the file number, then the offset. */
+    static int compareBinlog(String a, String b) {
+        String[] x = a.trim().split(":");
+        String[] y = b.trim().split(":");
+        int c = Long.compare(Long.parseLong(x[0].substring(x[0].lastIndexOf('.') + 1)), Long.parseLong(y[0].substring(y[0].lastIndexOf('.') + 1)));
+        return c != 0 ? c : Long.compare(Long.parseLong(x[1]), Long.parseLong(y[1]));
     }
 
     /** The LSN of a Db2 position: the last hex group of "a:b:c", or a plain decimal number. */
