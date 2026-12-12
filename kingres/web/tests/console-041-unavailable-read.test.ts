@@ -66,3 +66,16 @@ describe('the interval of a read that fails', () => {
     ).toBe(40_000)
   })
 })
+
+describe('a 409 server_unreachable', () => {
+  it('stops the polling of the read (the dead server gives the same answer)', async () => {
+    const { ApiError } = await import('@/api/problem')
+    const error = new ApiError({
+      type: 'about:blank',
+      title: 'Unreachable',
+      status: 409,
+      code: 'server_unreachable',
+    })
+    expect(every(10_000)({ state: { error, status: 'error', errorUpdateCount: 1 } })).toBe(false)
+  })
+})

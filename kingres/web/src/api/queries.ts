@@ -84,11 +84,16 @@ export const every =
   (query: {
     state: { error: unknown; status?: string; errorUpdateCount?: number }
   }): number | false =>
-    isUnsupported(query.state.error)
+    isUnsupported(query.state.error) || isServerUnreachable(query.state.error)
       ? false
       : query.state.status === 'error'
         ? backedOff(ms, query.state.errorUpdateCount ?? 1)
         : ms
+
+/** A read of a dead server answers 409 server_unreachable after a few seconds; asking again does not change the answer, so polling stops (the person reloads when the server is back). */
+function isServerUnreachable(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 409 && error.code === 'server_unreachable'
+}
 
 /** The interval after a failed read: twice as long for each failure, at most one minute (a dead server is not asked every few seconds). */
 export function backedOff(ms: number, failures: number): number {

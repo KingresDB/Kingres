@@ -30,7 +30,7 @@ function tableLink(database: string, object: string) {
         <span aria-hidden="true">?</span> Could not be checked
       </span>
       <strong><SafeName :value="b.reason" kind="text" :max="400" multiline /></strong>
-      <span> <SafeName :value="b.remedy" kind="text" :max="400" multiline /></span>
+      {{ ' ' }}<span><SafeName :value="b.remedy" kind="text" :max="400" multiline /></span>
       <details v-if="b.objects.length > 0 || b.sqlState" class="more" data-testid="blocker-details">
         <summary>
           {{ b.objects.length > 0 ? objectsSummary(b) : 'Details' }}

@@ -22,6 +22,7 @@ describe('the blockers of a switch', () => {
   it('keeps the objects and the SQLSTATE in a list that is closed', async () => {
     await renderComponent(BlockerList, { blockers: [blocker], database: 'sh' })
     expect(screen.getByText(/used by 291 objects/)).toBeVisible()
+    expect(screen.getByTestId('blockers').textContent).toMatch(/291 objects\.\s+Drop/)
     const details = screen.getByTestId('blocker-details') as HTMLDetailsElement
     expect(details.open).toBe(false)
     expect(details.querySelector('summary')).toHaveTextContent('Show the 291 objects')
