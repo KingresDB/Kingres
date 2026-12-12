@@ -21,9 +21,12 @@ import (
 type addGate struct {
 	mu     sync.Mutex
 	holder int64
-	// live is the seam of the tests: it says whether a task still works (nil: ask the task engine).
-	live func(ctx context.Context, id int64) bool
+	// get is the seam of the tests: it reads a task (nil: ask the task engine).
+	get func(ctx context.Context, id int64) (task.Task, error)
 }
+
+// addCleanupGrace bounds how long a failed add counts as working while its cleanup (OnFail) has not given the turn back: the engine records the failure before the hook runs.
+const addCleanupGrace = 5 * time.Minute
 
 // addGateWait is how often a task that waits for its turn asks again.
 const addGateWait = 250 * time.Millisecond
@@ -57,19 +60,30 @@ func (m *Manager) releaseAddTurn(id int64) {
 	m.addGate.mu.Unlock()
 }
 
-// addTaskLive says whether the holder task still works. When it cannot be read it counts as working: the next ask decides.
+// addTaskLive says whether the holder task still works: it is pending, running or paused, or it is a server.add that failed less than addCleanupGrace ago and has not given the turn
+// back yet (the engine records a failure before its cleanup runs, and the cleanup rewrites the trust list). When the task cannot be read it counts as working: the next ask decides.
 func (m *Manager) addTaskLive(ctx context.Context, id int64) bool {
-	if m.addGate.live != nil {
-		return m.addGate.live(ctx, id)
-	}
-	if m.Ops == nil || m.Ops.Engine() == nil {
-		return false
-	}
-	t, err := m.Ops.Engine().Get(ctx, id)
+	t, err := m.readTask(ctx, id)
 	if err != nil {
 		return ctx.Err() == nil && !errors.Is(err, task.ErrNotFound)
 	}
-	return t.State == task.Pending || t.State == task.Running
+	switch t.State {
+	case task.Pending, task.Running, task.Paused:
+		return true
+	case task.Failed:
+		return t.Kind == KindAdd && time.Since(t.UpdatedAt) < addCleanupGrace
+	}
+	return false
+}
+
+func (m *Manager) readTask(ctx context.Context, id int64) (task.Task, error) {
+	if m.addGate.get != nil {
+		return m.addGate.get(ctx, id)
+	}
+	if m.Ops == nil || m.Ops.Engine() == nil {
+		return task.Task{}, task.ErrNotFound
+	}
+	return m.Ops.Engine().Get(ctx, id)
 }
 
 // inAddTurn runs a step of server.add while the task has its turn; the last step of the turn (release) gives the turn up when it has run.

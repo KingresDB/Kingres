@@ -938,6 +938,14 @@ func (m *Manager) addFailed(ctx context.Context, t task.Task) {
 	if err != nil {
 		return
 	}
+	// The cleanup rewrites the trust list of every server (the active ones without the failed one): it takes the same turn as the steps of an add, or an add that is between its trust
+	// step and its record would be dropped from the list by it. The failed task counts as working for the gate until this function has returned (addTaskLive).
+	tctx, tcancel := context.WithTimeout(context.WithoutCancel(ctx), addCleanupGrace)
+	terr := m.takeAddTurn(tctx, t.ID)
+	tcancel()
+	if terr != nil {
+		m.log().Error("the cleanup of a failed server.add did not get its turn", "server", in.ServerID, "error", terr)
+	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	row, err := m.getServer(ctx, in.ServerID)
@@ -950,7 +958,7 @@ func (m *Manager) addFailed(ctx context.Context, t task.Task) {
 	}
 	m.log().Warn("cleaning up after a failed server.add", "server", in.ServerID)
 	// 1. The others stop trusting it.
-	if infos, err := m.peerInfos(ctx, "", in.ServerID); err == nil {
+	if infos, err := m.peerInfos(ctx, "", in.ServerID); err == nil && terr == nil {
 		rules, tlsReq, rerr := m.rules(ctx)
 		if rerr == nil {
 			for _, p := range infos {
