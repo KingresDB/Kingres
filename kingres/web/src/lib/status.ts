@@ -359,6 +359,21 @@ export function alertKindLabel(kind: string): string {
   return (ALERT_KIND_LABEL as Record<string, string>)[kind] ?? kind
 }
 
+/**
+ * The title of an alert for a person. The server sends a human title; a few kinds arrived with the kind itself as the title
+ * (`secretKeyLocationWarning`, 0.4.0): that is replaced by the label of the kind, and a kind without a label by its words
+ * (`secretKeyLocationWarning` becomes "Secret key location warning").
+ */
+export function alertTitle(alert: { title: string; kind: string }): string {
+  const title = alert.title.trim()
+  if (title !== '' && title !== alert.kind && !/^[a-z]+(?:[A-Z][a-z0-9]*)+$/.test(title))
+    return alert.title
+  const label = (ALERT_KIND_LABEL as Record<string, string>)[alert.kind]
+  if (label) return label
+  const words = alert.kind.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase()
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
 /** What each task kind does, in plain words. One entry per `TaskKind` of the contract. */
 export const TASK_KIND_LABEL: Record<TaskKind, string> = {
   'cluster.init': 'Create the cluster',

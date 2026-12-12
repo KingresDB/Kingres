@@ -17,7 +17,7 @@ import { useCompletenessAnnouncement } from '@/composables/useCompletenessAnnoun
 import { safeText } from '@/lib/safe-text'
 import { endpoints } from '@/api/endpoints'
 import { keys, usePagedQuery } from '@/api/queries'
-import { alertKindHint, alertKindLabel, SEVERITY } from '@/lib/status'
+import { alertKindHint, alertKindLabel, alertTitle, SEVERITY } from '@/lib/status'
 import { formatAgo, formatDateTime } from '@/lib/format'
 
 const client = useQueryClient()
@@ -99,7 +99,7 @@ const STATE_LABEL = { open: 'Open', acknowledged: 'Acknowledged', resolved: 'Res
           <tr v-for="a in shown()" :key="a.id">
             <td><StatusBadge :meta="SEVERITY[a.severity]" /></td>
             <td>
-              <strong><SafeName :value="a.title" kind="text" :max="200" /></strong>
+              <strong><SafeName :value="alertTitle(a)" kind="text" :max="200" /></strong>
               <div class="muted alert-kind">
                 <SafeName :value="alertKindLabel(a.kind)" kind="text" :max="80" />
               </div>
@@ -124,7 +124,7 @@ const STATE_LABEL = { open: 'Open', acknowledged: 'Acknowledged', resolved: 'Res
                   v-if="idIsExact(a.id)"
                   op="acknowledgeAlert"
                   small
-                  :aria-label="`Acknowledge alert ${safeText(a.title, 80)}`"
+                  :aria-label="`Acknowledge alert ${safeText(alertTitle(a), 80)}`"
                   @click="ack.mutate(a.id)"
                   >Acknowledge</GateButton
                 >

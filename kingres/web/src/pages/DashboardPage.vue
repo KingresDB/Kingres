@@ -25,7 +25,7 @@ import {
   useServers,
   useTasks,
 } from '@/api/queries'
-import { HEALTH, SERVER_STATUS, SEVERITY, TASK_STATE } from '@/lib/status'
+import { alertTitle, HEALTH, SERVER_STATUS, SEVERITY, TASK_STATE } from '@/lib/status'
 import { formatAgo, formatNumber } from '@/lib/format'
 import { toChartSeries } from '@/lib/metrics'
 import { isUnsupported } from '@/api/problem'
@@ -320,7 +320,7 @@ const metricsUnsupported = computed(() =>
             <li v-for="a in alerts.data.value?.items.slice(0, 5)" :key="a.id" class="alert-item">
               <span class="row">
                 <StatusBadge :meta="SEVERITY[a.severity]" />
-                <span><SafeName :value="a.title" kind="text" :max="120" /></span>
+                <span><SafeName :value="alertTitle(a)" kind="text" :max="120" /></span>
                 <span class="muted">{{ formatAgo(a.raisedAt) }}</span>
               </span>
               <AlertSubject :alert="a" compact />
