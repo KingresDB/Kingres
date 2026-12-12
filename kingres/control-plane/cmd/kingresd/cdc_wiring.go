@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net/netip"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdckeeper"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcrun"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcruntime"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsource"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
@@ -80,23 +82,36 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 		}
 	}
 	driver := &cdcruntime.Driver{Records: records, Nodes: nodes, ServiceRole: instance.ServiceRole, Audit: auditFn}
+	driver.Run = records
 	o.CdcDriver = driver
 	if o.CdcCapability == nil {
 		o.CdcCapability = o.CdcCapabilityFromPackages
 	}
+	setting := func(ctx context.Context) (map[string]any, error) {
+		cs, err := pg.ClusterSettings(ctx)
+		return cs.Cdc, err
+	}
+	var supervisor *cdcrun.Supervisor
+	runMetrics := &cdcrun.Metrics{}
 	runtime := &cdcruntime.Runtime{Records: records, StartFn: o.StartTask}
 	if o.Creds != nil {
 		guard := &transferconn.Guard{ClusterAddrs: func(ctx context.Context) ([]netip.Addr, error) { return transferconn.ClusterAddrs(ctx, pg.Servers) }}
 		sources := &cdcsource.Service{Records: records, Local: o.Creds.Local, Guard: guard}
+		dialers := &cdcDialers{sources: sources, guard: guard}
+		driver.Sources = dialers
+		supervisor = newCdcSupervisor(records, dialers, func(ctx context.Context, db string) (*pgx.Conn, error) { return o.Service.ServiceConn(ctx, db) }, runMetrics,
+			func(ctx context.Context) int64 {
+				s, _ := setting(ctx)
+				if v, ok := s["maxRetainedWalBytes"].(float64); ok && v > 0 {
+					return int64(v)
+				}
+				return 20 << 30
+			}, log)
 		runtime.PGTestFn = func(ctx context.Context, src cdcstore.Source) (api.CdcSourceTest, error) {
 			return cdcruntime.TestPGSource(ctx, guard.Probe, sources.Use, src)
 		}
 	}
 
-	setting := func(ctx context.Context) (map[string]any, error) {
-		cs, err := pg.ClusterSettings(ctx)
-		return cs.Cdc, err
-	}
 	keeper := &cdckeeper.Keeper{
 		Records: records, Nodes: nodes, Sink: cdcAlerts{sysAlerts{sys: sys}}, ServiceRole: instance.ServiceRole,
 		LagWarnSeconds: func(ctx context.Context) (int, error) {
@@ -117,7 +132,13 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 		cs := transferconn.NewCredStore(o.Creds)
 		keeper.Unsealed = cs.NotReady
 	}
-	o.CdcMetrics = keeper.Metrics.WriteText
+	if supervisor != nil {
+		keeper.Observed = supervisor.Observed
+	}
+	o.CdcMetrics = func(w io.Writer) {
+		keeper.Metrics.WriteText(w)
+		runMetrics.WriteText(w)
+	}
 	o.CdcGuardReady = func(ctx context.Context, database string, group int32) error {
 		return keeper.EnsureServer(ctx, database, "group:"+strconv.Itoa(int(group)))
 	}
@@ -130,6 +151,12 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 	}
 	err := sched.Add(scheduler.Job{Name: "cdc.keeper", Every: cdcKeeperEvery, Jitter: 0.1,
 		Run: func(ctx context.Context, _ scheduler.Term) error {
+			if supervisor != nil {
+				// the runners belong to the term: ctx ends with it
+				if err := supervisor.Reconcile(ctx); err != nil {
+					log.Warn("the runners of the mirrors could not be reconciled", "error", err)
+				}
+			}
 			if _, err := keeper.Pass(ctx); err != nil {
 				log.Warn("a pass of the keeper of the mirrors failed", "error", err)
 				return err
