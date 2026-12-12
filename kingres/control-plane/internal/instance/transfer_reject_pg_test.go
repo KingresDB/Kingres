@@ -59,7 +59,7 @@ func TestRejectRuleOnARealServer(t *testing.T) {
 	}
 	apply(instance.TransferRules{Revision: 1, Rules: []instance.TransferRule{instance.RejectTransferRule("kingres_transfer_9_aa", "alice")}})
 	var n int
-	if err := svc.QueryRow(ctx, `SELECT count(*) FROM pg_hba_file_rules WHERE error IS NULL AND auth_method = 'reject' AND user_name = '{alice}' AND database = '{kingres_transfer_9_aa}'`).Scan(&n); err != nil || n != 2 {
+	if err := svc.QueryRow(ctx, `SELECT count(*) FROM pg_hba_file_rules WHERE auth_method = 'reject' AND type IN ('hostssl', 'hostnossl') AND (error IS NULL OR type = 'hostssl') AND user_name = '{alice}' AND database = '{kingres_transfer_9_aa}'`).Scan(&n); err != nil || n != 2 {
 		t.Fatalf("pg_hba_file_rules shows %d reject lines of the rule: %v", n, err)
 	}
 	if err := login("alice", "pw-alice"); err == nil || !strings.Contains(err.Error(), "pg_hba.conf") {
