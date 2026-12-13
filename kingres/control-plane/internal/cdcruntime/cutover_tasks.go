@@ -415,7 +415,14 @@ func (d *Driver) cutoverBegin(ctx context.Context, in TaskInput) error {
 			return fmt.Errorf("the target: %w", err)
 		}
 		defer func() { _ = tc.Close(context.WithoutCancel(ctx)) }()
-		return d.dropForeignKeys(ctx, m, tc) // asked again: the stored request is kept, the steps are idempotent
+		// asked again: the stored request is kept and the steps are idempotent; a request that differs from the stored one (a stronger level after a failed comparison)
+		// is refused instead of being dropped without a word (review of phase 25 M6)
+		if cut, cerr := d.Cut.OpenCutover(ctx, m.ID); cerr == nil {
+			if stored, lerr := loadOptions(cut); lerr == nil && !sameOptions(stored, opts) {
+				return cutProblem(&cdccutover.Error{Code: cdccutover.CodeCutoverOpen, Detail: "a cutover is open with other options: cancel it, then ask again with the new ones"})
+			}
+		}
+		return d.dropForeignKeys(ctx, m, tc)
 	}
 	recs, err := d.Run.ListTables(ctx, m.ID)
 	if err != nil {
@@ -1177,4 +1184,11 @@ func (d *Driver) RecordProgress(ctx context.Context, m cdcstore.Mirror) error {
 		return fmt.Errorf("the progress row: %w", err)
 	}
 	return d.Cut.RecordProgress(ctx, m.ID, seq, json.RawMessage(pos))
+}
+
+// sameOptions says whether two requests chose the same things.
+func sameOptions(a, b cutOptions) bool {
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return string(x) == string(y)
 }

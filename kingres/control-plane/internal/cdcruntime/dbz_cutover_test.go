@@ -169,3 +169,11 @@ func TestProvenQuietRefusesWithoutAWatchedQuietStream(t *testing.T) {
 	dead := cdcrun.NewActivity(proofAt.Add(-time.Hour))
 	check("not alive", &Driver{Stream: func(int64) *cdcrun.Activity { return dead }}, cut, "not alive")
 }
+
+func TestSameOptionsSeesAStrongerLevel(t *testing.T) {
+	a := cutOptions{Verification: "keys", Owner: "app"}
+	b := cutOptions{Verification: "checksums", Owner: "app"}
+	if !sameOptions(a, a) || sameOptions(a, b) {
+		t.Fatal("a request with another level is another request")
+	}
+}
