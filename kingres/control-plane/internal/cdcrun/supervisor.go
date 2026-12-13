@@ -29,6 +29,8 @@ type Supervisor struct {
 	MaxRetainedBytes func(ctx context.Context) int64
 	// OnCutoverViolation is called when the applier of a mirror in a cutover meets a foreign key violation (writers that are not stopped); it drops the cutover's foreign keys.
 	OnCutoverViolation func(ctx context.Context, mirrorID int64) error
+	// MaxMirrors is cdc.maxMirrors, the most runners at a time (0 or nil: no limit).
+	MaxMirrors func(ctx context.Context) int
 	// MaxRestarts is cdc.runnerMaxRestarts (0 or nil: DefaultMaxRestarts).
 	MaxRestarts func(ctx context.Context) int
 	Log         *slog.Logger
@@ -37,10 +39,11 @@ type Supervisor struct {
 	ObserveEvery time.Duration
 	MinRestart   time.Duration
 
-	mu   sync.Mutex
-	runs map[int64]*runState
-	obs  map[int64]*obsState
-	acts map[int64]*Activity
+	mu      sync.Mutex
+	runs    map[int64]*runState
+	obs     map[int64]*obsState
+	acts    map[int64]*Activity
+	limited map[int64]bool
 }
 
 type runState struct {
@@ -110,6 +113,18 @@ func (s *Supervisor) Reconcile(ctx context.Context) error {
 			}
 		}
 		if running(m.State) && rs == nil {
+			if max := s.maxMirrors(ctx); max > 0 && len(s.runs) >= max {
+				// cdc.maxMirrors: a mirror over the limit waits for a free place and is started when another one ends (review of phase 25 M1)
+				if !s.limited[m.ID] {
+					s.Log.Warn("a mirror waits: the number of running mirrors is at cdc.maxMirrors", "mirror", m.ID, "limit", max)
+					if s.limited == nil {
+						s.limited = map[int64]bool{}
+					}
+					s.limited[m.ID] = true
+				}
+				continue
+			}
+			delete(s.limited, m.ID)
 			r, err := s.Runner(ctx, m)
 			if err != nil {
 				s.Log.Warn("a mirror cannot be started", "mirror", m.ID, "error", err)
@@ -274,4 +289,11 @@ func (s *Supervisor) activityLocked(id int64) *Activity {
 		s.acts[id] = a
 	}
 	return a
+}
+
+func (s *Supervisor) maxMirrors(ctx context.Context) int {
+	if s.MaxMirrors == nil {
+		return 0
+	}
+	return s.MaxMirrors(ctx)
 }

@@ -128,7 +128,7 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 			return q, m
 		}, log)
 		driver.Dbz = dbz
-		supervisor = newCdcSupervisor(records, dialers, dbz, func(ctx context.Context, db string) (*pgx.Conn, error) { return o.Service.ServiceConn(ctx, db) }, runMetrics,
+		supervisor = newCdcSupervisor(records, dialers, dbz, driver.Settings, func(ctx context.Context, db string) (*pgx.Conn, error) { return o.Service.ServiceConn(ctx, db) }, runMetrics,
 			func(ctx context.Context) int64 {
 				s, _ := setting(ctx)
 				if v, ok := s["maxRetainedWalBytes"].(float64); ok && v > 0 {
@@ -138,6 +138,12 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 			}, log)
 		driver.Stream = supervisor.Activity
 		supervisor.OnCutoverViolation = driver.CutoverWritersActive
+		supervisor.MaxMirrors = func(ctx context.Context) int {
+			if s, err := driver.Settings(ctx); err == nil {
+				return int(s.Int("maxMirrors"))
+			}
+			return 0
+		}
 		supervisor.MaxRestarts = func(ctx context.Context) int {
 			if s, err := driver.Settings(ctx); err == nil {
 				return int(s.Int("runnerMaxRestarts"))

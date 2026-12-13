@@ -14,6 +14,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcnative"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcrun"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsettings"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsource"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/transferconn"
@@ -69,7 +70,7 @@ func (d *cdcDialers) Dialer(_ context.Context, m cdcstore.Mirror) (cdcnative.Dia
 }
 
 // newCdcSupervisor makes the supervisor of the runners of the PostgreSQL mirrors.
-func newCdcSupervisor(records cdcstore.Records, d *cdcDialers, dbz *cdcrun.Debezium, service func(ctx context.Context, db string) (*pgx.Conn, error), metrics *cdcrun.Metrics, maxRetained func(ctx context.Context) int64, log *slog.Logger) *cdcrun.Supervisor {
+func newCdcSupervisor(records cdcstore.Records, d *cdcDialers, dbz *cdcrun.Debezium, settings func(ctx context.Context) (cdcsettings.Settings, error), service func(ctx context.Context, db string) (*pgx.Conn, error), metrics *cdcrun.Metrics, maxRetained func(ctx context.Context) int64, log *slog.Logger) *cdcrun.Supervisor {
 	return &cdcrun.Supervisor{
 		Records: records, Log: log, Metrics: metrics, MaxRetainedBytes: maxRetained,
 		Runner: func(ctx context.Context, m cdcstore.Mirror) (*cdcrun.Runner, error) {
@@ -82,16 +83,20 @@ func newCdcSupervisor(records cdcstore.Records, d *cdcDialers, dbz *cdcrun.Debez
 					return nil, nil
 				}
 				db := m.Database
-				return &cdcrun.Runner{Store: records, MirrorID: m.ID, Log: log, Metrics: metrics, Open: dbz.Open,
-					Target: func(ctx context.Context) (*pgx.Conn, error) { return service(ctx, db) }}, nil
+				r := &cdcrun.Runner{Store: records, MirrorID: m.ID, Log: log, Metrics: metrics, Open: dbz.Open,
+					Target: func(ctx context.Context) (*pgx.Conn, error) { return service(ctx, db) }}
+				tuneCdcRunner(ctx, r, settings)
+				return r, nil
 			}
 			dial, err := d.Dialer(ctx, m)
 			if err != nil {
 				return nil, err
 			}
 			db := m.Database
-			return &cdcrun.Runner{Store: records, MirrorID: m.ID, Dial: dial, Log: log, Metrics: metrics,
-				Target: func(ctx context.Context) (*pgx.Conn, error) { return service(ctx, db) }}, nil
+			r := &cdcrun.Runner{Store: records, MirrorID: m.ID, Dial: dial, Log: log, Metrics: metrics,
+				Target: func(ctx context.Context) (*pgx.Conn, error) { return service(ctx, db) }}
+			tuneCdcRunner(ctx, r, settings)
+			return r, nil
 		},
 		ObserveSlot: func(ctx context.Context, m cdcstore.Mirror) (cdcnative.SlotState, error) {
 			if src, err := records.GetSource(ctx, m.SourceID); err != nil || src.Kind != "postgres" {
@@ -105,4 +110,20 @@ func newCdcSupervisor(records cdcstore.Records, d *cdcDialers, dbz *cdcrun.Debez
 			return cdcnative.ReadSlot(ctx, c, m.ID)
 		},
 	}
+}
+
+// tuneCdcRunner gives a runner the cluster settings that shape its work: the rows of a snapshot chunk, the idle heartbeat, the size of a group, and how far the reading side may
+// run ahead of the commits. inflightBytes is counted in events at one KiB for an event, as the bound of the reading side counts events and not bytes (review of phase 25 M1).
+func tuneCdcRunner(ctx context.Context, r *cdcrun.Runner, settings func(ctx context.Context) (cdcsettings.Settings, error)) {
+	if settings == nil {
+		return
+	}
+	s, err := settings(ctx)
+	if err != nil {
+		return
+	}
+	r.ChunkRows = int(s.Int("snapshot.chunkRows"))
+	r.HeartbeatEvery = time.Duration(s.Int("heartbeatSeconds")) * time.Second
+	r.MaxTxns = int(s.Int("applyGroupTx"))
+	r.MaxInflightEvents = int(s.Int("inflightBytes") / 1024)
 }

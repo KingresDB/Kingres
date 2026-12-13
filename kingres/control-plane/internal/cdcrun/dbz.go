@@ -103,6 +103,8 @@ type DebeziumConfig struct {
 	// SpoolDir is the directory of the disk spool of a mirror ("" turns the spool off); SpoolQuota the bound of the receiver in bytes (0: the default).
 	SpoolDir   func(mirrorID int64) string
 	SpoolQuota int64
+	// FrameMax, when set, gives cdc.frameMaxBytes at the time of each open (0: the default of the client).
+	FrameMax func(ctx context.Context) int
 	// SpoolLimits, when set, gives the quota and the memory bound of the spool at the time of each open (the cluster settings liveTransfer.spoolQuotaBytes and
 	// liveTransfer.spoolMemBytes); 0 keeps the value above or the default.
 	SpoolLimits func(ctx context.Context) (quota, mem int64)
@@ -152,6 +154,9 @@ func (d *Debezium) Open(ctx context.Context, a OpenArgs) (*Opened, error) {
 		}
 	}
 	opts.SpoolQuota = d.Config.SpoolQuota
+	if d.Config.FrameMax != nil {
+		opts.MaxFrame = d.Config.FrameMax(ctx)
+	}
 	if d.Config.SpoolLimits != nil {
 		if q, m := d.Config.SpoolLimits(ctx); q > 0 || m > 0 {
 			if q > 0 {

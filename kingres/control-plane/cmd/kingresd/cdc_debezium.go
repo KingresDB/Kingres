@@ -129,6 +129,14 @@ func newDebezium(d *cdcDialers, records cdcstore.Records, settings func(ctx cont
 	}
 	return &cdcrun.Debezium{Config: cdcrun.DebeziumConfig{
 		Dial: dialCdcRunner, Log: log, SpoolLimits: limits,
+		FrameMax: func(ctx context.Context) int {
+			if settings != nil {
+				if s, err := settings(ctx); err == nil {
+					return int(s.Int("frameMaxBytes"))
+				}
+			}
+			return 0
+		},
 		Start: func(ctx context.Context, m cdcstore.Mirror, tables []string, token []byte) (cdcframe.StartFrame, error) {
 			hb := 60
 			if settings != nil {
