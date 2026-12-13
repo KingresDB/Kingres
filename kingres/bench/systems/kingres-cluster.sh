@@ -106,10 +106,11 @@ cmd_up() {
     task_wait 1 "$(body_of "${out}" | sed -n 's/^{"id":\([0-9]*\),"kind":"server.add".*/\1/p')" 300
   done
   # the benchmark network may connect with TLS and SCRAM (the product refuses every client address that no rule names)
+  rtype=hostssl; [ "${servers}" != 1 ] || rtype=host # S3 has no TLS for clients (see ssl_mode)
   out="$(rest 1 GET /settings/network-access)"
   rev="$(body_of "${out}" | sed -n 's/^{"revision":\([0-9]*\),.*/\1/p')"
   rules="$(body_of "${out}" | sed -n 's/.*"rules":\(\[.*\]\),"applyStatus".*/\1/p')"
-  out="$(rest 1 PUT /settings/network-access "{\"revision\":${rev},\"tlsRequired\":false,\"rules\":${rules%]},{\"type\":\"hostssl\",\"databases\":[\"all\"],\"users\":[\"all\"],\"address\":\"${KGB_SUBNET}\",\"method\":\"scram-sha-256\",\"comment\":\"benchmark network\"}]}")"
+  out="$(rest 1 PUT /settings/network-access "{\"revision\":${rev},\"tlsRequired\":false,\"rules\":${rules%]},{\"type\":\"${rtype}\",\"databases\":[\"all\"],\"users\":[\"all\"],\"address\":\"${KGB_SUBNET}\",\"method\":\"scram-sha-256\",\"comment\":\"benchmark network\"}]}")"
   [ "$(code_of "${out}")" = 202 ] || die "network access answered $(code_of "${out}"): $(body_of "${out}" | cut -c1-300)"
   task_wait 1 "$(body_of "${out}" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')" 120
   # automatic failover on, at the timeout asked, the counter as high as the contract allows (design 12.3)
@@ -135,15 +136,19 @@ cmd_up() {
   note "S$([ "${servers}" = 1 ] && echo 3 || echo 4) up: ${servers} server(s), failover timeout ${ftimeout} s, ${buckets} buckets"
 }
 
+# A cluster of one server does not turn TLS on for its clients (the cluster certificates come when a second server joins; found 2026-12-13, ssl = off on S3),
+# so S3 is reached with sslmode=prefer and S4 with require. The campaign report names this difference next to every S3 figure.
+ssl_mode() { if docker inspect kgb-k2 >/dev/null 2>&1; then printf require; else printf prefer; fi; }
+
 cmd_connstr() { # the connection string of the clients: every running server, load spread by libpq (design 6.2, P5)
   local hosts="" n c=0
   for n in 1 2 3; do docker inspect "kgb-k${n}" >/dev/null 2>&1 && { hosts="${hosts:+${hosts},}kgb-k${n}:5432"; c=$((c + 1)); }; done
-  printf 'postgresql://kingresd@%s/bench?sslmode=require' "${hosts}"
+  printf 'postgresql://kingresd@%s/bench?sslmode=%s' "${hosts}" "$(ssl_mode)"
   [ "${c}" -le 1 ] || printf '&load_balance_hosts=random'
 }
 
-cmd_setup_connstr() { printf 'postgresql://kingresd@kgb-k1:5432/bench?sslmode=require'; } # the map group starts on server 1 (DDL and create_distributed_table go there)
-cmd_wal_connstrs() { local n; for n in 1 2 3; do docker inspect "kgb-k${n}" >/dev/null 2>&1 && printf 'postgresql://kingresd@kgb-k%s:5432/bench?sslmode=require\n' "${n}"; done; }
+cmd_setup_connstr() { printf 'postgresql://kingresd@kgb-k1:5432/bench?sslmode=%s' "$(ssl_mode)"; } # the map group starts on server 1 (DDL and create_distributed_table go there)
+cmd_wal_connstrs() { local n; for n in 1 2 3; do if docker inspect "kgb-k${n}" >/dev/null 2>&1; then printf 'postgresql://kingresd@kgb-k%s:5432/bench?sslmode=%s\n' "${n}" "$(ssl_mode)"; fi; done; }
 
 cmd_down() {
   local c
