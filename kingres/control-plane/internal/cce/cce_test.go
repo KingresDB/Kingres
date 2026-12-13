@@ -59,3 +59,26 @@ func TestCoveredRefusesATransactionWithNoPosition(t *testing.T) {
 		t.Fatalf("a snapshot order is below the stream: %v %v", c, err)
 	}
 }
+
+// p25cut: MySQL without GTID. An equal order is covered only for an id that was applied there (a heartbeat at the BEGIN of the next transaction shares its order).
+func TestCoveredMySQLWithoutGTIDTiesAtAnEqualOrder(t *testing.T) {
+	at := func(pos byte) []byte { return []byte{0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, pos} }
+	p := Position{Kind: KindMySQL, Order: at(9), Ties: []string{"a"}}
+	for _, c := range []struct {
+		pos  byte
+		id   string
+		want bool
+	}{{8, "x", true}, {9, "a", true}, {9, "b", false}, {10, "a", false}} {
+		got, err := Covered(p, Position{Kind: KindMySQL, Order: at(c.pos)}, c.id)
+		if err != nil || got != c.want {
+			t.Errorf("pos %d id %s: got %v (%v), want %v", c.pos, c.id, got, err, c.want)
+		}
+	}
+	group := []*Txn{{ID: "b", Position: Position{Kind: KindMySQL, Order: at(9)}}}
+	if ties := NextTies(p, group); len(ties) != 2 || ties[0] != "a" || ties[1] != "b" {
+		t.Errorf("ties at the same order are added: %v", ties)
+	}
+	if NextTies(p, []*Txn{{ID: "g", Position: Position{Kind: KindMySQL, GTID: "u:1-3", Order: at(9)}}}) != nil {
+		t.Error("a position with a GTID has no ties")
+	}
+}

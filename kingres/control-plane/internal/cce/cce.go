@@ -156,7 +156,7 @@ type SnapshotRef struct {
 type Position struct {
 	Kind  Kind
 	Order []byte
-	// Ties are the ids of the transactions already applied at exactly Order (Oracle and DB2).
+	// Ties are the ids of the transactions already applied at exactly Order (Oracle, DB2, and MySQL or MariaDB without a GTID: the binary log position of a transaction and of a heartbeat can be one byte string).
 	Ties []string
 	// GTID is the executed set (MySQL) or the per-domain map (MariaDB), in the text of the kind.
 	GTID string
@@ -212,8 +212,20 @@ func Covered(progress, txn Position, txnID string) (bool, error) {
 				// an anonymous transaction of a source with gtid_mode ON_PERMISSIVE has no position this rule can compare; an empty order is below every other and would be taken for applied
 				return false, ErrNoPosition
 			}
-			// the snapshot's transactions and a source without GTID: the order
-			return bytes.Compare(txn.Order, progress.Order) <= 0, nil
+			// the snapshot's transactions and a source without GTID: the order. A binary log position is not one per transaction: a transaction is placed at the position of its
+			// BEGIN, and a heartbeat that the connector fires at the GTID event of the next transaction is placed at the end of that event, which is the same byte (observed
+			// at the MySQL trial, p25cut). So at an equal order only the ids that were applied there are covered, as for Oracle and Db2.
+			switch c := bytes.Compare(txn.Order, progress.Order); {
+			case c < 0:
+				return true, nil
+			case c == 0:
+				for _, id := range progress.Ties {
+					if id == txnID {
+						return true, nil
+					}
+				}
+			}
+			return false, nil
 		}
 		// the executed set rule (gtid.go): a member of the progress's set is applied already
 		return GTIDContains(txn.Kind, progress.GTID, txn.GTID)
@@ -274,13 +286,13 @@ func (*Heartbeat) item() {}
 
 // NextTies is the set of transaction ids that the progress covers at its order after the transactions of one group were applied (Oracle and DB2, whose commit order is
 // shared by several transactions, so an order alone does not say which of them are in). It holds the ids of the group's transactions whose order is the last one's,
-// and, when that order is the order the progress held before, the ids it held. For every other kind it is nil.
+// and, when that order is the order the progress held before, the ids it held. MySQL and MariaDB positions that have no GTID (the binary log coordinates, the snapshot) are tied the same way. For every other kind it is nil.
 func NextTies(prev Position, group []*Txn) []string {
 	if len(group) == 0 {
 		return nil
 	}
 	last := group[len(group)-1].Position
-	if last.Kind != KindOracle && last.Kind != KindDB2 {
+	if last.Kind != KindOracle && last.Kind != KindDB2 && !((last.Kind == KindMySQL || last.Kind == KindMariaDB) && last.GTID == "") {
 		return nil
 	}
 	var ties []string
