@@ -62,6 +62,18 @@ standbys_ready() {
   [ "${n}" = "$1" ]
 }
 
+# start_server N: the volume and the container of server N (server N has the address 172.30.0.1N)
+start_server() {
+  local n="$1"
+  docker volume create "kgb-k${n}-data" >/dev/null
+  # shellcheck disable=SC2046
+  docker run -d --name "kgb-k${n}" --hostname "kgb-k${n}" --network "${KGB_NET}" --ip "$(ip_of "${n}")" \
+    --memory "${KGB_SERVER_MEM}" --cpus "${KGB_SERVER_CPUS}" $(kgb_cpuset "server${n}") --stop-timeout 120 \
+    --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
+    -e KINGRES_INTERNAL_LISTEN=0.0.0.0:8092 -e "KINGRES_SERVER_HOST=kgb-k${n}" -e KINGRES_LOGIN_RATE_LIMIT=100000 \
+    -v "kgb-k${n}-data:/var/lib/kingres" "${KGB_BASE_IMAGE}" >/dev/null
+}
+
 cmd_up() {
   local servers=1 ftimeout=30 buckets=128 n
   while [ $# -gt 0 ]; do
@@ -80,13 +92,7 @@ cmd_up() {
   mkdir -p "${sdir}"
   echo "${servers} ${ftimeout} ${buckets}" >"${sdir}/shape"
   for n in $(seq 1 "${servers}"); do
-    docker volume create "kgb-k${n}-data" >/dev/null
-    # shellcheck disable=SC2046
-    docker run -d --name "kgb-k${n}" --hostname "kgb-k${n}" --network "${KGB_NET}" --ip "$(ip_of "${n}")" \
-      --memory "${KGB_SERVER_MEM}" --cpus "${KGB_SERVER_CPUS}" $(kgb_cpuset "server${n}") --stop-timeout 120 \
-      --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
-      -e KINGRES_INTERNAL_LISTEN=0.0.0.0:8092 -e "KINGRES_SERVER_HOST=kgb-k${n}" -e KINGRES_LOGIN_RATE_LIMIT=100000 \
-      -v "kgb-k${n}-data:/var/lib/kingres" "${KGB_BASE_IMAGE}" >/dev/null
+    start_server "${n}"
   done
   for n in $(seq 1 "${servers}"); do
     kgb_wait 120 bash -c "[ \"\$(docker inspect --format '{{.State.Health.Status}}' kgb-k${n})\" = healthy ]" || die "kgb-k${n} did not become healthy: docker logs kgb-k${n}"
@@ -142,13 +148,36 @@ ssl_mode() { if docker inspect kgb-k2 >/dev/null 2>&1; then printf require; else
 
 cmd_connstr() { # the connection string of the clients: every running server, load spread by libpq (design 6.2, P5)
   local hosts="" n c=0
-  for n in 1 2 3; do docker inspect "kgb-k${n}" >/dev/null 2>&1 && { hosts="${hosts:+${hosts},}kgb-k${n}:5432"; c=$((c + 1)); }; done
+  for n in 1 2 3 4; do docker inspect "kgb-k${n}" >/dev/null 2>&1 && { hosts="${hosts:+${hosts},}kgb-k${n}:5432"; c=$((c + 1)); }; done
   printf 'postgresql://kingresd@%s/bench?sslmode=%s' "${hosts}" "$(ssl_mode)"
   [ "${c}" -le 1 ] || printf '&load_balance_hosts=random'
 }
 
 cmd_setup_connstr() { printf 'postgresql://kingresd@kgb-k1:5432/bench?sslmode=%s' "$(ssl_mode)"; } # the map group starts on server 1 (DDL and create_distributed_table go there)
-cmd_wal_connstrs() { local n; for n in 1 2 3; do if docker inspect "kgb-k${n}" >/dev/null 2>&1; then printf 'postgresql://kingresd@kgb-k%s:5432/bench?sslmode=%s\n' "${n}" "$(ssl_mode)"; fi; done; }
+cmd_wal_connstrs() { local n; for n in 1 2 3 4; do if docker inspect "kgb-k${n}" >/dev/null 2>&1; then printf 'postgresql://kingresd@kgb-k%s:5432/bench?sslmode=%s\n' "${n}" "$(ssl_mode)"; fi; done; }
+
+# add-server N: a new, empty server joins the running cluster (W7: the fourth server; the rebalance is a separate command)
+cmd_add_server() {
+  local n="${1:?server number}" token out
+  start_server "${n}"
+  kgb_wait 120 bash -c "[ \"\$(docker inspect --format '{{.State.Health.Status}}' kgb-k${n})\" = healthy ]" || die "kgb-k${n} did not become healthy"
+  token="$(docker exec "kgb-k${n}" cat /var/lib/kingres/setup-token)"
+  out="$(rest 1 POST /servers "{\"address\":\"kgb-k${n}:8091\",\"setupToken\":\"${token}\",\"expectedFingerprint\":\"$(fp_of "${n}")\"}")"
+  [ "$(code_of "${out}")" = 202 ] || die "addServer ${n} answered $(code_of "${out}"): $(body_of "${out}" | cut -c1-300)"
+  task_wait 1 "$(body_of "${out}" | sed -n 's/^{"id":\([0-9]*\),"kind":"server.add".*/\1/p')" 600
+  printf "kgb-k%s:5432:*:kingresd:%s\n" "${n}" "$(docker exec "kgb-k${n}" cat /var/lib/kingres/service-credentials)" >>"${sdir}/pgpass"
+  docker cp "${sdir}/pgpass" kgb-client:/root/.pgpass
+  docker exec kgb-client chmod 0600 /root/.pgpass
+  note "server ${n} joined"
+}
+
+# rebalance: starts the rebalance of the control plane and prints the id of its task (the caller waits and reads the report)
+cmd_rebalance() {
+  local out
+  out="$(rest 1 POST /rebalance '{"maxConcurrentMoves":1}')"
+  [ "$(code_of "${out}")" = 202 ] || die "rebalance answered $(code_of "${out}"): $(body_of "${out}" | cut -c1-300)"
+  body_of "${out}" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p'
+}
 
 cmd_down() {
   local c
@@ -163,6 +192,8 @@ shift
 case "${sub}" in
   up) cmd_up "$@" ;;
   down) cmd_down ;;
+  add-server) cmd_add_server "$@" ;;
+  rebalance) cmd_rebalance ;;
   connstr) cmd_connstr ;;
   setup-connstr) cmd_setup_connstr ;;
   wal-connstrs) cmd_wal_connstrs ;;

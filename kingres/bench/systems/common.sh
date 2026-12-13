@@ -55,6 +55,7 @@ kgb_cpuset() {
     server2) echo "--cpuset-cpus=5-9" ;;
     server3) echo "--cpuset-cpus=10-14" ;;
     client) echo "--cpuset-cpus=15-20" ;;
+    server4) echo "--cpuset-cpus=21-23" ;; # the fourth server of W7 (it joins empty; the aux CPUs are idle then)
     aux) echo "--cpuset-cpus=21-23" ;;
   esac
 }
