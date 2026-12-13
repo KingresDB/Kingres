@@ -60,6 +60,9 @@ class RunnerUnitTest {
         assertThrows(Props.Rejected.class, () -> Props.build("oracle", "o1", spec(ORA + "}"), "/s"));
         assertThrows(Props.Rejected.class, () -> Props.build("oracle", "o1", spec(ORA + ",\"acknowledge\":[\"connector_writes:mysql\"]}"), "/s"));
         assertThrows(Props.Rejected.class, () -> Props.build("oracle", "o1", spec(ORA + ",\"acknowledge\":\"connector_writes:oracle\"}"), "/s"));
+        // an observer session only reads the source: it needs no acknowledgement of the connector's own write, but a malformed list is still refused
+        Props.build("oracle", "o1", spec(ORA + "}"), "/s", false);
+        assertThrows(Props.Rejected.class, () -> Props.build("oracle", "o1", spec(ORA + ",\"acknowledge\":\"x\"}"), "/s", false));
         Properties p = Props.build("oracle", "o1", spec(ORA + ",\"acknowledge\":[\"connector_writes:oracle\"]}"), "/s");
         assertEquals("false", p.getProperty("lob.enabled"));
         assertEquals("FREEPDB1", p.getProperty("database.pdb.name"));

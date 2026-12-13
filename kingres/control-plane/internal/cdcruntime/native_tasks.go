@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -38,6 +39,8 @@ type RunRecords interface {
 	BeginTableSnapshot(ctx context.Context, id int64, schema, table, method string) error
 	PutObject(ctx context.Context, id int64, side, kind, name, state string) error
 	PutPreflight(ctx context.Context, id int64, report json.RawMessage) error
+	// PutAcknowledgements records the acknowledgements that the start was given, in the options of the mirror (a later start of the stream, after a failover, carries them to the runner).
+	PutAcknowledgements(ctx context.Context, id int64, acks []string) error
 }
 
 // StopWait is how long cdc.stop waits for the walsender of the slot to end before it gives up (the runner is stopped by the keeper when the state is stopping).
@@ -104,6 +107,11 @@ func (d *Driver) prepareBegin(ctx context.Context, in TaskInput) error {
 		}
 		if err := chk(ctx, m, in); err != nil {
 			return err
+		}
+		if acks := startAcks(m, in); len(acks) > 0 {
+			if err := d.Run.PutAcknowledgements(ctx, m.ID, acks); err != nil {
+				return err
+			}
 		}
 		_, err = d.Run.Transition(ctx, m.ID, cdcmirror.ReqStart, "")
 		return err
@@ -667,4 +675,25 @@ func execAll(ctx context.Context, q *pgx.Conn, stmts []string) error {
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+// startAcks is the sorted union of the acknowledgements of the mirror's options and of the start request, when the request adds any (else nil: nothing to record).
+func startAcks(m cdcstore.Mirror, in TaskInput) []string {
+	given := optionsAcks(m)
+	added := false
+	for k := range ackList(in.Request["acknowledge"]) {
+		if !given[k] {
+			given[k] = true
+			added = true
+		}
+	}
+	if !added {
+		return nil
+	}
+	var out []string
+	for k := range given {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }

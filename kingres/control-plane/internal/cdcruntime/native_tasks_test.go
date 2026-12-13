@@ -20,6 +20,7 @@ type runRecs struct {
 	src     cdcstore.Source
 	changes []string
 	objects []string
+	acks    []string
 }
 
 func (r *runRecs) GetSource(context.Context, int64) (cdcstore.Source, error) { return r.src, nil }
@@ -136,3 +137,26 @@ func TestSnapshotTablesEmptiesAsTheApplierAndForgetsTheCursor(t *testing.T) {
 }
 
 func (r *runRecs) PutPreflight(context.Context, int64, json.RawMessage) error { return nil }
+
+func (r *runRecs) PutAcknowledgements(_ context.Context, _ int64, acks []string) error {
+	r.acks = acks
+	return nil
+}
+
+// The acknowledgements of the start request are recorded in the mirror, so that the start frame of the runner carries them (Oracle's runner refuses a start without
+// connector_writes:oracle); found by the end-to-end trial on Oracle.
+func TestPrepareRecordsTheAcknowledgementsOfTheStart(t *testing.T) {
+	d, rr, _ := nativeDriver("ready")
+	d.startCheck = func(context.Context, cdcstore.Mirror, TaskInput) error { return nil }
+	if err := d.prepareBegin(context.Background(), TaskInput{MirrorID: 4, Request: map[string]any{"acknowledge": []any{"connector_writes:oracle"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(rr.acks) != 1 || rr.acks[0] != "connector_writes:oracle" {
+		t.Fatalf("recorded %v", rr.acks)
+	}
+	d, rr, _ = nativeDriver("ready")
+	d.startCheck = func(context.Context, cdcstore.Mirror, TaskInput) error { return nil }
+	if err := d.prepareBegin(context.Background(), TaskInput{MirrorID: 4}); err != nil || rr.acks != nil {
+		t.Fatalf("nothing to record: %v %v", err, rr.acks)
+	}
+}

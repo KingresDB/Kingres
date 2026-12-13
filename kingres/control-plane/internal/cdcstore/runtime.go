@@ -178,3 +178,19 @@ func (r Records) RecordProgress(ctx context.Context, id int64, seq int64, positi
 		return err
 	})
 }
+
+// PutAcknowledgements sets the list of acknowledgements in the options of the mirror (the start's acknowledgements: the runner of a kind that writes to its source needs them at
+// every start of the stream).
+func (r Records) PutAcknowledgements(ctx context.Context, id int64, acks []string) error {
+	b, err := json.Marshal(acks)
+	if err != nil {
+		return err
+	}
+	return r.Run(ctx, func(tx pgx.Tx) error {
+		if _, err := lock(ctx, tx, id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE kingres_cp.cdc_mirror SET options = jsonb_set(coalesce(options, '{}'::jsonb), '{acknowledge}', $2::jsonb), updated_at = now() WHERE mirror_id = $1`, id, string(b))
+		return err
+	})
+}

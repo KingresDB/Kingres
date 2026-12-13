@@ -152,6 +152,9 @@ func (d *Driver) dbzReport(ctx context.Context, m cdcstore.Mirror, s cdcstore.So
 	if res.Retention != nil && res.Retention.RetentionSeconds >= 0 && res.Retention.RetentionSeconds < 3*24*3600 {
 		add("short_retention:"+fmt.Sprint(res.Retention.RetentionSeconds), cdcnative.SevAcknowledge, "", "The source keeps its log for only a short time; a mirror that falls behind it is lost.")
 	}
+	if it, ok := writesToSourceItem(s.Kind); ok {
+		add(it.ID, it.Severity, it.Subject, it.Text)
+	}
 	add(cdcnative.ItemNotTested, cdcnative.SevNote, "", "Only self-managed servers are tested (decision P25-9).")
 	r.Finish()
 	return r, nil
@@ -198,4 +201,28 @@ func sortedKeys(m map[string]cdcnative.TableShape) []string {
 	}
 	sort.Strings(k)
 	return k
+}
+
+// ItemConnectorWritesOracle names the acknowledgement of the one connector that writes to its source by itself (design P25-10, C10): Oracle's creates a flush table in the
+// connector user's schema, so that LogMiner sees the redo. The runner refuses a start without it.
+const ItemConnectorWritesOracle = "connector_writes:oracle"
+
+// writesToSourceItem is the acknowledgement item of a kind whose connector writes to the source.
+func writesToSourceItem(kind string) (cdcnative.Item, bool) {
+	if kind != "oracle" {
+		return cdcnative.Item{}, false
+	}
+	return cdcnative.Item{ID: ItemConnectorWritesOracle, Severity: cdcnative.SevAcknowledge,
+		Text: "The Oracle connector creates one table in the connector user's schema and writes to it (a flush table, so that LogMiner sees the redo); nothing else is written to the source."}, true
+}
+
+// MirrorAcks is the list of acknowledgements that the mirror was started with, in order, for the start frame of the runner (the runner refuses a start of a kind that writes
+// to its source without the acknowledgement of it).
+func MirrorAcks(m cdcstore.Mirror) []string {
+	var out []string
+	for k := range optionsAcks(m) {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }

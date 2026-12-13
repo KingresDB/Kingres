@@ -17,6 +17,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cce"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcframe"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcrun"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcruntime"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsettings"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsource"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
@@ -135,7 +136,7 @@ func newDebezium(d *cdcDialers, records cdcstore.Records, settings func(ctx cont
 					hb = int(s.Int("heartbeatSeconds"))
 				}
 			}
-			var acks []string
+			acks := cdcruntime.MirrorAcks(m)
 			src, props, err := d.cdcSpec(ctx, m, tables, "initial", hb, acks)
 			if err != nil {
 				return cdcframe.StartFrame{}, err

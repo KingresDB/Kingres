@@ -86,8 +86,10 @@ func TestCdcMirrorOracleEndToEnd(t *testing.T) {
 	e := &dbzEngine{
 		name: "oracle", kind: "oracle", host: "127.0.0.1", port: port, database: "FREE", container: "FREEPDB1", user: "c##dbzuser", pass: "dbzpw", ca: ca,
 		ackIDs: []string{"connector_writes:oracle"}, schema: "SRC",
-		tn:  strings.ToUpper,
-		run: dockerSQL(ctr, pre, "\nCOMMIT;\nEXIT\n", "sqlplus", "-S", "src/srcpw@//localhost:1521/FREEPDB1"),
+		tn: strings.ToUpper,
+		run: func(sql string) (string, error) { // one statement to a line: sqlplus runs the first statement of a line only
+			return dockerSQL(ctr, pre, "\nCOMMIT;\nEXIT\n", "sqlplus", "-S", "src/srcpw@//localhost:1521/FREEPDB1")(strings.ReplaceAll(sql, ";", ";\n"))
+		},
 		ddl: []string{
 			"CREATE TABLE src.orders (id NUMBER(18) PRIMARY KEY, tenant NUMBER(10) NOT NULL, v VARCHAR2(100), amount NUMBER(12,2), born TIMESTAMP(6));" +
 				"CREATE TABLE src.refs (id NUMBER(10) PRIMARY KEY, v VARCHAR2(50));" +

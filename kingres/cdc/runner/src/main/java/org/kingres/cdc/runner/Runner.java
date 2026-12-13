@@ -267,7 +267,7 @@ public class Runner {
         password = spec.path("password").asText("");
         streamSpec = spec;
         try {
-            Props.build(kind, req.path("mirrorId").asText(), spec, System.getProperty("kingres.cdc.state", System.getenv().getOrDefault("STATE_DIRECTORY", ".")));
+            Props.build(kind, req.path("mirrorId").asText(), spec, System.getProperty("kingres.cdc.state", System.getenv().getOrDefault("STATE_DIRECTORY", ".")), false);
             sendReady();
             // A read of the source (a COUNT(*) or the rows of a large table for the verification) can run for hours and kingresd
             // sends nothing meanwhile, so there is no silence watchdog here (H3): a reader thread takes what comes, ends the

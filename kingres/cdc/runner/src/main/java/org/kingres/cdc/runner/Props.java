@@ -60,6 +60,11 @@ final class Props {
 
     /** Builds the connector's property map; stateDir is where the schema history lives (a cache, never read for a position). */
     static Properties build(String kind, String mirrorId, JsonNode spec, String stateDir) {
+        return build(kind, mirrorId, spec, stateDir, true);
+    }
+
+    /** writes is false for an observer session, which only reads the source: the acknowledgement of a write by the connector (Oracle flush table) is then not asked for. */
+    static Properties build(String kind, String mirrorId, JsonNode spec, String stateDir, boolean writes) {
         if (!KINDS.contains(kind)) {
             throw new Rejected("unknown kind");
         }
@@ -102,7 +107,7 @@ final class Props {
         p.put("database.port", Integer.toString(num(spec, "port", 1, 65535)));
         p.put("database.user", str(spec, "user", true, "[^\\u0000\\n\\r]{1,128}"));
         p.put("database.password", str(spec, "password", true, "[^\\u0000]{0,1024}"));
-        checkAcknowledgements(kind, spec);
+        checkAcknowledgements(kind, spec, writes);
         if ("oracle".equals(kind)) {
             // the container database (or the SID of a non-CDB) and, for a CDB, the pluggable database to read
             p.put("database.dbname", str(spec, "database", true, "[A-Za-z0-9_$#]{1,128}"));
@@ -222,7 +227,7 @@ final class Props {
     }
 
     /** Acknowledgements the start frame carries by name (decision P25-10); a kind that writes to its source by itself needs its own. */
-    private static void checkAcknowledgements(String kind, JsonNode spec) {
+    private static void checkAcknowledgements(String kind, JsonNode spec, boolean writes) {
         Set<String> given = new java.util.HashSet<>();
         if (spec.has("acknowledge")) {
             if (!spec.get("acknowledge").isArray()) {
@@ -236,7 +241,7 @@ final class Props {
             }
         }
         // Oracle's connector creates its own flush table in the connector user's schema and writes to it (X4)
-        if ("oracle".equals(kind) && !given.contains("connector_writes:oracle")) {
+        if (writes && "oracle".equals(kind) && !given.contains("connector_writes:oracle")) {
             throw new Rejected("the connector writes a flush table to the Oracle source: acknowledge connector_writes:oracle");
         }
     }
