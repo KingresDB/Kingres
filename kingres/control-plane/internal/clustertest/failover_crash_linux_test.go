@@ -182,8 +182,8 @@ func TestAPrimaryKilledTwiceInARowIsStartedAgainWithAPause(t *testing.T) {
 	waitFacts(t, leader, g)
 	pid1 := killPostmaster(t, old)
 	untilRestarted(t, old, pid1, time.Now(), 40*time.Second)
-	// Running again: wait until it accepts the kill as a postmaster with a whole lock file, then kill it at once.
-	until(t, 30*time.Second, "the restarted postmaster to be alive", func() bool { _, alive := postmasterOf(old, 1); return alive })
+	// The start has ended (the log says so; a postmaster whose lock file exists may still be in recovery, and a kill then fails the start of the supervisor, which is not a loop).
+	until(t, 60*time.Second, "the supervisor to report the start", func() bool { return strings.Contains(old.Log(), "runs again") })
 	t1 := time.Now()
 	pid2 := killPostmaster(t, old)
 	took := untilRestarted(t, old, pid2, t1, 60*time.Second)
