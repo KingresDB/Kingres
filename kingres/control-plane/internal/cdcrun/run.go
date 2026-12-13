@@ -252,6 +252,12 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 	if err != nil {
 		return err
 	}
+	// a new run raises the term of the progress row before it applies anything (rule C3): an applier of an earlier run, or of a leader that was split off, then meets a term above
+	// its own and is fenced (review of phase 25 M5)
+	var term int64
+	if err := tc.QueryRow(ctx, RaiseTermSQL, r.MirrorID).Scan(&term); err != nil {
+		return fmt.Errorf("cdcrun: raising the term of the progress row: %w", err)
+	}
 	var resume cdcnative.Cursors
 	if curText != nil {
 		if resume, err = cdcnative.ParseCursors([]byte(*curText)); err != nil {
@@ -314,7 +320,7 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 	fx := &effects{copying: copying, r: r, s: st, restart: op.Restart, sw: sw}
 	gate := &Gate{In: op.Source, Settings: st.settings, Tables: st, Effects: fx}
 	store := cdcnative.MirrorStore{MirrorID: r.MirrorID, RestoreEpoch: st.m.RestoreEpoch, Log: log}
-	ap := &applier.Applier{Planner: &applier.Planner{Tables: map[int]*applier.Table{}}, Store: store, Role: cdcguard.ApplyRole(r.MirrorID), Term: st.m.Term}
+	ap := &applier.Applier{Planner: &applier.Planner{Tables: map[int]*applier.Table{}}, Store: store, Role: cdcguard.ApplyRole(r.MirrorID), Term: term}
 	var lastRefresh time.Time
 	var loopSrc cce.Source = gate
 	r.flight = &Inflight{Max: r.MaxInflightEvents}
@@ -550,3 +556,6 @@ func freshCopies(s *state, copy []string) []string {
 	sort.Strings(out)
 	return out
 }
+
+// RaiseTermSQL raises the term of the progress row of a mirror by one and returns it, as the service role.
+const RaiseTermSQL = `UPDATE kingres_mirror.progress SET term = term + 1, updated_at = now() WHERE mirror_id = $1 RETURNING term`
