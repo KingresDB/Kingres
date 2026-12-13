@@ -2,8 +2,8 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # Build options of the released packages: design of phase 16
 
-Status: decided by the project owner (2026-11-29 and 2026-11-30) and ready for implementation. **Designed, not built.** Nothing in this document is
-shipped; the packages are built as before. **Phase 16 ships in release 0.3.0** with phases 19, 20 and 21 ([ADR 0057](../adr/0057-the-release-plan-after-0-2-0.md)).
+Status: finished in release 0.5.0 (ADR 0081); the text below is the design as decided by the project owner (2026-11-29 and 2026-11-30) and ready for implementation. **Built in 0.3.0 (authentication) and 0.5.0 (the rest).** Read the text as the design; ADR 0081 records the final choices.
+Phase 16 was planned for release 0.3.0 with phases 19, 20 and 21 ([ADR 0057](../adr/0057-the-release-plan-after-0-2-0.md)).
 
 The owner decided D1, D2 and D3 on 2026-11-29 ([ADR 0041](../adr/0041-the-released-packages-switch-on-gssapi-ldap-pam-pl-python-pl-perl-and-jit.md),
 [ADR 0042](../adr/0042-authentication-in-the-main-package-languages-and-jit-as-optional-packages-and-kingres-dev-separate.md),

@@ -8,6 +8,10 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
+### Added
+
+- **Phase 16 is finished ([ADR 0081](docs/adr/0081-phase-16-is-finished-in-0-5-0-one-build-five-packages-two-images-and-jit-off-by-default.md)).** PL/Python, PL/Perl and JIT (LLVM) are built, each in its own package: `kingres-plpython`, `kingres-plperl`, `kingres-jit` and `kingres-dev` (headers and the PGXS kit; RPM: `kingres-pg<N>-plpython`, `-plperl`, `-jit`, `-devel`) beside the main package, at the exact version of the main package, on the Ubuntu and Debian packages, the RPM targets and the images (`kingres:<v>-pg<N>-full` carries the three; the plain tag none). The registry lists `plpython3u`, `plperlu` (untrusted, superuser only, with the confirmation of phase 16) and `plperl`. **JIT is off by default** in the managed configuration. The RPM main package restarts the service once in `%posttrans`; the optional packages never touch it. The RPM builder pins are renewed. No REST change, so no new contract revision.
+
 ### Fixed
 
 - **`packaging/release/registry-digests.sh` reads the digest with `--format '{{json .Manifest.Digest}}'`**: with docker buildx 0.30 the plain template `{{.Manifest.Digest}}` prints the whole default view, so the script refused every digest ("is not sha256:<64 hex characters>"). Found at the release of 0.4.0, whose digest list was made with this fix applied to a copy of the script (the tag is unchanged).

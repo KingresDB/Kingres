@@ -626,9 +626,9 @@ What this gives, and what it does not. The password is in no instance directory,
 
 A restart takes up every staged change of the instance, so the restart that you start for another reason (a preload change, a memory change) also takes up a changed keytab path; read the list of changes that the confirmation shows.
 
-### 16.3 Procedural languages and the confirmation (not in 0.3.x or 0.4.0: no language is built yet)
+### 16.3 Procedural languages and the confirmation (from release 0.5.0)
 
-PL/Python (`plpython3u`) and PL/Perl (`plperl`, `plperlu`) are entries of the extension registry that need their **optional package** (`plpython`, `plperl`) on **every** server, because a function in a language must exist on every node of the placement and on every standby. The registry of this revision has no language entry yet: the project owner approves the list, and the mechanics below work for whatever entries it gets.
+PL/Python (`plpython3u`) and PL/Perl (`plperl`, `plperlu`) are entries of the extension registry that need their **optional package** (`plpython`, `plperl`) on **every** server, because a function in a language must exist on every node of the placement and on every standby. From release 0.5.0 the registry lists `plpython3u`, `plperlu` and `plperl` ([ADR 0081](../adr/0081-phase-16-is-finished-in-0-5-0-one-build-five-packages-two-images-and-jit-off-by-default.md)); the mechanics below work for whatever entries it gets.
 
 - A server without the package has the blocker `packageMissing`, and the install is refused with `KE004` before any SQL, naming the package. No setting or role makes a language appear without its files.
 - Only `kingres_admin` may switch a language on. The request must carry `acknowledgeUntrustedLanguage` (the identifier of the confirmation text, which the catalogue entry names in `untrustedLanguageText`) and a `reason` of 1 to 500 characters. The console shows the text and asks for both; `kingres-cli database extension install ... --acknowledge-untrusted-language ID --reason TEXT`.
@@ -638,11 +638,11 @@ PL/Python (`plpython3u`) and PL/Perl (`plperl`, `plperlu`) are entries of the ex
 
 The workbench of the console does not run a statement that names the access-rule views or the functions that read files of the server (`pg_hba_file_rules`, `pg_read_file`, `pg_ls_*` and the like); this is a second line of defence, the first is that it refuses a role that may read server files.
 
-### 16.4 JIT (not in 0.3.x or 0.4.0)
+### 16.4 JIT (from release 0.5.0; off by default)
 
 JIT is the optional package `jit`. A server without it ignores `jit = on` (the provider is not there, which PostgreSQL treats as JIT off). `jit`, `jit_above_cost`, `jit_inline_above_cost`, `jit_optimize_above_cost`, `jit_expressions` and `jit_tuple_deforming` can be set at every level and reload without a restart. `jit_provider` is refused (it loads code), and `jit_debugging_support`, `jit_dump_bitcode` and `jit_profiling_support` are refused as developer options. LLVM keeps compiled code in the memory of a long-lived backend, so backends that have used JIT are larger; for pooled connections raise `jit_above_cost` rather than leave the default. Whether `jit` is on by default is decided by the forced-JIT test run (question Q5); until that has passed, set it explicitly.
 
-### 16.5 Package sets, the alert and the new-server check (the optional packages come in a later release)
+### 16.5 Package sets, the alert and the new-server check (from release 0.5.0)
 
 The unit of installation is a **set**: the main package and every optional package that is installed on that server, all of the same version, in one transaction. Installing the main file alone while an optional package is installed is refused by the package manager (`--no-remove` on Debian); never use `-y` with a single file. List what is installed with `dpkg -l 'kingres*'` or `rpm -qa 'kingres*'`.
 
@@ -784,3 +784,10 @@ and the stage is refused until the control plane reads the configuration (not in
 ## 21. Live transfer of a database
 
 The outgoing push of a database to another PostgreSQL server (16 to 19), its settings, connections, preflight, abandon and limits, is described in [live-transfer.md](live-transfer.md) with what is built and what is not. A start runs the preflight, refuses in a fixed order, writes the record of the transfer and submits the task that makes the objects on the groups and on the target, and it answers 201 with the transfer; the keeper, the rotation of the replication password and the setting of the sequences are built. The pull direction and the REST operations for the cutover and the finish on their own are not built.
+
+### 16.6 What release 0.5.0 ships (the packages, the images, JIT)
+
+- **Packages.** One build makes five packages per platform: the main package (`kingres`, `kingres-pg<N>`), `kingres-plpython`, `kingres-plperl`, `kingres-jit` and `kingres-dev` (`kingres-pg<N>-devel` on the RPM platforms, which also provides `kingres-dev`). Every other package needs the main package of exactly the same version. Install a version as a set: `apt-get install ./kingres_*.deb ./kingres-plpython_*.deb ...` or `dnf install ./*.rpm`; the optional packages never restart the service, the main package does, once. The main package alone has no interpreter and no LLVM library, so a server that does not need them does not carry them.
+- **Images.** `kingres/kingres:<version>-pg<N>` has none of the three optional packages; `...-pg<N>-full` has `plpython`, `plperl`, `jit` and Perl. Neither has `kingres-dev`.
+- **JIT is off by default.** The managed configuration writes `jit = off`; switch it on for a server, a database or a role with the configuration page or `kingres-cli config set jit on` after the `jit` package is installed (a server without it ignores the setting). The project did not run the forced-JIT test of its own extensions on both majors, so it does not make JIT the default (ADR 0081). The build makes no bitcode (the meson build of PostgreSQL has none), so JIT compiles expressions and tuple deforming but does not inline server functions.
+- **`kingres-dev`.** Headers, `pg_config`'s kit (`pgxs.mk`, `Makefile.global`), `libpq.so` and the static helper libraries, so that `make USE_PGXS=1 PG_CONFIG=/opt/kingres/bin/pg_config` builds a third-party extension. The file `/opt/kingres/bin/pg_config` is in the main package. Building the extension does not make it a registry entry: the registry decides what the control plane installs (phase 15).

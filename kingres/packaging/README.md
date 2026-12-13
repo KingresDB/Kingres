@@ -247,7 +247,7 @@ future `kingres-dev` package would carry them.
 | `-Dlibxml`, `-Duuid=e2fs`, `-Dliburing`, `-Dlibnuma` | SQL/XML, `uuid-ossp` from libuuid, `io_uring` I/O method, NUMA views |
 | `-Dsystem_tzdata=/usr/share/zoneinfo` | time zone rules come from the OS `tzdata` package (package depends on it) |
 | `-Dgssapi`, `-Dldap`, `-Dpam` `=enabled` | authentication by Kerberos, LDAP and PAM from release 0.3.0 (owner decision of 2026-12-03); run-time dependencies on `libgssapi-krb5`, `libldap`, `libpam` (found by `dpkg-shlibdeps` and `rpm`); `share/BUILD-OPTIONS` says so and `build.sh` checks that `bin/postgres` links the three libraries |
-| `-Dllvm`, `-Dselinux`, `-Dlibcurl`, `-Dlibxslt`, `-Dnls`, `-Dplperl/plpython/pltcl` `=disabled` | not in the product: each adds a run-time dependency and attack surface not needed yet (JIT, PL/Python and PL/Perl come with the split into packages, a later release) |
+| `-Dselinux`, `-Dlibcurl`, `-Dlibxslt`, `-Dnls`, `-Dpltcl` `=disabled` | not in the product: each adds a run-time dependency and attack surface not needed yet (`-Dllvm`, `-Dplperl` and `-Dplpython` are on from 0.5.0, in their own packages) |
 | `--libdir lib` | libraries in `<prefix>/lib`, the same in every container |
 | `-Dc_link_args=['-Wl,-z,relro,-z,now']` | full RELRO and immediate binding |
 | rpath (default on) | binaries find `libpq` in `/opt/kingres/lib` without `ld.so` configuration |
