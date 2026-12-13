@@ -194,7 +194,7 @@ check "PostgreSQL grants USAGE on the trusted plperl to PUBLIC (the console revo
 # ------------------------------------------------------------------ JIT
 note "JIT"
 q -c "create table p16t as select i, i % 7 as m from generate_series(1, 200000) i; analyze p16t" >/dev/null
-out="$(qe "set jit = on; set jit_above_cost = 0; set jit_inline_above_cost = 0; set jit_optimize_above_cost = 0; explain (analyze, costs off) select sum(i * 2) from p16t where m = 3")" || true
+out="$(qe "set jit = on; set jit_above_cost = 0; set jit_inline_above_cost = 0; set jit_optimize_above_cost = 0; explain (analyze) select sum(i * 2) from p16t where m = 3")" || true
 check "EXPLAIN (ANALYZE) shows the JIT line and its functions" bash -c 'grep -q "JIT:" <<<"$1" && grep -q "Functions:" <<<"$1" || { echo "$1"; exit 1; }' _ "${out}"
 check "the same query answers the same with jit on and off" bash -c '[ "$(docker exec -u kingres "$1" /opt/kingres/bin/psql -X -p 55432 -h /var/tmp -U postgres -d postgres -Atq -c "set jit=on; set jit_above_cost=0; select sum(i*2) from generate_series(1,1000) i")" = "$(docker exec -u kingres "$1" /opt/kingres/bin/psql -X -p 55432 -h /var/tmp -U postgres -d postgres -Atq -c "set jit=off; select sum(i*2) from generate_series(1,1000) i")" ]' _ "${name}"
 

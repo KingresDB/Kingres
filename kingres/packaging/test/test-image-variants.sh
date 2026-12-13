@@ -45,7 +45,7 @@ check "the three optional packages are listed in share/packages" bash -c '[ "$(d
 check "no development file is in the -full image either" bash -c '! docker run --rm --entrypoint bash "$1" -c "ls /opt/kingres/include /opt/kingres/lib/postgresql/pgxs 2>/dev/null" | grep -q .' _ "${full}"
 out="$(run "${full}" "${cluster}; q -c \"create extension plpython3u\" -c \"create extension plperlu\" -c \"create extension plperl\"; q -c \"create function py_t(x int) returns int language plpython3u as \\\$\\\$ import json; return len(json.dumps([x])) \\\$\\\$\" -c \"create function pl_u() returns int language plperlu as \\\$\\\$ use List::Util qw(sum); return sum(1,2,3); \\\$\\\$\" -c \"create function pl_t(t text) returns text language plperl as \\\$\\\$ return uc(\\\$_[0]); \\\$\\\$\"; q -c \"select py_t(1), pl_u(), pl_t('a')\"")" || true
 check_eq "PL/Python, PL/Perl (untrusted) and PL/Perl run in the -full image" "3|6|A" "$(tail -n1 <<<"${out}")"
-out="$(run "${full}" "${cluster}; q -c \"create table t as select i, i % 7 as m from generate_series(1, 200000) i\" -c \"analyze t\"; q -c \"set jit = on; set jit_above_cost = 0; explain (analyze, costs off) select sum(i * 2) from t where m = 3\"")" || true
+out="$(run "${full}" "${cluster}; q -c \"create table t as select i, i % 7 as m from generate_series(1, 200000) i\" -c \"analyze t\"; q -c \"set jit = on; set jit_above_cost = 0; explain (analyze) select sum(i * 2) from t where m = 3\"")" || true
 check "a JIT-compiled query in the -full image shows the JIT line" bash -c 'grep -q "JIT:" <<<"$1" && grep -q "Functions:" <<<"$1"' _ "${out}"
 
 summary
