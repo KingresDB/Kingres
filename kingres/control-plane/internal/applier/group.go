@@ -114,6 +114,7 @@ func (a *Applier) ApplyGroup(ctx context.Context, c Conn, txns []*cce.Txn) (Resu
 	}
 	last := rest[len(rest)-1].Position
 	next := a.Store.Advance(*known, last)
+	next.Position.Ties = cce.NextTies(known.Position, rest)
 	next.Term = a.Term
 	b := &pgx.Batch{}
 	b.Queue("BEGIN")

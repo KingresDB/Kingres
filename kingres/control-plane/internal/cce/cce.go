@@ -266,3 +266,35 @@ func (*Signal) item()    {}
 func (*Structure) item() {}
 func (*Txn) item()       {}
 func (*Heartbeat) item() {}
+
+// NextTies is the set of transaction ids that the progress covers at its order after the transactions of one group were applied (Oracle and DB2, whose commit order is
+// shared by several transactions, so an order alone does not say which of them are in). It holds the ids of the group's transactions whose order is the last one's,
+// and, when that order is the order the progress held before, the ids it held. For every other kind it is nil.
+func NextTies(prev Position, group []*Txn) []string {
+	if len(group) == 0 {
+		return nil
+	}
+	last := group[len(group)-1].Position
+	if last.Kind != KindOracle && last.Kind != KindDB2 {
+		return nil
+	}
+	var ties []string
+	if bytes.Equal(prev.Order, last.Order) {
+		ties = append(ties, prev.Ties...)
+	}
+	for _, t := range group {
+		if bytes.Equal(t.Position.Order, last.Order) {
+			dup := false
+			for _, id := range ties {
+				if id == t.ID {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				ties = append(ties, t.ID)
+			}
+		}
+	}
+	return ties
+}
