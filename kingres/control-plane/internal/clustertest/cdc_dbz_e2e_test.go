@@ -319,7 +319,7 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 		}
 	}
 	if m["state"] != "streaming" {
-		t.Fatalf("the mirror is %v (%v), not streaming", m["state"], m["stateDetail"])
+		t.Fatalf("the mirror is %v (%v), not streaming\ntables %v\nevents %v\n%s", m["state"], m["stateDetail"], leader.Expect(200, "GET", mpath+"/tables", nil)["items"], leader.Expect(200, "GET", mpath+"/events", nil)["items"], leader.LogTail(60))
 	}
 	for i, n := range c.Nodes {
 		conn := n.ServicePG("mdb")
