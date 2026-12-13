@@ -5,9 +5,11 @@ package cdckeeper
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
@@ -128,8 +130,8 @@ func TestPassRepairsOnceAndKeepsAlertsOfUnreadMirrors(t *testing.T) {
 	sk := &sink{open: map[string]bool{}}
 	repairs, audits := 0, 0
 	k := &Keeper{Records: r, Nodes: n, Sink: sk, ServiceRole: "kingres_service",
-		Repair: func(context.Context, int64) error { repairs++; return nil },
-		Audit:  func(_ context.Context, a string, _ map[string]any) { audits++; _ = a }}
+		Repair: func(context.Context, int64) error { repairs++; return nil }, AutoRepair: func(context.Context) bool { return true },
+		Audit: func(_ context.Context, a string, _ map[string]any) { audits++; _ = a }}
 	for i := 0; i < 3; i++ {
 		if _, err := k.Pass(context.Background()); err != nil {
 			t.Fatal(err)
@@ -208,5 +210,54 @@ func TestEvaluateAlertsStructureChangedAndRunnerFailing(t *testing.T) {
 	want := "cdcRunnerFailing|mirror:2|warning;cdcStructureChanged|mirror:1|table:app.t|warning;cdcTableBlocked|mirror:1|table:app.t|warning"
 	if kinds(got) != want {
 		t.Errorf("got\n%s\nwant\n%s", kinds(got), want)
+	}
+}
+
+// Review rev25mir M3 and M1 (guardRepair): a repair that failed is tried again, one that worked is not repeated at once, and with guardRepair off nothing is repaired.
+func TestRepairIsRetriedAfterAFailureAndOnlyWhenSwitchedOn(t *testing.T) {
+	m := cdcstore.Mirror{ID: 7, Name: "m7", Database: "d", State: "streaming", CreatedBy: "alice"}
+	r := recs{m: []cdcstore.Mirror{m}, tabs: map[int64][]cdcstore.TableRecord{7: {{TargetSchema: "app", TargetTable: "t", Kind: "distributed", State: "mirrored"}}}}
+	n := &nodes{servers: []string{"s1"}}
+	now := time.Now()
+	repairs, failFirst := 0, 2
+	on := false
+	k := &Keeper{Records: r, Nodes: n, ServiceRole: "kingres_service", Now: func() time.Time { return now },
+		AutoRepair: func(context.Context) bool { return on },
+		Repair: func(context.Context, int64) error {
+			repairs++
+			if failFirst > 0 {
+				failFirst--
+				return errors.New("a node is down")
+			}
+			return nil
+		}}
+	pass := func(advance time.Duration) {
+		now = now.Add(advance)
+		if _, err := k.Pass(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass(0)
+	if repairs != 0 {
+		t.Fatal("guardRepair is off: the keeper only reports")
+	}
+	on = true
+	pass(time.Second)
+	pass(time.Second) // inside the pause after the failure
+	if repairs != 1 {
+		t.Fatalf("one try, then the pause: %d", repairs)
+	}
+	pass(20 * time.Second)
+	pass(time.Minute)
+	if repairs != 3 {
+		t.Fatalf("a failed repair is tried again: %d", repairs)
+	}
+	pass(time.Minute) // started: not repeated at once
+	if repairs != 3 {
+		t.Fatalf("%d", repairs)
+	}
+	pass(6 * time.Minute) // started and the findings are still there: tried again
+	if repairs != 4 {
+		t.Fatalf("%d", repairs)
 	}
 }

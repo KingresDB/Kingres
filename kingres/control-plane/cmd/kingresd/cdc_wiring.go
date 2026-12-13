@@ -158,6 +158,18 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 			return 0, err
 		},
 		Audit: auditFn,
+		AutoRepair: func(ctx context.Context) bool {
+			s, _ := setting(ctx)
+			on, _ := s["guardRepair"].(bool)
+			return on
+		},
+		AuditEvery: func(ctx context.Context) time.Duration {
+			s, _ := setting(ctx)
+			if v, ok := s["guardAuditSeconds"].(float64); ok && v > 0 {
+				return time.Duration(v) * time.Second
+			}
+			return 0
+		},
 		Event: records.AppendEvent,
 		Repair: func(ctx context.Context, id int64) error {
 			_, err := runtime.Start(ctx, cdcruntime.KindGuardRepair, id, cdcstore.Actor{Name: "system"}, nil)

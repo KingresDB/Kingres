@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
@@ -51,13 +52,21 @@ type Keeper struct {
 	Audit func(ctx context.Context, action string, details map[string]any)
 	// Event writes a line to the journal of a mirror; nil writes none.
 	Event func(ctx context.Context, mirrorID int64, code, table string, detail any) error
+	// AutoRepair reads cdc.guardRepair: whether the keeper makes a missing guard again by itself (false and nil: it only reports, design section 6).
+	AutoRepair func(ctx context.Context) bool
+	// AuditEvery is cdc.guardAuditSeconds: the least time between two audits of one mirror (0: every pass).
+	AuditEvery func(ctx context.Context) time.Duration
+	// Now is the clock (time.Now when nil).
+	Now func() time.Time
 	// ServiceRole is the role the control plane connects as.
 	ServiceRole string
 	// Metrics counts the passes; the zero value is ready.
 	Metrics Metrics
 
 	mu       sync.Mutex
-	reported map[int64]string // the finding set last reported (and repaired) per mirror
+	reported map[int64]string // the finding set last reported per mirror
+	repairs  map[int64]*repairTry
+	audits   map[int64]*auditCache
 }
 
 // ErrDisabled is returned by a pass that found the switch off and nothing to look after.
@@ -124,13 +133,16 @@ func (k *Keeper) pass(ctx context.Context) (PassResult, error) {
 			}
 		}
 		if guarded(m.State) {
-			fs, ok := k.audit(ctx, m, TablesOf(recs))
+			fs, ok, _ := k.auditCached(ctx, m, TablesOf(recs))
 			f.Guard, f.GuardRead = fs, ok
 			if !ok {
 				unread[m.ID] = true
 				res.Unread = append(res.Unread, m.ID)
-			} else if k.changed(m.ID, fs) {
-				k.onFindings(ctx, m, fs, &res)
+			} else {
+				if k.changed(m.ID, fs) {
+					k.onFindings(ctx, m, fs)
+				}
+				k.maybeRepair(ctx, m, fs, &res)
 			}
 		}
 		snap.Mirrors = append(snap.Mirrors, f)
@@ -209,15 +221,11 @@ func (k *Keeper) changed(id int64, fs []cdcguard.Finding) bool {
 	return key != ""
 }
 
-// onFindings reports a new finding set once: the audit event, the journal line, and the repair for the repairable ones.
-func (k *Keeper) onFindings(ctx context.Context, m cdcstore.Mirror, fs []cdcguard.Finding, res *PassResult) {
+// onFindings reports a new finding set once: the audit event and the journal line. The repair is separate (maybeRepair): it is tried again until the findings are gone.
+func (k *Keeper) onFindings(ctx context.Context, m cdcstore.Mirror, fs []cdcguard.Finding) {
 	codes := map[string]bool{}
-	repairable := false
 	for _, f := range fs {
 		codes[f.Code] = true
-		if Repairable(f) {
-			repairable = true
-		}
 	}
 	var list []string
 	for c := range codes {
@@ -231,12 +239,6 @@ func (k *Keeper) onFindings(ctx context.Context, m cdcstore.Mirror, fs []cdcguar
 		_ = k.Event(ctx, m.ID, "guard_broken", "", map[string]any{"codes": list})
 	}
 	k.Metrics.guardBroken.Add(1)
-	if repairable && k.Repair != nil {
-		if err := k.Repair(ctx, m.ID); err == nil {
-			res.Repaired = append(res.Repaired, m.ID)
-			// the same finding set is not repaired again: if the repair did not help the alert stays, and a set that is gone and comes back is a new one
-		}
-	}
 }
 
 // EnsureServer makes the guard of every guarded mirror on a server (the hook of a rebalance, before a bucket moves to it). A mirror's failure is returned after the others.
