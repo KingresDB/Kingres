@@ -74,7 +74,29 @@ func (l *Leader) StartRestart(ctx context.Context, actor string, req api.Restart
 		in.Order = append(in.Order, restartEntry{Server: st.Server, Instance: st.Instance, Role: st.Role,
 			StoreHost: st.Role == "primary" && st.Group == 0 && (sn.primaries[0] == st.Server || len(sn.primaries) == 0)})
 	}
+	in.Order = appendMissingPending(sn, pending, in.Order)
 	return l.startConfigTask(ctx, KindRestart, SubjectType, SubjectRestart, in, actor)
+}
+
+// appendMissingPending adds, last, every instance of the given servers that reports a pending setting and is not in the order yet: the restart and the
+// reports of "a restart is needed" read the same state, so the task never says "Nothing to restart" while an instance still waits (issue 73).
+func appendMissingPending(sn *snapshot, servers map[string]bool, order []restartEntry) []restartEntry {
+	have := map[[2]any]bool{}
+	for _, e := range order {
+		have[[2]any{e.Server, e.Instance}] = true
+	}
+	for _, id := range sortedKeys(servers) {
+		st := sn.states[id]
+		if st == nil {
+			continue
+		}
+		for _, in := range st.Instances {
+			if len(in.Pending) > 0 && !have[[2]any{id, in.ID}] {
+				order = append(order, restartEntry{Server: id, Instance: in.ID, Role: roleAt(sn, id, in.ID, "standby")})
+			}
+		}
+	}
+	return order
 }
 
 func instancePending(sn *snapshot, server string, inst int) bool {

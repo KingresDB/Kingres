@@ -480,6 +480,15 @@ func restartOrder(sn *snapshot, servers map[string]bool, want map[string]map[str
 				add(id, p.InstanceID, roleAt(sn, id, p.InstanceID, "standby"), p.Group)
 			}
 		}
+		// Every instance the server reports belongs to the order, whatever its id or its original role: a standby that was promoted by a switchover or a
+		// failover has no standby record any more and is not instance 1 (issue 73).
+		if st := sn.states[id]; st != nil {
+			for _, in := range st.Instances {
+				if _, ok := idx[node{id, in.ID}]; !ok {
+					add(id, in.ID, roleAt(sn, id, in.ID, "standby"), instanceGroup(sn, id, in.ID))
+				}
+			}
+		}
 	}
 	// edges: before -> after
 	edges := map[int][]int{}
@@ -566,6 +575,13 @@ func restartOrder(sn *snapshot, servers map[string]bool, want map[string]map[str
 }
 
 func less(a, b RestartStep) bool {
+	// One shard group at a time, its standbys before its primary, the same order every time.
+	if a.Group != b.Group {
+		return a.Group < b.Group
+	}
+	if ap, bp := a.Role == "primary", b.Role == "primary"; ap != bp {
+		return !ap
+	}
 	if a.Server != b.Server {
 		return a.Server < b.Server
 	}
@@ -679,4 +695,40 @@ func roleAt(sn *snapshot, server string, inst int, def string) string {
 		}
 	}
 	return def
+}
+
+// instanceGroup is the shard group of an instance that has no standby record: instance 1 belongs to group 0, and a primary that a switchover or a failover made
+// from a standby belongs to the one group whose primary its server runs now and that no other primary of the server explains. -1 when that is not clear.
+func instanceGroup(sn *snapshot, server string, inst int) int32 {
+	if inst == 1 {
+		return 0
+	}
+	st := sn.states[server]
+	if st == nil || roleAt(sn, server, inst, "standby") != "primary" {
+		return -1
+	}
+	taken := map[int32]bool{}
+	for _, in := range st.Instances {
+		if in.ID == inst || in.Role != "primary" {
+			continue
+		}
+		if in.ID == 1 {
+			taken[0] = true
+		}
+		for _, p := range sn.pairs {
+			if p.Server == server && p.InstanceID == in.ID {
+				taken[p.Group] = true
+			}
+		}
+	}
+	found, n := int32(-1), 0
+	for g, s := range sn.primaries {
+		if s == server && !taken[g] {
+			found, n = g, n+1
+		}
+	}
+	if n == 1 {
+		return found
+	}
+	return -1
 }

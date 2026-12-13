@@ -367,6 +367,16 @@ func (s *Service) Backup(ctx context.Context, id int64) (map[string]any, error) 
 	return out, err
 }
 
+// lineageOf is the lineage as this server's engine opens it: the repository comes from engineRepo, so an S3 repository keeps its endpoint, region, bucket and the
+// references of its secrets (issue 74: a rebuild from the directory alone made the archive status refuse every S3 repository).
+func (s *Service) lineageOf(r catalog.Repository, l catalog.Lineage) (engine.Lineage, error) {
+	er, err := s.engineRepo(r)
+	if err != nil {
+		return engine.Lineage{}, err
+	}
+	return engine.Lineage{Repository: er, GroupID: l.GroupID, SystemIdentifier: l.SystemIdentifier}, nil
+}
+
 // Archive reads, for every lineage, what the archive of its repository holds.
 func (s *Service) Archive(ctx context.Context) (map[string]any, error) {
 	lineages := []map[string]any{}
@@ -391,9 +401,10 @@ func (s *Service) Archive(ctx context.Context) (map[string]any, error) {
 			if !ok {
 				continue
 			}
-			var cfg struct{ Directory, Base string }
-			_ = json.Unmarshal(r.Config, &cfg)
-			lin := engine.Lineage{Repository: engine.Repository{ID: r.ID, Name: r.Name, Kind: r.Kind, Directory: cfg.Directory, Base: cfg.Base}, GroupID: l.GroupID, SystemIdentifier: l.SystemIdentifier}
+			lin, err := s.lineageOf(r, l)
+			if err != nil {
+				return fmt.Errorf("the archive of lineage %d: %w", l.ID, err)
+			}
 			st, err := s.Engine.ArchiveStatus(ctx, lin)
 			if err != nil {
 				return fmt.Errorf("the archive of lineage %d: %w", l.ID, err)
