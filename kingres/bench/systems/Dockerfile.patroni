@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# kingres/bench/systems/Dockerfile.patroni
+#
+# The image of the baseline S2 (design 6.2): the PostgreSQL of the KingresDB release image (the same source and the same configure flags as the S3
+# and S4 servers, design 6.1; no KingresDB extension is preloaded), with Patroni in a virtual environment. Nothing of the product is changed.
+# Build with systems/common.sh (bench_build_patroni_image); the pins are in versions.lock.
+ARG BASE
+FROM ${BASE}
+ARG PATRONI_VERSION
+ARG PSYCOPG_VERSION
+USER root
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 python3-venv ca-certificates curl iproute2 procps \
+ && rm -rf /var/lib/apt/lists/* \
+ && python3 -m venv /opt/patroni \
+ && /opt/patroni/bin/pip install --no-cache-dir "patroni[etcd3]==${PATRONI_VERSION}" "psycopg[binary]==${PSYCOPG_VERSION}" \
+ && /opt/patroni/bin/pip freeze > /opt/patroni/requirements.frozen
+COPY patroni-entry.sh /usr/local/bin/patroni-entry.sh
+RUN chmod 0755 /usr/local/bin/patroni-entry.sh
+USER kingres
+ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/patroni-entry.sh"]

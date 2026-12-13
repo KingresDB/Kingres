@@ -21,7 +21,8 @@ What is built so far, and what is not:
 | One chaos run on a `World`: the three workloads at once, the schedule, the budget watcher, the class pass / fail / inconclusive; a simulated world | `control-plane/internal/chaos/execute.go`, `simworld.go` | built and tested without a cluster (G3, G4) |
 | The real forms of `chaos-run`, `selftest` and `selftest -trial`, the order of the trial, `rig/systems.sh` | `cmd/kingres-bench/real.go`, `internal/bench/trial.go`, `rig/systems.sh` | built; `worldFor` and `trialFor` are set by `wire.go` from `main` (the tests of the commands keep them unset) |
 | The real `World` and `Live` on the cluster of the phase 8 harness: the monitor and selectors, the mechanism signals, `Settle`, the real store, the register dialer, the nemesis adapter (N1, N2, N4, N9 over the faults of the harness; N7 and N8 on the chaos side), `FromAvEvents`, the real trial machine, `SmokeSystems` | `control-plane/internal/chaos/avworld` | built; unit-tested on a fake feed, a fake connection and fake faults, and on golden histories; the cluster test `TestChaosOnAvWorld` has not been run yet (G1) |
-| W4 (the joins in each path) | | not built: no workload script; `rig/systems.sh` says so and writes `not-built.txt` |
+| W4 (the joins in each path) | `workloads/w04-joins` | built: seven scripts, each with the EXPLAIN assertion of its path and the switch that turns it off; validated on S4 at small scale |
+| The owner's go-ahead | `rig/go-ahead.sh` | built: `campaign-run.sh`, `failover.sh`, `w7-move.sh` and the steps `trial`, `selftest`, `chaos` refuse (exit 2) without a non-empty file at `KINGRES_BENCH_GO_FILE` (default `~/.kingres-bench-go`), which the owner makes |
 | The scripts of the systems S1 to S5 and of the workloads other than W1, W2a and W6 | | not built |
 
 ## Building the tool

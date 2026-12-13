@@ -87,6 +87,7 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0078](0078-a-server-without-an-instance-of-the-map-group-does-not-read-the-secret-records-from-its-home-instance.md) | A server without an instance of the map group does not read the secret records from its home instance | Accepted | 2026-12-08 | - |
 | [0079](0079-the-recheck-of-a-live-transfer-compares-the-primaries-and-the-facts-that-do-not-move-on-their-own.md) | The recheck of a live transfer compares the primaries and the facts that do not move on their own, and says which fact made it stale | Accepted | 2026-12-09 | - |
 | [0080](0080-a-server-that-runs-from-an-image-reads-the-release-keys-of-its-image-for-the-key-state-of-the-cluster.md) | A server that runs from an image reads the release keys of its image for the key state of the cluster | Accepted | 2026-12-09 | - |
+| [0081](0081-the-comparison-campaign-of-0-5-0-runs-on-the-developer-machine-and-every-figure-says-so.md) | The comparison campaign of 0.5.0 runs on the developer machine, and every figure says so | Accepted | 2026-12-13 | changes 0056 (P17-B1) for 0.5.0 |
 "Open decision #" refers to the table "Open decisions" in architecture.md.
 
 ## Statuses

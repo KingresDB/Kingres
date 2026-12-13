@@ -28,6 +28,8 @@
 set -euo pipefail
 # shellcheck source=rig/common.sh
 . "$(dirname "$0")/rig/common.sh"
+# shellcheck source=rig/go-ahead.sh
+. "$(dirname "$0")/rig/go-ahead.sh"
 
 here="$(cd "$(dirname "$0")" && pwd)"
 cp_dir="$(cd "${here}/../control-plane" && pwd)"
@@ -46,6 +48,8 @@ step="${1:-}"
 [ -n "${step}" ] || die "usage: campaign.sh [--dry-run] plan|preflight|offline|trial|selftest|chaos|finish [ARGS]"
 shift
 
+# the steps that run a cluster need the owner's go-ahead (owner decision of 2026-12-13)
+case "${step}" in trial | selftest | chaos) [ "${DRY_RUN}" -eq 1 ] || bench_require_go ;; esac
 case "${camp}" in /?*) ;; *) die "the campaign directory must be an absolute path" ;; esac
 [ "${camp}" != "/" ] || die "the campaign directory may not be /"
 case "${camp}" in /tmp | /tmp/* | /dev/shm | /dev/shm/* | /run | /run/*) die "the campaign directory may not be below /tmp, /dev/shm or /run" ;; esac

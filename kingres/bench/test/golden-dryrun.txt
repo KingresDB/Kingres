@@ -59,7 +59,9 @@ s4: w2a
 s4: w6
 + mkdir -p /mnt/kb/out/s4
 + bash rig/launch.sh --root /mnt/kb --timeout 210 -- bash workloads/w06-bulk-load/run.sh --rows 100000 --streams 4 --multirow-tx 100 --distributed --connstr host=h1 --out /mnt/kb/out/s4/w6 --seconds 30
-s4: W4 has no workload script in this build: the smoke is partial
+s4: w4
++ mkdir -p /mnt/kb/out/s4
++ bash rig/launch.sh --root /mnt/kb --timeout 900 -- bash workloads/w04-joins/run.sh --rows 40000 --clients 4 --distributed --connstr host=h1 --out /mnt/kb/out/s4/w4 --seconds 3
 ## rig/systems.sh --system s1b --connstr host=h1 --root /mnt/kb --out /mnt/kb/out --seconds 5
 s1b: w1
 + mkdir -p /mnt/kb/out/s1b
@@ -70,4 +72,6 @@ s1b: w2a
 s1b: w6
 + mkdir -p /mnt/kb/out/s1b
 + bash rig/launch.sh --root /mnt/kb --timeout 135 -- bash workloads/w06-bulk-load/run.sh --rows 100000 --streams 4 --multirow-tx 100 --connstr host=h1 --out /mnt/kb/out/s1b/w6 --seconds 5
-s1b: W4 has no workload script in this build: the smoke is partial
+s1b: w4
++ mkdir -p /mnt/kb/out/s1b
++ bash rig/launch.sh --root /mnt/kb --timeout 900 -- bash workloads/w04-joins/run.sh --rows 40000 --clients 4 --connstr host=h1 --out /mnt/kb/out/s1b/w4 --seconds 3

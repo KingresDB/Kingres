@@ -157,6 +157,20 @@ rm -f "${scratch}/root/.kingres-bench-root"
 desc="$(bash "${bench}/rig/describe.sh")"
 case "${desc}" in *kernel=*) ;; *) bad "describe.sh printed no kernel line" ;; esac
 
+# The owner's go-ahead (rig/go-ahead.sh): without the file no script that runs a cluster starts (exit 2 and the message), with an empty file neither, and a dry run of
+# the orchestrator and the plan of the campaign never need it.
+nogo="${scratch}/no-go-ahead"
+for c in "campaign-run.sh --image x --out ${scratch}/out campaigns/proof.plan" "failover.sh --system s4 --fault P1 --out ${scratch}/o" "w7-move.sh --out ${scratch}/o --bucket-mb 8" "campaign.sh trial" "campaign.sh selftest 18" "campaign.sh chaos 18 1"; do
+  rc=0
+  # shellcheck disable=SC2086
+  msg="$(KINGRES_BENCH_GO_FILE="${nogo}" bash "${bench}"/${c} 2>&1)" || rc=$?
+  if [ "${rc}" -ne 2 ] || [[ "${msg}" != *"has not allowed"* ]]; then bad "${c%% *} started without the go-ahead file (exit ${rc})"; fi
+done
+: >"${nogo}"
+if KINGRES_BENCH_GO_FILE="${nogo}" bash "${bench}/campaign.sh" trial >/dev/null 2>&1; then bad "an empty go-ahead file was accepted"; fi
+KINGRES_BENCH_GO_FILE="${nogo}" bash "${bench}/campaign-run.sh" --dry-run --image x --out "${scratch}/out" "${bench}/campaigns/proof.plan" >/dev/null || bad "the dry run of the orchestrator needs the go-ahead"
+KINGRES_BENCH_GO_FILE="${nogo}" bash "${bench}/campaign.sh" plan >/dev/null || bad "the plan step needs the go-ahead"
+
 # Every script is clean under shellcheck, including the workload runners and the entry script. The check is skipped, and says so, where shellcheck is not
 # installed.
 if command -v shellcheck >/dev/null 2>&1; then
