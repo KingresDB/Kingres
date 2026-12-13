@@ -24,12 +24,20 @@ import { ldapSecretHandlers } from './ldapsecrets'
 import { storedSecretHandlers } from './storedsecrets'
 import { upgradeHandlers } from './upgrade'
 import { adoptionHandlers } from './adoption'
+import { cdcHandlers, cdcOf } from './cdc'
+import { cdcSettingsErrors, cdcSwitches, mergeCdcSettings } from './cdc-data'
 import { AGGREGATE_SIZE, anchoringOf, digestAnchorsOf, l7, publicationOf } from './ledger-view'
 import type { HttpHandler } from 'msw'
 import type { components } from '@/api/schema'
 import { operations, type OperationId } from '@/api/operations.generated'
 import type { Alert, Database, Problem, Role, Table, Task } from '@/api/types'
-import { addressRefused, liveSwitches, liveTest, liveTransferErrors } from './livetransfer'
+import {
+  addressRefused,
+  incomingPreview,
+  liveSwitches,
+  liveTest,
+  liveTransferErrors,
+} from './livetransfer'
 import { parseTargetAddresses } from '@/lib/targetAddresses'
 import { applyTrustedOwners, trustedOwnersInfo } from './trustedOwners'
 import {
@@ -186,6 +194,19 @@ function liveConnectionOf(c: Ctx): S['TransferConnection'] {
 }
 
 /** Every operation of the tag LiveTransfer answers 403 while the switch is off (rule R1). */
+/** The connection of an incoming transfer is a connection of purpose source (422 on /connectionId otherwise). */
+function incomingSource(c: Ctx, id: number): void {
+  const conn = c.s.liveConnections.find((x) => x.connectionId === id)
+  if (!conn || conn.purpose !== 'source')
+    throw validationFailed([
+      {
+        field: '/connectionId',
+        message: 'there is no such connection of purpose source',
+        code: 'not_found',
+      },
+    ])
+}
+
 function liveOn(c: Ctx): void {
   if (!c.s.settings.liveTransfer?.enabled)
     throw problem(
@@ -1478,6 +1499,7 @@ export function createHandlers(): HttpHandler[] {
     ...storedSecretHandlers(),
     ...upgradeHandlers(),
     ...adoptionHandlers(),
+    ...cdcHandlers(),
     ...transferHandlers((rec, t) =>
       (rec.extraColumns?.[t.name] ?? columnsFor(rec, t)).map((col) => col.name),
     ),
@@ -2248,6 +2270,120 @@ paths: {}
       }
       c.s.liveTransfers.push(t)
       return created(t)
+    },
+    // --- live transfer: the incoming direction (0.55.0)
+    previewIncomingTransfer: (c) => {
+      liveOn(c)
+      const b = body<S['LiveTransferIncomingStart']>(c)
+      incomingSource(c, b.connectionId)
+      return ok(incomingPreview(b))
+    },
+    startIncomingTransfer: (c) => {
+      liveOn(c)
+      const b = body<S['LiveTransferIncomingStart']>(c)
+      incomingSource(c, b.connectionId)
+      const rep = incomingPreview(b).report
+      const open = rep.items.filter(
+        (i) =>
+          i.severity === 'blocker' ||
+          (i.severity === 'acknowledge' && !(b.acknowledge ?? []).includes(i.id)),
+      )
+      if (b.preflightDigest && b.preflightDigest !== rep.digest)
+        throw problem('preflight_stale', 'The facts changed since the report was read.')
+      if (open.length > 0)
+        throw problem(
+          'preflight_failed',
+          'The preflight has a blocker or an acknowledgement that was not given.',
+        )
+      const live = c.s.liveTransfers.some(
+        (x) =>
+          x.databaseName === b.databaseName &&
+          !['finished', 'abandoned', 'failed', 'expired'].includes(x.state),
+      )
+      if (live)
+        throw problem('transfer_in_progress', 'The database already has an active transfer.')
+      const now = new Date().toISOString()
+      const t: S['LiveTransfer'] = {
+        transferId: c.s.nextLiveTransfer++,
+        direction: 'in',
+        mode: null,
+        databaseName: b.databaseName,
+        connectionId: b.connectionId,
+        state: 'copying',
+        stateDetail: null,
+        createdBy: c.s.session?.username ?? 'system',
+        createdAt: now,
+        updatedAt: now,
+        expiresAt: null,
+      }
+      c.s.liveTransfers.push(t)
+      return created(t)
+    },
+    getIncomingTransferReport: (c) => {
+      liveOn(c)
+      const t = c.s.liveTransfers.find((x) => x.transferId === Number(c.params.transferId))
+      if (!t || t.direction !== 'in') throw problem('not_found', 'There is no such transfer.')
+      const streaming = ['streaming', 'cutover', 'finishing', 'finished'].includes(t.state)
+      const tables = incomingPreview({
+        databaseName: t.databaseName,
+        connectionId: t.connectionId ?? 0,
+      }).tables.map((x) => ({
+        ...x,
+        path: x.hasKey ? (x.name === 'order_lines' ? 'rowwise' : 'net') : undefined,
+        pathReason: x.hasKey
+          ? x.name === 'order_lines'
+            ? 'referenced_by_foreign_key'
+            : 'no_dependency_on_the_row'
+          : undefined,
+        state: streaming ? 'copied' : 'copying',
+        rowsCopied: streaming ? 120000 : 40000,
+        rowsApplied: streaming ? 311 : 0,
+      })) as S['LiveTransferIncomingTable'][]
+      return ok({
+        summary: t,
+        report: incomingPreview({ databaseName: t.databaseName, connectionId: 0 }).report,
+        tables,
+        lagBytes: streaming ? 4096 : undefined,
+        lagSeconds: streaming ? 2 : undefined,
+        retainedBytes: 1048576,
+        level: t.state === 'cutover',
+        at: new Date().toISOString(),
+      } satisfies S['LiveTransferIncomingReport'])
+    },
+    cutoverIncomingTransfer: (c) => {
+      liveOn(c)
+      const t = c.s.liveTransfers.find((x) => x.transferId === Number(c.params.transferId))
+      if (!t || t.direction !== 'in') throw problem('not_found', 'There is no such transfer.')
+      const b = body<S['LiveTransferIncomingCutover']>(c)
+      if (b.confirm !== 'the writers of the source are stopped')
+        throw problem('acknowledgement_missing', 'The confirmation text is not the one asked for.')
+      if (t.state !== 'streaming')
+        throw problem('transfer_not_ready', 'The transfer is not streaming.')
+      t.state = 'cutover'
+      t.updatedAt = new Date().toISOString()
+      return ok(t)
+    },
+    pauseLiveTransfer: (c) => {
+      liveOn(c)
+      const t = c.s.liveTransfers.find((x) => x.transferId === Number(c.params.transferId))
+      if (!t || t.direction !== 'in') throw problem('not_found', 'There is no such transfer.')
+      if (t.state !== 'copying' && t.state !== 'streaming')
+        throw problem('conflict', 'The transfer cannot be paused now.')
+      t.stateDetail = `paused_by_admin:${t.state}`
+      t.state = 'paused'
+      t.updatedAt = new Date().toISOString()
+      return ok(t)
+    },
+    resumeLiveTransfer: (c) => {
+      liveOn(c)
+      const t = c.s.liveTransfers.find((x) => x.transferId === Number(c.params.transferId))
+      if (!t || t.direction !== 'in') throw problem('not_found', 'There is no such transfer.')
+      if (!t.stateDetail?.startsWith('paused_by_admin:'))
+        throw problem('conflict', 'The transfer was not paused by an administrator.')
+      t.state = t.stateDetail.slice('paused_by_admin:'.length) as typeof t.state
+      t.stateDetail = null
+      t.updatedAt = new Date().toISOString()
+      return ok(t)
     },
     abandonLiveTransfer: (c) => {
       liveOn(c)
@@ -3346,6 +3482,9 @@ paths: {}
       }
       const lt = b.liveTransfer
       if (lt !== undefined) errors.push(...liveTransferErrors(lt as Record<string, unknown>))
+      const cdcUpdate = b.cdc
+      if (cdcUpdate !== undefined)
+        errors.push(...cdcSettingsErrors(cdcUpdate as Record<string, unknown>))
       if (errors.length) throw validationFailed(errors)
       if (
         (b.features?.sharding === false && s.settings.features.sharding) ||
@@ -3360,6 +3499,28 @@ paths: {}
           )
         if (!b.liveTransfer.enabled && liveSwitches.active > 0)
           throw problem('transfer_in_progress', 'A live transfer is active.')
+      }
+      if (typeof b.cdc?.enabled === 'boolean') {
+        if (b.cdc.enabled && !cdcSwitches.sealed)
+          throw problem(
+            'credential_seal_unavailable',
+            'Every server that can lead needs a readable key of the credential store before mirroring is switched on.',
+          )
+        if (
+          !b.cdc.enabled &&
+          cdcOf(s).mirrors.some((m) =>
+            [
+              'preparing',
+              'snapshotting',
+              'streaming',
+              'degraded',
+              'paused',
+              'cutover',
+              'finishing',
+            ].includes(m.m.state),
+          )
+        )
+          throw problem('mirror_active', 'A mirror is active.')
       }
       const cur = s.settings
       // 0.7.0: a replica count (even the current one) starts the standby check, a task that adds or removes standbys
@@ -3406,6 +3567,7 @@ paths: {}
           ...cur.liveTransfer,
           ...Object.fromEntries(Object.entries(b.liveTransfer).filter(([, v]) => v !== undefined)),
         }
+      if (b.cdc && cur.cdc) cur.cdc = mergeCdcSettings(cur.cdc, b.cdc)
       if (b.clock?.maxDifferenceMs !== undefined)
         cur.clock = { maxDifferenceMs: b.clock.maxDifferenceMs }
       if (b.features?.sharding && !cur.features.sharding) {

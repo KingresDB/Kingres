@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# The socket of the change data capture runner (phase 25, design section 13).  Inert until something connects:
+# systemd listens, no process runs.  kingresd (user kingres, group kingres) starts a runner by connecting and stops
+# it by closing the connection; it needs no privilege for that (the pattern of kingres-upgrade.socket).
+# The directory /run/kingres-cdc is made by systemd for the socket (root, mode 0755).
+[Unit]
+Description=KingresDB change data capture runner socket
+Documentation=https://github.com/KingresDB/Kingres
+
+[Socket]
+ListenStream=/run/kingres-cdc/runner.sock
+SocketUser=root
+SocketGroup=kingres
+SocketMode=0660
+DirectoryMode=0755
+Accept=yes
+RemoveOnStop=yes
+MaxConnections=64
+MaxConnectionsPerSource=64
+
+[Install]
+WantedBy=sockets.target

@@ -140,3 +140,39 @@ func sequencesVerdict(obj map[string]any) error {
 	}
 	return nil
 }
+
+// incomingFlags are the members of the body of previewIncomingTransfer and startIncomingTransfer (contract 0.55.0).
+func incomingFlags(extra ...FlagSpec) []FlagSpec {
+	return append([]FlagSpec{{Name: "connection", Body: "connectionId", Kind: "int", Help: "the id of a connection of purpose source", Required: true},
+		bf("source-database", "sourceDatabase", "string", "the database of the source, when the connection names another one"),
+		bf("tables", "tables", "json", "the choice per table as a JSON array or @file: [{\"schema\":\"public\",\"name\":\"orders\",\"kind\":\"distributed\",\"distribution\":{\"column\":\"id\",\"bucketCount\":128}},{\"schema\":\"public\",\"name\":\"tmp\",\"excluded\":true}]; kind is local, reference or distributed; \"ledger\":\"append_only\" or \"updatable\" makes the table a ledger table at the finish (its history starts there; acknowledge ledger_restart); a table that is not listed is left out; without --tables every table is carried"),
+		bf("acknowledge", "acknowledge", "list", "the ids of the open items of the report that you accept, comma separated (for example insert_only:public.log)"),
+		bf("source-publication", "sourcePublication", "string", "a publication that the source's administrator made (the transfer then makes none and drops none)")}, extra...)
+}
+
+func init() {
+	specs = append(specs,
+		Spec{Name: "live-transfer preview-incoming", Short: "read another PostgreSQL (15 to 19) and show what an incoming transfer would do, without changing anything", Op: "previewIncomingTransfer",
+			Long: "Connects to the source of the saved connection (read only), and prints the report of the preflight (blockers, acknowledgements, notes with their ids and a digest) and every table with the\n" +
+				"kind that the distribution assistant proposes. Nothing is recorded and nothing is made on any server. The digest goes to start-incoming as --preflight-digest.",
+			Args: []ArgSpec{{Name: "DATABASE", Body: "databaseName"}}, Flags: incomingFlags()},
+		Spec{Name: "live-transfer start-incoming", Short: "start an incoming transfer: copy a database of another PostgreSQL into this cluster and follow it until the cutover", Op: "startIncomingTransfer",
+			Long: "The preflight runs again. Every open acknowledgement has to be named with --acknowledge; a refusal lists each blocker and each acknowledgement that is still open. The new database is\n" +
+				"made under its final name only at the finish; until then the writers of the source go on writing. Watch it with 'live-transfer report'.",
+			Args:  []ArgSpec{{Name: "DATABASE", Body: "databaseName"}},
+			Flags: incomingFlags(bf("preflight-digest", "preflightDigest", "string", "the digest of the report that was read; the start fails if the facts changed since"))},
+		Spec{Name: "live-transfer pause", Short: "pause an incoming transfer: the copy or the stream stops, the slot stays on the source", Op: "pauseLiveTransfer", Args: []ArgSpec{transferArg},
+			Long: "The receiver and the applier stop at the next pass of the keeper; what the cluster applied stays exact. The source keeps WAL for the slot while the transfer is paused: the cap\n" +
+				"liveTransfer.maxRetainedWalBytes still runs and ends the transfer when it is passed. A table that was being copied is copied again at the resume."},
+		Spec{Name: "live-transfer resume", Short: "resume an incoming transfer that you paused", Op: "resumeLiveTransfer", Args: []ArgSpec{transferArg}},
+		Spec{Name: "live-transfer report", Short: "the report of an incoming transfer: each table with its state, rows and the path the applier writes it by, the lag, the retained WAL and the verification", Op: "getIncomingTransferReport", Args: []ArgSpec{transferArg}},
+		Spec{Name: "live-transfer cutover", Short: "cut an incoming transfer over: catch up, make the foreign keys, verify and finish", Op: "cutoverIncomingTransfer", Args: []ArgSpec{transferArg},
+			Long: "Stop the writers of the source first and type that you did with --confirm 'the writers of the source are stopped'. The applier catches up to the point where the source stopped, the foreign keys\n" +
+				"are made, the counts of every table are compared (--verification counts, the default) or the rows are checksummed (--verification checksums, which reads the whole database on both sides: that\n" +
+				"time is downtime). There is no way to skip the check. The command only asks for the cutover; follow it with 'live-transfer report'.",
+			Flags: []FlagSpec{{Name: "confirm", Body: "confirm", Kind: "string", Help: "exactly: the writers of the source are stopped", Required: true},
+				bf("verification", "verification", "string", "counts (default) or checksums"),
+				bf("acknowledge-ledger-restart", "acknowledgeLedgerRestart", "bool", "the history of the ledger tables starts at the finish (needed when a table was marked as a ledger table)"),
+				bf("acknowledge", "acknowledge", "list", "foreign keys that may stay NOT VALID when the copied rows violate them, comma separated: not_valid_constraints:<name>")}},
+	)
+}

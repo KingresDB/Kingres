@@ -315,6 +315,8 @@ type ClusterSettings struct {
 	DataTransfer *DataTransferSettings `json:"dataTransfer,omitempty"`
 	// LiveTransfer holds the settings of the live transfer of a database (contract 0.52.0).
 	LiveTransfer *LiveTransferSettings `json:"liveTransfer,omitempty"`
+	// Cdc holds the settings of change data capture (contract 0.55.0): the nested document of internal/cdcsettings.
+	Cdc map[string]any `json:"cdc,omitempty"`
 }
 
 // AnalyticsSettings are the analytics settings of the cluster.

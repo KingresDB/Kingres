@@ -1,0 +1,27 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (c) 2026, RooyeKhat Media Co -->
+# Mirrors of other databases (phase 25, change data capture)
+
+A **mirror** keeps tables of another database (a source) as read-only tables of a database of this cluster, and can end in a **cutover** that turns the mirror into an ordinary, writable copy. The design is `docs/design/cdc-phase25.md`; this page says what is built in the tree today and what is not.
+
+**State of the build.** Built: the settings (`cdc` block of the cluster settings, off by default), the sources with their secret in the credential store (kind `cdc-source`), the records of mirrors and their tables, the REST operations (tag `Cdc`, 33 operations), `kingres-cli cdc`, the console (Mirrors), the write guard (roles, function, triggers, privileges), the audit of the guard with its repair, the alerts and metrics of the keeper, and the refusal of other operations while a mirror is active. **Not built yet**: the runner, the drivers for the source kinds, the snapshot, the stream and the cutover steps. Until they are, every operation that needs them (preflight, start, stop, re-snapshot, cutover, finish) answers 503 `runner_unavailable` and changes nothing.
+
+## The write guard
+
+A mirrored table can be changed only by the applier role of its mirror. The guard is the owner role with no privileges, a trigger on every distributed and local table that refuses every other writer, and privileges that give the applier role `INSERT`, `UPDATE`, `DELETE` and `TRUNCATE`. A change of the guard (a missing trigger, a role that gained a write privilege, a changed function) is found by the keeper, which raises `mirrorGuardBroken`, writes the event `cdc.guardBroken` and starts the task `cdc.guard.repair` once for each set of findings. The statements the guard needs on a server are made on a server that was added before the rebalance moves a bucket to it.
+
+### A reference table is protected by its privileges only
+
+A table can be a mirror target as a **reference table** (decision P25-16), but **no trigger can be made on a reference table**, so nothing but its privileges keeps other roles from writing to it. Do not grant write privileges on a mirrored reference table to any role and do not make a role a member of `pg_write_all_data`: a superuser, a role granted `ALL` and a member of `pg_write_all_data` are not stopped there (trial X12). The keeper raises the alert `cdcReferenceWritable` (warning) when a role other than the applier can write to the table or a member of `pg_write_all_data` exists, and the console shows this note wherever a reference table of a mirror is listed.
+
+## When the source truncates a table
+
+`onTruncate` is `block` (the default) or `apply`, for the whole mirror and, per table, `inherit`, `block` or `apply`. It can be changed in both directions while the mirror runs (`kingres-cli cdc mirror settings set`, or the management panel of the console); each change is audited with the old and the new value and who made it. `block` stops the table and pauses the mirror until you decide (apply it, copy the table again, or stop mirroring it); a source that reloads tables routinely should use `apply`.
+
+## Operations refused while a mirror is active
+
+A mirror in an active state (every state but draft, preflight, ready, stopped, finished and failed) refuses, with 409 `mirror_active`, the drop, update, clone, snapshots and reopen of its database, the restore of its database or tables, a table operation on a mirrored table, and a restore of a whole cluster or instance (unless it names `endMirrors`). A mirror in `cutover` or `finishing` also refuses the moves of buckets and schemas that touch its tables. A failover is never refused or held up by a mirror. The rows are a trigger of the system database (migration 0061) and are tested against the Go rules for every state and operation.
+
+## Commands
+
+`kingres-cli cdc` has `source`, `mirror`, `table`, `events`, `servers`, `driver confirm`, `settings`, `cutover` and `finish` groups; see `kingres-cli cdc --help`. The confirmations are typed texts: "stop the mirror", "copy the tables again", "repair the guard", "release the tables", "the writers of the source are stopped" and "finish the mirror: this cannot be undone". A source's password is read from a file, never from an argument.

@@ -1,0 +1,7 @@
+{"t":"hello","cceVersion":1,"producer":"runner","producerVersion":"0.1.0"}
+{"t":"ready","kind":"db2","sourceVersion":"DB2 v11.5.9.0","sourceId":"SRC","capabilities":["txnMetadata","snapshotInitial","snapshotIncremental","beforeImage"]}
+{"t":"catalog","id":1,"foreignKeys":[{"name":"FK_C","table":"DB2INST1.CHILD","columns":["PID"],"refTable":"DB2INST1.PARENT","refColumns":["ID"],"onDelete":"CASCADE","onUpdate":"NO ACTION","enforced":true}],"sequences":[{"name":"DB2INST1.PARENT.ID","table":"DB2INST1.PARENT","column":"ID","kind":"identity","lastValue":null,"nextValue":"50","increment":2,"cycle":false,"columnType":"INTEGER"}],"sizes":{"DB2INST1.PARENT":524288,"DB2INST1.CHILD":524288},"notCarried":["DB2INST1.PARENT: index UX","DB2INST1.CHILD: index IX_PID","DB2INST1.CHILD: constraint CK_P","DB2INST1.CHILD: trigger TR_C"]}
+{"t":"writers","id":1,"sessions":[]}
+{"t":"count","id":1,"table":"DB2INST1.CHILD","rows":2,"isolation":"cursor stability","oneSnapshot":false}
+{"t":"rows","id":1,"table":"DB2INST1.CHILD","rows":[["1","10"],["2","12"]],"last":true}
+{"t":"observed","id":1}

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsettings"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
@@ -158,6 +159,15 @@ func (o *Ops) UpdateClusterSettings(ctx context.Context, actor string, req api.C
 			set[k] = v
 		}
 	}
+	if len(req.Cdc) > 0 {
+		vals, cerrs := cdcValidate(req.Cdc)
+		errs = append(errs, cerrs...)
+		for k, v := range vals {
+			set[k] = v
+		}
+	} else if req.Cdc != nil {
+		errs = append(errs, field("/cdc", "at least one property is required", "required"))
+	}
 	var wantShard, wantLedger bool
 	if f := req.Features; f != nil {
 		if f.Sharding == nil && f.Ledger == nil {
@@ -177,6 +187,11 @@ func (o *Ops) UpdateClusterSettings(ctx context.Context, actor string, req api.C
 	// The switch of the live transfer is decided before anything is installed or stored (rule R1 and R4 of phase 24).
 	if on, ok := set[livetransfer.KeyEnabled].(bool); ok {
 		if err := livetransfer.CheckSwitch(ctx, o.liveGate(), on); err != nil {
+			return nil, wrap(err)
+		}
+	}
+	if on, ok := set[cdcsettings.KeyEnabled].(bool); ok && on {
+		if err := o.cdcSwitchOn(ctx); err != nil {
 			return nil, wrap(err)
 		}
 	}
@@ -202,6 +217,11 @@ func (o *Ops) UpdateClusterSettings(ctx context.Context, actor string, req api.C
 		// The count of active transfers and the write of the switch are one decision: under the lock that the creation of a transfer takes.
 		if on, ok := set[livetransfer.KeyEnabled].(bool); ok && !on {
 			if err := livetransfer.GuardSwitchOff(ctx, tx); err != nil {
+				return err
+			}
+		}
+		if on, ok := set[cdcsettings.KeyEnabled].(bool); ok && !on {
+			if err := cdcGuardSwitchOff(ctx, tx); err != nil {
 				return err
 			}
 		}

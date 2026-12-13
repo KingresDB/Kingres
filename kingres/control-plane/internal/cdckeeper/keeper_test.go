@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package cdckeeper
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcguard"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
+)
+
+func kinds(cs []Condition) string {
+	var s []string
+	for _, c := range cs {
+		s = append(s, c.Kind+"|"+c.Subject+"|"+c.Severity)
+	}
+	return strings.Join(s, ";")
+}
+
+func TestEvaluateAlerts(t *testing.T) {
+	ref := []string{"app.refs"}
+	got := EvaluateAlerts(Snapshot{LagWarnSeconds: 60, UnsealedServers: []string{"s2"}, Mirrors: []MirrorFacts{
+		{ID: 1, Name: "m1", State: "broken", StateDetail: "position_lost: the source removed it", LagSeconds: -1},
+		{ID: 2, Name: "m2", State: "streaming", LagSeconds: 700, Blocked: []BlockedTable{{"app", "t", "truncate_seen"}}, ReferenceTables: ref, Guard: []cdcguard.Finding{
+			{Node: "n1", Table: "app.refs", Code: cdcguard.FOtherCanWrite, Detail: "bob:UPDATE"},
+			{Node: "n1", Table: "app.t", Code: cdcguard.FTriggerMissing},
+			{Node: "n2", Table: "app.t", Code: cdcguard.FTriggerMissing},
+		}},
+		{ID: 3, Name: "m3", State: "streaming", LagSeconds: 30, ReferenceTables: ref, Guard: []cdcguard.Finding{{Node: "n1", Code: cdcguard.FWriteAllDataMember, Detail: "ann"}}},
+		{ID: 4, Name: "m4", State: "streaming", LagSeconds: 30, Guard: []cdcguard.Finding{{Node: "n1", Table: "app.x", Code: cdcguard.FOtherCanWrite, Detail: "bob:UPDATE"}}},
+	}})
+	want := "cdcBehind|mirror:2|critical;cdcBroken|mirror:1|critical;cdcReferenceWritable|mirror:2|table:app.refs|warning;cdcReferenceWritable|mirror:3|warning;" +
+		"cdcRetentionLost|mirror:1|critical;cdcSecretUnsealed|server:s2|warning;cdcTableBlocked|mirror:2|table:app.t|warning;" +
+		"mirrorGuardBroken|mirror:2|table:app.t|critical;mirrorGuardBroken|mirror:3|critical;mirrorGuardBroken|mirror:4|table:app.x|critical"
+	if kinds(got) != want {
+		t.Errorf("got\n%s\nwant\n%s", kinds(got), want)
+	}
+	// a reference table's write grant is the P25-16 alert and not a guard alert
+	for _, c := range got {
+		if c.Kind == AlertGuardBroken && c.Subject == "mirror:2|table:app.refs" {
+			t.Error("a write grant on a reference table is not mirrorGuardBroken")
+		}
+	}
+}
+
+type sink struct {
+	mu     sync.Mutex
+	open   map[string]bool
+	raised int
+}
+
+func (s *sink) Raise(_ context.Context, kind, _, subject, _ string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.open[kind+"|"+subject] = true
+	s.raised++
+	return nil
+}
+func (s *sink) Clear(_ context.Context, kind, subject string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.open, kind+"|"+subject)
+	return nil
+}
+func (s *sink) Open(context.Context, []string) ([]OpenAlert, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []OpenAlert
+	for k := range s.open {
+		i := strings.Index(k, "|")
+		out = append(out, OpenAlert{k[:i], k[i+1:]})
+	}
+	return out, nil
+}
+
+type recs struct {
+	m    []cdcstore.Mirror
+	tabs map[int64][]cdcstore.TableRecord
+}
+
+func (r recs) ListMirrors(context.Context) ([]cdcstore.Mirror, error) { return r.m, nil }
+func (r recs) ListTables(_ context.Context, id int64) ([]cdcstore.TableRecord, error) {
+	return r.tabs[id], nil
+}
+
+type nodes struct {
+	mu      sync.Mutex
+	servers []string
+	broken  bool
+	fail    string
+	execs   map[string][]string
+	routed  []string
+}
+
+func (n *nodes) Servers(context.Context, string) ([]string, error) { return n.servers, nil }
+func (n *nodes) Observe(_ context.Context, _, server string, id int64, tables []cdcguard.Table) (cdcguard.Obs, error) {
+	if server == n.fail {
+		return cdcguard.Obs{}, context.DeadlineExceeded
+	}
+	o := cdcguard.Obs{Node: server}
+	for _, t := range tables {
+		o.Tables = append(o.Tables, cdcguard.TableObs{Table: t, Exists: true})
+	}
+	return o, nil
+}
+func (n *nodes) Router(_ context.Context, _ string, s []string) error {
+	n.routed = append(n.routed, s...)
+	return nil
+}
+func (n *nodes) Exec(_ context.Context, _, server string, s []string) error {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.execs == nil {
+		n.execs = map[string][]string{}
+	}
+	n.execs[server] = append(n.execs[server], s...)
+	return nil
+}
+
+func TestPassRepairsOnceAndKeepsAlertsOfUnreadMirrors(t *testing.T) {
+	m := cdcstore.Mirror{ID: 7, Name: "m7", Database: "d", State: "streaming", CreatedBy: "alice"}
+	r := recs{m: []cdcstore.Mirror{m}, tabs: map[int64][]cdcstore.TableRecord{7: {{TargetSchema: "app", TargetTable: "t", Kind: "distributed", State: "mirrored"}}}}
+	n := &nodes{servers: []string{"s1", "s2"}}
+	sk := &sink{open: map[string]bool{}}
+	repairs, audits := 0, 0
+	k := &Keeper{Records: r, Nodes: n, Sink: sk, ServiceRole: "kingres_service",
+		Repair: func(context.Context, int64) error { repairs++; return nil },
+		Audit:  func(_ context.Context, a string, _ map[string]any) { audits++; _ = a }}
+	for i := 0; i < 3; i++ {
+		if _, err := k.Pass(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// the empty observation shows missing roles and so on on both servers: reported and repaired once, the alert stays open
+	if repairs != 1 || audits != 1 {
+		t.Errorf("repairs %d audits %d, want one each", repairs, audits)
+	}
+	if !sk.open["mirrorGuardBroken|mirror:7"] {
+		t.Errorf("open: %v", sk.open)
+	}
+	// a server that cannot be read keeps the guard alerts and changes nothing
+	n.fail = "s2"
+	if res, err := k.Pass(context.Background()); err != nil || len(res.Unread) != 1 || !sk.open["mirrorGuardBroken|mirror:7"] {
+		t.Errorf("unread pass: %+v %v %v", res, err, sk.open)
+	}
+	// the mirror leaves the guarded states: the alerts are closed
+	r.m[0].State = "stopped"
+	if _, err := k.Pass(context.Background()); err != nil || len(sk.open) != 0 {
+		t.Errorf("after the stop: %v %v", err, sk.open)
+	}
+}
+
+func TestEnsureServerMakesTheGuardOnlyOnTheNewServerForGuardedMirrors(t *testing.T) {
+	g := cdcstore.Mirror{ID: 1, Name: "g", Database: "d", State: "streaming", CreatedBy: "alice"}
+	draft := cdcstore.Mirror{ID: 2, Name: "x", Database: "d", State: "draft"}
+	other := cdcstore.Mirror{ID: 3, Name: "o", Database: "e", State: "streaming"}
+	tabs := []cdcstore.TableRecord{{TargetSchema: "app", TargetTable: "t", Kind: "distributed", State: "mirrored"}, {TargetSchema: "app", TargetTable: "refs", Kind: "reference", State: "mirrored"}}
+	r := recs{m: []cdcstore.Mirror{g, draft, other}, tabs: map[int64][]cdcstore.TableRecord{1: tabs, 2: tabs, 3: tabs}}
+	n := &nodes{servers: []string{"s1"}}
+	k := &Keeper{Records: r, Nodes: n, ServiceRole: "kingres_service"}
+	if err := k.EnsureServer(context.Background(), "d", "s9"); err != nil {
+		t.Fatal(err)
+	}
+	if len(n.execs) != 1 || len(n.execs["s9"]) == 0 {
+		t.Fatalf("execs: %v", n.execs)
+	}
+	joined := strings.Join(n.execs["s9"], "\n")
+	for _, w := range []string{"kingres_mirror_1", "CREATE TRIGGER", "guard"} {
+		if !strings.Contains(joined, w) {
+			t.Errorf("the statements lack %q", w)
+		}
+	}
+	if strings.Contains(joined, "kingres_mirror_2") || strings.Contains(joined, "kingres_mirror_3") {
+		t.Error("a draft mirror or a mirror of another database got a guard")
+	}
+	if strings.Contains(joined, `"app"."refs" FOR EACH`) || strings.Contains(joined, "refs\" FOR EACH ROW") {
+		t.Error("a reference table must not get a trigger")
+	}
+}
+
+func TestRepairRunsRouterStepsOnceAndNodeStepsOnEveryServer(t *testing.T) {
+	m := cdcstore.Mirror{ID: 1, Name: "g", Database: "d", State: "streaming", CreatedBy: "alice"}
+	n := &nodes{servers: []string{"s1", "s2", "s3"}}
+	tabs := TablesOf([]cdcstore.TableRecord{{TargetSchema: "app", TargetTable: "t", Kind: "distributed", State: "mirrored"}, {TargetSchema: "app", TargetTable: "gone", Kind: "local", State: "excluded"}})
+	if len(tabs) != 1 {
+		t.Fatalf("an excluded table has no guard: %v", tabs)
+	}
+	if err := Repair(context.Background(), n, m, "kingres_service", tabs); err != nil {
+		t.Fatal(err)
+	}
+	if len(n.routed) == 0 || len(n.execs) != 3 {
+		t.Fatalf("routed %d execs %d", len(n.routed), len(n.execs))
+	}
+}

@@ -13,6 +13,7 @@ import { syncLedgerAlerts } from './ledger-view'
 import { createMockState, mockConfig, tickTasks, tickHa, findTask, type MockState } from './state'
 import { resetTransferSwitches } from './transfer-data'
 import { resetBackupMock } from './backup'
+import { cdcSwitches, cdcTest } from './cdc-data'
 
 let state: MockState = createMockState()
 
@@ -77,10 +78,44 @@ export function resetMockState(options: { uninitialized?: boolean } = {}): MockS
   mockConfig.leaseDurationMs = 10000
   mockConfig.defaultStatementTimeoutMs = 30000
   resetTransferSwitches()
+  cdcSwitches.sealed = true
+  cdcSwitches.packageMissing = false
+  cdcTest.code = 'ok'
   return state
 }
 
 const STATUS: Record<ProblemCode, number> = {
+  cdc_disabled: 403,
+  mirror_active: 409,
+  source_in_use: 409,
+  cutover_not_ready: 409,
+  cutover_open: 409,
+  settings_not_applicable: 409,
+  cutover_not_level: 409,
+  finish_committed: 409,
+  not_blocked_by_truncate: 409,
+  resnapshot_required: 409,
+  driver_changed: 409,
+  position_lost: 409,
+  restore_unsafe: 409,
+  verification_failed: 422,
+  fk_unresolved: 422,
+  owner_role_invalid: 422,
+  secret_rebind_required: 422,
+  durability_async: 422,
+  ack_required: 422,
+  package_missing: 422,
+  driver_missing: 422,
+  runner_incompatible: 422,
+  source_not_ready: 422,
+  source_version_unsupported: 422,
+  type_refused: 422,
+  tables_without_key: 422,
+  name_collision: 422,
+  snapshot_too_long: 422,
+  not_available_in_container: 422,
+  runner_unavailable: 503,
+  runner_memory_unavailable: 503,
   bad_request: 400,
   validation_failed: 400,
   unauthenticated: 401,
@@ -281,6 +316,8 @@ const STATUS: Record<ProblemCode, number> = {
   transfer_connection_failed: 422,
   preflight_failed: 422,
   preflight_stale: 409,
+  transfer_not_ready: 409,
+  acknowledgement_missing: 422,
   target_unreachable: 409,
   insufficient_disk: 409,
   no_receiving_server: 409,

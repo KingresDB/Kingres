@@ -22,6 +22,7 @@ package ops
 import (
 	"context"
 	"errors"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcruntime"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clusterupgrade"
 	"io"
 	"log/slog"
@@ -208,6 +209,15 @@ type Ops struct {
 	WarmMetrics func(w io.Writer)
 	// LiveMetrics writes the series of the keeper of the live transfer into the page of metrics; nil writes none.
 	LiveMetrics func(w io.Writer)
+	// CdcMetrics writes the series of the keeper of the mirrors (phase 25); nil writes none.
+	CdcMetrics func(w io.Writer)
+	// CdcDriver does the steps of the task kinds of the mirror that need no runner; nil registers the kinds with the driver that answers that they are not built.
+	CdcDriver *cdcruntime.Driver
+	// CdcGuardReady makes the guard of the mirrors of a database on the primary of a group before a bucket is moved there (design section 22); nil: no mirror is looked after.
+	CdcGuardReady func(ctx context.Context, database string, group int32) error
+	// CdcCapability lists the servers that do not report the capability of change data capture and those that do not report a sealed credential store (phase 25, C1); nil: every
+	// server counts as able, so the switch can go on (a build without the runner reports nothing).
+	CdcCapability func(ctx context.Context) (noCapability, notSealed []string, err error)
 	// OnLiveTransferChange is called after the settings of the live transfer were written, so that the gated keeper job is started or stopped; nil does nothing.
 	OnLiveTransferChange func(ctx context.Context)
 	// OnWarmupRunChange is called when a run was paused or ended in a way that the scheduler must see (a gated job that ends a pause that lasted too long);

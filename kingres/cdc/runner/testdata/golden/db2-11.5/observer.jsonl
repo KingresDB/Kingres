@@ -1,0 +1,6 @@
+{"t":"hello","cceVersion":1,"producer":"runner","producerVersion":"0.1.0"}
+{"t":"ready","kind":"db2","sourceVersion":"DB2 v11.5.9.0","sourceId":"SRC","capabilities":["txnMetadata","snapshotInitial","snapshotIncremental","beforeImage"]}
+{"t":"retention","id":1,"detail":{},"retentionSeconds":604800,"oldestLogTime":1797091265000000}
+{"t":"head","id":1,"position":{"kind":"db2","token":{"current_lsn":"312081"}},"text":"312081"}
+{"t":"structure","observeId":1,"structureId":0,"table":{"schema":"DB2INST1","name":"T1"},"columns":[{"name":"ID","ordinal":1,"sourceType":"INTEGER","length":0,"precision":0,"scale":0,"nullable":false,"keyOrdinal":1},{"name":"NAME","ordinal":2,"sourceType":"VARCHAR","length":50,"precision":50,"scale":0,"nullable":true,"keyOrdinal":0},{"name":"AMT","ordinal":3,"sourceType":"DECIMAL","length":12,"precision":12,"scale":2,"nullable":true,"keyOrdinal":0},{"name":"TS","ordinal":4,"sourceType":"TIMESTAMP","length":6,"precision":6,"scale":0,"nullable":true,"keyOrdinal":0},{"name":"D","ordinal":5,"sourceType":"DATE","length":0,"precision":0,"scale":0,"nullable":true,"keyOrdinal":0}]}
+{"t":"observed","id":1}

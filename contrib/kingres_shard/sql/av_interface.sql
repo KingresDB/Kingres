@@ -5,7 +5,7 @@
 -- the settings hash has the vector of the design, and the modes are accepted.
 CREATE EXTENSION kingres_shard;
 
-SELECT extversion = '0.12' AS version_is_current FROM pg_extension WHERE extname = 'kingres_shard';
+SELECT extversion = '0.13' AS version_is_current FROM pg_extension WHERE extname = 'kingres_shard';
 
 SELECT count(*) = 8 AS eight_functions
   FROM unnest(ARRAY['kingres.av_node_status()', 'kingres.av_metrics()', 'kingres.av_prepared(bigint)', 'kingres.av_set_mode(text,text)',

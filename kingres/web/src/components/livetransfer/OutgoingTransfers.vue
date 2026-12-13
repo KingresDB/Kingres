@@ -25,7 +25,7 @@ const ENDED = ['finished', 'abandoned', 'failed', 'expired']
 
 const client = useQueryClient()
 const list = useQuery({ queryKey: keys.liveTransfers, queryFn: endpoints.listLiveTransfers })
-const rows = computed(() => list.data.value?.items ?? [])
+const rows = computed(() => (list.data.value?.items ?? []).filter((t) => t.direction !== 'in'))
 const connections = useQuery({
   queryKey: keys.transferConnections,
   queryFn: endpoints.listTransferConnections,

@@ -87,6 +87,8 @@ install_data(
   'kingres_shard--0.11.sql',
   'kingres_shard--0.11--0.12.sql',
   'kingres_shard--0.12.sql',
+  'kingres_shard--0.12--0.13.sql',
+  'kingres_shard--0.13.sql',
   kwargs: contrib_data_args,
 )
 

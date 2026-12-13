@@ -409,6 +409,7 @@ func Commands() []*Command {
 	}
 	out = append(out, loginCommand(), logoutCommand(), versionCommand(), apiListCommand(), apiCallCommand(), taskWaitCommand())
 	out = append(out, transferCommands()...)
+	out = append(out, cdcStopAllCommand())
 	out = append(out, trustedOwnersCommands()...)
 	out = append(out, upgradeUploadCommand())
 	out = append(out, configCommands()...)

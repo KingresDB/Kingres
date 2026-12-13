@@ -1,0 +1,614 @@
+SPDXVersion: SPDX-2.3
+DataLicense: CC0-1.0
+DocumentName: kingres-cdc-runner
+
+PackageName: at.yawk.lz4:lz4-java
+PackageVersion: 1.10.2
+PackageChecksum: SHA256: 252dabd586d22149a31661a8afc1a50747714eb1a298bd4a6e780c8c91a13866
+PackageLicenseConcluded: Apache License, Version 2.0
+
+PackageName: com.datadoghq:sketches-java
+PackageVersion: 0.8.2
+PackageChecksum: SHA256: b24c3d175556eb381ef2b2f0a7dffe7cb1fb7a9f893f41260822b5ec6cb13cca
+PackageLicenseConcluded: The Apache License, Version 2.0
+
+PackageName: com.fasterxml.jackson.core:jackson-annotations
+PackageVersion: 2.21
+PackageChecksum: SHA256: 53ca085f4a150f703f49e1aabd935bd03b43e1ea3d55d135438292af22cef56b
+PackageLicenseConcluded: The Apache Software License, Version 2.0
+
+PackageName: com.fasterxml.jackson.core:jackson-core
+PackageVersion: 2.21.2
+PackageChecksum: SHA256: 12e8655b100267b44d0f14d01b1f5082a5105e616174dc4307be1a761e92407b
+PackageLicenseConcluded: The Apache Software License, Version 2.0
+
+PackageName: com.fasterxml.jackson.core:jackson-databind
+PackageVersion: 2.21.2
+PackageChecksum: SHA256: 8c982f01f148d805f0aaac2339011244757e0df7c6ff8951f2fa3f433b8ed849
+PackageLicenseConcluded: The Apache Software License, Version 2.0
+
+PackageName: com.fasterxml.jackson.datatype:jackson-datatype-jdk8
+PackageVersion: 2.21.2
+PackageChecksum: SHA256: e581bbf3fc5622d16b57366dd41e10fc56921fb202879de2ef487f87dd9b30e7
+PackageLicenseConcluded: The Apache Software License, Version 2.0
+
+PackageName: com.fasterxml.jackson.datatype:jackson-datatype-jsr310
+PackageVersion: 2.21.2
+PackageChecksum: SHA256: a083d57cd1c4a28fefcc6bd071740779eb7fc1c22a3c1b40451b5477c443f02f
+PackageLicenseConcluded: The Apache Software License, Version 2.0
+
+PackageName: com.fasterxml.jackson.module:jackson-module-blackbird
+PackageVersion: 2.21.2
+PackageChecksum: SHA256: 5ed62cdcd357a24b73de9280e167aa014d7b4c17d04823844d482274cf07097e
+PackageLicenseConcluded: The Apache Software License, Version 2.0
+
+PackageName: com.github.ben-manes.caffeine:caffeine
+PackageVersion: 3.2.4
+PackageChecksum: SHA256: 9d9d2cfd681fd9272ded3d27c9930db12f89f732345975aa113ebc223bbf1224
+PackageLicenseConcluded: Apache License, Version 2.0
+
+PackageName: com.github.luben:zstd-jni
+PackageVersion: 1.5.0-2
+PackageChecksum: SHA256: b66a7029711976566c921ef255c57192fbbdc42a96c11ad3d879e6ad6001be12
+PackageLicenseConcluded: BSD 2-Clause License
+
+PackageName: com.google.code.findbugs:jsr305
+PackageVersion: 3.0.2
+PackageChecksum: SHA256: 766ad2a0783f2687962c8ad74ceecc38a28b9f72a2d085ee438b7813e928d0c7
+PackageLicenseConcluded: BSD-3-Clause
+
+PackageName: com.google.code.gson:gson
+PackageVersion: 2.8.9
+PackageChecksum: SHA256: d3999291855de495c94c743761b8ab5176cfeabe281a5ab0d8e8d45326fd703e
+PackageLicenseConcluded: Apache-2.0
+
+PackageName: com.google.errorprone:error_prone_annotations
+PackageVersion: 2.18.0
+PackageChecksum: SHA256: 9e6814cb71816988a4fd1b07a993a8f21bb7058d522c162b1de849e19bea54ae
+PackageLicenseConcluded: Apache 2.0
+
+PackageName: com.google.guava:failureaccess
+PackageVersion: 1.0.1
+PackageChecksum: SHA256: a171ee4c734dd2da837e4b16be9df4661afab72a41adaf31eb84dfdaf936ca26
+PackageLicenseConcluded: The Apache Software License, Version 2.0
+
+PackageName: com.google.guava:guava
+PackageVersion: 32.0.1-jre
+PackageChecksum: SHA256: bd7fa227591fb8509677d0d1122cf95158f3b8a9f45653f58281d879f6dc48c5
+PackageLicenseConcluded: Apache License, Version 2.0
+
+PackageName: com.google.guava:listenablefuture
+PackageVersion: 9999.0-empty-to-avoid-conflict-with-guava
+PackageChecksum: SHA256: b372a037d4230aa57fbeffdef30fd6123f9c0c2db85d0aced00c91b974f33f99
+PackageLicenseConcluded: The Apache Software License, Version 2.0
+
+PackageName: com.google.j2objc:j2objc-annotations
+PackageVersion: 2.8
+PackageChecksum: SHA256: f02a95fa1a5e95edb3ed859fd0fb7df709d121a35290eff8b74dce2ab7f4d6ed
+PackageLicenseConcluded: Apache License, Version 2.0
+
+PackageName: com.google.protobuf:protobuf-java
+PackageVersion: 3.25.5
+PackageChecksum: SHA256: 8540247fad9e06baefa8fb45eb313802d019f485f14300e0f9d6b556ed88e753
+PackageLicenseConcluded: BSD-3-Clause
+
+PackageName: com.google.protobuf:protobuf-java-util
+PackageVersion: 3.25.5
+PackageChecksum: SHA256: dacc58b2c3d2fa8d4bddc1acb881e78d6cf7c137dd78bc1d67f6aca732436a8d
+PackageLicenseConcluded: BSD-3-Clause
+
+PackageName: com.microsoft.sqlserver:mssql-jdbc
+PackageVersion: 12.10.2.jre11
+PackageChecksum: SHA256: dbf27d0d7ff85f133bbc80b0282ec2cd4d1fa1f0954033dd6bbd68612a1c0a6e
+PackageLicenseConcluded: MIT License
+
+PackageName: io.debezium:debezium-api
+PackageVersion: 3.7.1.Final
+PackageChecksum: SHA256: a634063e48dd377c7d99551214507886ce0cdfe20f0e509462079b2dbeb01cfe
+PackageLicenseConcluded: Apache Software License 2.0
+
+PackageName: io.debezium:debezium-config
+PackageVersion: 3.7.1.Final
+PackageChecksum: SHA256: 4c9489d34461d8ebe01ad94ef32371bbc17131be80c4d04426e0fc392d9a59e0
+PackageLicenseConcluded: Apache Software License 2.0
+
+PackageName: io.debezium:debezium-connect-plugins
+PackageVersion: 3.7.1.Final
+PackageChecksum: SHA256: 9123f855a92ecbea8770c7bcca5cef76fa175b2bbe0d53dcd505e15592ed0826
+PackageLicenseConcluded: Apache Software License 2.0
+
+PackageName: io.debezium:debezium-connector-binlog
+PackageVersion: 3.7.1.Final
+PackageChecksum: SHA256: 0450c51bfd618889d5790453495c46f6473471647ec4379a487ffde38cad6f5f
+PackageLicenseConcluded: Apache Software License 2.0
+
+PackageName: io.debezium:debezium-connector-common
+PackageVersion: 3.7.1.Final
+PackageChecksum: SHA256: 93e0545524e53d8e84f10b53817d1b0c2102177be6762b3d1519acf4fe26928e
+PackageLicenseConcluded: Apache Software License 2.0
+
+PackageName: io.debezium:debezium-connector-db2
+PackageVersion: 3.7.1.Final
+PackageChecksum: SHA256: f2d3a90891c20e77d59e3b2b5c0a749f79927bddfe0c4363e2ed35aa4a8da003
+PackageLicenseConcluded: Apache Software License 2.0
+
+PackageName: io.debezium:debezium-connector-mariadb
+PackageVersion: 3.7.1.Final
+PackageChecksum: SHA256: 98a0d1a88718f9089b1be3f39911ae425af74eee2301634ae7b224cc2d4c1abe
+PackageLicenseConcluded: Apache Software License 2.0
+
+PackageName: io.debezium:debezium-connector-mysql
+PackageVersion: 3.7.1.Final
+PackageChecksum: SHA256: f761210e5b8ac37864cdb7ea06a8a45576d5af6d3e0234b54cad22919639e86c
+PackageLicenseConcluded: Apache Software License 2.0
+
+PackageName: io.debezium:debezium-connector-oracle
+PackageVersion: 3.7.1.Final
+PackageChecksum: SHA256: 85f3d623099f14c68b764e6e1a5f060b7942a1b4f930aca4c3c1dc29fb33a2b7
+PackageLicenseConcluded: Apache Software License 2.0
+
+PackageName: io.debezium:debezium-connector-sqlserver
+PackageVersion: 3.7.1.Final
+PackageChecksum: SHA256: b6b955890f0750129614844bd9908b9fd7cdabca1a4aeb303cdfaa9ac3245ef0
+PackageLicenseConcluded: Apache Software License 2.0
+
+PackageName: io.debezium:debezium-ddl-parser
+PackageVersion: 3.7.1.Final
+PackageChecksum: SHA256: ec50fb228b143ec887bd5d50bf2f2cc1f4204b883a70d6e44af329db02f7586d
+PackageLicenseConcluded: Apache Software License 2.0
+
+PackageName: io.debezium:debezium-embedded
+PackageVersion: 3.7.1.Final
+PackageChecksum: SHA256: 75cc0b116e4d76f9235a0599af1792842839b891e58423acaa6872c887a49781
+PackageLicenseConcluded: Apache Software License 2.0
+
+PackageName: io.debezium:debezium-kafka-adapters
+PackageVersion: 3.7.1.Final
+PackageChecksum: SHA256: 10ea896b9c6779bb78095715ee06a484ad07ba474165d39cba5b28cb40bf56f9
+PackageLicenseConcluded: Apache Software License 2.0
+
+PackageName: io.debezium:debezium-openlineage-api
+PackageVersion: 3.7.1.Final
+PackageChecksum: SHA256: 08bcf7641e8d3433b2c27f2ca56272c33395246bd58ab83648420668fc4a808f
+PackageLicenseConcluded: Apache Software License 2.0
+
+PackageName: io.debezium:debezium-storage-api
+PackageVersion: 3.7.1.Final
+PackageChecksum: SHA256: 13a9c900ad2d008403e9490b347699d6bc8c378acf0891b41daa0fbb86e3ffd5
+PackageLicenseConcluded: Apache Software License 2.0
+
+PackageName: io.debezium:debezium-storage-file
+PackageVersion: 3.7.1.Final
+PackageChecksum: SHA256: 958279e2067b904a0db2960f5b0b9c3ddeb8173619d94cbe0d6d4cf20ac85df2
+PackageLicenseConcluded: Apache Software License 2.0
+
+PackageName: io.debezium:debezium-storage-kafka
+PackageVersion: 3.7.1.Final
+PackageChecksum: SHA256: e2694bd8d8c3da8b1f2e2fee0ad3b6c2e3d664d81726decfb92e18f882f411da
+PackageLicenseConcluded: Apache Software License 2.0
+
+PackageName: io.debezium:debezium-util
+PackageVersion: 3.7.1.Final
+PackageChecksum: SHA256: 54277b7eca8f25960aa3bf04c604d722784c1eb40db55adb2ab902a75028f75d
+PackageLicenseConcluded: Apache Software License 2.0
+
+PackageName: io.debezium:mysql-binlog-connector-java
+PackageVersion: 0.41.5
+PackageChecksum: SHA256: 3fcba389e208358460903b73a9944ef826127a6ce49f4f9ee3ad96626d085adc
+PackageLicenseConcluded: Apache License, Version 2.0
+
+PackageName: io.github.classgraph:classgraph
+PackageVersion: 4.8.179
+PackageChecksum: SHA256: 16558357f234052370109127a45d69a9bd6d8646925594792634486dc48b159d
+PackageLicenseConcluded: The MIT License (MIT)
+
+PackageName: io.netty:netty-buffer
+PackageVersion: 4.1.135.Final
+PackageChecksum: SHA256: 2a194f99fc93d07c4d442d04ac71bd2dc56d3188cd0e4270cdc2a953d1956bf9
+PackageLicenseConcluded: Apache License, Version 2.0
+
+PackageName: io.netty:netty-codec
+PackageVersion: 4.1.135.Final
+PackageChecksum: SHA256: 7252171264dbb5bb8ed38e77f89643b31e3cabc96144ec27b6882435d718a61e
+PackageLicenseConcluded: Apache License, Version 2.0
+
+PackageName: io.netty:netty-codec-dns
+PackageVersion: 4.1.135.Final
+PackageChecksum: SHA256: 5e996d7ac7597f368ab114fbb91d16788918c7e5bf166345c51e56db54d50fd1
+PackageLicenseConcluded: Apache License, Version 2.0
+
+PackageName: io.netty:netty-common
+PackageVersion: 4.1.135.Final
+PackageChecksum: SHA256: 26775ca95820711403cf065fa2ec0134a0a04ff5417c688c0237aee68b55838d
+PackageLicenseConcluded: Apache License, Version 2.0
+
+PackageName: io.netty:netty-handler
+PackageVersion: 4.1.135.Final
+PackageChecksum: SHA256: 245e74e04b6f4e8ef98853152412e3bf1499ce6fcf15329b798c8ce36c3537e2
+PackageLicenseConcluded: Apache License, Version 2.0
+
+PackageName: io.netty:netty-resolver
+PackageVersion: 4.1.135.Final
+PackageChecksum: SHA256: 77dd03865965b6c12b9e521bddec82f035caeb33156e09c158289c5094318481
+PackageLicenseConcluded: Apache License, Version 2.0
+
+PackageName: io.netty:netty-resolver-dns
+PackageVersion: 4.1.135.Final
+PackageChecksum: SHA256: ca25581e4cebd55797ef3b4d0953b75df32c1af77fe771b96bfaa9e701cdb7c3
+PackageLicenseConcluded: Apache License, Version 2.0
+
+PackageName: io.netty:netty-transport
+PackageVersion: 4.1.135.Final
+PackageChecksum: SHA256: 6bde734d1ec073142eed31b1e68cd5d68fbf241e060b37f07a164e5ecb15631c
+PackageLicenseConcluded: Apache License, Version 2.0
+
+PackageName: io.netty:netty-transport-classes-epoll
+PackageVersion: 4.1.135.Final
+PackageChecksum: SHA256: 9d9537ab9e15164c9f0dc0748884c148814a18d78ac6dfa65cf4b3d06068ce01
+PackageLicenseConcluded: Apache License, Version 2.0
+
+PackageName: io.netty:netty-transport-native-epoll
+PackageVersion: 4.1.135.Final
+PackageChecksum: SHA256: 6f92c8e6c63fa4af4e0f2d2428a1975005c136837c69ddd60e5b5346e57d5db8
+PackageLicenseConcluded: Apache License, Version 2.0
+
+PackageName: io.netty:netty-transport-native-epoll
+PackageVersion: 4.1.135.Final
+PackageChecksum: SHA256: 18a40063da3364cffff81c6c2097fb6ebcb45c62264dabcce45aade4fdac3125
+PackageLicenseConcluded: Apache License, Version 2.0
+
+PackageName: io.netty:netty-transport-native-unix-common
+PackageVersion: 4.1.135.Final
+PackageChecksum: SHA256: a7895075f112611d1640a596c2678a28aab92d5681c1c14755b109b8998f995e
+PackageLicenseConcluded: Apache License, Version 2.0
+
+PackageName: io.reactivex.rxjava3:rxjava
+PackageVersion: 3.1.12
+PackageChecksum: SHA256: 1808a433ef55dcc2965523e512ab914a5d0d727228a2683ed7559d7cccf44e37
+PackageLicenseConcluded: The Apache Software License, Version 2.0
+
+PackageName: io.smallrye.common:smallrye-common-annotation
+PackageVersion: 2.14.0
+PackageChecksum: SHA256: 3c7fdeac90ed7acf97b03eb63d8e3286e9f0fa66c8450613d3453645725db010
+PackageLicenseConcluded: Apache License, Version 2.0
+
+PackageName: io.smallrye.common:smallrye-common-constraint
+PackageVersion: 2.14.0
+PackageChecksum: SHA256: 10bb72443594c780a80e011c7b5a1ca246e13860447cce278b6ebc448baddfce
+PackageLicenseConcluded: Apache License, Version 2.0
+
+PackageName: io.smallrye.common:smallrye-common-cpu
+PackageVersion: 2.14.0
+PackageChecksum: SHA256: 1ee21c46d9c0b8cbdd1e489683fbd9976c0dce93b8e5a5af0543997577eb9969
+PackageLicenseConcluded: Apache License, Version 2.0
+
+PackageName: io.smallrye.common:smallrye-common-expression
+PackageVersion: 2.4.0
+PackageChecksum: SHA256: be71fdb758e7ba5ff3ebbd9ac2df23ec3656ed73484c624192e13c42c1e8e7e8
+PackageLicenseConcluded: Apache License, Version 2.0
+
+PackageName: io.smallrye.common:smallrye-common-function
+PackageVersion: 2.14.0
+PackageChecksum: SHA256: f0e0c6c213c40665b3c29cede733f668f37e38aa5f3ab4335c55191fdc0c359d
+PackageLicenseConcluded: Apache License, Version 2.0
+
+PackageName: io.smallrye.common:smallrye-common-net
+PackageVersion: 2.4.0
+PackageChecksum: SHA256: c303c14b6f8dcfebbb3bf230c1c294e4c3f990e060b4a2c70e8ffcea3c9a6dee
+PackageLicenseConcluded: Apache License, Version 2.0
+
+PackageName: io.smallrye.common:smallrye-common-os
+PackageVersion: 2.4.0
+PackageChecksum: SHA256: cf01ba20b379bd080f01957d7778edf0a802c7e2b58ad6c948b52ee14e755797
+PackageLicenseConcluded: Apache License, Version 2.0
+
+PackageName: io.smallrye.common:smallrye-common-ref
+PackageVersion: 2.4.0
+PackageChecksum: SHA256: b9902d99b52a463cc3851105dddd58d40f5807350648b996ae161ab14123427c
+PackageLicenseConcluded: Apache License, Version 2.0
+
+PackageName: io.smallrye.reactive:mutiny
+PackageVersion: 2.9.5
+PackageChecksum: SHA256: 7e3d1ac6016cfb1526d8e49abf48bb72bf752305e6cd7f5609f9d3f75e04bd90
+PackageLicenseConcluded: Apache License, Version 2.0
+
+PackageName: jakarta.transaction:jakarta.transaction-api
+PackageVersion: 2.0.1
+PackageChecksum: SHA256: 50c0a7c760c13ae6c042acf182b28f0047413db95b4636fb8879bcffab5ba875
+PackageLicenseConcluded: GPL-2.0-only WITH Classpath-exception-2.0
+
+PackageName: javax.cache:cache-api
+PackageVersion: 1.1.0
+PackageChecksum: SHA256: 6c980ad1ae4a6dda3bdb62986c3ef5b41ccf766e12353587ee4e4307e27e155a
+PackageLicenseConcluded: Apache License, Version 2.0
+
+PackageName: org.antlr:antlr4-runtime
+PackageVersion: 4.10.1
+PackageChecksum: SHA256: da66be0c98acfb29bc708300d05f1a3269c40f9984a4cb9251cf2ba1898d1334
+PackageLicenseConcluded: The BSD License
+
+PackageName: org.apache.kafka:connect-api
+PackageVersion: 4.3.1
+PackageChecksum: SHA256: 5ce6158d453d2d84ab3509260fff872c67fb532a51519da6acafc6835bc48cfe
+PackageLicenseConcluded: The Apache License, Version 2.0
+
+PackageName: org.apache.kafka:connect-file
+PackageVersion: 4.3.1
+PackageChecksum: SHA256: e330c491309d8f839f2abd7260c72a3687d6d82ecf2ba0f7699a46d41a46dcac
+PackageLicenseConcluded: The Apache License, Version 2.0
+
+PackageName: org.apache.kafka:connect-json
+PackageVersion: 4.3.1
+PackageChecksum: SHA256: ebd6d4900eb6835f30c6ce74b5f6d4a4fdc19e0a4a1de8da2f4463ea3ef20e41
+PackageLicenseConcluded: The Apache License, Version 2.0
+
+PackageName: org.apache.kafka:connect-runtime
+PackageVersion: 4.3.1
+PackageChecksum: SHA256: 9df3d2f78f8a1740af358dd78ccdf1396559223e0cfbf1a697ab9363dead6175
+PackageLicenseConcluded: The Apache License, Version 2.0
+
+PackageName: org.apache.kafka:connect-transforms
+PackageVersion: 4.3.1
+PackageChecksum: SHA256: 060bb300977304b53f9aebe79a3298c06a3d4240cb58b01e06eaa75abf4168eb
+PackageLicenseConcluded: The Apache License, Version 2.0
+
+PackageName: org.apache.kafka:kafka-clients
+PackageVersion: 4.3.1
+PackageChecksum: SHA256: 52501b7b47510c66f898871adaf6d2968ab7246561d44ced43643a8a587f0b36
+PackageLicenseConcluded: The Apache License, Version 2.0
+
+PackageName: org.apache.maven:maven-artifact
+PackageVersion: 3.9.15
+PackageChecksum: SHA256: f154c31f15ac97c37b9cdf9f8d63cde5053c470d2daf54df7dfd3bb3c9e501c6
+PackageLicenseConcluded: Apache-2.0
+
+PackageName: org.bitbucket.b_c:jose4j
+PackageVersion: 0.9.6
+PackageChecksum: SHA256: 7314af50cde9c99e8eaf43eee617a23edcc6bb43036221064355094999d837ef
+PackageLicenseConcluded: The Apache Software License, Version 2.0
+
+PackageName: org.checkerframework:checker-qual
+PackageVersion: 3.33.0
+PackageChecksum: SHA256: e316255bbfcd9fe50d165314b85abb2b33cb2a66a93c491db648e498a82c2de1
+PackageLicenseConcluded: The MIT License
+
+PackageName: org.codehaus.plexus:plexus-utils
+PackageVersion: 3.6.1
+PackageChecksum: SHA256: 05a63effd67e2d6b9d610cc82e2bd7473289d34802e57a529b28110f28af5679
+PackageLicenseConcluded: Apache-2.0
+
+PackageName: org.ehcache:ehcache
+PackageVersion: 3.11.1
+PackageChecksum: SHA256: 8fcfc71f6d718a9be0c156ba581cc460b23a33d174ea9577228844a898d9fc00
+PackageLicenseConcluded: The Apache Software License, Version 2.0
+
+PackageName: org.infinispan:infinispan-api
+PackageVersion: 16.2.2
+PackageChecksum: SHA256: ee2e7e8d7c918c3da1e02e8b2752ce2d0bdfdacdd52291f8a899fc6b55ddbdbd
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.infinispan:infinispan-client-hotrod
+PackageVersion: 16.2.2
+PackageChecksum: SHA256: f5a6db332098fd09b53a6e68d08845fcf6aa96ca6f234356deb03e8662a426ed
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.infinispan:infinispan-commons
+PackageVersion: 16.2.2
+PackageChecksum: SHA256: 4a1b5053c7b1045e9d336251eebd3fa730ca41b6b0c9d12e449ab37c4f807fe6
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.infinispan:infinispan-core
+PackageVersion: 16.2.2
+PackageChecksum: SHA256: 993aad146e17b0cdcd9fc78b7f7bb03d1850246def1e48f0dfc880ddd9b704ae
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.infinispan:infinispan-counter-api
+PackageVersion: 16.2.2
+PackageChecksum: SHA256: a0cc6c5cf94c1b931b46527bf66924ec3a488f4b0c9e0e709c2c6d92d1a8c63f
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.infinispan.protostream:protostream
+PackageVersion: 6.0.9
+PackageChecksum: SHA256: 38f153d3748814563a8808d447623390f11110a875cfd9bbf3609c34f2c7856f
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.infinispan.protostream:protostream-types
+PackageVersion: 6.0.9
+PackageChecksum: SHA256: 1319f37c5a351b58b9be52d6878515ecba740568f4b27a2fb67470c68fb9e416
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.jboss.logging:jboss-logging
+PackageVersion: 3.6.3.Final
+PackageChecksum: SHA256: 7c12ee575508f81e22b1db9334b969d0ec54ef0fd1dcba24eeab1a44235fc366
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.jboss.threads:jboss-threads
+PackageVersion: 3.9.2
+PackageChecksum: SHA256: ac0fd044686122014143267d3688245852ca07c6c4474320c9172062a5af6634
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.jctools:jctools-core
+PackageVersion: 4.0.5
+PackageChecksum: SHA256: d65e5f38bcd0984e26f87187687f1f70dd52740c4d5e046f8d104e01ab5db95f
+PackageLicenseConcluded: Apache License, Version 2.0
+
+PackageName: org.jgroups:jgroups
+PackageVersion: 5.5.5.Final
+PackageChecksum: SHA256: 4a6580b472b71451304d1c522d10d497d36a7e4402ec93fd537b892331a0ae4b
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.jspecify:jspecify
+PackageVersion: 1.0.0
+PackageChecksum: SHA256: 1fad6e6be7557781e4d33729d49ae1cdc8fdda6fe477bb0cc68ce351eafdfbab
+PackageLicenseConcluded: The Apache License, Version 2.0
+
+PackageName: org.mariadb.jdbc:mariadb-java-client
+PackageVersion: 3.5.11
+PackageChecksum: SHA256: 42604178b9e57ec08ee0035079961516f086e455d0141f0b22c6eff29fb2fff4
+PackageLicenseConcluded: LGPL-2.1-or-later
+
+PackageName: org.reactivestreams:reactive-streams
+PackageVersion: 1.0.4
+PackageChecksum: SHA256: f75ca597789b3dac58f61857b9ac2e1034a68fa672db35055a8fb4509e325f28
+PackageLicenseConcluded: MIT-0
+
+PackageName: org.slf4j:slf4j-api
+PackageVersion: 1.7.36
+PackageChecksum: SHA256: d3ef575e3e4979678dc01bf1dcce51021493b4d11fb7f1be8ad982877c16a1c0
+PackageLicenseConcluded: MIT License
+
+PackageName: org.wildfly.common:wildfly-common
+PackageVersion: 2.0.1
+PackageChecksum: SHA256: fa4a710db7ae3e598a5f41639eb54e9f7b09de5fd0f58f56bd6070f21d956374
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.wildfly.security:wildfly-elytron-asn1
+PackageVersion: 2.9.2.Final
+PackageChecksum: SHA256: 0966947f11c8ca82dfc98a578df161e137f375294d8ae55038e6c377d8edac2e
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.wildfly.security:wildfly-elytron-auth
+PackageVersion: 2.9.2.Final
+PackageChecksum: SHA256: 8fad1c702dabc6e27d324e031e83153f9199427bc6b79b4842bae8f0ea6690ca
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.wildfly.security:wildfly-elytron-auth-server
+PackageVersion: 2.9.2.Final
+PackageChecksum: SHA256: 5e0306d854cfeb04a24909d2327c150344e4bb5c20ff89c11d8f85ca455f7162
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.wildfly.security:wildfly-elytron-base
+PackageVersion: 2.9.2.Final
+PackageChecksum: SHA256: 5030a749c488271993f106f874c0ded4ebe0b4cb24283b127fce44d7cb39fe5f
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.wildfly.security:wildfly-elytron-credential
+PackageVersion: 2.9.2.Final
+PackageChecksum: SHA256: e46ca5b98318c46ba1964bc288acdac47ae5885651c705d040edf49a8c86ae05
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.wildfly.security:wildfly-elytron-http
+PackageVersion: 2.9.2.Final
+PackageChecksum: SHA256: c8af0b9ef8f8dd34a504b7ccdf0187bc29ad3ead43ac12dab8f354e4f067a006
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.wildfly.security:wildfly-elytron-keystore
+PackageVersion: 2.9.2.Final
+PackageChecksum: SHA256: 17554b928db2ae5d6ec7287571c6d36e94f3615401ac7d50110dbe96bbff99d4
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.wildfly.security:wildfly-elytron-mechanism
+PackageVersion: 2.9.2.Final
+PackageChecksum: SHA256: 60d9b80ddddc34713528900b047f8f5f0235eb8dd1f499e8b1eaf2734db63f54
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.wildfly.security:wildfly-elytron-mechanism-digest
+PackageVersion: 2.9.2.Final
+PackageChecksum: SHA256: 4514468ebd42ec44cc7d61b92d8fa97a6c8dda27ddf9d84a4db58536599f9b90
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.wildfly.security:wildfly-elytron-mechanism-gssapi
+PackageVersion: 2.9.2.Final
+PackageChecksum: SHA256: b23bdfb9696ed646462d2f94af7fdf516bace101049deb3bc8fe22363b1a3b83
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.wildfly.security:wildfly-elytron-mechanism-oauth2
+PackageVersion: 2.9.2.Final
+PackageChecksum: SHA256: 8c0275b1e10e8c6235df1ba7919089cb74457c589772fdf9c207ce613ae45fa8
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.wildfly.security:wildfly-elytron-mechanism-scram
+PackageVersion: 2.9.2.Final
+PackageChecksum: SHA256: 270573f7fa24099d15cc29837de934b418814abe73317278d1325ffecd14a24b
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.wildfly.security:wildfly-elytron-password-impl
+PackageVersion: 2.9.2.Final
+PackageChecksum: SHA256: 2a68d39d744dcc48ac9b0a653ce35adb168a5d20f8c09eb4cd7b8cd3ab6fa308
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.wildfly.security:wildfly-elytron-permission
+PackageVersion: 2.9.2.Final
+PackageChecksum: SHA256: 9054e13e3b78650c2e0d025bb56d575bd8a70eb83513ddb88ab4bb1560492c37
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.wildfly.security:wildfly-elytron-provider-util
+PackageVersion: 2.9.2.Final
+PackageChecksum: SHA256: 6f8014a4eb53ed4d7a18460df5e6c83cdc4868643826f06bec68eb4216044873
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.wildfly.security:wildfly-elytron-sasl
+PackageVersion: 2.9.2.Final
+PackageChecksum: SHA256: e329246402f619ced9f94d8900e465a29bc5e5fd69de99b424b08ff2d3ada1c3
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.wildfly.security:wildfly-elytron-sasl-digest
+PackageVersion: 2.9.2.Final
+PackageChecksum: SHA256: 7616b9d87413e640ea1458e7d2f462548f2a6ca87f86c4181da27e9e75692769
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.wildfly.security:wildfly-elytron-sasl-external
+PackageVersion: 2.9.2.Final
+PackageChecksum: SHA256: 8fba63c1b90c4bb22e991e14eacb4f9b0875413065125beb11686facf49b823e
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.wildfly.security:wildfly-elytron-sasl-gs2
+PackageVersion: 2.9.2.Final
+PackageChecksum: SHA256: 6ca4a7797d4cac2ea61272a30ee012971747513ace07d92be06f5b777fb56df1
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.wildfly.security:wildfly-elytron-sasl-gssapi
+PackageVersion: 2.9.2.Final
+PackageChecksum: SHA256: 741f609ecfc60631b5b0e3dd10973dd034aa342eb30a97a148dcfc69f2823af7
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.wildfly.security:wildfly-elytron-sasl-oauth2
+PackageVersion: 2.9.2.Final
+PackageChecksum: SHA256: dbfe0199942b107023748f61dd02e5ccb4bec9fe3b857f4a57304be190617410
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.wildfly.security:wildfly-elytron-sasl-plain
+PackageVersion: 2.9.2.Final
+PackageChecksum: SHA256: 206b41f7f77a73e6079d94db978540217223259209c9410a4da84dfd9d243f71
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.wildfly.security:wildfly-elytron-sasl-scram
+PackageVersion: 2.9.2.Final
+PackageChecksum: SHA256: e5a717edf2a829f238c2d976261da37e6269e7c6d98e86d0264b5612fb2cd5fe
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.wildfly.security:wildfly-elytron-security-manager-action
+PackageVersion: 2.9.2.Final
+PackageChecksum: SHA256: 512a756b9a817b75018f1879e6a2b42a750d76ecd22f4d19df7e893c930c3023
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.wildfly.security:wildfly-elytron-ssl
+PackageVersion: 2.9.2.Final
+PackageChecksum: SHA256: 1b7e7030c359fd49eee337cb8a23a5c820aa1738c7065b646b354b3919cc1516
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.wildfly.security:wildfly-elytron-util
+PackageVersion: 2.9.2.Final
+PackageChecksum: SHA256: 8f88bc48d789f609019d71d7ca33e4797eae99e788ef36eda7fa32f89294c7ef
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.wildfly.security:wildfly-elytron-x500
+PackageVersion: 2.9.2.Final
+PackageChecksum: SHA256: 0d2059f503d2bbaf9322c50bcbf1631faabdd3a08f5e93158c3137c1e0cd6f45
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.wildfly.security:wildfly-elytron-x500-cert
+PackageVersion: 2.9.2.Final
+PackageChecksum: SHA256: ae463f53e1a58a4b3fe71e6215d45cd0fb082e4b490c1419a5cb85f5e8915d72
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.wildfly.security:wildfly-elytron-x500-cert-util
+PackageVersion: 2.9.2.Final
+PackageChecksum: SHA256: 215f98e4494f7e633a4a2ee49192824193cdbee3d6c75568bf4e2f669bcf1349
+PackageLicenseConcluded: Apache License 2.0
+
+PackageName: org.xerial.snappy:snappy-java
+PackageVersion: 1.1.10.7
+PackageChecksum: SHA256: 4c766cb3f855415ee734b2392949a0b6f12a60879334a74518deaf6270d32e36
+PackageLicenseConcluded: Apache-2.0
+

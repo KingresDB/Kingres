@@ -746,7 +746,9 @@ func TestCommandsCallTheOperationsTheyClaim(t *testing.T) {
 		// the local exits of the archive call no operation: they run the server binary on this host (backup archive abandon, backup summaries off, backup restore rollback-local)
 		"backup archive abandon": true, "backup summaries off": true, "backup restore rollback-local": true,
 		// the pair of keys of a public-key repository is made on this machine and calls no operation
-		"backup key generate": true}
+		"backup key generate": true,
+		// stop-all lists the mirrors and stops each active one with stopCdcMirror
+		"cdc mirror stop-all": true}
 	specNames := map[string]bool{}
 	for _, s := range specs {
 		specNames[s.Name] = true

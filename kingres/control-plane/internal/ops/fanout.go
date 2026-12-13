@@ -568,3 +568,10 @@ func localHealable(err error) bool {
 	}
 	return true
 }
+
+// ApplyTransferRulesEverywhere writes the set of transfer rules (the outgoing allow rules and the incoming reject rules, phase 24) on this server and on every other one
+// (livetransfer.RuleApplier). It is ApplyTransferAccess: one record, one kind and one revision guard serve both directions, so the two writers cannot overwrite each
+// other. The set is the whole set of the cluster (livetransfer reads the rows of both kinds), so a repeat is harmless.
+func (o *Ops) ApplyTransferRulesEverywhere(ctx context.Context, set instance.TransferRules) error {
+	return o.ApplyTransferAccess(ctx, set)
+}

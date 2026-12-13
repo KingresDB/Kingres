@@ -1,0 +1,23 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: kingres-cdc
+Source: https://github.com/KingresDB/Kingres
+
+Files: *
+Copyright: 2026, RooyeKhat Media Co
+License: AGPL-3.0-only
+ The runner and the launcher are licensed under the GNU Affero General Public License, version 3 only. The licence text is in
+ /usr/share/doc/kingres/AGPL-3.0.txt (package kingres, on which this package depends).
+
+Files: opt/kingres-cdc/lib/lib/*
+Copyright: the authors of each jar
+License: see-cdc-runner.spdx
+ Every jar, its SHA-256 and its licence (Apache-2.0, MIT, BSD, and for two jars LGPL-2.1-or-later and GPL-2.0 with the
+ Classpath Exception) is listed in /usr/share/doc/kingres-cdc/cdc-runner.spdx and cdc-runner.lock. Debezium is Apache-2.0.
+
+Files: opt/kingres-cdc/jre/*
+Copyright: Oracle and/or its affiliates, and the Eclipse Foundation (Eclipse Temurin build)
+License: GPL-2+ with Classpath exception
+ The Java runtime is an unmodified Eclipse Temurin build (GPL-2.0 with the Classpath Exception). Its own notices are in
+ /usr/share/doc/kingres-cdc/NOTICE.temurin and /usr/share/doc/kingres-cdc/legal-temurin. The corresponding source is the
+ public repository https://github.com/adoptium/jdk21u at the tag named in the package description (jdk-21.0.13.1+2); the
+ project keeps the source archive of every bundled build with its release assets.

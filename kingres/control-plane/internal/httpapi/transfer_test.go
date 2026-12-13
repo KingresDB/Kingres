@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsettings"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/contract"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
@@ -44,6 +45,9 @@ func setTransfer(e *env, enabled bool) {
 	l := livetransfer.Defaults()
 	l.Enabled = enabled
 	e.mem.Settings.LiveTransfer = &l
+	c := cdcsettings.Defaults()
+	c.Apply(cdcsettings.KeyEnabled, []byte(strconv.FormatBool(enabled)))
+	e.mem.Settings.Cdc = cdcsettings.Nest(c)
 }
 
 // The guards of every data transfer operation, in their order: no credential is 401; a role below kingres_admin is 403 forbidden before

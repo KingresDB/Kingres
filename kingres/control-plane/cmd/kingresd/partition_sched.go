@@ -118,6 +118,9 @@ func partitionMetrics(o *ops.Ops) func(w io.Writer) {
 		if o.LiveMetrics != nil {
 			o.LiveMetrics(w)
 		}
+		if o.CdcMetrics != nil {
+			o.CdcMetrics(w)
+		}
 	}
 }
 
