@@ -466,13 +466,16 @@ type LedgerBlockPage struct {
 // holds it and its state at the server that answers. State is held (the answering
 // server holds it), lost (it ran the primary and could not renew), granted (it
 // granted the lease to Holder) or none. Enforced says that losing the lease stops
-// the instance (the group has a standby).
+// the instance (the group has a standby); since 0.56.0 it is the answer of the server that runs the primary, named in EnforcedBy.
 type GroupLease struct {
 	// Holder is null when State is none (contract 0.9.0).
 	Holder          *string `json:"holder"`
 	State           string  `json:"state"`
 	RemainingMillis *int64  `json:"remainingMillis,omitempty"`
 	Enforced        bool    `json:"enforced"`
+	// EnforcedBy is the server whose answer Enforced is: the server that runs the primary of the group (contract 0.56.0).
+	// null when that server could not be asked, then Enforced is false and means "not known".
+	EnforcedBy *string `json:"enforcedBy"`
 }
 
 // FailoverBlocker is why a failover cannot proceed as asked.

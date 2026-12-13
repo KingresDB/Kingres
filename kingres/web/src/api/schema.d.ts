@@ -11044,8 +11044,16 @@ export interface components {
              * @description Time left on the answering server's monotonic clock; absent when not meaningful.
              */
             remainingMillis?: number;
-            /** @description Whether losing the lease stops the instance (the group has a standby). */
+            /**
+             * @description Whether losing the lease stops the instance (the group has a standby). **Since 0.56.0 this is the answer of the server that runs the group's primary**, whichever server answers (before, the answering server
+             *     reported `true` only for the groups whose primary it ran, so two servers gave two answers). `false` together with `enforcedBy` null means "not known", not "not enforced".
+             */
             enforced: boolean;
+            /**
+             * @description Added in 0.56.0. The server that `enforced` was taken from: the one that runs the primary of the group (the answering server itself when it runs it). **null** when that server could not be asked (it is dead or
+             *     suspect, did not answer within two seconds, or has no record of the group): `enforced` is then `false` and says nothing. A server older than 0.56.0 does not send the property; the consumer then reads `enforced` as the answering server's own view.
+             */
+            enforcedBy?: components["schemas"]["ServerId"] | null;
         };
         /** @description Replication state of the whole cluster. */
         ReplicationTopology: {

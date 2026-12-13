@@ -20,6 +20,10 @@ const props = defineProps<{
 const hasStandby = computed(() => (props.standbyCount ?? 0) > 0)
 const state = computed(() => props.lease?.state)
 const remaining = computed(() => formatLease(props.lease?.remainingMillis))
+// Who decided `enforced` (contract 0.56.0, issue 81): the server that runs the primary of the group, whichever server answered.
+// undefined: an older server, which sent only its own view; null: the server that runs the primary could not be asked.
+const enforcedBy = computed(() => props.lease?.enforcedBy)
+const unknown = computed(() => props.lease !== undefined && props.lease.enforcedBy === null)
 </script>
 
 <template>
@@ -33,11 +37,11 @@ const remaining = computed(() => formatLease(props.lease?.remainingMillis))
         <StatusBadge :meta="LEASE_STATE[lease.state]" />
         <span
           class="badge"
-          :class="lease.enforced ? 'tone-info' : 'tone-neutral'"
+          :class="unknown ? 'tone-warn' : lease.enforced ? 'tone-info' : 'tone-neutral'"
           data-testid="lease-enforced"
         >
-          <span aria-hidden="true">{{ lease.enforced ? '⚑' : '○' }}</span>
-          {{ lease.enforced ? 'Enforced' : 'Watched only' }}
+          <span aria-hidden="true">{{ unknown ? '?' : lease.enforced ? '⚑' : '○' }}</span>
+          {{ unknown ? 'Enforcement not known' : lease.enforced ? 'Enforced' : 'Watched only' }}
         </span>
       </p>
       <p v-if="lease.state === 'held'" data-testid="lease-text">
@@ -77,17 +81,29 @@ const remaining = computed(() => formatLease(props.lease?.remainingMillis))
         No server holds a lease for this group as far as the server that answered knows.
       </p>
       <p v-if="lease.state !== 'lost'" class="muted" data-testid="lease-enforcement">
-        <template v-if="lease.enforced"
-          >Enforced: the group has a standby, so a primary that loses the lease is
-          stopped.</template
+        <template v-if="unknown"
+          >Not known: the server that runs the primary of this group could not be asked (it does not
+          answer or has no record of the group), or the group has no primary, so this page cannot
+          say whether losing the lease stops the primary. It is read again at the next
+          refresh.</template
+        >
+        <template v-else-if="lease.enforced"
+          >Enforced<template v-if="enforcedBy">
+            by server <SafeName :value="enforcedBy" kind="text" :max="60"
+          /></template>
+          : the group has a standby, so a primary that loses the lease is stopped.</template
         >
         <template v-else-if="hasStandby"
-          >Watched only: the group lists a standby, but the server that runs the primary does not
-          count one as ready, so losing the lease raises an alert and nothing is stopped.</template
+          >Watched only<template v-if="enforcedBy">
+            (decided by server <SafeName :value="enforcedBy" kind="text" :max="60" />)</template
+          >: the group lists a standby, but the server that runs the primary does not count one as
+          ready, so losing the lease raises an alert and nothing is stopped.</template
         >
         <template v-else
-          >Watched only: the group has no standby, so losing the lease raises an alert and nothing
-          is stopped.</template
+          >Watched only<template v-if="enforcedBy">
+            (decided by server <SafeName :value="enforcedBy" kind="text" :max="60" />)</template
+          >: the group has no standby, so losing the lease raises an alert and nothing is
+          stopped.</template
         >
       </p>
     </template>

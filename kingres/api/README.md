@@ -462,6 +462,7 @@ None.
 
 #### Additive
 
+- `GroupLease.enforcedBy` (optional, nullable `ServerId`; issue 81): the server whose knowledge `GroupLease.enforced` is, the one that runs the primary of the group. `enforced` is now the same on every server (it was `true` only on the server that ran the primary); null means that server could not be asked and `enforced` is then `false` and unknown. A server of 0.55.0 or older does not send it.
 - Every operation of the tag needs the cluster setting `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS. `ClusterSettings.cdc` (`CdcSettings`) and `ClusterSettingsUpdateRequest.cdc` (`CdcSettingsUpdate`) hold the settings of design section 15; a value outside its range is 422 `validation_failed` with the field; `cdc.enabled` cannot go off while a mirror is active (409 `mirror_active`).
 - The secret of a source (`password`, `clientKey`, `clientCertificate`, `rootCertificate`) is write-only and is kept in the shared credential store as a secret of the kind `cdc-source`; no response has one. A change of the kind, host, port, user, database, container or instance needs the secret again (422 `secret_rebind_required`).
 - `updateCdcMirrorSettings` changes `onTruncate` (`block` or `apply`) of a mirror and per table (`inherit`, `block`, `apply`) while the mirror runs; it is audited with the old and the new value.

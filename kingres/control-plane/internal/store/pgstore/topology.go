@@ -134,6 +134,7 @@ func (s *Store) ReplicationTopology(ctx context.Context) (api.ReplicationTopolog
 	}
 
 	dead := s.deadServers(ctx, cat)
+	leases := s.leaseViews(ctx, cat, groupIDs, s.silentServers(ctx, cat))
 	managed := map[int32]string{}
 	if list, err := s.opts.HA.Standbys().List(ctx); err == nil {
 		for _, sb := range list {
@@ -145,7 +146,7 @@ func (s *Store) ReplicationTopology(ctx context.Context) (api.ReplicationTopolog
 	topo := api.ReplicationTopology{GeneratedAt: s.now().UTC(), Groups: make([]api.ShardGroup, 0, len(groupIDs))}
 	for i, g := range groupIDs {
 		sg := buildGroupLive(cat, g, readings[i], managed, dead)
-		sg.Lease = leaseView(s.opts.HA, g)
+		sg.Lease = leases[g]
 		topo.Groups = append(topo.Groups, sg)
 	}
 	return topo, nil
