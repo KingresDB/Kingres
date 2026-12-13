@@ -232,8 +232,7 @@ unfinished work.
 
 The version is read from `kingres_version` in `meson.build` and embedded in
 `kingresd` and `kingres-verify`; the staged tree and the package carry it.
-Development files (headers, static libraries, the PGXS kit, ecpg) are pruned: a
-future `kingres-dev` package would carry them.
+The development files (headers, the PGXS kit, `libpq.so`, the static `libpgcommon` and `libpgport`) are the package `kingres-dev` (RPM: `kingres-pg<N>-devel`) from release 0.5.0; `libpq.a`, `libecpg` and `ecpg` are not in any package.
 
 **Meson options and why** (the full list with reasons is in the header of
 `build/build.sh`):
@@ -978,10 +977,8 @@ with the files of the package, and the flow test of this directory expects the n
 - `kingres-cli` is in the package and the image, but the compose test does not run it; removing or leaving servers, standbys and rebalancing in the compose test
   (the test does not exercise them, nor failover or switchover, which `kingresd` has; the cluster tests of the control plane cover those).
 - RPM for other distributions than the RHEL 9 and 10 families and Fedora 44 and 45 (see rpm/README.md), arm64, Windows; package signing and an apt or dnf repository; image signing and
-  publishing; SBOM; debug symbols package (`-dbgsym`); a `kingres-dev` package;
-  man pages beyond one-page stubs; the licences of every compiled-in Go and npm
-  dependency as full texts (only the dependency lists are shipped); NLS, JIT, PL languages (GSSAPI, LDAP and PAM
-  are built in from release 0.3.0).
+  publishing; SBOM; debug symbols package (`-dbgsym`); man pages beyond one-page stubs; the licences of every compiled-in Go and npm
+  dependency as full texts (only the dependency lists are shipped); NLS and PL/Tcl (GSSAPI, LDAP and PAM are built in from release 0.3.0; PL/Python, PL/Perl, JIT and `kingres-dev` are optional packages from release 0.5.0).
 - Package upgrades are tested for a revision bump, and the extensions of a database made by
   an earlier package are updated with `ALTER EXTENSION ... UPDATE` (from `kingres_shard` 0.6 and from 0.7,
   `kingres_ledger` 0.1, `kingres_timepart` 0.1 and `kingres_columnar` 0.1); there is no
