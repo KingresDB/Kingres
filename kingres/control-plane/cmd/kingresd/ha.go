@@ -23,6 +23,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peers"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/setup"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/supervise"
 )
 
 // haDeps is what the features of high availability need from main. Each feature
@@ -70,8 +71,12 @@ type haDeps struct {
 	// MapFailover is the server's part of the failover of the map group (nil without an internal API).
 	MapFailover *mapFailover
 	// Watchdogs are the watchdogs of the primary instances of this server (nil until startLeases ran).
-	Watchdogs        *watchdogs
-	EntryDestination func(ctx context.Context) string
+	// Supervisor starts a primary instance again after its postmaster crashed (nil until startSupervisor ran).
+	Supervisor *supervise.Supervisor
+	// UnavailablePrimaries lists the groups whose primary does not accept connections (the store of this server; nil without one).
+	UnavailablePrimaries func(ctx context.Context) ([]int32, error)
+	Watchdogs            *watchdogs
+	EntryDestination     func(ctx context.Context) string
 	// BG is the context of background work; background goroutines are added to WG
 	// and must end when BG ends.
 	BG context.Context
@@ -82,7 +87,7 @@ type haDeps struct {
 // liveness first (leases and standbys read it), then leases, standbys and the
 // client entry point.
 func startHA(d *haDeps) error {
-	for _, f := range []func(*haDeps) error{startLiveness, startLeases, startStandbys, startClientProxy, startFailoverCalls} {
+	for _, f := range []func(*haDeps) error{startLiveness, startLeases, startSupervisor, startGroupAlerts, startStandbys, startClientProxy, startFailoverCalls} {
 		if err := f(d); err != nil {
 			return err
 		}
