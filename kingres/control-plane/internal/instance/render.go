@@ -477,7 +477,7 @@ func RenderManaged(s ManagedSettings) (string, error) {
 	// Derived defaults come first and the override file is included after them (design
 	// config-phase13.md): a later line wins, so an override beats a derived default and the
 	// fixed block after the include beats an override.
-	derived := map[string]string{"max_connections": strconv.Itoa(maxc), "max_prepared_transactions": strconv.Itoa(maxc)}
+	derived := map[string]string{"max_connections": strconv.Itoa(maxc), "max_prepared_transactions": strconv.Itoa(maxc), "jit": "off"}
 	for _, k := range names {
 		if !validGUCName(k) || reserved[k] || forbiddenExtra[k] {
 			return "", invalid("setting %q cannot be set here", trunc(k))

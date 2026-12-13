@@ -102,6 +102,9 @@ var ManagedParameters = map[string]Reason{
 var DerivedDefaults = map[string]bool{
 	"max_connections": true, "max_prepared_transactions": true,
 	"shared_buffers": true, "effective_cache_size": true, "maintenance_work_mem": true, "work_mem": true,
+	// jit is off until the measurements of phase 17 (phase 16, ADR 0081): the package jit is optional, and the forced-JIT run of the extension suites that would allow
+	// the default of PostgreSQL has not been made. An administrator switches it on at any level; a server without the package ignores the setting.
+	"jit": true,
 }
 
 // ManagedNames returns the managed names in order.
