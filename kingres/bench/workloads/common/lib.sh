@@ -137,3 +137,16 @@ pgbench_flags() {
   [ -z "${RATE}" ] || printf '%s\n' -R "${RATE}"
   [ -z "${SAMPLING}" ] || printf '%s\n' "--sampling-rate=${SAMPLING}"
 }
+
+# unattributed OUTFILE prints how many transactions pgbench counted in its total but in no script's own line (zero with one script). With several scripts the
+# total of "number of transactions actually processed" was found on 2026-12-13 to run a few tens ahead of the sum of the per-script lines (26041 against
+# 23440 + 2548 in one run), and the data of a write script moved by about that surplus: those transactions belong to some script and cannot be told apart, so
+# the rows-affected check of a script allows them besides the transactions in flight at the end of the time.
+unattributed() {
+  local out="${1:?pgbench output}"
+  awk '
+    /^number of transactions actually processed:/ { total = $NF }
+    /^ - [0-9]+ transactions \(/ { sum += $2 }
+    END { if (sum > 0 && total > sum) print total - sum; else print 0 }
+  ' "${out}"
+}

@@ -43,18 +43,20 @@ fargs=()
 for i in "${!scripts[@]}"; do fargs+=(-f "${scripts[$i]}@${weights[$i]}"); done
 
 mapfile -t flags < <(pgbench_flags "${OUT}/w1")
-upd0="$(stat_counter "${CONNSTR}" kv n_tup_upd)"
+sum0="$(psql_q "${CONNSTR}" "SELECT coalesce(sum(v), 0) FROM kv")"
 cmd=(pgbench "${flags[@]}" -D "rows=${ROWS}" "${fargs[@]}" "${CONNSTR}")
 printf 'COMMAND=%q ' "${cmd[@]}" >"${OUT}/run.env"; printf '\nSCRIPTS_HASH=%s\nSAMPLING=%s\nMIX=%s\n' "$(script_hash "${scripts[@]}")" "${SAMPLING}" "${MIX}" >>"${OUT}/run.env"
 "${cmd[@]}" >"${OUT}/w1.pgbench.txt" 2>&1 || die "pgbench failed, see ${OUT}/w1.pgbench.txt"
 : >"${OUT}/summary.tsv"
 pgbench_figures "${OUT}/w1.pgbench.txt" "${OUT}/summary.tsv"
 log_percentiles "${OUT}/w1" "${OUT}/summary.tsv"
-# Every write script transaction must have updated exactly one row.
+# Every write script transaction must have updated exactly one row: each adds 1 to v, so the sum of v moves by the committed write transactions. The sum is
+# read from the data and not from pg_stat_user_tables: on 2026-12-13 the statistics counter ran ahead of the committed count by tens of updates under 16
+# clients on a synchronously replicated primary, while the sum of v matched pgbench's count exactly.
 if [ "${W}" -gt 0 ]; then
   idx=1; [ "${R}" -eq 0 ] || idx=2
   tx="$(script_transactions "${OUT}/w1.pgbench.txt" "${idx}")"
-  upd1="$(stat_counter "${CONNSTR}" kv n_tup_upd)"
-  check_rows "kv updates" "${tx}" "$(( upd1 - upd0 ))" "${CLIENTS}"
+  sum1="$(psql_q "${CONNSTR}" "SELECT coalesce(sum(v), 0) FROM kv")"
+  check_rows "kv updates" "${tx}" "$(( sum1 - sum0 ))" "$(( CLIENTS + $(unattributed "${OUT}/w1.pgbench.txt") ))"
 fi
 cat "${OUT}/summary.tsv"
