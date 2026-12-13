@@ -112,7 +112,7 @@ func TestTheOutgoingAndTheIncomingRulesAreOneSet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(text, role1) || !strings.Contains(text, "203.0.113.0/24") || !strings.Contains(text, "+alice") || !strings.Contains(text, "reject") {
+	if !strings.Contains(text, "kingres_xfer_") || !strings.Contains(text, "203.0.113.0/24") || !strings.Contains(text, `+"alice"`) || !strings.Contains(text, "reject") {
 		t.Errorf("the rendered rules lack one of the two kinds:\n%s", text)
 	}
 }
