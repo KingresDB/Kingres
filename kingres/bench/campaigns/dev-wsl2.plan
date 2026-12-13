@@ -2,7 +2,7 @@
 # Copyright (c) 2026, RooyeKhat Media Co
 #
 # Nothing in this plan runs without the owner's go-ahead file (rig/go-ahead.sh, KINGRES_BENCH_GO_FILE) and the measured runs are only on a build of the 0.5.0 integration branch (KGB_IMAGE has no default).
-# The scaled comparison campaign on the developer machine (design 22, note of 2026-12-13; ADR 0081), about 84 machine hours with an exclusive machine.
+# The scaled comparison campaign on the developer machine (design 22, note of 2026-12-13; ADR 0082), about 84 machine hours with an exclusive machine.
 # One line per cell, see campaign-run.sh. Order: the headline cells first, so that a stop leaves the most useful results. The sizes follow a 6 GB server:
 # "fits" holds at most half of shared_buffers (1.5 GB) per server, "spills" at least three times the container memory in total.
 #

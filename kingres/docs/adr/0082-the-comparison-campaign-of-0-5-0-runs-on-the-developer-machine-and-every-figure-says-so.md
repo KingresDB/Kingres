@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
-# ADR 0081: The comparison campaign of 0.5.0 runs on the developer machine, and every figure says so
+# ADR 0082: The comparison campaign of 0.5.0 runs on the developer machine, and every figure says so
 
 - Status: Accepted
 - Date: 2026-12-13

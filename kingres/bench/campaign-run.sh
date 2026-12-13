@@ -5,7 +5,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026, RooyeKhat Media Co
 #
-# The orchestrator of the comparison campaign on the developer machine (design 22, note of 2026-12-13, ADR 0081). It runs the cells of a plan file in order,
+# The orchestrator of the comparison campaign on the developer machine (design 22, note of 2026-12-13, ADR 0082). It runs the cells of a plan file in order,
 # one system at a time, keeps every repetition below the result directory, marks a repetition invalid when the machine was not exclusive, and writes the
 # draft report. It publishes nothing. It can be stopped and started again: a repetition that has a result is not run again.
 #
