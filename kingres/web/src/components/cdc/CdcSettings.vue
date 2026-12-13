@@ -27,12 +27,8 @@ const form = reactive({
   maxMirrors: 4,
   applyMaxTps: 0,
   lagWarn: 300,
-  pauseDisconnect: 10,
   cutoverWait: 30,
-  snapshotWorkers: 2,
-  snapshotMBps: 100,
   retentionDays: 30,
-  drift: 'off' as 'off' | 'sample',
 })
 const dirty = ref(false)
 const saved = ref(false)
@@ -49,12 +45,8 @@ watch(
       maxMirrors: c.maxMirrors,
       applyMaxTps: c.applyMaxTps,
       lagWarn: c.lagWarnSeconds,
-      pauseDisconnect: c.pauseDisconnectMinutes,
       cutoverWait: c.cutoverWaitMinutes,
-      snapshotWorkers: c.snapshot.workers,
-      snapshotMBps: c.snapshot.maxMBps,
       retentionDays: c.retentionDays,
-      drift: c.drift.mode,
     })
   },
   { immediate: true },
@@ -68,21 +60,9 @@ const errors = computed(() =>
       integerBetween('The applier limit', 0, 100000),
     ),
     lagWarnSeconds: firstError<number | null>(form.lagWarn, integerBetween('The lag', 10, 86400)),
-    pauseDisconnectMinutes: firstError<number | null>(
-      form.pauseDisconnect,
-      integerBetween('The pause time', 1, 1440),
-    ),
     cutoverWaitMinutes: firstError<number | null>(
       form.cutoverWait,
       integerBetween('The wait', 1, 1440),
-    ),
-    'snapshot.workers': firstError<number | null>(
-      form.snapshotWorkers,
-      integerBetween('The copy workers', 1, 8),
-    ),
-    'snapshot.maxMBps': firstError<number | null>(
-      form.snapshotMBps,
-      integerBetween('The copy speed', 0, 10000),
     ),
     retentionDays: firstError<number | null>(
       form.retentionDays,
@@ -101,16 +81,8 @@ function changes(): Update {
   if (form.maxMirrors !== c.maxMirrors) u.maxMirrors = form.maxMirrors
   if (form.applyMaxTps !== c.applyMaxTps) u.applyMaxTps = form.applyMaxTps
   if (form.lagWarn !== c.lagWarnSeconds) u.lagWarnSeconds = form.lagWarn
-  if (form.pauseDisconnect !== c.pauseDisconnectMinutes)
-    u.pauseDisconnectMinutes = form.pauseDisconnect
   if (form.cutoverWait !== c.cutoverWaitMinutes) u.cutoverWaitMinutes = form.cutoverWait
-  if (form.snapshotWorkers !== c.snapshot.workers || form.snapshotMBps !== c.snapshot.maxMBps) {
-    u.snapshot = {}
-    if (form.snapshotWorkers !== c.snapshot.workers) u.snapshot.workers = form.snapshotWorkers
-    if (form.snapshotMBps !== c.snapshot.maxMBps) u.snapshot.maxMBps = form.snapshotMBps
-  }
   if (form.retentionDays !== c.retentionDays) u.retentionDays = form.retentionDays
-  if (form.drift !== c.drift.mode) u.drift = { mode: form.drift }
   return u
 }
 
@@ -221,21 +193,6 @@ function reset(): void {
       </FormField>
       <FormField
         v-slot="slot"
-        label="Disconnect the runner of a paused mirror after (minutes)"
-        hint="1 to 1440."
-        :error="err('pauseDisconnectMinutes')"
-      >
-        <input
-          v-bind="slot"
-          v-model.number="form.pauseDisconnect"
-          class="input num"
-          type="number"
-          min="1"
-          max="1440"
-        />
-      </FormField>
-      <FormField
-        v-slot="slot"
         label="Wait for the level of a cutover (minutes)"
         hint="1 to 1440."
         :error="err('cutoverWaitMinutes')"
@@ -247,36 +204,6 @@ function reset(): void {
           type="number"
           min="1"
           max="1440"
-        />
-      </FormField>
-      <FormField
-        v-slot="slot"
-        label="Tables copied at once"
-        hint="1 to 8."
-        :error="err('snapshot.workers')"
-      >
-        <input
-          v-bind="slot"
-          v-model.number="form.snapshotWorkers"
-          class="input num"
-          type="number"
-          min="1"
-          max="8"
-        />
-      </FormField>
-      <FormField
-        v-slot="slot"
-        label="Copy speed limit (MB/s)"
-        hint="0 to 10000. 0 is no limit."
-        :error="err('snapshot.maxMBps')"
-      >
-        <input
-          v-bind="slot"
-          v-model.number="form.snapshotMBps"
-          class="input num"
-          type="number"
-          min="0"
-          max="10000"
         />
       </FormField>
       <FormField
@@ -293,16 +220,6 @@ function reset(): void {
           min="1"
           max="365"
         />
-      </FormField>
-      <FormField
-        v-slot="slot"
-        label="Comparison of the copy with the source"
-        hint="Samples ranges of rows now and then and reports a difference."
-      >
-        <select v-bind="slot" v-model="form.drift" class="input">
-          <option value="off">Off</option>
-          <option value="sample">Sample ranges</option>
-        </select>
       </FormField>
       <p class="hint muted">
         The other settings (the sizes of frames and of the log held back, the cutover limits, the

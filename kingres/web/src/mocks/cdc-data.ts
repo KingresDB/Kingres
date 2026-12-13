@@ -22,14 +22,10 @@ const ranges: Record<string, Range> = {
   frameMaxBytes: { min: MiB, max: 64 * MiB, def: 8 * MiB },
   inflightBytes: { min: 4 * MiB, max: GiB, def: 32 * MiB },
   maxTransactionBytes: { min: 64 * MiB, max: 64 * GiB, def: 8 * GiB },
-  pauseDisconnectMinutes: { min: 1, max: 1440, def: 10 },
   runnerMaxRestarts: { min: 1, max: 100, def: 10 },
   cutoverWaitMinutes: { min: 1, max: 1440, def: 30 },
-  retentionPassSeconds: { min: 30, max: 3600, def: 300 },
-  retentionMinSeconds: { min: 3600, max: 2592000, def: 86400 },
   structurePollSeconds: { min: 10, max: 3600, def: 60 },
   guardAuditSeconds: { min: 10, max: 3600, def: 60 },
-  positionFullEvery: { min: 10, max: 100000, def: 1000 },
   maxRetainedWalBytes: { min: GiB, max: TiB, def: 20 * GiB },
   lagWarnSeconds: { min: 10, max: 86400, def: 300 },
   connectTimeoutSeconds: { min: 2, max: 120, def: 10 },
@@ -39,22 +35,14 @@ const groups: Record<string, Record<string, Range>> = {
   snapshot: {
     incrementalMinBytes: { min: GiB, max: 10 * TiB, def: 10 * GiB },
     chunkRows: { min: 100, max: 1000000, def: 10000 },
-    maxMBps: { min: 0, max: 10000, def: 100 },
-    workers: { min: 1, max: 8, def: 2 },
   },
   cutover: {
     readyMaxMinutes: { min: 1, max: 1440, def: 30 },
     quietSeconds: { min: 5, max: 600, def: 30 },
     sequenceMargin: { min: 0, max: 1000000000, def: 1000 },
-    verifyWorkers: { min: 1, max: 8, def: 2 },
-    maxMBps: { min: 0, max: 10000, def: 100 },
-  },
-  drift: {
-    intervalMinutes: { min: 10, max: 10080, def: 1440 },
-    rangeRows: { min: 100, max: 1000000, def: 10000 },
   },
 }
-const flags = ['enabled', 'paused', 'giveWay', 'guardRepair', 'requireNoOtherSuperusers']
+const flags = ['enabled', 'paused', 'giveWay', 'guardRepair']
 
 /** The default `cdc` setting of the mock: off, as on a cluster that never changed it. */
 export function defaultCdcSettings(): S['CdcSettings'] {
@@ -70,10 +58,8 @@ export function defaultCdcSettings(): S['CdcSettings'] {
     paused: false,
     giveWay: true,
     guardRepair: true,
-    requireNoOtherSuperusers: false,
     ...numbers,
     ...nested,
-    drift: { mode: 'off', ...(nested.drift as object) },
   } as S['CdcSettings']
 }
 
@@ -96,11 +82,6 @@ export function cdcSettingsErrors(
     if (groups[k]) {
       const g = (v ?? {}) as Record<string, unknown>
       for (const [gk, gv] of Object.entries(g)) {
-        if (k === 'drift' && gk === 'mode') {
-          if (gv !== 'off' && gv !== 'sample')
-            errors.push({ field: '/cdc/drift/mode', message: 'must be off or sample' })
-          continue
-        }
         const r = groups[k]![gk]
         if (!r) errors.push({ field: `/cdc/${k}/${gk}`, message: 'Unknown setting.' })
         else range(`/cdc/${k}/${gk}`, gv, r)
