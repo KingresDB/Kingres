@@ -329,6 +329,19 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 		}
 	}
 
+	// a transaction above the spool bound (8 MiB) of the runner's receiver goes through the gate and the applier from the spool file (review of phase 25, H1)
+	large := func(from int) {
+		if os.Getenv("KINGRES_TEST_CDC_LARGE") != "1" || e.kind != "mysql" {
+			return
+		}
+		sql := fmt.Sprintf("SET SESSION cte_max_recursion_depth = 20000; START TRANSACTION; INSERT INTO %s.%s (id, body) WITH RECURSIVE s (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 12000) SELECT %d + n, REPEAT('x', 1000) FROM s; COMMIT;", e.schema, e.tn("notes"), from)
+		if out, err := e.run(sql); err != nil {
+			t.Fatalf("the large transaction: %v %s", err, out)
+		}
+		waitEqual("after a large transaction", 6*time.Minute)
+	}
+	large(100000)
+
 	// a truncate on the source blocks the table and pauses the mirror (P25-6, P25-11); the target keeps its rows
 	// the first heartbeat of the stream (cdc.heartbeatSeconds, set to 10 s above; 60 s by default) gives the progress row the connector's token; a restart before it reads the snapshot again
 	time.Sleep(14 * time.Second)
@@ -364,6 +377,7 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 	default:
 		t.Logf("%s: the source's truncate is not visible to the capture; not tried", e.name)
 	}
+	large(200000)
 	my(e.insertNote(2000, "after"))
 	waitEqual("after the truncate step", 4*time.Minute)
 
