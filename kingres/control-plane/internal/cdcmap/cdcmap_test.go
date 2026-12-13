@@ -492,3 +492,32 @@ func TestTargetInput(t *testing.T) {
 		t.Fatal("TargetInput")
 	}
 }
+
+// The Oracle driver names a timestamp with its digits; the mapping must still know it (found by the end-to-end trial on Oracle).
+func TestOracleTimestampNamesWithDigits(t *testing.T) {
+	for _, tc := range []struct {
+		src, want, ack string
+	}{
+		{"TIMESTAMP(6)", "timestamp(6)", ""},
+		{"TIMESTAMP(3)", "timestamp(3)", ""},
+		{"TIMESTAMP(0)", "timestamp(0)", ""},
+		{"TIMESTAMP(9)", "timestamp(6)", "timestamp_over_6"},
+		{"TIMESTAMP(6) WITH TIME ZONE", "timestamptz(6)", "zone_dropped"},
+		{"TIMESTAMP(6) WITH LOCAL TIME ZONE", "timestamptz(6)", ""},
+	} {
+		m := Map(Oracle, Column{Name: "c", SourceType: tc.src, Nullable: true}, Options{})
+		if m.Outcome == Refused || m.Target != tc.want {
+			t.Errorf("%s: %+v, want %s", tc.src, m, tc.want)
+			continue
+		}
+		if tc.ack != "" {
+			found := false
+			for _, a := range m.Acks {
+				found = found || a == tc.ack
+			}
+			if !found {
+				t.Errorf("%s: acks %v, want %s", tc.src, m.Acks, tc.ack)
+			}
+		}
+	}
+}

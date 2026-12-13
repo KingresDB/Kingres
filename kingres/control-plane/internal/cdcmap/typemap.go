@@ -395,6 +395,7 @@ func mapSQLServer(t string, c Column) Mapping {
 }
 
 func mapOracle(t string, c Column, o Options) Mapping {
+	t, c = oracleTypeText(t, c)
 	p, s := c.Precision, c.Scale
 	switch t {
 	case "number":
@@ -570,4 +571,38 @@ func Resolve(m Mapping, table, column string, acks map[string]bool, needConditio
 		return Resolution{Mirrorable: true, Target: m.AltTarget, Family: m.AltFamily}
 	}
 	return Resolution{Reason: m.Refusal}
+}
+
+// oracleTypeText takes the digits that the Oracle driver writes into the type name (TIMESTAMP(6), TIMESTAMP(6) WITH TIME ZONE, INTERVAL DAY(2) TO SECOND(6)) out of the name:
+// the mapping knows a type by its words, and the fractional digits of a timestamp are its precision. The observer of the runner reports the name with the digits and the
+// precision 0 (found by the end-to-end trial on Oracle: a TIMESTAMP(6) column was refused as unsupported_type).
+func oracleTypeText(t string, c Column) (string, Column) {
+	if !strings.Contains(t, "(") {
+		return t, c
+	}
+	var words []string
+	digits := -1
+	for rest := t; rest != ""; {
+		i := strings.IndexByte(rest, '(')
+		if i < 0 {
+			words = append(words, rest)
+			break
+		}
+		j := strings.IndexByte(rest[i:], ')')
+		if j < 0 {
+			return t, c
+		}
+		words = append(words, rest[:i])
+		if digits < 0 {
+			if _, err := fmt.Sscanf(rest[i+1:i+j], "%d", &digits); err != nil {
+				digits = -1
+			}
+		}
+		rest = rest[i+j+1:]
+	}
+	out := normType(strings.Join(words, ""))
+	if strings.HasPrefix(out, "timestamp") && digits >= 0 && c.Precision == 0 {
+		c.Precision = digits
+	}
+	return out, c
 }
