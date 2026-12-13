@@ -239,6 +239,7 @@ func TestCdcMirrorMySQLEndToEnd(t *testing.T) {
 		cres := leader.WaitTask(clustertest.TaskID(leader.Expect(202, "POST", mpath+"/cutover", req)), 10*time.Minute)
 		if cres["state"] != "done" {
 			t.Logf("the cutover record after the failure: %v", leader.Expect(200, "GET", mpath+"/cutover", nil))
+			t.Logf("the events after the failure: %v", leader.Expect(200, "GET", mpath+"/events", nil)["items"])
 		}
 		failTask("cutover", cres)
 		cut = leader.Expect(200, "GET", mpath+"/cutover", nil)

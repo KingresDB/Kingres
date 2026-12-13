@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -574,6 +575,7 @@ func (d *Driver) cutoverLevel(ctx context.Context, in TaskInput) error {
 	if err != nil {
 		return d.failCut(ctx, m.ID, err)
 	}
+	_ = d.Run.AppendEvent(ctx, m.ID, "cutover_level_proven", "", map[string]any{"levelTarget": string(posJSON(pr.P)), "committed": string(posJSON(pr.Committed))})
 	now := time.Now()
 	if err := d.Cut.UpdateCutover(ctx, m.ID, cdcstore.CutoverUpdate{Phase: "verify", LevelTarget: posJSON(pr.P), LevelReached: posJSON(pr.Committed), ProofAt: &now, ClearCode: true}); err != nil {
 		return cutStoreErr(err)
@@ -651,7 +653,7 @@ func (d *Driver) cutoverVerify(ctx context.Context, in TaskInput) error {
 		res := "ok"
 		if diff != cdcmap.DiffNone {
 			res = string(diff)
-			bad = append(bad, name+" ("+res+")")
+			bad = append(bad, name+" ("+res+": source "+strconv.FormatUint(sd.Rows, 10)+" rows, target "+strconv.FormatUint(td.Rows, 10)+")")
 		}
 		results = append(results, verifyResult{Table: name, Level: string(lv), Source: sd.String(), Target: td.String(), Result: res})
 	}
@@ -670,10 +672,25 @@ func (d *Driver) cutoverVerify(ctx context.Context, in TaskInput) error {
 		return cutStoreErr(err)
 	}
 	if len(bad) > 0 {
+		d.verifyDetail(ctx, m, cut, tc, results)
 		return d.failCut(ctx, m.ID, problem.New(problem.VerificationFailed, "The tables differ: "+strings.Join(bad, ", ")+". Ask again after a lag, or cancel the cutover and copy the table again."))
 	}
 	_ = d.Cut.UpdateCutover(ctx, m.ID, cdcstore.CutoverUpdate{ClearCode: true})
 	return d.audit("cdc.cutoverVerified", map[string]any{"mirrorId": m.ID, "tables": len(results)})
+}
+
+// verifyDetail records where the stream and the target stood when a verification found a difference (counts and positions, never a value): the point of the level, the
+// committed position of the target now, the order of the last transaction of a selected table that the stream delivered, and the results of the verification.
+func (d *Driver) verifyDetail(ctx context.Context, m cdcstore.Mirror, cut cdcstore.Cutover, tc *pgx.Conn, results []verifyResult) {
+	det := map[string]any{"levelTarget": string(cut.LevelTarget), "tables": results}
+	if pr, err := readProgress(context.WithoutCancel(ctx), tc, m.ID); err == nil {
+		det["committed"] = cdcnative.EncodePosition(pr.Pos)
+	}
+	if d.Stream != nil {
+		v := d.Stream(m.ID).View()
+		det["streamDataOrder"] = fmt.Sprintf("%x", v.DataOrder)
+	}
+	_ = d.Run.AppendEvent(context.WithoutCancel(ctx), m.ID, "verification_difference", "", det)
 }
 
 // provenQuiet is the proof that a verification which was not one snapshot of the source needs (review M10): the stream was watched by this process since the proof of the level,
