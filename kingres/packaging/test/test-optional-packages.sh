@@ -156,17 +156,16 @@ as_pg "${P}/pg_ctl" -D /var/tmp/t16 -o '-p 55432 -k /var/tmp -c listen_addresses
 for n in plpython plperl jit; do
     check "share/packages/${n}.json names the package and its files" bash -c 'docker exec "$1" grep -q "\"name\":\"$2\"" /opt/kingres/share/packages/$2.json' _ "${name}" "${n}"
 done
-cat >"/tmp/p16-digests.py.$$" <<'PYEOF'
-import glob, hashlib, json, sys
-bad = 0
-for j in glob.glob("/opt/kingres/share/packages/*.json"):
-    for f in json.load(open(j))["files"]:
-        if hashlib.sha256(open("/opt/kingres/" + f["path"], "rb").read()).hexdigest() != f["sha256"]:
-            bad = 1
-sys.exit(bad)
-PYEOF
-docker cp "/tmp/p16-digests.py.$$" "${name}:/var/tmp/p16-digests.py"; rm -f "/tmp/p16-digests.py.$$"
-check "every file listed in share/packages/*.json has the digest on disk" x python3 /var/tmp/p16-digests.py
+cat >"/tmp/p16-digests.sh.$$" <<'SHEOF'
+cd /opt/kingres || exit 1
+bad=0
+for j in share/packages/*.json; do
+    tr '{' '\n' <"$j" | sed -n 's/.*"path":"\([^"]*\)","sha256":"\([0-9a-f]*\)".*/\2  \1/p' | sha256sum -c --quiet - || bad=1
+done
+exit "${bad}"
+SHEOF
+docker cp "/tmp/p16-digests.sh.$$" "${name}:/var/tmp/p16-digests.sh"; rm -f "/tmp/p16-digests.sh.$$"
+check "every file listed in share/packages/*.json has the digest on disk" x bash /var/tmp/p16-digests.sh
 if [ "${kind}" = deb ]; then
     for n in plpython plperl jit; do
         check "kingres-${n} depends on the exact version of the main package" bash -c 'docker exec "$1" dpkg-query -W -f "\${Depends}" "kingres-$2" | grep -q "kingres (= $(docker exec "$1" dpkg-query -W -f "\${Version}" kingres))"' _ "${name}" "${n}"
@@ -196,7 +195,7 @@ check "PostgreSQL grants USAGE on the trusted plperl to PUBLIC (the console revo
 note "JIT"
 q -c "create table p16t as select i, i % 7 as m from generate_series(1, 200000) i; analyze p16t" >/dev/null
 out="$(qe "set jit = on; set jit_above_cost = 0; set jit_inline_above_cost = 0; set jit_optimize_above_cost = 0; explain (analyze, costs off) select sum(i * 2) from p16t where m = 3")" || true
-check "EXPLAIN (ANALYZE) shows the JIT line and its functions" bash -c 'grep -q "JIT:" <<<"$1" && grep -q "Functions:" <<<"$1"' _ "${out}"
+check "EXPLAIN (ANALYZE) shows the JIT line and its functions" bash -c 'grep -q "JIT:" <<<"$1" && grep -q "Functions:" <<<"$1" || { echo "$1"; exit 1; }' _ "${out}"
 check "the same query answers the same with jit on and off" bash -c '[ "$(docker exec -u kingres "$1" /opt/kingres/bin/psql -X -p 55432 -h /var/tmp -U postgres -d postgres -Atq -c "set jit=on; set jit_above_cost=0; select sum(i*2) from generate_series(1,1000) i")" = "$(docker exec -u kingres "$1" /opt/kingres/bin/psql -X -p 55432 -h /var/tmp -U postgres -d postgres -Atq -c "set jit=off; select sum(i*2) from generate_series(1,1000) i")" ]' _ "${name}"
 
 # ------------------------------------------------------------------ kingres-dev
