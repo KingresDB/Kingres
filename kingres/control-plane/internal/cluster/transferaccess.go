@@ -15,18 +15,15 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 )
 
-// NetworkRules reads the network rules of the administrator as they are stored now (and whether TLS is required).
-type NetworkRules func(ctx context.Context) ([]api.NetworkAccessRule, bool, error)
-
 // ApplyTransferAccess makes the transfer rules (phase 24, the replication roles of the outgoing transfers) of every instance that holds the rules of this server the
 // given set, writes pg_hba.conf from them and the network rules given, and reloads when something changed. The standbys of this server copy the text and the record
 // from the instance they take their rules from (instance.Manager.SyncAccess), so a promoted standby keeps the rules. A set that is what the instance already holds
 // is written again (pg_hba.conf, idempotent) but reloaded only when the record changed or the last apply did not complete, so the leader may send it again at every pass
 // of its keeper (that is how a server that was added, or restored, gets the rules, and how a write or a reload that failed is repaired). A set older than one that was
 // applied (a late fan-out) is refused, unless that was applied more than lateFanOutWindow ago (then the counter of the revisions went back, after a restore of the system
-// database, and the older set is the current one). The network rules are read by network inside the lock of the rules of each instance, at the moment of the write, so a
-// change of the network rules that is applied at the same time is never overwritten with older rules.
-func (s *Service) ApplyTransferAccess(ctx context.Context, set instance.TransferRules, network NetworkRules) error {
+// database, and the older set is the current one). The network rules written are those that the instance holds in its own record (the last WriteHBA), read inside the lock of the
+// rules; the rules given are used only by an instance that has no record yet. So a change of the network rules that is applied at the same time is never overwritten with older rules.
+func (s *Service) ApplyTransferAccess(ctx context.Context, set instance.TransferRules, rules []api.NetworkAccessRule, tlsRequired bool) error {
 	if !s.Enabled() || !s.mgr.Exists(NodeID) {
 		return errors.New("this server has no instance")
 	}
@@ -39,13 +36,8 @@ func (s *Service) ApplyTransferAccess(ctx context.Context, set instance.Transfer
 			cur, err := s.mgr.Transfer(id)
 			return err == nil && s.mgr.TransferDamaged(id) == nil && slices.Equal(cur.Rules, set.Rules)
 		},
-		set: func(id int) error { return s.mgr.SetTransfer(id, set) },
-		write: func(id int) error {
-			return s.mgr.WriteHBAFrom(id, func() ([]instance.HBARule, bool, error) {
-				rules, tlsRequired, err := network(ctx)
-				return HBARules(rules), tlsRequired, err
-			})
-		},
+		set:    func(id int) error { return s.mgr.SetTransfer(id, set) },
+		write:  func(id int) error { return s.mgr.WriteHBAKeepingNetwork(id, HBARules(rules), tlsRequired) },
 		reload: func() error { return s.reloadAll(ctx) },
 	})
 }

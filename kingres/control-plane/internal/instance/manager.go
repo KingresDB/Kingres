@@ -797,12 +797,43 @@ func (m *Manager) Reload(ctx context.Context, id int) error {
 // atomically; the caller reloads the instance. On a rendering error the file
 // is untouched.
 func (m *Manager) WriteHBA(id int, rules []HBARule, tlsRequired bool) error {
-	return m.WriteHBAFrom(id, func() ([]HBARule, bool, error) { return rules, tlsRequired, nil })
+	return m.writeHBA(id, func() ([]HBARule, bool, error) { return rules, tlsRequired, nil }, true)
 }
 
-// WriteHBAFrom is WriteHBA for rules that are read inside the lock of the rules: current is called after the lock is held, so a change of the network rules that was
-// stored and is being applied meanwhile is never written over with the rules that were read before it. An error of current leaves the file untouched.
-func (m *Manager) WriteHBAFrom(id int, current func() ([]HBARule, bool, error)) error {
+// WriteHBAKeepingNetwork rewrites pg_hba.conf for a change of something other than the network rules (the transfer rules): the network rules written are the ones that
+// the last WriteHBA of this instance wrote, read inside the lock of the rules, so a change of the network rules that was applied meanwhile is never written over with the
+// older rules that the caller read before it. An instance that has no such record yet (no WriteHBA of this build has run on it) takes fallback, which is not recorded.
+func (m *Manager) WriteHBAKeepingNetwork(id int, fallback []HBARule, fallbackTLS bool) error {
+	dir, err := m.Dir(id)
+	if err != nil {
+		return err
+	}
+	return m.writeHBA(id, func() ([]HBARule, bool, error) {
+		b, err := os.ReadFile(filepath.Join(dir, NetworkFile)) //nolint:gosec // fixed name below the manager root
+		if errors.Is(err, os.ErrNotExist) {
+			return fallback, fallbackTLS, nil
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		var rec networkRecord
+		if err := json.Unmarshal(b, &rec); err != nil {
+			return nil, false, fmt.Errorf("instance: %s: %w", NetworkFile, err)
+		}
+		return rec.Rules, rec.TLSRequired, nil
+	}, false)
+}
+
+// NetworkFile is the name of the file in an instance directory that records the network rules that WriteHBA wrote last.
+const NetworkFile = "kingres-network.json"
+
+type networkRecord struct {
+	Rules       []HBARule `json:"rules"`
+	TLSRequired bool      `json:"tlsRequired"`
+}
+
+// writeHBA renders and writes pg_hba.conf from the rules that current returns once the lock of the rules is held; record keeps them in NetworkFile.
+func (m *Manager) writeHBA(id int, current func() ([]HBARule, bool, error), record bool) error {
 	if _, err := m.Managed(id); err != nil {
 		return err
 	}
@@ -835,6 +866,20 @@ func (m *Manager) WriteHBAFrom(id int, current func() ([]HBARule, bool, error)) 
 	text, err := RenderHBAForBuildPolicy(rules, tlsRequired, trust, &caps, pol)
 	if err != nil {
 		return err
+	}
+	if record {
+		// the record goes with the rules that are about to be written, inside the same lock
+		dirp, derr := m.Dir(id)
+		if derr != nil {
+			return derr
+		}
+		b, merr := json.Marshal(networkRecord{Rules: rules, TLSRequired: tlsRequired})
+		if merr != nil {
+			return merr
+		}
+		if werr := writeDurable(filepath.Join(dirp, NetworkFile), b); werr != nil {
+			return werr
+		}
 	}
 	// A promoted standby is a copy of another server's data: its service role has that server's password, so kingresd reaches it over
 	// its private socket by peer authentication (StandbyIdentMap). The rule must survive the rewrite of the rules that a primary gets.

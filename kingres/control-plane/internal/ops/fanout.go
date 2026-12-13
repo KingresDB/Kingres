@@ -135,7 +135,7 @@ func (o *Ops) ApplyLocal(ctx context.Context, kind string, raw json.RawMessage) 
 		if o.Local == nil {
 			return errors.New("this server has no instance")
 		}
-		return o.Local.ApplyTransferAccess(ctx, p.Transfer, o.networkRulesNow)
+		return o.Local.ApplyTransferAccess(ctx, p.Transfer, p.Rules, p.TLSRequired)
 	case ApplyRoleSync:
 		var p roleSync
 		if err := strictJSON(raw, &p); err != nil {

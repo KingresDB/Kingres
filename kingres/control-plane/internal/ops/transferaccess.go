@@ -34,17 +34,8 @@ func (o *Ops) ApplyTransferAccess(ctx context.Context, set instance.TransferRule
 // in time is named in the error and is tried again by the next pass of the keeper. A variable so that a test can shorten it.
 var transferFanOutTimeout = 45 * time.Second
 
-// networkRulesNow reads the network rules as they are stored now; the servers call it inside the lock of the rules of an instance (cluster.NetworkRules).
-func (o *Ops) networkRulesNow(ctx context.Context) ([]api.NetworkAccessRule, bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	cur, err := o.GetNetworkAccess(ctx)
-	return cur.Rules, cur.TLSRequired, err
-}
-
-// applyTransferSet applies the set to this server and every other one. rules is what the servers that are older than this build take from the request; this build
-// reads the network rules itself, inside the lock of the rules of the instance, at the moment of the write. The servers are asked at the same time and the whole is bounded
-// by transferFanOutTimeout.
+// applyTransferSet applies the set to this server and every other one, under the network rules given (an instance that holds a record of the network rules it last wrote
+// uses that record, inside its lock of the rules). The servers are asked at the same time and the whole is bounded by transferFanOutTimeout.
 func (o *Ops) applyTransferSet(ctx context.Context, set instance.TransferRules, rules []api.NetworkAccessRule, tlsRequired bool) error {
 	ctx, cancel := context.WithTimeout(ctx, transferFanOutTimeout)
 	defer cancel()
@@ -60,7 +51,7 @@ func (o *Ops) applyTransferSet(ctx context.Context, set instance.TransferRules, 
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := o.Local.ApplyTransferAccess(ctx, set, o.networkRulesNow); err != nil {
+			if err := o.Local.ApplyTransferAccess(ctx, set, rules, tlsRequired); err != nil {
 				fail(fmt.Errorf("this server: %w", err))
 			}
 		}()

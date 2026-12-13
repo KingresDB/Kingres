@@ -5,6 +5,7 @@ package instance
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -257,51 +258,57 @@ func TestWriteIdentReadsTheTrustAfterItHasTheLock(t *testing.T) {
 	}
 }
 
-// WriteHBAFrom reads the rules after it holds the lock of the rules: a change of the network rules that is written while another writer holds the lock is seen by the
-// writer that waits, so it never writes the rules it would have read before (the apply of the transfer rules, which must not write over a network change).
-func TestWriteHBAFromReadsTheRulesInsideTheLock(t *testing.T) {
+// WriteHBAKeepingNetwork (the apply of the transfer rules) writes the network rules that the last WriteHBA of the instance wrote, read inside the lock of the rules: a change of
+// the network rules that is written while another writer holds the lock is seen by the writer that waits, so it never writes the older rules that its caller had read.
+func TestWriteHBAKeepingNetworkUsesTheRecordedRulesInsideTheLock(t *testing.T) {
 	m := buildRig(t, BuildOptions{}, 1)
 	data := seedRules(t, m, trustOf(map[string][]string{"a.svc": {"10.0.0.1/32"}}))
-	current := ruleFor("192.0.2.0/24")
-	var mu sync.Mutex
-	read := func() ([]HBARule, bool, error) {
-		mu.Lock()
-		defer mu.Unlock()
-		return current, false, nil
-	}
+	stale := ruleFor("192.0.2.0/24") // what the caller read before the change below
 	unlock := hbaLock(data)
-	reads := 0
 	running, wait := blocked(func() {
-		if err := m.WriteHBAFrom(1, func() ([]HBARule, bool, error) {
-			reads++
-			return read()
-		}); err != nil {
+		if err := m.WriteHBAKeepingNetwork(1, stale, false); err != nil {
 			t.Error(err)
 		}
 	})
 	if !running {
 		unlock()
-		t.Fatal("WriteHBAFrom finished while the lock of the rules was held")
+		t.Fatal("WriteHBAKeepingNetwork finished while the lock of the rules was held")
 	}
-	// the change that the holder of the lock makes meanwhile
-	mu.Lock()
-	current = ruleFor("198.51.100.0/24")
-	mu.Unlock()
+	// the change that the holder of the lock makes meanwhile: a new set of network rules is written (and recorded) by WriteHBA
+	dir, err := m.Dir(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(networkRecord{Rules: ruleFor("198.51.100.0/24")})
+	if err := os.WriteFile(filepath.Join(dir, NetworkFile), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	unlock()
 	wait()
-	if reads != 1 {
-		t.Fatalf("the rules were read %d times", reads)
-	}
 	got := readText(t, filepath.Join(data, "pg_hba.conf"))
 	if !strings.Contains(got, "198.51.100.0/24") || strings.Contains(got, "192.0.2.0/24") {
-		t.Fatalf("the rules written are not the ones that were current when the lock was got:\n%s", got)
+		t.Fatalf("the rules written are not the ones recorded when the lock was got:\n%s", got)
 	}
-	// an error of the reader leaves the file as it is
-	before := got
-	if err := m.WriteHBAFrom(1, func() ([]HBARule, bool, error) { return nil, false, os.ErrDeadlineExceeded }); err == nil {
-		t.Fatal("an error of the reader was lost")
+	// WriteHBA records what it writes; an instance with no record takes the fallback and does not record it
+	if err := m.WriteHBA(1, ruleFor("203.0.113.0/24"), false); err != nil {
+		t.Fatal(err)
 	}
-	if readText(t, filepath.Join(data, "pg_hba.conf")) != before {
-		t.Fatal("pg_hba.conf changed although the rules could not be read")
+	if err := m.WriteHBAKeepingNetwork(1, stale, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := readText(t, filepath.Join(data, "pg_hba.conf")); !strings.Contains(got, "203.0.113.0/24") || strings.Contains(got, "192.0.2.0/24") {
+		t.Fatalf("the recorded rules were not kept:\n%s", got)
+	}
+	if err := os.Remove(filepath.Join(dir, NetworkFile)); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.WriteHBAKeepingNetwork(1, stale, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := readText(t, filepath.Join(data, "pg_hba.conf")); !strings.Contains(got, "192.0.2.0/24") {
+		t.Fatalf("without a record the fallback must be written:\n%s", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, NetworkFile)); err == nil {
+		t.Fatal("the fallback was recorded")
 	}
 }
