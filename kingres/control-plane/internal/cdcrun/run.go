@@ -354,8 +354,8 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 			if e == nil {
 				return nil, nil // a table that is not the mirror's: the gate drops its events; the plan has no table for it
 			}
-			if t, _ := st.Get(name); t.State == "blocked" {
-				return nil, nil // its events are skipped or pause the mirror at the gate; a structure that is not recorded is not planned
+			if e.rec.State == "blocked" && e.rec.BlockedCode == "structure_changed" {
+				return nil, nil // its events are skipped or pause the mirror at the gate; the changed structure is not planned. A table blocked by a truncate is planned: the truncate that releases it comes with the stream
 			}
 			if skip, err := r.checkStructure(ctx, st, name, s); err != nil || skip {
 				return nil, err
