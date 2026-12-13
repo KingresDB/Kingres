@@ -412,6 +412,10 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 				t.Fatalf("%s cannot prove the level, so the plan must ask for level_by_quiet_window: %v", e.name, plan)
 			}
 		}
+		// The source is idle for longer than the heartbeat (cdc.heartbeatSeconds, 10 s above) before the writer starts: the connector fires a heartbeat at the first event after an
+		// idle time, which is the first event of the writer's first transaction. The first row of the writer must still arrive (the position of that heartbeat and of that
+		// transaction can be the same, see cce.Covered).
+		time.Sleep(12 * time.Second)
 		// a writer that was not stopped: the level refuses it
 		stop := make(chan struct{})
 		wdone := make(chan struct{})
@@ -436,6 +440,7 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 		}
 		cres := leader.WaitTask(clustertest.TaskID(leader.Expect(202, "POST", mpath+"/cutover", req)), 15*time.Minute)
 		if cres["state"] != "done" {
+			t.Logf("the first difference after the failure:\n%s", firstDiff())
 			t.Logf("the cutover record after the failure: %v", leader.Expect(200, "GET", mpath+"/cutover", nil))
 			t.Logf("the events after the failure: %v", leader.Expect(200, "GET", mpath+"/events", nil)["items"])
 		}
