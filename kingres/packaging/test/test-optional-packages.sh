@@ -274,4 +274,20 @@ out="$(qe "set jit = on; set jit_above_cost = 0; explain (analyze, costs off) se
 check "without the jit package a query runs with jit on and no error (JIT is silently off)" bash -c '! grep -qi "error" <<<"$1" && grep -q Aggregate <<<"$1"' _ "${out}"
 as_pg "${P}/pg_ctl" -D /var/tmp/t16 -m fast -w stop >/dev/null || true
 
+
+# ------------------------------------------------------------------ the states of %posttrans (RPM): optional-only transaction, stopped service, running service
+if [ "${kind}" = rpm ]; then
+    note "the service in the transactions of the RPM scriptlets"
+    x systemctl start kingres.service >/dev/null 2>&1 || true
+    pid_before="$(x systemctl show -p MainPID --value kingres.service)"
+    x dnf -y reinstall "$(f2 plperl)" >/var/tmp/p16-re1.log 2>&1 || true
+    check_eq "a transaction of an optional package alone does not restart the service" "${pid_before}" "$(x systemctl show -p MainPID --value kingres.service)"
+    x dnf -y reinstall "$(f2 main)" >/var/tmp/p16-re2.log 2>&1 || true
+    pid_after="$(x systemctl show -p MainPID --value kingres.service)"
+    check "a running service is restarted once by the transaction of the main package" bash -c '[ -n "$1" ] && [ "$1" != "0" ] && [ "$1" != "$2" ]' _ "${pid_after}" "${pid_before}"
+    check "the marker file of the scriptlets is gone" bash -c '! docker exec "$1" test -e /run/kingres-rpm-state' _ "${name}"
+    x systemctl stop kingres.service >/dev/null 2>&1 || true
+    x dnf -y reinstall "$(f2 main)" >/var/tmp/p16-re3.log 2>&1 || true
+    check_eq "a service that was stopped on purpose stays stopped" inactive "$(x systemctl is-active kingres.service || true)"
+fi
 summary
