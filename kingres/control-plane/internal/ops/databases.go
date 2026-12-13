@@ -701,12 +701,20 @@ func (o *Ops) UpdateDatabase(ctx context.Context, actor, name string, req api.Da
 			}
 			return err
 		}
-		if s := req.Sharding; s != nil && s.Enabled != nil && *s.Enabled && !sharding {
+		if s := req.Sharding; s != nil && s.Enabled != nil && *s.Enabled {
+			// kingres_shard goes into the database on this server and, with kingres.add_node, on every other server (the catalog is a copy in every node's copy of
+			// the database, and the router, the bucket moves and the recovery of a node need the extension there). A repeat of the request makes it on the servers
+			// that still lack it (add_node is not repeated for a server that is registered).
 			if err := o.installExtensions(ctx, name, true, false); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, "UPDATE kingres_cp.database_setting SET sharding_enabled = true, bucket_count = coalesce(bucket_count, 128) WHERE database_name = $1", name); err != nil {
+			if err := o.registerOnOthers(ctx, name); err != nil {
 				return err
+			}
+			if !sharding {
+				if _, err := tx.Exec(ctx, "UPDATE kingres_cp.database_setting SET sharding_enabled = true, bucket_count = coalesce(bucket_count, 128) WHERE database_name = $1", name); err != nil {
+					return err
+				}
 			}
 			sharding = true
 		}
@@ -725,6 +733,9 @@ func (o *Ops) UpdateDatabase(ctx context.Context, actor, name string, req api.Da
 		if l := req.Ledger; l != nil {
 			if l.Mode == "optIn" && ledger == "off" {
 				if err := o.installExtensions(ctx, name, false, true); err != nil {
+					return err
+				}
+				if err := o.ledgerOnOthers(ctx, name); err != nil {
 					return err
 				}
 				if _, err := tx.Exec(ctx, "UPDATE kingres_cp.database_setting SET ledger_mode = 'optIn' WHERE database_name = $1", name); err != nil {
@@ -782,4 +793,40 @@ func (o *Ops) clearSkippedExtensionAlerts(ctx context.Context, database string) 
 	if err != nil && o.Log != nil {
 		o.Log.Warn("the alerts of the skipped extensions of a dropped database could not be cleared", "database", database, "error", err)
 	}
+}
+
+// registerOnOthers registers every other server as a node of the sharded database db, which makes kingres_shard in the database there (kingres.add_node). A server
+// that is registered already is left as it is, so a repeat only makes what is missing. A server that cannot be reached stops it and is named: the database is not
+// marked as sharded before every server has the extension.
+func (o *Ops) registerOnOthers(ctx context.Context, db string) error {
+	if o.Fanout == nil {
+		return nil
+	}
+	others, err := o.Fanout.Others(ctx)
+	if err != nil {
+		return fmt.Errorf("reading the other servers: %w", err)
+	}
+	for _, s := range others {
+		if err := o.Fanout.Register(ctx, db, s); err != nil {
+			return fmt.Errorf("making kingres_shard in database %s on server %s: %w", db, s.ID, err)
+		}
+	}
+	return nil
+}
+
+// ledgerOnOthers makes kingres_ledger in database db on every other server (the step that a new database makes on each server, without the creation).
+func (o *Ops) ledgerOnOthers(ctx context.Context, db string) error {
+	if o.Fanout == nil {
+		return nil
+	}
+	others, err := o.Fanout.Others(ctx)
+	if err != nil {
+		return fmt.Errorf("reading the other servers: %w", err)
+	}
+	for _, s := range others {
+		if err := o.Fanout.Apply(ctx, s.ID, ApplyDatabaseCreate, createParams{Name: db, LedgerMode: "optIn"}); err != nil {
+			return fmt.Errorf("making kingres_ledger in database %s on server %s: %w", db, s.ID, err)
+		}
+	}
+	return nil
 }

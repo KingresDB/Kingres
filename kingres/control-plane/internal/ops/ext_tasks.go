@@ -746,7 +746,7 @@ func (o *Ops) extBusy(ctx context.Context, db, name string) error {
 	return nil
 }
 
-func (o *Ops) extTaskPrepare(ctx context.Context, actor, db, name, version, schema string, on bool) (extTaskParams, []api.SwitchBlocker, error) {
+func (o *Ops) extTaskPrepare(ctx context.Context, actor, db, name, version, schema string, on, update bool) (extTaskParams, []api.SwitchBlocker, error) {
 	p := extTaskParams{Database: db, Name: name, Version: version, Schema: schema, Actor: actor}
 	if err := o.checkDatabase(ctx, db); err != nil {
 		return p, nil, err
@@ -763,6 +763,7 @@ func (o *Ops) extTaskPrepare(ctx context.Context, actor, db, name, version, sche
 	if err != nil {
 		return p, nil, err
 	}
+	f.schema, f.updating = schema, update
 	p.Major = f.major
 	p.Current = installedVersion(f.g, name)
 	p.Servers = []string{o.ServerHost}
@@ -770,7 +771,12 @@ func (o *Ops) extTaskPrepare(ctx context.Context, actor, db, name, version, sche
 		p.Servers = append(p.Servers, s.Server)
 	}
 	if on {
-		return p, o.onBlockers(name, e, listed, f), nil
+		bl := o.onBlockers(name, e, listed, f)
+		// An extension that exists on some servers only is completed: made on the others at the version and in the schema that exist, never at another one.
+		if sp := spreadOf(f.g, name, e, listed); len(bl) == 0 && !update && sp.partial() && sp.consistent() {
+			p.Version, p.Schema = sp.versions[0], sp.schemas[0]
+		}
+		return p, bl, nil
 	}
 	return p, o.offBlockers(name, f), nil
 }
@@ -784,7 +790,7 @@ func (o *Ops) PrepareInstallExtension(ctx context.Context, actor, db string, req
 	if err := refuseUnlistedUntrustedLanguage(name, listedName); err != nil {
 		return nil, err
 	}
-	p, bl, err := o.extTaskPrepare(ctx, actor, db, name, req.Version, req.Schema, true)
+	p, bl, err := o.extTaskPrepare(ctx, actor, db, name, req.Version, req.Schema, true, false)
 	if err != nil {
 		return nil, err
 	}
@@ -824,7 +830,7 @@ func (o *Ops) PrepareUpdateExtension(ctx context.Context, actor, db, name string
 	}
 	// An update is checked like an install (the registry, the packages, the servers, the version), and the extension must be installed. What depends on it
 	// is no obstacle: an update keeps the objects, it is the removal that is refused while there are dependents.
-	p, bl, err := o.extTaskPrepare(ctx, actor, db, name, req.Version, "", true)
+	p, bl, err := o.extTaskPrepare(ctx, actor, db, name, req.Version, "", true, true)
 	if err != nil {
 		return nil, err
 	}
@@ -863,7 +869,7 @@ func (o *Ops) PrepareRemoveExtension(ctx context.Context, actor, db, name string
 
 // PrepareRemoveExtensionWithReason is PrepareRemoveExtension with the reason that the administrator gave (audited for an untrusted language).
 func (o *Ops) PrepareRemoveExtensionWithReason(ctx context.Context, actor, db, name, reason string) (any, error) {
-	p, bl, err := o.extTaskPrepare(ctx, actor, db, name, "", "", false)
+	p, bl, err := o.extTaskPrepare(ctx, actor, db, name, "", "", false, false)
 	if err != nil {
 		return nil, err
 	}
