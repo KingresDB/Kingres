@@ -103,7 +103,7 @@ func TestPreloadCountsAStagedMaxWorkerProcesses(t *testing.T) {
 	if e, _ := task["error"].(map[string]any); task["state"] != "failed" || e == nil || e["code"] != "preload_worker_slots" {
 		t.Fatalf("the change with 8 slots: %v %v", task["state"], task["error"])
 	}
-	cfgApply(t, leader, cfgChange("max_worker_processes", "cluster", "", 16))
+	cfgApply(t, leader, cfgChange("max_worker_processes", "cluster", "", "16"))
 	if p := plan(); p["allowed"] != true {
 		t.Fatalf("the plan with a staged 16: %v", p)
 	}

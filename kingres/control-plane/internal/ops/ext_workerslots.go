@@ -61,10 +61,11 @@ func checkWorkerSlots(reg *extregistry.Registry, effective []string, adds bool, 
 }
 
 // workerSlotsSQL reads the value of max_worker_processes that the next start of the instance uses: the last entry of the configuration files that has no
-// error (what a restart applies, so a value staged with config apply and waiting for a restart counts: issue 77), and, when the files have none, the value
+// error (what a restart applies; PostgreSQL marks a restart parameter whose new value waits for the restart with the error "setting could not be applied",
+// which is not a fault of the value, so that one counts too, so a value staged with config apply and waiting for a restart counts: issue 77), and, when the files have none, the value
 // that runs. The first column is the value of the next start.
 const workerSlotsSQL = `SELECT COALESCE((SELECT s.setting::pg_catalog.int4 FROM pg_catalog.pg_file_settings s
-	WHERE s.name = 'max_worker_processes' AND s.error IS NULL ORDER BY s.seqno DESC LIMIT 1),
+	WHERE s.name = 'max_worker_processes' AND (s.error IS NULL OR s.error = 'setting could not be applied') ORDER BY s.seqno DESC LIMIT 1),
 	pg_catalog.current_setting('max_worker_processes')::pg_catalog.int4)`
 
 // maxWorkerProcesses reads the value of max_worker_processes that the local instance will run after its next start (a test replaces it). It is the running
