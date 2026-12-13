@@ -205,7 +205,8 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 		}
 		known := false
 		for _, k := range e.ackIDs {
-			known = known || k == id
+			// an entry that starts with a colon names the end of an id
+			known = known || k == id || (strings.HasPrefix(k, ":") && strings.HasSuffix(id, k))
 		}
 		if !known {
 			t.Fatalf("the preflight asks for an acknowledgement that the trial does not give: %v", m)

@@ -216,11 +216,15 @@ func writesToSourceItem(kind string) (cdcnative.Item, bool) {
 		Text: "The Oracle connector creates one table in the connector user's schema and writes to it (a flush table, so that LogMiner sees the redo); nothing else is written to the source."}, true
 }
 
-// MirrorAcks is the list of acknowledgements that the mirror was started with, in order, for the start frame of the runner (the runner refuses a start of a kind that writes
-// to its source without the acknowledgement of it).
+// MirrorAcks is the list of acknowledgements that the start frame of the runner carries, in order: the ones of the connector itself (the runner refuses a start of a kind that
+// writes to its source without the acknowledgement of it). The acknowledgements of types and columns are the cluster's own and name source columns, which the runner's check of the
+// shape of a name does not take (found by the end-to-end trial on Db2: type:SRC.ITEMS.LABEL:codepage).
 func MirrorAcks(m cdcstore.Mirror) []string {
 	var out []string
 	for k := range optionsAcks(m) {
+		if !strings.HasPrefix(k, "connector_writes:") {
+			continue
+		}
 		out = append(out, k)
 	}
 	sort.Strings(out)

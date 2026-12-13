@@ -25,9 +25,9 @@ func TestOracleConnectorWritesIsAnAcknowledgementItem(t *testing.T) {
 	}
 }
 
-func TestMirrorAcksAreTheOptionsAcknowledgements(t *testing.T) {
-	m := cdcstore.Mirror{Options: []byte(`{"acknowledge":["no_gtid","connector_writes:oracle"]}`)}
-	if got, want := MirrorAcks(m), []string{"connector_writes:oracle", "no_gtid"}; !reflect.DeepEqual(got, want) {
+func TestMirrorAcksAreTheConnectorsOwnAcknowledgements(t *testing.T) {
+	m := cdcstore.Mirror{Options: []byte(`{"acknowledge":["no_gtid","connector_writes:oracle","type:SRC.ITEMS.LABEL:codepage"]}`)}
+	if got, want := MirrorAcks(m), []string{"connector_writes:oracle"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("%v, want %v", got, want)
 	}
 	if got := MirrorAcks(cdcstore.Mirror{}); len(got) != 0 {

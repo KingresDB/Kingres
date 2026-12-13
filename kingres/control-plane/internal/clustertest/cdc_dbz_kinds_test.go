@@ -131,11 +131,14 @@ func TestCdcMirrorDb2EndToEnd(t *testing.T) {
 		return fmt.Sprintf("(SELECT ROW_NUMBER() OVER () AS N FROM SYSCAT.COLUMNS A, SYSCAT.COLUMNS B FETCH FIRST %d ROWS ONLY) T", n)
 	}
 	register := func(tb string) string { return "CALL ASNCDC.ADDTABLE('SRC', '" + tb + "');" }
+	db2run := dockerSQLAs("db2inst1", ctr, "", "\n", "bash", "-c", `. ~/sqllib/db2profile; export DB2CODEPAGE=1208; db2 connect to SRC >/dev/null || exit 9; db2 -x -t -f /dev/stdin; rc=$?; [ $rc -ge 4 ] && exit $rc; exit 0`)
 	e := &dbzEngine{
 		name: "db2", kind: "db2", host: "127.0.0.1", port: port, database: "SRC", user: "db2inst1", pass: "Kingres-Test-1", ca: ca,
-		ackIDs: []string{"truncate_not_visible:db2"}, schema: "SRC", quiet: true,
+		ackIDs: []string{"truncate_not_visible:db2", ":codepage" /* the trial database is not Unicode and its data is ASCII */}, schema: "SRC", quiet: true,
 		tn: strings.ToUpper, upperColumns: true,
-		run: dockerSQLAs("db2inst1", ctr, "", "\n", "bash", "-c", `. ~/sqllib/db2profile; export DB2CODEPAGE=1208; db2 connect to SRC >/dev/null || exit 9; db2 -x -t; rc=$?; [ $rc -ge 4 ] && exit $rc; exit 0`),
+		run: func(sql string) (string, error) { // one statement per line for the CLP
+			return db2run(strings.ReplaceAll(sql, ";", ";\n"))
+		},
 		ddl: []string{
 			"CREATE TABLE SRC.ORDERS (ID BIGINT NOT NULL PRIMARY KEY, TENANT INTEGER NOT NULL, V VARCHAR(100), AMOUNT DECIMAL(12,2), BORN TIMESTAMP(6));" +
 				"CREATE TABLE SRC.REFS (ID INTEGER NOT NULL PRIMARY KEY, V VARCHAR(50));" +
