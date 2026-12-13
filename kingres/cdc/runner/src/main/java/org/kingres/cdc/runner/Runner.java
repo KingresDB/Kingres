@@ -39,7 +39,7 @@ public class Runner {
 
     private final Frames fr;
     private final long inflightCap;
-    private final int frameMax;
+    private volatile int frameMax;
     private final Object winLock = new Object();
     private long inflight;
     private final ArrayDeque<long[]> windowQ = new ArrayDeque<>(); // {seq, bytes}
@@ -389,6 +389,10 @@ public class Runner {
         JsonNode token = start.get("token");
         MemoryOffsetStore.seed = token == null || token.isNull() ? null : Frames.JSON.writeValueAsString(token);
         JsonNode spec = start.get("properties");
+        if (spec.has("frameMaxBytes")) { // cdc.frameMaxBytes of the cluster (the receiver and the runner use one bound)
+            frameMax = Props.frameMaxOf(spec);
+            fr.setMax(frameMax);
+        }
         streamSpec = spec;
         password = spec.path("password").asText("");
         if (spec.has("signalTable")) {

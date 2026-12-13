@@ -125,4 +125,7 @@ func tuneCdcRunner(ctx context.Context, r *cdcrun.Runner, settings func(ctx cont
 	r.HeartbeatEvery = time.Duration(s.Int("heartbeatSeconds")) * time.Second
 	r.MaxTxns = int(s.Int("applyGroupTx"))
 	r.MaxInflightEvents = int(s.Int("inflightBytes") / 1024)
+	r.BatchRows = int(s.Int("applyBatchRows"))
+	r.MaxTps = int(s.Int("applyMaxTps"))
+	r.StructurePoll = time.Duration(s.Int("structurePollSeconds")) * time.Second
 }

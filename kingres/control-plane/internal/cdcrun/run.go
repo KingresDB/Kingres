@@ -5,6 +5,7 @@ package cdcrun
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,6 +43,7 @@ type Store interface {
 	SystemTransition(ctx context.Context, id int64, to cdcmirror.State, code, detail string) (cdcstore.Mirror, error)
 	AppendEvent(ctx context.Context, id int64, code, table string, detail any) error
 	RecordStructure(ctx context.Context, id int64, schema, table, digest string, columns json.RawMessage) (changed bool, old string, err error)
+	SetSummary(ctx context.Context, id int64, lagSeconds *float64, position string) error
 }
 
 // Runner runs one PostgreSQL mirror until its context ends, the mirror leaves the running states, or an error that a restart cannot cure.
@@ -69,7 +71,11 @@ type Runner struct {
 	Activity *Activity
 	// MaxInflightEvents bounds how far the reading side runs ahead of the commits (0: 40000 events).
 	MaxInflightEvents int
-	flight            *Inflight
+	// BatchRows is cdc.applyBatchRows (rows of one statement of the plan, 0: 1000) and MaxTps is cdc.applyMaxTps (source transactions a second, 0: no limit).
+	BatchRows, MaxTps int
+	// StructurePoll is cdc.structurePollSeconds (0: DefaultStructurePoll): the interval at which a PostgreSQL source's catalog is read for a changed structure.
+	StructurePoll time.Duration
+	flight        *Inflight
 }
 
 // ErrRestart asks the supervisor to start the run again at once (a table was blocked and the mirror goes on without it).
@@ -315,6 +321,9 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 		return r.classifyOpen(ctx, st, err)
 	}
 	defer op.Close()
+	if r.Open == nil && r.Dial.Query != nil {
+		go r.pollStructure(ctx, st, r.StructurePoll)
+	}
 	sw := &Switcher{Mark: func(ctx context.Context, name string, at cce.Position) error {
 		sc, tb := split(name)
 		if err := r.Store.MarkTableMirrored(ctx, r.MirrorID, sc, tb, []byte(cdcnative.EncodePosition(at))); err != nil {
@@ -332,8 +341,10 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 	fx := &effects{copying: copying, r: r, s: st, restart: op.Restart, sw: sw}
 	gate := &Gate{In: op.Source, Settings: st.settings, Tables: st, Effects: fx}
 	store := cdcnative.MirrorStore{MirrorID: r.MirrorID, RestoreEpoch: st.m.RestoreEpoch, Log: log}
-	ap := &applier.Applier{Planner: &applier.Planner{Tables: map[int]*applier.Table{}}, Store: store, Role: cdcguard.ApplyRole(r.MirrorID), Term: term}
+	ap := &applier.Applier{Planner: &applier.Planner{Tables: map[int]*applier.Table{}, BatchRows: r.BatchRows}, Store: store, Role: cdcguard.ApplyRole(r.MirrorID), Term: term}
 	var lastRefresh time.Time
+	sum := &summarizer{store: r.Store, id: r.MirrorID, now: time.Now}
+	thr := &throttle{tps: r.MaxTps, now: time.Now}
 	var loopSrc cce.Source = gate
 	r.flight = &Inflight{Max: r.MaxInflightEvents}
 	act := r.Activity
@@ -369,6 +380,13 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 			return tb, nil
 		},
 		OnGroup: func(res applier.Result) {
+			if res.SkippedData > 0 {
+				r.Log.Warn("transactions with events were covered by the progress and not applied again", "mirror", r.MirrorID, "count", res.SkippedData, "txns", res.SkippedIDs, "order", hex.EncodeToString(res.Progress.Position.Order))
+			}
+			if err := sum.committed(ctx, res); err != nil {
+				r.Log.Warn("the summary of the mirror could not be written", "mirror", r.MirrorID, "error", err)
+			}
+			thr.after(ctx, res.Applied)
 			if r.Metrics != nil {
 				r.Metrics.Applied(r.MirrorID, res)
 			}

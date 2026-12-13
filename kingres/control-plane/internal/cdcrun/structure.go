@@ -45,6 +45,12 @@ func (r *Runner) checkStructure(ctx context.Context, st *state, name string, s *
 	if err != nil || !changed {
 		return false, err
 	}
+	return r.structureChanged(ctx, st, name, old, digest)
+}
+
+// structureChanged is what a changed structure does: it blocks the table with structure_changed, journals it, and pauses the mirror, or lets the others go on (skip, a cutover).
+func (r *Runner) structureChanged(ctx context.Context, st *state, name, old, digest string) (skip bool, err error) {
+	sc, tb := split(name)
 	if err := r.Store.BlockTable(ctx, r.MirrorID, sc, tb, "structure_changed", []byte(`{}`)); err != nil {
 		return false, err
 	}

@@ -102,3 +102,18 @@ func TestTruncateOfASnapshottingTableOfARunnerKindBlocksIt(t *testing.T) {
 		t.Fatalf("%v %v", err, fs.blocked)
 	}
 }
+
+func TestThePollLooksOnlyAtTablesThatCanStillChange(t *testing.T) {
+	st := &state{tables: map[string]*entry{
+		"app.a": {rec: cdcstore.TableRecord{State: "mirrored"}},
+		"app.b": {rec: cdcstore.TableRecord{State: "excluded"}},
+		"app.c": {rec: cdcstore.TableRecord{State: "blocked", BlockedCode: "structure_changed"}},
+		"app.d": {rec: cdcstore.TableRecord{State: "blocked", BlockedCode: "truncate_seen"}},
+		"app.e": {rec: cdcstore.TableRecord{State: "snapshotting"}},
+		"app.f": {rec: cdcstore.TableRecord{State: "released"}},
+	}}
+	got := pollTables(st)
+	if len(got) != 3 || got[0] != "app.a" || got[1] != "app.d" || got[2] != "app.e" {
+		t.Fatalf("got %v", got)
+	}
+}
