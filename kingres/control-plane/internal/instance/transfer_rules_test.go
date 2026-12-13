@@ -44,7 +44,7 @@ func TestTransferRulesComeBeforeTheAdministrator(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const rule = `hostssl   "shop" "kingres_xfer_7" 203.0.113.0/24 scram-sha-256`
+	const rule = `hostssl   "shop" /^kingres_xfer_7(_r[0-9]+)?$ 203.0.113.0/24 scram-sha-256`
 	at := func(s string) int { return strings.Index(text, s) }
 	node, svc, peer, tr, admin := at("cert map=kingres_nodes"), at("local   all  kingresd"), at("peer map="), at(rule), at("reject")
 	if node < 0 || svc < 0 || peer < 0 || tr < 0 || admin < 0 || !(node < svc && svc < peer && peer < tr && tr < admin) {
@@ -155,5 +155,141 @@ func TestThePreviewSeesWhatWouldTurnTheTargetAway(t *testing.T) {
 	// The IPv4 form of an IPv6-mapped address meets the rule of its network.
 	if _, ok := instance.AcceptsTransferRole(text2, "shop", "kingres_xfer_7", netip.MustParseAddr(fmt.Sprintf("::ffff:%s", "203.0.113.9"))); !ok {
 		t.Error("a mapped address does not meet the rule of its network")
+	}
+}
+
+func TestParseTargetAddresses(t *testing.T) {
+	got, errs := instance.ParseTargetAddresses([]string{"203.0.113.5", "198.51.100.0/24", "2001:db8:1:2::/64", "::ffff:192.0.2.9", "203.0.113.5"})
+	if len(errs) != 1 || errs[0].Index != 4 || errs[0].Code != "duplicate" {
+		t.Errorf("errors %+v", errs)
+	}
+	want := []string{"203.0.113.5/32", "198.51.100.0/24", "2001:db8:1:2::/64", "192.0.2.9/32"}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("got %v want %v", got, want)
+	}
+	for name, a := range map[string]string{
+		"host bits":      "198.51.100.5/24",
+		"all":            "all",
+		"a name":         "target.example.org",
+		"everything":     "0.0.0.0/0",
+		"too wide v4":    "10.0.0.0/7",
+		"too wide v6":    "2001::/16",
+		"unspecified":    "0.0.0.0",
+		"multicast":      "224.0.0.1",
+		"a zone":         "fe80::1%eth0",
+		"empty":          "",
+		"a mask only":    "/24",
+		"a space":        "203.0.113.5 ",
+		"mapped too big": "::ffff:10.0.0.0/7",
+	} {
+		if _, errs := instance.ParseTargetAddresses([]string{a}); len(errs) == 0 {
+			t.Errorf("%s was accepted", name)
+		}
+	}
+	if _, errs := instance.ParseTargetAddresses([]string{"198.51.100.5/24"}); len(errs) != 1 || !strings.Contains(errs[0].Message, "198.51.100.0/24") {
+		t.Errorf("the host bits message does not name the network: %+v", errs)
+	}
+	long := make([]string, instance.MaxTargetAddresses+1)
+	for i := range long {
+		long[i] = fmt.Sprintf("203.0.113.%d", i+1)
+	}
+	if _, errs := instance.ParseTargetAddresses(long); len(errs) == 0 {
+		t.Error("too many addresses")
+	}
+	if w := instance.WideTargetNetworks([]string{"203.0.113.0/24", "203.0.0.0/16", "2001:db8::/48", "2001:db8:1:2::/64"}); fmt.Sprint(w) != "[203.0.0.0/16 2001:db8::/48]" {
+		t.Errorf("wide: %v", w)
+	}
+}
+
+// The role of a transfer with addresses is admitted from them over TLS with a password, from nowhere else, in any database, and not as a physical replication
+// connection; the roles of its later generations are too, and no other role is.
+func TestTransferAccessRulesWithAddresses(t *testing.T) {
+	rules, err := instance.TransferAccessRules("shop", "kingres_xfer_7", []string{"203.0.113.0/24", "198.51.100.9/32"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The administrator's own rules admit every password login from anywhere: the case of a fresh cluster.
+	open := []instance.HBARule{{Type: "hostssl", Databases: []string{"all"}, Users: []string{"all"}, Address: "all", Method: "scram-sha-256"}}
+	text, err := instance.RenderHBAFull(open, false, instance.NodeTrust{}, instance.TransferRules{Rules: rules})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text, "reject") {
+		t.Errorf("no reject line:\n%s", text)
+	}
+	first := func(conn, db, role, addr string) instance.RuleMatch {
+		m, ok := instance.FirstMatch(text, conn, db, role, netip.MustParseAddr(addr))
+		if !ok {
+			t.Fatalf("%s %s %s %s: no rule", conn, db, role, addr)
+		}
+		return m
+	}
+	for _, role := range []string{"kingres_xfer_7", "kingres_xfer_7_r2", "kingres_xfer_7_r13"} {
+		if m := first("hostssl", "shop", role, "203.0.113.77"); m.Method != "scram-sha-256" || !strings.Contains(m.Text, "kingres_xfer_7") {
+			t.Errorf("%s from the target: %+v", role, m)
+		}
+		if m := first("hostssl", "shop", role, "198.51.100.9"); m.Method != "scram-sha-256" {
+			t.Errorf("%s from the second address: %+v", role, m)
+		}
+		for _, c := range []struct{ conn, db, addr string }{
+			{"hostssl", "shop", "198.51.100.10"},    // another address
+			{"host", "shop", "203.0.113.77"},        // the target without TLS
+			{"hostssl", "postgres", "203.0.113.77"}, // another database
+			{"hostssl", "replication", "203.0.113.77"},
+		} {
+			if m := first(c.conn, c.db, role, c.addr); m.Method != "reject" {
+				t.Errorf("%s %+v is admitted: %+v", role, c, m)
+			}
+		}
+	}
+	// Another transfer's role and an ordinary role are not touched by these rules.
+	for _, role := range []string{"kingres_xfer_71", "kingres_xfer_8", "app"} {
+		if m := first("hostssl", "shop", role, "198.51.100.10"); m.Method != "scram-sha-256" || strings.Contains(m.Text, "kingres_xfer_7(") {
+			t.Errorf("%s: %+v", role, m)
+		}
+	}
+}
+
+// With no address the role gets no admitting rule of its own: it is refused without TLS and as a physical replication connection, and left to the administrator's
+// rules over TLS.
+func TestTransferAccessRulesWithoutAddresses(t *testing.T) {
+	rules, err := instance.TransferAccessRules("shop", "kingres_xfer_7", nil, false)
+	if err != nil || len(rules) != 1 || rules[0].Kind != instance.TransferRejectNoTLS {
+		t.Fatalf("%+v %v", rules, err)
+	}
+	open := []instance.HBARule{
+		{Type: "host", Databases: []string{"all"}, Users: []string{"all"}, Address: "all", Method: "scram-sha-256"},
+		{Type: "hostssl", Databases: []string{"all"}, Users: []string{"all"}, Address: "all", Method: "scram-sha-256"},
+	}
+	text, _ := instance.RenderHBAFull(open, false, instance.NodeTrust{}, instance.TransferRules{Rules: rules})
+	a := netip.MustParseAddr("203.0.113.5")
+	if m, ok := instance.FirstMatch(text, "host", "shop", "kingres_xfer_7", a); !ok || m.Method != "reject" {
+		t.Errorf("without TLS: %+v %v", m, ok)
+	}
+	if m, ok := instance.FirstMatch(text, "hostssl", "replication", "kingres_xfer_7_r2", a); !ok || m.Method != "reject" {
+		t.Errorf("physical: %+v %v", m, ok)
+	}
+	if m, ok := instance.AcceptsTransferRole(text, "shop", "kingres_xfer_7", a); !ok || strings.Contains(m.Text, "kingres_xfer_7") {
+		t.Errorf("over TLS the administrator's rule decides: %+v %v", m, ok)
+	}
+}
+
+func TestTargetAddressesTurnedAway(t *testing.T) {
+	trust := instance.NodeTrust{Peers: []instance.NodePeer{{ServerID: "s1", CIDRs: []string{"10.0.0.0/24"}}, {ServerID: "s2", CIDRs: []string{"192.0.2.1/32"}, Roles: []string{"kingresd"}}}}
+	away, err := instance.TargetAddressesTurnedAway(adminRules, true, trust, "shop", []string{"203.0.113.0/24", "10.0.0.5/32", "10.0.0.0/16", "192.0.2.1/32"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(away) != "[10.0.0.5/32 10.0.0.0/16]" {
+		t.Errorf("turned away: %v", away)
+	}
+}
+
+func TestTransferRejectKindsValidate(t *testing.T) {
+	if err := (instance.TransferRules{Rules: []instance.TransferRule{{Role: "alice", Kind: instance.TransferRejectOther}}}).Validate(); err == nil {
+		t.Error("a reject rule for a role that is not a transfer's")
+	}
+	if err := (instance.TransferRules{Rules: []instance.TransferRule{{Role: "kingres_xfer_7", Kind: "allow_all"}}}).Validate(); err == nil {
+		t.Error("an unknown kind")
 	}
 }
