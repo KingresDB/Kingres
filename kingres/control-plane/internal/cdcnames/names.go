@@ -33,6 +33,7 @@ var AlertKinds = []struct {
 	{"cdcSourceLag", "mirror", "warning"},
 	{"cdcSecretUnsealed", "server", "warning"},
 	{"cdcConnectionHint", "mirror", "info"},
+	{"cdcReferenceWritable", "mirror and table", "warning"},
 }
 
 // AuditActions are the new actions of the closed audit enum (section 21). Each is recorded with the mirror id and the codes, never a secret or a value.

@@ -196,3 +196,17 @@ func TestRepairRunsRouterStepsOnceAndNodeStepsOnEveryServer(t *testing.T) {
 		t.Fatalf("routed %d execs %d", len(n.routed), len(n.execs))
 	}
 }
+
+// Review rev25mir H4 and L4: a structure change and a failing runner have alerts, and a pause that an administrator asked for has none.
+func TestEvaluateAlertsStructureChangedAndRunnerFailing(t *testing.T) {
+	got := EvaluateAlerts(Snapshot{Mirrors: []MirrorFacts{
+		{ID: 1, Name: "a", State: "streaming", LagSeconds: -1, Blocked: []BlockedTable{{"app", "t", "structure_changed"}}},
+		{ID: 2, Name: "b", State: "paused", StateDetail: "target_data_error 23505 duplicate key", LagSeconds: -1},
+		{ID: 3, Name: "c", State: "paused", StateDetail: "operator", LagSeconds: -1},
+		{ID: 4, Name: "d", State: "paused", StateDetail: "app.t truncate_seen", LagSeconds: -1},
+	}})
+	want := "cdcRunnerFailing|mirror:2|warning;cdcStructureChanged|mirror:1|table:app.t|warning;cdcTableBlocked|mirror:1|table:app.t|warning"
+	if kinds(got) != want {
+		t.Errorf("got\n%s\nwant\n%s", kinds(got), want)
+	}
+}

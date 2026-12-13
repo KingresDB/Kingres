@@ -27,8 +27,10 @@ type Supervisor struct {
 	ObserveSlot func(ctx context.Context, m cdcstore.Mirror) (cdcnative.SlotState, error)
 	// MaxRetainedBytes is cdc.maxRetainedWalBytes.
 	MaxRetainedBytes func(ctx context.Context) int64
-	Log              *slog.Logger
-	Metrics          *Metrics
+	// MaxRestarts is cdc.runnerMaxRestarts (0 or nil: DefaultMaxRestarts).
+	MaxRestarts func(ctx context.Context) int
+	Log         *slog.Logger
+	Metrics     *Metrics
 	// ObserveEvery is the period of the observer (default 10 s); MinRestart the shortest time between two starts of a runner (default 3 s).
 	ObserveEvery time.Duration
 	MinRestart   time.Duration
@@ -154,6 +156,7 @@ func (s *Supervisor) start(ctx context.Context, id int64, r *Runner) {
 	go func() {
 		defer close(rs.done)
 		backoff := time.Second
+		var limiter restartLimiter
 		for rctx.Err() == nil {
 			began := time.Now()
 			err := r.Run(rctx)
@@ -163,6 +166,20 @@ func (s *Supervisor) start(ctx context.Context, id int64, r *Runner) {
 			if !errors.Is(err, ErrRestart) {
 				s.Log.Warn("a mirror stopped with an error and is started again", "mirror", id, "error", err)
 				_ = r.Store.AppendEvent(rctx, id, "runner_error", "", map[string]string{"error": clip(err.Error())})
+				max := DefaultMaxRestarts
+				if s.MaxRestarts != nil {
+					if v := s.MaxRestarts(rctx); v > 0 {
+						max = v
+					}
+				}
+				if limiter.failed(time.Now(), max) {
+					// more than cdc.runnerMaxRestarts in an hour: the mirror is paused with the last error and the alert, never restarted for ever
+					if perr := pauseFailing(rctx, r, err); perr != nil {
+						s.Log.Warn("a mirror whose runner fails could not be paused", "mirror", id, "error", perr)
+					} else {
+						return
+					}
+				}
 				select {
 				case <-time.After(backoff):
 				case <-rctx.Done():

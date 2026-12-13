@@ -28,10 +28,20 @@ const (
 	AlertSlotBehind        = "cdcSlotBehind"
 	AlertRetentionRisk     = "cdcRetentionRisk"
 	AlertConnectionHint    = "cdcConnectionHint"
+	AlertStructureChanged  = "cdcStructureChanged"
+	AlertRunnerFailing     = "cdcRunnerFailing"
 )
 
 // AlertKinds are the kinds that Reconcile closes when the pass does not say them.
-var AlertKinds = []string{AlertBehind, AlertRetentionLost, AlertBroken, AlertTableBlocked, AlertGuardBroken, AlertReferenceWritable, AlertSecretUnsealed, AlertSlotBehind, AlertRetentionRisk, AlertConnectionHint}
+var AlertKinds = []string{AlertBehind, AlertRetentionLost, AlertBroken, AlertTableBlocked, AlertGuardBroken, AlertReferenceWritable, AlertSecretUnsealed, AlertSlotBehind, AlertRetentionRisk, AlertConnectionHint, AlertStructureChanged, AlertRunnerFailing}
+
+// FailingCodes are the codes of a paused mirror that the system set because something failed and no restart cures it (cdcrun.Classify, the restart limit); the keeper raises
+// cdcRunnerFailing for them. A pause that an administrator asked for, or the pause before a blocked table, is not among them.
+var FailingCodes = map[string]bool{
+	"runner_failing": true, "target_data_error": true, "target_structure_error": true, "plan_error": true, "unrepresentable_value": true, "conversion_failed": true,
+	"row_too_large": true, "bad_start": true, "property_rejected": true, "runner_incompatible": true, "conversion_selftest_failed": true, "driver_digest_mismatch": true,
+	"peer_refused": true, "signal_refused": true, "unknown_frame": true, "bad_frame": true,
+}
 
 // CriticalLagFactor times lagWarnSeconds is the critical lag.
 const CriticalLagFactor = 10
@@ -131,8 +141,14 @@ func EvaluateAlerts(s Snapshot) []Condition {
 			}
 			add(AlertBroken, "critical", ms, fmt.Sprintf("The mirror %s is broken (%s).", m.Name, c))
 		}
+		if m.State == "paused" && FailingCodes[code(m.StateDetail)] {
+			add(AlertRunnerFailing, "warning", ms, fmt.Sprintf("The mirror %s is paused (%s) and does not go on by itself: %s", m.Name, code(m.StateDetail), strings.TrimSpace(strings.TrimPrefix(m.StateDetail, code(m.StateDetail)))))
+		}
 		for _, b := range m.Blocked {
 			add(AlertTableBlocked, "warning", TableSubject(m.ID, b.Schema+"."+b.Name), fmt.Sprintf("The table %s.%s of the mirror %s is blocked (%s).", b.Schema, b.Name, m.Name, b.Code))
+			if b.Code == "structure_changed" {
+				add(AlertStructureChanged, "warning", TableSubject(m.ID, b.Schema+"."+b.Name), fmt.Sprintf("The table %s.%s of the source of the mirror %s changed its structure; re-snapshot it or exclude it.", b.Schema, b.Name, m.Name))
+			}
 		}
 		if m.LagSeconds >= 0 && s.LagWarnSeconds > 0 && m.LagSeconds > float64(s.LagWarnSeconds) {
 			sev := "warning"

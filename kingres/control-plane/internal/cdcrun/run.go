@@ -285,7 +285,7 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 		}
 	}
 	if err != nil {
-		return r.classifyOpen(ctx, err)
+		return r.classifyOpen(ctx, st, err)
 	}
 	defer op.Close()
 	sw := &Switcher{Mark: func(ctx context.Context, name string, at cce.Position) error {
@@ -361,7 +361,12 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 				}
 			}
 		}}
-	err = lp.Run(ctx)
+	return r.settle(ctx, st, lp.Run(ctx))
+}
+
+// settle turns the end of the applier loop into what the supervisor does next: nil when the run decided (the record says what happens next), ErrRestart or another error for a
+// restart. A failure that no restart cures moves the mirror to the state it means, with its code (rule C11 and the table of failures of the design), and ends the run.
+func (r *Runner) settle(ctx context.Context, st *state, err error) error {
 	switch {
 	case err == nil || errors.Is(err, context.Canceled):
 		return nil
@@ -379,15 +384,14 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 	}
 	var ee *cdcnative.ErrRestoreEpoch
 	if errors.As(err, &ee) {
-		_, _ = r.Store.SystemTransition(ctx, r.MirrorID, cdcmirror.Broken, "restore_epoch_changed", ee.Error())
+		_, _ = r.Store.SystemTransition(ctx, r.MirrorID, cdcmirror.Broken, "restore_epoch_changed", coded("restore_epoch_changed", ee.Error()))
 		return nil
 	}
 	if errors.Is(err, applier.ErrFenced) {
 		return nil // a newer leader holds the mirror
 	}
-	if code, detail, ok := RunnerProblem(err); ok {
-		_, terr := r.Store.SystemTransition(ctx, r.MirrorID, cdcmirror.Paused, code, detail)
-		return terr
+	if v, ok := Classify(err); ok {
+		return r.stop(ctx, st, v)
 	}
 	return err
 }
@@ -434,7 +438,7 @@ func (r *Runner) afterGroup(ctx context.Context, s *state) {
 // no table pauses the mirror with its code.
 func (r *Runner) onAnomaly(ctx context.Context, s *state, table, code string) error {
 	if table == "" {
-		_, err := r.Store.SystemTransition(ctx, r.MirrorID, cdcmirror.Paused, code, "")
+		_, err := r.Store.SystemTransition(ctx, r.MirrorID, cdcmirror.Paused, code, coded(code, ""))
 		return err
 	}
 	sc, tb := split(table)
@@ -448,21 +452,19 @@ func (r *Runner) onAnomaly(ctx context.Context, s *state, table, code string) er
 	return err
 }
 
-// classifyOpen turns the failure of the start into the state it means: a slot that is gone is position_lost (C11); anything else is returned for a retry.
-func (r *Runner) classifyOpen(ctx context.Context, err error) error {
-	if code, detail, ok := RunnerProblem(err); ok {
-		_, terr := r.Store.SystemTransition(ctx, r.MirrorID, cdcmirror.Paused, code, detail)
-		return terr
-	}
-	msg := err.Error()
-	if strings.Contains(msg, "replication slot") && (strings.Contains(msg, "does not exist") || strings.Contains(msg, "invalidated") || strings.Contains(msg, "can no longer get changes")) {
-		_, terr := r.Store.SystemTransition(ctx, r.MirrorID, cdcmirror.Broken, "position_lost", "the replication slot of the source is gone")
-		if terr != nil {
-			return terr
-		}
-		return nil
+// classifyOpen turns the failure of the start into the state it means: a slot that is gone is position_lost (C11), a code of the runner or a refusal of the target is its verdict;
+// anything else is returned for a retry.
+func (r *Runner) classifyOpen(ctx context.Context, st *state, err error) error {
+	if v, ok := Classify(err); ok {
+		return r.stop(ctx, st, v)
 	}
 	return err
+}
+
+// slotGone says whether the error is the PostgreSQL text of a replication slot that no longer exists or no longer holds the log (rule C11).
+func slotGone(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "replication slot") && (strings.Contains(msg, "does not exist") || strings.Contains(msg, "invalidated") || strings.Contains(msg, "can no longer get changes"))
 }
 
 // emptyTables empties the target tables of the named source tables as the applier role (the guard refuses everyone else).

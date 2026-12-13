@@ -137,6 +137,12 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 				return 20 << 30
 			}, log)
 		driver.Stream = supervisor.Activity
+		supervisor.MaxRestarts = func(ctx context.Context) int {
+			if s, err := driver.Settings(ctx); err == nil {
+				return int(s.Int("runnerMaxRestarts"))
+			}
+			return 0
+		}
 		runtime.PGTestFn = func(ctx context.Context, src cdcstore.Source) (api.CdcSourceTest, error) {
 			return cdcruntime.TestPGSource(ctx, guard.Probe, sources.Use, src)
 		}
