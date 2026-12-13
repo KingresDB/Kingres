@@ -358,6 +358,8 @@ table.table {
   font-size: inherit;
   font-weight: 500;
   white-space: normal;
+  /* A row header names the row; it keeps room for a host name instead of breaking it letter by letter. */
+  min-width: 9em;
 }
 .table td.nowrap,
 .table .nowrap {

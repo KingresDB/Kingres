@@ -370,6 +370,7 @@ onBeforeUnmount(() => {
   font-size: var(--fs-xs);
   padding: 0 var(--s-2);
   color: var(--topbar-muted);
+  background: transparent;
   border: 1px solid var(--topbar-border);
   border-radius: var(--radius-sm);
 }

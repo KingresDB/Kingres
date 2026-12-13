@@ -118,10 +118,9 @@ describe('the link from an alert to its page', () => {
     expect(alertFix({ kind: 'ledgerChainDiverged' })?.to).toEqual({ name: 'ledger' })
     expect(alertFix({ kind: 'archiveFailing' })?.to).toEqual({ name: 'backup' })
     expect(alertFix({ kind: 'failoverNeedsDecision' })?.to).toEqual({ name: 'replication' })
-    expect(alertFix({ kind: 'serverDown', serverId: 'a' })?.to).toEqual({
-      name: 'server',
-      params: { id: 'a' },
-    })
+    // An alert that names its server links it in its subject line already.
+    expect(alertFix({ kind: 'serverDown', serverId: 'a' })).toBeNull()
+    expect(alertFix({ kind: 'serverDown' })?.to).toEqual({ name: 'servers' })
     expect(alertFix({ kind: 'somethingNewFromAFutureServer' })).toBeNull()
   })
 
@@ -155,5 +154,23 @@ describe('remembered filters', () => {
 describe('icons', () => {
   it('draw every status glyph of lib/status.ts', () => {
     for (const icon of Object.values(GLYPH_ICON)) expect(ICONS[icon].length).toBeGreaterThan(0)
+  })
+})
+
+describe('the steps for a new cluster', () => {
+  it('are not shown for a cluster with servers and a database', async () => {
+    await renderApp('/dashboard')
+    await screen.findByRole('heading', { level: 1, name: 'Dashboard' })
+    await screen.findByLabelText('Summary')
+    expect(screen.queryByTestId('next-steps')).toBeNull()
+  })
+
+  it('list what is missing, with a link to the page that does it', async () => {
+    getState().databases.length = 0
+    await renderApp('/dashboard')
+    const card = await screen.findByTestId('next-steps')
+    const create = within(card).getByText('Create a database').closest('li') as HTMLElement
+    expect(within(create).getByRole('link', { name: 'Open' })).toHaveAttribute('href', '/databases')
+    expect(within(card).queryByText('Add a second server')).toBeNull()
   })
 })

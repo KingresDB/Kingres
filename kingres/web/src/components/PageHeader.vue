@@ -14,7 +14,7 @@ defineProps<{ title: string; subtitle?: string; copyValue?: string }>()
       <div class="row" style="gap: var(--s-2); flex-wrap: nowrap">
         <!-- eslint-disable-next-line vuejs-accessibility/heading-has-content -->
         <h1><SafeName :value="title" kind="text" :max="120" /></h1>
-        <CopyButton v-if="copyValue" :value="copyValue" :label="`Copy ${copyValue}`" />
+        <CopyButton v-if="copyValue" :value="copyValue" label="Copy to the clipboard" />
       </div>
       <p v-if="subtitle" class="muted"><SafeName :value="subtitle" kind="text" :max="300" /></p>
     </div>

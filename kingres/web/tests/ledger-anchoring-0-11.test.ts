@@ -608,7 +608,7 @@ describe('the anchor records', () => {
     await within(recordsCard()).findAllByTestId(/^record-\d+$/)
     const states = within(recordsCard())
       .getAllByTestId('record-state')
-      .map((e) => e.textContent?.replace(/^\S\s*/, '').trim())
+      .map((e) => e.textContent?.replace(/^[✓✖▲ⓘ●○◐⏳?]\s*/u, '').trim())
     for (const s of [
       'Anchored',
       'Waiting to be sent',

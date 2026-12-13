@@ -5,6 +5,7 @@ import { computed } from 'vue'
 import SafeName from '@/components/SafeName.vue'
 import { RouterLink } from 'vue-router'
 import PageHeader from '@/components/PageHeader.vue'
+import NextSteps from '@/components/NextSteps.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import NullableValue from '@/components/NullableValue.vue'
@@ -120,6 +121,7 @@ const metricsUnsupported = computed(() =>
       :error="cluster.error.value"
       @retry="cluster.refetch()"
     >
+      <NextSteps v-if="c" :servers="c.servers.total" :databases="c.databaseCount" />
       <section v-if="c" class="grid-cards summary" aria-label="Summary">
         <div class="card kpi">
           <span class="label">Cluster health</span>

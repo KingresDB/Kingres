@@ -5,7 +5,6 @@
 // rules go by the first words of the alert kind (the contract names them by area), so a kind added by a
 // newer server still lands in the right area. A kind that no rule matches has no link.
 import type { RouteLocationRaw } from 'vue-router'
-import { isAddressableSegment } from '@/lib/path-segment'
 
 export interface AlertFix {
   to: RouteLocationRaw
@@ -52,16 +51,14 @@ const RULES: [RegExp, RouteLocationRaw, string][] = [
   [/^taskFailed/, { name: 'tasks' }, 'Open Tasks'],
 ]
 
-/** Alerts about one server: the page of that server when the alert names it. */
+/** Alerts about one server: the subject line of the alert links that server; without one, the list of servers. */
 const SERVER_KIND =
   /^(server|replicationLag|diskSpace|memoryPressure|clockDifference|monotonicClock|packageSet)/
 
 export function alertFix(alert: AlertLike): AlertFix | null {
   if (SERVER_KIND.test(alert.kind)) {
-    if (!alert.serverId) return { to: { name: 'servers' }, label: 'Open Servers' }
-    // A server id that no address can carry gets no link (the subject says so already).
-    if (!isAddressableSegment(alert.serverId)) return null
-    return { to: { name: 'server', params: { id: alert.serverId } }, label: 'Open the server' }
+    // An alert that names its server already links it in its subject line: no second link.
+    return alert.serverId ? null : { to: { name: 'servers' }, label: 'Open Servers' }
   }
   for (const [re, to, label] of RULES) if (re.test(alert.kind)) return { to, label }
   return null
