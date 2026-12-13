@@ -53,6 +53,8 @@ type dbzEngine struct {
 	concat func(parts []string) string
 	// quiet: the kind cannot prove the level, the cutover uses the quiet window (and says so in its plan)
 	quiet bool
+	// afterStream: the live changes wait until the mirror streams (SQL Server: a change committed but not yet captured when the snapshot starts shows in the snapshot and again in the stream, which the connector leaves to the consumer)
+	afterStream bool
 	// upperColumns: the target columns keep the source's upper case (Oracle, Db2)
 	upperColumns bool
 }
@@ -213,6 +215,13 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 	digest, _ := pf["digest"].(string)
 	failTask("start", leader.WaitTaskDone(clustertest.TaskID(leader.Expect(202, "POST", mpath+"/start", map[string]any{"preflightDigest": digest, "acknowledge": acks})), 8*time.Minute))
 
+	if e.afterStream {
+		for end := time.Now().Add(6 * time.Minute); time.Now().Before(end); time.Sleep(time.Second) {
+			if m := leader.Expect(200, "GET", mpath, nil); m["state"] == "streaming" {
+				break
+			}
+		}
+	}
 	// changes while the snapshot and the stream run
 	for _, s := range e.live1 {
 		my(s)
