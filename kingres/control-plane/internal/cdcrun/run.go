@@ -209,6 +209,15 @@ func (e *effects) Journal(ctx context.Context, code, table string, detail any) e
 }
 func (e *effects) RestartSnapshot(ctx context.Context, table string) error {
 	sc, tb := split(table)
+	if e.r.Open != nil {
+		// the connector of these kinds reads a table again only with a new start of the mirror: a table whose copy is half made when a truncate arrives is blocked, and the mirror
+		// pauses before the transaction; it is copied again by a re-snapshot after the stop (review of phase 25 L3)
+		if err := e.r.Store.BlockTable(ctx, e.r.MirrorID, sc, tb, "truncate_seen", []byte(`{}`)); err != nil {
+			return err
+		}
+		e.s.set(table, "blocked", "truncate_seen")
+		return &PauseError{Table: table, Code: "truncate_seen"}
+	}
 	if err := e.r.Store.BeginTableSnapshot(ctx, e.r.MirrorID, sc, tb, "incremental"); err != nil {
 		return err
 	}

@@ -91,3 +91,14 @@ func TestFreshCopiesAreTheTablesWithNoRowCopied(t *testing.T) {
 		t.Fatalf("%v", got)
 	}
 }
+
+// Review rev25mir L3: a truncate of a half-copied table of a runner kind blocks it and pauses, instead of leaving it snapshotting for ever.
+func TestTruncateOfASnapshottingTableOfARunnerKindBlocksIt(t *testing.T) {
+	fs := &structStore{}
+	st := &state{tables: map[string]*entry{"app.t": {rec: cdcstore.TableRecord{SourceSchema: "app", SourceTable: "t", State: "snapshotting"}}}}
+	e := &effects{r: &Runner{Store: fs, MirrorID: 3, Open: func(context.Context, OpenArgs) (*Opened, error) { return nil, nil }}, s: st}
+	err := e.RestartSnapshot(context.Background(), "app.t")
+	if p, ok := IsPause(err); !ok || p.Code != "truncate_seen" || len(fs.blocked) != 1 || st.tables["app.t"].rec.State != "blocked" {
+		t.Fatalf("%v %v", err, fs.blocked)
+	}
+}
