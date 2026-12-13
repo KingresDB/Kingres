@@ -20,6 +20,7 @@ func goodInput() OutInput {
 			{Group: 0, Schema: "public", Name: "orders_p0", Root: "public.orders", Identity: 'd', HasPrimary: true},
 			{Group: 1, Schema: "public", Name: "orders_p1", Root: "public.orders", Identity: 'd', HasPrimary: true},
 		},
+		TargetAddresses:     []string{"203.0.113.0/24"},
 		Target:              TargetFacts{Major: 17, SyncWorkers: 2, EncodingMatch: true, Superuser: true},
 		MaxRetainedWALBytes: 20 << 30,
 		WALFreeMinPercent:   15,
@@ -342,5 +343,61 @@ func TestTheDigestIgnoresTheWALSpaceButTheRecheckStillRefusesWhenItIsShort(t *te
 		if !rep.Stale(in) {
 			t.Errorf("%s: the report is not stale", name)
 		}
+	}
+}
+
+// The target addresses (the limit of the replication login of the transfer to the target): without them the start asks for an acknowledgement, with a network
+// that the rules of the servers would turn away it is refused, and a wide network asks for its own acknowledgement.
+func TestPreflightOutTargetAddresses(t *testing.T) {
+	in := goodInput()
+	in.TargetAddresses = nil
+	r := PreflightOut(in, []string{ItemTrustedTarget})
+	if r.CanStart || ids(r, Acknowledge)[ItemTransferRoleAnyAddress] != 1 {
+		t.Fatalf("no address: %+v", r.Items)
+	}
+	if r = PreflightOut(in, []string{ItemTrustedTarget, ItemTransferRoleAnyAddress}); !r.CanStart {
+		t.Fatalf("acknowledged: %+v", r.Items)
+	}
+	// The same input with the addresses has no such item.
+	if r = PreflightOut(goodInput(), []string{ItemTrustedTarget}); !r.CanStart || ids(r, Acknowledge)[ItemTransferRoleAnyAddress] != 0 {
+		t.Fatalf("with an address: %+v", r.Items)
+	}
+	in = goodInput()
+	in.TargetTurnedAway = []string{"203.0.113.0/24"}
+	if r = PreflightOut(in, []string{ItemTrustedTarget, ItemTransferRoleAnyAddress}); r.CanStart || ids(r, Blocker)[ItemTargetAddressRefused] != 1 {
+		t.Fatalf("turned away: %+v", r.Items)
+	}
+	in = goodInput()
+	in.TargetAddresses = []string{"203.0.0.0/16", "198.51.100.5/32"}
+	if r = PreflightOut(in, []string{ItemTrustedTarget}); r.CanStart || ids(r, Acknowledge)[ItemWideTargetNetwork] != 1 {
+		t.Fatalf("wide: %+v", r.Items)
+	}
+	if r = PreflightOut(in, []string{ItemTrustedTarget, ItemWideTargetNetwork}); !r.CanStart {
+		t.Fatalf("wide acknowledged: %+v", r.Items)
+	}
+	// The addresses are part of the digest: a report made for other addresses is stale.
+	a, b := goodInput(), goodInput()
+	b.TargetAddresses = []string{"198.51.100.0/24"}
+	if a.Digest() == b.Digest() {
+		t.Error("the digest ignores the target addresses")
+	}
+}
+
+func TestAccessRulesOf(t *testing.T) {
+	rules, role, err := AccessRulesOf(12, "shop", []string{"203.0.113.0/24"}, nil)
+	if err != nil || role != "kingres_xfer_12" || len(rules) != 2 || rules[0].Address != "203.0.113.0/24" || rules[1].Kind == "" {
+		t.Fatalf("%+v %q %v", rules, role, err)
+	}
+	if _, _, err := AccessRulesOf(12, "shop", []string{"203.0.0.0/16"}, nil); err == nil {
+		t.Error("a wide network without the acknowledgement")
+	}
+	if _, _, err := AccessRulesOf(12, "shop", []string{"203.0.0.0/16"}, []string{AckWideTargetNetwork}); err != nil {
+		t.Errorf("a wide network with it: %v", err)
+	}
+	if rules, _, err = AccessRulesOf(12, "shop", nil, nil); err != nil || len(rules) != 1 || rules[0].Kind != "reject_nossl" {
+		t.Errorf("no address: %+v %v", rules, err)
+	}
+	if _, _, err := AccessRulesOf(12, "shop", []string{"203.0.113.5/24"}, nil); err == nil {
+		t.Error("host bits")
 	}
 }

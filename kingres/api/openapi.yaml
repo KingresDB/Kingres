@@ -2790,7 +2790,16 @@ paths:
         cluster and see the subscription text. When the login of the connection is not a superuser of the target it also has to name `target_may_log_password`, at every
         start: such a login cannot keep the replication password out of the target's log and statistics (a failed `CREATE SUBSCRIPTION` writes the statement to the log
         whatever the settings look like), so nothing is silent and nothing is refused. The password is made by the cluster, kept in the credential store as a secret of the
-        kind `transfer.role`, and never shown. 422 `preflight_failed` carries the blockers and the open acknowledgements. 409 `preflight_stale`: the facts changed since
+        kind `transfer.role`, and never shown.
+        Added in 0.54.0 (release 0.4.1): `targetAddresses` lists the addresses or networks (CIDR) that the target connects from. The replication login of the transfer is then written
+        into `pg_hba.conf` of every instance of every server as `hostssl` with a password from those addresses only, ahead of the rules of the administrator, and refused from
+        every other address, for every database and as a physical replication connection; the rules are removed when the transfer ends. The request is refused with 400
+        (field codes `pattern`, `out_of_range`, `duplicate`) for an address that is not an address or a network, a network with host bits set, an unspecified or multicast
+        address, a network wider than /8 (IPv4) or /32 (IPv6), or more than 16 entries; a network wider than /24 (IPv4) or /64 (IPv6) has to be acknowledged with
+        `wide_target_network`; an address that the rules of the servers would turn away (a network of a server of the cluster) is the blocker `target_address_refused`. Without
+        `targetAddresses` the start still works, but it has to name `transfer_role_any_address`: the login is then admitted from every address that the network rules of the
+        administrator admit for a password login over TLS (a connection without TLS and a physical replication connection are refused for the role in any case).
+        422 `preflight_failed` carries the blockers and the open acknowledgements. 409 `preflight_stale`: the facts changed since
         the digest was read. 409 `transfer_in_progress`: the database already has an active transfer. 503 `service_unavailable` while this build cannot run a transfer.
         Needs `liveTransfer.enabled` and a request over TLS.
       tags: [LiveTransfer]
@@ -24648,7 +24657,7 @@ components:
           items: { $ref: '#/components/schemas/LiveTransfer' }
     LiveTransferStart:
       type: object
-      description: Added in 0.52.0. The request that starts an outgoing push. `acknowledge` names the ids of the open items of the preflight (always `trusted_target`, at every start; also `target_may_log_password` when the login is not a superuser of the target). `preflightDigest`, when given, makes the request fail with 409 `preflight_stale` if the facts changed since the report was read.
+      description: Added in 0.52.0. The request that starts an outgoing push. `acknowledge` names the ids of the open items of the preflight (always `trusted_target`, at every start; also `target_may_log_password` when the login is not a superuser of the target). From 0.54.0 (release 0.4.1) also `transfer_role_any_address` when `targetAddresses` is absent, and `wide_target_network` for a network wider than /24 (IPv4) or /64 (IPv6). `preflightDigest`, when given, makes the request fail with 409 `preflight_stale` if the facts changed since the report was read.
       additionalProperties: false
       required: [databaseName, mode, connectionId, acknowledge]
       properties:
@@ -24656,6 +24665,7 @@ components:
         mode: { type: string, enum: [push] }
         connectionId: { type: integer, format: int64, description: A connection of purpose `target`. }
         adoptTables: { type: array, items: { type: string }, description: 'Tables, as schema.name, that exist empty on the target and may be filled.' }
+        targetAddresses: { type: array, maxItems: 16, items: { type: string }, description: 'Added in 0.54.0, optional. The addresses or networks in CIDR notation that the target connects from (a single address is a network of one). The replication login of the transfer is admitted from them only; an entry with host bits set is refused with the network to write. Absent: the login is admitted from every address that the network rules admit, and the start has to acknowledge `transfer_role_any_address`.' }
         acknowledge: { type: array, items: { type: string } }
         preflightDigest: { type: string }
     LiveTransferAbandon:

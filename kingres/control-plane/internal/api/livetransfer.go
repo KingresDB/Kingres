@@ -183,10 +183,12 @@ type LiveTransferList struct {
 
 // LiveTransferStart is the body of startLiveTransfer.
 type LiveTransferStart struct {
-	DatabaseName    string   `json:"databaseName"`
-	Mode            string   `json:"mode"`
-	ConnectionID    int64    `json:"connectionId"`
-	AdoptTables     []string `json:"adoptTables,omitempty"`
+	DatabaseName string   `json:"databaseName"`
+	Mode         string   `json:"mode"`
+	ConnectionID int64    `json:"connectionId"`
+	AdoptTables  []string `json:"adoptTables,omitempty"`
+	// TargetAddresses are the addresses or networks (CIDR) that the target connects from; the role of the transfer is admitted from them only.
+	TargetAddresses []string `json:"targetAddresses,omitempty"`
 	Acknowledge     []string `json:"acknowledge"`
 	PreflightDigest string   `json:"preflightDigest,omitempty"`
 }

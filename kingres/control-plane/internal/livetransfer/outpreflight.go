@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 )
 
@@ -56,6 +57,12 @@ const (
 	// ItemDependencyNotCarried: a published table needs a sequence, a type or an extension operator class that the structure of a push does not carry (review N1, N13).
 	ItemDependencyNotCarried = "dependency_not_carried"
 	ItemWALNotMeasured       = "wal_headroom_not_measured"
+	// ItemTransferRoleAnyAddress: the request names no target address, so the role of the transfer is admitted from every address that the network rules of the administrator admit for a password login over TLS.
+	ItemTransferRoleAnyAddress = "transfer_role_any_address"
+	// ItemTargetAddressRefused: the access rules of the servers would turn the target away from an address that the request names (a rule of a peer server's network comes first).
+	ItemTargetAddressRefused = "target_address_refused"
+	// ItemWideTargetNetwork: a network of the request is wider than /24 (IPv4) or /64 (IPv6).
+	ItemWideTargetNetwork = AckWideTargetNetwork
 )
 
 // Item is one line of the report.
@@ -141,6 +148,9 @@ type OutInput struct {
 	LedgerTables  []string
 	FailoverSlots bool // liveTransfer failover slots are on (T-g)
 	AdoptTables   []string
+	// TargetAddresses are the networks that the target connects from (canonical); TargetTurnedAway are those of them that the rules of the servers would not admit the role from (instance.TargetAddressesTurnedAway).
+	TargetAddresses  []string
+	TargetTurnedAway []string
 	// Dependencies are what the tables need that the push does not carry: a default from a sequence, a column of a type of the database, an index of an extension.
 	Dependencies []TableDependency
 
@@ -314,6 +324,18 @@ func PreflightOut(in OutInput, acks []string) Report {
 	if len(in.Columnar) > 0 {
 		add(Item{ID: ItemColumnarOrder, Severity: Acknowledge, Subject: joinSorted(in.Columnar), Given: given[ItemColumnarOrder],
 			Detail: "columnar tables are decoded from inserts only and the order of their changes against other tables of one transaction is not statement order"})
+	}
+	if len(in.TargetAddresses) == 0 {
+		add(Item{ID: ItemTransferRoleAnyAddress, Severity: Acknowledge, Subject: "target", Given: given[ItemTransferRoleAnyAddress],
+			Detail: "no target address is named, so the replication login of the transfer is admitted from every address that the network rules admit for a password login over TLS, not from the target only; name the addresses of the target (targetAddresses) to limit it"})
+	}
+	for _, a := range in.TargetTurnedAway {
+		add(Item{ID: ItemTargetAddressRefused, Severity: Blocker, Subject: a,
+			Detail: "the access rules of the servers would turn the login of the transfer away from this address (a rule of the network of a server of the cluster comes first and asks for a certificate)"})
+	}
+	if wide := instance.WideTargetNetworks(in.TargetAddresses); len(wide) > 0 {
+		add(Item{ID: ItemWideTargetNetwork, Severity: Acknowledge, Subject: joinSorted(wide), Given: given[ItemWideTargetNetwork],
+			Detail: "a target network wider than /24 (IPv4) or /64 (IPv6) admits the login of the transfer from every address in it"})
 	}
 	add(Item{ID: ItemTrustedTarget, Severity: Acknowledge, Subject: "target", Given: given[ItemTrustedTarget],
 		Detail: "the target's administrators hold the replication login of the cluster and see the subscription text"})
