@@ -34,6 +34,10 @@ type liveInProgress struct {
 	Columns   map[string][]string  `json:"columns"` // the columns of each table that the copy reads (a generated column is not carried)
 	Major     int                  `json:"major"`
 	C0        string               `json:"c0,omitempty"`
+	// NotValid are the foreign keys that stayed NOT VALID at the cutover because the administrator acknowledged their violation.
+	NotValid []string `json:"notValid,omitempty"`
+	// Quiet is the level (the applied position) at which the quiet re-check before the finish passed; empty until it did (review M5).
+	Quiet string `json:"quiet,omitempty"`
 }
 
 // liveInRecord is an incoming transfer as the steps and the runtime read it.
@@ -336,4 +340,56 @@ func (r liveInRecords) PurgeEnded(ctx context.Context, days int) (int64, error) 
 		return err
 	})
 	return n, err
+}
+
+// SetNotValid records the foreign keys that the cutover left NOT VALID (an empty list clears the record).
+func (r liveInRecords) SetNotValid(ctx context.Context, id int64, names []string) error {
+	if names == nil {
+		names = []string{}
+	}
+	b, err := json.Marshal(names)
+	if err != nil {
+		return err
+	}
+	return r.records.Run(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE kingres_cp.live_transfer SET progress = coalesce(progress, '{}'::jsonb) || jsonb_build_object('notValid', $2::text::jsonb), updated_at = now() WHERE transfer_id = $1`, id, string(b))
+		return err
+	})
+}
+
+// SetQuiet records that the source was quiet above the level.
+func (r liveInRecords) SetQuiet(ctx context.Context, id int64, level string) error {
+	return r.records.Run(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE kingres_cp.live_transfer SET progress = coalesce(progress, '{}'::jsonb) || jsonb_build_object('quiet', $2::text), updated_at = now() WHERE transfer_id = $1`, id, level)
+		return err
+	})
+}
+
+// publicationNames are the publications that the stream of the transfer reads: the one that the source's administrator made and named, else the transfer's own, which
+// carries the tables with a key, and the insert-only one of the tables without a key (each exists only when it has tables).
+func (r liveInRecord) publicationNames() []string {
+	if r.Options.SourcePublication != "" {
+		return []string{r.Options.SourcePublication}
+	}
+	var keyed, keyless bool
+	for _, t := range r.Options.Tables {
+		if t.State == "excluded" {
+			continue
+		}
+		if t.HasKey {
+			keyed = true
+		} else {
+			keyless = true
+		}
+	}
+	var out []string
+	if keyed || !keyless {
+		n, _ := livetransfer.SourcePublicationName(r.ID)
+		out = append(out, n)
+	}
+	if keyless {
+		n, _ := livetransfer.InsertOnlyPublicationName(r.ID)
+		out = append(out, n)
+	}
+	return out
 }

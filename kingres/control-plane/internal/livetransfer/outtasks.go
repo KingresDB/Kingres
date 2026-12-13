@@ -46,6 +46,8 @@ type TaskInput struct {
 	Verification string `json:"verification,omitempty"`
 	// AcknowledgeLedgerRestart is given by the cutover request when ledger tables are enabled (phase 14c).
 	AcknowledgeLedgerRestart bool `json:"acknowledgeLedgerRestart,omitempty"`
+	// Acknowledge names what the cutover of an incoming transfer was told to accept: not_valid_constraints:<name> leaves that foreign key NOT VALID when its rows violate it.
+	Acknowledge []string `json:"acknowledge,omitempty"`
 }
 
 // StepID names one step of a task for the driver.

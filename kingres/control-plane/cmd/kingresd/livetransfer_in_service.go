@@ -188,8 +188,95 @@ func (s *liveInService) Cutover(ctx context.Context, id int64, req livetransfer.
 	if cur.State != livetransfer.StateStreaming && cur.State != livetransfer.StateCutover {
 		return cur, livetransfer.ErrNotStreaming
 	}
-	if err := s.submit(ctx, livetransfer.KindInCutover, id, livetransfer.TaskInput{TransferID: id, Verification: req.Verification, AcknowledgeLedgerRestart: req.AcknowledgeLedgerRestart}, "system"); err != nil {
+	if !req.AcknowledgeLedgerRestart {
+		if rec, err := s.rec.Load(ctx, id); err == nil {
+			for _, t := range rec.Options.Tables {
+				if t.State != "excluded" && t.Proposal != nil && t.Proposal.Ledger != "" {
+					return cur, problem.New(problem.AcknowledgementMissing, "Tables of this transfer become ledger tables at the finish; their history starts there. Set acknowledgeLedgerRestart to accept it.")
+				}
+			}
+		}
+	}
+	in := livetransfer.TaskInput{TransferID: id, Verification: req.Verification, AcknowledgeLedgerRestart: req.AcknowledgeLedgerRestart, Acknowledge: req.Acknowledge}
+	if err := s.submit(ctx, livetransfer.KindInCutover, id, in, "system"); err != nil {
 		return cur, err
+	}
+	return s.rec.Get(ctx, id)
+}
+
+// The detail of a transfer that an administrator paused names the state it goes back to; a pause that the transfer made itself (structure_changed, a secret that is
+// gone) has another detail and is not resumed by resume.
+const pausedByAdminPrefix = "paused_by_admin:"
+
+// Pause implements InService: a copying or streaming transfer goes to paused with the state it came from in the detail. The goroutines of the transfer stop at the next pass
+// of the keeper (the applier at a transaction boundary: the progress row makes the cut exact); the slot stays, and the cap on its WAL still runs (rule R8). A table that
+// was being copied is copied again when the transfer is resumed (a copy cannot continue: its snapshot belongs to its session).
+func (s *liveInService) Pause(ctx context.Context, id int64) (livetransfer.Summary, error) {
+	cur, err := s.rec.Get(ctx, id)
+	if err != nil {
+		return cur, err
+	}
+	if cur.Direction != "in" {
+		return cur, problem.New(problem.UnsupportedOp, "Only an incoming transfer can be paused.")
+	}
+	if cur.State == livetransfer.StatePaused && cur.Detail != nil && strings.HasPrefix(*cur.Detail, pausedByAdminPrefix) {
+		return cur, nil
+	}
+	if cur.State != livetransfer.StateCopying && cur.State != livetransfer.StateStreaming {
+		return cur, problem.New(problem.TransferNotReady, "Only a copying or streaming transfer can be paused; this one is "+cur.State+".")
+	}
+	moved, err := s.rec.Move(ctx, id, cur.State, livetransfer.StatePaused, pausedByAdminPrefix+cur.State)
+	if err != nil {
+		return cur, err
+	}
+	if !moved {
+		return cur, problem.New(problem.TransferNotReady, "The transfer changed state; read it and ask again.")
+	}
+	if s.changed != nil {
+		s.changed()
+	}
+	return s.rec.Get(ctx, id)
+}
+
+// Resume implements InService: a transfer that an administrator paused goes back to the state it was in.
+func (s *liveInService) Resume(ctx context.Context, id int64) (livetransfer.Summary, error) {
+	cur, err := s.rec.Get(ctx, id)
+	if err != nil {
+		return cur, err
+	}
+	if cur.Direction != "in" {
+		return cur, problem.New(problem.UnsupportedOp, "Only an incoming transfer can be resumed.")
+	}
+	if cur.State == livetransfer.StatePaused && cur.Detail != nil && strings.HasPrefix(*cur.Detail, postcopyFailedPrefix) {
+		// the postcopy gave up (the indexes could not be made): once the cause is mended the postcopy is asked for again
+		moved, err := s.rec.Move(ctx, id, livetransfer.StatePaused, livetransfer.StateCopying, "")
+		if err != nil {
+			return cur, err
+		}
+		if !moved {
+			return cur, problem.New(problem.TransferNotReady, "The transfer changed state; read it and ask again.")
+		}
+		if s.changed != nil {
+			s.changed()
+		}
+		return s.rec.Get(ctx, id)
+	}
+	if cur.State != livetransfer.StatePaused || cur.Detail == nil || !strings.HasPrefix(*cur.Detail, pausedByAdminPrefix) {
+		return cur, problem.New(problem.TransferNotReady, "Only a transfer that an administrator paused, or one that gave up its postcopy, can be resumed; this one is "+cur.State+".")
+	}
+	back := strings.TrimPrefix(*cur.Detail, pausedByAdminPrefix)
+	if back != livetransfer.StateCopying && back != livetransfer.StateStreaming {
+		return cur, problem.New(problem.TransferNotReady, "The state to go back to is not known.")
+	}
+	moved, err := s.rec.Move(ctx, id, livetransfer.StatePaused, back, "")
+	if err != nil {
+		return cur, err
+	}
+	if !moved {
+		return cur, problem.New(problem.TransferNotReady, "The transfer changed state; read it and ask again.")
+	}
+	if s.changed != nil {
+		s.changed()
 	}
 	return s.rec.Get(ctx, id)
 }

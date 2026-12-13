@@ -454,7 +454,7 @@ Tag `Atomic visibility`: four operations for phase 8 (`kingres/docs/design/phase
 ### 0.55.0
 
 Revision for phase 25 (change data capture: a permanent read-only mirror of another database, and the cutover; not released). Built on top of 0.54.0 (the incoming direction of the live transfer); the number is a placeholder and is taken at the integration. Summary for the panel:
-33 operations added (395 operations, 310 paths), on top of the 362 of 0.54.0: the tag `Cdc` with `listCdcSources`, `createCdcSource`, `getCdcSource`, `updateCdcSource`, `deleteCdcSource`, `testCdcSource`, `listCdcMirrors`, `createCdcMirror`, `getCdcMirror`, `updateCdcMirror`, `deleteCdcMirror`, `updateCdcMirrorSettings`, `preflightCdcMirror`, `startCdcMirror`, `pauseCdcMirror`, `resumeCdcMirror`, `stopCdcMirror`, `resnapshotCdcMirror`, `listCdcMirrorTables`, `retryCdcTable`, `excludeCdcTable`, `applyCdcTruncate`, `listCdcMirrorEvents`, `repairCdcMirrorGuard`, `resumeCdcMirrorAfterRestore`, `releaseCdcMirrorTables`, `listCdcServers`, `confirmCdcDriver`, `planCdcCutover`, `cutoverCdcMirror`, `getCdcCutover`, `finishCdcMirror` and `cancelCdcCutover`. **No change that is not additive.**
+33 operations added (397 operations, 312 paths), on top of the 364 of 0.54.0: the tag `Cdc` with `listCdcSources`, `createCdcSource`, `getCdcSource`, `updateCdcSource`, `deleteCdcSource`, `testCdcSource`, `listCdcMirrors`, `createCdcMirror`, `getCdcMirror`, `updateCdcMirror`, `deleteCdcMirror`, `updateCdcMirrorSettings`, `preflightCdcMirror`, `startCdcMirror`, `pauseCdcMirror`, `resumeCdcMirror`, `stopCdcMirror`, `resnapshotCdcMirror`, `listCdcMirrorTables`, `retryCdcTable`, `excludeCdcTable`, `applyCdcTruncate`, `listCdcMirrorEvents`, `repairCdcMirrorGuard`, `resumeCdcMirrorAfterRestore`, `releaseCdcMirrorTables`, `listCdcServers`, `confirmCdcDriver`, `planCdcCutover`, `cutoverCdcMirror`, `getCdcCutover`, `finishCdcMirror` and `cancelCdcCutover`. **No change that is not additive.**
 
 #### Breaking
 
@@ -478,7 +478,7 @@ The description of every operation of the tag names its codes; design section 16
 ### 0.54.0
 
 Revision for the incoming direction of the live transfer (phase 24; the number is taken at the merge).
-4 operations added (362 operations, 284 paths), on top of the 358 of 0.53.0. **No change that is not additive.**
+6 operations added (364 operations, 286 paths), on top of the 358 of 0.53.0. **No change that is not additive.**
 
 #### Breaking
 
@@ -486,9 +486,9 @@ None.
 
 #### Additive
 
-- `previewIncomingTransfer` (`POST /live-transfers/incoming/preview`), `startIncomingTransfer` (`POST /live-transfers/incoming`), `getIncomingTransferReport` (`GET /live-transfers/{transferId}/report`) and `cutoverIncomingTransfer` (`POST /live-transfers/{transferId}/cutover`); the shared `listLiveTransfers`, `getLiveTransfer` and `abandonLiveTransfer` serve both directions.
+- `previewIncomingTransfer` (`POST /live-transfers/incoming/preview`), `startIncomingTransfer` (`POST /live-transfers/incoming`), `getIncomingTransferReport` (`GET /live-transfers/{transferId}/report`), `cutoverIncomingTransfer` (`POST /live-transfers/{transferId}/cutover`), `pauseLiveTransfer` (`POST /live-transfers/{transferId}/pause`) and `resumeLiveTransfer` (`POST /live-transfers/{transferId}/resume`); the shared `listLiveTransfers`, `getLiveTransfer` and `abandonLiveTransfer` serve both directions. A table choice has `ledger` (`append_only` or `updatable`: the table becomes a ledger table at the finish) and the cutover body has `acknowledge` (`not_valid_constraints:<name>`).
 - Schemas `LiveTransferIncomingStart`, `LiveTransferIncomingChoice`, `LiveTransferIncomingDistribution`, `LiveTransferIncomingPreview`, `LiveTransferIncomingReport`, `LiveTransferIncomingReportItem`, `LiveTransferIncomingTable` and `LiveTransferIncomingCutover`.
-- Problem codes `transfer_not_ready` (409), `cutover_not_level` (409) and `acknowledgement_missing` (422). `AuditAction` gains `previewIncomingTransfer`, `startIncomingTransfer` and `cutoverIncomingTransfer`.
+- Problem codes `transfer_not_ready` (409), `cutover_not_level` (409) and `acknowledgement_missing` (422). `AuditAction` gains `previewIncomingTransfer`, `startIncomingTransfer` and `cutoverIncomingTransfer`, `pauseLiveTransfer` and `resumeLiveTransfer`.
 
 #### Documentation
 

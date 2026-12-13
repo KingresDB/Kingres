@@ -39,7 +39,7 @@ func (p Path) String() string {
 
 // TargetFacts is what the applier knows of the target table, read once from the catalog of the target (by the preflight and again at the start of the stream).
 type TargetFacts struct {
-	// ReferencedByForeignKey: another table has a foreign key to this table (any action: a delete of the parent cascades, nulls, or is refused).
+	// ReferencedByForeignKey: a foreign key points at this table or starts from it (the keys exist on the target only after a cutover that failed and let the stream start again: a child written by net effect after its parent was deleted would break the key; review H4) (any action: a delete of the parent cascades, nulls, or is refused).
 	ReferencedByForeignKey bool
 	// HasUserTriggers: a trigger that is neither an internal one (a foreign key's) nor the mirror guard (IsGuardTrigger) is on the table.
 	HasUserTriggers bool
@@ -120,7 +120,36 @@ var (
 	ErrNoKey = fmt.Errorf("%w: the table has no key", ErrPlan)
 )
 
-var typeRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_ .,()\[\]]{0,127}$`)
+var typeRe = regexp.MustCompile(`^[A-Za-z_"][A-Za-z0-9_ .,()\[\]"]{0,127}$`)
+
+// typeOK says that a type name, as the catalog prints it, can be written into a cast: words, dots, brackets and the arguments of the type, and a part in double quotes (a user type with a
+// capital letter, public."MyEnum", or the type "char"); a quoted part holds letters, digits, underscore, space, dollar and dot only, so no quote can end early and nothing else is hidden in it.
+func typeOK(t string) bool {
+	if !typeRe.MatchString(t) || strings.Contains(t, "--") {
+		return false
+	}
+	in := false
+	depth := 0
+	for i := 0; i < len(t); i++ {
+		c := t[i]
+		switch {
+		case c == '"':
+			if i > 0 && t[i-1] == '"' {
+				return false // an empty or doubled quote
+			}
+			in = !in
+		case !in && c == '(':
+			depth++
+		case !in && c == ')':
+			if depth--; depth < 0 {
+				return false
+			}
+		case in && !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == ' ' || c == '$' || c == '.'):
+			return false
+		}
+	}
+	return !in && depth == 0
+}
 
 // Planner holds the tables of one stream and the limit of a statement.
 type Planner struct {
@@ -156,57 +185,58 @@ func (p *Planner) Plan(txns []*cce.Txn) ([]Stmt, error) {
 	}
 	var netOrder []int
 	for _, tx := range txns {
-		for _, ev := range tx.Events {
+		if err := tx.EachEvent(func(evp *cce.Event) error {
+			ev := *evp // a spooled event is valid during the call only; the plan keeps what it needs
 			t := p.Tables[ev.StructureID]
 			if t == nil {
-				return nil, fmt.Errorf("%w: an event for structure %d that was not announced", ErrPlan, ev.StructureID)
+				return fmt.Errorf("%w: an event for structure %d that was not announced", ErrPlan, ev.StructureID)
 			}
 			if len(t.SkipThrough) > 0 && bytes.Compare(tx.Position.Order, t.SkipThrough) <= 0 {
-				continue
+				return nil
 			}
 			if ev.Op == cce.OpTruncate {
 				if err := flushRow(); err != nil {
-					return nil, err
+					return err
 				}
 				q, err := sqlx.QualifiedIdent(t.Schema, t.Name)
 				if err != nil {
-					return nil, err
+					return err
 				}
 				// a truncate ends the net effect of the table so far: what came before it is gone
 				if st := states[ev.StructureID]; st != nil {
 					st.net = nil
 				}
 				out = append(out, Stmt{SQL: "TRUNCATE " + q.String(), Kind: 't', Table: t.Schema + "." + t.Name, Rows: -1})
-				continue
+				return nil
 			}
 			if len(t.Structure.Key()) == 0 {
 				// a table without a key is insert-only (acknowledged at the start): an insert is written as it comes, a change that needs a key stops the applier
 				if ev.Op != cce.OpInsert && ev.Op != cce.OpRead {
-					return nil, fmt.Errorf("%w: %s", ErrNoKey, t.Structure.Table)
+					return fmt.Errorf("%w: %s", ErrNoKey, t.Structure.Table)
 				}
 				if err := flushRow(); err != nil {
-					return nil, err
+					return err
 				}
 				in, err := insertStmt(t, []cce.Row{ev.After})
 				if err != nil {
-					return nil, err
+					return err
 				}
 				out = append(out, in)
-				continue
+				return nil
 			}
 			if t.Path == PathRowwise {
 				if rowwise != nil && rowwise.table != t {
 					if err := flushRow(); err != nil {
-						return nil, err
+						return err
 					}
 				}
 				if rowwise == nil {
 					rowwise = &rowRun{table: t}
 				}
 				if err := rowwise.add(ev, &out, p.rows()); err != nil {
-					return nil, err
+					return err
 				}
-				continue
+				return nil
 			}
 			st := states[ev.StructureID]
 			if st == nil {
@@ -220,8 +250,11 @@ func (p *Planner) Plan(txns []*cce.Txn) ([]Stmt, error) {
 				}
 			}
 			if err := st.net.add(ev); err != nil {
-				return nil, err
+				return err
 			}
+			return nil
+		}); err != nil {
+			return nil, err
 		}
 	}
 	if err := flushRow(); err != nil {
@@ -669,7 +702,7 @@ func carried(t *Table) []int {
 }
 
 func colType(t *Table, i int) (string, error) {
-	if i >= len(t.Types) || !typeRe.MatchString(t.Types[i]) || strings.Contains(t.Types[i], "--") {
+	if i >= len(t.Types) || !typeOK(t.Types[i]) {
 		return "", fmt.Errorf("%w: column %d has a type that cannot be written", ErrPlan, i+1)
 	}
 	return t.Types[i], nil

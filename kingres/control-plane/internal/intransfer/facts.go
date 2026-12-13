@@ -79,7 +79,7 @@ FROM pg_attribute a WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdroppe
 	}
 	f.AppendOnly = am == "columnar"
 	if err := q.QueryRow(ctx, `SELECT
- EXISTS (SELECT 1 FROM pg_constraint WHERE confrelid = $1 AND contype = 'f'),
+ EXISTS (SELECT 1 FROM pg_constraint WHERE (confrelid = $1 OR conrelid = $1) AND contype = 'f'),
  EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = $1 AND NOT tgisinternal AND tgname <> $2),
  EXISTS (SELECT 1 FROM pg_rewrite WHERE ev_class = $1 AND rulename <> '_RETURN')`, oid, applier.GuardTriggerName).Scan(&f.ReferencedByForeignKey, &f.HasUserTriggers, &f.HasRules); err != nil {
 		return nil, applier.Choice{}, err

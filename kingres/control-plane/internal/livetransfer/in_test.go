@@ -35,7 +35,7 @@ func TestIncomingNamesAndCommands(t *testing.T) {
 		t.Error(c)
 	}
 	p, err := CreateSourcePublication(7, []Table{{Schema: "public", Name: "t"}}, true)
-	if err != nil || p.SQL != `CREATE PUBLICATION "kingres_xfer_7" FOR TABLE "public"."t" WITH (publish = 'insert, update, delete', publish_via_partition_root = true)` {
+	if err != nil || p.SQL != `CREATE PUBLICATION "kingres_xfer_7" FOR TABLE "public"."t" WITH (publish = 'insert, update, delete, truncate', publish_via_partition_root = true)` {
 		t.Errorf("%+v %v", p, err)
 	}
 	if _, err := CreateSourcePublication(7, nil, false); err == nil {
@@ -234,7 +234,7 @@ func TestPreflightInNeedsRightsToMakeThePublication(t *testing.T) {
 		t.Fatalf("%+v", rep)
 	}
 	// the administrator of the source made a publication: the rights are not needed
-	in.Publication = &SourcePublication{Name: "p", Insert: true, Update: true, Delete: true}
+	in.Publication = &SourcePublication{Name: "p", Insert: true, Update: true, Delete: true, Truncate: true}
 	if rep := PreflightIn(in, nil); !rep.CanStart {
 		t.Fatalf("%+v", rep)
 	}
@@ -245,5 +245,57 @@ func TestPreflightInNeedsRightsToMakeThePublication(t *testing.T) {
 	in.Tables[0].NotOwned = false
 	if rep := PreflightIn(in, nil); !rep.CanStart {
 		t.Fatalf("%+v", rep)
+	}
+}
+
+func TestPreflightInLedgerTablesNeedTheirAcknowledgement(t *testing.T) {
+	in := goodIn()
+	in.Ledger = map[string]string{"public.a": LedgerAppendOnly}
+	r := PreflightIn(in, nil)
+	if r.CanStart {
+		t.Fatal("a ledger table started without its acknowledgement")
+	}
+	var found bool
+	for _, it := range r.Items {
+		if it.ID == ItemLedgerRestart && it.Severity == Acknowledge && !it.Given && it.Subject == "public.a" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("%+v", r.Items)
+	}
+	if r2 := PreflightIn(in, []string{ItemLedgerRestart}); !r2.CanStart {
+		t.Fatalf("%+v", r2.Items)
+	}
+	// the digest depends on the marked tables, so a report read before the choice is stale
+	if PreflightIn(goodIn(), nil).Digest == r.Digest {
+		t.Error("the digest ignores the ledger tables")
+	}
+}
+
+func TestPreflightInRefusesTheSchemasOfTheCluster(t *testing.T) {
+	for _, s := range []string{"kingres", "kingres_transfer", "kingres_x"} {
+		in := goodIn()
+		in.Tables = []SourceTable{{Schema: s, Name: "a", HasKey: true, Persistence: 'p'}}
+		in.Selected = []string{s + ".a"}
+		if r := PreflightIn(in, nil); r.CanStart {
+			t.Errorf("a table in the schema %s was accepted", s)
+		}
+	}
+}
+
+func TestPreflightInAPublicationWithoutTruncateNeedsItsAcknowledgement(t *testing.T) {
+	in := goodIn()
+	in.Publication = &SourcePublication{Name: "p", Insert: true, Update: true, Delete: true}
+	r := PreflightIn(in, nil)
+	if r.CanStart || ids(r, Acknowledge)[ItemTruncateNotPub] != 1 {
+		t.Fatalf("a publication without truncate is an open acknowledgement: %+v", r.Items)
+	}
+	if r = PreflightIn(in, []string{ItemTruncateNotPub}); !r.CanStart {
+		t.Errorf("the acknowledgement is not taken: %+v", r.Items)
+	}
+	in.Publication.Truncate = true
+	if r = PreflightIn(in, nil); !r.CanStart || ids(r, Acknowledge)[ItemTruncateNotPub] != 0 {
+		t.Errorf("a publication with truncate is not asked about: %+v", r.Items)
 	}
 }

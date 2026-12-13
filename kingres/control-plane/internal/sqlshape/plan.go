@@ -53,6 +53,7 @@ type Statement struct {
 	OwnedBy      string // ALTER SEQUENCE ... OWNED BY
 	WithNoData   bool   // CREATE MATERIALIZED VIEW
 	Comment      string // COMMENT ON: the object kind, for example "TABLE"
+	Constraint   string // ALTER TABLE ... ADD CONSTRAINT: PRIMARY KEY, UNIQUE, CHECK, FOREIGN KEY or EXCLUDE
 }
 
 // Fingerprint is the length and a hash prefix of the statement, as the workbench records statements.

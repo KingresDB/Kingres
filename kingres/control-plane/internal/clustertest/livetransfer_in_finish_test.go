@@ -45,7 +45,7 @@ func newIncomingFixture(t *testing.T) *incomingFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := startExternalPG(t, c.Root, ca, filepath.Join(filepath.Dir(caFile), "server.crt"), filepath.Join(filepath.Dir(caFile), "server.key"))
+	src := startSourcePG(t, c.Root, ca, filepath.Join(filepath.Dir(caFile), "server.crt"), filepath.Join(filepath.Dir(caFile), "server.key"))
 	admin := src.admin("postgres")
 	for _, s := range []string{"CREATE DATABASE srcdb", "CREATE ROLE puller LOGIN REPLICATION PASSWORD 'puller-pass-1'"} {
 		if _, err := admin.Exec(ctx, s); err != nil {
@@ -105,7 +105,7 @@ func (f *incomingFixture) wait(id int64, d time.Duration, want string) map[strin
 		}
 		time.Sleep(3 * time.Second)
 	}
-	f.t.Fatalf("the transfer is %v (%v), wanted %s\n%s\nsource log:\n%s", last["state"], last["stateDetail"], want, f.leader.LogTail(120), f.src.log())
+	f.t.Fatalf("the transfer is %v (%v), wanted %s\n%s\nsource log:\n%s", last["state"], last["stateDetail"], want, f.leader.LogTail(9000), f.src.log())
 	return nil
 }
 

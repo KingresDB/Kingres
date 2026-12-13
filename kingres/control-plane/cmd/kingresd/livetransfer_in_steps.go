@@ -59,6 +59,7 @@ func (r liveInRecord) request() livetransfer.InStartRequest {
 		c := livetransfer.InTableChoice{Schema: t.Schema, Name: t.Name, Kind: t.Kind}
 		if t.Proposal != nil {
 			c.Distribution = t.Proposal.Distribution
+			c.Ledger = t.Proposal.Ledger // the ledger mode is part of the digest of the report
 		}
 		req.Tables = append(req.Tables, c)
 	}
@@ -175,7 +176,7 @@ func (s liveInSteps) Structure(ctx context.Context, id int64) error {
 		return err
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
-	_, err = s.o.IncomingRunStatements(ctx, conn, "structure", strings.Join(r.Progress.Structure.Pre, ";\n")+";\n", nil, false)
+	_, err = s.o.IncomingRunStatements(ctx, conn, priv, "structure", strings.Join(r.Progress.Structure.Pre, ";\n")+";\n", nil, false)
 	return err
 }
 
@@ -257,20 +258,56 @@ func (s liveInSteps) Source(ctx context.Context, id int64) error {
 		if err := j.Plan(ctx, o); err != nil {
 			return err
 		}
-		ok, err := s.pubExists(ctx, conn, pub)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			var tabs []livetransfer.Table
-			for _, t := range r.Tables {
-				tabs = append(tabs, livetransfer.Table{Schema: t.Schema, Name: t.Name})
+		keyless := map[string]bool{}
+		for _, t := range r.Options.Tables {
+			if t.State != "excluded" && !t.HasKey {
+				keyless[t.Schema+"."+t.Name] = true
 			}
-			st, err := livetransfer.CreateSourcePublication(id, tabs, false)
+		}
+		var keyed, nokey []livetransfer.Table
+		for _, t := range r.Tables {
+			if keyless[t.Schema+"."+t.Name] {
+				nokey = append(nokey, livetransfer.Table{Schema: t.Schema, Name: t.Name})
+			} else {
+				keyed = append(keyed, livetransfer.Table{Schema: t.Schema, Name: t.Name})
+			}
+		}
+		// A table without a key is never in the publication that publishes updates: the source's own UPDATE and DELETE on it would fail (review H1).
+		if len(keyed) > 0 {
+			ok, err := s.pubExists(ctx, conn, pub)
 			if err != nil {
 				return err
 			}
-			if _, err := conn.Exec(ctx, st.SQL).ReadAll(); err != nil {
+			if !ok {
+				st, err := livetransfer.CreateSourcePublication(id, keyed, false)
+				if err != nil {
+					return err
+				}
+				if _, err := conn.Exec(ctx, st.SQL).ReadAll(); err != nil {
+					return err
+				}
+			}
+		}
+		if len(nokey) > 0 {
+			ipub, _ := livetransfer.InsertOnlyPublicationName(id)
+			io := livetransfer.Object{Side: livetransfer.SideSource, Kind: livetransfer.KindPublication, Name: ipub, Group: -1, State: livetransfer.ObjPlanned}
+			if err := j.Plan(ctx, io); err != nil {
+				return err
+			}
+			ok, err := s.pubExists(ctx, conn, ipub)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				st, err := livetransfer.CreateInsertOnlyPublication(id, nokey, false)
+				if err != nil {
+					return err
+				}
+				if _, err := conn.Exec(ctx, st.SQL).ReadAll(); err != nil {
+					return err
+				}
+			}
+			if err := j.Mark(ctx, io, livetransfer.ObjCreated); err != nil {
 				return err
 			}
 		}
@@ -321,8 +358,29 @@ func (s liveInSteps) SourceExists(ctx context.Context, id int64) (bool, error) {
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 	slot, _ := livetransfer.SourceMainSlot(id)
-	ok, _, err := s.slotExists(ctx, conn, slot)
-	return ok, err
+	ok, confirmed, err := s.slotExists(ctx, conn, slot)
+	if err != nil || !ok {
+		return ok, err
+	}
+	// the step made the slot and was interrupted before it recorded the consistent point: nothing has read the slot yet (the stream starts after the copy), so its confirmed
+	// position is the point at which it was made (review, the low item on Recover)
+	if c0, ok2 := recoveredC0(r.Progress.C0, confirmed); ok2 {
+		if err := s.rec.SetC0(ctx, id, c0); err != nil {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// recoveredC0 is the consistent point to record for a slot that the source already has: the confirmed position of the slot, when none was recorded and it is a position.
+func recoveredC0(recorded, confirmed string) (string, bool) {
+	if recorded != "" || confirmed == "" {
+		return "", false
+	}
+	if _, err := pgoutput.ParseLSN(confirmed); err != nil {
+		return "", false
+	}
+	return confirmed, true
 }
 
 // Progress implements InSteps: the schema and the table of the progress row in the private database, and the row at C0.
@@ -370,8 +428,27 @@ func (s liveInSteps) Indexes(ctx context.Context, id int64) error {
 		return err
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
-	_, err = s.o.IncomingRunStatements(ctx, conn, "indexes", strings.Join(r.Progress.Structure.Indexes, ";\n")+";\n", nil, true)
+	_, err = s.o.IncomingRunStatements(ctx, conn, priv, "indexes", strings.Join(r.Progress.Structure.Indexes, ";\n")+";\n", nil, true)
+	if err != nil && ctx.Err() == nil {
+		// the code of the failure stays on the transfer, so that a postcopy that gives up can say why (never the text)
+		_ = s.rec.SetDetail(context.WithoutCancel(ctx), id, indexesFailedPrefix+errorCodeOf(err))
+	}
 	return err
+}
+
+// The details of a postcopy that fails: the step of the indexes records indexes_failed:<code>; the transfer that gave up is paused with postcopy_failed:<code>.
+const (
+	indexesFailedPrefix  = "indexes_failed:"
+	postcopyFailedPrefix = "postcopy_failed:"
+)
+
+// errorCodeOf is the SQLSTATE of an error of the cluster, or "other".
+func errorCodeOf(err error) string {
+	var pe interface{ SQLState() string }
+	if errors.As(err, &pe) && pe.SQLState() != "" {
+		return pe.SQLState()
+	}
+	return "other"
 }
 
 // Streaming implements InSteps.
@@ -383,7 +460,13 @@ func (s liveInSteps) Streaming(ctx context.Context, id int64) error {
 // the publication that the transfer made, the rule, and the private database.
 func (s liveInSteps) Teardown(ctx context.Context, id int64) error {
 	// A transfer whose database was renamed is finished, not undone: the abandon finishes the removal of what the source holds.
-	if cur, err := s.rec.Get(ctx, id); err == nil && cur.Detail != nil && *cur.Detail == "renamed" {
+	if cur, err := s.rec.Get(ctx, id); err == nil && cur.Detail != nil && (*cur.Detail == "renamed" || *cur.Detail == detailRenaming) {
+		if *cur.Detail == detailRenaming {
+			// the rename was begun on some servers: it is finished on all of them, the transfer is not undone
+			if err := s.FinRename(ctx, id); err != nil {
+				return err
+			}
+		}
 		if r, _, err := s.load(ctx, id); err == nil {
 			if err := s.teardownSource(ctx, r, id); err != nil {
 				return err
@@ -449,7 +532,9 @@ func (s liveInSteps) teardownSource(ctx context.Context, r liveInRecord, id int6
 	}
 	so, haveSlot := has(livetransfer.KindSlot, slot)
 	po, havePub := has(livetransfer.KindPublication, pub)
-	if haveSlot || havePub {
+	ipub, _ := livetransfer.InsertOnlyPublicationName(id)
+	io, haveIns := has(livetransfer.KindPublication, ipub)
+	if haveSlot || havePub || haveIns {
 		conn, err := s.src.openReplication(ctx, r.ConnectionID, r.Options.SourceDatabase)
 		if err != nil {
 			return err
@@ -480,6 +565,14 @@ func (s liveInSteps) teardownSource(ctx context.Context, r liveInRecord, id int6
 				return err
 			}
 			if err := j.Mark(ctx, po, livetransfer.ObjDropped); err != nil {
+				return err
+			}
+		}
+		if haveIns {
+			if _, err := conn.Exec(ctx, livetransfer.DropPublicationNamed(ipub).SQL).ReadAll(); err != nil {
+				return err
+			}
+			if err := j.Mark(ctx, io, livetransfer.ObjDropped); err != nil {
 				return err
 			}
 		}

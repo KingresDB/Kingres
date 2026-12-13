@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -127,6 +128,16 @@ func (s liveInSource) read(ctx context.Context, req livetransfer.InStartRequest,
 		}
 	}
 	bp := intransfer.BuildParams{CopyWorkers: set.CopyWorkers, AllowedExt: allowed}
+	for _, r := range reports {
+		if r.State != "excluded" && r.Proposal != nil && r.Proposal.Ledger != "" {
+			if bp.Ledger == nil {
+				bp.Ledger = map[string]string{}
+				// the ledger tables are made at the finish, but the extension is installed with the private database
+				out.Extensions = append(out.Extensions, ops.ImportExtension{Name: "kingres_ledger", Schema: "kingres"})
+			}
+			bp.Ledger[r.Schema+"."+r.Name] = r.Proposal.Ledger
+		}
+	}
 	if withDump {
 		pre, post, derr := s.dump(ctx, req, c, facts.Major)
 		if derr != nil {
@@ -142,6 +153,24 @@ func (s liveInSource) read(ctx context.Context, req livetransfer.InStartRequest,
 				return out, err
 			}
 			bp.RefusedSchema = append(bp.RefusedSchema, out.Structure.Refused...)
+			// the allow-list of the import for the functions that expressions call (the whole check, against pg_proc, is made when the structure is made)
+			var all strings.Builder
+			for _, part := range [][]string{out.Structure.Pre, out.Structure.Indexes, out.Structure.ForeignKeys} {
+				for _, s := range part {
+					if strings.TrimSpace(s) != "" {
+						all.WriteString(s + ";\n")
+					}
+				}
+			}
+			fns, ferr := ops.FunctionsOf(all.String())
+			if ferr != nil {
+				return out, ferr
+			}
+			for _, f := range fns {
+				if ops.DeniedExpressionFunction(f) {
+					bp.RefusedSchema = append(bp.RefusedSchema, "function_not_allowed:"+f)
+				}
+			}
 		}
 	}
 	out.Input = intransfer.BuildInInput(in, selected, bp)

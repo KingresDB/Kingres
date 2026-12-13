@@ -205,3 +205,26 @@ func TestReferenceTableInsertIsATypedValuesList(t *testing.T) {
 		t.Fatalf("args %d rows %d", len(ss[0].Args), ss[0].Rows)
 	}
 }
+
+func TestTypeOKAcceptsQuotedUserTypesAndRefusesWhatCouldEscape(t *testing.T) {
+	for _, ok := range []string{"bigint", "numeric(10,2)", "character varying(20)", "timestamp(3) with time zone", "integer[]", "public.mood", `public."MyEnum"`, `"char"`, `"MyType"[]`, `public."My Type"`} {
+		if !typeOK(ok) {
+			t.Errorf("%q is a type that can be written", ok)
+		}
+	}
+	for _, bad := range []string{"", "text; drop table x", "text -- c", `"unclosed`, `"a""b"`, `""`, `"a;b"`, `"a(b)"`, "text)", "int'"} {
+		if typeOK(bad) {
+			t.Errorf("%q must not be written into a cast", bad)
+		}
+	}
+}
+
+func TestPlanWritesAColumnOfAQuotedUserType(t *testing.T) {
+	tb := tbl(PathNet)
+	tb.Types = []string{"bigint", `public."MyEnum"`, `"char"`}
+	p := &Planner{Tables: map[int]*Table{1: tb}}
+	ss, err := p.Plan([]*cce.Txn{txn(cce.Event{Op: cce.OpInsert, After: row("1", "a", "b")})})
+	if err != nil || kinds(ss) != "c" || !strings.Contains(ss[0].SQL, `public."MyEnum"`) {
+		t.Fatalf("a quoted user type is a type like another: %v %+v", err, ss)
+	}
+}

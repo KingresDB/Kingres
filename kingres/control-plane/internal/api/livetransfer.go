@@ -229,6 +229,7 @@ type LiveTransferIncomingChoice struct {
 	Kind         string                            `json:"kind,omitempty"`
 	Distribution *LiveTransferIncomingDistribution `json:"distribution,omitempty"`
 	Excluded     bool                              `json:"excluded,omitempty"`
+	Ledger       string                            `json:"ledger,omitempty"`
 }
 
 // LiveTransferIncomingStart is the body of previewIncomingTransfer and startIncomingTransfer.
@@ -298,7 +299,8 @@ type LiveTransferIncomingReport struct {
 
 // LiveTransferIncomingCutover is the body of cutoverIncomingTransfer.
 type LiveTransferIncomingCutover struct {
-	Confirm                  string `json:"confirm"`
-	Verification             string `json:"verification,omitempty"`
-	AcknowledgeLedgerRestart bool   `json:"acknowledgeLedgerRestart,omitempty"`
+	Confirm                  string   `json:"confirm"`
+	Verification             string   `json:"verification,omitempty"`
+	AcknowledgeLedgerRestart bool     `json:"acknowledgeLedgerRestart,omitempty"`
+	Acknowledge              []string `json:"acknowledge,omitempty"`
 }

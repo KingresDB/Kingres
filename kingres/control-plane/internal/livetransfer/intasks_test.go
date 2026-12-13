@@ -34,9 +34,11 @@ func (f *fakeInSteps) Indexes(context.Context, int64) error              { retur
 func (f *fakeInSteps) Streaming(context.Context, int64) error            { return f.rec("streaming") }
 func (f *fakeInSteps) Teardown(context.Context, int64) error             { return f.rec("teardown") }
 func (f *fakeInSteps) CutLevel(context.Context, int64, TaskInput) error  { return f.rec("cutlevel") }
-func (f *fakeInSteps) CutKeys(context.Context, int64) error              { return f.rec("cutkeys") }
+func (f *fakeInSteps) CutKeys(context.Context, int64, TaskInput) error   { return f.rec("cutkeys") }
 func (f *fakeInSteps) CutVerify(context.Context, int64, TaskInput) error { return f.rec("cutverify") }
 func (f *fakeInSteps) FinSequences(context.Context, int64) error         { return f.rec("finseq") }
+func (f *fakeInSteps) FinQuiet(context.Context, int64) error             { return f.rec("finquiet") }
+func (f *fakeInSteps) FinLedger(context.Context, int64) error            { return f.rec("finledger") }
 func (f *fakeInSteps) FinViews(context.Context, int64) error             { return f.rec("finviews") }
 func (f *fakeInSteps) FinRename(context.Context, int64) error            { return f.rec("finrename") }
 func (f *fakeInSteps) FinSource(context.Context, int64) error            { return f.rec("finsource") }
@@ -92,7 +94,7 @@ func TestInDriverRunsThePrepareInOrderAndTellsAFailure(t *testing.T) {
 			}
 		}
 	}
-	if !reflect.DeepEqual(f2.log, []string{"cutlevel", "cutkeys", "cutverify", "finseq", "finviews", "finrename", "finsource"}) {
+	if !reflect.DeepEqual(f2.log, []string{"cutlevel", "cutkeys", "cutverify", "finquiet", "finseq", "finledger", "finviews", "finrename", "finsource"}) {
 		t.Errorf("%v", f2.log)
 	}
 	if ok, _ := d.Recover(context.Background(), StepInSource, TaskInput{TransferID: 7}); !ok {

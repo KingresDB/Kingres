@@ -39,14 +39,16 @@ type Source struct {
 	// SignalPrefix is the prefix of the logical messages that become cce.Signal items (phase 25: "kingres-cdc"); empty: no message is delivered.
 	SignalPrefix string
 
-	queue    []cce.Item
-	seq      uint64
-	inTx     bool
-	cur      *cce.Txn
-	rels     map[uint32]*pgoutput.Relation
-	digests  map[uint32][32]byte
-	structs  map[uint32]*cce.Structure
-	ends     map[uint64]pgoutput.LSN
+	queue   []cce.Item
+	seq     uint64
+	inTx    bool
+	cur     *cce.Txn
+	rels    map[uint32]*pgoutput.Relation
+	digests map[uint32][32]byte
+	structs map[uint32]*cce.Structure
+	ends    map[uint64]pgoutput.LSN
+	// acked is the highest end LSN that the slot was told; an idle stream is not given another heartbeat for a position that is acknowledged already.
+	acked    pgoutput.LSN
 	lastBeat time.Time
 	lastEnd  pgoutput.LSN
 }
@@ -79,6 +81,7 @@ func (s *Source) Ack(ctx context.Context, upToSeq uint64) error {
 	if best == 0 {
 		return nil
 	}
+	s.acked = max(s.acked, lsn)
 	return s.m.Ack(ctx, lsn)
 }
 
@@ -98,7 +101,7 @@ func (s *Source) Next(ctx context.Context) (cce.Item, error) {
 			s.lastEnd = end
 		}
 		if msg == nil {
-			if !s.inTx && s.lastEnd > 0 && time.Since(s.lastBeat) >= s.HeartbeatEvery && s.lastEnd > s.lastCommitEnd() {
+			if !s.inTx && s.lastEnd > 0 && time.Since(s.lastBeat) >= s.HeartbeatEvery && s.lastEnd > max(s.lastCommitEnd(), s.acked) {
 				s.lastBeat = time.Now()
 				s.seq++
 				s.ends[s.seq] = s.lastEnd

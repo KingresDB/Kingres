@@ -12,6 +12,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 )
 
 type fakeIn struct {
@@ -19,6 +20,7 @@ type fakeIn struct {
 	gotStart livetransfer.InStartRequest
 	gotCut   livetransfer.InCutoverRequest
 	by       livetransfer.Actor
+	calls    []string
 }
 
 func (f *fakeIn) Preview(_ context.Context, r livetransfer.InStartRequest) (livetransfer.InPreview, error) {
@@ -157,5 +159,67 @@ func TestIncomingReportAndCutover(t *testing.T) {
 	}
 	if w = e.do(req{method: "POST", path: path, bearer: ro, tls: true, body: map[string]any{"confirm": livetransfer.ConfirmWritersStopped}}); w.Code != 403 {
 		t.Errorf("ops cutover: %d", w.Code)
+	}
+}
+
+func (f *fakeIn) Pause(_ context.Context, id int64) (livetransfer.Summary, error) {
+	f.calls = append(f.calls, "pause")
+	if f.err != nil {
+		return livetransfer.Summary{}, f.err
+	}
+	s := sample()
+	s.Direction, s.Mode, s.State = "in", "", livetransfer.StatePaused
+	return s, nil
+}
+func (f *fakeIn) Resume(_ context.Context, id int64) (livetransfer.Summary, error) {
+	f.calls = append(f.calls, "resume")
+	if f.err != nil {
+		return livetransfer.Summary{}, f.err
+	}
+	s := sample()
+	s.Direction, s.Mode, s.State = "in", "", livetransfer.StateStreaming
+	return s, nil
+}
+
+func TestIncomingPauseResumeAndTheNotValidAcknowledgement(t *testing.T) {
+	f := &fakeIn{}
+	e := newEnv(t, func(d *Deps) { d.LiveIn = f })
+	e.initialize()
+	setTransfer(e, true)
+	admin := e.token(auth.RoleAdmin)
+	w := e.do(req{method: "POST", path: "/api/v1/live-transfers/9/pause", bearer: admin, tls: true})
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"state":"paused"`) {
+		t.Errorf("pause: %d %s", w.Code, w.Body.String())
+	}
+	w = e.do(req{method: "POST", path: "/api/v1/live-transfers/9/resume", bearer: admin, tls: true})
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"state":"streaming"`) {
+		t.Errorf("resume: %d %s", w.Code, w.Body.String())
+	}
+	f.err = problem.New(problem.TransferNotReady, "not paused")
+	if w = e.do(req{method: "POST", path: "/api/v1/live-transfers/9/resume", bearer: admin, tls: true}); w.Code != 409 || !strings.Contains(w.Body.String(), "transfer_not_ready") {
+		t.Errorf("resume refused: %d %s", w.Code, w.Body.String())
+	}
+	f.err = nil
+	if w = e.do(req{method: "POST", path: "/api/v1/live-transfers/9/pause", bearer: e.token(auth.RoleOps), tls: true}); w.Code != 403 {
+		t.Errorf("ops pause: %d", w.Code)
+	}
+	// the acknowledgement of a foreign key that stays NOT VALID has the form not_valid_constraints:<name>
+	path := "/api/v1/live-transfers/9/cutover"
+	w = e.do(req{method: "POST", path: path, bearer: admin, tls: true, body: map[string]any{"confirm": livetransfer.ConfirmWritersStopped, "acknowledge": []string{"anything"}}})
+	if w.Code != 400 && w.Code != 422 {
+		t.Errorf("bad acknowledgement: %d %s", w.Code, w.Body.String())
+	}
+	w = e.do(req{method: "POST", path: path, bearer: admin, tls: true, body: map[string]any{"confirm": livetransfer.ConfirmWritersStopped, "acknowledge": []string{"not_valid_constraints:orders_fk"}}})
+	if w.Code != 200 || len(f.gotCut.Acknowledge) != 1 || f.gotCut.Acknowledge[0] != "not_valid_constraints:orders_fk" {
+		t.Errorf("acknowledged cutover: %d %s %+v", w.Code, w.Body.String(), f.gotCut)
+	}
+	// a table may be marked as a ledger table; a mode that is not known is refused
+	good := map[string]any{"databaseName": "app", "connectionId": 4, "tables": []any{map[string]any{"schema": "public", "name": "orders", "ledger": "append_only"}}}
+	if w = e.do(req{method: "POST", path: "/api/v1/live-transfers/incoming/preview", bearer: admin, tls: true, body: good}); w.Code != 200 || f.gotStart.Tables[0].Ledger != "append_only" {
+		t.Errorf("ledger choice: %d %s %+v", w.Code, w.Body.String(), f.gotStart.Tables)
+	}
+	good["tables"] = []any{map[string]any{"schema": "public", "name": "orders", "ledger": "sealed"}}
+	if w = e.do(req{method: "POST", path: "/api/v1/live-transfers/incoming/preview", bearer: admin, tls: true, body: good}); w.Code != 400 && w.Code != 422 {
+		t.Errorf("ledger mode: %d %s", w.Code, w.Body.String())
 	}
 }

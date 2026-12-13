@@ -2351,6 +2351,28 @@ paths: {}
       t.updatedAt = new Date().toISOString()
       return ok(t)
     },
+    pauseLiveTransfer: (c) => {
+      liveOn(c)
+      const t = c.s.liveTransfers.find((x) => x.transferId === Number(c.params.transferId))
+      if (!t || t.direction !== 'in') throw problem('not_found', 'There is no such transfer.')
+      if (t.state !== 'copying' && t.state !== 'streaming')
+        throw problem('conflict', 'The transfer cannot be paused now.')
+      t.stateDetail = `paused_by_admin:${t.state}`
+      t.state = 'paused'
+      t.updatedAt = new Date().toISOString()
+      return ok(t)
+    },
+    resumeLiveTransfer: (c) => {
+      liveOn(c)
+      const t = c.s.liveTransfers.find((x) => x.transferId === Number(c.params.transferId))
+      if (!t || t.direction !== 'in') throw problem('not_found', 'There is no such transfer.')
+      if (!t.stateDetail?.startsWith('paused_by_admin:'))
+        throw problem('conflict', 'The transfer was not paused by an administrator.')
+      t.state = t.stateDetail.slice('paused_by_admin:'.length) as typeof t.state
+      t.stateDetail = null
+      t.updatedAt = new Date().toISOString()
+      return ok(t)
+    },
     abandonLiveTransfer: (c) => {
       liveOn(c)
       const t = c.s.liveTransfers.find((x) => x.transferId === Number(c.params.transferId))

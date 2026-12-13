@@ -360,6 +360,7 @@ func readPublication(ctx context.Context, q Querier, f *SourceFacts, name string
 		return fmt.Errorf("intransfer: the publication cannot be read: %w", err)
 	}
 	f.PublicationFound = true
+	p.Truncate = f.PublicationTruncate
 	if err := q.QueryRow(ctx, `SELECT coalesce(bool_or(pr.prqual IS NOT NULL), false), coalesce(bool_or(pr.prattrs IS NOT NULL), false)
 FROM pg_publication_rel pr JOIN pg_publication pb ON pb.oid = pr.prpubid WHERE pb.pubname = $1`, name).Scan(&p.HasRowFilter, &p.HasColumnList); err != nil {
 		return fmt.Errorf("intransfer: the row filters of the publication cannot be read: %w", err)
@@ -400,6 +401,8 @@ type BuildParams struct {
 	FreeBytes int64
 	// RefusedSchema are the kinds that the normaliser of the structure refused (RefusedKinds).
 	RefusedSchema []string
+	// Ledger is the ledger mode of each table that the choices marked (schema.name to mode).
+	Ledger map[string]string
 }
 
 // BuildInInput completes the input that ReadSourceFacts returned with the cluster's side and with the selection after the administrator's choices (a table left out
@@ -408,6 +411,12 @@ func BuildInInput(in livetransfer.InInput, selected []string, p BuildParams) liv
 	in.Selected = append([]string(nil), selected...)
 	sort.Strings(in.Selected)
 	in.CopyWorkers, in.AllowedExt, in.FreeBytes, in.RefusedSchema = p.CopyWorkers, p.AllowedExt, p.FreeBytes, p.RefusedSchema
+	if len(p.Ledger) > 0 {
+		in.Ledger = map[string]string{}
+		for q, m := range p.Ledger {
+			in.Ledger[q] = m
+		}
+	}
 	return in
 }
 

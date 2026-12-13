@@ -72,6 +72,17 @@ type liveInRuntime struct {
 	active     map[int64]int
 	lastFinish map[int64]time.Time
 	passes     map[int64]int
+	// postcopyTries counts the postcopy tasks that were asked for while the transfer stayed in copying.
+	postcopyTries map[int64]int
+	idleRead      map[int64]time.Time
+	// keepRec and keepStp replace rec and steps in the housekeeping when set (tests).
+	keepRec keepRecords
+	keepStp keepSteps
+	// rulesFn replaces the write of the access rules (tests); lastRules is when they were last written.
+	rulesFn   func(ctx context.Context) error
+	lastRules time.Time
+	// retainedOf replaces the read of the WAL that a slot holds on the source (tests).
+	retainedOf func(ctx context.Context, r liveInRecord) (int64, bool)
 }
 
 func (rt *liveInRuntime) statsOf(id int64) *liveInStats {
@@ -97,6 +108,14 @@ func (rt *liveInRuntime) Reconcile(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// the cluster-wide switch liveTransfer.paused stops every receiver, applier and copier at the next pass; slots stay and the cap on their WAL still runs (capIdle)
+	if set, serr := rt.settings(ctx); serr == nil && set.Paused {
+		ids = nil
+	}
+	// the beat first: the housekeeping below can take minutes (the janitor reaches other servers) and must not look like a leader that stopped (review M1)
+	rt.mu.Lock()
+	rt.beat = time.Now()
+	rt.mu.Unlock()
 	rt.submitFinishes(ctx)
 	rt.keep(ctx)
 	want := map[int64]bool{}
@@ -181,6 +200,11 @@ func (rt *liveInRuntime) run(ctx context.Context, id int64) {
 		}
 		if err != nil && ctx.Err() == nil {
 			rt.log.Warn("an incoming transfer stopped a pass", "transfer", id, "error", err)
+			if classifyStreamError(err).endRun {
+				// another run holds the transfer (a newer term): this one ends without touching the state, and the keeper starts a run again if this server still leads
+				rt.endRun(id)
+				return
+			}
 			_ = rt.rec.SetDetail(context.WithoutCancel(ctx), id, codeOf(err))
 			if errors.Is(err, errStructureChanged) {
 				// found before the stream opened (the digests no longer fit): the same pause as one found in the stream
@@ -206,10 +230,53 @@ func codeOf(err error) string {
 		return "row_missing"
 	case errors.Is(err, errStructureChanged):
 		return "structure_changed"
-	case errors.Is(err, applier.ErrFenced):
+	case errors.Is(err, applier.ErrFenced), errors.Is(err, intransfer.ErrCopyFenced):
 		return "fenced"
+	case errors.Is(err, applier.ErrPlan):
+		return livetransfer.CodeChangeNotCarried
 	}
 	return "stream_interrupted"
+}
+
+// streamVerdict is what a failure of the stream means for the transfer: a state to move to (empty: the pass is tried again), the code that is its detail, and endRun when
+// another run holds the transfer.
+type streamVerdict struct {
+	state, code string
+	endRun      bool
+}
+
+// classifyStreamError separates a failure that a new try cannot mend from one that it can. A change that the plan cannot carry (a table without a key that is updated, a key
+// inserted twice, a type that cannot be written) is the same on every try: the transfer pauses with change_not_carried instead of opening the stream again and again.
+func classifyStreamError(err error) streamVerdict {
+	var rm *applier.ErrRowMissing
+	switch {
+	case errors.As(err, &rm):
+		return streamVerdict{state: livetransfer.StateBroken, code: "row_missing"}
+	case errors.Is(err, errStructureChanged):
+		return streamVerdict{state: livetransfer.StatePaused, code: "structure_changed"}
+	case errors.Is(err, applier.ErrFenced), errors.Is(err, intransfer.ErrCopyFenced):
+		return streamVerdict{code: "fenced", endRun: true}
+	case errors.Is(err, applier.ErrPlan):
+		return streamVerdict{state: livetransfer.StatePaused, code: livetransfer.CodeChangeNotCarried}
+	}
+	return streamVerdict{}
+}
+
+// endRun ends the run of a transfer on this server and forgets it, so that the next pass of the keeper decides whether to start one.
+func (rt *liveInRuntime) endRun(id int64) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if c, ok := rt.runs[id]; ok {
+		c()
+		delete(rt.runs, id)
+	}
+}
+
+// failStream moves the transfer where the verdict says (only a state that the transfer is still in is left).
+func (rt *liveInRuntime) failStream(ctx context.Context, r liveInRecord, err error) {
+	if v := classifyStreamError(err); v.state != "" {
+		_, _ = rt.krec().Move(context.WithoutCancel(ctx), r.ID, r.State, v.state, v.code)
+	}
 }
 
 var errStructureChanged = errors.New("structure_changed")
@@ -228,10 +295,7 @@ func (rt *liveInRuntime) copyPhase(ctx context.Context, r liveInRecord) error {
 	}
 	if len(todo) == 0 {
 		// every table is copied: the postcopy makes the indexes and starts the stream (the state moves to streaming at its end)
-		err := rt.submit(ctx, livetransfer.KindInPostcopy, r.ID, livetransfer.TaskInput{TransferID: r.ID}, "system")
-		if errors.Is(err, livetransfer.ErrBusy) {
-			err = nil
-		}
+		err := rt.postcopyAttempt(ctx, r)
 		select {
 		case <-ctx.Done():
 		case <-time.After(15 * time.Second):
@@ -245,6 +309,12 @@ func (rt *liveInRuntime) copyPhase(ctx context.Context, r liveInRecord) error {
 	workers := set.CopyWorkers
 	if workers < 1 {
 		workers = 1
+	}
+	// this pass takes the transfer: the term of the progress row rises, so a copy of an older run (a lease that overlapped) is refused at its start and rolled back before its
+	// commit; the term is the fence of the copy as it is of the stream
+	term, err := rt.takeTerm(ctx, priv, r.ID)
+	if err != nil {
+		return err
 	}
 	sem := make(chan struct{}, workers)
 	var wg sync.WaitGroup
@@ -262,7 +332,7 @@ func (rt *liveInRuntime) copyPhase(ctx context.Context, r liveInRecord) error {
 		go func() {
 			defer wg.Done()
 			defer func() { <-sem }()
-			if err := rt.copyOne(ctx, r, priv, i+1, t); err != nil && ctx.Err() == nil {
+			if err := rt.copyOne(ctx, r, priv, i+1, t, term); err != nil && ctx.Err() == nil {
 				mu.Lock()
 				if first == nil {
 					first = err
@@ -275,14 +345,72 @@ func (rt *liveInRuntime) copyPhase(ctx context.Context, r liveInRecord) error {
 	return first
 }
 
+// maxPostcopyTries is how many times the postcopy task is asked for while the state stays copying (a task that failed is asked for again after a pause); then the transfer pauses
+// with postcopy_failed and the code of the error, and an administrator resumes it after the cause is mended.
+const maxPostcopyTries = 5
+
+// postcopyDetail is the detail of a transfer that gave up its postcopy: the code that the step of the indexes recorded (indexes_failed:<code>) follows postcopy_failed.
+func postcopyDetail(recorded *string) string {
+	code := "unknown"
+	if recorded != nil {
+		if c, ok := strings.CutPrefix(*recorded, indexesFailedPrefix); ok && c != "" {
+			code = c
+		}
+	}
+	return postcopyFailedPrefix + code
+}
+
+// postcopyAttempt asks for the postcopy task of a transfer whose tables are all copied. Only a task that was accepted counts as a try (while one runs the answer is busy); after
+// maxPostcopyTries the transfer pauses instead of asking again for ever.
+func (rt *liveInRuntime) postcopyAttempt(ctx context.Context, r liveInRecord) error {
+	rt.mu.Lock()
+	if rt.postcopyTries == nil {
+		rt.postcopyTries = map[int64]int{}
+	}
+	tries := rt.postcopyTries[r.ID]
+	rt.mu.Unlock()
+	if tries >= maxPostcopyTries {
+		cur, err := rt.krec().Get(ctx, r.ID)
+		if err != nil {
+			return err
+		}
+		if cur.State == livetransfer.StateCopying {
+			if moved, err := rt.krec().Move(ctx, r.ID, livetransfer.StateCopying, livetransfer.StatePaused, postcopyDetail(cur.Detail)); err != nil {
+				return err
+			} else if moved {
+				rt.mu.Lock()
+				delete(rt.postcopyTries, r.ID)
+				rt.mu.Unlock()
+				rt.log.Warn("an incoming transfer gave up its postcopy", "transfer", r.ID, "tries", tries)
+			}
+		}
+		return nil
+	}
+	err := rt.submit(ctx, livetransfer.KindInPostcopy, r.ID, livetransfer.TaskInput{TransferID: r.ID}, "system")
+	if errors.Is(err, livetransfer.ErrBusy) {
+		return nil
+	}
+	if err == nil {
+		rt.mu.Lock()
+		rt.postcopyTries[r.ID]++
+		rt.mu.Unlock()
+	}
+	return err
+}
+
 // copyOne copies one table. A table that was being copied when the last run ended is emptied first: the snapshot of a copy belongs to its session, so a copy that
 // was interrupted cannot be resumed.
-func (rt *liveInRuntime) copyOne(ctx context.Context, r liveInRecord, priv string, n int, t liveInTable) (err error) {
+func (rt *liveInRuntime) copyOne(ctx context.Context, r liveInRecord, priv string, n int, t liveInTable, term int64) (err error) {
 	fail := func(code string, e error) error {
+		if errors.Is(e, intransfer.ErrCopyFenced) || !rt.stillMine(ctx, priv, r.ID, term) {
+			return e // a newer run owns the table now: its state is not ours to write
+		}
 		_ = rt.rec.SetTable(context.WithoutCancel(ctx), r.ID, t.Schema, t.Name, "failed", "", -1, code)
 		return e
 	}
-	if t.State == "copying" || t.State == "failed" {
+	// every table that is not copied is emptied first, not only one that was being copied: a copy of an older run may have committed in the meantime, and rows that are there twice
+	// (a table without a key) could never be told apart
+	if t.State == "copying" || t.State == "failed" || t.State == "pending" {
 		if err := rt.truncate(ctx, priv, r.Options.Role, t); err != nil {
 			return fail("copy_cleanup_failed", err)
 		}
@@ -304,11 +432,42 @@ func (rt *liveInRuntime) copyOne(ctx context.Context, r liveInRecord, priv strin
 	if len(cols) == 0 {
 		return fail("columns_unknown", errors.New("the columns of the table are not recorded"))
 	}
-	res, err := intransfer.CopyTable(ctx, src, dst, r.ID, n, r.Options.Role, intransfer.CopySpec{SourceSchema: t.Schema, SourceName: t.Name, TargetSchema: t.Schema, TargetName: t.Name, Columns: cols})
+	res, err := intransfer.CopyTable(ctx, src, dst, r.ID, n, r.Options.Role, intransfer.CopySpec{SourceSchema: t.Schema, SourceName: t.Name, TargetSchema: t.Schema, TargetName: t.Name, Columns: cols, FenceTerm: term})
 	if err != nil {
 		return fail("copy_failed", err)
 	}
+	if !rt.stillMine(ctx, priv, r.ID, term) {
+		return intransfer.ErrCopyFenced
+	}
 	return rt.rec.SetTable(ctx, r.ID, t.Schema, t.Name, "copied", res.CopyLSN.String(), res.Rows, "")
+}
+
+// takeTerm raises the term of the progress row of the transfer and returns it.
+func (rt *liveInRuntime) takeTerm(ctx context.Context, priv string, id int64) (int64, error) {
+	c, err := rt.o.IncomingServiceConn(ctx, priv)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	var term int64
+	if err := c.QueryRow(ctx, `UPDATE kingres_transfer.progress SET term = term + 1 WHERE transfer_id = $1 RETURNING term`, id).Scan(&term); err != nil {
+		return 0, fmt.Errorf("the progress row cannot be read: %w", err)
+	}
+	return term, nil
+}
+
+// stillMine says that the progress row still holds the term of this pass (a read error is not a loss).
+func (rt *liveInRuntime) stillMine(ctx context.Context, priv string, id, term int64) bool {
+	c, err := rt.o.IncomingServiceConn(context.WithoutCancel(ctx), priv)
+	if err != nil {
+		return true
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	var cur int64
+	if err := c.QueryRow(context.WithoutCancel(ctx), `SELECT term FROM kingres_transfer.progress WHERE transfer_id = $1`, id).Scan(&cur); err != nil {
+		return true
+	}
+	return cur == term
 }
 
 func (rt *liveInRuntime) truncate(ctx context.Context, priv, role string, t liveInTable) error {
@@ -374,7 +533,7 @@ func (rt *liveInRuntime) streamPhase(ctx context.Context, r liveInRecord) error 
 	}
 	rcv := intransfer.NewReceiver(rc)
 	defer func() { _ = rc.Close(context.WithoutCancel(ctx)) }()
-	cmd, err := livetransfer.StartReplicationCommand(r.ID, livetransfer.LSN(from))
+	cmd, err := livetransfer.StartReplicationCommand(r.ID, livetransfer.LSN(from), r.publicationNames()...)
 	if err != nil {
 		return err
 	}
@@ -421,18 +580,14 @@ func (rt *liveInRuntime) streamPhase(ctx context.Context, r liveInRecord) error 
 	case err == nil || ctx.Err() != nil:
 		return ctx.Err()
 	}
-	var rm *applier.ErrRowMissing
-	switch {
-	case errors.As(err, &rm):
-		_, _ = rt.rec.Move(context.WithoutCancel(ctx), r.ID, r.State, livetransfer.StateBroken, "row_missing")
-	case errors.Is(err, errStructureChanged):
+	if errors.Is(err, errStructureChanged) {
 		if _, tbl, ok := strings.Cut(err.Error(), ": "); ok {
 			st.mu.Lock()
 			st.Changed = append(st.Changed, tbl)
 			st.mu.Unlock()
 		}
-		_, _ = rt.rec.Move(context.WithoutCancel(ctx), r.ID, r.State, livetransfer.StatePaused, "structure_changed")
 	}
+	rt.failStream(ctx, r, err)
 	return err
 }
 

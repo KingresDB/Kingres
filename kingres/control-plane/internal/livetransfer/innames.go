@@ -6,6 +6,7 @@ package livetransfer
 import (
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 )
@@ -42,7 +43,7 @@ func CopySlotName(id int64, n int) (string, error) {
 }
 
 // CreateSourcePublication makes the publication of the selected tables on the source. publish_via_partition_root is on when any selected
-// table is partitioned or has partitions, so the rows arrive under the root's name. Truncate is not published (it is not carried).
+// table is partitioned or has partitions, so the rows arrive under the root's name. Truncate is published: the applier empties the table in the cluster.
 func CreateSourcePublication(id int64, tables []Table, viaRoot bool) (Stmt, error) {
 	name, err := SourcePublicationName(id)
 	if err != nil {
@@ -55,7 +56,7 @@ func CreateSourcePublication(id int64, tables []Table, viaRoot bool) (Stmt, erro
 	if err != nil {
 		return Stmt{}, err
 	}
-	return Stmt{SQL: fmt.Sprintf("CREATE PUBLICATION %s FOR TABLE %s WITH (publish = 'insert, update, delete', publish_via_partition_root = %t)", sqlx.MustIdent(name), list, viaRoot)}, nil
+	return Stmt{SQL: fmt.Sprintf("CREATE PUBLICATION %s FOR TABLE %s WITH (publish = 'insert, update, delete, truncate', publish_via_partition_root = %t)", sqlx.MustIdent(name), list, viaRoot)}, nil
 }
 
 // DropSourcePublication removes it at the end. A publication that the source's administrator made (options.sourcePublication) is never
@@ -89,16 +90,26 @@ func CreateCopySlotCommand(id int64, n int) (string, error) {
 }
 
 // StartReplicationCommand starts the stream of the main slot at lsn with the protocol of version 1 (whole committed transactions).
-func StartReplicationCommand(id int64, lsn LSN) (string, error) {
+func StartReplicationCommand(id int64, lsn LSN, pubs ...string) (string, error) {
 	slot, err := SourceMainSlot(id)
 	if err != nil {
 		return "", err
 	}
-	pub, err := SourcePublicationName(id)
-	if err != nil {
-		return "", err
+	if len(pubs) == 0 {
+		pub, err := SourcePublicationName(id)
+		if err != nil {
+			return "", err
+		}
+		pubs = []string{pub}
 	}
-	lp, err := sqlx.QuoteLiteral(pub)
+	var lits []string
+	for _, p := range pubs {
+		if strings.Contains(p, ",") {
+			return "", fmt.Errorf("%w: a publication name with a comma", ErrName)
+		}
+		lits = append(lits, p)
+	}
+	lp, err := sqlx.QuoteLiteral(strings.Join(lits, ","))
 	if err != nil {
 		return "", err
 	}
@@ -112,4 +123,36 @@ func DropMainSlot(id int64) ([]Stmt, error) {
 		return nil, err
 	}
 	return DropSlot(n), nil
+}
+
+// InsertOnlyPublicationName is the second publication of a transfer: it carries the tables that have no key, with inserts (and truncates) only. A table without a replica
+// identity that a publication publishes updates for makes every UPDATE and DELETE of the source's own application fail (PostgreSQL refuses them), so such a table is never put
+// in the main publication (design P7; review H1).
+func InsertOnlyPublicationName(id int64) (string, error) {
+	n, err := PublicationName(id)
+	if err != nil {
+		return "", err
+	}
+	return n + "_i", nil
+}
+
+// CreateInsertOnlyPublication makes the publication of the tables without a key.
+func CreateInsertOnlyPublication(id int64, tables []Table, viaRoot bool) (Stmt, error) {
+	name, err := InsertOnlyPublicationName(id)
+	if err != nil {
+		return Stmt{}, err
+	}
+	if len(tables) == 0 {
+		return Stmt{}, fmt.Errorf("%w: a publication without tables is not made", ErrPlan)
+	}
+	list, err := tableList(tables)
+	if err != nil {
+		return Stmt{}, err
+	}
+	return Stmt{SQL: fmt.Sprintf("CREATE PUBLICATION %s FOR TABLE %s WITH (publish = 'insert, truncate', publish_via_partition_root = %t)", sqlx.MustIdent(name), list, viaRoot)}, nil
+}
+
+// DropPublicationNamed drops a publication of the transfer by name.
+func DropPublicationNamed(name string) Stmt {
+	return Stmt{SQL: "DROP PUBLICATION IF EXISTS " + sqlx.MustIdent(name).String()}
 }

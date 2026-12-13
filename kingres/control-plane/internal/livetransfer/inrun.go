@@ -27,6 +27,7 @@ const (
 	ItemUnloggedTable   = "table_not_streamable"
 	ItemExtension       = "extension_not_supported"
 	ItemForeignPub      = "publication_not_safe"
+	ItemTruncateNotPub  = "truncate_not_published"
 	ItemSpace           = "not_enough_space"
 	ItemLedgerRestart   = "ledger_restart"
 	ItemSchemaRefused   = "schema_unrecognised"
@@ -46,8 +47,10 @@ type SourceTable struct {
 
 // SourcePublication is what the preflight read of a publication that the source's administrator made.
 type SourcePublication struct {
-	Name                        string
-	Insert, Update, Delete      bool
+	Name                   string
+	Insert, Update, Delete bool
+	// Truncate is pubtruncate: when false, a TRUNCATE on the source is not carried.
+	Truncate                    bool
 	AllTables                   bool
 	HasRowFilter, HasColumnList bool
 	Tables                      []string // schema.name that it names
@@ -76,6 +79,8 @@ type InInput struct {
 	NoCreate bool
 	// StructureDigests is the digest of every table of the source (schema.name to hex), so a change of structure between the report and the start makes the report stale.
 	StructureDigests map[string]string
+	// Ledger is the mode (append_only or updatable) of every selected table that the administrator marked to become a ledger table at the finish.
+	Ledger map[string]string
 }
 
 // PreflightIn evaluates the facts of a source. acks are the ids that the request named; an item of insert-only tables is named
@@ -115,6 +120,9 @@ func PreflightIn(in InInput, acks []string) Report {
 			continue
 		}
 		total += t.SizeBytes
+		if t.Schema == "kingres" || strings.HasPrefix(t.Schema, "kingres_") {
+			add(Item{ID: ItemSchemaRefused, Severity: Blocker, Subject: name, Detail: "a schema named kingres or kingres_* belongs to the cluster (the progress of the stream lives in kingres_transfer)"})
+		}
 		if t.Persistence != 'p' {
 			add(Item{ID: ItemUnloggedTable, Severity: Blocker, Subject: name, Detail: "an unlogged or temporary table is not on a stream"})
 		}
@@ -147,6 +155,10 @@ func PreflightIn(in InInput, acks []string) Report {
 			add(Item{ID: ItemForeignPub, Severity: Blocker, Subject: p.Name, Detail: "the publication lacks insert, update or delete, or has a row filter or a column list: changes would be lost silently"})
 		}
 	}
+	if p := in.Publication; p != nil && p.Insert && p.Update && p.Delete && !p.Truncate {
+		add(Item{ID: ItemTruncateNotPub, Severity: Acknowledge, Subject: p.Name, Given: given[ItemTruncateNotPub],
+			Detail: "the publication does not publish truncate: a TRUNCATE on the source is not carried and the target keeps the rows (acknowledge " + ItemTruncateNotPub + ")"})
+	}
 	if in.Publication == nil {
 		// the transfer makes its own publication: the role needs CREATE on the database and the ownership of every selected table (else the administrator of the source
 		// makes the publication and the request names it)
@@ -167,6 +179,15 @@ func PreflightIn(in InInput, acks []string) Report {
 			}
 			add(Item{ID: ItemSourceRole, Severity: Blocker, Subject: "publication", Detail: detail + "; the administrator of the source makes the publication and the request names it (sourcePublication)", Statement: stmt})
 		}
+	}
+	if len(in.Ledger) > 0 {
+		var names []string
+		for q := range in.Ledger {
+			names = append(names, q)
+		}
+		sort.Strings(names)
+		add(Item{ID: ItemLedgerRestart, Severity: Acknowledge, Given: given[ItemLedgerRestart], Subject: strings.Join(names, ", "),
+			Detail: "these tables become ledger tables at the finish: the copy has no history that proves the data was not changed before (acknowledge " + ItemLedgerRestart + ")"})
 	}
 	if in.LargeObjects > 0 {
 		it := Item{ID: ItemLargeObjects, Severity: Blocker, Detail: fmt.Sprintf("%d large objects are not carried", in.LargeObjects)}

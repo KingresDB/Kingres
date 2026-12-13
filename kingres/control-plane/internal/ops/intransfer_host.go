@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -160,7 +161,13 @@ func (o *Ops) IncomingServiceConn(ctx context.Context, name string) (*pgx.Conn, 
 // IncomingRunStatements runs the statements of normalised pre-data as the role: every statement that the shape grammar accepts completely, one per round trip.
 // A refusal of the grammar or of the server ends it; the error names the kind, the position and the code, never the text. It returns the number run. With idempotent an
 // object that exists already (42P07, 42710) is taken as made by an earlier run.
-func (o *Ops) IncomingRunStatements(ctx context.Context, conn *pgx.Conn, name, sql string, skip map[string]bool, idempotent bool) (int, error) {
+func (o *Ops) IncomingRunStatements(ctx context.Context, conn *pgx.Conn, priv, name, sql string, skip map[string]bool, idempotent bool) (int, error) {
+	if strings.Trim(sql, "; \t\r\n") == "" {
+		return 0, nil // nothing to run (an empty list of statements joined)
+	}
+	if err := o.IncomingCheckFunctions(ctx, priv, sql); err != nil {
+		return 0, err
+	}
 	n := 0
 	err := sqlshape.Each(strings.NewReader(sql), name, sqlshape.Hints{}, func(st sqlshape.Statement, text string) error {
 		if err := ctx.Err(); err != nil {
@@ -322,5 +329,88 @@ func (o *Ops) IncomingCheckStart(ctx context.Context, name, role string) error {
 	if ok {
 		return problem.Validation("The database name is taken.", problem.FieldError{Field: "/databaseName", Message: "a database of this name exists on this server", Code: "exists"})
 	}
+	if strings.HasPrefix(role, "kingres_") {
+		return problem.Validation("The requesting role is not valid.", problem.FieldError{Field: "/actor", Message: "a role whose name starts with kingres_ belongs to the cluster; a transfer is started by a person's role", Code: "invalid_value"})
+	}
 	return o.refuseDangerousImporter(ctx, role)
+}
+
+// DeniedExpressionFunction says whether a function that an expression of the source may call is on the import's list of functions that no expression may call (set_config,
+// pg_read_file, lo_export, pg_sleep, ...). The name may be qualified. It is the check that needs no database, for the preflight; IncomingCheckFunctions is the whole check.
+func DeniedExpressionFunction(full string) bool {
+	parts := strings.Split(full, ".")
+	return deniedFunction(parts[len(parts)-1])
+}
+
+// FunctionsOf returns every function that the expressions of the statements call, sorted, without duplicates.
+func FunctionsOf(sql string) ([]string, error) {
+	seen := map[string]bool{}
+	err := sqlshape.Each(strings.NewReader(sql), "functions", sqlshape.Hints{}, func(st sqlshape.Statement, _ string) error {
+		for _, f := range st.Functions {
+			seen[f] = true
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(seen))
+	for f := range seen {
+		out = append(out, f)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// IncomingCheckFunctions applies the import's allow-list to every function that the statements of the source call, against pg_proc of the private database (the builtins and
+// the extensions installed there): the statements run as the requesting role, and a CHECK, a default, a domain or a view that calls set_config('role', ...) or reads a file would
+// otherwise act with the rights of the service role when the copy and the stream evaluate it. Nothing is run when a function is refused.
+func (o *Ops) IncomingCheckFunctions(ctx context.Context, priv, sql string) error {
+	names, err := FunctionsOf(sql)
+	if err != nil {
+		return errors.New("the structure could not be read as statements")
+	}
+	if len(names) == 0 {
+		return nil
+	}
+	var refused []string
+	if err := o.asService(ctx, priv, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SET LOCAL search_path = pg_catalog"); err != nil {
+			return err
+		}
+		ext := map[string]string{}
+		rows, err := tx.Query(ctx, `SELECT e.extname::text, n.nspname::text FROM pg_catalog.pg_extension e JOIN pg_catalog.pg_namespace n ON n.oid = e.extnamespace`)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var e, s string
+			if err := rows.Scan(&e, &s); err != nil {
+				rows.Close()
+				return err
+			}
+			ext[e] = s
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		refused, err = checkFunctions(ctx, tx, names, ext)
+		return err
+	}); err != nil {
+		return transfer.SafeError(err)
+	}
+	if len(refused) > 0 {
+		if len(refused) > 5 {
+			refused = append(refused[:5], fmt.Sprintf("and %d more", len(refused)-5))
+		}
+		return transfer.Errorf(transfer.CodeStatementRefused, false, "the source calls functions that are not allowed in an expression: %s; nothing was run", strings.Join(refused, "; "))
+	}
+	return nil
+}
+
+// importOrTransferName says whether a name is the private database of an import or of an incoming transfer, the only two that the peer-callable calls of the import (access,
+// sequences, creation, setup) work in. A clone or a snapshot database has its own prefix and its own calls (review M8).
+func importOrTransferName(name string) bool {
+	return strings.HasPrefix(name, importdb.Prefix) || strings.HasPrefix(name, importdb.TransferPrefix)
 }

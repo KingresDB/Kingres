@@ -2986,6 +2986,59 @@ paths:
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
+  /live-transfers/{transferId}/pause:
+    parameters:
+      - $ref: '#/components/parameters/TransferId'
+    post:
+      operationId: pauseLiveTransfer
+      summary: Pause an incoming transfer
+      description: |
+        Added in 0.54.0 (the number is taken at the merge). Stops the copy or the stream of a `copying` or `streaming` incoming transfer and puts it in the state `paused` with the
+        detail `paused_by_admin:<state>`. The receiver and the applier stop at a transaction boundary at the next pass of the keeper (the progress row keeps what was applied exact);
+        the slot and the publication stay on the source, so the source keeps WAL for the slot: the cap `liveTransfer.maxRetainedWalBytes` still runs and ends a paused transfer as
+        `broken` (`retention_cap`) when the WAL grows past it. A table that was being copied is copied again at the resume. Asking again for a transfer that an administrator
+        paused answers 200 with it. 409 `transfer_not_ready` for any other state (a cutover cannot be paused). 422 `unsupported_operation` for an outgoing transfer (not built).
+        Needs `liveTransfer.enabled` and a request over TLS.
+      tags: [LiveTransfer]
+      x-required-role: kingres_admin
+      responses:
+        '200':
+          description: The transfer, in the state paused.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveTransfer' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /live-transfers/{transferId}/resume:
+    parameters:
+      - $ref: '#/components/parameters/TransferId'
+    post:
+      operationId: resumeLiveTransfer
+      summary: Resume a paused incoming transfer
+      description: |
+        Added in 0.54.0 (the number is taken at the merge). Takes a transfer that an administrator paused back to the state it was paused in (`copying` or `streaming`); the stream
+        starts again from the position of the slot that the cluster confirmed. A transfer that paused itself (`structure_changed`, `change_not_carried`) is not resumed: restart the transfer; one that gave up its postcopy (`postcopy_failed:<code>`) is resumed, and the postcopy is asked for again.
+        409 `transfer_not_ready` when the transfer is not paused by an administrator. 422 `unsupported_operation` for an outgoing transfer. Needs `liveTransfer.enabled` and a request over TLS.
+      tags: [LiveTransfer]
+      x-required-role: kingres_admin
+      responses:
+        '200':
+          description: The transfer, in the state it was paused in.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LiveTransfer' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /live-transfers/{transferId}/secret-rotations:
     parameters:
       - $ref: '#/components/parameters/TransferId'
@@ -20156,6 +20209,8 @@ components:
         - previewIncomingTransfer
         - startIncomingTransfer
         - cutoverIncomingTransfer
+        - pauseLiveTransfer
+        - resumeLiveTransfer
         - abandonLiveTransfer
         - rotateLiveTransferSecret
         - setLiveTransferSequences
@@ -25714,6 +25769,7 @@ components:
         kind: { type: string, enum: [local, reference, distributed] }
         distribution: { $ref: '#/components/schemas/LiveTransferIncomingDistribution' }
         excluded: { type: boolean }
+        ledger: { type: string, enum: [append_only, updatable], description: 'Makes the table a ledger table at the finish; its history starts there. The start then needs the acknowledgement `ledger_restart` and the cutover `acknowledgeLedgerRestart`.' }
     LiveTransferIncomingStart:
       type: object
       description: |
@@ -25802,7 +25858,8 @@ components:
       properties:
         confirm: { type: string, description: 'Exactly `the writers of the source are stopped`.' }
         verification: { type: string, enum: [counts, checksums], default: counts, description: '`checksums` reads the whole database on the source and on the cluster; that time is downtime.' }
-        acknowledgeLedgerRestart: { type: boolean, default: false }
+        acknowledgeLedgerRestart: { type: boolean, default: false, description: 'Required when a table of the transfer was marked as a ledger table: the history of that table starts at the finish.' }
+        acknowledge: { type: array, items: { type: string, pattern: '^not_valid_constraints:.+$' }, description: 'Each `not_valid_constraints:<name>` lets the foreign key of that name stay NOT VALID when the copied rows violate it (the cutover stops and names the constraint otherwise).' }
     UpgradeSettings:
       type: object
       description: The settings of the check for a newer release (added in 0.39.0, phase 19).

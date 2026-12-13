@@ -106,3 +106,22 @@ func TestStructureChangeIsAnnouncedAgain(t *testing.T) {
 		t.Fatalf("structures announced: %d, wanted 2 (the same one is not repeated)", n)
 	}
 }
+
+// An idle stream gets one heartbeat for a position and no more once it is acknowledged (a keepalive that moves nothing must not cost a cluster transaction a second).
+func TestAcknowledgedPositionIsNotHeartbeatenAgain(t *testing.T) {
+	f := &fake{msgs: []pgoutput.Message{nil, nil, nil}, ends: []pgoutput.LSN{100, 100, 100}}
+	s := New(f, cce.Hello{}, nil)
+	s.HeartbeatEvery = time.Nanosecond
+	it, err := s.Next(context.Background())
+	hb, ok := it.(*cce.Heartbeat)
+	if err != nil || !ok {
+		t.Fatalf("%T %v", it, err)
+	}
+	if err := s.Ack(context.Background(), hb.Seq); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Millisecond)
+	if it, err = s.Next(context.Background()); it != nil && err == nil {
+		t.Errorf("a second heartbeat for an acknowledged position: %+v", it)
+	}
+}

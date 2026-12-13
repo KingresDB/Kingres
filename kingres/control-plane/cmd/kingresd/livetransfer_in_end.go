@@ -26,6 +26,9 @@ import (
 // detailLevel is the state detail of a cutover that has reached the level: the runtime stops the receiver and the applier while it is set.
 const detailLevel = "level"
 
+// detailRenaming is the detail from the start of the rename of the private database on the servers; detailRenamed when it is done on all of them.
+const detailRenaming = "renaming"
+
 // cutoverPoll is how long the wait for the level sleeps between two readings.
 var cutoverPoll = 2 * time.Second
 
@@ -73,8 +76,8 @@ func (s liveInSteps) CutLevel(ctx context.Context, id int64, _ livetransfer.Task
 			return livetransfer.ErrNotStreaming
 		}
 	case livetransfer.StateCutover:
-		// asked again (after a failed verification, or a cancel): the stream is started again
-		if err := s.rec.SetDetail(ctx, id, ""); err != nil {
+		// asked again (after a failed verification, or a cancel): the stream is started again; the detail is cleared in the same statement that checks the state (review, CutLevel)
+		if err := setCutoverDetail(ctx, s.rec, id, ""); err != nil {
 			return err
 		}
 	default:
@@ -121,7 +124,7 @@ func (s liveInSteps) CutLevel(ctx context.Context, id int64, _ livetransfer.Task
 		}
 	}
 	// the level: the applier stops
-	if err := s.rec.SetDetail(ctx, id, detailLevel); err != nil {
+	if err := setCutoverDetail(ctx, s.rec, id, detailLevel); err != nil {
 		return err
 	}
 	if s.rt != nil {
@@ -130,11 +133,26 @@ func (s liveInSteps) CutLevel(ctx context.Context, id int64, _ livetransfer.Task
 	return nil
 }
 
-var fkRe = regexp.MustCompile(`(?is)^\s*ALTER\s+TABLE\s+(?:ONLY\s+)?(\S+)\s+ADD\s+CONSTRAINT\s+("(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)\s+FOREIGN\s+KEY`)
+// setCutoverDetail changes the detail of a transfer in the state cutover in ONE statement that holds the state (a Move from cutover to cutover): an abandon or a pause that came in
+// meanwhile is not overwritten, and there is no moment between a clearing of the detail and a move in which a stopped run could find the transfer half changed.
+func setCutoverDetail(ctx context.Context, rec interface {
+	Move(ctx context.Context, id int64, from, to, detail string) (bool, error)
+}, id int64, detail string) error {
+	moved, err := rec.Move(ctx, id, livetransfer.StateCutover, livetransfer.StateCutover, detail)
+	if err != nil {
+		return err
+	}
+	if !moved {
+		return livetransfer.ErrNotStreaming
+	}
+	return nil
+}
+
+var fkRe = regexp.MustCompile(`(?is)^\s*ALTER\s+TABLE\s+(?:ONLY\s+)?((?:"(?:[^"]|"")+"|[^\s".]+)(?:\.(?:"(?:[^"]|"")+"|[^\s".]+))?)\s+ADD\s+CONSTRAINT\s+("(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_$]*)\s+FOREIGN\s+KEY`)
 
 // CutKeys implements InSteps: every foreign key is made NOT VALID (the rows were copied at different instants and the applier ran as origin), then validated one at a
 // time, as the requesting role through the router. A violation names the constraint and stops the cutover; the stream is restarted when the cutover is asked again.
-func (s liveInSteps) CutKeys(ctx context.Context, id int64) error {
+func (s liveInSteps) CutKeys(ctx context.Context, id int64, in livetransfer.TaskInput) error {
 	r, priv, err := s.load(ctx, id)
 	if err != nil {
 		return err
@@ -147,7 +165,10 @@ func (s liveInSteps) CutKeys(ctx context.Context, id int64) error {
 		return err
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
-	type fk struct{ table, name, sql string }
+	type fk struct {
+		table, name, sql string
+		sourceNotValid   bool // the source itself had the key NOT VALID: it stays so (review M7)
+	}
 	var fks []fk
 	for _, st := range r.Progress.Structure.ForeignKeys {
 		m := fkRe.FindStringSubmatch(st)
@@ -155,30 +176,65 @@ func (s liveInSteps) CutKeys(ctx context.Context, id int64) error {
 			return errors.New("a foreign key of the structure is not understood")
 		}
 		sql := strings.TrimRight(strings.TrimSpace(st), "; \n")
-		if !strings.HasSuffix(strings.ToUpper(sql), "NOT VALID") {
+		nv := strings.HasSuffix(strings.ToUpper(sql), "NOT VALID")
+		if !nv {
 			sql += "\n NOT VALID"
 		}
-		fks = append(fks, fk{m[1], m[2], sql})
+		fks = append(fks, fk{m[1], m[2], sql, nv})
 	}
 	var all []string
 	for _, f := range fks {
 		all = append(all, f.sql)
 	}
-	if _, err := s.o.IncomingRunStatements(ctx, conn, "foreign keys", strings.Join(all, ";\n")+";\n", nil, true); err != nil {
+	if _, err := s.o.IncomingRunStatements(ctx, conn, priv, "foreign keys", strings.Join(all, ";\n")+";\n", nil, true); err != nil {
 		return err
 	}
+	var left []string
 	for _, f := range fks {
+		if f.sourceNotValid {
+			continue
+		}
 		if _, err := conn.Exec(ctx, "ALTER TABLE "+f.table+" VALIDATE CONSTRAINT "+f.name); err != nil {
 			code := "foreign_key_not_valid"
 			var pe interface{ SQLState() string }
-			if errors.As(err, &pe) && pe.SQLState() == "23503" {
+			isViolation := errors.As(err, &pe) && pe.SQLState() == "23503"
+			if isViolation {
 				code = "foreign_key_violation"
 			}
+			// The administrator may accept the violation of one named key (design section 13): the key stays NOT VALID, new rows are still checked against it.
+			if isViolation && acknowledgedNotValid(in.Acknowledge, f.name) {
+				left = append(left, unquoteIdent(f.name))
+				continue
+			}
 			_ = s.rec.SetDetail(context.WithoutCancel(ctx), id, code+": "+f.name)
-			return problem.New(problem.Conflict, fmt.Sprintf("The foreign key %s of %s cannot be validated (%s); fix the rows or abandon the transfer.", f.name, f.table, code))
+			msg := fmt.Sprintf("The foreign key %s of %s cannot be validated (%s); fix the rows, abandon the transfer", f.name, f.table, code)
+			if isViolation {
+				msg += " or ask for the cutover again with the acknowledgement " + notValidPrefix + unquoteIdent(f.name)
+			}
+			return problem.New(problem.Conflict, msg+".")
 		}
 	}
-	return nil
+	return s.rec.SetNotValid(ctx, id, left)
+}
+
+// notValidPrefix starts the acknowledgement of a foreign key that stays NOT VALID.
+const notValidPrefix = "not_valid_constraints:"
+
+func unquoteIdent(n string) string {
+	if len(n) >= 2 && n[0] == '"' && n[len(n)-1] == '"' {
+		return strings.ReplaceAll(n[1:len(n)-1], `""`, `"`)
+	}
+	return n
+}
+
+func acknowledgedNotValid(acks []string, name string) bool {
+	want := notValidPrefix + unquoteIdent(name)
+	for _, a := range acks {
+		if a == want {
+			return true
+		}
+	}
+	return false
 }
 
 var sessionFormats = []string{"SET DateStyle = 'ISO'", "SET IntervalStyle = 'postgres'", "SET extra_float_digits = 3", "SET bytea_output = 'hex'", "SET TimeZone = 'UTC'"}
@@ -270,6 +326,83 @@ func (s liveInSteps) CutVerify(ctx context.Context, id int64, in livetransfer.Ta
 	return nil
 }
 
+// quietVerdict says what the quiet re-check found: pending is the number of transactions of the published tables that committed on the source above the level, open the
+// number of transactions that are open on the source database and wrote (they would commit after the slot is gone). back is true when the transfer must go back to the
+// cutover so that the stream applies what is pending; a transaction that is only open is waited for (the administrator stops the writer, the finish is asked again).
+func quietVerdict(pending, open int64) (refuse, back bool, reason string) {
+	switch {
+	case pending > 0:
+		return true, true, fmt.Sprintf("writers_active: %d transaction(s) of the published tables committed on the source after the level that the cutover proved. The stream will apply them; stop every writer of the source and ask for the cutover again, or abandon the transfer.", pending)
+	case open > 0:
+		return true, false, fmt.Sprintf("writers_active: %d transaction(s) that wrote are open on the source database. Stop or end them; the finish is tried again by itself, or abandon the transfer.", open)
+	}
+	return false, false, ""
+}
+
+// sourceQuiet reads, on a fresh connection, what happened on the source above level: the commits that the slot has not delivered (a peek does not move the slot) and the open
+// writers.
+func (s liveInSteps) sourceQuiet(ctx context.Context, r liveInRecord, level uint64) (pending, open int64, err error) {
+	sc, _, err := s.src.openSQL(ctx, r.ConnectionID, r.Options.SourceDatabase)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer func() { _ = sc.Close(context.WithoutCancel(ctx)) }()
+	slot, _ := livetransfer.SourceMainSlot(r.ID)
+	lvl := livetransfer.LSN(level).String()
+	// a commit message (C) carries the end of its commit as lsn; the transfer proved the level at the end of the last commit it applied
+	q := "SELECT count(*) FROM pg_catalog.pg_logical_slot_peek_binary_changes($1, NULL, NULL, 'proto_version', '1', 'publication_names', $2) WHERE get_byte(data, 0) = 67 AND lsn > $3::pg_catalog.pg_lsn"
+	pubs := strings.Join(r.publicationNames(), ",")
+	for i := 0; ; i++ {
+		err = sc.QueryRow(ctx, q, slot, pubs, lvl).Scan(&pending)
+		var pe interface{ SQLState() string }
+		if err == nil || !errors.As(err, &pe) || pe.SQLState() != "55006" || i >= 20 {
+			break // 55006: the slot is still held by the stopping walsender
+		}
+		select {
+		case <-ctx.Done():
+			return 0, 0, ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+	if err != nil {
+		return 0, 0, err
+	}
+	// an open writer holds the exclusive lock of its transaction id and a lock on a relation of this database; pg_locks, unlike pg_stat_activity, shows every session to every role
+	err = sc.QueryRow(ctx, `SELECT (SELECT count(DISTINCT t.pid) FROM pg_catalog.pg_locks t JOIN pg_catalog.pg_locks r ON r.pid = t.pid AND r.locktype = 'relation' AND r.database = (SELECT oid FROM pg_catalog.pg_database WHERE datname = current_database())
+			WHERE t.locktype = 'transactionid' AND t.mode = 'ExclusiveLock' AND t.granted AND t.pid <> pg_backend_pid())
+		+ (SELECT count(*) FROM pg_catalog.pg_prepared_xacts WHERE database = current_database())`).Scan(&open)
+	return pending, open, err
+}
+
+// FinQuiet implements InSteps: the first step of the finish, while the progress row still exists. The transfer proved the level at the cutover, and the verification and the
+// finish come minutes later; a writer that was not stopped, or a transaction that was open, would be lost when the slot goes. Nothing is final before this step passes.
+func (s liveInSteps) FinQuiet(ctx context.Context, id int64) error {
+	r, priv, err := s.load(ctx, id)
+	if err != nil {
+		return err
+	}
+	if r.Progress.Quiet != "" {
+		return nil // passed in an earlier try of the finish
+	}
+	level, err := s.appliedLSN(ctx, id, priv)
+	if err != nil {
+		return err
+	}
+	pending, open, err := s.sourceQuiet(ctx, r, level)
+	if err != nil {
+		return err
+	}
+	if refuse, back, reason := quietVerdict(pending, open); refuse {
+		_ = s.rec.SetDetail(context.WithoutCancel(ctx), id, "writers_active")
+		if back {
+			// the stream runs again in the cutover and applies what is pending; the cutover is asked for again after the writers are stopped
+			_, _ = s.rec.Move(context.WithoutCancel(ctx), id, livetransfer.StateFinishing, livetransfer.StateCutover, "writers_active")
+		}
+		return problem.New(problem.CutoverNotLevel, reason)
+	}
+	return s.rec.SetQuiet(ctx, id, livetransfer.LSN(level).String())
+}
+
 // FinSequences implements InSteps: for every sequence of the private database, setval(seq, greatest(the source's last_value, max(owning column))) on every node.
 func (s liveInSteps) FinSequences(ctx context.Context, id int64) error {
 	r, priv, err := s.load(ctx, id)
@@ -280,21 +413,25 @@ func (s liveInSteps) FinSequences(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
-	rows, err := sc.Query(ctx, `SELECT schemaname::text, sequencename::text, coalesce(last_value, 0)::int8 FROM pg_sequences`)
+	rows, err := sc.Query(ctx, `SELECT schemaname::text, sequencename::text, last_value::int8, increment_by < 0, cycle FROM pg_sequences`)
 	if err != nil {
 		_ = sc.Close(context.WithoutCancel(ctx))
 		return err
 	}
-	src := map[string]int64{}
+	type srcSeq struct {
+		last        *int64
+		desc, cycle bool
+	}
+	src := map[string]srcSeq{}
 	for rows.Next() {
 		var sch, nm string
-		var v int64
-		if err := rows.Scan(&sch, &nm, &v); err != nil {
+		var q srcSeq
+		if err := rows.Scan(&sch, &nm, &q.last, &q.desc, &q.cycle); err != nil {
 			rows.Close()
 			_ = sc.Close(context.WithoutCancel(ctx))
 			return err
 		}
-		src[sch+"."+nm] = v
+		src[sch+"."+nm] = q
 	}
 	rows.Close()
 	_ = sc.Close(context.WithoutCancel(ctx))
@@ -320,7 +457,14 @@ func (s liveInSteps) FinSequences(ctx context.Context, id int64) error {
 			trs.Close()
 			return err
 		}
-		it.Source = src[it.Schema+"."+it.Name]
+		q, known := src[it.Schema+"."+it.Name]
+		switch {
+		case known && q.last == nil:
+			it.NeverCalled = true
+		case known:
+			it.Source = *q.last
+		}
+		it.Descending, it.Cycle = q.desc, q.cycle
 		items = append(items, it)
 	}
 	trs.Close()
@@ -390,6 +534,10 @@ func (s liveInSteps) FinRename(ctx context.Context, id int64) error {
 			buckets = t.Proposal.Distribution.BucketCount
 		}
 	}
+	// recorded before the first server is touched: an abandon that comes in between rolls the rename forward on every server instead of dropping the private name on the others (review M6)
+	if err := s.rec.SetDetail(ctx, id, detailRenaming); err != nil {
+		return err
+	}
 	if err := s.o.IncomingRename(ctx, priv, r.Database, r.Options.Role, buckets); err != nil {
 		return err
 	}
@@ -421,6 +569,12 @@ func (s liveInSteps) FinSource(ctx context.Context, id int64) error {
 	if r.Options.SourcePublication != "" {
 		detail = "drop_publication: DROP PUBLICATION " + r.Options.SourcePublication
 	}
+	if len(r.Progress.NotValid) > 0 {
+		if detail != "" {
+			detail += "; "
+		}
+		detail += "not_valid_constraints: " + strings.Join(r.Progress.NotValid, ", ")
+	}
 	moved, err := s.rec.Move(ctx, id, livetransfer.StateFinishing, livetransfer.StateFinished, detail)
 	if err != nil {
 		return err
@@ -430,4 +584,24 @@ func (s liveInSteps) FinSource(ctx context.Context, id int64) error {
 		return nil
 	}
 	return nil
+}
+
+// FinLedger implements InSteps: the tables that the request marked become ledger tables in the private database, as the import does it (the rows are entered as the first
+// entries of a new chain), and the new chains are verified. It runs before the materialized views and the rename, so a failure leaves the private database as it was.
+func (s liveInSteps) FinLedger(ctx context.Context, id int64) error {
+	r, priv, err := s.load(ctx, id)
+	if err != nil {
+		return err
+	}
+	var items []ops.IncomingLedger
+	for _, t := range r.Options.Tables {
+		if t.State == "excluded" || t.Proposal == nil || t.Proposal.Ledger == "" {
+			continue
+		}
+		items = append(items, ops.IncomingLedger{Schema: t.Schema, Name: t.Name, Mode: t.Proposal.Ledger})
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	return s.o.IncomingEnableLedger(ctx, priv, r.Options.Role, items)
 }
