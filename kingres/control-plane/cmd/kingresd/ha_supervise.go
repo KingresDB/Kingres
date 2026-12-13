@@ -4,7 +4,9 @@
 package main
 
 import (
+	"context"
 	"errors"
+	"fmt"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/supervise"
@@ -31,15 +33,29 @@ func startSupervisor(d *haDeps) error {
 		},
 		Crashed: mgr.Crashed,
 		Running: mgr.Running,
-		Start:   mgr.Start,
+		// With a lease manager the start goes through it: it is ordered against a fence, and an instance that comes up while the lease ends is stopped again.
+		// A group that is not known cannot be looked at by the lease manager nor by the start gate, so it is not started at all (Allowed).
+		Start: func(ctx context.Context, p supervise.Primary) error {
+			if d.LeaseMgr == nil {
+				return mgr.Start(ctx, p.ID)
+			}
+			if p.Group < 0 {
+				return fmt.Errorf("%w: the shard group of the instance is not known", instance.ErrLeaseRequired)
+			}
+			return d.LeaseMgr.StartIfHeld(ctx, p.Group, func(ctx context.Context) error { return mgr.Start(ctx, p.ID) })
+		},
 		// A group whose lease is enforced (it has a standby) is started only while this server holds the lease: without it the group may be moving to
-		// another server, and the lease manager decides what runs. A group without a standby is started whatever the lease says.
+		// another server, and the lease manager decides what runs. A group without a standby is started whatever the lease says. With a lease manager, an
+		// instance whose group is not known yet (a role file not read, a port of another group) waits until it is attributed.
 		Allowed: func(group int32) bool {
 			if d.Fault.FailoverInjection("supervise:hold") == "pause" {
 				return false // a test holds the restart back to see what the cluster reports while the primary is down
 			}
-			if d.LeaseMgr == nil || group < 0 {
+			if d.LeaseMgr == nil {
 				return true
+			}
+			if group < 0 {
+				return false
 			}
 			enforced := d.Fault.ForceEnforce() || d.Registry.Standbys().HasStandby(group)
 			return !enforced || d.LeaseMgr.Holds(group)

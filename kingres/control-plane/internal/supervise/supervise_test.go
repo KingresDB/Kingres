@@ -53,7 +53,8 @@ func (r *rig) supervisor() *Supervisor {
 			defer r.mu.Unlock()
 			return r.running[id], nil
 		},
-		Start: func(_ context.Context, id int) error {
+		Start: func(_ context.Context, p Primary) error {
+			id := p.ID
 			r.mu.Lock()
 			defer r.mu.Unlock()
 			if err := r.failing[id]; err != nil {
@@ -233,5 +234,106 @@ func TestAnInstanceThatIsNoPrimaryAnyMoreIsForgotten(t *testing.T) {
 	s.Step(context.Background())
 	if len(s.Down()) != 0 {
 		t.Fatalf("a standby is listed as a crashed primary: %v", s.Down())
+	}
+}
+
+// M4: a primary that starts and dies again soon after is not started at every look: the pause doubles with every crash of the loop, the loop is told
+// to the ports and listed, and an instance that ran for long enough is a new, single crash again.
+func TestAPrimaryThatStartsAndDiesAgainIsStartedWithAGrowingPause(t *testing.T) {
+	r := newRig()
+	s := r.supervisor()
+	s.MaxPause = 20 * time.Second
+	var loops []time.Duration
+	s.P.Loop = func(_ Primary, _ int, pause time.Duration) { loops = append(loops, pause) }
+	ctx := context.Background()
+	r.crash(1)
+	s.Step(ctx) // the first crash: started at once
+	if r.startsOf(1) != 1 || len(s.Looping()) != 0 {
+		t.Fatalf("starts=%d looping=%v", r.startsOf(1), s.Looping())
+	}
+	want := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 20 * time.Second}
+	for i, w := range want {
+		r.advance(time.Second)
+		r.crash(1) // dies again one second after its start
+		s.Step(ctx)
+		if got := r.startsOf(1); got != i+1 {
+			t.Fatalf("round %d: the instance was started again at once (starts=%d)", i, got)
+		}
+		if len(loops) != i+1 || loops[i] != w {
+			t.Fatalf("round %d: loop pauses %v, want %s last", i, loops, w)
+		}
+		if l := s.Looping(); len(l) != 1 || l[0].ID != 1 {
+			t.Fatalf("round %d: Looping = %v", i, l)
+		}
+		r.advance(w - time.Second) // not yet
+		s.Step(ctx)
+		if r.startsOf(1) != i+1 {
+			t.Fatalf("round %d: started before the pause was over", i)
+		}
+		r.advance(time.Second)
+		s.Step(ctx)
+		if r.startsOf(1) != i+2 {
+			t.Fatalf("round %d: not started after the pause (starts=%d)", i, r.startsOf(1))
+		}
+	}
+	// It runs long enough: the next crash is a single one.
+	r.advance(6 * time.Minute)
+	r.crash(1)
+	n := r.startsOf(1)
+	s.Step(ctx)
+	if r.startsOf(1) != n+1 || len(s.Looping()) != 0 {
+		t.Fatalf("a crash after a long run was held back: starts=%d looping=%v", r.startsOf(1), s.Looping())
+	}
+}
+
+// L2: an instance that another path started between the proof of the crash and the start is not started again and not counted as a restart.
+func TestAnInstanceStartedByAnotherPathIsNotReportedAsARestart(t *testing.T) {
+	r := newRig()
+	s := r.supervisor()
+	r.crash(1)
+	ran := false
+	s.P.Running = func(_ context.Context, id int) (bool, error) { ran = true; return true, nil } // someone started it
+	if got := s.Step(context.Background()); len(got) != 0 || r.startsOf(1) != 0 || len(r.notes) != 0 || !ran {
+		t.Fatalf("started=%v starts=%d notes=%v", got, r.startsOf(1), r.notes)
+	}
+	if len(s.Down()) != 0 {
+		t.Fatalf("down: %v", s.Down())
+	}
+}
+
+// L1: a start that takes long does not hold back the restart of another primary of the server.
+func TestASlowStartDoesNotHoldBackAnotherPrimary(t *testing.T) {
+	r := newRig()
+	r.groups[2], r.allowed[2] = 2, true
+	r.running[2] = true
+	s := r.supervisor()
+	slow, release := make(chan struct{}), make(chan struct{})
+	inner := s.P.Start
+	s.P.Start = func(ctx context.Context, p Primary) error {
+		if p.ID == 1 {
+			close(slow)
+			<-release
+		}
+		return inner(ctx, p)
+	}
+	r.crash(1)
+	r.crash(2)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	s.Interval = 10 * time.Millisecond
+	go func() { s.Run(ctx); close(done) }()
+	<-slow
+	deadline := time.Now().Add(5 * time.Second)
+	for r.startsOf(2) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("instance 2 was not started while the start of instance 1 was under way")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	close(release)
+	cancel()
+	<-done
+	if r.startsOf(1) != 1 {
+		t.Fatalf("instance 1 starts=%d", r.startsOf(1))
 	}
 }
