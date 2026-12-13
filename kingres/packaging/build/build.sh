@@ -412,7 +412,10 @@ done
 for f in lib/postgresql/pgxs/src/makefiles/pgxs.mk lib/postgresql/pgxs/src/Makefile.global include/postgresql/server/postgres.h lib/libpq.so; do
     [ -e "${work}/stage-dev${prefix}/${f}" ] || [ -L "${work}/stage-dev${prefix}/${f}" ] || die "kingres-dev lacks ${f}"
 done
-build_paths=(-e "${work}/build" -e "${work}/stage" -e "${work}/src" -e "${work}/info" -e "${src}/")
+# Makefile.global records the build directory in abs_top_builddir, which PGXS never reads; point it at the install prefix.
+sed -i "s|^abs_top_builddir = .*|abs_top_builddir = ${prefix}|" "${work}/stage-dev${prefix}/lib/postgresql/pgxs/src/Makefile.global"
+# A path of the build area is the work directory or the source directory at the start of a word (not a relative "src/" in a comment).
+build_paths=(-E -e "(^|[^A-Za-z0-9_.)/])(${work}/(build|stage|src|info)|${src})/")
 if grep -rIl "${build_paths[@]}" "${work}/stage-dev${prefix}" 2>/dev/null | head -n1 | grep -q .; then
     grep -rIn "${build_paths[@]}" "${work}/stage-dev${prefix}" | head -n 20 | cut -c1-260 >&2
     die "kingres-dev holds a path of the build area (the lines are above)"

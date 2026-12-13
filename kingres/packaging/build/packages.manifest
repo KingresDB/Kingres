@@ -34,7 +34,7 @@ plperl lib/postgresql/*_plperlu.so
 plperl share/postgresql/extension/plperl*
 plperl share/postgresql/extension/*_plperl*
 
-# JIT: the provider, the types file and the bitcode of the server and of every module that meson builds.
+# JIT: the provider, the types file and, where a build makes them, the bitcode (the meson build of PostgreSQL 18 and 19 makes none of the server and module bitcode, so JIT runs without inlining).
 jit share/packages/jit.json
 jit lib/postgresql/llvmjit.so
 jit lib/postgresql/llvmjit_types.bc

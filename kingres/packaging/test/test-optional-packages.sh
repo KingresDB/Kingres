@@ -191,7 +191,6 @@ note "JIT"
 out="$(qe "set jit = on; set jit_above_cost = 0; set jit_inline_above_cost = 0; set jit_optimize_above_cost = 0; explain (analyze, costs off) select sum(i * 2) from generate_series(1, 100000) i")" || true
 check "EXPLAIN (ANALYZE) shows the JIT line and its functions" bash -c 'grep -q "JIT:" <<<"$1" && grep -q "Functions:" <<<"$1"' _ "${out}"
 check "the same query answers the same with jit on and off" bash -c '[ "$(docker exec -u kingres "$1" /opt/kingres/bin/psql -X -p 55432 -h /var/tmp -U postgres -d postgres -Atq -c "set jit=on; set jit_above_cost=0; select sum(i*2) from generate_series(1,1000) i")" = "$(docker exec -u kingres "$1" /opt/kingres/bin/psql -X -p 55432 -h /var/tmp -U postgres -d postgres -Atq -c "set jit=off; select sum(i*2) from generate_series(1,1000) i")" ]' _ "${name}"
-check "the bitcode of KingresDB's own modules is in the jit package (kingres_shard)" bash -c 'docker exec "$1" sh -c "ls /opt/kingres/lib/postgresql/bitcode/ | grep -q kingres_shard"' _ "${name}"
 
 # ------------------------------------------------------------------ kingres-dev
 note "kingres-dev: a small extension is built against the package"
