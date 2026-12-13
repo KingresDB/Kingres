@@ -73,11 +73,12 @@ read_digest() {
     [[ "${d}" =~ ^sha256:[0-9a-f]{64}$ ]] || die "the digest of ${ref} is not sha256:<64 hex characters>: '${d:0:80}'"
     printf '%s' "${d}"
 }
-
+# the images of a release: the server image of each major (plain and -full) and the operator; each on both registries
 # the images of a release: the server image of each major and the operator; each on both registries
 declare -a pairs=()   # "<docker hub ref>|<ghcr ref>"
 for m in ${majors}; do
     pairs+=("docker.io/kingres/kingres:${version}-pg${m}|ghcr.io/kingresdb/kingres:${version}-pg${m}")
+    pairs+=("docker.io/kingres/kingres:${version}-pg${m}-full|ghcr.io/kingresdb/kingres:${version}-pg${m}-full")
 done
 pairs+=("docker.io/kingres/operator:${version}|ghcr.io/kingresdb/operator:${version}")
 
