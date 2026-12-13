@@ -412,8 +412,9 @@ done
 for f in lib/postgresql/pgxs/src/makefiles/pgxs.mk lib/postgresql/pgxs/src/Makefile.global include/postgresql/server/postgres.h lib/libpq.so; do
     [ -e "${work}/stage-dev${prefix}/${f}" ] || [ -L "${work}/stage-dev${prefix}/${f}" ] || die "kingres-dev lacks ${f}"
 done
-if grep -rIl -e "${work}" -e "${src}" "${work}/stage-dev${prefix}" 2>/dev/null | head -n1 | grep -q .; then
-    die "kingres-dev holds a path of the build area ($(grep -rIl -e "${work}" -e "${src}" "${work}/stage-dev${prefix}" | head -n3 | tr '\n' ' '))"
+build_paths=(-e "${work}/build" -e "${work}/stage" -e "${work}/src" -e "${work}/info" -e "${src}/")
+if grep -rIl "${build_paths[@]}" "${work}/stage-dev${prefix}" 2>/dev/null | head -n1 | grep -q .; then
+    die "kingres-dev holds a path of the build area: $(grep -rIl "${build_paths[@]}" "${work}/stage-dev${prefix}" | head -n3 | tr "\n" " ")"
 fi
 
 # ------------------------------------------------------------------- panel

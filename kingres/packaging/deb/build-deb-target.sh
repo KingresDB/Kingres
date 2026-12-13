@@ -130,6 +130,9 @@ args=(--file "${context}/kingres/packaging/deb/Dockerfile" --target out
 [ -z "${KINGRES_DEB_JOBS:-}" ] || args+=(--build-arg "JOBS=${KINGRES_DEB_JOBS}")
 docker build "${args[@]}" "${context}"
 [ -f "${out}/${name}" ] || { echo "build-deb-target.sh: the build did not make ${out}/${name}" >&2; exit 1; }
+for p in plpython plperl jit dev; do
+    [ -f "${out}/kingres-${p}_${version}+pg${pg_major}-${revision}${dist}_amd64.deb" ] || { echo "build-deb-target.sh: the build did not make the package kingres-${p}" >&2; exit 1; }
+done
 if [ -n "${tag}" ]; then
     docker build --file "${context}/kingres/packaging/deb/Dockerfile" --target build \
         --build-arg "BASE_IMAGE=${base_image}" --build-arg "TARGET=${target}" --build-arg "CODENAME=${codename}" --build-arg "SNAPSHOT=${snapshot}" \
