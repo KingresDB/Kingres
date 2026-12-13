@@ -330,6 +330,8 @@ func mapMySQL(t string, c Column) Mapping {
 }
 
 func mapSQLServer(t string, c Column) Mapping {
+	// the driver names an identity column "int identity", "bigint identity" (found by the end-to-end trial on SQL Server); the identity itself is the sequence rule of the cutover
+	t = strings.TrimSuffix(t, " identity")
 	p := c.Precision
 	switch t {
 	case "tinyint", "smallint":

@@ -42,7 +42,7 @@ func TestCdcMirrorSQLServerEndToEnd(t *testing.T) {
 		return "EXEC sys.sp_cdc_enable_table @source_schema = N'src', @source_name = N'" + tb + "', @role_name = N'cdc_reader', @supports_net_changes = 0;"
 	}
 	e := &dbzEngine{
-		name: "sqlserver", kind: "sqlserver", host: "127.0.0.1", port: port, database: "src", user: "dbz", pass: "Dbz-Test-1!", ca: ca, schema: "src",
+		name: "sqlserver", kind: "sqlserver", host: "localhost" /* the SQL Server driver checks the names of the certificate, not its IP entries */, port: port, database: "src", user: "dbz", pass: "Dbz-Test-1!", ca: ca, schema: "src",
 		tn:  func(s string) string { return s },
 		run: dockerSQL(ctr, "SET NOCOUNT ON;\n", "\nGO\n", "/opt/mssql-tools18/bin/sqlcmd", "-C", "-S", "localhost", "-U", "sa", "-P", "Kingres-Test-1!", "-d", "src", "-h", "-1", "-W", "-b"),
 		ddl: []string{

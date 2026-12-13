@@ -521,3 +521,13 @@ func TestOracleTimestampNamesWithDigits(t *testing.T) {
 		}
 	}
 }
+
+// SQL Server's driver names an identity column with the word identity; the mapping is the one of the plain type (found by the end-to-end trial on SQL Server).
+func TestSQLServerIdentityColumnsMapAsTheirType(t *testing.T) {
+	for src, want := range map[string]string{"int identity": "integer", "bigint identity": "bigint", "smallint identity": "smallint", "tinyint identity": "smallint"} {
+		m := Map(SQLServer, Column{Name: "id", SourceType: src}, Options{})
+		if m.Outcome == Refused || m.Target != want {
+			t.Errorf("%s: %+v, want %s", src, m, want)
+		}
+	}
+}
