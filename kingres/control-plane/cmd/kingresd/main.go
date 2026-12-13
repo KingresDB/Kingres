@@ -987,6 +987,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		hd.PC = members.Client
 	}
 	foDeps.d = hd
+	hd.UnavailablePrimaries = pg.UnavailablePrimaries
 	hd.MapFailover = foDeps.mf
 	hd.IdentityCheck = newIdentityChecker(authn, serverHost)
 	// The declaration that a server is lost is checked at a held-back old leader against the administrators' keys that this server cached on disk (adminkeys.go).
