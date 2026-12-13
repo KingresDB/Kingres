@@ -449,7 +449,7 @@ lease). The call is refused while the server is not clustered (`409`/`not_availa
 
 `grants` are the leases this server granted (remaining time, margin not included); `leases` merges the leases this server
 holds or lost (`state` `held`, `lost`) with the ones it granted to others (`granted`). `enforced` tells whether losing
-the lease stops the instance. `state` `none` is a group whose lease this server has not held yet in this run, for example
+the lease stops the instance. The topology of every other server reads this field, for the group whose primary the answering server runs (a `granted` record has no enforcement). `state` `none` is a group whose lease this server has not held yet in this run, for example
 while its primary instance waits to be started until the lease is held (the wait marker, README "Decisions (leases)" 7):
 nothing was lost, so no `leaseLost` event or alert exists for it.
 

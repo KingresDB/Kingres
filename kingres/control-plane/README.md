@@ -2216,8 +2216,10 @@ What exists (design `ha-phase5.md`, "Fencing by lease"; code in `internal/lease`
   with an immediate shutdown. It exits when the instance is no longer running (the pid in `postmaster.pid` is gone) or
   after the fence. It starts at the next renewal after the group counts as enforced (a standby appeared), so there is a window of at most `lease-renew` in which a frozen kingresd is not yet covered by it. It is looked for in `pg-bin-dir`, then next to the kingresd binary; without it kingresd warns once
   and only the in-process fence protects the group.
-- **Views.** `GET /replication/topology` shows, per group, `lease` (`holder`, `state`, `remainingMillis`, `enforced`) as
-  the answering server knows it: `held` or `lost` for the group whose primary it runs, `granted` (holder and time left)
+- **Views.** `GET /replication/topology` shows, per group, `lease` (`holder`, `state`, `remainingMillis`, `enforced`, `enforcedBy`) as
+  the answering server knows it, except `enforced`: that is the answer of the server that runs the primary, which the answering
+  server asks over `GET /lease/state` (once per server, 2 seconds at most; none for a silent server) and names in `enforcedBy`
+  (null: not known). The other fields are: `held` or `lost` for the group whose primary it runs, `granted` (holder and time left)
   for a group it granted to another server. `GET /internal/v1/lease/state` shows the same with the grants.
 
 #### Why this is safe (the two timelines)

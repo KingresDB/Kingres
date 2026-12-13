@@ -19,6 +19,7 @@ import { ApiError, isRejectedCursor, isSessionLost, isUnsupported, shouldRetry }
 import type { MetricName, MissingServer, TableChangeRequest } from './types'
 import { useAnnounce } from '@/composables/useAnnounce'
 import { mergeCompleteness } from '@/lib/partial'
+import { isAskableDatabase } from '@/lib/databaseNames'
 
 /**
  * How many pages a "load everything" query follows. A server that keeps answering with a cursor
@@ -1074,7 +1075,8 @@ export const useFeatureSet = (name: MaybeRefOrGetter<string>) =>
   useQuery({
     queryKey: computed(() => keys.featureSet(toValue(name))),
     queryFn: () => endpoints.getDatabaseFeatureSet(toValue(name)),
-    enabled: computed(() => toValue(name) !== ''),
+    // The server answers 404 for a system database (postgres, the templates), and the browser logs it (issue 82).
+    enabled: computed(() => isAskableDatabase(toValue(name))),
     refetchInterval: every(POLL.normal),
     retry: false,
   })
