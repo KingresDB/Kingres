@@ -167,6 +167,8 @@ func TableSteps(s Spec, t Table, kind TableKind) ([]Step, error) {
 		mk("table_privileges", name, "GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE ON "+q.String()+" TO "+apply.String()),
 	}
 	for _, r := range s.SelectTo {
+		// the readers need USAGE on a schema that is not public to reach the table at all (review of phase 25 L2)
+		steps = append(steps, mk("table_privileges", name, "GRANT USAGE ON SCHEMA "+ns.String()+" TO "+sqlx.MustIdent(r).String(), ScopeEachNode))
 		steps = append(steps, mk("table_privileges", name, "GRANT SELECT ON "+q.String()+" TO "+sqlx.MustIdent(r).String()))
 	}
 	scope := ScopeRouter
