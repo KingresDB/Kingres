@@ -5,11 +5,14 @@ package cdcruntime
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cce"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcframe"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcmap"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcrun"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
 )
 
@@ -116,4 +119,53 @@ func TestBinlogHeadBecomesTheOrderOfTheStream(t *testing.T) {
 	if _, ok := binlogOrder("3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5"); ok {
 		t.Fatal("a GTID set was read as binary log coordinates")
 	}
+}
+
+func TestAVerificationThatWasNotOneSnapshotIsRememberedAndNeedsAQuietWindow(t *testing.T) {
+	fo := &fakeObserver{
+		res:    &cdcframe.ObserveResult{Structures: []*cce.Structure{parentStructure()}, Catalog: &cdcframe.Catalog{}},
+		rows:   []*cdcframe.Rows{{Rows: [][]*string{{sp("1")}}, Last: true}},
+		verify: &cdcframe.ObserveResult{Count: &cdcframe.Count{Rows: 1, OneSnapshot: true}}}
+	d := &Driver{Observer: fo}
+	src := &dbzCutSource{d: d, kind: cdcmap.SQLServer, maps: map[string]map[string]colMap{}}
+	rec := cdcstore.TableRecord{SourceSchema: "shop", SourceTable: "parent", TargetSchema: "shop", TargetTable: "parent", State: "streaming"}
+	cat, err := src.Catalog(context.Background(), []cdcstore.TableRecord{rec})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sh := cat.Shapes["shop.parent"]
+	if _, err := src.Digest(context.Background(), rec, sh, cdcmap.LevelKeys); err != nil || src.ReadNotOneSnapshot() {
+		t.Fatalf("one snapshot: %v %v", err, src.ReadNotOneSnapshot())
+	}
+	fo.verify = &cdcframe.ObserveResult{Count: &cdcframe.Count{Rows: 1}} // a runner that omits the field reads as false
+	if _, err := src.Digest(context.Background(), rec, sh, cdcmap.LevelKeys); err != nil || !src.ReadNotOneSnapshot() {
+		t.Fatalf("not one snapshot: %v %v", err, src.ReadNotOneSnapshot())
+	}
+}
+
+func TestProvenQuietRefusesWithoutAWatchedQuietStream(t *testing.T) {
+	proofAt := time.Now().Add(-time.Minute)
+	p := cce.Position{Kind: cce.KindSQLServer, Order: []byte{0, 0, 0, 9}}
+	cut := cdcstore.Cutover{ProofAt: &proofAt, LevelTarget: posJSON(p)}
+	src := &dbzCutSource{kind: cdcmap.SQLServer}
+	m := cdcstore.Mirror{ID: 3}
+	check := func(name string, d *Driver, cut cdcstore.Cutover, want string) {
+		t.Helper()
+		err := d.provenQuiet(context.Background(), m, cut, src)
+		if err == nil || !strings.Contains(err.Error(), "not proven") || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "ALLOW_SNAPSHOT_ISOLATION") {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	check("no stream", &Driver{}, cut, "cannot be observed")
+	// a stream that this process started after the proof
+	late := cdcrun.NewActivity(time.Now())
+	check("started after the proof", &Driver{Stream: func(int64) *cdcrun.Activity { return late }}, cut, "did not watch")
+	// a writer: a transaction above the point of the level
+	w := cdcrun.NewActivity(proofAt.Add(-time.Hour))
+	w.Beat(time.Now())
+	w.Data(time.Now(), []byte{0, 0, 0, 10})
+	check("a writer", &Driver{Stream: func(int64) *cdcrun.Activity { return w }}, cut, "arrived after the level")
+	// a stream that has not beaten
+	dead := cdcrun.NewActivity(proofAt.Add(-time.Hour))
+	check("not alive", &Driver{Stream: func(int64) *cdcrun.Activity { return dead }}, cut, "not alive")
 }

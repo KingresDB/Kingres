@@ -17,6 +17,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/applier"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cce"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcframe"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcmirror"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcnative"
@@ -362,7 +363,24 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 	if errors.Is(err, applier.ErrFenced) {
 		return nil // a newer leader holds the mirror
 	}
+	if code, detail, ok := RunnerProblem(err); ok {
+		_, terr := r.Store.SystemTransition(ctx, r.MirrorID, cdcmirror.Paused, code, detail)
+		return terr
+	}
 	return err
+}
+
+// CodeRowTooLarge is the code of a mirror that the runner stopped because one row does not fit in a frame (review M4).
+const CodeRowTooLarge = "row_too_large"
+
+// RunnerProblem recognizes a failure of the runner that a retry cannot cure and says how the administrator cures it: the mirror is paused with the code and the text instead
+// of being started again in a loop. The runner names the table and the largest column in its message.
+func RunnerProblem(err error) (code, detail string, ok bool) {
+	var fe *cdcframe.Error
+	if !errors.As(err, &fe) || fe.Code != CodeRowTooLarge {
+		return "", "", false
+	}
+	return CodeRowTooLarge, clip(fe.Message + " (raise cdc.frameMaxBytes, at most 64 MiB, or exclude the column from the mirror, then resume)"), true
 }
 
 func running(state string) bool {
@@ -410,6 +428,10 @@ func (r *Runner) onAnomaly(ctx context.Context, s *state, table, code string) er
 
 // classifyOpen turns the failure of the start into the state it means: a slot that is gone is position_lost (C11); anything else is returned for a retry.
 func (r *Runner) classifyOpen(ctx context.Context, err error) error {
+	if code, detail, ok := RunnerProblem(err); ok {
+		_, terr := r.Store.SystemTransition(ctx, r.MirrorID, cdcmirror.Paused, code, detail)
+		return terr
+	}
 	msg := err.Error()
 	if strings.Contains(msg, "replication slot") && (strings.Contains(msg, "does not exist") || strings.Contains(msg, "invalidated") || strings.Contains(msg, "can no longer get changes")) {
 		_, terr := r.Store.SystemTransition(ctx, r.MirrorID, cdcmirror.Broken, "position_lost", "the replication slot of the source is gone")

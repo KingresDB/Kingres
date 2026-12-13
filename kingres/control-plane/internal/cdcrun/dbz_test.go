@@ -5,9 +5,13 @@ package cdcrun
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cce"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcframe"
 )
 
 func TestStreamOrdersRiseAboveSnapshotOrders(t *testing.T) {
@@ -74,5 +78,19 @@ func TestConvertsForwardAndBytesBetweenTheRunnerAndTheApplier(t *testing.T) {
 	tx = &cce.Txn{Events: []cce.Event{{StructureID: 3, Op: cce.OpUpdate, Before: cce.Row{cce.T("1"), cce.U, cce.N, cce.N}, After: cce.Row{cce.T("1"), cce.U, cce.N, cce.N}}}}
 	if err := s.convertTxn(tx); err != nil || tx.Events[0].After[1].State != cce.Unavailable || tx.Events[0].After[2].State != cce.Null {
 		t.Fatalf("%+v %v", tx.Events[0].After, err)
+	}
+}
+
+func TestARowThatDoesNotFitIsAMirrorProblemThatNamesTheCure(t *testing.T) {
+	err := fmt.Errorf("run: %w", &cdcframe.Error{Code: "row_too_large", Message: "table src.docs, column body: the row is larger than 8388608 bytes"})
+	code, detail, ok := RunnerProblem(err)
+	if !ok || code != CodeRowTooLarge || !strings.Contains(detail, "src.docs") || !strings.Contains(detail, "body") || !strings.Contains(detail, "cdc.frameMaxBytes") {
+		t.Fatalf("%v %q %q", ok, code, detail)
+	}
+	if _, _, ok := RunnerProblem(&cdcframe.Error{Code: "engine_failed"}); ok {
+		t.Fatal("another code is a retry")
+	}
+	if _, _, ok := RunnerProblem(errors.New("x")); ok {
+		t.Fatal("a plain error is a retry")
 	}
 }

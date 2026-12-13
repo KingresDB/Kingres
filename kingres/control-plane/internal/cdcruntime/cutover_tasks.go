@@ -592,7 +592,7 @@ type verifyResult struct {
 
 // cutoverVerify compares every mirrored table on the two sides at its level.
 func (d *Driver) cutoverVerify(ctx context.Context, in TaskInput) error {
-	m, s, _, opts, err := d.inCutover(ctx, in)
+	m, s, cut, opts, err := d.inCutover(ctx, in)
 	if err != nil {
 		return err
 	}
@@ -655,6 +655,12 @@ func (d *Driver) cutoverVerify(ctx context.Context, in TaskInput) error {
 		}
 		results = append(results, verifyResult{Table: name, Level: string(lv), Source: sd.String(), Target: td.String(), Result: res})
 	}
+	if ss, ok := src.(SnapshotSource); ok && ss.ReadNotOneSnapshot() {
+		// the reads of the source were not one snapshot (SQL Server without snapshot isolation, Db2): the verification counts only with a quiet window that held across it (review M10)
+		if err := d.provenQuiet(ctx, m, cut, src); err != nil {
+			return d.failCut(ctx, m.ID, err)
+		}
+	}
 	rep, _ := json.Marshal(map[string]any{"tables": results, "notCompared": notCompared, "at": time.Now().UTC().Format(time.RFC3339)})
 	up := cdcstore.CutoverUpdate{Verification: rep}
 	if len(bad) == 0 {
@@ -668,6 +674,51 @@ func (d *Driver) cutoverVerify(ctx context.Context, in TaskInput) error {
 	}
 	_ = d.Cut.UpdateCutover(ctx, m.ID, cdcstore.CutoverUpdate{ClearCode: true})
 	return d.audit("cdc.cutoverVerified", map[string]any{"mirrorId": m.ID, "tables": len(results)})
+}
+
+// provenQuiet is the proof that a verification which was not one snapshot of the source needs (review M10): the stream was watched by this process since the proof of the level,
+// no transaction of a selected table arrived above the point of the level, and the quiet window of the kind then passes with the stream alive after the last read. The result
+// of a read that raced a commit is a difference the administrator cannot tell from a lost row, so without the proof the answer is "not proven", never "equal".
+func (d *Driver) provenQuiet(ctx context.Context, m cdcstore.Mirror, cut cdcstore.Cutover, src CutoverSource) error {
+	how := "enable snapshot isolation on the source database (SQL Server: ALLOW_SNAPSHOT_ISOLATION ON) or stop every writer of the selected tables (Db2), then ask again"
+	notProven := func(why string) error {
+		return problem.New(problem.VerificationFailed, "not proven: the source reads of the verification were not one snapshot, and "+why+"; "+how+".")
+	}
+	if d.Stream == nil || cut.ProofAt == nil || len(cut.LevelTarget) == 0 {
+		return notProven("the stream of the mirror cannot be observed")
+	}
+	p, err := cdcnative.DecodePosition(string(cut.LevelTarget))
+	if err != nil {
+		return err
+	}
+	set := d.settings(ctx)
+	quiet := time.Duration(set.Int("cutover.quietSeconds")) * time.Second
+	window := cdccutover.FallbackWindow(src.Kind(), quiet, CaptureInterval(src.Kind()), 0)
+	act := d.Stream(m.ID)
+	if act.View().Started.After(*cut.ProofAt) {
+		return notProven("this server did not watch the stream since the proof of the level")
+	}
+	end := time.Now().Add(window)
+	tick := time.NewTicker(LevelPoll)
+	defer tick.Stop()
+	for {
+		now := time.Now()
+		v := act.View()
+		if v.DataAbove(p.Order) {
+			return notProven("a transaction of a selected table arrived after the level (a writer that was not stopped)")
+		}
+		if v.LastBeat.IsZero() || now.Sub(v.LastBeat) > AliveGrace {
+			return notProven("the stream of the mirror was not alive")
+		}
+		if !now.Before(end) {
+			return nil
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 }
 
 // cutoverSequences makes the owning columns identity columns and sets the sequence on every server to greatest(source, max(column)) + margin.

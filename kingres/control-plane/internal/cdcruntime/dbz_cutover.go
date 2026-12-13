@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -55,6 +56,9 @@ type dbzCutSource struct {
 	s    cdcstore.Source
 	kind cdcmap.Kind
 	maps map[string]map[string]colMap // source table -> column -> mapping
+
+	mu     sync.Mutex
+	notOne bool // a verification read of this source was not one snapshot (review M10)
 }
 
 var _ CutoverSource = (*dbzCutSource)(nil)
@@ -306,6 +310,12 @@ func (c *dbzCutSource) Digest(ctx context.Context, rec cdcstore.TableRecord, sh 
 	if res.Count == nil {
 		return dg, errors.New("the runner did not count the table")
 	}
+	if !res.Count.OneSnapshot {
+		// the count and the rows were separate statements (SQL Server without snapshot isolation, Db2): the result proves nothing without a proved quiet window (review M10)
+		c.mu.Lock()
+		c.notOne = true
+		c.mu.Unlock()
+	}
 	if level == cdcmap.LevelCounts {
 		return cdcmap.TableDigest{Rows: uint64(res.Count.Rows)}, nil
 	}
@@ -388,6 +398,16 @@ func (c *dbzCutSource) TargetDigest(ctx context.Context, tc *pgx.Conn, rec cdcst
 // TargetDigester is implemented by a source whose digest is not the SQL of RunDigest on both sides (the Debezium kinds hash the canonical text in Go).
 type TargetDigester interface {
 	TargetDigest(ctx context.Context, tc *pgx.Conn, rec cdcstore.TableRecord, sh cdcnative.TableShape, level cdcmap.VerifyLevel) (cdcmap.TableDigest, error)
+}
+
+// SnapshotSource is implemented by a source that knows whether every verification read it made was one snapshot of the source (the count frame field oneSnapshot).
+type SnapshotSource interface{ ReadNotOneSnapshot() bool }
+
+// ReadNotOneSnapshot says that at least one read of the verification was not one snapshot.
+func (c *dbzCutSource) ReadNotOneSnapshot() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.notOne
 }
 
 // QuietWindowSource is implemented by a source that cannot prove the level (decision P25-17).
