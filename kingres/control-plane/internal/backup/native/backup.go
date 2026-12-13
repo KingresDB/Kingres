@@ -471,6 +471,9 @@ func (e *Engine) backupOnce(ctx context.Context, inst engine.InstanceRef, lin en
 		cleanup()
 		return engine.BackupRef{}, err
 	}
+	// the history files of the timelines the instance went through are in the archive before the backup is published (issue 73): an instance that was promoted before
+	// archiving was on never sent its own, and no restore point on its timeline can be planned without it. A failure is left to the restore plan to name.
+	_, _ = e.pushHistory(ctx, inst, lin, st)
 	if err := e.awaitSegments(ctx, st, l, need, doSwitch, switchEvery, deadline); err != nil {
 		cleanup()
 		return engine.BackupRef{}, err
