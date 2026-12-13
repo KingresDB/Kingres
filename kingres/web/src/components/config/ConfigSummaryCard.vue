@@ -78,8 +78,7 @@ const clock = computed(() => {
           {{ formatMs(Math.abs(clock.ms)) }}
           <span v-if="clock.serverId" class="muted"
             >(<SafeName :value="clock.serverId" kind="text" :max="40" />)</span
-          >
-          <span class="muted">{{ CLOCK_STATE[clock.state].label }}</span>
+          >{{ ' ' }}<span class="muted">{{ CLOCK_STATE[clock.state].label }}</span>
         </RouterLink>
       </li>
       <li v-if="s.failedServerIds.length > 0" data-testid="cfg-failed">
