@@ -797,6 +797,12 @@ func (m *Manager) Reload(ctx context.Context, id int) error {
 // atomically; the caller reloads the instance. On a rendering error the file
 // is untouched.
 func (m *Manager) WriteHBA(id int, rules []HBARule, tlsRequired bool) error {
+	return m.WriteHBAFrom(id, func() ([]HBARule, bool, error) { return rules, tlsRequired, nil })
+}
+
+// WriteHBAFrom is WriteHBA for rules that are read inside the lock of the rules: current is called after the lock is held, so a change of the network rules that was
+// stored and is being applied meanwhile is never written over with the rules that were read before it. An error of current leaves the file untouched.
+func (m *Manager) WriteHBAFrom(id int, current func() ([]HBARule, bool, error)) error {
 	if _, err := m.Managed(id); err != nil {
 		return err
 	}
@@ -807,6 +813,10 @@ func (m *Manager) WriteHBA(id int, rules []HBARule, tlsRequired bool) error {
 	// The trust and the settings are read, and the rules rendered, under the lock: a change of the trust that commits between the read and the write
 	// (ReplaceNodeTrust) would otherwise be written over with the old node rules.
 	defer hbaLock(data)()
+	rules, tlsRequired, err := current()
+	if err != nil {
+		return err
+	}
 	trust, err := m.Trust(id)
 	if err != nil {
 		return err

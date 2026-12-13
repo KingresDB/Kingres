@@ -256,3 +256,52 @@ func TestWriteIdentReadsTheTrustAfterItHasTheLock(t *testing.T) {
 		t.Errorf("WriteIdent wrote the mapping of the trust it read before the lock:\n%s", got)
 	}
 }
+
+// WriteHBAFrom reads the rules after it holds the lock of the rules: a change of the network rules that is written while another writer holds the lock is seen by the
+// writer that waits, so it never writes the rules it would have read before (the apply of the transfer rules, which must not write over a network change).
+func TestWriteHBAFromReadsTheRulesInsideTheLock(t *testing.T) {
+	m := buildRig(t, BuildOptions{}, 1)
+	data := seedRules(t, m, trustOf(map[string][]string{"a.svc": {"10.0.0.1/32"}}))
+	current := ruleFor("192.0.2.0/24")
+	var mu sync.Mutex
+	read := func() ([]HBARule, bool, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return current, false, nil
+	}
+	unlock := hbaLock(data)
+	reads := 0
+	running, wait := blocked(func() {
+		if err := m.WriteHBAFrom(1, func() ([]HBARule, bool, error) {
+			reads++
+			return read()
+		}); err != nil {
+			t.Error(err)
+		}
+	})
+	if !running {
+		unlock()
+		t.Fatal("WriteHBAFrom finished while the lock of the rules was held")
+	}
+	// the change that the holder of the lock makes meanwhile
+	mu.Lock()
+	current = ruleFor("198.51.100.0/24")
+	mu.Unlock()
+	unlock()
+	wait()
+	if reads != 1 {
+		t.Fatalf("the rules were read %d times", reads)
+	}
+	got := readText(t, filepath.Join(data, "pg_hba.conf"))
+	if !strings.Contains(got, "198.51.100.0/24") || strings.Contains(got, "192.0.2.0/24") {
+		t.Fatalf("the rules written are not the ones that were current when the lock was got:\n%s", got)
+	}
+	// an error of the reader leaves the file as it is
+	before := got
+	if err := m.WriteHBAFrom(1, func() ([]HBARule, bool, error) { return nil, false, os.ErrDeadlineExceeded }); err == nil {
+		t.Fatal("an error of the reader was lost")
+	}
+	if readText(t, filepath.Join(data, "pg_hba.conf")) != before {
+		t.Fatal("pg_hba.conf changed although the rules could not be read")
+	}
+}

@@ -250,7 +250,7 @@ func TestFeedATableThatNeedsWhatAPushDoesNotCarryIsABlocker(t *testing.T) {
 	}
 	// and a table that needs nothing is not blocked
 	f = newTestFeed(goodGroups(), goodTgt(), okProbe)
-	if rep, err = f.Report(context.Background(), livetransfer.StartRequest{Database: "app", ConnectionID: 4, Acknowledge: []string{livetransfer.ItemTrustedTarget}}); err != nil || !rep.CanStart {
+	if rep, err = f.Report(context.Background(), livetransfer.StartRequest{Database: "app", ConnectionID: 4, Acknowledge: []string{livetransfer.ItemTrustedTarget, livetransfer.ItemTransferRoleAnyAddress}}); err != nil || !rep.CanStart {
 		t.Errorf("%v %+v", err, rep)
 	}
 }

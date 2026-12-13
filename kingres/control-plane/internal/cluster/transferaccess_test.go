@@ -6,6 +6,7 @@ package cluster
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 )
@@ -81,5 +82,38 @@ func TestApplyTransferAccessRefusesAnOlderRevision(t *testing.T) {
 	}
 	if err := st.apply(newer, f.ops(newer)); err != nil {
 		t.Errorf("the same revision again is fine: %v", err)
+	}
+}
+
+// The counter of the revisions goes back when the system database is restored from a backup. A set of a lower revision is refused only while the higher one is recent (a late call
+// of a fan-out that another one overtook); after the window it is the current set, and the guard follows it instead of refusing the rules for ever.
+func TestApplyTransferAccessFollowsACounterThatWentBack(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	st := transferState{now: func() time.Time { return now }}
+	f := &fakeTransferOps{rec: map[int]int64{}}
+	high := instance.TransferRules{Revision: 50}
+	if err := st.apply(high, f.ops(high)); err != nil {
+		t.Fatal(err)
+	}
+	restored := instance.TransferRules{Revision: 3}
+	now = now.Add(lateFanOutWindow - time.Second)
+	if err := st.apply(restored, f.ops(restored)); err == nil {
+		t.Fatal("a late call of an overtaken fan-out must still be refused inside the window")
+	}
+	now = now.Add(2 * time.Second)
+	if err := st.apply(restored, f.ops(restored)); err != nil {
+		t.Fatalf("a set of a counter that went back must be applied after the window: %v", err)
+	}
+	if st.rev != 3 {
+		t.Errorf("the guard holds revision %d, not the restored 3", st.rev)
+	}
+	// the guard works again from the restored counter
+	late := instance.TransferRules{Revision: 2}
+	if err := st.apply(late, f.ops(late)); err == nil {
+		t.Error("an older revision than the restored one must be refused again")
+	}
+	next := instance.TransferRules{Revision: 4}
+	if err := st.apply(next, f.ops(next)); err != nil {
+		t.Errorf("the next revision after the restore: %v", err)
 	}
 }
