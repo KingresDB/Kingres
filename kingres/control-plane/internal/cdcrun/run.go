@@ -74,7 +74,7 @@ var ErrRestart = errors.New("cdcrun: restart")
 type state struct {
 	mu        sync.Mutex
 	m         cdcstore.Mirror
-	tables    map[string]*entry // by source name
+	tables    map[string]*entry   // by source name
 	approvals map[string]approval // table -> the position the approval was recorded at
 }
 
@@ -305,10 +305,14 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 	var lastRefresh time.Time
 	var loopSrc cce.Source = gate
 	r.flight = &Inflight{Max: r.MaxInflightEvents}
-	if r.Activity != nil {
-		loopSrc = &activitySource{Source: gate, A: r.Activity, F: r.flight}
-	} else {
-		loopSrc = &activitySource{Source: gate, A: NewActivity(time.Now()), F: r.flight}
+	act := r.Activity
+	if act == nil {
+		act = NewActivity(time.Now())
+	}
+	loopSrc = &activitySource{Source: gate, A: act, F: r.flight}
+	if ah, ok := op.Source.(interface{ SetAlive(func(time.Time)) }); ok {
+		// the runner's own life sign (every 5 s) is a beat of the stream: a source with no heartbeat (Db2) and no change is alive all the same
+		ah.SetAlive(act.Beat)
 	}
 	lp := &applier.Loop{A: ap, Conn: tc, Src: loopSrc, MaxTxns: r.MaxTxns, MaxWait: r.MaxWait,
 		OnStructure: func(s *cce.Structure) (*applier.Table, error) {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cce"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcframe"
@@ -92,5 +93,22 @@ func TestARowThatDoesNotFitIsAMirrorProblemThatNamesTheCure(t *testing.T) {
 	}
 	if _, _, ok := RunnerProblem(errors.New("x")); ok {
 		t.Fatal("a plain error is a retry")
+	}
+}
+
+func TestALifeSignOfTheRunnerIsABeatOfTheStream(t *testing.T) {
+	s := &DbzSession{levels: map[string]chan levelAnswer{}}
+	s.handle(&cdcframe.Alive{}) // no hook yet: nothing happens
+	act := NewActivity(time.Now().Add(-time.Hour))
+	s.SetAlive(act.Beat)
+	if !act.View().LastBeat.IsZero() {
+		t.Fatal("no beat before the life sign")
+	}
+	s.handle(&cdcframe.Alive{})
+	if time.Since(act.View().LastBeat) > time.Minute || act.View().LastBeat.IsZero() {
+		t.Fatalf("the life sign must beat the stream: %v", act.View().LastBeat)
+	}
+	if act.View().DataAbove([]byte{0}) {
+		t.Fatal("a life sign is no data")
 	}
 }

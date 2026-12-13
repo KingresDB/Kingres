@@ -201,6 +201,14 @@ type DbzSession struct {
 	snapOver   bool
 	onComplete func(table string, at cce.Position)
 	onChunk    func(table string, rows int)
+	onAlive    func(time.Time)
+}
+
+// SetAlive sets the function that is called at every life sign of the runner (the cutover's proof that the stream is alive).
+func (s *DbzSession) SetAlive(f func(time.Time)) {
+	s.mu.Lock()
+	s.onAlive = f
+	s.mu.Unlock()
 }
 
 var _ cce.Source = (*DbzSession)(nil)
@@ -211,6 +219,13 @@ func (s *DbzSession) handle(f cdcframe.Frame) {
 		s.answer(v.Nonce, levelAnswer{readPosition: v.ReadPosition})
 	case *cdcframe.LevelUnprovable:
 		s.answer(v.Nonce, levelAnswer{unprovable: true, reason: v.Reason})
+	case *cdcframe.Alive:
+		s.mu.Lock()
+		f := s.onAlive
+		s.mu.Unlock()
+		if f != nil {
+			f(time.Now())
+		}
 	}
 }
 
