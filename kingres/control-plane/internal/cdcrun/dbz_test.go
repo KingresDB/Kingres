@@ -5,6 +5,7 @@ package cdcrun
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cce"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcframe"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
 )
 
 func TestStreamOrdersRiseAboveSnapshotOrders(t *testing.T) {
@@ -110,5 +112,66 @@ func TestALifeSignOfTheRunnerIsABeatOfTheStream(t *testing.T) {
 	}
 	if act.View().DataAbove([]byte{0}) {
 		t.Fatal("a life sign is no data")
+	}
+}
+
+// Review rev25mir H3: a table whose last snapshot row was read is not complete until the stream has a position, so a crash in between finds it still snapshotting and the
+// start empties and copies it again (a table marked mirrored then would be strict while the connector reads every table once more).
+func TestSnapshotTablesCompleteOnlyWhenTheStreamStarts(t *testing.T) {
+	s := &DbzSession{kind: cce.KindOracle, copying: map[string]bool{"s.a": true, "s.b": true, "s.empty": true}, next: 1}
+	done := map[string]cce.Position{}
+	s.onComplete = func(tb string, at cce.Position) { done[tb] = at }
+	chunk := func(table string, last bool) *cce.Txn {
+		return &cce.Txn{Final: true, Events: []cce.Event{{Op: cce.OpRead, Snapshot: &cce.SnapshotRef{ID: table, Last: last}}}}
+	}
+	s.noteSnapshot(chunk("s.a", true))
+	s.noteSnapshot(chunk("s.b", false))
+	if len(done) != 0 {
+		t.Fatalf("a table must not complete before the stream starts: %v", done)
+	}
+	at := cce.Position{Kind: cce.KindOracle, Order: []byte{0, 0, 0, 0, 0, 0, 0, 77}}
+	s.streamStarted(at)
+	if len(done) != 3 || string(done["s.a"].Order) != string(at.Order) || string(done["s.empty"].Order) != string(at.Order) {
+		t.Fatalf("%v", done)
+	}
+	s.streamStarted(cce.Position{Kind: cce.KindOracle, Order: []byte{9}})
+	if len(done) != 3 {
+		t.Fatal("the end of the snapshot is reported once")
+	}
+}
+
+type snapStore struct {
+	Store
+	began []string
+}
+
+func (s *snapStore) BeginTableSnapshot(_ context.Context, _ int64, schema, table, _ string) error {
+	s.began = append(s.began, schema+"."+table)
+	return nil
+}
+
+func TestEmptyTokenSendsMirroredTablesBackToTheSnapshot(t *testing.T) {
+	st := &state{tables: map[string]*entry{
+		"s.a": {rec: cdcstore.TableRecord{SourceSchema: "s", SourceTable: "a", State: "mirrored"}},
+		"s.b": {rec: cdcstore.TableRecord{SourceSchema: "s", SourceTable: "b", State: "blocked"}},
+		"s.c": {rec: cdcstore.TableRecord{SourceSchema: "s", SourceTable: "c", State: "snapshotting"}},
+	}}
+	open := func(context.Context, OpenArgs) (*Opened, error) { return nil, nil }
+	fs := &snapStore{}
+	r := &Runner{Store: fs, Open: open}
+	if err := r.rereadFromEmptyToken(context.Background(), st, cce.Position{Token: []byte(`{"scn":1}`)}); err != nil || len(fs.began) != 0 {
+		t.Fatalf("a start with a token goes on: %v %v", err, fs.began)
+	}
+	if err := r.rereadFromEmptyToken(context.Background(), st, cce.Position{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(fs.began) != 1 || fs.began[0] != "s.a" || st.tables["s.a"].rec.State != "snapshotting" || st.tables["s.b"].rec.State != "blocked" {
+		t.Fatalf("%v %+v", fs.began, st.tables["s.a"])
+	}
+	fs.began = nil
+	nat := &Runner{Store: fs} // the native reader resumes from its slot, never from a token
+	st.tables["s.a"].rec.State = "mirrored"
+	if err := nat.rereadFromEmptyToken(context.Background(), st, cce.Position{}); err != nil || len(fs.began) != 0 {
+		t.Fatal("the native reader is not touched")
 	}
 }

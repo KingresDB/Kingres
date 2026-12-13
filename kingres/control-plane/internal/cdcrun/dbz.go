@@ -199,6 +199,7 @@ type DbzSession struct {
 	lastOrder  []byte             // the order of the last transaction or heartbeat handed to the applier
 	lastSnap   cce.Position
 	snapOver   bool
+	complete   []string // tables whose last snapshot row was seen, reported when the stream starts
 	onComplete func(table string, at cce.Position)
 	onChunk    func(table string, rows int)
 	onAlive    func(time.Time)
@@ -294,45 +295,20 @@ func (s *DbzSession) Next(ctx context.Context) (cce.Item, error) {
 				return nil, err
 			}
 			if isSnapshot(v) {
-				v.Position = cce.Position{Kind: s.kind, Order: SnapshotOrder(s.kind, s.next)}
-				s.mu.Lock()
-				s.next++
-				s.lastSnap = v.Position
-				s.lastOrder = append(s.lastOrder[:0], v.Position.Order...)
-				var done []string
-				rows := map[string]int{}
-				_ = v.EachEvent(func(e *cce.Event) error {
-					rows[e.Snapshot.ID]++
-					if e.Snapshot.Last && s.copying[e.Snapshot.ID] {
-						delete(s.copying, e.Snapshot.ID)
-						done = append(done, e.Snapshot.ID)
-					}
-					return nil
-				})
-				s.mu.Unlock()
-				for t, n := range rows {
-					if s.onChunk != nil {
-						s.onChunk(t, n)
-					}
-				}
-				for _, t := range done {
-					if s.onComplete != nil {
-						s.onComplete(t, v.Position)
-					}
-				}
+				s.noteSnapshot(v)
 				return v, nil
 			}
-			s.streamStarted()
 			if v.Final {
 				s.stamp(&v.Position)
+				s.streamStarted(v.Position)
 			}
 			return v, nil
 		case *cce.Heartbeat:
 			if len(v.Position.Order) == 0 && v.Position.GTID == "" {
 				continue // a position of the snapshot phase: it moves nothing
 			}
-			s.streamStarted()
 			s.stamp(&v.Position)
+			s.streamStarted(v.Position)
 			return v, nil
 		}
 		return it, nil
@@ -362,25 +338,49 @@ func (s *DbzSession) LastOrder() []byte {
 // Kind is the kind of the session's source.
 func (s *DbzSession) Kind() cce.Kind { return s.kind }
 
-// streamStarted ends the snapshot: a table that sent no row is complete (it was empty) at the position of the last transaction of the snapshot.
-func (s *DbzSession) streamStarted() {
+// noteSnapshot gives a transaction of the snapshot its order and counts its rows. The tables whose last row it carries are remembered as complete, but they are reported only
+// when the stream starts (streamStarted): a table that is marked mirrored before the connector has a position of the stream would be strict after a crash, while the
+// connector reads every table again from an empty token (review of phase 25, H3).
+func (s *DbzSession) noteSnapshot(v *cce.Txn) {
+	v.Position = cce.Position{Kind: s.kind, Order: SnapshotOrder(s.kind, s.next)}
+	s.mu.Lock()
+	s.next++
+	s.lastSnap = v.Position
+	s.lastOrder = append(s.lastOrder[:0], v.Position.Order...)
+	rows := map[string]int{}
+	_ = v.EachEvent(func(e *cce.Event) error {
+		rows[e.Snapshot.ID]++
+		if e.Snapshot.Last && s.copying[e.Snapshot.ID] {
+			delete(s.copying, e.Snapshot.ID)
+			s.complete = append(s.complete, e.Snapshot.ID)
+		}
+		return nil
+	})
+	s.mu.Unlock()
+	for t, n := range rows {
+		if s.onChunk != nil {
+			s.onChunk(t, n)
+		}
+	}
+}
+
+// streamStarted ends the snapshot at the first transaction or heartbeat of the stream, at its position: every table of the snapshot (the tables that sent no row were empty)
+// is complete at that position, so it becomes mirrored only after a commit that carries the position of the stream, and a crash before that finds it still snapshotting.
+func (s *DbzSession) streamStarted(at cce.Position) {
 	s.mu.Lock()
 	if s.snapOver {
 		s.mu.Unlock()
 		return
 	}
 	s.snapOver = true
-	at := s.lastSnap
-	if len(at.Order) == 0 {
-		at = cce.Position{Kind: s.kind, Order: SnapshotOrder(s.kind, 0)}
-	}
-	var empty []string
+	done := s.complete
+	s.complete = nil
 	for t := range s.copying {
-		empty = append(empty, t)
+		done = append(done, t)
 	}
 	s.copying = map[string]bool{}
 	s.mu.Unlock()
-	for _, t := range empty {
+	for _, t := range done {
 		if s.onComplete != nil {
 			s.onComplete(t, at)
 		}

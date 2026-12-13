@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -256,6 +257,9 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 			return err
 		}
 	}
+	if err := r.rereadFromEmptyToken(ctx, st, start); err != nil {
+		return err
+	}
 	var all, copy []string
 	copying := map[string]bool{}
 	for n, e := range st.tables {
@@ -484,6 +488,32 @@ func (r *Runner) emptyTables(ctx context.Context, tc *pgx.Conn, s *state, names 
 				return fmt.Errorf("emptying %s: %w", n, err)
 			}
 		}
+	}
+	return nil
+}
+
+// rereadFromEmptyToken sets every mirrored table of a kind that the runner process reads back to snapshotting when the progress row has no token. Without a token the connector
+// reads every table again, so a table that was marked mirrored before (an older version marked it at its last snapshot row) would take the rows as strict statements and keep
+// the rows that were deleted at the source meanwhile; as a snapshotting table it is emptied with the others and copied again (review of phase 25, H3).
+func (r *Runner) rereadFromEmptyToken(ctx context.Context, s *state, start cce.Position) error {
+	if r.Open == nil || len(start.Token) > 0 {
+		return nil
+	}
+	s.mu.Lock()
+	var names []string
+	for n, e := range s.tables {
+		if e.rec.State == "mirrored" {
+			names = append(names, n)
+		}
+	}
+	s.mu.Unlock()
+	sort.Strings(names)
+	for _, n := range names {
+		sc, tb := split(n)
+		if err := r.Store.BeginTableSnapshot(ctx, r.MirrorID, sc, tb, "initial"); err != nil {
+			return err
+		}
+		s.set(n, "snapshotting", "")
 	}
 	return nil
 }
