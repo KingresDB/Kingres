@@ -5,11 +5,15 @@ package ops
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 )
@@ -49,23 +53,89 @@ func checkWorkerSlots(reg *extregistry.Registry, effective []string, adds bool, 
 	if have >= need {
 		return nil, ""
 	}
-	msg := fmt.Sprintf("the list needs max_worker_processes of at least %d (8 for kingres_shard and kingres_ledger plus the worker slots of the libraries), server %s has %d; raise it on the Configuration page, a restart parameter, and add the library with the same restart (the 8 is the floor of the page, not a count of what the product uses, so a server can still be short)", need, server, have)
+	msg := fmt.Sprintf("the list needs max_worker_processes of at least %d (8 for kingres_shard and kingres_ledger plus the worker slots of the libraries), server %s will run %d (a value staged on the Configuration page, a restart parameter, counts when the same restart applies it; otherwise raise it there and add the library with the same restart; the 8 is the floor of the page, not a count of what the product uses, so a server can still be short)", need, server, have)
 	if adds {
 		return extErr(problem.PreloadWorkerSlots, "%s", msg), ""
 	}
 	return nil, msg
 }
 
-// maxWorkerProcesses reads the value that the local instance runs (a test replaces it).
+// workerSlotsSQL reads the value of max_worker_processes that the next start of the instance uses: the last entry of the configuration files that has no
+// error (what a restart applies, so a value staged with config apply and waiting for a restart counts: issue 77), and, when the files have none, the value
+// that runs. The first column is the value of the next start.
+const workerSlotsSQL = `SELECT COALESCE((SELECT s.setting::pg_catalog.int4 FROM pg_catalog.pg_file_settings s
+	WHERE s.name = 'max_worker_processes' AND s.error IS NULL ORDER BY s.seqno DESC LIMIT 1),
+	pg_catalog.current_setting('max_worker_processes')::pg_catalog.int4)`
+
+// maxWorkerProcesses reads the value of max_worker_processes that the local instance will run after its next start (a test replaces it). It is the running
+// value when nothing is staged, and the staged value when a restart parameter waits for the restart that the same change makes.
 func (o *Ops) maxWorkerProcesses(ctx context.Context) (int, error) {
 	if o.maxWorkerProcessesOverride != nil {
 		return o.maxWorkerProcessesOverride(ctx)
 	}
 	var n int
 	err := o.asService(ctx, "postgres", func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, workerSlotsSQL).Scan(&n); err == nil {
+			return nil
+		}
+		// The role cannot read the file settings: the running value, as before 0.5.0.
 		return tx.QueryRow(ctx, `SELECT current_setting('max_worker_processes')::int`).Scan(&n)
 	})
 	return n, err
+}
+
+// workerSlotsOf is maxWorkerProcesses of any server of the cluster.
+func (o *Ops) workerSlotsOf(ctx context.Context, server string) (int, error) {
+	if server == o.ServerHost || o.maxWorkerProcessesOverride != nil {
+		return o.maxWorkerProcesses(ctx)
+	}
+	if o.Remote == nil {
+		return 0, errors.New("this server cannot read other servers")
+	}
+	rows, err := o.Remote.Query(ctx, server, "postgres", workerSlotsSQL)
+	if err != nil {
+		return 0, err
+	}
+	if len(rows) != 1 || len(rows[0]) != 1 {
+		return 0, errors.New("the value of max_worker_processes was not returned")
+	}
+	switch v := rows[0][0].(type) {
+	case int64:
+		return int(v), nil
+	case int32:
+		return int(v), nil
+	case float64:
+		return int(v), nil
+	case string:
+		return strconv.Atoi(v)
+	}
+	return 0, errors.New("the value of max_worker_processes has an unexpected type")
+}
+
+// workerSlotBlockers is the rule of the check as blockers of the plan: one for every server that cannot start with the list. Only a change that adds pg_prewarm
+// has them (for another library the rule is a warning of the task). A server that cannot be read has none: the task checks it.
+func (o *Ops) workerSlotBlockers(ctx context.Context, effective []string, adds bool) []api.SwitchBlocker {
+	var out []api.SwitchBlocker
+	if !adds || len(effective) == 0 {
+		return out
+	}
+	for _, s := range o.preloadServers(ctx) {
+		sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		have, err := o.workerSlotsOf(sctx, s)
+		cancel()
+		if err != nil {
+			continue
+		}
+		if refusal, _ := checkWorkerSlots(o.registry(), effective, true, have, s); refusal != nil {
+			var xe *extError
+			msg := refusal.Error()
+			if errors.As(refusal, &xe) {
+				msg = xe.msg
+			}
+			out = append(out, mkBlocker(blkWorkerSlots, msg, "Stage max_worker_processes on the Configuration page (a restart parameter) and add the library with the same restart: one restart applies both.", "", "servers", s))
+		}
+	}
+	return out
 }
 
 // preloadSlotRule runs the rule for a check on this server.

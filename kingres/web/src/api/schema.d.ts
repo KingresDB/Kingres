@@ -2290,6 +2290,10 @@ export interface paths {
          *     registry and applies the durability level. The task is idempotent and cleans up a partially created
          *     database on failure. `GET /databases/{databaseName}` returns the database with status `creating`
          *     immediately.
+         *     Added in 0.56.0: the owner role must exist on every server. A role that was made with SQL on one server is not copied to the others, so the request is refused
+         *     at once with 422 `unprocessable` that names the server and the role and says how to make the role known (`PATCH /roles/{roleName}`, which copies it to every
+         *     server). A server that cannot be reached is not judged here: the task waits for it. A step that a server refuses with an error that waiting does not change
+         *     (a SQLSTATE of class 22, 23, 28, 2B, 42 or 0A) ends the task at once with that error; the detail of a step that is tried again shows the last error.
          *     Immutable after creation: `name`, `general.encoding`, `general.lcCollate`, `general.lcCtype`,
          *     `sharding.bucketCount`.
          */
@@ -5863,6 +5867,9 @@ export interface paths {
         /**
          * Plan a change of the preload list
          * @description Added in 0.35.0. Read-only (a POST because it carries a body; it needs `kingres_readonly`), and it needs no database: what `setPreloadLibraries` would do with the complete list of extra libraries `libraries`. Answers the `direction` (`add`, `remove` or `none`), the libraries `added` and `removed`, the `effective` list (the fixed head, then the extras by the registry's rank), the `blockers` and the `restartPlan` (standbys first and the map group last when a library is added, primaries first when one is removed; null for `none`). A list that is invalid (a fixed library, a duplicate, a name that is not a preload library of the registry) is 400 `validation_failed`, as for the change. Blockers: `mixedDirection` (a change that adds and removes at once is refused: make two) and `hasDependents` (a library that an installed extension needs, with the extension and its databases as the objects). `allowed` is true only without blockers.
+         *     Since 0.56.0 a change that adds `pg_prewarm` has the blocker `preloadWorkerSlots` (one for every server, named in `objects`) when the server would run fewer
+         *     `max_worker_processes` than the list needs: the same rule as the check of `setPreloadLibraries` (409 `preload_worker_slots`). The value is the one of the next
+         *     start, so a `max_worker_processes` that was staged with `applyConfig` and waits for a restart counts, and one `restart` applies both.
          */
         post: operations["planPreloadLibraries"];
         delete?: never;
@@ -13312,7 +13319,7 @@ export interface components {
         };
         /**
          * @description Added in 0.35.0. Why a switch cannot be turned on or off now. `code` is one of `extensionNotListed`, `extensionRefused`, `featureInUse`, `featureLocked`,
-         *     `libraryNotPreloaded`, `packageMissing`, `notBundled`, `filesMissing`, `filesDiffer`, `versionDiffers`, `requirementMissing`, `hasDependents`, `alreadyInstalled`, `notInstalled`, `serverUnreachable`,
+         *     `libraryNotPreloaded`, `packageMissing`, `notBundled`, `filesMissing`, `filesDiffer`, `versionDiffers`, `requirementMissing`, `hasDependents`, `alreadyInstalled`, `notInstalled`, `serverUnreachable`, `preloadWorkerSlots` (added in 0.56.0: a server would run too few worker slots for the preload list),
          *     `notChecked` (a check could not be made: a server or a catalogue could not be read; it blocks, nothing is allowed that was not checked),
          *     `unsupportedHere` (the database cannot take a cluster-wide install: the install, update and removal of an extension are made through the sharding extension of the database on every node, so a database with sharding off has none; the request is then 422 `unsupported_operation`); clients tolerate codes they do not know.
          */
