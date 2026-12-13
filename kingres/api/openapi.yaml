@@ -3195,6 +3195,10 @@ paths:
         registry and applies the durability level. The task is idempotent and cleans up a partially created
         database on failure. `GET /databases/{databaseName}` returns the database with status `creating`
         immediately.
+        Added in 0.56.0: the owner role must exist on every server. A role that was made with SQL on one server is not copied to the others, so the request is refused
+        at once with 422 `unprocessable` that names the server and the role and says how to make the role known (`PATCH /roles/{roleName}`, which copies it to every
+        server). A server that cannot be reached is not judged here: the task waits for it. A step that a server refuses with an error that waiting does not change
+        (a SQLSTATE of class 22, 23, 28, 2B, 42 or 0A) ends the task at once with that error; the detail of a step that is tried again shows the last error.
         Immutable after creation: `name`, `general.encoding`, `general.lcCollate`, `general.lcCtype`,
         `sharding.bucketCount`.
       tags: [Databases]

@@ -336,7 +336,31 @@ func (o *Ops) PrepareCreateDatabase(ctx context.Context, actor string, req api.D
 	if err != nil {
 		return nil, wrap(err)
 	}
+	if err := o.ownerOnEveryServer(ctx, p.Owner, servers); err != nil {
+		return nil, err
+	}
 	return p, nil
+}
+
+// ownerOnEveryServer refuses a create request whose owner role is missing on another server (issue 75). A role that was made with SQL on one server is not
+// copied to the others: only the role operations of the control plane copy a role. Without this check the task found it at CREATE DATABASE on the other server
+// and the request was accepted for nothing. A server that cannot be asked is not judged here: the task waits for it and its own steps then decide.
+func (o *Ops) ownerOnEveryServer(ctx context.Context, owner string, servers []OtherServer) error {
+	if o.Remote == nil || owner == "" {
+		return nil
+	}
+	q := "SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '" + strings.ReplaceAll(owner, "'", "''") + "'"
+	for _, s := range servers {
+		sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		rows, err := o.Remote.Query(sctx, s.ID, "postgres", q)
+		cancel()
+		if err != nil || len(rows) > 0 {
+			continue
+		}
+		return problem.New(problem.Unprocessable, fmt.Sprintf("The owner role %q does not exist on server %s. A role that was made with SQL on one server is not copied to the others. "+
+			"Make it known to the control plane with PATCH /api/v1/roles/%s (kingres-cli role update %s), which copies it to every server, and create the database again.", owner, s.ID, owner, owner))
+	}
+	return nil
 }
 
 // probeLibcLocale asks the instance whether the operating system has the libc locale: CREATE COLLATION makes PostgreSQL call newlocale() on the name, and
