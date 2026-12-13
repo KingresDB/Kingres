@@ -6769,6 +6769,9 @@ paths:
       description: |
         Changes password, expiry, LOGIN attribute (disable or enable), connection limit and creation
         privileges. A role cannot disable itself, and the last `kingres_admin` cannot be disabled (409).
+        The role as it is on this server is then copied to every other server (attributes, password verifier and memberships), so a PATCH also brings a
+        role that was made with SQL on one server to the others (0.56.0 note: a role made with SQL is never copied by itself). A password can be given in
+        clear (`password`) or as a ready SCRAM-SHA-256 verifier (`passwordVerifier`, 0.56.0).
       tags: [Roles]
       x-required-role: kingres_admin
       requestBody:
@@ -19652,6 +19655,12 @@ components:
           minLength: 8
           maxLength: 1024
           description: Initial password; required when `canLogin` is true, unless `externalAuth` is true (then it must be absent).
+        passwordVerifier:
+          type: string
+          writeOnly: true
+          maxLength: 1024
+          pattern: '^SCRAM-SHA-256\$[0-9]+:[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$'
+          description: "Added in 0.56.0. A ready SCRAM-SHA-256 verifier, `SCRAM-SHA-256$<iterations>:<salt>$<StoredKey>:<ServerKey>`, as PostgreSQL stores it in pg_authid.rolpassword (for a role copied from another PostgreSQL with its password). It is stored as it is and the role signs in with the original password. Only this format is accepted: md5 and other formats are 400 validation_failed with a reason that does not repeat the value. It is a secret: write-only, never returned, never logged and never put in an audit record or task detail. It is copied to every server as the password verifier is. Not together with `password`; absent for a role with `externalAuth`."
         externalAuth:
           type: boolean
           default: false
@@ -19699,6 +19708,12 @@ components:
           minLength: 8
           maxLength: 1024
           description: New password.
+        passwordVerifier:
+          type: string
+          writeOnly: true
+          maxLength: 1024
+          pattern: '^SCRAM-SHA-256\$[0-9]+:[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$'
+          description: "Added in 0.56.0. A ready SCRAM-SHA-256 verifier, `SCRAM-SHA-256$<iterations>:<salt>$<StoredKey>:<ServerKey>`, as PostgreSQL stores it in pg_authid.rolpassword (for a role copied from another PostgreSQL with its password). It is stored as it is and the role signs in with the original password. Only this format is accepted: md5 and other formats are 400 validation_failed with a reason that does not repeat the value. It is a secret: write-only, never returned, never logged and never put in an audit record or task detail. It is copied to every server as the password verifier is. Not together with `password`; absent for a role with `externalAuth`."
         canLogin:
           type: boolean
           description: LOGIN attribute; false disables the account.

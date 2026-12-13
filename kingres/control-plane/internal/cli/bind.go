@@ -15,6 +15,7 @@ type bound struct {
 	s          Spec
 	vals       map[string]*fval
 	secretFile string
+	altFile    string
 	data       string
 	limit      int
 	cursor     string
@@ -54,6 +55,9 @@ func (s Spec) bind(fs *flag.FlagSet) *bound {
 			help = "file with the " + s.Secret.What + " ('-' is the standard input; the environment is not read)"
 		}
 		fs.StringVar(&b.secretFile, s.Secret.Flag, "", help)
+		if a := s.Secret.Alt; a != nil {
+			fs.StringVar(&b.altFile, a.Flag, "", "file with the "+a.What+" ('-' is the standard input; the environment is not read); instead of --"+s.Secret.Flag)
+		}
 	}
 	if s.hasBody() {
 		fs.StringVar(&b.data, "data", "", "JSON document for the request body, or @file ('@-' for standard input); the flags override its members")
@@ -112,14 +116,26 @@ func (s Spec) Command() *Command {
 	var b *bound
 	cmd.Flags = func(fs *flag.FlagSet) { b = s.bind(fs) }
 	cmd.Run = func(c *Ctx, args []string) error {
-		if s.Secret != nil && b.secretFile == "-" && b.data == "@-" {
+		if s.Secret != nil && s.Secret.Alt != nil && b.altFile != "" && b.secretFile != "" {
+			return usagef("--%s and --%s cannot be given together", s.Secret.Flag, s.Secret.Alt.Flag)
+		}
+		if s.Secret != nil && (b.secretFile == "-" || b.altFile == "-") && b.data == "@-" {
 			return usagef("--data @- and --password-file - both read the standard input: give one of them a file")
 		}
 		req, err := b.request(c, args)
 		if err != nil {
 			return err
 		}
-		if sc := s.Secret; sc != nil && (!sc.Optional || b.secretFile != "" || (!sc.FileOnly && c.App.env(sc.Env) != "")) {
+		if sc := s.Secret; sc != nil && sc.Alt != nil && b.altFile != "" {
+			v, err := c.readSecretMode(b.altFile, "", sc.Alt.What, true)
+			if err != nil {
+				return err
+			}
+			if req.Body == nil {
+				req.Body = map[string]any{}
+			}
+			setPath(req.Body.(map[string]any), sc.Alt.Body, v)
+		} else if sc != nil && (!sc.Optional || b.secretFile != "" || (!sc.FileOnly && c.App.env(sc.Env) != "")) {
 			env := sc.Env
 			if sc.FileOnly {
 				env = ""

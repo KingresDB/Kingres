@@ -115,6 +115,9 @@ type SecretSpec struct {
 	// Strict refuses a file whose mode is wider than 0600 (the password of a service account that stays in clear text in an access file: phase 16). The file
 	// '-' (the standard input) has no mode.
 	Strict bool
+	// Alt is another secret member that replaces this one when its file flag is given (a ready SCRAM verifier instead of a password). It is read from
+	// a file only ('-' is the standard input); both flags together are refused.
+	Alt *SecretSpec
 }
 
 // fval is a flag value that remembers whether it was set.

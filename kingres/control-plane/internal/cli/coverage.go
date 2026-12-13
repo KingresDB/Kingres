@@ -54,7 +54,7 @@ var notCovered = map[string]string{
 	"listLogs": reasonConsole, "queryMetrics": reasonConsole, "cancelStatement": reasonConsole, "getDatabaseCreateOptions": reasonConsole,
 	// Rare or structured administration.
 	"updateDatabase": reasonRare, "getApproximateAggregates": reasonRare, "configureApproximateAggregates": reasonRare,
-	"createGrant": reasonRare, "revokeGrants": reasonRare, "applyGrantTemplate": reasonRare, "updateRole": reasonRare,
+	"createGrant": reasonRare, "revokeGrants": reasonRare, "applyGrantTemplate": reasonRare,
 	"getCaEscrow": reasonRare, "setCaEscrow": reasonRare, "rotateCaEscrow": reasonRare, "renewServerCertificates": reasonRare, "revokeServerCertificates": reasonRare,
 	// Ledger administration.
 	"acknowledgeLedgerDivergence": reasonLedgerAdmin, "createLedgerAnchorTarget": reasonLedgerAdmin, "updateLedgerAnchorTarget": reasonLedgerAdmin, "deleteLedgerAnchorTarget": reasonLedgerAdmin,

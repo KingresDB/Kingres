@@ -4872,6 +4872,9 @@ export interface paths {
          * Update a role
          * @description Changes password, expiry, LOGIN attribute (disable or enable), connection limit and creation
          *     privileges. A role cannot disable itself, and the last `kingres_admin` cannot be disabled (409).
+         *     The role as it is on this server is then copied to every other server (attributes, password verifier and memberships), so a PATCH also brings a
+         *     role that was made with SQL on one server to the others (0.56.0 note: a role made with SQL is never copied by itself). A password can be given in
+         *     clear (`password`) or as a ready SCRAM-SHA-256 verifier (`passwordVerifier`, 0.56.0).
          */
         patch: operations["updateRole"];
         trace?: never;
@@ -13703,6 +13706,8 @@ export interface components {
              * @description Initial password; required when `canLogin` is true, unless `externalAuth` is true (then it must be absent).
              */
             password?: string;
+            /** @description Added in 0.56.0. A ready SCRAM-SHA-256 verifier, `SCRAM-SHA-256$<iterations>:<salt>$<StoredKey>:<ServerKey>`, as PostgreSQL stores it in pg_authid.rolpassword (for a role copied from another PostgreSQL with its password). It is stored as it is and the role signs in with the original password. Only this format is accepted: md5 and other formats are 400 validation_failed with a reason that does not repeat the value. It is a secret: write-only, never returned, never logged and never put in an audit record or task detail. It is copied to every server as the password verifier is. Not together with `password`; absent for a role with `externalAuth`. */
+            passwordVerifier?: string;
             /**
              * @description Added in 0.40.0. Make a role that logs in with an external method (`gss`, `ldap`, `pam`): no password is accepted or stored. The role cannot sign in to the console.
              * @default false
@@ -13745,6 +13750,8 @@ export interface components {
              * @description New password.
              */
             password?: string;
+            /** @description Added in 0.56.0. A ready SCRAM-SHA-256 verifier, `SCRAM-SHA-256$<iterations>:<salt>$<StoredKey>:<ServerKey>`, as PostgreSQL stores it in pg_authid.rolpassword (for a role copied from another PostgreSQL with its password). It is stored as it is and the role signs in with the original password. Only this format is accepted: md5 and other formats are 400 validation_failed with a reason that does not repeat the value. It is a secret: write-only, never returned, never logged and never put in an audit record or task detail. It is copied to every server as the password verifier is. Not together with `password`; absent for a role with `externalAuth`. */
+            passwordVerifier?: string;
             /** @description LOGIN attribute; false disables the account. */
             canLogin?: boolean;
             /** @description CREATEDB attribute. */
