@@ -30,10 +30,27 @@ const (
 
 var transferRoleRE = regexp.MustCompile(`^kingres_xfer_[0-9]{1,18}$`)
 
-// TransferRule lets the role of one outgoing transfer connect to one database from one network of the target. It is always rendered as
-// `hostssl "<database>" "<role>" <network> scram-sha-256`: a name is quoted, so the rule matches nothing but its own role and database,
-// and the keyword `replication` (which would match a physical connection only) cannot be written by accident.
+// The kinds of a transfer rule. The empty kind admits the role from one network of the target; the two reject kinds close every other way in for the
+// role (they come after the admitting rules of the same role and before the rules of the administrator; the first match wins).
+const (
+	// TransferAllow admits the role to one database from one network, over TLS, with a password.
+	TransferAllow = ""
+	// TransferRejectOther refuses the role every connection (every database, and a physical replication connection) that no admitting rule above took: it is
+	// written when the transfer names the addresses of its target (targetAddresses).
+	TransferRejectOther = "reject_other"
+	// TransferRejectNoTLS refuses the role every connection without TLS and every physical replication connection: it is written when the transfer names no
+	// address, so that the role is at least never admitted over a connection that is not encrypted.
+	TransferRejectNoTLS = "reject_nossl"
+)
+
+// TransferRule lets the role of one outgoing transfer connect to one database from one network of the target. It is rendered as
+// `hostssl "<database>" <role> <network> scram-sha-256`. The database is quoted, so the rule matches nothing but its own database, and the keyword
+// `replication` (which would match a physical connection only) cannot be written by accident. The role field is a regular expression (PostgreSQL 16 and
+// later) that names the role of the transfer and the roles of its later generations (kingres_xfer_<id>_r<n>, made by the rotation of the password) and no
+// other role, so a rotation never turns the target away.
 type TransferRule struct {
+	// Kind is TransferAllow (empty), TransferRejectOther or TransferRejectNoTLS. A reject rule has no database and no address.
+	Kind string `json:"kind,omitempty"`
 	// Database is the database that is poured out (a logical walsender matches the database name, not the keyword replication).
 	Database string `json:"database"`
 	// Role is kingres_xfer_<transfer id>.
@@ -67,18 +84,30 @@ func (t TransferRules) Validate() error {
 	return nil
 }
 
+// roleField is the user field of the rules of a role: a regular expression that matches the role and its generations and nothing else. It holds no comma, which
+// would split the list of a pg_hba.conf field.
+func roleField(role string) string {
+	return "/^" + role + "(_r[0-9]+)?$"
+}
+
 func (r TransferRule) line() (string, error) {
 	if !transferRoleRE.MatchString(r.Role) {
 		return "", invalid("role %q is not the role of a transfer", trunc(r.Role))
+	}
+	field := roleField(r.Role)
+	switch r.Kind {
+	case TransferRejectOther:
+		return fmt.Sprintf("host      all %s all reject\nhost      replication %s all reject\n", field, field), nil
+	case TransferRejectNoTLS:
+		return fmt.Sprintf("hostnossl all %s all reject\nhost      replication %s all reject\n", field, field), nil
+	case TransferAllow:
+	default:
+		return "", invalid("kind %q of a transfer rule is not known", trunc(r.Kind))
 	}
 	if r.Database == "all" || r.Database == "replication" || r.Database == "sameuser" || r.Database == "samerole" || r.Database == "samegroup" {
 		return "", invalid("database %q is a keyword of pg_hba.conf, not the name of a database", trunc(r.Database))
 	}
 	db, err := hbaName(r.Database)
-	if err != nil {
-		return "", err
-	}
-	role, err := hbaName(r.Role)
 	if err != nil {
 		return "", err
 	}
@@ -98,7 +127,7 @@ func (r TransferRule) line() (string, error) {
 	if p.Bits() < floor && !r.Wide {
 		return "", invalid("network %s is wider than /%d: it needs the acknowledgement wide_target_network", p, floor)
 	}
-	return fmt.Sprintf("hostssl   %s %s %s scram-sha-256\n", db, role, p), nil
+	return fmt.Sprintf("hostssl   %s %s %s scram-sha-256\n", db, field, p), nil
 }
 
 // hbaLines renders the transfer rules, in the order given.
@@ -220,6 +249,13 @@ func listHas(list, name string) bool {
 		return true
 	}
 	for _, part := range strings.Split(list, ",") {
+		// A transfer rule names its role by a regular expression (a field that starts with a slash, as in pg_hba.conf); it holds no comma.
+		if strings.HasPrefix(part, "/") {
+			if re, err := regexp.Compile(part[1:]); err == nil && re.MatchString(name) {
+				return true
+			}
+			continue
+		}
 		if strings.Trim(part, `"`) == name {
 			return true
 		}
@@ -291,4 +327,36 @@ func (m *Manager) TransferDamaged(id int) error {
 		return v.(error)
 	}
 	return nil
+}
+
+// syncTransferRecord makes the record of the transfer rules of instance to the record of instance from (a standby follows the instance it copies its rules from).
+// It reports whether the file of to changed. A source without a record removes the record of to.
+func (m *Manager) syncTransferRecord(from, to int) (bool, error) {
+	fdir, err := m.Dir(from)
+	if err != nil {
+		return false, err
+	}
+	tdir, err := m.Dir(to)
+	if err != nil {
+		return false, err
+	}
+	transferMu.Lock()
+	defer transferMu.Unlock()
+	want, rerr := os.ReadFile(filepath.Join(fdir, TransferFile)) //nolint:gosec // fixed name below the manager root
+	have, herr := os.ReadFile(filepath.Join(tdir, TransferFile)) //nolint:gosec // fixed name below the manager root
+	switch {
+	case errors.Is(rerr, os.ErrNotExist):
+		if errors.Is(herr, os.ErrNotExist) {
+			return false, nil
+		}
+		if err := os.Remove(filepath.Join(tdir, TransferFile)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return false, err
+		}
+		return true, nil
+	case rerr != nil:
+		return false, rerr
+	case herr == nil && string(have) == string(want):
+		return false, nil
+	}
+	return true, writeDurable(filepath.Join(tdir, TransferFile), want)
 }

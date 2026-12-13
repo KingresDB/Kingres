@@ -30,7 +30,7 @@ func TestManagerWritesTheTransferRules(t *testing.T) {
 		}
 		return string(b)
 	}
-	const rule = `hostssl   "shop" "kingres_xfer_7" 203.0.113.0/24 scram-sha-256`
+	const rule = `hostssl   "shop" /^kingres_xfer_7(_r[0-9]+)?$ 203.0.113.0/24 scram-sha-256`
 	if _, err := os.Stat(file); err == nil {
 		t.Fatal("a cluster that never used the feature has a transfer file")
 	}
