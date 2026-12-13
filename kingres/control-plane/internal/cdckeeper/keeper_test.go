@@ -5,9 +5,11 @@ package cdckeeper
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
@@ -128,8 +130,8 @@ func TestPassRepairsOnceAndKeepsAlertsOfUnreadMirrors(t *testing.T) {
 	sk := &sink{open: map[string]bool{}}
 	repairs, audits := 0, 0
 	k := &Keeper{Records: r, Nodes: n, Sink: sk, ServiceRole: "kingres_service",
-		Repair: func(context.Context, int64) error { repairs++; return nil },
-		Audit:  func(_ context.Context, a string, _ map[string]any) { audits++; _ = a }}
+		Repair: func(context.Context, int64) error { repairs++; return nil }, AutoRepair: func(context.Context) bool { return true },
+		Audit: func(_ context.Context, a string, _ map[string]any) { audits++; _ = a }}
 	for i := 0; i < 3; i++ {
 		if _, err := k.Pass(context.Background()); err != nil {
 			t.Fatal(err)
@@ -194,5 +196,99 @@ func TestRepairRunsRouterStepsOnceAndNodeStepsOnEveryServer(t *testing.T) {
 	}
 	if len(n.routed) == 0 || len(n.execs) != 3 {
 		t.Fatalf("routed %d execs %d", len(n.routed), len(n.execs))
+	}
+}
+
+// Review rev25mir H4 and L4: a structure change and a failing runner have alerts, and a pause that an administrator asked for has none.
+func TestEvaluateAlertsStructureChangedAndRunnerFailing(t *testing.T) {
+	got := EvaluateAlerts(Snapshot{Mirrors: []MirrorFacts{
+		{ID: 1, Name: "a", State: "streaming", LagSeconds: -1, Blocked: []BlockedTable{{"app", "t", "structure_changed"}}},
+		{ID: 2, Name: "b", State: "paused", StateDetail: "target_data_error 23505 duplicate key", LagSeconds: -1},
+		{ID: 3, Name: "c", State: "paused", StateDetail: "operator", LagSeconds: -1},
+		{ID: 4, Name: "d", State: "paused", StateDetail: "app.t truncate_seen", LagSeconds: -1},
+	}})
+	want := "cdcRunnerFailing|mirror:2|warning;cdcStructureChanged|mirror:1|table:app.t|warning;cdcTableBlocked|mirror:1|table:app.t|warning"
+	if kinds(got) != want {
+		t.Errorf("got\n%s\nwant\n%s", kinds(got), want)
+	}
+}
+
+// Review rev25mir M3 and M1 (guardRepair): a repair that failed is tried again, one that worked is not repeated at once, and with guardRepair off nothing is repaired.
+func TestRepairIsRetriedAfterAFailureAndOnlyWhenSwitchedOn(t *testing.T) {
+	m := cdcstore.Mirror{ID: 7, Name: "m7", Database: "d", State: "streaming", CreatedBy: "alice"}
+	r := recs{m: []cdcstore.Mirror{m}, tabs: map[int64][]cdcstore.TableRecord{7: {{TargetSchema: "app", TargetTable: "t", Kind: "distributed", State: "mirrored"}}}}
+	n := &nodes{servers: []string{"s1"}}
+	now := time.Now()
+	repairs, failFirst := 0, 2
+	on := false
+	k := &Keeper{Records: r, Nodes: n, ServiceRole: "kingres_service", Now: func() time.Time { return now },
+		AutoRepair: func(context.Context) bool { return on },
+		Repair: func(context.Context, int64) error {
+			repairs++
+			if failFirst > 0 {
+				failFirst--
+				return errors.New("a node is down")
+			}
+			return nil
+		}}
+	pass := func(advance time.Duration) {
+		now = now.Add(advance)
+		if _, err := k.Pass(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pass(0)
+	if repairs != 0 {
+		t.Fatal("guardRepair is off: the keeper only reports")
+	}
+	on = true
+	pass(time.Second)
+	pass(time.Second) // inside the pause after the failure
+	if repairs != 1 {
+		t.Fatalf("one try, then the pause: %d", repairs)
+	}
+	pass(20 * time.Second)
+	pass(time.Minute)
+	if repairs != 3 {
+		t.Fatalf("a failed repair is tried again: %d", repairs)
+	}
+	pass(time.Minute) // started: not repeated at once
+	if repairs != 3 {
+		t.Fatalf("%d", repairs)
+	}
+	pass(6 * time.Minute) // started and the findings are still there: tried again
+	if repairs != 4 {
+		t.Fatalf("%d", repairs)
+	}
+}
+
+func TestPassRaisesBehindFromTheSummaryCutoverBlockedAndPackageMissing(t *testing.T) {
+	ctx := context.Background()
+	r := recs{m: []cdcstore.Mirror{
+		{ID: 1, Name: "m1", SourceID: 11, Database: "d", State: "streaming", Progress: []byte(`{"lagSeconds": 700, "position": "ab"}`)},
+		{ID: 2, Name: "m2", SourceID: 11, Database: "d", State: "paused", Progress: []byte(`{"lagSeconds": 9000}`)}, // a paused mirror's old lag is not a lag
+		{ID: 3, Name: "m3", SourceID: 12, Database: "d", State: "cutover"},
+	}, tabs: map[int64][]cdcstore.TableRecord{}}
+	sk := &sink{open: map[string]bool{}}
+	k := &Keeper{Records: r, Nodes: &nodes{servers: []string{"s1"}}, Sink: sk, ServiceRole: "kingres_service",
+		LagWarnSeconds: func(context.Context) (int, error) { return 60, nil },
+		Cutover:        func(_ context.Context, id int64) string { return map[int64]string{3: "verification_failed"}[id] },
+		Packages:       func(context.Context) []string { return []string{"s2"} },
+		SourceKind:     func(_ context.Context, id int64) string { return map[int64]string{11: "mysql", 12: "postgres"}[id] }}
+	if _, err := k.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"cdcBehind|mirror:1", "cdcCutoverBlocked|mirror:3", "cdcPackageMissing|server:s2"} {
+		if !sk.open[want] {
+			t.Errorf("%s is not open: %v", want, sk.open)
+		}
+	}
+	if sk.open["cdcBehind|mirror:2"] {
+		t.Error("the stale lag of a paused mirror raised cdcBehind")
+	}
+	// the package arrives: the alert closes
+	k.Packages = func(context.Context) []string { return nil }
+	if _, err := k.Pass(ctx); err != nil || sk.open["cdcPackageMissing|server:s2"] {
+		t.Errorf("after the package: %v %v", err, sk.open)
 	}
 }

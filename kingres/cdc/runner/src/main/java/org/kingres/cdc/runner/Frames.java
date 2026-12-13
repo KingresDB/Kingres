@@ -14,11 +14,16 @@ final class Frames {
     static final ObjectMapper JSON = new ObjectMapper();
     private final DataInputStream in;
     private final OutputStream out;
-    private final int maxBytes;
+    private volatile int maxBytes;
 
     Frames(java.io.InputStream in, OutputStream out, int maxBytes) {
         this.in = new DataInputStream(in);
         this.out = out;
+        this.maxBytes = maxBytes;
+    }
+
+    /** The bound of a frame is cdc.frameMaxBytes, which the start frame carries (design section 15); it replaces the bound of the process before the connector starts. */
+    void setMax(int maxBytes) {
         this.maxBytes = maxBytes;
     }
 

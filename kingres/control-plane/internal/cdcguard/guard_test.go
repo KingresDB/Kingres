@@ -223,3 +223,22 @@ func TestAuditReferenceTable(t *testing.T) {
 		t.Errorf("findings %v", got)
 	}
 }
+
+// Review rev25mir L2: the readers of a mirror in a schema that is not public get USAGE on the schema on every node.
+func TestReadersGetUsageOnTheSchema(t *testing.T) {
+	sp := spec()
+	sp.SelectTo = []string{"alice"}
+	steps, err := TableSteps(sp, Table{Schema: "sales", Name: "t"}, KindDistributed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, s := range steps {
+		if strings.Contains(s.SQL, `GRANT USAGE ON SCHEMA "sales" TO "alice"`) && s.Scope == ScopeEachNode {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("no USAGE for the reader")
+	}
+}

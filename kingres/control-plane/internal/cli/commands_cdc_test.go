@@ -53,8 +53,8 @@ func TestCdcSettingsCommands(t *testing.T) {
 	}{
 		{"enable", []string{"cdc", "enable"}, `{"cdc":{"enabled":true}}`},
 		{"disable", []string{"cdc", "disable"}, `{"cdc":{"enabled":false}}`},
-		{"set", []string{"cdc", "set", "--max-mirrors", "3", "--give-way=false", "--snapshot-chunk-rows", "5000", "--cutover-quiet-seconds", "60", "--drift-mode", "sample"},
-			`{"cdc":{"maxMirrors":3,"giveWay":false,"snapshot":{"chunkRows":5000},"cutover":{"quietSeconds":60},"drift":{"mode":"sample"}}}`},
+		{"set", []string{"cdc", "set", "--max-mirrors", "3", "--give-way=false", "--snapshot-chunk-rows", "5000", "--cutover-quiet-seconds", "60"},
+			`{"cdc":{"maxMirrors":3,"giveWay":false,"snapshot":{"chunkRows":5000},"cutover":{"quietSeconds":60}}}`},
 		{"set paused", []string{"cdc", "set", "--paused"}, `{"cdc":{"paused":true}}`},
 	}
 	for _, c := range cases {
@@ -74,11 +74,11 @@ func TestCdcSettingsCommands(t *testing.T) {
 		})
 	}
 	f := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte) {
-		writeJSONBody(w, 200, `{"cdc":{"enabled":true,"maxMirrors":4,"snapshot":{"workers":2}}}`)
+		writeJSONBody(w, 200, `{"cdc":{"enabled":true,"maxMirrors":4,"snapshot":{"chunkRows":10000}}}`)
 	})
 	e := newEnv(t, f)
 	code, out, errs := e.run("cdc", "settings")
-	if code != ExitOK || !strings.Contains(out, "max mirrors") || !strings.Contains(out, "snapshot workers") {
+	if code != ExitOK || !strings.Contains(out, "max mirrors") || !strings.Contains(out, "snapshot chunk rows") {
 		t.Errorf("exit %d, the settings are not shown:\n%s%s", code, out, errs)
 	}
 	if r := f.last(); r.Method != http.MethodGet || r.Path != "/api/v1/settings/cluster" {

@@ -635,7 +635,7 @@ func (r Records) RetryTable(ctx context.Context, id int64, schema, table string)
 		if err := cdcmirror.RetryCheck(asTable(t)); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE kingres_cp.cdc_mirror_table SET state = 'pending', blocked_code = NULL, blocked_at = NULL, last_code = NULL WHERE mirror_id = $1 AND source_schema = $2 AND source_table = $3`, id, schema, table); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE kingres_cp.cdc_mirror_table SET state = 'pending', blocked_code = NULL, blocked_at = NULL, last_code = NULL, structure_digest = '', columns = '[]'::jsonb WHERE mirror_id = $1 AND source_schema = $2 AND source_table = $3`, id, schema, table); err != nil {
 			return err
 		}
 		return journal(ctx, tx, id, "table_retried", schema+"."+table, nil)

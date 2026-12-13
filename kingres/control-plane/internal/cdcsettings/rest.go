@@ -8,11 +8,11 @@ import (
 	"strings"
 )
 
-// The REST document of the settings (contract 0.55.0, schema CdcSettings) groups the dotted names of the table: snapshot.*, cutover.* and drift.* are nested objects, the
+// The REST document of the settings (contract 0.55.0, schema CdcSettings) groups the dotted names of the table: snapshot.* and cutover.* are nested objects, the
 // others are members of the document. The table stays the one list; these functions only change the shape.
 
 // groups are the names of the nested objects.
-var groups = map[string]bool{"snapshot": true, "cutover": true, "drift": true}
+var groups = map[string]bool{"snapshot": true, "cutover": true}
 
 // Nest returns the settings as the nested document of the contract (host settings are not part of it).
 func Nest(s Settings) map[string]any {

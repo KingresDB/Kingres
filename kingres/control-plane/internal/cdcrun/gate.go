@@ -107,66 +107,42 @@ func (g *Gate) Next(ctx context.Context) (cce.Item, error) {
 	return it, nil
 }
 
+// dropKey names the events a spooled transaction loses at the gate: the decision of the gate is the same for every event of a table and of a kind (a truncate or not) in one
+// transaction, so the filter of a spooled transaction is a small set of keys, not a list of events.
+type dropKey struct {
+	structure int
+	truncate  bool
+}
+
 func (g *Gate) txn(ctx context.Context, t *cce.Txn) (cce.Item, error) {
 	st := g.Settings()
-	kept := make([]cce.Event, 0, len(t.Events))
+	var kept []cce.Event
+	if t.Spooled == nil {
+		kept = make([]cce.Event, 0, len(t.Events))
+	}
 	skipped := map[string]int{}
 	var consumed []string
 	var restart []string
-	for _, ev := range t.Events {
-		g.mu.Lock()
-		name, known := g.byID[ev.StructureID]
-		g.mu.Unlock()
-		if !known {
-			kept = append(kept, ev) // the applier names the structure that was not announced
-			continue
+	drop := map[dropKey]struct{}{}
+	keptN := 0
+	// a spooled transaction is read from its file here, one event at a time, and again by the applier through the filter below: its rows are never all in memory
+	err := t.EachEvent(func(ev *cce.Event) error {
+		keep, err := g.event(ctx, t, st, ev, skipped, &consumed, &restart)
+		if err != nil {
+			return err
 		}
-		tbl, ok := g.Tables.Get(name)
-		if !ok {
-			continue // not a table of the mirror
+		if !keep {
+			drop[dropKey{ev.StructureID, ev.Op == cce.OpTruncate}] = struct{}{}
+			return nil
 		}
-		var d cdcmirror.Decision
-		if ev.Op == cce.OpTruncate {
-			tbl.ApprovedTruncateAt = g.Tables.Approved(name, t.Position)
-			d = cdcmirror.OnTruncateEvent(st.OnTruncate, st.OnBlocked, tbl)
-		} else {
-			d = cdcmirror.OnDataEvent(st.OnBlocked, tbl)
+		keptN++
+		if t.Spooled == nil {
+			kept = append(kept, *ev)
 		}
-		switch d.Action {
-		case cdcmirror.ActApply:
-			if ev.Op != cce.OpRead {
-				g.count(name)
-			}
-			kept = append(kept, ev)
-		case cdcmirror.ActApplyTruncate:
-			kept = append(kept, ev)
-			if d.Consumed {
-				consumed = append(consumed, name)
-			}
-			if err := g.Effects.Journal(ctx, "truncate_applied", name, nil); err != nil {
-				return nil, err
-			}
-		case cdcmirror.ActRestartSnapshot:
-			kept = append(kept, ev) // the target is emptied with the table
-			restart = append(restart, name)
-		case cdcmirror.ActSkipEvents:
-			if cdcmirror.SkippedCounts(tbl) || d.Block {
-				skipped[name]++ // a truncate that the table missed is a skipped event too: such a table is never resumed without a new snapshot
-			}
-			if d.Block && tbl.State != cdcmirror.TableBlocked {
-				if err := g.Effects.Block(ctx, name, d.Code, t.Position); err != nil {
-					return nil, err
-				}
-			}
-		case cdcmirror.ActPauseMirror:
-			if d.Block {
-				if err := g.Effects.Block(ctx, name, d.Code, t.Position); err != nil {
-					return nil, err
-				}
-				return nil, &PauseError{Table: name, Code: d.Code}
-			}
-			return nil, &PauseError{Table: name, Code: "table_blocked"}
-		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	for name, n := range skipped {
 		if err := g.Effects.CountSkipped(ctx, name, n); err != nil {
@@ -184,9 +160,108 @@ func (g *Gate) txn(ctx context.Context, t *cce.Txn) (cce.Item, error) {
 		}
 	}
 	out := *t
+	if t.Spooled != nil {
+		if len(drop) > 0 {
+			out.Spooled = &gatedSpooled{inner: t.Spooled, drop: drop, n: keptN}
+		}
+		return &out, nil
+	}
 	out.Events = kept
 	return &out, nil
 }
+
+// event decides one event: whether it goes on to the applier. The effects that are written at the end of the transaction are collected in the lists.
+func (g *Gate) event(ctx context.Context, t *cce.Txn, st Settings, ev *cce.Event, skipped map[string]int, consumed, restart *[]string) (bool, error) {
+	g.mu.Lock()
+	name, known := g.byID[ev.StructureID]
+	g.mu.Unlock()
+	if !known {
+		return true, nil // the applier names the structure that was not announced
+	}
+	tbl, ok := g.Tables.Get(name)
+	if !ok {
+		return false, nil // not a table of the mirror
+	}
+	var d cdcmirror.Decision
+	if ev.Op == cce.OpTruncate {
+		tbl.ApprovedTruncateAt = g.Tables.Approved(name, t.Position)
+		d = cdcmirror.OnTruncateEvent(st.OnTruncate, st.OnBlocked, tbl)
+	} else {
+		d = cdcmirror.OnDataEvent(st.OnBlocked, tbl)
+	}
+	switch d.Action {
+	case cdcmirror.ActApply:
+		if ev.Op != cce.OpRead {
+			g.count(name)
+		}
+		return true, nil
+	case cdcmirror.ActApplyTruncate:
+		if d.Consumed {
+			*consumed = append(*consumed, name)
+		}
+		if err := g.Effects.Journal(ctx, "truncate_applied", name, nil); err != nil {
+			return false, err
+		}
+		return true, nil
+	case cdcmirror.ActRestartSnapshot:
+		*restart = append(*restart, name) // the target is emptied with the table
+		return true, nil
+	case cdcmirror.ActSkipEvents:
+		if cdcmirror.SkippedCounts(tbl) || d.Block {
+			skipped[name]++ // a truncate that the table missed is a skipped event too: such a table is never resumed without a new snapshot
+		}
+		if d.Block && tbl.State != cdcmirror.TableBlocked {
+			if err := g.Effects.Block(ctx, name, d.Code, t.Position); err != nil {
+				return false, err
+			}
+		}
+		return false, nil
+	case cdcmirror.ActPauseMirror:
+		if d.Block {
+			if err := g.Effects.Block(ctx, name, d.Code, t.Position); err != nil {
+				return false, err
+			}
+			return false, &PauseError{Table: name, Code: d.Code}
+		}
+		return false, &PauseError{Table: name, Code: "table_blocked"}
+	}
+	return false, nil
+}
+
+// gatedSpooled is a spooled transaction without the events that the gate removed.
+type gatedSpooled struct {
+	inner cce.SpooledEvents
+	drop  map[dropKey]struct{}
+	n     int
+}
+
+func (s *gatedSpooled) Len() int       { return s.n }
+func (s *gatedSpooled) Release() error { return s.inner.Release() }
+func (s *gatedSpooled) Open() (cce.EventStream, error) {
+	st, err := s.inner.Open()
+	if err != nil {
+		return nil, err
+	}
+	return &gatedStream{inner: st, drop: s.drop}, nil
+}
+
+type gatedStream struct {
+	inner cce.EventStream
+	drop  map[dropKey]struct{}
+}
+
+func (s *gatedStream) Next() (cce.Event, error) {
+	for {
+		ev, err := s.inner.Next()
+		if err != nil {
+			return ev, err
+		}
+		if _, gone := s.drop[dropKey{ev.StructureID, ev.Op == cce.OpTruncate}]; !gone {
+			return ev, nil
+		}
+	}
+}
+func (s *gatedStream) Close() error { return s.inner.Close() }
 
 // Anomaly classifies an error of the applier that is deterministic and names a table: the table becomes blocked with the code and the mirror pauses (or skips, by the
 // setting) instead of the loop retrying for ever. ok is false for every other error.

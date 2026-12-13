@@ -129,6 +129,14 @@ func newDebezium(d *cdcDialers, records cdcstore.Records, settings func(ctx cont
 	}
 	return &cdcrun.Debezium{Config: cdcrun.DebeziumConfig{
 		Dial: dialCdcRunner, Log: log, SpoolLimits: limits,
+		FrameMax: func(ctx context.Context) int {
+			if settings != nil {
+				if s, err := settings(ctx); err == nil {
+					return int(s.Int("frameMaxBytes"))
+				}
+			}
+			return 0
+		},
 		Start: func(ctx context.Context, m cdcstore.Mirror, tables []string, token []byte) (cdcframe.StartFrame, error) {
 			hb := 60
 			if settings != nil {
@@ -141,6 +149,12 @@ func newDebezium(d *cdcDialers, records cdcstore.Records, settings func(ctx cont
 			if err != nil {
 				return cdcframe.StartFrame{}, err
 			}
+			if settings != nil {
+				if s, err := settings(ctx); err == nil {
+					props["frameMaxBytes"] = s.Int("frameMaxBytes")                         // the runner uses the bound of the receiver (cdc.frameMaxBytes)
+					props["chunkSize"] = clampInt(s.Int("snapshot.chunkRows"), 128, 100000) // the incremental snapshot chunk of the connector
+				}
+			}
 			return cdcframe.NewStart(cce.Kind(src.Kind), cdcMirrorRunnerID(m.ID), token, props), nil
 		},
 		SpoolDir: func(id int64) string {
@@ -150,4 +164,15 @@ func newDebezium(d *cdcDialers, records cdcstore.Records, settings func(ctx cont
 			return filepath.Join(stateDir, "spool", strings.TrimSpace(fmt.Sprint(id)))
 		},
 	}}
+}
+
+// clampInt keeps v between lo and hi (the closed list of the runner takes a narrower range than the setting).
+func clampInt(v, lo, hi int64) int64 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
 }

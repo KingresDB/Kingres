@@ -24,22 +24,48 @@ import (
 
 // SnapshotOrder is the order that stands for the snapshot of a kind that has orders. The connector gives a snapshot no position of its own: the rows are the state at the point
 // where the stream starts, and the first transaction of the stream is above it. The applier needs an order that rises with every group (a transaction that is not above the
-// committed order is a replay and is dropped), so the snapshot's transactions get an order below every real one of the kind: zero bytes of the kind's width but the last
-// eight, which count the transactions. A real order of the kinds has a non-zero byte in its first four (a binlog file number, a log sequence of a virtual log file, a commit
-// SCN above 2^32 on any database that has been used) so it is above every number this counter will reach.
+// committed order is a replay and is dropped), so the snapshot's transactions get an order below every real one of the kind: zero bytes but the last eight, which count the
+// transactions. For the kinds whose real order is a number that a new database can still have below the count (an Oracle SCN, a SQL Server or Db2 commit LSN) the order is one
+// byte longer, the first byte 0 for the snapshot and 1 for the stream (MarkOrder), so no real order, however small, is below a snapshot order (review of phase 25, M4). For
+// MySQL and MariaDB a real order has a non-zero byte in its first four (a binlog file number), or is a StreamOrder.
 func SnapshotOrder(kind cce.Kind, n uint64) []byte {
 	w := 12
 	switch kind {
 	case cce.KindSQLServer:
-		w = 10
+		w = 11
 	case cce.KindDB2:
-		w = 16
+		w = 17
 	case cce.KindOracle:
-		w = 8
+		w = 9
 	}
 	b := make([]byte, w)
 	binary.BigEndian.PutUint64(b[w-8:], n)
 	return b
+}
+
+// positionalKind says whether the order of the kind is the source's own number (SCN or commit LSN), carried with the leading byte of MarkOrder.
+func positionalKind(kind cce.Kind) bool {
+	return kind == cce.KindOracle || kind == cce.KindDB2 || kind == cce.KindSQLServer
+}
+
+// realOrderWidth is the width of the order that the runner's positions carry for a positional kind.
+func realOrderWidth(kind cce.Kind) int {
+	switch kind {
+	case cce.KindSQLServer:
+		return 10
+	case cce.KindDB2:
+		return 16
+	}
+	return 8
+}
+
+// MarkOrder gives an order of the stream of a positional kind the leading byte 1, so that it is above every snapshot order. An order that is not of the width of the kind
+// (it is marked already, or it is empty) is returned as it is.
+func MarkOrder(kind cce.Kind, order []byte) []byte {
+	if !positionalKind(kind) || len(order) != realOrderWidth(kind) {
+		return order
+	}
+	return append([]byte{1}, order...)
 }
 
 // StreamOrder is the order of a transaction or heartbeat of the stream of a kind whose positions have none of their own (MySQL with GTID, MariaDB): the first four bytes are
@@ -77,6 +103,8 @@ type DebeziumConfig struct {
 	// SpoolDir is the directory of the disk spool of a mirror ("" turns the spool off); SpoolQuota the bound of the receiver in bytes (0: the default).
 	SpoolDir   func(mirrorID int64) string
 	SpoolQuota int64
+	// FrameMax, when set, gives cdc.frameMaxBytes at the time of each open (0: the default of the client).
+	FrameMax func(ctx context.Context) int
 	// SpoolLimits, when set, gives the quota and the memory bound of the spool at the time of each open (the cluster settings liveTransfer.spoolQuotaBytes and
 	// liveTransfer.spoolMemBytes); 0 keeps the value above or the default.
 	SpoolLimits func(ctx context.Context) (quota, mem int64)
@@ -126,6 +154,9 @@ func (d *Debezium) Open(ctx context.Context, a OpenArgs) (*Opened, error) {
 		}
 	}
 	opts.SpoolQuota = d.Config.SpoolQuota
+	if d.Config.FrameMax != nil {
+		opts.MaxFrame = d.Config.FrameMax(ctx)
+	}
 	if d.Config.SpoolLimits != nil {
 		if q, m := d.Config.SpoolLimits(ctx); q > 0 || m > 0 {
 			if q > 0 {
@@ -199,6 +230,7 @@ type DbzSession struct {
 	lastOrder  []byte             // the order of the last transaction or heartbeat handed to the applier
 	lastSnap   cce.Position
 	snapOver   bool
+	complete   []string // tables whose last snapshot row was seen, reported when the stream starts
 	onComplete func(table string, at cce.Position)
 	onChunk    func(table string, rows int)
 	onAlive    func(time.Time)
@@ -251,15 +283,24 @@ func (s *DbzSession) Ack(ctx context.Context, up uint64) error { return s.cli.Ac
 func (s *DbzSession) Close() error { return s.cli.Close() }
 
 func isSnapshot(t *cce.Txn) bool {
-	if len(t.Events) == 0 {
+	if t.EventCount() == 0 {
 		return false
 	}
-	for _, e := range t.Events {
-		if e.Op != cce.OpRead || e.Snapshot == nil {
-			return false
+	if t.Spooled == nil {
+		for _, e := range t.Events {
+			if e.Op != cce.OpRead || e.Snapshot == nil {
+				return false
+			}
 		}
+		return true
 	}
-	return true
+	errNot := errors.New("not a snapshot")
+	return t.EachEvent(func(e *cce.Event) error {
+		if e.Op != cce.OpRead || e.Snapshot == nil {
+			return errNot
+		}
+		return nil
+	}) == nil
 }
 
 // Next implements cce.Source. A transaction of the snapshot gets the next order of SnapshotOrder and no token (a restart before the stream starts reads everything again, never
@@ -285,44 +326,20 @@ func (s *DbzSession) Next(ctx context.Context) (cce.Item, error) {
 				return nil, err
 			}
 			if isSnapshot(v) {
-				v.Position = cce.Position{Kind: s.kind, Order: SnapshotOrder(s.kind, s.next)}
-				s.mu.Lock()
-				s.next++
-				s.lastSnap = v.Position
-				s.lastOrder = append(s.lastOrder[:0], v.Position.Order...)
-				var done []string
-				rows := map[string]int{}
-				for _, e := range v.Events {
-					rows[e.Snapshot.ID]++
-					if e.Snapshot.Last && s.copying[e.Snapshot.ID] {
-						delete(s.copying, e.Snapshot.ID)
-						done = append(done, e.Snapshot.ID)
-					}
-				}
-				s.mu.Unlock()
-				for t, n := range rows {
-					if s.onChunk != nil {
-						s.onChunk(t, n)
-					}
-				}
-				for _, t := range done {
-					if s.onComplete != nil {
-						s.onComplete(t, v.Position)
-					}
-				}
+				s.noteSnapshot(v)
 				return v, nil
 			}
-			s.streamStarted()
 			if v.Final {
 				s.stamp(&v.Position)
+				s.streamStarted(v.Position)
 			}
 			return v, nil
 		case *cce.Heartbeat:
 			if len(v.Position.Order) == 0 && v.Position.GTID == "" {
 				continue // a position of the snapshot phase: it moves nothing
 			}
-			s.streamStarted()
 			s.stamp(&v.Position)
+			s.streamStarted(v.Position)
 			return v, nil
 		}
 		return it, nil
@@ -337,6 +354,7 @@ func (s *DbzSession) stamp(p *cce.Position) {
 		p.Order = StreamOrder(s.kind, s.streamNext)
 		s.streamNext++
 	}
+	p.Order = MarkOrder(s.kind, p.Order)
 	if len(p.Order) > 0 {
 		s.lastOrder = append(s.lastOrder[:0], p.Order...)
 	}
@@ -352,25 +370,49 @@ func (s *DbzSession) LastOrder() []byte {
 // Kind is the kind of the session's source.
 func (s *DbzSession) Kind() cce.Kind { return s.kind }
 
-// streamStarted ends the snapshot: a table that sent no row is complete (it was empty) at the position of the last transaction of the snapshot.
-func (s *DbzSession) streamStarted() {
+// noteSnapshot gives a transaction of the snapshot its order and counts its rows. The tables whose last row it carries are remembered as complete, but they are reported only
+// when the stream starts (streamStarted): a table that is marked mirrored before the connector has a position of the stream would be strict after a crash, while the
+// connector reads every table again from an empty token (review of phase 25, H3).
+func (s *DbzSession) noteSnapshot(v *cce.Txn) {
+	v.Position = cce.Position{Kind: s.kind, Order: SnapshotOrder(s.kind, s.next)}
+	s.mu.Lock()
+	s.next++
+	s.lastSnap = v.Position
+	s.lastOrder = append(s.lastOrder[:0], v.Position.Order...)
+	rows := map[string]int{}
+	_ = v.EachEvent(func(e *cce.Event) error {
+		rows[e.Snapshot.ID]++
+		if e.Snapshot.Last && s.copying[e.Snapshot.ID] {
+			delete(s.copying, e.Snapshot.ID)
+			s.complete = append(s.complete, e.Snapshot.ID)
+		}
+		return nil
+	})
+	s.mu.Unlock()
+	for t, n := range rows {
+		if s.onChunk != nil {
+			s.onChunk(t, n)
+		}
+	}
+}
+
+// streamStarted ends the snapshot at the first transaction or heartbeat of the stream, at its position: every table of the snapshot (the tables that sent no row were empty)
+// is complete at that position, so it becomes mirrored only after a commit that carries the position of the stream, and a crash before that finds it still snapshotting.
+func (s *DbzSession) streamStarted(at cce.Position) {
 	s.mu.Lock()
 	if s.snapOver {
 		s.mu.Unlock()
 		return
 	}
 	s.snapOver = true
-	at := s.lastSnap
-	if len(at.Order) == 0 {
-		at = cce.Position{Kind: s.kind, Order: SnapshotOrder(s.kind, 0)}
-	}
-	var empty []string
+	done := s.complete
+	s.complete = nil
 	for t := range s.copying {
-		empty = append(empty, t)
+		done = append(done, t)
 	}
 	s.copying = map[string]bool{}
 	s.mu.Unlock()
-	for _, t := range empty {
+	for _, t := range done {
 		if s.onComplete != nil {
 			s.onComplete(t, at)
 		}

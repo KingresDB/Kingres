@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -73,6 +74,12 @@ type Result struct {
 	Applied, Skipped int
 	Statements       int
 	Progress         Progress
+	// LastCommit is the source commit time of the last transaction of the group (zero when the source gives none): the mirror's lag is the clock minus it.
+	LastCommit time.Time
+	// SkippedData counts the transactions with events that the progress covered and that were not applied again (a replay after a restart; anything else is a bug): the mirror logs them.
+	SkippedData int
+	// SkippedIDs name them (id and order), for the log.
+	SkippedIDs []string
 }
 
 // ApplyGroup applies the transactions in one cluster transaction: BEGIN, the session settings, the fence's read as the service role, SET ROLE, the statements of
@@ -105,8 +112,22 @@ func (a *Applier) ApplyGroup(ctx context.Context, c Conn, txns []*cce.Txn) (Resu
 	if err != nil {
 		return Result{}, err
 	}
+	skippedData := 0
+	var skippedIDs []string
+	if skipped > 0 {
+		kept := make(map[*cce.Txn]bool, len(rest))
+		for _, t := range rest {
+			kept[t] = true
+		}
+		for _, t := range txns {
+			if !kept[t] && t.EventCount() > 0 {
+				skippedData++
+				skippedIDs = append(skippedIDs, fmt.Sprintf("%s@%x", t.ID, t.Position.Order))
+			}
+		}
+	}
 	if len(rest) == 0 {
-		return Result{Skipped: skipped, Progress: *known}, nil
+		return Result{Skipped: skipped, SkippedData: skippedData, SkippedIDs: skippedIDs, Progress: *known}, nil
 	}
 	stmts, err := a.Planner.Plan(rest)
 	if err != nil {
@@ -114,6 +135,7 @@ func (a *Applier) ApplyGroup(ctx context.Context, c Conn, txns []*cce.Txn) (Resu
 	}
 	last := rest[len(rest)-1].Position
 	next := a.Store.Advance(*known, last)
+	next.Position.Ties = cce.NextTies(known.Position, rest)
 	next.Term = a.Term
 	b := &pgx.Batch{}
 	b.Queue("BEGIN")
@@ -189,7 +211,7 @@ func (a *Applier) ApplyGroup(ctx context.Context, c Conn, txns []*cce.Txn) (Resu
 		return Result{}, berr
 	}
 	a.Known = &next
-	return Result{Applied: len(rest), Skipped: skipped, Statements: len(stmts), Progress: next}, nil
+	return Result{Applied: len(rest), Skipped: skipped, Statements: len(stmts), Progress: next, LastCommit: rest[len(rest)-1].CommitTime, SkippedData: skippedData, SkippedIDs: skippedIDs}, nil
 }
 
 // ReadProgress reads the progress row (outside a transaction block of the applier: a read for the first group and after ErrStale).

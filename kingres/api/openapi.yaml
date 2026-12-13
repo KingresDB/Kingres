@@ -23885,13 +23885,9 @@ components:
         - cdcTableBlocked
         - cdcCutoverBlocked
         - mirrorGuardBroken
-        - mirrorDiverged
         - cdcRunnerFailing
         - cdcPackageMissing
-        - cdcDriverMissing
-        - cdcDriverDiffers
         - cdcSlotBehind
-        - cdcSourceLag
         - cdcSecretUnsealed
         - cdcConnectionHint
         - cdcReferenceWritable
@@ -26427,7 +26423,7 @@ components:
         Added in 0.55.0 (phase 25). The cluster settings of change data capture (design section 15). Every field is read from the system database at the moment of use
         and none needs a restart. While `enabled` is false every operation of the tag `Cdc` answers 403 `cdc_disabled`. `enabled` cannot go off while a mirror is active
         (409 `mirror_active`) and cannot go on while a server does not report the capability or, when a stored secret is needed, a sealed store (422 `credential_seal_unavailable`).
-      required: [enabled, paused, maxMirrors, giveWay, applyGroupTx, applyBatchRows, applyMaxTps, heartbeatSeconds, frameMaxBytes, inflightBytes, maxTransactionBytes, pauseDisconnectMinutes, runnerMaxRestarts, snapshot, cutoverWaitMinutes, cutover, retentionPassSeconds, retentionMinSeconds, structurePollSeconds, guardAuditSeconds, guardRepair, requireNoOtherSuperusers, drift, positionFullEvery, maxRetainedWalBytes, lagWarnSeconds, connectTimeoutSeconds, retentionDays]
+      required: [enabled, paused, maxMirrors, giveWay, applyGroupTx, applyBatchRows, applyMaxTps, heartbeatSeconds, frameMaxBytes, inflightBytes, maxTransactionBytes, runnerMaxRestarts, snapshot, cutoverWaitMinutes, cutover, structurePollSeconds, guardAuditSeconds, guardRepair, maxRetainedWalBytes, lagWarnSeconds, connectTimeoutSeconds, retentionDays]
       properties:
         enabled: { type: boolean }
         paused: { type: boolean }
@@ -26440,40 +26436,24 @@ components:
         frameMaxBytes: { type: integer, format: int64, minimum: 1048576, maximum: 67108864 }
         inflightBytes: { type: integer, format: int64, minimum: 4194304, maximum: 1073741824 }
         maxTransactionBytes: { type: integer, format: int64, minimum: 67108864, maximum: 68719476736 }
-        pauseDisconnectMinutes: { type: integer, minimum: 1, maximum: 1440 }
         runnerMaxRestarts: { type: integer, minimum: 1, maximum: 100 }
         snapshot:
           type: object
-          required: [incrementalMinBytes, chunkRows, maxMBps, workers]
+          required: [incrementalMinBytes, chunkRows]
           properties:
             incrementalMinBytes: { type: integer, format: int64, minimum: 1073741824, maximum: 10995116277760 }
             chunkRows: { type: integer, minimum: 100, maximum: 1000000 }
-            maxMBps: { type: integer, minimum: 0, maximum: 10000 }
-            workers: { type: integer, minimum: 1, maximum: 8 }
         cutoverWaitMinutes: { type: integer, minimum: 1, maximum: 1440 }
         cutover:
           type: object
-          required: [readyMaxMinutes, quietSeconds, sequenceMargin, verifyWorkers, maxMBps]
+          required: [readyMaxMinutes, quietSeconds, sequenceMargin]
           properties:
             readyMaxMinutes: { type: integer, minimum: 1, maximum: 1440 }
             quietSeconds: { type: integer, minimum: 5, maximum: 600 }
             sequenceMargin: { type: integer, format: int64, minimum: 0, maximum: 1000000000 }
-            verifyWorkers: { type: integer, minimum: 1, maximum: 8 }
-            maxMBps: { type: integer, minimum: 0, maximum: 10000 }
-        retentionPassSeconds: { type: integer, minimum: 30, maximum: 3600 }
-        retentionMinSeconds: { type: integer, minimum: 3600, maximum: 2592000 }
         structurePollSeconds: { type: integer, minimum: 10, maximum: 3600 }
         guardAuditSeconds: { type: integer, minimum: 10, maximum: 3600 }
         guardRepair: { type: boolean }
-        requireNoOtherSuperusers: { type: boolean }
-        drift:
-          type: object
-          required: [mode, intervalMinutes, rangeRows]
-          properties:
-            mode: { type: string, enum: [off, sample] }
-            intervalMinutes: { type: integer, minimum: 10, maximum: 10080 }
-            rangeRows: { type: integer, minimum: 100, maximum: 1000000 }
-        positionFullEvery: { type: integer, minimum: 10, maximum: 100000 }
         maxRetainedWalBytes: { type: integer, format: int64, minimum: 1073741824, maximum: 1099511627776 }
         lagWarnSeconds: { type: integer, minimum: 10, maximum: 86400 }
         connectTimeoutSeconds: { type: integer, minimum: 2, maximum: 120 }
@@ -26495,7 +26475,6 @@ components:
         frameMaxBytes: { type: integer, format: int64 }
         inflightBytes: { type: integer, format: int64 }
         maxTransactionBytes: { type: integer, format: int64 }
-        pauseDisconnectMinutes: { type: integer }
         runnerMaxRestarts: { type: integer }
         snapshot:
           type: object
@@ -26503,8 +26482,6 @@ components:
           properties:
             incrementalMinBytes: { type: integer, format: int64 }
             chunkRows: { type: integer }
-            maxMBps: { type: integer }
-            workers: { type: integer }
         cutoverWaitMinutes: { type: integer }
         cutover:
           type: object
@@ -26513,22 +26490,9 @@ components:
             readyMaxMinutes: { type: integer }
             quietSeconds: { type: integer }
             sequenceMargin: { type: integer, format: int64 }
-            verifyWorkers: { type: integer }
-            maxMBps: { type: integer }
-        retentionPassSeconds: { type: integer }
-        retentionMinSeconds: { type: integer }
         structurePollSeconds: { type: integer }
         guardAuditSeconds: { type: integer }
         guardRepair: { type: boolean }
-        requireNoOtherSuperusers: { type: boolean }
-        drift:
-          type: object
-          additionalProperties: false
-          properties:
-            mode: { type: string, enum: [off, sample] }
-            intervalMinutes: { type: integer }
-            rangeRows: { type: integer }
-        positionFullEvery: { type: integer }
         maxRetainedWalBytes: { type: integer, format: int64 }
         lagWarnSeconds: { type: integer }
         connectTimeoutSeconds: { type: integer }

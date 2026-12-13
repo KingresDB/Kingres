@@ -34,7 +34,7 @@ func TestListsAreClosedAndUnique(t *testing.T) {
 	check("audit", AuditActions, "")
 	check("events", SystemEvents, "cdc.")
 	check("metrics", Metrics, "kingres_cdc_")
-	if len(AlertKinds) != 17 || len(Metrics) != 17 || len(SystemEvents) != 8 {
+	if len(AlertKinds) != 14 || len(Metrics) != 17 || len(SystemEvents) != 8 {
 		t.Errorf("sizes: %d alerts, %d metrics, %d events", len(AlertKinds), len(Metrics), len(SystemEvents))
 	}
 	for _, need := range []string{"updateCdcMirrorSettings", "applyCdcTruncate", "planCdcCutover", "cutoverCdcMirror", "finishCdcMirror", "cancelCdcCutover", "resumeCdcMirrorAfterRestore"} {

@@ -302,7 +302,7 @@ The adapter **never rounds, truncates or converts a zone**; every decision that 
 |---|---|---|---|---|---|---|
 | PostgreSQL | commit end LSN, 8 bytes big-endian | none | none | the LSN text | `txn.order <= progress.order` | `order = txn.order` |
 | MySQL with GTID | none (kept for display: binlog file number and position) | none | the **executed GTID set** (uuid:interval list), at most 64 KiB | the offset map (file, position, GTID set) | `txn.gtid` is a member of `progress.gtid` | add `txn.gtid` to the set |
-| MySQL without GTID (acknowledgement `no_gtid`) | `(file number u32, position u64)` | none | none | file and position | `txn.order <= progress.order` and `sourceId` unchanged | `order = txn.order` |
+| MySQL without GTID (acknowledgement `no_gtid`) | `(file number u32, position u64)`; a transaction is at the position of its `BEGIN`, a heartbeat at the position the connector had read to, which can be the `BEGIN` of the next transaction (found at the MySQL cutover trial, p25cut) | the ids already applied at exactly that order, as Oracle | none | file and position | `txn.order < progress.order`, or equal and `txn.txnId` in `ties`, and `sourceId` unchanged | as Oracle |
 | MariaDB | none | none | per **domain**: the highest sequence number (`domain-server-seq`) | the offset map | `txn.seq <= progress.gtid[txn.domain]` | `gtid[domain] = seq` |
 | SQL Server | `commit_lsn`, 10 bytes | none | none | `commit_lsn` and `change_lsn` | `txn.order <= progress.order` | `order = txn.order` |
 | Oracle | `commit_scn`, 8 bytes | the ids of the transactions already applied **at exactly that commit SCN** (two commits may share one) **[Needs verification]** trial X4 | none | the offset map (SCN, commit SCN, ...) | `txn.order < progress.order`, or equal and `txn.txnId` in `ties` | if greater: `order = txn.order, ties = {id}`; if equal: add the id |
@@ -1032,27 +1032,16 @@ The cluster settings, in the block `cdc` of `GET` and `PATCH /settings/cluster` 
 | `cdc.frameMaxBytes` | int64 | 1 MiB to 64 MiB | 8 MiB | cluster | at the next start of a runner |
 | `cdc.inflightBytes` | int64 | 4 MiB to 1 GiB | 32 MiB | cluster | at the next start of a runner |
 | `cdc.maxTransactionBytes` | int64 | 64 MiB to 64 GiB | 8 GiB | cluster | at the next transaction |
-| `cdc.pauseDisconnectMinutes` | int | 1 to 1440 | 10 | cluster | at the next keeper pass |
 | `cdc.runnerMaxRestarts` | int | 1 to 100 | 10 | cluster | at the next restart of a runner (per hour) |
 | `cdc.snapshot.incrementalMinBytes` | int64 | 1 GiB to 10 TiB | 10 GiB | cluster, per mirror | at the next snapshot decision |
 | `cdc.snapshot.chunkRows` | int | 100 to 1,000,000 | 10,000 | cluster, per mirror | at the next chunk |
-| `cdc.snapshot.maxMBps` | int | 0 (no limit) to 10000 | 100 | cluster, per mirror | at the next chunk |
-| `cdc.snapshot.workers` | int | 1 to 8 | 2 | cluster, per mirror | at the next table (the tables copied at once; the connector's `snapshot.max.threads`) |
 | `cdc.cutoverWaitMinutes` | int | 1 to 1440 | 30 | cluster | at the next cutover: the bound on the wait for the level (section 6); on the bound the task pauses with the lag |
 | `cdc.cutover.readyMaxMinutes` | int | 1 to 1440 | 30 | cluster | at the next finish: how old the last accepted proof of the level may be for the finish to re-check it cheaply; older, it asks for a fresh proof (a new `P`, `Level` and the quiet window) |
 | `cdc.cutover.quietSeconds` | int | 5 to 600 | 30 | cluster | at the next cutover: the window in which no transaction of a selected table may arrive after `LevelReached` (for SQL Server and DB2 a floor, section 6) |
 | `cdc.cutover.sequenceMargin` | int64 | 0 to 1,000,000,000 | 1000 | cluster, per cutover (also in the request) | at the next cutover: added to the greater of the source's last value and the column's maximum |
-| `cdc.cutover.verifyWorkers` | int | 1 to 8 | 2 | cluster | at the next cutover (tables verified at once) |
-| `cdc.cutover.maxMBps` | int | 0 (no limit) to 10000 | 100 | cluster | at the next cutover (the read of the source for `keys` and `checksums`) |
-| `cdc.retentionPassSeconds` | int | 30 to 3600 | 300 | cluster | at the next pass |
-| `cdc.retentionMinSeconds` | int | 3600 to 2,592,000 | 86,400 | cluster | at the next preflight |
 | `cdc.structurePollSeconds` | int | 10 to 3600 | 60 | cluster | at the next pass |
 | `cdc.guardAuditSeconds` | int | 10 to 3600 | 60 | cluster | at the next pass |
 | `cdc.guardRepair` | bool | | `false` | cluster | at the next audit: whether the keeper re-makes a missing guard by itself |
-| `cdc.requireNoOtherSuperusers` | bool | | `false` | cluster | at the next preflight (section 6) |
-| `cdc.drift.mode` | text | `off`, `sample` | `off` | cluster, per mirror | at the next pass |
-| `cdc.positionFullEvery` | int | 10 to 100000 | 1000 | cluster | at the next commit: a full copy of a large position (a GTID set) every so many commits, a delta between |
-| `cdc.drift.intervalMinutes`, `cdc.drift.rangeRows` | int | 10 to 10080; 100 to 1,000,000 | 1440; 10,000 | cluster | at the next pass |
 | `cdc.maxRetainedWalBytes` | int64 | 1 GiB to 1 TiB | 20 GiB | cluster, per mirror | at the next pass (a PostgreSQL source's slot, R8 of phase 24 applied to the source) |
 | `cdc.lagWarnSeconds` | int | 10 to 86400 | 300 | cluster | at the next pass |
 | `cdc.connectTimeoutSeconds` | int | 2 to 120 | 10 | cluster | at the next connection |
@@ -1181,12 +1170,9 @@ A group `cdc`: `cdc source create|list|get|update|delete|test`, `cdc mirror crea
 | `cdcTableBlocked` | mirror and table | warning | a table `blocked` for any code of section 6, **a truncate on the source under `onTruncate = block` included** (the code `truncate_seen`; the mirror is paused with it, C4, and the alert says which table and what the three choices are) |
 | `cdcCutoverBlocked` | mirror | warning | a cutover waits: the level was not reached within `cdc.cutoverWaitMinutes` (`cutover_not_level`, with the reason), a verification failed (`verification_failed`, with the tables), or a foreign key is unresolved (`fk_unresolved`) |
 | `mirrorGuardBroken` | mirror and table | critical | the audit of C6 |
-| `mirrorDiverged` | mirror and table | critical | the drift check |
 | `cdcRunnerFailing` | mirror | warning, then the mirror is `paused` | `cdc.runnerMaxRestarts` reached |
 | `cdcPackageMissing` | server | warning | a server cannot run the runner while the feature is on |
-| `cdcDriverMissing`, `cdcDriverDiffers` | server and kind | warning | section 12 |
 | `cdcSlotBehind` | mirror | warning at 50 percent of `cdc.maxRetainedWalBytes`, critical at 100 | a PostgreSQL source's slot |
-| `cdcSourceLag` | mirror | warning | the source's own capture is behind (SQL Server and DB2) |
 | `cdcSecretUnsealed` | server | warning | phase 24's R4 for this feature |
 | `cdcConnectionHint` | mirror | info | a server was added, so the source's firewall may need its address (section 22) |
 | `cdcReferenceWritable` | mirror and table | warning | decision P25-16 (2026-12-12): a role other than the applier can write to a mirrored **reference table** (a write-capable grant), or a non-superuser is a member of `pg_write_all_data` while the mirror has a reference table; nothing but privileges binds a reference table, so this alert is the net. Raised by the keeper from the guard audit (`other_role_can_write`, `owner_can_write`, `public_privilege`, `pg_write_all_data_member`) |
@@ -1784,3 +1770,20 @@ The independent review of the runner (3 high, 11 medium, 13 low) was worked off 
 - **Schemas of the target.** The schema that the preparation makes for a MySQL database or an Oracle user is the service role's and is **not** granted to PUBLIC (the previous increment did so, so that the owner named at the finish could reach its tables). The finish gives USAGE on it to the named owner alone, on every server, and only when the schema belongs to the service role (an existing schema of the target is never touched). The MySQL end-to-end test checks that the schema has no PUBLIC entry in its privileges after the finish.
 - **Difference after a refused level.** A verification that finds a difference now names the counts of both sides in its message and records the event `verification_difference` (level point, committed position, stream position, the results; never a value); a proven level is the event `cutover_level_proven`.
 - **Restart before the first heartbeat.** Decision: said in the guide, no token at the end of the snapshot (the connector has not declared that position complete, and resuming from it could skip rows).
+
+## Fixes after the independent review of the cluster side (p25fix)
+
+- **Spooled transactions** (H1) go through the gate, the activity record, the in-flight counter and the snapshot bookkeeping event by event (`Txn.EachEvent`); a gate that drops events wraps the spool in a filter, so nothing is loaded whole.
+- **Ties at an equal commit order** (H2). The Oracle runner's token carries `commit_scn` as `scn:n:transactionId`, so a resume is meant to start after the last acknowledged transaction in the connector's own order; **this was not shown by a trial**. The progress row now also keeps the ids applied at its order (`cce.NextTies`, set when a group commits), and `Covered` consults them, so a transaction that is sent again is not applied twice whatever the token does.
+- **Snapshot of the runner kinds** (H3): a table is reported complete only at the first transaction or heartbeat of the stream, so it becomes mirrored only after a commit that carries a stream position; a start without a token puts mirrored tables back to snapshotting and empties them with the rest.
+- **Deterministic failures** (H4, `cdcrun.Classify`): the codes of the runner, SQLSTATE classes 22, 23 and 42 at the target and plan errors end in `paused` (or `broken` for `position_lost` and `txn_incomplete`) with the code first in the state text; the restart count is enforced (`runner_failing`); rule C8 is detected by comparing the announced structure with the recorded one (`structure_changed`). The poll of the live structure is not built.
+- **Snapshot orders** (M4): for Oracle, SQL Server and Db2 the snapshot orders start with the byte 0 and the stream orders with 1 (`cdcrun.MarkOrder`).
+- **Re-snapshot of a table** (M2): the run that starts the copy empties the table (the tables with no row copied), not the task under the running applier. **Term** (M5): a run raises the term of the progress row. **Cutover asked again** (M6) with other options is refused as `cutover_open`. **Foreign key violation during a cutover** (M7) drops the foreign keys and records `writers_active`. **Anonymous transactions** (M8) pause the mirror (`anonymous_transaction`).
+
+## Not in 0.5.0 (p25fix, second pass)
+
+No setting or alert in the contract of 0.5.0 does nothing. The following parts of this design are **not built in 0.5.0** and are removed from the contract, the registry, the command line, the console and the guide; the text above that describes them is the design for a later release:
+
+- Settings: `cdc.pauseDisconnectMinutes` (a paused mirror's run is cancelled at once, so the reader disconnects at once), `cdc.snapshot.maxMBps`, `cdc.snapshot.workers`, `cdc.cutover.verifyWorkers`, `cdc.cutover.maxMBps`, `cdc.retentionPassSeconds`, `cdc.retentionMinSeconds` (the retention observer is not built), `cdc.requireNoOtherSuperusers`, `cdc.drift.*` (the drift check is not built; `cdcmirror/drift.go` holds only its pure rule), `cdc.positionFullEvery`.
+- Alerts: `mirrorDiverged` (needs the drift check), `cdcSourceLag` (needs a monitor of the source's own capture; `cdcBehind` reports the lag of the applier), `cdcDriverMissing`, `cdcDriverDiffers` (no driver manifest call exists; the drivers ship in the package set).
+- Built in this pass: the applier writes a summary (lag and position) to the mirror's progress about every 5 seconds, which feeds `cdcBehind`; `cdcCutoverBlocked` and `cdcPackageMissing` are raised by the keeper; `cdc.applyBatchRows`, `cdc.applyMaxTps` and `cdc.structurePollSeconds` (PostgreSQL) act; the reader honours `cdc.frameMaxBytes` and the chunk size.

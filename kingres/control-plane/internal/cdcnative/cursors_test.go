@@ -81,3 +81,13 @@ func TestMergerResumeAndRestart(t *testing.T) {
 type noMarks struct{}
 
 func (noMarks) Emit(_ context.Context, _ Mark) (uint64, error) { return 0, nil }
+
+func TestCursorsForgetATable(t *testing.T) {
+	c := Cursors{Keys: map[string][]string{"app.a": {"5"}, "app.b": {"9"}}, Done: []string{"app.a", "app.c"}}
+	c.Forget("app.a", "app.zz")
+	if _, ok := c.Keys["app.a"]; ok || len(c.Keys) != 1 || len(c.Done) != 1 || c.Done[0] != "app.c" {
+		t.Fatalf("%+v", c)
+	}
+	var empty Cursors
+	empty.Forget("x") // nothing recorded: nothing happens
+}

@@ -128,7 +128,7 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 			return q, m
 		}, log)
 		driver.Dbz = dbz
-		supervisor = newCdcSupervisor(records, dialers, dbz, func(ctx context.Context, db string) (*pgx.Conn, error) { return o.Service.ServiceConn(ctx, db) }, runMetrics,
+		supervisor = newCdcSupervisor(records, dialers, dbz, driver.Settings, func(ctx context.Context, db string) (*pgx.Conn, error) { return o.Service.ServiceConn(ctx, db) }, runMetrics,
 			func(ctx context.Context) int64 {
 				s, _ := setting(ctx)
 				if v, ok := s["maxRetainedWalBytes"].(float64); ok && v > 0 {
@@ -137,6 +137,19 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 				return 20 << 30
 			}, log)
 		driver.Stream = supervisor.Activity
+		supervisor.OnCutoverViolation = driver.CutoverWritersActive
+		supervisor.MaxMirrors = func(ctx context.Context) int {
+			if s, err := driver.Settings(ctx); err == nil {
+				return int(s.Int("maxMirrors"))
+			}
+			return 0
+		}
+		supervisor.MaxRestarts = func(ctx context.Context) int {
+			if s, err := driver.Settings(ctx); err == nil {
+				return int(s.Int("runnerMaxRestarts"))
+			}
+			return 0
+		}
 		runtime.PGTestFn = func(ctx context.Context, src cdcstore.Source) (api.CdcSourceTest, error) {
 			return cdcruntime.TestPGSource(ctx, guard.Probe, sources.Use, src)
 		}
@@ -152,6 +165,38 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 			return 0, err
 		},
 		Audit: auditFn,
+		AutoRepair: func(ctx context.Context) bool {
+			s, _ := setting(ctx)
+			on, _ := s["guardRepair"].(bool)
+			return on
+		},
+		AuditEvery: func(ctx context.Context) time.Duration {
+			s, _ := setting(ctx)
+			if v, ok := s["guardAuditSeconds"].(float64); ok && v > 0 {
+				return time.Duration(v) * time.Second
+			}
+			return 0
+		},
+		Cutover: func(ctx context.Context, id int64) string {
+			c, err := records.OpenCutover(ctx, id)
+			if err != nil || c.LastCode == nil {
+				return ""
+			}
+			return *c.LastCode
+		},
+		Packages: func(ctx context.Context) []string {
+			no, _, err := o.CdcCapability(ctx)
+			if err != nil {
+				return nil
+			}
+			return no
+		},
+		SourceKind: func(ctx context.Context, id int64) string {
+			if s, err := records.GetSource(ctx, id); err == nil {
+				return s.Kind
+			}
+			return "postgres"
+		},
 		Event: records.AppendEvent,
 		Repair: func(ctx context.Context, id int64) error {
 			_, err := runtime.Start(ctx, cdcruntime.KindGuardRepair, id, cdcstore.Actor{Name: "system"}, nil)

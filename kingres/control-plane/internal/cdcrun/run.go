@@ -5,15 +5,18 @@ package cdcrun
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/applier"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cce"
@@ -39,6 +42,8 @@ type Store interface {
 	AddRows(ctx context.Context, id int64, schema, table string, copied, applied int64) error
 	SystemTransition(ctx context.Context, id int64, to cdcmirror.State, code, detail string) (cdcstore.Mirror, error)
 	AppendEvent(ctx context.Context, id int64, code, table string, detail any) error
+	RecordStructure(ctx context.Context, id int64, schema, table, digest string, columns json.RawMessage) (changed bool, old string, err error)
+	SetSummary(ctx context.Context, id int64, lagSeconds *float64, position string) error
 }
 
 // Runner runs one PostgreSQL mirror until its context ends, the mirror leaves the running states, or an error that a restart cannot cure.
@@ -60,11 +65,17 @@ type Runner struct {
 	MaxWait time.Duration
 	// Metrics, when set, is told the lag in bytes after every group.
 	Metrics *Metrics
+	// OnCutoverViolation is called when the applier meets a foreign key violation while the mirror is in a cutover; it drops the foreign keys of the cutover.
+	OnCutoverViolation func(ctx context.Context, mirrorID int64) error
 	// Activity, when set, is told every item the stream delivers (the cutover's proof of the level reads it).
 	Activity *Activity
 	// MaxInflightEvents bounds how far the reading side runs ahead of the commits (0: 40000 events).
 	MaxInflightEvents int
-	flight            *Inflight
+	// BatchRows is cdc.applyBatchRows (rows of one statement of the plan, 0: 1000) and MaxTps is cdc.applyMaxTps (source transactions a second, 0: no limit).
+	BatchRows, MaxTps int
+	// StructurePoll is cdc.structurePollSeconds (0: DefaultStructurePoll): the interval at which a PostgreSQL source's catalog is read for a changed structure.
+	StructurePoll time.Duration
+	flight        *Inflight
 }
 
 // ErrRestart asks the supervisor to start the run again at once (a table was blocked and the mirror goes on without it).
@@ -204,6 +215,15 @@ func (e *effects) Journal(ctx context.Context, code, table string, detail any) e
 }
 func (e *effects) RestartSnapshot(ctx context.Context, table string) error {
 	sc, tb := split(table)
+	if e.r.Open != nil {
+		// the connector of these kinds reads a table again only with a new start of the mirror: a table whose copy is half made when a truncate arrives is blocked, and the mirror
+		// pauses before the transaction; it is copied again by a re-snapshot after the stop (review of phase 25 L3)
+		if err := e.r.Store.BlockTable(ctx, e.r.MirrorID, sc, tb, "truncate_seen", []byte(`{}`)); err != nil {
+			return err
+		}
+		e.s.set(table, "blocked", "truncate_seen")
+		return &PauseError{Table: table, Code: "truncate_seen"}
+	}
 	if err := e.r.Store.BeginTableSnapshot(ctx, e.r.MirrorID, sc, tb, "incremental"); err != nil {
 		return err
 	}
@@ -250,11 +270,20 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 	if err != nil {
 		return err
 	}
+	// a new run raises the term of the progress row before it applies anything (rule C3): an applier of an earlier run, or of a leader that was split off, then meets a term above
+	// its own and is fenced (review of phase 25 M5)
+	var term int64
+	if err := tc.QueryRow(ctx, RaiseTermSQL, r.MirrorID).Scan(&term); err != nil {
+		return fmt.Errorf("cdcrun: raising the term of the progress row: %w", err)
+	}
 	var resume cdcnative.Cursors
 	if curText != nil {
 		if resume, err = cdcnative.ParseCursors([]byte(*curText)); err != nil {
 			return err
 		}
+	}
+	if err := r.rereadFromEmptyToken(ctx, st, start); err != nil {
+		return err
 	}
 	var all, copy []string
 	copying := map[string]bool{}
@@ -269,6 +298,14 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 			copying[n] = true
 		}
 	}
+	if r.Open == nil {
+		if fresh := freshCopies(st, copy); len(fresh) > 0 {
+			if err := r.emptyTables(ctx, tc, st, fresh); err != nil {
+				return err
+			}
+			resume.Forget(fresh...)
+		}
+	}
 	log := &cdcnative.CursorLog{}
 	var op *Opened
 	if r.Open != nil {
@@ -281,9 +318,12 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 		}
 	}
 	if err != nil {
-		return r.classifyOpen(ctx, err)
+		return r.classifyOpen(ctx, st, err)
 	}
 	defer op.Close()
+	if r.Open == nil && r.Dial.Query != nil {
+		go r.pollStructure(ctx, st, r.StructurePoll)
+	}
 	sw := &Switcher{Mark: func(ctx context.Context, name string, at cce.Position) error {
 		sc, tb := split(name)
 		if err := r.Store.MarkTableMirrored(ctx, r.MirrorID, sc, tb, []byte(cdcnative.EncodePosition(at))); err != nil {
@@ -301,8 +341,10 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 	fx := &effects{copying: copying, r: r, s: st, restart: op.Restart, sw: sw}
 	gate := &Gate{In: op.Source, Settings: st.settings, Tables: st, Effects: fx}
 	store := cdcnative.MirrorStore{MirrorID: r.MirrorID, RestoreEpoch: st.m.RestoreEpoch, Log: log}
-	ap := &applier.Applier{Planner: &applier.Planner{Tables: map[int]*applier.Table{}}, Store: store, Role: cdcguard.ApplyRole(r.MirrorID), Term: st.m.Term}
+	ap := &applier.Applier{Planner: &applier.Planner{Tables: map[int]*applier.Table{}, BatchRows: r.BatchRows}, Store: store, Role: cdcguard.ApplyRole(r.MirrorID), Term: term}
 	var lastRefresh time.Time
+	sum := &summarizer{store: r.Store, id: r.MirrorID, now: time.Now}
+	thr := &throttle{tps: r.MaxTps, now: time.Now}
 	var loopSrc cce.Source = gate
 	r.flight = &Inflight{Max: r.MaxInflightEvents}
 	act := r.Activity
@@ -323,6 +365,12 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 			if e == nil {
 				return nil, nil // a table that is not the mirror's: the gate drops its events; the plan has no table for it
 			}
+			if e.rec.State == "blocked" && e.rec.BlockedCode == "structure_changed" {
+				return nil, nil // its events are skipped or pause the mirror at the gate; the changed structure is not planned. A table blocked by a truncate is planned: the truncate that releases it comes with the stream
+			}
+			if skip, err := r.checkStructure(ctx, st, name, s); err != nil || skip {
+				return nil, err
+			}
 			tb, _, err := intransfer.TargetTable(ctx, tc, s, e.rec.TargetSchema, e.rec.TargetTable)
 			if err != nil {
 				return nil, err
@@ -332,6 +380,13 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 			return tb, nil
 		},
 		OnGroup: func(res applier.Result) {
+			if res.SkippedData > 0 {
+				r.Log.Warn("transactions with events were covered by the progress and not applied again", "mirror", r.MirrorID, "count", res.SkippedData, "txns", res.SkippedIDs, "order", hex.EncodeToString(res.Progress.Position.Order))
+			}
+			if err := sum.committed(ctx, res); err != nil {
+				r.Log.Warn("the summary of the mirror could not be written", "mirror", r.MirrorID, "error", err)
+			}
+			thr.after(ctx, res.Applied)
 			if r.Metrics != nil {
 				r.Metrics.Applied(r.MirrorID, res)
 			}
@@ -340,10 +395,11 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 				sc, tb := split(n)
 				_ = r.Store.AddRows(ctx, r.MirrorID, sc, tb, 0, k)
 			}
-			if _, err := sw.Committed(ctx, res.Progress.Position); err != nil {
+			marked, err := sw.Committed(ctx, res.Progress.Position)
+			if err != nil {
 				r.Log.Warn("a table could not be recorded as mirrored", "mirror", r.MirrorID, "error", err)
 			}
-			if time.Since(lastRefresh) > time.Second {
+			if len(marked) > 0 || time.Since(lastRefresh) > time.Second { // a table that became mirrored moves the mirror to streaming now, not at the next group
 				lastRefresh = time.Now()
 				if err := r.refresh(ctx, st); err == nil {
 					r.afterGroup(ctx, st)
@@ -357,7 +413,12 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 				}
 			}
 		}}
-	err = lp.Run(ctx)
+	return r.settle(ctx, st, lp.Run(ctx))
+}
+
+// settle turns the end of the applier loop into what the supervisor does next: nil when the run decided (the record says what happens next), ErrRestart or another error for a
+// restart. A failure that no restart cures moves the mirror to the state it means, with its code (rule C11 and the table of failures of the design), and ends the run.
+func (r *Runner) settle(ctx context.Context, st *state, err error) error {
 	switch {
 	case err == nil || errors.Is(err, context.Canceled):
 		return nil
@@ -375,15 +436,27 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 	}
 	var ee *cdcnative.ErrRestoreEpoch
 	if errors.As(err, &ee) {
-		_, _ = r.Store.SystemTransition(ctx, r.MirrorID, cdcmirror.Broken, "restore_epoch_changed", ee.Error())
+		_, _ = r.Store.SystemTransition(ctx, r.MirrorID, cdcmirror.Broken, "restore_epoch_changed", coded("restore_epoch_changed", ee.Error()))
 		return nil
 	}
 	if errors.Is(err, applier.ErrFenced) {
 		return nil // a newer leader holds the mirror
 	}
-	if code, detail, ok := RunnerProblem(err); ok {
-		_, terr := r.Store.SystemTransition(ctx, r.MirrorID, cdcmirror.Paused, code, detail)
-		return terr
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && pe.Code == "23503" && r.OnCutoverViolation != nil {
+		st.mu.Lock()
+		cur := st.m.State
+		st.mu.Unlock()
+		if cur == "cutover" {
+			// a writer above the level met a foreign key that the cutover made: the keys go, the run starts again, the finish refuses the writer's transaction (review M7)
+			if herr := r.OnCutoverViolation(ctx, r.MirrorID); herr != nil {
+				return herr
+			}
+			return ErrRestart
+		}
+	}
+	if v, ok := Classify(err); ok {
+		return r.stop(ctx, st, v)
 	}
 	return err
 }
@@ -398,7 +471,7 @@ func RunnerProblem(err error) (code, detail string, ok bool) {
 	if !errors.As(err, &fe) || fe.Code != CodeRowTooLarge {
 		return "", "", false
 	}
-	return CodeRowTooLarge, clip(fe.Message + " (raise cdc.frameMaxBytes, at most 64 MiB, or exclude the column from the mirror, then resume)"), true
+	return CodeRowTooLarge, clip(fe.Message + " (raise cdc.frameMaxBytes, at most 64 MiB, and the frame bound of the runner's own unit, or exclude the column from the mirror, then resume)"), true
 }
 
 func running(state string) bool {
@@ -430,7 +503,7 @@ func (r *Runner) afterGroup(ctx context.Context, s *state) {
 // no table pauses the mirror with its code.
 func (r *Runner) onAnomaly(ctx context.Context, s *state, table, code string) error {
 	if table == "" {
-		_, err := r.Store.SystemTransition(ctx, r.MirrorID, cdcmirror.Paused, code, "")
+		_, err := r.Store.SystemTransition(ctx, r.MirrorID, cdcmirror.Paused, code, coded(code, ""))
 		return err
 	}
 	sc, tb := split(table)
@@ -444,21 +517,19 @@ func (r *Runner) onAnomaly(ctx context.Context, s *state, table, code string) er
 	return err
 }
 
-// classifyOpen turns the failure of the start into the state it means: a slot that is gone is position_lost (C11); anything else is returned for a retry.
-func (r *Runner) classifyOpen(ctx context.Context, err error) error {
-	if code, detail, ok := RunnerProblem(err); ok {
-		_, terr := r.Store.SystemTransition(ctx, r.MirrorID, cdcmirror.Paused, code, detail)
-		return terr
-	}
-	msg := err.Error()
-	if strings.Contains(msg, "replication slot") && (strings.Contains(msg, "does not exist") || strings.Contains(msg, "invalidated") || strings.Contains(msg, "can no longer get changes")) {
-		_, terr := r.Store.SystemTransition(ctx, r.MirrorID, cdcmirror.Broken, "position_lost", "the replication slot of the source is gone")
-		if terr != nil {
-			return terr
-		}
-		return nil
+// classifyOpen turns the failure of the start into the state it means: a slot that is gone is position_lost (C11), a code of the runner or a refusal of the target is its verdict;
+// anything else is returned for a retry.
+func (r *Runner) classifyOpen(ctx context.Context, st *state, err error) error {
+	if v, ok := Classify(err); ok {
+		return r.stop(ctx, st, v)
 	}
 	return err
+}
+
+// slotGone says whether the error is the PostgreSQL text of a replication slot that no longer exists or no longer holds the log (rule C11).
+func slotGone(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "replication slot") && (strings.Contains(msg, "does not exist") || strings.Contains(msg, "invalidated") || strings.Contains(msg, "can no longer get changes"))
 }
 
 // emptyTables empties the target tables of the named source tables as the applier role (the guard refuses everyone else).
@@ -487,3 +558,48 @@ func (r *Runner) emptyTables(ctx context.Context, tc *pgx.Conn, s *state, names 
 	}
 	return nil
 }
+
+// rereadFromEmptyToken sets every mirrored table of a kind that the runner process reads back to snapshotting when the progress row has no token. Without a token the connector
+// reads every table again, so a table that was marked mirrored before (an older version marked it at its last snapshot row) would take the rows as strict statements and keep
+// the rows that were deleted at the source meanwhile; as a snapshotting table it is emptied with the others and copied again (review of phase 25, H3).
+func (r *Runner) rereadFromEmptyToken(ctx context.Context, s *state, start cce.Position) error {
+	if r.Open == nil || len(start.Token) > 0 {
+		return nil
+	}
+	s.mu.Lock()
+	var names []string
+	for n, e := range s.tables {
+		if e.rec.State == "mirrored" {
+			names = append(names, n)
+		}
+	}
+	s.mu.Unlock()
+	sort.Strings(names)
+	for _, n := range names {
+		sc, tb := split(n)
+		if err := r.Store.BeginTableSnapshot(ctx, r.MirrorID, sc, tb, "initial"); err != nil {
+			return err
+		}
+		s.set(n, "snapshotting", "")
+	}
+	return nil
+}
+
+// freshCopies are the tables that the native reader is to copy from their first row: a table with no row copied (a first start, or a table that was set snapshotting again by
+// cdc.snapshot.table) may hold rows of the stream or of an earlier copy, which the copy that begins now covers. They are emptied, and their cursors forgotten, before the applier
+// applies anything of this run, so the statements of the stream never meet a table that is emptied under them (review of phase 25 M2).
+func freshCopies(s *state, copy []string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for _, n := range copy {
+		if e := s.tables[n]; e != nil && e.rec.RowsCopied == 0 {
+			out = append(out, n)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// RaiseTermSQL raises the term of the progress row of a mirror by one and returns it, as the service role.
+const RaiseTermSQL = `UPDATE kingres_mirror.progress SET term = term + 1, updated_at = now() WHERE mirror_id = $1 RETURNING term`
