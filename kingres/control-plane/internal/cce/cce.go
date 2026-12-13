@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -207,6 +208,10 @@ func Covered(progress, txn Position, txnID string) (bool, error) {
 		return false, nil
 	case KindMySQL, KindMariaDB:
 		if txn.GTID == "" {
+			if len(txn.Order) == 0 {
+				// an anonymous transaction of a source with gtid_mode ON_PERMISSIVE has no position this rule can compare; an empty order is below every other and would be taken for applied
+				return false, ErrNoPosition
+			}
 			// the snapshot's transactions and a source without GTID: the order
 			return bytes.Compare(txn.Order, progress.Order) <= 0, nil
 		}
@@ -298,3 +303,7 @@ func NextTies(prev Position, group []*Txn) []string {
 	}
 	return ties
 }
+
+// ErrNoPosition is returned by Covered for a transaction that has neither a GTID nor an order (an anonymous transaction of a MySQL source whose gtid_mode is not ON): it cannot
+// be told from one that was applied, so it is never taken for covered.
+var ErrNoPosition = errors.New("cce: the transaction has no position (a source with gtid_mode other than ON)")

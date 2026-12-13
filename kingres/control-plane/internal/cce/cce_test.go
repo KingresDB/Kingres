@@ -3,7 +3,10 @@
 
 package cce
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestKeyAndDigest(t *testing.T) {
 	s := &Structure{Table: TableName{"public", "t"}, Columns: []Column{{Name: "b", KeyOrdinal: 2}, {Name: "x"}, {Name: "a", KeyOrdinal: 1}}}
@@ -43,5 +46,16 @@ func TestCovered(t *testing.T) {
 	}
 	if lsn, ok := OrderLSN(LSNOrder(1<<40 + 7)); !ok || lsn != 1<<40+7 {
 		t.Error("lsn round trip")
+	}
+}
+
+// Review rev25mir M8: a transaction with no GTID and no order is never taken for applied.
+func TestCoveredRefusesATransactionWithNoPosition(t *testing.T) {
+	p := Position{Kind: KindMySQL, GTID: "uuid:1-5", Order: []byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 9}}
+	if c, err := Covered(p, Position{Kind: KindMySQL}, "x"); c || !errors.Is(err, ErrNoPosition) {
+		t.Fatalf("%v %v", c, err)
+	}
+	if c, err := Covered(p, Position{Kind: KindMySQL, Order: []byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3}}, "x"); err != nil || !c {
+		t.Fatalf("a snapshot order is below the stream: %v %v", c, err)
 	}
 }

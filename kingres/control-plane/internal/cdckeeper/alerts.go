@@ -40,7 +40,7 @@ var AlertKinds = []string{AlertBehind, AlertRetentionLost, AlertBroken, AlertTab
 var FailingCodes = map[string]bool{
 	"runner_failing": true, "target_data_error": true, "target_structure_error": true, "plan_error": true, "unrepresentable_value": true, "conversion_failed": true,
 	"row_too_large": true, "bad_start": true, "property_rejected": true, "runner_incompatible": true, "conversion_selftest_failed": true, "driver_digest_mismatch": true,
-	"peer_refused": true, "signal_refused": true, "unknown_frame": true, "bad_frame": true,
+	"peer_refused": true, "signal_refused": true, "unknown_frame": true, "bad_frame": true, "anonymous_transaction": true,
 }
 
 // CriticalLagFactor times lagWarnSeconds is the critical lag.

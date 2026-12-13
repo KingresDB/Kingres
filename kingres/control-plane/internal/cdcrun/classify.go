@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/applier"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cce"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcframe"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcmirror"
 )
@@ -72,6 +73,9 @@ func Classify(err error) (Verdict, bool) {
 			return Verdict{cdcmirror.Paused, CodeTargetStructure, clip(pe.Code + " " + pe.Message)}, true
 		}
 		return Verdict{}, false
+	}
+	if errors.Is(err, cce.ErrNoPosition) {
+		return Verdict{cdcmirror.Paused, "anonymous_transaction", "the source committed a transaction with no GTID: set gtid_mode to ON at the source, then resume"}, true
 	}
 	if errors.Is(err, applier.ErrPlan) {
 		return Verdict{cdcmirror.Paused, CodePlanError, clip(err.Error())}, true
