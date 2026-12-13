@@ -139,7 +139,7 @@ else
   changes="$({ "${here}/systems/kingres-cluster.sh" api 1 GET /failover/reports || true; } | sed "s/\r//" | sed -n "1p" | { grep -o "\"id\":" || true; } | wc -l)"
 fi
 {
-  printf '{"system":"%s","fault":"%s","victim":"%s","profile":"%s","topology":"%s","seconds":%s,"fault_at_s":%s,"heal_s":%s,"failover_timeout_s":%s,' "${system}" "${fault}" "${victim}" "${profile}" "${topo}" "${seconds}" "${fault_at}" "${heal}" "${ftimeout}"
+  printf '{"image":"%s","system":"%s","fault":"%s","victim":"%s","profile":"%s","topology":"%s","seconds":%s,"fault_at_s":%s,"heal_s":%s,"failover_timeout_s":%s,' "${KGB_IMAGE_ID}" "${system}" "${fault}" "${victim}" "${profile}" "${topo}" "${seconds}" "${fault_at}" "${heal}" "${ftimeout}"
   printf '"leader_changes":%s,"run":%s,"m1":%s}\n' "${changes}" "$(cat "${out}/run.json")" "$(cat "${out}/m1.json")"
 } >"${out}/cell.json"
 cat "${out}/cell.json"

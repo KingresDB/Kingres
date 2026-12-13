@@ -3,7 +3,6 @@
 #
 # kingres/bench/systems/versions.lock: the exact versions of everything in the benchmark systems that is not ours (design 6.4). A run records the hash of
 # this file. The Python packages are the pins of the image build (pip freeze of the image of 2026-12-13); they are pinned by version, not yet by hash.
-KINGRES_IMAGE_VERSION=0.4.0
 PATRONI_VERSION=4.1.5
 PSYCOPG_VERSION=3.3.10
 ETCD_IMAGE=quay.io/coreos/etcd:v3.7.4

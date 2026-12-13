@@ -14,7 +14,8 @@
 #
 # Environment (defaults in brackets):
 #   KGB_MAJOR [18]          the PostgreSQL major of the image
-#   KGB_IMAGE_VERSION [0.4.0]  the KingresDB release whose image is used
+#   KGB_IMAGE  (REQUIRED, no default)  the full name of the image of the build under test, e.g. kingres-bench:int050-pg18; a default would let a campaign
+#                           run on an old release without saying so (found 2026-12-13: a run on the 0.4.0 image reported "healthy" for a dead group)
 #   KGB_DATA [$HOME/kw-p17bench-data]   the directory of the keys, the configuration and the results (nothing is written elsewhere)
 #   KGB_SERVER_MEM [6g]  KGB_SERVER_CPUS [5]   limits of one server container
 #   KGB_CLIENT_MEM [3g]  KGB_CLIENT_CPUS [6]   limits of the client container
@@ -22,8 +23,11 @@
 
 set -euo pipefail
 
+kgb_fatal() { echo "error: $*" >&2; exit 2; } # common.sh is sourced: this ends the script that sourced it
 KGB_MAJOR="${KGB_MAJOR:-18}"
-KGB_IMAGE_VERSION="${KGB_IMAGE_VERSION:-0.4.0}"
+[ -n "${KGB_IMAGE:-}" ] || kgb_fatal "KGB_IMAGE is not set: name the image of the build under test (no default)"
+docker image inspect "${KGB_IMAGE}" >/dev/null 2>&1 || kgb_fatal "the image ${KGB_IMAGE} does not exist"
+KGB_IMAGE_ID="$(docker image inspect -f "{{.Id}}" "${KGB_IMAGE}" | sed "s/^sha256://" | cut -c1-12)"
 KGB_DATA="${KGB_DATA:-${HOME}/kw-p17bench-data}"
 KGB_SERVER_MEM="${KGB_SERVER_MEM:-6g}"
 KGB_SERVER_CPUS="${KGB_SERVER_CPUS:-5}"
@@ -32,9 +36,9 @@ KGB_CLIENT_CPUS="${KGB_CLIENT_CPUS:-6}"
 KGB_PIN="${KGB_PIN:-0}"
 KGB_NET="kgb-net"
 KGB_SUBNET="172.30.0.0/24"
-KGB_BASE_IMAGE="kingres/kingres:${KGB_IMAGE_VERSION}-pg${KGB_MAJOR}"
+KGB_BASE_IMAGE="${KGB_IMAGE}"
 # shellcheck disable=SC2034 # read by s2-patroni.sh
-KGB_PATRONI_IMAGE="kgb-patroni:pg${KGB_MAJOR}"
+KGB_PATRONI_IMAGE="kgb-patroni:${KGB_IMAGE_ID}" # derived from the image of the build, so a new build never reuses an old derived image
 here_systems="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
 . "${here_systems}/versions.lock" 2>/dev/null || true

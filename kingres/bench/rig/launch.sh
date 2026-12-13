@@ -75,6 +75,9 @@ if command -v systemd-run >/dev/null 2>&1 && [ "${DRY_RUN}" -eq 0 ] && systemd-r
 fi
 
 if [ "${DRY_RUN}" -eq 0 ]; then
+  # the directories of a run are made only inside the mounted budget file system: made in an unmounted root they would hide nothing and break the mount (the trial refuses a
+  # root that is not empty), and the disk budget would not hold (found 2026-12-13)
+  grep -q " $(cd "${root}" && pwd -P) " /proc/mounts || die "${root} is not a mounted file system: mount the budget file system first (rig/budget-fs.sh mount)"
   mkdir -p "${root}/home" "${root}/tmp" "${root}/cache" "${root}/gocache" "${root}/gotmp" "${root}/test"
 fi
 
