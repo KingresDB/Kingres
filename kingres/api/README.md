@@ -463,6 +463,7 @@ None.
 - `BucketCounts.unknown` (integer, optional, always present from 0.4.1): buckets of a shard group whose primary could not be asked or runs on a server that is late with its heartbeats; and `ClusterSummary.underReplicatedGroups` (integer, optional, always present from 0.4.1): the shard groups with a live primary and fewer live standbys than the replica count. A server of 0.4.0 does not send them.
 - The problem code `no_cluster_role` (403 of `login`): the user name and the password are right and the PostgreSQL role is in no cluster role. Before, the login answered 401 `invalid_credentials`, which read like a wrong password.
 - `getWalDirectory` lists the answer 409 (`server_unreachable`: a server that does not answer within 4 seconds, with no `Retry-After`; before, 503 after the full wait).
+- `LiveTransferStart.targetAddresses` (array of at most 16 strings, optional): the addresses or networks (CIDR) that the target of an outgoing push connects from; the replication login of the transfer is admitted from them only (a pg_hba.conf rule on every instance, ahead of the administrator's rules). 400 field codes `pattern`, `out_of_range`, `duplicate` per entry. The acknowledgement ids `transfer_role_any_address` (no address given), `wide_target_network` (a network wider than /24 or /64) and the blocker `target_address_refused` are items of the preflight report, not new members of the schema.
 
 #### Documentation
 
