@@ -172,6 +172,7 @@ function digestJson(value: unknown): string {
 }
 
 const NAME_RE = /^[a-z_][a-z0-9_]{0,62}$/
+const SCRAM_RE = /^SCRAM-SHA-256\$[0-9]+:[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$/
 const ADDRESS_RE = /^(\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+):([0-9]{1,5})$/
 
 /** host:port with the port in 1..65535 (the tightened NodeAddress rule of contract 0.2.0). */
@@ -3188,6 +3189,8 @@ paths: {}
         })
       if (b.password !== undefined && b.password.length < 8)
         errors.push({ field: 'password', message: 'The password must have at least 8 characters.' })
+      if (b.passwordVerifier !== undefined && !SCRAM_RE.test(b.passwordVerifier))
+        errors.push({ field: 'passwordVerifier', message: 'Must be a SCRAM-SHA-256 verifier.' })
       if (errors.length) throw validationFailed(errors)
       if (c.s.roles.some((r) => r.name === b.name))
         throw problem('already_exists', `Role "${b.name}" already exists.`)
@@ -3204,6 +3207,7 @@ paths: {}
       }
       c.s.roles.push(r)
       if (b.password) c.s.passwords.set(b.name, b.password)
+      if (b.passwordVerifier) c.s.passwords.set(b.name, b.passwordVerifier)
       return created(r)
     },
     getRole: (c) => ok(role(c.s, c.params.roleName ?? '')),
@@ -3216,6 +3220,13 @@ paths: {}
             { field: 'password', message: 'The password must have at least 8 characters.' },
           ])
         c.s.passwords.set(r.name, b.password)
+      }
+      if (b.passwordVerifier !== undefined) {
+        if (!SCRAM_RE.test(b.passwordVerifier))
+          throw validationFailed([
+            { field: 'passwordVerifier', message: 'Must be a SCRAM-SHA-256 verifier.' },
+          ])
+        c.s.passwords.set(r.name, b.passwordVerifier)
       }
       if (
         b.canLogin === false &&

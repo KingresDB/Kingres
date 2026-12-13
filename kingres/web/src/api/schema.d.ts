@@ -2290,6 +2290,10 @@ export interface paths {
          *     registry and applies the durability level. The task is idempotent and cleans up a partially created
          *     database on failure. `GET /databases/{databaseName}` returns the database with status `creating`
          *     immediately.
+         *     Added in 0.56.0: the owner role must exist on every server. A role that was made with SQL on one server is not copied to the others, so the request is refused
+         *     at once with 422 `unprocessable` that names the server and the role and says how to make the role known (`PATCH /roles/{roleName}`, which copies it to every
+         *     server). A server that cannot be reached is not judged here: the task waits for it. A step that a server refuses with an error that waiting does not change
+         *     (a SQLSTATE of class 22, 23, 28, 2B, 42 or 0A) ends the task at once with that error; the detail of a step that is tried again shows the last error.
          *     Immutable after creation: `name`, `general.encoding`, `general.lcCollate`, `general.lcCtype`,
          *     `sharding.bucketCount`.
          */
@@ -4872,6 +4876,9 @@ export interface paths {
          * Update a role
          * @description Changes password, expiry, LOGIN attribute (disable or enable), connection limit and creation
          *     privileges. A role cannot disable itself, and the last `kingres_admin` cannot be disabled (409).
+         *     The role as it is on this server is then copied to every other server (attributes, password verifier and memberships), so a PATCH also brings a
+         *     role that was made with SQL on one server to the others (0.56.0 note: a role made with SQL is never copied by itself). A password can be given in
+         *     clear (`password`) or as a ready SCRAM-SHA-256 verifier (`passwordVerifier`, 0.56.0).
          */
         patch: operations["updateRole"];
         trace?: never;
@@ -5860,6 +5867,9 @@ export interface paths {
         /**
          * Plan a change of the preload list
          * @description Added in 0.35.0. Read-only (a POST because it carries a body; it needs `kingres_readonly`), and it needs no database: what `setPreloadLibraries` would do with the complete list of extra libraries `libraries`. Answers the `direction` (`add`, `remove` or `none`), the libraries `added` and `removed`, the `effective` list (the fixed head, then the extras by the registry's rank), the `blockers` and the `restartPlan` (standbys first and the map group last when a library is added, primaries first when one is removed; null for `none`). A list that is invalid (a fixed library, a duplicate, a name that is not a preload library of the registry) is 400 `validation_failed`, as for the change. Blockers: `mixedDirection` (a change that adds and removes at once is refused: make two) and `hasDependents` (a library that an installed extension needs, with the extension and its databases as the objects). `allowed` is true only without blockers.
+         *     Since 0.56.0 a change that adds `pg_prewarm` has the blocker `preloadWorkerSlots` (one for every server, named in `objects`) when the server would run fewer
+         *     `max_worker_processes` than the list needs: the same rule as the check of `setPreloadLibraries` (409 `preload_worker_slots`). The value is the one of the next
+         *     start, so a `max_worker_processes` that was staged with `applyConfig` and waits for a restart counts, and one `restart` applies both.
          */
         post: operations["planPreloadLibraries"];
         delete?: never;
@@ -13317,7 +13327,7 @@ export interface components {
         };
         /**
          * @description Added in 0.35.0. Why a switch cannot be turned on or off now. `code` is one of `extensionNotListed`, `extensionRefused`, `featureInUse`, `featureLocked`,
-         *     `libraryNotPreloaded`, `packageMissing`, `notBundled`, `filesMissing`, `filesDiffer`, `versionDiffers`, `requirementMissing`, `hasDependents`, `alreadyInstalled`, `notInstalled`, `serverUnreachable`,
+         *     `libraryNotPreloaded`, `packageMissing`, `notBundled`, `filesMissing`, `filesDiffer`, `versionDiffers`, `requirementMissing`, `hasDependents`, `alreadyInstalled`, `notInstalled`, `serverUnreachable`, `preloadWorkerSlots` (added in 0.56.0: a server would run too few worker slots for the preload list),
          *     `notChecked` (a check could not be made: a server or a catalogue could not be read; it blocks, nothing is allowed that was not checked),
          *     `unsupportedHere` (the database cannot take a cluster-wide install: the install, update and removal of an extension are made through the sharding extension of the database on every node, so a database with sharding off has none; the request is then 422 `unsupported_operation`); clients tolerate codes they do not know.
          */
@@ -13711,6 +13721,8 @@ export interface components {
              * @description Initial password; required when `canLogin` is true, unless `externalAuth` is true (then it must be absent).
              */
             password?: string;
+            /** @description Added in 0.56.0. A ready SCRAM-SHA-256 verifier, `SCRAM-SHA-256$<iterations>:<salt>$<StoredKey>:<ServerKey>`, as PostgreSQL stores it in pg_authid.rolpassword (for a role copied from another PostgreSQL with its password). It is stored as it is and the role signs in with the original password. Only this format is accepted: md5 and other formats are 400 validation_failed with a reason that does not repeat the value. It is a secret: write-only, never returned, never logged and never put in an audit record or task detail. It is copied to every server as the password verifier is. Not together with `password`; absent for a role with `externalAuth`. */
+            passwordVerifier?: string;
             /**
              * @description Added in 0.40.0. Make a role that logs in with an external method (`gss`, `ldap`, `pam`): no password is accepted or stored. The role cannot sign in to the console.
              * @default false
@@ -13753,6 +13765,8 @@ export interface components {
              * @description New password.
              */
             password?: string;
+            /** @description Added in 0.56.0. A ready SCRAM-SHA-256 verifier, `SCRAM-SHA-256$<iterations>:<salt>$<StoredKey>:<ServerKey>`, as PostgreSQL stores it in pg_authid.rolpassword (for a role copied from another PostgreSQL with its password). It is stored as it is and the role signs in with the original password. Only this format is accepted: md5 and other formats are 400 validation_failed with a reason that does not repeat the value. It is a secret: write-only, never returned, never logged and never put in an audit record or task detail. It is copied to every server as the password verifier is. Not together with `password`; absent for a role with `externalAuth`. */
+            passwordVerifier?: string;
             /** @description LOGIN attribute; false disables the account. */
             canLogin?: boolean;
             /** @description CREATEDB attribute. */
@@ -15297,7 +15311,7 @@ export interface components {
             servers: components["schemas"]["ConfigServerValue"][];
             /** @description The effective value differs between servers. */
             differs: boolean;
-            /** @description The effective value differs between servers of one server group although no server-level override explains it. */
+            /** @description The effective value differs between servers of one server group although no server-level override explains it. Since 0.56.0 the parameters that kingresd sets for each instance on its own are never reported (always false): `listen_addresses`, `port`, `unix_socket_directories`, `cluster_name`, `ssl_cert_file`, `ssl_key_file`, `ssl_ca_file`, `ssl_crl_file`, `log_directory`, `kingres_shard.node_conninfo`, `kingres_ldap_password.store_dir`, `kingres_ldap_password.key_file`, `hba_file`, `ident_file`, `config_file`, `data_directory`, `external_pid_file`, `primary_conninfo`, `primary_slot_name` and `synchronous_standby_names`. */
             differsInGroup: boolean;
         };
         /** @description A page of parameters. */
@@ -15510,7 +15524,7 @@ export interface components {
             revision: number;
             /** @description Servers with a parameter that waits for a restart. */
             serversPendingRestart: components["schemas"]["ServerId"][];
-            /** @description Names of parameters that differ inside a server group without a server-level override (at most 50). */
+            /** @description Names of parameters that differ inside a server group without a server-level override (at most 50). Since 0.56.0 without the parameters that kingresd sets for each instance (see `differsInGroup` of `ConfigParameter`). */
             differingInGroup: string[];
             failedServerIds: components["schemas"]["ServerId"][];
             waitingServerIds: components["schemas"]["ServerId"][];

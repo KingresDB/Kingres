@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,6 +75,10 @@ func TestOnServerFailsAtOnceOnAnErrorThatCannotHeal(t *testing.T) {
 		{"a role that exists", apply("SQLSTATE 42710: role already exists"), false},
 		{"a value that is not valid", apply("SQLSTATE 22023: invalid parameter"), false},
 		{"the contract refuses", &peerclient.APIError{Status: 400, Code: "bad_request", Message: "x"}, false},
+		{"a raw owner role that is missing (issue 75)", apply(`ERROR: role "app_owner" does not exist (SQLSTATE 42704)`), false},
+		{"a raw error inside a wrapped one", apply(`installing kingres_shard: ERROR: syntax error (SQLSTATE 42601)`), false},
+		{"a raw lock", apply(`ERROR: could not obtain lock (SQLSTATE 55P03)`), true},
+		{"a raw recovery refusal", apply(`ERROR: cannot execute CREATE DATABASE in a read-only transaction (SQLSTATE 25006)`), true},
 		{"a lock", apply("SQLSTATE 55P03: lock not available"), true},
 		{"the instance is in recovery", apply("SQLSTATE 25006: cannot execute in a read-only transaction"), true},
 		{"the instance is starting", apply("SQLSTATE 57P03: the database system is starting up"), true},
@@ -96,5 +101,16 @@ func TestOnServerFailsAtOnceOnAnErrorThatCannotHeal(t *testing.T) {
 		if !tc.healing && (err == nil || calls != 1) {
 			t.Errorf("%s: err %v after %d calls, want a failure at once", tc.name, err, calls)
 		}
+	}
+}
+
+// The detail of the task says why a server refuses, so that nobody has to read the log of the leader (issue 75).
+func TestOnServerDetailNamesTheLastError(t *testing.T) {
+	e := &peerclient.APIError{Status: 422, Code: "apply_failed", Message: "ERROR: could not obtain lock (SQLSTATE 55P03)"}
+	if got := lastErrorText(e); got != "ERROR: could not obtain lock (SQLSTATE 55P03)" {
+		t.Fatalf("detail text %q", got)
+	}
+	if got := lastErrorText(errors.New(strings.Repeat("x ", 400))); len(got) > 310 {
+		t.Fatalf("the text is not cut: %d", len(got))
 	}
 }

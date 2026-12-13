@@ -92,6 +92,24 @@ func verifier(pw *string, f string) (string, error) {
 	return v, nil
 }
 
+// verifierOrPassword gives the verifier to store from a clear password or from a ready SCRAM-SHA-256 verifier (contract 0.56.0). Both
+// together are refused; only the SCRAM-SHA-256 format is accepted. The verifier is a secret and is never put in a message.
+func verifierOrPassword(pw, ready *string, fPw, fReady string) (string, error) {
+	if pw != nil && ready != nil {
+		return "", problem.Validation("The role is invalid.", field(fReady, "cannot be given together with password", "invalid"))
+	}
+	if ready == nil {
+		if pw == nil {
+			return "", nil
+		}
+		return verifier(pw, fPw)
+	}
+	if _, err := scram.Parse(*ready); err != nil {
+		return "", problem.Validation("The role is invalid.", field(fReady, "must be a SCRAM-SHA-256 verifier of the form SCRAM-SHA-256$<iterations>:<salt>$<StoredKey>:<ServerKey> (md5 and other formats are refused)", "pattern"))
+	}
+	return *ready, nil
+}
+
 func validUntilLit(t *time.Time) string {
 	if t == nil {
 		return "infinity"
@@ -111,6 +129,9 @@ func (o *Ops) createRole(ctx context.Context, actor string, req api.RoleCreateRe
 	var vfy string
 	// A role that logs in with an external method (gss, ldap, pam) has no verifier: it takes no password and cannot be made without LOGIN (phase 16, 4.1 item 7).
 	if req.ExternalAuth != nil && *req.ExternalAuth {
+		if req.PasswordVerifier != nil {
+			errs = append(errs, field("/passwordVerifier", "must be absent for a role with externalAuth: it is authenticated outside", "invalid"))
+		}
 		if req.Password != nil {
 			errs = append(errs, field("/password", "must be absent for a role with externalAuth: it is authenticated outside", "invalid"))
 		}
@@ -118,8 +139,8 @@ func (o *Ops) createRole(ctx context.Context, actor string, req api.RoleCreateRe
 			errs = append(errs, field("/canLogin", "must be true for a role with externalAuth", "invalid"))
 		}
 	}
-	if req.Password != nil {
-		v, err := verifier(req.Password, "/password")
+	if req.Password != nil || req.PasswordVerifier != nil {
+		v, err := verifierOrPassword(req.Password, req.PasswordVerifier, "/password", "/passwordVerifier")
 		if err != nil {
 			errs = append(errs, problemFields(err)...)
 		}
@@ -244,8 +265,8 @@ func (o *Ops) updateRole(ctx context.Context, actor, role string, req api.RoleUp
 		return problem.New(problem.NotFound, "No such role.")
 	}
 	var vfy string
-	if req.Password != nil {
-		v, err := verifier(req.Password, "/password")
+	if req.Password != nil || req.PasswordVerifier != nil {
+		v, err := verifierOrPassword(req.Password, req.PasswordVerifier, "/password", "/passwordVerifier")
 		if err != nil {
 			errs = append(errs, problemFields(err)...)
 		}

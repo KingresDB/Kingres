@@ -38,6 +38,8 @@ const r = props.role
 const form = reactive({
   name: r?.name ?? '',
   password: '',
+  // A ready SCRAM-SHA-256 verifier of a role copied from another PostgreSQL (contract 0.56.0); instead of a password.
+  passwordVerifier: '',
   canLogin: r?.canLogin ?? true,
   // A role that logs in with gss, ldap or pam: no password (contract 0.40.0). Only for a new role.
   externalAuth: r?.externalAuth ?? false,
@@ -56,8 +58,20 @@ const submitted = ref(false)
 const busy = ref(false)
 const error = ref<unknown>(null)
 
+const verifierShape = /^SCRAM-SHA-256\$[0-9]+:[A-Za-z0-9+/=]+\$[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]+$/
+
 const errors = computed(() =>
   compact({
+    passwordVerifier:
+      form.passwordVerifier === ''
+        ? undefined
+        : form.externalAuth && !editing.value
+          ? 'A role that is authenticated outside has no password.'
+          : form.password !== ''
+            ? 'Give a password or a verifier, not both.'
+            : verifierShape.test(form.passwordVerifier.trim())
+              ? undefined
+              : 'Must look like SCRAM-SHA-256$<iterations>:<salt>$<StoredKey>:<ServerKey>; md5 and other formats are refused.',
     connectionLimit: firstError<number | null>(
       typeof form.connectionLimit === 'number' ? form.connectionLimit : null,
       integerBetween('The connection limit', -1, 1_000_000),
@@ -68,11 +82,13 @@ const errors = computed(() =>
         ? form.password === ''
           ? undefined
           : 'A role that is authenticated outside has no password.'
-        : form.password === '' && editing.value
+        : form.passwordVerifier !== '' && form.password === ''
           ? undefined
-          : form.password === '' && !form.canLogin
+          : form.password === '' && editing.value
             ? undefined
-            : firstError(form.password, minLength('The password', 8)),
+            : form.password === '' && !form.canLogin
+              ? undefined
+              : firstError(form.password, minLength('The password', 8)),
   }),
 )
 const serverErrors = computed(() => (error.value ? describeProblem(error.value).fieldErrors : {}))
@@ -93,6 +109,7 @@ async function save(): Promise<void> {
     if (r) {
       const update: RoleUpdateRequest = {}
       if (form.password) update.password = form.password
+      if (form.passwordVerifier) update.passwordVerifier = form.passwordVerifier.trim()
       if (form.canLogin !== r.canLogin) update.canLogin = form.canLogin
       if (form.canCreateDatabase !== r.canCreateDatabase)
         update.canCreateDatabase = form.canCreateDatabase
@@ -108,6 +125,7 @@ async function save(): Promise<void> {
       await endpoints.createRole({
         name: form.name,
         ...(form.password ? { password: form.password } : {}),
+        ...(form.passwordVerifier ? { passwordVerifier: form.passwordVerifier.trim() } : {}),
         ...(form.externalAuth ? { externalAuth: true } : {}),
         canLogin: form.externalAuth ? true : form.canLogin,
         canCreateDatabase: form.canCreateDatabase,
@@ -169,6 +187,22 @@ async function save(): Promise<void> {
             type="password"
             :disabled="form.externalAuth && !editing"
             autocomplete="new-password"
+          />
+        </FormField>
+        <FormField
+          v-slot="slot"
+          label="Or a SCRAM-SHA-256 verifier (optional)"
+          :error="err('passwordVerifier')"
+          hint="For a role copied from another PostgreSQL with its password: the value of rolpassword. Stored as it is, never shown again. Not together with a password."
+        >
+          <input
+            v-bind="slot"
+            v-model="form.passwordVerifier"
+            class="input mono"
+            type="password"
+            data-testid="password-verifier"
+            :disabled="form.externalAuth && !editing"
+            autocomplete="off"
           />
         </FormField>
         <label class="check"><input v-model="form.canLogin" type="checkbox" /> Can sign in</label>

@@ -42,7 +42,9 @@ const (
 	blkInstalled     = "alreadyInstalled"
 	blkNotInstalled  = "notInstalled"
 	blkUnreachable   = "serverUnreachable"
-	blkNotChecked    = "notChecked"
+	// blkWorkerSlots: a server would run too few background worker slots for the list (the refusal of the check, 409 preload_worker_slots).
+	blkWorkerSlots = "preloadWorkerSlots"
+	blkNotChecked  = "notChecked"
 	// blkUnsupported: the database cannot take a cluster-wide install of an extension (sharding is off in it, or the sharding extension is too old).
 	blkUnsupported = "unsupportedHere"
 )

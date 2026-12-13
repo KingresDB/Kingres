@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -272,18 +273,39 @@ func healable(err error) bool {
 	return true
 }
 
-// sqlstateHealable reads "SQLSTATE xxxxx: text" (cluster.pgReason) and classifies the code; text without a
-// code is a statement that failed without an answer of PostgreSQL (a lost connection), which can heal.
+// sqlstateRE finds the SQLSTATE in the two forms an apply failure takes: "SQLSTATE xxxxx: text" (cluster.pgReason) and
+// "ERROR: text (SQLSTATE xxxxx)", the text of a raw PostgreSQL error as the database steps return it, also inside a wrapped
+// error ("installing kingres_shard: ERROR: ... (SQLSTATE xxxxx)"). Before 0.5.0 only the first form was read, so a missing
+// owner role (42704) of a database create was classified as a state that heals and was retried for the whole budget (issue 75).
+var sqlstateRE = regexp.MustCompile("SQLSTATE ([0-9A-Z]{5})")
+
+// sqlstateHealable classifies the SQLSTATE of the message of an apply failure; text without a code is a statement that
+// failed without an answer of PostgreSQL (a lost connection), which can heal.
 func sqlstateHealable(msg string) bool {
-	rest, ok := strings.CutPrefix(msg, "SQLSTATE ")
-	if !ok || len(rest) < 5 {
+	m := sqlstateRE.FindStringSubmatch(msg)
+	if m == nil {
 		return true
 	}
-	switch rest[:2] {
+	switch m[1][:2] {
 	case "22", "23", "28", "2B", "42", "0A":
 		return false
 	}
 	return true
+}
+
+// lastErrorText is the error of a refusal for the detail of a task: one line, cut, so that an operator sees why a server refuses
+// without reading the log of the leader. PostgreSQL messages do not repeat a password or a verifier.
+func lastErrorText(err error) string {
+	var ae *peerclient.APIError
+	msg := err.Error()
+	if errors.As(err, &ae) && ae.Message != "" {
+		msg = ae.Message
+	}
+	msg = strings.Join(strings.Fields(msg), " ")
+	if r := []rune(msg); len(r) > 300 {
+		msg = string(r[:300]) + "..."
+	}
+	return msg
 }
 
 // onServer runs f for a server, waiting while the server cannot be reached
@@ -353,7 +375,7 @@ func (o *Ops) onServerWithin(ctx context.Context, env *task.Env, server, doing s
 				lastText = err.Error()
 				o.Log.Warn("a server refused a change that is repeated", "server", server, "doing", doing, "error", err)
 			}
-			_ = env.SetDetail(ctx, fmt.Sprintf("Server %s refused (%s); trying again.", server, doing))
+			_ = env.SetDetail(ctx, fmt.Sprintf("Server %s refused (%s): %s; trying again.", server, doing, lastErrorText(err)))
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
