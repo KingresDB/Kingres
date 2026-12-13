@@ -390,13 +390,11 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 			req["acknowledge"] = planAcks
 		}
 		if e.quiet {
-			found := false
-			for _, a := range planAcks {
-				found = found || a == "level_by_quiet_window"
+			if by, _ := plan["byQuietWindow"].(bool); !by {
+				t.Fatalf("%s cannot prove the level, so the plan must say byQuietWindow: %v", e.name, plan)
 			}
-			if !found {
-				t.Fatalf("%s cannot prove the level, so the plan must ask for level_by_quiet_window: %v", e.name, plan)
-			}
+			planAcks = append(planAcks, "level_by_quiet_window") // the acknowledgement the plan implies
+			req["acknowledge"] = planAcks
 		}
 		// a writer that was not stopped: the level refuses it
 		stop := make(chan struct{})
