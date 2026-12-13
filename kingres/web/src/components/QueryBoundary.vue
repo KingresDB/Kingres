@@ -2,7 +2,9 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
 // Wraps the content of a page or card and handles the four non-happy states in one place:
-// loading, error (including "not available on this server version yet"), and empty.
+// loading (a skeleton), error (including "not available on this server version yet"), and empty
+// (what the list is for, and the next action in the `empty-action` slot).
+import AppIcon from './AppIcon.vue'
 import ProblemNotice from './ProblemNotice.vue'
 
 withDefaults(
@@ -21,12 +23,14 @@ const emit = defineEmits<{ retry: [] }>()
 <template>
   <div v-if="loading" class="skeleton" role="status" aria-live="polite">
     <span class="sr-only">Loading</span>
-    <span class="bar" style="width: 60%" />
-    <span class="bar" style="width: 90%" />
-    <span class="bar" style="width: 75%" />
+    <span class="skeleton-line" style="width: 40%" />
+    <span class="skeleton-line" style="width: 92%" />
+    <span class="skeleton-line" style="width: 78%" />
+    <span class="skeleton-line" style="width: 85%" />
   </div>
   <ProblemNotice v-else-if="error" :error="error" @retry="emit('retry')" />
-  <div v-else-if="empty" class="empty">
+  <div v-else-if="empty" class="empty-state">
+    <span class="empty-icon"><AppIcon name="inbox" :size="22" /></span>
     <strong>{{ emptyTitle }}</strong>
     <span v-if="emptyHint" class="muted">{{ emptyHint }}</span>
     <slot name="empty-action" />
@@ -38,23 +42,7 @@ const emit = defineEmits<{ retry: [] }>()
 .skeleton {
   display: flex;
   flex-direction: column;
-  gap: var(--s-2);
+  gap: var(--s-3);
   padding: var(--s-3) 0;
-}
-.bar {
-  display: block;
-  height: 14px;
-  border-radius: var(--radius-sm);
-  background: var(--c-surface-2);
-}
-.empty {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--s-2);
-  padding: var(--s-5) var(--s-4);
-  border: 1px dashed var(--c-border-strong);
-  border-radius: var(--radius);
-  background: var(--c-surface);
 }
 </style>

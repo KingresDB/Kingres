@@ -129,7 +129,11 @@ function saveGroup(): void {
 </script>
 
 <template>
-  <PageHeader :title="s ? `Server ${s.address}` : `Server ${id}`" :subtitle="s?.hostname">
+  <PageHeader
+    :title="s ? `Server ${s.address}` : `Server ${id}`"
+    :subtitle="s?.hostname"
+    :copy-value="s?.address"
+  >
     <template #actions>
       <GateButton
         op="failoverServer"

@@ -119,7 +119,7 @@ function storageBlocked(t: Table): string {
 </script>
 
 <template>
-  <PageHeader :title="`Database ${name}`" :subtitle="createdText">
+  <PageHeader :title="`Database ${name}`" :subtitle="createdText" :copy-value="name">
     <template #actions>
       <DatabaseTransferActions v-if="db" :database-name="name" />
       <RouterLink
