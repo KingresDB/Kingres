@@ -53,6 +53,7 @@ async function openStart(user: ReturnType<typeof userEvent.setup>) {
   const d = within(await screen.findByRole('dialog'))
   await user.type(d.getByLabelText(/^database/i), 'shop')
   await user.selectOptions(d.getByLabelText(/^target/i), 'push-1')
+  await user.type(d.getByTestId('ot-addresses'), '203.0.113.5')
   return d
 }
 
@@ -82,6 +83,7 @@ describe('the outgoing transfers in the console', () => {
       databaseName: 'shop',
       mode: 'push',
       connectionId: 4,
+      targetAddresses: ['203.0.113.5'],
       acknowledge: ['trusted_target'],
     })
   })
@@ -115,6 +117,56 @@ describe('the outgoing transfers in the console', () => {
     await screen.findByTestId('ot-row-1')
     expect(bodies.at(-1)!.body.acknowledge).toEqual(['trusted_target', 'target_may_log_password'])
     expect(getState().liveTransfers).toHaveLength(1)
+  })
+
+  it('limits the login to the addresses of the target, and asks to confirm a start without them', async () => {
+    seed()
+    const user = userEvent.setup()
+    await renderApp('/settings')
+    const d = await openStart(user)
+    await user.clear(d.getByTestId('ot-addresses'))
+    await user.click(d.getByTestId('ot-trusted'))
+    await user.click(d.getByTestId('ot-save'))
+    expect(await d.findByRole('alert')).toHaveTextContent(/name the addresses of the target/i)
+    expect(bodies).toHaveLength(0)
+    await user.click(d.getByTestId('ot-anyaddress'))
+    await user.click(d.getByTestId('ot-save'))
+    await screen.findByTestId('ot-row-1')
+    expect(bodies.at(-1)!.body.targetAddresses).toBeUndefined()
+    expect(bodies.at(-1)!.body.acknowledge).toEqual(['trusted_target', 'transfer_role_any_address'])
+  })
+
+  it('refuses an address with host bits beside the field, before a request is made', async () => {
+    seed()
+    const user = userEvent.setup()
+    await renderApp('/settings')
+    const d = await openStart(user)
+    await user.clear(d.getByTestId('ot-addresses'))
+    await user.type(d.getByTestId('ot-addresses'), '198.51.100.5/24')
+    await user.click(d.getByTestId('ot-trusted'))
+    await user.click(d.getByTestId('ot-save'))
+    expect(
+      await d.findByText(/host bits set: write the network \(198\.51\.100\.0\/24\)/),
+    ).toBeInTheDocument()
+    expect(bodies).toHaveLength(0)
+  })
+
+  it('asks to confirm a network that is wider than a /24 and sends the acknowledgement', async () => {
+    seed()
+    const user = userEvent.setup()
+    await renderApp('/settings')
+    const d = await openStart(user)
+    await user.clear(d.getByTestId('ot-addresses'))
+    await user.type(d.getByTestId('ot-addresses'), '203.0.0.0/16, 198.51.100.7')
+    await user.click(d.getByTestId('ot-trusted'))
+    await user.click(d.getByTestId('ot-save'))
+    expect(await d.findByRole('alert')).toHaveTextContent(/confirm the wide network/i)
+    expect(bodies).toHaveLength(0)
+    await user.click(d.getByTestId('ot-wide'))
+    await user.click(d.getByTestId('ot-save'))
+    await screen.findByTestId('ot-row-1')
+    expect(bodies.at(-1)!.body.targetAddresses).toEqual(['203.0.0.0/16', '198.51.100.7'])
+    expect(bodies.at(-1)!.body.acknowledge).toEqual(['trusted_target', 'wide_target_network'])
   })
 
   it('abandons after a confirmation and can drop the tables of the target', async () => {

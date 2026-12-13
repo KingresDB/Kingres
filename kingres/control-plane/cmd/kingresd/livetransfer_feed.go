@@ -43,6 +43,8 @@ type liveFeed struct {
 	// container says that the cluster was formed by the Kubernetes chart or operator.
 	container func() bool
 	rebalance func(ctx context.Context) (bool, error)
+	// turnedAway says which of the target addresses of a request the access rules of the servers would not admit the role of a transfer from (nil: none is checked).
+	turnedAway func(ctx context.Context, database string, addrs []string) ([]string, error)
 }
 
 // ErrTargetNotReady is returned when the login of the connection cannot be used at all (no address, no TLS, no login, no database, no right to make tables): the
@@ -56,9 +58,15 @@ func (f liveFeed) Input(ctx context.Context, req livetransfer.StartRequest) (liv
 	var in livetransfer.OutInput
 	in.Database = req.Database
 	in.AdoptTables = append([]string(nil), req.AdoptTables...)
+	in.TargetAddresses = append([]string(nil), req.TargetAddresses...)
 	set, err := f.settings(ctx)
 	if err != nil {
 		return in, err
+	}
+	if len(in.TargetAddresses) > 0 && f.turnedAway != nil {
+		if in.TargetTurnedAway, err = f.turnedAway(ctx, req.Database, in.TargetAddresses); err != nil {
+			return in, err
+		}
 	}
 	in.MaxRetainedWALBytes, in.WALFreeMinPercent = set.MaxRetainedWalBytes, set.WalFreeMinPercent
 	if f.container != nil {

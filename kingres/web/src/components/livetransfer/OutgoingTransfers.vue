@@ -18,6 +18,7 @@ import SafeName from '@/components/SafeName.vue'
 import { endpoints } from '@/api/endpoints'
 import { keys } from '@/api/queries'
 import type { LiveTransfer } from '@/api/types'
+import { parseTargetAddresses } from '@/lib/targetAddresses'
 
 /** The states that still hold slots, a role and rules on the cluster: only these can be abandoned. */
 const ENDED = ['finished', 'abandoned', 'failed', 'expired']
@@ -41,9 +42,25 @@ const submitted = ref(false)
 const form = ref({
   databaseName: '',
   connectionId: '' as number | '',
+  addresses: '',
   trusted: false,
+  anyAddress: false,
+  wideAck: false,
   mayLog: false,
 })
+/** The addresses of the target as the field holds them now; the server checks them again. */
+const parsed = computed(() => parseTargetAddresses(form.value.addresses))
+const addressError = computed(() => parsed.value.errors[0])
+const anyAddressError = computed(() =>
+  parsed.value.addresses.length === 0 && !form.value.anyAddress
+    ? 'Name the addresses of the target, or confirm that it may log in from any address.'
+    : undefined,
+)
+const wideError = computed(() =>
+  parsed.value.wide.length > 0 && !form.value.wideAck
+    ? 'Confirm the wide network, or write a narrower one.'
+    : undefined,
+)
 const databaseError = computed(() =>
   form.value.databaseName.trim() ? undefined : 'The database is required.',
 )
@@ -59,9 +76,13 @@ const start = useMutation({
       databaseName: form.value.databaseName.trim(),
       mode: 'push',
       connectionId: Number(form.value.connectionId),
-      acknowledge: form.value.mayLog
-        ? ['trusted_target', 'target_may_log_password']
-        : ['trusted_target'],
+      ...(parsed.value.addresses.length > 0 ? { targetAddresses: parsed.value.addresses } : {}),
+      acknowledge: [
+        'trusted_target',
+        ...(parsed.value.addresses.length === 0 ? ['transfer_role_any_address'] : []),
+        ...(parsed.value.wide.length > 0 ? ['wide_target_network'] : []),
+        ...(form.value.mayLog ? ['target_may_log_password'] : []),
+      ],
     }),
   onSuccess: () => {
     starting.value = false
@@ -72,12 +93,28 @@ const start = useMutation({
 function openStart(): void {
   start.reset()
   submitted.value = false
-  form.value = { databaseName: '', connectionId: '', trusted: false, mayLog: false }
+  form.value = {
+    databaseName: '',
+    connectionId: '',
+    addresses: '',
+    trusted: false,
+    anyAddress: false,
+    wideAck: false,
+    mayLog: false,
+  }
   starting.value = true
 }
 function submit(): void {
   submitted.value = true
-  if (!databaseError.value && !connectionError.value && !trustError.value) start.mutate()
+  if (
+    !databaseError.value &&
+    !connectionError.value &&
+    !addressError.value &&
+    !anyAddressError.value &&
+    !wideError.value &&
+    !trustError.value
+  )
+    start.mutate()
 }
 
 const abandoning = ref<LiveTransfer | null>(null)
@@ -189,6 +226,38 @@ const abandon = useMutation({
           </option>
         </select>
       </FormField>
+      <FormField
+        v-slot="slot"
+        label="Addresses of the target"
+        :error="submitted ? addressError : undefined"
+        hint="Addresses or networks (CIDR) that the target connects from, separated by commas or lines, for example 203.0.113.5 or 203.0.113.0/24. The replication login of the transfer is admitted from them only and refused from every other address."
+      >
+        <textarea
+          v-bind="slot"
+          v-model="form.addresses"
+          class="input"
+          rows="2"
+          spellcheck="false"
+          data-testid="ot-addresses"
+        />
+      </FormField>
+      <template v-if="parsed.addresses.length === 0">
+        <label class="check">
+          <input v-model="form.anyAddress" type="checkbox" data-testid="ot-anyaddress" /> I
+          understand that, without addresses, the login of the transfer is admitted from any address
+          that the network rules admit for a password login
+        </label>
+        <p v-if="submitted && anyAddressError" class="field-error" role="alert">
+          {{ anyAddressError }}
+        </p>
+      </template>
+      <template v-if="parsed.wide.length > 0">
+        <label class="check">
+          <input v-model="form.wideAck" type="checkbox" data-testid="ot-wide" /> I confirm the wide
+          network ({{ parsed.wide.join(', ') }}): every address in it may use the login
+        </label>
+        <p v-if="submitted && wideError" class="field-error" role="alert">{{ wideError }}</p>
+      </template>
       <p class="notice tone-warn" role="note">
         The administrators of the target will hold the replication login of this cluster: it is in
         the subscriptions that are made there, in their WAL and backups, and the text of the

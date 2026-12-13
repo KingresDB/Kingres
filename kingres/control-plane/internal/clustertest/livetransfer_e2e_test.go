@@ -294,7 +294,7 @@ func newLiveRig(t *testing.T, servers int, typed bool) *liveRig {
 
 func (r *liveRig) start() int64 {
 	r.t.Helper()
-	out := r.leader.Expect(201, "POST", "/live-transfers", map[string]any{"databaseName": "ltx", "mode": "push", "connectionId": r.conn, "acknowledge": []string{"trusted_target"}})
+	out := r.leader.Expect(201, "POST", "/live-transfers", map[string]any{"databaseName": "ltx", "mode": "push", "connectionId": r.conn, "acknowledge": []string{"trusted_target", "transfer_role_any_address"}})
 	return int64(out["transferId"].(float64))
 }
 

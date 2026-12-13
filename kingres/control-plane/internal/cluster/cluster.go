@@ -95,6 +95,9 @@ type Service struct {
 	// trustMu serialises the writers of the node rules: ApplyTrust and the refresh of
 	// the addresses of peers (K21-C3).
 	trustMu sync.Mutex
+	// transferMu guards the state of ApplyTransferAccess: the highest revision of a set that was applied (an older set is refused) and whether the last apply was
+	// completed (written and reloaded), which decides whether the next one reloads again.
+	transfer transferState
 	// resolve resolves a server name; nil is the system resolver (a test replaces it).
 	resolve resolver
 	// resetting is set while ResetMember deletes the certificates (see Resetting).

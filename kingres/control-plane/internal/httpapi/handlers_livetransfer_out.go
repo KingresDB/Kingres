@@ -12,6 +12,7 @@ import (
 	"strconv"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 )
@@ -150,6 +151,10 @@ func (s *Server) startLiveTransfer(c *call, w http.ResponseWriter, r *http.Reque
 	if req.Acknowledge == nil {
 		errs = append(errs, problem.FieldError{Field: "/acknowledge", Message: "is required; name every open acknowledgement", Code: "required"})
 	}
+	nets, addrErrs := instance.ParseTargetAddresses(req.TargetAddresses)
+	for _, e := range addrErrs {
+		errs = append(errs, problem.FieldError{Field: "/targetAddresses/" + strconv.Itoa(e.Index), Message: e.Message, Code: e.Code})
+	}
 	if len(errs) > 0 {
 		return problem.Validation("The transfer is not valid.", errs...)
 	}
@@ -160,9 +165,9 @@ func (s *Server) startLiveTransfer(c *call, w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		return err
 	}
-	c.addDetails(map[string]any{"databaseName": req.DatabaseName, "mode": req.Mode, "connectionId": req.ConnectionID, "acknowledge": req.Acknowledge})
+	c.addDetails(map[string]any{"databaseName": req.DatabaseName, "mode": req.Mode, "connectionId": req.ConnectionID, "acknowledge": req.Acknowledge, "targetAddresses": nets})
 	t, err := s.deps.LiveOut.Start(r.Context(), livetransfer.Actor{Name: by.Name, OID: by.OID}, livetransfer.StartRequest{Database: req.DatabaseName,
-		ConnectionID: req.ConnectionID, AdoptTables: req.AdoptTables, Acknowledge: req.Acknowledge, Digest: req.PreflightDigest})
+		ConnectionID: req.ConnectionID, AdoptTables: req.AdoptTables, TargetAddresses: nets, Acknowledge: req.Acknowledge, Digest: req.PreflightDigest})
 	if err != nil {
 		return liveOutErr(err)
 	}

@@ -311,6 +311,15 @@ func (m *Manager) syncAccessLocked(from, to int, osUser, src, dst string) (bool,
 		}
 		changed = true
 	}
+	// The record of the transfer rules goes with the text: a standby that is promoted writes pg_hba.conf from its own record, and a record that it never had would
+	// drop the rules of the transfers at the first write.
+	if from != to {
+		c, err := m.syncTransferRecord(from, to)
+		if err != nil {
+			return changed, err
+		}
+		changed = changed || c
+	}
 	return changed, nil
 }
 

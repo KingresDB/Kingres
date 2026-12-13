@@ -42,8 +42,10 @@ type StartRequest struct {
 	Database     string
 	ConnectionID int64
 	AdoptTables  []string
-	Acknowledge  []string
-	Digest       string // the digest of the report that the person read; empty when none was
+	// TargetAddresses are the canonical networks that the target connects from (instance.ParseTargetAddresses); none: the role is admitted from every address that the rules of the administrator admit.
+	TargetAddresses []string
+	Acknowledge     []string
+	Digest          string // the digest of the report that the person read; empty when none was
 }
 
 // AbandonRequest is the body of abandonLiveTransfer.
