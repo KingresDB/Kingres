@@ -153,6 +153,9 @@ func readCells(root string) ([]*cellAgg, error) {
 		reps, _ := filepath.Glob(filepath.Join(root, e.Name(), "rep*"))
 		sort.Strings(reps)
 		for _, r := range reps {
+			if fi, err := os.Stat(r); err != nil || !fi.IsDir() {
+				continue // rep1.log and the like sit next to the repetition directories
+			}
 			c.reps++
 			if b, err := os.ReadFile(filepath.Join(r, "meta.json")); err == nil {
 				var m struct {

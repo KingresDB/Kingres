@@ -9,6 +9,7 @@
 # one system at a time, keeps every repetition below the result directory, marks a repetition invalid when the machine was not exclusive, and writes the
 # draft report. It publishes nothing. It can be stopped and started again: a repetition that has a result is not run again.
 #
+# PROOF=1 runs the orchestrator on a shared machine to prove it end to end: no exclusivity check, every repetition invalid.
 # Usage: campaign-run.sh [--dry-run] --image IMAGE --out DIR [--only REGEX] PLAN
 #   IMAGE   the image of the build under test (required, no default; the bench scripts refuse a default)
 #   --only  run only the cells whose id matches the regular expression
@@ -43,6 +44,7 @@ done
 export KGB_IMAGE="${image}"
 LOAD_MAX="${LOAD_MAX:-2}"
 HEAVY_NAME="${HEAVY_NAME:-p17bench2}" # the name under which the caller holds its heavy slot (the slots held by anybody else make a repetition invalid)
+PROOF="${PROOF:-0}" # 1: a proof run of the orchestrator on a shared machine: the exclusivity checks are skipped and every repetition is marked invalid, so no figure of it can be read as a result
 bin="${KINGRES_BENCH_BIN:-${out}/kingres-bench}"
 sys="${here}/systems"
 note() { printf '%s %s\n' "$(date -u +%T)" "$*" | tee -a "${out}/log.txt" >&2; }
@@ -64,9 +66,12 @@ c_free_kb() { if [ -d /mnt/c ]; then df -Pk /mnt/c | awk 'NR==2 {print $4}'; els
 precheck() {
   local l
   l="$(awk '{print $1}' /proc/loadavg)"
-  [ "$(foreign_slots)" = 0 ] || { echo "another heavy slot is held"; return; }
-  awk -v l="${l}" -v m="${LOAD_MAX}" 'BEGIN { exit !(l >= m) }' && { echo "load average ${l} is not below ${LOAD_MAX}"; return; }
-  [ "$(mem_avail_kb)" -ge $((24 * 1024 * 1024)) ] || { echo "MemAvailable is below 24 GB"; return; }
+  if [ "${PROOF}" != 1 ]; then
+    [ "$(foreign_slots)" = 0 ] || { echo "another heavy slot is held"; return; }
+    awk -v l="${l}" -v m="${LOAD_MAX}" 'BEGIN { exit !(l >= m) }' && { echo "load average ${l} is not below ${LOAD_MAX}"; return; }
+  fi
+  mem_need=24; [ "${PROOF}" != 1 ] || mem_need=8
+  [ "$(mem_avail_kb)" -ge $((mem_need * 1024 * 1024)) ] || { echo "MemAvailable is below ${mem_need} GB"; return; }
   [ "$(c_free_kb)" -ge $((30 * 1024 * 1024)) ] || { echo "C: has less than 30 GB free"; return; }
 }
 
@@ -114,7 +119,8 @@ script_of() {
   esac
 }
 
-write_meta() { # write_meta DIR VALID REASON LOAD_BEFORE
+write_meta() { # write_meta DIR VALID REASON LOAD_BEFORE (a proof run is never valid)
+  if [ "${PROOF}" = 1 ]; then set -- "$1" false "proof run on a shared machine" "$4"; fi
   printf '{"valid":%s,"reason":"%s","load_before":%s,"load_after":%s,"swap_kb_before":%s,"swap_kb_after":%s,"image":"%s"}\n' \
     "$2" "$3" "$4" "$(awk '{print $1}' /proc/loadavg)" "${SWAP0}" "$(swap_used_kb)" "${KGB_IMAGE}" >"$1/meta.json"
 }
@@ -133,7 +139,7 @@ run_wl_rep() { # run_wl_rep SYSTEM WORKLOAD CELLDIR REP ARGS...
     if docker exec -e KINGRES_BENCH_WAL_CONNSTRS="${WAL}" kgb-client bash "/bench/workloads/$(script_of "${w}")/run.sh" --connstr "${CS}" ${SC:+--setup-connstr "${SC}"} --out "/out/cell" ${DIST} "$@" >"${ad}/stdout.txt" 2>"${ad}/stderr.txt"; then
       docker cp kgb-client:/out/cell/. "${ad}/" >/dev/null 2>&1 || true
       docker exec kgb-client rm -rf /out/cell || true
-      if [ "$(foreign_slots)" != 0 ]; then why="another heavy slot appeared during the run"; else why=""; fi
+      if [ "${PROOF}" != 1 ] && [ "$(foreign_slots)" != 0 ]; then why="another heavy slot appeared during the run"; else why=""; fi
       if [ -n "${why}" ]; then write_meta "${ad}" false "${why}" "${l0}"; mv "${ad}" "${d}/rep${r}-invalid${try}"; continue; fi
       write_meta "${ad}" true "" "${l0}"
       return 0
@@ -193,7 +199,10 @@ while IFS= read -r line || [ -n "${line}" ]; do
       for ((r = 1; r <= reps; r++)); do
         [ ! -s "${d}/rep${r}/summary.tsv" ] || continue
         note "${id} rep${r} start"
-        bash "${here}/w7-move.sh" --out "${d}/rep${r}" ${extra[@]+"${extra[@]}"} >"${d}/rep${r}.log" 2>&1 || note "${id} rep${r} FAILED: $(tail -2 "${d}/rep${r}.log" | tr '\n' ' ')"
+        SWAP0="$(swap_used_kb)"; l0="$(awk '{print $1}' /proc/loadavg)"
+        if bash "${here}/w7-move.sh" --out "${d}/rep${r}" ${extra[@]+"${extra[@]}"} >"${d}/rep${r}.log" 2>&1; then
+          write_meta "${d}/rep${r}" true "" "${l0}"
+        else note "${id} rep${r} FAILED: $(tail -2 "${d}/rep${r}.log" | tr '\n' ' ')"; fi
       done
       ;;
   esac
