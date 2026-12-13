@@ -48,3 +48,4 @@ dev lib/postgresql/pgxs/*
 dev lib/libpq.so
 dev lib/libpgcommon*.a
 dev lib/libpgport*.a
+dev lib/libpgfeutils*.a

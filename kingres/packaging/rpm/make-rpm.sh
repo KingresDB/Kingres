@@ -91,7 +91,7 @@ cp -a "${stage}${prefix}" "${root}${prefix}"
 # run makes all the packages from one spec (one release, one dist tag). The main package owns /opt/kingres and EXCLUDES every file of the others (the lines
 # "%exclude" in its file list, below); each other package lists its own files and the directories that the main package does not have. The names:
 # kingres-pg<major>-plpython, -plperl, -jit and -devel (which also provides kingres-dev).
-declare -A pkg_file_list=()
+declare -A pkg_file_list=() pkg_requires=()
 for p in plpython plperl jit dev; do
     tree="${work}/stage-${p}${prefix}"
     [ -d "${tree}" ] || die "no staged tree ${tree} of the package ${p}; run build/build.sh again"
@@ -101,11 +101,24 @@ for p in plpython plperl jit dev; do
         d="${d#./}"
         [ -d "${root}${prefix}/${d}" ] || printf '%%dir %s\n' "${prefix}/${d}" >>"${list}"
     done
+    # A directory that only this package has is excluded from the main package too (its topmost one: the files below it are excluded as well), or the main package
+    # would own empty directories such as /opt/kingres/include.
+    ( cd "${tree}" && find . -mindepth 1 -type d | sort ) | while IFS= read -r d; do
+        d="${d#./}"
+        [ -d "${root}${prefix}/${d}" ] || printf '%s\n' "${d}"
+    done | awk '{ for (i in top) if (index($0 "/", top[i] "/") == 1) next; top[NR] = $0; print }' | while IFS= read -r d; do
+        printf '%%exclude %s\n' "${prefix}/${d}" >>"${work}/rpm-main-excludes.tmp"
+    done
     ( cd "${tree}" && find . \( -type f -o -type l \) | sort ) | while IFS= read -r f; do
         f="${f#./}"
         printf '%s\n' "${prefix}/${f}" >>"${list}"
         printf '%%exclude %s\n' "${prefix}/${f}" >>"${work}/rpm-main-excludes.tmp"
     done
+    # rpm generates library requirements only for executables, and a module of a package is not one, so the sonames that the modules need are written as Requires here
+    # (the same job as dpkg-shlibdeps for the Debian packages). The C library and what the main package already needs are left out; the private libpq is found by RUNPATH.
+    needs="$(find "${tree}" -type f \( -name "*.so" -o -name "*.so.*" \) -print0 | xargs -0 -r readelf -d 2>/dev/null | sed -n "s/.*(NEEDED).*\[\(.*\)\]/\1/p" | sort -u \
+        | grep -Ev "^(libc|libm|libdl|libpthread|librt|libutil|ld-linux.*|libpq|libresolv)\.so" | sed "s/$/()(64bit)/" | paste -sd, - | sed "s/,/, /g" || true)"
+    pkg_requires[${p}]="${needs}"
     pkg_file_list[${p}]="${list}"
 done
 
@@ -281,6 +294,9 @@ rpmbuild -bb --quiet \
     --define "plperl_files ${pkg_file_list[plperl]}" \
     --define "jit_files ${pkg_file_list[jit]}" \
     --define "devel_files ${pkg_file_list[dev]}" \
+    --define "plpython_requires ${pkg_requires[plpython]}" \
+    --define "plperl_requires ${pkg_requires[plperl]}" \
+    --define "jit_requires ${pkg_requires[jit]}" \
     "${top}/SPECS/kingres.spec"
 # One run makes five packages: the main package and the four of phase 16 (the names are kingres-pg<major>[-plpython|-plperl|-jit|-devel]).
 mapfile -t built < <(find "${top}/RPMS" -name '*.rpm' -type f | sort)

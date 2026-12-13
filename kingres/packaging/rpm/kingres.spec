@@ -302,6 +302,9 @@ exit 0
 %package plpython
 Summary:        PL/Python (plpython3u) for KingresDB, an untrusted procedural language
 Requires:       kingres-pg%{pg_major} = %{version}-%{release}
+%if "%{?plpython_requires}" != ""
+Requires:       %{plpython_requires}
+%endif
 
 %description plpython
 The PL/Python language module of KingresDB and the transform modules built with it. The language is untrusted: only a
@@ -313,6 +316,9 @@ remove it. It needs no restart of the service.
 %package plperl
 Summary:        PL/Perl (plperl and plperlu) for KingresDB, procedural languages
 Requires:       kingres-pg%{pg_major} = %{version}-%{release}
+%if "%{?plperl_requires}" != ""
+Requires:       %{plperl_requires}
+%endif
 # The modules that PL/Perl loads when it runs (strict, warnings, utf8, and for the trusted language Safe and Opcode) are not named by a library dependency.
 Requires:       perl-interpreter
 
@@ -326,6 +332,9 @@ drop the extension in the databases before you remove it. It needs no restart of
 %package jit
 Summary:        JIT compilation (LLVM) for KingresDB
 Requires:       kingres-pg%{pg_major} = %{version}-%{release}
+%if "%{?jit_requires}" != ""
+Requires:       %{jit_requires}
+%endif
 
 %description jit
 The LLVM JIT provider of KingresDB (llvmjit.so and its types file; the meson build of PostgreSQL makes no bitcode, so the
