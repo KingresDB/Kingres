@@ -48,7 +48,7 @@ func TestComputeM1NoticedAndUnrecovered(t *testing.T) {
 	}
 	h = &History{Ops: []Record{w("a", 0, 5*msn, OK), w("a", 11_000*msn, 11_500*msn, Fail), w("a", 12_000*msn, 12_100*msn, Fail)}}
 	r, err = ComputeM1(h, 10_000*msn)
-	if err != nil || r.Affected != 1 || r.Unrecovered != 1 {
+	if err != nil || r.Affected != 1 || r.Unrecovered != 1 || r.FirstFailNs != 11_000*msn {
 		t.Fatalf("%v %+v", err, r)
 	}
 	if _, err = ComputeM1(&History{}, 0); err == nil {

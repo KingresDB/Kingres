@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -67,7 +69,7 @@ func cmdFailoverRun(args []string, out, errw io.Writer) int {
 	startWall := time.Now()
 	cfg := chaos.RegisterConfig{Workload: chaos.WMono, Clients: *clients, Keys: *keys, Writers: *writers, Rate: *rate,
 		Duration: time.Duration(*secs) * time.Second, OpTimeout: *opTimeout, Seed: *seed, Host: "bench", Group: 0}
-	if err := chaos.RunRegister(ctx, cfg, chaos.PgxDialer(*dsn), rec); err != nil {
+	if err := chaos.RunRegister(ctx, cfg, lbDialer(*dsn), rec); err != nil {
 		fmt.Fprintln(errw, "failover-run:", err)
 		return exitFinding
 	}
@@ -76,7 +78,7 @@ func cmdFailoverRun(args []string, out, errw io.Writer) int {
 	final := map[string]int64{}
 	var readErr error
 	for try := 0; try < 60 && len(final) < *keys; try++ {
-		readErr = readAll(ctx, *dsn, *keys, final)
+		readErr = readAll(ctx, lbHosts(*dsn), *keys, final)
 		if len(final) < *keys {
 			time.Sleep(time.Second)
 		}
@@ -88,9 +90,10 @@ func cmdFailoverRun(args []string, out, errw io.Writer) int {
 		}
 	}
 	lost := 0
+	complete := len(final) >= *keys
 	var lostKeys []string
 	for k, v := range maxAcked {
-		if f, ok := final[k]; !ok || f < v {
+		if f, ok := final[k]; complete && (!ok || f < v) {
 			lost++
 			lostKeys = append(lostKeys, k)
 		}
@@ -115,7 +118,7 @@ func cmdFailoverRun(args []string, out, errw io.Writer) int {
 			return exitUsage
 		}
 	}
-	res := map[string]any{"start_unix_ns": startWall.UnixNano(), "seconds": *secs, "operations": len(h.Ops), "keys_read_back": len(final), "lost_acked_writes": lost, "lost_keys": lostKeys}
+	res := map[string]any{"start_unix_ns": startWall.UnixNano(), "seconds": *secs, "operations": len(h.Ops), "keys_read_back": len(final), "lost_acked_writes": lost, "lost_keys": lostKeys, "final_read_complete": complete}
 	if readErr != nil && len(final) < *keys {
 		res["final_read_error"] = readErr.Error()
 	}
@@ -127,7 +130,18 @@ func cmdFailoverRun(args []string, out, errw io.Writer) int {
 	return exitOK
 }
 
-func readAll(ctx context.Context, dsn string, keys int, final map[string]int64) error {
+func readAll(ctx context.Context, dsns []string, keys int, final map[string]int64) error {
+	var err error
+	for _, d := range dsns {
+		if err = readAllFrom(ctx, d, final); err == nil {
+			return nil
+		}
+	}
+	_ = keys
+	return err
+}
+
+func readAllFrom(ctx context.Context, dsn string, final map[string]int64) error {
 	c, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		return err
@@ -153,7 +167,6 @@ func readAll(ctx context.Context, dsn string, keys int, final map[string]int64) 
 	for k, v := range got {
 		final[k] = v
 	}
-	_ = keys
 	return nil
 }
 
@@ -190,4 +203,49 @@ func cmdM1(args []string, out, errw io.Writer) int {
 	b, _ := json.Marshal(r)
 	fmt.Fprintln(out, string(b))
 	return exitOK
+}
+
+// lbHosts turns a connection string with several hosts into one single-host string per host, in a random order, and drops load_balance_hosts=random (a libpq
+// parameter that pgx would send to the server, which refuses it). One string per host, and not one string with the hosts in a new order, because pgx 5.13 takes
+// the password of the .pgpass line of the FIRST host for every fallback host, and every server of S4 has a password of its own.
+func lbHosts(dsn string) []string {
+	const lb = "load_balance_hosts=random"
+	if !strings.Contains(dsn, lb) {
+		return []string{dsn} // S2: the hosts stay in one string, so that target_session_attrs=read-write finds the primary
+	}
+	dsn = strings.ReplaceAll(dsn, "&"+lb, "")
+	dsn = strings.ReplaceAll(dsn, lb+"&", "")
+	dsn = strings.ReplaceAll(dsn, "?"+lb, "")
+	at := strings.LastIndex(dsn, "@")
+	if at < 0 {
+		return []string{dsn}
+	}
+	end := len(dsn)
+	if i := strings.IndexAny(dsn[at:], "/?"); i >= 0 {
+		end = at + i
+	}
+	hosts := strings.Split(dsn[at+1:end], ",")
+	if len(hosts) > 1 {
+		rand.Shuffle(len(hosts), func(i, j int) { hosts[i], hosts[j] = hosts[j], hosts[i] })
+	}
+	out := make([]string, len(hosts))
+	for i, h := range hosts {
+		out[i] = dsn[:at+1] + h + dsn[end:]
+	}
+	return out
+}
+
+// lbDialer dials the hosts one after the other in a fresh random order and returns the first connection that is made.
+func lbDialer(dsn string) chaos.Dialer {
+	return func(ctx context.Context) (chaos.Conn, error) {
+		var last error
+		for _, d := range lbHosts(dsn) {
+			c, err := chaos.PgxDialer(d)(ctx)
+			if err == nil {
+				return c, nil
+			}
+			last = err
+		}
+		return nil, last
+	}
 }

@@ -95,6 +95,9 @@ func ComputeM1(h *History, faultNs int64) (M1Result, error) {
 			continue
 		}
 		res.Affected++
+		if globalFirstFail == 0 || p.firstFail < globalFirstFail {
+			globalFirstFail = p.firstFail
+		}
 		if p.firstOKAft < 0 {
 			res.Unrecovered++
 			continue
@@ -102,9 +105,6 @@ func ComputeM1(h *History, faultNs int64) (M1Result, error) {
 		m1s = append(m1s, float64(p.firstOKAft-p.lastOKBefor)/1e6)
 		if p.firstOKAft > allEnd {
 			allEnd = p.firstOKAft
-		}
-		if globalFirstFail == 0 || p.firstFail < globalFirstFail {
-			globalFirstFail = p.firstFail
 		}
 	}
 	if res.Affected == 0 {
