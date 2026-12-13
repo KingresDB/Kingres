@@ -248,10 +248,12 @@ if [ "${kind}" = deb ]; then
     if x dpkg -i "$(f1 main)" >/var/tmp/p16-down.log 2>&1; then fail "an older main package over newer optional packages is refused (the >> direction of Breaks)"; else pass "an older main package over newer optional packages is refused (the >> direction of Breaks)"; fi
     check_eq "the older main file did not replace the newer package" "${v2}" "$(installed_version kingres)"
 else
-    if x dnf -y upgrade "$(f2 main)" >/var/tmp/p16-single.log 2>&1; then fail "the main file alone is refused (the exact Requires of the optional packages)"; else pass "the main file alone is refused (the exact Requires of the optional packages)"; fi
+    x dnf -y upgrade "$(f2 main)" >/var/tmp/p16-single.log 2>&1 || true  # dnf4 refuses (exit status 1), dnf5 may ignore the file (exit status 0): either way nothing may change
+    if [ "$(installed_version "${main}")" = "${v1}" ]; then pass "the main file alone is refused or ignored (the exact Requires of the optional packages)"; else fail "the main file alone is refused or ignored (the exact Requires of the optional packages)"; fi
     check_eq "nothing changed: the main package keeps its version" "${v1}" "$(installed_version "${main}")"
     if x rpm -U "$(f2 main)" >/dev/null 2>&1; then fail "rpm -U of the main file alone is refused"; else pass "rpm -U of the main file alone is refused"; fi
-    if x dnf -y upgrade "$(f2 plpython)" >/dev/null 2>&1; then fail "an optional package of another release alone is refused"; else pass "an optional package of another release alone is refused"; fi
+    vp="$(installed_version "${main}-plpython")"; x dnf -y upgrade "$(f2 plpython)" >/dev/null 2>&1 || true
+    if [ "$(installed_version "${main}-plpython")" = "${vp}" ]; then pass "an optional package of another release alone is refused or ignored"; else fail "an optional package of another release alone is refused or ignored"; fi
     if x dnf -y upgrade "$(f2 main)" "$(f2 plpython)" "$(f2 plperl)" "$(f2 jit)" "$(f2 dev)" >/var/tmp/p16-set.log 2>&1; then pass "the upgrade by the whole set (release 2) passes"; else fail "the upgrade by the whole set (release 2) passes"; tail -20 /var/tmp/p16-set.log || true; fi
     v2="$(installed_version "${main}")"
     check "the main package and every optional package are at the new version" bash -c 'for n in plpython plperl jit devel; do [ "$(docker exec "$1" rpm -q --qf "%{VERSION}-%{RELEASE}" "$2-$n")" = "$3" ] || exit 1; done' _ "${name}" "${main}" "${v2}"
