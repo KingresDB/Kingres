@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# kingres/bench/systems/versions.lock: the exact versions of everything in the benchmark systems that is not ours (design 6.4). A run records the hash of
+# this file. The Python packages are the pins of the image build (pip freeze of the image of 2026-12-13); they are pinned by version, not yet by hash.
+KINGRES_IMAGE_VERSION=0.4.0
+PATRONI_VERSION=4.1.5
+PSYCOPG_VERSION=3.3.10
+ETCD_IMAGE=quay.io/coreos/etcd:v3.7.4
+# pip freeze of the Patroni image:
+#   certifi==2026.11.20 charset-normalizer==3.5.3 click==8.5.1 dnspython==2.9.2 idna==3.22 patroni==4.1.5 prettytable==3.19.0 psutil==7.2.2
+#   psycopg==3.3.10 psycopg-binary==3.3.10 py-consul==1.9.0 python-dateutil==4.0.0 python-etcd==0.4.5 PyYAML==6.0.4 requests==2.34.2
+#   typing_extensions==4.16.0 tzdata==2026.6 urllib3==2.8.0 wcwidth==0.9.6 ydiff==1.4.2
