@@ -12,7 +12,7 @@
 # Usage: campaign-run.sh [--dry-run] --image IMAGE --out DIR [--only REGEX] PLAN
 #   IMAGE   the image of the build under test (required, no default; the bench scripts refuse a default)
 #   --only  run only the cells whose id matches the regular expression
-# Needs: docker, a free heavy slot held by the caller (~/bin/heavy.sh claim), the kingres-bench binary at $KINGRES_BENCH_BIN (default: ./kingres-bench next to this script's results).
+# Needs: docker, a heavy slot held by the caller under HEAVY_NAME (~/bin/heavy.sh claim), the kingres-bench binary at $KINGRES_BENCH_BIN (default: ./kingres-bench next to this script's results).
 #
 # The plan, one cell per line (blank lines and # lines are ignored):
 #   wl  SYSTEM WORKLOAD TAG REPS -- ARGS...     a workload script on s1, s2, s3 or s4; ARGS are the arguments of the script (--distributed, the connection strings and
@@ -42,6 +42,7 @@ done
 [ -r "${plan}" ] || { echo "no plan file ${plan}" >&2; exit 2; }
 export KGB_IMAGE="${image}"
 LOAD_MAX="${LOAD_MAX:-2}"
+HEAVY_NAME="${HEAVY_NAME:-p17bench2}" # the name under which the caller holds its heavy slot (the slots held by anybody else make a repetition invalid)
 bin="${KINGRES_BENCH_BIN:-${out}/kingres-bench}"
 sys="${here}/systems"
 note() { printf '%s %s\n' "$(date -u +%T)" "$*" | tee -a "${out}/log.txt" >&2; }
@@ -53,7 +54,7 @@ mkdir -p "${out}/cells" "${out}/failover"
 [ "${dry}" = 1 ] || [ -x "${bin}" ] || die "no kingres-bench binary at ${bin} (build it: go build ./cmd/kingres-bench)"
 
 foreign_slots() { # the heavy slots held by anybody but us
-  if [ -x "${HOME}/bin/heavy.sh" ]; then "${HOME}/bin/heavy.sh" list | grep -v ': free' | grep -vc ': p17bench ' || true; else echo 0; fi
+  if [ -x "${HOME}/bin/heavy.sh" ]; then "${HOME}/bin/heavy.sh" list | grep -v ': free' | grep -vc ": ${HEAVY_NAME} " || true; else echo 0; fi
 }
 swap_used_kb() { awk '/^SwapTotal:/ {t=$2} /^SwapFree:/ {f=$2} END {print t-f}' /proc/meminfo; }
 mem_avail_kb() { awk '/^MemAvailable:/ {print $2}' /proc/meminfo; }

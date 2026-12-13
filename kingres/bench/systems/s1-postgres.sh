@@ -30,7 +30,7 @@ case "${1:-}" in
     { cat "${here}/pg-common.conf"; printf "ssl_cert_file = '/pgdata/pki/s1.crt'\nssl_key_file = '/pgdata/pki/s1.key'\nlisten_addresses = '*'\n"; } >"${s1}/postgresql.bench.conf"
     printf '%s\n' "${pw}" >"${s1}/pw"
     # shellcheck disable=SC2046
-    docker run -d --name kgb-s1 --hostname s1 --network "${KGB_NET}" --network-alias s1 --memory "${KGB_SERVER_MEM}" --cpus "${KGB_SERVER_CPUS}" $(kgb_cpuset server1) \
+    docker run -d --name kgb-s1 --hostname s1 --network "${KGB_NET}" --network-alias s1 --memory "${KGB_SERVER_MEM}" --shm-size 1g --cpus "${KGB_SERVER_CPUS}" $(kgb_cpuset server1) \
       --stop-timeout 60 --no-healthcheck --entrypoint sh -v kgb-s1-data:/pgdata -v "${s1}:/conf:ro" "${KGB_BASE_IMAGE}" -c '
         set -e
         if [ ! -f /pgdata/data/PG_VERSION ]; then

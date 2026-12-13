@@ -68,7 +68,7 @@ start_server() {
   docker volume create "kgb-k${n}-data" >/dev/null
   # shellcheck disable=SC2046
   docker run -d --name "kgb-k${n}" --hostname "kgb-k${n}" --network "${KGB_NET}" --ip "$(ip_of "${n}")" \
-    --memory "${KGB_SERVER_MEM}" --cpus "${KGB_SERVER_CPUS}" $(kgb_cpuset "server${n}") --stop-timeout 120 \
+    --memory "${KGB_SERVER_MEM}" --shm-size 1g --cpus "${KGB_SERVER_CPUS}" $(kgb_cpuset "server${n}") --stop-timeout 120 \
     --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
     -e KINGRES_INTERNAL_LISTEN=0.0.0.0:8092 -e "KINGRES_SERVER_HOST=kgb-k${n}" -e KINGRES_LOGIN_RATE_LIMIT=100000 \
     -v "kgb-k${n}-data:/var/lib/kingres" "${KGB_BASE_IMAGE}" >/dev/null

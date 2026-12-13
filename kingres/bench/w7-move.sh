@@ -103,7 +103,7 @@ SQL
   hosts="$("${cl}" connstr)"
   docker exec kgb-client sh -c "pgbench -n -M prepared -c 16 -j 4 -T 15 -D rows=${want_rows} -f /out/w7_write.sql '${hosts}'" >"${out}/rate-test.txt" 2>&1 || true
   rate="$(sed -n 's/^tps = \([0-9.]*\).*/\1/p' "${out}/rate-test.txt" | head -1)"
-  rate="${rate%.*}"; [ -n "${rate}" ] && [ "${rate}" -gt 0 ] || die "the 15 s test of the write load gave no rate"
+  rate="${rate%.*}"; if [ -z "${rate}" ] || [ "${rate}" -le 0 ]; then die "the 15 s test of the write load gave no rate"; fi
   rate=$((rate / 2)); fig load_rate "${rate}" tx/s
   docker exec kgb-client sh -c "rm -f /out/w7fg.*; pgbench -n -M prepared -c 16 -j 4 -T 1800 -R ${rate} -D rows=${want_rows} -f /out/w7_write.sql -l --log-prefix=/out/w7fg '${hosts}' >/out/w7fg.txt 2>&1" &
   fg_pid=$!
@@ -140,7 +140,7 @@ else
     sleep 2
   done
   t_done="$(now_ms)"
-  fig rebalance_state_is_done "$([ "${st}" = done ] && echo 1 || echo 0)" bool
+  fig rebalance_state_is_done "$([ "${st}" = "done" ] && echo 1 || echo 0)" bool
   fig rebalance_ms "$((t_done - t_start))" ms
   fig rebalance_moves "$(P "SELECT count(*) FROM kingres.bucket_move_status WHERE phase = 'done' AND started_at >= to_timestamp(${t_start} / 1000.0)")" moves
 fi

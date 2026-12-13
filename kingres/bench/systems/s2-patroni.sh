@@ -129,7 +129,7 @@ cmd_up() {
       'mkdir -p /pgdata/pki && cp /pkisrc/* /pgdata/pki/ && chmod 0600 /pgdata/pki/*.key && chown -R 10001:10001 /pgdata && chmod 0700 /pgdata'
     # shellcheck disable=SC2046
     docker run -d --name "kgb-pg${n}" --hostname "pg${n}" --network "${KGB_NET}" --network-alias "pg${n}" \
-      --memory "${KGB_SERVER_MEM}" --cpus "${KGB_SERVER_CPUS}" $(kgb_cpuset "server${n}") --stop-timeout 60 --no-healthcheck \
+      --memory "${KGB_SERVER_MEM}" --shm-size 1g --cpus "${KGB_SERVER_CPUS}" $(kgb_cpuset "server${n}") --stop-timeout 60 --no-healthcheck \
       -v "kgb-pg${n}-data:/pgdata" -v "${s2}/conf${n}:/conf:ro" "${KGB_PATRONI_IMAGE}" >/dev/null
     # the first node must be the leader (and finish the bootstrap) before the next starts
     if [ "${n}" = 1 ]; then kgb_wait 120 role_is 1 "master|primary" || die "pg1 did not become the leader: docker logs kgb-pg1"; fi
