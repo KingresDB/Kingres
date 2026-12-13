@@ -433,7 +433,7 @@ public class Runner {
                     }
                     String code = success ? "engine_ended" : mapFailure(message, error);
                     try {
-                        error(code, redact(withCauses(message, error) + probe(message)));
+                        error(code, redact(withCauses(message, error) + probe(message) + where(error)));
                     } catch (IOException ignored) {
                         // the connection is gone
                     }
@@ -457,6 +457,23 @@ public class Runner {
         } catch (Exception e) {
             return " | probe: " + withCauses(e.getClass().getSimpleName() + ": " + e.getMessage(), e.getCause());
         }
+    }
+
+    /** The first frames of the innermost cause (a failure like "NoSuchElementException: No value present" says nothing of where it came from). */
+    static String where(Throwable t) {
+        if (t == null) {
+            return "";
+        }
+        Throwable r = t;
+        for (int i = 0; i < 20 && r.getCause() != null && r.getCause() != r; i++) {
+            r = r.getCause();
+        }
+        StackTraceElement[] st = r.getStackTrace();
+        StringBuilder b = new StringBuilder(" | at");
+        for (int i = 0; i < Math.min(14, st.length); i++) {
+            b.append(' ').append(st[i].getClassName().replaceAll("^.*\\.", "")).append('.').append(st[i].getMethodName()).append(':').append(st[i].getLineNumber());
+        }
+        return st.length == 0 ? "" : b.toString();
     }
 
     private String mapFailure(String message, Throwable t) {

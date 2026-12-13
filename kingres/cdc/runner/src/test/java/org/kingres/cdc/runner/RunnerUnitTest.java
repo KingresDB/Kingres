@@ -301,4 +301,12 @@ class RunnerUnitTest {
         assertEquals("00:00:00.000001", CutoverCanon.timeText("00:00:00.000001"));
         assertEquals("838:59:59.5", CutoverCanon.timeText("838:59:59.500000"));
     }
+
+    @Test
+    void aFailureNamesWhereTheInnermostCauseCameFrom() {
+        Throwable t = new RuntimeException("outer", new java.util.NoSuchElementException("No value present"));
+        String w = Runner.where(t);
+        assertTrue(w.startsWith(" | at ") && w.contains("RunnerUnitTest.aFailureNamesWhereTheInnermostCauseCameFrom"), w);
+        assertEquals("", Runner.where(null));
+    }
 }
