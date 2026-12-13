@@ -104,7 +104,23 @@ class RunnerUnitTest {
         assertFalse(p.toString().contains(p.getProperty("database.ssl.truststore.password")), "the trust store password is never printed");
         assertThrows(Props.Rejected.class, () -> Props.build("mysql", "m1", spec(BASE + ",\"sslRootCert\":\"-----BEGIN PRIVATE KEY-----\\nAA\\n-----END PRIVATE KEY-----\"}"), dir.toString()));
         assertThrows(Props.Rejected.class, () -> Props.build("mysql", "m1", spec(BASE + ",\"sslRootCert\":\"not a certificate\"}"), dir.toString()));
-        assertThrows(Props.Rejected.class, () -> Props.build("oracle", "o1", spec(ORA + ",\"acknowledge\":[\"connector_writes:oracle\"],\"sslRootCert\":\"" + CA + "\"}"), dir.toString()));
+        // Oracle: tcps with the trust store and the host name check; the connector's own plain URL is replaced
+        Properties o = Props.build("oracle", "o1", spec(ORA + ",\"acknowledge\":[\"connector_writes:oracle\"],\"sslRootCert\":\"" + CA + "\"}"), dir.toString());
+        assertEquals("jdbc:oracle:thin:@tcps://db.example:1521/FREE", o.getProperty("database.url"));
+        assertEquals("true", o.getProperty("driver.oracle.net.ssl_server_dn_match"));
+        assertEquals("PKCS12", o.getProperty("driver.javax.net.ssl.trustStoreType"));
+        assertTrue(java.nio.file.Files.exists(java.nio.file.Path.of(o.getProperty("driver.javax.net.ssl.trustStore"))));
+        assertFalse(o.toString().contains(o.getProperty("driver.javax.net.ssl.trustStorePassword")), "the trust store password is never printed");
+        Properties oc = Props.build("oracle", "o1", spec(ORA.replace("verify-full", "verify-ca") + ",\"acknowledge\":[\"connector_writes:oracle\"]}"), dir.toString());
+        assertEquals("false", oc.getProperty("driver.oracle.net.ssl_server_dn_match"));
+        assertEquals(TrustStore.jvmDefault().path.toString(), oc.getProperty("driver.javax.net.ssl.trustStore"), "no certificate given: the runtime's own trust store");
+        // Db2: sslConnection with the trust store
+        String db2 = "{\"host\":\"db.example\",\"port\":50001,\"user\":\"u\",\"password\":\"pw\",\"database\":\"SRC\",\"ssl\":\"verify-full\",\"tables\":[\"DB2INST1.T1\"],\"sslRootCert\":\"" + CA + "\"}";
+        Properties d = Props.build("db2", "d1", spec(db2), dir.toString());
+        assertEquals("true", d.getProperty("driver.sslConnection"));
+        assertEquals("BASIC", d.getProperty("driver.sslClientHostnameValidation"));
+        assertEquals("OFF", Props.build("db2", "d1", spec(db2.replace("verify-full", "verify-ca")), dir.toString()).getProperty("driver.sslClientHostnameValidation"));
+        assertTrue(java.nio.file.Files.exists(java.nio.file.Path.of(d.getProperty("driver.sslTrustStoreLocation"))));
     }
 
     @Test

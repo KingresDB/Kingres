@@ -50,3 +50,22 @@ func TestObserverSessionCatalogWritersAndVerify(t *testing.T) {
 		t.Fatalf("%+v %+v rows %d last %d", r.Writers, r.Count, rows, last)
 	}
 }
+
+func TestCountCarriesTheIsolationOfTheRead(t *testing.T) {
+	f, ok, err := decodeCutoverFrame("count", []byte(`{"t":"count","id":1,"table":"a.b","rows":3,"isolation":"cursor stability","oneSnapshot":false}`))
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	c := f.(*Count)
+	if c.OneSnapshot || c.Isolation != "cursor stability" || c.Rows != 3 {
+		t.Fatalf("%+v", c)
+	}
+	f, _, _ = decodeCutoverFrame("count", []byte(`{"t":"count","id":1,"table":"a.b","rows":3,"isolation":"snapshot","oneSnapshot":true}`))
+	if !f.(*Count).OneSnapshot {
+		t.Fatal("oneSnapshot true was lost")
+	}
+	f, _, _ = decodeCutoverFrame("count", []byte(`{"t":"count","id":1,"table":"a.b","rows":3}`))
+	if f.(*Count).OneSnapshot {
+		t.Fatal("a runner that does not say is read as not one snapshot")
+	}
+}

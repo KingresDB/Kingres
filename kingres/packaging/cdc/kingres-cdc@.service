@@ -50,11 +50,20 @@ SystemCallErrorNumber=EPERM
 # The JVM's JIT needs a writable and executable mapping.
 MemoryDenyWriteExecute=no
 IPAddressDeny=127.0.0.0/8 ::1/128 169.254.0.0/16 fe80::/10 224.0.0.0/4 ff00::/8 0.0.0.0/8
+# The one loopback address that stays open is the stub resolver of systemd-resolved (Ubuntu and Debian with /etc/resolv.conf pointing at
+# 127.0.0.53): without it a source named by host name could not be resolved. IPAddressAllow wins over IPAddressDeny. Not tested under a
+# real systemd (the unit was only started through systemd-socket-activate); the guide says so.
+IPAddressAllow=127.0.0.53
 StateDirectory=kingres-cdc/state
 StateDirectoryMode=0700
 ReadWritePaths=/var/lib/kingres-cdc/state
-ReadOnlyPaths=/opt/kingres-cdc /etc/kingres/cdc-runner.conf
-InaccessiblePaths=/var/lib/kingres /etc/kingres /run/kingres
+ReadOnlyPaths=/opt/kingres-cdc
+InaccessiblePaths=/var/lib/kingres /run/kingres
+# /etc/kingres is hidden by an empty file system on which only the runner's own settings file is bound back, read-only: the documented way to
+# open one path inside a hidden tree (ReadOnlyPaths= of a file below an InaccessiblePaths= directory has no defined order, and a settings
+# file that could not be seen would silently leave HEAP_MB at its default). Not tested under a real systemd.
+TemporaryFileSystem=/etc/kingres:ro
+BindReadOnlyPaths=-/etc/kingres/cdc-runner.conf
 Slice=kingres-cdc.slice
 MemoryMax=1536M
 TasksMax=512

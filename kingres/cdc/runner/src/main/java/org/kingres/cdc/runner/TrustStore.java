@@ -39,7 +39,53 @@ final class TrustStore {
         return new Made(Path.of(System.getProperty("java.home"), "lib", "security", "cacerts"), "changeit");
     }
 
-    static Made make(String pem, Path dir, String mirrorId) {
+    /** One file per distinct certificate text and process: every connection of the observer and the probe used to make a new one (M9). */
+    private static final java.util.Map<String, Made> MADE = new java.util.HashMap<>();
+    private static boolean swept;
+
+    /** Removes the files of runners that are gone: a halt() skips the shutdown hooks that delete them, and a killed runner leaves them. The name carries the process id. */
+    static synchronized void sweepStale(Path dir) {
+        java.util.regex.Pattern pat = java.util.regex.Pattern.compile(".*-trust-([0-9]+)-.*\\.p12");
+        try (java.util.stream.Stream<Path> s = Files.list(dir)) {
+            for (Path f : (Iterable<Path>) s::iterator) {
+                java.util.regex.Matcher m = pat.matcher(f.getFileName().toString());
+                if (m.matches() && !ProcessHandle.of(Long.parseLong(m.group(1))).isPresent()) {
+                    Files.deleteIfExists(f);
+                }
+            }
+        } catch (Exception e) {
+            // no directory yet, or not ours to list: nothing to sweep
+        }
+    }
+
+    /** Deletes the files made by this process (the failure paths end with Runtime.halt, which runs no hook). */
+    static synchronized void cleanup() {
+        for (Made m : MADE.values()) {
+            try {
+                Files.deleteIfExists(m.path);
+            } catch (Exception e) {
+                // best effort
+            }
+        }
+        MADE.clear();
+    }
+
+    static synchronized Made make(String pem, Path dir, String mirrorId) {
+        String key = dir + "\n" + mirrorId + "\n" + pem;
+        Made known = MADE.get(key);
+        if (known != null && Files.exists(known.path)) {
+            return known;
+        }
+        if (!swept) {
+            swept = true;
+            sweepStale(dir);
+        }
+        Made made = create(pem, dir, mirrorId);
+        MADE.put(key, made);
+        return made;
+    }
+
+    private static Made create(String pem, Path dir, String mirrorId) {
         if (pem == null || pem.isBlank() || pem.length() > 256 * 1024) {
             throw new Props.Rejected("sslRootCert is empty or too large");
         }
@@ -62,7 +108,7 @@ final class TrustStore {
             new SecureRandom().nextBytes(rnd);
             String pw = Base64.getUrlEncoder().withoutPadding().encodeToString(rnd);
             Files.createDirectories(dir);
-            Path f = Files.createTempFile(dir, mirrorId + "-trust-", ".p12", PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
+            Path f = Files.createTempFile(dir, mirrorId + "-trust-" + ProcessHandle.current().pid() + "-", ".p12", PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
             try (OutputStream os = Files.newOutputStream(f)) {
                 ks.store(os, pw.toCharArray());
             }

@@ -239,6 +239,7 @@ final class CutoverCatalog {
     // ------------------------------------------------------------------------------------------ Oracle
 
     private static final Pattern ORA_NEXT = Pattern.compile("\"?([A-Za-z0-9_$#]+)\"?\\s*\\.\\s*\"?([A-Za-z0-9_$#]+)\"?\\s*\\.\\s*NEXTVAL", Pattern.CASE_INSENSITIVE);
+    private static final Pattern DB2_NEXT = Pattern.compile("SET\\s+\\w+\\.(\"?\\w+\"?)\\s*=\\s*NEXT(?:\\s+VALUE|VAL)\\s+FOR\\s+(?:(\"?\\w+\"?)\\s*\\.\\s*)?(\"?\\w+\"?)", Pattern.CASE_INSENSITIVE);
 
     private static void oracle(Connection c, String t, String s, String n, ArrayNode fks, ArrayNode seqs, ObjectNode sizes, ArrayNode nc, ObjectNode detail) throws SQLException {
         String curName = null;
@@ -264,9 +265,14 @@ final class CutoverCatalog {
         }
         List<String> identity = new ArrayList<>();
         for (String[] r : rows(c, "SELECT i.column_name, sq.sequence_name, TO_CHAR(sq.last_number), sq.increment_by, sq.cycle_flag, tc.data_type FROM all_tab_identity_cols i "
-            + "JOIN all_sequences sq ON sq.sequence_owner = i.owner AND sq.sequence_name = i.sequence_name "
+            + "LEFT JOIN all_sequences sq ON sq.sequence_owner = i.owner AND sq.sequence_name = i.sequence_name "
             + "JOIN all_tab_columns tc ON tc.owner = i.owner AND tc.table_name = i.table_name AND tc.column_name = i.column_name WHERE i.owner = ? AND i.table_name = ?", s, n)) {
             identity.add(r[0]);
+            if (r[2] == null) { // the sequence behind the identity column is not visible: ALL_SEQUENCES lists only the sequences the user may use
+                nc.add(t + ": identity " + r[0] + " not read (the connector user needs SELECT ANY SEQUENCE)");
+                detail.put("sequences:" + t, "the identity sequence is not visible to the connector user: grant SELECT ANY SEQUENCE");
+                continue;
+            }
             // LAST_NUMBER is the first number after the cached range: at or above anything handed out
             seq(seqs, s + "." + r[1], t, r[0], "identity", null, r[2], num(r[3], 1), "Y".equals(r[4]), r[5]);
         }
@@ -280,10 +286,10 @@ final class CutoverCatalog {
             }
             List<String[]> q = rows(c, "SELECT TO_CHAR(last_number), increment_by, cycle_flag FROM all_sequences WHERE sequence_owner = ? AND sequence_name = ?", m.group(1).toUpperCase(java.util.Locale.ROOT), m.group(2).toUpperCase(java.util.Locale.ROOT));
             if (q.isEmpty()) {
-                nc.add(t + ": default " + r[0] + " uses a sequence that was not read");
+                nc.add(t + ": default " + r[0] + " uses a sequence that was not read (the connector user needs SELECT ANY SEQUENCE)");
                 continue;
             }
-            seq(seqs, m.group(1) + "." + m.group(2), t, r[0], "sequence", null, q.get(0)[0], num(q.get(0)[1], 1), "Y".equals(q.get(0)[2]), r[2]);
+            seq(seqs, m.group(1).toUpperCase(java.util.Locale.ROOT) + "." + m.group(2).toUpperCase(java.util.Locale.ROOT), t, r[0], "sequence", null, q.get(0)[0], num(q.get(0)[1], 1), "Y".equals(q.get(0)[2]), r[2]);
         }
         long size = 0;
         try {
@@ -312,7 +318,14 @@ final class CutoverCatalog {
                 nc.add(t + ": constraint " + r[0]);
             }
         }
-        for (String[] r : rows(c, "SELECT trigger_name FROM all_triggers WHERE table_owner = ? AND table_name = ? ORDER BY trigger_name", s, n)) {
+        List<String[]> trg;
+        try { // ALL_TRIGGERS shows a user only the triggers of tables it has object privileges on (SELECT ANY TABLE is not enough): DBA_TRIGGERS needs SELECT_CATALOG_ROLE
+            trg = rows(c, "SELECT trigger_name FROM dba_triggers WHERE table_owner = ? AND table_name = ? ORDER BY trigger_name", s, n);
+        } catch (SQLException e) {
+            trg = rows(c, "SELECT trigger_name FROM all_triggers WHERE table_owner = ? AND table_name = ? ORDER BY trigger_name", s, n);
+            detail.put("triggers", "listed from ALL_TRIGGERS: a trigger is missing from the list unless the connector user has SELECT_CATALOG_ROLE");
+        }
+        for (String[] r : trg) {
             nc.add(t + ": trigger " + r[0]);
         }
     }
@@ -348,19 +361,33 @@ final class CutoverCatalog {
     }
 
     private static void db2(Connection c, String t, String s, String n, ArrayNode fks, ArrayNode seqs, ObjectNode sizes, ArrayNode nc, ObjectNode detail) throws SQLException {
-        for (String[] r : rows(c, "SELECT CONSTNAME, TRIM(REFTABSCHEMA) || '.' || REFTABNAME, DELETERULE, UPDATERULE, ENFORCED, FK_COLNAMES, PK_COLNAMES FROM SYSCAT.REFERENCES WHERE TABSCHEMA = ? AND TABNAME = ? ORDER BY CONSTNAME", s, n)) {
+        for (String[] r : rows(c, "SELECT r.CONSTNAME, TRIM(r.REFTABSCHEMA) || '.' || r.REFTABNAME, r.DELETERULE, r.UPDATERULE, COALESCE(k.ENFORCED, 'Y'), r.FK_COLNAMES, r.PK_COLNAMES FROM SYSCAT.REFERENCES r "
+            + "LEFT JOIN SYSCAT.TABCONST k ON k.CONSTNAME = r.CONSTNAME AND k.TABSCHEMA = r.TABSCHEMA AND k.TABNAME = r.TABNAME WHERE r.TABSCHEMA = ? AND r.TABNAME = ? ORDER BY r.CONSTNAME", s, n)) {
             fk(fks, r[0], t, names(r[5]), r[1].replaceAll("\\s+", ""), names(r[6]), r[2], r[3], "Y".equals(r[4]));
         }
         for (String[] r : rows(c, "SELECT a.COLNAME, CAST(a.NEXTCACHEFIRSTVALUE AS VARCHAR(40)), a.INCREMENT, a.CYCLE, c.TYPENAME FROM SYSCAT.COLIDENTATTRIBUTES a "
             + "JOIN SYSCAT.COLUMNS c ON c.TABSCHEMA = a.TABSCHEMA AND c.TABNAME = a.TABNAME AND c.COLNAME = a.COLNAME WHERE a.TABSCHEMA = ? AND a.TABNAME = ?", s, n)) {
             seq(seqs, t + "." + r[0], t, r[0], "identity", null, r[1], num(r[2], 1), "Y".equals(r[3]), r[4]);
         }
+        // Db2 LUW has no sequence as a column default (the syntax is refused, 11.5.9): a sequence feeds a column through a BEFORE INSERT trigger
+        // (SET N.COL = NEXT VALUE FOR schema.seq), so the triggers of the table are read for that form
         try {
-            for (String[] r : rows(c, "SELECT COLNAME, DEFAULT FROM SYSCAT.COLUMNS WHERE TABSCHEMA = ? AND TABNAME = ? AND DEFAULT LIKE '%NEXT VALUE FOR%'", s, n)) {
-                nc.add(t + ": default " + r[0] + " uses a sequence that was not read");
+            for (String[] r : rows(c, "SELECT TRIGNAME, SUBSTR(TEXT, 1, 32000) FROM SYSCAT.TRIGGERS WHERE TABSCHEMA = ? AND TABNAME = ? AND TRIGTIME = 'B' ORDER BY TRIGNAME", s, n)) {
+                Matcher m = DB2_NEXT.matcher(r[1] == null ? "" : r[1]);
+                while (m.find()) {
+                    String col = m.group(1).replace("\"", "");
+                    String sch = m.group(2) == null ? s : m.group(2).replace("\"", "");
+                    String sq = m.group(3).replace("\"", "");
+                    List<String[]> q = rows(c, "SELECT CAST(NEXTCACHEFIRSTVALUE AS VARCHAR(40)), INCREMENT, CYCLE FROM SYSCAT.SEQUENCES WHERE SEQSCHEMA = ? AND SEQNAME = ? AND SEQTYPE = 'S'", sch, sq);
+                    List<String[]> ty = rows(c, "SELECT TYPENAME FROM SYSCAT.COLUMNS WHERE TABSCHEMA = ? AND TABNAME = ? AND COLNAME = ?", s, n, col);
+                    if (q.isEmpty()) {
+                        nc.add(t + ": trigger " + r[0] + " uses sequence " + sch + "." + sq + " that was not read");
+                        continue;
+                    }
+                    seq(seqs, sch + "." + sq, t, col, "sequence", null, q.get(0)[0], num(q.get(0)[1], 1), "Y".equals(q.get(0)[2]), ty.isEmpty() ? null : ty.get(0)[0]);
+                }
             }
         } catch (SQLException e) {
-            // the column DEFAULT is a reserved word in some releases: the sequence defaults are then not listed
             detail.put("sequences:" + t, e.getMessage());
         }
         try {

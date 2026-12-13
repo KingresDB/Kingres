@@ -31,6 +31,7 @@ func main() {
 	setpriv := flag.String("setpriv", "setpriv", "setpriv of util-linux")
 	prlimit := flag.String("prlimit", "prlimit", "prlimit of util-linux")
 	noPriv := flag.Bool("test-no-drop", false, "test only: do not drop privileges (a launcher not run as root)")
+	maxChildren := flag.Int("max-runners", 32, "the most runners at once; a connection above it is closed at once (the unit has TasksMax and MemoryMax for this, the container has not)")
 	flag.Parse()
 
 	if err := os.MkdirAll("/run/kingres-cdc", 0o755); err != nil && !os.IsExist(err) {
@@ -52,6 +53,9 @@ func main() {
 	if err := os.Chmod(*sock, 0o660); err != nil {
 		log.Fatalf("chmod socket: %v", err)
 	}
+	// The runner's files are private to it: the umask is applied here, after the socket has its own mode, and the children inherit it (L5: UMASK=0077 was only
+	// an environment variable that nothing read).
+	syscall.Umask(0o077)
 	u, err := user.Lookup(*runnerUser)
 	if err != nil {
 		log.Fatalf("user %s: %v", *runnerUser, err)
@@ -79,6 +83,14 @@ func main() {
 			log.Printf("accept: %v", err)
 			return
 		}
+		mu.Lock()
+		full := len(children) >= *maxChildren
+		mu.Unlock()
+		if full {
+			log.Printf("too many runners (%d): connection refused", *maxChildren)
+			_ = c.Close()
+			continue
+		}
 		uc := c.(*net.UnixConn)
 		f, err := uc.File()
 		_ = uc.Close()
@@ -97,7 +109,7 @@ func main() {
 		cmd.Stdin = f
 		cmd.Stdout = f
 		cmd.Stderr = os.Stderr
-		cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "STATE_DIRECTORY=/var/lib/kingres-cdc/state", "KINGRES_CDC_PEER_USER=kingres", "UMASK=0077"}
+		cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "STATE_DIRECTORY=/var/lib/kingres-cdc/state", "KINGRES_CDC_PEER_USER=kingres"}
 		if os.Getenv("KINGRES_CDC_TEST_PLAINTEXT") == "1" { // test containers only: a source without TLS
 			cmd.Env = append(cmd.Env, "KINGRES_CDC_TEST_PLAINTEXT=1")
 		}

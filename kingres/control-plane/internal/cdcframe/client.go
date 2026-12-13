@@ -38,7 +38,7 @@ type Options struct {
 	// SpoolDir turns the disk spool on: a transaction that arrives in fragments and grows above SpoolMemBytes (default DefaultSpoolMemBytes) is written to a
 	// file in this directory and delivered as a *cce.Txn with Spooled set and no Events; the file is removed when the transaction is acknowledged or the client
 	// is closed. The bytes on disk count against SpoolQuota (cluster setting liveTransfer.spoolQuotaBytes, default 10 GiB), so a transaction as large as the
-	// quota is the only one that can still stop a mirror. The directory belongs to one mirror, inside the kingres-cdc state directory; call CleanSpool on it
+	// quota is the only one that can still stop a mirror. The directory belongs to one mirror and lies in kingresd's own state directory (the kingres-cdc state directory is 0700 for another user; design section 28, decision 4 of the main session); call CleanSpool on it
 	// before Open. Without SpoolDir everything is assembled in memory under SpoolQuota as before.
 	SpoolDir      string
 	SpoolMemBytes int64
@@ -117,8 +117,10 @@ type Client struct {
 	spoolDir string
 	memBytes int64
 
-	out  chan result
-	done chan struct{}
+	out     chan result
+	done    chan struct{}
+	ended   chan struct{} // closed when the reader loop has ended (a crash, the end of the connection)
+	endOnce sync.Once
 
 	mu      sync.Mutex
 	cond    *sync.Cond
@@ -150,7 +152,7 @@ func Open(ctx context.Context, rwc io.ReadWriteCloser, o Options) (*Client, erro
 		o.SpoolMemBytes = DefaultSpoolMemBytes
 	}
 	c := &Client{rwc: rwc, rd: NewReader(rwc, o.MaxFrame), wr: NewWriter(rwc, o.MaxFrame), handler: o.Handler, quota: o.SpoolQuota, spoolDir: o.SpoolDir, memBytes: o.SpoolMemBytes,
-		out: make(chan result), done: make(chan struct{}), waiters: map[uint64]chan Frame{}}
+		out: make(chan result), done: make(chan struct{}), ended: make(chan struct{}), waiters: map[uint64]chan Frame{}}
 	c.cond = sync.NewCond(&c.mu)
 	if o.Observe != nil {
 		c.waiters[o.Observe.ID] = make(chan Frame, 256)
@@ -235,6 +237,8 @@ func frameBytes(n int) int64 { return int64(n) + 4 }
 
 func (c *Client) loop() {
 	defer close(c.out)
+	markEnded := func() { c.endOnce.Do(func() { close(c.ended) }) }
+	defer markEnded()
 	var cur *cce.Txn
 	var asm *assembly
 	defer func() { asm.discard() }()
@@ -251,6 +255,7 @@ func (c *Client) loop() {
 		c.mu.Lock()
 		c.err = err
 		c.mu.Unlock()
+		markEnded() // before the blocking hand-over: nobody may be reading the stream, and a request waits on this
 		deliver(nil, err)
 	}
 	for {
@@ -282,10 +287,9 @@ func (c *Client) loop() {
 		}
 		switch v := fr.(type) {
 		case *cce.Structure:
-			if cur != nil || asm != nil {
-				fail(errors.New("cdcframe: a structure inside a fragmented transaction"))
-				return
-			}
+			// A structure may come between the fragments of a transaction: the runner learns of a table at its first event, which can be in a later
+			// fragment. It is delivered at once, before the transaction (which is delivered whole at its final fragment), so that the applier knows it
+			// when the transaction arrives; the events of earlier fragments name the structures they used by id.
 			if !deliver(v, nil) {
 				return
 			}
@@ -353,6 +357,11 @@ func (c *Client) loop() {
 			total := c.asm + n
 			c.asm = 0
 			c.held += n
+			if c.closed { // Close has already released the pending ones: this file would stay until CleanSpool (L11)
+				c.mu.Unlock()
+				sp.release()
+				return
+			}
 			c.pending = append(c.pending, unacked{whole.Seq, total, sp})
 			c.mu.Unlock()
 			if !deliver(whole, nil) {
@@ -423,9 +432,11 @@ func (c *Client) route(id uint64, f Frame) bool {
 	if ch == nil {
 		return false
 	}
+	// A frame is never dropped (L11: a request over 256 tables lost its Observed): the reader waits for a slot. A waiter that has gone away
+	// empties its channel when it leaves (drain), so it cannot stop the stream.
 	select {
 	case ch <- f:
-	default: // a waiter that does not read is not allowed to stop the stream
+	case <-c.done:
 	}
 	return true
 }
@@ -528,11 +539,12 @@ func (c *Client) Observe(ctx context.Context, what, tables []string) (*ObserveRe
 		c.obsMu.Lock()
 		delete(c.waiters, id)
 		c.obsMu.Unlock()
+		drain(ch) // the reader may be blocked sending to this waiter: free it
 	}()
 	if err := c.wr.Write(NewObserve(id, what, tables)); err != nil {
 		return nil, err
 	}
-	return collect(ctx, ch, c.done, nil)
+	return collect(ctx, ch, c.done, c.ended, nil)
 }
 
 // ObserveVerifyRows asks a streaming session for the rows of one table (the verification of a cutover); onRows is called for every Rows frame, in order.
@@ -547,18 +559,51 @@ func (c *Client) ObserveVerifyRows(ctx context.Context, v VerifySpec, onRows fun
 		c.obsMu.Lock()
 		delete(c.waiters, id)
 		c.obsMu.Unlock()
+		drain(ch) // the reader may be blocked sending to this waiter: free it
 	}()
 	if err := c.wr.Write(NewObserveVerify(id, v)); err != nil {
 		return nil, err
 	}
-	return collect(ctx, ch, c.done, onRows)
+	return collect(ctx, ch, c.done, c.ended, onRows)
 }
 
-func collect(ctx context.Context, ch chan Frame, done chan struct{}, onRows func(*Rows) error) (*ObserveResult, error) {
-	r := &ObserveResult{}
+// drain empties a waiter's channel without waiting.
+func drain(ch chan Frame) {
 	for {
 		select {
-		case f := <-ch:
+		case <-ch:
+		default:
+			return
+		}
+	}
+}
+
+// collect gathers the answers of one request. ended is closed when the reader loop is gone: what it had already delivered is still read, and then the
+// request fails with the reason the reader ended (L11: it used to wait for ever for a ctx without a deadline).
+func collect(ctx context.Context, ch chan Frame, done, ended chan struct{}, onRows func(*Rows) error) (*ObserveResult, error) {
+	r := &ObserveResult{}
+	finishing := false
+	for {
+		var f Frame
+		if finishing {
+			select {
+			case f = <-ch:
+			default:
+				return nil, io.ErrUnexpectedEOF
+			}
+		} else {
+			select {
+			case f = <-ch:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-done:
+				return nil, io.ErrClosedPipe
+			case <-ended:
+				finishing = true
+				continue
+			}
+		}
+		{
 			switch v := f.(type) {
 			case *Retention:
 				r.Retention = v
@@ -583,10 +628,6 @@ func collect(ctx context.Context, ch chan Frame, done chan struct{}, onRows func
 			case *Error:
 				return r, v
 			}
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-done:
-			return nil, io.ErrClosedPipe
 		}
 	}
 }
@@ -612,7 +653,7 @@ func RunObserver(ctx context.Context, rwc io.ReadWriteCloser, o Options) (*Obser
 	}
 	oc := make(chan outcome, 1)
 	go func() {
-		r, err := collect(ctx, ch, c.done, o.OnRows)
+		r, err := collect(ctx, ch, c.done, c.ended, o.OnRows)
 		oc <- outcome{r, err}
 	}()
 	for {

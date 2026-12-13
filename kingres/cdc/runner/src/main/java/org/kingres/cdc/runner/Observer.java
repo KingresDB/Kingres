@@ -88,9 +88,18 @@ final class Observer {
             o.put("t", "observed");
             o.put("id", id);
             fr.write(o);
+        } catch (CutoverReads.RowTooLarge e) {
+            error(id, "row_too_large", redacted(e.getMessage()));
         } catch (SQLException | RuntimeException e) {
-            error(id, "observe_failed", Runner.withCauses(e.getMessage(), e));
+            error(id, "observe_failed", redacted(Runner.withCauses(e.getMessage(), e)));
+        } catch (IOException e) { // a frame that cannot be written (above the bound): the applier is told, a closed connection ends the session
+            error(id, "observe_failed", redacted("a frame could not be written: " + e.getMessage()));
         }
+    }
+
+    /** An error text leaves the process only without the password (L2: the driver's message can repeat the connection string). */
+    private String redacted(String m) {
+        return Runner.redact(m, spec.path("password").asText(""));
     }
 
     private void error(long id, String code, String message) throws IOException {
@@ -110,6 +119,11 @@ final class Observer {
             throw new IllegalArgumentException("property " + name);
         }
         return v.asText();
+    }
+
+    /** The timeouts in the URL of a MySQL or MariaDB connection. A verification read (rows) has no socket timeout (M7): its COUNT(*) of a large table is silent for longer than 60 s, and the read has the statement timeout of CutoverReads instead. */
+    static String timeouts(boolean rows) {
+        return "connectTimeout=10000" + (rows ? "" : "&socketTimeout=60000");
     }
 
     Connection connect() throws SQLException {
@@ -139,19 +153,16 @@ final class Observer {
         }
         TrustStore.Made trust = null;
         if (spec.has("sslRootCert") && !plain) {
-            if (!Set.of("mysql", "mariadb", "sqlserver").contains(kind)) {
-                throw new IllegalArgumentException("sslRootCert is not supported for " + kind + " in this version");
-            }
             String stateDir = System.getProperty("kingres.cdc.state", System.getenv().getOrDefault("STATE_DIRECTORY", "."));
             trust = TrustStore.make(spec.get("sslRootCert").asText(), java.nio.file.Path.of(stateDir), "observer");
         }
-        if (trust == null && !plain && "mariadb".equals(kind)) {
+        if (trust == null && !plain && Set.of("mariadb", "oracle", "db2").contains(kind)) {
             trust = TrustStore.jvmDefault();
         }
         String url;
         switch (kind) {
             case "mysql":
-                url = "jdbc:mysql://" + host + ":" + port + "/?connectTimeout=10000&socketTimeout=60000";
+                url = "jdbc:mysql://" + host + ":" + port + "/?" + timeouts(rows);
                 p.setProperty("sslMode", plain ? "DISABLED" : "verify-full".equals(ssl) ? "VERIFY_IDENTITY" : "VERIFY_CA");
                 if (rows) {
                     p.setProperty("tinyInt1isBit", "false");
@@ -165,7 +176,7 @@ final class Observer {
                 }
                 break;
             case "mariadb":
-                url = "jdbc:mariadb://" + host + ":" + port + "/?connectTimeout=10000&socketTimeout=60000";
+                url = "jdbc:mariadb://" + host + ":" + port + "/?" + timeouts(rows);
                 p.setProperty("sslMode", plain ? "disable" : ssl);
                 if (rows) {
                     p.setProperty("tinyInt1isBit", "false");
@@ -186,18 +197,25 @@ final class Observer {
                 }
                 break;
             case "oracle":
-                if (!plain) {
-                    throw new IllegalArgumentException("the observer's TLS for Oracle is not implemented in this version");
-                }
                 // the tables live in the PDB: a CDB with a PDB is reached through the PDB's service, so that the catalog the observer reads and the container name of the identity are the PDB's
                 String service = spec.has("pdb") && !spec.get("pdb").asText().isEmpty() ? text("pdb", "[A-Za-z0-9_$#]{1,128}") : text("database", "[A-Za-z0-9_$#]{1,128}");
-                url = "jdbc:oracle:thin:@//" + host + ":" + port + "/" + service;
+                url = "jdbc:oracle:thin:@" + (plain ? "//" : "tcps://") + host + ":" + port + "/" + service;
+                if (!plain) {
+                    p.setProperty("oracle.net.ssl_server_dn_match", "verify-full".equals(ssl) ? "true" : "false");
+                    p.setProperty("javax.net.ssl.trustStore", trust.path.toString());
+                    p.setProperty("javax.net.ssl.trustStoreType", "PKCS12");
+                    p.setProperty("javax.net.ssl.trustStorePassword", trust.password);
+                }
                 break;
             case "db2":
-                if (!plain) {
-                    throw new IllegalArgumentException("the observer's TLS for Db2 is not implemented in this version");
-                }
                 url = "jdbc:db2://" + host + ":" + port + "/" + text("database", "[A-Za-z0-9_$#]{1,128}");
+                if (!plain) {
+                    p.setProperty("sslConnection", "true");
+                    p.setProperty("sslTrustStoreLocation", trust.path.toString());
+                    p.setProperty("sslTrustStoreType", "PKCS12");
+                    p.setProperty("sslTrustStorePassword", trust.password);
+                    p.setProperty("sslClientHostnameValidation", "verify-full".equals(ssl) ? "BASIC" : "OFF");
+                }
                 break;
             default:
                 throw new IllegalArgumentException("kind");
@@ -473,7 +491,7 @@ final class Observer {
                 put(o, "sourceId", c, q[1], q.length > 3 ? q[3] : null);
             }
         } catch (SQLException | RuntimeException e) {
-            System.err.println("identity not read: " + e.getMessage());
+            System.err.println("identity not read: " + redacted(e.getMessage()));
         }
         return o;
     }

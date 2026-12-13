@@ -238,4 +238,10 @@
     </dependency>
     <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.11.4</version><scope>test</scope></dependency>
   </dependencies>
+  <!-- The SQL Server driver of the connector is pinned above the line Debezium 3.7.1 brings (12.4.2.jre8: CVE-2025-59250, improper input validation, fixed in 12.10.2); reviewed with the lock file. -->
+  <dependencyManagement>
+    <dependencies>
+      <dependency><groupId>com.microsoft.sqlserver</groupId><artifactId>mssql-jdbc</artifactId><version>12.10.2.jre11</version></dependency>
+    </dependencies>
+  </dependencyManagement>
 </project>

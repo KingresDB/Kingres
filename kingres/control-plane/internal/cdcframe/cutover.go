@@ -73,6 +73,12 @@ type Count struct {
 	ID    uint64 `json:"id"`
 	Table string `json:"table"`
 	Rows  int64  `json:"rows"`
+	// Isolation is the runner's own text of what the read got. OneSnapshot is the machine-readable form (M10): true when the count and the rows were read
+	// in one read transaction that sees one snapshot (MySQL, MariaDB, Oracle, SQL Server with snapshot isolation); false when they are two statements of a
+	// read that other commits can slip between (SQL Server without snapshot isolation, Db2). A runner that does not send the field is read as false.
+	// A verification with OneSnapshot false proves nothing unless the cluster side has proved a quiet window around it (no writer, level reached).
+	Isolation   string `json:"isolation"`
+	OneSnapshot bool   `json:"oneSnapshot"`
 }
 
 // Rows are rows of a table in the canonical text of their family, in the order of the Verify's columns; Last ends the table.

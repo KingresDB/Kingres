@@ -286,13 +286,34 @@ final class CutoverCanon {
             return stamp(rs, i);
         }
         if (b.equals("CHAR") || b.equals("VARCHAR2") || b.equals("NCHAR") || b.equals("NVARCHAR2") || b.equals("CLOB") || b.equals("NCLOB") || b.equals("ROWID")
-            || b.equals("JSON") || b.startsWith("INTERVAL")) {
+            || b.equals("JSON")) {
             return txt(rs, i);
+        }
+        if (b.startsWith("INTERVAL")) { // the snapshot gives an ISO 8601 duration
+            String x = rs.getString(i);
+            return x == null ? null : interval(x.trim());
         }
         if (b.equals("RAW") || b.equals("BLOB") || b.equals("LONG RAW")) {
             return bin(rs, i);
         }
         throw unknown(c);
+    }
+
+    private static final java.util.regex.Pattern YM = java.util.regex.Pattern.compile("([+-]?)(\\d+)-(\\d+)");
+    private static final java.util.regex.Pattern DS = java.util.regex.Pattern.compile("([+-]?)(\\d+) (\\d+):(\\d+):(\\d+)(?:\\.(\\d+))?");
+
+    /** An Oracle INTERVAL as the connector writes it: P{years}Y{months}M{days}DT{hours}H{minutes}M{seconds}S (a minus sign in front for a negative one). */
+    static String interval(String x) {
+        java.util.regex.Matcher m = YM.matcher(x);
+        if (m.matches()) {
+            return ("-".equals(m.group(1)) ? "-" : "") + "P" + Long.parseLong(m.group(2)) + "Y" + Long.parseLong(m.group(3)) + "M0DT0H0M0S";
+        }
+        m = DS.matcher(x);
+        if (m.matches()) {
+            String f = m.group(6) == null ? "" : "." + m.group(6);
+            return ("-".equals(m.group(1)) ? "-" : "") + "P0Y0M" + Long.parseLong(m.group(2)) + "DT" + Long.parseLong(m.group(3)) + "H" + Long.parseLong(m.group(4)) + "M" + Long.parseLong(m.group(5)) + f + "S";
+        }
+        throw new Convert.Unrepresentable("an interval text that is not understood");
     }
 
     // ------------------------------------------------------------------------------------------ Db2
@@ -332,11 +353,9 @@ final class CutoverCanon {
             case "BLOB":
                 return bin(rs, i);
             case "DATE":
-                return date(rs, i);
             case "TIME":
-                return timeOfDay(rs, i);
-            case "TIMESTAMP":
-                return stamp(rs, i);
+            case "TIMESTAMP": // the driver's own text: every digit of a TIMESTAMP(12), no zone of the JVM involved (the getters of the driver fail on a NULL)
+                return rs.getString(i);
             default:
                 throw unknown(c);
         }

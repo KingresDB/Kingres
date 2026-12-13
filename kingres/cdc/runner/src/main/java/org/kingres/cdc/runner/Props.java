@@ -37,6 +37,21 @@ final class Props {
         "oracle", "io.debezium.connector.oracle.OracleConnector",
         "db2", "io.debezium.connector.db2.Db2Connector");
 
+    /** Bytes of the queue between the connector and the runner (Debezium's own estimate of the records it holds). */
+    static final long QUEUE_BYTES = 64L << 20;
+
+    /** A table or column name as a literal in the connector's regular-expression lists: every character the name shape allows that a regex reads as a meta character is escaped (M6: `$` was not). */
+    static String quote(String name) {
+        StringBuilder b = new StringBuilder();
+        for (char c : name.toCharArray()) {
+            if (c == '.' || c == '$') {
+                b.append('\\');
+            }
+            b.append(c);
+        }
+        return b.toString();
+    }
+
     static final class Rejected extends IllegalArgumentException {
         Rejected(String m) {
             super(m);
@@ -80,6 +95,7 @@ final class Props {
         p.put("schema.history.internal.file.filename", stateDir + "/" + mirrorId + "-history.dat");
         p.put("max.batch.size", "2048");
         p.put("max.queue.size", "8192");
+        p.put("max.queue.size.in.bytes", Long.toString(QUEUE_BYTES)); // M5: the count alone lets 8192 large rows fill the heap
         p.put("poll.interval.ms", "100");
         // connection
         p.put("database.hostname", str(spec, "host", true, "[A-Za-z0-9._:-]{1,255}"));
@@ -117,14 +133,25 @@ final class Props {
         // the root certificate of the source: a trust store made from the PEM text of the start frame (never a path)
         TrustStore.Made trust = null;
         if (spec.has("sslRootCert") && !testPlain) {
-            if (!Set.of("mysql", "mariadb", "sqlserver").contains(kind)) {
-                // not proven for Oracle (tcps and a wallet or trust store) or Db2 (sslConnection and a certificate location)
-                throw new Rejected("sslRootCert is not supported for " + kind + " in this version");
-            }
             trust = TrustStore.make(spec.get("sslRootCert").asText(), java.nio.file.Path.of(stateDir), mirrorId);
         }
-        if (trust == null && !testPlain && "mariadb".equals(kind)) {
+        if (trust == null && !testPlain && Set.of("mariadb", "oracle", "db2").contains(kind)) {
             trust = TrustStore.jvmDefault();
+        }
+        if ("oracle".equals(kind) && !testPlain) {
+            // tcps with the trust store of the start frame (a PKCS12 file, no wallet): the connector's own JDBC URL is replaced by the tcps form
+            p.put("database.url", "jdbc:oracle:thin:@tcps://" + p.getProperty("database.hostname") + ":" + p.getProperty("database.port") + "/" + p.getProperty("database.dbname"));
+            p.put("driver.oracle.net.ssl_server_dn_match", "verify-full".equals(ssl) ? "true" : "false");
+            p.put("driver.javax.net.ssl.trustStore", trust.path.toString());
+            p.put("driver.javax.net.ssl.trustStoreType", "PKCS12");
+            p.put("driver.javax.net.ssl.trustStorePassword", trust.password);
+        }
+        if ("db2".equals(kind) && !testPlain) {
+            p.put("driver.sslConnection", "true");
+            p.put("driver.sslTrustStoreLocation", trust.path.toString());
+            p.put("driver.sslTrustStoreType", "PKCS12");
+            p.put("driver.sslTrustStorePassword", trust.password);
+            p.put("driver.sslClientHostnameValidation", "verify-full".equals(ssl) ? "BASIC" : "OFF");
         }
         if ("sqlserver".equals(kind)) {
             p.put("driver.encrypt", testPlain ? "false" : "true");
@@ -156,7 +183,7 @@ final class Props {
             if (!t.matches("[A-Za-z0-9_$.#-]{1,200}")) {
                 throw new Rejected("table name shape: " + t);
             }
-            inc.append(inc.length() == 0 ? "" : ",").append(t.replace(".", "\\."));
+            inc.append(inc.length() == 0 ? "" : ",").append(quote(t));
         }
         p.put("table.include.list", inc.toString());
         if (spec.has("columnsExcluded")) {
@@ -165,7 +192,7 @@ final class Props {
                 if (!c.asText().matches("[A-Za-z0-9_$.#-]{1,300}")) {
                     throw new Rejected("column name shape");
                 }
-                ex.append(ex.length() == 0 ? "" : ",").append(c.asText().replace(".", "\\."));
+                ex.append(ex.length() == 0 ? "" : ",").append(quote(c.asText()));
             }
             p.put("column.exclude.list", ex.toString());
         }
