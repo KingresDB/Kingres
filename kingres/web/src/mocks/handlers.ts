@@ -30,6 +30,7 @@ import type { components } from '@/api/schema'
 import { operations, type OperationId } from '@/api/operations.generated'
 import type { Alert, Database, Problem, Role, Table, Task } from '@/api/types'
 import { addressRefused, liveSwitches, liveTest, liveTransferErrors } from './livetransfer'
+import { parseTargetAddresses } from '@/lib/targetAddresses'
 import { applyTrustedOwners, trustedOwnersInfo } from './trustedOwners'
 import {
   accepted,
@@ -2195,6 +2196,15 @@ paths: {}
             code: 'mode_not_available',
           },
         ])
+      const targets = parseTargetAddresses((b.targetAddresses ?? []).join(' '))
+      if (targets.errors.length > 0)
+        throw validationFailed(
+          targets.errors.map((message) => ({
+            field: '/targetAddresses',
+            message,
+            code: 'pattern',
+          })),
+        )
       const conn = c.s.liveConnections.find((x) => x.connectionId === b.connectionId)
       if (!conn || conn.purpose !== 'target')
         throw validationFailed([
@@ -2207,6 +2217,8 @@ paths: {}
       if (
         liveSwitches.blocked ||
         !b.acknowledge.includes('trusted_target') ||
+        (targets.addresses.length === 0 && !b.acknowledge.includes('transfer_role_any_address')) ||
+        (targets.wide.length > 0 && !b.acknowledge.includes('wide_target_network')) ||
         (!liveSwitches.superuser && !b.acknowledge.includes('target_may_log_password'))
       )
         throw problem(
