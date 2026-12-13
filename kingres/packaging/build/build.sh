@@ -414,7 +414,8 @@ for f in lib/postgresql/pgxs/src/makefiles/pgxs.mk lib/postgresql/pgxs/src/Makef
 done
 build_paths=(-e "${work}/build" -e "${work}/stage" -e "${work}/src" -e "${work}/info" -e "${src}/")
 if grep -rIl "${build_paths[@]}" "${work}/stage-dev${prefix}" 2>/dev/null | head -n1 | grep -q .; then
-    die "kingres-dev holds a path of the build area: $(grep -rIl "${build_paths[@]}" "${work}/stage-dev${prefix}" | head -n3 | tr "\n" " ")"
+    grep -rIn "${build_paths[@]}" "${work}/stage-dev${prefix}" | head -n 20 | cut -c1-260 >&2
+    die "kingres-dev holds a path of the build area (the lines are above)"
 fi
 
 # ------------------------------------------------------------------- panel

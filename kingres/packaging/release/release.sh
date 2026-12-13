@@ -830,8 +830,20 @@ target_label() {
         *) printf '%s' "$1" ;;
     esac
 }
+# a short name of an optional package for the notes (phase 16)
+optional_label() {
+    case "$1" in
+        plpython) printf "plpython (PL/Python, untrusted)" ;;
+        plperl) printf "plperl (PL/Perl and PL/Perl untrusted)" ;;
+        jit) printf "jit (LLVM JIT)" ;;
+        dev | devel) printf "kingres-dev (headers and the PGXS kit)" ;;
+        *) printf "%s" "$1" ;;
+    esac
+}
 img18="kingres:${version}-pg18"
 img19="kingres:${version}-pg19"
+imgf18="${img18}-full"
+imgf19="${img19}-full"
 with_image18=""
 with_image19=""
 if [ "${skip_rpm}" -eq 0 ]; then
@@ -865,7 +877,10 @@ Manual steps (this script never pushes and never contacts GitHub):
        docker load -i ${out}/pg18/kingres-${version}-pg18-image.tar.gz && docker tag kingres:${version}-pg18 kingres/kingres:${version}-pg18
        docker load -i ${out}/pg19/kingres-${version}-pg19-image.tar.gz && docker tag kingres:${version}-pg19 kingres/kingres:${version}-pg19
        docker push kingres/kingres:${version}-pg18 && docker push kingres/kingres:${version}-pg19
+       docker load -i ${out}/pg18/kingres-${version}-pg18-image-full.tar.gz && docker tag kingres:${version}-pg18-full kingres/kingres:${version}-pg18-full   # the image with PL/Python, PL/Perl and JIT (phase 16); likewise pg19
+       docker push kingres/kingres:${version}-pg18-full && docker push kingres/kingres:${version}-pg19-full
        docker tag kingres/kingres:${version}-pg18 kingres/kingres:latest-pg18 && docker push kingres/kingres:latest-pg18   # likewise latest-pg19
+       docker tag kingres/kingres:${version}-pg18-full kingres/kingres:latest-pg18-full && docker push kingres/kingres:latest-pg18-full   # likewise latest-pg19-full
      The archive stays on the release page. There is no tag without the major.
   6. Push the operator image (from 0.3.1 with every release; printed text only, this script builds and pushes nothing of it). It is one image for both PostgreSQL majors and the Helm charts default to it (kingres/operator:<appVersion>), so build it once from the tagged source of the pg18 tag, in a clean checkout of the tag, with the Go that kingres/packaging/build/versions.env pins on the PATH (no Go on the machine: kingres/packaging/build/toolchain.sh installs it) and Docker, and check what it made before you push:
        git worktree add <scratch>/operator-src ${tag18} && cd <scratch>/operator-src
@@ -880,6 +895,7 @@ Manual steps (this script never pushes and never contacts GitHub):
        docker login ghcr.io -u <user> --password-stdin   # the token on standard input
        docker buildx imagetools create -t ghcr.io/kingresdb/kingres:${version}-pg18 kingres/kingres:${version}-pg18 && docker buildx imagetools create -t ghcr.io/kingresdb/kingres:${version}-pg19 kingres/kingres:${version}-pg19
        docker buildx imagetools create -t ghcr.io/kingresdb/kingres:latest-pg18 kingres/kingres:${version}-pg18 && docker buildx imagetools create -t ghcr.io/kingresdb/kingres:latest-pg19 kingres/kingres:${version}-pg19
+       for t in pg18-full pg19-full; do docker buildx imagetools create -t ghcr.io/kingresdb/kingres:${version}-$t kingres/kingres:${version}-$t && docker buildx imagetools create -t ghcr.io/kingresdb/kingres:latest-$t kingres/kingres:${version}-$t; done
        docker buildx imagetools create -t ghcr.io/kingresdb/operator:${version} kingres/operator:${version}     # the multi-architecture tag
        helm package kingres/deploy/helm/kingres-operator kingres/deploy/helm/kingres-cluster && helm push kingres-operator-${version}.tgz oci://ghcr.io/kingresdb/charts && helm push kingres-cluster-${version}.tgz oci://ghcr.io/kingresdb/charts
        docker logout ghcr.io
@@ -1011,6 +1027,8 @@ for m in 18 19; do
     if [ "${skip_images}" -eq 0 ]; then
         printf '\n==> PostgreSQL %s: container image %s (first: its extension files go into the other packages)\n' "${m}" "${!img}"
         "${image_sh}" --rev "${sha}" --tag "${!img}"
+        imgf="imgf${m}"
+        "${image_sh}" --rev "${sha}" --tag "${!imgf}" --variant full
         label="$("${docker_cmd}" inspect --format '{{ index .Config.Labels "org.kingres.extensions.unpinned" }}' "${!img}")" || die "cannot read the labels of ${!img}"
         [ -z "${label}" ] || die "the image ${!img} says its extensions are unpinned (label org.kingres.extensions.unpinned=${label}): it is not a release (nothing was tagged)"
         rm -rf "${work}/pg${m}-ext"
@@ -1030,6 +1048,13 @@ for m in 18 19; do
     check_size "${out}/pg${m}/${!deb}"
     sums_files+=("pg${m}/${!deb}")
     artifact_lines="${artifact_lines}- \`pg${m}/${!deb}\`"$'\n'
+    for n in plpython plperl jit dev; do
+        of="kingres-${n}_${version}+pg${m}-${revision}_amd64.deb"
+        [ -f "${out}/pg${m}/${of}" ] || die "build-deb.sh did not produce ${out}/pg${m}/${of} (the optional packages of phase 16)"
+        check_size "${out}/pg${m}/${of}"
+        sums_files+=("pg${m}/${of}")
+        artifact_lines="${artifact_lines}- \`pg${m}/${of}\` (the optional package $(optional_label "${n}"); install it with the main package, see the upgrade guide)"$'\n'
+    done
     if [ "${skip_debt}" -eq 0 ]; then
         for i in "${!debt_targets[@]}"; do
             t="${debt_targets[$i]}"
@@ -1043,6 +1068,14 @@ for m in 18 19; do
             check_size "${out}/pg${m}/${debf}"
             sums_files+=("pg${m}/${debf}")
             artifact_lines="${artifact_lines}- \`pg${m}/${debf}\` ($(target_label "${t}"); \`apt install ./${debf}\`)"$'\n'
+            for n in plpython plperl jit dev; do
+                of="kingres-${n}_${version}+pg${m}-${revision}${debt_dists[$i]}_amd64.deb"
+                [ -f "${work}/pg${m}-deb-${t}/${of}" ] || die "build-deb-target.sh did not produce ${work}/pg${m}-deb-${t}/${of}"
+                cp "${work}/pg${m}-deb-${t}/${of}" "${out}/pg${m}/${of}"
+                check_size "${out}/pg${m}/${of}"
+                sums_files+=("pg${m}/${of}")
+                artifact_lines="${artifact_lines}- \`pg${m}/${of}\` ($(target_label "${t}"); the optional package $(optional_label "${n}"))"$'\n'
+            done
         done
     fi
     if [ "${skip_rpm}" -eq 0 ]; then
@@ -1059,6 +1092,14 @@ for m in 18 19; do
             check_size "${out}/pg${m}/${rpmf}"
             sums_files+=("pg${m}/${rpmf}")
             artifact_lines="${artifact_lines}- \`pg${m}/${rpmf}\` ($(target_label "${t}"); \`dnf install ./${rpmf}\`)"$'\n'
+            for n in plpython plperl jit devel; do
+                of="kingres-pg${m}-${n}-${rpm_version}-${revision}${rpm_dists[$i]}.x86_64.rpm"
+                [ -f "${work}/pg${m}-rpm-${t}/${of}" ] || die "build-rpm.sh did not produce ${work}/pg${m}-rpm-${t}/${of}"
+                cp "${work}/pg${m}-rpm-${t}/${of}" "${out}/pg${m}/${of}"
+                check_size "${out}/pg${m}/${of}"
+                sums_files+=("pg${m}/${of}")
+                artifact_lines="${artifact_lines}- \`pg${m}/${of}\` ($(target_label "${t}"); the optional package $(optional_label "${n}"))"$'\n'
+            done
         done
     fi
     if [ "${skip_images}" -eq 0 ]; then
@@ -1068,6 +1109,12 @@ for m in 18 19; do
         check_size "${out}/pg${m}/${tarball}"
         sums_files+=("pg${m}/${tarball}")
         artifact_lines="${artifact_lines}- \`pg${m}/${tarball}\` (\`docker load\`, image \`${!img}\`)"$'\n'
+        tarball_full="kingres-${version}-pg${m}-image-full.tar.gz"
+        "${docker_cmd}" save "${!imgf}" | gzip -n >"${out}/pg${m}/${tarball_full}"
+        [ -s "${out}/pg${m}/${tarball_full}" ] || die "docker save wrote nothing for ${!imgf}"
+        check_size "${out}/pg${m}/${tarball_full}"
+        sums_files+=("pg${m}/${tarball_full}")
+        artifact_lines="${artifact_lines}- \`pg${m}/${tarball_full}\` (\`docker load\`, image \`${!imgf}\` with PL/Python, PL/Perl and JIT)"$'\n'
     fi
 done
 if [ -n "${dropped_deb_notes}" ]; then
