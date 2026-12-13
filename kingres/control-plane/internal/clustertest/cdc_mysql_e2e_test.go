@@ -250,6 +250,11 @@ func TestCdcMirrorMySQLEndToEnd(t *testing.T) {
 		}
 		chk := leader.MustPG(clustertest.AdminUser, clustertest.AdminPass, "mdb")
 		defer chk.Close(ctx)
+		// the schema that the preparation made is nobody's but the owner's and the service role's: no entry for PUBLIC (grantee 0) in its privileges
+		var publicEntries int
+		if err := chk.QueryRow(ctx, "select count(*) from pg_catalog.pg_namespace n, pg_catalog.aclexplode(n.nspacl) a where n.nspname = 'src' and a.grantee = 0").Scan(&publicEntries); err != nil || publicEntries != 0 {
+			t.Errorf("the schema src has %d privilege entries for PUBLIC (%v)", publicEntries, err)
+		}
 		var srcItems, items int
 		_, _ = fmt.Sscan(my("SELECT COUNT(*) FROM src.items"), &srcItems)
 		if err := chk.QueryRow(ctx, "select count(*) from src.items").Scan(&items); err != nil || items != srcItems {

@@ -617,6 +617,11 @@ func (d *Driver) stopTablesIn(ctx context.Context, m cdcstore.Mirror, in TaskInp
 			return err
 		}
 	}
+	if mode == "keep" {
+		if err := d.grantOwnerSchemaUsage(ctx, m, servers, recs, in.Owner); err != nil {
+			return err
+		}
+	}
 	stmts := []string{fmt.Sprintf(`DELETE FROM kingres_mirror.progress WHERE mirror_id = %d`, m.ID)}
 	if err := d.Nodes.Router(ctx, m.Database, stmts); err != nil {
 		return fmt.Errorf("the progress row: %w", err)
