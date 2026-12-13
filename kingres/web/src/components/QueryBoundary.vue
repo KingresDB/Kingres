@@ -23,10 +23,10 @@ const emit = defineEmits<{ retry: [] }>()
 <template>
   <div v-if="loading" class="skeleton" role="status" aria-live="polite">
     <span class="sr-only">Loading</span>
-    <span class="skeleton-line" style="width: 40%" />
-    <span class="skeleton-line" style="width: 92%" />
-    <span class="skeleton-line" style="width: 78%" />
-    <span class="skeleton-line" style="width: 85%" />
+    <span class="skeleton-line w-40" />
+    <span class="skeleton-line w-92" />
+    <span class="skeleton-line w-78" />
+    <span class="skeleton-line w-85" />
   </div>
   <ProblemNotice v-else-if="error" :error="error" @retry="emit('retry')" />
   <div v-else-if="empty" class="empty-state">
@@ -39,6 +39,18 @@ const emit = defineEmits<{ retry: [] }>()
 </template>
 
 <style scoped>
+.w-40 {
+  width: 40%;
+}
+.w-92 {
+  width: 92%;
+}
+.w-78 {
+  width: 78%;
+}
+.w-85 {
+  width: 85%;
+}
 .skeleton {
   display: flex;
   flex-direction: column;

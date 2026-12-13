@@ -11,7 +11,7 @@ defineProps<{ title: string; subtitle?: string; copyValue?: string }>()
 <template>
   <header class="row-between page-head">
     <div class="stack" style="gap: var(--s-1)">
-      <div class="row" style="gap: var(--s-2); flex-wrap: nowrap">
+      <div class="row title-row">
         <!-- eslint-disable-next-line vuejs-accessibility/heading-has-content -->
         <h1><SafeName :value="title" kind="text" :max="120" /></h1>
         <CopyButton v-if="copyValue" :value="copyValue" label="Copy to the clipboard" />
@@ -23,6 +23,10 @@ defineProps<{ title: string; subtitle?: string; copyValue?: string }>()
 </template>
 
 <style scoped>
+.title-row {
+  gap: var(--s-2);
+  flex-wrap: nowrap;
+}
 .page-head {
   margin-bottom: var(--s-5);
   padding-bottom: var(--s-4);

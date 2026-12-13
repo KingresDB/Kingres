@@ -12,7 +12,7 @@ defineProps<{ fingerprint: string | null; pinned: boolean }>()
 
 <template>
   <div v-if="fingerprint" class="stack" style="gap: var(--s-1)">
-    <span class="row" style="gap: var(--s-1)">
+    <span class="row fp-row">
       <code class="mono wrap" data-testid="fingerprint"
         ><SafeName :value="groupFingerprint(fingerprint)" kind="text" :max="100"
       /></code>
@@ -33,3 +33,9 @@ defineProps<{ fingerprint: string | null; pinned: boolean }>()
     server that joined by its own request.</span
   >
 </template>
+
+<style scoped>
+.fp-row {
+  gap: var(--s-1);
+}
+</style>
