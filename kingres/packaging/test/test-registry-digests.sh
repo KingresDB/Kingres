@@ -55,7 +55,7 @@ table="${run}/table"
 make_table() {
     : >"${table}"
     local n=1
-    for img in "kingres/kingres:${v}-pg18|kingres" "kingres/kingres:${v}-pg19|kingres" "kingres/operator:${v}|operator"; do
+    for img in "kingres/kingres:${v}-pg18|kingres" "kingres/kingres:${v}-pg19|kingres" "kingres/operator:${v}|operator" "kingres/kingres:${v}-pg18-full|kingres" "kingres/kingres:${v}-pg19-full|kingres"; do
         for reg in docker.io ghcr.io; do
             local name="${img%%|*}"
             [ "${reg}" = docker.io ] || name="${name/kingres\//kingresdb/}"

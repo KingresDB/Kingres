@@ -173,7 +173,9 @@ export LC_ALL=C TZ=UTC SOURCE_DATE_EPOCH="${epoch}"
 final_prefix="${KINGRES_FINAL_PREFIX:-/opt/kingres}"
 mv_args=()
 for v in "${X_MAKE_VARS[@]}"; do mv_args+=("${v//\$\{PREFIX\}/${final_prefix}}"); done
-make_args=("PG_CONFIG=${pg_config}" "COPT=-ffile-prefix-map=${src}=. -fdebug-prefix-map=${src}=." "${mv_args[@]}")
+# with_llvm=no (phase 16, design 1.3): the server is built with JIT, whose PGXS kit would make bitcode for the extension and need clang; the bundled extensions ship none, so
+# that their files and digests do not depend on the optional package jit.
+make_args=("PG_CONFIG=${pg_config}" "with_llvm=no" "COPT=-ffile-prefix-map=${src}=. -fdebug-prefix-map=${src}=." "${mv_args[@]}")
 # The Makefile of PGXS puts the library directory of pg_config into the run path of the module: in a staged build that is the directory of the stage, a path of the build
 # area that is wrong in the product and part of the bytes.  When the prefix of the product is known (build.sh sets KINGRES_FINAL_PREFIX) the run path is the library directory
 # of that prefix: the rpath of the Makefile is switched off (whatever its variables are called in this build of the PGXS kit) and the module gets its own.
@@ -296,7 +298,7 @@ if [ "${run_tests}" = 1 ]; then
     # pg_regress puts the socket of its temporary instance below PG_REGRESS_SOCK_DIR, never in /tmp.
     set +e
     ( cd "${src}" &&
-      LD_LIBRARY_PATH="$("${pgcopy}/bin/pg_config" --libdir)${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" PG_REGRESS_SOCK_DIR="${sd}" PGTZ=UTC make installcheck "PG_CONFIG=${pgcopy}/bin/pg_config" "${mv_args[@]}" \
+      LD_LIBRARY_PATH="$("${pgcopy}/bin/pg_config" --libdir)${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" PG_REGRESS_SOCK_DIR="${sd}" PGTZ=UTC make installcheck "PG_CONFIG=${pgcopy}/bin/pg_config" with_llvm=no "${mv_args[@]}" \
           "REGRESS_OPTS=${ro} --temp-instance=${wk}/tmp_check ${regress_opts[*]:-} ${skip_opts[*]:-}" ) >"${wk}/log/installcheck.log" 2>&1
     rc=$?
     set -e

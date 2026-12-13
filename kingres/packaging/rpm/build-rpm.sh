@@ -148,6 +148,9 @@ args=(--file "${context}/kingres/packaging/rpm/Dockerfile" --target out
 [ -z "${KINGRES_RPM_JOBS:-}" ] || args+=(--build-arg "JOBS=${KINGRES_RPM_JOBS}")
 docker build "${args[@]}" "${context}"
 [ -f "${out}/${name}" ] || { echo "build-rpm.sh: the build did not make ${out}/${name}" >&2; exit 1; }
+for p in plpython plperl jit devel; do
+    [ -f "${out}/kingres-pg${pg_major}-${p}-${rpm_version}-${revision}${dist}.x86_64.rpm" ] || { echo "build-rpm.sh: the build did not make the package kingres-pg${pg_major}-${p}" >&2; exit 1; }
+done
 if [ -n "${tag}" ]; then
     docker build --file "${context}/kingres/packaging/rpm/Dockerfile" --target build \
         --build-arg "BASE_IMAGE=${base_image}" --build-arg "TARGET=${target}" \

@@ -1,5 +1,5 @@
 # The pinned packages of the RPM builder of el10: every package of the finished builder, name-epoch:version-release.arch.
-# Made by rpm/pin-builder.sh (builder-packages.sh --record) on 2026-12-12 in a fresh container of the base image of rpm/targets.txt.
+# Made by rpm/pin-builder.sh (builder-packages.sh --record) on 2026-12-13 in a fresh container of the base image of rpm/targets.txt.
 # minor: 10.3
 almalinux-gpg-keys-0:10.3-15.el10.x86_64
 almalinux-release-0:10.3-15.el10.x86_64
@@ -19,6 +19,9 @@ bison-0:3.8.2-9.el10.x86_64
 bzip2-0:1.0.8-25.el10.x86_64
 bzip2-libs-0:1.0.8-25.el10.x86_64
 ca-certificates-0:2026.2.92_v9.0.319-100.3.el10_2.noarch
+clang-0:22.1.8-1.el10.alma.1.x86_64
+clang-libs-0:22.1.8-1.el10.alma.1.x86_64
+clang-resource-filesystem-0:22.1.8-1.el10.alma.1.x86_64
 cmake-filesystem-0:3.31.8-1.el10.x86_64
 coreutils-single-0:9.5-14.el10_3.x86_64
 cpio-0:2.15-3.el10.x86_64
@@ -65,6 +68,11 @@ gawk-0:5.3.0-7.el10.x86_64
 gcc-0:14.4.1-5.el10_3.alma.3.x86_64
 gcc-c++-0:14.4.1-5.el10_3.alma.3.x86_64
 gcc-plugin-annobin-0:14.4.1-5.el10_3.alma.3.x86_64
+gcc-toolset-15-binutils-0:2.44-8.el10.x86_64
+gcc-toolset-15-gcc-0:15.2.1-8.2.el10_3.alma.1.x86_64
+gcc-toolset-15-gcc-c++-0:15.2.1-8.2.el10_3.alma.1.x86_64
+gcc-toolset-15-libstdc++-devel-0:15.2.1-8.2.el10_3.alma.1.x86_64
+gcc-toolset-15-runtime-0:15.0-11.el10.x86_64
 gdb-minimal-0:17.2-4.el10_3.x86_64
 gdbm-1:1.23-12.el10_0.x86_64
 gdbm-libs-1:1.23-12.el10_0.x86_64
@@ -94,7 +102,7 @@ iputils-0:20240905-5.el10.x86_64
 jansson-0:2.14-3.el10.x86_64
 json-c-0:0.18-3.el10.x86_64
 json-glib-0:1.8.0-6.el10_3.x86_64
-kernel-headers-0:6.12.0-264.24.1.el10_3.x86_64
+kernel-headers-0:6.12.0-264.25.1.el10_3.x86_64
 kernel-srpm-macros-0:1.0-29.el10.noarch
 keyutils-0:1.6.3-5.el10.x86_64
 keyutils-libs-0:1.6.3-5.el10.x86_64
@@ -118,6 +126,7 @@ libcurl-minimal-0:8.12.1-9.el10_3.x86_64
 libdnf-0:0.73.1-17.el10.alma.1.x86_64
 libeconf-0:0.6.2-4.el10.x86_64
 libedit-0:3.1-52.20230828cvs.el10.x86_64
+libedit-devel-0:3.1-52.20230828cvs.el10.x86_64
 libevent-0:2.1.13-1.el10_2.x86_64
 libfdisk-0:2.40.2-24.el10_3.24.x86_64
 libffi-0:3.4.4-10.el10.x86_64
@@ -166,6 +175,13 @@ libxml2-devel-0:2.12.5-15.el10_3.2.x86_64
 libyaml-0:0.2.5-16.el10.x86_64
 libzstd-0:1.5.5-9.el10_3.1.x86_64
 libzstd-devel-0:1.5.5-9.el10_3.1.x86_64
+llvm-0:22.1.8-1.el10.alma.1.x86_64
+llvm-devel-0:22.1.8-1.el10.alma.1.x86_64
+llvm-filesystem-0:22.1.8-1.el10.alma.1.x86_64
+llvm-googletest-0:22.1.8-1.el10.alma.1.x86_64
+llvm-libs-0:22.1.8-1.el10.alma.1.x86_64
+llvm-static-0:22.1.8-1.el10.alma.1.x86_64
+llvm-test-0:22.1.8-1.el10.alma.1.x86_64
 lua-libs-0:5.4.8-1.el10.x86_64
 lua-srpm-macros-0:1-15.el10.noarch
 lz4-devel-0:1.9.4-8.el10.x86_64
@@ -430,10 +446,12 @@ pkgconf-m4-0:2.1.0-3.el10.noarch
 pkgconf-pkg-config-0:2.1.0-3.el10.x86_64
 popt-0:1.19-8.el10.x86_64
 pyproject-srpm-macros-0:1.23.2-1.el10.noarch
+python-rpm-macros-0:3.12-11.el10.noarch
 python-srpm-macros-0:3.12-11.el10.noarch
 python3-0:3.12.16-3.el10_3.x86_64
 python3-dateutil-1:2.9.0.post0-1.el10_0.noarch
 python3-dbus-0:1.3.2-8.el10.x86_64
+python3-devel-0:3.12.16-3.el10_3.x86_64
 python3-dnf-0:4.20.0-28.el10.alma.1.noarch
 python3-dnf-plugins-core-0:4.7.0-12.el10.noarch
 python3-enchant-0:3.2.2-14.el10.noarch
@@ -447,6 +465,8 @@ python3-pip-wheel-0:23.3.2-11.el10_2.noarch
 python3-pyparsing-0:3.1.1-7.el10.noarch
 python3-pyxdg-0:0.27-13.el10.noarch
 python3-rpm-0:4.19.1.1-29.el10_3.alma.1.x86_64
+python3-rpm-generators-0:14-12.el10.noarch
+python3-rpm-macros-0:3.12-11.el10.noarch
 python3-setuptools-0:69.0.3-12.el10_0.noarch
 python3-six-0:1.16.0-16.el10.noarch
 python3-systemd-0:235-11.el10.x86_64

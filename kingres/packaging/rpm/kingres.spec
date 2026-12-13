@@ -18,6 +18,8 @@
 #   revision          the package revision, 1 for the first build of a version
 #   pkgroot           the assembled package root (make-rpm.sh makes it)
 #   optional_files    a file with the file-list lines of the optional parts (see HOOKS)
+#   plpython_files, plperl_files, jit_files, devel_files
+#                     the file lists of the optional packages and of kingres-pg<major>-devel (phase 16); optional_files also carries the %exclude lines of the main package
 #   source_date_epoch the time of the commit built (the reproducible build)
 #
 # Name.  The package is "kingres-pg<major>", not "kingres" with the major in the
@@ -67,6 +69,10 @@
 %{!?revision:%{error:define revision}}
 %{!?pkgroot:%{error:define pkgroot}}
 %{!?optional_files:%{error:define optional_files}}
+%{!?plpython_files:%{error:define plpython_files}}
+%{!?plperl_files:%{error:define plperl_files}}
+%{!?jit_files:%{error:define jit_files}}
+%{!?devel_files:%{error:define devel_files}}
 
 Name:           kingres-pg%{pg_major}
 Version:        %{kingres_version}
@@ -108,6 +114,7 @@ Requires:       tzdata
 Requires:       systemd
 Requires(pre):  shadow-utils
 Requires(post): systemd
+Requires(posttrans): systemd
 Requires(preun): systemd
 Requires(postun): systemd
 Recommends:     ca-certificates
@@ -196,6 +203,19 @@ getent passwd kingres >/dev/null || \
 # Does the package that is being replaced already have the socket of the upgrade helper (phase 19)?  A server upgraded from a version without it gets the socket
 # enabled by the post-install script; one that had it keeps what the administrator made of it (the file of /run goes there).
 if [ "$1" -ge 2 ] && [ -e /usr/lib/systemd/system/kingres-upgrade.socket ]; then : >/run/kingres-upgrade-had-socket 2>/dev/null || :; fi
+# The state of the service for %posttrans (phase 16, design 3.3): the restart of an upgrade happens once, after the whole transaction, so that the optional
+# packages of the same transaction are installed when the server restarts. One word: install (a first installation), active or stopped (an upgrade of a running
+# service or of one that was stopped on purpose). Written only where systemd runs (a container build or an --installroot has none and starts nothing).
+rm -f /run/kingres-rpm-state
+if [ -d /run/systemd/system ]; then
+    if [ "$1" -eq 1 ]; then
+        echo install >/run/kingres-rpm-state
+    elif systemctl is-active --quiet kingres.service 2>/dev/null; then
+        echo active >/run/kingres-rpm-state
+    else
+        echo stopped >/run/kingres-rpm-state
+    fi
+fi
 exit 0
 
 %post
@@ -229,14 +249,8 @@ if [ -d /run/systemd/system ]; then
             systemctl restart kingres-upgrade.socket >/dev/null 2>&1 || :
         fi
     fi
-    # An upgrade restarts a service that is running (new server programs must not run under
-    # an old postmaster; the database is shut down and started by the unit) and leaves a
-    # service that was stopped on purpose stopped: try-restart.
-    if [ "$1" -ge 2 ]; then
-        systemctl try-restart kingres.service >/dev/null 2>&1 || :
-    else
-        systemctl start kingres.service >/dev/null 2>&1 || :
-    fi
+    # The start of a first installation and the restart of an upgrade are in %posttrans (below): they happen once, after every package of the transaction is
+    # installed, so that the optional packages of the same transaction are there when the server starts.
 fi
 if [ "$1" -eq 1 ]; then
     cat <<'EOF'
@@ -264,6 +278,95 @@ exit 0
 # that you changed is kept as kingresd.json.rpmsave / kingresd.env.rpmsave.
 %systemd_postun kingres.service
 %systemd_postun kingres-upgrade.socket
+
+%posttrans
+# The start or the restart of the service, once, after the whole transaction (phase 16, design 3.3).  %pre wrote the state: install starts the service, active
+# restarts it (new server programs must not run under an old postmaster; the unit shuts the database down and starts it), stopped leaves a service that was stopped
+# on purpose stopped.  No marker (a transaction of the optional packages alone, or a build root without systemd) does nothing: an optional package never touches the
+# service.  The marker is removed whatever it said.
+if [ -f /run/kingres-rpm-state ]; then
+    state="$(cat /run/kingres-rpm-state 2>/dev/null || :)"
+    rm -f /run/kingres-rpm-state
+    if [ -d /run/systemd/system ]; then
+        case "${state}" in
+            install) systemctl start kingres.service >/dev/null 2>&1 || : ;;
+            active)  systemctl try-restart kingres.service >/dev/null 2>&1 || : ;;
+        esac
+    fi
+fi
+exit 0
+
+# ---- the optional packages and the development package (phase 16; packages.manifest) ----
+# They depend on the main package at the EXACT version and release, so that a module and the server it loads into are one build; the package manager refuses a single
+# main file over them. They have no scriptlets: PostgreSQL loads a module on first use, so installing or removing one never touches the service.
+%package plpython
+Summary:        PL/Python (plpython3u) for KingresDB, an untrusted procedural language
+Requires:       kingres-pg%{pg_major} = %{version}-%{release}
+%if "%{?plpython_requires}" != ""
+Requires:       %{plpython_requires}
+%endif
+
+%description plpython
+The PL/Python language module of KingresDB and the transform modules built with it. The language is untrusted: only a
+superuser creates a function in it, and the code runs with the rights of the server's service user. KingresDB lets only
+kingres_admin switch it on, with a confirmation and a reason that are audited. Install it, with the same version as
+kingres-pg%{pg_major}, on every server of a cluster that uses it, and drop the extension in the databases before you
+remove it. It needs no restart of the service.
+
+%package plperl
+Summary:        PL/Perl (plperl and plperlu) for KingresDB, procedural languages
+Requires:       kingres-pg%{pg_major} = %{version}-%{release}
+%if "%{?plperl_requires}" != ""
+Requires:       %{plperl_requires}
+%endif
+# The modules that PL/Perl loads when it runs (strict, warnings, utf8, and for the trusted language Safe and Opcode) are not named by a library dependency.
+Requires:       perl-interpreter
+
+%description plperl
+The PL/Perl language modules of KingresDB (the trusted plperl and the untrusted plperlu) and the transform modules built
+with them. plperlu is untrusted: only a superuser creates a function in it, and the code runs with the rights of the
+server's service user. KingresDB lets only kingres_admin switch either language on, with a confirmation and a reason
+that are audited. Install it, with the same version as kingres-pg%{pg_major}, on every server of a cluster that uses it, and
+drop the extension in the databases before you remove it. It needs no restart of the service.
+
+%package jit
+Summary:        JIT compilation (LLVM) for KingresDB
+Requires:       kingres-pg%{pg_major} = %{version}-%{release}
+%if "%{?jit_requires}" != ""
+Requires:       %{jit_requires}
+%endif
+
+%description jit
+The LLVM JIT provider of KingresDB (llvmjit.so and its types file; the meson build of PostgreSQL makes no bitcode, so the
+provider compiles expressions and tuple deforming but does not inline server functions). With this package a server can compile them for long, expensive queries when jit is
+on; KingresDB sets jit off in its managed configuration and an administrator switches it on. Without the package the
+setting has no effect. It needs no restart of the service.
+
+%package devel
+Summary:        Headers and the build kit (PGXS) for KingresDB extensions
+Requires:       kingres-pg%{pg_major} = %{version}-%{release}
+Provides:       kingres-dev = %{version}-%{release}
+Recommends:     gcc
+Recommends:     make
+
+%description devel
+The server and libpq headers, the pkg-config files, the PGXS kit (Makefile.global, pgxs.mk and the makefile fragments),
+libpq.so and the static libraries of libpgcommon and libpgport of KingresDB, so that an extension that is not part of
+KingresDB can be built against it: make PG_CONFIG=/opt/kingres/bin/pg_config with_llvm=no. It needs a compiler and
+make, which it does not install. Pass with_llvm=no unless the jit package and clang of the same LLVM version are
+installed.
+
+%files plpython -f %{plpython_files}
+%defattr(-,root,root,-)
+
+%files plperl -f %{plperl_files}
+%defattr(-,root,root,-)
+
+%files jit -f %{jit_files}
+%defattr(-,root,root,-)
+
+%files devel -f %{devel_files}
+%defattr(-,root,root,-)
 
 %files -f %{optional_files}
 %defattr(-,root,root,-)

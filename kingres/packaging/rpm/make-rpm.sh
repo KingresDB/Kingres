@@ -84,6 +84,44 @@ mkdir -p "${root}" "${out}"
 mkdir -p "${root}/opt"
 cp -a "${stage}${prefix}" "${root}${prefix}"
 
+: >"${work}/rpm-main-excludes.tmp"
+
+# ---- the optional packages and kingres-pg<major>-devel (phase 16, design 3.1 to 3.3) ----------------------------------------------------------------------
+# build.sh moved the files of plpython, plperl, jit and dev to WORK/stage-<name> (packages.manifest). They are put into the same package root, so that one rpmbuild
+# run makes all the packages from one spec (one release, one dist tag). The main package owns /opt/kingres and EXCLUDES every file of the others (the lines
+# "%exclude" in its file list, below); each other package lists its own files and the directories that the main package does not have. The names:
+# kingres-pg<major>-plpython, -plperl, -jit and -devel (which also provides kingres-dev).
+declare -A pkg_file_list=() pkg_requires=()
+for p in plpython plperl jit dev; do
+    tree="${work}/stage-${p}${prefix}"
+    [ -d "${tree}" ] || die "no staged tree ${tree} of the package ${p}; run build/build.sh again"
+    list="${work}/rpm-${p}.files"
+    : >"${list}"
+    ( cd "${tree}" && find . -mindepth 1 -type d | sort ) | while IFS= read -r d; do
+        d="${d#./}"
+        [ -d "${root}${prefix}/${d}" ] || printf '%%dir %s\n' "${prefix}/${d}" >>"${list}"
+    done
+    # A directory that only this package has is excluded from the main package too (its topmost one: the files below it are excluded as well), or the main package
+    # would own empty directories such as /opt/kingres/include.
+    ( cd "${tree}" && find . -mindepth 1 -type d | sort ) | while IFS= read -r d; do
+        d="${d#./}"
+        [ -d "${root}${prefix}/${d}" ] || printf '%s\n' "${d}"
+    done | awk '{ for (i in top) if (index($0 "/", top[i] "/") == 1) next; top[NR] = $0; print }' | while IFS= read -r d; do
+        printf '%%exclude %s\n' "${prefix}/${d}" >>"${work}/rpm-main-excludes.tmp"
+    done
+    ( cd "${tree}" && find . \( -type f -o -type l \) | sort ) | while IFS= read -r f; do
+        f="${f#./}"
+        printf '%s\n' "${prefix}/${f}" >>"${list}"
+        printf '%%exclude %s\n' "${prefix}/${f}" >>"${work}/rpm-main-excludes.tmp"
+    done
+    # rpm generates library requirements only for executables, and a module of a package is not one, so the sonames that the modules need are written as Requires here
+    # (the same job as dpkg-shlibdeps for the Debian packages). The C library and what the main package already needs are left out; the private libpq is found by RUNPATH.
+    needs="$(find "${tree}" -type f \( -name "*.so" -o -name "*.so.*" \) -print0 | xargs -0 -r readelf -d 2>/dev/null | sed -n "s/.*(NEEDED).*\[\(.*\)\]/\1/p" | sort -u \
+        | grep -Ev "^(libc|libm|libdl|libpthread|librt|libutil|ld-linux.*|libpq|libresolv)\.so" | sed "s/$/()(64bit)/" | paste -sd, - | sed "s/,/, /g" || true)"
+    pkg_requires[${p}]="${needs}"
+    pkg_file_list[${p}]="${list}"
+done
+
 # ---- command-line names -----------------------------------------------------
 # As in the Debian package: the clients get a "kingres-" prefix on the PATH, because
 # /usr/bin/psql, pg_dump and the others belong to the distribution's postgresql packages.
@@ -122,6 +160,10 @@ if [ -x "${root}${prefix}/bin/kingres-cli" ]; then
     printf '%s\n' '/usr/bin/kingres-cli' >>"${optional}"
 fi
 # its manual page, when build/man-pages.sh wrote one (checked after the pages are made, below)
+for p in plpython plperl jit dev; do cp -a "${work}/stage-${p}${prefix}/." "${root}${prefix}/"; done
+# The main package's list: what it has of its own, then the exclusions.
+cat "${work}/rpm-main-excludes.tmp" >>"${optional}"
+rm -f "${work}/rpm-main-excludes.tmp"
 
 # ---- service, configuration, documentation ----------------------------------
 # The unit is the one of the Debian package except for the one line that names the README
@@ -248,23 +290,40 @@ rpmbuild -bb --quiet \
     --define "revision ${revision}" \
     --define "pkgroot ${root}" \
     --define "optional_files ${optional}" \
+    --define "plpython_files ${pkg_file_list[plpython]}" \
+    --define "plperl_files ${pkg_file_list[plperl]}" \
+    --define "jit_files ${pkg_file_list[jit]}" \
+    --define "devel_files ${pkg_file_list[dev]}" \
+    --define "plpython_requires ${pkg_requires[plpython]}" \
+    --define "plperl_requires ${pkg_requires[plperl]}" \
+    --define "jit_requires ${pkg_requires[jit]}" \
     "${top}/SPECS/kingres.spec"
-built="$(find "${top}/RPMS" -name '*.rpm' -type f)"
-[ "$(printf '%s\n' "${built}" | wc -l)" -eq 1 ] || die "rpmbuild did not make exactly one package: ${built}"
-rpm_file="${out}/$(basename "${built}")"
-rm -f "${rpm_file}"
-cp "${built}" "${rpm_file}"
-printf 'built %s (%s bytes)\n' "${rpm_file}" "$(stat -c %s "${rpm_file}")"
-{
-    echo "Name: $(rpm -qp --qf '%{NAME}' "${rpm_file}")"
-    echo "Version-Release: $(rpm -qp --qf '%{VERSION}-%{RELEASE}' "${rpm_file}")"
-    echo "Requires:"
-    rpm -qp --requires "${rpm_file}" | sort | sed 's/^/  /'
-    echo "Provides:"
-    rpm -qp --provides "${rpm_file}" | sort | sed 's/^/  /'
-    echo "Conflicts:"
-    rpm -qp --conflicts "${rpm_file}" | sort | sed 's/^/  /'
-} >"${out}/dependencies.txt"
+# One run makes five packages: the main package and the four of phase 16 (the names are kingres-pg<major>[-plpython|-plperl|-jit|-devel]).
+mapfile -t built < <(find "${top}/RPMS" -name '*.rpm' -type f | sort)
+[ "${#built[@]}" -eq 5 ] || die "rpmbuild did not make exactly five packages: ${built[*]}"
+rpm_file=""
+rpm_files=()
+for b in "${built[@]}"; do
+    cp "${b}" "${out}/$(basename "${b}")"
+    printf 'built %s (%s bytes)\n' "${out}/$(basename "${b}")" "$(stat -c %s "${b}")"
+    rpm_files+=("${out}/$(basename "${b}")")
+    case "$(rpm -qp --qf '%{NAME}' "${b}")" in "kingres-pg${pg_major}") rpm_file="${out}/$(basename "${b}")" ;; esac
+done
+[ -n "${rpm_file}" ] || die "the main package kingres-pg${pg_major} is not among the packages that rpmbuild made"
+for rf in "${rpm_files[@]}"; do
+    n="$(rpm -qp --qf '%{NAME}' "${rf}")"
+    case "${n}" in "kingres-pg${pg_major}") dep="${out}/dependencies.txt" ;; *) dep="${out}/dependencies-${n#kingres-pg"${pg_major}"-}.txt" ;; esac
+    {
+        echo "Name: ${n}"
+        echo "Version-Release: $(rpm -qp --qf '%{VERSION}-%{RELEASE}' "${rf}")"
+        echo "Requires:"
+        rpm -qp --requires "${rf}" | sort | sed 's/^/  /'
+        echo "Provides:"
+        rpm -qp --provides "${rf}" | sort | sed 's/^/  /'
+        echo "Conflicts:"
+        rpm -qp --conflicts "${rf}" | sort | sed 's/^/  /'
+    } >"${dep}"
+done
 
 if [ "${lint}" -eq 1 ]; then
     command -v rpmlint >/dev/null || die "rpmlint is not installed"

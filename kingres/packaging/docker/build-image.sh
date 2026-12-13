@@ -23,6 +23,7 @@
 #   --tag TAG       full image name instead of kingres:<version>-pg<major>
 #   --revision TEXT value of the label org.opencontainers.image.revision
 #                   (default: the commit in the context's .kingres-commit)
+#   --variant V     plain (default) or full: the image with PL/Python, PL/Perl and JIT, tagged kingres:<version>-pg<major>-full (phase 16, design 3.5)
 #   --print-tag     print the tag that would be used and stop
 #
 # Environment: KINGRES_IMAGE_JOBS=N limits the parallel compile jobs of the build
@@ -41,6 +42,7 @@ rev=HEAD
 tag=""
 revision=""
 print_tag=0
+variant=plain
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --context)   context="$2"; shift 2 ;;
@@ -48,6 +50,7 @@ while [ "$#" -gt 0 ]; do
         --tag)       tag="$2"; shift 2 ;;
         --revision)  revision="$2"; shift 2 ;;
         --print-tag) print_tag=1; shift ;;
+        --variant)   variant="$2"; shift 2 ;;
         *) echo "build-image.sh: unknown argument '$1' (see the header of this script)" >&2; exit 2 ;;
     esac
 done
@@ -66,7 +69,11 @@ fi
 version="$("${src_info}" "${context}" kingres_version)"
 pg_version="$("${src_info}" "${context}" pg_version)"
 pg_major="$("${src_info}" "${context}" pg_major)"
-[ -n "${tag}" ] || tag="kingres:$("${src_info}" "${context}" image_tag)"
+case "${variant}" in plain | full) ;; *) echo "build-image.sh: --variant must be plain or full" >&2; exit 2 ;; esac
+if [ -z "${tag}" ]; then
+    tag="kingres:$("${src_info}" "${context}" image_tag)"
+    [ "${variant}" = plain ] || tag="${tag}-full"
+fi
 [ -n "${revision}" ] || revision="$(cat "${context}/.kingres-commit" 2>/dev/null || echo unknown)"
 
 if [ "${print_tag}" -eq 1 ]; then
@@ -93,7 +100,7 @@ echo "building ${tag}: KingresDB ${version} on PostgreSQL ${pg_version} from ${r
 # KINGRES_IMAGE_JOBS limits the parallel compile jobs of the build (default: every CPU), as KINGRES_RPM_JOBS does for the RPMs.
 jobs_args=()
 [ -z "${KINGRES_IMAGE_JOBS:-}" ] || jobs_args=(--build-arg "JOBS=${KINGRES_IMAGE_JOBS}")
-docker build --file "${context}/kingres/packaging/docker/Dockerfile" \
+docker build --file "${context}/kingres/packaging/docker/Dockerfile" --target "${variant}" \
     --build-arg "VERSION=${version}" --build-arg "PG_VERSION=${pg_version}" \
     --build-arg "PG_MAJOR=${pg_major}" --build-arg "REVISION=${revision}" \
     --build-arg "EXT_SOURCES=${ext_sources}" ${jobs_args[@]+"${jobs_args[@]}"} --tag "${tag}" "${context}"

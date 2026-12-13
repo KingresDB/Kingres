@@ -331,3 +331,9 @@ The spec and `make-rpm.sh` take in two further parts of the product.
 Rocky Linux and RHEL themselves were not built or run (AlmaLinux and Fedora containers only); Fedora 43 and earlier, RHEL 8, CentOS Stream,
 openSUSE, arm64 and a source RPM are not made; no repository (`dnf` repo metadata), no package signature (the checksums of the release
 are signed, see [../README.md](../README.md), "Checking the files of a release"), no SELinux policy module, no firewalld service file.
+
+## The optional packages (phase 16, release 0.5.0)
+
+One spec makes five RPMs from one build: `kingres-pg<N>`, `kingres-pg<N>-plpython`, `-plperl`, `-jit` and `-devel` (which also provides `kingres-dev`). Each of the four requires `kingres-pg<N> = <version>-<release>` exactly, so the set is installed and upgraded together (`dnf install ./*.rpm` or `dnf upgrade ./*.rpm`); an optional package alone, or the main package alone while an optional one is installed, is refused by `dnf` and `rpm`. `-plperl` also requires `perl-interpreter`; `-devel` recommends `gcc` and `make`. The file lists are made by `make-rpm.sh` from `build/packages.manifest` through the staged trees `stage-plpython`, `stage-plperl`, `stage-jit` and `stage-dev` of `build.sh`; the main package `%exclude`s every one of them.
+
+The main package starts or restarts the service once, in `%posttrans`, from a marker that `%pre` writes to `/run/kingres-rpm-state` (`install`: first install, start; `active`: the service ran, restart once so that the new binaries and all optional packages are taken up together; `stopped`: leave it stopped). An optional package never touches the service, so a transaction that installs only `-jit` restarts nothing. The test is `test/test-optional-packages.sh --kind rpm`.

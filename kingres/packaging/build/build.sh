@@ -197,7 +197,10 @@ mkdir -p "${info}"
 #                         time zone rules come from the operating system's
 #                         tzdata package, so time zone updates need no new
 #                         KingresDB build.  The package depends on tzdata.
-#   -Dllvm=disabled       no JIT: avoids a large LLVM runtime dependency.
+#   -Dllvm=enabled        JIT (the provider llvmjit.so and the bitcode of the modules), from release 0.5.0 (phase 16, ADR 0041): it needs a C++ compiler,
+#                         llvm-config and clang. llvmjit.so is the one file that links libLLVM, and it goes to the optional package jit (packages.manifest),
+#                         so the main package has no LLVM dependency. "enabled" and not "auto": a builder without LLVM fails instead of making a package
+#                         without the feature.
 #   -Dgssapi/ldap/pam=enabled
 #                         authentication of PostgreSQL logins by Kerberos (GSSAPI), a
 #                         directory (LDAP) and the operating system (PAM), from release
@@ -207,11 +210,15 @@ mkdir -p "${info}"
 #                         find by themselves; the control plane turns a rule of a method
 #                         that the build lacks into reject (share/BUILD-OPTIONS says what
 #                         the build has, see below).
-#   -Dselinux/libcurl/libxslt/nls/plperl/plpython/pltcl=disabled
+#   -Dplpython/plperl=enabled
+#                         PL/Python (plpython3u) and PL/Perl (plperl, plperlu) with their
+#                         transforms, from release 0.5.0 (phase 16, ADR 0041): their modules are
+#                         the only files that link libpython and libperl, and they go to the
+#                         optional packages plpython and plperl.
+#   -Dselinux/libcurl/libxslt/nls/pltcl=disabled
 #                         not part of the product; each adds a run-time dependency and an
 #                         attack surface that is not needed (see packaging/README.md,
-#                         "What is not included"). PL/Python, PL/Perl and JIT (-Dllvm)
-#                         move to a later release with the split into packages.
+#                         "What is not included"). PL/Tcl and NLS only on request.
 #   -Dbonjour/-Ddtrace/-Dbsd_auth=disabled  not on Linux / not wanted.
 #   --libdir lib          libraries in <prefix>/lib (not the multiarch directory),
 #                         so that the layout is the same in every container.
@@ -240,7 +247,7 @@ meson_opts=(
     -Dliburing=enabled
     -Dlibnuma=enabled
     -Dsystem_tzdata=/usr/share/zoneinfo
-    -Dllvm=disabled
+    -Dllvm=enabled
     -Dgssapi=enabled
     -Dldap=enabled
     -Dpam=enabled
@@ -248,8 +255,8 @@ meson_opts=(
     -Dlibcurl=disabled
     -Dlibxslt=disabled
     -Dnls=disabled
-    -Dplperl=disabled
-    -Dplpython=disabled
+    -Dplperl=enabled
+    -Dplpython=enabled
     -Dpltcl=disabled
     -Dbonjour=disabled
     -Ddtrace=disabled
@@ -265,13 +272,26 @@ ninja -C "${build_dir}" -j "${jobs}"
 log "staging the server into ${stage}"
 DESTDIR="${stage}" meson install -C "${build_dir}" --no-rebuild --strip >"${info}/meson-install.log"
 
-# share/BUILD-OPTIONS tells kingresd what this build has (phase 16, design 1.1): the three methods are on, the languages and JIT are not built. The server must link the
-# libraries of the methods exactly when the file says so (the check that build-options.sh check-links makes once the split exists).
+# share/BUILD-OPTIONS tells kingresd what this build has (phase 16, design 1.1): the three methods, the two languages and JIT are all on. The server must link the
+# libraries of the methods exactly when the file says so, and no file of the main package may link libpython, libperl or libLLVM (build-options.sh check-links, after
+# the split below). The versions of the libraries that were used are written too.
+libver() { # libver COMMAND...: the first line of its output as a version word, "unknown" when the tool is not there
+    local v
+    v="$("$@" 2>/dev/null | head -n1 | tr -c 'A-Za-z0-9._+:~\n-' '_')" || true
+    printf '%s' "${v:-unknown}"
+}
 bash "${here}/build-options.sh" write --stage "${stage}${prefix}" --pg-major "${pg_major}" \
-    --option gssapi=enabled --option ldap=enabled --option pam=enabled --option plpython=disabled --option plperl=disabled --option llvm=disabled
+    --option gssapi=enabled --option ldap=enabled --option pam=enabled --option plpython=enabled --option plperl=enabled --option llvm=enabled \
+    --lib "libkrb5=$(libver pkg-config --modversion krb5)" --lib "libldap=$(libver pkg-config --modversion ldap)" \
+    --lib "python=$(libver python3 -c 'import platform; print(platform.python_version())')" --lib "perl=$(libver perl -e 'printf "%vd\n", $^V')" \
+    --lib "llvm=$(libver llvm-config --version)"
 pg_needed="$(readelf -d "${stage}${prefix}/bin/postgres" | sed -n 's/.*(NEEDED).*\[\(.*\)\].*/\1/p')"
 for lib in libgssapi_krb5 libldap libpam; do
     grep -q "^${lib}" <<<"${pg_needed}" || die "bin/postgres does not link ${lib}: the build did not enable its method"
+done
+for f in lib/postgresql/plpython3.so lib/postgresql/plperl.so lib/postgresql/llvmjit.so lib/postgresql/llvmjit_types.bc share/postgresql/extension/plpython3u.control \
+         share/postgresql/extension/plperl.control share/postgresql/extension/plperlu.control; do
+    [ -e "${stage}${prefix}/${f}" ] || die "${f} was not installed: the build did not enable PL/Python, PL/Perl or JIT"
 done
 
 # ----------------------------------------------- bundled third-party extensions
@@ -357,14 +377,49 @@ elif ls "${src}"/kingres/extensions/*/source.yaml >/dev/null 2>&1; then
     fi
 fi
 
-# Development files are not part of the runtime package: C headers, static
-# libraries, pkg-config files, the PGXS build kit, ecpg and its libraries.
-# (Building third-party extensions by hand needs a future kingres-dev package.)
-rm -rf "${stage}${prefix}/include" "${stage}${prefix}/lib/pkgconfig" \
-       "${stage}${prefix}/lib/postgresql/pgxs"
-rm -f  "${stage}${prefix}"/lib/*.a "${stage}${prefix}"/lib/libpq.so \
-       "${stage}${prefix}"/lib/libecpg* "${stage}${prefix}"/lib/libpgtypes* \
-       "${stage}${prefix}/bin/ecpg"
+# ecpg and its libraries stay out of every package (nothing in KingresDB needs them), and so do the static libraries of libpq and of ecpg.
+rm -f  "${stage}${prefix}/lib/libpq.a" "${stage}${prefix}"/lib/libecpg* "${stage}${prefix}"/lib/libpgtypes* "${stage}${prefix}/bin/ecpg" \
+       "${stage}${prefix}"/lib/pkgconfig/libecpg*.pc "${stage}${prefix}/lib/pkgconfig/libpgtypes.pc"
+
+# ----------------------------------------------------------- the split into packages
+# One build, several packages (phase 16, design 1.1): packages.manifest names the files of the optional packages plpython, plperl and jit and of kingres-dev (the
+# headers, the PGXS kit, pkgconfig, libpq.so and the two static libraries that PGXS needs); every other file belongs to the main package. The development files
+# were used above, by the build of the bundled extensions, and are moved to a tree of their own below instead of being deleted. The lists are written to
+# WORK/info/split, each optional package gets share/packages/<name>.json (its files with their SHA-256), the checks of the design run (the main package links no
+# interpreter or LLVM library; the server links the three authentication libraries), and the files of each package other than the main one are moved to
+# WORK/stage-<package>/<prefix>, so that WORK/stage is the main package, as before.
+log "splitting the staged tree into packages"
+split_out="${info}/split"
+split_args=(--stage "${stage}${prefix}" --out "${split_out}" --manifest "${here}/packages.manifest" --require plpython,plperl,jit,dev)
+bash "${here}/split-packages.sh" "${split_args[@]}" || die "the split into packages failed"
+for p in plpython plperl jit; do
+    bash "${here}/build-options.sh" package-json --stage "${stage}${prefix}" --name "${p}" --version "${version}+pg${pg_major}" --list "${split_out}/${p}.files" ||
+        die "the description of the package ${p} was not written"
+done
+bash "${here}/split-packages.sh" "${split_args[@]}" || die "the split into packages failed after the descriptions were written"
+bash "${here}/build-options.sh" check-links --stage "${stage}${prefix}" --split "${split_out}" || die "the files of the main package link a library that only an optional package may link"
+split_packages=(plpython plperl jit dev)
+for p in "${split_packages[@]}"; do
+    rm -rf "${work}/stage-${p}"
+    while IFS= read -r rel; do
+        [ -n "${rel}" ] || continue
+        mkdir -p "$(dirname "${work}/stage-${p}${prefix}/${rel}")"
+        mv "${stage}${prefix}/${rel}" "${work}/stage-${p}${prefix}/${rel}"
+        rmdir -p --ignore-fail-on-non-empty "$(dirname "${stage}${prefix}/${rel}")" 2>/dev/null || true
+    done <"${split_out}/${p}.files"
+done
+# Checks on what was moved: the kit that a third-party extension is built with is complete, and it holds no path of this build area.
+for f in lib/postgresql/pgxs/src/makefiles/pgxs.mk lib/postgresql/pgxs/src/Makefile.global include/postgresql/server/postgres.h lib/libpq.so; do
+    [ -e "${work}/stage-dev${prefix}/${f}" ] || [ -L "${work}/stage-dev${prefix}/${f}" ] || die "kingres-dev lacks ${f}"
+done
+# Makefile.global records the build directory in abs_top_builddir, which PGXS never reads; point it at the install prefix.
+sed -i "s|^abs_top_builddir = .*|abs_top_builddir = ${prefix}|" "${work}/stage-dev${prefix}/lib/postgresql/pgxs/src/Makefile.global"
+# A path of the build area is the work directory or the source directory at the start of a word (not a relative "src/" in a comment).
+build_paths=(-E -e "(^|[^A-Za-z0-9_.)/])(${work}/(build|stage|src|info)|${src})/")
+if grep -rIl "${build_paths[@]}" "${work}/stage-dev${prefix}" 2>/dev/null | head -n1 | grep -q .; then
+    grep -rIn "${build_paths[@]}" "${work}/stage-dev${prefix}" | head -n 20 | cut -c1-260 >&2
+    die "kingres-dev holds a path of the build area (the lines are above)"
+fi
 
 # ------------------------------------------------------------------- panel
 web="${src}/kingres/web"
@@ -458,8 +513,38 @@ fi
 # ------------------------------------------------------------ dependencies
 # The run-time packages of the dynamically linked programs.  dpkg-shlibdeps
 # needs a debian/control file to exist, so a throw-away tree is created.  The
-# Go programs are static and are left out.
+# Go programs are static and are left out.  One list for the main package
+# (info/shlibs.depends) and one for each optional package (info/shlibs.<name>.depends),
+# each computed over the files of that package only, so that libpython, libperl and
+# libLLVM are never in the list of the main package (phase 16, design 1.1).
 log "computing run-time package dependencies"
+shlibs_for() { # shlibs_for NAME TREE: writes info/shlibs[.NAME].depends and info/shlibdeps[.NAME].warnings
+    local name="$1" tree="$2" suffix="" t f
+    local -a elfs=() shl_args=()
+    [ "${name}" = main ] || suffix=".${name}"
+    t="$(mktemp -d)"
+    mkdir -p "${t}/debian"
+    printf 'Source: kingres\n\nPackage: kingres\nArchitecture: amd64\n' >"${t}/debian/control"
+    # The staged tree stands in for the package's own build directory, so that
+    # our private libraries (libpq, libecpg, ...) are recognised as belonging to
+    # the package instead of being looked up in the system.
+    ln -s "${tree}" "${t}/debian/kingres"
+    mapfile -t elfs < <(
+        { if [ -d "${t}/debian/kingres${prefix}/bin" ]; then
+              find "${t}/debian/kingres${prefix}/bin/" -type f ! -name kingresd ! -name kingres-verify ! -name kingres-upgrade-helper
+          fi
+          if [ -d "${t}/debian/kingres${prefix}/lib" ]; then
+              find "${t}/debian/kingres${prefix}/lib/" -type f -name '*.so*'
+          fi; } | sort)
+    for f in "${elfs[@]}"; do shl_args+=("-e${f}"); done
+    (
+        cd "${t}"
+        dpkg-shlibdeps -O --warnings=1 "${shl_args[@]}" \
+            2>"${info}/shlibdeps${suffix}.warnings" | sed 's/^shlibs:Depends=//' >"${info}/shlibs${suffix}.depends"
+    )
+    rm -rf "${t}"
+    [ -s "${info}/shlibs${suffix}.depends" ] || die "no dependency list was produced for ${name}"
+}
 if [ -n "${KINGRES_SKIP_SHLIBDEPS:-}" ]; then
     # The RPM build (packaging/rpm) runs on a builder that has no dpkg-shlibdeps: rpmbuild
     # computes the run-time dependencies of the RPM itself, from the programs in the package.
@@ -467,26 +552,9 @@ if [ -n "${KINGRES_SKIP_SHLIBDEPS:-}" ]; then
     printf '# not computed: KINGRES_SKIP_SHLIBDEPS is set (the RPM build computes its dependencies itself)\n' >"${info}/shlibs.depends"
     : >"${info}/shlibdeps.warnings"
 else
-command -v dpkg-shlibdeps >/dev/null || die "dpkg-shlibdeps not found (apt install dpkg-dev)"
-tmp="$(mktemp -d)"
-mkdir -p "${tmp}/debian"
-printf 'Source: kingres\n\nPackage: kingres\nArchitecture: amd64\n' >"${tmp}/debian/control"
-# The staged tree stands in for the package's own build directory, so that
-# our private libraries (libpq, libecpg, ...) are recognised as belonging to
-# the package instead of being looked up in the system.
-ln -s "${stage}" "${tmp}/debian/kingres"
-mapfile -t elfs < <(
-    { find "${tmp}/debian/kingres${prefix}/bin/" -type f ! -name kingresd ! -name kingres-verify ! -name kingres-upgrade-helper
-      find "${tmp}/debian/kingres${prefix}/lib/" -type f -name '*.so*'; } | sort)
-shl_args=()
-for f in "${elfs[@]}"; do shl_args+=("-e${f}"); done
-(
-    cd "${tmp}"
-    dpkg-shlibdeps -O --warnings=1 "${shl_args[@]}" \
-        2>"${info}/shlibdeps.warnings" | sed 's/^shlibs:Depends=//' >"${info}/shlibs.depends"
-)
-rm -rf "${tmp}"
-[ -s "${info}/shlibs.depends" ] || die "no dependency list was produced"
+    command -v dpkg-shlibdeps >/dev/null || die "dpkg-shlibdeps not found (apt install dpkg-dev)"
+    shlibs_for main "${stage}"
+    for p in plpython plperl jit; do shlibs_for "${p}" "${work}/stage-${p}"; done
 fi
 
 # --------------------------------------------- documents the package carries
@@ -645,14 +713,15 @@ mkdir -p "$(dirname "${bi}")"
     echo "compiler: $(cc --version | head -1)"
     echo "libc: $(ldd --version | head -1)"
     echo "SOURCE_DATE_EPOCH: ${SOURCE_DATE_EPOCH}"
+    echo "packages: main=$(grep -c "" "${split_out}/main.files") plpython=$(grep -c "" "${split_out}/plpython.files") plperl=$(grep -c "" "${split_out}/plperl.files") jit=$(grep -c "" "${split_out}/jit.files") dev=$(grep -c "" "${split_out}/dev.files") (files; share/BUILD-OPTIONS has the options)"
     echo "meson options: ${meson_opts[*]}"
     echo "go flags: CGO_ENABLED=0 -trimpath -buildmode=pie -ldflags '-s -w -X main.version=${version} -X main.commit=${commit}'"
 } >"${bi}"
 cp "${bi}" "${info}/BUILD-INFO"
 
 # Normalize timestamps so that identical inputs give identical archives.
-find "${stage}" -exec touch -h --date="@${SOURCE_DATE_EPOCH}" {} +
-chmod -R go-w "${stage}"
+for d in "${stage}" "${work}"/stage-plpython "${work}"/stage-plperl "${work}"/stage-jit "${work}"/stage-dev; do find "${d}" -exec touch -h --date="@${SOURCE_DATE_EPOCH}" {} +; done
+chmod -R go-w "${stage}" "${work}"/stage-plpython "${work}"/stage-plperl "${work}"/stage-jit "${work}"/stage-dev
 
 printf '%s\n' "${version}" >"${info}/version"
 printf '%s\n' "${pg_version}" >"${info}/pg-version"
@@ -661,6 +730,7 @@ printf '%s\n' "${kingres_exts[@]}" >"${info}/extensions"
 printf '%s\n' "${kingres_ext_versions[@]}" >"${info}/extension-versions"
 printf '%s\n' "${prefix}" >"${info}/prefix"
 ( cd "${stage}" && find . -type f -print0 | sort -z | xargs -0 sha256sum ) >"${info}/SHA256SUMS"
+for p in plpython plperl jit dev; do ( cd "${work}/stage-${p}" && find . \( -type f -o -type l \) -print0 | sort -z | xargs -0 sha256sum ) >"${info}/SHA256SUMS.${p}" 2>/dev/null || true; done
 
 log "done: KingresDB ${version} on PostgreSQL ${pg_version} staged in ${stage}${prefix}"
 du -sh "${stage}${prefix}"
