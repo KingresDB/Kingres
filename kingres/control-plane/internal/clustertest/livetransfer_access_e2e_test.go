@@ -65,7 +65,16 @@ func TestLiveTransferWithTargetAddressesWritesAndRemovesTheRules(t *testing.T) {
 	role := fmt.Sprintf("kingres_xfer_%d", id)
 	r.waitHBA(role, true, 2*time.Minute)
 	r.waitHBA("203.0.113.5/32", true, time.Minute)
-	r.leader.Expect(200, "POST", fmt.Sprintf("/live-transfers/%d/abandon", id), map[string]any{"removeTargetTables": true})
+	// the abandon waits for the task of the prepare that is running (409 until it ends)
+	for deadline := time.Now().Add(4 * time.Minute); ; time.Sleep(3 * time.Second) {
+		st, out := r.leader.Do("POST", fmt.Sprintf("/live-transfers/%d/abandon", id), map[string]any{"removeTargetTables": true}, nil)
+		if st == 200 {
+			break
+		}
+		if st != 409 || time.Now().After(deadline) {
+			t.Fatalf("abandon: %d %v", st, out)
+		}
+	}
 	r.waitState(id, 3*time.Minute, "abandoned")
 	r.waitHBA(role, false, 3*time.Minute)
 }
