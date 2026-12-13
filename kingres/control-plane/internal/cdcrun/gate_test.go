@@ -181,3 +181,24 @@ func TestAnomalyNamesTheTable(t *testing.T) {
 		t.Fatal("an ordinary error is not an anomaly")
 	}
 }
+
+// A table that was blocked at a transaction of a kind with GTIDs is approved again by the GTID of that transaction when it comes again after a resume: the synthetic order of
+// such a stream is handed out again by the new session and may differ.
+func TestApprovalOfAGtidKindMatchesTheGtidAndOthersTheOrder(t *testing.T) {
+	s := &state{approvals: map[string]approval{
+		"src.g": {order: []byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 7}, gtid: "0-1-19"},
+		"src.p": {order: []byte{0, 0, 0, 5}},
+	}}
+	if !s.Approved("src.g", cce.Position{Order: []byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 9}, GTID: "0-1-19"}) {
+		t.Error("the same GTID with another counter is the same transaction")
+	}
+	if s.Approved("src.g", cce.Position{Order: []byte{0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 7}, GTID: "0-1-20"}) {
+		t.Error("another GTID is another transaction")
+	}
+	if !s.Approved("src.p", cce.Position{Order: []byte{0, 0, 0, 5}}) || s.Approved("src.p", cce.Position{Order: []byte{0, 0, 0, 6}}) {
+		t.Error("without a GTID the order decides")
+	}
+	if s.Approved("src.none", cce.Position{Order: []byte{1}}) {
+		t.Error("no approval, no match")
+	}
+}

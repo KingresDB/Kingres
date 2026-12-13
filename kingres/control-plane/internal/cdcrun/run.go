@@ -75,7 +75,14 @@ type state struct {
 	mu        sync.Mutex
 	m         cdcstore.Mirror
 	tables    map[string]*entry // by source name
-	approvals map[string][]byte // table -> order of the position the approval was recorded at
+	approvals map[string]approval // table -> the position the approval was recorded at
+}
+
+// approval is the position of a blocked table's transaction: the order, and for the kinds that have GTIDs the GTID text too. The order of such a kind is a counter that a new
+// session of the reader hands out again (cdcrun.StreamOrder), so the transaction that comes again after a resume has another order and the same GTID.
+type approval struct {
+	order []byte
+	gtid  string
 }
 
 type entry struct {
@@ -100,7 +107,13 @@ func (s *state) Approved(name string, at cce.Position) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	o, ok := s.approvals[name]
-	return ok && string(o) == string(at.Order)
+	if !ok {
+		return false
+	}
+	if o.gtid != "" && at.GTID != "" {
+		return o.gtid == at.GTID
+	}
+	return string(o.order) == string(at.Order)
 }
 
 func (s *state) settings() Settings {
@@ -137,13 +150,14 @@ func (r *Runner) refresh(ctx context.Context, s *state) error {
 	for _, rec := range recs {
 		s.tables[srcName(rec)] = &entry{rec: rec}
 	}
-	s.approvals = map[string][]byte{}
+	s.approvals = map[string]approval{}
 	for n, txt := range ap {
 		var pj struct {
 			Order []byte `json:"order"`
+			GTID  string `json:"gtid"`
 		}
-		if json.Unmarshal([]byte(txt), &pj) == nil && len(pj.Order) > 0 {
-			s.approvals[n] = pj.Order
+		if json.Unmarshal([]byte(txt), &pj) == nil && (len(pj.Order) > 0 || pj.GTID != "") {
+			s.approvals[n] = approval{order: pj.Order, gtid: pj.GTID}
 		}
 	}
 	return nil
