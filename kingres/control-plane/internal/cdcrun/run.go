@@ -40,6 +40,7 @@ type Store interface {
 	AddRows(ctx context.Context, id int64, schema, table string, copied, applied int64) error
 	SystemTransition(ctx context.Context, id int64, to cdcmirror.State, code, detail string) (cdcstore.Mirror, error)
 	AppendEvent(ctx context.Context, id int64, code, table string, detail any) error
+	RecordStructure(ctx context.Context, id int64, schema, table, digest string, columns json.RawMessage) (changed bool, old string, err error)
 }
 
 // Runner runs one PostgreSQL mirror until its context ends, the mirror leaves the running states, or an error that a restart cannot cure.
@@ -326,6 +327,12 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 			st.mu.Unlock()
 			if e == nil {
 				return nil, nil // a table that is not the mirror's: the gate drops its events; the plan has no table for it
+			}
+			if t, _ := st.Get(name); t.State == "blocked" {
+				return nil, nil // its events are skipped or pause the mirror at the gate; a structure that is not recorded is not planned
+			}
+			if skip, err := r.checkStructure(ctx, st, name, s); err != nil || skip {
+				return nil, err
 			}
 			tb, _, err := intransfer.TargetTable(ctx, tc, s, e.rec.TargetSchema, e.rec.TargetTable)
 			if err != nil {

@@ -111,7 +111,7 @@ func (r Records) MarkTableMirrored(ctx context.Context, id int64, schema, table 
 func (r Records) BeginTableSnapshot(ctx context.Context, id int64, schema, table, method string) error {
 	return r.Run(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `UPDATE kingres_cp.cdc_mirror_table SET state = 'snapshotting', snapshot_method = $4, blocked_code = NULL, blocked_at = NULL, skipped_events = 0,
-			mirrored_at = NULL, rows_copied = 0, snapshot_cursor = NULL WHERE mirror_id = $1 AND source_schema = $2 AND source_table = $3 AND state NOT IN ('excluded','released')`, id, schema, table, method); err != nil {
+			mirrored_at = NULL, rows_copied = 0, snapshot_cursor = NULL, structure_digest = '', columns = '[]'::jsonb WHERE mirror_id = $1 AND source_schema = $2 AND source_table = $3 AND state NOT IN ('excluded','released')`, id, schema, table, method); err != nil {
 			return err
 		}
 		return journal(ctx, tx, id, "table_snapshotting", schema+"."+table, map[string]string{"method": method})
@@ -193,4 +193,29 @@ func (r Records) PutAcknowledgements(ctx context.Context, id int64, acks []strin
 		_, err := tx.Exec(ctx, `UPDATE kingres_cp.cdc_mirror SET options = jsonb_set(coalesce(options, '{}'::jsonb), '{acknowledge}', $2::jsonb), updated_at = now() WHERE mirror_id = $1`, id, string(b))
 		return err
 	})
+}
+
+// RecordStructure compares the structure that the stream announced for a table with the one recorded for it (rule C8). The first structure that a table is seen with is
+// recorded (columns and digest) and is not a change; a table that was put back to snapshotting (BeginTableSnapshot) has no record and adopts the new one. changed is true
+// when a record exists and its digest differs; the record is then left as it is, and old is its digest.
+func (r Records) RecordStructure(ctx context.Context, id int64, schema, table, digest string, columns json.RawMessage) (changed bool, old string, err error) {
+	err = r.Run(ctx, func(tx pgx.Tx) error {
+		if _, err := tableForUpdate(ctx, tx, id, schema, table); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `SELECT structure_digest FROM kingres_cp.cdc_mirror_table WHERE mirror_id = $1 AND source_schema = $2 AND source_table = $3`, id, schema, table).Scan(&old); err != nil {
+			return err
+		}
+		switch old {
+		case digest:
+			return nil
+		case "":
+			_, err := tx.Exec(ctx, `UPDATE kingres_cp.cdc_mirror_table SET structure_digest = $4, columns = $5::jsonb WHERE mirror_id = $1 AND source_schema = $2 AND source_table = $3`,
+				id, schema, table, digest, string(columns))
+			return err
+		}
+		changed = true
+		return nil
+	})
+	return changed, old, err
 }
