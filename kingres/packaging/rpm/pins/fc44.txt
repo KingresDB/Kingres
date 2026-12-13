@@ -1,7 +1,5 @@
 # The pinned packages of the RPM builder of fc44: every package of the finished builder, name-epoch:version-release.arch.
-# Made by rpm/pin-builder.sh (builder-packages.sh --record) on 2026-11-30 in a fresh container of the base image of rpm/targets.txt.
-# 2026-12-08: selinux-policy and selinux-policy-targeted renewed to the build that the mirror holds now (the build pinned before was dropped by Fedora); no other pin changed.
-# 2026-12-03: phase 16 added openldap-devel, krb5-devel and pam-devel with their dependencies; every other pin is as before except the packages that those three need at their own version (listed in the worklog).
+# Made by rpm/pin-builder.sh (builder-packages.sh --record) on 2026-12-13 in a fresh container of the base image of rpm/targets.txt.
 R-srpm-macros-0:1.3.7-2.fc44.noarch
 abattis-cantarell-vf-fonts-0:0.301-17.fc44.noarch
 add-determinism-0:0.7.3-2.fc44.x86_64
@@ -22,6 +20,9 @@ bzip2-libs-0:1.0.8-23.fc44.x86_64
 ca-certificates-0:2026.2.92_v9.0.319-2.fc44.noarch
 cairo-0:1.18.6-1.fc44.x86_64
 cairo-gobject-0:1.18.6-1.fc44.x86_64
+clang-0:22.1.8-4.fc44.x86_64
+clang-libs-0:22.1.8-4.fc44.x86_64
+clang-resource-filesystem-0:22.1.8-4.fc44.x86_64
 cmake-filesystem-0:4.3.0-1.fc44.x86_64
 cmake-srpm-macros-0:4.3.0-1.fc44.noarch
 coreutils-0:9.10-5.fc44.x86_64
@@ -31,6 +32,8 @@ cpp-0:16.2.1-3.fc44.x86_64
 cracklib-0:2.10.3-1.fc44.x86_64
 crypto-policies-0:20251128-3.git19878fe.fc44.noarch
 curl-0:8.18.0-14.fc44.x86_64
+cyrus-sasl-0:2.1.28-35.fc44.x86_64
+cyrus-sasl-devel-0:2.1.28-35.fc44.x86_64
 cyrus-sasl-lib-0:2.1.28-35.fc44.x86_64
 dash-0:0.5.13.6-1.fc44.x86_64
 debugedit-0:5.3-2.fc44.x86_64
@@ -124,6 +127,8 @@ json-glib-0:1.10.8-5.fc44.x86_64
 kernel-headers-0:7.3.3-200.fc44.x86_64
 kernel-srpm-macros-0:1.0-28.fc44.noarch
 keyutils-libs-0:1.6.3-7.fc44.x86_64
+keyutils-libs-devel-0:1.6.3-7.fc44.x86_64
+krb5-devel-0:1.22.3-1.fc44.x86_64
 krb5-libs-0:1.22.3-1.fc44.x86_64
 lcms2-0:2.16-7.fc44.x86_64
 less-0:710-2.fc44.x86_64
@@ -146,6 +151,7 @@ libcap-0:2.78-1.fc44.x86_64
 libcap-ng-0:0.9.6-1.fc44.x86_64
 libcbor-0:0.13.0-2.fc44.x86_64
 libcom_err-0:1.47.3-4.fc44.x86_64
+libcom_err-devel-0:1.47.3-4.fc44.x86_64
 libcurl-0:8.18.0-14.fc44.x86_64
 libdatrie-0:0.2.14-2.fc44.x86_64
 libdav1d-0:1.5.5-1.fc44.x86_64
@@ -154,6 +160,7 @@ libdnf5-0:5.4.6.0-1.fc44.x86_64
 libdnf5-cli-0:5.4.6.0-1.fc44.x86_64
 libeconf-0:0.7.9-3.fc44.x86_64
 libedit-0:3.1-59.20260512cvs.fc44.x86_64
+libedit-devel-0:3.1-59.20260512cvs.fc44.x86_64
 libevent-0:2.1.13-1.fc44.x86_64
 libfdisk-0:2.41.6-1.fc44.x86_64
 libffi-0:3.5.2-2.fc44.x86_64
@@ -169,6 +176,7 @@ libicu-devel-0:77.1-4.fc44.x86_64
 libidn2-0:2.3.8-3.fc44.x86_64
 libjpeg-turbo-0:3.1.3-1.fc44.x86_64
 libjxl-1:0.11.2-3.fc44.x86_64
+libkadm5-0:1.22.3-1.fc44.x86_64
 libksba-0:1.6.7-5.fc44.x86_64
 liblastlog2-0:2.41.6-1.fc44.x86_64
 libmodulemd-0:2.15.3-1.fc44.x86_64
@@ -187,9 +195,11 @@ librepo-0:1.21.2-1.fc44.x86_64
 librsvg2-0:2.62.4-1.fc44.x86_64
 libseccomp-0:2.6.1-2.fc44.x86_64
 libselinux-0:3.11-2.fc44.x86_64
+libselinux-devel-0:3.11-2.fc44.x86_64
 libselinux-utils-0:3.11-2.fc44.x86_64
 libsemanage-0:3.11-1.fc44.x86_64
 libsepol-0:3.11-1.fc44.x86_64
+libsepol-devel-0:3.11-1.fc44.x86_64
 libsmartcols-0:2.41.6-1.fc44.x86_64
 libsolv-0:0.7.41-1.fc44.x86_64
 libssh-0:0.12.2-1.fc44.x86_64
@@ -207,6 +217,7 @@ libusb1-0:1.0.30-1.fc44.x86_64
 libuuid-0:2.41.6-1.fc44.x86_64
 libuuid-devel-0:2.41.6-1.fc44.x86_64
 libverto-0:0.3.2-12.fc44.x86_64
+libverto-devel-0:0.3.2-12.fc44.x86_64
 libvmaf-0:3.0.0-5.fc44.x86_64
 libwebp-0:1.6.0-3.fc44.x86_64
 libxcb-0:1.17.0-7.fc44.x86_64
@@ -218,6 +229,13 @@ libyaml-0:0.2.5-18.fc44.x86_64
 libzstd-0:1.6.0-1.fc44.x86_64
 libzstd-devel-0:1.6.0-1.fc44.x86_64
 linkdupes-0:0.7.3-2.fc44.x86_64
+llvm-0:22.1.8-4.fc44.x86_64
+llvm-devel-0:22.1.8-4.fc44.x86_64
+llvm-filesystem-0:22.1.8-4.fc44.x86_64
+llvm-googletest-0:22.1.8-4.fc44.x86_64
+llvm-libs-0:22.1.8-4.fc44.x86_64
+llvm-static-0:22.1.8-4.fc44.x86_64
+llvm-test-0:22.1.8-4.fc44.x86_64
 lua-libs-0:5.4.8-5.fc44.x86_64
 lua-srpm-macros-0:1-17.fc44.noarch
 lz4-devel-0:1.10.0-4.fc44.x86_64
@@ -245,6 +263,7 @@ openblas-srpm-macros-0:2-21.fc44.noarch
 openh264-0:2.6.0-3.fc44.x86_64
 openjpeg-0:2.5.4-5.fc44.x86_64
 openldap-0:2.6.16-1.fc44.x86_64
+openldap-devel-0:2.6.16-1.fc44.x86_64
 openssh-0:10.2p1-16.fc44.x86_64
 openssh-clients-0:10.2p1-16.fc44.x86_64
 openssl-devel-1:3.5.9-1.fc44.x86_64
@@ -253,11 +272,15 @@ p11-kit-0:0.26.5-1.fc44.x86_64
 p11-kit-trust-0:0.26.5-1.fc44.x86_64
 package-notes-srpm-macros-0:0.20-1.fc44.noarch
 pam-0:1.7.2-2.fc44.x86_64
+pam-devel-0:1.7.2-2.fc44.x86_64
 pam-libs-0:1.7.2-2.fc44.x86_64
 pango-0:1.57.1-1.fc44.x86_64
 patch-0:2.8-4.fc44.x86_64
 pcre2-0:10.49-1.fc44.x86_64
+pcre2-devel-0:10.49-1.fc44.x86_64
 pcre2-syntax-0:10.49-1.fc44.noarch
+pcre2-utf16-0:10.49-1.fc44.x86_64
+pcre2-utf32-0:10.49-1.fc44.x86_64
 perl-4:5.42.3-525.fc44.x86_64
 perl-Algorithm-Diff-0:1.2010-15.fc44.noarch
 perl-Archive-Tar-0:3.14-1.fc44.noarch
@@ -410,7 +433,7 @@ perl-Test-0:1.31-525.fc44.noarch
 perl-Test-Harness-1:3.52-5.fc44.noarch
 perl-Test-Simple-3:1.302219-2.fc44.noarch
 perl-Text-Abbrev-0:1.02-525.fc44.noarch
-perl-Text-Balanced-0:2.07-2.fc44.noarch
+perl-Text-Balanced-0:2.08-1.fc44.noarch
 perl-Text-Diff-0:1.45-25.fc44.noarch
 perl-Text-Glob-0:0.11-27.fc44.noarch
 perl-Text-ParseWords-0:3.31-521.fc44.noarch
@@ -485,11 +508,14 @@ pkgconf-pkg-config-0:2.5.1-1.fc44.x86_64
 policycoreutils-0:3.11-2.fc44.x86_64
 popt-0:1.19-10.fc44.x86_64
 publicsuffix-list-dafsa-0:20260116-1.fc44.noarch
+pyproject-rpm-macros-0:1.24.0-1.fc44.noarch
 pyproject-srpm-macros-0:1.24.0-1.fc44.noarch
 python-pip-wheel-0:26.0.1-3.fc44.noarch
+python-rpm-macros-0:3.14-12.fc44.noarch
 python-srpm-macros-0:3.14-12.fc44.noarch
 python3-0:3.14.10-2.fc44.x86_64
 python3-construct-0:2.10.70-12.fc44.noarch
+python3-devel-0:3.14.10-2.fc44.x86_64
 python3-enchant-0:3.3.0-2.fc44.noarch
 python3-file-magic-0:5.48-2.fc44.noarch
 python3-libs-0:3.14.10-2.fc44.x86_64
@@ -498,11 +524,13 @@ python3-pybeam-0:0.8.1-2.fc44.noarch
 python3-pyparsing-0:3.1.2-15.fc44.noarch
 python3-pyxdg-0:0.28-1.fc44.noarch
 python3-rpm-0:6.0.2-1.fc44.x86_64
+python3-rpm-generators-0:14-14.fc44.noarch
+python3-rpm-macros-0:3.14-12.fc44.noarch
 python3-six-0:1.17.0-8.fc44.noarch
 python3-tomli-w-0:1.2.0-7.fc44.noarch
 python3-zstandard-0:0.25.0-2.fc44.x86_64
 qt5-srpm-macros-0:5.15.18-2.fc44.noarch
-qt6-srpm-macros-0:6.11.2-1.fc44.noarch
+qt6-srpm-macros-0:6.11.3-1.fc44.noarch
 rav1e-libs-0:0.8.1-3.fc44.x86_64
 readline-0:8.3-4.fc44.x86_64
 readline-devel-0:8.3-4.fc44.x86_64
@@ -556,17 +584,3 @@ zip-0:3.0-45.fc44.x86_64
 zlib-ng-compat-0:2.3.3-3.fc44.x86_64
 zlib-ng-compat-devel-0:2.3.3-3.fc44.x86_64
 zstd-0:1.5.7-5.fc44.x86_64
-cyrus-sasl-0:2.1.28-35.fc44.x86_64
-cyrus-sasl-devel-0:2.1.28-35.fc44.x86_64
-keyutils-libs-devel-0:1.6.3-7.fc44.x86_64
-krb5-devel-0:1.22.3-1.fc44.x86_64
-libcom_err-devel-0:1.47.3-4.fc44.x86_64
-libkadm5-0:1.22.3-1.fc44.x86_64
-libselinux-devel-0:3.11-2.fc44.x86_64
-libsepol-devel-0:3.11-1.fc44.x86_64
-libverto-devel-0:0.3.2-12.fc44.x86_64
-openldap-devel-0:2.6.16-1.fc44.x86_64
-pam-devel-0:1.7.2-2.fc44.x86_64
-pcre2-devel-0:10.49-1.fc44.x86_64
-pcre2-utf16-0:10.49-1.fc44.x86_64
-pcre2-utf32-0:10.49-1.fc44.x86_64
