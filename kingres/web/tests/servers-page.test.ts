@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event'
 import { getState } from '@/mocks/http'
 import { fakeHash } from '@/mocks/state'
 import { SERVER_STATUS } from '@/lib/status'
+import { GLYPH_ICON } from '@/lib/icons'
 import { renderApp } from './helpers'
 
 describe('Servers page', () => {
@@ -23,9 +24,10 @@ describe('Servers page', () => {
     expect(within(row3).getByText('PENDING REBALANCE')).toBeInTheDocument()
     // The icon is decorative (aria-hidden) and the label carries the meaning.
     const badge = within(row3).getByText('PENDING REBALANCE').closest('.badge')
-    expect(badge?.querySelector('[aria-hidden="true"]')?.textContent).toBe(
-      SERVER_STATUS.pendingRebalance.icon,
-    )
+    // Since 0.5.0 the status glyph is drawn as an svg icon (lib/icons.ts maps each glyph to one).
+    expect(GLYPH_ICON[SERVER_STATUS.pendingRebalance.icon]).toBe('clock')
+    const icon = badge?.querySelector('svg[aria-hidden="true"]')
+    expect(icon?.getAttribute('data-icon')).toBe('clock')
   })
 
   it('has a distinct icon and label for each of the six statuses', () => {
