@@ -305,12 +305,15 @@ function blockersFor(
         basis: 'registry',
       }),
     ]
-  if (installed)
+  // an extension that exists on some servers only is completed by the install, never refused as already installed
+  if (installed && !partialServers(x, name).length)
     out.push(
       blocker({
         code: 'alreadyInstalled',
-        reason: `${name} is already installed in this database.`,
+        reason: `${name} is already installed in this database on every server.`,
         remedy: 'Nothing to turn on.',
+        count: serverIds(s).length,
+        objects: serverIds(s),
         basis: 'servers',
       }),
     )
@@ -512,6 +515,13 @@ function worst(list: Digest[]): Digest {
   return list.every((d) => d === 'notApplicable') ? 'notApplicable' : 'match'
 }
 
+/** The servers that lack an extension that exists on the others (made with SQL, for example by pg_restore): the knob `partial` holds `extension@server`. */
+function partialServers(x: ExtensionsState, name: string): string[] {
+  return [...x.knobs.partial]
+    .filter((k) => k.startsWith(`${name}@`))
+    .map((k) => k.slice(name.length + 1))
+}
+
 function catalogue(s: MockState, db: string): S['DatabaseExtensionCatalogue'] {
   const rec = dbOf(s, db)
   const x = extensionsOf(s)
@@ -542,7 +552,7 @@ function catalogue(s: MockState, db: string): S['DatabaseExtensionCatalogue'] {
           serverId: id,
           digestState: digestOf(x, e, id),
           available: !x.knobs.noPackage.has(`${e.name}@${id}`) && !missing.includes(id),
-          installedVersion: inst?.version ?? null,
+          installedVersion: partialServers(x, e.name).includes(id) ? null : (inst?.version ?? null),
           packageMatches: x.knobs.noPackage.has(`${e.name}@${id}`)
             ? null
             : !x.knobs.changed.has(`${e.name}@${id}`),
@@ -550,7 +560,11 @@ function catalogue(s: MockState, db: string): S['DatabaseExtensionCatalogue'] {
         compatibility: e.compatibility,
         scope: e.needsPreload ? ('cluster' as const) : ('database' as const),
         switch: inst
-          ? { canTurnOn: false, canTurnOff: off.length === 0, blockers: off }
+          ? {
+              canTurnOn: partialServers(x, e.name).length > 0 && on.length === 0,
+              canTurnOff: off.length === 0,
+              blockers: off,
+            }
           : { canTurnOn: on.length === 0, canTurnOff: false, blockers: on },
       }
     }),
@@ -618,7 +632,7 @@ function refuseInstall(s: MockState, rec: DbRec, name: string): void {
     throw problem('extension_refused', `${e.reason ?? 'The registry refuses this extension.'}`, {
       sqlState: 'KE002',
     })
-  if (x.installed[rec.info.name]?.[name])
+  if (x.installed[rec.info.name]?.[name] && !partialServers(x, name).length)
     throw problem('already_exists', `${name} is already installed in this database.`)
   if (busy(s, rec.info.name))
     throw problem('operation_in_progress', 'Another extension task runs on this database.')
@@ -652,7 +666,11 @@ function install(c: Ctx): ReturnType<Handler> {
       failAt: failWith(x),
       apply: () => {
         x.installed[rec.info.name] ??= {}
-        x.installed[rec.info.name]![b.name] = { version, schema: b.schema ?? 'public' }
+        x.installed[rec.info.name]![b.name] = {
+          version: x.installed[rec.info.name]![b.name]?.version ?? version,
+          schema: b.schema ?? x.installed[rec.info.name]![b.name]?.schema ?? 'public',
+        }
+        for (const id of partialServers(x, b.name)) x.knobs.partial.delete(`${b.name}@${id}`)
       },
     }),
   )

@@ -94,18 +94,24 @@ const direct = useTaskAction<ExtensionSwitchPlan>(
 )
 
 const planMutation = useMutation({
-  mutationFn: (e: DatabaseExtensionCatalogueEntry) =>
-    endpoints.planDatabaseExtensionSwitch(props.name, e.name, {
-      state: e.installed ? 'off' : 'on',
+  mutationFn: (arg: { e: DatabaseExtensionCatalogueEntry; completing: boolean }) =>
+    endpoints.planDatabaseExtensionSwitch(props.name, arg.e.name, {
+      state: arg.e.installed && !arg.completing ? 'off' : 'on',
     }),
 })
 
-async function toggle(e: DatabaseExtensionCatalogueEntry): Promise<void> {
+/** An extension that exists on some servers only (made with SQL, for example by pg_restore): the install makes it on the others and keeps the one that exists. */
+const isPartial = (e: DatabaseExtensionCatalogueEntry): boolean =>
+  e.installed && e.servers.some((s) => s.installedVersion === null && s.available)
+const canComplete = (e: DatabaseExtensionCatalogueEntry): boolean =>
+  isPartial(e) && e.switch.canTurnOn
+
+async function toggle(e: DatabaseExtensionCatalogueEntry, completing = false): Promise<void> {
   planError.value = null
   planning.value = e.name
   direct.reset()
   try {
-    const p = await planMutation.mutateAsync(e)
+    const p = await planMutation.mutateAsync({ e, completing })
     if (!p.allowed || needsConfirmation(p)) plan.value = p
     else await direct.run(p)
   } catch (error) {
@@ -233,6 +239,16 @@ function reasonId(e: DatabaseExtensionCatalogueEntry): string {
                     "
                     @toggle="toggle(e)"
                   />
+                  <button
+                    v-if="canComplete(e)"
+                    type="button"
+                    class="btn"
+                    :disabled="planning !== null || !session.can('installDatabaseExtension')"
+                    :data-testid="`complete-${e.name}`"
+                    @click="toggle(e, true)"
+                  >
+                    Make it on the other servers
+                  </button>
                   <p v-if="!mayChange(e)" :id="roleId(e)" class="reason" data-testid="role-reason">
                     {{
                       denialReason(
