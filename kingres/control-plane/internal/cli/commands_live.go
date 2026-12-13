@@ -101,12 +101,17 @@ func init() {
 		Spec{Name: "live-transfer start", Short: "start an outgoing push of a database to a saved target connection", Op: "startLiveTransfer",
 			Long: "The preflight runs first. Every open acknowledgement has to be named with --acknowledge, and trusted_target is always one of them: the administrators of the target hold\n" +
 				"the replication login of this cluster and see the text of the subscriptions. When the login of the connection is not a superuser of the target, target_may_log_password is\n" +
-				"asked too, at every start: such a login cannot keep the replication password out of the target's log. A refusal lists each blocker and each acknowledgement that is still open.",
+				"asked too, at every start: such a login cannot keep the replication password out of the target's log.\n" +
+				"--target-address limits the replication login of the transfer to the addresses (or networks, as 203.0.113.5 or 203.0.113.0/24) that the target connects from: the cluster writes a pg_hba.conf\n" +
+				"rule for it on every instance of every server and refuses the login from every other address; the rules are removed when the transfer ends. A network with host bits set is refused\n" +
+				"with the network to write; a network wider than /24 (IPv4) or /64 (IPv6) needs the acknowledgement wide_target_network. Without --target-address the login is admitted from every address\n" +
+				"that the network rules admit for a password login over TLS, and transfer_role_any_address has to be acknowledged. A refusal lists each blocker and each acknowledgement that is still open.",
 			Args:  []ArgSpec{{Name: "DATABASE", Body: "databaseName"}},
 			Fixed: map[string]any{"mode": "push"},
 			Flags: []FlagSpec{{Name: "connection", Body: "connectionId", Kind: "int", Help: "the id of a connection of purpose target", Required: true},
-				{Name: "acknowledge", Body: "acknowledge", Kind: "list", Help: "acknowledgements, comma separated; always trusted_target, and target_may_log_password for a login that is not a superuser of the target", Required: true},
+				{Name: "acknowledge", Body: "acknowledge", Kind: "list", Help: "acknowledgements, comma separated; always trusted_target; target_may_log_password for a login that is not a superuser of the target; transfer_role_any_address without --target-address; wide_target_network for a wide network", Required: true},
 				bf("adopt-table", "adoptTables", "list", "tables that exist empty on the target and may be filled, schema.name, comma separated"),
+				bf("target-address", "targetAddresses", "list", "the addresses or networks (CIDR) that the target connects from, comma separated, at most 16; the replication login of the transfer is then admitted from them only and refused from every other address. Without it the start has to acknowledge transfer_role_any_address"),
 				bf("preflight-digest", "preflightDigest", "string", "the digest of the report that was read; the start fails if the facts changed since")}},
 		Spec{Name: "live-transfer abandon", Short: "end a live transfer and remove what it made", Op: "abandonLiveTransfer", Args: []ArgSpec{transferArg},
 			Long: "The target is stopped from reconnecting, the slots of the transfer are dropped on every group, the subscriptions on the target are dropped, and then the publications, the role\n" +
