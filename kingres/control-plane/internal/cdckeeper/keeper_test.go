@@ -261,3 +261,34 @@ func TestRepairIsRetriedAfterAFailureAndOnlyWhenSwitchedOn(t *testing.T) {
 		t.Fatalf("%d", repairs)
 	}
 }
+
+func TestPassRaisesBehindFromTheSummaryCutoverBlockedAndPackageMissing(t *testing.T) {
+	ctx := context.Background()
+	r := recs{m: []cdcstore.Mirror{
+		{ID: 1, Name: "m1", SourceID: 11, Database: "d", State: "streaming", Progress: []byte(`{"lagSeconds": 700, "position": "ab"}`)},
+		{ID: 2, Name: "m2", SourceID: 11, Database: "d", State: "paused", Progress: []byte(`{"lagSeconds": 9000}`)}, // a paused mirror's old lag is not a lag
+		{ID: 3, Name: "m3", SourceID: 12, Database: "d", State: "cutover"},
+	}, tabs: map[int64][]cdcstore.TableRecord{}}
+	sk := &sink{open: map[string]bool{}}
+	k := &Keeper{Records: r, Nodes: &nodes{servers: []string{"s1"}}, Sink: sk, ServiceRole: "kingres_service",
+		LagWarnSeconds: func(context.Context) (int, error) { return 60, nil },
+		Cutover:        func(_ context.Context, id int64) string { return map[int64]string{3: "verification_failed"}[id] },
+		Packages:       func(context.Context) []string { return []string{"s2"} },
+		SourceKind:     func(_ context.Context, id int64) string { return map[int64]string{11: "mysql", 12: "postgres"}[id] }}
+	if _, err := k.Pass(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"cdcBehind|mirror:1", "cdcCutoverBlocked|mirror:3", "cdcPackageMissing|server:s2"} {
+		if !sk.open[want] {
+			t.Errorf("%s is not open: %v", want, sk.open)
+		}
+	}
+	if sk.open["cdcBehind|mirror:2"] {
+		t.Error("the stale lag of a paused mirror raised cdcBehind")
+	}
+	// the package arrives: the alert closes
+	k.Packages = func(context.Context) []string { return nil }
+	if _, err := k.Pass(ctx); err != nil || sk.open["cdcPackageMissing|server:s2"] {
+		t.Errorf("after the package: %v %v", err, sk.open)
+	}
+}

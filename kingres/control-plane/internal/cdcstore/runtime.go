@@ -219,3 +219,15 @@ func (r Records) RecordStructure(ctx context.Context, id int64, schema, table, d
 	})
 	return changed, old, err
 }
+
+// SetSummary writes the summary that the mirror's page and the keeper read: the lag in seconds (nil: not measured) and the position as text.
+func (r Records) SetSummary(ctx context.Context, id int64, lagSeconds *float64, position string) error {
+	doc, err := json.Marshal(map[string]any{"lagSeconds": lagSeconds, "position": position})
+	if err != nil {
+		return err
+	}
+	return r.Run(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE kingres_cp.cdc_mirror SET progress = $2 WHERE mirror_id = $1`, id, doc)
+		return err
+	})
+}

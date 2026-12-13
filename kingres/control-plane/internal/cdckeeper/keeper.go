@@ -56,6 +56,11 @@ type Keeper struct {
 	AutoRepair func(ctx context.Context) bool
 	// AuditEvery is cdc.guardAuditSeconds: the least time between two audits of one mirror (0: every pass).
 	AuditEvery func(ctx context.Context) time.Duration
+	// Cutover returns the code that the open cutover of a mirror stopped with; nil: the alert is not raised.
+	Cutover func(ctx context.Context, mirrorID int64) string
+	// Packages lists the servers that lack the package of change data capture; SourceKind says the kind of a source. Both nil: cdcPackageMissing is not raised.
+	Packages   func(ctx context.Context) []string
+	SourceKind func(ctx context.Context, sourceID int64) string
 	// Now is the clock (time.Now when nil).
 	Now func() time.Time
 	// ServiceRole is the role the control plane connects as.
@@ -110,9 +115,17 @@ func (k *Keeper) pass(ctx context.Context) (PassResult, error) {
 			snap.LagWarnSeconds = v
 		}
 	}
+	needPackage := false
 	unread := map[int64]bool{}
 	for _, m := range mirrors {
 		f := MirrorFacts{ID: m.ID, Name: m.Name, State: m.State, StateDetail: m.StateDetail, LagSeconds: -1, GuardRead: true}
+		f.LagSeconds = lagFromSummary(m)
+		if m.State == "cutover" && k.Cutover != nil {
+			f.CutoverCode = k.Cutover(ctx, m.ID)
+		}
+		if k.SourceKind != nil && active(m.State) && k.SourceKind(ctx, m.SourceID) != "postgres" {
+			needPackage = true
+		}
 		if k.Observed != nil {
 			if o, ok := k.Observed(m.ID); ok {
 				f.Observed = &o
@@ -146,6 +159,9 @@ func (k *Keeper) pass(ctx context.Context) (PassResult, error) {
 			}
 		}
 		snap.Mirrors = append(snap.Mirrors, f)
+	}
+	if needPackage && k.Packages != nil {
+		snap.PackageMissing = k.Packages(ctx)
 	}
 	if k.Unsealed != nil && len(mirrors) > 0 {
 		if s, err := k.Unsealed(ctx); err == nil {
@@ -317,4 +333,13 @@ func (m *Metrics) WriteText(out io.Writer) {
 	w("# TYPE kingres_cdc_keeper_passes_total counter\nkingres_cdc_keeper_passes_total %d\n", m.passes.Load())
 	w("# TYPE kingres_cdc_errors_total counter\nkingres_cdc_errors_total{code=\"keeper_pass\"} %d\n", m.errors.Load())
 	w("# TYPE kingres_cdc_guard_broken_total counter\nkingres_cdc_guard_broken_total %d\n", m.guardBroken.Load())
+}
+
+// active says whether a mirror in the state runs or may be started again (the states that need the runner's package).
+func active(state string) bool {
+	switch state {
+	case "preparing", "snapshotting", "streaming", "degraded", "paused", "cutover", "finishing":
+		return true
+	}
+	return false
 }

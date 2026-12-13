@@ -9,11 +9,13 @@ package cdckeeper
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcguard"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
 )
 
 // The alerts the keeper raises (a subset of section 21: the others need the runner and the observers, which come with them).
@@ -30,10 +32,12 @@ const (
 	AlertConnectionHint    = "cdcConnectionHint"
 	AlertStructureChanged  = "cdcStructureChanged"
 	AlertRunnerFailing     = "cdcRunnerFailing"
+	AlertCutoverBlocked    = "cdcCutoverBlocked"
+	AlertPackageMissing    = "cdcPackageMissing"
 )
 
 // AlertKinds are the kinds that Reconcile closes when the pass does not say them.
-var AlertKinds = []string{AlertBehind, AlertRetentionLost, AlertBroken, AlertTableBlocked, AlertGuardBroken, AlertReferenceWritable, AlertSecretUnsealed, AlertSlotBehind, AlertRetentionRisk, AlertConnectionHint, AlertStructureChanged, AlertRunnerFailing}
+var AlertKinds = []string{AlertBehind, AlertRetentionLost, AlertBroken, AlertTableBlocked, AlertGuardBroken, AlertReferenceWritable, AlertSecretUnsealed, AlertSlotBehind, AlertRetentionRisk, AlertConnectionHint, AlertStructureChanged, AlertRunnerFailing, AlertCutoverBlocked, AlertPackageMissing}
 
 // FailingCodes are the codes of a paused mirror that the system set because something failed and no restart cures it (cdcrun.Classify, the restart limit); the keeper raises
 // cdcRunnerFailing for them. A pause that an administrator asked for, or the pause before a blocked table, is not among them.
@@ -67,6 +71,8 @@ type MirrorFacts struct {
 	GuardRead bool
 	// LagSeconds is negative while it is not measured.
 	LagSeconds float64
+	// CutoverCode is the code that the open cutover of the mirror stopped with (cutover_not_level, verification_failed, fk_unresolved, ...); empty when it waits for nothing.
+	CutoverCode string
 	// Observed is what the observer of the source read (PostgreSQL: its slot); nil: the source was not observed in this pass, and no observer alert is changed.
 	Observed *Observation
 }
@@ -93,7 +99,9 @@ const (
 type Snapshot struct {
 	Mirrors         []MirrorFacts
 	UnsealedServers []string
-	LagWarnSeconds  int
+	// PackageMissing are the servers that lack the package of change data capture while a mirror of a kind that needs it is active.
+	PackageMissing []string
+	LagWarnSeconds int
 }
 
 // MirrorSubject is the subject of an alert of a mirror.
@@ -140,6 +148,9 @@ func EvaluateAlerts(s Snapshot) []Condition {
 				add(AlertRetentionLost, "critical", ms, fmt.Sprintf("The mirror %s lost its position at the source: the tables have to be copied again.", m.Name))
 			}
 			add(AlertBroken, "critical", ms, fmt.Sprintf("The mirror %s is broken (%s).", m.Name, c))
+		}
+		if m.State == "cutover" && m.CutoverCode != "" {
+			add(AlertCutoverBlocked, "warning", ms, fmt.Sprintf("The cutover of the mirror %s waits (%s); the page of the cutover says what to do.", m.Name, m.CutoverCode))
 		}
 		if m.State == "paused" && FailingCodes[code(m.StateDetail)] {
 			add(AlertRunnerFailing, "warning", ms, fmt.Sprintf("The mirror %s is paused (%s) and does not go on by itself: %s", m.Name, code(m.StateDetail), strings.TrimSpace(strings.TrimPrefix(m.StateDetail, code(m.StateDetail)))))
@@ -196,6 +207,9 @@ func EvaluateAlerts(s Snapshot) []Condition {
 			}
 			add(AlertGuardBroken, "critical", subj, fmt.Sprintf("The write guard of the mirror %s is broken: %s.", m.Name, f.Code))
 		}
+	}
+	for _, srv := range s.PackageMissing {
+		add(AlertPackageMissing, "warning", "server:"+srv, fmt.Sprintf("The server %s lacks the package kingres-cdc that a mirror of a Debezium kind needs; a leader change to it would stop the mirror.", srv))
 	}
 	for _, srv := range s.UnsealedServers {
 		add(AlertSecretUnsealed, "warning", "server:"+srv, fmt.Sprintf("The server %s cannot open the key of the credential store, so a mirror could not use the secret of its source from it.", srv))
@@ -273,4 +287,21 @@ func heldByUnread(o OpenAlert, unread map[int64]bool) bool {
 		return false
 	}
 	return unread[id]
+}
+
+// lagFromSummary is the lag that the running mirror wrote to its record (cdcrun summarizer); negative while the mirror does not run or has written none, so a stale value of a
+// paused mirror never raises cdcBehind.
+func lagFromSummary(m cdcstore.Mirror) float64 {
+	switch m.State {
+	case "streaming", "degraded", "cutover":
+	default:
+		return -1
+	}
+	var p struct {
+		Lag *float64 `json:"lagSeconds"`
+	}
+	if len(m.Progress) == 0 || json.Unmarshal(m.Progress, &p) != nil || p.Lag == nil {
+		return -1
+	}
+	return *p.Lag
 }

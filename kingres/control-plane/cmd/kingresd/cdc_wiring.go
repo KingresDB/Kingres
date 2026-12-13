@@ -177,6 +177,26 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 			}
 			return 0
 		},
+		Cutover: func(ctx context.Context, id int64) string {
+			c, err := records.OpenCutover(ctx, id)
+			if err != nil || c.LastCode == nil {
+				return ""
+			}
+			return *c.LastCode
+		},
+		Packages: func(ctx context.Context) []string {
+			no, _, err := o.CdcCapability(ctx)
+			if err != nil {
+				return nil
+			}
+			return no
+		},
+		SourceKind: func(ctx context.Context, id int64) string {
+			if s, err := records.GetSource(ctx, id); err == nil {
+				return s.Kind
+			}
+			return "postgres"
+		},
 		Event: records.AppendEvent,
 		Repair: func(ctx context.Context, id int64) error {
 			_, err := runtime.Start(ctx, cdcruntime.KindGuardRepair, id, cdcstore.Actor{Name: "system"}, nil)
