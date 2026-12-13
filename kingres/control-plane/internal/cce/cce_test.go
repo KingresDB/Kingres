@@ -82,3 +82,26 @@ func TestCoveredMySQLWithoutGTIDTiesAtAnEqualOrder(t *testing.T) {
 		t.Error("a position with a GTID has no ties")
 	}
 }
+
+// p25cut: the other kinds with the sequence heartbeat then transaction at the same place. Oracle and Db2 have ties, MariaDB and MySQL with GTID compare the executed
+// set (a heartbeat carries the set without the transaction that has only begun), so a transaction after a heartbeat is never covered by it.
+func TestAHeartbeatNeverCoversTheTransactionAfterItForOtherKinds(t *testing.T) {
+	for _, k := range []Kind{KindOracle, KindDB2} {
+		hb := Position{Kind: k, Order: []byte{7}}
+		hb.Ties = NextTies(Position{Kind: k}, []*Txn{{ID: "heartbeat", Position: hb}})
+		if c, err := Covered(hb, Position{Kind: k, Order: []byte{7}}, "txn"); err != nil || c {
+			t.Errorf("%s: a transaction at the heartbeat's order is covered: %v %v", k, c, err)
+		}
+	}
+	mariaHB := Position{Kind: KindMariaDB, GTID: "0-1-5"}
+	if c, err := Covered(mariaHB, Position{Kind: KindMariaDB, GTID: "0-1-6"}, "0-1-6"); err != nil || c {
+		t.Errorf("mariadb: the next GTID is covered by the set before it: %v %v", c, err)
+	}
+	if c, err := Covered(mariaHB, Position{Kind: KindMariaDB, GTID: "0-1-5"}, "0-1-5"); err != nil || !c {
+		t.Errorf("mariadb: an applied GTID is covered: %v %v", c, err)
+	}
+	mysqlHB := Position{Kind: KindMySQL, GTID: "3E11FA47-71CA-11E1-9E33-C80AA9429562:1-5"}
+	if c, err := Covered(mysqlHB, Position{Kind: KindMySQL, GTID: "3E11FA47-71CA-11E1-9E33-C80AA9429562:6"}, "x"); err != nil || c {
+		t.Errorf("mysql gtid: the next GTID is covered: %v %v", c, err)
+	}
+}
