@@ -319,3 +319,27 @@ func TestLoopContextCancelEndsCleanly(t *testing.T) {
 		t.Errorf("the queued transaction was lost: %d", f.lsn)
 	}
 }
+
+// A structure may arrive between the fragments of one transaction (a table the transaction touches later): the table is registered at once and the transaction is still
+// applied as one group at its last fragment.
+func TestLoopStructureBetweenFragmentsRegistersAndKeepsTheTransaction(t *testing.T) {
+	f := newFake(0, 1)
+	mk := func(id int64, final bool, frag int) *cce.Txn {
+		x := lsnTxn(50, 1, id)
+		x.Final, x.Fragment = final, frag
+		return x
+	}
+	st := &cce.Structure{ID: 2, Table: cce.TableName{Schema: "public", Name: "t2"}}
+	src := &fakeSource{items: []cce.Item{mk(1, false, 0), st, mk(2, true, 1)}}
+	var res []Result
+	seen := 0
+	l := newLoop(f, src)
+	l.OnStructure = func(*cce.Structure) (*Table, error) { seen++; return tbl(PathNet), nil }
+	l.OnGroup = func(r Result) { res = append(res, r) }
+	if err := l.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if seen != 1 || len(res) != 1 || res[0].Applied != 1 || f.lsn != 50 {
+		t.Fatalf("seen %d %+v lsn %d", seen, res, f.lsn)
+	}
+}
