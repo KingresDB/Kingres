@@ -1106,6 +1106,11 @@ func (o *Ops) GetDatabaseExtensionCatalogue(ctx context.Context, db string) (api
 			}
 			bl := o.offBlockers(e.Name, f)
 			item.Switch = api.ExtensionSwitch{CanTurnOff: len(bl) == 0, Blockers: bl}
+			// An extension that is on some servers only (made with SQL, for example by pg_restore) can also be switched on: the install completes it.
+			if sp := spreadOf(g, e.Name, e, true); e.Installable() && sp.partial() {
+				f.version, f.schema = "", ""
+				item.Switch.CanTurnOn = len(o.onBlockers(e.Name, e, true, f)) == 0
+			}
 		} else {
 			bl := o.onBlockers(e.Name, e, true, f)
 			item.Switch = api.ExtensionSwitch{CanTurnOn: len(bl) == 0, Blockers: bl}
