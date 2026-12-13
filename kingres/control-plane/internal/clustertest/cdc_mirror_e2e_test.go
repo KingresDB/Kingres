@@ -150,7 +150,7 @@ func TestCdcMirrorPostgresEndToEnd(t *testing.T) {
 		}
 	}
 	if m["state"] != "streaming" {
-		t.Fatalf("the mirror is %v (%v), not streaming", m["state"], m["stateDetail"])
+		t.Fatalf("the mirror is %v (%v), not streaming; tables %v\n%s", m["state"], m["stateDetail"], leader.Expect(200, "GET", mpath+"/tables", nil)["items"], leader.LogTail(60))
 	}
 
 	// the guard: the service role cannot write a mirrored table, whatever the group

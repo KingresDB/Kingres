@@ -377,10 +377,11 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 				sc, tb := split(n)
 				_ = r.Store.AddRows(ctx, r.MirrorID, sc, tb, 0, k)
 			}
-			if _, err := sw.Committed(ctx, res.Progress.Position); err != nil {
+			marked, err := sw.Committed(ctx, res.Progress.Position)
+			if err != nil {
 				r.Log.Warn("a table could not be recorded as mirrored", "mirror", r.MirrorID, "error", err)
 			}
-			if time.Since(lastRefresh) > time.Second {
+			if len(marked) > 0 || time.Since(lastRefresh) > time.Second { // a table that became mirrored moves the mirror to streaming now, not at the next group
 				lastRefresh = time.Now()
 				if err := r.refresh(ctx, st); err == nil {
 					r.afterGroup(ctx, st)
