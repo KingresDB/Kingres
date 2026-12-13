@@ -156,17 +156,23 @@ as_pg "${P}/pg_ctl" -D /var/tmp/t16 -o '-p 55432 -k /var/tmp -c listen_addresses
 for n in plpython plperl jit; do
     check "share/packages/${n}.json names the package and its files" bash -c 'docker exec "$1" grep -q "\"name\":\"$2\"" /opt/kingres/share/packages/$2.json' _ "${name}" "${n}"
 done
-check "every file listed in share/packages/*.json has the digest on disk" bash -c 'docker exec "$1" bash -c "
-  cd /opt/kingres; bad=0
-  for j in share/packages/*.json; do
-    grep -o \"\\\"path\\\":\\\"[^\\\"]*\\\",\\\"sha256\\\":\\\"[0-9a-f]*\\\"\" \$j | sed \"s/\\\"path\\\":\\\"//; s/\\\",\\\"sha256\\\":\\\"/  /; s/\\\"\$//\" | sha256sum -c --quiet - || bad=1
-  done; exit \$bad"' _ "${name}"
+cat >"/tmp/p16-digests.py.$$" <<'PYEOF'
+import glob, hashlib, json, sys
+bad = 0
+for j in glob.glob("/opt/kingres/share/packages/*.json"):
+    for f in json.load(open(j))["files"]:
+        if hashlib.sha256(open("/opt/kingres/" + f["path"], "rb").read()).hexdigest() != f["sha256"]:
+            bad = 1
+sys.exit(bad)
+PYEOF
+docker cp "/tmp/p16-digests.py.$$" "${name}:/var/tmp/p16-digests.py"; rm -f "/tmp/p16-digests.py.$$"
+check "every file listed in share/packages/*.json has the digest on disk" x python3 /var/tmp/p16-digests.py
 if [ "${kind}" = deb ]; then
-    for n in plpython plperl jit dev; do
+    for n in plpython plperl jit; do
         check "kingres-${n} depends on the exact version of the main package" bash -c 'docker exec "$1" dpkg-query -W -f "\${Depends}" "kingres-$2" | grep -q "kingres (= $(docker exec "$1" dpkg-query -W -f "\${Version}" kingres))"' _ "${name}" "${n}"
     done
 else
-    for n in plpython plperl jit devel; do
+    for n in plpython plperl jit; do
         check "${main}-${n} requires the exact version and release of the main package" bash -c 'docker exec "$1" rpm -q --requires "$2" | grep -q "^$3 = $(docker exec "$1" rpm -q --qf "%{VERSION}-%{RELEASE}" "$3")"' _ "${name}" "${main}-${n}" "${main}"
     done
 fi
@@ -188,14 +194,17 @@ check "PostgreSQL grants USAGE on the trusted plperl to PUBLIC (the console revo
 
 # ------------------------------------------------------------------ JIT
 note "JIT"
-out="$(qe "set jit = on; set jit_above_cost = 0; set jit_inline_above_cost = 0; set jit_optimize_above_cost = 0; explain (analyze, costs off) select sum(i * 2) from generate_series(1, 100000) i")" || true
+q -c "create table p16t as select i, i % 7 as m from generate_series(1, 200000) i; analyze p16t" >/dev/null
+out="$(qe "set jit = on; set jit_above_cost = 0; set jit_inline_above_cost = 0; set jit_optimize_above_cost = 0; explain (analyze, costs off) select sum(i * 2) from p16t where m = 3")" || true
 check "EXPLAIN (ANALYZE) shows the JIT line and its functions" bash -c 'grep -q "JIT:" <<<"$1" && grep -q "Functions:" <<<"$1"' _ "${out}"
 check "the same query answers the same with jit on and off" bash -c '[ "$(docker exec -u kingres "$1" /opt/kingres/bin/psql -X -p 55432 -h /var/tmp -U postgres -d postgres -Atq -c "set jit=on; set jit_above_cost=0; select sum(i*2) from generate_series(1,1000) i")" = "$(docker exec -u kingres "$1" /opt/kingres/bin/psql -X -p 55432 -h /var/tmp -U postgres -d postgres -Atq -c "set jit=off; select sum(i*2) from generate_series(1,1000) i")" ]' _ "${name}"
 
 # ------------------------------------------------------------------ kingres-dev
 note "kingres-dev: a small extension is built against the package"
-if [ "${kind}" = deb ]; then dev_tools="gcc make"; else dev_tools="gcc make"; fi
+if [ "${kind}" = deb ]; then dev_tools="build-essential"; else dev_tools="gcc make glibc-devel"; fi
 if pm_install "$(f1 dev)" >/var/tmp/p16-dev.log 2>&1; then pass "the development package installs"; else fail "the development package installs"; fi
+if [ "${kind}" = deb ]; then check "kingres-dev depends on the exact version of the main package" bash -c 'docker exec "$1" dpkg-query -W -f "\${Depends}" kingres-dev | grep -q "kingres (= $(docker exec "$1" dpkg-query -W -f "\${Version}" kingres))"' _ "${name}"
+else check "${main}-devel requires the exact version and release of the main package" bash -c 'docker exec "$1" rpm -q --requires "$2" | grep -q "^$3 = $(docker exec "$1" rpm -q --qf "%{VERSION}-%{RELEASE}" "$3")"' _ "${name}" "${main}-devel" "${main}"; fi
 if [ "${kind}" = deb ]; then x apt-get install -y --no-install-recommends ${dev_tools} >/dev/null 2>&1; else x dnf -y --setopt=install_weak_deps=False install ${dev_tools} >/dev/null 2>&1; fi
 cat >"/tmp/p16-ext.c.$$" <<'EOF'
 #include "postgres.h"
@@ -220,7 +229,7 @@ docker cp "/tmp/p16-ext.sql.$$" "${name}:/var/tmp/p16ext/p16ext--1.0.sql"; docke
 rm -f /tmp/p16-ext.*."$$"
 check "make with_llvm=no and make install build the extension against the package" x bash -c 'cd /var/tmp/p16ext && make with_llvm=no >/var/tmp/p16-make.log 2>&1 && make with_llvm=no install >>/var/tmp/p16-make.log 2>&1 || { tail -30 /var/tmp/p16-make.log; exit 1; }'
 check "the extension loads and works" bash -c '[ "$(docker exec -u kingres "$1" /opt/kingres/bin/psql -X -p 55432 -h /var/tmp -U postgres -d postgres -Atq -v ON_ERROR_STOP=1 -c "create extension p16ext; select p16_add(40, 2)")" = 42 ]' _ "${name}"
-check "Makefile.global holds no path of the build area and no build user" bash -c '! docker exec "$1" sh -c "grep -rIl -e /work/ -e /src/ -e kingres-ext /opt/kingres/lib/postgresql/pgxs /opt/kingres/include /opt/kingres/lib/pkgconfig" | grep -q .' _ "${name}"
+check "Makefile.global holds no path of the build area and no build user" bash -c '! docker exec "$1" sh -c "grep -rIlE \"(^|[^A-Za-z0-9_.)/])/src/|/work/|kingres-ext\" /opt/kingres/lib/postgresql/pgxs /opt/kingres/include /opt/kingres/lib/pkgconfig" | grep -q .' _ "${name}"
 check_eq "kingres-pg_config --pgxs points into the package" "/opt/kingres/lib/postgresql/pgxs/src/makefiles/pgxs.mk" "$(x kingres-pg_config --pgxs)"
 
 # ------------------------------------------------------------------ the rules of the set
@@ -233,7 +242,7 @@ if [ "${kind}" = deb ]; then
     check "the optional packages are still installed" bash -c 'for n in plpython plperl jit dev; do [ "$(docker exec "$1" dpkg-query -W -f "\${Status}" kingres-$n)" = "install ok installed" ] || exit 1; done' _ "${name}"
     if x dpkg -i "$(f2 main)" >/var/tmp/p16-dpkg.log 2>&1; then fail "dpkg -i of the main file alone is refused (Breaks)"; else pass "dpkg -i of the main file alone is refused (Breaks)"; fi
     check_eq "dpkg -i left the main package at its version" "${v1}" "$(installed_version kingres)"
-    if x dpkg -i "$(f2 plpython)" >/dev/null 2>&1; then fail "an optional package of another revision over the main package is refused (the exact dependency)"; else pass "an optional package of another revision over the main package is refused (the exact dependency)"; fi
+    if x apt-get install -y --no-install-recommends --no-remove "$(f2 plpython)" >/dev/null 2>&1; then fail "an optional package of another revision over the main package is refused (the exact dependency)"; else pass "an optional package of another revision over the main package is refused (the exact dependency)"; fi
     if pm_install "$(f2 main)" "$(f2 plpython)" "$(f2 plperl)" "$(f2 jit)" "$(f2 dev)" >/var/tmp/p16-set.log 2>&1; then pass "the upgrade by the whole set (revision 2) passes"; else fail "the upgrade by the whole set (revision 2) passes"; tail -20 /var/tmp/p16-set.log || true; fi
     v2="$(installed_version kingres)"
     check "the main package and every optional package are at the new version" bash -c 'for n in plpython plperl jit dev; do [ "$(docker exec "$1" dpkg-query -W -f "\${Version}" kingres-$n)" = "$2" ] || exit 1; done' _ "${name}" "${v2}"
