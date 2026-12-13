@@ -81,9 +81,9 @@ func (s *activitySource) Next(ctx context.Context) (cce.Item, error) {
 	switch v := it.(type) {
 	case *cce.Txn:
 		if s.F != nil {
-			s.F.Add(v.Position.Order, len(v.Events))
+			s.F.Add(v.Position.Order, v.EventCount())
 		}
-		if len(v.Events) > 0 {
+		if v.EventCount() > 0 {
 			s.A.Data(time.Now(), v.Position.Order)
 		} else {
 			s.A.Beat(time.Now())

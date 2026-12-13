@@ -251,15 +251,24 @@ func (s *DbzSession) Ack(ctx context.Context, up uint64) error { return s.cli.Ac
 func (s *DbzSession) Close() error { return s.cli.Close() }
 
 func isSnapshot(t *cce.Txn) bool {
-	if len(t.Events) == 0 {
+	if t.EventCount() == 0 {
 		return false
 	}
-	for _, e := range t.Events {
-		if e.Op != cce.OpRead || e.Snapshot == nil {
-			return false
+	if t.Spooled == nil {
+		for _, e := range t.Events {
+			if e.Op != cce.OpRead || e.Snapshot == nil {
+				return false
+			}
 		}
+		return true
 	}
-	return true
+	errNot := errors.New("not a snapshot")
+	return t.EachEvent(func(e *cce.Event) error {
+		if e.Op != cce.OpRead || e.Snapshot == nil {
+			return errNot
+		}
+		return nil
+	}) == nil
 }
 
 // Next implements cce.Source. A transaction of the snapshot gets the next order of SnapshotOrder and no token (a restart before the stream starts reads everything again, never
@@ -292,13 +301,14 @@ func (s *DbzSession) Next(ctx context.Context) (cce.Item, error) {
 				s.lastOrder = append(s.lastOrder[:0], v.Position.Order...)
 				var done []string
 				rows := map[string]int{}
-				for _, e := range v.Events {
+				_ = v.EachEvent(func(e *cce.Event) error {
 					rows[e.Snapshot.ID]++
 					if e.Snapshot.Last && s.copying[e.Snapshot.ID] {
 						delete(s.copying, e.Snapshot.ID)
 						done = append(done, e.Snapshot.ID)
 					}
-				}
+					return nil
+				})
 				s.mu.Unlock()
 				for t, n := range rows {
 					if s.onChunk != nil {
