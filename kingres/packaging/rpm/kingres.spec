@@ -328,8 +328,8 @@ Summary:        JIT compilation (LLVM) for KingresDB
 Requires:       kingres-pg%{pg_major} = %{version}-%{release}
 
 %description jit
-The LLVM JIT provider of KingresDB (llvmjit.so, its types file and the bitcode of the server and of the modules built
-with it). With this package a server can compile expressions and tuple deforming of long, expensive queries when jit is
+The LLVM JIT provider of KingresDB (llvmjit.so and its types file; the meson build of PostgreSQL makes no bitcode, so the
+provider compiles expressions and tuple deforming but does not inline server functions). With this package a server can compile them for long, expensive queries when jit is
 on; KingresDB sets jit off in its managed configuration and an administrator switches it on. Without the package the
 setting has no effect. It needs no restart of the service.
 

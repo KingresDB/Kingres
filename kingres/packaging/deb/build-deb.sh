@@ -312,8 +312,8 @@ Install it on every server of a cluster that uses it, with the same version as t
 kingres package, and drop the extension in the databases before you remove it. The
 package needs no restart of the service." "perl"
 make_optional jit "JIT compilation (LLVM) for KingresDB" \
-"The LLVM JIT provider of KingresDB ${deb_version} (llvmjit.so, its types file and the
-bitcode of the server and of the modules that were built with it). With this package
+"The LLVM JIT provider of KingresDB ${deb_version} (llvmjit.so and its types file; the meson
+build of PostgreSQL makes no bitcode, so server functions are not inlined). With this package
 a server can compile expressions and tuple deforming of long, expensive queries
 when jit is on; KingresDB sets jit off in its managed configuration, and an
 administrator switches it on. Without the package the setting has no effect.
