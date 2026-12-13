@@ -78,3 +78,16 @@ func TestAStructureChangeBlocksTheTableAndPausesOrSkips(t *testing.T) {
 		t.Fatalf("%v %v", skip, err)
 	}
 }
+
+// Review rev25mir M2: a table that has no row copied is emptied by the run that starts its copy, never by a task under a running applier.
+func TestFreshCopiesAreTheTablesWithNoRowCopied(t *testing.T) {
+	st := &state{tables: map[string]*entry{
+		"app.a": {rec: cdcstore.TableRecord{RowsCopied: 0}},
+		"app.b": {rec: cdcstore.TableRecord{RowsCopied: 40}},
+		"app.c": {rec: cdcstore.TableRecord{RowsCopied: 0}},
+	}}
+	got := freshCopies(st, []string{"app.c", "app.a", "app.b", "app.gone"})
+	if len(got) != 2 || got[0] != "app.a" || got[1] != "app.c" {
+		t.Fatalf("%v", got)
+	}
+}

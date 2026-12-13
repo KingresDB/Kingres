@@ -274,6 +274,14 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 			copying[n] = true
 		}
 	}
+	if r.Open == nil {
+		if fresh := freshCopies(st, copy); len(fresh) > 0 {
+			if err := r.emptyTables(ctx, tc, st, fresh); err != nil {
+				return err
+			}
+			resume.Forget(fresh...)
+		}
+	}
 	log := &cdcnative.CursorLog{}
 	var op *Opened
 	if r.Open != nil {
@@ -525,4 +533,20 @@ func (r *Runner) rereadFromEmptyToken(ctx context.Context, s *state, start cce.P
 		s.set(n, "snapshotting", "")
 	}
 	return nil
+}
+
+// freshCopies are the tables that the native reader is to copy from their first row: a table with no row copied (a first start, or a table that was set snapshotting again by
+// cdc.snapshot.table) may hold rows of the stream or of an earlier copy, which the copy that begins now covers. They are emptied, and their cursors forgotten, before the applier
+// applies anything of this run, so the statements of the stream never meet a table that is emptied under them (review of phase 25 M2).
+func freshCopies(s *state, copy []string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for _, n := range copy {
+		if e := s.tables[n]; e != nil && e.rec.RowsCopied == 0 {
+			out = append(out, n)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
