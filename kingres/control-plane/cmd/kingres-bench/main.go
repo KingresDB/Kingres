@@ -100,6 +100,8 @@ func run(args []string, out, errw io.Writer, getenv func(string) string) int {
 		return cmdReport(rest, out, errw)
 	case "failover-run":
 		return cmdFailoverRun(rest, out, errw)
+	case "campaign-report":
+		return cmdCampaignReport(rest, out, errw)
 	case "m1":
 		return cmdM1(rest, out, errw)
 	case "gate":

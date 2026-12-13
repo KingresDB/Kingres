@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package main
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func put(t *testing.T, p, s string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCampaignReport(t *testing.T) {
+	d := t.TempDir()
+	put(t, filepath.Join(d, "label.txt"), "cpu: test\n")
+	for i, tps := range []string{"100", "300", "200"} {
+		put(t, filepath.Join(d, "cells", "w1__s1__rows5M", "rep"+string(rune('1'+i)), "summary.tsv"), "tps\t"+tps+"\ttx/s\n")
+	}
+	put(t, filepath.Join(d, "cells", "w1__s1__rows5M", "rep4", "summary.tsv"), "tps\t9999\ttx/s\n")
+	put(t, filepath.Join(d, "cells", "w1__s1__rows5M", "rep4", "meta.json"), `{"valid":false,"reason":"foreign load"}`)
+	put(t, filepath.Join(d, "cells", "w5__s1__q", "rep1", "summary.tsv"), "q1_digest\taaa\t-\nq1_ms_median\t5\tms\n")
+	put(t, filepath.Join(d, "cells", "w5__s4__q", "rep1", "summary.tsv"), "q1_digest\tbbb\t-\nq1_ms_median\t7\tms\n")
+	put(t, filepath.Join(d, "failover", "s4__defaults__P1", "rep1", "cell.json"),
+		`{"image":"abc","system":"s4","fault":"P1","leader_changes":1,"run":{"lost_acked_writes":0,"final_read_complete":true},"m1":{"m1_first_ms":5,"m1_median_ms":35,"m1_max_ms":46,"unrecovered":0}}`)
+	var b bytes.Buffer
+	if err := writeCampaignReport(d, &b); err != nil {
+		t.Fatal(err)
+	}
+	s := b.String()
+	for _, want := range []string{"not dedicated hardware", "cpu: test", "| tps | 200 | 100 | 300 | tx/s |", "invalid repetition: rep4: foreign load", "digest mismatch in w5|q", "s4__defaults__P1 | abc | 1 |"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %q in\n%s", want, s)
+		}
+	}
+	if strings.Contains(s, "9999") {
+		t.Error("an invalid repetition was used")
+	}
+}
