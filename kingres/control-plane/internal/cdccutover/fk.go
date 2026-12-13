@@ -37,10 +37,11 @@ func MapAction(kind cdcmap.Kind, s string) (FKAction, bool) {
 			return ActCascade, true
 		case "N":
 			return ActSetNull, true
+
 		case "R":
 			return ActRestrict, true
 		}
-		return "", false
+		// the observer of the runner already names the rule in words (NO ACTION, CASCADE, ...): the words are read below
 	case cdcmap.Oracle:
 		// ALL_CONSTRAINTS.DELETE_RULE is CASCADE, SET NULL or NO ACTION; there is no update rule
 		switch t {

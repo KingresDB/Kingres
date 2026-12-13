@@ -357,6 +357,11 @@ func TestMapAction(t *testing.T) {
 		{cdcmap.DB2, "N", ActSetNull, true},
 		{cdcmap.DB2, "R", ActRestrict, true},
 		{cdcmap.DB2, "Z", "", false},
+		// the runner's observer names the rules of Db2 in words (found by the end-to-end trial on Db2: every foreign key was fk_action_unmapped)
+		{cdcmap.DB2, "NO ACTION", ActNoAction, true},
+		{cdcmap.DB2, "CASCADE", ActCascade, true},
+		{cdcmap.DB2, "SET NULL", ActSetNull, true},
+		{cdcmap.DB2, "RESTRICT", ActRestrict, true},
 		{cdcmap.MariaDB, "restrict", ActRestrict, true},
 		{cdcmap.MySQL, "SET DEFAULT", ActSetDefault, true},
 	}
