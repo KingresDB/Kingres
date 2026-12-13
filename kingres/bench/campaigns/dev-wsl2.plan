@@ -30,7 +30,10 @@ wl s1 w6  fits      3 -- --rows 2000000 --streams 8
 wl s2 w6  fits      3 -- --rows 2000000 --streams 8
 wl s3 w6  fits      3 -- --rows 2000000 --streams 8
 wl s4 w6  fits      3 -- --rows 2000000 --streams 8
-# W4 (joins, per path with its fallback switch) on S1, S3, S4: lines are added when w04-joins exists
+# --- W4, joins in each path with its fallback switch (1 and 8 clients, 45 s each), S1, S3, S4, fits (3 repetitions) ---
+wl s1 w4  fits      3 -- --rows 4000000 --clients 8 --seconds 45
+wl s3 w4  fits      3 -- --rows 4000000 --clients 8 --seconds 45
+wl s4 w4  fits      3 -- --rows 4000000 --clients 8 --seconds 45
 # --- failover W8: S2 2c at the floor and at the defaults, S4 at the 30 s floor, faults P1 to P4, 5 repetitions ---
 fo s2 P1 floor    5 -- --seconds 150 --fault-at 30
 fo s2 P2 floor    5 -- --seconds 150 --fault-at 30
