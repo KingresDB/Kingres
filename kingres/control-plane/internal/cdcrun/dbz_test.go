@@ -175,3 +175,28 @@ func TestEmptyTokenSendsMirroredTablesBackToTheSnapshot(t *testing.T) {
 		t.Fatal("the native reader is not touched")
 	}
 }
+
+// Review rev25mir M4: an Oracle SCN of a new database is small, and must still be above every snapshot order.
+func TestSmallRealOrdersAreAboveSnapshotOrdersForThePositionalKinds(t *testing.T) {
+	for _, k := range []cce.Kind{cce.KindOracle, cce.KindDB2, cce.KindSQLServer} {
+		w := realOrderWidth(k)
+		real := make([]byte, w)
+		real[w-1] = 3 // the SCN 3
+		snap := SnapshotOrder(k, 1<<40)
+		if len(snap) != w+1 {
+			t.Fatalf("%s: a snapshot order has the width of a marked order: %d", k, len(snap))
+		}
+		if bytes.Compare(MarkOrder(k, real), snap) <= 0 {
+			t.Fatalf("%s: a real order below the snapshot counter would be dropped as covered", k)
+		}
+		s := &DbzSession{kind: k}
+		p := cce.Position{Kind: k, Order: real}
+		s.stamp(&p)
+		if !bytes.Equal(p.Order, MarkOrder(k, real)) || !bytes.Equal(s.LastOrder(), p.Order) || len(MarkOrder(k, p.Order)) != w+1 {
+			t.Fatalf("%s: %x", k, p.Order)
+		}
+	}
+	if o := []byte{0, 0, 0, 5}; !bytes.Equal(MarkOrder(cce.KindMySQL, o), o) {
+		t.Fatal("MySQL orders are not marked")
+	}
+}

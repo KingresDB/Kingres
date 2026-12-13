@@ -24,22 +24,48 @@ import (
 
 // SnapshotOrder is the order that stands for the snapshot of a kind that has orders. The connector gives a snapshot no position of its own: the rows are the state at the point
 // where the stream starts, and the first transaction of the stream is above it. The applier needs an order that rises with every group (a transaction that is not above the
-// committed order is a replay and is dropped), so the snapshot's transactions get an order below every real one of the kind: zero bytes of the kind's width but the last
-// eight, which count the transactions. A real order of the kinds has a non-zero byte in its first four (a binlog file number, a log sequence of a virtual log file, a commit
-// SCN above 2^32 on any database that has been used) so it is above every number this counter will reach.
+// committed order is a replay and is dropped), so the snapshot's transactions get an order below every real one of the kind: zero bytes but the last eight, which count the
+// transactions. For the kinds whose real order is a number that a new database can still have below the count (an Oracle SCN, a SQL Server or Db2 commit LSN) the order is one
+// byte longer, the first byte 0 for the snapshot and 1 for the stream (MarkOrder), so no real order, however small, is below a snapshot order (review of phase 25, M4). For
+// MySQL and MariaDB a real order has a non-zero byte in its first four (a binlog file number), or is a StreamOrder.
 func SnapshotOrder(kind cce.Kind, n uint64) []byte {
 	w := 12
 	switch kind {
 	case cce.KindSQLServer:
-		w = 10
+		w = 11
 	case cce.KindDB2:
-		w = 16
+		w = 17
 	case cce.KindOracle:
-		w = 8
+		w = 9
 	}
 	b := make([]byte, w)
 	binary.BigEndian.PutUint64(b[w-8:], n)
 	return b
+}
+
+// positionalKind says whether the order of the kind is the source's own number (SCN or commit LSN), carried with the leading byte of MarkOrder.
+func positionalKind(kind cce.Kind) bool {
+	return kind == cce.KindOracle || kind == cce.KindDB2 || kind == cce.KindSQLServer
+}
+
+// realOrderWidth is the width of the order that the runner's positions carry for a positional kind.
+func realOrderWidth(kind cce.Kind) int {
+	switch kind {
+	case cce.KindSQLServer:
+		return 10
+	case cce.KindDB2:
+		return 16
+	}
+	return 8
+}
+
+// MarkOrder gives an order of the stream of a positional kind the leading byte 1, so that it is above every snapshot order. An order that is not of the width of the kind
+// (it is marked already, or it is empty) is returned as it is.
+func MarkOrder(kind cce.Kind, order []byte) []byte {
+	if !positionalKind(kind) || len(order) != realOrderWidth(kind) {
+		return order
+	}
+	return append([]byte{1}, order...)
 }
 
 // StreamOrder is the order of a transaction or heartbeat of the stream of a kind whose positions have none of their own (MySQL with GTID, MariaDB): the first four bytes are
@@ -323,6 +349,7 @@ func (s *DbzSession) stamp(p *cce.Position) {
 		p.Order = StreamOrder(s.kind, s.streamNext)
 		s.streamNext++
 	}
+	p.Order = MarkOrder(s.kind, p.Order)
 	if len(p.Order) > 0 {
 		s.lastOrder = append(s.lastOrder[:0], p.Order...)
 	}
