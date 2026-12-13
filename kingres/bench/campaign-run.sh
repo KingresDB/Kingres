@@ -46,6 +46,7 @@ LOAD_MAX="${LOAD_MAX:-2}"
 HEAVY_NAME="${HEAVY_NAME:-p17bench2}" # the name under which the caller holds its heavy slot (the slots held by anybody else make a repetition invalid)
 PROOF="${PROOF:-0}" # 1: a proof run of the orchestrator on a shared machine: the exclusivity checks are skipped and every repetition is marked invalid, so no figure of it can be read as a result
 bin="${KINGRES_BENCH_BIN:-${out}/kingres-bench}"
+export KGB_BENCH_BIN="${bin}" # failover.sh runs this binary
 sys="${here}/systems"
 note() { printf '%s %s\n' "$(date -u +%T)" "$*" | tee -a "${out}/log.txt" >&2; }
 die() { echo "error: $*" >&2; exit 2; }
