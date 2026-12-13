@@ -137,6 +137,7 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 				return 20 << 30
 			}, log)
 		driver.Stream = supervisor.Activity
+		supervisor.OnCutoverViolation = driver.CutoverWritersActive
 		supervisor.MaxRestarts = func(ctx context.Context) int {
 			if s, err := driver.Settings(ctx); err == nil {
 				return int(s.Int("runnerMaxRestarts"))

@@ -1192,3 +1192,25 @@ func sameOptions(a, b cutOptions) bool {
 	y, _ := json.Marshal(b)
 	return string(x) == string(y)
 }
+
+// CutoverWritersActive is the answer to a foreign key violation of the applier while a cutover is open (review of phase 25 M7): a writer that was not stopped yet committed above the
+// level, so the stream delivers rows in an order the source never had. The foreign keys that the cutover made are dropped, the cutover record says writers_active, and the
+// applier goes on; the finish then finds the transaction above the level and refuses, and the administrator cancels the cutover and begins again once the writers are stopped.
+func (d *Driver) CutoverWritersActive(ctx context.Context, mirrorID int64) error {
+	if d.Cut == nil || d.Target == nil || d.Run == nil {
+		return errors.New("cdcruntime: the cutover is not wired")
+	}
+	m, err := d.Run.GetMirror(ctx, mirrorID)
+	if err != nil {
+		return err
+	}
+	tc, err := d.Target(ctx, m.Database)
+	if err != nil {
+		return fmt.Errorf("the target: %w", err)
+	}
+	defer func() { _ = tc.Close(context.WithoutCancel(ctx)) }()
+	if err := d.dropForeignKeys(ctx, m, tc); err != nil {
+		return err
+	}
+	return d.Cut.UpdateCutover(ctx, mirrorID, cdcstore.CutoverUpdate{LastCode: "writers_active"})
+}

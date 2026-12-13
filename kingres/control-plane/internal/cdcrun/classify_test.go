@@ -88,3 +88,18 @@ func TestSettleStopsTheMirrorWithTheCodeAndRetriesTheRest(t *testing.T) {
 		t.Fatalf("a transient failure is returned for a restart: %v %v", err, fs.to)
 	}
 }
+
+func TestAForeignKeyViolationInACutoverDropsTheKeysAndRestarts(t *testing.T) {
+	st := &state{}
+	st.m.State = "cutover"
+	fs := &stopStore{}
+	called := 0
+	r := &Runner{Store: fs, MirrorID: 7, OnCutoverViolation: func(context.Context, int64) error { called++; return nil }}
+	if err := r.settle(context.Background(), st, &pgconn.PgError{Code: "23503"}); !errors.Is(err, ErrRestart) || called != 1 || len(fs.to) != 0 {
+		t.Fatalf("%v %d %v", err, called, fs.to)
+	}
+	st.m.State = "streaming"
+	if err := r.settle(context.Background(), st, &pgconn.PgError{Code: "23503"}); err != nil || called != 1 || len(fs.to) != 1 {
+		t.Fatalf("outside a cutover it is a data error: %v %d %v", err, called, fs.to)
+	}
+}

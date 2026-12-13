@@ -27,6 +27,8 @@ type Supervisor struct {
 	ObserveSlot func(ctx context.Context, m cdcstore.Mirror) (cdcnative.SlotState, error)
 	// MaxRetainedBytes is cdc.maxRetainedWalBytes.
 	MaxRetainedBytes func(ctx context.Context) int64
+	// OnCutoverViolation is called when the applier of a mirror in a cutover meets a foreign key violation (writers that are not stopped); it drops the cutover's foreign keys.
+	OnCutoverViolation func(ctx context.Context, mirrorID int64) error
 	// MaxRestarts is cdc.runnerMaxRestarts (0 or nil: DefaultMaxRestarts).
 	MaxRestarts func(ctx context.Context) int
 	Log         *slog.Logger
@@ -146,6 +148,9 @@ func (s *Supervisor) start(ctx context.Context, id int64, r *Runner) {
 	rctx, cancel := context.WithCancel(ctx)
 	rs := &runState{cancel: cancel, done: make(chan struct{})}
 	s.runs[id] = rs
+	if r.OnCutoverViolation == nil {
+		r.OnCutoverViolation = s.OnCutoverViolation
+	}
 	if r.Activity == nil {
 		r.Activity = s.activityLocked(id)
 	}

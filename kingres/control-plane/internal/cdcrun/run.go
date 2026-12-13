@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/applier"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cce"
@@ -62,6 +63,8 @@ type Runner struct {
 	MaxWait time.Duration
 	// Metrics, when set, is told the lag in bytes after every group.
 	Metrics *Metrics
+	// OnCutoverViolation is called when the applier meets a foreign key violation while the mirror is in a cutover; it drops the foreign keys of the cutover.
+	OnCutoverViolation func(ctx context.Context, mirrorID int64) error
 	// Activity, when set, is told every item the stream delivers (the cutover's proof of the level reads it).
 	Activity *Activity
 	// MaxInflightEvents bounds how far the reading side runs ahead of the commits (0: 40000 events).
@@ -410,6 +413,19 @@ func (r *Runner) settle(ctx context.Context, st *state, err error) error {
 	}
 	if errors.Is(err, applier.ErrFenced) {
 		return nil // a newer leader holds the mirror
+	}
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && pe.Code == "23503" && r.OnCutoverViolation != nil {
+		st.mu.Lock()
+		cur := st.m.State
+		st.mu.Unlock()
+		if cur == "cutover" {
+			// a writer above the level met a foreign key that the cutover made: the keys go, the run starts again, the finish refuses the writer's transaction (review M7)
+			if herr := r.OnCutoverViolation(ctx, r.MirrorID); herr != nil {
+				return herr
+			}
+			return ErrRestart
+		}
 	}
 	if v, ok := Classify(err); ok {
 		return r.stop(ctx, st, v)
