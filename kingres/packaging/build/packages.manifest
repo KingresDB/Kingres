@@ -20,26 +20,31 @@
 # staging tree instead of deleting them.
 
 # PL/Python: the language and the transforms that the build makes for it (the extension names are verified by the first all-on build).
+plpython share/packages/plpython.json
 plpython lib/postgresql/plpython3.so
 plpython lib/postgresql/*_plpython3.so
-plpython share/extension/plpython3u*
-plpython share/extension/*_plpython3u*
+plpython share/postgresql/extension/plpython3u*
+plpython share/postgresql/extension/*_plpython3u*
 
 # PL/Perl: the trusted and the untrusted language and their transforms.
+plperl share/packages/plperl.json
 plperl lib/postgresql/plperl.so
 plperl lib/postgresql/*_plperl.so
 plperl lib/postgresql/*_plperlu.so
-plperl share/extension/plperl*
-plperl share/extension/*_plperl*
+plperl share/postgresql/extension/plperl*
+plperl share/postgresql/extension/*_plperl*
 
 # JIT: the provider, the types file and the bitcode of the server and of every module that meson builds.
+jit share/packages/jit.json
 jit lib/postgresql/llvmjit.so
 jit lib/postgresql/llvmjit_types.bc
 jit lib/postgresql/bitcode/*
 
-# kingres-dev: headers, the PGXS kit, pkgconfig, the development link of libpq and pg_config.
+# kingres-dev: headers, the PGXS kit, pkgconfig, the development link of libpq and the two static libraries that PGXS links a frontend program with. bin/pg_config stays in the
+# main package (it is the PG_CONFIG of PGXS and of kingres-pg_config, and it needs no header). The share/packages/<name>.json files are in the lists of their packages.
 dev include/*
 dev lib/pkgconfig/*
 dev lib/postgresql/pgxs/*
 dev lib/libpq.so
-dev bin/pg_config
+dev lib/libpgcommon*.a
+dev lib/libpgport*.a

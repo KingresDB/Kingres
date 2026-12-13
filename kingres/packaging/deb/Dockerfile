@@ -48,6 +48,7 @@ RUN retry() { n=0; until "$@"; do n=$((n + 1)); if [ "${n}" -ge 3 ]; then return
         libreadline-dev zlib1g-dev libicu-dev libssl-dev liblz4-dev libzstd-dev \
         libsystemd-dev libxml2-dev liburing-dev libnuma-dev uuid-dev \
         libldap-dev libkrb5-dev libpam0g-dev \
+        python3-dev libperl-dev llvm-dev clang \
         dpkg-dev file git curl xz-utils ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 # lintian is installed only when the build asks for it (LINT=1): the Ubuntu release build does not run it either.
@@ -101,6 +102,7 @@ RUN lint=; if [ "${LINT}" = 1 ]; then lint=--lint; fi \
  && cp /work/info/BUILD-INFO /out/BUILD-INFO \
  && for f in /work/info/ext-digests-*.yaml; do if [ -e "$f" ]; then cp "$f" /out/; fi; done \
  && dpkg-deb -f /out/kingres_*_amd64.deb Depends >/out/dependencies.txt \
+ && for p in plpython plperl jit dev; do dpkg-deb -f /out/kingres-${p}_*_amd64.deb Depends >/out/dependencies-${p}.txt; done \
  && cd /out && sha256sum -- *.deb >SHA256SUMS
 
 # -------------------------------------------------------------------- out
