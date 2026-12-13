@@ -19,6 +19,17 @@ func (m *Manager) Crashed(ctx context.Context, id int) (bool, error) {
 	if _, err := m.Managed(id); err != nil {
 		return false, err
 	}
+	if m.crashNoted(id) {
+		// Somebody else cleared the lock of a zombie postmaster (Running does) before this look: the crash is remembered until the instance runs or is stopped.
+		up, err := m.Running(ctx, id)
+		if err != nil || up {
+			if err == nil {
+				m.clearCrash(id)
+			}
+			return false, err
+		}
+		return true, nil
+	}
 	data, err := m.DataDir(id)
 	if err != nil {
 		return false, err
@@ -40,4 +51,28 @@ func (m *Manager) Crashed(ctx context.Context, id int) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// noteCrash remembers that the postmaster of instance id crashed although its lock file is gone now: Running removes the lock of a zombie postmaster (the
+// normal trace of a SIGKILL where the process that adopted the orphan does not reap it), and any component may call Running before the supervisor looks.
+// The note lives in memory until the instance is started or stopped (clearCrash).
+func (m *Manager) noteCrash(id int) {
+	m.crashMu.Lock()
+	defer m.crashMu.Unlock()
+	if m.crashNotes == nil {
+		m.crashNotes = map[int]bool{}
+	}
+	m.crashNotes[id] = true
+}
+
+func (m *Manager) crashNoted(id int) bool {
+	m.crashMu.Lock()
+	defer m.crashMu.Unlock()
+	return m.crashNotes[id]
+}
+
+func (m *Manager) clearCrash(id int) {
+	m.crashMu.Lock()
+	defer m.crashMu.Unlock()
+	delete(m.crashNotes, id)
 }

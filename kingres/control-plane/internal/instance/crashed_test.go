@@ -72,3 +72,50 @@ func TestCrashedNeedsALockWhoseProcessIsGone(t *testing.T) {
 		t.Fatal("an unknown instance must be an error")
 	}
 }
+
+// M2: a zombie postmaster is the normal trace of a SIGKILL where the process that adopted the orphan does not reap it, and Running removes the lock of a
+// zombie. Any component may call Running before the supervisor looks; the crash must not be hidden by that. It stays known until the instance runs or
+// is stopped.
+func TestACrashSurvivesTheClearingOfTheLockOfAZombie(t *testing.T) {
+	m, data, _ := staleMgr(t, fakeProcs{48: {Alive: true, Zombie: true}}, fakeShm{})
+	pidFile := filepath.Join(data, "postmaster.pid")
+	notRunning := exec.Command("sh", "-c", "exit 3").Run()
+	var ee *exec.ExitError
+	if !errors.As(notRunning, &ee) {
+		t.Skipf("cannot make an exit status 3: %v", notRunning)
+	}
+	// pg_ctl status asks only whether the process id of the lock is alive (a zombie is), and says "no server running" once the lock is gone.
+	m.runner = func(_ context.Context, prog string, args ...string) (string, error) {
+		if prog == "pg_ctl" && len(args) > 0 && args[0] == "status" {
+			if exists(pidFile) {
+				return "pg_ctl: server is running", nil
+			}
+			return "pg_ctl: no server running", notRunning
+		}
+		return "", errors.New("unexpected " + prog)
+	}
+	if err := os.WriteFile(pidFile, []byte(lockText(48, data, lockTime)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	// Another component asks whether the instance runs, before the supervisor looks.
+	if up, err := m.Running(ctx, 1); err != nil || up {
+		t.Fatalf("Running = %v, %v", up, err)
+	}
+	if exists(pidFile) {
+		t.Fatal("the lock of the zombie was not cleared")
+	}
+	if got, err := m.Crashed(ctx, 1); err != nil || !got {
+		t.Fatalf("the clearing of the lock hid the crash: Crashed = %v, %v", got, err)
+	}
+	if got, _ := m.Crashed(ctx, 1); !got {
+		t.Fatal("the crash is forgotten at the second look")
+	}
+	// An orderly stop (an operator, a fence) ends the memory of the crash.
+	if err := m.StopImmediate(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := m.Crashed(ctx, 1); err != nil || got {
+		t.Fatalf("a stopped instance still counts as crashed: %v, %v", got, err)
+	}
+}

@@ -127,6 +127,9 @@ type Manager struct {
 	shm shmView
 	// sockProbe replaces the connection to a postmaster socket in the liveness test of a lock, in a test (nil: connect to the Unix socket).
 	sockProbe func(path string) bool
+	// crashNotes holds the instances whose postmaster was seen to crash and that did not run or stop in an orderly way since (see crashed.go).
+	crashMu    sync.Mutex
+	crashNotes map[int]bool
 }
 
 // New validates the options and returns a Manager.
@@ -653,6 +656,7 @@ func (m *Manager) Stop(ctx context.Context, id int) error {
 }
 
 func (m *Manager) stop(ctx context.Context, id int) error {
+	m.clearCrash(id) // an operator stop of an instance that crashed: it stays down
 	if up, err := m.RunningOrUnfinishedCopy(ctx, id); err != nil || !up {
 		return err
 	}
@@ -1129,6 +1133,7 @@ func (m *Manager) SetBeforeStart(f func(ctx context.Context, id int) error) { m.
 // it must be fast and must not depend on clients disconnecting. A stopped
 // instance is not an error.
 func (m *Manager) StopImmediate(ctx context.Context, id int) error {
+	m.clearCrash(id)
 	if up, err := m.Running(ctx, id); err != nil || !up {
 		return err
 	}
@@ -1152,6 +1157,7 @@ type ShutdownRequest struct {
 // needs; a stopped instance is not an error and gives a nil request. The wait for the end is bounded by the stop timeout
 // counted from this request.
 func (m *Manager) RequestShutdown(ctx context.Context, id int) (*ShutdownRequest, error) {
+	m.clearCrash(id)
 	m.serviceStopping.Store(true) // a start that is waiting for a shutdown must not bring an instance back during the stop of the service
 	if up, err := m.Running(ctx, id); err != nil || !up {
 		return nil, err
