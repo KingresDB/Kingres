@@ -213,9 +213,46 @@ public class Runner {
             fr.write(u);
             return;
         }
+        if ("sqlserver".equals(kind) && streamSpec != null) { // the head is the end of the log: two stages (SqlServerLevel)
+            levelSqlServer(f.path("target").asText(), f.path("nonce").asText());
+            return;
+        }
         levelTarget = f.path("target").asText();
         levelNonce = f.path("nonce").asText();
         checkLevel();
+    }
+
+    private volatile String sqlLevelNonce;
+
+    /** SQL Server: a thread waits for the capture to pass the head and turns it into the newest change of the selected tables, then the usual check runs. */
+    private void levelSqlServer(String head, String nonce) {
+        sqlLevelNonce = nonce;
+        JsonNode spec = streamSpec;
+        List<String> tables = new ArrayList<>();
+        for (JsonNode t : spec.path("tables")) {
+            tables.add(t.asText());
+        }
+        Thread th = new Thread(() -> {
+            try (java.sql.Connection c = new Observer(fr, kind, spec).connect()) {
+                while (!done.get() && nonce.equals(sqlLevelNonce)) {
+                    String eff = SqlServerLevel.read(c, head, tables);
+                    if (eff != null) {
+                        levelTarget = eff;
+                        levelNonce = nonce;
+                        checkLevel();
+                        return;
+                    }
+                    Thread.sleep(500);
+                }
+            } catch (Exception e) { // the head itself is then the target (the connector may reach it when the log has just moved)
+                System.err.println("sqlserver level probe: " + e.getMessage());
+                levelTarget = head;
+                levelNonce = nonce;
+                checkLevel();
+            }
+        }, "level-sqlserver");
+        th.setDaemon(true);
+        th.start();
     }
 
     /** Test seam: the state a runner has after startEngine, for a runner that was not started through run(). */
@@ -360,6 +397,15 @@ public class Runner {
         }
         String stateDir = System.getProperty("kingres.cdc.state", System.getenv().getOrDefault("STATE_DIRECTORY", "."));
         Properties p = Props.build(kind, mirror, spec, stateDir);
+        if ("sqlserver".equals(kind)) { // one point in time for the snapshot when the database allows it (found by the end-to-end trial: a delete during the read left an update to replay on a row that was not there)
+            try (java.sql.Connection c = new Observer(fr, kind, spec).connect()) {
+                if (SqlServerLevel.snapshotIsolation(c)) {
+                    p.put("snapshot.isolation.mode", "snapshot");
+                }
+            } catch (Exception e) {
+                System.err.println("sqlserver snapshot isolation not read: " + e.getMessage());
+            }
+        }
         prefix = p.getProperty("topic.prefix");
         sendReady();
         KingresNotificationChannel.handler = n -> {
