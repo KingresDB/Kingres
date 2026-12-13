@@ -419,6 +419,12 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 			t.Fatalf("a writer that was not stopped must be found by the level: %v", res)
 		}
 		cres := leader.WaitTask(clustertest.TaskID(leader.Expect(202, "POST", mpath+"/cutover", req)), 15*time.Minute)
+		// a kind that proves the level by a quiet window refuses (retryable) while the last commit is younger than the window: the administrator waits and asks again
+		for try := 0; e.quiet && try < 3 && cres["state"] != "done" && strings.Contains(fmt.Sprint(cres["error"]), "writers_active"); try++ {
+			t.Logf("the quiet window is not over yet: %v", cres["error"])
+			time.Sleep(40 * time.Second)
+			cres = leader.WaitTask(clustertest.TaskID(leader.Expect(202, "POST", mpath+"/cutover", req)), 15*time.Minute)
+		}
 		if cres["state"] != "done" {
 			t.Logf("the cutover record after the failure: %v", leader.Expect(200, "GET", mpath+"/cutover", nil))
 			t.Logf("the events after the failure: %v", leader.Expect(200, "GET", mpath+"/events", nil)["items"])
