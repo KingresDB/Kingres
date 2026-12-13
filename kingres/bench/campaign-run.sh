@@ -53,6 +53,9 @@ die() { echo "error: $*" >&2; exit 2; }
 case "${out}" in /?*) ;; *) die "--out must be an absolute path" ;; esac
 case "${out}" in /tmp | /tmp/* | /dev/shm | /dev/shm/* | /run | /run/*) die "--out may not be below /tmp, /dev/shm or /run" ;; esac
 
+# shellcheck source=rig/go-ahead.sh
+. "${here}/rig/go-ahead.sh"
+[ "${dry}" = 1 ] || bench_require_go # the owner's go-ahead (a dry run only lists the cells)
 mkdir -p "${out}/cells" "${out}/failover"
 [ "${dry}" = 1 ] || [ -x "${bin}" ] || die "no kingres-bench binary at ${bin} (build it: go build ./cmd/kingres-bench)"
 

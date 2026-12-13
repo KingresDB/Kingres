@@ -18,6 +18,9 @@
 
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=rig/go-ahead.sh
+. "${here}/rig/go-ahead.sh"
+bench_require_go # the owner's go-ahead: no move run without it
 # shellcheck source=systems/common.sh
 . "${here}/systems/common.sh"
 cl="${here}/systems/kingres-cluster.sh"

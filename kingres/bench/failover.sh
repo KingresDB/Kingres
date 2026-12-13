@@ -24,6 +24,9 @@
 # Output: DIR/cell.json (one JSON object), DIR/history.jsonl, DIR/per-second.json, DIR/run.json (failover-run's line), DIR/m1.json.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=rig/go-ahead.sh
+. "${here}/rig/go-ahead.sh"
+bench_require_go # the owner's go-ahead: no failover run without it
 # shellcheck source=systems/common.sh
 . "${here}/systems/common.sh"
 
