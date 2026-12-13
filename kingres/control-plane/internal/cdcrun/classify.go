@@ -51,7 +51,7 @@ func Classify(err error) (Verdict, bool) {
 		case runnerBroken[fe.Code]:
 			return Verdict{cdcmirror.Broken, fe.Code, clip(fe.Message)}, true
 		case fe.Code == CodeRowTooLarge:
-			return Verdict{cdcmirror.Paused, fe.Code, clip(fe.Message + " (raise cdc.frameMaxBytes, at most 64 MiB, or exclude the column from the mirror, then resume)")}, true
+			return Verdict{cdcmirror.Paused, fe.Code, clip(fe.Message + " (raise cdc.frameMaxBytes, at most 64 MiB, and the frame bound of the runner's own unit, or exclude the column from the mirror, then resume)")}, true
 		case runnerPauses[fe.Code]:
 			return Verdict{cdcmirror.Paused, fe.Code, clip(fe.Message)}, true
 		}

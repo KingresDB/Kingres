@@ -443,7 +443,7 @@ func RunnerProblem(err error) (code, detail string, ok bool) {
 	if !errors.As(err, &fe) || fe.Code != CodeRowTooLarge {
 		return "", "", false
 	}
-	return CodeRowTooLarge, clip(fe.Message + " (raise cdc.frameMaxBytes, at most 64 MiB, or exclude the column from the mirror, then resume)"), true
+	return CodeRowTooLarge, clip(fe.Message + " (raise cdc.frameMaxBytes, at most 64 MiB, and the frame bound of the runner's own unit, or exclude the column from the mirror, then resume)"), true
 }
 
 func running(state string) bool {

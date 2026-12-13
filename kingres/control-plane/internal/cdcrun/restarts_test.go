@@ -4,7 +4,10 @@
 package cdcrun
 
 import (
+	"sync/atomic"
+
 	"context"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcnative"
 	"log/slog"
 	"testing"
 	"time"
@@ -55,5 +58,27 @@ func TestSupervisorStartsNoMoreRunnersThanMaxMirrors(t *testing.T) {
 	}
 	if started != 0 {
 		t.Fatalf("two runners are running and the limit is two: %d asks", started)
+	}
+}
+
+func TestTheSlotObserverOfASourceWithoutASlotEnds(t *testing.T) {
+	var calls atomic.Int32
+	s := &Supervisor{
+		Records:      listOnly{[]cdcstore.Mirror{{ID: 1, State: "streaming"}}},
+		Log:          slog.Default(),
+		ObserveEvery: 10 * time.Millisecond,
+		Runner:       func(context.Context, cdcstore.Mirror) (*Runner, error) { return nil, nil },
+		ObserveSlot: func(context.Context, cdcstore.Mirror) (cdcnative.SlotState, error) {
+			calls.Add(1)
+			return cdcnative.SlotState{}, ErrNoSlot
+		},
+	}
+	if err := s.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	s.StopAll()
+	if calls.Load() != 1 {
+		t.Fatalf("asked %d times", calls.Load())
 	}
 }

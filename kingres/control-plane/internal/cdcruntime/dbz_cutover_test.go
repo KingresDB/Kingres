@@ -177,3 +177,15 @@ func TestSameOptionsSeesAStrongerLevel(t *testing.T) {
 		t.Fatal("a request with another level is another request")
 	}
 }
+
+func TestTheOwnerOfTheTablesCannotBeAClusterRole(t *testing.T) {
+	d := &Driver{ServiceRole: "svc"}
+	for _, o := range []string{"kingres_mirror_4", "kingres_admin", "svc"} {
+		if !d.ownerRefused(o) {
+			t.Errorf("%s is refused", o)
+		}
+	}
+	if d.ownerRefused("app_owner") {
+		t.Error("an ordinary role is accepted")
+	}
+}

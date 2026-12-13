@@ -5,7 +5,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"time"
 
@@ -100,7 +99,7 @@ func newCdcSupervisor(records cdcstore.Records, d *cdcDialers, dbz *cdcrun.Debez
 		},
 		ObserveSlot: func(ctx context.Context, m cdcstore.Mirror) (cdcnative.SlotState, error) {
 			if src, err := records.GetSource(ctx, m.SourceID); err != nil || src.Kind != "postgres" {
-				return cdcnative.SlotState{}, errors.New("no slot: the source is not PostgreSQL")
+				return cdcnative.SlotState{}, cdcrun.ErrNoSlot
 			}
 			c, err := d.open(ctx, m.SourceID, false)
 			if err != nil {

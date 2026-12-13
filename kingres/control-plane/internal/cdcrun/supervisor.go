@@ -235,6 +235,9 @@ func (s *Supervisor) startObserver(ctx context.Context, m cdcstore.Mirror) {
 			rctx, c := context.WithTimeout(octx, 3*s.every())
 			slot, err := s.ObserveSlot(rctx, m)
 			c()
+			if errors.Is(err, ErrNoSlot) {
+				return // nothing to read at a source of this kind
+			}
 			if err == nil {
 				var limit int64 = 20 << 30
 				if s.MaxRetainedBytes != nil {
@@ -297,3 +300,6 @@ func (s *Supervisor) maxMirrors(ctx context.Context) int {
 	}
 	return s.MaxMirrors(ctx)
 }
+
+// ErrNoSlot is returned by ObserveSlot for a mirror whose source has no slot (the kinds of the runner process): its observer ends instead of asking again every period.
+var ErrNoSlot = errors.New("cdcrun: the source of the mirror has no slot")

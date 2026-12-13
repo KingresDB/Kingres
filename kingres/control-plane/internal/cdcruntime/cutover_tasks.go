@@ -371,7 +371,7 @@ func (d *Driver) facts(ctx context.Context, m cdcstore.Mirror, recs []cdcstore.T
 	if err := tc.QueryRow(ctx, `SELECT count(*) FROM pg_catalog.pg_roles WHERE rolname = $1`, owner).Scan(&n); err != nil {
 		return f, err
 	}
-	f.OwnerRoleExists = owner != "" && n == 1
+	f.OwnerRoleExists = owner != "" && n == 1 && !d.ownerRefused(owner)
 	return f, nil
 }
 
@@ -1003,8 +1003,8 @@ func (d *Driver) finishProve(ctx context.Context, in TaskInput) error {
 	if err != nil {
 		return err
 	}
-	if n != 1 {
-		return problem.New(problem.OwnerRoleInvalid, "The role "+in.Owner+" does not exist.")
+	if n != 1 || d.ownerRefused(in.Owner) {
+		return problem.New(problem.OwnerRoleInvalid, "The role "+in.Owner+" cannot own the tables: it does not exist, or it is a role of the cluster.")
 	}
 	var p cce.Position
 	if len(cut.LevelTarget) > 0 {
@@ -1213,4 +1213,10 @@ func (d *Driver) CutoverWritersActive(ctx context.Context, mirrorID int64) error
 		return err
 	}
 	return d.Cut.UpdateCutover(ctx, mirrorID, cdcstore.CutoverUpdate{LastCode: "writers_active"})
+}
+
+// ownerRefused says whether a role may not become the owner of the mirrored tables: the roles of the cluster itself (kingres_*, among them the owner role of the mirror, which
+// the finish drops) and the service role (review of phase 25 L7).
+func (d *Driver) ownerRefused(owner string) bool {
+	return strings.HasPrefix(strings.ToLower(owner), "kingres_") || (d.ServiceRole != "" && owner == d.ServiceRole)
 }
