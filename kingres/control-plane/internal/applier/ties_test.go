@@ -4,6 +4,7 @@
 package applier
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cce"
@@ -56,5 +57,14 @@ func TestNextTiesIsNilForOtherKinds(t *testing.T) {
 	g := []*cce.Txn{{ID: "x", Position: cce.PostgresPosition(7)}}
 	if cce.NextTies(cce.PostgresPosition(1), g) != nil {
 		t.Fatal("only Oracle and Db2 have ties")
+	}
+}
+
+func TestAnEventOfAnUnannouncedStructureIsNotAPlanError(t *testing.T) {
+	p := &Planner{Tables: map[int]*Table{}}
+	tx := &cce.Txn{Final: true, Events: []cce.Event{{Op: cce.OpInsert, StructureID: 9}}}
+	_, err := p.Plan([]*cce.Txn{tx})
+	if !errors.Is(err, ErrNotAnnounced) || errors.Is(err, ErrPlan) {
+		t.Fatalf("got %v", err)
 	}
 }
