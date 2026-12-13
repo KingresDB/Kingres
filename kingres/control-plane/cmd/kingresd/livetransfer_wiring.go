@@ -105,7 +105,7 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 				o.OnLiveTransferChange(context.WithoutCancel(context.Background()))
 			}
 		}}
-	access := liveAccess{store: livetransfer.AccessStore{Records: records}, apply: o.ApplyTransferAccess, log: log}
+	access := liveAccess{store: livetransfer.AccessStore{Records: records}, apply: o.ApplyTransferAccess, log: log, st: newAccessState()}
 	hooks := liveHooks{records: records, recheck: svc.Recheck, access: access}
 	pauses := livetransfer.RecordsCredentialPauses{Records: records}
 	driver := &livetransfer.RunDriver{Factory: factory, Hooks: hooks, OnCredential: func(ctx context.Context, id int64, detail string) {
@@ -152,7 +152,13 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 	seqSync := &livetransfer.SequenceSyncer{Every: livetransfer.SequenceSyncMinutes * time.Minute, Record: livetransfer.RecordsSequences{Records: records}}
 	err := sched.Add(scheduler.Job{
 		Name: "livetransfer.keeper", Every: liveKeeperEvery, Jitter: 0.1,
-		Gate: func(ctx context.Context) (bool, error) { return liveKeeperWanted(ctx, store) },
+		Gate: func(ctx context.Context) (bool, error) {
+			if ok, err := liveKeeperWanted(ctx, store); ok || err != nil {
+				return ok, err
+			}
+			// the switch is off and no transfer is active: the access rules of a transfer that ended may still be on a server
+			return reconciler.Needed(ctx)
+		},
 		Run: func(ctx context.Context, _ scheduler.Term) error {
 			if err := reconciler.Pass(ctx); err != nil {
 				log.Warn("the access rules of the live transfers could not be applied everywhere; the next pass tries again", "error", err)

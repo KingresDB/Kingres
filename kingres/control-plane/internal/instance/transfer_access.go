@@ -162,3 +162,10 @@ func TargetAddressesTurnedAway(rules []HBARule, tlsRequired bool, nodes NodeTrus
 	}
 	return away, nil
 }
+
+// DatabaseNameFitsHBA says whether pg_hba.conf can carry the name of a database (the access rules of a transfer name it): a name with a space, a comma, a quote, a
+// number sign or a backslash, or one that starts with + or @, cannot, and the start of a transfer of that database is refused at the preflight.
+func DatabaseNameFitsHBA(name string) error {
+	_, err := hbaName(name)
+	return err
+}

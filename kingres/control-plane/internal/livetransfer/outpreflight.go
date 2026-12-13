@@ -61,6 +61,8 @@ const (
 	ItemTransferRoleAnyAddress = "transfer_role_any_address"
 	// ItemTargetAddressRefused: the access rules of the servers would turn the target away from an address that the request names (a rule of a peer server's network comes first).
 	ItemTargetAddressRefused = "target_address_refused"
+	// ItemDatabaseNameUnsupported: pg_hba.conf cannot carry the name of the database (a space, a comma, a quote, a number sign, a backslash, or a leading + or @).
+	ItemDatabaseNameUnsupported = "database_name_unsupported"
 	// ItemWideTargetNetwork: a network of the request is wider than /24 (IPv4) or /64 (IPv6).
 	ItemWideTargetNetwork = AckWideTargetNetwork
 )
@@ -328,6 +330,10 @@ func PreflightOut(in OutInput, acks []string) Report {
 	if len(in.TargetAddresses) == 0 {
 		add(Item{ID: ItemTransferRoleAnyAddress, Severity: Acknowledge, Subject: "target", Given: given[ItemTransferRoleAnyAddress],
 			Detail: "no target address is named, so the replication login of the transfer is admitted from every address that the network rules admit for a password login over TLS, not from the target only; name the addresses of the target (targetAddresses) to limit it"})
+	}
+	if err := instance.DatabaseNameFitsHBA(in.Database); err != nil {
+		add(Item{ID: ItemDatabaseNameUnsupported, Severity: Blocker, Subject: in.Database,
+			Detail: "pg_hba.conf cannot carry the name of this database, so the access rules of the replication login cannot be written"})
 	}
 	for _, a := range in.TargetTurnedAway {
 		add(Item{ID: ItemTargetAddressRefused, Severity: Blocker, Subject: a,

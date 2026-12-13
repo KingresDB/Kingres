@@ -375,6 +375,11 @@ func TestPreflightOutTargetAddresses(t *testing.T) {
 	if r = PreflightOut(in, []string{ItemTrustedTarget, ItemWideTargetNetwork}); !r.CanStart {
 		t.Fatalf("wide acknowledged: %+v", r.Items)
 	}
+	in = goodInput()
+	in.Database = "my shop"
+	if r = PreflightOut(in, []string{ItemTrustedTarget}); r.CanStart || ids(r, Blocker)[ItemDatabaseNameUnsupported] != 1 {
+		t.Fatalf("a name that pg_hba.conf cannot carry: %+v", r.Items)
+	}
 	// The addresses are part of the digest: a report made for other addresses is stale.
 	a, b := goodInput(), goodInput()
 	b.TargetAddresses = []string{"198.51.100.0/24"}

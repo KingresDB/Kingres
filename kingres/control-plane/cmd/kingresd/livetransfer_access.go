@@ -30,10 +30,49 @@ type liveAccess struct {
 	// apply writes the set to every instance of every server (ops.Ops.ApplyTransferAccess).
 	apply func(ctx context.Context, set instance.TransferRules) error
 	log   *slog.Logger
+	// st serialises Put, Remove and the pass of the keeper (a pass that read the set before a Put must not apply it after) and remembers whether the last apply failed.
+	st *accessState
+}
+
+// accessState is shared by the copies of liveAccess.
+type accessState struct {
+	mu    sync.Mutex
+	dirty bool // the last apply failed, or none was made yet: the keeper applies the set even when the switch is off
+}
+
+func newAccessState() *accessState { return &accessState{dirty: true} }
+
+// lock takes the lock of the state (a nil state is none) and returns what releases it.
+func (a liveAccess) lock() func() {
+	if a.st == nil {
+		return func() {}
+	}
+	a.st.mu.Lock()
+	return a.st.mu.Unlock
+}
+
+// applySet applies the set and notes whether it worked. The lock is held by the caller.
+func (a liveAccess) applySet(ctx context.Context, set instance.TransferRules) error {
+	err := a.apply(ctx, set)
+	if a.st != nil {
+		a.st.dirty = err != nil
+	}
+	return err
+}
+
+// Needed says whether the keeper has to pass although the switch is off and no transfer is active: rows of transfers that are not over, or a set that was not applied.
+func (r *accessReconciler) Needed(ctx context.Context) (bool, error) {
+	defer r.lock()()
+	if r.st != nil && r.st.dirty {
+		return true, nil
+	}
+	set, err := r.store.Set(ctx)
+	return len(set.Rules) > 0, err
 }
 
 // Put records the rules of a transfer and applies the set: a start whose rules cannot be applied everywhere stops (nothing was made on the groups yet).
 func (a liveAccess) Put(ctx context.Context, records livetransfer.Records, id int64) error {
+	defer a.lock()()
 	var db string
 	var opts []byte
 	err := records.Run(ctx, func(tx pgx.Tx) error {
@@ -60,20 +99,24 @@ func (a liveAccess) Put(ctx context.Context, records livetransfer.Records, id in
 	if err != nil {
 		return err
 	}
-	return a.apply(ctx, set)
+	return a.applySet(ctx, set)
 }
 
 // Remove takes the row of a transfer away and applies the set. It never fails the step: the transfer is being torn down, the role is set NOLOGIN by the next step, and
 // the pass of the keeper applies the set again until every server has it.
 func (a liveAccess) Remove(ctx context.Context, id int64) error {
+	defer a.lock()()
 	if err := a.store.Delete(ctx, id); err != nil {
 		return err
 	}
 	set, err := a.store.Set(ctx)
 	if err != nil {
+		if a.st != nil {
+			a.st.dirty = true
+		}
 		return err
 	}
-	if err := a.apply(ctx, set); err != nil && a.log != nil {
+	if err := a.applySet(ctx, set); err != nil && a.log != nil {
 		a.log.Warn("the access rules of a transfer were taken out of the rows but not yet from every server; the keeper tries again", "transfer", id, "error", err)
 	}
 	return nil
@@ -85,27 +128,19 @@ type accessReconciler struct {
 	records livetransfer.Records
 	// audit reports a finding to the audit log (nil: only the log).
 	audit func(ctx context.Context, action string, details map[string]any)
-
-	mu    sync.Mutex
-	clean bool // the last set that was applied was the empty one
 }
 
-// Pass applies the set of the rows to every server (the empty set once, and again after a set that was not empty) and reports the transfers that run without rules.
+// Pass applies the set of the rows to every server (every time: an instance that holds it already reloads nothing) and reports the transfers that run without rules.
 func (r *accessReconciler) Pass(ctx context.Context) error {
+	unlock := r.lock()
 	set, err := r.store.Set(ctx)
+	var aerr error
+	if err == nil {
+		aerr = r.applySet(ctx, set)
+	}
+	unlock()
 	if err != nil {
 		return err
-	}
-	r.mu.Lock()
-	skip := len(set.Rules) == 0 && r.clean
-	r.mu.Unlock()
-	var aerr error
-	if !skip {
-		if aerr = r.apply(ctx, set); aerr == nil {
-			r.mu.Lock()
-			r.clean = len(set.Rules) == 0
-			r.mu.Unlock()
-		}
 	}
 	if err := r.reportLegacy(ctx); err != nil && r.log != nil {
 		r.log.Warn("reading the transfers that run without access rules", "error", err)

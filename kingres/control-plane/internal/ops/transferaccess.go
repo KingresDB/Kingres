@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 )
 
@@ -23,15 +24,25 @@ func (o *Ops) ApplyTransferAccess(ctx context.Context, set instance.TransferRule
 	if err != nil {
 		return err
 	}
+	return o.applyTransferSet(ctx, set, cur.Rules, cur.TLSRequired)
+}
+
+// applyTransferSet applies the set to this server and every other one, under the network rules given.
+func (o *Ops) applyTransferSet(ctx context.Context, set instance.TransferRules, rules []api.NetworkAccessRule, tlsRequired bool) error {
 	var errs []error
 	if o.Local != nil {
-		if err := o.Local.ApplyTransferAccess(ctx, set, cur.Rules, cur.TLSRequired); err != nil {
+		if err := o.Local.ApplyTransferAccess(ctx, set, rules, tlsRequired); err != nil {
 			errs = append(errs, fmt.Errorf("this server: %w", err))
 		}
 	}
 	if o.Fanout != nil {
-		for _, s := range o.others(ctx) {
-			if err := o.Fanout.Apply(ctx, s.ID, ApplyTransferAccess, transferAccessApply{Transfer: set, Rules: cur.Rules, TLSRequired: cur.TLSRequired}); err != nil {
+		// the read of the servers is not hidden (o.others logs and goes on alone): a set that was written to this server only must not look applied
+		others, err := o.Fanout.Others(ctx)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("the other servers could not be read: %w", err))
+		}
+		for _, s := range others {
+			if err := o.Fanout.Apply(ctx, s.ID, ApplyTransferAccess, transferAccessApply{Transfer: set, Rules: rules, TLSRequired: tlsRequired}); err != nil {
 				errs = append(errs, fmt.Errorf("server %s: %w", s.ID, err))
 			}
 		}
