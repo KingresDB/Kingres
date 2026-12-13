@@ -52,7 +52,10 @@ func bkNeedHelper(t *testing.T) {
 
 // bkCluster forms the three-server cluster of the failover tests (database fo with the distributed table items), makes a directory repository, switches
 // backup on, takes the one restart and waits until the archive of every group has a first segment.
-func bkCluster(t *testing.T) bkEnv {
+func bkCluster(t *testing.T) bkEnv { return bkClusterWith(t, nil) }
+
+// bkClusterWith is bkCluster with a step that runs on the formed cluster before the repository is made (a test that needs a switchover before backup is on).
+func bkClusterWith(t *testing.T, before func(c *clustertest.Cluster, leader *clustertest.Node, port int, pool *x509.CertPool)) bkEnv {
 	t.Helper()
 	bkNeedHelper(t)
 	// The lease is long enough for the managers to be restarted by the claim step of a cluster restore: the lease watchdog stops a primary whose lease lapsed, and a restored
@@ -62,6 +65,9 @@ func bkCluster(t *testing.T) bkEnv {
 	bkClusters.Store(t, c)
 	bkDumping.Store(false)
 	t.Cleanup(func() { bkClusters.Delete(t) })
+	if before != nil {
+		before(c, leader, port, pool)
+	}
 	// The service accepts a directory only below its own data directory (design 8.3, K5), and every server of this test cluster has one of its own. The test builds of
 	// kingresd and kingres-backup also accept the directory KINGRES_TEST_BACKUP_BASE (run-wsl-tests.sh sets it); the file system is the one of the data directories, so the
 	// switch-on acknowledges it (acknowledgePlainDirectory).
