@@ -5,6 +5,9 @@ package pgstore
 
 import (
 	"context"
+	"errors"
+	"sort"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -133,6 +136,7 @@ func (s *Store) readTables(ctx context.Context, h *dbHandle, schema, name, class
 	if err != nil {
 		return nil, s.wrap("listing tables", err)
 	}
+	locals := map[string][2]*int64{}
 	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (api.Table, error) {
 		var (
 			t                  api.Table
@@ -157,7 +161,20 @@ func (s *Store) readTables(ctx context.Context, h *dbHandle, schema, name, class
 				bc = &n
 			}
 			t.Distribution = &api.TableDistribution{Method: *method, Column: column, ColocationID: colocation, BucketCount: bc}
-			if multiGroup {
+			if multiGroup && *method != "reference" {
+				var lr *int64
+				if t.EstimatedRows != nil {
+					v := *t.EstimatedRows
+					lr = &v
+				}
+				var lb *int64
+				if t.SizeBytes != nil {
+					v := *t.SizeBytes
+					lb = &v
+				}
+				locals[t.Schema+"."+t.Name] = [2]*int64{lr, lb}
+				// this node holds its own buckets only; the totals are added from the other groups below (and stay null when a group does not answer).
+				// A reference table has a full copy on every group, so the local figures are its totals.
 				t.EstimatedRows, t.SizeBytes = nil, nil
 			}
 			if *method == "reference" {
@@ -183,6 +200,9 @@ func (s *Store) readTables(ctx context.Context, h *dbHandle, schema, name, class
 	})
 	if err != nil {
 		return out, err
+	}
+	if hasShard && multiGroup {
+		s.addDistributedTotals(ctx, h, cat, home, out, locals)
 	}
 	if hasShard {
 		s.addPartitioning(ctx, h, out)
@@ -592,4 +612,129 @@ func (s *Store) readColumns(ctx context.Context, h *dbHandle, t api.Table) ([]ap
 		}
 		return c, nil
 	})
+}
+
+// addDistributedTotals fills the estimated rows and the size of the distributed tables of a page with the totals over all shard groups (C07: both were null
+// for every distributed table of a cluster with more than one group). The figures of this node's group are in locals; every other group's primary is asked once
+// for the whole page, in parallel and within a few seconds. A table keeps null when any group did not answer, or when a group has not analysed it (its rows are not known):
+// a partial sum would read like a total. The rows are the planner's estimate (reltuples), as they were for one group.
+func (s *Store) addDistributedTotals(ctx context.Context, h *dbHandle, cat *catalog, home int32, ts []api.Table, locals map[string][2]*int64) {
+	if len(locals) == 0 {
+		return
+	}
+	var names []string
+	for _, t := range ts {
+		if _, ok := locals[t.Schema+"."+t.Name]; ok {
+			names = append(names, pgx.Identifier{t.Schema, t.Name}.Sanitize())
+		}
+	}
+	groups := make([]int32, 0, len(cat.groups))
+	for g := range cat.groups {
+		if g != home {
+			groups = append(groups, g)
+		}
+	}
+	sort.Slice(groups, func(i, j int) bool { return groups[i] < groups[j] })
+	key := totalsKey(h.name, home, names)
+	answers, cached := s.totals.get(key, groups, s.now())
+	if !cached {
+		answers = s.askOtherGroups(ctx, h, cat, groups, names)
+		s.totals.put(key, groups, answers, s.now())
+	}
+	s.fillTotals(ts, locals, answers)
+}
+
+// askOtherGroups reads the figures of the tables from the primary of every group in groups, in parallel. A group whose primary is on a dead or suspect server is not asked: its figures stay
+// unknown, as they do when it does not answer.
+func (s *Store) askOtherGroups(ctx context.Context, h *dbHandle, cat *catalog, groups []int32, names []string) []groupAnswer {
+	answers := make([]groupAnswer, len(groups))
+	silent := s.silentServers(ctx, cat)
+	cctx, cancel := context.WithTimeout(ctx, totalsWait)
+	defer cancel()
+	var wg sync.WaitGroup
+	for i, g := range groups {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pr, ok := cat.activePrimary(g)
+			if !ok {
+				answers[i].err = errors.New("no active primary")
+				return
+			}
+			if sv := cat.byNode[pr.ID]; sv != nil && silent[sv.ID] {
+				answers[i].err = errors.New("the server of the primary does not answer")
+				return
+			}
+			c, err := s.connectInstanceDB(cctx, pr.Host, pr.Port, h.name)
+			if err != nil {
+				answers[i].err = err
+				return
+			}
+			defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+			rows, err := c.Query(cctx, `SELECT p.rel,
+					CASE WHEN bool_or(c.reltuples < 0) THEN NULL ELSE coalesce(sum(c.reltuples), 0)::bigint END,
+					coalesce(sum(pg_catalog.pg_total_relation_size(c.oid)), 0)::bigint
+				FROM unnest($1::text[]) p(rel)
+				CROSS JOIN LATERAL pg_catalog.pg_partition_tree(to_regclass(p.rel)) pt
+				JOIN pg_catalog.pg_class c ON c.oid = pt.relid AND pt.isleaf
+				GROUP BY p.rel`, names)
+			if err != nil {
+				answers[i].err = err
+				return
+			}
+			defer rows.Close()
+			by := map[string]groupSums{}
+			for rows.Next() {
+				var rel string
+				var n *int64
+				var b int64
+				if err := rows.Scan(&rel, &n, &b); err != nil {
+					answers[i].err = err
+					return
+				}
+				v := groupSums{bytes: b, rowsKnown: n != nil}
+				if n != nil {
+					v.rows = *n
+				}
+				by[rel] = v
+			}
+			answers[i].by, answers[i].err = by, rows.Err()
+		}()
+	}
+	wg.Wait()
+	return answers
+}
+
+// fillTotals puts the sums over this group and the answers of the others into the tables of the page.
+func (s *Store) fillTotals(ts []api.Table, locals map[string][2]*int64, answers []groupAnswer) {
+	for i := range ts {
+		key := ts[i].Schema + "." + ts[i].Name
+		loc, ok := locals[key]
+		if !ok || loc[1] == nil {
+			continue
+		}
+		rel := pgx.Identifier{ts[i].Schema, ts[i].Name}.Sanitize()
+		total, bytes, rowsKnown := int64(0), *loc[1], loc[0] != nil
+		if rowsKnown {
+			total = *loc[0]
+		}
+		complete := true
+		for _, a := range answers {
+			sm, got := a.by[rel]
+			if a.err != nil || !got {
+				complete = false
+				break
+			}
+			bytes += sm.bytes
+			total += sm.rows
+			rowsKnown = rowsKnown && sm.rowsKnown
+		}
+		if !complete {
+			continue
+		}
+		ts[i].SizeBytes = &bytes
+		if rowsKnown {
+			ts[i].EstimatedRows = &total
+		}
+	}
 }

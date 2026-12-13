@@ -86,7 +86,7 @@ func (o *Ops) GetNetworkAccess(ctx context.Context) (api.NetworkAccess, error) {
 		// the rules that this server writes as reject because its build lacks the method (phase 16)
 		st.RejectedRules = instance.UnavailableRules(toHBA(out.Rules), buildOptionsOf(o.HostFacts().BuildOptions))
 	}
-	out.ApplyStatus = append(out.ApplyStatus, st)
+	out.ApplyStatus = o.applyStatusOfAll(ctx, st, out.Revision)
 	return out, nil
 }
 
@@ -268,6 +268,7 @@ func (o *Ops) stepApplyRules(ctx context.Context, env *task.Env) error {
 		return fmt.Errorf("applying the rules: %w", err)
 	}
 	o.applyState.applied, o.applyState.err = p.Revision, ""
+	o.recordApplied(ctx, o.ServerHost, p.Revision)
 	return nil
 }
 
@@ -293,5 +294,76 @@ func (o *Ops) stepApplyOn(ctx context.Context, env *task.Env, server string) err
 	if err != nil {
 		return err
 	}
-	return o.Fanout.Apply(ctx, server, ApplyNetwork, networkApply{Rules: p.Rules, TLSRequired: p.TLSRequired})
+	if err := o.Fanout.Apply(ctx, server, ApplyNetwork, networkApply{Rules: p.Rules, TLSRequired: p.TLSRequired}); err != nil {
+		o.recordApplied(ctx, server, p.Revision-1) // the server still has the revision before; without the note it would read as the stored one
+		return err
+	}
+	o.recordApplied(ctx, server, p.Revision)
+	return nil
+}
+
+// networkAppliedKey is the cluster setting that holds, for each server, the revision of the network rules that the leader applied to it (C19: the page of the
+// network access listed this server alone, at the revision that its own memory held, which is 0 after a restart or when another server ran the task). The
+// leader writes it after an apply that worked; the wire format of the apply to a peer does not change (an older peer refuses a field that it does not know).
+const networkAppliedKey = "network.applied"
+
+// recordApplied notes that the rules of revision rev are applied on server. A failure to note it is logged and does not fail the task: the rules are applied.
+func (o *Ops) recordApplied(ctx context.Context, server string, rev int64) {
+	entry, _ := json.Marshal(map[string]any{"revision": rev})
+	err := o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO kingres_cp.cluster_setting (key, value) VALUES ($1, jsonb_build_object($2::text, $3::jsonb))
+			ON CONFLICT (key) DO UPDATE SET value = jsonb_set(coalesce(kingres_cp.cluster_setting.value, '{}'::jsonb), ARRAY[$2::text], $3::jsonb), updated_at = now()`,
+			networkAppliedKey, server, entry)
+		return err
+	})
+	if err != nil && o.Log != nil {
+		o.Log.Warn("recording the revision of the network rules applied on a server", "server", server, "error", err)
+	}
+}
+
+// applyStatusOfAll lists the application of the current revision for every server: this server from its own state, each other server from the revision that the
+// leader recorded, or, for a server that was not recorded (it has not been the target of a change since 0.4.1), the stored revision, which it writes to its
+// pg_hba.conf at its start and when it joins.
+func (o *Ops) applyStatusOfAll(ctx context.Context, own api.NetworkApplyStatus, current int64) []api.NetworkApplyStatus {
+	out := []api.NetworkApplyStatus{}
+	recorded := map[string]int64{}
+	_ = o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
+		var v []byte
+		if err := tx.QueryRow(ctx, `SELECT value FROM kingres_cp.cluster_setting WHERE key = $1`, networkAppliedKey).Scan(&v); err != nil {
+			return nil
+		}
+		var m map[string]struct {
+			Revision int64 `json:"revision"`
+		}
+		if json.Unmarshal(v, &m) == nil {
+			for k, e := range m {
+				recorded[k] = e.Revision
+			}
+		}
+		return nil
+	})
+	if rev, ok := recorded[own.ServerID]; ok && own.AppliedRevision < rev {
+		own.AppliedRevision = rev
+	} else if !ok && own.AppliedRevision == 0 && own.Error == nil {
+		// The server that made the cluster wrote the stored rules itself while it was set up, in this process, and has not been the target of a change since:
+		// its memory still says 0 (the start-up path that sets it only runs for a server that is already a member). Like every other unrecorded server it
+		// holds the stored revision.
+		own.AppliedRevision = current
+	}
+	out = append(out, own)
+	if o.Fanout == nil {
+		return out
+	}
+	others, err := o.Fanout.Others(ctx)
+	if err != nil {
+		return out
+	}
+	for _, s := range others {
+		rev, ok := recorded[s.ID]
+		if !ok {
+			rev = current
+		}
+		out = append(out, api.NetworkApplyStatus{ServerID: s.ID, AppliedRevision: rev})
+	}
+	return out
 }

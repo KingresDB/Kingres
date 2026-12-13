@@ -135,7 +135,7 @@ function saveGroup(): void {
         op="failoverServer"
         :variant="s?.status === 'dead' ? 'primary' : 'default'"
         @click="dialog = 'failover'"
-        >{{ s?.status === 'dead' ? 'Fail over' : 'Failover' }}</GateButton
+        >Fail over</GateButton
       >
       <GateButton op="removeServer" variant="danger" @click="dialog = 'remove'">Remove</GateButton>
     </template>
@@ -356,7 +356,7 @@ function saveGroup(): void {
                   groupLabel(g.id, g.isMapGroup)
                 }}</RouterLink>
               </h3>
-              <GroupLeaseInfo :lease="g.lease" />
+              <GroupLeaseInfo :lease="g.lease" :standby-count="g.standbys.length" />
             </li>
           </ul>
         </QueryBoundary>

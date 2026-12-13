@@ -43,7 +43,8 @@ const j = unwrap
 async function plan(answer: Promise<Task | S['FailoverPlan']>): Promise<S['FailoverPlan']> {
   const result = await answer
   if (!('generatedAt' in result)) throw new Error('The server answered with a task, not a plan.')
-  return result
+  // The contract says arrays; a Go server that has nothing to list may send null (0.4.0 did for the groups).
+  return { ...result, groups: result.groups ?? [], blockers: result.blockers ?? [] }
 }
 
 /**
@@ -672,7 +673,15 @@ export const endpoints = {
         }),
       ),
     ),
-  getFailoverStatus: () => j(api.GET('/failover')),
+  getFailoverStatus: async () => {
+    const status = await j(api.GET('/failover'))
+    // The contract says arrays; the server sent null for the groups once a restore had finished (0.4.0, C05).
+    return {
+      ...status,
+      groups: status.groups ?? [],
+      needsDecision: status.needsDecision ?? [],
+    }
+  },
   listFailoverReports: (q: Page = {}) => j(api.GET('/failover/reports', { params: { query: q } })),
   getFailoverReport: (reportId: number) =>
     j(api.GET('/failover/reports/{reportId}', { params: { path: { reportId } } })),

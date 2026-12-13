@@ -238,11 +238,27 @@ func readRate(raw json.RawMessage) float64 {
 // PlanRestore answers planRestore: a read, it changes nothing.
 func (s *Service) PlanRestore(ctx context.Context, req restoreplan.Request) (restoreplan.Plan, error) {
 	var out restoreplan.Plan
+	// A plan refuses what the start refuses (issue 70): a name that is taken, a restore that is under way (and the map group, in the planner). The start checks the same, in the same order.
+	if err := req.Validate(); err != nil {
+		return out, err
+	}
+	if err := refuseMapGroup(req); err != nil {
+		return out, err
+	}
+	if err := s.checkNameFree(ctx, req); err != nil {
+		return out, err
+	}
 	err := s.Sys(ctx, func(c *pgx.Conn) error {
 		if err := s.enabled(ctx, c); err != nil {
 			return err
 		}
-		var err error
+		open, err := catalog.OpenRestores(ctx, c)
+		if err != nil {
+			return err
+		}
+		if len(open) > 0 {
+			return ErrRestoreInProgress
+		}
 		out, _, err = s.plan(ctx, c, req, time.Now().UTC())
 		return err
 	})
@@ -307,10 +323,18 @@ func (s *Service) checkClusterConfirm(req RestoreRequest, plan restoreplan.Plan)
 	return nil
 }
 
+// refuseMapGroup is the refusal of an instance restore of the map group, which the plan and the start both make (issue 70).
+func refuseMapGroup(req restoreplan.Request) error {
+	if req.Kind == restoreplan.KindInstance && req.GroupID != nil && *req.GroupID == 0 {
+		return &restoreplan.Refusal{Code: restoreplan.CodeTargetNotAllowed, Text: "the restore of the map group replaces the system database: it is a part of the restore of a cluster"}
+	}
+	return nil
+}
+
 // checkInstanceConfirm checks what a person typed against the plan the digest names.
 func checkInstanceConfirm(req RestoreRequest, plan restoreplan.Plan) error {
-	if req.GroupID != nil && *req.GroupID == 0 {
-		return &restoreplan.Refusal{Code: restoreplan.CodeTargetNotAllowed, Text: "the restore of the map group replaces the system database: it is a part of the restore of a cluster"}
+	if err := refuseMapGroup(req.Request); err != nil {
+		return err
 	}
 	c := req.Confirm
 	if c == nil || c.Word != "restore" {

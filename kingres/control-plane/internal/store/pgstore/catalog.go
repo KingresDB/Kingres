@@ -5,6 +5,7 @@ package pgstore
 
 import (
 	"context"
+	"encoding/json"
 	"net"
 	"sort"
 
@@ -566,7 +567,7 @@ func (s *Store) ClusterSummary(ctx context.Context) (store.ClusterSummary, error
 	}
 	_, sum.MapGroupAvailable = cat.activePrimary(0)
 	// A primary that the catalog calls active and that does not accept connections is as good as none (issue 65).
-	down := s.unreachablePrimaries(ctx, cat)
+	down, unknown := s.probePrimaries(ctx, cat)
 	if down[0] {
 		sum.MapGroupAvailable = false
 	}
@@ -575,6 +576,7 @@ func (s *Store) ClusterSummary(ctx context.Context) (store.ClusterSummary, error
 	}
 	// The counts are made from the very list Servers returns (same catalog snapshot, same
 	// status function including the heartbeats), so the overview and the list agree.
+	dead, suspect := map[string]bool{}, map[string]bool{}
 	for _, sv := range s.buildServers(ctx, cat, hold, anyHeld(perDB)) {
 		sum.Servers.Total++
 		switch sv.Status {
@@ -582,27 +584,36 @@ func (s *Store) ClusterSummary(ctx context.Context) (store.ClusterSummary, error
 			sum.Servers.Live++
 		case "suspect":
 			sum.Servers.Suspect++
+			suspect[sv.ID] = true
 		case "draining":
 			sum.Servers.Draining++
 		case "dead":
 			sum.Servers.Dead++
+			dead[sv.ID] = true
 		case "pendingRebalance":
 			sum.Servers.PendingRebalance++
 		case "decommissioning":
 			sum.Servers.Decommissioning++
 		}
 	}
-	replicas := cat.replicaCount()
+	replicas := s.replicaTarget(ctx, cat)
+	sum.UnderReplicatedGroups = groupsBelow(cat, replicas, dead)
 	for _, stats := range perDB {
 		for g, gb := range stats {
 			total := gb.Active + gb.Moving + gb.Orphan
 			sum.Buckets.Total += total
 			sum.Buckets.Moving += gb.Moving
 			sum.Buckets.Orphan += gb.Orphan
-			un, under := groupHealth(cat, g, replicas)
+			un, under := groupHealthLive(cat, g, replicas, dead)
 			un = un || down[g]
 			if un {
 				sum.Buckets.Unavailable += gb.held()
+			} else if unk := unknown[g] || primaryOn(cat, g, suspect); unk {
+				// the state of the instance could not be read (the probe did not answer, or its server is late with its heartbeats): neither up nor down
+				sum.Buckets.Unknown += gb.held()
+				if under {
+					sum.Buckets.UnderReplicated += gb.held()
+				}
 			} else if under {
 				sum.Buckets.UnderReplicated += gb.held()
 			}
@@ -691,4 +702,57 @@ func (s *Store) runningRebalance(ctx context.Context) *int64 {
 		return nil
 	}
 	return &id
+}
+
+// groupHealthLive is groupHealth that also looks at the servers: an instance whose server is dead (no heartbeat for the failure timeout, or the catalog calls it
+// inactive) is not live, whatever the catalog says of the instance. A primary on a dead server leaves its buckets unavailable, and a standby on one is not a copy
+// that counts. The catalog alone said "available" until a failover had changed it (found on the 0.4.0 image: one server stopped, 0 unavailable buckets).
+func groupHealthLive(cat *catalog, group int32, replicas int, dead map[string]bool) (unavailable, underReplicated bool) {
+	pr, ok := cat.activePrimary(group)
+	if !ok || dead[cat.byNode[pr.ID].ID] {
+		return true, false
+	}
+	live := 0
+	for _, n := range cat.groups[group] {
+		if n.Role == "standby" && n.Active && !dead[cat.byNode[n.ID].ID] {
+			live++
+		}
+	}
+	return false, live < replicas
+}
+
+// primaryOn tells whether the active primary of a group runs on one of the servers.
+func primaryOn(cat *catalog, group int32, servers map[string]bool) bool {
+	pr, ok := cat.activePrimary(group)
+	return ok && servers[cat.byNode[pr.ID].ID]
+}
+
+// replicaTarget is the number of standbys each group should have: the cluster setting replicaCount (the administrator's, or the default of the catalog), at
+// most one per other server. The catalog alone cannot say it: when no group has a standby (they failed to form) its count is 0 and every group looked complete
+// (F041-H: the overview said healthy while 13 standby tasks had failed).
+func (s *Store) replicaTarget(ctx context.Context, cat *catalog) int {
+	want := cat.replicaCount()
+	if p, err := s.pool(ctx, ""); err == nil {
+		if ok, _ := s.regclassExists(ctx, p, "kingres_cp.cluster_setting"); ok {
+			var v []byte
+			if err := p.QueryRow(ctx, `SELECT value FROM kingres_cp.cluster_setting WHERE key = 'replica.default'`).Scan(&v); err == nil {
+				var n int
+				if json.Unmarshal(v, &n) == nil && n >= 0 {
+					want = n
+				}
+			}
+		}
+	}
+	return max(0, min(want, len(cat.servers)-1, 3))
+}
+
+// groupsBelow counts the groups with fewer live standbys than the target (a group without a live primary is counted as unavailable, not here).
+func groupsBelow(cat *catalog, target int, dead map[string]bool) int {
+	n := 0
+	for g := range cat.groups {
+		if un, under := groupHealthLive(cat, g, target, dead); !un && under {
+			n++
+		}
+	}
+	return n
 }

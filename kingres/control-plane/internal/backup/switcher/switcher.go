@@ -180,7 +180,7 @@ func (s *Switcher) reply(locals []Local, res []enable.Result, pending func(int) 
 
 // PutState writes the file of the archive of the cluster on this server, with this server's own helper (design 9.3): the leader sends it to a server that joins after the
 // switch-on, before its first instance is made, so that the instance is staged at its first start (Provision).
-func (s *Switcher) PutState(_ context.Context, cfg enable.ServerConfig) error {
+func (s *Switcher) PutState(ctx context.Context, cfg enable.ServerConfig) error {
 	if p := s.helperProblem(); p != "" {
 		return errors.New(p)
 	}
@@ -189,7 +189,19 @@ func (s *Switcher) PutState(_ context.Context, cfg enable.ServerConfig) error {
 		return err
 	}
 	// a change of the settings reaches the instances that exist: the helper reads its state file at every push
-	_, err := enable.RefreshState(s.DataDir, cfg)
+	if _, err := enable.RefreshState(s.DataDir, cfg); err != nil {
+		return err
+	}
+	// archive.timeoutSeconds reaches archive_timeout of the instances at once, by a reload (issue 72)
+	insts, _, err := s.instances(ctx, true)
+	if err != nil {
+		return err
+	}
+	ids := make([]int, len(insts))
+	for i, in := range insts {
+		ids[i] = in.ID
+	}
+	_, err = enable.ApplyArchiveTimeout(ctx, s.S, ids, cfg.TimeoutSeconds)
 	return err
 }
 

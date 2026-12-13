@@ -76,6 +76,9 @@ function pathSerializer(pathname: string, params: Record<string, unknown>): stri
   return defaultPathSerializer(pathname, params)
 }
 
+/** The method of the request that a response answers; `unwrap` puts it on the error, so that the words can tell a read from a change. */
+const methods = new WeakMap<Response, string>()
+
 export const api = createClient<paths>({
   baseUrl: baseUrl(),
   credentials: 'same-origin',
@@ -89,7 +92,9 @@ export const api = createClient<paths>({
     else request.signal.addEventListener('abort', fromCaller, { once: true })
     inFlight.add(controller)
     try {
-      return await globalThis.fetch(new Request(request, { signal: controller.signal }))
+      const response = await globalThis.fetch(new Request(request, { signal: controller.signal }))
+      methods.set(response, request.method)
+      return response
     } catch (cause) {
       throw networkError(cause)
     } finally {
@@ -124,6 +129,16 @@ export function parseRetryAfter(value: string | null): number | null {
 }
 
 /**
+ * A list answer that has nothing in it can come as `items: null` (a Go nil slice: 0.4.0 did it for the check reports of a ledger
+ * database), which the contract does not allow and which broke `flatMap` and `.length` in the pages (C04). It is read as [].
+ */
+function emptyLists<T>(data: T): T {
+  if (typeof data === 'object' && data !== null && 'items' in data && data.items === null)
+    return { ...data, items: [] }
+  return data
+}
+
+/**
  * Awaits an openapi-fetch call and returns its data, or throws an ApiError.
  * Every query, mutation and task poll goes through this, so components never see raw responses,
  * and an answer that says "the session is gone" is noticed in one place whoever asked.
@@ -142,7 +157,7 @@ export async function unwrap<T>(
   } catch (cause) {
     throw cause instanceof ApiError ? cause : networkError(cause)
   }
-  if (result.response.ok) return result.data as T
+  if (result.response.ok) return emptyLists(result.data) as T
   const retryAfter = parseRetryAfter(result.response.headers.get('Retry-After'))
   const error = isProblem(result.error)
     ? new ApiError(result.error, false, retryAfter)
@@ -159,6 +174,7 @@ export async function unwrap<T>(
         true,
         retryAfter,
       )
+  error.method = methods.get(result.response) ?? null
   if (isSessionLost(error) && options.keepSession !== true) reportSessionLost()
   if (error.code === 'system_database_stopped') reportSystemDatabaseStopped()
   throw error

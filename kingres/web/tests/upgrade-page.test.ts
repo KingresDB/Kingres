@@ -114,6 +114,21 @@ describe('the Upgrade page of a cluster that runs from the container image', () 
     expect(screen.queryByTestId('upgrade-preflight')).not.toBeInTheDocument()
   })
 
+  it('does not call a cluster of plain Docker containers managed by the Kubernetes operator, and shows no package platform for an image (C11)', async () => {
+    const u = upgradeOf(getState())
+    u.image = true
+    u.plainDocker = true
+    await renderApp('/settings/upgrade')
+    const note = await screen.findByTestId('upgrade-plain-image')
+    expect(note).toHaveTextContent(/no Kubernetes operator/)
+    expect(screen.queryByTestId('upgrade-image')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Managed by the Kubernetes operator/)).not.toBeInTheDocument()
+    expect(screen.queryByTestId('upgrade-start')).not.toBeInTheDocument()
+    const table = screen.getByTestId('upgrade-servers')
+    expect(table).not.toHaveTextContent('deb-amd64')
+    expect(table).toHaveTextContent('Container image')
+  })
+
   it('does not say it for a cluster that runs from packages', async () => {
     await renderApp('/settings/upgrade')
     await screen.findByTestId('upgrade-servers')

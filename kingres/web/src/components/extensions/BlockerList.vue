@@ -11,6 +11,12 @@ import type { SwitchBlocker } from '@/api/types'
 
 defineProps<{ blockers: SwitchBlocker[]; database: string }>()
 
+/** The label of the closed list: the objects are one click away, the sentence above says what the matter is. */
+function objectsSummary(b: SwitchBlocker): string {
+  const n = Math.max(b.count, b.objects.length)
+  return `Show the ${n} ${n === 1 ? 'object' : 'objects'}`
+}
+
 function tableLink(database: string, object: string) {
   const [schema, table] = object.split('.')
   return { name: 'table', params: { name: database, schema: schema ?? '', table: table ?? '' } }
@@ -24,20 +30,25 @@ function tableLink(database: string, object: string) {
         <span aria-hidden="true">?</span> Could not be checked
       </span>
       <strong><SafeName :value="b.reason" kind="text" :max="400" multiline /></strong>
-      <span> <SafeName :value="b.remedy" kind="text" :max="400" multiline /></span>
-      <span v-if="b.sqlState" class="muted mono"> SQLSTATE {{ b.sqlState }}</span>
-      <ul v-if="b.objects.length > 0" class="objects" data-testid="blocker-objects">
-        <li v-for="o in b.objects" :key="o">
-          <RouterLink
-            v-if="blockerTarget(b) === 'tables' && o.includes('.')"
-            :to="tableLink(database, o)"
-          >
-            <SafeName :value="o" :max="120" />
-          </RouterLink>
-          <code v-else><SafeName :value="o" :max="120" /></code>
-        </li>
-        <li v-if="blockerLines(b).more > 0" class="muted">and {{ blockerLines(b).more }} more</li>
-      </ul>
+      {{ ' ' }}<span><SafeName :value="b.remedy" kind="text" :max="400" multiline /></span>
+      <details v-if="b.objects.length > 0 || b.sqlState" class="more" data-testid="blocker-details">
+        <summary>
+          {{ b.objects.length > 0 ? objectsSummary(b) : 'Details' }}
+        </summary>
+        <span v-if="b.sqlState" class="muted mono">SQLSTATE {{ b.sqlState }}</span>
+        <ul v-if="b.objects.length > 0" class="objects" data-testid="blocker-objects">
+          <li v-for="o in b.objects" :key="o">
+            <RouterLink
+              v-if="blockerTarget(b) === 'tables' && o.includes('.')"
+              :to="tableLink(database, o)"
+            >
+              <SafeName :value="o" :max="120" />
+            </RouterLink>
+            <code v-else><SafeName :value="o" :max="120" /></code>
+          </li>
+          <li v-if="blockerLines(b).more > 0" class="muted">and {{ blockerLines(b).more }} more</li>
+        </ul>
+      </details>
     </li>
   </ul>
 </template>
@@ -49,6 +60,10 @@ function tableLink(database: string, object: string) {
   padding: 0;
   display: grid;
   gap: var(--s-2);
+}
+.more summary {
+  cursor: pointer;
+  color: var(--c-accent);
 }
 .objects li {
   min-height: 1.75rem;

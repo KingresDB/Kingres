@@ -172,3 +172,13 @@ func TestTheSettingsAreNotSentWhileBackupIsOffOrForAnOverrideThatDoesNotValidate
 		t.Fatalf("%+v", got)
 	}
 }
+
+// archive.timeoutSeconds is in the file of every server (issue 72), so that the server can set archive_timeout from it.
+func TestServerFileCarriesTheArchiveTimeout(t *testing.T) {
+	st := settings.Defaults()
+	st.Archive.TimeoutSeconds = 60
+	got, err := ServerFile(enable.ServerConfig{TimeoutSeconds: 300}, st, settings.ServerOverride{})
+	if err != nil || got.TimeoutSeconds != 60 {
+		t.Fatalf("%+v %v", got, err)
+	}
+}

@@ -305,11 +305,11 @@ func TestOperatorDeployment(t *testing.T) {
 			img := str(c, "image")
 			switch name {
 			case "default.yaml":
-				if img != "kingres/operator:0.4.0" {
+				if img != "kingres/operator:0.4.1" {
 					t.Errorf("image %s", img)
 				}
 			case "multi-namespace.yaml":
-				if img != "kingres/operator:0.4.0@sha256:"+strings.Repeat("0", 64) {
+				if img != "kingres/operator:0.4.1@sha256:"+strings.Repeat("0", 64) {
 					t.Errorf("image %s", img)
 				}
 			}

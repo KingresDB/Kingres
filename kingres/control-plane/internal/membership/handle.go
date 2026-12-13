@@ -365,6 +365,8 @@ func (r *Receiver) join(ctx context.Context, addr string, body []byte) (any, err
 	}
 	roles, err := r.Authn.Authenticate(ctx, req.Username, req.Password)
 	switch {
+	case errors.Is(err, auth.ErrNoClusterRole):
+		return nil, &internalapi.CallError{Status: http.StatusForbidden, Code: "forbidden", Message: "Only a cluster administrator (kingres_admin) can add a server."}
 	case errors.Is(err, auth.ErrInvalidCredentials):
 		r.limiter.Record(addr)
 		return nil, &internalapi.CallError{Status: http.StatusUnauthorized, Code: "invalid_credentials", Message: "The user name or password is wrong."}

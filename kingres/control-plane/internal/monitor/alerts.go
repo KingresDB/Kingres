@@ -208,6 +208,7 @@ var titles = map[string]string{
 	"inDoubtDecidedTransaction": "A decided distributed transaction is not complete everywhere", "atomicVisibilityErrorsHigh": "Atomic visibility fails many statements",
 	"atomicVisibilityGroupNotReady": "Atomic visibility cannot read a group", "dtxWindowOverrun": "A prepare phase was longer than dtx_window",
 	"dtxIncident": "A distributed transaction lost a part", "monotonicClockAnomaly": "The monotonic clock of a node is not steady",
+	"secretKeyLocationWarning": "The key of the secrets lies beside the files that a backup carries",
 }
 
 func scanAlert(r pgx.Row) (api.Alert, error) {
@@ -231,10 +232,7 @@ func scanAlertRaw(r pgx.Row) (api.Alert, string, error) {
 // makeAlert builds the alert of the contract from the stored columns; the system database and the local store hold the same.
 func makeAlert(id int64, kind, severity, subject, message string, raised time.Time, ack *time.Time, ackBy *string, cleared *time.Time) api.Alert {
 	a := api.Alert{ID: id, Kind: kind, Severity: severity, Message: message, AcknowledgedBy: ackBy}
-	a.Title = titles[a.Kind]
-	if a.Title == "" {
-		a.Title = a.Kind
-	}
+	a.Title = titleOf(a.Kind)
 	a.Subject = parseSubject(subject)
 	a.ServerID, a.DatabaseName = a.Subject.ServerID, a.Subject.DatabaseName
 	a.RaisedAt = raised.UTC()
@@ -487,4 +485,29 @@ func parseSubject(subject string) api.AlertSubject {
 func Title(kind string) (string, bool) {
 	t, ok := titles[kind]
 	return t, ok
+}
+
+// titleOf is the title of an alert of a kind: the one of the table, and for a kind that it does not list the kind written as a sentence
+// ("secretKeyLocationWarning" is "Secret key location warning"), never the raw kind (the open alerts of the dashboard showed it).
+func titleOf(kind string) string {
+	if t, ok := titles[kind]; ok && t != "" {
+		return t
+	}
+	var b strings.Builder
+	for i, r := range kind {
+		switch {
+		case r >= 'A' && r <= 'Z':
+			if i > 0 {
+				b.WriteByte(' ')
+				b.WriteRune(r + ('a' - 'A'))
+			} else {
+				b.WriteRune(r)
+			}
+		case i == 0 && r >= 'a' && r <= 'z':
+			b.WriteRune(r - ('a' - 'A'))
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
 }

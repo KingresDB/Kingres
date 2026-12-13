@@ -187,6 +187,7 @@ func (s *Server) completeServers(c *call, r *http.Request, servers []*api.Server
 		s.completeFromLeader(c, r, fw, servers)
 	}
 	s.fillUptimes(r.Context(), servers)
+	s.fillResources(c, r, servers)
 	if id := s.localServerID(r.Context()); id != nil {
 		if exp := s.localCertExpiry(); exp != nil {
 			for _, sv := range servers {

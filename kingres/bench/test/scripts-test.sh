@@ -145,6 +145,13 @@ if bash "${bench}/rig/clean.sh" --root / >/dev/null 2>&1; then bad "clean.sh acc
 if bash "${bench}/rig/launch.sh" --root "${scratch}/root" -- true >/dev/null 2>&1; then bad "launch.sh ran without a timeout"; fi
 rm -f "${scratch}/root/.kingres-bench-root"
 if bash "${bench}/rig/launch.sh" --root "${scratch}/root" --timeout 5 -- true >/dev/null 2>&1; then bad "launch.sh ran in a root without the marker"; fi
+# An unmounted root with no directories: refused early (every command but the one that mounts the budget), accepted once the directories exist.
+touch "${scratch}/root/.kingres-bench-root"
+if bash "${bench}/rig/launch.sh" --root "${scratch}/root" --timeout 5 -- true >/dev/null 2>&1; then bad "launch.sh ran in a root that is not mounted and has no directories"; fi
+if ! bash "${bench}/rig/launch.sh" --root "${scratch}/root" --timeout 5 -- echo selftest >/dev/null 2>&1; then bad "launch.sh refused the command that mounts the budget"; fi
+mkdir -p "${scratch}/root"/{home,tmp,cache,gocache,gotmp,test}
+if ! bash "${bench}/rig/launch.sh" --root "${scratch}/root" --timeout 5 -- true >/dev/null 2>&1; then bad "launch.sh refused a root whose directories exist"; fi
+rm -f "${scratch}/root/.kingres-bench-root"
 
 # describe.sh changes nothing and prints key=value lines.
 desc="$(bash "${bench}/rig/describe.sh")"

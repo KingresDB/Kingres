@@ -1211,3 +1211,17 @@ func TestRekeyGuardRefusesBeforeTouchingAnyFile(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A store with no sealed file does not raise the warning about the place of the key (a fresh cluster had one warning for each server before any secret was stored).
+func TestSurroundingsKeyLocationNeedsASealedFile(t *testing.T) {
+	dir := filepath.Join(tempDir(t), "var", "lib", "kingres", "secrets")
+	st, _ := Open(dir)
+	root := filepath.Dir(dir)
+	if f := codes(st.CheckSurroundings(SurroundOptions{BackupRoots: []string{root}})); f[FindKeyLocation] {
+		t.Fatal("the warning was raised for a store that holds no secret")
+	}
+	_ = st.Put(putFor("s-q", KindBackupS3, SlotActive, 1, s3b(), s3Fields("a")))
+	if f := codes(st.CheckSurroundings(SurroundOptions{BackupRoots: []string{root}})); !f[FindKeyLocation] {
+		t.Fatal("the warning must be raised once a secret is sealed beside the key")
+	}
+}

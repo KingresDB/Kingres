@@ -174,7 +174,7 @@ const giveBack = useMutation({
                   small
                   :variant="s.status === 'dead' ? 'primary' : 'default'"
                   @click="dialog = { kind: 'failover', server: s }"
-                  >{{ s.status === 'dead' ? 'Fail over' : 'Failover' }}</GateButton
+                  >Fail over</GateButton
                 >
                 <GateButton
                   v-if="s.shouldHaveShards"

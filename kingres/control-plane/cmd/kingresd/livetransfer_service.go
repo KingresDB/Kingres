@@ -24,15 +24,16 @@ import (
 
 // liveStartRecord is what the store writes for a start.
 type liveStartRecord struct {
-	Database     string
-	ConnectionID int64
-	AdoptTables  []string
-	Acknowledge  []string
-	Report       livetransfer.Report
-	Pin          livePin
-	Baseline     liveBaseline
-	Tables       []livetransfer.Table
-	MaxOutDays   int
+	Database        string
+	ConnectionID    int64
+	AdoptTables     []string
+	TargetAddresses []string
+	Acknowledge     []string
+	Report          livetransfer.Report
+	Pin             livePin
+	Baseline        liveBaseline
+	Tables          []livetransfer.Table
+	MaxOutDays      int
 	// MaxActive is liveTransfer.maxActive: the store counts the active transfers again in the transaction of the insert, under a lock, so that two starts at the same
 	// moment cannot both pass (review N12).
 	MaxActive int
@@ -57,14 +58,15 @@ type liveOutStore interface {
 
 // liveRecheck is the stored request of a transfer.
 type liveRecheck struct {
-	Database     string
-	ConnectionID int64
-	State        string
-	AdoptTables  []string
-	Acknowledge  []string
-	Digest       string
-	Pin          *livePin
-	Baseline     *liveBaseline
+	Database        string
+	ConnectionID    int64
+	State           string
+	AdoptTables     []string
+	TargetAddresses []string
+	Acknowledge     []string
+	Digest          string
+	Pin             *livePin
+	Baseline        *liveBaseline
 }
 
 // liveStartWorld is what the service reads of the cluster.
@@ -179,7 +181,7 @@ func (s *liveOutService) Start(ctx context.Context, by livetransfer.Actor, req l
 	if adopt == nil {
 		adopt = []string{}
 	}
-	id, err := s.store.Insert(ctx, liveStartRecord{Database: req.Database, ConnectionID: req.ConnectionID, AdoptTables: adopt, Acknowledge: ack, Report: rep,
+	id, err := s.store.Insert(ctx, liveStartRecord{Database: req.Database, ConnectionID: req.ConnectionID, AdoptTables: adopt, TargetAddresses: req.TargetAddresses, Acknowledge: ack, Report: rep,
 		Pin: c.Pin(), Baseline: base, Tables: c.Tables, MaxOutDays: set.MaxOutDays, MaxActive: set.MaxActive, By: by})
 	var ma *maxActiveError
 	if errors.As(err, &ma) {
@@ -289,7 +291,7 @@ func (s *liveOutService) Recheck(ctx context.Context, id int64) error {
 		_, _ = s.store.Move(context.WithoutCancel(ctx), id, rc.State, livetransfer.StateFailed, "preflight_stale")
 		return problem.New(problem.PreflightStale, "The facts changed since the transfer was started ("+why+"); start it again.")
 	}
-	rep, err := s.feed.Report(ctx, livetransfer.StartRequest{Database: rc.Database, ConnectionID: rc.ConnectionID, AdoptTables: rc.AdoptTables, Acknowledge: rc.Acknowledge, Digest: rc.Digest})
+	rep, err := s.feed.Report(ctx, livetransfer.StartRequest{Database: rc.Database, ConnectionID: rc.ConnectionID, AdoptTables: rc.AdoptTables, TargetAddresses: rc.TargetAddresses, Acknowledge: rc.Acknowledge, Digest: rc.Digest})
 	switch {
 	case errors.Is(err, livetransfer.ErrStale):
 		return stale("report: the facts of the report differ from the stored digest")

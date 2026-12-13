@@ -1,6 +1,5 @@
 # The pinned packages of the RPM builder of fc45: every package of the finished builder, name-epoch:version-release.arch.
-# Made by rpm/pin-builder.sh (builder-packages.sh --record) on 2026-12-05 in a fresh container of the base image of rpm/targets.txt.
-# 2026-12-08: selinux-policy and selinux-policy-targeted renewed to the build that the mirror holds now (the build pinned before was dropped by Fedora); no other pin changed.
+# Made by rpm/pin-builder.sh (builder-packages.sh --record) on 2026-12-12 in a fresh container of the base image of rpm/targets.txt.
 R-srpm-macros-0:1.3.7-3.fc45.noarch
 abattis-cantarell-vf-fonts-0:0.301-18.fc45.noarch
 add-determinism-0:0.7.3-3.fc45.x86_64
@@ -264,7 +263,7 @@ package-notes-srpm-macros-0:0.20-2.fc45.noarch
 pam-0:1.7.2-4.fc45.x86_64
 pam-devel-0:1.7.2-4.fc45.x86_64
 pam-libs-0:1.7.2-4.fc45.x86_64
-pango-0:1.58.2-1.fc45.x86_64
+pango-0:1.58.3-1.fc45.x86_64
 patch-0:2.8-6.fc45.x86_64
 pcre2-0:10.49-1.fc45.x86_64
 pcre2-devel-0:10.49-1.fc45.x86_64
@@ -360,7 +359,7 @@ perl-IO-Zlib-1:1.15-527.fc45.noarch
 perl-IPC-Cmd-2:1.04-527.fc45.noarch
 perl-IPC-Open3-0:1.24-527.fc45.noarch
 perl-IPC-SysV-0:2.09-527.fc45.x86_64
-perl-JSON-PP-1:4.18-3.fc45.noarch
+perl-JSON-PP-1:4.19-1.fc45.noarch
 perl-Locale-Maketext-0:1.33-527.fc45.noarch
 perl-Locale-Maketext-Simple-1:0.21-527.fc45.noarch
 perl-MIME-Base32-0:1.303-26.fc45.noarch
@@ -514,7 +513,7 @@ python3-six-0:1.17.0-10.fc45.noarch
 python3-tomli-w-0:1.2.0-12.fc45.noarch
 python3-zstandard-0:0.25.0-5.fc45.x86_64
 qt5-srpm-macros-0:5.15.18-3.fc45.noarch
-qt6-srpm-macros-0:6.11.2-1.fc45.noarch
+qt6-srpm-macros-0:6.12.1-1.fc45.noarch
 rav1e-libs-0:0.8.1-4.fc45.x86_64
 readline-0:8.3-6.fc45.x86_64
 readline-devel-0:8.3-6.fc45.x86_64

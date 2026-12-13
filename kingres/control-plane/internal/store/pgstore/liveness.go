@@ -4,6 +4,7 @@
 package pgstore
 
 import (
+	"context"
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ha"
@@ -40,4 +41,29 @@ func (s *Store) lastHeartbeat(id string) *time.Time {
 	}
 	t = t.UTC()
 	return &t
+}
+
+// deadServers names the servers that are dead by the same rule as the server list (statusOf and withLiveness): the catalog calls them inactive, or the
+// heartbeats have been missing for the failure timeout.
+func (s *Store) deadServers(_ context.Context, cat *catalog) map[string]bool {
+	dead := map[string]bool{}
+	for _, sv := range cat.servers {
+		if s.withLiveness(sv.ID, statusOf(sv, 0, false)) == "dead" {
+			dead[sv.ID] = true
+		}
+	}
+	return dead
+}
+
+// silentServers names the servers that are dead or suspect by the rule of the server list. A connection to one of them can only wait for its timeout, so a page that asks every
+// group does not ask the groups whose primary is on one (review of 0.4.1, M3).
+func (s *Store) silentServers(_ context.Context, cat *catalog) map[string]bool {
+	out := map[string]bool{}
+	for _, sv := range cat.servers {
+		switch s.withLiveness(sv.ID, statusOf(sv, 0, false)) {
+		case "dead", "suspect":
+			out[sv.ID] = true
+		}
+	}
+	return out
 }

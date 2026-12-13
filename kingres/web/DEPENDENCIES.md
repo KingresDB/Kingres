@@ -225,7 +225,7 @@ Outside MIT, BSD, Apache-2.0 and ISC:
 - **MPL-2.0, development only:** `axe-core` 4.14.0 (accessibility tests). Not installed with `--omit=dev`, not in `dist/`.
 - **0BSD, production tree (optional):** `tslib` 2.9.1, needed by `@emnapi/*` and `@tybys/wasm-util`, which are the
   WebAssembly fallback of the `rolldown` build tool. 0BSD is a permissive licence with no conditions. Not in `dist/`.
-- **BlueOak-1.0.0, development only (9 packages):** `glob` 13.0.7, `minimatch` 11.0.8 and the copies 10.2.6 under
+- **BlueOak-1.0.0, development only (9 packages):** `glob` 13.0.7, `minimatch` 11.0.12 and the copies 10.2.6 under
   `@typescript-eslint/typescript-estree`, `editorconfig` and `glob`, `lru-cache` 11.5.3, `minipass` 7.1.3,
   `path-scurry` 2.0.2 and `@isaacs/nonrecursive-glob-match` 1.1.0. The Blue Oak Model License is a plain permissive
   licence (use, copy, modify and distribute with the notice). They are used by ESLint, `typescript-eslint` and
