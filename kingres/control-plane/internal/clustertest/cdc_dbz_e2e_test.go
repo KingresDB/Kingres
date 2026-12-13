@@ -53,6 +53,15 @@ type dbzEngine struct {
 	concat func(parts []string) string
 	// quiet: the kind cannot prove the level, the cutover uses the quiet window (and says so in its plan)
 	quiet bool
+	// upperColumns: the target columns keep the source's upper case (Oracle, Db2)
+	upperColumns bool
+}
+
+func (e *dbzEngine) tcol(c string) string {
+	if e.upperColumns {
+		return `"` + strings.ToUpper(c) + `"`
+	}
+	return c
 }
 
 var dbzColumns = map[string][][2]string{
@@ -86,10 +95,29 @@ func splitLines(s string) []string {
 }
 
 // targetLines are the same lines read from the target.
-var dbzTargetSQL = map[string]string{
-	"orders": "select id||'|'||tenant||'|'||coalesce(v,'~')||'|'||coalesce(amount::text,'~')||'|'||coalesce(to_char(born,'YYYY-MM-DD HH24:MI:SS.US'),'~') from src.orders order by id",
-	"refs":   "select id||'|'||coalesce(v,'~') from src.refs order by id",
-	"notes":  "select id||'|'||coalesce(body,'~') from src.notes order by id",
+// targetSQL is the statement that gives the same lines from the target. The table names are folded to lower case by the mirror (nameCase), the column names are kept as the source
+// has them: an Oracle or Db2 column is upper case there and needs quotes.
+func (e *dbzEngine) targetSQL(table string) string {
+	q := func(c string) string {
+		if e.upperColumns {
+			return `"` + strings.ToUpper(c) + `"`
+		}
+		return c
+	}
+	var parts []string
+	for _, c := range dbzColumns[table] {
+		x := q(c[1])
+		switch c[0] {
+		case "d":
+			x = "coalesce(" + x + "::text,'~')"
+		case "t":
+			x = "coalesce(to_char(" + x + ",'YYYY-MM-DD HH24:MI:SS.US'),'~')"
+		case "s":
+			x = "coalesce(" + x + ",'~')"
+		}
+		parts = append(parts, x)
+	}
+	return "select " + strings.Join(parts, "||'|'||") + " from src." + table + " order by " + q("id")
 }
 
 func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
@@ -138,7 +166,7 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 		return m
 	}
 	mir := leader.Expect(201, "POST", "/cdc/mirrors", map[string]any{"name": "m1", "sourceId": srcID, "databaseName": "mdb", "tables": []map[string]any{
-		table("orders", "distributed", map[string]any{"distributionColumn": "id"}),
+		table("orders", "distributed", map[string]any{"distributionColumn": e.rawCol("id")}),
 		table("refs", "reference", nil),
 		table("notes", "local", nil),
 		table("items", "local", nil),
@@ -210,7 +238,7 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 		defer chk.Close(ctx)
 		out := map[string][]string{}
 		for _, tb := range []string{"orders", "refs", "notes"} {
-			rows, err := chk.Query(ctx, dbzTargetSQL[tb])
+			rows, err := chk.Query(ctx, e.targetSQL(tb))
 			if err != nil {
 				out[tb] = []string{"error: " + err.Error()}
 				continue
@@ -317,7 +345,7 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 		}
 		tabs := leader.Expect(200, "GET", mpath+"/tables", nil)
 		t.Logf("tables after the truncate: %v", tabs["items"])
-		leader.Expect(200, "POST", mpath+"/tables/src/notes/apply-truncate", nil)
+		leader.Expect(200, "POST", mpath+"/tables/"+e.schema+"/"+e.tn("notes")+"/apply-truncate", nil)
 	case e.truncateRefused:
 		if out, err := e.run("TRUNCATE TABLE " + e.schema + "." + e.tn("notes") + ";"); err == nil {
 			t.Fatalf("%s: the source accepted a truncate of a captured table: %s", e.name, out)
@@ -409,12 +437,12 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 		}
 		var newID, maxSrc int64
 		_, _ = fmt.Sscan(my(e.itemMax), &maxSrc)
-		if err := chk.QueryRow(ctx, "INSERT INTO src.items (ref_id, label) VALUES (1, 'after') RETURNING id").Scan(&newID); err != nil {
+		if err := chk.QueryRow(ctx, "INSERT INTO src.items ("+e.tcol("ref_id")+", "+e.tcol("label")+") VALUES (1, 'after') RETURNING "+e.tcol("id")).Scan(&newID); err != nil {
 			t.Errorf("a new item after the finish: %v", err)
 		} else if newID <= maxSrc {
 			t.Errorf("the identity hands out %d, not above the source's %d", newID, maxSrc)
 		}
-		if _, err := chk.Exec(ctx, "INSERT INTO src.items (ref_id, label) VALUES (9999, 'orphan')"); err == nil {
+		if _, err := chk.Exec(ctx, "INSERT INTO src.items ("+e.tcol("ref_id")+", "+e.tcol("label")+") VALUES (9999, 'orphan')"); err == nil {
 			t.Errorf("the foreign key of items is not enforced")
 		}
 		if got, want := tgtState(), srcState(); got != want {
@@ -448,4 +476,12 @@ func dockerSQLAs(user, ctr string, prefix, suffix string, args ...string) func(s
 		out, err := cmd.CombinedOutput()
 		return strings.TrimSpace(string(out)), err
 	}
+}
+
+// rawCol is the name of a target column as the REST operations take it (unquoted).
+func (e *dbzEngine) rawCol(c string) string {
+	if e.upperColumns {
+		return strings.ToUpper(c)
+	}
+	return c
 }
