@@ -297,7 +297,7 @@ fi
 exit 0
 
 # ---- the optional packages and the development package (phase 16; packages.manifest) ----
-# They depend on the main package at the EXACT version and release, so that a module and the server it loads into are one build; rpm and dnf refuse a single
+# They depend on the main package at the EXACT version and release, so that a module and the server it loads into are one build; the package manager refuses a single
 # main file over them. They have no scriptlets: PostgreSQL loads a module on first use, so installing or removing one never touches the service.
 %package plpython
 Summary:        PL/Python (plpython3u) for KingresDB, an untrusted procedural language
