@@ -389,9 +389,12 @@ func (l *Leader) parameter(sn *snapshot, meta Setting) api.ConfigParameter {
 		}
 		byGroup[s.Group][r] = true
 	}
-	for _, vals := range byGroup {
-		if len(vals) > 1 {
-			p.DiffersInGroup = true
+	// A parameter that kingresd sets for each instance on its own differs inside a group by design (issue 80).
+	if !instance.PerInstanceManaged[name] {
+		for _, vals := range byGroup {
+			if len(vals) > 1 {
+				p.DiffersInGroup = true
+			}
 		}
 	}
 	return p

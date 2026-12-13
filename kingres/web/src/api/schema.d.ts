@@ -15303,7 +15303,7 @@ export interface components {
             servers: components["schemas"]["ConfigServerValue"][];
             /** @description The effective value differs between servers. */
             differs: boolean;
-            /** @description The effective value differs between servers of one server group although no server-level override explains it. */
+            /** @description The effective value differs between servers of one server group although no server-level override explains it. Since 0.56.0 the parameters that kingresd sets for each instance on its own are never reported (always false): `listen_addresses`, `port`, `unix_socket_directories`, `cluster_name`, `ssl_cert_file`, `ssl_key_file`, `ssl_ca_file`, `ssl_crl_file`, `log_directory`, `kingres_shard.node_conninfo`, `kingres_ldap_password.store_dir`, `kingres_ldap_password.key_file`, `hba_file`, `ident_file`, `config_file`, `data_directory`, `external_pid_file`, `primary_conninfo`, `primary_slot_name` and `synchronous_standby_names`. */
             differsInGroup: boolean;
         };
         /** @description A page of parameters. */
@@ -15516,7 +15516,7 @@ export interface components {
             revision: number;
             /** @description Servers with a parameter that waits for a restart. */
             serversPendingRestart: components["schemas"]["ServerId"][];
-            /** @description Names of parameters that differ inside a server group without a server-level override (at most 50). */
+            /** @description Names of parameters that differ inside a server group without a server-level override (at most 50). Since 0.56.0 without the parameters that kingresd sets for each instance (see `differsInGroup` of `ConfigParameter`). */
             differingInGroup: string[];
             failedServerIds: components["schemas"]["ServerId"][];
             waitingServerIds: components["schemas"]["ServerId"][];
