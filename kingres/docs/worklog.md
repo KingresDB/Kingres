@@ -10715,3 +10715,9 @@ KP-0003 (`contrib/meson.build`).
 ### Core patches
 
 KP-0001 (`meson.build`), KP-0002 (`README.md`).
+
+## 2026-12-13 (branch p18-rest): phase 18 closed on paper: inventory of task 2 against the design (documents only)
+
+- **Inventory at release 0.4.0:** everything the design asks of task 2 is in the code and the evidence: `kingres-ots-run` (submit, upgrade, verify, headers), `kingres-verify ots`, the cross-checked header refresh (2026-12-06 and 2026-12-11), and the recorded run of 2026-12-06 (three digests, anchored in block 978980). `go test ./internal/otsrun ./internal/anchor/ots` (control plane) and `go test ./internal/cli` (verifier) pass; `kingres-ots-run verify` on the committed run says verified for e01 to e03.
+- **Fixed:** the README row 18 and the Phase 18 section of `architecture.md` still said task 2 was not done; the operator guide said the OpenTimestamps target was tested against fakes only; two texts had a stray backslash around `kingres-verify ots`.
+- **Not done:** a second live run (the design asks for one only when the calendar code changed, and once a year); RFC 3161 (decision L1).
