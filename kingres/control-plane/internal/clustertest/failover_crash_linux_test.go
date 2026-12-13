@@ -172,3 +172,27 @@ func TestWhileAKilledPrimaryIsDownTheClusterSaysSo(t *testing.T) {
 	until(t, time.Minute, "writes after the restart ("+w.lastError()+")", func() bool { return w.count() > 20 })
 	w.Stop()
 }
+
+// A primary that is killed again soon after the supervisor started it is a crash loop: the second start waits (5 seconds) and the log says so, the
+// instance runs again after that, and the cluster is healthy once more.
+func TestAPrimaryKilledTwiceInARowIsStartedAgainWithAPause(t *testing.T) {
+	c, _, _ := foCluster(t)
+	leader := c.Leader()
+	g, old, _ := foVictim(t, c)
+	waitFacts(t, leader, g)
+	pid1 := killPostmaster(t, old)
+	untilRestarted(t, old, pid1, time.Now(), 40*time.Second)
+	// Running again: wait until it accepts the kill as a postmaster with a whole lock file, then kill it at once.
+	until(t, 30*time.Second, "the restarted postmaster to be alive", func() bool { _, alive := postmasterOf(old, 1); return alive })
+	t1 := time.Now()
+	pid2 := killPostmaster(t, old)
+	took := untilRestarted(t, old, pid2, t1, 60*time.Second)
+	t.Logf("the second kill was followed by a start %s later", took.Round(100*time.Millisecond))
+	if took < 4*time.Second {
+		t.Errorf("the instance of a crash loop was started again after %s: no pause", took)
+	}
+	if !strings.Contains(old.Log(), "a crash loop") {
+		t.Errorf("the log does not tell the crash loop:\n%s", old.LogTail(3000))
+	}
+	until(t, 90*time.Second, "the overview to say healthy again", func() bool { h, u := clusterHealth(t, leader); return h == "healthy" && u == 0 })
+}
