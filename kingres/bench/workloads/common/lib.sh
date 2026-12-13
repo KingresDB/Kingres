@@ -105,12 +105,13 @@ check_rows() {
 }
 
 # shellcheck disable=SC2034 # the variables are read by the runners that source this file
-# parse_common sets CONNSTR OUT CLIENTS SECONDS RATE MODE SCALE ROWS DISTRIBUTED from the options all runners share.
+# parse_common sets CONNSTR SETUP_CONNSTR OUT CLIENTS SECONDS RATE MODE SCALE ROWS DISTRIBUTED from the options all runners share.
 parse_common() {
-  CLIENTS=4 SECONDS_RUN=10 RATE="" MODE=prepared SCALE=1 ROWS=100000 DISTRIBUTED=0 OUT="" CONNSTR="" SAMPLING=""
+  CLIENTS=4 SECONDS_RUN=10 RATE="" MODE=prepared SCALE=1 ROWS=100000 DISTRIBUTED=0 OUT="" CONNSTR="" SETUP_CONNSTR="" SAMPLING=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --connstr) CONNSTR="$2"; shift 2 ;;
+      --setup-connstr) SETUP_CONNSTR="$2"; shift 2 ;;
       --out) OUT="$2"; shift 2 ;;
       --clients) CLIENTS="$2"; shift 2 ;;
       --seconds) SECONDS_RUN="$2"; shift 2 ;;
@@ -124,6 +125,8 @@ parse_common() {
     esac
   done
   [ -n "${CONNSTR}" ] || die "--connstr is required"
+  # the connection of the set-up (DDL, load, counts, checks): the same as the measured one unless the system needs one primary for it (S3 and S4: the map group)
+  [ -n "${SETUP_CONNSTR}" ] || SETUP_CONNSTR="${CONNSTR}"
   [ -n "${OUT}" ] || die "--out is required"
   case "${MODE}" in simple | prepared) ;; *) die "--mode is simple or prepared" ;; esac
   mkdir -p "${OUT}"

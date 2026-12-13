@@ -16,9 +16,9 @@ here="$(cd "$(dirname "$0")" && pwd)"
 . "${here}/../common/lib.sh"
 parse_common "$@"
 
-pgbench -i -I dt -q "${CONNSTR}" >/dev/null 2>&1 || die "pgbench -i -I dt failed"
+pgbench -i -I dt -q "${SETUP_CONNSTR}" >/dev/null 2>&1 || die "pgbench -i -I dt failed"
 if [ "${DISTRIBUTED}" -eq 1 ]; then
-  psql -X -q -v ON_ERROR_STOP=1 "${CONNSTR}" <<'SQL'
+  psql -X -q -v ON_ERROR_STOP=1 "${SETUP_CONNSTR}" <<'SQL'
 ALTER TABLE pgbench_accounts ADD PRIMARY KEY (bid, aid);
 ALTER TABLE pgbench_tellers ADD PRIMARY KEY (bid, tid);
 ALTER TABLE pgbench_branches ADD PRIMARY KEY (bid);
@@ -28,22 +28,22 @@ SELECT kingres.create_distributed_table('pgbench_tellers', 'bid', colocate_with 
 SELECT kingres.create_distributed_table('pgbench_history', 'bid', colocate_with => 'pgbench_branches');
 SQL
 else
-  psql -X -q -v ON_ERROR_STOP=1 "${CONNSTR}" <<'SQL'
+  psql -X -q -v ON_ERROR_STOP=1 "${SETUP_CONNSTR}" <<'SQL'
 ALTER TABLE pgbench_accounts ADD PRIMARY KEY (bid, aid);
 ALTER TABLE pgbench_tellers ADD PRIMARY KEY (bid, tid);
 ALTER TABLE pgbench_branches ADD PRIMARY KEY (bid);
 SQL
 fi
-pgbench -i -I g -s "${SCALE}" -q "${CONNSTR}" >/dev/null 2>&1 || die "pgbench -i -I g failed"
-accounts="$(psql_q "${CONNSTR}" "SELECT count(*) FROM pgbench_accounts")"
+pgbench -i -I g -s "${SCALE}" -q "${SETUP_CONNSTR}" >/dev/null 2>&1 || die "pgbench -i -I g failed"
+accounts="$(psql_q "${SETUP_CONNSTR}" "SELECT count(*) FROM pgbench_accounts")"
 [ "${accounts}" = "$(( SCALE * 100000 ))" ] || die "loaded ${accounts} accounts, expected $(( SCALE * 100000 ))"
-psql_q "${CONNSTR}" "ANALYZE" >/dev/null
-psql_q "${CONNSTR}" "CHECKPOINT" >/dev/null 2>&1 || true
+psql_q "${SETUP_CONNSTR}" "ANALYZE" >/dev/null
+psql_q "${SETUP_CONNSTR}" "CHECKPOINT" >/dev/null 2>&1 || true
 
 mapfile -t flags < <(pgbench_flags "${OUT}/w2a")
 # The check reads the data and not pg_stat_user_tables (see w01-single-key/run.sh). One transaction adds delta to one account, one teller and one branch
 # and writes one history row, so after the run the three balance sums and the history sum have moved by the same amount, and the history rows by the count.
-sums() { psql_q "${CONNSTR}" "SELECT (SELECT coalesce(sum(abalance),0) FROM pgbench_accounts), (SELECT coalesce(sum(tbalance),0) FROM pgbench_tellers), (SELECT coalesce(sum(bbalance),0) FROM pgbench_branches), (SELECT coalesce(sum(delta),0) FROM pgbench_history), (SELECT count(*) FROM pgbench_history)"; }
+sums() { psql_q "${SETUP_CONNSTR}" "SELECT (SELECT coalesce(sum(abalance),0) FROM pgbench_accounts), (SELECT coalesce(sum(tbalance),0) FROM pgbench_tellers), (SELECT coalesce(sum(bbalance),0) FROM pgbench_branches), (SELECT coalesce(sum(delta),0) FROM pgbench_history), (SELECT count(*) FROM pgbench_history)"; }
 before="$(sums)"
 cmd=(pgbench "${flags[@]}" -s "${SCALE}" -f "${here}/w2a_routed.sql" "${CONNSTR}")
 printf 'COMMAND=%q ' "${cmd[@]}" >"${OUT}/run.env"; printf '\nSCRIPTS_HASH=%s\nSAMPLING=%s\n' "$(script_hash "${here}/w2a_routed.sql")" "${SAMPLING}" >>"${OUT}/run.env"

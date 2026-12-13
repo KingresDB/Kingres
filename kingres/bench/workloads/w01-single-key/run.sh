@@ -22,19 +22,19 @@ parse_common "${args[@]}"
 R="${MIX%%/*}"; W="${MIX##*/}"
 [ "$((R + W))" -gt 0 ] || die "--mix must be READ/WRITE with a positive sum"
 
-psql_q "${CONNSTR}" "DROP TABLE IF EXISTS kv" >/dev/null
-psql -X -q -v ON_ERROR_STOP=1 "${CONNSTR}" -f "${here}/schema.sql"
+psql_q "${SETUP_CONNSTR}" "DROP TABLE IF EXISTS kv" >/dev/null
+psql -X -q -v ON_ERROR_STOP=1 "${SETUP_CONNSTR}" -f "${here}/schema.sql"
 if [ "${DISTRIBUTED}" -eq 1 ]; then
-  psql_q "${CONNSTR}" "SELECT kingres.create_distributed_table('kv', 'id')" >/dev/null
-  psql -X -q -v ON_ERROR_STOP=1 "${CONNSTR}" -c "\\copy (SELECT g, 0, repeat('x', 100) FROM generate_series(1, ${ROWS}) g) TO STDOUT WITH (FORMAT csv)" |
-    psql -X -q -v ON_ERROR_STOP=1 "${CONNSTR}" -c "\\copy kv FROM STDIN WITH (FORMAT csv)"
+  psql_q "${SETUP_CONNSTR}" "SELECT kingres.create_distributed_table('kv', 'id')" >/dev/null
+  psql -X -q -v ON_ERROR_STOP=1 "${SETUP_CONNSTR}" -c "\\copy (SELECT g, 0, repeat('x', 100) FROM generate_series(1, ${ROWS}) g) TO STDOUT WITH (FORMAT csv)" |
+    psql -X -q -v ON_ERROR_STOP=1 "${SETUP_CONNSTR}" -c "\\copy kv FROM STDIN WITH (FORMAT csv)"
 else
-  psql_q "${CONNSTR}" "INSERT INTO kv SELECT g, 0, repeat('x', 100) FROM generate_series(1, ${ROWS}) g" >/dev/null
+  psql_q "${SETUP_CONNSTR}" "INSERT INTO kv SELECT g, 0, repeat('x', 100) FROM generate_series(1, ${ROWS}) g" >/dev/null
 fi
-loaded="$(psql_q "${CONNSTR}" "SELECT count(*) FROM kv")"
+loaded="$(psql_q "${SETUP_CONNSTR}" "SELECT count(*) FROM kv")"
 [ "${loaded}" = "${ROWS}" ] || die "loaded ${loaded} rows, expected ${ROWS}"
-psql_q "${CONNSTR}" "ANALYZE kv" >/dev/null
-psql_q "${CONNSTR}" "CHECKPOINT" >/dev/null 2>&1 || true
+psql_q "${SETUP_CONNSTR}" "ANALYZE kv" >/dev/null
+psql_q "${SETUP_CONNSTR}" "CHECKPOINT" >/dev/null 2>&1 || true
 
 scripts=(); weights=()
 [ "${R}" -eq 0 ] || { scripts+=("${here}/w1_read.sql"); weights+=("${R}"); }
@@ -43,7 +43,7 @@ fargs=()
 for i in "${!scripts[@]}"; do fargs+=(-f "${scripts[$i]}@${weights[$i]}"); done
 
 mapfile -t flags < <(pgbench_flags "${OUT}/w1")
-sum0="$(psql_q "${CONNSTR}" "SELECT coalesce(sum(v), 0) FROM kv")"
+sum0="$(psql_q "${SETUP_CONNSTR}" "SELECT coalesce(sum(v), 0) FROM kv")"
 cmd=(pgbench "${flags[@]}" -D "rows=${ROWS}" "${fargs[@]}" "${CONNSTR}")
 printf 'COMMAND=%q ' "${cmd[@]}" >"${OUT}/run.env"; printf '\nSCRIPTS_HASH=%s\nSAMPLING=%s\nMIX=%s\n' "$(script_hash "${scripts[@]}")" "${SAMPLING}" "${MIX}" >>"${OUT}/run.env"
 "${cmd[@]}" >"${OUT}/w1.pgbench.txt" 2>&1 || die "pgbench failed, see ${OUT}/w1.pgbench.txt"
@@ -56,7 +56,7 @@ log_percentiles "${OUT}/w1" "${OUT}/summary.tsv"
 if [ "${W}" -gt 0 ]; then
   idx=1; [ "${R}" -eq 0 ] || idx=2
   tx="$(script_transactions "${OUT}/w1.pgbench.txt" "${idx}")"
-  sum1="$(psql_q "${CONNSTR}" "SELECT coalesce(sum(v), 0) FROM kv")"
+  sum1="$(psql_q "${SETUP_CONNSTR}" "SELECT coalesce(sum(v), 0) FROM kv")"
   check_rows "kv updates" "${tx}" "$(( sum1 - sum0 ))" "$(( CLIENTS + $(unattributed "${OUT}/w1.pgbench.txt") ))"
 fi
 cat "${OUT}/summary.tsv"

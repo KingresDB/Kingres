@@ -25,11 +25,17 @@ per=$(( ROWS / STREAMS ))
 ROWS=$(( per * STREAMS ))
 
 now_ms() { date +%s%3N; }
-wal_bytes() { psql_q "${CONNSTR}" "SELECT wal_bytes::bigint FROM pg_stat_wal"; }
+# the WAL an instance generates is counted by that instance: on a system of several primaries (S4) the counters of every primary are summed (one connection string per
+# line in KINGRES_BENCH_WAL_CONNSTRS), and the standbys are not read (they generate almost none, design 10.2)
+wal_bytes() {
+  local s t=0 v
+  while read -r s; do [ -n "${s}" ] || continue; v="$(psql_q "${s}" "SELECT wal_bytes::bigint FROM pg_stat_wal")"; t=$((t + v)); done <<<"${KINGRES_BENCH_WAL_CONNSTRS:-${SETUP_CONNSTR}}"
+  echo "${t}"
+}
 fresh_table() {
-  psql_q "${CONNSTR}" "DROP TABLE IF EXISTS $1" >/dev/null
-  psql_q "${CONNSTR}" "CREATE TABLE $1 (id bigint PRIMARY KEY, v bigint NOT NULL, pad text NOT NULL)" >/dev/null
-  if [ "${DISTRIBUTED}" -eq 1 ]; then psql_q "${CONNSTR}" "SELECT kingres.create_distributed_table('$1', 'id')" >/dev/null; fi
+  psql_q "${SETUP_CONNSTR}" "DROP TABLE IF EXISTS $1" >/dev/null
+  psql_q "${SETUP_CONNSTR}" "CREATE TABLE $1 (id bigint PRIMARY KEY, v bigint NOT NULL, pad text NOT NULL)" >/dev/null
+  if [ "${DISTRIBUTED}" -eq 1 ]; then psql_q "${SETUP_CONNSTR}" "SELECT kingres.create_distributed_table('$1', 'id')" >/dev/null; fi
 }
 figure() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" | tee -a "${OUT}/summary.tsv"; }
 # measure NAME TABLE COMMAND...: runs the command, checks the rows, prints rows per second and WAL bytes per row.
@@ -40,7 +46,7 @@ measure() {
   w0="$(wal_bytes)"; t0="$(now_ms)"
   "$@"
   t1="$(now_ms)"; w1="$(wal_bytes)"
-  got="$(psql_q "${CONNSTR}" "SELECT count(*) FROM ${table}")"
+  got="$(psql_q "${SETUP_CONNSTR}" "SELECT count(*) FROM ${table}")"
   [ "${got}" = "${want}" ] || die "${name}: ${got} rows loaded, ${want} sent"
   local ms=$(( t1 - t0 )); [ "${ms}" -ge 1 ] || ms=1
   figure "${name}_rows_per_s" "$(( want * 1000 / ms ))" rows/s
@@ -51,7 +57,7 @@ measure() {
 : >"${OUT}/summary.tsv"
 parts="${OUT}/parts"; mkdir -p "${parts}"
 for i in $(seq 1 "${STREAMS}"); do
-  psql -X -At "${CONNSTR}" -c "SELECT g, 0, repeat('x', 100) FROM generate_series($(( (i - 1) * per + 1 )), $(( i * per ))) g" | tr '|' ',' >"${parts}/part-${i}.csv"
+  psql -X -At "${SETUP_CONNSTR}" -c "SELECT g, 0, repeat('x', 100) FROM generate_series($(( (i - 1) * per + 1 )), $(( i * per ))) g" | tr '|' ',' >"${parts}/part-${i}.csv"
 done
 
 fresh_table kv_one
@@ -77,12 +83,12 @@ printf 'COMMAND=%q ' "${cmd[@]}" >"${OUT}/run.env"; printf '\nSCRIPTS_HASH=%s\nS
 "${cmd[@]}" >"${OUT}/w6.pgbench.txt" 2>&1 || die "pgbench failed, see ${OUT}/w6.pgbench.txt"
 w1="$(wal_bytes)"
 tx="$(script_transactions "${OUT}/w6.pgbench.txt" 1)"
-got="$(psql_q "${CONNSTR}" "SELECT count(*) FROM kv2")"
+got="$(psql_q "${SETUP_CONNSTR}" "SELECT count(*) FROM kv2")"
 [ "${got}" = "$(( tx * 1000 ))" ] || die "multi-row: ${got} rows after ${tx} transactions of 1000"
 figure multirow_rows_per_s "$(( got / SECONDS_RUN ))" rows/s
 figure multirow_wal_bytes_per_row "$(( (w1 - w0) / got ))" B/row
 
 fresh_table kv_sel
-sel() { psql_q "${CONNSTR}" "INSERT INTO kv_sel SELECT g, 0, repeat('x', 100) FROM generate_series(1, ${ROWS}) g" >/dev/null; }
+sel() { psql_q "${SETUP_CONNSTR}" "INSERT INTO kv_sel SELECT g, 0, repeat('x', 100) FROM generate_series(1, ${ROWS}) g" >/dev/null; }
 measure insert_select kv_sel "${ROWS}" sel
 rm -rf -- "${parts:?}"
