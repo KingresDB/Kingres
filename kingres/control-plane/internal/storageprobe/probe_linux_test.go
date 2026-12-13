@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -117,5 +118,20 @@ func TestStatFS(t *testing.T) {
 	}
 	if _, err := StatFS(filepath.Join(d, "missing")); err == nil {
 		t.Error("a directory that is not there")
+	}
+}
+
+// C03: a sample that cannot be written inside the budget stops early and without an error, and the whole file is written when there is time.
+func TestFillStopsAtItsDeadline(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), "fill")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if n, err := fill(context.Background(), f, 256<<20, time.Now().Add(-time.Second)); err != nil || n != 0 {
+		t.Fatalf("an elapsed deadline: %d bytes, %v", n, err)
+	}
+	if n, err := fill(context.Background(), f, 70<<20, time.Time{}); err != nil || n != 70<<20 {
+		t.Fatalf("no deadline: %d bytes, %v", n, err)
 	}
 }

@@ -75,9 +75,9 @@ export const TOP_CATEGORIES = [
   'Write-Ahead Log',
 ] as const
 
-/** Said wherever a restart is offered or needed: restarting a primary is downtime and nothing takes over. */
+/** Said wherever a restart is offered or needed: restarting a primary is downtime, with or without automatic failover. */
 export const DOWNTIME_NOTE =
-  'A primary that restarts is downtime for its shard group: writes to its buckets fail until it is back, typically a few seconds, longer after a crash or with a long recovery. Failover is not available yet, so nothing takes over.'
+  'A primary that restarts is downtime for its shard group: writes to its buckets fail until it is back, typically a few seconds, longer after a crash or with a long recovery. Nothing takes over while an instance restarts, with or without automatic failover: the server stays alive, and failover acts on a server that has stopped answering. To keep the group writable, move its primary first with a graceful failover (Servers page).'
 
 /** "3 of 3 servers will change. 1 needs a restart; nothing is restarted by this change." */
 export function changeSentence(changing: number, total: number, restarting: number): string {

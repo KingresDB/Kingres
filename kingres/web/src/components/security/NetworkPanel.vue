@@ -15,7 +15,7 @@ import HiddenPreview from '../HiddenPreview.vue'
 import ProblemNotice from '../ProblemNotice.vue'
 import { ApiError } from '@/api/problem'
 import { endpoints } from '@/api/endpoints'
-import { keys, useRoles } from '@/api/queries'
+import { keys, useRoles, useServers } from '@/api/queries'
 import { vBlockEnterSubmit } from '@/lib/forms'
 import {
   allowsAnyAdministrator,
@@ -35,6 +35,23 @@ import type { NetworkAccessRule } from '@/api/types'
 
 const session = useSessionStore()
 const access = useQuery({ queryKey: keys.networkAccess, queryFn: endpoints.getNetworkAccess })
+const servers = useServers()
+/**
+ * One row for every server of the cluster: the status that the server sent, and a row that says 'Not reported' for a server that
+ * it did not mention (0.4.0 listed only the answering server; a server that is not in the list is not 'Applied').
+ */
+const applyRows = computed(() => {
+  const sent = access.data.value?.applyStatus ?? []
+  const known = new Set(sent.map((s) => s.serverId))
+  const missing = (servers.data.value?.items ?? [])
+    .filter((s) => !known.has(s.id))
+    .map((s) => ({
+      serverId: s.id,
+      appliedRevision: null as number | null,
+      error: null as string | null,
+    }))
+  return [...sent, ...missing]
+})
 const roles = useRoles()
 
 interface EditableRule {
@@ -391,10 +408,7 @@ const start = () => {
       <section aria-labelledby="apply-h">
         <h2 id="apply-h">Applied revision per server</h2>
         <TableWrap>
-          <table class="table">
-            <caption class="sr-only">
-              Applied revision per server
-            </caption>
+          <table class="table" aria-labelledby="apply-h">
             <thead>
               <tr>
                 <th scope="col">Server</th>
@@ -403,14 +417,20 @@ const start = () => {
               </tr>
             </thead>
             <tbody>
-              <tr v-for="s in access.data.value.applyStatus" :key="s.serverId">
+              <tr v-for="s in applyRows" :key="s.serverId">
                 <th scope="row">Server <SafeName :value="s.serverId" kind="text" :max="60" /></th>
-                <td class="num">{{ s.appliedRevision }}</td>
+                <td class="num">{{ s.appliedRevision ?? '-' }}</td>
                 <td>
                   <span v-if="s.error" class="badge wrap tone-danger"
                     ><span aria-hidden="true">&#10006;</span>
                     <SafeName :value="s.error" kind="text" :max="300"
                   /></span>
+                  <span
+                    v-else-if="s.appliedRevision === null"
+                    class="badge tone-neutral"
+                    data-testid="apply-not-reported"
+                    >Not reported</span
+                  >
                   <span
                     v-else-if="s.appliedRevision === access.data.value.revision"
                     class="badge tone-ok"

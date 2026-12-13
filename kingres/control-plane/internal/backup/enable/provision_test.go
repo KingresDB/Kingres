@@ -149,3 +149,40 @@ func TestProvisionRefusesWhatItCannotStage(t *testing.T) {
 		t.Fatal("a broken file of the server was taken for a server that is switched off")
 	}
 }
+
+// A change of archive.timeoutSeconds reaches the block of every instance that archives, and only the instances whose value changed are reloaded (issue 72).
+func TestApplyArchiveTimeoutChangesOnlyWhatDiffers(t *testing.T) {
+	ctx := context.Background()
+	m := newFake()
+	m.blocks[1] = &instance.BackupBlock{Instance: 1, TimeoutSeconds: 300}
+	m.blocks[2] = &instance.BackupBlock{Instance: 2, TimeoutSeconds: 60}
+	m.blocks[3] = &instance.BackupBlock{Instance: 3, TimeoutSeconds: 300, Off: true}
+	got, err := enable.ApplyArchiveTimeout(ctx, m, []int{1, 2, 3, 4}, 60)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0] != 1 {
+		t.Fatalf("changed %v, want [1]", got)
+	}
+	if m.blocks[1].TimeoutSeconds != 60 || m.blocks[3].TimeoutSeconds != 300 || m.blocks[4] != nil {
+		t.Errorf("blocks %+v %+v %+v", m.blocks[1], m.blocks[3], m.blocks[4])
+	}
+	if m.reloads != 1 {
+		t.Errorf("reloads %d, want 1", m.reloads)
+	}
+	if got, _ := enable.ApplyArchiveTimeout(ctx, m, []int{1, 2}, 60); len(got) != 0 || m.reloads != 1 {
+		t.Errorf("repeated: %v %d", got, m.reloads)
+	}
+}
+
+// A leader of release 0.4.0 does not send archive.timeoutSeconds (0): the follower keeps the value it has (review of 0.4.1, M1).
+func TestApplyArchiveTimeoutIgnoresAnAbsentValue(t *testing.T) {
+	m := newFake()
+	m.blocks[1] = &instance.BackupBlock{Instance: 1, TimeoutSeconds: 300}
+	for _, v := range []int{0, -5} {
+		got, err := enable.ApplyArchiveTimeout(context.Background(), m, []int{1}, v)
+		if err != nil || len(got) != 0 || m.blocks[1].TimeoutSeconds != 300 || m.reloads != 0 {
+			t.Fatalf("value %d: %v %v %+v reloads %d", v, got, err, m.blocks[1], m.reloads)
+		}
+	}
+}

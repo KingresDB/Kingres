@@ -126,7 +126,7 @@ func (l *Leader) restartSteps(input json.RawMessage) ([]task.Step, error) {
 		return nil, fmt.Errorf("pgconfig: the task input is not valid: %w", err)
 	}
 	var steps []task.Step
-	for _, e := range in.Order {
+	for idx, e := range in.Order {
 		steps = append(steps, task.Step{Name: fmt.Sprintf("Restart instance %d (%s) on server %s", e.Instance, e.Role, e.Server),
 			Run: func(ctx context.Context, env *task.Env) error {
 				// Not idempotent in effect but safe to repeat: an instance that restarted already has nothing pending.
@@ -142,6 +142,7 @@ func (l *Leader) restartSteps(input json.RawMessage) ([]task.Step, error) {
 					}
 					defer restore()
 				}
+				_ = env.SetDetail(ctx, fmt.Sprintf("Restarting instance %d on server %s (%d of %d).", e.Instance, e.Server, idx+1, len(in.Order)))
 				var res RestartResponse
 				if err := l.callServer(ctx, e.Server, CallRestart, RestartRequest{Instance: e.Instance, IfPending: true}, &res); err != nil {
 					return fmt.Errorf("instance %d on server %s: %w", e.Instance, e.Server, err)

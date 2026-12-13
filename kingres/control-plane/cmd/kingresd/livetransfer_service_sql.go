@@ -125,7 +125,7 @@ func (r liveOutRecords) Insert(ctx context.Context, rec liveStartRecord) (int64,
 	if err != nil {
 		return 0, err
 	}
-	opts, _ := json.Marshal(map[string]any{"adoptTables": rec.AdoptTables, "acknowledge": rec.Acknowledge})
+	opts, _ := json.Marshal(map[string]any{"adoptTables": rec.AdoptTables, "acknowledge": rec.Acknowledge, "targetAddresses": rec.TargetAddresses})
 	pre, _ := json.Marshal(rec.Report)
 	prog, _ := json.Marshal(map[string]any{"plan": rec.Pin, "baseline": rec.Baseline})
 	days := rec.MaxOutDays
@@ -195,11 +195,12 @@ func (r liveOutRecords) Recheck(ctx context.Context, id int64) (liveRecheck, err
 			rc.ConnectionID = *conn
 		}
 		var o struct {
-			AdoptTables []string `json:"adoptTables"`
-			Acknowledge []string `json:"acknowledge"`
+			AdoptTables     []string `json:"adoptTables"`
+			Acknowledge     []string `json:"acknowledge"`
+			TargetAddresses []string `json:"targetAddresses"`
 		}
 		_ = json.Unmarshal(opts, &o)
-		rc.AdoptTables, rc.Acknowledge = o.AdoptTables, o.Acknowledge
+		rc.AdoptTables, rc.Acknowledge, rc.TargetAddresses = o.AdoptTables, o.Acknowledge, o.TargetAddresses
 		var p struct {
 			Digest string `json:"digest"`
 		}

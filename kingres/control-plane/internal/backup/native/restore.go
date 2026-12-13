@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/archive"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
@@ -37,12 +38,35 @@ func run(ctx context.Context, bin, name string, args ...string) (string, error) 
 	return s, nil
 }
 
+var shortZoneRE = regexp.MustCompile(`[0-9:.]([+-][0-9]{2}(?:[0-9]{2})?)$`)
+
 var (
 	lsnRE  = regexp.MustCompile(`^[0-9A-Fa-f]{1,8}/[0-9A-Fa-f]{1,8}$`)
 	nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
 	// a timestamp as PostgreSQL prints it, with a zone: nothing that can end a quoted string
 	timeRE = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}[ T][0-9:.]{5,15}(Z|[+-][0-9]{2}(:?[0-9]{2})?)?$`)
 )
+
+// NormalRecoveryTime reads an RFC 3339 time (a Z or an offset, fractions) and writes it the way recovery_target_time reads it: UTC, a space, microseconds, +00:00.
+func NormalRecoveryTime(v string) (string, error) {
+	v = strings.Replace(v, "T", " ", 1)
+	// the forms that timeRE lets through and PostgreSQL reads: +03, +0330 and +03:30
+	if m := shortZoneRE.FindStringSubmatchIndex(v); m != nil {
+		z := v[m[2]:m[3]]
+		switch len(z) {
+		case 3:
+			z += ":00"
+		case 5:
+			z = z[:3] + ":" + z[3:]
+		}
+		v = v[:m[2]] + z
+	}
+	t, err := time.Parse("2006-01-02 15:04:05Z07:00", v)
+	if err != nil {
+		return "", err
+	}
+	return t.UTC().Truncate(time.Microsecond).Format("2006-01-02 15:04:05.999999") + "+00:00", nil
+}
 
 // targetLines returns the recovery lines of a target. No part of the value reaches a configuration file unless it has the exact form of its kind.
 func (e *Engine) targetLines(ctx context.Context, lin engine.Lineage, t engine.RecoveryTarget, bin string) ([]string, error) {
@@ -58,7 +82,12 @@ func (e *Engine) targetLines(ctx context.Context, lin engine.Lineage, t engine.R
 		if !timeRE.MatchString(t.Value) {
 			return nil, fmt.Errorf("the recovery target %q is not a time", t.Value)
 		}
-		return []string{"recovery_target_time = '" + t.Value + "'", "recovery_target_inclusive = on"}, nil
+		// PostgreSQL does not read a Z or a T in recovery_target_time (issue 71): the planner already writes the normal form; a value that comes any other way is made one here.
+		tv, err := NormalRecoveryTime(t.Value)
+		if err != nil {
+			return nil, fmt.Errorf("the recovery target %q is not a time: %w", t.Value, err)
+		}
+		return []string{"recovery_target_time = '" + tv + "'", "recovery_target_inclusive = on"}, nil
 	case engine.TargetName:
 		if !nameRE.MatchString(t.Value) {
 			return nil, fmt.Errorf("the recovery target %q is not a name of a restore point", t.Value)

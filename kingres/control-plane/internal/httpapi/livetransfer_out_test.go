@@ -281,3 +281,27 @@ func TestSetLiveTransferSequences(t *testing.T) {
 		t.Errorf("a viewer: %d", w.Code)
 	}
 }
+
+// The target addresses of a start are checked like the addresses of the network rules: host bits are refused with the network to write, a word that is not an address
+// is refused, and good addresses pass the validation (the answer is then the one of a server that has no instance to run the start).
+func TestOutTransferStartTargetAddresses(t *testing.T) {
+	f := &fakeOut{list: []livetransfer.Summary{sample()}}
+	e := newEnv(t, func(d *Deps) { d.LiveOut = f })
+	e.initialize()
+	setTransfer(e, true)
+	admin := e.token(auth.RoleAdmin)
+	start := func(addrs any) (int, string) {
+		w := e.do(req{method: "POST", path: "/api/v1/live-transfers", bearer: admin, tls: true,
+			body: map[string]any{"databaseName": "app", "mode": "push", "connectionId": 4, "acknowledge": []string{}, "targetAddresses": addrs}})
+		return w.Code, w.Body.String()
+	}
+	code, body := start([]string{"198.51.100.5/24", "all", "203.0.113.7"})
+	if code != 400 || !strings.Contains(body, "/targetAddresses/0") || !strings.Contains(body, "198.51.100.0/24") || !strings.Contains(body, "/targetAddresses/1") || strings.Contains(body, "/targetAddresses/2") {
+		t.Errorf("bad addresses: %d %s", code, body)
+	}
+	for _, good := range [][]string{{"203.0.113.7", "198.51.100.0/24"}, {}} {
+		if code, body = start(good); code == 400 {
+			t.Errorf("%v was refused: %s", good, body)
+		}
+	}
+}

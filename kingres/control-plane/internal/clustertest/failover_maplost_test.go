@@ -109,12 +109,13 @@ func TestADeadCandidateDeclaredLostWithASecondStandbyReleasesTheOldLeaderAndTheO
 		if e, _ := first["error"].(map[string]any); e == nil || e["code"] != "no_candidate" {
 			t.Fatalf("the hand-over to the lost candidate failed with %v, want no_candidate", first["error"])
 		}
+		// the watchdog of a primary that was started again runs from the next tick of the lease manager: a request before it is refused (409 cluster_inconsistent, "No watchdog runs", F2-13), so the test waits for it
 		until(t, 5*time.Minute, "the old leader to run its primary of the map group under its lease and answer", func() bool {
 			hosts, _ := primaryOf(t, third)
 			s, _ := leader.Do("GET", "/cluster", nil, nil)
 			var ls failover.State
 			code, err := leader.InternalCall(leader, "GET", "/failover/state?group=0", nil, &ls)
-			return hosts[0] == leader.Host && s == 200 && err == nil && code == 200 && ls.Holds && len(ls.OutOfRecovery()) == 1
+			return hosts[0] == leader.Host && s == 200 && err == nil && code == 200 && ls.Holds && len(ls.OutOfRecovery()) == 1 && (ls.Watchdog == nil || *ls.Watchdog)
 		})
 		id = mapHardRequest(t, leader, third, true)
 	}

@@ -53,6 +53,7 @@ func ServerFile(base enable.ServerConfig, st settings.Settings, o settings.Serve
 		cfg.Compression = c
 	}
 	cfg.CompressionLvl, cfg.DeadlineSeconds, cfg.Tunables = st.Archive.CompressionLevel, st.Archive.HelperDeadlineSecs, enable.TunablesOf(eff)
+	cfg.TimeoutSeconds = eff.Archive.TimeoutSeconds // archive_timeout (issue 72); the switcher applies it to the instances
 	return cfg, nil
 }
 

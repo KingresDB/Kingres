@@ -50,13 +50,20 @@ while read -r mode path; do
 done <<<"${list}"
 
 # The modes recorded in the archive itself (a file system test would depend on
-# the host: on Windows every file with a shebang looks executable).
-listing="$(g archive --format=tar "${rev}" kingres/packaging | tar -tv)"
+# the host: on Windows every file with a shebang looks executable). The listing is read once into a table "mode path" and each path is looked up by an exact
+# comparison: no pipe into "grep -q" per script (under pipefail a reader that leaves early can make the writer fail with SIGPIPE, which the old test would read as "not
+# executable"), and no path that is used as a regular expression. A failure names the mode that the archive has, so that it can be told from a read that failed.
+archmodes="$(g archive --format=tar "${rev}" kingres/packaging | tar -tv | awk '{ print $1 " " $NF }')"
+[ -n "${archmodes}" ] || { echo "test-modes.sh: git archive of ${rev} lists nothing" >&2; exit 2; }
 while read -r _ path; do
-    if ! printf '%s\n' "${listing}" | grep -qE "^-rwx[r-][w-]x[r-][w-]x .* ${path}\$"; then
-        echo "FAIL  ${path} is not executable in a git archive of ${rev}"
-        fail=$((fail + 1))
-    fi
+    am="$(awk -v p="${path}" '$2 == p { print $1; exit }' <<<"${archmodes}")"
+    case "${am}" in
+        -rwx[r-][w-]x[r-][w-]x) ;;
+        *)
+            echo "FAIL  ${path} is not executable in a git archive of ${rev} (the archive has ${am:-no entry for it})"
+            fail=$((fail + 1))
+            ;;
+    esac
 done <<<"${list}"
 
 if [ "${fail}" -gt 0 ]; then

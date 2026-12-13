@@ -92,7 +92,16 @@ func (s *Store) CheckSurroundings(o SurroundOptions) []Finding {
 	} else if err := s.KeyState(); err != nil {
 		add(FindKeyUnread, s.KeyLocation(), "the key of this server cannot be read: every secret is unreadable on this server")
 	}
-	if s.KeyProvider() == "file" {
+	// The key is a danger only beside sealed files: a store that holds no secret yet (every fresh cluster) has nothing for a backup to carry along with it, and the alert
+	// (one for each server, a banner on every page) was raised on the first start (C14). It is raised when the first secret is sealed.
+	sealed := false
+	for _, e := range ents {
+		if strings.HasSuffix(e.Name(), ".sealed") {
+			sealed = true
+			break
+		}
+	}
+	if s.KeyProvider() == "file" && sealed {
 		dir := filepath.Clean(s.dir)
 		for _, r := range o.BackupRoots {
 			r = filepath.Clean(r)

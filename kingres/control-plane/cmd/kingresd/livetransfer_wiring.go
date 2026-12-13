@@ -85,7 +85,8 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 		}
 	}
 	feed := liveFeed{world: world, conns: conns, guard: guard, dial: world.dial, settings: factory.settings,
-		container: func() bool { return container }, rebalance: o.LiveRebalanceRunning}
+		container: func() bool { return container }, rebalance: o.LiveRebalanceRunning,
+		turnedAway: o.TransferAddressesTurnedAway}
 	if err := feed.validate(); err != nil {
 		return secrets, nil, err
 	}
@@ -104,7 +105,8 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 				o.OnLiveTransferChange(context.WithoutCancel(context.Background()))
 			}
 		}}
-	hooks := liveHooks{records: records, recheck: svc.Recheck}
+	access := liveAccess{store: livetransfer.AccessStore{Records: records}, apply: o.ApplyTransferAccess, log: log, st: newAccessState()}
+	hooks := liveHooks{records: records, recheck: svc.Recheck, access: access}
 	pauses := livetransfer.RecordsCredentialPauses{Records: records}
 	driver := &livetransfer.RunDriver{Factory: factory, Hooks: hooks, OnCredential: func(ctx context.Context, id int64, detail string) {
 		if _, err := pauses.Pause(ctx, id, detail); err != nil {
@@ -135,6 +137,7 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 			o.Audit(ctx, audit.Event{Actor: "system", Source: "system", Action: action, ResourceType: "liveTransfer", ResourceID: "keeper", Outcome: audit.OutcomeSuccess, Details: details})
 		}
 	}
+	reconciler := &accessReconciler{liveAccess: access, records: records, audit: keeper.Audit}
 	o.LiveMetrics = keeper.Metrics.WriteText
 	o.OnLiveTransferChange = sched.Reconcile
 	// The sweep of the pending secret ids runs whether or not the switch is on and a transfer is active: a login that was being written when the switch went off, or when
@@ -149,8 +152,17 @@ func wireLiveTransfer(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 	seqSync := &livetransfer.SequenceSyncer{Every: livetransfer.SequenceSyncMinutes * time.Minute, Record: livetransfer.RecordsSequences{Records: records}}
 	err := sched.Add(scheduler.Job{
 		Name: "livetransfer.keeper", Every: liveKeeperEvery, Jitter: 0.1,
-		Gate: func(ctx context.Context) (bool, error) { return liveKeeperWanted(ctx, store) },
+		Gate: func(ctx context.Context) (bool, error) {
+			if ok, err := liveKeeperWanted(ctx, store); ok || err != nil {
+				return ok, err
+			}
+			// the switch is off and no transfer is active: the access rules of a transfer that ended may still be on a server
+			return reconciler.Needed(ctx)
+		},
 		Run: func(ctx context.Context, _ scheduler.Term) error {
+			if err := reconciler.Pass(ctx); err != nil {
+				log.Warn("the access rules of the live transfers could not be applied everywhere; the next pass tries again", "error", err)
+			}
 			resumeLiveTransfers(ctx, pauses, factory, watch, log)
 			redriveLivePrepares(ctx, pauses, func(ctx context.Context, id int64) error {
 				return svc.submit(ctx, livetransfer.KindOutPrepare, id, livetransfer.TaskInput{TransferID: id}, "system")
@@ -234,13 +246,15 @@ func (a liveAlerts) Open(ctx context.Context, kinds []string) ([]livetransfer.Op
 
 // liveHooks are the steps that are not an OutRun call. prepare.recheck is the start service's recheck (design section 27.14, S4). The other steps that Check serves
 // belong to operations that are not in the 0.4.0 contract (a preflight of its own, cutover, finish, the failover-slot setting) and keep the refusal, with the reason.
-// The access rules (S5): the contract of the start carries no target addresses, so there is no rule to write and applying succeeds; removing is the idempotent delete of
-// the row of the transfer, so that an abandon is never held up by it. The cut positions are kept in the progress of the record, so that the step that waits for the
+// The access rules (S5, design section 14): the role of a transfer is admitted from the target addresses of the request only (liveAccess); the steps that remove them delete
+// the row of the transfer and never fail, so that an abandon is never held up by them. The cut positions are kept in the progress of the record, so that the step that waits for the
 // level can run on another leader.
 type liveHooks struct {
 	records livetransfer.Records
 	// recheck is the step prepare.recheck (nil: the step is refused).
 	recheck func(ctx context.Context, id int64) error
+	// access writes and removes the access rules of the role of a transfer (nil: no rule is written).
+	access liveAccess
 }
 
 func (h liveHooks) Check(ctx context.Context, step livetransfer.StepID, in livetransfer.TaskInput) error {
@@ -251,13 +265,20 @@ func (h liveHooks) Check(ctx context.Context, step livetransfer.StepID, in livet
 }
 
 func (h liveHooks) Rules(ctx context.Context, in livetransfer.TaskInput, apply bool) error {
-	if apply || h.records.Run == nil {
+	if h.records.Run == nil {
 		return nil
 	}
-	return h.records.Run(ctx, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `DELETE FROM kingres_cp.live_transfer_access WHERE transfer_id = $1`, in.TransferID)
-		return err
-	})
+	if h.access.apply == nil {
+		// no way to reach the instances (a build of the tests): nothing is written and removing is the delete of the row
+		if apply {
+			return nil
+		}
+		return livetransfer.AccessStore{Records: h.records}.Delete(ctx, in.TransferID)
+	}
+	if apply {
+		return h.access.Put(ctx, h.records, in.TransferID)
+	}
+	return h.access.Remove(ctx, in.TransferID)
 }
 
 func (h liveHooks) SaveCuts(ctx context.Context, id int64, cuts map[int]livetransfer.LSN) error {

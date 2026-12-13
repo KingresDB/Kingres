@@ -173,6 +173,7 @@ func (s *Store) buildDatabases(ctx context.Context, name string) ([]api.Database
 		return nil, err
 	}
 	replicas := cat.replicaCount()
+	dead := s.deadServers(ctx, cat)
 	out := make([]api.Database, 0, len(rows))
 	for _, r := range rows {
 		probe := s.probeDatabase(ctx, r.name)
@@ -197,7 +198,7 @@ func (s *Store) buildDatabases(ctx context.Context, name string) ([]api.Database
 			}
 			var unavailable, under int
 			for g, gb := range stats {
-				un, ur := groupHealth(cat, g, replicas)
+				un, ur := groupHealthLive(cat, g, replicas, dead)
 				if un {
 					unavailable += gb.held()
 				} else if ur {

@@ -24,6 +24,7 @@ type Failoverer interface {
 	Start(ctx context.Context, actor, server string, req failover.Request) (*task.Task, *failover.Plan, error)
 	StartRestore(ctx context.Context, actor string, req failover.RestoreRequest) (*task.Task, *failover.Plan, error)
 	Status(ctx context.Context) (failover.Status, error)
+	Readiness(ctx context.Context, groups []failover.ReadinessGroup) (map[int32]failover.Readiness, error)
 	Reports(ctx context.Context, limit int, cursor string) (failover.ReportPage, error)
 	Report(ctx context.Context, id int64) (failover.Report, error)
 }

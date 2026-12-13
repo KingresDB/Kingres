@@ -4,6 +4,7 @@
 // The one place that turns API errors (RFC 9457 `Problem`) into text for people.
 // Clients branch on `Problem.code`, never on the HTTP status or the English `title`.
 import type { Problem, ProblemCode } from './types'
+import { plainRepositoryText } from '@/lib/backup-text'
 
 /** An error response from the API, or a failure to reach it. */
 export class ApiError extends Error {
@@ -15,6 +16,8 @@ export class ApiError extends Error {
   readonly synthetic: boolean
   /** Whole seconds from the `Retry-After` header of the answer, when it had one. */
   readonly retryAfterSeconds: number | null
+  /** The HTTP method of the request that failed, when the client knows it (set by `unwrap`). */
+  method: string | null = null
 
   constructor(problem: Problem, synthetic = false, retryAfterSeconds: number | null = null) {
     super(problem.detail ?? problem.title)
@@ -1088,6 +1091,12 @@ const entries: Record<ProblemCode, Entry> = {
       'A check of the adoption refuses it. The checks name what is in the way and what to do; nothing was changed.',
     withDetail: true,
   },
+  no_cluster_role: {
+    tone: 'warning',
+    heading: 'This role has no cluster role',
+    message:
+      'The password is correct, but the PostgreSQL role is not a member of kingres_admin, kingres_ops, kingres_readonly or kingres_stats. Ask a cluster administrator to grant one of them.',
+  },
   upgrade_upload_order: {
     tone: 'warning',
     heading: 'Upload the sums and the note first',
@@ -1478,7 +1487,7 @@ const entries: Record<ProblemCode, Entry> = {
     tone: 'danger',
     heading: 'Service unavailable',
     message:
-      'The server cannot answer right now. If you asked for a change, one cause is that the audit log cannot be written: the server then refuses the change before it does anything, so nothing was changed. Try again; if it persists, look at the disk and the log of the server.',
+      'The server cannot answer right now. Try again; if it persists, look at the state of the server and its log.',
     retryable: true,
     withDetail: true,
   },
@@ -1496,6 +1505,9 @@ const unknownEntry: Entry = {
   message: 'An unexpected error occurred in the panel.',
 }
 
+const isWrite = (method: string): boolean =>
+  !['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase())
+
 /** Turns any thrown value into text the UI can show. */
 export function describeProblem(error: unknown): ProblemView {
   if (!(error instanceof ApiError)) {
@@ -1512,15 +1524,32 @@ export function describeProblem(error: unknown): ProblemView {
   }
   const p = error.problem
   // A code this panel does not know (a newer server) still shows the server's own explanation.
-  const entry: Entry = entries[p.code] ?? { ...unknownEntry, withDetail: true }
+  const known = entries[p.code]
+  // A check of a backup repository that this panel has no words for: its code is turned into a sentence.
+  const repositoryCode = !known && String(p.code).startsWith('repository_')
+  const entry: Entry =
+    known ??
+    (repositoryCode
+      ? {
+          tone: 'warning',
+          heading: 'The repository cannot be used',
+          message: plainRepositoryText(
+            p.detail?.startsWith(String(p.code)) ? p.detail : `${p.code}: ${p.detail ?? ''}`,
+          ),
+        }
+      : { ...unknownEntry, withDetail: true })
   const fieldErrors: Record<string, string> = {}
   for (const issue of p.errors ?? []) {
-    if (!(issue.field in fieldErrors)) fieldErrors[issue.field] = issue.message
+    if (!(issue.field in fieldErrors)) fieldErrors[issue.field] = plainRepositoryText(issue.message)
   }
   let message = entry.message
   // For SQL errors the server's text is the useful part; elsewhere it is an addition.
   if (p.code === 'sql_error' && p.detail) message = p.detail
-  else if (entry.withDetail && p.detail) message = `${entry.message} ${p.detail}`
+  else if (entry.withDetail && p.detail)
+    message = `${entry.message} ${plainRepositoryText(p.detail)}`
+  // A change that is refused with 503 has one more known cause, which a read does not have.
+  if (p.code === 'service_unavailable' && error.method !== null && isWrite(error.method))
+    message = `${message} For a change, one cause is that the audit log cannot be written: the server then refuses the change before it does anything, so nothing was changed.`
   return {
     code: p.code,
     tone: entry.tone,

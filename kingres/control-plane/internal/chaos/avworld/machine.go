@@ -8,10 +8,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -48,7 +50,10 @@ type MachineConfig struct {
 	// already root. The campaign starts the trial with `wsl.exe -u root` for
 	// the mount step only when no passwordless sudo exists; see MountBudget.
 	Elevate []string
-	Run     Runner
+	// BudgetBytes is the size of the budget file system when it is created (0: the default of budget-fs.sh, 4 GiB, which is also its maximum). A machine that grants a
+	// job less (2 GB per job on the shared machine) sets it: the hard bounds of the harness stay those of 4 GiB, the budget is only smaller.
+	BudgetBytes int64
+	Run         Runner
 	// ProcRoot is /proc (a fixture in tests).
 	ProcRoot string
 	// Sampler builds the watcher input; nil is NewSampler.
@@ -159,8 +164,16 @@ func (m *Machine) elevated(args ...string) (string, []string) {
 //
 // which is the only step of the campaign that needs it.
 func (m *Machine) MountBudget(ctx context.Context) (string, bench.Sampler, error) {
-	if _, err := os.Stat(m.cfg.File); os.IsNotExist(err) {
-		if out, code, err := m.cfg.Run(ctx, "bash", m.script("rig/budget-fs.sh"), "create", m.cfg.Root, m.cfg.File); err != nil || code != 0 {
+	if fi, err := os.Stat(m.cfg.File); err == nil && m.cfg.BudgetBytes > 0 && fi.Size() != m.cfg.BudgetBytes {
+		// The size is the one of the creation: the file system is never re-created or grown (budget-fs.sh), so a size that was asked for later cannot be given. Say so, instead of
+		// running on the old size and reporting the new one.
+		return "", nil, fmt.Errorf("the budget file %s is %d bytes and %d bytes were asked for (KINGRES_BENCH_BUDGET_BYTES): the size is fixed when the file is made; remove the file by hand (unmounted, after looking at it) or unset the size", m.cfg.File, fi.Size(), m.cfg.BudgetBytes)
+	} else if os.IsNotExist(err) {
+		create := []string{m.script("rig/budget-fs.sh"), "create", m.cfg.Root, m.cfg.File}
+		if m.cfg.BudgetBytes > 0 {
+			create = append(create, strconv.FormatInt(m.cfg.BudgetBytes, 10))
+		}
+		if out, code, err := m.cfg.Run(ctx, "bash", create...); err != nil || code != 0 {
 			return "", nil, fmt.Errorf("creating the budget file system: %v %s", err, strings.TrimSpace(out))
 		}
 	}
@@ -178,6 +191,9 @@ func (m *Machine) MountBudget(ctx context.Context) (string, bench.Sampler, error
 			return "", nil, fmt.Errorf("mounting the budget file system (%v, exit %d): %s\nrun this step as root: wsl.exe -u root -- bash %s mount %s %s",
 				err, code, strings.TrimSpace(out), m.script("rig/budget-fs.sh"), m.cfg.Root, m.cfg.File)
 		}
+	}
+	if err := m.makeLauncherDirs(); err != nil {
+		return "", nil, err
 	}
 	return m.cfg.Root, m.sampler(m.cfg.Root), nil
 }
@@ -273,7 +289,16 @@ func (m *Machine) probeCoreOnce(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return quietAgainstControl(c0.RootFree-c1.RootFree, c0.CFree-c1.CFree, before.RootFree-after.RootFree, before.CFree-after.CFree), nil
+	// The second control window, after the abort window: background writes of the machine (the lazy initialisation of the file system right after the mount, other jobs)
+	// fall off or rise, so the control that counts is the larger of the two that surround the abort window.
+	time.Sleep(coreProbeWindow)
+	c3, err := s.Sample()
+	if err != nil {
+		return false, err
+	}
+	controlRoot := max(c0.RootFree-c1.RootFree, after.RootFree-c3.RootFree)
+	controlC := max(c0.CFree-c1.CFree, after.CFree-c3.CFree)
+	return quietAgainstControl(controlRoot, controlC, before.RootFree-after.RootFree, before.CFree-after.CFree), nil
 }
 
 // Refusals runs the refusal tests of rules 10 and 14 and returns what was not
@@ -441,24 +466,31 @@ func (s *spill) Stop(context.Context) error {
 	return nil
 }
 
-// CoreFiles lists files named core or core.* below the budget root and the
-// working directory.
+// CoreFiles lists the core dumps below the budget root and in the working directory: files named core or core.* that are ELF files of the type ET_CORE (a name alone
+// also matches core.go and core.js). The budget root is searched through; the working directory only itself, because a process that dumps core leaves the file in its own
+// working directory and the working directory may be a whole source tree.
 func (m *Machine) CoreFiles() ([]string, error) {
 	var out []string
-	wd, _ := os.Getwd()
-	for _, dir := range []string{m.cfg.Root, wd} {
-		if dir == "" {
-			continue
-		}
-		_ = filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+	named := func(n string) bool { return n == "core" || strings.HasPrefix(n, "core.") }
+	if m.cfg.Root != "" {
+		_ = filepath.WalkDir(m.cfg.Root, func(p string, d os.DirEntry, err error) error {
 			if err != nil {
 				return nil
 			}
-			if n := d.Name(); !d.IsDir() && (n == "core" || strings.HasPrefix(n, "core.")) {
+			if !d.IsDir() && named(d.Name()) && isCoreFile(p) {
 				out = append(out, p)
 			}
 			return nil
 		})
+	}
+	if wd, err := os.Getwd(); err == nil && wd != "" && filepath.Clean(wd) != filepath.Clean(m.cfg.Root) {
+		if ents, err := os.ReadDir(wd); err == nil {
+			for _, e := range ents {
+				if !e.IsDir() && named(e.Name()) && isCoreFile(filepath.Join(wd, e.Name())) {
+					out = append(out, filepath.Join(wd, e.Name()))
+				}
+			}
+		}
 	}
 	return out, nil
 }
@@ -493,4 +525,59 @@ func checkMountRoot(root string) error {
 		}
 	}
 	return nil
+}
+
+// launcherDirs are the directories that rig/launch.sh points HOME, TMPDIR, XDG_CACHE_HOME, GOCACHE, GOTMPDIR and KINGRES_TEST_ROOT at, below the budget root.
+var launcherDirs = []string{"home", "tmp", "cache", "gocache", "gotmp", "test"}
+
+// makeLauncherDirs makes them once the budget file system is mounted. The launcher does not make them before the mount: a directory in the root that is not mounted yet
+// makes checkMountRoot refuse the mount (and the mount would hide it).
+func (m *Machine) makeLauncherDirs() error {
+	for _, d := range launcherDirs {
+		if err := os.MkdirAll(filepath.Join(m.cfg.Root, d), 0o755); err != nil {
+			return fmt.Errorf("making %s in the budget file system: %w", d, err)
+		}
+	}
+	return nil
+}
+
+// isCoreFile says whether a file is a core dump: it is named core or core.*, and it is an ELF file of the type ET_CORE. (A name alone also matches core.go and core.js of
+// a source tree.)
+func isCoreFile(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return dumpName(filepath.Base(path))
+	}
+	defer f.Close()
+	var h [18]byte
+	if _, err := io.ReadFull(f, h[:]); err != nil {
+		// A dump that was cut short (the disk was full, or the process was killed while it was written) or an empty one has no header to read: by the name the kernel gives
+		// (core, or core and the pid) it is still the trace of a crash that the limit of zero should have prevented.
+		return dumpName(filepath.Base(path))
+	}
+	if h[0] != 0x7f || h[1] != 'E' || h[2] != 'L' || h[3] != 'F' {
+		return false
+	}
+	// e_type is at offset 16, in the byte order of the file (EI_DATA at offset 5: 1 little endian, 2 big endian); 4 is ET_CORE.
+	if h[5] == 2 {
+		return h[16] == 0 && h[17] == 4
+	}
+	return h[16] == 4 && h[17] == 0
+}
+
+// dumpName says whether a name is one that the kernel gives a core dump by default: core, or core. and the pid (a name like core.go or core.js is not).
+func dumpName(n string) bool {
+	if n == "core" {
+		return true
+	}
+	rest, ok := strings.CutPrefix(n, "core.")
+	if !ok || rest == "" {
+		return false
+	}
+	for _, c := range rest {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
 }

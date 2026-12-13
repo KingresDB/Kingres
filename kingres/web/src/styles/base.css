@@ -285,7 +285,17 @@ legend {
   overflow-x: auto;
   border: 1px solid var(--c-border);
   border-radius: var(--radius);
-  background: var(--c-surface);
+  /* A shadow at the edge that has more to scroll to (0.4.1, C25): the two local gradients cover the shadows at the ends. */
+  background:
+    linear-gradient(to right, var(--c-surface) 30%, transparent) left center / 2rem 100% no-repeat
+      local,
+    linear-gradient(to left, var(--c-surface) 30%, transparent) right center / 2rem 100% no-repeat
+      local,
+    radial-gradient(farthest-side at 0 50%, rgb(0 0 0 / 0.28), transparent) left center / 0.7rem
+      100% no-repeat scroll,
+    radial-gradient(farthest-side at 100% 50%, rgb(0 0 0 / 0.28), transparent) right center / 0.7rem
+      100% no-repeat scroll,
+    var(--c-surface);
 }
 table.table {
   width: 100%;

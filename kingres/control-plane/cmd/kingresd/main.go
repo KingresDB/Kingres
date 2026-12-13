@@ -966,6 +966,14 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		} else if err := reloadWritable(rctx, svc); err != nil {
 			log.Warn("reloading the instance", "error", err)
 		}
+		// A server of 0.4.0 that never had a second server has no rule for its own node (issue 68): it is given at the start.
+		if cur, gerr := opsSvc.GetNetworkAccess(rctx); gerr != nil {
+			log.Warn("reading the network rules for the rule of the own node", "error", gerr)
+		} else if done, oerr := svc.EnsureOwnTrust(rctx, cur.Rules, cur.TLSRequired); oerr != nil {
+			log.Warn("letting the server reach its own node", "error", oerr)
+		} else if done {
+			log.Info("the server now reaches its own node (node rule and certificate settings written)")
+		}
 		rcancel()
 	}
 

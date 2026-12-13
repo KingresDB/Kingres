@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/transfer"
@@ -53,6 +54,8 @@ const (
 	ApplyDatabaseCreate = "database.create"
 	ApplyDatabaseDrop   = "database.drop"
 	ApplyNetwork        = "network.apply"
+	// ApplyTransferAccess brings the access rules of the outgoing live transfers (phase 24) to a server.
+	ApplyTransferAccess = "transfer.access"
 	ApplyRoleSync       = "role.sync"
 	ApplyRoleDrop       = "role.drop"
 	ApplyGrant          = "grant"
@@ -65,6 +68,13 @@ const (
 const KindReplicate = "replicate.apply"
 
 type networkApply struct {
+	Rules       []api.NetworkAccessRule `json:"rules"`
+	TLSRequired bool                    `json:"tlsRequired"`
+}
+
+// transferAccessApply is the set of transfer rules with the network rules that the server writes beside them (the file is one text).
+type transferAccessApply struct {
+	Transfer    instance.TransferRules  `json:"transfer"`
 	Rules       []api.NetworkAccessRule `json:"rules"`
 	TLSRequired bool                    `json:"tlsRequired"`
 }
@@ -117,6 +127,15 @@ func (o *Ops) ApplyLocal(ctx context.Context, kind string, raw json.RawMessage) 
 			return errors.New("this server has no instance")
 		}
 		return o.Local.ApplyRules(ctx, p.Rules, p.TLSRequired)
+	case ApplyTransferAccess:
+		var p transferAccessApply
+		if err := strictJSON(raw, &p); err != nil {
+			return err
+		}
+		if o.Local == nil {
+			return errors.New("this server has no instance")
+		}
+		return o.Local.ApplyTransferAccess(ctx, p.Transfer, p.Rules, p.TLSRequired)
 	case ApplyRoleSync:
 		var p roleSync
 		if err := strictJSON(raw, &p); err != nil {

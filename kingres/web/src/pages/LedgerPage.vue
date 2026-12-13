@@ -82,7 +82,8 @@ const aboutDatabase = computed(() => tab.value === 'overview' || tab.value === '
   />
   <TabBar v-model="tab" :tabs="TABS" label="Ledger" />
 
-  <template v-if="aboutDatabase">
+  <!-- The tab "aria-controls" this panel, so it exists whatever the list holds (also when no database uses the ledger). -->
+  <div v-if="aboutDatabase" :id="`panel-${tab}`" role="tabpanel" :aria-labelledby="`tab-${tab}`">
     <section
       v-if="statusList.data.value?.unreadable.length"
       class="notice tone-danger"
@@ -128,21 +129,17 @@ const aboutDatabase = computed(() => tab.value === 'overview' || tab.value === '
           </select>
         </div>
         <template v-if="status">
-          <div
+          <OverviewTab
             v-if="tab === 'overview'"
-            id="panel-overview"
-            role="tabpanel"
-            aria-labelledby="tab-overview"
-          >
-            <OverviewTab :key="dbName" :database-name="dbName" :status="status" />
-          </div>
-          <div v-else id="panel-digests" role="tabpanel" aria-labelledby="tab-digests">
-            <DigestsTab :key="dbName" :database-name="dbName" />
-          </div>
+            :key="dbName"
+            :database-name="dbName"
+            :status="status"
+          />
+          <DigestsTab v-else :key="dbName" :database-name="dbName" />
         </template>
       </div>
     </QueryBoundary>
-  </template>
+  </div>
   <div
     v-else-if="tab === 'anchoring'"
     id="panel-anchoring"
