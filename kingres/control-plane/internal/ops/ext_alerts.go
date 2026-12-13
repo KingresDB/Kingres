@@ -65,7 +65,7 @@ func (o *Ops) extFindings(ctx context.Context) (out []extFinding, unreadDB map[s
 				continue
 			}
 			if why := extDiffers(e, listed, n, g); why != "" {
-				out = append(out, extFinding{AlertExtensionDiffers, extSubject(db, n), fmt.Sprintf("The extension %s in database %s is not the same on every server: %s", n, db, why)})
+				out = append(out, extFinding{AlertExtensionDiffers, extSubject(db, n), fmt.Sprintf("The extension %s in database %s is not the same on every server: %s", n, db, why+extHint(n, listed, g))})
 			}
 		}
 	}
@@ -83,7 +83,9 @@ func extDiffers(e extregistry.Entry, listed bool, name string, g gathered) strin
 	for _, s := range g.reachable() {
 		in, ok := s.Installed[name]
 		if !ok {
-			lacking = append(lacking, s.Server)
+			if !(listed && e.Placement == extregistry.PlacementMapGroup) { // an extension of the map group lives on its primary only
+				lacking = append(lacking, s.Server)
+			}
 			continue
 		}
 		versions[in.Version], schemas[in.Schema] = true, true
@@ -247,4 +249,21 @@ func (o *Ops) preloadInstanceFindings(ctx context.Context, g gathered, want []st
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].subject < out[j].subject })
 	return out
+}
+
+// extHint says what the operator does about an extension that a server lacks: the install completes a listed extension (it keeps the one that exists), and the
+// sharding setting of the database makes kingres_shard on every server. Nothing is said when no server lacks it (the difference is a version or a file).
+func extHint(name string, listed bool, g gathered) string {
+	var e extregistry.Entry
+	sp := spreadOf(g, name, e, false)
+	if !sp.partial() {
+		return ""
+	}
+	switch {
+	case name == "kingres_shard":
+		return ". Repeat the sharding setting of the database (sharding enabled) to make it on the servers that lack it."
+	case listed:
+		return ". Install it again: that makes it on the servers that lack it and keeps the one that exists."
+	}
+	return ""
 }
