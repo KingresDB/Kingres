@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# The A/A pair (design H6): the same cell twice, the system brought up from scratch for each (another system runs between the two so that the orchestrator restarts it).
+# The spread between the medians of A and B is the noise bound of this machine for this workload class. Run with PROOF=1 on a shared machine (a validation of the procedure,
+# not a noise bound), without it on an exclusive machine.
+wl s4 w1 aa-a 3 -- --rows 500000 --clients 16 --seconds 60 --mix 90/10
+wl s1 w1 aa-gap 1 -- --rows 100000 --clients 4 --seconds 10 --mix 90/10
+wl s4 w1 aa-b 3 -- --rows 500000 --clients 16 --seconds 60 --mix 90/10
