@@ -52,6 +52,10 @@ Commands that read files and print (no run needed):
   compare A.json B.json -noise F    compare two run descriptors
   report -campaign FILE -runs DIR   write summary.json and summary.md
 
+Commands that read the failover workload W8 (against a system that already runs, kingres/bench/systems):
+  failover-run -dsn D [-setup-dsn D] [-distributed] [-seconds N] [-history F] [-per-second F]   the register workload, then a read of every key
+  m1 -history F -fault-unix-ns N -start-unix-ns N   the time to recover of one fault (design 12.7)
+
 Commands that run without a rig, against a simulated store:
   chaos-run -dry-run -seed N [-minutes M] [-mutant] [-history F] [-schedule F]
   selftest -dry-run [-seed N]
@@ -94,6 +98,10 @@ func run(args []string, out, errw io.Writer, getenv func(string) string) int {
 		return cmdCompare(rest, out, errw)
 	case "report":
 		return cmdReport(rest, out, errw)
+	case "failover-run":
+		return cmdFailoverRun(rest, out, errw)
+	case "m1":
+		return cmdM1(rest, out, errw)
 	case "gate":
 		if len(rest) == 0 {
 			fmt.Fprintf(errw, "kingres-bench gate needs a rig and is not available in this build without -instances\n")
