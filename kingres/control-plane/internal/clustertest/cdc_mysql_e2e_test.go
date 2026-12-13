@@ -35,11 +35,16 @@ func TestCdcMirrorMySQLEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	pnum, _ := strconv.Atoi(port)
+	// KINGRES_TEST_MYSQL_KIND=mariadb runs the same trial against a MariaDB container (its client is named in KINGRES_TEST_MYSQL_CLIENT); MariaDB always has GTIDs
+	kind, client, acks := "mysql", "mysql", []string{"no_gtid"}
+	if os.Getenv("KINGRES_TEST_MYSQL_KIND") == "mariadb" {
+		kind, client, acks = "mariadb", "mariadb", nil
+	}
 	t.Setenv("KINGRES_TEST_LIVE_ALLOW_LOOPBACK", "1")
 	t.Setenv("KINGRES_CDC_SOCKET", sock)
 	my := func(sql string) string {
 		t.Helper()
-		cmd := exec.Command("docker", "exec", "-i", ctr, "mysql", "-uroot", "-prootpw", "-N", "-B", "--init-command=SET SESSION group_concat_max_len=268435456")
+		cmd := exec.Command("docker", "exec", "-i", ctr, client, "-uroot", "-prootpw", "-N", "-B", "--init-command=SET SESSION group_concat_max_len=268435456")
 		cmd.Stdin = strings.NewReader(sql)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
@@ -69,7 +74,7 @@ func TestCdcMirrorMySQLEndToEnd(t *testing.T) {
 		n.Login(clustertest.AdminUser, clustertest.AdminPass)
 	}
 	leader.Expect(200, "PATCH", "/settings/cluster", map[string]any{"cdc": map[string]any{"enabled": true, "heartbeatSeconds": 10}})
-	made := leader.Expect(201, "POST", "/cdc/sources", map[string]any{"name": "srcmy", "kind": "mysql", "host": "127.0.0.1", "port": pnum, "databaseName": "src",
+	made := leader.Expect(201, "POST", "/cdc/sources", map[string]any{"name": "srcmy", "kind": kind, "host": "127.0.0.1", "port": pnum, "databaseName": "src",
 		"userName": "dbz", "sslmode": "verify-full", "password": "dbzpw", "rootCertificate": string(ca)})
 	srcID := int64(made["sourceId"].(float64))
 	mir := leader.Expect(201, "POST", "/cdc/mirrors", map[string]any{"name": "m1", "sourceId": srcID, "databaseName": "mdb", "tables": []map[string]any{
@@ -94,7 +99,7 @@ func TestCdcMirrorMySQLEndToEnd(t *testing.T) {
 		t.Fatalf("after the preflight the mirror is %v (%v), report %v", got["state"], got["stateDetail"], got["preflight"])
 	}
 	digest, _ := pf["digest"].(string)
-	failTask("start", leader.WaitTaskDone(clustertest.TaskID(leader.Expect(202, "POST", mpath+"/start", map[string]any{"preflightDigest": digest, "acknowledge": []string{"no_gtid"}})), 8*time.Minute))
+	failTask("start", leader.WaitTaskDone(clustertest.TaskID(leader.Expect(202, "POST", mpath+"/start", map[string]any{"preflightDigest": digest, "acknowledge": acks})), 8*time.Minute))
 
 	// changes while the snapshot and the stream run
 	my("UPDATE src.orders SET v = 'live-update' WHERE id % 10 = 0; DELETE FROM src.orders WHERE id % 97 = 0;" +
@@ -224,7 +229,7 @@ func TestCdcMirrorMySQLEndToEnd(t *testing.T) {
 					return
 				default:
 				}
-				cmd := exec.Command("docker", "exec", "-i", ctr, "mysql", "-uroot", "-prootpw", "-e", fmt.Sprintf("INSERT INTO src.notes VALUES (%d, 'writer')", 50000+i))
+				cmd := exec.Command("docker", "exec", "-i", ctr, client, "-uroot", "-prootpw", "-e", fmt.Sprintf("INSERT INTO src.notes VALUES (%d, 'writer')", 50000+i))
 				_ = cmd.Run()
 				time.Sleep(300 * time.Millisecond)
 			}
