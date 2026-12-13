@@ -142,7 +142,6 @@ else
   t_done="$(now_ms)"
   fig rebalance_state_is_done "$([ "${st}" = "done" ] && echo 1 || echo 0)" bool
   fig rebalance_ms "$((t_done - t_start))" ms
-  fig rebalance_moves "$(P "SELECT count(*) FROM kingres.bucket_move_status WHERE phase = 'done' AND started_at >= to_timestamp(${t_start} / 1000.0)")" moves
 fi
 sleep 2
 snap "${out}/wal-after.tsv"
@@ -157,6 +156,8 @@ docker exec kgb-client sh -c 'cat /out/w7fg.* 2>/dev/null' >"${out}/fg-log.txt" 
 # the figures: duration of each phase (first sample of a phase to the first sample of the next), WAL generated and sent, the dip of the load
 awk -F'|' 'NF == 3 && $3 != "" { if ($3 != last) { if (last != "") printf "phase_%s_ms\t%d\tms\n", last, $1 - since; last = $3; since = $1 } end = $1 }
   END { if (last != "" && last != "done") printf "phase_%s_ms\t%d\tms\n", last, end - since }' "${out}/phase.log" >>"${out}/summary.tsv"
+# a rebalance is several moves one after the other: each starts with a sample in the phase preparing (the table of kingres.bucket_move_status is not read for this)
+[ "${mode}" != rebalance ] || fig rebalance_moves "$(grep -c '^phase_preparing_ms' "${out}/summary.tsv")" moves
 paste "${out}/wal-before.tsv" "${out}/wal-after.tsv" | awk -F'\t' '{ g = $5 - $2; s = $6 - $3; if (s < 0) s = 0; printf "wal_generated_%s\t%d\tB\nwal_sent_to_standby_%s\t%d\tB\n", $1, g, $1, s; tg += g; ts += s }
   END { printf "wal_generated_total\t%d\tB\nwal_sent_total\t%d\tB\n", tg, ts }' >>"${out}/summary.tsv"
 if [ -s "${out}/fg-log.txt" ]; then

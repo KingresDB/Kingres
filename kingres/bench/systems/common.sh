@@ -111,7 +111,8 @@ kgb_wait() {
 # The results directory KGB_DATA/out is mounted at /out. One client serves every system.
 kgb_client_up() {
   kgb_net_up
-  docker inspect kgb-client >/dev/null 2>&1 && return 0
+  if [ "$(docker inspect -f "{{.State.Running}}" kgb-client 2>/dev/null)" = true ]; then return 0; fi
+  docker rm -f kgb-client >/dev/null 2>&1 || true # a client left over from a restart of the machine is not running: make it again
   mkdir -p "${KGB_DATA}/out"
   kgb_bench_sync
   # shellcheck disable=SC2046
