@@ -550,10 +550,13 @@ onBeforeUnmount(() => {
     position: fixed;
     z-index: 60;
     top: var(--topbar-h);
-    bottom: 0;
+    bottom: auto;
     left: 0;
     width: min(300px, 86vw);
+    height: calc(100vh - var(--topbar-h));
+    height: calc(100dvh - var(--topbar-h));
     max-height: none;
+    overscroll-behavior: contain;
     box-shadow: var(--shadow);
     transform: translateX(-102%);
     visibility: hidden;

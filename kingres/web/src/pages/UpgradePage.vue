@@ -9,6 +9,7 @@ import { computed, ref, watch } from 'vue'
 import { useQueryClient } from '@tanstack/vue-query'
 import PageHeader from '@/components/PageHeader.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
+import TableWrap from '@/components/TableWrap.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
 import GateButton from '@/components/GateButton.vue'
 import SafeName from '@/components/SafeName.vue'
@@ -220,34 +221,36 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
 
       <section aria-labelledby="up-servers-h" class="stack">
         <h2 id="up-servers-h">Servers</h2>
-        <table class="table" data-testid="upgrade-servers">
-          <caption class="sr-only">
-            Version, platform and upgrade helper of every server
-          </caption>
-          <thead>
-            <tr>
-              <th scope="col">Server</th>
-              <th scope="col">Version</th>
-              <th scope="col">Platform</th>
-              <th scope="col">Helper</th>
-              <th scope="col">Files verified</th>
-              <th scope="col" class="num">Trusted keys</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="s in status.data.value.servers" :key="s.serverId">
-              <th scope="row"><SafeName :value="s.serverId" :max="60" /></th>
-              <td><SafeName :value="s.version" :max="30" /></td>
-              <td>
-                <template v-if="s.fromImage">Container image</template>
-                <SafeName v-else :value="s.platform" :max="40" />
-              </td>
-              <td>{{ s.helperPresent ? s.helperVersion || 'present' : 'missing' }}</td>
-              <td>{{ s.storeVerified ? 'yes' : 'no' }}</td>
-              <td class="num">{{ s.keys?.length ?? 0 }}</td>
-            </tr>
-          </tbody>
-        </table>
+        <TableWrap>
+          <table class="table" data-testid="upgrade-servers">
+            <caption class="sr-only">
+              Version, platform and upgrade helper of every server
+            </caption>
+            <thead>
+              <tr>
+                <th scope="col">Server</th>
+                <th scope="col">Version</th>
+                <th scope="col">Platform</th>
+                <th scope="col">Helper</th>
+                <th scope="col">Files verified</th>
+                <th scope="col" class="num">Trusted keys</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="s in status.data.value.servers" :key="s.serverId">
+                <th scope="row"><SafeName :value="s.serverId" :max="60" /></th>
+                <td><SafeName :value="s.version" :max="30" /></td>
+                <td>
+                  <template v-if="s.fromImage">Container image</template>
+                  <SafeName v-else :value="s.platform" :max="40" />
+                </td>
+                <td>{{ s.helperPresent ? s.helperVersion || 'present' : 'missing' }}</td>
+                <td>{{ s.storeVerified ? 'yes' : 'no' }}</td>
+                <td class="num">{{ s.keys?.length ?? 0 }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </TableWrap>
       </section>
 
       <section aria-labelledby="up-rel-h" class="stack">
@@ -442,27 +445,29 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
           :error="keys.error.value"
           @retry="keys.refetch()"
         >
-          <table v-if="keys.data.value" class="table" data-testid="upgrade-keys">
-            <caption class="sr-only">
-              The release keys that the servers trust
-            </caption>
-            <thead>
-              <tr>
-                <th scope="col">Fingerprint</th>
-                <th scope="col">State</th>
-                <th scope="col">Endorsed</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="k in keys.data.value.items" :key="k.fingerprint">
-                <td>
-                  <code>{{ k.fingerprint }}</code>
-                </td>
-                <td>{{ k.state }}</td>
-                <td>{{ k.endorsed ? 'yes' : 'no' }}</td>
-              </tr>
-            </tbody>
-          </table>
+          <TableWrap v-if="keys.data.value">
+            <table class="table" data-testid="upgrade-keys">
+              <caption class="sr-only">
+                The release keys that the servers trust
+              </caption>
+              <thead>
+                <tr>
+                  <th scope="col">Fingerprint</th>
+                  <th scope="col">State</th>
+                  <th scope="col">Endorsed</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="k in keys.data.value.items" :key="k.fingerprint">
+                  <td>
+                    <code>{{ k.fingerprint }}</code>
+                  </td>
+                  <td>{{ k.state }}</td>
+                  <td>{{ k.endorsed ? 'yes' : 'no' }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </TableWrap>
         </QueryBoundary>
         <p class="muted">
           A key with an endorsement of the project is added on every server. Without one it stays

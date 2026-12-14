@@ -188,6 +188,13 @@ function storageBlocked(t: Table): string {
           {{ formatDateTime(db.closure.deadlineAt) }} at most. Every ordinary role is refused until
           the task ends.
         </p>
+        <TableSetupGuide
+          v-if="shardingOn && tables.data.value"
+          :database-name="name"
+          :tables="tableRows"
+          @distribute="(t) => (distributing = t)"
+        />
+
         <section class="grid-2" aria-label="Settings">
           <div class="card stack">
             <h2>General</h2>
@@ -285,13 +292,6 @@ function storageBlocked(t: Table): string {
           <!-- The setting exists only for a database the control plane manages (the server answers 404 for another one). -->
           <ApproximateAggregatesCard v-if="db.managed" :database-name="name" />
         </section>
-
-        <TableSetupGuide
-          v-if="shardingOn && tables.data.value"
-          :database-name="name"
-          :tables="tableRows"
-          @distribute="(t) => (distributing = t)"
-        />
 
         <SchemasSection :database-name="name" :mode="db.sharding.mode" />
 
