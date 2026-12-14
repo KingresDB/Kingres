@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Copyright (c) 2026, RooyeKhat Media Co
 -- kingres_cp 0062: the rows of the shared exclusion matrix that a mirror record (not a task) adds (phase 25, design cdc-phase25.md section 22). The number and the codes
--- are provisional: they are taken at the merge from the next free in the block (KX031 to KX033 stand for KX-P25-A, KX-P25-B and KX-P25-C).
+-- are final: they are the next free in the block (KX031 to KX033 stand for KX-P25-A, KX-P25-B and KX-P25-C).
 -- Applied inside one transaction by internal/sysdb; do not add BEGIN/COMMIT.
 --
 -- A function and a trigger of their own, under kingres_cp.lock_operations(), as phases 20, 22 and 23 do. No task of the feature (cdc.*) is in a row against a failover, and
