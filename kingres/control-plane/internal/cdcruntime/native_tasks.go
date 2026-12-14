@@ -443,8 +443,8 @@ func wantedTables(in TaskInput) map[string]bool {
 	return out
 }
 
-// snapshotTables empties each table (as the applier role: the guard refuses everyone else), forgets its cursor in the progress row, and sets it snapshotting; the keeper's
-// runner reads the new copy list and starts the table again (decision P25-8, empty and reload).
+// snapshotTables forgets the cursor of each table in the progress row and sets the table snapshotting; the running reader ends and starts again with the new copy list, and the
+// new run empties the table before it applies anything (decision P25-8, empty and reload; review of phase 25 M2: the target is not emptied under a running applier).
 func (d *Driver) snapshotTables(ctx context.Context, in TaskInput) error {
 	m, src, err := d.nativeMirror(ctx, in)
 	if err != nil {
@@ -458,25 +458,19 @@ func (d *Driver) snapshotTables(ctx context.Context, in TaskInput) error {
 		return err
 	}
 	want := wantedTables(in)
-	role := sqlx.MustIdent(cdcguard.ApplyRole(m.ID)).String()
 	for _, r := range recs {
 		name := r.SourceSchema + "." + r.SourceTable
 		if r.State == "excluded" || r.State == "released" || (len(want) > 0 && !want[name]) {
 			continue
 		}
-		q, err := sqlx.QualifiedIdent(r.TargetSchema, r.TargetTable)
-		if err != nil {
-			return err
-		}
 		lit, _ := sqlx.QuoteLiteral(name)
+		// the target is not emptied here: the running applier would meet statements of the stream for an emptied table before it knows the table is being copied again.
+		// The run that sees the table snapshotting ends and starts again, and the new run empties the tables that have no rows copied before it applies anything (cdcrun).
 		stmts := []string{
-			"SET ROLE " + role,
-			"TRUNCATE " + q.String(),
-			"RESET ROLE",
 			fmt.Sprintf(`UPDATE kingres_mirror.progress SET snapshot_cursors = jsonb_build_object('cursors', coalesce(snapshot_cursors->'cursors', '{}'::jsonb) - %s, 'done', coalesce((SELECT jsonb_agg(x) FROM jsonb_array_elements(coalesce(snapshot_cursors->'done', '[]'::jsonb)) x WHERE x <> to_jsonb(%s::text)), '[]'::jsonb)) WHERE mirror_id = %d`, lit, lit, m.ID),
 		}
 		if err := d.Nodes.Router(ctx, m.Database, stmts); err != nil {
-			return fmt.Errorf("emptying %s: %w", name, err)
+			return fmt.Errorf("forgetting the cursor of %s: %w", name, err)
 		}
 		if err := d.Run.BeginTableSnapshot(ctx, m.ID, r.SourceSchema, r.SourceTable, "incremental"); err != nil {
 			return err

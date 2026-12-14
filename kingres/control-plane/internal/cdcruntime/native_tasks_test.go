@@ -123,12 +123,12 @@ func TestOtherKindsAnswerRunnerUnavailable(t *testing.T) {
 	}
 }
 
-func TestSnapshotTablesEmptiesAsTheApplierAndForgetsTheCursor(t *testing.T) {
+func TestSnapshotTablesForgetsTheCursorAndDoesNotEmptyTheTargetUnderTheRunningApplier(t *testing.T) {
 	d, rr, n := nativeDriver("snapshotting")
 	if err := d.snapshotTables(context.Background(), TaskInput{MirrorID: 4, Request: map[string]any{"tables": []string{"app.a"}}}); err != nil {
 		t.Fatal(err)
 	}
-	if len(n.routed) != 4 || n.routed[0] != `SET ROLE "kingres_mirror_apply_4"` || n.routed[1] != `TRUNCATE "app"."a"` || n.routed[2] != "RESET ROLE" || !strings.Contains(n.routed[3], "snapshot_cursors") {
+	if len(n.routed) != 1 || strings.Contains(n.routed[0], "TRUNCATE") || !strings.Contains(n.routed[0], "snapshot_cursors") {
 		t.Fatalf("%q", n.routed)
 	}
 	if rr.changes[0] != "snapshot:app.a" {

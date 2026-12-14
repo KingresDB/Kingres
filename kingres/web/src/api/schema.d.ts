@@ -17279,7 +17279,7 @@ export interface components {
          *     `server:<leader>|behind:<server>`, `warning` after a minute, `critical` after ten).
          * @enum {string}
          */
-        AlertKind: "serverDown" | "serverSuspect" | "underReplicatedBuckets" | "unavailableBuckets" | "replicationLagHigh" | "diskSpaceLow" | "memoryPressure" | "rebalanceNeeded" | "autoFailoverTriggered" | "autoFailoverLimitReached" | "mapGroupUnavailable" | "ledgerVerificationFailed" | "ledgerPendingTooOld" | "versionMismatch" | "certificateExpiring" | "certificateRenewalFailed" | "replicationPending" | "taskFailed" | "rebalanceFailed" | "leaseLost" | "groupWithoutSynchronousStandby" | "groupUnderReplicated" | "clockDifference" | "failoverNeedsDecision" | "failoverBlocked" | "failoverDataLoss" | "splitPromotion" | "oldPrimaryRunning" | "oldPrimaryNotStopped" | "oldPrimaryNotRebuilt" | "ledgerNotAnchored" | "ledgerAnchorBehind" | "ledgerAnchorFailed" | "ledgerAnchorConflict" | "ledgerChainDiverged" | "ledgerGroupUnread" | "ledgerPublicationBehind" | "ledgerSignerUnavailable" | "ledgerDigestOverdue" | "ledgerPublicationAltered" | "ledgerPublicationUnreadable" | "ledgerWitnessRefused" | "ledgerWitnessBelowThreshold" | "ledgerWitnessStale" | "ledgerNotaryStalled" | "ledgerNotaryEquivocation" | "ledgerNotaryRefused" | "ledgerEpochStartFrozen" | "certificateAuthorityUnavailable" | "partitionsAheadLow" | "partitionPolicyFailed" | "transferStagingLow" | "extensionSchemaUntrusted" | "extensionSkipped" | "extensionDiffers" | "extensionUnmanaged" | "preloadDiffers" | "databaseClosedStale" | "snapshotIncomplete" | "snapshotExpiring" | "snapshotSpaceHigh" | "snapshotKeptStateOld" | "cloneOverDeadline" | "archiveBehind" | "archiveBehindCritical" | "archiveFailing" | "archiveWalDiskLow" | "archiveStuck" | "summarizerBehind" | "summarizerBehindCritical" | "summarizerOnStandby" | "summarizerStopped" | "archiveAbandoned" | "backupRestartPending" | "restorePointFailing" | "keySheetUnchecked" | "backupOverdue" | "repositoryFull" | "restoreNeedsAttention" | "restoreRunning" | "noVerifiedBackup" | "dtxMemberBacklog" | "atomicVisibilityWaitHigh" | "inDoubtDecidedTransaction" | "atomicVisibilityErrorsHigh" | "atomicVisibilityGroupNotReady" | "dtxWindowOverrun" | "dtxIncident" | "monotonicClockAnomaly" | "packageSetDiffers" | "authMethodUnavailable" | "kerberosKeytabMissing" | "ldapBindSecretStale" | "ldapTlsUnverified" | "ldapBindPasswordChangeDue" | "ldapRoleNameUnsafe" | "secretMissing" | "secretBehind" | "secretUnreadable" | "secretBindingMismatch" | "secretReadableByDbRole" | "secretRotationDue" | "secretKeyLocationWarning" | "secretSurroundingsUnsafe" | "serverFactsUnreadable" | "upgradeAvailable" | "upgradeStopped" | "releaseKeyPending" | "upgradeHelperMissing" | "clusterMixed" | "warmTableBelowTarget" | "warmBudgetExceeded" | "warmupFailing" | "walMoveIncomplete" | "walDirectoryUnrecognised" | "liveTransferBehind" | "liveTransferSlotBehind" | "liveTransferBroken" | "liveTransferWaiting" | "liveTransferCleanupLeft" | "liveTransferExpiring" | "liveTransferUnusedLogin" | "liveTransferSecretUnsealed" | "clusterSlotMissing" | "slotHeadroomLow" | "foreignSlotRetainsWal" | "transferSlotUntracked" | "liveTransferStructureChanged" | "liveTransferConnectionHint" | "liveTransferSequencesFailed" | "trustedOwnerMissing" | "cdcBehind" | "cdcRetentionRisk" | "cdcRetentionLost" | "cdcBroken" | "cdcStructureChanged" | "cdcTableBlocked" | "cdcCutoverBlocked" | "mirrorGuardBroken" | "mirrorDiverged" | "cdcRunnerFailing" | "cdcPackageMissing" | "cdcDriverMissing" | "cdcDriverDiffers" | "cdcSlotBehind" | "cdcSourceLag" | "cdcSecretUnsealed" | "cdcConnectionHint" | "cdcReferenceWritable";
+        AlertKind: "serverDown" | "serverSuspect" | "underReplicatedBuckets" | "unavailableBuckets" | "replicationLagHigh" | "diskSpaceLow" | "memoryPressure" | "rebalanceNeeded" | "autoFailoverTriggered" | "autoFailoverLimitReached" | "mapGroupUnavailable" | "ledgerVerificationFailed" | "ledgerPendingTooOld" | "versionMismatch" | "certificateExpiring" | "certificateRenewalFailed" | "replicationPending" | "taskFailed" | "rebalanceFailed" | "leaseLost" | "groupWithoutSynchronousStandby" | "groupUnderReplicated" | "clockDifference" | "failoverNeedsDecision" | "failoverBlocked" | "failoverDataLoss" | "splitPromotion" | "oldPrimaryRunning" | "oldPrimaryNotStopped" | "oldPrimaryNotRebuilt" | "ledgerNotAnchored" | "ledgerAnchorBehind" | "ledgerAnchorFailed" | "ledgerAnchorConflict" | "ledgerChainDiverged" | "ledgerGroupUnread" | "ledgerPublicationBehind" | "ledgerSignerUnavailable" | "ledgerDigestOverdue" | "ledgerPublicationAltered" | "ledgerPublicationUnreadable" | "ledgerWitnessRefused" | "ledgerWitnessBelowThreshold" | "ledgerWitnessStale" | "ledgerNotaryStalled" | "ledgerNotaryEquivocation" | "ledgerNotaryRefused" | "ledgerEpochStartFrozen" | "certificateAuthorityUnavailable" | "partitionsAheadLow" | "partitionPolicyFailed" | "transferStagingLow" | "extensionSchemaUntrusted" | "extensionSkipped" | "extensionDiffers" | "extensionUnmanaged" | "preloadDiffers" | "databaseClosedStale" | "snapshotIncomplete" | "snapshotExpiring" | "snapshotSpaceHigh" | "snapshotKeptStateOld" | "cloneOverDeadline" | "archiveBehind" | "archiveBehindCritical" | "archiveFailing" | "archiveWalDiskLow" | "archiveStuck" | "summarizerBehind" | "summarizerBehindCritical" | "summarizerOnStandby" | "summarizerStopped" | "archiveAbandoned" | "backupRestartPending" | "restorePointFailing" | "keySheetUnchecked" | "backupOverdue" | "repositoryFull" | "restoreNeedsAttention" | "restoreRunning" | "noVerifiedBackup" | "dtxMemberBacklog" | "atomicVisibilityWaitHigh" | "inDoubtDecidedTransaction" | "atomicVisibilityErrorsHigh" | "atomicVisibilityGroupNotReady" | "dtxWindowOverrun" | "dtxIncident" | "monotonicClockAnomaly" | "packageSetDiffers" | "authMethodUnavailable" | "kerberosKeytabMissing" | "ldapBindSecretStale" | "ldapTlsUnverified" | "ldapBindPasswordChangeDue" | "ldapRoleNameUnsafe" | "secretMissing" | "secretBehind" | "secretUnreadable" | "secretBindingMismatch" | "secretReadableByDbRole" | "secretRotationDue" | "secretKeyLocationWarning" | "secretSurroundingsUnsafe" | "serverFactsUnreadable" | "upgradeAvailable" | "upgradeStopped" | "releaseKeyPending" | "upgradeHelperMissing" | "clusterMixed" | "warmTableBelowTarget" | "warmBudgetExceeded" | "warmupFailing" | "walMoveIncomplete" | "walDirectoryUnrecognised" | "liveTransferBehind" | "liveTransferSlotBehind" | "liveTransferBroken" | "liveTransferWaiting" | "liveTransferCleanupLeft" | "liveTransferExpiring" | "liveTransferUnusedLogin" | "liveTransferSecretUnsealed" | "clusterSlotMissing" | "slotHeadroomLow" | "foreignSlotRetainsWal" | "transferSlotUntracked" | "liveTransferStructureChanged" | "liveTransferConnectionHint" | "liveTransferSequencesFailed" | "trustedOwnerMissing" | "cdcBehind" | "cdcRetentionRisk" | "cdcRetentionLost" | "cdcBroken" | "cdcStructureChanged" | "cdcTableBlocked" | "cdcCutoverBlocked" | "mirrorGuardBroken" | "cdcRunnerFailing" | "cdcPackageMissing" | "cdcSlotBehind" | "cdcSecretUnsealed" | "cdcConnectionHint" | "cdcReferenceWritable";
         /** @description An alert. */
         Alert: {
             /**
@@ -19778,14 +19778,11 @@ export interface components {
             inflightBytes: number;
             /** Format: int64 */
             maxTransactionBytes: number;
-            pauseDisconnectMinutes: number;
             runnerMaxRestarts: number;
             snapshot: {
                 /** Format: int64 */
                 incrementalMinBytes: number;
                 chunkRows: number;
-                maxMBps: number;
-                workers: number;
             };
             cutoverWaitMinutes: number;
             cutover: {
@@ -19793,22 +19790,10 @@ export interface components {
                 quietSeconds: number;
                 /** Format: int64 */
                 sequenceMargin: number;
-                verifyWorkers: number;
-                maxMBps: number;
             };
-            retentionPassSeconds: number;
-            retentionMinSeconds: number;
             structurePollSeconds: number;
             guardAuditSeconds: number;
             guardRepair: boolean;
-            requireNoOtherSuperusers: boolean;
-            drift: {
-                /** @enum {string} */
-                mode: "off" | "sample";
-                intervalMinutes: number;
-                rangeRows: number;
-            };
-            positionFullEvery: number;
             /** Format: int64 */
             maxRetainedWalBytes: number;
             lagWarnSeconds: number;
@@ -19831,14 +19816,11 @@ export interface components {
             inflightBytes?: number;
             /** Format: int64 */
             maxTransactionBytes?: number;
-            pauseDisconnectMinutes?: number;
             runnerMaxRestarts?: number;
             snapshot?: {
                 /** Format: int64 */
                 incrementalMinBytes?: number;
                 chunkRows?: number;
-                maxMBps?: number;
-                workers?: number;
             };
             cutoverWaitMinutes?: number;
             cutover?: {
@@ -19846,22 +19828,10 @@ export interface components {
                 quietSeconds?: number;
                 /** Format: int64 */
                 sequenceMargin?: number;
-                verifyWorkers?: number;
-                maxMBps?: number;
             };
-            retentionPassSeconds?: number;
-            retentionMinSeconds?: number;
             structurePollSeconds?: number;
             guardAuditSeconds?: number;
             guardRepair?: boolean;
-            requireNoOtherSuperusers?: boolean;
-            drift?: {
-                /** @enum {string} */
-                mode?: "off" | "sample";
-                intervalMinutes?: number;
-                rangeRows?: number;
-            };
-            positionFullEvery?: number;
             /** Format: int64 */
             maxRetainedWalBytes?: number;
             lagWarnSeconds?: number;

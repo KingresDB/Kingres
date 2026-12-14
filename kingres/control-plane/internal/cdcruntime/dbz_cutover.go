@@ -51,11 +51,12 @@ type colMap struct {
 }
 
 type dbzCutSource struct {
-	d    *Driver
-	m    cdcstore.Mirror
-	s    cdcstore.Source
-	kind cdcmap.Kind
-	maps map[string]map[string]colMap // source table -> column -> mapping
+	d       *Driver
+	m       cdcstore.Mirror
+	s       cdcstore.Source
+	kind    cdcmap.Kind
+	maps    map[string]map[string]colMap // source table -> column -> mapping
+	srcCols map[string]map[string]string // source table -> target column name -> the column name at the source
 
 	mu     sync.Mutex
 	notOne bool // a verification read of this source was not one snapshot (review M10)
@@ -119,6 +120,10 @@ func (c *dbzCutSource) Catalog(ctx context.Context, recs []cdcstore.TableRecord)
 	}
 	colTypes := map[string]map[string]string{}
 	for _, st := range res.Structures {
+		st, ferr := cce.FoldColumnNames(cce.Kind(c.kind), c.m.NameCase, st)
+		if ferr != nil {
+			return cat, problem.New(problem.Conflict, ferr.Error())
+		}
 		sh, maps, refusals := shapeOf(c.kind, st)
 		if len(refusals) > 0 {
 			return cat, problem.New(problem.Conflict, "The table "+st.Table.String()+" has columns that cannot be carried: "+fmt.Sprint(refusals))
@@ -130,6 +135,7 @@ func (c *dbzCutSource) Catalog(ctx context.Context, recs []cdcstore.TableRecord)
 		for i, col := range st.Columns {
 			cm[col.Name] = colMap{maps[i], col.Nullable}
 			ct[col.Name] = sh.Columns[i].Type
+			c.srcName(n, col.Name, col.Source())
 		}
 		c.maps[n] = cm
 		colTypes[n] = ct
@@ -147,7 +153,8 @@ func (c *dbzCutSource) Catalog(ctx context.Context, recs []cdcstore.TableRecord)
 		if err != nil {
 			return cat, err
 		}
-		sq := SourceSeq{Table: q.Table, Column: q.Column, ColType: colTypes[q.Table][q.Column]}
+		qcol := cce.TargetColumnName(cce.Kind(c.kind), c.m.NameCase, q.Column)
+		sq := SourceSeq{Table: q.Table, Column: qcol, ColType: colTypes[q.Table][qcol]}
 		sq.Kind, sq.Name, sq.Increment, sq.Cycle, sq.UsedByMirroredColumn = c.kind, q.Name, q.Increment, q.Cycle, true
 		if next != nil {
 			sq.Value, sq.IsNext = next, true
@@ -157,7 +164,7 @@ func (c *dbzCutSource) Catalog(ctx context.Context, recs []cdcstore.TableRecord)
 		cat.Sequences = append(cat.Sequences, sq)
 	}
 	for _, f := range res.Catalog.ForeignKeys {
-		cat.FKs = append(cat.FKs, cdccutover.SourceFK{Name: f.Name, Table: f.Table, Columns: f.Columns, RefTable: f.RefTable, RefColumns: f.RefColumns, OnDelete: f.OnDelete, OnUpdate: f.OnUpdate, EnforcedBySource: f.Enforced})
+		cat.FKs = append(cat.FKs, cdccutover.SourceFK{Name: f.Name, Table: f.Table, Columns: c.targetCols(f.Columns), RefTable: f.RefTable, RefColumns: c.targetCols(f.RefColumns), OnDelete: f.OnDelete, OnUpdate: f.OnUpdate, EnforcedBySource: f.Enforced})
 	}
 	return cat, nil
 }
@@ -248,10 +255,15 @@ func (c *dbzCutSource) columnMaps(ctx context.Context, name string) (map[string]
 		return nil, err
 	}
 	for _, st := range res.Structures {
+		st, ferr := cce.FoldColumnNames(cce.Kind(c.kind), c.m.NameCase, st)
+		if ferr != nil {
+			return nil, ferr
+		}
 		_, maps, _ := shapeOf(c.kind, st)
 		cm := map[string]colMap{}
 		for i, col := range st.Columns {
 			cm[col.Name] = colMap{maps[i], col.Nullable}
+			c.srcName(st.Table.String(), col.Name, col.Source())
 		}
 		c.maps[st.Table.String()] = cm
 	}
@@ -284,7 +296,7 @@ func (c *dbzCutSource) Digest(ctx context.Context, rec cdcstore.TableRecord, sh 
 	if err != nil {
 		return cdcmap.TableDigest{}, err
 	}
-	spec := cdcframe.VerifySpec{Table: name, Columns: cols, Level: string(level)}
+	spec := cdcframe.VerifySpec{Table: name, Columns: c.sourceCols(name, cols), Level: string(level)}
 	var dg cdcmap.TableDigest
 	onRows := func(r *cdcframe.Rows) error {
 		for _, row := range r.Rows {
@@ -412,3 +424,42 @@ func (c *dbzCutSource) ReadNotOneSnapshot() bool {
 
 // QuietWindowSource is implemented by a source that cannot prove the level (decision P25-17).
 type QuietWindowSource interface{ ByQuietWindow() bool }
+
+// srcName remembers the name that a column has at the source (the verification reads the source by it) when the target name is another (Oracle and Db2 upper case names).
+func (c *dbzCutSource) srcName(table, target, source string) {
+	if target == source {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.srcCols == nil {
+		c.srcCols = map[string]map[string]string{}
+	}
+	if c.srcCols[table] == nil {
+		c.srcCols[table] = map[string]string{}
+	}
+	c.srcCols[table][target] = source
+}
+
+// sourceCols turns column names of the target into the names the source knows.
+func (c *dbzCutSource) sourceCols(table string, cols []string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]string, len(cols))
+	for i, n := range cols {
+		out[i] = n
+		if s, ok := c.srcCols[table][n]; ok {
+			out[i] = s
+		}
+	}
+	return out
+}
+
+// targetCols folds column names that the source's catalog gave (a foreign key) to the names of the target.
+func (c *dbzCutSource) targetCols(cols []string) []string {
+	out := make([]string, len(cols))
+	for i, n := range cols {
+		out[i] = cce.TargetColumnName(cce.Kind(c.kind), c.m.NameCase, n)
+	}
+	return out
+}

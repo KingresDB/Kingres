@@ -78,3 +78,17 @@ func (c Cursors) IsDone(table string) bool {
 	}
 	return false
 }
+
+// Forget drops what is recorded for the tables: they are copied again from their first row.
+func (c *Cursors) Forget(tables ...string) {
+	for _, t := range tables {
+		delete(c.Keys, t)
+		kept := c.Done[:0]
+		for _, d := range c.Done {
+			if d != t {
+				kept = append(kept, d)
+			}
+		}
+		c.Done = kept
+	}
+}

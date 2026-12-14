@@ -357,6 +357,11 @@ func TestMapAction(t *testing.T) {
 		{cdcmap.DB2, "N", ActSetNull, true},
 		{cdcmap.DB2, "R", ActRestrict, true},
 		{cdcmap.DB2, "Z", "", false},
+		// the runner's observer names the rules of Db2 in words (found by the end-to-end trial on Db2: every foreign key was fk_action_unmapped)
+		{cdcmap.DB2, "NO ACTION", ActNoAction, true},
+		{cdcmap.DB2, "CASCADE", ActCascade, true},
+		{cdcmap.DB2, "SET NULL", ActSetNull, true},
+		{cdcmap.DB2, "RESTRICT", ActRestrict, true},
 		{cdcmap.MariaDB, "restrict", ActRestrict, true},
 		{cdcmap.MySQL, "SET DEFAULT", ActSetDefault, true},
 	}
@@ -497,5 +502,23 @@ func TestQueriesAreReadOnly(t *testing.T) {
 	}
 	if !IsReadOnly("SELECT 'update' AS w, delete_rule FROM x") {
 		t.Error("a word inside a literal or an identifier is not a write")
+	}
+}
+
+// A writer whose table the stream does not name (the activity of the stream carries no table) is said without an empty "table ,".
+func TestTheWritersActiveAnswerNeverNamesAnEmptyTable(t *testing.T) {
+	at := time.Date(2026, 12, 1, 3, 4, 5, 0, time.UTC)
+	for _, c := range []struct {
+		w    *Writer
+		want string
+	}{
+		{&Writer{CommitTime: at}, "writers_active: source commit time 2026-12-01T03:04:05Z"},
+		{&Writer{Table: "orders", CommitTime: at}, "writers_active: table orders, source commit time 2026-12-01T03:04:05Z"},
+		{&Writer{Table: "orders"}, "writers_active: table orders"},
+		{nil, "writers_active"},
+	} {
+		if got := Writers.Error(c.w).Error(); !strings.Contains(got, c.want) || strings.Contains(got, "table ,") {
+			t.Fatalf("%q does not hold %q", got, c.want)
+		}
 	}
 }

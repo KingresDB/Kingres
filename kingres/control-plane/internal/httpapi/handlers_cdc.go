@@ -428,6 +428,9 @@ func tableInputs(in []api.CdcMirrorTableSpec, nameCase string) ([]cdcstore.Table
 		if tt == "" {
 			tt = fold(t.SourceTable)
 		}
+		if reservedTargetSchema(ts) {
+			errs = append(errs, problem.FieldError{Field: "/tables/" + strconv.Itoa(i) + "/targetSchema", Message: "the schema " + ts + " is one of the cluster's own (kingres, kingres_*, pg_*, information_schema): name another target schema", Code: "reserved_name"})
+		}
 		if t.OnTruncate != "" && t.OnTruncate != "inherit" && t.OnTruncate != "block" && t.OnTruncate != "apply" {
 			errs = append(errs, problem.FieldError{Field: "/tables/" + strconv.Itoa(i) + "/onTruncate", Message: "must be inherit, block or apply", Code: "unknown_value"})
 		}
@@ -1072,4 +1075,10 @@ func (s *Server) requireCdcCapability(ctx context.Context, rec cdcstore.Records,
 		return cdcsource.Problem(err)
 	}
 	return s.deps.Cdc.RequireCapability(ctx, src.Kind)
+}
+
+// reservedTargetSchema says whether a target schema is one of the control schemas of the cluster or of PostgreSQL: a mirror table must never land in them (review of phase 25 L1).
+func reservedTargetSchema(s string) bool {
+	l := strings.ToLower(s)
+	return l == "kingres" || l == "information_schema" || strings.HasPrefix(l, "kingres_") || strings.HasPrefix(l, "pg_")
 }

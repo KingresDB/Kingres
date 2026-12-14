@@ -504,3 +504,17 @@ func TestObserveOfManyTablesLosesNoFrame(t *testing.T) {
 		t.Fatalf("%v %v", r, err)
 	}
 }
+
+func TestAStructureFrameKeepsTheCatalogMark(t *testing.T) {
+	f, err := Decode([]byte(`{"t":"structure","structureId":3,"fromCatalog":true,"table":{"schema":"s","name":"t"},"columns":[{"name":"id","ordinal":1,"sourceType":"INT","keyOrdinal":1}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s, ok := f.(*cce.Structure); !ok || !s.FromCatalog {
+		t.Fatalf("%#v", f)
+	}
+	f, _ = Decode([]byte(`{"t":"structure","structureId":4,"table":{"schema":"s","name":"t"},"columns":[{"name":"id","ordinal":1,"sourceType":"INT","keyOrdinal":1}]}`))
+	if s := f.(*cce.Structure); s.FromCatalog {
+		t.Fatal("not marked")
+	}
+}

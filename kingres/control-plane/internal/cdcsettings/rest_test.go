@@ -14,11 +14,8 @@ func TestNestAndFlattenRoundTrip(t *testing.T) {
 		t.Fatalf("top level: %v", doc)
 	}
 	sn, ok := doc["snapshot"].(map[string]any)
-	if !ok || sn["chunkRows"] != int64(10000) || sn["workers"] != int64(2) {
+	if !ok || sn["chunkRows"] != int64(10000) {
 		t.Fatalf("snapshot group: %v", doc["snapshot"])
-	}
-	if d := doc["drift"].(map[string]any); d["mode"] != "off" {
-		t.Fatalf("drift: %v", d)
 	}
 	if _, ok := doc["runnerHeapMB"]; ok {
 		t.Error("a host setting is part of the cluster document")

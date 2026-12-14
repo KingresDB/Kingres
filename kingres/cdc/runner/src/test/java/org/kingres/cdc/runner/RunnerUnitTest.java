@@ -28,6 +28,17 @@ class RunnerUnitTest {
     }
 
     @Test
+    void frameBoundOfTheClusterIsInTheClosedListAndChecked() throws Exception {
+        Props.build("mysql", "m1", spec(BASE + ",\"frameMaxBytes\":2097152}"), "/s");
+        assertEquals(2097152, Props.frameMaxOf(spec(BASE + ",\"frameMaxBytes\":2097152}")));
+        assertThrows(Props.Rejected.class, () -> Props.build("mysql", "m1", spec(BASE + ",\"frameMaxBytes\":1024}"), "/s"));
+        assertThrows(Props.Rejected.class, () -> Props.build("mysql", "m1", spec(BASE + ",\"frameMaxBytes\":\"big\"}"), "/s"));
+        Frames f = new Frames(new ByteArrayInputStream(new byte[0]), new ByteArrayOutputStream(), 8 << 20);
+        f.setMax(1 << 20);
+        assertThrows(IOException.class, () -> f.write(java.util.Map.of("x", "y".repeat(2 << 20))));
+    }
+
+    @Test
     void closedListBuildsAndFixesTheDangerousOnes() throws Exception {
         Properties p = Props.build("mysql", "m1", spec(BASE + "}"), "/state");
         assertEquals("none", p.getProperty("skipped.operations"));
@@ -300,5 +311,13 @@ class RunnerUnitTest {
         assertEquals("-838:59:59", CutoverCanon.timeText("-838:59:59.000000"));
         assertEquals("00:00:00.000001", CutoverCanon.timeText("00:00:00.000001"));
         assertEquals("838:59:59.5", CutoverCanon.timeText("838:59:59.500000"));
+    }
+
+    @Test
+    void aFailureNamesWhereTheInnermostCauseCameFrom() {
+        Throwable t = new RuntimeException("outer", new java.util.NoSuchElementException("No value present"));
+        String w = Runner.where(t);
+        assertTrue(w.startsWith(" | at ") && w.contains("RunnerUnitTest.aFailureNamesWhereTheInnermostCauseCameFrom"), w);
+        assertEquals("", Runner.where(null));
     }
 }

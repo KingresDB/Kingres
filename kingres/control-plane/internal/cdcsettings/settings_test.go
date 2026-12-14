@@ -12,22 +12,19 @@ import (
 
 func TestDefaultsAreTheDesigns(t *testing.T) {
 	d := Defaults()
-	if d.Enabled() || d.Bool("paused") || d.Bool("guardRepair") || d.Bool("requireNoOtherSuperusers") {
+	if d.Enabled() || d.Bool("paused") || d.Bool("guardRepair") {
 		t.Error("the feature and its extras are off by default")
 	}
 	if !d.Bool("giveWay") {
 		t.Error("giveWay is on")
 	}
 	want := map[string]int64{"maxMirrors": 4, "applyGroupTx": 100, "applyBatchRows": 500, "heartbeatSeconds": 60, "frameMaxBytes": 8 << 20, "inflightBytes": 32 << 20,
-		"maxTransactionBytes": 8 << 30, "snapshot.workers": 2, "cutover.quietSeconds": 30, "cutover.sequenceMargin": 1000, "cutover.readyMaxMinutes": 30, "cutoverWaitMinutes": 30,
-		"retentionDays": 30, "positionFullEvery": 1000, "maxRetainedWalBytes": 20 << 30, "guardAuditSeconds": 60, "retentionMinSeconds": 86400}
+		"maxTransactionBytes": 8 << 30, "cutover.quietSeconds": 30, "cutover.sequenceMargin": 1000, "cutover.readyMaxMinutes": 30, "cutoverWaitMinutes": 30,
+		"retentionDays": 30, "maxRetainedWalBytes": 20 << 30, "guardAuditSeconds": 60}
 	for k, v := range want {
 		if d.Int(k) != v {
 			t.Errorf("%s: %d, want %d", k, d.Int(k), v)
 		}
-	}
-	if d.Text("drift.mode") != "off" {
-		t.Error("drift is off")
 	}
 }
 
@@ -53,8 +50,8 @@ func TestTableIsSane(t *testing.T) {
 			}
 		}
 	}
-	if len(Table) < 38 {
-		t.Errorf("the table has %d settings; section 15 lists 38", len(Table))
+	if len(Table) != 26 {
+		t.Errorf("the table has %d settings; section 15 lists 26 (the inert ones were removed from 0.5.0)", len(Table))
 	}
 }
 
@@ -69,8 +66,6 @@ func TestApply(t *testing.T) {
 		{"cdc.maxMirrors", "17", false},
 		{"cdc.maxMirrors", "null", false},
 		{"cdc.maxMirrors", `"8"`, false},
-		{"cdc.drift.mode", `"sample"`, true},
-		{"cdc.drift.mode", `"always"`, false},
 		{"cdc.enabled", "1", false},
 		{"cdc.nothing", "1", false},
 		{"cdc.runnerHeapMB", "512", false},
@@ -84,8 +79,8 @@ func TestApply(t *testing.T) {
 			t.Errorf("the error carries the value: %v", err)
 		}
 	}
-	if !s.Enabled() || s.Int("maxMirrors") != 8 || s.Text("drift.mode") != "sample" {
-		t.Errorf("applied values: %v %d %s", s.Enabled(), s.Int("maxMirrors"), s.Text("drift.mode"))
+	if !s.Enabled() || s.Int("maxMirrors") != 8 {
+		t.Errorf("applied values: %v %d", s.Enabled(), s.Int("maxMirrors"))
 	}
 	if err := s.Apply("cdc.zzz", []byte("1")); !errors.Is(err, ErrUnknown) {
 		t.Error("unknown")
@@ -101,8 +96,8 @@ func raw(m map[string]string) map[string]json.RawMessage {
 }
 
 func TestValidate(t *testing.T) {
-	set, errs := Validate(raw(map[string]string{"enabled": "true", "cutover.quietSeconds": "45", "drift.mode": `"sample"`}))
-	if len(errs) != 0 || set["cdc.enabled"] != true || set["cdc.cutover.quietSeconds"] != int64(45) || set["cdc.drift.mode"] != "sample" {
+	set, errs := Validate(raw(map[string]string{"enabled": "true", "cutover.quietSeconds": "45"}))
+	if len(errs) != 0 || set["cdc.enabled"] != true || set["cdc.cutover.quietSeconds"] != int64(45) {
 		t.Fatalf("%v %v", set, errs)
 	}
 	_, errs = Validate(raw(map[string]string{"cutover.quietSeconds": "4", "maxMirrors": "0", "bogus": "1", "runnerHeapMB": "256"}))

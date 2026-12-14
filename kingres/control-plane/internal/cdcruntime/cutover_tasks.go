@@ -371,7 +371,7 @@ func (d *Driver) facts(ctx context.Context, m cdcstore.Mirror, recs []cdcstore.T
 	if err := tc.QueryRow(ctx, `SELECT count(*) FROM pg_catalog.pg_roles WHERE rolname = $1`, owner).Scan(&n); err != nil {
 		return f, err
 	}
-	f.OwnerRoleExists = owner != "" && n == 1
+	f.OwnerRoleExists = owner != "" && n == 1 && !d.ownerRefused(owner)
 	return f, nil
 }
 
@@ -415,7 +415,14 @@ func (d *Driver) cutoverBegin(ctx context.Context, in TaskInput) error {
 			return fmt.Errorf("the target: %w", err)
 		}
 		defer func() { _ = tc.Close(context.WithoutCancel(ctx)) }()
-		return d.dropForeignKeys(ctx, m, tc) // asked again: the stored request is kept, the steps are idempotent
+		// asked again: the stored request is kept and the steps are idempotent; a request that differs from the stored one (a stronger level after a failed comparison)
+		// is refused instead of being dropped without a word (review of phase 25 M6)
+		if cut, cerr := d.Cut.OpenCutover(ctx, m.ID); cerr == nil {
+			if stored, lerr := loadOptions(cut); lerr == nil && !sameOptions(stored, opts) {
+				return cutProblem(&cdccutover.Error{Code: cdccutover.CodeCutoverOpen, Detail: "a cutover is open with other options: cancel it, then ask again with the new ones"})
+			}
+		}
+		return d.dropForeignKeys(ctx, m, tc)
 	}
 	recs, err := d.Run.ListTables(ctx, m.ID)
 	if err != nil {
@@ -996,8 +1003,8 @@ func (d *Driver) finishProve(ctx context.Context, in TaskInput) error {
 	if err != nil {
 		return err
 	}
-	if n != 1 {
-		return problem.New(problem.OwnerRoleInvalid, "The role "+in.Owner+" does not exist.")
+	if n != 1 || d.ownerRefused(in.Owner) {
+		return problem.New(problem.OwnerRoleInvalid, "The role "+in.Owner+" cannot own the tables: it does not exist, or it is a role of the cluster.")
 	}
 	var p cce.Position
 	if len(cut.LevelTarget) > 0 {
@@ -1177,4 +1184,39 @@ func (d *Driver) RecordProgress(ctx context.Context, m cdcstore.Mirror) error {
 		return fmt.Errorf("the progress row: %w", err)
 	}
 	return d.Cut.RecordProgress(ctx, m.ID, seq, json.RawMessage(pos))
+}
+
+// sameOptions says whether two requests chose the same things.
+func sameOptions(a, b cutOptions) bool {
+	x, _ := json.Marshal(a)
+	y, _ := json.Marshal(b)
+	return string(x) == string(y)
+}
+
+// CutoverWritersActive is the answer to a foreign key violation of the applier while a cutover is open (review of phase 25 M7): a writer that was not stopped yet committed above the
+// level, so the stream delivers rows in an order the source never had. The foreign keys that the cutover made are dropped, the cutover record says writers_active, and the
+// applier goes on; the finish then finds the transaction above the level and refuses, and the administrator cancels the cutover and begins again once the writers are stopped.
+func (d *Driver) CutoverWritersActive(ctx context.Context, mirrorID int64) error {
+	if d.Cut == nil || d.Target == nil || d.Run == nil {
+		return errors.New("cdcruntime: the cutover is not wired")
+	}
+	m, err := d.Run.GetMirror(ctx, mirrorID)
+	if err != nil {
+		return err
+	}
+	tc, err := d.Target(ctx, m.Database)
+	if err != nil {
+		return fmt.Errorf("the target: %w", err)
+	}
+	defer func() { _ = tc.Close(context.WithoutCancel(ctx)) }()
+	if err := d.dropForeignKeys(ctx, m, tc); err != nil {
+		return err
+	}
+	return d.Cut.UpdateCutover(ctx, mirrorID, cdcstore.CutoverUpdate{LastCode: "writers_active"})
+}
+
+// ownerRefused says whether a role may not become the owner of the mirrored tables: the roles of the cluster itself (kingres_*, among them the owner role of the mirror, which
+// the finish drops) and the service role (review of phase 25 L7).
+func (d *Driver) ownerRefused(owner string) bool {
+	return strings.HasPrefix(strings.ToLower(owner), "kingres_") || (d.ServiceRole != "" && owner == d.ServiceRole)
 }

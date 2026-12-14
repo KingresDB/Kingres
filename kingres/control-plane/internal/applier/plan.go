@@ -118,6 +118,9 @@ var (
 	ErrPlan = errors.New("applier: the plan cannot be made")
 	// ErrNoKey: the table has no key, so a change cannot be matched (rule T-key).
 	ErrNoKey = fmt.Errorf("%w: the table has no key", ErrPlan)
+	// ErrNotAnnounced: an event of a structure the plan does not know. It is not a deterministic error: a table that was blocked when its structure came (and is
+	// released by the truncate of the same stream) is planned on the next start, so the run is started again.
+	ErrNotAnnounced = errors.New("applier: an event for a structure that was not announced")
 )
 
 var typeRe = regexp.MustCompile(`^[A-Za-z_"][A-Za-z0-9_ .,()\[\]"]{0,127}$`)
@@ -189,7 +192,7 @@ func (p *Planner) Plan(txns []*cce.Txn) ([]Stmt, error) {
 			ev := *evp // a spooled event is valid during the call only; the plan keeps what it needs
 			t := p.Tables[ev.StructureID]
 			if t == nil {
-				return fmt.Errorf("%w: an event for structure %d that was not announced", ErrPlan, ev.StructureID)
+				return fmt.Errorf("%w: structure %d", ErrNotAnnounced, ev.StructureID)
 			}
 			if len(t.SkipThrough) > 0 && bytes.Compare(tx.Position.Order, t.SkipThrough) <= 0 {
 				return nil

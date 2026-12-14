@@ -5,6 +5,7 @@ package cdcstore_test
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcmirror"
@@ -74,5 +75,30 @@ func TestSystemEdgesAndTableRuntimeRecords(t *testing.T) {
 	}
 	if ap, _ = r.TableApprovals(ctx, m.ID); len(ap) != 0 {
 		t.Fatalf("%v", ap)
+	}
+}
+
+// Review rev25mir H4 (rule C8): the first structure of a table is recorded, a different one is a change, and a re-snapshot adopts the new one.
+func TestRecordStructureDetectsAChangeAndAReSnapshotAdoptsIt(t *testing.T) {
+	r, _ := newRecords(t)
+	ctx := context.Background()
+	s, _ := r.CreateSource(ctx, src(), who)
+	m, _ := r.CreateMirror(ctx, cdcstore.MirrorInput{Name: "m1", SourceID: s.ID, Database: "target"}, who)
+	_ = r.AddTables(ctx, m.ID, []cdcstore.TableInput{{SourceSchema: "app", SourceTable: "a", TargetSchema: "app", TargetTable: "a", Kind: "local"}})
+	cols := json.RawMessage(`[{"name":"id","sourceType":"int"}]`)
+	if ch, _, err := r.RecordStructure(ctx, m.ID, "app", "a", "d1", cols); err != nil || ch {
+		t.Fatalf("the first structure is recorded: %v %v", ch, err)
+	}
+	if ch, _, err := r.RecordStructure(ctx, m.ID, "app", "a", "d1", cols); err != nil || ch {
+		t.Fatalf("the same structure is no change: %v %v", ch, err)
+	}
+	if ch, old, err := r.RecordStructure(ctx, m.ID, "app", "a", "d2", cols); err != nil || !ch || old != "d1" {
+		t.Fatalf("a different structure is a change: %v %q %v", ch, old, err)
+	}
+	if err := r.BeginTableSnapshot(ctx, m.ID, "app", "a", "incremental"); err != nil {
+		t.Fatal(err)
+	}
+	if ch, _, err := r.RecordStructure(ctx, m.ID, "app", "a", "d2", cols); err != nil || ch {
+		t.Fatalf("a re-snapshot adopts the new structure: %v %v", ch, err)
 	}
 }

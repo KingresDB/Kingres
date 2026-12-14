@@ -42,7 +42,7 @@ func TestCdcMirrorSQLServerEndToEnd(t *testing.T) {
 		return "EXEC sys.sp_cdc_enable_table @source_schema = N'src', @source_name = N'" + tb + "', @role_name = N'cdc_reader', @supports_net_changes = 0;"
 	}
 	e := &dbzEngine{
-		name: "sqlserver", kind: "sqlserver", host: "localhost" /* the SQL Server driver checks the names of the certificate, not its IP entries */, port: port, database: "src", user: "dbz", pass: "Dbz-Test-1!", ca: ca, schema: "src",
+		name: "sqlserver", kind: "sqlserver", afterStream: true, host: "localhost" /* the SQL Server driver checks the names of the certificate, not its IP entries */, port: port, database: "src", user: "dbz", pass: "Dbz-Test-1!", ca: ca, schema: "src",
 		tn:  func(s string) string { return s },
 		run: dockerSQL(ctr, "SET NOCOUNT ON;\n", "\nGO\n", "/opt/mssql-tools18/bin/sqlcmd", "-C", "-S", "localhost", "-U", "sa", "-P", "Kingres-Test-1!", "-d", "src", "-h", "-1", "-W", "-b"),
 		ddl: []string{
@@ -86,7 +86,7 @@ func TestCdcMirrorOracleEndToEnd(t *testing.T) {
 	e := &dbzEngine{
 		name: "oracle", kind: "oracle", host: "127.0.0.1", port: port, database: "FREE", container: "FREEPDB1", user: "c##dbzuser", pass: "dbzpw", ca: ca,
 		ackIDs: []string{"connector_writes:oracle"}, schema: "SRC",
-		tn: strings.ToUpper, upperColumns: true,
+		tn: strings.ToUpper,
 		run: func(sql string) (string, error) { // one statement to a line: sqlplus runs the first statement of a line only
 			return dockerSQL(ctr, pre, "\nCOMMIT;\nEXIT\n", "sqlplus", "-S", "src/srcpw@//localhost:1521/FREEPDB1")(strings.ReplaceAll(sql, ";", ";\n"))
 		},
@@ -131,11 +131,14 @@ func TestCdcMirrorDb2EndToEnd(t *testing.T) {
 		return fmt.Sprintf("(SELECT ROW_NUMBER() OVER () AS N FROM SYSCAT.COLUMNS A, SYSCAT.COLUMNS B FETCH FIRST %d ROWS ONLY) T", n)
 	}
 	register := func(tb string) string { return "CALL ASNCDC.ADDTABLE('SRC', '" + tb + "');" }
+	db2run := dockerSQLAs("db2inst1", ctr, "", "\n", "bash", "-c", `. ~/sqllib/db2profile; export DB2CODEPAGE=1208; db2 connect to SRC >/dev/null || exit 9; db2 -x -t -f /dev/stdin; rc=$?; [ $rc -ge 4 ] && exit $rc; exit 0`)
 	e := &dbzEngine{
 		name: "db2", kind: "db2", host: "127.0.0.1", port: port, database: "SRC", user: "db2inst1", pass: "Kingres-Test-1", ca: ca,
-		ackIDs: []string{"truncate_not_visible:db2"}, schema: "SRC", quiet: true,
-		tn: strings.ToUpper, upperColumns: true,
-		run: dockerSQLAs("db2inst1", ctr, "", "\n", "bash", "-c", `. ~/sqllib/db2profile; export DB2CODEPAGE=1208; db2 connect to SRC >/dev/null || exit 9; db2 -x -t; rc=$?; [ $rc -ge 4 ] && exit $rc; exit 0`),
+		ackIDs: []string{"truncate_not_visible:db2", ":codepage" /* the trial database is not Unicode and its data is ASCII */}, schema: "SRC", quiet: true,
+		tn: strings.ToUpper,
+		run: func(sql string) (string, error) { // one statement per line for the CLP
+			return db2run(strings.ReplaceAll(sql, ";", ";\n"))
+		},
 		ddl: []string{
 			"CREATE TABLE SRC.ORDERS (ID BIGINT NOT NULL PRIMARY KEY, TENANT INTEGER NOT NULL, V VARCHAR(100), AMOUNT DECIMAL(12,2), BORN TIMESTAMP(6));" +
 				"CREATE TABLE SRC.REFS (ID INTEGER NOT NULL PRIMARY KEY, V VARCHAR(50));" +

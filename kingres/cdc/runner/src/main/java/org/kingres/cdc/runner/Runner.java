@@ -39,7 +39,7 @@ public class Runner {
 
     private final Frames fr;
     private final long inflightCap;
-    private final int frameMax;
+    private volatile int frameMax;
     private final Object winLock = new Object();
     private long inflight;
     private final ArrayDeque<long[]> windowQ = new ArrayDeque<>(); // {seq, bytes}
@@ -213,9 +213,46 @@ public class Runner {
             fr.write(u);
             return;
         }
+        if ("sqlserver".equals(kind) && streamSpec != null) { // the head is the end of the log: two stages (SqlServerLevel)
+            levelSqlServer(f.path("target").asText(), f.path("nonce").asText());
+            return;
+        }
         levelTarget = f.path("target").asText();
         levelNonce = f.path("nonce").asText();
         checkLevel();
+    }
+
+    private volatile String sqlLevelNonce;
+
+    /** SQL Server: a thread waits for the capture to pass the head and turns it into the newest change of the selected tables, then the usual check runs. */
+    private void levelSqlServer(String head, String nonce) {
+        sqlLevelNonce = nonce;
+        JsonNode spec = streamSpec;
+        List<String> tables = new ArrayList<>();
+        for (JsonNode t : spec.path("tables")) {
+            tables.add(t.asText());
+        }
+        Thread th = new Thread(() -> {
+            try (java.sql.Connection c = new Observer(fr, kind, spec).connect()) {
+                while (!done.get() && nonce.equals(sqlLevelNonce)) {
+                    String eff = SqlServerLevel.read(c, head, tables);
+                    if (eff != null) {
+                        levelTarget = eff;
+                        levelNonce = nonce;
+                        checkLevel();
+                        return;
+                    }
+                    Thread.sleep(500);
+                }
+            } catch (Exception e) { // the head itself is then the target (the connector may reach it when the log has just moved)
+                System.err.println("sqlserver level probe: " + e.getMessage());
+                levelTarget = head;
+                levelNonce = nonce;
+                checkLevel();
+            }
+        }, "level-sqlserver");
+        th.setDaemon(true);
+        th.start();
     }
 
     /** Test seam: the state a runner has after startEngine, for a runner that was not started through run(). */
@@ -352,6 +389,10 @@ public class Runner {
         JsonNode token = start.get("token");
         MemoryOffsetStore.seed = token == null || token.isNull() ? null : Frames.JSON.writeValueAsString(token);
         JsonNode spec = start.get("properties");
+        if (spec.has("frameMaxBytes")) { // cdc.frameMaxBytes of the cluster (the receiver and the runner use one bound)
+            frameMax = Props.frameMaxOf(spec);
+            fr.setMax(frameMax);
+        }
         streamSpec = spec;
         password = spec.path("password").asText("");
         if (spec.has("signalTable")) {
@@ -360,6 +401,15 @@ public class Runner {
         }
         String stateDir = System.getProperty("kingres.cdc.state", System.getenv().getOrDefault("STATE_DIRECTORY", "."));
         Properties p = Props.build(kind, mirror, spec, stateDir);
+        if ("sqlserver".equals(kind)) { // one point in time for the snapshot when the database allows it (found by the end-to-end trial: a delete during the read left an update to replay on a row that was not there)
+            try (java.sql.Connection c = new Observer(fr, kind, spec).connect()) {
+                if (SqlServerLevel.snapshotIsolation(c)) {
+                    p.put("snapshot.isolation.mode", "snapshot");
+                }
+            } catch (Exception e) {
+                System.err.println("sqlserver snapshot isolation not read: " + e.getMessage());
+            }
+        }
         prefix = p.getProperty("topic.prefix");
         sendReady();
         KingresNotificationChannel.handler = n -> {
@@ -387,7 +437,7 @@ public class Runner {
                     }
                     String code = success ? "engine_ended" : mapFailure(message, error);
                     try {
-                        error(code, redact(withCauses(message, error) + probe(message)));
+                        error(code, redact(withCauses(message, error) + probe(message) + where(error)));
                     } catch (IOException ignored) {
                         // the connection is gone
                     }
@@ -411,6 +461,23 @@ public class Runner {
         } catch (Exception e) {
             return " | probe: " + withCauses(e.getClass().getSimpleName() + ": " + e.getMessage(), e.getCause());
         }
+    }
+
+    /** The first frames of the innermost cause (a failure like "NoSuchElementException: No value present" says nothing of where it came from). */
+    static String where(Throwable t) {
+        if (t == null) {
+            return "";
+        }
+        Throwable r = t;
+        for (int i = 0; i < 20 && r.getCause() != null && r.getCause() != r; i++) {
+            r = r.getCause();
+        }
+        StackTraceElement[] st = r.getStackTrace();
+        StringBuilder b = new StringBuilder(" | at");
+        for (int i = 0; i < Math.min(14, st.length); i++) {
+            b.append(' ').append(st[i].getClassName().replaceAll("^.*\\.", "")).append('.').append(st[i].getMethodName()).append(':').append(st[i].getLineNumber());
+        }
+        return st.length == 0 ? "" : b.toString();
     }
 
     private String mapFailure(String message, Throwable t) {
@@ -680,6 +747,7 @@ public class Runner {
         try (java.sql.Connection c = o.connect()) {
             ObjectNode d = o.structure(c, 0, schema + "." + table);
             d.remove("observeId");
+            d.put("fromCatalog", true); // not the connector's own descriptor: the control plane plans with it but does not record or compare it (C8)
             int sid = nextStructId++;
             d.put("structureId", sid);
             structIds.put(key, new int[] {sid});

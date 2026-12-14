@@ -53,16 +53,12 @@ type dbzEngine struct {
 	concat func(parts []string) string
 	// quiet: the kind cannot prove the level, the cutover uses the quiet window (and says so in its plan)
 	quiet bool
-	// upperColumns: the target columns keep the source's upper case (Oracle, Db2)
-	upperColumns bool
+	// afterStream: the live changes wait until the mirror streams (SQL Server: a change committed but not yet captured when the snapshot starts shows in the snapshot and again in the stream, which the connector leaves to the consumer)
+	afterStream bool
 }
 
-func (e *dbzEngine) tcol(c string) string {
-	if e.upperColumns {
-		return `"` + strings.ToUpper(c) + `"`
-	}
-	return c
-}
+// tcol is a target column in a statement: every engine's columns are lower case on the target (Oracle and Db2 upper case names are folded, owner decision of 2026-12-14).
+func (e *dbzEngine) tcol(c string) string { return c }
 
 var dbzColumns = map[string][][2]string{
 	"orders": {{"i", "id"}, {"i", "tenant"}, {"s", "v"}, {"d", "amount"}, {"t", "born"}},
@@ -95,15 +91,10 @@ func splitLines(s string) []string {
 }
 
 // targetLines are the same lines read from the target.
-// targetSQL is the statement that gives the same lines from the target. The table names are folded to lower case by the mirror (nameCase), the column names are kept as the source
-// has them: an Oracle or Db2 column is upper case there and needs quotes.
+// targetSQL is the statement that gives the same lines from the target. The table names are folded to lower case by the mirror (nameCase), the column names of an Oracle or Db2 source are folded the same way
+// (an all upper case name becomes lower case).
 func (e *dbzEngine) targetSQL(table string) string {
-	q := func(c string) string {
-		if e.upperColumns {
-			return `"` + strings.ToUpper(c) + `"`
-		}
-		return c
-	}
+	q := func(c string) string { return c }
 	var parts []string
 	for _, c := range dbzColumns[table] {
 		x := q(c[1])
@@ -203,7 +194,8 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 		}
 		known := false
 		for _, k := range e.ackIDs {
-			known = known || k == id
+			// an entry that starts with a colon names the end of an id
+			known = known || k == id || (strings.HasPrefix(k, ":") && strings.HasSuffix(id, k))
 		}
 		if !known {
 			t.Fatalf("the preflight asks for an acknowledgement that the trial does not give: %v", m)
@@ -213,6 +205,13 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 	digest, _ := pf["digest"].(string)
 	failTask("start", leader.WaitTaskDone(clustertest.TaskID(leader.Expect(202, "POST", mpath+"/start", map[string]any{"preflightDigest": digest, "acknowledge": acks})), 8*time.Minute))
 
+	if e.afterStream {
+		for end := time.Now().Add(6 * time.Minute); time.Now().Before(end); time.Sleep(time.Second) {
+			if m := leader.Expect(200, "GET", mpath, nil); m["state"] == "streaming" {
+				break
+			}
+		}
+	}
 	// changes while the snapshot and the stream run
 	for _, s := range e.live1 {
 		my(s)
@@ -309,7 +308,7 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 		}
 	}
 	if m["state"] != "streaming" {
-		t.Fatalf("the mirror is %v (%v), not streaming", m["state"], m["stateDetail"])
+		t.Fatalf("the mirror is %v (%v), not streaming\ntables %v\nevents %v\n%s", m["state"], m["stateDetail"], leader.Expect(200, "GET", mpath+"/tables", nil)["items"], leader.Expect(200, "GET", mpath+"/events", nil)["items"], leader.LogTail(60))
 	}
 	for i, n := range c.Nodes {
 		conn := n.ServicePG("mdb")
@@ -319,6 +318,19 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 			t.Errorf("server %d: a write by the service role to a mirrored table was accepted", i)
 		}
 	}
+
+	// a transaction above the spool bound (8 MiB) of the runner's receiver goes through the gate and the applier from the spool file (review of phase 25, H1)
+	large := func(from int) {
+		if os.Getenv("KINGRES_TEST_CDC_LARGE") != "1" || e.kind != "mysql" {
+			return
+		}
+		sql := fmt.Sprintf("SET SESSION cte_max_recursion_depth = 20000; START TRANSACTION; INSERT INTO %s.%s (id, body) WITH RECURSIVE s (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM s WHERE n < 12000) SELECT %d + n, REPEAT('x', 1000) FROM s; COMMIT;", e.schema, e.tn("notes"), from)
+		if out, err := e.run(sql); err != nil {
+			t.Fatalf("the large transaction: %v %s", err, out)
+		}
+		waitEqual("after a large transaction", 6*time.Minute)
+	}
+	large(100000)
 
 	// a truncate on the source blocks the table and pauses the mirror (P25-6, P25-11); the target keeps its rows
 	// the first heartbeat of the stream (cdc.heartbeatSeconds, set to 10 s above; 60 s by default) gives the progress row the connector's token; a restart before it reads the snapshot again
@@ -355,6 +367,7 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 	default:
 		t.Logf("%s: the source's truncate is not visible to the capture; not tried", e.name)
 	}
+	large(200000)
 	my(e.insertNote(2000, "after"))
 	waitEqual("after the truncate step", 4*time.Minute)
 
@@ -380,14 +393,16 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 			req["acknowledge"] = planAcks
 		}
 		if e.quiet {
-			found := false
-			for _, a := range planAcks {
-				found = found || a == "level_by_quiet_window"
+			if by, _ := plan["byQuietWindow"].(bool); !by {
+				t.Fatalf("%s cannot prove the level, so the plan must say byQuietWindow: %v", e.name, plan)
 			}
-			if !found {
-				t.Fatalf("%s cannot prove the level, so the plan must ask for level_by_quiet_window: %v", e.name, plan)
-			}
+			planAcks = append(planAcks, "level_by_quiet_window") // the acknowledgement the plan implies
+			req["acknowledge"] = planAcks
 		}
+		// The source is idle for longer than the heartbeat (cdc.heartbeatSeconds, 10 s above) before the writer starts: the connector fires a heartbeat at the first event after an
+		// idle time, which is the first event of the writer's first transaction. The first row of the writer must still arrive (the position of that heartbeat and of that
+		// transaction can be the same, see cce.Covered).
+		time.Sleep(12 * time.Second)
 		// a writer that was not stopped: the level refuses it
 		stop := make(chan struct{})
 		wdone := make(chan struct{})
@@ -411,7 +426,14 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 			t.Fatalf("a writer that was not stopped must be found by the level: %v", res)
 		}
 		cres := leader.WaitTask(clustertest.TaskID(leader.Expect(202, "POST", mpath+"/cutover", req)), 15*time.Minute)
+		// a kind that proves the level by a quiet window refuses (retryable) while the last commit is younger than the window: the administrator waits and asks again
+		for try := 0; e.quiet && try < 3 && cres["state"] != "done" && strings.Contains(fmt.Sprint(cres["error"]), "writers_active"); try++ {
+			t.Logf("the quiet window is not over yet: %v", cres["error"])
+			time.Sleep(40 * time.Second)
+			cres = leader.WaitTask(clustertest.TaskID(leader.Expect(202, "POST", mpath+"/cutover", req)), 15*time.Minute)
+		}
 		if cres["state"] != "done" {
+			t.Logf("the first difference after the failure:\n%s", firstDiff())
 			t.Logf("the cutover record after the failure: %v", leader.Expect(200, "GET", mpath+"/cutover", nil))
 			t.Logf("the events after the failure: %v", leader.Expect(200, "GET", mpath+"/events", nil)["items"])
 		}
@@ -479,9 +501,4 @@ func dockerSQLAs(user, ctr string, prefix, suffix string, args ...string) func(s
 }
 
 // rawCol is the name of a target column as the REST operations take it (unquoted).
-func (e *dbzEngine) rawCol(c string) string {
-	if e.upperColumns {
-		return strings.ToUpper(c)
-	}
-	return c
-}
+func (e *dbzEngine) rawCol(c string) string { return c }

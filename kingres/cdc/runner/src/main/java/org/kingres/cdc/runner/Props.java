@@ -23,7 +23,7 @@ final class Props {
 
     /** The names kingresd may send (all kinds); kind-specific ones are checked below. */
     private static final Set<String> COMMON = Set.of("host", "port", "user", "password", "database", "tables", "columnsExcluded",
-        "readOnly", "snapshotMode", "snapshotLocking", "snapshotThreads", "chunkSize", "heartbeatSeconds", "ssl", "sslRootCert", "signalTable",
+        "readOnly", "snapshotMode", "snapshotLocking", "snapshotThreads", "chunkSize", "heartbeatSeconds", "frameMaxBytes", "ssl", "sslRootCert", "signalTable",
         "acknowledge");
     private static final Map<String, Set<String>> SPECIFIC = Map.of(
         "mysql", Set.of("serverId"), "mariadb", Set.of("serverId"),
@@ -220,6 +220,9 @@ final class Props {
         if (spec.has("signalTable")) {
             p.put("signal.data.collection", str(spec, "signalTable", true, "[A-Za-z0-9_$.#-]{1,200}"));
         }
+        if (spec.has("frameMaxBytes")) {
+            frameMaxOf(spec); // the shape is checked here; the runner applies the value
+        }
         if (spec.has("heartbeatSeconds")) {
             p.put("heartbeat.interval.ms", Integer.toString(num(spec, "heartbeatSeconds", 1, 3600) * 1000));
         }
@@ -272,6 +275,11 @@ final class Props {
             throw new Rejected("value shape of " + n);
         }
         return v.asText();
+    }
+
+    /** cdc.frameMaxBytes as the start frame carries it: 1 MiB to 64 MiB. */
+    static int frameMaxOf(JsonNode spec) {
+        return num(spec, "frameMaxBytes", 1 << 20, 64 << 20);
     }
 
     private static int num(JsonNode s, String n, int lo, int hi) {
