@@ -142,7 +142,7 @@ func (d *Debezium) Open(ctx context.Context, a OpenArgs) (*Opened, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the runner of the change data capture package cannot be reached: %w", err)
 	}
-	s := &DbzSession{mirror: a.Mirror.ID, kind: sf.Kind, levels: map[string]chan levelAnswer{}, copying: map[string]bool{}}
+	s := &DbzSession{mirror: a.Mirror.ID, nameCase: a.Mirror.NameCase, kind: sf.Kind, levels: map[string]chan levelAnswer{}, copying: map[string]bool{}}
 	for _, t := range a.Copy {
 		s.copying[t] = true
 	}
@@ -216,10 +216,11 @@ type levelAnswer struct {
 // DbzSession is one open session with a runner. It is the cce.Source of the run loop: it passes the items of the client and corrects what the connector leaves out of the
 // position of a snapshot.
 type DbzSession struct {
-	cli    *cdcframe.Client
-	mirror int64
-	kind   cce.Kind
-	start  cce.Position
+	cli      *cdcframe.Client
+	mirror   int64
+	kind     cce.Kind
+	start    cce.Position
+	nameCase string // the mirror's nameCase: the target names of the columns of the kinds that fold
 
 	mu         sync.Mutex
 	levels     map[string]chan levelAnswer
@@ -314,6 +315,11 @@ func (s *DbzSession) Next(ctx context.Context) (cce.Item, error) {
 		}
 		switch v := it.(type) {
 		case *cce.Structure:
+			folded, ferr := cce.FoldColumnNames(s.kind, s.nameCase, v)
+			if ferr != nil { // a DDL made two columns one name on the target: the table cannot go on (rule C8)
+				return nil, &PauseError{Table: v.Table.String(), Code: "structure_changed"}
+			}
+			v = folded
 			s.mu.Lock()
 			if s.conv == nil {
 				s.conv = map[int]*tableConv{}

@@ -86,7 +86,7 @@ func TestCdcMirrorOracleEndToEnd(t *testing.T) {
 	e := &dbzEngine{
 		name: "oracle", kind: "oracle", host: "127.0.0.1", port: port, database: "FREE", container: "FREEPDB1", user: "c##dbzuser", pass: "dbzpw", ca: ca,
 		ackIDs: []string{"connector_writes:oracle"}, schema: "SRC",
-		tn: strings.ToUpper, upperColumns: true,
+		tn: strings.ToUpper,
 		run: func(sql string) (string, error) { // one statement to a line: sqlplus runs the first statement of a line only
 			return dockerSQL(ctr, pre, "\nCOMMIT;\nEXIT\n", "sqlplus", "-S", "src/srcpw@//localhost:1521/FREEPDB1")(strings.ReplaceAll(sql, ";", ";\n"))
 		},
@@ -135,7 +135,7 @@ func TestCdcMirrorDb2EndToEnd(t *testing.T) {
 	e := &dbzEngine{
 		name: "db2", kind: "db2", host: "127.0.0.1", port: port, database: "SRC", user: "db2inst1", pass: "Kingres-Test-1", ca: ca,
 		ackIDs: []string{"truncate_not_visible:db2", ":codepage" /* the trial database is not Unicode and its data is ASCII */}, schema: "SRC", quiet: true,
-		tn: strings.ToUpper, upperColumns: true,
+		tn: strings.ToUpper,
 		run: func(sql string) (string, error) { // one statement per line for the CLP
 			return db2run(strings.ReplaceAll(sql, ";", ";\n"))
 		},

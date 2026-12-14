@@ -55,16 +55,10 @@ type dbzEngine struct {
 	quiet bool
 	// afterStream: the live changes wait until the mirror streams (SQL Server: a change committed but not yet captured when the snapshot starts shows in the snapshot and again in the stream, which the connector leaves to the consumer)
 	afterStream bool
-	// upperColumns: the target columns keep the source's upper case (Oracle, Db2)
-	upperColumns bool
 }
 
-func (e *dbzEngine) tcol(c string) string {
-	if e.upperColumns {
-		return `"` + strings.ToUpper(c) + `"`
-	}
-	return c
-}
+// tcol is a target column in a statement: every engine's columns are lower case on the target (Oracle and Db2 upper case names are folded, owner decision of 2026-12-14).
+func (e *dbzEngine) tcol(c string) string { return c }
 
 var dbzColumns = map[string][][2]string{
 	"orders": {{"i", "id"}, {"i", "tenant"}, {"s", "v"}, {"d", "amount"}, {"t", "born"}},
@@ -97,15 +91,10 @@ func splitLines(s string) []string {
 }
 
 // targetLines are the same lines read from the target.
-// targetSQL is the statement that gives the same lines from the target. The table names are folded to lower case by the mirror (nameCase), the column names are kept as the source
-// has them: an Oracle or Db2 column is upper case there and needs quotes.
+// targetSQL is the statement that gives the same lines from the target. The table names are folded to lower case by the mirror (nameCase), the column names of an Oracle or Db2 source are folded the same way
+// (an all upper case name becomes lower case).
 func (e *dbzEngine) targetSQL(table string) string {
-	q := func(c string) string {
-		if e.upperColumns {
-			return `"` + strings.ToUpper(c) + `"`
-		}
-		return c
-	}
+	q := func(c string) string { return c }
 	var parts []string
 	for _, c := range dbzColumns[table] {
 		x := q(c[1])
@@ -512,9 +501,4 @@ func dockerSQLAs(user, ctr string, prefix, suffix string, args ...string) func(s
 }
 
 // rawCol is the name of a target column as the REST operations take it (unquoted).
-func (e *dbzEngine) rawCol(c string) string {
-	if e.upperColumns {
-		return strings.ToUpper(c)
-	}
-	return c
-}
+func (e *dbzEngine) rawCol(c string) string { return c }

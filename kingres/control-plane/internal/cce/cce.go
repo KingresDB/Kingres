@@ -92,6 +92,8 @@ type Column struct {
 	IdentityAlways bool
 	Unsigned       bool
 	Charset        string
+	// SourceName is the name of the column at the source when Name is the folded target name (Oracle and Db2 upper-case names, see FoldColumnNames); empty when the two are the same.
+	SourceName string
 }
 
 // TableName is a table as the source spells it.
@@ -132,7 +134,7 @@ func (s *Structure) Key() []int {
 func (s *Structure) Digest() [32]byte {
 	var b bytes.Buffer
 	for _, c := range s.Columns {
-		fmt.Fprintf(&b, "%d\x00%s\x00%s\x00%d\x00%d\x00%d\x00%t\x00%d\x00%t\x00%t\x00%s\x1e", c.Ordinal, c.Name, c.SourceType, c.Length, c.Precision, c.Scale, c.Nullable, c.KeyOrdinal, c.Generated, c.Unsigned, c.Charset)
+		fmt.Fprintf(&b, "%d\x00%s\x00%s\x00%d\x00%d\x00%d\x00%t\x00%d\x00%t\x00%t\x00%s\x1e", c.Ordinal, c.Source(), c.SourceType, c.Length, c.Precision, c.Scale, c.Nullable, c.KeyOrdinal, c.Generated, c.Unsigned, c.Charset)
 	}
 	return sha256.Sum256(b.Bytes())
 }

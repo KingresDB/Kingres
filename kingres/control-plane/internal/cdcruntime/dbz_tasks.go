@@ -33,9 +33,11 @@ type Observer interface {
 // Item codes of the report of a Debezium kind.
 const (
 	itemTableMissing = "source_not_ready:table_missing"
-	itemNoGTID       = "no_gtid"
-	itemTypeRefused  = "type_refused"
-	itemObserver     = "source_not_ready:observer"
+	// itemColumnCollision refuses a table of an Oracle or Db2 source whose column names would be one name after the folding (owner decision of 2026-12-14).
+	itemColumnCollision = "source_not_ready:column_name_collision"
+	itemNoGTID          = "no_gtid"
+	itemTypeRefused     = "type_refused"
+	itemObserver        = "source_not_ready:observer"
 )
 
 func debeziumKind(k string) bool {
@@ -121,18 +123,26 @@ func (d *Driver) dbzReport(ctx context.Context, m cdcstore.Mirror, s cdcstore.So
 			add(itemTableMissing, cdcnative.SevBlocker, name, "The table "+name+" is not found at the source (or the user cannot see it).")
 			continue
 		}
+		st, ferr := cce.FoldColumnNames(cce.Kind(s.Kind), m.NameCase, st)
+		if ferr != nil {
+			add(itemColumnCollision, cdcnative.SevBlocker, name, ferr.Error())
+			continue
+		}
 		r.Methods[name] = "initial"
 		sh, maps, refusals := shapeOf(mapKind(s.Kind), st)
+		if note := columnNames(st); note != "" {
+			add("column_names:"+name, cdcnative.SevNote, name, note)
+		}
 		for _, f := range refusals {
 			add(itemTypeRefused, cdcnative.SevBlocker, name+"."+f, "The column "+f+" cannot be carried to the target.")
 		}
 		for i, mp := range maps {
 			if len(mp.Conditional) > 0 {
 				// the forward function is applied between the runner and the applier (cdcrun); the scan of the data for the value it concerns is not built
-				add("conditional_not_scanned:"+name+"."+st.Columns[i].Name, cdcnative.SevNote, "", "The column may hold "+strings.Join(mp.Conditional, ", ")+" (changed on the way, see the type table); the data was not scanned for it.")
+				add("conditional_not_scanned:"+name+"."+st.Columns[i].Source(), cdcnative.SevNote, "", "The column may hold "+strings.Join(mp.Conditional, ", ")+" (changed on the way, see the type table); the data was not scanned for it.")
 			}
 			for _, code := range mp.Acks {
-				add("type:"+name+"."+st.Columns[i].Name+":"+code, cdcnative.SevAcknowledge, "", mp.Note)
+				add("type:"+name+"."+st.Columns[i].Source()+":"+code, cdcnative.SevAcknowledge, "", mp.Note)
 			}
 		}
 		if len(sh.Key) == 0 {
@@ -168,6 +178,10 @@ func (d *Driver) dbzShapes(ctx context.Context, m cdcstore.Mirror, s cdcstore.So
 	}
 	out := map[string]cdcnative.TableShape{}
 	for _, st := range res.Structures {
+		st, ferr := cce.FoldColumnNames(cce.Kind(s.Kind), m.NameCase, st)
+		if ferr != nil {
+			return nil, problem.New(problem.Conflict, ferr.Error())
+		}
 		sh, _, refusals := shapeOf(mapKind(s.Kind), st)
 		if len(refusals) > 0 {
 			return nil, problem.New(problem.Conflict, "The table "+st.Table.String()+" has columns that cannot be carried: "+strings.Join(refusals, ", "))
@@ -229,4 +243,21 @@ func MirrorAcks(m cdcstore.Mirror) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// columnNames says, for a table whose target column names are not the source names (Oracle and Db2 upper case names), each source column name and its target name; "" when no
+// name changes.
+func columnNames(st *cce.Structure) string {
+	var parts []string
+	changed := false
+	for _, c := range st.Columns {
+		if c.SourceName != "" {
+			changed = true
+		}
+		parts = append(parts, c.Source()+" -> "+c.Name)
+	}
+	if !changed {
+		return ""
+	}
+	return "The target column names of " + st.Table.String() + " (an upper case source name is made lower case, a mixed case name stays): " + strings.Join(parts, ", ") + "."
 }
