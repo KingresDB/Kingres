@@ -412,14 +412,26 @@ done
 for f in lib/postgresql/pgxs/src/makefiles/pgxs.mk lib/postgresql/pgxs/src/Makefile.global include/postgresql/server/postgres.h lib/libpq.so; do
     [ -e "${work}/stage-dev${prefix}/${f}" ] || [ -L "${work}/stage-dev${prefix}/${f}" ] || die "kingres-dev lacks ${f}"
 done
-# Makefile.global records the build directory in abs_top_builddir, which PGXS never reads; point it at the install prefix.
-sed -i "s|^abs_top_builddir = .*|abs_top_builddir = ${prefix}|" "${work}/stage-dev${prefix}/lib/postgresql/pgxs/src/Makefile.global"
-# A path of the build area is the work directory or the source directory at the start of a word (not a relative "src/" in a comment).
-build_paths=(-E -e "(^|[^A-Za-z0-9_.)/])(${work}/(build|stage|src|info)|${src})/")
-if grep -rIl "${build_paths[@]}" "${work}/stage-dev${prefix}" 2>/dev/null | head -n1 | grep -q .; then
-    grep -rIn "${build_paths[@]}" "${work}/stage-dev${prefix}" | head -n 20 | cut -c1-260 >&2
+# Makefile.global records the build directory (abs_top_builddir) and the source directory (abs_top_srcdir; meson writes both), which PGXS never reads; point both
+# at the install prefix.
+for v in abs_top_builddir abs_top_srcdir; do
+    sed -i "s|^${v} = .*|${v} = ${prefix}|" "${work}/stage-dev${prefix}/lib/postgresql/pgxs/src/Makefile.global"
+done
+# A path of the build area is the work directory or the source directory at the start of a word (not a relative "src/" in a comment), followed by "/", by the end
+# of the line or by a character that cannot continue a directory name (a variable that holds just the directory, as abs_top_srcdir did, ends the line).
+build_path_re="(^|[^A-Za-z0-9_.)/])(${work}/(build|stage|src|info)|${src})(/|[^A-Za-z0-9_.-]|\$)"
+if grep -rIlE -e "${build_path_re}" "${work}/stage-dev${prefix}" 2>/dev/null | head -n1 | grep -q .; then
+    grep -rInE -e "${build_path_re}" "${work}/stage-dev${prefix}" | head -n 20 | cut -c1-260 >&2
     die "kingres-dev holds a path of the build area (the lines are above)"
 fi
+# The static libraries are binary, so grep -I skipped them: read their strings (debug information and __FILE__ can carry the build path).
+command -v strings >/dev/null || die "strings (binutils) is not installed: the static libraries of kingres-dev cannot be checked for paths of the build area"
+while IFS= read -r -d '' lib; do
+    if strings -a "${lib}" | grep -qE -e "${build_path_re}"; then
+        strings -a "${lib}" | grep -E -e "${build_path_re}" | head -n 5 | cut -c1-260 >&2
+        die "kingres-dev holds a path of the build area in the static library ${lib#"${work}/stage-dev"} (the strings are above)"
+    fi
+done < <(find "${work}/stage-dev${prefix}" -name '*.a' -type f -print0)
 
 # ------------------------------------------------------------------- panel
 web="${src}/kingres/web"
