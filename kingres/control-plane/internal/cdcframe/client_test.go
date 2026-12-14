@@ -518,3 +518,36 @@ func TestAStructureFrameKeepsTheCatalogMark(t *testing.T) {
 		t.Fatal("not marked")
 	}
 }
+
+// A quiet source sends nothing to acknowledge, and the runner ends after 60 s without a frame from the applier: the client sends Keepalive by itself (Db2 has no heartbeat).
+func TestClientSendsKeepaliveWhenQuiet(t *testing.T) {
+	fr, conn := newPair(t)
+	got := make(chan string, 8)
+	go func() {
+		fr.handshake("db2", "start")
+		for {
+			p, err := fr.rd.Payload()
+			if err != nil {
+				return
+			}
+			got <- string(p)
+		}
+	}()
+	o := startOpts()
+	o.KeepaliveEvery = 20 * time.Millisecond
+	c, err := Open(context.Background(), conn, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	for i := 0; i < 2; i++ {
+		select {
+		case p := <-got:
+			if !strings.Contains(p, `"t":"keepalive"`) {
+				t.Fatalf("frame of the applier: %s", p)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no keepalive from the client")
+		}
+	}
+}

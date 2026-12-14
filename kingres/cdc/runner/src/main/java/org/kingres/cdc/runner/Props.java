@@ -58,6 +58,25 @@ final class Props {
         }
     }
 
+    /** The file of the connector's schema history for a mirror. */
+    static java.nio.file.Path historyFile(String stateDir, String mirrorId) {
+        return java.nio.file.Path.of(stateDir, mirrorId + "-history.dat");
+    }
+
+    /**
+     * A start without a token reads the source from the beginning (a snapshot), so the schema history of an earlier run must not be replayed: the engine appends to the
+     * file and recovers every record in it at the next restart. Records left by an earlier run with the same mirror id (another source kind, an older snapshot that was
+     * cut short) come back as tables of this mirror; a TIMESTAMP column of an Oracle record has no scale and the Db2 value converter fails on it
+     * (NoSuchElementException in Db2ValueConverters.getTimePrecision). A start with a token keeps the file: the restart recovers the schema from it.
+     * Returns true when a file was removed.
+     */
+    static boolean discardStaleHistory(String stateDir, String mirrorId, boolean hasToken) throws java.io.IOException {
+        if (hasToken) {
+            return false;
+        }
+        return java.nio.file.Files.deleteIfExists(historyFile(stateDir, mirrorId));
+    }
+
     /** Builds the connector's property map; stateDir is where the schema history lives (a cache, never read for a position). */
     static Properties build(String kind, String mirrorId, JsonNode spec, String stateDir) {
         return build(kind, mirrorId, spec, stateDir, true);
@@ -97,7 +116,7 @@ final class Props {
         p.put("offset.storage", MemoryOffsetStore.class.getName());
         p.put("offset.flush.interval.ms", "1000");
         p.put("schema.history.internal", "io.debezium.storage.file.history.FileSchemaHistory");
-        p.put("schema.history.internal.file.filename", stateDir + "/" + mirrorId + "-history.dat");
+        p.put("schema.history.internal.file.filename", historyFile(stateDir, mirrorId).toString());
         p.put("max.batch.size", "2048");
         p.put("max.queue.size", "8192");
         p.put("max.queue.size.in.bytes", Long.toString(QUEUE_BYTES)); // M5: the count alone lets 8192 large rows fill the heap

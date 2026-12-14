@@ -314,6 +314,23 @@ class RunnerUnitTest {
     }
 
     @Test
+    void aStartWithoutTokenDropsTheSchemaHistoryOfAnEarlierRunAndARestartKeepsIt(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        java.nio.file.Path f = Props.historyFile(dir.toString(), "1");
+        assertEquals(f.toString(), Props.build("db2", "1", spec("{\"host\":\"db.example\",\"port\":50001,\"user\":\"u\",\"password\":\"p\",\"database\":\"SRC\","
+            + "\"ssl\":\"verify-full\",\"tables\":[\"SRC.T\"]}"), dir.toString()).getProperty("schema.history.internal.file.filename"));
+        // a record of another source kind that an earlier run left (an Oracle TIMESTAMP column has no scale; the Db2 value converter fails on it at the restart)
+        java.nio.file.Files.writeString(f, "{\"source\":{\"server\":\"k1\"},\"tableChanges\":[]}\n");
+        java.nio.file.Path other = Props.historyFile(dir.toString(), "2");
+        java.nio.file.Files.writeString(other, "x\n");
+        assertFalse(Props.discardStaleHistory(dir.toString(), "1", true), "a restart with a token keeps the file");
+        assertTrue(java.nio.file.Files.exists(f));
+        assertTrue(Props.discardStaleHistory(dir.toString(), "1", false), "a start without a token removes it");
+        assertFalse(java.nio.file.Files.exists(f));
+        assertTrue(java.nio.file.Files.exists(other), "the file of another mirror stays");
+        assertFalse(Props.discardStaleHistory(dir.toString(), "1", false), "nothing to remove is not an error");
+    }
+
+    @Test
     void aFailureNamesWhereTheInnermostCauseCameFrom() {
         Throwable t = new RuntimeException("outer", new java.util.NoSuchElementException("No value present"));
         String w = Runner.where(t);
