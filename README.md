@@ -48,14 +48,14 @@ KingresDB does not do.  Failover came with 0.2.0: test your recovery
 procedure before you rely on it.
 
 **Web console.**  Every server serves a web console on its REST port:
-the health of the cluster, servers and standbys, databases and shards, the
-ledger, failover and rebalancing, roles, settings and the SQL workbench.  The
-screenshot is the dashboard of the console of release 0.4.0 on a three-server
-demo cluster.  The [Console Tour](https://github.com/KingresDB/Kingres/wiki/Console-Tour)
+the health of the cluster, servers and standbys, databases and shards, mirrors
+of other databases, the ledger, backup, failover and rebalancing, roles,
+settings and the SQL workbench.  The screenshot is the dashboard of the
+console of release 0.5.0 on a three-server demo cluster.  The [Console Tour](https://github.com/KingresDB/Kingres/wiki/Console-Tour)
 on the wiki walks through every area with a screenshot.
 
 <p align="center">
-  <img src="kingres/docs/images/console-overview.png" alt="The dashboard of the KingresDB web console: cluster health, servers, buckets, automatic failover and charts of the last hour" width="900">
+  <img src="kingres/docs/images/console-overview.png" alt="The dashboard of the KingresDB web console: summary cards for cluster health, servers, alerts and running tasks, and charts of the last hour" width="900">
 </p>
 
 - [kingres/README.md](kingres/README.md): the status of every phase, the
