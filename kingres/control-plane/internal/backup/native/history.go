@@ -20,7 +20,7 @@ import (
 const historyQuery = `SELECT f, pg_read_binary_file('pg_wal/' || f) FROM pg_ls_dir('pg_wal') AS f WHERE f ~ '^[0-9A-F]{8}\.history$' ORDER BY f`
 
 // pushHistory puts every history file of the instance that the archive of the lineage lacks into the archive (issue 73). It returns the names it pushed. A file that is
-// there already (the same content) is left alone; one that is there with other content is not touched and is reported as an error for the caller to decide.
+// there already (the same content, compared by archive.Push) is left alone; one that is there with other content is not touched and is reported as an error for the caller to decide.
 func (e *Engine) pushHistory(ctx context.Context, inst engine.InstanceRef, lin engine.Lineage, st repo.Store) ([]string, error) {
 	conn, err := e.connect(ctx, inst)
 	if err != nil {
@@ -30,18 +30,19 @@ func (e *Engine) pushHistory(ctx context.Context, inst engine.InstanceRef, lin e
 	return pushHistoryFrom(ctx, conn, lin.Ref(), st, e.scratchRoot())
 }
 
+type historyFile struct {
+	name string
+	body []byte
+}
+
 func pushHistoryFrom(ctx context.Context, conn *pgx.Conn, l repo.Lineage, st repo.Store, scratch string) ([]string, error) {
 	rows, err := conn.Query(ctx, historyQuery)
 	if err != nil {
 		return nil, err
 	}
-	type file struct {
-		name string
-		body []byte
-	}
-	var files []file
+	var files []historyFile
 	for rows.Next() {
-		var f file
+		var f historyFile
 		if err := rows.Scan(&f.name, &f.body); err != nil {
 			rows.Close()
 			return nil, err
@@ -52,6 +53,12 @@ func pushHistoryFrom(ctx context.Context, conn *pgx.Conn, l repo.Lineage, st rep
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	return pushHistoryFiles(ctx, files, l, st, scratch)
+}
+
+// pushHistoryFiles pushes the files through archive.Push, which compares the content: a file of the same name and the same content is left alone, and one with other content (a
+// history file of another system in a reused lineage directory) is an error and is never overwritten (review of 0.5.0, L7). The name alone is not looked at.
+func pushHistoryFiles(ctx context.Context, files []historyFile, l repo.Lineage, st repo.Store, scratch string) ([]string, error) {
 	var pushed []string
 	var tmp string
 	defer func() {
@@ -60,14 +67,8 @@ func pushHistoryFrom(ctx context.Context, conn *pgx.Conn, l repo.Lineage, st rep
 		}
 	}()
 	for _, f := range files {
-		have, err := repo.HasWAL(ctx, st, l, f.name)
-		if err != nil {
-			return pushed, err
-		}
-		if have {
-			continue
-		}
 		if tmp == "" {
+			var err error
 			if tmp, err = os.MkdirTemp(scratch, "history-"); err != nil {
 				return pushed, err
 			}
