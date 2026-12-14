@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/monitor"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/supervise"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 )
 
@@ -17,8 +18,10 @@ const (
 	// groupAlertEvery is how often the manager leader looks at the primaries of the groups.
 	groupAlertEvery = 5 * time.Second
 	// groupAlertHold is how many looks the alert of a group stays open after the primary answers again: a primary that starts and dies again (a crash loop)
-	// answers between its crashes, and a planned restart ends the alert only after a short while.
-	groupAlertHold = 3
+	// answers between its crashes, and a planned restart ends the alert only after a short while. The leader sees a loop on another server only as a primary
+	// that answers now and then, so the hold is two looks longer than the longest pause of a loop (supervise.DefaultMaxPause): the alert of a loop on any
+	// server stays open until the loop ends, and closes about a minute after the last crash.
+	groupAlertHold = int(supervise.DefaultMaxPause/groupAlertEvery) + 2
 	// groupAlertWarnEvery bounds the log line about an alert that cannot be stored.
 	groupAlertWarnEvery = 5 * time.Minute
 )

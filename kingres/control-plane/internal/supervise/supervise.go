@@ -89,10 +89,14 @@ type history struct {
 	pause     time.Duration
 }
 
+// DefaultMaxPause is the longest wait between two starts of a primary that crashes in a loop (the pauses are 5, 10, 20, 40 and then this long). The alert
+// about shard groups without a primary holds longer than this, so that a loop on another server does not open and close it.
+const DefaultMaxPause = time.Minute
+
 const (
 	defaultInterval    = 2 * time.Second
 	firstPause         = 5 * time.Second
-	defaultMaxPause    = time.Minute
+	defaultMaxPause    = DefaultMaxPause
 	defaultStableAfter = 5 * time.Minute
 )
 
