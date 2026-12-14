@@ -408,16 +408,20 @@ final class CutoverCatalog {
         }
     }
 
+    /** The units of work of other applications that have written to the log; the capture's own and the connector's own (CLIENT_APPLNAME kingres-cdc, see Props.CONNECTOR_APPLICATION) are not writers of the source. */
+    static final String DB2_WRITERS_SQL = "SELECT x.SESSION_AUTH_ID, COALESCE(x.APPLICATION_NAME, ''), CAST(u.APPLICATION_HANDLE AS VARCHAR(20)), CAST(u.UOW_LOG_SPACE_USED AS VARCHAR(20)) "
+        + "FROM TABLE(MON_GET_UNIT_OF_WORK(NULL, -1)) AS u JOIN TABLE(MON_GET_CONNECTION(NULL, -1)) AS x ON x.APPLICATION_HANDLE = u.APPLICATION_HANDLE "
+        + "WHERE u.UOW_LOG_SPACE_USED > 0 AND u.APPLICATION_HANDLE <> MON_GET_APPLICATION_HANDLE() AND UPPER(COALESCE(x.APPLICATION_NAME, '')) NOT LIKE 'ASN%' "
+        + "AND UPPER(COALESCE(x.CLIENT_APPLNAME, '')) <> '" + Props.CONNECTOR_APPLICATION.toUpperCase(java.util.Locale.ROOT) + "'";
+
     static ObjectNode db2Writers(Connection c, long id) throws SQLException {
         ObjectNode o = Frames.JSON.createObjectNode();
         o.put("t", "writers");
         o.put("id", id);
         ArrayNode ss = o.putArray("sessions");
         try {
-            // the capture's own connections write the change data tables all the time: they are not writers of the source's tables
-            for (String[] r : rows(c, "SELECT x.SESSION_AUTH_ID, COALESCE(x.APPLICATION_NAME, ''), CAST(u.APPLICATION_HANDLE AS VARCHAR(20)), CAST(u.UOW_LOG_SPACE_USED AS VARCHAR(20)) "
-                + "FROM TABLE(MON_GET_UNIT_OF_WORK(NULL, -1)) AS u JOIN TABLE(MON_GET_CONNECTION(NULL, -1)) AS x ON x.APPLICATION_HANDLE = u.APPLICATION_HANDLE "
-                + "WHERE u.UOW_LOG_SPACE_USED > 0 AND u.APPLICATION_HANDLE <> MON_GET_APPLICATION_HANDLE() AND UPPER(COALESCE(x.APPLICATION_NAME, '')) NOT LIKE 'ASN%'")) {
+            // the capture's own connections write the change data tables all the time, and the connector's own (named kingres-cdc, Props.CONNECTOR_APPLICATION) writes the heartbeat row of the heartbeat table (P25-19): they are not writers of the source's tables
+            for (String[] r : rows(c, DB2_WRITERS_SQL)) {
                 ss.add(r[0].trim() + " (" + r[1] + ", application " + r[2] + ", " + r[3] + " bytes of log)");
             }
         } catch (SQLException e) {

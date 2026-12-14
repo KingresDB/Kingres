@@ -406,6 +406,8 @@ func (c *Client) loop() {
 			c.routeOrHandle(v.ID, v)
 		case *Writers:
 			c.routeOrHandle(v.ID, v)
+		case *HeartbeatTable:
+			c.routeOrHandle(v.ID, v)
 		case *Count:
 			c.routeOrHandle(v.ID, v)
 		case *Rows:
@@ -527,6 +529,7 @@ type ObserveResult struct {
 	Structures []*cce.Structure
 	Catalog    *Catalog
 	Writers    *Writers
+	Heartbeat  *HeartbeatTable
 	Count      *Count
 }
 
@@ -619,6 +622,8 @@ func collect(ctx context.Context, ch chan Frame, done, ended chan struct{}, onRo
 				r.Catalog = v
 			case *Writers:
 				r.Writers = v
+			case *HeartbeatTable:
+				r.Heartbeat = v
 			case *Count:
 				r.Count = v
 			case *Rows:

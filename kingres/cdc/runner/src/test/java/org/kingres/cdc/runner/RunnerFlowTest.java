@@ -180,6 +180,26 @@ class RunnerFlowTest {
         assertEquals(List.of("txn#1F0"), kinds(frames()));
     }
 
+    /** P25-19: the events of the heartbeat table of a Db2 source never leave the runner, and a transaction of nothing else does not advance the position (the END of Db2 names the next one). */
+    @Test
+    void theHeartbeatTableOfDb2IsNeverSentOn() throws Exception {
+        Runner r = runner(1 << 20, 1 << 20, "db2", null);
+        r.setHeartbeatTable("src.kingres_hb");
+        assertTrue(r.ignoredTable("src.kingres_hb"));
+        assertTrue(r.ignoredTable("\"SRC\".\"src\".\"kingres_hb\""), "the table id of a schema change names the database too");
+        assertFalse(r.ignoredTable("src.t1"));
+        assertFalse(r.ignoredTable(null));
+        // a heartbeat transaction closes the transaction before it (its BEGIN comes after the END of the one before), and is itself sent as nothing
+        r.handle(txnRecord("BEGIN", "100", 0, Map.of("commit_lsn", "00000010:00000001:0001")));
+        r.handle(dataRecord("c", "t1", 1, "x", null, Map.of("commit_lsn", "00000010:00000001:0001")));
+        r.handle(txnRecord("END", "100", 1, Map.of("commit_lsn", "00000020:00000002:0002")));
+        r.handle(txnRecord("BEGIN", "101", 0, Map.of("commit_lsn", "00000020:00000002:0002")));
+        r.handle(dataRecord("u", "kingres_hb", 1, "x", null, Map.of("commit_lsn", "00000020:00000002:0002")));
+        r.handle(txnRecord("END", "101", 1, Map.of("commit_lsn", "00000030:00000003:0003")));
+        List<String> k = kinds(frames());
+        assertEquals(List.of("structure", "txn#1F0"), k, "the row of t1 is delivered, nothing is sent for the heartbeat");
+    }
+
     /** M2: a BEGIN while a transaction is open is an error, not a silent loss of the buffered events. */
     @Test
     void aBeginInsideAnOpenTransactionIsRefused() throws Exception {

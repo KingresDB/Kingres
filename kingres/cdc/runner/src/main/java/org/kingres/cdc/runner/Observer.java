@@ -63,6 +63,13 @@ final class Observer {
             if (what.contains("head")) {
                 fr.write(head(c, id));
             }
+            if (what.contains("heartbeatTable")) {
+                if (!"db2".equals(kind) || !spec.has("heartbeatTable") || !Props.HEARTBEAT_TABLE.matcher(spec.get("heartbeatTable").asText()).matches()) {
+                    error(id, "observe_failed", "no heartbeat table is named for this source");
+                    return;
+                }
+                fr.write(Db2Heartbeat.check(c, this::connect, id, spec.get("heartbeatTable").asText()));
+            }
             if (what.contains("structure")) {
                 for (String t : tables) {
                     fr.write(structure(c, id, t));

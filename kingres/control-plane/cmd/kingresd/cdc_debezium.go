@@ -78,6 +78,10 @@ func (d *cdcDialers) cdcSpec(ctx context.Context, m cdcstore.Mirror, tables []st
 	case "db2":
 		p["database"] = src.Database
 	}
+	// the heartbeat table of a Db2 source and its interval (P25-19); the runner refuses the start without the acknowledgement connector_writes:db2
+	for k, v := range cdcruntime.HeartbeatSpec(src.Kind, m.Options) {
+		p[k] = v
+	}
 	if len(acks) > 0 {
 		p["acknowledge"] = acks
 	}
