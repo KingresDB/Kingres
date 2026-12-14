@@ -12,6 +12,7 @@ import FormField from '@/components/FormField.vue'
 import GateButton from '@/components/GateButton.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
 import SafeName from '@/components/SafeName.vue'
+import { safeText } from '@/lib/safe-text'
 import TableWrap from '@/components/TableWrap.vue'
 import TaskProgress from '@/components/TaskProgress.vue'
 import SourceForm from './SourceForm.vue'
@@ -198,7 +199,7 @@ function next2(): void {
               :key="s.sourceId"
               :value="s.sourceId"
             >
-              {{ s.name }} ({{ kindLabel(s.kind) }})
+              {{ safeText(s.name, 80) }} ({{ kindLabel(s.kind) }})
             </option>
           </select>
         </FormField>
@@ -227,7 +228,7 @@ function next2(): void {
           </p>
           <ul>
             <li v-for="c in testResult.checks" :key="`${c.name}${c.serverId ?? ''}`">
-              {{ c.ok ? 'Passed' : 'Failed' }}: {{ c.name }}
+              {{ c.ok ? 'Passed' : 'Failed' }}: <SafeName :value="c.name" kind="text" :max="80" />
             </li>
           </ul>
         </div>
@@ -497,7 +498,12 @@ function next2(): void {
         <dt>Target database</dt>
         <dd><SafeName :value="target" :max="60" /></dd>
         <dt>Tables</dt>
-        <dd>{{ filled.map((r) => `${r.schema}.${r.table}`).join(', ') }}</dd>
+        <dd>
+          <template v-for="(r, n) in filled" :key="n"
+            ><template v-if="n > 0">, </template
+            ><SafeName :value="`${r.schema}.${r.table}`" :max="80"
+          /></template>
+        </dd>
         <dt>On a truncate</dt>
         <dd>
           <template v-if="truncateApplies">{{

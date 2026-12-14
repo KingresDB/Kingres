@@ -8,6 +8,7 @@
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import AppIcon from './AppIcon.vue'
+import SafeName from './SafeName.vue'
 import GateButton from './GateButton.vue'
 import Stepper, { type StepItem } from './Stepper.vue'
 import { useSessionStore } from '@/stores/session'
@@ -52,9 +53,10 @@ const show = computed(() => !distributed.value)
         <h3>Create a table</h3>
         <p class="muted">
           Tables are made with SQL. Open the query workbench, choose the database
-          <strong>{{ databaseName }}</strong> and run a <code>CREATE TABLE</code> with a primary
-          key, for example <code>create table orders (id bigint primary key, customer text)</code>.
-          Come back here afterwards: the table appears in the list below.
+          <strong><SafeName :value="databaseName" :max="60" /></strong> and run a
+          <code>CREATE TABLE</code> with a primary key, for example
+          <code>create table orders (id bigint primary key, customer text)</code>. Come back here
+          afterwards: the table appears in the list below.
         </p>
       </div>
       <RouterLink
@@ -82,7 +84,7 @@ const show = computed(() => !distributed.value)
         variant="primary"
         data-testid="guide-distribute"
         @click="emit('distribute', plain[0]!)"
-        >Distribute {{ plain[0]!.schema }}.{{ plain[0]!.name }}
+        >Distribute <SafeName :value="`${plain[0]!.schema}.${plain[0]!.name}`" :max="60" />
         <AppIcon name="arrowRight" :size="14"
       /></GateButton>
     </div>

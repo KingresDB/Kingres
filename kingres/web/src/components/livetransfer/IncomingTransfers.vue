@@ -15,6 +15,7 @@ import ProblemNotice from '@/components/ProblemNotice.vue'
 import AppDialog from '@/components/AppDialog.vue'
 import FormField from '@/components/FormField.vue'
 import SafeName from '@/components/SafeName.vue'
+import { safeText } from '@/lib/safe-text'
 import { endpoints } from '@/api/endpoints'
 import { keys } from '@/api/queries'
 import type {
@@ -339,7 +340,7 @@ const abandon = useMutation({
         <select v-bind="slot" v-model="form.connectionId" class="input">
           <option value="">Choose a source</option>
           <option v-for="c in sources" :key="c.connectionId" :value="c.connectionId">
-            {{ c.name }}
+            {{ safeText(c.name, 80) }}
           </option>
         </select>
       </FormField>
@@ -363,15 +364,17 @@ const abandon = useMutation({
             <template v-if="i.severity === 'acknowledge'">
               <label class="check">
                 <input v-model="acks[i.id]" type="checkbox" :data-testid="`it-ack-${i.id}`" />
-                <strong>{{ i.subject ?? i.id }}</strong>: {{ i.detail }}
+                <strong><SafeName :value="i.subject ?? i.id" :max="80" /></strong>:
+                <SafeName :value="i.detail ?? ''" kind="text" :max="200" />
               </label>
             </template>
             <template v-else>
               <span :class="i.severity === 'blocker' ? 'notice tone-danger' : 'muted'">
                 <strong>{{ i.severity === 'blocker' ? 'Blocker' : 'Note' }}</strong>
-                {{ i.subject ?? '' }} {{ i.detail }}
+                <SafeName :value="i.subject ?? ''" :max="80" />
+                <SafeName :value="i.detail ?? ''" kind="text" :max="200" />
               </span>
-              <pre v-if="i.statement" class="code">{{ i.statement }}</pre>
+              <pre v-if="i.statement" class="code">{{ safeText(i.statement, 2000) }}</pre>
             </template>
           </li>
           <li v-if="preview.report.items.length === 0" class="muted">Nothing to acknowledge.</li>

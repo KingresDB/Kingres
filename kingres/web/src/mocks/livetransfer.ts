@@ -117,8 +117,10 @@ export function incomingPreview(b: {
     {
       id: 'insert_only:public.audit_log',
       severity: 'acknowledge',
-      subject: 'public.audit_log',
-      detail: 'no key: an update or delete of this table cannot be carried; declared insert-only',
+      subject: hostileReport.on ? hostileReport.text : 'public.audit_log',
+      detail: hostileReport.on
+        ? hostileReport.text
+        : 'no key: an update or delete of this table cannot be carried; declared insert-only',
       given: (b.acknowledge ?? []).includes('insert_only:public.audit_log'),
     },
   ]
@@ -146,3 +148,6 @@ export function incomingPreview(b: {
 
 /** The incoming preview is not ready while this is on (a blocker). */
 export const blockedSource = { on: false }
+
+/** Tests of hostile text: the acknowledge item of the incoming report carries this text while it is on. */
+export const hostileReport = { on: false, text: `${String.fromCodePoint(0x202e)}gol_tidua.cilbup` }
