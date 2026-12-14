@@ -5,7 +5,8 @@
 - Status: Accepted
 - Date: 2026-12-13
 - Source in architecture.md: "Phase 17: benchmarking, chaos testing and performance"; decided by the project owner on 2026-12-13; replaces for release 0.5.0 the part of [ADR 0056](0056-benchmarks-are-published-only-from-rented-dedicated-machines-and-chaos-runs-under-a-hard-disk-budget-on-the-laptop.md) (decision `P17-B1`) that allows published figures only from rented dedicated machines
-- Number: taken as the next free one on the branch `p17-bench`; the main session renumbers it at the merge if another ADR took 0081 first
+- Number: 0082 (renumbered at the merge, because phase 16 took 0081 on its own branch)
+- State of the campaign (2026-12-14): **the campaign has not been run and no figure exists.** The tooling is built and the campaign waits for the owner's permission: every script that starts a system, a cluster, a load or a fault refuses without the owner's go-ahead file (`rig/go-ahead.sh`). Read the decisions below as the plan of a campaign that is still to be run; nothing in this ADR is a result.
 
 ## Context
 
