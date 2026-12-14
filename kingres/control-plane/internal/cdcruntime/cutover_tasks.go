@@ -1049,8 +1049,14 @@ func (d *Driver) finishCommit(ctx context.Context, in TaskInput) error {
 		return nil
 	}
 	// the last look before the point of no return (review of phase 24, M5): nothing of a selected table may have arrived above the point of the level since the proof
+	// The view lives in the memory of this process: one that began after the proof (a restart, or the task moved to another leader) saw nothing of the time between, so it
+	// cannot vouch for it (review of 0.5.0, M1). The step then fails and the next run of the finish proves the level again, as finishProve does.
 	if cut, err := d.Cut.OpenCutover(ctx, m.ID); err == nil && d.Stream != nil && len(cut.LevelTarget) > 0 {
-		if p, err := cdcnative.DecodePosition(string(cut.LevelTarget)); err == nil && d.Stream(m.ID).View().DataAbove(p.Order) {
+		v := d.Stream(m.ID).View()
+		if cut.ProofAt == nil || v.Started.After(*cut.ProofAt) {
+			return d.failCut(ctx, m.ID, problem.New(problem.CutoverNotLevel, "writers_active: this server did not watch the stream since the proof of the level, so it cannot tell whether a writer wrote after it; nothing was removed. Run the finish again to prove the level again."))
+		}
+		if p, err := cdcnative.DecodePosition(string(cut.LevelTarget)); err == nil && v.DataAbove(p.Order) {
 			return d.failCut(ctx, m.ID, problem.New(problem.CutoverNotLevel, "writers_active: a transaction of a selected table arrived after the proof; nothing was removed."))
 		}
 	}
