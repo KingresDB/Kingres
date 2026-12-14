@@ -6,7 +6,17 @@ package main
 import (
 	"testing"
 	"time"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/supervise"
 )
+
+// The hold is longer than the longest pause of a crash loop: the leader sees a loop on another server only as a primary that answers between its crashes, and
+// an alert that closes within a pause would open and close again and again.
+func TestTheHoldOfTheAlertIsLongerThanTheLongestLoopPause(t *testing.T) {
+	if hold := time.Duration(groupAlertHold) * groupAlertEvery; hold <= supervise.DefaultMaxPause {
+		t.Fatalf("the alert is held for %v, not longer than the longest loop pause %v", hold, supervise.DefaultMaxPause)
+	}
+}
 
 // A group stays in the alerts for groupAlertHold looks after its primary answers (a crash loop answers between its crashes), then it leaves; a group
 // whose primary crashes in a loop on this server is listed although it answers now.
