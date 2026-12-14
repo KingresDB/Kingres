@@ -1,5 +1,5 @@
 # The pinned packages of the RPM builder of el9: every package of the finished builder, name-epoch:version-release.arch.
-# Made by rpm/pin-builder.sh (builder-packages.sh --record) on 2026-12-13 in a fresh container of the base image of rpm/targets.txt.
+# Made by rpm/pin-builder.sh (builder-packages.sh --record) on 2026-12-14 in a fresh container of the base image of rpm/targets.txt.
 # minor: 9.9
 acl-0:2.4.0-2.el9.x86_64
 adobe-source-code-pro-fonts-0:2.030.1.050-12.el9.1.noarch
