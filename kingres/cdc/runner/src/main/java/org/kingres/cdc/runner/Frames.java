@@ -11,7 +11,9 @@ import java.io.OutputStream;
 
 /** Framing of the runner protocol: a 4 byte big-endian length, then a JSON payload (design section 8). */
 final class Frames {
-    static final ObjectMapper JSON = new ObjectMapper();
+    // the source text is left out of a parse error's location: a malformed Start frame would otherwise quote its "password" in the message
+    static final ObjectMapper JSON = new ObjectMapper(com.fasterxml.jackson.core.JsonFactory.builder()
+        .disable(com.fasterxml.jackson.core.StreamReadFeature.INCLUDE_SOURCE_IN_LOCATION).build());
     private final DataInputStream in;
     private final OutputStream out;
     private volatile int maxBytes;

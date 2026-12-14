@@ -312,11 +312,6 @@ PackageVersion: 2.9.5
 PackageChecksum: SHA256: 7e3d1ac6016cfb1526d8e49abf48bb72bf752305e6cd7f5609f9d3f75e04bd90
 PackageLicenseConcluded: Apache License, Version 2.0
 
-PackageName: jakarta.transaction:jakarta.transaction-api
-PackageVersion: 2.0.1
-PackageChecksum: SHA256: 50c0a7c760c13ae6c042acf182b28f0047413db95b4636fb8879bcffab5ba875
-PackageLicenseConcluded: GPL-2.0-only WITH Classpath-exception-2.0
-
 PackageName: javax.cache:cache-api
 PackageVersion: 1.1.0
 PackageChecksum: SHA256: 6c980ad1ae4a6dda3bdb62986c3ef5b41ccf766e12353587ee4e4307e27e155a

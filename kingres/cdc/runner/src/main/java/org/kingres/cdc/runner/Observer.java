@@ -153,7 +153,7 @@ final class Observer {
         }
         TrustStore.Made trust = null;
         if (spec.has("sslRootCert") && !plain) {
-            String stateDir = System.getProperty("kingres.cdc.state", System.getenv().getOrDefault("STATE_DIRECTORY", "."));
+            String stateDir = StateDir.get();
             trust = TrustStore.make(spec.get("sslRootCert").asText(), java.nio.file.Path.of(stateDir), "observer");
         }
         if (trust == null && !plain && Set.of("mariadb", "oracle", "db2").contains(kind)) {

@@ -90,7 +90,13 @@ public class Runner {
         int frameMax = Integer.getInteger("kingres.cdc.frameMaxBytes", 8 << 20);
         long inflight = Long.getLong("kingres.cdc.inflightBytes", 32L << 20);
         Frames fr = new Frames(System.in, real, frameMax);
-        int rc = new Runner(fr, inflight, frameMax).run();
+        int rc;
+        try {
+            rc = new Runner(fr, inflight, frameMax).run();
+        } catch (Exception e) { // e.g. a malformed hello or Start: no stack trace, whose message could quote the frame
+            System.err.println("runner stopped: " + redact(String.valueOf(e), ""));
+            rc = 1;
+        }
         System.err.flush();
         System.exit(rc);
     }
@@ -100,6 +106,12 @@ public class Runner {
         if (!bad.isEmpty()) {
             error("conversion_selftest_failed", String.join("; ", bad));
             return 3;
+        }
+        try {
+            StateDir.get();
+        } catch (IllegalArgumentException e) { // no default: the history and the trust store would land in the working directory
+            error("state_directory_missing", e.getMessage());
+            return 2;
         }
         if (!peerAllowed()) {
             error("peer_refused", "the peer of the connection is not the service user");
@@ -152,7 +164,7 @@ public class Runner {
             }
             startEngine(start);
         } catch (DriverCheck.Mismatch e) {
-            error("driver_digest_mismatch", e.getMessage());
+            error("driver_digest_mismatch", redact(e.getMessage()));
             return 2;
         } catch (IllegalArgumentException e) {
             error("property_rejected", redact(e.getMessage()));
@@ -244,11 +256,18 @@ public class Runner {
                     }
                     Thread.sleep(500);
                 }
-            } catch (Exception e) { // the head itself is then the target (the connector may reach it when the log has just moved)
-                System.err.println("sqlserver level probe: " + e.getMessage());
-                levelTarget = head;
-                levelNonce = nonce;
-                checkLevel();
+            } catch (Exception e) { // the head is not taken as the target: on an idle source the connector never reaches it and the cutover would wait for its timeout; the level is refused with the reason
+                String why = redact(e.getMessage());
+                System.err.println("sqlserver level probe: " + why);
+                try {
+                    ObjectNode u = Frames.JSON.createObjectNode();
+                    u.put("t", "levelUnprovable");
+                    u.put("nonce", nonce);
+                    u.put("reason", "sqlserver_level_probe_failed: " + why);
+                    fr.write(u);
+                } catch (IOException ignored) {
+                    // gone
+                }
             }
         }, "level-sqlserver");
         th.setDaemon(true);
@@ -304,7 +323,7 @@ public class Runner {
         password = spec.path("password").asText("");
         streamSpec = spec;
         try {
-            Props.build(kind, req.path("mirrorId").asText(), spec, System.getProperty("kingres.cdc.state", System.getenv().getOrDefault("STATE_DIRECTORY", ".")), false);
+            Props.build(kind, req.path("mirrorId").asText(), spec, StateDir.get(), false);
             sendReady();
             // A read of the source (a COUNT(*) or the rows of a large table for the verification) can run for hours and kingresd
             // sends nothing meanwhile, so there is no silence watchdog here (H3): a reader thread takes what comes, ends the
@@ -399,7 +418,7 @@ public class Runner {
             String[] sp = spec.get("signalTable").asText().split("\\.");
             signalKey = sp.length >= 2 ? sp[sp.length - 2] + "." + sp[sp.length - 1] : spec.get("signalTable").asText();
         }
-        String stateDir = System.getProperty("kingres.cdc.state", System.getenv().getOrDefault("STATE_DIRECTORY", "."));
+        String stateDir = StateDir.get();
         if (mirror.matches("[A-Za-z0-9_-]{1,64}")) { // Props.build rejects any other id below
             Props.discardStaleHistory(stateDir, mirror, token != null && !token.isNull());
         }
@@ -410,7 +429,7 @@ public class Runner {
                     p.put("snapshot.isolation.mode", "snapshot");
                 }
             } catch (Exception e) {
-                System.err.println("sqlserver snapshot isolation not read: " + e.getMessage());
+                System.err.println("sqlserver snapshot isolation not read: " + redact(e.getMessage()));
             }
         }
         prefix = p.getProperty("topic.prefix");
@@ -427,7 +446,7 @@ public class Runner {
                 m.set("data", Frames.JSON.valueToTree(n.getAdditionalData()));
                 fr.write(m);
             } catch (IOException e) {
-                System.err.println("snapshot mark not sent: " + e.getMessage());
+                System.err.println("snapshot mark not sent: " + redact(e.getMessage()));
             }
         };
         ExecutorService ex = Executors.newSingleThreadExecutor(r -> new Thread(r, "engine"));
@@ -742,8 +761,15 @@ public class Runner {
     }
 
     /** The structure of a table that no row of this process has named yet, read from the source's catalog (the observer's read); 0 when it cannot be read. */
+    private static final long STRUCT_RETRY_NANOS = 30_000_000_000L;
+    private final java.util.Map<String, Long> structFailed = new java.util.concurrent.ConcurrentHashMap<>();
+
     private int structureFromSource(String key, String schema, String table) throws IOException {
         if (streamSpec == null) {
+            return 0;
+        }
+        Long failedAt = structFailed.get(key);
+        if (failedAt != null && System.nanoTime() - failedAt < STRUCT_RETRY_NANOS) { // a table that could not be read is not looked up again for a while
             return 0;
         }
         Observer o = new Observer(fr, kind, streamSpec);
@@ -758,7 +784,8 @@ public class Runner {
             fr.write(d);
             return sid;
         } catch (java.sql.SQLException e) {
-            System.err.println("structure of " + key + " not read: " + e.getMessage());
+            System.err.println("structure of " + key + " not read: " + redact(e.getMessage()));
+            structFailed.put(key, System.nanoTime());
             return 0;
         }
     }
@@ -937,7 +964,7 @@ public class Runner {
             a.put("readPosition", reached);
             fr.write(a);
         } catch (IOException e) {
-            System.err.println("level answer not sent: " + e.getMessage());
+            System.err.println("level answer not sent: " + redact(e.getMessage()));
         }
     }
 
@@ -1168,6 +1195,8 @@ public class Runner {
         return redact(m, password);
     }
 
+    private static final java.util.regex.Pattern PASSWORD_FIELD = java.util.regex.Pattern.compile("\"password\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.)*\"?");
+
     static String redact(String m, String password) {
         if (m == null) {
             return "";
@@ -1175,6 +1204,7 @@ public class Runner {
         if (password != null && !password.isEmpty()) {
             m = m.replace(password, "***");
         }
+        m = PASSWORD_FIELD.matcher(m).replaceAll("\"password\":\"***\""); // a parse error before the password is known can quote the Start frame
         return m.length() > 2000 ? m.substring(0, 2000) : m;
     }
 }

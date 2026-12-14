@@ -63,7 +63,6 @@ c303c14b6f8dcfebbb3bf230c1c294e4c3f990e060b4a2c70e8ffcea3c9a6dee  io.smallrye.co
 cf01ba20b379bd080f01957d7778edf0a802c7e2b58ad6c948b52ee14e755797  io.smallrye.common:smallrye-common-os:2.4.0  Apache License, Version 2.0
 b9902d99b52a463cc3851105dddd58d40f5807350648b996ae161ab14123427c  io.smallrye.common:smallrye-common-ref:2.4.0  Apache License, Version 2.0
 7e3d1ac6016cfb1526d8e49abf48bb72bf752305e6cd7f5609f9d3f75e04bd90  io.smallrye.reactive:mutiny:2.9.5  Apache License, Version 2.0
-50c0a7c760c13ae6c042acf182b28f0047413db95b4636fb8879bcffab5ba875  jakarta.transaction:jakarta.transaction-api:2.0.1  GPL-2.0-only WITH Classpath-exception-2.0
 6c980ad1ae4a6dda3bdb62986c3ef5b41ccf766e12353587ee4e4307e27e155a  javax.cache:cache-api:1.1.0  Apache License, Version 2.0
 da66be0c98acfb29bc708300d05f1a3269c40f9984a4cb9251cf2ba1898d1334  org.antlr:antlr4-runtime:4.10.1  The BSD License
 5ce6158d453d2d84ab3509260fff872c67fb532a51519da6acafc6835bc48cfe  org.apache.kafka:connect-api:4.3.1  The Apache License, Version 2.0
