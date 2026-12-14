@@ -57,13 +57,17 @@ function onKey(event: KeyboardEvent, index: number): void {
 .tab {
   font: inherit;
   font-weight: 500;
-  padding: var(--s-2) var(--s-3);
+  padding: var(--s-2) var(--s-4);
   background: none;
   color: var(--c-text-muted);
   border: 0;
   border-bottom: 3px solid transparent;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
   cursor: pointer;
   white-space: nowrap;
+  transition:
+    color var(--dur) var(--ease),
+    background var(--dur) var(--ease);
 }
 .tab[aria-selected='true'] {
   color: var(--c-text);
@@ -71,5 +75,9 @@ function onKey(event: KeyboardEvent, index: number): void {
 }
 .tab:hover {
   color: var(--c-text);
+  background: var(--c-hover);
+}
+.tab:focus-visible {
+  outline-offset: -2px;
 }
 </style>

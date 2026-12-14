@@ -141,15 +141,28 @@ onBeforeUnmount(() => {
   justify-content: center;
   padding: var(--s-6) var(--s-4);
   background: var(--c-overlay);
+  backdrop-filter: blur(2px);
   overflow-y: auto;
 }
 .dlg {
-  width: min(520px, 100%);
+  width: min(540px, 100%);
   background: var(--c-surface);
   color: var(--c-text);
   border: 1px solid var(--c-border-strong);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
   box-shadow: var(--shadow);
+  animation: dlg-in 160ms var(--ease);
+}
+@keyframes dlg-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.99);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dlg {
+    animation: none;
+  }
 }
 .dlg.wide {
   width: min(760px, 100%);
@@ -162,14 +175,14 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: var(--s-3);
-  padding: var(--s-3) var(--s-4);
+  padding: var(--s-4) var(--s-5);
   border-bottom: 1px solid var(--c-border);
 }
 .dlg-head h2 {
   font-size: var(--fs-lg);
 }
 .dlg-body {
-  padding: var(--s-4);
+  padding: var(--s-5);
   display: flex;
   flex-direction: column;
   gap: var(--s-3);
@@ -178,7 +191,9 @@ onBeforeUnmount(() => {
   display: flex;
   justify-content: flex-end;
   gap: var(--s-2);
-  padding: var(--s-3) var(--s-4);
+  padding: var(--s-3) var(--s-5);
   border-top: 1px solid var(--c-border);
+  background: var(--c-surface-2);
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
 }
 </style>

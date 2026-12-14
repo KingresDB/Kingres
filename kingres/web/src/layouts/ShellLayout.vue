@@ -1,13 +1,21 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-// Application shell: top bar, side navigation (Cluster / This server), global banners, content.
-// Navigation items come from the router's route table; an item is shown only when the signed-in
-// role satisfies the `x-required-role` of the operation the page is built on.
-import { computed, ref, watch } from 'vue'
+// Application shell: top bar (brand, cluster, health, running tasks, search, theme, user), side navigation
+// (Cluster / This server), global banners, toasts, content. Navigation items come from the router's route
+// table; an item is shown only when the signed-in role satisfies the `x-required-role` of the operation
+// the page is built on. Keyboard: Ctrl+K or "/" opens the search, "?" the shortcut list, "g" and a letter
+// jumps to a page.
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AppFooter from '@/components/AppFooter.vue'
+import AppIcon from '@/components/AppIcon.vue'
 import BrandLogo from '@/components/BrandLogo.vue'
+import CommandPalette from '@/components/CommandPalette.vue'
+import ShellStatus from '@/components/ShellStatus.vue'
+import ShortcutHelp from '@/components/ShortcutHelp.vue'
+import ToastHost from '@/components/ToastHost.vue'
 import { useMediaQuery } from '@/composables/useMediaQuery'
+import { GO_KEYS, useNavItems } from '@/composables/useNavItems'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session'
 import { useThemeStore } from '@/stores/theme'
@@ -27,6 +35,8 @@ const session = useSessionStore()
 const theme = useThemeStore()
 const announcer = createAnnouncer()
 const navOpen = ref(false)
+const paletteOpen = ref(false)
+const helpOpen = ref(false)
 // While the server can still answer, learn which instance hosts the system database: when it is stopped
 // the list can no longer be read, and "Start instance" needs the id.
 const instances = useThisServerInstances(() => session.can('listThisServerInstances'))
@@ -47,50 +57,15 @@ const signOutReason =
   'Signing out is not possible while the system database is stopped: the server cannot end the session now. Start the instance first.'
 const narrow = useMediaQuery('(max-width: 860px)')
 
-/**
- * The order of the menu. `router.getRoutes()` sorts by how specific a path is, which put Extensions and Upgrade (settings/...) before the
- * Dashboard (0.4.0); the menu says what it wants: the dashboard first, the things that hold data, the work, then the settings.
- */
-const NAV_ORDER = [
-  'Dashboard',
-  'Servers',
-  'Databases',
-  'Shards',
-  'Replication',
-  'Rebalance',
-  'Security',
-  'Ledger',
-  'Backup',
-  'Query workbench',
-  'Tasks',
-  'Alerts',
-  'Logs',
-  'Settings',
-  'Configuration',
-  'Extensions',
-  'Upgrade',
-  'Warm-up',
-  'This server',
-  'Local logs',
-]
-const navRank = (title: string): number => {
-  const i = NAV_ORDER.indexOf(title)
-  return i === -1 ? NAV_ORDER.length : i
-}
-
-function itemsFor(scope: 'cluster' | 'server') {
-  return router
-    .getRoutes()
-    .filter((r) => r.meta.nav === scope && r.meta.operation && session.can(r.meta.operation))
-    .map((r) => ({ name: String(r.name), path: r.path, title: r.meta.title ?? String(r.name) }))
-    .sort((a, b) => navRank(a.title) - navRank(b.title))
-}
-const clusterItems = computed(() => itemsFor('cluster'))
-const serverItems = computed(() => itemsFor('server'))
+const { clusterItems, serverItems } = useNavItems()
 
 const themeLabel = computed(
   () => ({ system: 'System theme', light: 'Light theme', dark: 'Dark theme' })[theme.mode],
 )
+const themeIcon = computed(() =>
+  theme.mode === 'dark' ? 'moon' : theme.mode === 'light' ? 'sun' : 'system',
+)
+const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
 /** Ending the session drops all server data (session.adopt), whatever the way it ended. */
 async function signOut(): Promise<void> {
@@ -107,6 +82,57 @@ watch(
     navOpen.value = false
   },
 )
+
+// --- keyboard shortcuts ---------------------------------------------------------------------------
+let goPending = false
+let goTimer: ReturnType<typeof setTimeout> | undefined
+
+function typing(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  return (
+    target.isContentEditable ||
+    ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) ||
+    target.getAttribute('role') === 'combobox'
+  )
+}
+
+function onKey(event: KeyboardEvent): void {
+  if (event.defaultPrevented || stopped.value) return
+  const dialogOpen = document.querySelector('[role="dialog"]') !== null
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+    event.preventDefault()
+    if (!dialogOpen) paletteOpen.value = true
+    return
+  }
+  if (event.ctrlKey || event.metaKey || event.altKey || typing(event.target) || dialogOpen) return
+  if (goPending) {
+    goPending = false
+    clearTimeout(goTimer)
+    const title = GO_KEYS[event.key.toLowerCase()]
+    const item = [...clusterItems.value, ...serverItems.value].find((i) => i.title === title)
+    if (item) {
+      event.preventDefault()
+      void router.push({ name: item.name })
+    }
+    return
+  }
+  if (event.key === 'g') {
+    goPending = true
+    clearTimeout(goTimer)
+    goTimer = setTimeout(() => (goPending = false), 1200)
+  } else if (event.key === '/') {
+    event.preventDefault()
+    paletteOpen.value = true
+  } else if (event.key === '?') {
+    event.preventDefault()
+    helpOpen.value = true
+  }
+}
+onMounted(() => window.addEventListener('keydown', onKey))
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKey)
+  clearTimeout(goTimer)
+})
 </script>
 
 <template>
@@ -121,9 +147,7 @@ watch(
         aria-controls="side-nav"
         @click="navOpen = !navOpen"
       >
-        <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" focusable="false">
-          <path d="M2 4.5h14M2 9h14M2 13.5h14" stroke="currentColor" stroke-width="1.8" />
-        </svg>
+        <AppIcon name="menu" :size="18" />
       </button>
       <!-- The logo names the product (accessible name "KingresDB"); on narrow screens the mark alone. -->
       <RouterLink :to="{ name: 'dashboard' }" class="brand-link">
@@ -132,16 +156,27 @@ watch(
       <span class="cluster-name" :title="clusterTitle">
         <SafeName :value="session.session?.clusterName ?? 'This server'" kind="text" :max="60" />
       </span>
+      <ShellStatus v-if="!stopped" />
       <span class="spacer" />
+      <button
+        v-if="!stopped"
+        type="button"
+        class="top-btn search-btn"
+        aria-label="Search pages, databases and servers"
+        aria-keyshortcuts="Control+K Meta+K /"
+        @click="paletteOpen = true"
+      >
+        <AppIcon name="search" :size="16" />
+        <span class="search-text">Search</span>
+        <kbd class="search-kbd" aria-hidden="true">{{ isMac ? '⌘K' : 'Ctrl K' }}</kbd>
+      </button>
       <button
         type="button"
         class="top-btn"
         :aria-label="`${themeLabel}. Switch theme`"
         @click="theme.cycle()"
       >
-        <span aria-hidden="true">{{
-          theme.mode === 'dark' ? '☾' : theme.mode === 'light' ? '☀' : '◑'
-        }}</span>
+        <AppIcon :name="themeIcon" :size="16" />
         <span class="theme-label">{{ themeLabel }}</span>
       </button>
       <span class="user">
@@ -161,7 +196,8 @@ watch(
         :title="stopped ? signOutReason : undefined"
         @click="stopped ? undefined : signOut()"
       >
-        Sign out
+        <AppIcon name="signOut" :size="16" />
+        <span class="signout-text">Sign out</span>
       </button>
       <span v-if="stopped" id="signout-off-reason" class="sr-only">{{ signOutReason }}</span>
     </header>
@@ -187,6 +223,8 @@ watch(
     <TaskNotices />
 
     <div class="body">
+      <!-- eslint-disable-next-line vuejs-accessibility/no-static-element-interactions, vuejs-accessibility/click-events-have-key-events -->
+      <div v-if="navOpen" class="scrim" @click="navOpen = false" />
       <nav id="side-nav" class="side" :class="{ open: navOpen }" aria-label="Main">
         <template v-if="clusterItems.length">
           <h2 class="group">Cluster</h2>
@@ -199,7 +237,10 @@ watch(
                 data-testid="nav-disabled"
                 >{{ item.title }}</span
               >
-              <RouterLink v-else :to="{ name: item.name }">{{ item.title }}</RouterLink>
+              <RouterLink v-else :to="{ name: item.name }">
+                <AppIcon :name="item.icon" :size="16" />
+                <span>{{ item.title }}</span>
+              </RouterLink>
             </li>
           </ul>
         </template>
@@ -214,7 +255,10 @@ watch(
                 data-testid="nav-disabled"
                 >{{ item.title }}</span
               >
-              <RouterLink v-else :to="{ name: item.name }">{{ item.title }}</RouterLink>
+              <RouterLink v-else :to="{ name: item.name }">
+                <AppIcon :name="item.icon" :size="16" />
+                <span>{{ item.title }}</span>
+              </RouterLink>
             </li>
           </ul>
         </template>
@@ -222,6 +266,11 @@ watch(
           Switched off: the system database is stopped, and the server accepts only "start instance"
           until it runs again.
         </p>
+        <button v-if="!stopped" type="button" class="help-btn" @click="helpOpen = true">
+          <AppIcon name="keyboard" :size="14" />
+          <span>Keyboard shortcuts</span>
+          <kbd aria-hidden="true">?</kbd>
+        </button>
       </nav>
       <main id="main" tabindex="-1" class="content">
         <SystemDatabaseStopped v-if="availability.systemDatabaseStopped" />
@@ -229,6 +278,9 @@ watch(
       </main>
     </div>
     <AppFooter api-description />
+    <ToastHost />
+    <CommandPalette v-if="paletteOpen" @close="paletteOpen = false" @shortcuts="helpOpen = true" />
+    <ShortcutHelp v-if="helpOpen" @close="helpOpen = false" />
   </div>
 </template>
 
@@ -295,6 +347,7 @@ watch(
   border: 1px solid var(--topbar-border);
   border-radius: var(--radius-sm);
   cursor: pointer;
+  transition: background var(--dur) var(--ease);
 }
 .top-btn:hover:not([aria-disabled='true']) {
   background: var(--topbar-hover);
@@ -302,6 +355,24 @@ watch(
 .top-btn[aria-disabled='true'] {
   opacity: 0.55;
   cursor: not-allowed;
+}
+.search-btn {
+  min-width: min(20em, 28vw);
+  justify-content: flex-start;
+  color: var(--topbar-muted);
+}
+.search-text {
+  flex: 1;
+  text-align: left;
+}
+.search-kbd {
+  font: inherit;
+  font-size: var(--fs-xs);
+  padding: 0 var(--s-2);
+  color: var(--topbar-muted);
+  background: transparent;
+  border: 1px solid var(--topbar-border);
+  border-radius: var(--radius-sm);
 }
 /* A thin gold strip: a brand accent that carries no meaning, so it does not depend on contrast. */
 .topbar::before {
@@ -316,7 +387,7 @@ watch(
   padding-left: var(--s-3);
   border-left: 1px solid var(--topbar-border);
   min-width: 0;
-  max-width: 20em;
+  max-width: 16em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -354,9 +425,14 @@ watch(
   min-height: 0;
 }
 .side {
+  position: sticky;
+  top: var(--topbar-h);
+  align-self: flex-start;
   width: var(--nav-w);
+  max-height: calc(100vh - var(--topbar-h));
+  overflow-y: auto;
   flex: none;
-  padding: var(--s-3) var(--s-2);
+  padding: var(--s-3) var(--s-3) var(--s-5);
   background: var(--c-surface);
   border-right: 1px solid var(--c-border);
 }
@@ -364,20 +440,27 @@ watch(
   list-style: none;
   margin: 0 0 var(--s-3);
   padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 .group {
   font-size: var(--fs-xs);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
+  font-weight: 600;
+  letter-spacing: 0.02em;
   color: var(--c-text-muted);
-  padding: var(--s-2) var(--s-3);
+  padding: var(--s-3) var(--s-3) var(--s-1);
 }
 .side a {
-  display: block;
-  padding: var(--s-1) var(--s-3);
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  padding: 7px var(--s-3);
   border-radius: var(--radius-sm);
   color: var(--c-text);
   text-decoration: none;
+  transition: background var(--dur) var(--ease);
 }
 .nav-off {
   display: block;
@@ -391,43 +474,106 @@ watch(
   color: var(--c-text-muted);
 }
 .side a:hover {
-  background: var(--c-surface-2);
+  background: var(--c-hover);
 }
 .side a.router-link-active {
-  box-shadow: inset 3px 0 0 var(--c-brand);
   background: var(--c-info-bg);
   color: var(--c-info-fg);
   font-weight: 600;
 }
+/* The one use of the brand gold in the navigation: a mark at the edge of the page you are on. */
+.side a.router-link-active::before {
+  content: '';
+  position: absolute;
+  left: calc(-1 * var(--s-3));
+  top: 6px;
+  bottom: 6px;
+  width: 3px;
+  border-radius: 0 3px 3px 0;
+  background: var(--brand-gold-deep);
+}
+.help-btn {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  width: 100%;
+  margin-top: var(--s-4);
+  padding: 6px var(--s-3);
+  font: inherit;
+  font-size: var(--fs-sm);
+  color: var(--c-text-muted);
+  background: none;
+  border: 1px dashed var(--c-border-strong);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.help-btn:hover {
+  color: var(--c-text);
+  background: var(--c-hover);
+}
+.help-btn kbd {
+  margin-left: auto;
+}
 .content {
   flex: 1;
   min-width: 0;
-  padding: var(--s-5);
+  padding: var(--s-5) var(--s-6);
+  max-width: 1600px;
 }
 .content:focus {
   outline: none;
+}
+.scrim {
+  display: none;
+}
+@media (max-width: 1100px) {
+  .search-text,
+  .search-kbd {
+    display: none;
+  }
+  .search-btn {
+    min-width: 32px;
+    padding: 0 var(--s-2);
+  }
 }
 @media (max-width: 860px) {
   .menu-btn {
     display: inline-flex;
   }
-  /* The menu opens below the top bar (whatever height the bar has) instead of beside the page. */
-  .body {
-    flex-direction: column;
-  }
+  /* The menu is a drawer over the page: it slides in from the left and the rest dims. */
   .side {
-    display: none;
-    width: 100%;
-    border-right: 0;
-    border-bottom: 1px solid var(--c-border);
+    position: fixed;
+    z-index: 60;
+    top: var(--topbar-h);
+    bottom: 0;
+    left: 0;
+    width: min(300px, 86vw);
+    max-height: none;
+    box-shadow: var(--shadow);
+    transform: translateX(-102%);
+    visibility: hidden;
+    transition:
+      transform 200ms var(--ease),
+      visibility 200ms;
   }
   .side.open {
+    transform: none;
+    visibility: visible;
+  }
+  .scrim {
     display: block;
+    position: fixed;
+    inset: var(--topbar-h) 0 0 0;
+    z-index: 55;
+    background: var(--c-overlay);
   }
   .content {
-    padding: var(--s-3);
+    padding: var(--s-4) var(--s-3);
   }
   .cluster-name {
+    display: none;
+  }
+  .help-btn {
     display: none;
   }
 }
@@ -436,9 +582,15 @@ watch(
     padding-inline: var(--s-2);
     gap: var(--s-2);
   }
-  /* Only the icon of the theme switch at small widths; its accessible name stays. */
-  .theme-label {
-    display: none;
+  /* Only the icon of the theme switch and of sign out at small widths; their accessible names stay. */
+  .theme-label,
+  .signout-text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
   }
   .top-btn {
     padding: 0 var(--s-2);
@@ -454,6 +606,11 @@ watch(
     margin: -1px;
     overflow: hidden;
     clip: rect(0 0 0 0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .side {
+    transition: none;
   }
 }
 </style>

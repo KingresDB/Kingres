@@ -11,17 +11,17 @@
   color-scheme: light;
 
   /* Surfaces and text */
-  --c-bg: #f4f6f9;
+  --c-bg: #f1f3f7;
   --c-surface: #ffffff;
-  --c-surface-2: #eef1f5;
-  --c-border: #d3d9e2;
-  --c-border-strong: #aab3c0;
-  --c-text: #1a2130;
-  --c-text-muted: #505c6d;
-  --c-accent: #1d5bb8;
-  --c-accent-hover: #164a98;
+  --c-surface-2: #e9edf3;
+  --c-border: #dbe0e8;
+  --c-border-strong: #9aa5b6;
+  --c-text: #121a2b;
+  --c-text-muted: #4a5668;
+  --c-accent: #2450c4;
+  --c-accent-hover: #1b3f9f;
   --c-accent-text: #ffffff;
-  --c-focus: #0b63ce;
+  --c-focus: #1f5bdb;
   --c-overlay: rgb(14 20 30 / 55%);
 
   /* Semantic status: foreground on its own tinted background */
@@ -68,6 +68,11 @@
   --topbar-border: #34343a;
   --topbar-hover: #1e1e22;
   --topbar-focus: #f6d365;
+  /* Health and task marks on the black bar (at least 4.5:1 on it). */
+  --topbar-ok: #7ddc9a;
+  --topbar-warn: #f2bd62;
+  --topbar-danger: #ff9a96;
+  --topbar-info: #9fc2ff;
   /* Gold for small UI accents (active navigation mark). A darker gold on light surfaces. */
   --c-brand: #8a6310;
 
@@ -90,25 +95,32 @@
   --s-5: 1.5rem;
   --s-6: 2rem;
 
-  --radius: 6px;
-  --radius-sm: 4px;
-  --shadow: 0 1px 2px rgb(16 24 40 / 8%), 0 4px 16px rgb(16 24 40 / 8%);
-  --topbar-h: 48px;
-  --nav-w: 216px;
+  /* Shape and depth: three radii (controls, cards, dialogs), two shadows (lifted card, floating layer). */
+  --radius: 8px;
+  --radius-sm: 6px;
+  --radius-lg: 12px;
+  --shadow-sm: 0 1px 2px rgb(18 26 43 / 6%);
+  --shadow: 0 1px 2px rgb(18 26 43 / 8%), 0 8px 24px rgb(18 26 43 / 10%);
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  --dur: 140ms;
+  --topbar-h: 52px;
+  --nav-w: 232px;
+  /* Soft tint for hover states (text on it stays c-text). */
+  --c-hover: rgb(36 80 196 / 7%);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
     color-scheme: dark;
-    --c-bg: #11151b;
-    --c-surface: #1a2029;
-    --c-surface-2: #222a35;
-    --c-border: #2e3744;
-    --c-border-strong: #4a5667;
-    --c-text: #e5e9ef;
+    --c-bg: #0d1117;
+    --c-surface: #151b24;
+    --c-surface-2: #1d2530;
+    --c-border: #283240;
+    --c-border-strong: #4d5a6d;
+    --c-text: #e6eaf1;
     --c-text-muted: #a3aebd;
-    --c-accent: #7db0ff;
-    --c-accent-hover: #a2c6ff;
+    --c-accent: #8ab3ff;
+    --c-accent-hover: #b0cdff;
     --c-accent-text: #0b1220;
     --c-focus: #8bbaff;
     --c-overlay: rgb(0 0 0 / 65%);
@@ -137,21 +149,23 @@
     --g-7: #55c2d0;
     --g-8: #bfc45a;
     --g-map: #9aa3b2;
-    --shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 4px 16px rgb(0 0 0 / 40%);
+    --shadow-sm: 0 1px 2px rgb(0 0 0 / 40%);
+    --shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 8px 24px rgb(0 0 0 / 45%);
+    --c-hover: rgb(138 179 255 / 9%);
   }
 }
 
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --c-bg: #11151b;
-  --c-surface: #1a2029;
-  --c-surface-2: #222a35;
-  --c-border: #2e3744;
-  --c-border-strong: #4a5667;
-  --c-text: #e5e9ef;
+  --c-bg: #0d1117;
+  --c-surface: #151b24;
+  --c-surface-2: #1d2530;
+  --c-border: #283240;
+  --c-border-strong: #4d5a6d;
+  --c-text: #e6eaf1;
   --c-text-muted: #a3aebd;
-  --c-accent: #7db0ff;
-  --c-accent-hover: #a2c6ff;
+  --c-accent: #8ab3ff;
+  --c-accent-hover: #b0cdff;
   --c-accent-text: #0b1220;
   --c-focus: #8bbaff;
   --c-overlay: rgb(0 0 0 / 65%);
@@ -180,5 +194,7 @@
   --g-7: #55c2d0;
   --g-8: #bfc45a;
   --g-map: #9aa3b2;
-  --shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 4px 16px rgb(0 0 0 / 40%);
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 40%);
+  --shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 8px 24px rgb(0 0 0 / 45%);
+  --c-hover: rgb(138 179 255 / 9%);
 }

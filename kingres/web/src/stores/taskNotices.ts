@@ -10,6 +10,7 @@ import { endpoints } from '@/api/endpoints'
 import { registerServerStateReset } from '@/api/server-state'
 import type { Task } from '@/api/types'
 import { createTaskPoller, isSettled, type TaskPoller } from '@/composables/taskPoller'
+import { useToastStore } from '@/stores/toasts'
 
 export interface TaskNotice {
   /** Task id. */
@@ -49,6 +50,13 @@ export const useTaskNoticeStore = defineStore('taskNotices', () => {
         pollers.delete(task.id)
         options.refresh?.()
         patch(task.id, { task: next })
+        // The banner stays until dismissed; the toast says at once, wherever the user is, how it ended.
+        useToastStore().push({
+          kind: next.state === 'failed' ? 'danger' : 'ok',
+          message: `${options.label}: ${next.state === 'failed' ? 'failed' : 'finished'}`,
+          to: { name: 'tasks' },
+          toLabel: 'All tasks',
+        })
       },
       onLost: () => {
         pollers.delete(task.id)

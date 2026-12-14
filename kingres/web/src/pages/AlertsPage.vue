@@ -1,7 +1,9 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-import { ref } from 'vue'
+import { RouterLink } from 'vue-router'
+import { useStoredRef } from '@/composables/useStoredRef'
+import { alertFix } from '@/lib/alert-links'
 import TableWrap from '@/components/TableWrap.vue'
 import { useMutation, useQueryClient } from '@tanstack/vue-query'
 import PageHeader from '@/components/PageHeader.vue'
@@ -21,7 +23,11 @@ import { alertKindHint, alertKindLabel, alertTitle, SEVERITY } from '@/lib/statu
 import { formatAgo, formatDateTime } from '@/lib/format'
 
 const client = useQueryClient()
-const state = ref<'' | 'open' | 'acknowledged' | 'resolved'>('')
+type AlertFilter = '' | 'open' | 'acknowledged' | 'resolved'
+// The filter is remembered in this browser.
+const state = useStoredRef<AlertFilter>('alerts.state', '', (v): v is AlertFilter =>
+  ['', 'open', 'acknowledged', 'resolved'].includes(v),
+)
 const {
   query: alerts,
   items,
@@ -110,6 +116,13 @@ const STATE_LABEL = { open: 'Open', acknowledged: 'Acknowledged', resolved: 'Res
                 {{ alertKindHint(a.kind) }}
               </div>
               <AlertSubject :alert="a" />
+              <RouterLink
+                v-if="alertFix(a)"
+                :to="alertFix(a)!.to"
+                class="alert-fix"
+                data-testid="alert-fix"
+                >{{ alertFix(a)!.label }}</RouterLink
+              >
             </td>
             <td>
               {{ STATE_LABEL[a.state] ?? safeText(String(a.state), 40) }}
