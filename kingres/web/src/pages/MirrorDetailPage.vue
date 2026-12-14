@@ -108,6 +108,15 @@ function copyOne(t: CdcMirrorTable): void {
           <dd data-testid="mirror-lag">{{ formatLag(m.lagSeconds) }}</dd>
           <dt>Position</dt>
           <dd class="mono">{{ m.position ?? '-' }}</dd>
+          <template v-if="m.options.heartbeatTable">
+            <dt>Heartbeat table</dt>
+            <dd data-testid="mirror-heartbeat">
+              <SafeName :value="String(m.options.heartbeatTable)" :max="80" />
+              <span class="muted">
+                every {{ m.options.heartbeatTableSeconds ?? 5 }} s (the connector writes one row)
+              </span>
+            </dd>
+          </template>
           <dt>Started</dt>
           <dd>{{ m.startedAt ? formatDateTime(m.startedAt) : 'not started' }}</dd>
           <dt>Last change</dt>

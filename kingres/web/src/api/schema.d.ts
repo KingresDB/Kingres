@@ -7938,7 +7938,7 @@ export interface paths {
          * Create a mirror (draft)
          * @description Added in 0.56.0 (phase 25, change data capture). Records a mirror in the state `draft`: the source, the target database, the tables and their targets,
          *     `nameCase`, `onTruncate` (default `block`, with a per-table override), `onBlockedTable` (default `pause`) and `snapshotMode`. Nothing is connected or
-         *     made. 409 `already_exists`: the name is taken. 422 `validation_failed`. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over
+         *     made. 409 `already_exists`: the name is taken. 422 `validation_failed`. A Db2 mirror names its heartbeat table in `options` (`heartbeatTable`, `heartbeatTableSeconds`, see `CdcMirrorOptions`); the members are checked here (422 on the member `/options/heartbeatTable`, a table for a source that is not Db2 included) and the table is checked at the source by the preflight. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over
          *     TLS.
          */
         post: operations["createCdcMirror"];
@@ -7968,7 +7968,7 @@ export interface paths {
          * Change a mirror
          * @description Added in 0.56.0 (phase 25, change data capture). Changes `nameCase`, `onBlockedTable`, `snapshotMode`, the options or the tables, while the mirror is
          *     `draft`, `ready` or `paused`. 409 `mirror_active` otherwise. `onTruncate` is changed by `updateCdcMirrorSettings`, which also works on a running
-         *     mirror. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
+         *     mirror. `options` replaces the whole object; its heartbeat members are checked as at the creation (422). Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
          */
         put: operations["updateCdcMirror"];
         post?: never;
@@ -19460,6 +19460,28 @@ export interface components {
          */
         CdcMirrorState: "draft" | "preflight" | "ready" | "preparing" | "snapshotting" | "streaming" | "degraded" | "paused" | "stopping" | "stopped" | "cutover" | "finishing" | "finished" | "broken" | "failed";
         /**
+         * @description Added in 0.56.0 (phase 25). The options of a mirror: what the client keeps with it (the acknowledgements that the start asked for, in `acknowledge`) and the members this version reads. The members that are
+         *     not named here are kept as they come and not read.
+         *     The heartbeat table of a Db2 source (design decision P25-19) is named by the two members below; any other kind of source is refused (422). The administrator of the source makes the table, registers
+         *     capture for it and lets the connector user update it; the product makes nothing at the source. The connector then updates the row with `ID = 1` every `heartbeatTableSeconds`, so that the Db2 connector, which
+         *     ends a transaction only when the next one starts, delivers the newest transaction of a quiet source. The table is never mirrored, never counted as a writer by the cutover and never compared. It needs the
+         *     acknowledgement `connector_writes:db2`, which the preflight asks for. The preflight refuses a table that does not exist, lacks the columns `ID INTEGER` and `TS TIMESTAMP`, has no capture, has no row with `ID = 1`
+         *     or cannot be updated by the connector user, and each refusal carries the statements the administrator runs.
+         */
+        CdcMirrorOptions: {
+            /** @description The acknowledgements given at the start */
+            acknowledge?: string[];
+            /** @description The heartbeat table of a Db2 source as SCHEMA.TABLE in upper case; null or absent for none. */
+            heartbeatTable?: string | null;
+            /**
+             * @description Seconds between two heartbeat rows; needs `heartbeatTable`.
+             * @default 5
+             */
+            heartbeatTableSeconds?: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /**
          * @description What a mirror does when the source truncates a table. `block` blocks the table and pauses the mirror until an administrator decides; `apply` truncates the target table too.
          * @enum {string}
          */
@@ -19488,9 +19510,7 @@ export interface components {
             onBlockedTable: "pause" | "skip";
             /** @enum {string} */
             snapshotMode: "auto" | "initial" | "incremental";
-            options: {
-                [key: string]: unknown;
-            };
+            options: components["schemas"]["CdcMirrorOptions"];
             /** @description The report of the last preflight (the items, the way each table is copied and the digest that the start names). Absent before the first preflight. */
             preflight?: {
                 [key: string]: unknown;
@@ -19561,9 +19581,7 @@ export interface components {
              * @enum {string}
              */
             snapshotMode?: "auto" | "initial" | "incremental";
-            options?: {
-                [key: string]: unknown;
-            };
+            options?: components["schemas"]["CdcMirrorOptions"];
             tables?: components["schemas"]["CdcMirrorTableSpec"][];
         };
         /** @description Added in 0.56.0 (phase 25). A partial update of a mirror that is a draft, ready or paused. */
@@ -19574,9 +19592,7 @@ export interface components {
             onBlockedTable?: "pause" | "skip";
             /** @enum {string} */
             snapshotMode?: "auto" | "initial" | "incremental";
-            options?: {
-                [key: string]: unknown;
-            };
+            options?: components["schemas"]["CdcMirrorOptions"];
             tables?: components["schemas"]["CdcMirrorTableSpec"][];
         };
         /** @description Added in 0.56.0 (phase 25). The settings that can change on a running mirror. No other member is accepted. */
