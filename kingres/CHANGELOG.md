@@ -8,6 +8,10 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
+### Fixed
+
+- The guide no longer calls phases 24 and 25 unreleased: `change-data-capture.md`, `mirrors.md`, the incoming-transfer item of `limitations.md` and the guide index said "not released" or "not built yet" in the 0.5.0 tag, which ships both.
+
 ## [0.5.0] - 2026-12-15
 
 Released 2026-12-15, for PostgreSQL 18.7 and PostgreSQL 19.0, tagged `kingres-0.5.0-pg18` and `kingres-0.5.0-pg19`. It is the first release of the 0.5 line, made from the main branches `kingres-18` and `kingres-19`. It carries the rest of phase 16 (PL/Python, PL/Perl, JIT off by default, `kingres-dev`, optional packages and the `-full` image), the tooling of phase 17 (the benchmark and chaos campaign has NOT been run and no figure exists), phase 24 in its incoming direction, phase 25 (change data capture from PostgreSQL, MySQL, MariaDB, SQL Server, Oracle and Db2, with the optional package `kingres-cdc` and the `-cdc` image), the restart of a crashed primary postmaster, the fixes of the issues 73 to 82, the new design of the console and the fixes of two independent reviews. Phase 18 (trust anchors) is finished and has no change in this release.
