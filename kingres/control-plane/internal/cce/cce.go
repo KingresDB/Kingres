@@ -104,6 +104,9 @@ type Structure struct {
 	ID      int
 	Table   TableName
 	Columns []Column
+	// FromCatalog says the producer read this structure from the catalog of the source (a truncate was the first event of the table in its process), not from the connector: the type texts and
+	// lengths can differ from the connector's, so it is planned but never recorded or compared by the shape check (C8).
+	FromCatalog bool
 }
 
 // Key returns the indexes of the key columns in key order; empty when the table has no key (rule T-key of phase 25).

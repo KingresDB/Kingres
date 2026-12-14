@@ -117,3 +117,33 @@ func TestThePollLooksOnlyAtTablesThatCanStillChange(t *testing.T) {
 		t.Fatalf("got %v", got)
 	}
 }
+
+// Phase 25 trial ma18g: a truncate that is the first event of a table in a runner process comes with a structure that the runner read from the catalog (INT without the connector's
+// length 11); it must neither be recorded nor count as a change, while a real change of the connector's own descriptor is still found.
+func TestAStructureFromTheCatalogIsNeitherRecordedNorCompared(t *testing.T) {
+	fs := &structStore{}
+	st := &state{m: cdcstore.Mirror{OnBlockedTable: string(cdcmirror.BlockedPause), State: "streaming"}, tables: map[string]*entry{"app.t": {rec: cdcstore.TableRecord{SourceSchema: "app", SourceTable: "t", State: "mirrored"}}}}
+	r := &Runner{Store: fs, MirrorID: 5}
+	ctx := context.Background()
+	if _, err := r.checkStructure(ctx, st, "app.t", structOf("id", "a")); err != nil {
+		t.Fatal(err)
+	}
+	cat := structOf("id", "a")
+	cat.Columns[0].Length = 11 // a different text of the same column
+	cat.FromCatalog = true
+	if skip, err := r.checkStructure(ctx, st, "app.t", cat); skip || err != nil {
+		t.Fatalf("a catalog structure that differs is no change: %v %v", skip, err)
+	}
+	if len(fs.blocked) != 0 || fs.digest == "" {
+		t.Fatalf("nothing is blocked and the recorded digest stays: %v", fs.blocked)
+	}
+	if _, err := r.checkStructure(ctx, st, "app.t", structOf("id", "a", "b")); err == nil {
+		t.Fatal("a real change of the connector's descriptor is still found")
+	}
+	// a catalog structure first: nothing is recorded, so the connector's descriptor is then the first one
+	fs2 := &structStore{}
+	r2 := &Runner{Store: fs2, MirrorID: 5}
+	if _, err := r2.checkStructure(ctx, st, "app.t", cat); err != nil || fs2.digest != "" {
+		t.Fatalf("a catalog structure is not recorded: %q %v", fs2.digest, err)
+	}
+}

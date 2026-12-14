@@ -39,6 +39,9 @@ func describeStructure(s *cce.Structure) (digest string, columns json.RawMessage
 // the table with structure_changed at this place, writes the journal line, and either pauses the mirror (onBlockedTable = pause, the default) or lets the other tables go on
 // (skip, and a mirror in a cutover, which the readiness check then finds blocked); nothing of the table is applied from here on. skip says that the plan has no table for it.
 func (r *Runner) checkStructure(ctx context.Context, st *state, name string, s *cce.Structure) (skip bool, err error) {
+	if s.FromCatalog { // read from the catalog of the source by a runner whose connector had not named the table yet (a truncate first): its type texts and lengths are not the connector's, so it is neither recorded nor compared; the next row event brings the connector's descriptor
+		return false, nil
+	}
 	digest, cols := describeStructure(s)
 	sc, tb := split(name)
 	changed, old, err := r.Store.RecordStructure(ctx, r.MirrorID, sc, tb, digest, cols)

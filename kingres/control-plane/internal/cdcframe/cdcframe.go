@@ -261,6 +261,8 @@ type wireStructure struct {
 		Name   string `json:"name"`
 	} `json:"table"`
 	Columns []wireColumn `json:"columns"`
+	// FromCatalog is set by a runner that read the structure from the source catalog because the connector had not named the table yet (a truncate first); its types are not the connector's.
+	FromCatalog bool `json:"fromCatalog"`
 }
 
 // Decode decodes one payload.
@@ -478,7 +480,7 @@ func decodeStructure(w *wireStructure) (*cce.Structure, error) {
 	if w.Table.Name == "" {
 		return nil, errors.New("cdcframe: structure without a table name")
 	}
-	s := &cce.Structure{ID: w.StructureID, Table: cce.TableName{Schema: w.Table.Schema, Name: w.Table.Name}}
+	s := &cce.Structure{ID: w.StructureID, Table: cce.TableName{Schema: w.Table.Schema, Name: w.Table.Name}, FromCatalog: w.FromCatalog}
 	seen := map[int]bool{}
 	for i, c := range w.Columns {
 		if c.Name == "" {

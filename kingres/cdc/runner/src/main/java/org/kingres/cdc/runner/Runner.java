@@ -747,6 +747,7 @@ public class Runner {
         try (java.sql.Connection c = o.connect()) {
             ObjectNode d = o.structure(c, 0, schema + "." + table);
             d.remove("observeId");
+            d.put("fromCatalog", true); // not the connector's own descriptor: the control plane plans with it but does not record or compare it (C8)
             int sid = nextStructId++;
             d.put("structureId", sid);
             structIds.put(key, new int[] {sid});
