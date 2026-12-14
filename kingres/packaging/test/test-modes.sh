@@ -12,9 +12,9 @@
 # build with "Permission denied".  This test reads the committed modes of a
 # revision and checks that
 #
-#   - every *.sh file and every Debian maintainer script of kingres/packaging, and the build script of the
-#     change data capture runner (kingres/cdc/runner, run directly by release/release.sh)
-#     (preinst, postinst, prerm, postrm) is committed as 100755;
+#   - every *.sh file and every Debian maintainer script of kingres/packaging
+#     (preinst, postinst, prerm, postrm), and every *.sh file of kingres/cdc/runner (release/release.sh
+#     runs build-runner.sh directly), is committed as 100755;
 #   - after "git archive" of that revision the same files are executable.
 #
 # Usage:
@@ -54,7 +54,7 @@ done <<<"${list}"
 # the host: on Windows every file with a shebang looks executable). The listing is read once into a table "mode path" and each path is looked up by an exact
 # comparison: no pipe into "grep -q" per script (under pipefail a reader that leaves early can make the writer fail with SIGPIPE, which the old test would read as "not
 # executable"), and no path that is used as a regular expression. A failure names the mode that the archive has, so that it can be told from a read that failed.
-archmodes="$(g archive --format=tar "${rev}" kingres/packaging | tar -tv | awk '{ print $1 " " $NF }')"
+archmodes="$(g archive --format=tar "${rev}" kingres/packaging kingres/cdc/runner | tar -tv | awk '{ print $1 " " $NF }')"
 [ -n "${archmodes}" ] || { echo "test-modes.sh: git archive of ${rev} lists nothing" >&2; exit 2; }
 while read -r _ path; do
     am="$(awk -v p="${path}" '$2 == p { print $1; exit }' <<<"${archmodes}")"
