@@ -1,5 +1,5 @@
 # The pinned packages of the RPM builder of el10: every package of the finished builder, name-epoch:version-release.arch.
-# Made by rpm/pin-builder.sh (builder-packages.sh --record) on 2026-12-13 in a fresh container of the base image of rpm/targets.txt.
+# Made by rpm/pin-builder.sh (builder-packages.sh --record) on 2026-12-14 in a fresh container of the base image of rpm/targets.txt.
 # minor: 10.3
 almalinux-gpg-keys-0:10.3-15.el10.x86_64
 almalinux-release-0:10.3-15.el10.x86_64
