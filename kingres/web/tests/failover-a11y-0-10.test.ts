@@ -12,7 +12,7 @@ import { endpoints } from '@/api/endpoints'
 import { getState } from '@/mocks/http'
 import { applySwitches } from '@/mocks/switches'
 import { mockConfig } from '@/mocks/state'
-import { renderApp, settled } from './helpers'
+import { renderApp, settled, clickRowAction } from './helpers'
 
 const axe = configureAxe({ rules: { 'color-contrast': { enabled: false } } })
 
@@ -38,7 +38,7 @@ describe('failover console', () => {
     applySwitches(new URLSearchParams('failover=dataloss'), getState())
     await renderApp('/servers')
     const row = await screen.findByTestId('server-row-10.0.0.12')
-    await user.click(within(row).getByRole('button', { name: /fail ?over/i }))
+    await clickRowAction(user, row, /fail ?over/i)
     const dialog = await screen.findByRole('dialog', { name: /fail over server/i })
     await within(dialog).findByTestId('failover-groups')
     await clean(dialog)

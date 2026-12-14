@@ -526,6 +526,11 @@ onBeforeUnmount(() => {
 .scrim {
   display: none;
 }
+@media (max-width: 1400px) {
+  .content {
+    padding: var(--s-5);
+  }
+}
 @media (max-width: 1100px) {
   .search-text,
   .search-kbd {

@@ -11,15 +11,15 @@
   color-scheme: light;
 
   /* Surfaces and text */
-  --c-bg: #f1f3f7;
+  --c-bg: #f3f5f9;
   --c-surface: #ffffff;
-  --c-surface-2: #e9edf3;
-  --c-border: #dbe0e8;
+  --c-surface-2: #ebeff5;
+  --c-border: #e0e5ed;
   --c-border-strong: #9aa5b6;
   --c-text: #121a2b;
   --c-text-muted: #4a5668;
-  --c-accent: #2450c4;
-  --c-accent-hover: #1b3f9f;
+  --c-accent: #2757d4;
+  --c-accent-hover: #1d46b3;
   --c-accent-text: #ffffff;
   --c-focus: #1f5bdb;
   --c-overlay: rgb(14 20 30 / 55%);
@@ -84,7 +84,7 @@
   --fs-md: 0.875rem;
   --fs-lg: 1rem;
   --fs-xl: 1.25rem;
-  --fs-2xl: 1.5rem;
+  --fs-2xl: 1.625rem;
   --lh: 1.45;
 
   /* Spacing scale (4px base) */
@@ -96,9 +96,9 @@
   --s-6: 2rem;
 
   /* Shape and depth: three radii (controls, cards, dialogs), two shadows (lifted card, floating layer). */
-  --radius: 8px;
-  --radius-sm: 6px;
-  --radius-lg: 12px;
+  --radius: 10px;
+  --radius-sm: 7px;
+  --radius-lg: 14px;
   --shadow-sm: 0 1px 2px rgb(18 26 43 / 6%);
   --shadow: 0 1px 2px rgb(18 26 43 / 8%), 0 8px 24px rgb(18 26 43 / 10%);
   --ease: cubic-bezier(0.2, 0, 0, 1);
@@ -112,14 +112,14 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
     color-scheme: dark;
-    --c-bg: #0d1117;
-    --c-surface: #151b24;
-    --c-surface-2: #1d2530;
-    --c-border: #283240;
+    --c-bg: #0b1017;
+    --c-surface: #121923;
+    --c-surface-2: #1a2330;
+    --c-border: #243040;
     --c-border-strong: #4d5a6d;
     --c-text: #e6eaf1;
     --c-text-muted: #a3aebd;
-    --c-accent: #8ab3ff;
+    --c-accent: #86b0ff;
     --c-accent-hover: #b0cdff;
     --c-accent-text: #0b1220;
     --c-focus: #8bbaff;
@@ -157,14 +157,14 @@
 
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --c-bg: #0d1117;
-  --c-surface: #151b24;
-  --c-surface-2: #1d2530;
-  --c-border: #283240;
+  --c-bg: #0b1017;
+  --c-surface: #121923;
+  --c-surface-2: #1a2330;
+  --c-border: #243040;
   --c-border-strong: #4d5a6d;
   --c-text: #e6eaf1;
   --c-text-muted: #a3aebd;
-  --c-accent: #8ab3ff;
+  --c-accent: #86b0ff;
   --c-accent-hover: #b0cdff;
   --c-accent-text: #0b1220;
   --c-focus: #8bbaff;

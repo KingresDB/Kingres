@@ -9,6 +9,8 @@ import PageHeader from '@/components/PageHeader.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import GateButton from '@/components/GateButton.vue'
+import MiniMeter from '@/components/MiniMeter.vue'
+import RowMenu, { type RowMenuItem } from '@/components/RowMenu.vue'
 import ServerActions from '@/components/ServerActions.vue'
 import DrainServerDialog from '@/components/DrainServerDialog.vue'
 import ServerWeightDialog from '@/components/ServerWeightDialog.vue'
@@ -51,6 +53,43 @@ const giveBack = useMutation({
     void client.invalidateQueries({ queryKey: keys.rebalance })
   },
 })
+
+/** Used of total as a percentage, or null when either number is not known. */
+function ratio(used: number | null, total: number | null): number | null {
+  return used === null || total === null || total <= 0 ? null : (used / total) * 100
+}
+function ofTotal(used: number | null, total: number | null): string | undefined {
+  return used === null
+    ? undefined
+    : total === null
+      ? formatBytes(used)
+      : `${formatBytes(used)} of ${formatBytes(total)}`
+}
+
+/** The actions of one server. A dead server shows "Fail over" as a button of its own, so it is not repeated here. */
+function menuItems(s: Server): RowMenuItem[] {
+  const items: RowMenuItem[] = []
+  if (s.status !== 'dead') items.push({ id: 'failover', label: 'Fail over', op: 'failoverServer' })
+  if (s.shouldHaveShards) {
+    items.push({ id: 'drain', label: 'Drain', op: 'drainServer', testid: 'drain-server' })
+  } else {
+    items.push({
+      id: 'return',
+      label: 'Return to service',
+      op: 'updateServer',
+      testid: 'return-to-service',
+      blockedReason: giveBack.isPending.value ? 'Returning to service is under way.' : '',
+    })
+  }
+  items.push({ id: 'weight', label: 'Weight', op: 'updateServer', testid: 'server-weight-edit' })
+  items.push({ id: 'remove', label: 'Remove', op: 'removeServer', danger: true })
+  return items
+}
+function choose(id: string, s: Server): void {
+  if (id === 'return') giveBack.mutate(s.id)
+  else if (id === 'failover' || id === 'drain' || id === 'weight' || id === 'remove')
+    dialog.value = { kind: id, server: s }
+}
 </script>
 
 <template>
@@ -72,10 +111,11 @@ const giveBack = useMutation({
     :error="servers.error.value"
     :empty="rows.length === 0"
     empty-title="No servers"
+    empty-icon="servers"
     @retry="servers.refetch()"
   >
     <TableWrap>
-      <table class="table">
+      <table class="table table-cards servers-table">
         <caption class="sr-only">
           Servers
         </caption>
@@ -83,28 +123,30 @@ const giveBack = useMutation({
           <tr>
             <th scope="col">Server</th>
             <th scope="col">Status</th>
-            <th scope="col">Server group</th>
             <th scope="col">Instances</th>
-            <th scope="col" class="num">Buckets (primary / replica)</th>
-            <th scope="col" class="num">Weight</th>
-            <th scope="col" class="num">Size</th>
-            <th scope="col" class="num">Max lag</th>
+            <th scope="col" class="num">Buckets <span class="th-sub">primary / replica</span></th>
+            <th scope="col" class="num">Size and lag</th>
             <th scope="col">Resources</th>
             <th scope="col">Version</th>
-            <th scope="col">Certificate valid until</th>
-            <th scope="col">Actions</th>
+            <th scope="col">Certificate until</th>
+            <th scope="col" class="actions-col"><span class="sr-only">Actions</span></th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="s in rows" :key="s.id" :data-testid="`server-row-${s.id}`">
-            <th scope="row">
+            <th scope="row" data-label="Server">
               <RouterLink :to="{ name: 'server', params: { id: s.id } }"
                 ><SafeName :value="s.address" kind="text" :max="80"
               /></RouterLink>
-              <div class="muted"><SafeName :value="s.hostname" kind="text" :max="80" /></div>
-              <div v-if="s.isManagerLeader" class="muted">Manager leader</div>
+              <div class="muted host"><SafeName :value="s.hostname" kind="text" :max="80" /></div>
+              <div class="chips">
+                <span v-if="s.isManagerLeader" class="badge tone-info">Manager leader</span>
+                <span v-if="s.serverGroup" class="badge tone-neutral" title="Server group"
+                  ><SafeName :value="s.serverGroup" :max="60"
+                /></span>
+              </div>
             </th>
-            <td>
+            <td data-label="Status">
               <StatusBadge :meta="SERVER_STATUS[s.status]" />
               <div v-if="s.status !== 'live'" class="muted" data-testid="last-heartbeat">
                 <template v-if="s.lastHeartbeatAt"
@@ -121,11 +163,7 @@ const giveBack = useMutation({
                 >
               </div>
             </td>
-            <td>
-              <SafeName v-if="s.serverGroup" :value="s.serverGroup" :max="60" />
-              <template v-else>-</template>
-            </td>
-            <td>
+            <td data-label="Instances">
               <ul class="plain">
                 <li v-for="i in s.instances" :key="i.id" class="nowrap">
                   {{ instanceLabel(i)
@@ -134,79 +172,69 @@ const giveBack = useMutation({
                 <li v-if="s.instances.length === 0" class="muted">None</li>
               </ul>
             </td>
-            <td class="num">{{ s.buckets.primary }} / {{ s.buckets.replica }}</td>
-            <td class="num" data-testid="server-weight">{{ s.weight ?? 1 }}</td>
-            <td class="num nowrap"><NullableValue :value="s.sizeBytes" :format="formatBytes" /></td>
-            <td class="num nowrap">
-              <NullableValue :value="s.replicationLagMaxSeconds" :format="(v) => formatLag(v)" />
-            </td>
-            <td>
-              <div>
-                CPU <NullableValue :value="s.resources.cpuUsagePercent" :format="percent" />
-              </div>
+            <td class="num nowrap" data-label="Buckets">
+              {{ s.buckets.primary }} / {{ s.buckets.replica }}
               <div class="muted">
-                Mem <NullableValue :value="s.resources.memoryUsedBytes" :format="formatBytes" /> /
-                <NullableValue :value="s.resources.memoryTotalBytes" :format="formatBytes" />
-              </div>
-              <div class="muted">
-                Disk <NullableValue :value="s.resources.diskUsedBytes" :format="formatBytes" /> /
-                <NullableValue :value="s.resources.diskTotalBytes" :format="formatBytes" />
+                weight <span data-testid="server-weight">{{ s.weight ?? 1 }}</span>
               </div>
             </td>
-            <td>
+            <td class="num nowrap" data-label="Size and lag">
+              <NullableValue :value="s.sizeBytes" :format="formatBytes" />
+              <div class="muted">
+                lag
+                <NullableValue :value="s.replicationLagMaxSeconds" :format="(v) => formatLag(v)" />
+              </div>
+            </td>
+            <td class="resources" data-label="Resources">
+              <MiniMeter
+                label="CPU"
+                :value="s.resources.cpuUsagePercent"
+                :detail="
+                  s.resources.cpuUsagePercent === null
+                    ? undefined
+                    : percent(s.resources.cpuUsagePercent)
+                "
+              />
+              <MiniMeter
+                label="Mem"
+                :value="ratio(s.resources.memoryUsedBytes, s.resources.memoryTotalBytes)"
+                :detail="ofTotal(s.resources.memoryUsedBytes, s.resources.memoryTotalBytes)"
+              />
+              <MiniMeter
+                label="Disk"
+                :value="ratio(s.resources.diskUsedBytes, s.resources.diskTotalBytes)"
+                :detail="ofTotal(s.resources.diskUsedBytes, s.resources.diskTotalBytes)"
+              />
+            </td>
+            <td class="nowrap" data-label="Version">
               <NullableValue :value="s.version" />
               <div class="muted">
                 up <NullableValue :value="s.uptimeSeconds" :format="formatDuration" />
               </div>
             </td>
-            <td>
-              <CertificateExpiry :expires-at="s.certificateExpiresAt" />
+            <td data-label="Certificate until">
+              <CertificateExpiry :expires-at="s.certificateExpiresAt" compact />
               <div v-if="s.certificateRevokedAt" class="muted">
                 Revoked {{ formatDateTime(s.certificateRevokedAt) }}
               </div>
               <div v-if="!s.seenFingerprint" class="muted">No fingerprint on record</div>
               <div v-else-if="!s.fingerprintPinned" class="muted">Fingerprint not pinned</div>
             </td>
-            <td>
-              <div class="row">
+            <td class="actions-col" data-label="Actions">
+              <div class="row actions">
                 <GateButton
+                  v-if="s.status === 'dead'"
                   op="failoverServer"
                   small
-                  :variant="s.status === 'dead' ? 'primary' : 'default'"
+                  variant="primary"
                   @click="dialog = { kind: 'failover', server: s }"
                   >Fail over</GateButton
                 >
-                <GateButton
-                  v-if="s.shouldHaveShards"
-                  op="drainServer"
-                  small
-                  data-testid="drain-server"
-                  @click="dialog = { kind: 'drain', server: s }"
-                  >Drain</GateButton
-                >
-                <GateButton
-                  v-else
-                  op="updateServer"
-                  small
-                  data-testid="return-to-service"
-                  :disabled="giveBack.isPending.value"
-                  @click="giveBack.mutate(s.id)"
-                  >Return to service</GateButton
-                >
-                <GateButton
-                  op="updateServer"
-                  small
-                  data-testid="server-weight-edit"
-                  @click="dialog = { kind: 'weight', server: s }"
-                  >Weight</GateButton
-                >
-                <GateButton
-                  op="removeServer"
-                  small
-                  variant="danger"
-                  @click="dialog = { kind: 'remove', server: s }"
-                  >Remove</GateButton
-                >
+                <RowMenu
+                  :label="`Actions for server ${s.address}`"
+                  :items="menuItems(s)"
+                  @select="(id) => choose(id, s)"
+                />
               </div>
             </td>
           </tr>
@@ -221,8 +249,8 @@ const giveBack = useMutation({
     </p>
   </QueryBoundary>
 
-  <div style="margin-top: var(--s-5)"><ServerGroupsPanel /></div>
-  <div style="margin-top: var(--s-5)"><ServerPackagesCard /></div>
+  <div class="section-gap"><ServerGroupsPanel /></div>
+  <div class="section-gap"><ServerPackagesCard /></div>
 
   <FailoverDialog
     v-if="dialog?.kind === 'failover' && dialog.server"
@@ -256,5 +284,41 @@ const giveBack = useMutation({
   list-style: none;
   margin: 0;
   padding: 0;
+}
+.section-gap {
+  margin-top: var(--s-5);
+}
+.th-sub {
+  display: block;
+  font-weight: 400;
+  font-size: var(--fs-xs);
+}
+.host {
+  overflow-wrap: anywhere;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s-1);
+  margin-top: var(--s-1);
+}
+.resources {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 9.5rem;
+}
+.actions-col {
+  width: 1%;
+  white-space: nowrap;
+}
+.actions {
+  flex-wrap: nowrap;
+  justify-content: flex-end;
+}
+@media (max-width: 640px) {
+  .resources {
+    min-width: 0;
+  }
 }
 </style>

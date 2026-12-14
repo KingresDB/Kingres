@@ -24,6 +24,7 @@ import SchemasSection from '@/components/SchemasSection.vue'
 import EnableLedgerDialog from '@/components/EnableLedgerDialog.vue'
 import ApproximateAggregatesCard from '@/components/ApproximateAggregatesCard.vue'
 import StorageBadge from '@/components/tables/StorageBadge.vue'
+import TableSetupGuide from '@/components/TableSetupGuide.vue'
 import SetStorageDialog from '@/components/tables/SetStorageDialog.vue'
 import PartitionPolicyDialog from '@/components/tables/PartitionPolicyDialog.vue'
 import { matchesStorage, storageKind, type StorageFilter } from '@/lib/analytics'
@@ -284,6 +285,13 @@ function storageBlocked(t: Table): string {
           <!-- The setting exists only for a database the control plane manages (the server answers 404 for another one). -->
           <ApproximateAggregatesCard v-if="db.managed" :database-name="name" />
         </section>
+
+        <TableSetupGuide
+          v-if="shardingOn && tables.data.value"
+          :database-name="name"
+          :tables="tableRows"
+          @distribute="(t) => (distributing = t)"
+        />
 
         <SchemasSection :database-name="name" :mode="db.sharding.mode" />
 

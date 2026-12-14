@@ -29,7 +29,7 @@ import { applySwitches } from '@/mocks/switches'
 import { mockConfig } from '@/mocks/state'
 import { seedAutomaticFailover } from '@/mocks/failover'
 import { createPinia } from 'pinia'
-import { renderApp, renderComponent, signInAs } from './helpers'
+import { openRowMenu, renderApp, renderComponent, signInAs } from './helpers'
 
 const loss = (over: Partial<DataLossAssessment> = {}): DataLossAssessment => ({
   verdict: 'none',
@@ -420,7 +420,8 @@ describe('what each role sees and does (8.6)', () => {
   it('read-only: the Failover button of a server is disabled with the reason', async () => {
     await renderApp('/servers', { user: 'viewer' })
     const row = await screen.findByTestId('server-row-10.0.0.12')
-    const button = within(row).getByRole('button', { name: /fail ?over/i })
+    await openRowMenu(userEvent.setup(), row)
+    const button = await screen.findByRole('menuitem', { name: /fail ?over/i })
     expect(button).toHaveAttribute('aria-disabled', 'true')
     expect(button).toHaveTextContent(/requires the kingres_ops/i)
     await userEvent.setup().click(button)
@@ -431,7 +432,8 @@ describe('what each role sees and does (8.6)', () => {
     const user = userEvent.setup()
     await renderApp('/servers', { user: 'ops' })
     const row = await screen.findByTestId('server-row-10.0.0.12')
-    const button = within(row).getByRole('button', { name: /fail ?over/i })
+    await openRowMenu(user, row)
+    const button = await screen.findByRole('menuitem', { name: /fail ?over/i })
     expect(button).not.toHaveAttribute('aria-disabled')
     await user.click(button)
     expect(await screen.findByRole('dialog', { name: /fail over server/i })).toBeInTheDocument()

@@ -1,35 +1,168 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
+import { computed } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import CopyButton from './CopyButton.vue'
 import SafeName from './SafeName.vue'
 
+// One head for every page: the path above the title (where the page sits, with a link to each level up),
+// the title, one line of purpose, and the primary actions at the right (slot `actions`; the main one last).
 // `copyValue`: a name or address worth copying (database name, server address); a button beside the title copies it.
-defineProps<{ title: string; subtitle?: string; copyValue?: string }>()
+// `crumbs`: the path, when the page wants another one than the one made from the route table.
+export interface Crumb {
+  label: string
+  to?: { name: string; params?: Record<string, string> }
+}
+const props = defineProps<{
+  title: string
+  subtitle?: string
+  copyValue?: string
+  crumbs?: Crumb[]
+}>()
+
+/** The page one level up, for the pages that are not in the menu. */
+const PARENT: Record<string, string> = {
+  server: 'servers',
+  database: 'databases',
+  atomicVisibility: 'database',
+  table: 'database',
+  mirror: 'mirrors',
+  'mirror-cutover': 'mirror',
+  'this-server-logs': 'this-server',
+}
+const route = useRoute() as ReturnType<typeof useRoute> | undefined
+const router = useRouter() as ReturnType<typeof useRouter> | undefined
+
+function paramText(name: string): string {
+  const v = route?.params[name]
+  return Array.isArray(v) ? (v[0] ?? '') : (v ?? '')
+}
+function labelOf(name: string): string {
+  switch (name) {
+    case 'server':
+      return paramText('id')
+    case 'database':
+      return paramText('name')
+    case 'table':
+      return `${paramText('schema')}.${paramText('table')}`
+    case 'mirror':
+      return paramText('id')
+    default:
+      return String(router?.getRoutes().find((r) => r.name === name)?.meta.title ?? name)
+  }
+}
+function paramsFor(name: string): Record<string, string> | undefined {
+  if (name === 'server' || name === 'mirror') return { id: paramText('id') }
+  if (name === 'database') return { name: paramText('name') }
+  return undefined
+}
+
+const trail = computed<Crumb[]>(() => {
+  if (props.crumbs) return props.crumbs
+  const current = route?.name ? String(route.name) : ''
+  if (!current) return []
+  const chain: string[] = [current]
+  while (PARENT[chain[0]!]) chain.unshift(PARENT[chain[0]!]!)
+  const root = chain[0]!
+  const scope = router?.getRoutes().find((r) => r.name === root)?.meta.nav
+  const out: Crumb[] = []
+  if (scope === 'server') out.push({ label: 'This server', to: { name: 'this-server' } })
+  else out.push({ label: 'Cluster' })
+  for (const name of chain) {
+    out.push({
+      label: labelOf(name),
+      to: name === current ? undefined : { name, params: paramsFor(name) },
+    })
+  }
+  // The page that is the one level of its section needs no second "Cluster / This server / This server".
+  return out.length === 2 && out[0]!.label === out[1]!.label ? [out[1]!] : out
+})
 </script>
 
 <template>
-  <header class="row-between page-head">
-    <div class="stack" style="gap: var(--s-1)">
-      <div class="row title-row">
-        <!-- eslint-disable-next-line vuejs-accessibility/heading-has-content -->
-        <h1><SafeName :value="title" kind="text" :max="120" /></h1>
-        <CopyButton v-if="copyValue" :value="copyValue" label="Copy to the clipboard" />
+  <header class="page-head">
+    <nav v-if="trail.length > 1" class="crumbs" aria-label="Breadcrumb">
+      <ol>
+        <li v-for="(c, i) in trail" :key="i">
+          <RouterLink v-if="c.to" :to="c.to"
+            ><SafeName :value="c.label" kind="text" :max="60"
+          /></RouterLink>
+          <span v-else :aria-current="i === trail.length - 1 ? 'page' : undefined"
+            ><SafeName :value="c.label" kind="text" :max="60"
+          /></span>
+        </li>
+      </ol>
+    </nav>
+    <div class="row-between head-main">
+      <div class="stack head-text">
+        <div class="row title-row">
+          <!-- eslint-disable-next-line vuejs-accessibility/heading-has-content -->
+          <h1><SafeName :value="title" kind="text" :max="120" /></h1>
+          <CopyButton v-if="copyValue" :value="copyValue" label="Copy to the clipboard" />
+        </div>
+        <p v-if="subtitle" class="muted"><SafeName :value="subtitle" kind="text" :max="300" /></p>
       </div>
-      <p v-if="subtitle" class="muted"><SafeName :value="subtitle" kind="text" :max="300" /></p>
+      <div class="row head-actions"><slot name="actions" /></div>
     </div>
-    <div class="row"><slot name="actions" /></div>
   </header>
 </template>
 
 <style scoped>
-.title-row {
-  gap: var(--s-2);
-  flex-wrap: nowrap;
-}
 .page-head {
   margin-bottom: var(--s-5);
   padding-bottom: var(--s-4);
   border-bottom: 1px solid var(--c-border);
+}
+.head-main {
+  align-items: flex-end;
+  gap: var(--s-3) var(--s-5);
+}
+.head-text {
+  gap: var(--s-1);
+  min-width: 0;
+}
+.title-row {
+  gap: var(--s-2);
+  flex-wrap: nowrap;
+}
+.head-actions {
+  justify-content: flex-end;
+}
+.crumbs {
+  margin-bottom: var(--s-2);
+  font-size: var(--fs-sm);
+}
+.crumbs ol {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--s-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--c-text-muted);
+}
+.crumbs li + li::before {
+  content: '/';
+  margin-right: var(--s-1);
+  color: var(--c-border-strong);
+}
+.crumbs a {
+  color: var(--c-text-muted);
+  text-decoration: none;
+}
+.crumbs a:hover {
+  color: var(--c-accent);
+  text-decoration: underline;
+}
+.crumbs [aria-current='page'] {
+  color: var(--c-text);
+  font-weight: 500;
+}
+@media (max-width: 640px) {
+  .head-actions {
+    justify-content: flex-start;
+  }
 }
 </style>

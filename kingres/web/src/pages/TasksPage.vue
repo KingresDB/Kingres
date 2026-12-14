@@ -78,6 +78,7 @@ const hasReport = (t: { kind: string; state: string }): boolean =>
     :error="query.error.value"
     :empty="items.length === 0"
     empty-title="No tasks"
+    empty-icon="tasks"
     empty-hint="Operations such as creating a database or adding a server appear here."
     @retry="query.refetch()"
   >

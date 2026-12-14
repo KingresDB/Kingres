@@ -11,6 +11,7 @@ import GateButton from '@/components/GateButton.vue'
 import EnableBackupDialog from '@/components/backup/EnableBackupDialog.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
 import TabBar from '@/components/TabBar.vue'
+import BackupSetupGuide from '@/components/backup/BackupSetupGuide.vue'
 import OverviewTab from '@/components/backup/OverviewTab.vue'
 import RepositoriesTab from '@/components/backup/RepositoriesTab.vue'
 import ArchiveTab from '@/components/backup/ArchiveTab.vue'
@@ -58,37 +59,40 @@ const tab = computed({
       :error="overview.error.value"
       @retry="overview.refetch()"
     >
-      <section v-if="!enabled && tab !== 'settings'" class="card stack" data-testid="backup-off">
-        <h2>Backup is not switched on</h2>
-        <p>
-          Nothing is archived and no backup is taken. While it is off only this overview and the
-          settings answer; the other tabs show what they hold once it is on. The repositories, the
-          backups, the schedules and the restore points are not read.
-        </p>
-        <p class="muted">
-          Switching it on writes the archive parameters of every instance and reloads them. It
-          offers the restart that archiving needs and never takes it by itself.
-        </p>
-        <div class="row">
-          <GateButton
-            op="enableBackup"
-            variant="primary"
-            data-testid="enable-backup"
-            @click="switching = true"
-            >Switch backup on</GateButton
-          >
-        </div>
-      </section>
-      <EnableBackupDialog v-if="switching" @close="switching = false" />
-      <template v-else-if="overview.data.value">
-        <OverviewTab v-if="tab === 'overview'" :overview="overview.data.value" />
-        <RepositoriesTab v-else-if="tab === 'repositories'" />
-        <ArchiveTab v-else-if="tab === 'archive'" />
-        <BackupsTab v-else-if="tab === 'backups'" />
-        <SchedulesTab v-else-if="tab === 'schedules'" />
-        <RestoreTab v-else-if="tab === 'restore'" />
-        <SettingsTab v-else />
-      </template>
+      <div class="stack-lg">
+        <BackupSetupGuide v-if="tab === 'overview' && overview.data.value" :enabled="enabled" />
+        <section v-if="!enabled && tab !== 'settings'" class="card stack" data-testid="backup-off">
+          <h2>Backup is not switched on</h2>
+          <p>
+            Nothing is archived and no backup is taken. While it is off only this overview and the
+            settings answer; the other tabs show what they hold once it is on. The repositories, the
+            backups, the schedules and the restore points are not read.
+          </p>
+          <p class="muted">
+            Switching it on writes the archive parameters of every instance and reloads them. It
+            offers the restart that archiving needs and never takes it by itself.
+          </p>
+          <div class="row">
+            <GateButton
+              op="enableBackup"
+              variant="primary"
+              data-testid="enable-backup"
+              @click="switching = true"
+              >Switch backup on</GateButton
+            >
+          </div>
+        </section>
+        <EnableBackupDialog v-if="switching" @close="switching = false" />
+        <template v-else-if="overview.data.value">
+          <OverviewTab v-if="tab === 'overview'" :overview="overview.data.value" />
+          <RepositoriesTab v-else-if="tab === 'repositories'" />
+          <ArchiveTab v-else-if="tab === 'archive'" />
+          <BackupsTab v-else-if="tab === 'backups'" />
+          <SchedulesTab v-else-if="tab === 'schedules'" />
+          <RestoreTab v-else-if="tab === 'restore'" />
+          <SettingsTab v-else />
+        </template>
+      </div>
     </QueryBoundary>
   </div>
 </template>
