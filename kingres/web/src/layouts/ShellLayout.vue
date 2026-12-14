@@ -15,6 +15,7 @@ import ShellStatus from '@/components/ShellStatus.vue'
 import ShortcutHelp from '@/components/ShortcutHelp.vue'
 import ToastHost from '@/components/ToastHost.vue'
 import { useMediaQuery } from '@/composables/useMediaQuery'
+import { useSingleKeyShortcuts } from '@/composables/useSingleKeyShortcuts'
 import { GO_KEYS, useNavItems } from '@/composables/useNavItems'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session'
@@ -37,6 +38,7 @@ const announcer = createAnnouncer()
 const navOpen = ref(false)
 const paletteOpen = ref(false)
 const helpOpen = ref(false)
+const singleKeys = useSingleKeyShortcuts()
 // While the server can still answer, learn which instance hosts the system database: when it is stopped
 // the list can no longer be read, and "Start instance" needs the id.
 const instances = useThisServerInstances(() => session.can('listThisServerInstances'))
@@ -105,6 +107,7 @@ function onKey(event: KeyboardEvent): void {
     return
   }
   if (event.ctrlKey || event.metaKey || event.altKey || typing(event.target) || dialogOpen) return
+  if (singleKeys.value === 'off') return
   if (goPending) {
     goPending = false
     clearTimeout(goTimer)
