@@ -102,7 +102,7 @@ function onButtonKey(event: KeyboardEvent): void {
 function onListKey(event: KeyboardEvent): void {
   const all = itemButtons()
   const at = all.indexOf(document.activeElement as HTMLButtonElement)
-  let next = -1
+  let next: number
   if (event.key === 'ArrowDown') next = at < 0 || at === all.length - 1 ? 0 : at + 1
   else if (event.key === 'ArrowUp') next = at <= 0 ? all.length - 1 : at - 1
   else if (event.key === 'Home') next = 0
@@ -153,6 +153,7 @@ onBeforeUnmount(hide)
     ref="list"
     class="row-menu"
     role="menu"
+    tabindex="-1"
     :aria-label="label"
     :style="{ top: `${pos.top}px`, left: `${pos.left}px` }"
     @keydown="onListKey"

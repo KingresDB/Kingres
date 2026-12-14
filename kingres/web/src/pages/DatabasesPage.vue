@@ -107,7 +107,7 @@ const importBlocked = computed(() =>
     @retry="databases.refetch()"
   >
     <TableWrap>
-      <table class="table">
+      <table class="table table-cards">
         <caption class="sr-only">
           Databases
         </caption>
@@ -142,16 +142,16 @@ const importBlocked = computed(() =>
                 Not managed by the control plane
               </div>
             </th>
-            <td><StatusBadge :meta="DATABASE_STATUS[d.status]" /></td>
-            <td><NullableValue :value="d.general.owner" safe /></td>
-            <td>
+            <td data-label="Status"><StatusBadge :meta="DATABASE_STATUS[d.status]" /></td>
+            <td data-label="Owner"><NullableValue :value="d.general.owner" safe /></td>
+            <td data-label="Sharding">
               <template v-if="d.sharding.enabled"
                 >On, <NullableValue :value="d.sharding.bucketCount" :format="(n) => `${n} buckets`"
               /></template>
               <template v-else>Off</template>
               <div v-if="d.rebalanceRequired" class="muted">Rebalance needed</div>
             </td>
-            <td>
+            <td data-label="Replication">
               <NullableValue
                 :value="d.replication.durability"
                 :format="(v) => DURABILITY_LABEL[v]"
@@ -167,7 +167,7 @@ const importBlocked = computed(() =>
                 under-replicated
               </div>
             </td>
-            <td>
+            <td data-label="Ledger">
               <NotAvailable v-if="d.ledger.mode === null" />
               <template v-else-if="d.ledger.mode === 'off'">Off</template>
               <template v-else>
@@ -184,9 +184,11 @@ const importBlocked = computed(() =>
                 </div>
               </template>
             </td>
-            <td class="num"><NullableValue :value="d.stats.sizeBytes" :format="formatBytes" /></td>
-            <td class="num"><NullableValue :value="d.stats.tableCount" /></td>
-            <td class="num">
+            <td class="num" data-label="Size">
+              <NullableValue :value="d.stats.sizeBytes" :format="formatBytes" />
+            </td>
+            <td class="num" data-label="Tables"><NullableValue :value="d.stats.tableCount" /></td>
+            <td class="num" data-label="Txn/s">
               <NullableValue
                 :value="d.stats.transactionsPerSecond"
                 :format="(n) => formatNumber(n, 1)"

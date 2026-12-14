@@ -25,6 +25,7 @@ import CertificateExpiry from '@/components/CertificateExpiry.vue'
 import { useServers, keys } from '@/api/queries'
 import { SERVER_STATUS } from '@/lib/status'
 import { instanceLabel } from '@/lib/cluster'
+import { safeText } from '@/lib/safe-text'
 import {
   formatAgo,
   formatBytes,
@@ -231,7 +232,7 @@ function choose(id: string, s: Server): void {
                   >Fail over</GateButton
                 >
                 <RowMenu
-                  :label="`Actions for server ${s.address}`"
+                  :label="`Actions for server ${safeText(s.address, 60)}`"
                   :items="menuItems(s)"
                   @select="(id) => choose(id, s)"
                 />
