@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # Running KingresDB on Kubernetes: the how-to guide
 
-This is the step-by-step guide for people who run Kubernetes and have not used KingresDB before. It covers release **0.4.x** (0.4.1 is the current release; the parts about older releases say which release they describe). The reference that goes with it, the decisions and what was tested, is [kubernetes.md](kubernetes.md); the design is [design/kubernetes-phase21.md](../design/kubernetes-phase21.md).
+This is the step-by-step guide for people who run Kubernetes and have not used KingresDB before. It covers release **0.4.x and 0.5.0** (0.5.0 is the current release; the parts about older releases say which release they describe). The reference that goes with it, the decisions and what was tested, is [kubernetes.md](kubernetes.md); the design is [design/kubernetes-phase21.md](../design/kubernetes-phase21.md).
 
 **How far this guide has been run.** The chart and the operator were run on kind 1.35 and 1.37 and on k3d with images built from the branch (the record is [../../deploy/test/chart/CLUSTER-TEST-RECORD.md](../../deploy/test/chart/CLUSTER-TEST-RECORD.md)). The values, the object names, the refusals and the field tables below were read from the files of the tag and checked with `helm lint` and `helm template` (Helm 3.22.1). The quick start of section 3 (a 0.3.0 operator and cluster), the 0.3.1 changes (the client names in the REST certificate, the kept bootstrap Secret, `initial.networkRules`), the chart-path install of 4.2 and the node drain of 6.5 were run on kind 1.37.0 on 2026-12-06, with images built from the branch of the 0.3.1 fixes; where a statement says **checked**, it was seen in that run. The quick start of section 3 was run with 0.3.0 and is shown with the 0.4.0 tags without being repeated; no pull of the published 0.4.0 images and no clone of the 0.4.0 tag was run. The manual step from 0.3.1 into 0.4.0 (section 7) was run on kind on PostgreSQL 18 and 19 on 2026-12-10; the operator upgrade is in [kubernetes.md](kubernetes.md). A step marked **[not run]** is written from the code and the test scripts and was not run by itself; read it as a plan and check the first result.
 
@@ -100,25 +100,25 @@ flowchart LR
 The operator image is needed by the operator Deployment (operator path) and by the formation Job (chart path), so you need it either way. **Pull it** (the nodes do that by themselves from the default `image.repository` / `formation.image.repository`, which is `kingres/operator`; on kind or an air-gapped cluster pull it on your machine first and load it, below):
 
 ```sh
-docker pull kingres/operator:0.4.1          # [not run]
+docker pull kingres/operator:0.5.0          # [not run]
 ```
 
 Make it available to your nodes when they cannot pull from Docker Hub:
 
-- on **kind**: `kind load docker-image kingres/operator:0.4.1 --name kingres` (section 3);
-- on a **real cluster**: push it to your own registry (`docker tag kingres/operator:0.4.1 registry.example.com/kingres/operator:0.4.1 && docker push ...`) and point the charts at it: `--set image.repository=registry.example.com/kingres/operator` (operator chart) or `--set formation.image.repository=registry.example.com/kingres/operator` (cluster chart), plus `imagePullSecrets` if the registry needs them.
+- on **kind**: `kind load docker-image kingres/operator:0.5.0 --name kingres` (section 3);
+- on a **real cluster**: push it to your own registry (`docker tag kingres/operator:0.5.0 registry.example.com/kingres/operator:0.5.0 && docker push ...`) and point the charts at it: `--set image.repository=registry.example.com/kingres/operator` (operator chart) or `--set formation.image.repository=registry.example.com/kingres/operator` (cluster chart), plus `imagePullSecrets` if the registry needs them.
 
 **Or build it yourself** from the source tree of the tag (a static binary in an empty image, about the size of the binary), for example to be sure of what is in it, or to run a tree that is not released. It needs the Go version that the release pins (`GO_VERSION` in `kingres/packaging/build/versions.env`, 1.27.4 for 0.3.0; `kingres/packaging/build/toolchain.sh` installs it), `git` and `docker`:
 
 ```sh
-git clone --branch kingres-0.4.1-pg18 --depth 1 https://github.com/KingresDB/Kingres.git   # [not run]
+git clone --branch kingres-0.5.0-pg18 --depth 1 https://github.com/KingresDB/Kingres.git   # [not run]
 cd Kingres
 bash kingres/operator/scripts/build-image.sh --print-tags      # shows the tags it will make
-bash kingres/operator/scripts/build-image.sh --arch amd64      # builds kingres/operator:0.4.1-amd64 (checked)
-docker tag kingres/operator:0.4.1-amd64 kingres/operator:0.4.1
+bash kingres/operator/scripts/build-image.sh --arch amd64      # builds kingres/operator:0.5.0-amd64 (checked)
+docker tag kingres/operator:0.5.0-amd64 kingres/operator:0.5.0
 ```
 
-`--print-tags` prints `kingres/operator:0.4.1-amd64`, `-arm64` and the multi-architecture name (checked). The script is `bash`, not `sh`, and refuses a Go that is not the pinned one. Before 0.3.0 was published to Docker Hub, building it was the only way; a cluster that still does so works the same.
+`--print-tags` prints `kingres/operator:0.5.0-amd64`, `-arm64` and the multi-architecture name (checked). The script is `bash`, not `sh`, and refuses a Go that is not the pinned one. Before 0.3.0 was published to Docker Hub, building it was the only way; a cluster that still does so works the same.
 
 ### 2.4 The charts are in the source tree, not in a repository
 
@@ -129,7 +129,7 @@ kingres/deploy/helm/kingres-operator     # the operator and the CRD
 kingres/deploy/helm/kingres-cluster      # a cluster without the operator
 ```
 
-Use the tag of the version you want: the chart's `appVersion` (0.4.1) decides the default image tag `0.4.1-pg<major>`.
+Use the tag of the version you want: the chart's `appVersion` (0.5.0) decides the default image tag `0.5.0-pg<major>`.
 
 ### 2.5 Two ways to install a cluster
 
@@ -153,8 +153,8 @@ A three-server cluster of PostgreSQL 18 with the operator, on kind. It needs abo
 
 ```sh
 # 0. The source tree (the charts are in it) and the operator image (section 2.3)
-git clone --branch kingres-0.4.1-pg18 --depth 1 https://github.com/KingresDB/Kingres.git && cd Kingres   # [not run]
-docker pull kingres/operator:0.4.1                                  # [not run]; or build it: section 2.3
+git clone --branch kingres-0.5.0-pg18 --depth 1 https://github.com/KingresDB/Kingres.git && cd Kingres   # [not run]
+docker pull kingres/operator:0.5.0                                  # [not run]; or build it: section 2.3
 
 # 1. A kind cluster: one control plane and three workers (Kubernetes 1.37.0)
 cat > kind.yaml <<'EOF'
@@ -168,7 +168,7 @@ nodes:
 EOF
 kind create cluster --name kingres --config kind.yaml \
   --image kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5 --wait 240s
-kind load docker-image kingres/operator:0.4.1 --name kingres        # the server image is pulled from Docker Hub by the nodes
+kind load docker-image kingres/operator:0.5.0 --name kingres        # the server image is pulled from Docker Hub by the nodes
 
 # 2. The operator (it watches the namespace db)
 kubectl create namespace kingres-system
@@ -189,7 +189,7 @@ metadata: {name: kdb, namespace: db}
 spec:
   servers: 3
   postgresMajor: 18
-  version: "0.4.1"
+  version: "0.5.0"
   resources: {memory: 2Gi, cpu: "1"}
   storage: {size: 5Gi}
   replication: {standbysPerGroup: 1}
@@ -259,7 +259,7 @@ metadata: {name: prod, namespace: db}
 spec:
   servers: 3
   postgresMajor: 18
-  version: "0.4.1"
+  version: "0.5.0"
   resources: {memory: 8Gi, cpu: "2"}
   storage: {size: 200Gi, className: fast-ssd}
   replication: {standbysPerGroup: 1}
@@ -413,7 +413,7 @@ The account **`k8s_operator`** (password in `<prefix>-operator`) is a `kingres_a
 `kingres-cli` is the command-line client of the same REST API. It is in the image and the Debian package, and builds for Linux, macOS and Windows (`go build ./cmd/kingres-cli` in `kingres/control-plane`). To get it out of the image (checked; it is in `/opt/kingres/bin`, not in `/usr/bin`):
 
 ```sh
-docker create --name kc kingres/kingres:0.4.1-pg18 && docker cp kc:/opt/kingres/bin/kingres-cli ./kingres-cli && docker rm kc
+docker create --name kc kingres/kingres:0.5.0-pg18 && docker cp kc:/opt/kingres/bin/kingres-cli ./kingres-cli && docker rm kc
 ```
 
 Sign in through the port-forward of 5.1:
@@ -438,7 +438,7 @@ For a script: `KINGRES_URL`, `KINGRES_CA_FILE` and `KINGRES_TOKEN` (or `--token-
 - **Test from inside a pod of your own** (needs the policy and the rule above):
 
   ```sh
-  kubectl -n apps run psql --rm -it --restart=Never --image=kingres/kingres:0.4.1-pg18 \
+  kubectl -n apps run psql --rm -it --restart=Never --image=kingres/kingres:0.5.0-pg18 \
     --labels=app=psql --command -- psql "host=kdb-client.db.svc user=app dbname=shop sslmode=require"     # checked: with the NetworkPolicy and the rule it connects, without them it times out or says no pg_hba.conf entry
   ```
 
@@ -552,7 +552,7 @@ While pods differ the cluster is **mixed**: distributed scans fail until the ext
 ### 7.2 The procedure
 
 ```sh
-NS=db; NAME=kdb; NEW=kingres/kingres:0.4.1-pg18        # the new image, same major
+NS=db; NAME=kdb; NEW=kingres/kingres:0.5.0-pg18        # the new image, same major
 
 # 1. Change the image of the StatefulSet. OnDelete: nothing restarts.
 kubectl -n $NS set image sts/$NAME kingresd=$NEW
@@ -571,7 +571,7 @@ Find the manager leader with the Servers page (a mark on one server) or `GET /ap
 
 3. **When every pod runs the new image**, update the extensions as in [upgrade.md](upgrade.md): `ALTER EXTENSION ... UPDATE` in every database, on every primary instance of every server (only if the release changed an extension; the CHANGELOG says; 0.3.0 changed none).
 4. **Check** that the alert `versionMismatch` is gone and every server is live.
-5. **Operator path only: bring the resource up to date**, last, once every pod runs the new image and `status.version` shows it: `kubectl -n db patch kingresclusters.db.kingresdb.com prod --type=merge -p '{"spec":{"version":"0.4.1"}}'` (and `spec.image.digest` if you pin one). The pod template already carries the new image, so nothing restarts (checked on kind with the release candidate of 0.4.0, three servers, 0.3.1 to 0.4.0, by `test-upgrade.sh`: while `spec.version` still said 0.3.1 the condition `Blocked` showed `UnsupportedVersion`, because the servers already reported 0.4.0; after the patch the cluster was `Ready` and no pod restarted). The condition `RestartRequired` with the reason `OlderTemplate` can stay after this: the pods carry the hash of an older revision of the StatefulSet template than the current one, although they run the new image. It is harmless and it clears when every pod has been restarted once more (one more pass of step 2: nothing changes but the label). For a **chart cluster**, run `helm upgrade` with the chart of the new tag and the same values (and a `formation.image.tag` that you have, see 7.3): the pod template it renders then equals what you set by hand, so nothing restarts.
+5. **Operator path only: bring the resource up to date**, last, once every pod runs the new image and `status.version` shows it: `kubectl -n db patch kingresclusters.db.kingresdb.com prod --type=merge -p '{"spec":{"version":"0.5.0"}}'` (and `spec.image.digest` if you pin one). The pod template already carries the new image, so nothing restarts (checked on kind with the release candidate of 0.4.0, three servers, 0.3.1 to 0.4.0, by `test-upgrade.sh`: while `spec.version` still said 0.3.1 the condition `Blocked` showed `UnsupportedVersion`, because the servers already reported 0.4.0; after the patch the cluster was `Ready` and no pod restarted). The condition `RestartRequired` with the reason `OlderTemplate` can stay after this: the pods carry the hash of an older revision of the StatefulSet template than the current one, although they run the new image. It is harmless and it clears when every pod has been restarted once more (one more pass of step 2: nothing changes but the label). For a **chart cluster**, run `helm upgrade` with the chart of the new tag and the same values (and a `formation.image.tag` that you have, see 7.3): the pod template it renders then equals what you set by hand, so nothing restarts.
 
 This is exactly what [`kingres/deploy/test/upgrade/test-upgrade.sh`](../../deploy/test/upgrade/test-upgrade.sh) does (steps 1 to 4, on a cluster of three or more servers; `run-kind.sh OLD NEW OPERATOR_IMAGE` builds a kind cluster, forms an operator cluster on the old image and runs it). You can read it as the exact commands, or run it against a test cluster first. In the test record, from 0.2.1 images every step passed on both majors; from 0.2.2 images every step passed except that the alert `versionMismatch` stayed raised, which was a setup artefact (the new image reported an older version than the old one).
 
@@ -672,7 +672,7 @@ Generated from `values.yaml` and the CRD of the tag. "Default" `-` means no defa
 
 ### 10.1 The cluster chart `kingres-cluster`
 
-Chart `version` and `appVersion` equal the KingresDB version (0.4.1). `kubeVersion: ">=1.35.0-0"`. The values file is checked by `values.schema.json`.
+Chart `version` and `appVersion` equal the KingresDB version (0.5.0). `kubeVersion: ">=1.35.0-0"`. The values file is checked by `values.schema.json`.
 
 | Value | Type | Default | Meaning |
 |---|---|---|---|
