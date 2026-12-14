@@ -10,6 +10,9 @@
 # Every script that changes the machine has --dry-run, which prints the commands and runs none of them. Every script that is fatal on the wrong machine
 # (sysrq, date, dmsetup, fallocate, iptables, tc) calls guard_destructive first.
 
+# shellcheck source=go-ahead.sh
+. "$(dirname "${BASH_SOURCE[0]}")/go-ahead.sh"
+
 DRY_RUN=0
 MARKER_FILE="${KINGRES_BENCH_HOST_MARKER:-/etc/kingres-bench-host}"
 RIG_ENV="${KINGRES_BENCH_RIG_ENV:-/etc/kingres-bench/rig.env}"
@@ -47,6 +50,12 @@ guard_destructive() {
   if grep -qiE 'microsoft|wsl' /proc/version; then
     die "this is a WSL machine: refused"
   fi
+}
+
+# guard_go ACTION: a fault that starts needs the owner's go-ahead (rig/go-ahead.sh). A heal never does (a fault must always be possible to undo), nor does a dry run.
+guard_go() {
+  if [ "${DRY_RUN}" -eq 1 ] || [ "${1:-}" = heal ]; then return 0; fi
+  bench_require_go
 }
 
 # deadman SECONDS HEAL_COMMAND...: arms a timer on the host that heals a fault that the driver did not heal (design 12.10).

@@ -24,6 +24,12 @@
 # of cold and warm and of the sizes among themselves, not for the defaults of the settings; those wait for the measurement on dedicated hardware.
 set -uo pipefail
 
+# The owner's go-ahead (rig/go-ahead.sh): this script starts a PostgreSQL instance and a load.
+# shellcheck source=rig/go-ahead.sh
+. "$(dirname "$0")/rig/go-ahead.sh"
+bench_require_go
+set +e # go-ahead.sh sets -e; this script has always run without it
+
 PGHOME="${1:?install dir}"
 PORT="${2:?port}"
 WORK="${3:?work dir}"

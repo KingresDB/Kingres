@@ -28,6 +28,7 @@ set -- ${args[@]+"${args[@]}"}
 action="${1:-}"; host="${2:-}"
 { [ -n "${action}" ] && [ -n "${host}" ]; } || die "usage: power.sh [--dry-run] off|reboot HOST"
 guard_destructive "${host}"
+guard_go "${action}" # the owner's go-ahead for a fault that starts (a heal never needs it)
 case "${action}" in
   off) run bash -c 'echo o > /proc/sysrq-trigger' ;;
   reboot) run bash -c 'echo b > /proc/sysrq-trigger' ;;

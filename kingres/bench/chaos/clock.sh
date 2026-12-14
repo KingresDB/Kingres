@@ -29,6 +29,7 @@ set -- ${args[@]+"${args[@]}"}
 action="${1:-}"; host="${2:-}"; secs="${3:-}"
 { [ -n "${action}" ] && [ -n "${host}" ] && [ -n "${secs}" ]; } || die "usage: clock.sh [--dry-run] apply|heal HOST SECONDS"
 guard_destructive "${host}"
+guard_go "${action}" # the owner's go-ahead for a fault that starts (a heal never needs it)
 case "${secs#-}" in '' | *[!0-9]*) die "SECONDS is a signed whole number" ;; esac
 abs="${secs#-}"
 { [ "${abs}" -le 600 ]; } || die "a step above 600 seconds is not allowed"

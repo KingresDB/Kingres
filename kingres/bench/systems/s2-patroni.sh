@@ -99,6 +99,7 @@ YML
 }
 
 cmd_up() {
+  bench_require_go # the owner's go-ahead: no system starts without it
   local topo=2c prof=defaults
   while [ $# -gt 0 ]; do
     case "$1" in --topology) topo="$2"; shift 2 ;; --profile) prof="$2"; shift 2 ;; *) die "unknown option $1" ;; esac
