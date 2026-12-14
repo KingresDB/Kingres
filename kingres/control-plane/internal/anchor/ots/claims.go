@@ -53,6 +53,7 @@ var checkpoints = []checkpoint{
 	{912095, 1756386670, 0x17022b91},
 	{978834, 1796443233, 0x1701f0a3},
 	{979550, 1796909337, 0x1701f0a3},
+	{979992, 1797174449, 0x17021709},
 }
 
 // Bounds of the plausibility checks.

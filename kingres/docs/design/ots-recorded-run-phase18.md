@@ -85,6 +85,8 @@ The command asks every source for the best height, takes the lowest, adds the bl
 
 **The refresh of 2026-12-11 (release 0.4.0).** Added the row at height 979550 (block time 2026-12-10); all three sources answered and agreed, and the seven older rows are unchanged. The record is [../evidence/ots-headers-2026-12-11.json](../evidence/ots-headers-2026-12-11.json). The daemon warns again after 2027-12-10. One test had pinned the checkpoint below the newest to block 912095; it now takes it from the table.
 
+**The refresh of 2026-12-14 (release 0.5.0).** Added the row at height 979992 (block time 2026-12-13); all three sources answered and agreed, and the eight older rows are unchanged. The record is [../evidence/ots-headers-2026-12-14.json](../evidence/ots-headers-2026-12-14.json). The daemon warns again after 2027-12-13.
+
 **What the refresh does not do.** It does not say the header is on the best chain, only that independent sources agree and the work is real; the table is a set of facts of the public chain, as the package already documents.
 
 ## 5. Verification offline, by two implementations
