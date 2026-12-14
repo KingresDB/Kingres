@@ -17,7 +17,7 @@ import {
   groupFingerprint,
   normalizeFingerprint,
 } from '@/lib/fingerprint'
-import { renderApp } from './helpers'
+import { renderApp, clickRowAction } from './helpers'
 
 const colons = (hex: string) => hex.toUpperCase().replace(/(..)(?!$)/g, '$1:')
 
@@ -286,7 +286,7 @@ describe('removing a server no longer drains it', () => {
   async function openRemove(user: ReturnType<typeof userEvent.setup>, id: string) {
     await renderApp('/servers')
     const row = await screen.findByTestId(`server-row-${id}`)
-    await user.click(within(row).getByRole('button', { name: /remove/i }))
+    await clickRowAction(user, row, /remove/i)
     return screen.findByRole('dialog', { name: /remove server/i })
   }
   async function confirm(
@@ -354,7 +354,7 @@ describe('operations the server does not implement yet', () => {
     const user = userEvent.setup()
     await renderApp('/servers')
     const row = await screen.findByTestId('server-row-10.0.0.12')
-    await user.click(within(row).getByRole('button', { name: /fail ?over/i }))
+    await clickRowAction(user, row, /fail ?over/i)
     const dialog = await screen.findByRole('dialog', { name: /fail over server/i })
     await user.click(within(dialog).getByRole('button', { name: /show the plan/i }))
     expect(

@@ -93,6 +93,16 @@ export const ICONS = {
     'M5.5 5.1 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.5-6.9A2 2 0 0 0 16.7 4H7.3a2 2 0 0 0-1.8 1.1z',
   ],
   health: ['M3 12h4l3-8 4 16 3-8h4'],
+  more: [
+    'M4.5 12a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0z',
+    'M10.5 12a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0z',
+    'M16.5 12a1.5 1.5 0 1 0 3 0 1.5 1.5 0 1 0-3 0z',
+  ],
+  chevronDown: ['M6 9l6 6 6-6'],
+  calendar: ['M4 5h16v16H4z', 'M4 10h16', 'M8 3v4', 'M16 3v4'],
+  restore: ['M3 12a9 9 0 1 0 3-6.7', 'M3 4v5h5', 'M12 7v5l3 2'],
+  table: ['M3 4h18v16H3z', 'M3 10h18', 'M3 15h18', 'M10 4v16'],
+  key: ['M15 9a4 4 0 1 0-3.9 4L3 21h4v-2h2v-2h2l2.2-2.2A4 4 0 0 0 15 9z', 'M16 8h.01'],
 } as const satisfies Record<string, readonly string[]>
 
 export type IconName = keyof typeof ICONS

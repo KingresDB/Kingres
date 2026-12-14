@@ -131,6 +131,12 @@ const config = computed(() => {
             :pinned="addedServer(task)?.fingerprintPinned ?? false"
           />
         </template>
+        <p v-if="task?.state === 'done'" class="notice tone-info" data-testid="add-next">
+          <span>
+            <strong>Next:</strong> the server holds no data yet. Start a
+            <RouterLink :to="{ name: 'rebalance' }">rebalance</RouterLink> to give it its share.
+          </span>
+        </p>
       </div>
     </template>
     <template #default="{ fieldErrors }">
@@ -139,42 +145,58 @@ const config = computed(() => {
           The server joins the cluster and shows as <strong>pending rebalance</strong>. No data
           moves until you start a rebalance.
         </p>
-        <FormField
-          v-slot="slot"
-          label="Server address"
-          hint="host:port of the new server's panel port."
-          :error="(submitted ? errors.address : undefined) ?? fieldErrors.address"
-          required
-        >
-          <input v-bind="slot" v-model="form.address" class="input mono" data-autofocus />
-        </FormField>
-        <FormField
-          v-slot="slot"
-          label="Setup token of the new server"
-          :error="(submitted ? errors.setupToken : undefined) ?? fieldErrors.setupToken"
-          required
-        >
-          <input v-bind="slot" v-model="form.setupToken" class="input mono" autocomplete="off" />
-        </FormField>
-        <PinChoice
-          v-model:fingerprint="form.expectedFingerprint"
-          v-model:unpinned="unpinned"
-          purpose="add"
-          hint="SHA-256 of the new server's certificate, 64 hex digits; colons are allowed. Read it on the new server's own panel."
-          :error="
-            (submitted ? errors.expectedFingerprint : undefined) ??
-            fieldErrors['/expectedFingerprint'] ??
-            fieldErrors.expectedFingerprint
-          "
-        />
-        <FormField v-slot="slot" label="Server group (optional)">
-          <select v-bind="slot" v-model="form.serverGroup">
-            <option value="">None</option>
-            <option v-for="g in groups.data.value?.items" :key="g.name" :value="g.name">
-              {{ safeText(g.name) }}
-            </option>
-          </select>
-        </FormField>
+        <p class="muted" data-testid="add-prepare">
+          Before you start: the new server runs KingresDB and is not yet in a cluster. Open its own
+          panel and read two things there: its <strong>setup token</strong> and the
+          <strong>fingerprint</strong> of its certificate.
+        </p>
+        <section class="form-step" aria-labelledby="add-s1">
+          <h3 id="add-s1"><span class="step-num" aria-hidden="true">1</span> Where it is</h3>
+          <FormField
+            v-slot="slot"
+            label="Server address"
+            hint="host:port of the new server's panel port."
+            :error="(submitted ? errors.address : undefined) ?? fieldErrors.address"
+            required
+          >
+            <input v-bind="slot" v-model="form.address" class="input mono" data-autofocus />
+          </FormField>
+          <FormField
+            v-slot="slot"
+            label="Setup token of the new server"
+            :error="(submitted ? errors.setupToken : undefined) ?? fieldErrors.setupToken"
+            required
+          >
+            <input v-bind="slot" v-model="form.setupToken" class="input mono" autocomplete="off" />
+          </FormField>
+        </section>
+        <section class="form-step" aria-labelledby="add-s2">
+          <h3 id="add-s2">
+            <span class="step-num" aria-hidden="true">2</span> Make sure it is the right one
+          </h3>
+          <PinChoice
+            v-model:fingerprint="form.expectedFingerprint"
+            v-model:unpinned="unpinned"
+            purpose="add"
+            hint="SHA-256 of the new server's certificate, 64 hex digits; colons are allowed. Read it on the new server's own panel."
+            :error="
+              (submitted ? errors.expectedFingerprint : undefined) ??
+              fieldErrors['/expectedFingerprint'] ??
+              fieldErrors.expectedFingerprint
+            "
+          />
+        </section>
+        <section class="form-step" aria-labelledby="add-s3">
+          <h3 id="add-s3"><span class="step-num" aria-hidden="true">3</span> Where it belongs</h3>
+          <FormField v-slot="slot" label="Server group (optional)">
+            <select v-bind="slot" v-model="form.serverGroup">
+              <option value="">None</option>
+              <option v-for="g in groups.data.value?.items" :key="g.name" :value="g.name">
+                {{ safeText(g.name) }}
+              </option>
+            </select>
+          </FormField>
+        </section>
       </template>
 
       <template v-else-if="kind === 'remove'">
@@ -279,3 +301,31 @@ const config = computed(() => {
     </template>
   </TaskActionDialog>
 </template>
+
+<style scoped>
+.form-step {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  padding: var(--s-3) var(--s-4);
+  background: var(--c-surface-2);
+  border-radius: var(--radius);
+}
+.form-step h3 {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  font-size: var(--fs-md);
+}
+.step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  font-size: var(--fs-xs);
+  color: var(--c-accent-text);
+  background: var(--c-accent);
+  border-radius: 50%;
+}
+</style>

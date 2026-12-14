@@ -9,7 +9,7 @@ import { http, HttpResponse } from 'msw'
 import { mockServer } from '@/mocks/server'
 import { getState } from '@/mocks/http'
 import { instancesOfServer } from '@/mocks/state'
-import { renderApp, settled } from './helpers'
+import { clickMenuItem, openRowMenu, renderApp, settled } from './helpers'
 
 describe('Rebalance page: strategy, threshold and the automatic mode', () => {
   it('previews by disk size with the threshold and says why each move is made', async () => {
@@ -50,8 +50,7 @@ describe('Servers page: weight, drain and return to service', () => {
     const user = userEvent.setup()
     await renderApp('/servers')
     await settled()
-    const [first] = await screen.findAllByTestId('server-weight-edit')
-    await user.click(first!)
+    await clickMenuItem(user, 0, 'server-weight-edit')
     const dialog = await screen.findByRole('dialog', { name: /weight of server/i })
     const input = within(dialog).getByLabelText(/^weight/i)
     await user.clear(input)
@@ -66,7 +65,7 @@ describe('Servers page: weight, drain and return to service', () => {
     const user = userEvent.setup()
     await renderApp('/servers')
     await settled()
-    await user.click((await screen.findAllByTestId('server-weight-edit'))[0]!)
+    await clickMenuItem(user, 0, 'server-weight-edit')
     const dialog = await screen.findByRole('dialog', { name: /weight of server/i })
     const input = within(dialog).getByLabelText(/^weight/i)
     await user.clear(input)
@@ -79,7 +78,7 @@ describe('Servers page: weight, drain and return to service', () => {
     const user = userEvent.setup()
     await renderApp('/servers')
     await settled()
-    await user.click((await screen.findAllByTestId('drain-server'))[0]!)
+    await clickMenuItem(user, 0, 'drain-server')
     const dialog = await screen.findByRole('dialog', { name: /drain server/i })
     const preview = await within(dialog).findByTestId('drain-preview')
     expect(preview).toHaveTextContent(/buckets will move/i)
@@ -98,11 +97,9 @@ describe('Servers page: weight, drain and return to service', () => {
     const state = getState()
     const hostsMap = (id: string) =>
       instancesOfServer(state, id).some((i) => i.isMapGroup && i.role === 'primary')
-    const buttons = await screen.findAllByTestId('drain-server')
-    expect(buttons.length).toBe(state.servers.length)
     const seen = new Set<boolean>()
     for (const [i, srv] of state.servers.entries()) {
-      await user.click(buttons[i]!)
+      await clickMenuItem(user, i, 'drain-server')
       const dialog = await screen.findByRole('dialog', { name: /drain server/i })
       await within(dialog).findByTestId('drain-preview')
       const note = within(dialog).queryByTestId('drain-mapgroup')
@@ -119,7 +116,7 @@ describe('Servers page: weight, drain and return to service', () => {
     const user = userEvent.setup()
     await renderApp('/servers')
     await settled()
-    await user.click((await screen.findAllByTestId('drain-server'))[0]!)
+    await clickMenuItem(user, 0, 'drain-server')
     const dialog = await screen.findByRole('dialog', { name: /drain server/i })
     await within(dialog).findByTestId('drain-preview')
     await user.click(within(dialog).getByRole('button', { name: /^drain server$/i }))
@@ -134,13 +131,14 @@ describe('Servers page: weight, drain and return to service', () => {
     getState().servers[1]!.shouldHaveShards = false
     await renderApp('/servers')
     await settled()
-    await user.click(await screen.findByTestId('return-to-service'))
+    await clickMenuItem(user, 1, 'return-to-service')
     await waitFor(() => expect(getState().servers[1]!.shouldHaveShards).toBe(true))
   })
 
   it('does not offer the drain to a read-only role', async () => {
     await renderApp('/servers', { user: 'viewer' })
     await settled()
+    await openRowMenu(userEvent.setup(), (await screen.findAllByTestId(/^server-row-/))[0]!)
     const [btn] = await screen.findAllByTestId('drain-server')
     expect(btn).toHaveAttribute('aria-disabled', 'true')
   })

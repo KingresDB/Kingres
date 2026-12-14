@@ -37,7 +37,8 @@ h4 {
 }
 h1 {
   font-size: var(--fs-2xl);
-  letter-spacing: -0.015em;
+  font-weight: 650;
+  letter-spacing: -0.02em;
 }
 h2 {
   font-size: var(--fs-xl);
@@ -338,14 +339,15 @@ table.table {
 }
 .table th,
 .table td {
-  padding: var(--s-2) var(--s-3);
+  padding: var(--s-3) var(--s-3);
   text-align: left;
   border-bottom: 1px solid var(--c-border);
   vertical-align: top;
 }
 .table th {
-  font-size: var(--fs-sm);
+  font-size: var(--fs-xs);
   font-weight: 600;
+  letter-spacing: 0.03em;
   color: var(--c-text-muted);
   background: var(--c-surface-2);
   white-space: nowrap;
@@ -620,6 +622,9 @@ kbd {
   border: 1px dashed var(--c-border-strong);
   border-radius: var(--radius-lg);
 }
+.notice h2.h3 {
+  font-size: var(--fs-lg);
+}
 .empty-state .empty-icon {
   display: inline-flex;
   align-items: center;
@@ -679,4 +684,62 @@ a.card-link:hover {
   display: inline-block;
   margin-top: var(--s-1);
   font-weight: 500;
+}
+
+/* --- 0.5.0 second pass: tables that become cards on a narrow screen --------------------------- */
+
+/* A table with data-label on its cells shows each row as a card below 640 px: no sideways scroll, the
+   column name is written above every value. The header row stays for assistive technology. */
+@media (max-width: 640px) {
+  .table-wrap:has(> .table-cards) {
+    border: 0;
+    background: none;
+    overflow-x: visible;
+  }
+  .table-cards thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+  .table-cards,
+  .table-cards tbody,
+  .table-cards tr,
+  .table-cards td,
+  .table-cards tbody th {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+  .table-cards tbody tr {
+    margin-bottom: var(--s-3);
+    padding: var(--s-2) 0;
+    background: var(--c-surface);
+    border: 1px solid var(--c-border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-sm);
+  }
+  .table-cards td,
+  .table-cards tbody th {
+    border: 0;
+    padding: var(--s-1) var(--s-4);
+    text-align: left;
+  }
+  .table-cards td.num {
+    text-align: left;
+  }
+  .table-cards td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    font-size: var(--fs-xs);
+    font-weight: 600;
+    color: var(--c-text-muted);
+  }
+  .table-cards td.actions-col {
+    width: 100%;
+  }
+  .table-cards .actions {
+    justify-content: flex-start;
+  }
 }

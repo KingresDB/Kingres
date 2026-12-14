@@ -3,7 +3,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import TableWrap from '@/components/TableWrap.vue'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRoute } from 'vue-router'
 import PageHeader from '@/components/PageHeader.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
@@ -31,7 +31,9 @@ const databases = useDatabases()
 // Loaded ahead of the dialog, so that it opens with its choices and defaults in place.
 useDatabaseCreateOptions()
 const rows = computed(() => databases.data.value?.items ?? [])
-const creating = ref(false)
+// "Create database" on the dashboard comes here with ?new=1 and finds the dialog open.
+const route = useRoute()
+const creating = ref(route?.query.new === '1' && useSessionStore().can('createDatabase'))
 const importing = ref(false)
 // Databases that SQL made and the control plane does not manage (issue 59): an administrator can adopt them.
 const session = useSessionStore()
@@ -67,7 +69,7 @@ const importBlocked = computed(() =>
 
   <section
     v-if="unmanagedRows.length > 0"
-    class="notice tone-info"
+    class="notice stack tone-info"
     aria-labelledby="unmanaged-title"
     data-testid="unmanaged-band"
   >
@@ -100,11 +102,12 @@ const importBlocked = computed(() =>
     :error="databases.error.value"
     :empty="rows.length === 0"
     empty-title="No databases yet"
+    empty-icon="databases"
     empty-hint="Create a database to choose its sharding, replication and ledger settings."
     @retry="databases.refetch()"
   >
     <TableWrap>
-      <table class="table">
+      <table class="table table-cards">
         <caption class="sr-only">
           Databases
         </caption>
@@ -139,16 +142,16 @@ const importBlocked = computed(() =>
                 Not managed by the control plane
               </div>
             </th>
-            <td><StatusBadge :meta="DATABASE_STATUS[d.status]" /></td>
-            <td><NullableValue :value="d.general.owner" safe /></td>
-            <td>
+            <td data-label="Status"><StatusBadge :meta="DATABASE_STATUS[d.status]" /></td>
+            <td data-label="Owner"><NullableValue :value="d.general.owner" safe /></td>
+            <td data-label="Sharding">
               <template v-if="d.sharding.enabled"
                 >On, <NullableValue :value="d.sharding.bucketCount" :format="(n) => `${n} buckets`"
               /></template>
               <template v-else>Off</template>
               <div v-if="d.rebalanceRequired" class="muted">Rebalance needed</div>
             </td>
-            <td>
+            <td data-label="Replication">
               <NullableValue
                 :value="d.replication.durability"
                 :format="(v) => DURABILITY_LABEL[v]"
@@ -164,7 +167,7 @@ const importBlocked = computed(() =>
                 under-replicated
               </div>
             </td>
-            <td>
+            <td data-label="Ledger">
               <NotAvailable v-if="d.ledger.mode === null" />
               <template v-else-if="d.ledger.mode === 'off'">Off</template>
               <template v-else>
@@ -181,9 +184,11 @@ const importBlocked = computed(() =>
                 </div>
               </template>
             </td>
-            <td class="num"><NullableValue :value="d.stats.sizeBytes" :format="formatBytes" /></td>
-            <td class="num"><NullableValue :value="d.stats.tableCount" /></td>
-            <td class="num">
+            <td class="num" data-label="Size">
+              <NullableValue :value="d.stats.sizeBytes" :format="formatBytes" />
+            </td>
+            <td class="num" data-label="Tables"><NullableValue :value="d.stats.tableCount" /></td>
+            <td class="num" data-label="Txn/s">
               <NullableValue
                 :value="d.stats.transactionsPerSecond"
                 :format="(n) => formatNumber(n, 1)"

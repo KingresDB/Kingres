@@ -80,6 +80,7 @@ const STATE_LABEL = { open: 'Open', acknowledged: 'Acknowledged', resolved: 'Res
     :error="alerts.error.value"
     :empty="shown().length === 0"
     :empty-title="completeness.partial ? 'No alerts from the servers that answered' : 'No alerts'"
+    empty-icon="alerts"
     :empty-hint="
       completeness.partial
         ? 'This does not mean there are none: the servers named above did not answer, so their alerts are not shown.'

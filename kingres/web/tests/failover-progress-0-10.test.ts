@@ -13,14 +13,14 @@ import { mockConfig } from '@/mocks/state'
 import { resetFailoverState } from '@/mocks/failover'
 import { endpoints } from '@/api/endpoints'
 import { createPinia } from 'pinia'
-import { renderApp, signInAs } from './helpers'
+import { renderApp, signInAs, clickRowAction } from './helpers'
 
 type User = ReturnType<typeof userEvent.setup>
 
 /** Starts a hard failover of an ordinary group by hand, through the dialog, and closes the dialog. */
 async function startByHand(user: User, id = '10.0.0.12', address = `${id}:8091`): Promise<void> {
   const row = await screen.findByTestId(`server-row-${id}`)
-  await user.click(within(row).getByRole('button', { name: /fail ?over/i }))
+  await clickRowAction(user, row, /fail ?over/i)
   const dialog = await screen.findByRole('dialog', { name: /fail over server/i })
   await user.click(within(dialog).getByRole('radio', { name: /^hard/i }))
   await user.click(within(dialog).getByRole('button', { name: /^show the plan$/i }))
@@ -126,7 +126,7 @@ describe('a run in progress', () => {
     mockConfig.taskDurationMs = 60_000
     await renderApp('/servers')
     const row = await screen.findByTestId('server-row-10.0.0.11')
-    await user.click(within(row).getByRole('button', { name: /fail ?over/i }))
+    await clickRowAction(user, row, /fail ?over/i)
     const dialog = await screen.findByRole('dialog', { name: /fail over server/i })
     await user.click(within(dialog).getByRole('radio', { name: /^hard/i }))
     await user.click(within(dialog).getByRole('button', { name: /^show the plan$/i }))
@@ -229,7 +229,7 @@ describe('a run that waits for a decision', () => {
     applySwitches(new URLSearchParams('failover=needs-decision'), getState())
     await renderApp('/servers')
     const row = await screen.findByTestId('server-row-10.0.0.12')
-    await user.click(within(row).getByRole('button', { name: /fail ?over/i }))
+    await clickRowAction(user, row, /fail ?over/i)
     const dialog = await screen.findByRole('dialog', { name: /fail over server/i })
     await user.click(within(dialog).getByRole('radio', { name: /^hard/i }))
     await user.click(within(dialog).getByRole('button', { name: /^show the plan$/i }))

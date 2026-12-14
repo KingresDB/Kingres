@@ -5,7 +5,8 @@
 import { createMemoryHistory, type Router } from 'vue-router'
 import { setActivePinia, type Pinia } from 'pinia'
 import { VueQueryPlugin, type QueryClient } from '@tanstack/vue-query'
-import { render, waitFor, type RenderResult } from '@testing-library/vue'
+import { render, screen, waitFor, within, type RenderResult } from '@testing-library/vue'
+import type userEvent from '@testing-library/user-event'
 import type { Component } from 'vue'
 import App from '@/App.vue'
 import { createKingres } from '@/bootstrap'
@@ -91,4 +92,38 @@ export async function settled(): Promise<void> {
  */
 export function calmClocks(): void {
   for (const clock of Object.values(getState().config.clocks)) clock.offsetMs = 0
+}
+
+/** Opens the "..." menu of a table row. */
+export async function openRowMenu(
+  user: ReturnType<typeof userEvent.setup>,
+  row: HTMLElement,
+): Promise<void> {
+  await user.click(within(row).getByRole('button', { name: /^actions for/i }))
+}
+
+/** Clicks an action of a table row: the button itself when the row shows one, else the item of its "..." menu. */
+export async function clickRowAction(
+  user: ReturnType<typeof userEvent.setup>,
+  row: HTMLElement,
+  name: RegExp,
+): Promise<void> {
+  const direct = within(row).queryByRole('button', { name })
+  if (direct) {
+    await user.click(direct)
+    return
+  }
+  await openRowMenu(user, row)
+  await user.click(await screen.findByRole('menuitem', { name }))
+}
+
+/** Opens the menu of the n-th server row of the Servers page and clicks the item with this test id. */
+export async function clickMenuItem(
+  user: ReturnType<typeof userEvent.setup>,
+  index: number,
+  testid: string,
+): Promise<void> {
+  const rows = await screen.findAllByTestId(/^server-row-/)
+  await openRowMenu(user, rows[index]!)
+  await user.click(await screen.findByTestId(testid))
 }

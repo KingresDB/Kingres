@@ -79,7 +79,21 @@ const paths = computed(() =>
       d += `${pen ? 'L' : 'M'}${x(p.t).toFixed(1)} ${y(p.v).toFixed(1)}`
       pen = true
     }
-    return { label: s.label, d, dash: DASHES[i % DASHES.length] ?? '', cls: `s${(i % 6) + 1}` }
+    // A single line gets a soft area under it; with several lines the fills would hide each other.
+    const live = s.points.filter((p) => p.v !== null)
+    const first = live[0]
+    const last = live[live.length - 1]
+    const area =
+      props.series.length === 1 && first && last && live.length === s.points.length
+        ? `${d}L${x(last.t).toFixed(1)} ${y(0).toFixed(1)}L${x(first.t).toFixed(1)} ${y(0).toFixed(1)}Z`
+        : ''
+    return {
+      label: s.label,
+      d,
+      area,
+      dash: DASHES[i % DASHES.length] ?? '',
+      cls: `s${(i % 6) + 1}`,
+    }
   }),
 )
 
@@ -130,6 +144,9 @@ const description = computed(() =>
         <text :x="PAD.l" :y="height - 4">{{ timeLabels.from }}</text>
         <text :x="W - PAD.r" :y="height - 4" text-anchor="end">{{ timeLabels.to }} UTC</text>
       </g>
+      <template v-for="p in paths" :key="`area-${p.label}`">
+        <path v-if="p.area" :d="p.area" :class="['area', p.cls]" stroke="none" />
+      </template>
       <path
         v-for="p in paths"
         :key="p.label"
@@ -168,7 +185,13 @@ const description = computed(() =>
 }
 figcaption {
   font-weight: 600;
-  margin-bottom: var(--s-1);
+  font-size: var(--fs-md);
+  margin-bottom: var(--s-2);
+}
+/* The soft fill takes the colour of its line (the line classes set the stroke; the fill follows). */
+.area {
+  fill: var(--g-1);
+  opacity: 0.1;
 }
 /* Only the plot fills the width. The same rule on every svg stretched the legend's line samples
    over the whole row and left the names and values a few characters of width each. */

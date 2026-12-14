@@ -10,14 +10,14 @@ import userEvent from '@testing-library/user-event'
 import { getState } from '@/mocks/http'
 import { applySwitches } from '@/mocks/switches'
 import { mockConfig, silenceServer } from '@/mocks/state'
-import { renderApp } from './helpers'
+import { renderApp, clickRowAction } from './helpers'
 
 type User = ReturnType<typeof userEvent.setup>
 
 /** Opens the failover dialog of a server from the Servers page. */
 async function openDialog(user: User, id = '10.0.0.12'): Promise<HTMLElement> {
   const row = await screen.findByTestId(`server-row-${id}`)
-  await user.click(within(row).getByRole('button', { name: /fail ?over/i }))
+  await clickRowAction(user, row, /fail ?over/i)
   return screen.findByRole('dialog', { name: /fail over server/i })
 }
 
@@ -305,8 +305,8 @@ describe('keyboard and focus', () => {
     const user = userEvent.setup()
     await renderApp('/servers')
     const row = await screen.findByTestId('server-row-10.0.0.12')
-    const opener = within(row).getByRole('button', { name: /fail ?over/i })
-    await user.click(opener)
+    const opener = within(row).getByRole('button', { name: /^actions for/i })
+    await clickRowAction(user, row, /fail ?over/i)
     const dialog = await screen.findByRole('dialog', { name: /fail over server/i })
     await waitFor(() => expect(dialog.contains(document.activeElement)).toBe(true))
     for (let i = 0; i < 25; i += 1) {

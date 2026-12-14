@@ -9,7 +9,7 @@ import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { mockServer } from '@/mocks/server'
 import { getState } from '@/mocks/http'
-import { renderApp } from './helpers'
+import { renderApp, clickRowAction } from './helpers'
 
 describe('a task whose dialog was closed is still followed (W-13a)', () => {
   it('reports the failure of a hidden drop database in a notice outside the dialog', async () => {
@@ -63,8 +63,28 @@ describe('a task whose dialog was closed is still followed (W-13a)', () => {
     await renderApp('/servers')
     await user.click(await screen.findByRole('button', { name: /restore preferred primaries/i }))
     const dialog = await screen.findByRole('dialog', { name: /restore preferred primaries/i })
+    // The task finishes only after the dialog was hidden: on a slow machine the click on "Hide" can come after the mock task
+    // ended on its own, and a task that already finished in the open dialog is not a hidden one.
+    let hidden = false
+    mockServer.use(
+      http.get('*/api/v1/tasks/:id', ({ params }) =>
+        HttpResponse.json({
+          id: Number(params.id),
+          kind: 'replication.restorePreferredPrimaries',
+          state: hidden ? 'done' : 'running',
+          progress: { percent: hidden ? 100 : 40, currentStep: null, steps: [] },
+          error: null,
+          subject: { type: 'cluster', id: 'cluster' },
+          cancellable: false,
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-01-01T00:00:00Z',
+          createdBy: 'admin',
+        }),
+      ),
+    )
     await user.click(within(dialog).getByRole('button', { name: /^restore primaries$/i }))
     await user.click(await within(dialog).findByRole('button', { name: /hide \(keeps running\)/i }))
+    hidden = true
     const notice = await screen.findByRole('status', { name: /restore preferred primaries/i })
     await waitFor(() => expect(notice).toHaveTextContent(/finished/i), { timeout: 30_000 })
   })
@@ -75,7 +95,7 @@ describe('typed confirmations for irreversible actions (W-13b, W-13c)', () => {
     const user = userEvent.setup()
     await renderApp('/servers')
     const row = await screen.findByTestId('server-row-10.0.0.13')
-    await user.click(within(row).getByRole('button', { name: /remove/i }))
+    await clickRowAction(user, row, /remove/i)
     const dialog = await screen.findByRole('dialog', { name: /remove server/i })
     const confirm = within(dialog).getByRole('button', { name: /^remove server$/i })
     expect(confirm).toBeDisabled()
@@ -90,7 +110,7 @@ describe('typed confirmations for irreversible actions (W-13b, W-13c)', () => {
     const user = userEvent.setup()
     await renderApp('/servers')
     const row = await screen.findByTestId('server-row-10.0.0.12')
-    await user.click(within(row).getByRole('button', { name: /fail ?over/i }))
+    await clickRowAction(user, row, /fail ?over/i)
     const dialog = await screen.findByRole('dialog', { name: /fail over server/i })
     await user.click(within(dialog).getByRole('button', { name: /show the plan/i }))
     await within(dialog).findByTestId('failover-plan')
