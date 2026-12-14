@@ -1,10 +1,3 @@
-    # enabled on a first installation only ($1 is 1): an upgrade keeps what the administrator made of the socket (a socket they disabled stays disabled and stopped)
-    if [ "$1" -eq 1 ]; then
-        systemctl enable kingres-cdc.socket >/dev/null 2>&1 || :
-    fi
-    if systemctl is-enabled --quiet kingres-cdc.socket 2>/dev/null; then
-        systemctl start kingres-cdc.socket >/dev/null 2>&1 || :
-    fi
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026, RooyeKhat Media Co
 #
@@ -76,8 +69,13 @@ install -d -m 0755 -o root -g root /opt/kingres-cdc/drivers /opt/kingres-cdc/dri
 [ -f /opt/kingres-cdc/drivers.manifest ] || install -m 0644 -o root -g root /dev/null /opt/kingres-cdc/drivers.manifest
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload >/dev/null 2>&1 || :
-    systemctl enable kingres-cdc.socket >/dev/null 2>&1 || :
-    systemctl start kingres-cdc.socket >/dev/null 2>&1 || :
+    # enabled on a first installation only ($1 is 1): an upgrade keeps what the administrator made of the socket (a socket they disabled stays disabled and stopped)
+    if [ "$1" -eq 1 ]; then
+        systemctl enable kingres-cdc.socket >/dev/null 2>&1 || :
+    fi
+    if systemctl is-enabled --quiet kingres-cdc.socket 2>/dev/null; then
+        systemctl start kingres-cdc.socket >/dev/null 2>&1 || :
+    fi
 fi
 exit 0
 

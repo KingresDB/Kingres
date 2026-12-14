@@ -67,6 +67,14 @@ if [ -n "${rootonly}" ]; then # the package root only, for build-cdc-rpm.sh (the
     cp -a "${root}/." "${rootonly}/"
     exit 0
 fi
+# the Debian changelog (the RPM carries its own in the spec)
+{
+    printf "kingres-cdc (%s) stable; urgency=medium\n\n" "${full}"
+    printf "  * KingresDB %s change data capture runner for PostgreSQL %s; see the CHANGELOG of\n" "${version}" "${pgmajor}"
+    printf "    KingresDB for the changes of this release.\n\n"
+    printf " -- Mohammad Rasoul Kazemi (RooyeKhat) <rooyekhat.media@gmail.com>  %s\n" "$(LC_ALL=C date -u -R -d "@${epoch}")"
+} | gzip -9n >"${d}/changelog.Debian.gz"
+chmod 0644 "${d}/changelog.Debian.gz"
 ctl="${root}/DEBIAN"
 mkdir -p "${ctl}"
 install -m 0755 "${here}/postinst" "${here}/prerm" "${here}/postrm" "${ctl}/"
@@ -79,7 +87,7 @@ Version: ${full}
 Architecture: amd64
 Maintainer: Mohammad Rasoul Kazemi (RooyeKhat) <rooyekhat.media@gmail.com>
 Installed-Size: ${size}
-Depends: kingres (= ${full}), adduser, init-system-helpers (>= 1.62)
+Depends: kingres (= ${full}), libc6 (>= 2.17), adduser, init-system-helpers (>= 1.62)
 Section: database
 Priority: optional
 Homepage: https://github.com/KingresDB/Kingres
