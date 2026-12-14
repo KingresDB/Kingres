@@ -179,7 +179,7 @@ func (p *Planner) serverFacts(ctx context.Context, r serverRead, rel Release, ha
 	for _, n := range st.Files {
 		have[n] = true
 	}
-	need := append(append([]string{}, names...), upgradestore.ManifestName(version), upgradepeer.SumsName, upgradepeer.NoteName)
+	need := append(append(append([]string{}, names...), upgradestore.ManifestName(version)), rel.SignedFiles()...)
 	for _, n := range need {
 		if !have[n] {
 			s.DryRunReason = "the files of its set are not on the server yet: fetch the release first"

@@ -44,6 +44,8 @@ kingres-verify release verify --sums kingres-SHA256SUMS --note kingres-SHA256SUM
     --key <release key> --binary kingres_0.5.0+pg18-1_amd64.deb
 ```
 
+**From 0.5.0 the checksums are in several signed parts.** A signed note holds at most 32 lines and a release has more files than that, so there is no single `kingres-SHA256SUMS`: each of `kingres-SHA256SUMS-pg18-deb`, `-pg18-rpm`, `-pg18-image`, the same three for `pg19`, and `-manifest` is a sums file with its own signed note (`<part>.note`) and lists the files of one major and one kind. Check a part the same way (`sha256sum -c --ignore-missing kingres-SHA256SUMS-pg18-deb`, then the command above with that part and its note: `--sums kingres-SHA256SUMS-pg18-deb --note kingres-SHA256SUMS-pg18-deb.note`); the loop that checks every part is in [../../verifier/README.md](../../verifier/README.md). The verifiers already published accept these parts unchanged.
+
 Use a `kingres-verify` built from the source of `kingres-18` at or after 2026-11-28 ([../../verifier/README.md](../../verifier/README.md)). The verifier of 0.1.0 refuses file names with a `+` and files over 256 MiB, so it cannot check the packages and images of 0.1.1, 0.2.0, 0.2.1, 0.2.2, 0.2.3, 0.3.0, 0.3.1, 0.4.0 or 0.4.1. The packages and images themselves are not signed, and there is no apt or dnf repository ([../../packaging/README.md](../../packaging/README.md#checking-the-files-of-a-release)). History: the checksums of 0.1.0 (`SHA256SUMS`, with folders) are not signed; those of 0.1.1, 0.2.0, 0.2.1, 0.2.2, 0.2.3, 0.3.0, 0.3.1, 0.4.0 and 0.4.1 are.
 
 The verifier files are signed. Check them with a verifier you already trust (a build of your own, or one from an earlier release) and with the release key printed in [../../verifier/README.md](../../verifier/README.md) and on the wiki page of the verifier, not with a key from the place you downloaded the files:
@@ -163,7 +165,7 @@ docker inspect --format '{{index .Config.Labels "org.opencontainers.image.revisi
 # (for the history: 0.1.1-pg18 gives b70e7d0c90ac8bb31585ac248a848b55a93ae4f2 and 0.1.1-pg19 gives c796d5f43f1b6151e97fbcd4223fda8e7ef96b4f)
 ```
 
-The label shows which source the image was built from; it is not a signature (the images are not signed, and a registry tag can be moved). To check the bytes, use the archive of the release page and the signed `kingres-SHA256SUMS` ([above](#download-a-release)).
+The label shows which source the image was built from; it is not a signature (the images are not signed, and a registry tag can be moved). To check the bytes, use the archive of the release page and the signed `kingres-SHA256SUMS` (from 0.5.0 its part `kingres-SHA256SUMS-pgNN-image`) ([above](#download-a-release)).
 
 **Offline, or to check the archive first.** Load the image archive of a release ([above](#download-a-release)); the image is then `kingres:0.5.0-pg18`:
 

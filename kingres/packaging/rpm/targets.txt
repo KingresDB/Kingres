@@ -4,7 +4,7 @@
 # The targets of the RPM: one line per distribution release the package is built on and
 # tested on.  Read by rpm/build-rpm.sh (from the commit it builds), by test/test-rpm.sh and
 # test/test-rpm-selinux.sh (through the dist tag of the package file) and by release/release.sh
-# (which builds every line and lists the files in the signed kingres-SHA256SUMS).
+# (which builds every line and lists the files in the signed kingres-SHA256SUMS-<part> files).
 #
 # Columns (blank separated; lines that start with # are comments):
 #   target   short name; it is also the platform key of the extension digest sets (see the

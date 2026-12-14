@@ -20,7 +20,7 @@ The links in this list are relative to the directory `kingres/` of the tagged tr
 
 ## Files
 
-All package and image files are listed in `kingres-SHA256SUMS`, which is signed (`kingres-SHA256SUMS.note`); see below.
+All package and image files are listed in the parts `kingres-SHA256SUMS-<part>`, each signed (`kingres-SHA256SUMS-<part>.note`); see below.
 
 @ARTIFACTS@
 
@@ -36,15 +36,19 @@ The user guide is in `kingres/docs/guide/` of the tagged tree: start with `quick
 
 ## Verifying what you downloaded
 
-The checksums of the packages and images of both majors are signed with the project's release key. `kingres-SHA256SUMS` lists the files by their plain names and `kingres-SHA256SUMS.note` is a signed note over it. Put the files you downloaded in one folder with those two and check them:
+The checksums of the packages and images of both majors are signed with the project's release key, in several parts: a signed note holds at most 32 lines, so there is no single sums file. Each part, `kingres-SHA256SUMS-<part>` (`pg18-deb`, `pg18-rpm`, `pg18-image`, the same for `pg19`, and `manifest`), lists the files of one major and one kind by their plain names, and `kingres-SHA256SUMS-<part>.note` is a signed note over it. Every file is in exactly one part. Put the files you downloaded in one folder with the parts and their notes, and check every part with the same command:
 
 ```
-sha256sum -c --ignore-missing kingres-SHA256SUMS
-kingres-verify release verify --sums kingres-SHA256SUMS --note kingres-SHA256SUMS.note \
-    --key <the release key> --binary <a file you downloaded>
+for part in kingres-SHA256SUMS-*; do
+    case "${part}" in *.note) continue ;; esac
+    sha256sum -c --ignore-missing "${part}"
+    files=(); while read -r _ name; do [ -f "${name}" ] && files+=(--binary "${name}"); done <"${part}"
+    kingres-verify release verify --sums "${part}" --note "${part}.note" \
+        --key <the release key> "${files[@]}"
+done
 ```
 
-Look for `VERIFIED`. Take the release key from the project's documentation (`kingres/verifier/README.md` of the tagged tree, section "The release key"), not from this page, and use a `kingres-verify` built from the tag `@TAG18@` or `@TAG19@` (`kingres/verifier/scripts/build-one.sh`). The packages and images themselves are not signed; the note over their checksums is. The standalone ledger verifier is built the same way, and an auditor must not use a verifier that came from the cluster they check.
+Look for `VERIFIED` once for each part. A single file is checked with `kingres-verify release verify --sums kingres-SHA256SUMS-<its part> --note kingres-SHA256SUMS-<its part>.note --key <the release key> --binary <the file>`. Take the release key from the project's documentation (`kingres/verifier/README.md` of the tagged tree, section "The release key"), not from this page, and use a `kingres-verify` built from the tag `@TAG18@` or `@TAG19@` (`kingres/verifier/scripts/build-one.sh`). The packages and images themselves are not signed; the notes over their checksums are. The standalone ledger verifier is built the same way, and an auditor must not use a verifier that came from the cluster they check.
 
 ## Licence
 

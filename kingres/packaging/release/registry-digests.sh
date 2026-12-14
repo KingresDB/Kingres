@@ -27,7 +27,7 @@
 # and prints "sha256:<64 hex>". The test replaces it.
 #
 # The first line of the list is a marker (kingres-image-digests-v1, the hash of the text "kingres image digests, format 1") that says what the list is, so that it is not taken for the checksums of
-# the files of a release; kingres-verify release verify says so and refuses a --binary against it. The list is in the format of kingres-SHA256SUMS ("<64 hex>  <name>"), so the tools that sign and check the sums sign and check it: the hex is the registry digest without
+# the files of a release; kingres-verify release verify says so and refuses a --binary against it. The list is in the format of the sums files of a release (kingres-SHA256SUMS-<part>, "<64 hex>  <name>"), so the tools that sign and check the sums sign and check it: the hex is the registry digest without
 # "sha256:", and the name is the reference with every character that is not a letter, digit, dot or dash turned into "_" (docker.io/kingres/kingres:0.4.0-pg18 is
 # docker.io_kingres_kingres_0.4.0-pg18). IMAGE-DIGESTS.md gives the same digests with the references, for the release notes.
 set -euo pipefail

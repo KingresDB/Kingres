@@ -18,7 +18,7 @@ package, and tests each of them.
 | RPM package | `rpm/` | `kingres-pg18-<version>-<revision><dist>.x86_64.rpm` or `kingres-pg19-...` per target: `.el9`, `.el10` (AlmaLinux, Rocky, RHEL), `.fc44`, `.fc45` (Fedora), each built in Docker in a container of that target; see [rpm/README.md](rpm/README.md) and [The RPM package](#the-rpm-package) |
 | Artifact tests | `test/` | Image, compose and package tests (the package tests run systemd in a container); each is run once per major |
 | Where the checks run | developer machines | Every check of this directory runs on a developer's machine (see [Tests of the artifacts](#tests-of-the-artifacts)); no CI workflow of this project exists, runs or is published on GitHub, by decision of the project owner |
-| Release script | `release/release.sh` | Checks the two product branches, requires the record of the final checks, builds the Debian package, the Debian 12 and 13 packages, the RPM and the image per major, writes `kingres-SHA256SUMS` with its note signed by the release key (`--key-file`) and the release notes and prepares (never pushes) the two tags; see [../docs/dev/releases.md](../docs/dev/releases.md), "The release script" |
+| Release script | `release/release.sh` | Checks the two product branches, requires the record of the final checks, builds the Debian package, the Debian 12 and 13 packages, the RPM and the image per major, writes the checksums in signed parts (`kingres-SHA256SUMS-<part>` with a note each, signed by the release key, `--key-file`) and the release notes and prepares (never pushes) the two tags; see [../docs/dev/releases.md](../docs/dev/releases.md), "The release script" |
 
 ## One release per PostgreSQL major
 
@@ -53,23 +53,28 @@ either from **the source it is given**; the major is never typed a second time:
 
 Since 0.1.1 (made with the tools of `kingres-18`), `release/release.sh` signs the checksums of the packages and
 images with the release key of the verifier (`kingres/verifier`), in the same signed note format.
-A release page of a tag holds these files, next to the packages and images of its major:
+A signed note holds at most 32 lines of text (a limit of the format that is not raised, so that the verifiers already published check every release),
+so **from 0.5.0 the checksums are several files**, each a self-contained sums file with its own signed note, split by major and by kind;
+up to 0.4.1 there was one `kingres-SHA256SUMS` with its `.note`. A release page of a tag holds these files, next to the packages and images of its major
+(both majors' parts are on both pages):
 
 | File | What it is |
 |---|---|
-| `kingres-SHA256SUMS` | one line per package and image file of **both** majors, by the plain name of the file (`kingres_0.1.0+pg18-1_amd64.deb`, `kingres-pg18-0.1.0-1.el9.x86_64.rpm`, `kingres-0.1.0-pg18-image.tar.gz`), so that `sha256sum -c kingres-SHA256SUMS` works in the folder that holds the downloaded files you have |
-| `kingres-SHA256SUMS.note` | the signed note over exactly that text, signed with the release key |
+| `kingres-SHA256SUMS-pg18-deb`, `-pg18-rpm`, `-pg18-image` and the same three for `pg19` | one line per file of that major and that kind, by the plain name of the file (`kingres_0.5.0+pg18-1_amd64.deb`, `kingres-pg18-0.5.0-1.el9.x86_64.rpm`, `kingres-0.5.0-pg18-image.tar.gz`), so that `sha256sum -c --ignore-missing kingres-SHA256SUMS-pg18-deb` works in the folder that holds the downloaded files you have; a part with no files (a release without images) is not made |
+| `kingres-SHA256SUMS-manifest` | one line: the upgrade manifest `kingres-upgrade-<version>.json` |
+| `<each of them>.note` | the signed note over exactly that text, signed with the release key |
 
-The verifier's own files are on the same page under other names (`kingres-verify-SHA256SUMS`,
+Every file of the release is in exactly one part. The verifier's own files are on the same page under other names (`kingres-verify-SHA256SUMS`,
 `kingres-verify-SHA256SUMS.note`, see its README), so no name is used twice. Check a file you
 downloaded with a verifier you already trust and the release key you got from the documentation, not
-from the download:
+from the download, against the part that lists it:
 
 ```
-kingres-verify release verify --sums kingres-SHA256SUMS --note kingres-SHA256SUMS.note \
-    --key <release key> --binary kingres_0.1.0+pg18-1_amd64.deb
+kingres-verify release verify --sums kingres-SHA256SUMS-pg18-deb --note kingres-SHA256SUMS-pg18-deb.note \
+    --key <release key> --binary kingres_0.5.0+pg18-1_amd64.deb
 ```
 
+The loop that checks every part with every file you have is in [../verifier/README.md](../verifier/README.md) ("The files of the product use the same key and the same command").
 `--binary` takes any file by its name (the line of the sums with that name is used; `--name` names
 a renamed file), so it checks a package or an image the same way it checks a verifier binary.
 Only the checksums are signed: the packages and images are not, and the product's sums have no
@@ -706,8 +711,8 @@ commands) and the SELinux and firewall notes are in [rpm/README.md](rpm/README.m
 of a release (see [Checking the files of a release](#checking-the-files-of-a-release)):
 
 ```
-kingres-verify release verify --sums kingres-SHA256SUMS --note kingres-SHA256SUMS.note \
-    --key <release key> --binary kingres-pg18-0.1.0-1.el9.x86_64.rpm
+kingres-verify release verify --sums kingres-SHA256SUMS-pg18-rpm --note kingres-SHA256SUMS-pg18-rpm.note \
+    --key <release key> --binary kingres-pg18-0.5.0-1.el9.x86_64.rpm
 ```
 
 `rpmlint` runs in the build and reports no error on any target; the accepted messages are filtered in `rpm/rpmlintrc` with their reasons (the

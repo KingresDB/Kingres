@@ -10924,7 +10924,7 @@ paths:
       operationId: createUpgradeUpload
       summary: Start the upload of one file of a release
       description: |
-        Added in 0.39.0 (phase 19). For a cluster that cannot reach GitHub: the files of a release (the sums `kingres-SHA256SUMS`, its signed note `kingres-SHA256SUMS.note`, the manifest
+        Added in 0.39.0 (phase 19). For a cluster that cannot reach GitHub: the files of a release (the signed sums (from 0.5.0 several parts, `kingres-SHA256SUMS-<part>`, each with its signed note `kingres-SHA256SUMS-<part>.note`, the parts that list the files being uploaded first of all; up to 0.4.1 the single `kingres-SHA256SUMS` and `kingres-SHA256SUMS.note`), the manifest
         `kingres-upgrade-<version>.json` and the package files of each platform's set) are sent one by one in chunks to the manager leader's store, the same shape as `createDataUpload`.
         `fileName` is a plain name of a release file (letters, digits, dot, dash, underscore, plus); a file that the signed sums do not list is refused when the sums and the note have been
         uploaded first (409 `upgrade_upload_order` when they are not there yet). `sha256`, when given, is checked when the last byte is in. The answer carries `chunkBytesMax` (at most 256 MiB, 64 MiB

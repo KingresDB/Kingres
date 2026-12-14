@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sort"
+	"strings"
 )
 
 // The commands of the upgrade of a cluster of phase 19 (contract 0.39.0): the state and the settings, the check for a release and the fetch
@@ -83,10 +84,11 @@ func upgradeUploadCommand() *Command {
 			return usagef("--resume-upload continues one upload: give the one file")
 		}
 		first := func(p string) int {
-			switch filepath.Base(p) {
-			case "kingres-SHA256SUMS":
-				return 0
-			case "kingres-SHA256SUMS.note":
+			b := filepath.Base(p)
+			switch {
+			case b == "kingres-SHA256SUMS" || strings.HasPrefix(b, "kingres-SHA256SUMS-") && !strings.HasSuffix(b, ".note"):
+				return 0 // a sums file: the single file of a release up to 0.4.1, or one part of 0.5.0
+			case strings.HasPrefix(b, "kingres-SHA256SUMS") && strings.HasSuffix(b, ".note"):
 				return 1
 			}
 			return 2

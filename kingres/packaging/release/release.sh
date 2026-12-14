@@ -26,8 +26,8 @@
 #                      on both branches; it is never guessed (source-info.sh reads it)
 #   --commit18 SHA     the commit kingres-18 must be at (full id, or 12 or more digits)
 #   --commit19 SHA     the commit kingres-19 must be at (the sync commit made from it)
-#   --out DIR          where the artifacts, kingres-SHA256SUMS, its signed
-#                      note and RELEASE-NOTES.md are written;
+#   --out DIR          where the artifacts, the signed checksums in parts (kingres-SHA256SUMS-<part>, each
+#                      with its signed note) and RELEASE-NOTES.md are written;
 #                      must not exist or must be empty (a release is never written over
 #                      another)
 #   --key-file FILE    the release key (the file kingres-release-tool keygen made; the key of
@@ -884,40 +884,48 @@ if [ "${skip_cdc}" -eq 0 ]; then
         for i in "${!rpm_targets[@]}"; do with_image18="${with_image18}, $(cdc_rpm_file 18 "${i}")"; with_image19="${with_image19}, $(cdc_rpm_file 19 "${i}")"; done
     fi
 fi
-# The signed note of the checksums holds at most 32 lines of text (signednote.MaxTextLines of kingres/verifier): one line per file of the release and one for the upgrade manifest.
-# Count what this plan lists and say so now, not after the builds.
-planned_per_major=5
-[ "${skip_debt}" -eq 1 ] || planned_per_major=$((planned_per_major + 5 * ${#debt_targets[@]}))
-[ "${skip_rpm}" -eq 1 ] || planned_per_major=$((planned_per_major + 5 * ${#rpm_targets[@]}))
-[ "${skip_images}" -eq 1 ] || planned_per_major=$((planned_per_major + 2))
-if [ "${skip_cdc}" -eq 0 ]; then
-    planned_per_major=$((planned_per_major + 1))
-    [ "${skip_debt}" -eq 1 ] || planned_per_major=$((planned_per_major + ${#debt_targets[@]}))
-    [ "${skip_rpm}" -eq 1 ] || planned_per_major=$((planned_per_major + ${#rpm_targets[@]}))
-    [ "${skip_images}" -eq 1 ] || planned_per_major=$((planned_per_major + 1))
+# The checksums are signed in PARTS. A signed note holds at most 32 lines of text (signednote.MaxTextLines of kingres/verifier, a limit that is not raised), so the sums of
+# the files of a release are split by major and by kind: kingres-SHA256SUMS-pgNN-deb, -pgNN-rpm and -pgNN-image (see sums_part_of below), each with its own signed note,
+# and the upgrade manifest is the one line of kingres-SHA256SUMS-manifest. Count what this plan lists in each part and refuse now, not after the builds, a plan that does not fit.
+max_part_lines=32
+# a test may LOWER the limit (KINGRES_REL_MAX_PART_LINES, 1 to 32) to see the refusal without a release of more than 32 files; it can never raise it
+if [ -n "${KINGRES_REL_MAX_PART_LINES:-}" ]; then
+    case "${KINGRES_REL_MAX_PART_LINES}" in *[!0-9]*|"") die "KINGRES_REL_MAX_PART_LINES must be a number from 1 to 32" ;; esac
+    [ "${KINGRES_REL_MAX_PART_LINES}" -ge 1 ] && [ "${KINGRES_REL_MAX_PART_LINES}" -le 32 ] || die "KINGRES_REL_MAX_PART_LINES must be a number from 1 to 32: a signed note holds at most 32 lines of text and that limit is not raised"
+    max_part_lines="${KINGRES_REL_MAX_PART_LINES}"
 fi
-planned_lines=$((2 * planned_per_major + 1))
-if [ "${planned_lines}" -gt 32 ]; then
-    printf 'WARNING  this plan lists %s files in kingres-SHA256SUMS; a signed note holds at most 32 lines of text (kingres/verifier, signednote.MaxTextLines), so the signing step will refuse it unless that limit was raised\n' "${planned_lines}"
-fi
+planned_cdc=0
+[ "${skip_cdc}" -eq 1 ] || planned_cdc=1
+planned_deb_targets=0
+[ "${skip_debt}" -eq 1 ] || planned_deb_targets=${#debt_targets[@]}
+planned_deb=$(( (5 + planned_cdc) * (1 + planned_deb_targets) ))
+planned_rpm=0
+[ "${skip_rpm}" -eq 1 ] || planned_rpm=$(( (5 + planned_cdc) * ${#rpm_targets[@]} ))
+planned_img=0
+[ "${skip_images}" -eq 1 ] || planned_img=$((2 + planned_cdc))
+for planned in "deb:${planned_deb}" "rpm:${planned_rpm}" "image:${planned_img}"; do
+    if [ "${planned#*:}" -gt "${max_part_lines}" ]; then
+        die "this plan lists ${planned#*:} files in each kingres-SHA256SUMS-pgNN-${planned%%:*} part; a signed note holds at most ${max_part_lines} lines of text (kingres/verifier, signednote.MaxTextLines, which is not raised): split that kind in sums_part_of of release.sh first (nothing was built or tagged)"
+    fi
+done
 printf '\nPlan:\n'
 printf '  pg18  commit %s  ->  %s%s\n' "${actual18:0:12}" "${deb18}" "${with_image18}"
 printf '  pg19  commit %s  ->  %s%s\n' "${actual19:0:12}" "${deb19}" "${with_image19}"
-printf '  then kingres-SHA256SUMS and its signed note, RELEASE-NOTES.md (dated %s) in %s, and the local tags %s and %s\n' "${release_date}" "${out}" "${tag18}" "${tag19}"
+printf '  then the signed checksums in parts (kingres-SHA256SUMS-<part>, one signed note each), RELEASE-NOTES.md (dated %s) in %s, and the local tags %s and %s\n' "${release_date}" "${out}" "${tag18}" "${tag19}"
 
 manual_steps() {
     cat <<STEPS
 
 Manual steps (this script never pushes and never contacts GitHub):
-  1. Look at ${out}/RELEASE-NOTES.md and ${out}/kingres-SHA256SUMS. The signed note ${out}/kingres-SHA256SUMS.note is checked with the public key of the release key (kingres-verify release verify).
+  1. Look at ${out}/RELEASE-NOTES.md and the parts ${out}/kingres-SHA256SUMS-*. The signed note of each part (${out}/kingres-SHA256SUMS-<part>.note) is checked with the public key of the release key (kingres-verify release verify; the loop is in kingres/verifier/README.md).
   2. Push the branches, then the two tags (replace <remote> by the remote of the project):
        git push <remote> kingres-18 kingres-19
        git push <remote> ${tag18} ${tag19}
   3. Create the GitHub release of each tag with its files and the notes, for example:
-       gh release create ${tag18} --title "KingresDB ${version} on PostgreSQL 18" --notes-file ${out}/RELEASE-NOTES.md ${out}/pg18/* ${out}/kingres-SHA256SUMS ${out}/kingres-SHA256SUMS.note
-       gh release create ${tag19} --title "KingresDB ${version} on PostgreSQL 19" --notes-file ${out}/RELEASE-NOTES.md ${out}/pg19/* ${out}/kingres-SHA256SUMS ${out}/kingres-SHA256SUMS.note
-  4. The checksums are signed (kingres-SHA256SUMS.note); the packages and images themselves are not signed, and publishing them in an apt or dnf repository is a separate decision of the project owner.
-  5. Push the images to Docker Hub (printed text only; this script never logs in or pushes). Load each published archive after checking its SHA-256 against kingres-SHA256SUMS, tag it kingres/kingres:${version}-pg18 and kingres/kingres:${version}-pg19, push both, then move latest-pg18 and latest-pg19 to them. Log in only with --password-stdin and log out right after:
+       gh release create ${tag18} --title "KingresDB ${version} on PostgreSQL 18" --notes-file ${out}/RELEASE-NOTES.md ${out}/pg18/* ${out}/kingres-SHA256SUMS-* ${out}/legacy/pg18/*
+       gh release create ${tag19} --title "KingresDB ${version} on PostgreSQL 19" --notes-file ${out}/RELEASE-NOTES.md ${out}/pg19/* ${out}/kingres-SHA256SUMS-* ${out}/legacy/pg19/*
+  4. The checksums are signed, in parts (each kingres-SHA256SUMS-<part> has a .note); the page of each tag also gets the legacy kingres-SHA256SUMS and its note of its own major (${out}/legacy/pgNN/, the same name with different contents on the two pages: the console upgrade of a 0.4.x node reads only that file); the packages and images themselves are not signed, and publishing them in an apt or dnf repository is a separate decision of the project owner.
+  5. Push the images to Docker Hub (printed text only; this script never logs in or pushes). Load each published archive after checking its SHA-256 against the kingres-SHA256SUMS-pgNN-image part, tag it kingres/kingres:${version}-pg18 and kingres/kingres:${version}-pg19, push both, then move latest-pg18 and latest-pg19 to them. Log in only with --password-stdin and log out right after:
        docker load -i ${out}/pg18/kingres-${version}-pg18-image.tar.gz && docker tag kingres:${version}-pg18 kingres/kingres:${version}-pg18
        docker load -i ${out}/pg19/kingres-${version}-pg19-image.tar.gz && docker tag kingres:${version}-pg19 kingres/kingres:${version}-pg19
        docker push kingres/kingres:${version}-pg18 && docker push kingres/kingres:${version}-pg19
@@ -947,7 +955,7 @@ Manual steps (this script never pushes and never contacts GitHub):
        helm package kingres/deploy/helm/kingres-operator kingres/deploy/helm/kingres-cluster && helm push kingres-operator-${version}.tgz oci://ghcr.io/kingresdb/charts && helm push kingres-cluster-${version}.tgz oci://ghcr.io/kingresdb/charts
        docker logout ghcr.io
      The images carry the label org.opencontainers.image.source, so a new package connects to the repository by itself; make each new package public in its settings, and compare the digests (docker buildx imagetools inspect) with Docker Hub.
-  8. After the push (also of the operator image and of the ghcr.io copies), record the registry digest of every image and sign the list (decided by the owner on 2026-12-06): the digests exist only once the images are in the registries, so this is a second signed list beside kingres-SHA256SUMS, not a line of it:
+  8. After the push (also of the operator image and of the ghcr.io copies), record the registry digest of every image and sign the list (decided by the owner on 2026-12-06): the digests exist only once the images are in the registries, so this is a second signed list beside the parts of kingres-SHA256SUMS, not a line of one:
        packaging/release/registry-digests.sh --version ${version} --out ${out} --key-file <the release key> --release-tool <kingres-release-tool> --verify-tool <kingres-verify>
      It reads the digest of each tag from Docker Hub and from ghcr.io, refuses a tag whose content differs, and writes kingres-image-digests, kingres-image-digests.note (signed) and IMAGE-DIGESTS.md. Attach the first two to both GitHub releases and add IMAGE-DIGESTS.md to their notes (gh release edit <tag> --notes-file ...).
 STEPS
@@ -1283,11 +1291,12 @@ manifest_name="kingres-upgrade-${version}.json"
 manifest_path="${manifest_dir}/${manifest_name}"
 pkg_paths=()
 for f in "${sums_files[@]}"; do
-    # The change data capture packages (phase 25) are not part of the set the console upgrade installs: the manifest names the main package and its optional packages only.
+    # The change data capture packages (phase 25) are not part of the set the console upgrade installs. From 0.5.0 the manifest names the MAIN package of each platform only (the
+    # optional packages of phase 16 are new in 0.5.0, so no earlier node has one installed): the legacy sums file that a 0.4.x node reads (below) must stay within 32 lines of a signed note.
     # The Debian packages of the targets (+debNN) are not listed in the upgrade manifest of 0.4.0 (ADR 0076): a 0.3.x node reads a manifest strictly and refuses one with a platform
     # key it does not know (deb12-amd64), so listing them would break the console upgrade of every 0.3.x node to 0.4.0, and a Debian node of 0.4.0 has no earlier Debian
     # release to upgrade from.  The parsers, the platform detection and this tool already know the keys; remove this filter in the first release after 0.4.0.
-    case "${f}" in */kingres-cdc_*|*/kingres-pg[0-9][0-9]-cdc-*) ;; *+deb[0-9]*_amd64.deb) ;; *.deb|*.rpm) pkg_paths+=("${out}/${f}") ;; esac
+    case "${f}" in */kingres-cdc_*|*/kingres-pg[0-9][0-9]-cdc-*) ;; *+deb[0-9]*_amd64.deb) ;; */kingres-plpython_*|*/kingres-plperl_*|*/kingres-jit_*|*/kingres-dev_*|*/kingres-pg[0-9][0-9]-plpython-*|*/kingres-pg[0-9][0-9]-plperl-*|*/kingres-pg[0-9][0-9]-jit-*|*/kingres-pg[0-9][0-9]-devel-*) ;; *.deb|*.rpm) pkg_paths+=("${out}/${f}") ;; esac
 done
 "${rel_tool}" manifest --in "${src_dir}/${manifest_in_rel}" --out "${manifest_path}" --version "${version}" --sysdb-version "${sysdb_version}" \
     --internal-version "${internal_version}" --preload-changes "${preload_changes}" "${pkg_paths[@]}" \
@@ -1297,34 +1306,98 @@ if [ -n "${preload_old}" ]; then
         || die "the upgrade manifest and the preload lists disagree (nothing was tagged)"
 fi
 
-# ---- checksums, signed ------------------------------------------------------------
-# One list for both majors, the plain names of the files (the release page of each tag holds them without their directory), so that it is checked in a
-# directory that holds the downloaded files. Its name differs from the verifier's (kingres-verify-SHA256SUMS), which is on the same page.
-sums_name="kingres-SHA256SUMS"
-sums_paths=()
-for f in "${sums_files[@]}"; do sums_paths+=("${out}/${f}"); done
-sums_paths+=("${manifest_path}")
+# ---- checksums, signed, in parts --------------------------------------------------
+# A signed note holds at most 32 lines of text (signednote.MaxTextLines of kingres/verifier; the verifiers that are published check with that limit, so it is not
+# raised), so the checksums are not one list: they are split into parts, each a self-contained sums file with its own signed note, verified with the unchanged command
+# `kingres-verify release verify --sums <part> --note <part>.note`. The parts, by the plain names of the files (both majors keep their own, so a part stays short):
+#   kingres-SHA256SUMS-pgNN-deb     every .deb of the major (Ubuntu, the Debian targets, the optional packages, kingres-cdc)
+#   kingres-SHA256SUMS-pgNN-rpm     every .rpm of the major (every RPM target, the optional packages, the cdc package)
+#   kingres-SHA256SUMS-pgNN-image   every image archive of the major (plain, -full, -cdc)
+#   kingres-SHA256SUMS-manifest     the upgrade manifest kingres-upgrade-<version>.json
+# Every file of the release is in exactly one part (a file that fits no part is refused), a part that would hold more than 32 lines is refused before anything is signed,
+# and a part without files is not written. The names differ from the verifier's (kingres-verify-SHA256SUMS), which is on the same page. There is no single
+# kingres-SHA256SUMS any more.
+sums_part_of() {  # the part of a release file ($1: pgNN/<name>, or the name of the manifest)
+    case "$1" in
+        "${manifest_name}") printf 'manifest' ;;
+        pg[0-9][0-9]/*.deb) printf '%s-deb' "${1%%/*}" ;;
+        pg[0-9][0-9]/*.rpm) printf '%s-rpm' "${1%%/*}" ;;
+        pg[0-9][0-9]/*.tar.gz) printf '%s-image' "${1%%/*}" ;;
+        *) die "the file ${1} fits no part of the signed checksums (kingres-SHA256SUMS-pgNN-deb, -rpm, -image, -manifest): add it to sums_part_of of release.sh" ;;
+    esac
+}
+sums_prefix="kingres-SHA256SUMS"
 sums_tmp="${tmp}/sums"
 mkdir -p "${sums_tmp}"
-"${rel_tool}" sums --out "${sums_tmp}/${sums_name}" "${sums_paths[@]}" || die "cannot write the checksums"
 check_dir="${tmp}/check"
 mkdir -p "${check_dir}"
 for f in "${sums_files[@]}"; do ln -s "${out}/${f}" "${check_dir}/$(basename "${f}")"; done
 ln -s "${manifest_path}" "${check_dir}/${manifest_name}"
-( cd "${check_dir}" && sha256sum -c "${sums_tmp}/${sums_name}" >/dev/null ) || die "sha256sum does not accept the sums that were just written"
-"${rel_tool}" sign "${key_args[@]}" --sums "${sums_tmp}/${sums_name}" --out "${sums_tmp}/${sums_name}.note" || die "cannot sign the checksums"
-verify_args=()
-for f in "${sums_files[@]}"; do verify_args+=(--binary "${out}/${f}"); done
-verify_args+=(--binary "${manifest_path}")
-for pk in "${pubkeys[@]}"; do
-    "${rel_verify}" release verify --sums "${sums_tmp}/${sums_name}" --note "${sums_tmp}/${sums_name}.note" --key "${pk}" "${verify_args[@]}" >/dev/null \
-        || die "the signed note that was just made does not verify with the key ${pk}"
+# group the files: part_members[<part>] holds the paths, one per line
+declare -A part_members=()
+part_order=()
+for f in "${sums_files[@]}" "${manifest_name}"; do
+    p="$(sums_part_of "${f}")"
+    if [ -z "${part_members[${p}]:-}" ]; then part_order+=("${p}"); fi
+    if [ "${f}" = "${manifest_name}" ]; then path="${manifest_path}"; else path="${out}/${f}"; fi
+    part_members[${p}]+="${path}"$'\n'
 done
-"${rel_tool}" manifest-verify --manifest "${manifest_path}" --sums "${sums_tmp}/${sums_name}" >/dev/null || die "the upgrade manifest does not verify against the sums that were just written"
-# the sums and the note reach the output directory only now: a failure above leaves no set that looks complete
-mv "${sums_tmp}/${sums_name}" "${sums_tmp}/${sums_name}.note" "${manifest_path}" "${out}/"
-printf '\n%s (signed in %s.note by the release key %s):\n' "${sums_name}" "${sums_name}" "${pubkey_list}"
-cat "${out}/${sums_name}"
+parts_total=0
+for p in "${part_order[@]}"; do
+    n="$(printf '%s' "${part_members[${p}]}" | grep -c '')"
+    [ "${n}" -le "${max_part_lines}" ] || die "the part ${sums_prefix}-${p} would list ${n} files; a signed note holds at most ${max_part_lines} lines of text (kingres/verifier, signednote.MaxTextLines, which is not raised): split that kind in sums_part_of of release.sh (nothing was signed or tagged)"
+    parts_total=$((parts_total + n))
+done
+[ "${parts_total}" -eq $(( ${#sums_files[@]} + 1 )) ] || die "the parts list ${parts_total} files, the release has $(( ${#sums_files[@]} + 1 )): a file is in no part or in two (nothing was signed or tagged)"
+all_sums="${tmp}/all-sums"   # the parts together, only to check the manifest against every package it names; it is not signed and not published
+: >"${all_sums}"
+for p in "${part_order[@]}"; do
+    sums_name="${sums_prefix}-${p}"
+    mapfile -t members < <(printf '%s' "${part_members[${p}]}")
+    "${rel_tool}" sums --out "${sums_tmp}/${sums_name}" "${members[@]}" || die "cannot write the checksums ${sums_name}"
+    ( cd "${check_dir}" && sha256sum -c "${sums_tmp}/${sums_name}" >/dev/null ) || die "sha256sum does not accept the sums ${sums_name} that were just written"
+    "${rel_tool}" sign "${key_args[@]}" --sums "${sums_tmp}/${sums_name}" --out "${sums_tmp}/${sums_name}.note" || die "cannot sign the checksums ${sums_name}"
+    verify_args=()
+    for path in "${members[@]}"; do verify_args+=(--binary "${path}"); done
+    for pk in "${pubkeys[@]}"; do
+        "${rel_verify}" release verify --sums "${sums_tmp}/${sums_name}" --note "${sums_tmp}/${sums_name}.note" --key "${pk}" "${verify_args[@]}" >/dev/null \
+            || die "the signed note ${sums_name}.note that was just made does not verify with the key ${pk}"
+    done
+    cat "${sums_tmp}/${sums_name}" >>"${all_sums}"
+done
+[ "$(cut -d' ' -f3- "${all_sums}" | sort | uniq -d | wc -l)" -eq 0 ] || die "a file is listed in two parts of the checksums (nothing was signed or tagged)"
+"${rel_tool}" manifest-verify --manifest "${manifest_path}" --sums "${all_sums}" >/dev/null || die "the upgrade manifest does not verify against the sums that were just written"
+# The legacy sums of each major, for the nodes of 0.4.x. Their console upgrade (the code of 0.4.1) reads ONE file, kingres-SHA256SUMS, with its note, from the release page of its own
+# major, verifies the note (at most 32 lines), checks the manifest against it and then needs every file the manifest names for that major to be listed there. So for each major
+# the script also writes a kingres-SHA256SUMS of its own: the manifest and exactly the packages the manifest names for that major (the main packages: that is why the manifest of
+# 0.5.0 lists no optional package). The two files have the same name and different contents, so they are written into ${out}/legacy/pgNN/ and go to the page of that major only;
+# a node of 0.5.0 or later ignores them when the page has the parts. Refused when one would exceed 32 lines.
+legacy_dirs=()
+for m in 18 19; do
+    ldir="${sums_tmp}/legacy/pg${m}"
+    mkdir -p "${ldir}"
+    lmembers=("${manifest_path}")
+    for path in "${pkg_paths[@]}"; do case "${path}" in "${out}/pg${m}/"*) lmembers+=("${path}") ;; esac; done
+    [ "${#lmembers[@]}" -le "${max_part_lines}" ] || die "the legacy ${sums_prefix} of PostgreSQL ${m} would list ${#lmembers[@]} files; a signed note holds at most ${max_part_lines} lines of text (nothing was signed or tagged)"
+    "${rel_tool}" sums --out "${ldir}/${sums_prefix}" "${lmembers[@]}" || die "cannot write the legacy checksums of PostgreSQL ${m}"
+    ( cd "${check_dir}" && sha256sum -c "${ldir}/${sums_prefix}" >/dev/null ) || die "sha256sum does not accept the legacy sums of PostgreSQL ${m}"
+    "${rel_tool}" sign "${key_args[@]}" --sums "${ldir}/${sums_prefix}" --out "${ldir}/${sums_prefix}.note" || die "cannot sign the legacy checksums of PostgreSQL ${m}"
+    verify_args=()
+    for path in "${lmembers[@]}"; do verify_args+=(--binary "${path}"); done
+    for pk in "${pubkeys[@]}"; do
+        "${rel_verify}" release verify --sums "${ldir}/${sums_prefix}" --note "${ldir}/${sums_prefix}.note" --key "${pk}" "${verify_args[@]}" >/dev/null \
+            || die "the legacy signed note of PostgreSQL ${m} that was just made does not verify with the key ${pk}"
+    done
+    legacy_dirs+=("${m}")
+done
+# the sums and the notes reach the output directory only now: a failure above leaves no set that looks complete
+for p in "${part_order[@]}"; do mv "${sums_tmp}/${sums_prefix}-${p}" "${sums_tmp}/${sums_prefix}-${p}.note" "${out}/"; done
+mv "${manifest_path}" "${out}/"
+for m in "${legacy_dirs[@]}"; do mkdir -p "${out}/legacy/pg${m}" && mv "${sums_tmp}/legacy/pg${m}/${sums_prefix}" "${sums_tmp}/legacy/pg${m}/${sums_prefix}.note" "${out}/legacy/pg${m}/"; done
+for p in "${part_order[@]}"; do
+    printf '\n%s-%s (signed in %s-%s.note by the release key %s):\n' "${sums_prefix}" "${p}" "${sums_prefix}" "${p}" "${pubkey_list}"
+    cat "${out}/${sums_prefix}-${p}"
+done
 
 # ---- release notes --------------------------------------------------------------
 changelog_file="${tmp}/changelog-section"
@@ -1340,7 +1413,10 @@ checks_out="${tmp}/checks"
 artifacts_file="${tmp}/artifacts"
 {
     printf '%s\n' "${artifact_lines}"
-    printf '%s\n' "- \`kingres-SHA256SUMS\` (the checksums of all the files above by their plain names; \`sha256sum -c kingres-SHA256SUMS\` in the folder that holds them) and \`kingres-SHA256SUMS.note\`, a signed note over it made with the release key \`${pubkey}\`; \`kingres-verify release verify --sums kingres-SHA256SUMS --note kingres-SHA256SUMS.note --key <the public key> --binary <file>\` checks a file against it. The packages and images themselves are not signed."
+    sums_list=""
+    for p in "${part_order[@]}"; do sums_list="${sums_list}\`${sums_prefix}-${p}\` and \`${sums_prefix}-${p}.note\`, "; done
+    sums_list="${sums_list%, }"
+    printf '%s\n' "- The checksums of all the files above by their plain names, signed in **parts** (a signed note holds at most 32 lines): ${sums_list}. Each part is a sums file with its own signed note, made with the release key \`${pubkey}\`, and lists the files of one major and one kind (\`-pgNN-deb\`, \`-pgNN-rpm\`, \`-pgNN-image\`) or the upgrade manifest (\`-manifest\`); every file is in exactly one part. \`sha256sum -c --ignore-missing kingres-SHA256SUMS-<part>\` in the folder that holds the files checks a part, and \`kingres-verify release verify --sums kingres-SHA256SUMS-<part> --note kingres-SHA256SUMS-<part>.note --key <the public key> --binary <file>\` checks a file of that part (the loop for all parts is in the verifier README). There is no single \`kingres-SHA256SUMS\` for the whole release: the page of each major also carries a \`kingres-SHA256SUMS\` and \`kingres-SHA256SUMS.note\` of its own, the legacy file that the console upgrade of a 0.4.x node reads (it lists the manifest and the main packages of that major only; it is not the checksum of the whole release). The packages and images themselves are not signed."
 } >"${artifacts_file}"
 notes="${out}/RELEASE-NOTES.md"
 today="${release_date}"

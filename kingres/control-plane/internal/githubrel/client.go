@@ -408,22 +408,35 @@ func (c *Client) Fetch(ctx context.Context, rel Release, platforms []string, key
 		}
 		return []byte(b.String()), nil
 	}
-	sums, err := small("kingres-SHA256SUMS")
-	if err != nil {
-		return fail(err)
+	var assetNames []string
+	for n := range rel.Assets {
+		assetNames = append(assetNames, n)
 	}
-	note, err := small("kingres-SHA256SUMS.note")
+	sort.Strings(assetNames)
+	use, err := upgradestore.SelectSums(assetNames)
 	if err != nil {
-		return fail(err)
+		return fail(fmt.Errorf("the release %s: %w", rel.Tag, err))
 	}
-	signers, err := upgradestore.VerifyNote(sums, note, keys)
+	if len(use) == 0 {
+		return fail(fmt.Errorf("the release %s has no file %s or %s-<part>", rel.Tag, upgradestore.SumsBase, upgradestore.SumsBase))
+	}
+	var signedFiles []upgradestore.Signed
+	for _, n := range use {
+		s, err := small(n)
+		if err != nil {
+			return fail(err)
+		}
+		nt, err := small(upgradestore.NoteOf(n))
+		if err != nil {
+			return fail(err)
+		}
+		signedFiles = append(signedFiles, upgradestore.Signed{Name: n, Sums: s, Note: nt})
+	}
+	set, err := upgradestore.VerifySet(signedFiles, keys)
 	if err != nil {
 		return fail(fmt.Errorf("the signed sums of %s do not verify: %w", rel.Tag, err))
 	}
-	entries, err := upgradestore.ParseSums(sums)
-	if err != nil {
-		return fail(err)
-	}
+	signers, entries := set.Signers, set.Entries
 	mname := upgradestore.ManifestName(rel.Version)
 	ma, ok := rel.Assets[mname]
 	if !ok {
@@ -470,10 +483,20 @@ func (c *Client) Fetch(ctx context.Context, rel Release, platforms []string, key
 			return fail(err)
 		}
 	}
-	for _, f := range []struct {
+	kept := []struct {
 		name string
 		data []byte
-	}{{"kingres-SHA256SUMS", sums}, {"kingres-SHA256SUMS.note", note}, {mname, manifest}} {
+	}{{mname, manifest}}
+	for _, p := range signedFiles {
+		kept = append(kept, struct {
+			name string
+			data []byte
+		}{p.Name, p.Sums}, struct {
+			name string
+			data []byte
+		}{upgradestore.NoteOf(p.Name), p.Note})
+	}
+	for _, f := range kept {
 		h := sha256.Sum256(f.data)
 		_, err := st.PutChecked(rel.Version, rel.Major, f.name, strings.NewReader(string(f.data)), int64(len(f.data)), h)
 		switch {

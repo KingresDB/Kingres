@@ -20,10 +20,10 @@ import (
 
 // Release is a release as the store of the leader holds it: the signed sums, their note, the manifest, and what they say once checked.
 type Release struct {
-	Version  string
-	Major    int
-	Sums     []byte
-	Note     []byte
+	Version string
+	Major   int
+	// Parts are the signed sums files of the release as the store holds them: the single kingres-SHA256SUMS up to 0.4.1, or the parts of 0.5.0 and later.
+	Parts    []upgradestore.Signed
 	Raw      []byte // the manifest as it was signed
 	Entries  []upgradestore.Entry
 	Manifest upgradestore.Manifest
@@ -51,19 +51,15 @@ func readSmall(st *upgradestore.Store, version string, major int, name string, m
 // listed file, reads, and is of this version. It checks no package file (CheckFiles does).
 func LoadRelease(st *upgradestore.Store, keys []upgradestore.Key, version string, major int) (Release, error) {
 	r := Release{Version: version, Major: major}
-	var err error
-	if r.Sums, err = readSmall(st, version, major, upgradepeer.SumsName, upgradestore.MaxSums); err != nil {
+	parts, err := st.ReadSigned(version, major)
+	if err != nil {
 		return r, fmt.Errorf("the signed sums of %s are not in the store: %w", version, err)
 	}
-	if r.Note, err = readSmall(st, version, major, upgradepeer.NoteName, upgradestore.MaxSums); err != nil {
-		return r, fmt.Errorf("the note of the signed sums of %s is not in the store: %w", version, err)
-	}
-	if r.Signers, err = upgradestore.VerifyNote(r.Sums, r.Note, keys); err != nil {
+	set, err := upgradestore.VerifySet(parts, keys)
+	if err != nil {
 		return r, fmt.Errorf("the signed sums of %s do not verify (this server knows %d trusted release keys): %w", version, len(keys), err)
 	}
-	if r.Entries, err = upgradestore.ParseSums(r.Sums); err != nil {
-		return r, err
-	}
+	r.Parts, r.Signers, r.Entries = set.Parts, set.Signers, set.Entries
 	if r.Raw, err = readSmall(st, version, major, upgradestore.ManifestName(version), upgradestore.MaxManifest); err != nil {
 		return r, fmt.Errorf("the manifest of %s is not in the store: %w", version, err)
 	}
@@ -71,6 +67,15 @@ func LoadRelease(st *upgradestore.Store, keys []upgradestore.Key, version string
 		return r, err
 	}
 	return r, nil
+}
+
+// SignedFiles are the names of the signed sums files of the release and of their notes.
+func (r Release) SignedFiles() []string {
+	var out []string
+	for _, p := range r.Parts {
+		out = append(out, p.Name, upgradestore.NoteOf(p.Name))
+	}
+	return out
 }
 
 // CheckFiles verifies the named package files of the release in the store against the signed sums: each is listed, present, and has the listed hash.
@@ -164,10 +169,12 @@ func Distribute(ctx context.Context, st *upgradestore.Store, peers upgradepeer.R
 	for _, n := range status.Files {
 		have[n] = true
 	}
-	all := append(append([]string{}, names...), upgradestore.ManifestName(rel.Version), upgradepeer.SumsName, upgradepeer.NoteName)
-	if err := rel.CheckFiles(st, all[:len(all)-2]); err != nil {
+	signed := rel.SignedFiles()
+	all := append(append([]string{}, names...), upgradestore.ManifestName(rel.Version))
+	if err := rel.CheckFiles(st, all); err != nil {
 		return err
 	}
+	all = append(all, signed...)
 	for _, n := range all {
 		if have[n] && !replace {
 			continue

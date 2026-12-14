@@ -92,3 +92,42 @@ func TestAStatementFromStandardInputIsNotCutAt64KiB(t *testing.T) {
 		t.Fatalf("a statement of exactly 64 KiB: %d %s", code, errs)
 	}
 }
+
+// The checksums of a release of 0.5.0 are several signed parts: every sums file goes before every note, and they all go before the manifest and the packages.
+func TestUpgradeUploadSendsTheSignedPartsFirst(t *testing.T) {
+	var mu sync.Mutex
+	var created []string
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte) {
+		mu.Lock()
+		defer mu.Unlock()
+		p := strings.TrimPrefix(r.URL.Path, "/api/v1")
+		switch {
+		case r.Method == "POST" && p == "/upgrade/uploads":
+			m := jsonOf(t, body)
+			created = append(created, m["fileName"].(string))
+			writeJSONBody(w, 201, fmt.Sprintf(`{"uploadId":%q,"state":"receiving","fileName":%q,"sizeBytes":10,"offset":0,"chunkBytesMax":131072,"chunkAlign":65536,"sha256":null}`, strconv.Itoa(len(created)), m["fileName"]))
+		case r.Method == "PATCH":
+			w.Header().Set("Upload-Offset", "10")
+			w.WriteHeader(204)
+		default:
+			w.WriteHeader(500)
+		}
+	})
+	e := newEnv(t, f)
+	dir := t.TempDir()
+	var args []string
+	for _, n := range []string{"kingres_0.5.0+pg18-1_amd64.deb", "kingres-upgrade-0.5.0.json", "kingres-SHA256SUMS-pg18-deb.note", "kingres-SHA256SUMS-manifest.note", "kingres-SHA256SUMS-pg18-deb", "kingres-SHA256SUMS-manifest"} {
+		p := filepath.Join(dir, n)
+		if err := os.WriteFile(p, make([]byte, 10), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		args = append(args, p)
+	}
+	if code, out, errs := e.run(append([]string{"upgrade", "upload", "add"}, args...)...); code != ExitOK {
+		t.Fatalf("exit %d\n%s%s", code, out, errs)
+	}
+	want := "kingres-SHA256SUMS-pg18-deb,kingres-SHA256SUMS-manifest,kingres-SHA256SUMS-pg18-deb.note,kingres-SHA256SUMS-manifest.note,kingres_0.5.0+pg18-1_amd64.deb,kingres-upgrade-0.5.0.json"
+	if strings.Join(created, ",") != want {
+		t.Errorf("order %v", created)
+	}
+}

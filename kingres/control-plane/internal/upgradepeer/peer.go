@@ -134,9 +134,9 @@ type StatusResult struct {
 // Helper is the root helper of this server (helperclient.Client).
 type Helper interface {
 	Status(ctx context.Context, requestKey string) (*helperclient.Response, error)
-	Verify(ctx context.Context, names []string, files []*os.File, sums, note []byte) (*helperclient.Response, error)
-	Check(ctx context.Context, names []string, files []*os.File, sums, note []byte) (*helperclient.Response, error)
-	Install(ctx context.Context, requestKey string, names []string, files []*os.File, sums, note []byte) (*helperclient.Response, error)
+	Verify(ctx context.Context, names []string, files []*os.File, sums, note []byte, more ...helperclient.SignedSums) (*helperclient.Response, error)
+	Check(ctx context.Context, names []string, files []*os.File, sums, note []byte, more ...helperclient.SignedSums) (*helperclient.Response, error)
+	Install(ctx context.Context, requestKey string, names []string, files []*os.File, sums, note []byte, more ...helperclient.SignedSums) (*helperclient.Response, error)
 	Do(ctx context.Context, req helperclient.Request, files []*os.File) (*helperclient.Response, error)
 }
 
@@ -242,7 +242,7 @@ func shortErr(err error) string {
 
 // open opens the signed files and the set of a release, in the order the helper takes them: the set, then the manifest. The caller closes them.
 // open opens the signed files and the set. The manifest goes last for a verify and never for an install (the helper refuses an install that carries it: E_NAME); found by the real helper in the test binary.
-func (a *Agent) open(r SetRequest, withManifest bool) (names []string, files []*os.File, sums, note []byte, err error) {
+func (a *Agent) open(r SetRequest, withManifest bool) (names []string, files []*os.File, sums, note []byte, more []helperclient.SignedSums, err error) {
 	if err = r.check(); err != nil {
 		return
 	}
@@ -252,7 +252,7 @@ func (a *Agent) open(r SetRequest, withManifest bool) (names []string, files []*
 	}
 	seen := map[string]bool{}
 	for _, n := range r.Names {
-		if !upgradestore.ValidName(n) || seen[n] || n == SumsName || n == NoteName || n == upgradestore.ManifestName(r.Version) {
+		if !upgradestore.ValidName(n) || seen[n] || upgradestore.IsSumsName(n) || upgradestore.IsNoteName(n) || n == upgradestore.ManifestName(r.Version) {
 			err = refuse(http.StatusBadRequest, "bad_request", "A name of the set is not a package file.")
 			return
 		}
@@ -264,25 +264,29 @@ func (a *Agent) open(r SetRequest, withManifest bool) (names []string, files []*
 		}
 		files = nil
 	}
-	read := func(name string) ([]byte, error) {
-		f, e := a.Store.Open(r.Version, r.Major, name)
-		if e != nil {
-			return nil, e
-		}
-		defer f.Close()
-		return io.ReadAll(io.LimitReader(f, upgradestore.MaxManifest+1))
-	}
-	if sums, err = read(SumsName); err != nil {
-		err = notStored(SumsName)
-		return
-	}
-	if note, err = read(NoteName); err != nil {
-		err = notStored(NoteName)
-		return
-	}
 	names = append([]string{}, r.Names...)
 	if withManifest {
 		names = append(names, upgradestore.ManifestName(r.Version))
+	}
+	// the signed sums of the release as this server holds them: the single file of a release up to 0.4.1, or its parts. The helper gets the parts that list the files of this call, and
+	// nothing else; it verifies each with its own key set.
+	signed, e := a.Store.ReadSigned(r.Version, r.Major)
+	if e != nil {
+		err = notStored(upgradestore.SumsBase)
+		return
+	}
+	needed := signed
+	if len(signed) > 1 {
+		// several parts: the helper gets the ones that list the files of this call (a single file lists them all, and the helper itself refuses a file it does not list)
+		needed, e = (upgradestore.SumsSet{Parts: signed}).PartsFor(names...)
+	}
+	if e != nil {
+		err = refuse(http.StatusConflict, "not_listed", "A file of the set is not in the signed sums that this server holds: "+shortErr(e))
+		return
+	}
+	sums, note = needed[0].Sums, needed[0].Note
+	for _, p := range needed[1:] {
+		more = append(more, helperclient.SignedSums{Sums: p.Sums, Note: p.Note})
 	}
 	for _, n := range names {
 		f, e := a.Store.Open(r.Version, r.Major, n)
@@ -293,7 +297,7 @@ func (a *Agent) open(r SetRequest, withManifest bool) (names []string, files []*
 		}
 		files = append(files, f)
 	}
-	return names, files, sums, note, nil
+	return names, files, sums, note, more, nil
 }
 
 func notStored(name string) error {
@@ -327,7 +331,7 @@ func (a *Agent) Handle(ctx context.Context, key string, body []byte) (any, error
 		if a.Helper == nil {
 			return nil, refuse(http.StatusServiceUnavailable, "helper_absent", "This server has no upgrade helper.")
 		}
-		names, files, sums, note, err := a.open(r, key == CallVerify)
+		names, files, sums, note, more, err := a.open(r, key == CallVerify)
 		if err != nil {
 			return nil, err
 		}
@@ -339,12 +343,12 @@ func (a *Agent) Handle(ctx context.Context, key string, body []byte) (any, error
 		var resp *helperclient.Response
 		if key == CallVerify {
 			if r.Check {
-				resp, err = a.Helper.Check(ctx, names, files, sums, note)
+				resp, err = a.Helper.Check(ctx, names, files, sums, note, more...)
 			} else {
-				resp, err = a.Helper.Verify(ctx, names, files, sums, note)
+				resp, err = a.Helper.Verify(ctx, names, files, sums, note, more...)
 			}
 		} else {
-			resp, err = a.Helper.Install(ctx, r.RequestKey, names, files, sums, note)
+			resp, err = a.Helper.Install(ctx, r.RequestKey, names, files, sums, note, more...)
 		}
 		if err != nil {
 			return nil, helperError(err)

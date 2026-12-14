@@ -217,10 +217,11 @@ export function upgradeHandlers(): Partial<Record<OperationId, Handler>> {
       if (typeof b.fileName !== 'string' || !/^[A-Za-z0-9_+][A-Za-z0-9._+-]*$/.test(b.fileName))
         throw validationFailed([{ field: '/fileName', message: 'A plain file name.' }])
       const u = upgradeOf(c.s)
+      // the sums and their notes go first: the single file of a release up to 0.4.1 or the parts of 0.5.0 (kingres-SHA256SUMS-<part>), each with a note
+      const signedName = /^kingres-SHA256SUMS(-[A-Za-z0-9._+-]+)?(\.note)?$/
       if (
-        b.fileName !== 'kingres-SHA256SUMS' &&
-        b.fileName !== 'kingres-SHA256SUMS.note' &&
-        !u.uploads.some((x) => x.fileName === 'kingres-SHA256SUMS.note')
+        !signedName.test(b.fileName) &&
+        !u.uploads.some((x) => /^kingres-SHA256SUMS(-[A-Za-z0-9._+-]+)?\.note$/.test(x.fileName))
       )
         throw problem('upgrade_upload_order')
       const up: S['UpgradeUpload'] = {
