@@ -41,7 +41,10 @@ rm -rf "${work}/root/DEBIAN" "${work}/root/usr/share/lintian"
 mkdir -p "${out}"
 rpm_version="${version//-/\~}"
 cp "${here}/kingres-cdc.spec" "${work}/kingres-cdc.spec"
-docker run --rm -v "${work}:/w:rw" -v "${out}:/out:rw" "${base_image}" bash -euc '
+# the container runs as root: whatever it leaves in the work and output folders is given back to the caller, also when
+# rpmbuild fails, so the clean-up of the work folder and the next run can remove it
+docker run --rm -e "HOST_IDS=$(id -u):$(id -g)" -v "${work}:/w:rw" -v "${out}:/out:rw" "${base_image}" bash -euc '
+  trap "chown -R \"\$HOST_IDS\" /w /out" EXIT
   dnf -y -q install rpm-build systemd-rpm-macros >/dev/null
   cd /w
   rpmbuild -bb --define "_topdir /w/top" --define "kingres_version '"${rpm_version}"'" --define "pg_major '"${pgmajor}"'" \
