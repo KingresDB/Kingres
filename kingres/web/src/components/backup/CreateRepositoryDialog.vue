@@ -40,6 +40,8 @@ const made = ref<Created | null>(null)
 const sheetChecked = ref(false)
 
 const save = useMutation({
+  // The request holds a secret: nothing of it stays in the mutation cache.
+  gcTime: 0,
   mutationFn: () => {
     const body: components['schemas']['BackupRepositoryCreateRequest'] = {
       name: form.name.trim(),

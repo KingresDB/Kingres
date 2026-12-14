@@ -78,6 +78,8 @@ const portError = computed(() => {
 const requiredError = (v: string, what: string) => (v.trim() ? undefined : `${what} is required.`)
 
 const create = useMutation({
+  // The request holds a secret: nothing of it stays in the mutation cache.
+  gcTime: 0,
   mutationFn: () => {
     const f = form.value
     return endpoints.createTransferConnection({
