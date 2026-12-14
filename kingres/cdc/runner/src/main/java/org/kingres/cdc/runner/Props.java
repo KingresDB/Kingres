@@ -24,7 +24,7 @@ final class Props {
     /** The names kingresd may send (all kinds); kind-specific ones are checked below. */
     private static final Set<String> COMMON = Set.of("host", "port", "user", "password", "database", "tables", "columnsExcluded",
         "readOnly", "snapshotMode", "snapshotLocking", "snapshotThreads", "chunkSize", "heartbeatSeconds", "frameMaxBytes", "ssl", "sslRootCert", "signalTable",
-        "heartbeatTable", "acknowledge");
+        "heartbeatTable", "heartbeatTableSeconds", "acknowledge");
     private static final Map<String, Set<String>> SPECIFIC = Map.of(
         "mysql", Set.of("serverId"), "mariadb", Set.of("serverId"),
         "sqlserver", Set.of("databaseNames"), "oracle", Set.of("pdb"), "db2", Set.of());
@@ -249,23 +249,23 @@ final class Props {
         }
         if (spec.has("heartbeatSeconds")) {
             p.put("heartbeat.interval.ms", Integer.toString(num(spec, "heartbeatSeconds", 1, 3600) * 1000));
-        } else if (hb != null) {
-            p.put("heartbeat.interval.ms", "5000");
         }
         if (hb != null) {
-            // one row of a table the DBA made; the statement is fixed here, never taken from the start frame. The connector's own connections name themselves, so that the
-            // cutover's check for writers does not take a heartbeat that is just being written for a writer of the source.
-            p.put("heartbeat.action.query", "UPDATE " + hb + " SET TS = CURRENT TIMESTAMP WHERE ID = 1");
-            p.put("driver.clientApplicationInformation", CONNECTOR_APPLICATION);
+            heartbeatSeconds(spec); // the shape is checked here; the runner's own writer (Db2HeartbeatWriter) applies the value
         }
         return new TreeMapProps(p);
     }
 
-    /** How the connector's connections to a Db2 source name themselves (CLIENT_APPLNAME); the cutover's check for writers leaves them out. */
+    /** How the runner's connection that writes the heartbeat row names itself (CLIENT_APPLNAME); the cutover's check for writers leaves it out. */
     static final String CONNECTOR_APPLICATION = "kingres-cdc";
 
     /** The shape of the heartbeat table of a Db2 source: SCHEMA.TABLE, upper case, as the catalog holds the names of an unquoted identifier. */
     static final java.util.regex.Pattern HEARTBEAT_TABLE = java.util.regex.Pattern.compile("[A-Z][A-Z0-9_$#]{0,127}\\.[A-Z][A-Z0-9_$#]{0,127}");
+
+    /** The seconds between two rows of the heartbeat table (1 to 300; 5 when the frame names none). */
+    static int heartbeatSeconds(JsonNode spec) {
+        return spec.has("heartbeatTableSeconds") ? num(spec, "heartbeatTableSeconds", 1, 300) : 5;
+    }
 
     /** The heartbeat table the start frame names, or null; only a Db2 source has one, and it is never one of the mirrored tables. */
     static String heartbeatTable(String kind, JsonNode spec) {

@@ -138,7 +138,7 @@ class RunnerUnitTest {
     }
 
     private static final String DB2HB = "{\"host\":\"db.example\",\"port\":50001,\"user\":\"u\",\"password\":\"pw\",\"database\":\"SRC\",\"ssl\":\"verify-full\",\"tables\":[\"SRC.T1\"],"
-        + "\"heartbeatTable\":\"SRC.KINGRES_HB\",\"heartbeatSeconds\":3";
+        + "\"heartbeatTable\":\"SRC.KINGRES_HB\",\"heartbeatTableSeconds\":3";
 
     /** P25-19: the heartbeat table of a Db2 source is captured, written with a fixed statement, and needs the acknowledgement of the connector's write. */
     @Test
@@ -147,20 +147,20 @@ class RunnerUnitTest {
         assertThrows(Props.Rejected.class, () -> Props.build("db2", "d1", spec(DB2HB + ",\"acknowledge\":[\"connector_writes:oracle\"]}"), "/s"));
         Properties p = Props.build("db2", "d1", spec(DB2HB + ",\"acknowledge\":[\"connector_writes:db2\"]}"), "/s");
         assertEquals("SRC\\.T1,SRC\\.KINGRES_HB", p.getProperty("table.include.list"));
-        assertEquals("3000", p.getProperty("heartbeat.interval.ms"));
-        assertEquals("UPDATE SRC.KINGRES_HB SET TS = CURRENT TIMESTAMP WHERE ID = 1", p.getProperty("heartbeat.action.query"));
-        assertEquals("kingres-cdc", p.getProperty("driver.clientApplicationInformation"));
+        // the runner writes the row itself (Db2HeartbeatWriter): the connector's own heartbeat is not asked to
+        assertEquals(null, p.getProperty("heartbeat.action.query"));
+        assertEquals(null, p.getProperty("driver.clientApplicationInformation"));
+        assertEquals(3, Props.heartbeatSeconds(spec(DB2HB + "}")));
         // an observer session only reads: no acknowledgement
         Properties o = Props.build("db2", "d1", spec(DB2HB + "}"), "/s", false);
         assertEquals("SRC\\.T1,SRC\\.KINGRES_HB", o.getProperty("table.include.list"));
-        // no interval named: five seconds
-        Properties d = Props.build("db2", "d1", spec(DB2HB.replace(",\"heartbeatSeconds\":3", "") + ",\"acknowledge\":[\"connector_writes:db2\"]}"), "/s");
-        assertEquals("5000", d.getProperty("heartbeat.interval.ms"));
+        // no interval named: five seconds; an interval out of its range is refused
+        assertEquals(5, Props.heartbeatSeconds(spec(DB2HB.replace(",\"heartbeatTableSeconds\":3", "") + "}")));
+        assertThrows(Props.Rejected.class, () -> Props.build("db2", "d1", spec(DB2HB.replace(":3", ":0") + ",\"acknowledge\":[\"connector_writes:db2\"]}"), "/s"));
+        assertThrows(Props.Rejected.class, () -> Props.build("db2", "d1", spec(DB2HB.replace(":3", ":301") + ",\"acknowledge\":[\"connector_writes:db2\"]}"), "/s"));
         // without a heartbeat table nothing of it is set
         Properties n = Props.build("db2", "d1", spec(DB2HB.replace(",\"heartbeatTable\":\"SRC.KINGRES_HB\"", "") + "}"), "/s");
         assertEquals("SRC\\.T1", n.getProperty("table.include.list"));
-        assertEquals(null, n.getProperty("heartbeat.action.query"));
-        assertEquals(null, n.getProperty("driver.clientApplicationInformation"));
     }
 
     /** P25-19: the connector's own connection (named by the property above) is not a writer of the source, and so is the capture's. */
@@ -169,7 +169,7 @@ class RunnerUnitTest {
         String sql = CutoverCatalog.DB2_WRITERS_SQL;
         assertTrue(sql.contains("UPPER(COALESCE(x.CLIENT_APPLNAME, '')) <> 'KINGRES-CDC'"), sql);
         assertTrue(sql.contains("NOT LIKE 'ASN%'"), sql);
-        assertEquals("kingres-cdc", Props.CONNECTOR_APPLICATION.toLowerCase(java.util.Locale.ROOT), "the name the connector's connections give themselves");
+        assertEquals("kingres-cdc", Props.CONNECTOR_APPLICATION.toLowerCase(java.util.Locale.ROOT), "the name the runner's heartbeat connection gives itself");
     }
 
     @Test

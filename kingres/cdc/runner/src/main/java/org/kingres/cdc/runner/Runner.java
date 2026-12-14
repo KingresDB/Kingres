@@ -433,6 +433,12 @@ public class Runner {
             }
         }
         prefix = p.getProperty("topic.prefix");
+        if (heartbeatKey != null) { // Db2 (P25-19): the runner writes the heartbeat row itself, from now on (see Db2HeartbeatWriter)
+            Observer named = new Observer(fr, kind, spec).named(Props.CONNECTOR_APPLICATION);
+            Thread w = new Thread(new Db2HeartbeatWriter(named::connect, heartbeatKey, Props.heartbeatSeconds(spec), done::get), "db2-heartbeat");
+            w.setDaemon(true);
+            w.start();
+        }
         sendReady();
         KingresNotificationChannel.handler = n -> {
             try {

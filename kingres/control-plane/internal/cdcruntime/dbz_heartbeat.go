@@ -15,7 +15,7 @@ import (
 // The heartbeat table of a Db2 mirror (decision P25-19, owner 2026-12-14). What a start frame and an observer session carry is HeartbeatSpec; what the preflight says about the
 // table is heartbeatItems. The table is the administrator's own and nothing is made at the source by the product.
 
-// ItemConnectorWritesDb2 names the acknowledgement of the heartbeat row: the connector updates one row of the administrator's table every few seconds. The runner refuses a start
+// ItemConnectorWritesDb2 names the acknowledgement of the heartbeat row: the connector's runner updates one row of the administrator's table every few seconds. The runner refuses a start
 // that names a heartbeat table without it.
 const ItemConnectorWritesDb2 = "connector_writes:db2"
 
@@ -29,13 +29,13 @@ const (
 	itemHeartbeatCapture  = "source_not_ready:heartbeat_table_not_captured"
 	itemHeartbeatRow      = "source_not_ready:heartbeat_row_missing"
 	itemHeartbeatWritable = "source_not_ready:heartbeat_table_not_writable"
-	heartbeatWritesText   = "The Db2 connector updates one row of the heartbeat table every few seconds, in a transaction of its own, so that the newest transaction of the source is delivered when the source is quiet; nothing else is written to the source."
+	heartbeatWritesText   = "The runner updates one row of the heartbeat table every few seconds, in a transaction of its own, so that the newest transaction of the source is delivered when the source is quiet; nothing else is written to the source."
 	heartbeatNotSetText   = "This Db2 mirror has no heartbeat table. The Db2 connector ends a transaction only when the next one starts, so the newest transaction of a quiet source is not delivered, a snapshot of a quiet source does not end until a first change, and a cutover cannot verify the last transaction. Name a heartbeat table in the options of the mirror (heartbeatTable, with the acknowledgement connector_writes:db2)."
 	heartbeatDDLIntroText = " The administrator of the source runs, as a user that may create tables and register capture: "
 )
 
 // HeartbeatSpec is the part of the properties of the runner (start frame and observer session) that the heartbeat table of a mirror adds: nil for a source that has none. The
-// interval of the heartbeat of the connector becomes the interval of the mirror's own (a heartbeat row is also what moves the stream's position on a quiet source).
+// runner writes the row itself (the Db2 connector never starts Debezium's own heartbeat, found by the trial of P25-19), at the interval named here.
 func HeartbeatSpec(kind string, opts json.RawMessage) map[string]any {
 	if kind != "db2" {
 		return nil
@@ -44,7 +44,7 @@ func HeartbeatSpec(kind string, opts json.RawMessage) map[string]any {
 	if hb.Table == "" {
 		return nil
 	}
-	return map[string]any{"heartbeatTable": hb.Table, "heartbeatSeconds": hb.Seconds}
+	return map[string]any{"heartbeatTable": hb.Table, "heartbeatTableSeconds": hb.Seconds}
 }
 
 // heartbeatWritesItem is the acknowledgement item of the heartbeat row (nil when the mirror names no heartbeat table).

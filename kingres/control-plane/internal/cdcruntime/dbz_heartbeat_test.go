@@ -16,11 +16,11 @@ import (
 
 func TestHeartbeatSpecIsOnlyForADb2MirrorThatNamesATable(t *testing.T) {
 	opts := json.RawMessage(`{"heartbeatTable":"SRC.KINGRES_HB","heartbeatTableSeconds":3,"acknowledge":["connector_writes:db2"]}`)
-	want := map[string]any{"heartbeatTable": "SRC.KINGRES_HB", "heartbeatSeconds": 3}
+	want := map[string]any{"heartbeatTable": "SRC.KINGRES_HB", "heartbeatTableSeconds": 3}
 	if got := HeartbeatSpec("db2", opts); !reflect.DeepEqual(got, want) {
 		t.Fatalf("%v", got)
 	}
-	if got := HeartbeatSpec("db2", json.RawMessage(`{"heartbeatTable":"SRC.KINGRES_HB"}`)); got["heartbeatSeconds"] != 5 {
+	if got := HeartbeatSpec("db2", json.RawMessage(`{"heartbeatTable":"SRC.KINGRES_HB"}`)); got["heartbeatTableSeconds"] != 5 {
 		t.Fatalf("the default interval is five seconds: %v", got)
 	}
 	for _, k := range []string{"mysql", "mariadb", "sqlserver", "oracle", "postgres"} {
