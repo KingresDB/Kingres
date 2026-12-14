@@ -41,7 +41,10 @@ SELECT name, status, placement, overlaps_with FROM kingres.supported_extensions 
  pgcrypto           | supported | everywhere | 
  pglogical          | refused   | everywhere | failover
  pgstattuple        | supported | perNode    | 
+ plperl             | supported | everywhere | 
+ plperlu            | supported | everywhere | 
  plpgsql            | supported | everywhere | 
+ plpython3u         | supported | everywhere | 
  postgres_fdw       | refused   | everywhere | sharding
  seg                | supported | everywhere | 
  tablefunc          | supported | everywhere | 
@@ -51,7 +54,7 @@ SELECT name, status, placement, overlaps_with FROM kingres.supported_extensions 
  unaccent           | supported | everywhere | 
  uuid-ossp          | supported | everywhere | 
  vector             | supported | everywhere | 
-(41 rows)
+(44 rows)
 
 SELECT name, versions IS NOT NULL AS lists_versions FROM kingres.supported_extensions WHERE status = 'supported' ORDER BY name;
         name        | lists_versions 
@@ -79,7 +82,10 @@ SELECT name, versions IS NOT NULL AS lists_versions FROM kingres.supported_exten
  pgaudit            | t
  pgcrypto           | t
  pgstattuple        | t
+ plperl             | t
+ plperlu            | t
  plpgsql            | t
+ plpython3u         | t
  seg                | t
  tablefunc          | t
  tsm_system_rows    | t
@@ -87,7 +93,7 @@ SELECT name, versions IS NOT NULL AS lists_versions FROM kingres.supported_exten
  unaccent           | t
  uuid-ossp          | t
  vector             | t
-(31 rows)
+(34 rows)
 
 SELECT length(kingres.extension_registry_version()) AS revision_length;
  revision_length 
