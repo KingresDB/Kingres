@@ -171,9 +171,9 @@ with the release key:
         --key <release key> --binary kingres-verify-linux-amd64
 
 The package itself is checked the same way before it is installed, with the
-kingres-SHA256SUMS of the release and its signed note:
+the sums part of the release that lists it (from 0.5.0 kingres-SHA256SUMS-pg18-rpm for a PostgreSQL 18 RPM, with its note kingres-SHA256SUMS-pg18-rpm.note; up to 0.4.1 the single kingres-SHA256SUMS):
 
-    kingres-verify release verify --sums kingres-SHA256SUMS --note kingres-SHA256SUMS.note \
+    kingres-verify release verify --sums kingres-SHA256SUMS-pg18-rpm --note kingres-SHA256SUMS-pg18-rpm.note \
         --key <release key> --binary kingres-pg18-<version>-<revision>.el9.x86_64.rpm
 
 The upgrade helper

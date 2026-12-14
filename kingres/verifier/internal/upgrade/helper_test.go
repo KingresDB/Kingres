@@ -1270,3 +1270,56 @@ func TestVerifyWithTheCheckRunsTheDryRunAndChangesNothing(t *testing.T) {
 	req.Check = true
 	mustCode(t, e3.h.Handle(context.Background(), Peer{UID: serviceUID}, req, fs), CodeRequest)
 }
+
+// From 0.5.0 the checksums of a release are several signed files: a request carries the first as Sums and Note and the others in More; the helper verifies each with the trusted
+// keys, joins the entries, and refuses a name that two of them list, a part of another key and a status call that carries parts.
+func TestVerifyWithTheSumsInParts(t *testing.T) {
+	e := newEnv(t)
+	full := e.goodRelease()
+	partOf := func(signer ed25519.PrivateKey, names ...string) rel {
+		files := map[string][]byte{}
+		for _, n := range names {
+			files[n] = full.files[n]
+		}
+		return e.release(signer, files)
+	}
+	other := partOf(e.signer, "kingres_0.2.0+pg19-1_amd64.deb", "kingres_0.2.1+pg18-1_amd64.deb")
+	pkgs := partOf(e.signer, debName)
+	req, fs := e.req(OpVerify, "", full, debName)
+	req.Sums, req.Note = other.sums, other.note
+	req.More = []SignedSums{{Sums: pkgs.sums, Note: pkgs.note}}
+	resp := e.h.Handle(context.Background(), Peer{UID: serviceUID}, req, fs)
+	mustCode(t, resp, CodeOK)
+	if len(resp.SignedBy) != 1 {
+		t.Errorf("both parts are signed by one key, listed once: %v", resp.SignedBy)
+	}
+	// without the part that lists the package it is not listed
+	req, fs = e.req(OpVerify, "", full, debName)
+	req.Sums, req.Note = other.sums, other.note
+	mustCode(t, e.h.Handle(context.Background(), Peer{UID: serviceUID}, req, fs), CodeNotListed)
+	// a name in two parts
+	dup := partOf(e.signer, debName, "kingres_0.2.1+pg18-1_amd64.deb")
+	req, fs = e.req(OpVerify, "", full, debName)
+	req.Sums, req.Note = other.sums, other.note
+	req.More = []SignedSums{{Sums: dup.sums, Note: dup.note}}
+	mustCode(t, e.h.Handle(context.Background(), Peer{UID: serviceUID}, req, fs), CodeSums)
+	// a part that no trusted key signed
+	untrusted := partOf(testPriv(9), debName)
+	req, fs = e.req(OpVerify, "", full, debName)
+	req.Sums, req.Note = other.sums, other.note
+	req.More = []SignedSums{{Sums: untrusted.sums, Note: untrusted.note}}
+	mustCode(t, e.h.Handle(context.Background(), Peer{UID: serviceUID}, req, fs), CodeNoteSignature)
+	// a note over other text, and too many parts
+	req, fs = e.req(OpVerify, "", full, debName)
+	req.Sums, req.Note = other.sums, other.note
+	req.More = []SignedSums{{Sums: pkgs.sums, Note: other.note}}
+	mustCode(t, e.h.Handle(context.Background(), Peer{UID: serviceUID}, req, fs), CodeNoteText)
+	req, fs = e.req(OpVerify, "", full, debName)
+	req.Sums, req.Note = other.sums, other.note
+	for i := 0; i <= MaxMoreSums; i++ {
+		req.More = append(req.More, SignedSums{Sums: pkgs.sums, Note: pkgs.note})
+	}
+	mustCode(t, e.h.Handle(context.Background(), Peer{UID: serviceUID}, req, fs), CodeRequest)
+	// the other operations take no parts
+	mustCode(t, e.h.Handle(context.Background(), Peer{UID: serviceUID}, &Request{Op: OpStatus, More: []SignedSums{{Sums: pkgs.sums, Note: pkgs.note}}}, nil), CodeRequest)
+}

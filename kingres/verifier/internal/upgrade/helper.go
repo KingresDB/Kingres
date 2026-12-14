@@ -46,19 +46,31 @@ const MaxRequestFiles = MaxSetFiles + 1
 // manager. The package files themselves are not in the request: they are file descriptors that come with it, one for each name of Files, in the
 // same order (wire_linux.go).
 type Request struct {
-	Op          string   `json:"op"`
-	RequestKey  string   `json:"request_key,omitempty"` // install: the caller's name for this request; the same key is the same request
-	Files       []string `json:"files,omitempty"`       // verify, install: the plain names of the packages of the set, as the sums file lists them
-	Sums        []byte   `json:"sums,omitempty"`        // verify, install: the sums file
-	Note        []byte   `json:"note,omitempty"`        // verify, install: its signed note
-	Key         string   `json:"key,omitempty"`         // key-add: the key string of the key
-	Endorsement []byte   `json:"endorsement,omitempty"` // key-add: the signed endorsement
-	Statement   []byte   `json:"statement,omitempty"`   // key-retire: the signed retirement statement
-	Fingerprint string   `json:"fingerprint,omitempty"` // key-retire
+	Op         string   `json:"op"`
+	RequestKey string   `json:"request_key,omitempty"` // install: the caller's name for this request; the same key is the same request
+	Files      []string `json:"files,omitempty"`       // verify, install: the plain names of the packages of the set, as the sums file lists them
+	Sums       []byte   `json:"sums,omitempty"`        // verify, install: the sums file
+	Note       []byte   `json:"note,omitempty"`        // verify, install: its signed note
+	// More, on a verify or an install: further signed sums files, each with its own note. From 0.5.0 the checksums of a release are several files (a signed note holds at most 32 lines), so
+	// the packages of a set are in one and the manifest in another. Every part is verified with the trusted keys on its own, and a file name that two parts list is refused.
+	More        []SignedSums `json:"more,omitempty"`
+	Key         string       `json:"key,omitempty"`         // key-add: the key string of the key
+	Endorsement []byte       `json:"endorsement,omitempty"` // key-add: the signed endorsement
+	Statement   []byte       `json:"statement,omitempty"`   // key-retire: the signed retirement statement
+	Fingerprint string       `json:"fingerprint,omitempty"` // key-retire
 	// Check, on a verify only: also copy the set to the private directory and have the package manager check it (the dependency check and the dry run), under the lock, as an
 	// install does before it changes anything; nothing is recorded and nothing is installed. Without it a verify reads the descriptors and the sums only.
 	Check bool `json:"check,omitempty"`
 }
+
+// SignedSums is a sums file and its signed note.
+type SignedSums struct {
+	Sums []byte `json:"sums"`
+	Note []byte `json:"note"`
+}
+
+// MaxMoreSums is the most further signed sums files of one request (a set needs the part of its packages and the part of the manifest).
+const MaxMoreSums = 4
 
 // Response is the answer. Message is a fixed text of the helper; names that were checked may be in it, text of a request is not.
 type Response struct {
@@ -295,13 +307,13 @@ func (h *Helper) handle(ctx context.Context, peer Peer, req *Request, files []*o
 		return h.status(ctx, req)
 	case OpKeyAdd:
 		if len(files) != 0 || len(req.Files) != 0 || req.Key == "" || len(req.Key) > 256 || len(req.Endorsement) == 0 || len(req.Endorsement) > signednote.MaxNoteSize ||
-			len(req.Statement) != 0 || req.Fingerprint != "" || len(req.Sums) != 0 || len(req.Note) != 0 || req.RequestKey != "" {
+			len(req.Statement) != 0 || req.Fingerprint != "" || len(req.Sums) != 0 || len(req.Note) != 0 || len(req.More) != 0 || req.RequestKey != "" {
 			return refuse(CodeRequest, "key-add takes a key and an endorsement, and no file")
 		}
 		return h.keyAdd(req, a)
 	case OpKeyRetire:
 		if len(files) != 0 || len(req.Files) != 0 || !fingerprintRE.MatchString(req.Fingerprint) || len(req.Statement) == 0 || len(req.Statement) > signednote.MaxNoteSize ||
-			req.Key != "" || len(req.Endorsement) != 0 || len(req.Sums) != 0 || len(req.Note) != 0 || req.RequestKey != "" {
+			req.Key != "" || len(req.Endorsement) != 0 || len(req.Sums) != 0 || len(req.Note) != 0 || len(req.More) != 0 || req.RequestKey != "" {
 			return refuse(CodeRequest, "key-retire takes a fingerprint and the retirement statement of the project, and no file")
 		}
 		return h.keyRetire(req, a)
@@ -387,6 +399,9 @@ func (h *Helper) prepare(ctx context.Context, req *Request, afterSums func(*plan
 			return nil, refuse(CodeSet, "the packages of a set differ in version, revision, PostgreSQL major or platform")
 		}
 	}
+	if len(req.More) > MaxMoreSums {
+		return nil, refuse(CodeRequest, "too many sums files")
+	}
 	if len(req.Sums) == 0 || len(req.Sums) > release.MaxSums || len(req.Note) == 0 || len(req.Note) > signednote.MaxNoteSize {
 		return nil, refuse(CodeRequest, "verify and install take the sums and the note")
 	}
@@ -405,9 +420,36 @@ func (h *Helper) prepare(ctx context.Context, req *Request, afterSums func(*plan
 	case err != nil:
 		return nil, refuse(CodeSums, "the sums file is not well formed")
 	}
+	for _, m := range req.More {
+		if len(m.Sums) == 0 || len(m.Sums) > release.MaxSums || len(m.Note) == 0 || len(m.Note) > signednote.MaxNoteSize {
+			return nil, refuse(CodeRequest, "a further sums file needs its sums and its note")
+		}
+		more, msigners, merr := VerifySums(m.Sums, m.Note, keys)
+		switch {
+		case errors.Is(merr, release.ErrNoteMalformed):
+			return nil, refuse(CodeNoteMalformed, "the note is not a well formed signed note")
+		case errors.Is(merr, release.ErrNoteSignature):
+			return nil, refuse(CodeNoteSignature, "no trusted release key signed the note")
+		case errors.Is(merr, release.ErrNoteText):
+			return nil, refuse(CodeNoteText, "the note does not sign the sums")
+		case merr != nil:
+			return nil, refuse(CodeSums, "the sums file is not well formed")
+		}
+		for _, e := range more {
+			if _, dup := release.Find(entries, e.Name); dup {
+				return nil, refuse(CodeSums, "a file is listed in two sums files")
+			}
+		}
+		entries = append(entries, more...)
+		signers = append(signers, msigners...)
+	}
 	p.sums = entries
+	seenSigner := map[string]bool{}
 	for _, k := range signers {
-		p.signedBy = append(p.signedBy, Fingerprint(k))
+		if fp := Fingerprint(k); !seenSigner[fp] {
+			seenSigner[fp] = true
+			p.signedBy = append(p.signedBy, fp)
+		}
 	}
 	sort.Strings(p.signedBy)
 	for _, n := range req.Files {
@@ -996,7 +1038,7 @@ func (h *Helper) prune() {
 // ---- status and the keys ----
 
 func (h *Helper) status(ctx context.Context, req *Request) *Response {
-	if len(req.Files) != 0 || len(req.Sums) != 0 || len(req.Note) != 0 || req.Key != "" || len(req.Endorsement) != 0 || len(req.Statement) != 0 || req.Fingerprint != "" ||
+	if len(req.Files) != 0 || len(req.Sums) != 0 || len(req.Note) != 0 || len(req.More) != 0 || req.Key != "" || len(req.Endorsement) != 0 || len(req.Statement) != 0 || req.Fingerprint != "" ||
 		(req.RequestKey != "" && !requestKeyRE.MatchString(req.RequestKey)) {
 		return refuse(CodeRequest, "status takes at most a request key")
 	}

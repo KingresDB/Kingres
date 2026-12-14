@@ -3,7 +3,7 @@
 #
 # The Debian targets (ADR 0076): one line per Debian release the package is built on and tested on, besides the Ubuntu 24.04 package, which is the
 # default and is not listed here.  Read by deb/build-deb.sh (--target), deb/build-deb-target.sh, test/test-deb.sh, test/test-deb-targets.sh and
-# release/release.sh (which builds every line, lists the files in the signed kingres-SHA256SUMS and requires one package-deb-<target> check each).
+# release/release.sh (which builds every line, lists the files in the signed kingres-SHA256SUMS-<part> files and requires one package-deb-<target> check each).
 #
 # Columns (blank separated; lines that start with # are comments):
 #   target    short name; it is also the platform key of the extension digest sets (extensions/extensions.yaml, files[].platform)

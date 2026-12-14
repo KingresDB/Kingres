@@ -532,3 +532,75 @@ func (acceptPlanner) Preflight(context.Context, string, string) (upgradesvc.Pref
 	return upgradesvc.Preflight{Checks: []upgradesvc.Check{{ID: "P1", Status: "ok", Reason: "r"}}, Groups: []upgradesvc.GroupPause{{GroupID: 0, SynchronousStandby: true}, {GroupID: 2}},
 		VisibilityDatabases: []string{"ledgerdb"}}, nil
 }
+
+// The checksums of a release of 0.5.0 are several signed parts (a signed note holds 32 lines): the parts go first, each with its note, the package and the manifest after them; a part
+// that lists a file another part lists is refused and deleted, and the store ends with the parts and no single kingres-SHA256SUMS.
+func TestTheUploadOfAReleaseSignedInParts(t *testing.T) {
+	e, svc, _, repo := upgradeEnv(t, "0.2.0")
+	admin := e.token(auth.RoleAdmin)
+	priv := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize))
+	pub := priv.Public().(ed25519.PublicKey)
+	idh := sha256.Sum256(append([]byte(upgradestore.KeyName+"\n\x01"), pub...))
+	ks := upgradestore.KeyName + "+" + hex.EncodeToString(idh[:4]) + "+" + base64.StdEncoding.EncodeToString(append([]byte{1}, pub...))
+	pk, err := upgradestore.ParseKeyString(ks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.PutKey(context.Background(), upgradesvc.KeyRec{Fingerprint: pk.Fingerprint(), KeyString: ks, State: "trusted", Endorsed: true, AddedBy: "t"}); err != nil {
+		t.Fatal(err)
+	}
+	deb := "kingres_0.3.0+pg18-1_amd64.deb"
+	pkg := bytes.Repeat([]byte("p"), 1000)
+	manifest := []byte(`{"format":1,"version":"0.3.0","min_from":"0.2.0","sysdb_version":61,"internal_version":"1","packages":{"pg18":{"deb-amd64":{"main":"` + deb + `"}}},` +
+		`"extensions":{"kingres_shard":{"default_version":"0.10","updates_from":"0.1"}},"routing_settings":[],"preload_changes":false,` +
+		`"conffile_changes":{"removed":[],"renamed":{},"new_mandatory":[]},"notes_url":"https://example.org/n"}` + "\n")
+	h := func(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
+	debPart, manPart := []byte(h(pkg)+"  "+deb+"\n"), []byte(h(manifest)+"  kingres-upgrade-0.3.0.json\n")
+	create := func(name string, size int) *httptest.ResponseRecorder {
+		return e.do(req{method: "POST", path: "/api/v1/upgrade/uploads", body: map[string]any{"fileName": name, "sizeBytes": size}, bearer: admin})
+	}
+	send := func(name string, b []byte) *httptest.ResponseRecorder {
+		w := create(name, len(b))
+		if w.Code != 201 {
+			return w
+		}
+		return e.do(req{method: "PATCH", path: "/api/v1/upgrade/uploads/" + decode(t, w)["uploadId"].(string), body: b, bearer: admin, header: map[string]string{"Upload-Offset": "0", "Content-Type": "application/octet-stream"}})
+	}
+	wantProblem(t, create(deb, len(pkg)), 409, "upgrade_upload_order")
+	for _, p := range []struct {
+		name string
+		text []byte
+	}{{"kingres-SHA256SUMS-pg18-deb", debPart}, {"kingres-SHA256SUMS-manifest", manPart}} {
+		if w := send(p.name, p.text); w.Code != 204 {
+			t.Fatalf("%s: %d %s", p.name, w.Code, w.Body.String())
+		}
+		if w := send(p.name+".note", signNoteFor(p.text, priv)); w.Code != 204 {
+			t.Fatalf("%s.note: %d %s", p.name, w.Code, w.Body.String())
+		}
+	}
+	// a part of another key and a part that lists a file twice are refused
+	bad := send("kingres-SHA256SUMS-pg19-deb", debPart)
+	if bad.Code != 204 {
+		t.Fatalf("%d %s", bad.Code, bad.Body.String())
+	}
+	wantProblem(t, send("kingres-SHA256SUMS-pg19-deb.note", signNoteFor(debPart, priv)), 422, "upload_checksum_mismatch")
+	rpmPart := []byte(h([]byte("r")) + "  kingres-pg18-0.3.0-1.el9.x86_64.rpm\n")
+	if w := send("kingres-SHA256SUMS-pg18-rpm", rpmPart); w.Code != 204 {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	wantProblem(t, send("kingres-SHA256SUMS-pg18-rpm.note", signNoteFor(rpmPart, ed25519.NewKeyFromSeed(bytes.Repeat([]byte{8}, ed25519.SeedSize)))), 422, "upload_checksum_mismatch")
+	if w := send(deb, pkg); w.Code != 204 {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	if w := send("kingres-upgrade-0.3.0.json", manifest); w.Code != 204 {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	got, _ := svc.Store.List("0.3.0", 18)
+	if strings.Join(got, ",") != "kingres-SHA256SUMS-manifest,kingres-SHA256SUMS-manifest.note,kingres-SHA256SUMS-pg18-deb,kingres-SHA256SUMS-pg18-deb.note,"+deb+",kingres-upgrade-0.3.0.json" {
+		t.Errorf("the store holds %v", got)
+	}
+	rels := decode(t, e.do(req{method: "GET", path: "/api/v1/upgrade/releases", bearer: admin}))["items"].([]any)
+	if len(rels) != 1 || rels[0].(map[string]any)["verified"] != true || rels[0].(map[string]any)["signedBy"] != pk.Fingerprint() {
+		t.Errorf("%v", rels)
+	}
+}

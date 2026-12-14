@@ -10,6 +10,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/upgradestore"
@@ -33,26 +35,59 @@ func (u *Uploads) data(name string) ([]byte, bool) {
 	return nil, false
 }
 
-// signed returns the verified sums when both the sums and the note were uploaded and the note is signed by a key that is trusted; the signer is the first fingerprint.
+// uploadedSigned returns the signed sums files that were uploaded complete with their notes: a sums file counts only with its note. The parts (kingres-SHA256SUMS-<part>) are
+// used when there are any, and the single file of a release up to 0.4.1 only when it is all there is.
+func (u *Uploads) uploadedSigned() []upgradestore.Signed {
+	ents, _ := os.ReadDir(u.Root)
+	have := map[string]bool{}
+	for _, e := range ents {
+		if m, err := u.read(e.Name()); err == nil && m.Complete && (upgradestore.IsSumsName(m.FileName) || upgradestore.IsNoteName(m.FileName)) {
+			have[m.FileName] = true
+		}
+	}
+	var names []string
+	for n := range have {
+		if upgradestore.IsSumsName(n) && have[upgradestore.NoteOf(n)] {
+			names = append(names, n)
+		}
+	}
+	sort.Strings(names)
+	var parts []string
+	for _, n := range names {
+		if n != upgradestore.SumsBase {
+			parts = append(parts, n)
+		}
+	}
+	if len(parts) > 0 {
+		names = parts
+	}
+	var out []upgradestore.Signed
+	for _, n := range names {
+		s, ok1 := u.data(n)
+		nt, ok2 := u.data(upgradestore.NoteOf(n))
+		if ok1 && ok2 {
+			out = append(out, upgradestore.Signed{Name: n, Sums: s, Note: nt})
+		}
+	}
+	return out
+}
+
+// signed returns the verified sums when the sums and their notes were uploaded and every note is signed by a key that is trusted; the signer is the first fingerprint. A file that
+// two parts list makes the whole set refused.
 func (s *Service) signed(ctx context.Context) (entries []upgradestore.Entry, signer string, ok bool) {
-	sums, ok1 := s.Uploads.data(SumsName)
-	note, ok2 := s.Uploads.data(NoteName)
-	if !ok1 || !ok2 {
+	parts := s.Uploads.uploadedSigned()
+	if len(parts) == 0 {
 		return nil, "", false
 	}
 	keys, err := s.trustedKeys(ctx)
 	if err != nil {
 		return nil, "", false
 	}
-	by, err := upgradestore.VerifyNote(sums, note, keys)
+	set, err := upgradestore.VerifySet(parts, keys)
 	if err != nil {
 		return nil, "", false
 	}
-	entries, err = upgradestore.ParseSums(sums)
-	if err != nil {
-		return nil, "", false
-	}
-	return entries, by[0], true
+	return set.Entries, set.Signers[0], true
 }
 
 // WireUploads connects the uploads of this service to its store: the rule of the order at the creation, and what happens when a file is complete.
@@ -74,9 +109,9 @@ func (s *Service) sink(ctx context.Context, f UploadFile) error {
 	switch kind {
 	case "sums", "note":
 		// both are kept in the uploads area; when the second one is complete, the note must verify with a trusted key and its text must be the sums
-		other := NoteName
+		other := upgradestore.NoteOf(f.Name)
 		if kind == "note" {
-			other = SumsName
+			other = strings.TrimSuffix(f.Name, ".note")
 		}
 		ob, have := s.Uploads.data(other)
 		if !have {
@@ -99,6 +134,12 @@ func (s *Service) sink(ctx context.Context, f UploadFile) error {
 		}
 		if _, err := upgradestore.ParseSums(sums); err != nil {
 			return problem.New(problem.UploadChecksumMismatch, "The sums file does not read: "+cut(err.Error(), 160)+". The upload was deleted.")
+		}
+		// a file that is listed here and in a part uploaded before is refused (every file is in exactly one part)
+		if all := s.Uploads.uploadedSigned(); len(all) > 1 {
+			if _, err := upgradestore.VerifySet(all, keys); err != nil {
+				return problem.New(problem.UploadChecksumMismatch, "The sums files of this release do not fit together: "+cut(err.Error(), 160)+". The upload was deleted.")
+			}
 		}
 		return nil
 	case "package", "manifest":
@@ -129,7 +170,11 @@ func (s *Service) sink(ctx context.Context, f UploadFile) error {
 				return err
 			}
 			// the sums, their note and the manifest are in the directory of every major that has a file, so that a server finds what it needs next to its package
-			for _, n := range []string{SumsName, NoteName} {
+			var signedNames []string
+			for _, p := range s.Uploads.uploadedSigned() {
+				signedNames = append(signedNames, p.Name, upgradestore.NoteOf(p.Name))
+			}
+			for _, n := range signedNames {
 				if b, ok := s.Uploads.data(n); ok {
 					if _, err := s.Store.Put(version, mj, n, bytes.NewReader(b), int64(len(b))); err != nil && !errors.Is(err, upgradestore.ErrExists) {
 						return err

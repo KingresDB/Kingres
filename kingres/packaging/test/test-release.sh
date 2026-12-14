@@ -16,7 +16,7 @@
 #     a missing Docker without --skip-images and --skip-rpm, a non-empty output directory,
 #     a missing package-rpm check
 #   - a run with --skip-images --skip-rpm, a run with the RPMs only and a run with a
-#     stand-in docker build the packages (the RPMs, the image files), write kingres-SHA256SUMS (the plain names of the files) that sha256sum accepts and that
+#     stand-in docker build the packages (the RPMs, the image files), write the checksums in parts, kingres-SHA256SUMS-<part> (the plain names of the files; a signed note holds 32 lines), that sha256sum accepts and that
 #     the verifier checks against its signed note (a throwaway key made in the test),
 #     write the release notes from the template, prepare both tags on the right commits and
 #     push nothing (a bare repository configured as the remote stays empty)
@@ -378,6 +378,60 @@ good_args=(--version "${version}" --commit18 "${c18}" --commit19 "${c19}" --chec
 has() { printf '%s\n' "${text}" | grep -q -- "$1"; }
 no_tags() { [ -z "$(tg tag -l 'kingres-*')" ]; }
 remote_empty() { [ -z "$(git -c safe.directory='*' -C "${remote}" for-each-ref)" ]; }
+# the signed checksums are in parts (kingres-SHA256SUMS-pgNN-deb, -rpm, -image and -manifest, each with its note): helpers over the parts of an output directory
+sums_parts() { local f; for f in "$1"/kingres-SHA256SUMS-*; do case "${f}" in *.note) ;; *) [ -e "${f}" ] && printf '%s\n' "${f}" ;; esac; done; }
+sums_union() { local p; while read -r p; do cat "${p}"; done < <(sums_parts "$1"); }
+verify_in_part() { # OUT FILE: the file is checked, with the real verifier, against the one part that lists its name
+    local p
+    p="$(grep -l -- " $(basename "$2")\$" $(sums_parts "$1") | head -n 1)" && [ -n "${p}" ] || { echo "no part of $1 lists $(basename "$2")"; return 1; }
+    "${KINGRES_REL_VERIFY}" release verify --sums "${p}" --note "${p}.note" --key "${pubkey}" --binary "$2"
+}
+verify_files() { local d="$1" f; shift; for f in "$@"; do verify_in_part "${d}" "${f}" || return 1; done; }
+part_counts() { local p; for p in $(sums_parts "$1"); do printf "%s:%s\n" "${p##*kingres-SHA256SUMS-}" "$(wc -l <"${p}" | tr -d " ")"; done | sort | tr "\n" " " | sed "s/ $//"; }
+# every part: the real verifier accepts its note with the public key, no part has more than 32 lines (signednote.MaxTextLines), no name is in two parts
+verify_every_part() { # OUT
+    local p n
+    while read -r p; do
+        "${KINGRES_REL_VERIFY}" release verify --sums "${p}" --note "${p}.note" --key "${pubkey}" || return 1
+        n="$(wc -l <"${p}" | tr -d ' ')"; [ "${n}" -ge 1 ] && [ "${n}" -le 32 ] || { echo "${p} has ${n} lines"; return 1; }
+    done < <(sums_parts "$1")
+    [ -z "$(sums_union "$1" | cut -d' ' -f3- | sort | uniq -d)" ] || { echo "a name is in two parts"; return 1; }
+}
+# the loop of the verifier README ("The files of the product use the same key and the same command") is what a user runs: take it from the README itself and run it, with the real verifier and the throwaway key, in a folder with every file and every part
+readme_loop() { # OUT: the loop of the README, run in a folder that holds the files of OUT
+    local d="${run}/loopdir" script="${run}/readme-loop.sh"
+    rm -rf "${d}" && mkdir -p "${d}" && cp "$1"/pg*/* "$1"/kingres-upgrade-*.json "$1"/kingres-SHA256SUMS-* "${d}/" || return 1
+    sed -n '/^for part in kingres-SHA256SUMS-\*; do$/,/^done$/p' "${pkg}/../verifier/README.md" \
+        | sed -e "s|kingres-verify release verify|\"${KINGRES_REL_VERIFY}\" release verify|" -e "s|<release key>|${pubkey}|" >"${script}"
+    [ "$(wc -l <"${script}")" -ge 5 ] || { echo "the loop was not found in the verifier README"; return 1; }
+    ( cd "${d}" && bash "${script}" ) | grep -c '^VERIFIED' | grep -qx 7
+}
+
+# the legacy sums of each major (for the console upgrade of a 0.4.x node, which reads one kingres-SHA256SUMS with its note from the page of its own major)
+legacy_ok() { # OUT MAJOR: the legacy file lists the manifest and exactly the main packages of that major, within 32 lines, and the real verifier accepts it with its note
+    local d="$1/legacy/pg$2" f n names
+    [ -s "${d}/kingres-SHA256SUMS" ] && [ -s "${d}/kingres-SHA256SUMS.note" ] || { echo "no legacy file for pg$2"; return 1; }
+    n="$(wc -l <"${d}/kingres-SHA256SUMS" | tr -d ' ')"; [ "${n}" -le 32 ] || { echo "${n} lines"; return 1; }
+    names="$(cut -d' ' -f3- "${d}/kingres-SHA256SUMS" | sort | tr '\n' ' ')"
+    # what the manifest names for this major, from the manifest itself
+    want="$( { echo "$(basename "$1"/kingres-upgrade-*.json)"; grep -o "kingres[A-Za-z0-9_.+-]*\(deb\|rpm\)" "$1"/kingres-upgrade-*.json | grep "pg$2" ; } | sort -u | tr '\n' ' ')"
+    [ "${names}" = "${want}" ] || { echo "legacy lists [${names}], the manifest names [${want}]"; return 1; }
+    grep -q -e plpython -e plperl -e '-jit' -e '-dev' -e cdc "${d}/kingres-SHA256SUMS" && { echo "an optional or cdc package is in the legacy sums"; return 1; }
+    for f in $(cut -d' ' -f3- "${d}/kingres-SHA256SUMS"); do
+        if [ -e "$1/pg$2/${f}" ]; then p="$1/pg$2/${f}"; else p="$1/${f}"; fi
+        "${KINGRES_REL_VERIFY}" release verify --sums "${d}/kingres-SHA256SUMS" --note "${d}/kingres-SHA256SUMS.note" --key "${pubkey}" --binary "${p}" >/dev/null || return 1
+    done
+}
+
+# every file of the release (the packages, the images, the manifest) is listed in exactly one part, and a part lists nothing else
+every_file_in_one_part() { # OUT
+    local f c
+    for f in "$1"/pg*/* "$1"/kingres-upgrade-*.json; do
+        c="$(sums_union "$1" | grep -c -- " $(basename "${f}")\$")"
+        [ "${c}" = 1 ] || { echo "$(basename "${f}") is listed ${c} times"; return 1; }
+    done
+    [ "$(sums_union "$1" | wc -l | tr -d ' ')" = "$(ls "$1"/pg*/* "$1"/kingres-upgrade-*.json | wc -l | tr -d ' ')" ]
+}
 
 # ---- dry run -------------------------------------------------------------------
 note "dry run"
@@ -738,28 +792,32 @@ note "release with --skip-images --skip-rpm and no docker"
 out1="${run}/release-noimg"
 KINGRES_REL_DOCKER="${stubs}/no-such-docker" release "${good_args[@]}" --out "${out1}" --skip-images --skip-rpm
 check_eq "the run exits 0" 0 "${rc}"
+un1="${run}/union1"; sums_union "${out1}" >"${un1}"
 check "the skipped images are announced" has "SKIPPED: container images"
 check "the pg18 package exists" test -f "${out1}/pg18/kingres_${version}+pg18-1_amd64.deb"
 check "the pg19 package exists" test -f "${out1}/pg19/kingres_${version}+pg19-1_amd64.deb"
 check "no image file was written" bash -c "! ls '${out1}'/pg*/*image* "
-check_eq "kingres-SHA256SUMS has thirteen lines (of each major: the package, its four optional packages and the change data capture package; and the upgrade manifest)" 13 "$(wc -l <"${out1}/kingres-SHA256SUMS" | tr -d ' ')"
-check "kingres-SHA256SUMS names the packages of both majors by their plain names" bash -c 'for m in 18 19; do for n in kingres kingres-plpython kingres-plperl kingres-jit kingres-dev kingres-cdc; do grep -q " ${n}_$2+pg${m}-1_amd64.deb$" "$1" || exit 1; done; done' _ "${out1}/kingres-SHA256SUMS" "${version}"
+check_eq "the signed checksums have thirteen lines in all (of each major: the package, its four optional packages and the change data capture package; and the upgrade manifest)" 13 "$(wc -l <"${un1}" | tr -d ' ')"
+check "the signed checksums name the packages of both majors by their plain names" bash -c 'for m in 18 19; do for n in kingres kingres-plpython kingres-plperl kingres-jit kingres-dev kingres-cdc; do grep -q " ${n}_$2+pg${m}-1_amd64.deb$" "$1" || exit 1; done; done' _ "${un1}" "${version}"
 check "the change data capture runner was built once and its package once per major" bash -c "[ \"\$(grep -c '^cdcrunner' '${KINGRES_TEST_LOG}')\" = 1 ] && [ \"\$(grep -c '^cdcdeb ' '${KINGRES_TEST_LOG}')\" = 2 ]"
 check "the change data capture packages are not in the upgrade manifest" bash -c "! grep -q -e 'kingres-cdc' -e '-cdc-' '${out1}/kingres-upgrade-${version}.json'"
-check "the checksums are accepted by sha256sum -c in a folder that holds the files" bash -c "d='${run}/flat1' && mkdir -p \"\$d\" && cp '${out1}'/pg*/*.deb \"\$d\"/ && cp '${out1}'/kingres-upgrade-*.json \"\$d\"/ && cd \"\$d\" && sha256sum -c '${out1}/kingres-SHA256SUMS'"
+check "the checksums are accepted by sha256sum -c in a folder that holds the files" bash -c "d='${run}/flat1' && mkdir -p \"\$d\" && cp '${out1}'/pg*/*.deb \"\$d\"/ && cp '${out1}'/kingres-upgrade-*.json \"\$d\"/ && cd \"\$d\" && sha256sum -c '${un1}'"
 check "no file named SHA256SUMS is written (it would collide with the sums of the verifier on the release page)" test ! -e "${out1}/SHA256SUMS"
-check "the signed note exists" test -s "${out1}/kingres-SHA256SUMS.note"
-check "the output has the upgrade manifest, listed in the signed sums" bash -c "test -s '${out1}/kingres-upgrade-${version}.json' && grep -q ' kingres-upgrade-${version}.json\$' '${out1}/kingres-SHA256SUMS'"
-check "the manifest reads back against the sums" "${KINGRES_REL_TOOL}" manifest-verify --manifest "${out1}/kingres-upgrade-${version}.json" --sums "${out1}/kingres-SHA256SUMS"
+check "the old single kingres-SHA256SUMS and its note are no longer produced" bash -c "test ! -e '${out1}/kingres-SHA256SUMS' && test ! -e '${out1}/kingres-SHA256SUMS.note'"
+check_eq "without images and RPMs the parts are the deb part of each major and the manifest, each with its signed note" "kingres-SHA256SUMS-manifest kingres-SHA256SUMS-manifest.note kingres-SHA256SUMS-pg18-deb kingres-SHA256SUMS-pg18-deb.note kingres-SHA256SUMS-pg19-deb kingres-SHA256SUMS-pg19-deb.note" "$(cd "${out1}" && ls kingres-SHA256SUMS* | tr "\n" " " | sed "s/ $//")"
+check "every file of the release is in exactly one part" every_file_in_one_part "${out1}"
+check "every part is signed with the throwaway key, verified by the real verifier of this tree (at most 32 lines) and lists no name of another part" verify_every_part "${out1}"
+check "the output has the upgrade manifest, listed in the signed sums" bash -c "test -s '${out1}/kingres-upgrade-${version}.json' && grep -q ' kingres-upgrade-${version}.json\$' '${un1}'"
+check "the manifest reads back against the sums" "${KINGRES_REL_TOOL}" manifest-verify --manifest "${out1}/kingres-upgrade-${version}.json" --sums "${un1}"
 check "the manifest has the schema version (the highest migration), the internal version and the files of both majors" bash -c "grep -q '\"sysdb_version\": ${sysdb_expected}' '${out1}/kingres-upgrade-${version}.json' && grep -q '\"internal_version\": \"1\"' '${out1}/kingres-upgrade-${version}.json' && grep -q 'kingres_${version}+pg19-1_amd64.deb' '${out1}/kingres-upgrade-${version}.json' && grep -q '\"libssl3\"' '${out1}/kingres-upgrade-${version}.json'"
 check "the manifest says the preload list does not change (no earlier release to compare with: the script warns)" bash -c "grep -q '\"preload_changes\": false' '${out1}/kingres-upgrade-${version}.json'"
-check "the verifier accepts the manifest as a file of the release" "${KINGRES_REL_VERIFY}" release verify --sums "${out1}/kingres-SHA256SUMS" --note "${out1}/kingres-SHA256SUMS.note" --key "${pubkey}" --binary "${out1}/kingres-upgrade-${version}.json"
+check "the verifier accepts the manifest as a file of the release" verify_files "${out1}" "${out1}/kingres-upgrade-${version}.json"
 check "the shipped key directory of the commit passes keys-check with the key that signed" "${KINGRES_REL_TOOL}" keys-check --dir "${repo}/kingres/packaging/release-keys" --key-file "${keyfile}"
-check "the verifier accepts the note and every file with the public key" "${KINGRES_REL_VERIFY}" release verify --sums "${out1}/kingres-SHA256SUMS" --note "${out1}/kingres-SHA256SUMS.note" --key "${pubkey}" --binary "${out1}/pg18/kingres_${version}+pg18-1_amd64.deb" --binary "${out1}/pg19/kingres_${version}+pg19-1_amd64.deb"
-check "the verifier refuses a changed sums file" bash -c "cp '${out1}/kingres-SHA256SUMS' '${run}/tampered' && sed -i '1s/^./0/' '${run}/tampered' && ! '${KINGRES_REL_VERIFY}' release verify --sums '${run}/tampered' --note '${out1}/kingres-SHA256SUMS.note' --key '${pubkey}' >/dev/null"
+check "the verifier accepts the note and every file with the public key" verify_files "${out1}" "${out1}/pg18/kingres_${version}+pg18-1_amd64.deb" "${out1}/pg19/kingres_${version}+pg19-1_amd64.deb"
+check "the verifier refuses a changed sums file" bash -c "cp '${out1}/kingres-SHA256SUMS-pg18-deb' '${run}/tampered' && sed -i '1s/^./0/' '${run}/tampered' && ! '${KINGRES_REL_VERIFY}' release verify --sums '${run}/tampered' --note '${out1}/kingres-SHA256SUMS-pg18-deb.note' --key '${pubkey}' >/dev/null"
 check "the notes carry the local date of the machine" grep -q "^Date $(date +%Y-%m-%d)\." "${out1}/RELEASE-NOTES.md"
-check "the notes name the sums, the note and the public key" bash -c "grep -q 'kingres-SHA256SUMS.note' '${out1}/RELEASE-NOTES.md' && grep -qF '${pubkey}' '${out1}/RELEASE-NOTES.md'"
-check "the manual steps send the sums and the note with each tag" has "kingres-SHA256SUMS.note"
+check "the notes name the parts, their notes and the public key" bash -c "grep -q 'kingres-SHA256SUMS-pg18-deb.note' '${out1}/RELEASE-NOTES.md' && grep -qF '${pubkey}' '${out1}/RELEASE-NOTES.md'"
+check "the manual steps send the parts and their notes with each tag" has "pg18/\* .*kingres-SHA256SUMS-\*"
 check "the notes carry the version" grep -q "^# KingresDB ${version}\$" "${out1}/RELEASE-NOTES.md"
 check "the notes carry the changelog section" grep -q "first release marker line" "${out1}/RELEASE-NOTES.md"
 check "the notes do not carry an older section" bash -c "! grep -q 'An older line' '${out1}/RELEASE-NOTES.md'"
@@ -774,7 +832,7 @@ check "no placeholder is left in the notes" bash -c "! grep -q '@[A-Z0-9_]*@' '$
 check "the notes carry the checks table" grep -q "| 19 | package-deb | pass |" "${out1}/RELEASE-NOTES.md"
 # the real template of the release notes (the test repository has its own): it says the checksums are signed and how to check them
 tpl="${pkg}/../docs/release-notes-template.md"
-check "the release-notes template tells how to check the signed checksums (kingres-verify release verify, the note, VERIFIED, the key from the verifier README)" bash -c 'grep -q "kingres-verify release verify --sums kingres-SHA256SUMS --note kingres-SHA256SUMS.note" "$1" && grep -q VERIFIED "$1" && grep -q "The release key" "$1" && grep -q "kingres/verifier/README.md" "$1"' _ "${tpl}"
+check "the release-notes template tells how to check the signed checksums (kingres-verify release verify, the note, VERIFIED, the key from the verifier README)" bash -c 'grep -q "kingres-verify release verify --sums \"\${part}\" --note \"\${part}.note\"" "$1" && grep -q "in several parts" "$1" && grep -q VERIFIED "$1" && grep -q "The release key" "$1" && grep -q "kingres/verifier/README.md" "$1"' _ "${tpl}"
 check "the release-notes template no longer says the checksums are unsigned" bash -c '! grep -qi "not signed in this release" "$1"' _ "${tpl}"
 # the EXIT trap of a test script: finish_check must not stop the cleanup after it (under set -e a non-zero return would),
 # and the exit status of the script must stay non-zero when a check failed or the run ended early
@@ -831,6 +889,7 @@ rm -f "${KINGRES_TEST_LOG}"
 out2="${run}/release-img"
 release "${good_args[@]}" --out "${out2}" --revision 2 --date "${today}"
 check_eq "the run exits 0" 0 "${rc}"
+un2="${run}/union2"; sums_union "${out2}" >"${un2}"
 check "the image of each major is built first, its extension tree taken out of it, and the package built from that tree" bash -c "
   for m in 18 19; do
     i=\$(grep -n \"^image .* kingres:${version}-pg\$m\" '${KINGRES_TEST_LOG}' | head -1 | cut -d: -f1)
@@ -844,19 +903,29 @@ check "the revision 2 package exists" test -f "${out2}/pg18/kingres_${version}+p
 check "the revision 2 RPM of each major and target exists, next to the package" bash -c 'for d in el9 el10 fc45; do test -f "$1/pg18/kingres-pg18-$2-2.$d.x86_64.rpm" && test -f "$1/pg19/kingres-pg19-$2-2.$d.x86_64.rpm" || exit 1; done' _ "${out2}" "${version}"
 check "the RPM builder was called for every target with the commit of each branch, a work directory of its own and the revision" bash -c 'for d in el9 el10 fc45; do grep -q "rpm 18 2 $3 $4/work/pg18-rpm-$d $d" "$1" && grep -q "rpm 19 2 $5 $4/work/pg19-rpm-$d $d" "$1" || exit 1; done' _ "${KINGRES_TEST_LOG}" "" "${c18}" "${run}" "${c19}"
 check "what the RPM builder writes besides the package does not reach the release" bash -c "! ls '${out2}'/pg*/ | grep -q 'rpmlint.txt\|dependencies.txt\|^SHA256SUMS' && test ! -e '${out2}/pg18/SHA256SUMS'"
-check_eq "kingres-SHA256SUMS has 79 lines (of each major: the package and four optional packages on Ubuntu, two Debian targets and three RPM targets, the change data capture package for each of them, three images; and the upgrade manifest)" 79 "$(wc -l <"${out2}/kingres-SHA256SUMS" | tr -d ' ')"
-check "the sums name the RPMs of every target by their plain names" bash -c 'for d in el9 el10 fc45; do grep -q " kingres-pg18-$2-2.$d.x86_64.rpm$" "$1" && grep -q " kingres-pg19-$2-2.$d.x86_64.rpm$" "$1" || exit 1; done' _ "${out2}/kingres-SHA256SUMS" "${version}"
-for d in el9 el10 fc45; do check "the verifier accepts the ${d} RPM with the public key" "${KINGRES_REL_VERIFY}" release verify --sums "${out2}/kingres-SHA256SUMS" --note "${out2}/kingres-SHA256SUMS.note" --key "${pubkey}" --binary "${out2}/pg18/kingres-pg18-${version}-2.${d}.x86_64.rpm"; done
+check_eq "the signed checksums have 79 lines in all (of each major: the package and four optional packages on Ubuntu, two Debian targets and three RPM targets, the change data capture package for each of them, three images; and the upgrade manifest)" 79 "$(wc -l <"${un2}" | tr -d ' ')"
+check_eq "the parts and the lines of each: per major 18 Debian files (Ubuntu and two Debian targets, six each), 18 RPMs (three targets, six each), three images; one for the manifest" "manifest:1 pg18-deb:18 pg18-image:3 pg18-rpm:18 pg19-deb:18 pg19-image:3 pg19-rpm:18" "$(part_counts "${out2}")"
+check "every file of the release is in exactly one part (the 79 files, no part lists one twice)" every_file_in_one_part "${out2}"
+check "every part has a signed note that the real verifier of this tree accepts, at most 32 lines each (signednote.MaxTextLines is not raised)" verify_every_part "${out2}"
+check "the loop of the verifier README verifies the seven parts (six of the packages and images, and the manifest) with the real verifier, every file of the folder checked against its part" readme_loop "${out2}"
+check "the old single kingres-SHA256SUMS and its note are not produced" bash -c "test ! -e '${out2}/kingres-SHA256SUMS' && test ! -e '${out2}/kingres-SHA256SUMS.note'"
+check "the legacy sums of pg18 (the manifest and the main packages the manifest names, at most 32 lines) verify with the real verifier" legacy_ok "${out2}" 18
+check "the legacy sums of pg19 verify with the real verifier" legacy_ok "${out2}" 19
+check_eq "the legacy sums have 5 lines each (the manifest, the Ubuntu package and one RPM of each of the three targets; the Debian target packages are not in the manifest)" "5 5" "$(wc -l <"${out2}/legacy/pg18/kingres-SHA256SUMS" | tr -d " ") $(wc -l <"${out2}/legacy/pg19/kingres-SHA256SUMS" | tr -d " ")"
+check "the manifest names the main package of each platform and no optional package (0.5.0)" bash -c "! grep -q -e plpython -e plperl -e '-jit' -e '-dev' -e devel -e cdc '${out2}/'kingres-upgrade-*.json"
+check "the manual steps send each page its own legacy sums" bash -c "printf '%s\\n' \"\$1\" | grep -q 'pg18/\\* .*legacy/pg18/\\*' && printf '%s\\n' \"\$1\" | grep -q 'pg19/\\* .*legacy/pg19/\\*'" _ "${text}"
+check "the sums name the RPMs of every target by their plain names" bash -c 'for d in el9 el10 fc45; do grep -q " kingres-pg18-$2-2.$d.x86_64.rpm$" "$1" && grep -q " kingres-pg19-$2-2.$d.x86_64.rpm$" "$1" || exit 1; done' _ "${un2}" "${version}"
+for d in el9 el10 fc45; do check "the verifier accepts the ${d} RPM with the public key" verify_files "${out2}" "${out2}/pg18/kingres-pg18-${version}-2.${d}.x86_64.rpm"; done
 check "the notes list the RPMs of every target, with what each is for" bash -c 'grep -q "kingres-pg19-$2-2.el9.x86_64.rpm. (RHEL 9 family" "$1" && grep -q "kingres-pg19-$2-2.el10.x86_64.rpm. (RHEL 10 family" "$1" && grep -q "kingres-pg19-$2-2.fc45.x86_64.rpm. (Fedora 45" "$1"' _ "${out2}/RELEASE-NOTES.md" "${version}"
 check "the Debian package of each target and major exists, next to the others, with the suffix of the target" bash -c 'for d in deb12 deb13; do test -f "$1/pg18/kingres_$2+pg18-2+${d}_amd64.deb" && test -f "$1/pg19/kingres_$2+pg19-2+${d}_amd64.deb" || exit 1; done' _ "${out2}" "${version}"
 check "the Debian builder was called for every target with the commit of each branch, a work directory of its own and the revision" bash -c 'for d in deb12 deb13; do grep -q "debt 18 2 $3 $4/work/pg18-deb-$d $d" "$1" && grep -q "debt 19 2 $5 $4/work/pg19-deb-$d $d" "$1" || exit 1; done' _ "${KINGRES_TEST_LOG}" "" "${c18}" "${run}" "${c19}"
 check "what the Debian builder writes besides the package does not reach the release" bash -c "! ls '${out2}'/pg*/ | grep -q 'dependencies.txt\|BUILD-INFO\|^SHA256SUMS'"
-check "the sums name the Debian packages of every target by their plain names" bash -c 'for d in deb12 deb13; do grep -q " kingres_$2+pg18-2+${d}_amd64.deb$" "$1" && grep -q " kingres_$2+pg19-2+${d}_amd64.deb$" "$1" || exit 1; done' _ "${out2}/kingres-SHA256SUMS" "${version}"
-for d in deb12 deb13; do check "the verifier accepts the ${d} Debian package with the public key" "${KINGRES_REL_VERIFY}" release verify --sums "${out2}/kingres-SHA256SUMS" --note "${out2}/kingres-SHA256SUMS.note" --key "${pubkey}" --binary "${out2}/pg18/kingres_${version}+pg18-2+${d}_amd64.deb"; done
+check "the sums name the Debian packages of every target by their plain names" bash -c 'for d in deb12 deb13; do grep -q " kingres_$2+pg18-2+${d}_amd64.deb$" "$1" && grep -q " kingres_$2+pg19-2+${d}_amd64.deb$" "$1" || exit 1; done' _ "${un2}" "${version}"
+for d in deb12 deb13; do check "the verifier accepts the ${d} Debian package with the public key" verify_files "${out2}" "${out2}/pg18/kingres_${version}+pg18-2+${d}_amd64.deb"; done
 check "the notes list the Debian packages of every target with the apt command" bash -c 'grep -q "kingres_$2+pg19-2+deb12_amd64.deb. (Debian 12; .apt install ./kingres_$2+pg19-2+deb12_amd64.deb" "$1" && grep -q "kingres_$2+pg18-2+deb13_amd64.deb. (Debian 13; .apt install" "$1"' _ "${out2}/RELEASE-NOTES.md" "${version}"
 check "the Debian packages are not in the upgrade manifest (ADR 0076)" bash -c "! grep -q 'deb12\|deb13' '${out2}'/kingres-upgrade-*.json"
-check "the checksums are accepted by sha256sum -c in a folder that holds the files" bash -c "d='${run}/flat2' && mkdir -p \"\$d\" && cp '${out2}'/pg*/* \"\$d\"/ && cp '${out2}'/kingres-upgrade-*.json \"\$d\"/ && cd \"\$d\" && sha256sum -c '${out2}/kingres-SHA256SUMS'"
-check "the verifier accepts an image file with the public key" "${KINGRES_REL_VERIFY}" release verify --sums "${out2}/kingres-SHA256SUMS" --note "${out2}/kingres-SHA256SUMS.note" --key "${pubkey}" --binary "${out2}/pg19/kingres-${version}-pg19-image.tar.gz"
+check "the checksums are accepted by sha256sum -c in a folder that holds the files" bash -c "d='${run}/flat2' && mkdir -p \"\$d\" && cp '${out2}'/pg*/* \"\$d\"/ && cp '${out2}'/kingres-upgrade-*.json \"\$d\"/ && cd \"\$d\" && sha256sum -c '${un2}'"
+check "the verifier accepts an image file with the public key" verify_files "${out2}" "${out2}/pg19/kingres-${version}-pg19-image.tar.gz"
 check "the date given with --date is in the notes" grep -q "^Date ${today}." "${out2}/RELEASE-NOTES.md"
 check "the image of pg18 carries the major in its tag" grep -q "image ${c18} kingres:${version}-pg18" "${KINGRES_TEST_LOG}"
 check "the image of pg19 carries the major in its tag" grep -q "image ${c19} kingres:${version}-pg19" "${KINGRES_TEST_LOG}"
@@ -867,8 +936,8 @@ check "the change data capture package of each major exists on Ubuntu, for each 
 check "the Debian target packages were made with the revision and the suffix of the target (the exact dependency on the main package)" bash -c 'for d in deb12 deb13; do grep -q "^cdcdeb 18 2+$d\$" "$1" && grep -q "^cdcdeb 19 2+$d\$" "$1" || exit 1; done' _ "${KINGRES_TEST_LOG}"
 check "the runner was built once for the whole release" bash -c "[ \"\$(grep -c '^cdcrunner' '${KINGRES_TEST_LOG}')\" = 1 ]"
 check "the -cdc image of each major is built on the plain image from the cdc package of that major" bash -c "grep -q '^cdcimage kingres:${version}-pg18-cdc kingres:${version}-pg18 kingres-cdc_${version}+pg18-2_amd64.deb\$' '${KINGRES_TEST_LOG}' && grep -q '^cdcimage kingres:${version}-pg19-cdc kingres:${version}-pg19 kingres-cdc_${version}+pg19-2_amd64.deb\$' '${KINGRES_TEST_LOG}'"
-check "the -cdc image files exist and are in the signed sums" bash -c 'for m in 18 19; do test -s "$1/pg$m/kingres-$2-pg$m-image-cdc.tar.gz" && grep -q " kingres-$2-pg$m-image-cdc.tar.gz\$" "$1/kingres-SHA256SUMS" || exit 1; done' _ "${out2}" "${version}"
-check "the verifier accepts the change data capture files with the public key" "${KINGRES_REL_VERIFY}" release verify --sums "${out2}/kingres-SHA256SUMS" --note "${out2}/kingres-SHA256SUMS.note" --key "${pubkey}" --binary "${out2}/pg18/kingres-cdc_${version}+pg18-2_amd64.deb" --binary "${out2}/pg19/kingres-pg19-cdc-${version}-2.el9.x86_64.rpm" --binary "${out2}/pg18/kingres-${version}-pg18-image-cdc.tar.gz"
+check "the -cdc image files exist and are in the signed sums" bash -c 'for m in 18 19; do test -s "$1/pg$m/kingres-$2-pg$m-image-cdc.tar.gz" && grep -q " kingres-$2-pg$m-image-cdc.tar.gz\$" "$3" || exit 1; done' _ "${out2}" "${version}" "${un2}"
+check "the verifier accepts the change data capture files with the public key" verify_files "${out2}" "${out2}/pg18/kingres-cdc_${version}+pg18-2_amd64.deb" "${out2}/pg19/kingres-pg19-cdc-${version}-2.el9.x86_64.rpm" "${out2}/pg18/kingres-${version}-pg18-image-cdc.tar.gz"
 check "the change data capture packages are not in the upgrade manifest" bash -c "! grep -q -e 'kingres-cdc' -e '-cdc-' '${out2}'/kingres-upgrade-*.json"
 check "the notes list the change data capture packages and images" bash -c 'grep -q "kingres-cdc_$2+pg18-2_amd64.deb" "$1" && grep -q "kingres-pg19-cdc-$2-2.el10.x86_64.rpm" "$1" && grep -q "image-cdc.tar.gz" "$1"' _ "${out2}/RELEASE-NOTES.md" "${version}"
 check "the manual steps push the -cdc images" has "docker push kingres/kingres:${version}-pg18-cdc"
@@ -881,9 +950,13 @@ rm -f "${KINGRES_TEST_LOG}"
 out3="${run}/release-rpm"
 release "${good_args[@]}" --out "${out3}" --skip-images
 check_eq "the run exits 0" 0 "${rc}"
+un3="${run}/union3"; sums_union "${out3}" >"${un3}"
 check "the RPMs of every target, the package and no image exist" bash -c 'for d in el9 el10 fc45; do test -f "$1/pg18/kingres-pg18-$2-1.$d.x86_64.rpm" || exit 1; done; test -f "$1/pg19/kingres_$2+pg19-1_amd64.deb" && ! ls "$1"/pg*/*image* 2>/dev/null' _ "${out3}" "${version}"
-check_eq "kingres-SHA256SUMS has 73 lines (the same without the three images of each major)" 73 "$(wc -l <"${out3}/kingres-SHA256SUMS" | tr -d ' ')"
-check "the checksums are accepted by sha256sum -c in a folder that holds the files" bash -c "d='${run}/flat3' && mkdir -p \"\$d\" && cp '${out3}'/pg*/* \"\$d\"/ && cp '${out3}'/kingres-upgrade-*.json \"\$d\"/ && cd \"\$d\" && sha256sum -c '${out3}/kingres-SHA256SUMS'"
+check_eq "kingres-SHA256SUMS has 73 lines (the same without the three images of each major)" 73 "$(wc -l <"${un3}" | tr -d ' ')"
+check_eq "the parts without images: no image part is written" "manifest:1 pg18-deb:18 pg18-rpm:18 pg19-deb:18 pg19-rpm:18" "$(part_counts "${out3}")"
+check "every file is in exactly one part" every_file_in_one_part "${out3}"
+check "every part verifies with the real verifier, at most 32 lines" verify_every_part "${out3}"
+check "the checksums are accepted by sha256sum -c in a folder that holds the files" bash -c "d='${run}/flat3' && mkdir -p \"\$d\" && cp '${out3}'/pg*/* \"\$d\"/ && cp '${out3}'/kingres-upgrade-*.json \"\$d\"/ && cd \"\$d\" && sha256sum -c '${un3}'"
 check "the notes say the images were not built, and not that the RPMs were not" bash -c "grep -q 'Container images: \*\*not built' '${out3}/RELEASE-NOTES.md' && ! grep -q 'RPMs: \*\*not built' '${out3}/RELEASE-NOTES.md'"
 tg tag -d kingres-0.1.0-pg18 kingres-0.1.0-pg19 >/dev/null 2>&1 || true
 
@@ -908,24 +981,35 @@ tg tag -d kingres-0.1.0-pg18 kingres-0.1.0-pg19 >/dev/null 2>&1 || true
 rm -f "${KINGRES_TEST_LOG}"
 KINGRES_TEST_BIGDEB=1 release "${good_args[@]}" --out "${run}/o35" --skip-images
 if [ "${rc}" -ne 0 ] && has "refuses a file above 1073741824 bytes" && no_tags; then pass "refused: a package above the limit of release verify, found right after its build"; else fail "big package: rc ${rc}"; fi
-check "no sums were written for the refused package" test ! -e "${run}/o35/kingres-SHA256SUMS"
+check "no sums were written for the refused package" test -z "$(ls "${run}"/o35/kingres-SHA256SUMS* 2>/dev/null)"
 tg tag -d kingres-0.1.0-pg18 kingres-0.1.0-pg19 >/dev/null 2>&1 || true
 rm -f "${KINGRES_TEST_LOG}"
 KINGRES_TEST_BIGRPM=1 release "${good_args[@]}" --out "${run}/o35r" --skip-images
 if [ "${rc}" -ne 0 ] && has "kingres-pg18-${version}-1.el9.x86_64.rpm has 1073741825 bytes" && no_tags; then pass "refused: an RPM above the limit of release verify, found right after its build"; else fail "big rpm: rc ${rc}"; fi
-check "no sums were written for the refused RPM" test ! -e "${run}/o35r/kingres-SHA256SUMS"
+check "no sums were written for the refused RPM" test -z "$(ls "${run}"/o35r/kingres-SHA256SUMS* 2>/dev/null)"
 tg tag -d kingres-0.1.0-pg18 kingres-0.1.0-pg19 >/dev/null 2>&1 || true
 printf '#!/bin/sh\nexit 1\n' >"${stubs}/verify-fail"
 chmod +x "${stubs}/verify-fail"
 KINGRES_REL_VERIFY="${stubs}/verify-fail" release "${good_args[@]}" --out "${run}/o36" --skip-images
 if [ "${rc}" -ne 0 ] && has "does not verify" && no_tags; then pass "refused: a note that does not verify, nothing tagged"; else fail "verify failure: rc ${rc}"; fi
-check "no sums and no note are left in the output after the failed verify" bash -c "test ! -e '${run}/o36/kingres-SHA256SUMS' && test ! -e '${run}/o36/kingres-SHA256SUMS.note'"
+check "no sums and no note are left in the output after the failed verify" bash -c "test -z \"\$(ls '${run}/o36'/kingres-SHA256SUMS* 2>/dev/null)\""
 # a key that signs the release must be in the key directory that the packages ship (a server that installs the release would not trust what signed it)
 other_key="${run}/other-release.key"
 "${KINGRES_REL_TOOL}" keygen --out "${other_key}" >/dev/null
 release "${good_args[@]}" --key-file "${other_key}" --out "${run}/o37" --skip-images
 if [ "${rc}" -ne 0 ] && has "that signs this release is not in" && has "does not pass keys-check" && no_tags; then pass "refused: a signing key that no package ships, nothing tagged"; else fail "signing key not shipped: rc ${rc}"; fi
-check "nothing is left in the output after the refused key" bash -c "test ! -e '${run}/o37/kingres-SHA256SUMS' && test -z \"\$(ls '${run}/o37' 2>/dev/null)\""
+check "nothing is left in the output after the refused key" bash -c "test -z \"\$(ls '${run}/o37' 2>/dev/null)\""
+# a part of more than 32 lines is refused (the limit of a signed note is not raised): with the limit LOWERED to 10 the Debian part of 18 files does not fit, and the plan is refused before anything is built or tagged
+tg tag -d kingres-0.1.0-pg18 kingres-0.1.0-pg19 >/dev/null 2>&1 || true
+rm -f "${KINGRES_TEST_LOG}"
+KINGRES_REL_MAX_PART_LINES=10 release "${good_args[@]}" --out "${run}/o38" --skip-images
+if [ "${rc}" -ne 0 ] && has "18 files in each kingres-SHA256SUMS-pgNN-deb part" && has "at most 10 lines of text" && no_tags; then pass "refused: a part that does not fit in a signed note, before any build, nothing tagged"; else fail "part over the limit: rc ${rc}"; fi
+check "nothing was built and nothing is in the output for the refused plan" bash -c "! grep -q '^deb\|^rpm\|^build' '${KINGRES_TEST_LOG}' && test -z \"\$(ls '${run}/o38' 2>/dev/null)\""
+KINGRES_REL_MAX_PART_LINES=33 release "${good_args[@]}" --out "${run}/o39" --skip-images
+if [ "${rc}" -ne 0 ] && has "KINGRES_REL_MAX_PART_LINES must be a number from 1 to 32" && no_tags; then pass "refused: the limit of a part cannot be raised above the 32 lines of a signed note"; else fail "limit raised: rc ${rc}"; fi
+# the real default (32) holds the plan of the fixture: the Debian part has 18 files
+KINGRES_REL_MAX_PART_LINES=18 release "${good_args[@]}" --out "${run}/o40" --dry-run
+check_eq "a limit of exactly the largest part (18) is accepted" 0 "${rc}"
 
 
 
@@ -954,7 +1038,7 @@ release "${good_args[@]}" --checks-file "${checks}.nocdc" --out "${run}/o-skipc"
 check_eq "a run with --skip-cdc exits 0 without the package-cdc check" 0 "${rc}"
 check "with --skip-cdc no change data capture build was called" bash -c "! grep -q '^cdc' '${KINGRES_TEST_LOG}'"
 check "with --skip-cdc no change data capture file is in the release" bash -c "! ls '${run}/o-skipc'/pg*/ | grep -q cdc"
-check "with --skip-cdc no change data capture file is in the signed sums" bash -c "! grep -q -e '-cdc' -e 'cdc_' '${run}/o-skipc/kingres-SHA256SUMS'"
+check "with --skip-cdc no change data capture file is in the signed sums" bash -c "! grep -q -e '-cdc' -e 'cdc_' '${run}/o-skipc/'kingres-SHA256SUMS-*"
 check "the notes say the change data capture packages were not built" grep -q "Change data capture packages and images.*not built" "${run}/o-skipc/RELEASE-NOTES.md"
 tg tag -d kingres-0.1.0-pg18 kingres-0.1.0-pg19 >/dev/null 2>&1 || true
 # without images the package build stages nothing from an image

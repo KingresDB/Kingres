@@ -32,6 +32,7 @@ type fakeHelper struct {
 	statusErr           error
 	did                 []helperclient.Request
 	checked             int
+	more                []helperclient.SignedSums
 }
 
 func (h *fakeHelper) read(names []string, files []*os.File, sums, note []byte) {
@@ -46,7 +47,8 @@ func (h *fakeHelper) Status(_ context.Context, key string) (*helperclient.Respon
 	h.key = key
 	return h.status, h.statusErr
 }
-func (h *fakeHelper) Verify(_ context.Context, names []string, files []*os.File, sums, note []byte) (*helperclient.Response, error) {
+func (h *fakeHelper) Verify(_ context.Context, names []string, files []*os.File, sums, note []byte, more ...helperclient.SignedSums) (*helperclient.Response, error) {
+	h.more = more
 	h.verified = names
 	h.read(names, files, sums, note)
 	if h.err != nil {
@@ -54,11 +56,12 @@ func (h *fakeHelper) Verify(_ context.Context, names []string, files []*os.File,
 	}
 	return &helperclient.Response{OK: true, Installed: "0.2.0", Candidate: "0.3.0", SignedBy: []string{"ab"}}, nil
 }
-func (h *fakeHelper) Check(ctx context.Context, names []string, files []*os.File, sums, note []byte) (*helperclient.Response, error) {
+func (h *fakeHelper) Check(ctx context.Context, names []string, files []*os.File, sums, note []byte, more ...helperclient.SignedSums) (*helperclient.Response, error) {
 	h.checked++
-	return h.Verify(ctx, names, files, sums, note)
+	return h.Verify(ctx, names, files, sums, note, more...)
 }
-func (h *fakeHelper) Install(_ context.Context, key string, names []string, files []*os.File, sums, note []byte) (*helperclient.Response, error) {
+func (h *fakeHelper) Install(_ context.Context, key string, names []string, files []*os.File, sums, note []byte, more ...helperclient.SignedSums) (*helperclient.Response, error) {
+	h.more = more
 	h.installed, h.key = names, key
 	h.read(names, files, sums, note)
 	if h.err != nil {
@@ -540,5 +543,45 @@ func TestAVerifyWithTheCheckIsACheck(t *testing.T) {
 	}
 	if _, err := a.Handle(ctx, CallInstall, body(true, "upgrade-1-s0-x")); err == nil {
 		t.Error("an install with a check was accepted")
+	}
+}
+
+// A release of 0.5.0 has its checksums in parts: the helper gets the part that lists the packages as its sums and the part that lists the manifest as a further sums file, and no part
+// that lists none of the files of the call.
+func TestTheHelperGetsThePartsThatListTheFilesOfTheCall(t *testing.T) {
+	a, h := newAgent(t)
+	line := func(name string) string { return sumHex([]byte(name)) + "  " + name + "\n" }
+	parts := map[string]string{
+		"kingres-SHA256SUMS-pg18-deb": line(pkg),
+		"kingres-SHA256SUMS-pg18-rpm": line("kingres-pg18-0.3.0-1.el9.x86_64.rpm"),
+		"kingres-SHA256SUMS-manifest": line(upgradestore.ManifestName("0.3.0")),
+	}
+	for n, s := range parts {
+		put(t, a, n, s)
+		put(t, a, n+".note", "note of "+n)
+	}
+	put(t, a, upgradestore.ManifestName("0.3.0"), "{manifest}")
+	put(t, a, pkg, "main")
+	// a verify carries the manifest: two parts
+	if _, err := a.Handle(context.Background(), CallVerify, setBody(pkg)); err != nil {
+		t.Fatal(err)
+	}
+	if h.sums != parts["kingres-SHA256SUMS-pg18-deb"] || h.note != "note of kingres-SHA256SUMS-pg18-deb" || len(h.more) != 1 || string(h.more[0].Sums) != parts["kingres-SHA256SUMS-manifest"] {
+		t.Errorf("sums %q note %q more %d", h.sums, h.note, len(h.more))
+	}
+	// an install carries no manifest: one part, and the rpm part is never sent
+	body, _ := json.Marshal(SetRequest{ReleaseRef: ReleaseRef{"0.3.0", 18}, Names: []string{pkg}, RequestKey: "k1"})
+	if _, err := a.Handle(context.Background(), CallInstall, body); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.more) != 0 || h.sums != parts["kingres-SHA256SUMS-pg18-deb"] {
+		t.Errorf("install: sums %q more %d", h.sums, len(h.more))
+	}
+	// a file that no part lists is refused before the helper is called
+	put(t, a, "kingres-jit_0.3.0+pg18-1_amd64.deb", "jit")
+	if _, err := a.Handle(context.Background(), CallVerify, setBody(pkg, "kingres-jit_0.3.0+pg18-1_amd64.deb")); err == nil {
+		t.Error("a file that no part lists")
+	} else if st, c := code(err); st != http.StatusConflict || c != "not_listed" {
+		t.Errorf("%d %s", st, c)
 	}
 }

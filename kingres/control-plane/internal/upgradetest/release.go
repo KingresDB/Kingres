@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -44,6 +45,9 @@ type Spec struct {
 	RoutingSettings []string
 	// Extensions maps an extension to its default version (default: kingres_shard 0.11 from 0.10).
 	Extensions map[string]string
+	// Parts signs the checksums as a release of 0.5.0 does: kingres-SHA256SUMS-pgNN-deb, -pgNN-rpm and -manifest, each with its own note, and no single kingres-SHA256SUMS. LegacyToo
+	// adds the single legacy file of the major as release.sh writes it (the manifest and the main packages only; the page of a release of 0.5.0 carries both).
+	Parts, LegacyToo bool
 	// PackageBytes is the size of each package file (default 4096).
 	PackageBytes int
 }
@@ -162,9 +166,11 @@ func NewRelease(spec Spec) (*Release, error) {
 	r := &Release{Spec: spec, Files: map[string][]byte{}, Set: map[string][]string{}, Private: priv}
 	r.Key, r.Fingerprint = KeyOf(pub)
 	packages := map[string]any{}
+	var mains []string
 	for _, plat := range spec.Platforms {
 		var names []string
 		main := PackageName(plat, "", spec.Version, spec.Major)
+		mains = append(mains, main)
 		names = append(names, main)
 		var optional []string
 		for _, part := range spec.Optional {
@@ -207,14 +213,48 @@ func NewRelease(spec Spec) (*Release, error) {
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	var sums bytes.Buffer
-	for _, n := range names {
+	line := func(n string) string {
 		h := sha256.Sum256(r.Files[n])
-		fmt.Fprintf(&sums, "%s  %s\n", hex.EncodeToString(h[:]), n)
+		return fmt.Sprintf("%s  %s\n", hex.EncodeToString(h[:]), n)
 	}
-	r.Files[SumsName] = sums.Bytes()
-	r.Files[NoteName] = SignNote(sums.Bytes(), priv)
+	if !spec.Parts || spec.LegacyToo {
+		var sums bytes.Buffer
+		for _, n := range names {
+			// the legacy file that release.sh writes for the page of a major lists the manifest and the main packages only (what a node of 0.4.x reads)
+			if spec.Parts && n != upgradestore.ManifestName(spec.Version) && !slices.Contains(mains, n) {
+				continue
+			}
+			sums.WriteString(line(n))
+		}
+		r.Files[SumsName] = sums.Bytes()
+		r.Files[NoteName] = SignNote(sums.Bytes(), priv)
+	}
+	if spec.Parts {
+		parts := map[string]*bytes.Buffer{}
+		for _, n := range names {
+			p := PartName(n, spec.Major)
+			if parts[p] == nil {
+				parts[p] = &bytes.Buffer{}
+			}
+			parts[p].WriteString(line(n))
+		}
+		for p, b := range parts {
+			r.Files[p] = b.Bytes()
+			r.Files[upgradestore.NoteOf(p)] = SignNote(b.Bytes(), priv)
+		}
+	}
 	return r, nil
+}
+
+// PartName is the part of the signed checksums that lists a file, as release.sh splits them: kingres-SHA256SUMS-pgNN-deb, -pgNN-rpm, or -manifest.
+func PartName(file string, major int) string {
+	switch {
+	case strings.HasSuffix(file, ".json"):
+		return "kingres-SHA256SUMS-manifest"
+	case strings.HasSuffix(file, ".rpm"):
+		return fmt.Sprintf("kingres-SHA256SUMS-pg%d-rpm", major)
+	}
+	return fmt.Sprintf("kingres-SHA256SUMS-pg%d-deb", major)
 }
 
 func nonNil(l []string) []string {

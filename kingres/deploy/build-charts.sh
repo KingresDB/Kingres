@@ -14,7 +14,7 @@
 #      kubeconform on the rendered files);
 #   3. runs `helm package` for both charts into OUTDIR and writes
 #      kingres-charts-SHA256SUMS next to them (the files are listed again in
-#      kingres-SHA256SUMS of a release, which is signed, releases.md).
+#      the signed kingres-SHA256SUMS-<part> files of a release, releases.md).
 #
 # Usage:
 #   build-charts.sh --out OUTDIR [--planned] [--skip-tests]

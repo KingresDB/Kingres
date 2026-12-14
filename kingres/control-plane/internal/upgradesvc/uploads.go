@@ -40,10 +40,11 @@ var (
 
 // classify says what a file name is: the version and the major (0 for a file of both majors) of a package or a manifest, or "sums" and "note".
 func classify(name string) (kind, version string, major int) {
-	switch name {
-	case SumsName:
+	// the single sums file of a release up to 0.4.1, or one part of the checksums of 0.5.0 and later (kingres-SHA256SUMS-<part>), each with its own note
+	if upgradestore.IsSumsName(name) {
 		return "sums", "", 0
-	case NoteName:
+	}
+	if upgradestore.IsNoteName(name) {
 		return "note", "", 0
 	}
 	if m := debRE.FindStringSubmatch(name); m != nil {
@@ -394,7 +395,7 @@ func (u *Uploads) Janitor() (removed int) {
 		}
 		if m.Complete {
 			// the bytes of a package live in the store now; the sums and the note stay for a while (they are small and the rule of the order reads them) and then go
-			if m.FileName != SumsName && m.FileName != NoteName {
+			if !upgradestore.IsSumsName(m.FileName) && !upgradestore.IsNoteName(m.FileName) {
 				_ = os.Remove(filepath.Join(u.dir(m.ID), "data"))
 			} else if u.now().Sub(m.CreatedAt) > signedUploadTTL {
 				_ = os.RemoveAll(u.dir(m.ID))

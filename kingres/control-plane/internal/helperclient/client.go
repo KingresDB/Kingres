@@ -43,17 +43,25 @@ const (
 	CodeHash    = "E_HASH"
 )
 
+// SignedSums is a sums file and its signed note.
+type SignedSums struct {
+	Sums []byte `json:"sums"`
+	Note []byte `json:"note"`
+}
+
 // Request is what the unprivileged service sends. The field names are the names of the helper.
 type Request struct {
-	Op          string   `json:"op"`
-	RequestKey  string   `json:"request_key,omitempty"`
-	Files       []string `json:"files,omitempty"`
-	Sums        []byte   `json:"sums,omitempty"`
-	Note        []byte   `json:"note,omitempty"`
-	Key         string   `json:"key,omitempty"`
-	Endorsement []byte   `json:"endorsement,omitempty"`
-	Statement   []byte   `json:"statement,omitempty"`
-	Fingerprint string   `json:"fingerprint,omitempty"`
+	Op         string   `json:"op"`
+	RequestKey string   `json:"request_key,omitempty"`
+	Files      []string `json:"files,omitempty"`
+	Sums       []byte   `json:"sums,omitempty"`
+	Note       []byte   `json:"note,omitempty"`
+	// More are further signed sums files (the parts of the checksums of a release of 0.5.0 or later), each verified by the helper on its own.
+	More        []SignedSums `json:"more,omitempty"`
+	Key         string       `json:"key,omitempty"`
+	Endorsement []byte       `json:"endorsement,omitempty"`
+	Statement   []byte       `json:"statement,omitempty"`
+	Fingerprint string       `json:"fingerprint,omitempty"`
 	// Check, on a verify only: the helper also has the package manager check the set (the dependency check and the dry run) on a private copy; nothing is installed.
 	Check bool `json:"check,omitempty"`
 }
@@ -153,16 +161,16 @@ func (c *Client) Status(ctx context.Context, requestKey string) (*Response, erro
 }
 
 // Verify asks the helper to check the files against the signed sums without installing. names and files are the set (and, last, the manifest).
-func (c *Client) Verify(ctx context.Context, names []string, files []*os.File, sums, note []byte) (*Response, error) {
-	return c.Do(ctx, Request{Op: OpVerify, Files: names, Sums: sums, Note: note}, files)
+func (c *Client) Verify(ctx context.Context, names []string, files []*os.File, sums, note []byte, more ...SignedSums) (*Response, error) {
+	return c.Do(ctx, Request{Op: OpVerify, Files: names, Sums: sums, Note: note, More: more}, files)
 }
 
 // Check is Verify that also has the package manager check the set (the dependency check and the dry run): E_DEPENDENCIES when it would not install it.
-func (c *Client) Check(ctx context.Context, names []string, files []*os.File, sums, note []byte) (*Response, error) {
-	return c.Do(ctx, Request{Op: OpVerify, Files: names, Sums: sums, Note: note, Check: true}, files)
+func (c *Client) Check(ctx context.Context, names []string, files []*os.File, sums, note []byte, more ...SignedSums) (*Response, error) {
+	return c.Do(ctx, Request{Op: OpVerify, Files: names, Sums: sums, Note: note, More: more, Check: true}, files)
 }
 
 // Install asks the helper to install the set under the request key.
-func (c *Client) Install(ctx context.Context, requestKey string, names []string, files []*os.File, sums, note []byte) (*Response, error) {
-	return c.Do(ctx, Request{Op: OpInstall, RequestKey: requestKey, Files: names, Sums: sums, Note: note}, files)
+func (c *Client) Install(ctx context.Context, requestKey string, names []string, files []*os.File, sums, note []byte, more ...SignedSums) (*Response, error) {
+	return c.Do(ctx, Request{Op: OpInstall, RequestKey: requestKey, Files: names, Sums: sums, Note: note, More: more}, files)
 }
