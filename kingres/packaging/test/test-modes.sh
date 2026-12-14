@@ -12,7 +12,8 @@
 # build with "Permission denied".  This test reads the committed modes of a
 # revision and checks that
 #
-#   - every *.sh file and every Debian maintainer script of kingres/packaging
+#   - every *.sh file and every Debian maintainer script of kingres/packaging, and the build script of the
+#     change data capture runner (kingres/cdc/runner, run directly by release/release.sh)
 #     (preinst, postinst, prerm, postrm) is committed as 100755;
 #   - after "git archive" of that revision the same files are executable.
 #
@@ -37,7 +38,7 @@ g() { git -c safe.directory='*' -C "${repo}" "$@"; }
 
 fail=0
 checked=0
-list="$(g ls-tree -r "${rev}" -- kingres/packaging | awk '{ print $1 " " $4 }' |
+list="$(g ls-tree -r "${rev}" -- kingres/packaging kingres/cdc/runner | awk '{ print $1 " " $4 }' |
     grep -E '\.sh$|/deb/(preinst|postinst|prerm|postrm)$' || true)"
 [ -n "${list}" ] || { echo "test-modes.sh: no packaging scripts found in ${rev}" >&2; exit 2; }
 
