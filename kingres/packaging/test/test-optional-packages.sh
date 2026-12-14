@@ -228,7 +228,7 @@ docker cp "/tmp/p16-ext.sql.$$" "${name}:/var/tmp/p16ext/p16ext--1.0.sql"; docke
 rm -f /tmp/p16-ext.*."$$"
 check "make with_llvm=no and make install build the extension against the package" x bash -c 'cd /var/tmp/p16ext && make with_llvm=no >/var/tmp/p16-make.log 2>&1 && make with_llvm=no install >>/var/tmp/p16-make.log 2>&1 || { tail -30 /var/tmp/p16-make.log; exit 1; }'
 check "the extension loads and works" bash -c '[ "$(docker exec -u kingres "$1" /opt/kingres/bin/psql -X -p 55432 -h /var/tmp -U postgres -d postgres -Atq -v ON_ERROR_STOP=1 -c "create extension p16ext; select p16_add(40, 2)")" = 42 ]' _ "${name}"
-check "Makefile.global holds no path of the build area and no build user" bash -c '! docker exec "$1" sh -c "grep -rIlE \"(^|[^A-Za-z0-9_.)/])/src/|/work/|kingres-ext\" /opt/kingres/lib/postgresql/pgxs /opt/kingres/include /opt/kingres/lib/pkgconfig" | grep -q .' _ "${name}"
+check "Makefile.global holds no path of the build area and no build user (text files and the static libraries; a path at the end of a line counts)" bash -c '! docker exec "$1" sh -c "re=\"(^|[^A-Za-z0-9_.)/])(/src|/work)(/|[^A-Za-z0-9_.-]|\$)|kingres-ext\"; { grep -rIhE -e \"\$re\" /opt/kingres/lib/postgresql/pgxs /opt/kingres/include /opt/kingres/lib/pkgconfig; find /opt/kingres/lib -name \"*.a\" -type f -exec cat {} + | tr \"\\0\" \"\\n\" | grep -aE -e \"\$re\"; } | head -n 5 | grep ."' _ "${name}"
 check_eq "kingres-pg_config --pgxs points into the package" "/opt/kingres/lib/postgresql/pgxs/src/makefiles/pgxs.mk" "$(x kingres-pg_config --pgxs)"
 
 # ------------------------------------------------------------------ the rules of the set

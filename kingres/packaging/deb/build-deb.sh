@@ -205,7 +205,8 @@ Installed-Size: ${installed_size}
 Depends: ${shlibs}, adduser, init-system-helpers (>= 1.62), tzdata
 Recommends: ca-certificates, locales
 Breaks: kingres-plpython (<< ${full_version}), kingres-plpython (>> ${full_version}), kingres-plperl (<< ${full_version}), kingres-plperl (>> ${full_version}),
- kingres-jit (<< ${full_version}), kingres-jit (>> ${full_version}), kingres-dev (<< ${full_version}), kingres-dev (>> ${full_version})
+ kingres-jit (<< ${full_version}), kingres-jit (>> ${full_version}), kingres-dev (<< ${full_version}), kingres-dev (>> ${full_version}),
+ kingres-cdc (<< ${full_version}), kingres-cdc (>> ${full_version})
 Section: database
 Priority: optional
 Homepage: https://github.com/KingresDB/Kingres

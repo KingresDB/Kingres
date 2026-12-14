@@ -20,7 +20,7 @@
 #   release.sh --version V --commit18 SHA --commit19 SHA --out DIR
 #              --key-file FILE [--date YYYY-MM-DD]
 #              [--checks-file FILE] [--work DIR] [--revision N]
-#              [--skip-images] [--skip-rpm] [--sign-tags] [--first-release] [--dry-run]
+#              [--skip-images] [--skip-rpm] [--skip-cdc] [--sign-tags] [--first-release] [--dry-run]
 #
 #   --version V        the release version. It must equal kingres_version in meson.build
 #                      on both branches; it is never guessed (source-info.sh reads it)
@@ -58,6 +58,8 @@
 #   --deb-without-extensions NAME  the same for a Debian target (deb12, deb13) that has no digest set in the registry yet (repeatable)
 #   --skip-deb-targets do not build the Debian packages of the targets of deb/targets.txt (Docker is needed for them); --skip-rpm implies it, because both are
 #                      built in containers; the package-deb-<target> checks are then not required, and the notes say the packages were not built
+#   --skip-cdc         do not build the change data capture packages and images (kingres-cdc deb and RPM, kingres:<version>-pgNN-cdc; Docker is needed for the runner build and the RPMs);
+#                      the package-cdc check is then not required, and the notes say they were not built
 #   --skip-rpm         do not build the RPMs (the build machine has no Docker, which the RPM
 #                      build needs: it builds in a container of each target); the package-rpm-<target>
 #                      check is then not required, and the notes say the RPMs were not built
@@ -101,7 +103,7 @@
 # core-regress, extension-suites, integration, packaging-modes (test-modes.sh --rev <commit>), package-deb, package-deb-<target> for every target of
 # kingres/packaging/deb/targets.txt of kingres-18 (deb12, deb13; not with --skip-deb-targets or --skip-rpm), package-rpm-<target> for every target of
 # kingres/packaging/rpm/targets.txt of kingres-18 (el9, el10, fc44, fc45 at the time of writing; not with
-# --skip-rpm), package-image, package-compose (the last two not with --skip-images); for
+# --skip-rpm), package-cdc (not with --skip-cdc), package-image, package-compose (the last two not with --skip-images); for
 # "all": console. The
 # commit must be the expected commit of kingres-18 for "all" and for 18, and of
 # kingres-19 for 19.
@@ -110,6 +112,8 @@
 # holds this script), KINGRES_REL_BUILD_SH, KINGRES_REL_DEB_SH, KINGRES_REL_RPM_SH,
 # KINGRES_REL_IMAGE_SH (replacements of build/build.sh, deb/build-deb.sh,
 # rpm/build-rpm.sh, docker/build-image.sh), KINGRES_REL_FETCH_SH (extensions/fetch-sources.sh),
+# KINGRES_REL_CDC_RUNNER_SH, KINGRES_REL_CDC_DEB_SH, KINGRES_REL_CDC_RPM_SH, KINGRES_REL_CDC_IMAGE_SH (cdc/runner/build-runner.sh and packaging/cdc/build-cdc-{deb,rpm,image}.sh),
+# KINGRES_REL_CDC_JRE (a Java runtime archive that replaces the download of CDC_JRE_URL; it must still match CDC_JRE_SHA256_X64 unless the stand-in of the deb script does not check),
 # KINGRES_REL_DOCKER (the docker command, default docker),
 # KINGRES_REL_TOOL and KINGRES_REL_VERIFY (ready-made kingres-release-tool and
 # kingres-verify programs; default: built with go from kingres/verifier of the commit of
@@ -128,6 +132,10 @@ modes_sh="${KINGRES_REL_MODES_SH:-${pkg}/test/test-modes.sh}"
 image_sh="${KINGRES_REL_IMAGE_SH:-${pkg}/docker/build-image.sh}"
 extract_sh="${KINGRES_REL_EXTRACT_SH:-${pkg}/extensions/extract-from-image.sh}"
 fetch_sh="${KINGRES_REL_FETCH_SH:-${pkg}/extensions/fetch-sources.sh}"
+cdc_runner_sh="${KINGRES_REL_CDC_RUNNER_SH:-${pkg}/../cdc/runner/build-runner.sh}"
+cdc_deb_sh="${KINGRES_REL_CDC_DEB_SH:-${pkg}/cdc/build-cdc-deb.sh}"
+cdc_rpm_sh="${KINGRES_REL_CDC_RPM_SH:-${pkg}/cdc/build-cdc-rpm.sh}"
+cdc_image_sh="${KINGRES_REL_CDC_IMAGE_SH:-${pkg}/cdc/build-cdc-image.sh}"
 docker_cmd="${KINGRES_REL_DOCKER:-docker}"
 source_info="${pkg}/build/source-info.sh"
 
@@ -143,6 +151,7 @@ revision=1
 skip_images=0
 skip_rpm=0
 skip_debt=0
+skip_cdc=0
 no_ext_deb_targets=()
 noext_deb_notes=""
 drop_rpm_targets=()
@@ -172,6 +181,7 @@ while [ "$#" -gt 0 ]; do
         --revision)    need_value "$1" "$#"; revision="$2"; shift 2 ;;
         --skip-images) skip_images=1; shift ;;
         --skip-rpm)    skip_rpm=1; shift ;;
+        --skip-cdc)    skip_cdc=1; shift ;;
         --skip-deb-targets) skip_debt=1; shift ;;
         --drop-deb-target) need_value "$1" "$#"; drop_deb_targets+=("$2"); shift 2 ;;
         --deb-without-extensions)need_value "$1" "$#"; no_ext_deb_targets+=("$2"); shift 2 ;;
@@ -670,6 +680,8 @@ if [ "${skip_rpm}" -eq 0 ]; then
     # analysis (test-rpm-selinux.sh) on that target
     for t in "${rpm_targets[@]}"; do required18="${required18} package-rpm-${t} package-rpm-selinux-${t}"; done
 fi
+# the change data capture packages (phase 25): the install, upgrade and removal of the Debian package and the RPM and the start of the -cdc image
+if [ "${skip_cdc}" -eq 0 ]; then required18="${required18} package-cdc"; fi
 required19="${required18}"
 if [ "${skip_images}" -eq 0 ]; then
     required18="${required18} package-image package-compose"
@@ -821,6 +833,10 @@ rpm_version="${version//-/\~}"
 rpm_file() { printf 'kingres-pg%s-%s-%s%s.x86_64.rpm' "$1" "${rpm_version}" "${revision}" "${rpm_dists[$2]}"; }
 # the file of major M for Debian target index I: debt_file M I
 debt_file() { printf 'kingres_%s+pg%s-%s%s_amd64.deb' "${version}" "$1" "${revision}" "${debt_dists[$2]}"; }
+# the change data capture package (phase 25): one Debian package per major (its version carries +pgNN like the main package, and for a Debian target the same suffix); cdc_deb_file M [DIST]
+cdc_deb_file() { printf 'kingres-cdc_%s+pg%s-%s%s_amd64.deb' "${version}" "$1" "${revision}" "${2:-}"; }
+# the RPM of major M for target index I: cdc_rpm_file M I
+cdc_rpm_file() { printf 'kingres-pg%s-cdc-%s-%s%s.x86_64.rpm' "$1" "${rpm_version}" "${revision}" "${rpm_dists[$2]}"; }
 # a short description of a target for the notes: el9 is "RHEL 9 family (AlmaLinux 9, Rocky Linux 9, RHEL 9)", fc45 "Fedora 45"
 target_label() {
     case "$1" in
@@ -844,6 +860,8 @@ img18="kingres:${version}-pg18"
 img19="kingres:${version}-pg19"
 imgf18="${img18}-full"
 imgf19="${img19}-full"
+imgc18="${img18}-cdc"
+imgc19="${img19}-cdc"
 with_image18=""
 with_image19=""
 if [ "${skip_rpm}" -eq 0 ]; then
@@ -855,6 +873,32 @@ fi
 if [ "${skip_images}" -eq 0 ]; then
     with_image18="${with_image18}, image ${img18}"
     with_image19="${with_image19}, image ${img19}"
+    if [ "${skip_cdc}" -eq 0 ]; then with_image18="${with_image18}, image ${imgc18}"; with_image19="${with_image19}, image ${imgc19}"; fi
+fi
+if [ "${skip_cdc}" -eq 0 ]; then
+    with_image18="${with_image18}, $(cdc_deb_file 18)"; with_image19="${with_image19}, $(cdc_deb_file 19)"
+    if [ "${skip_debt}" -eq 0 ]; then
+        for i in "${!debt_targets[@]}"; do with_image18="${with_image18}, $(cdc_deb_file 18 "${debt_dists[$i]}")"; with_image19="${with_image19}, $(cdc_deb_file 19 "${debt_dists[$i]}")"; done
+    fi
+    if [ "${skip_rpm}" -eq 0 ]; then
+        for i in "${!rpm_targets[@]}"; do with_image18="${with_image18}, $(cdc_rpm_file 18 "${i}")"; with_image19="${with_image19}, $(cdc_rpm_file 19 "${i}")"; done
+    fi
+fi
+# The signed note of the checksums holds at most 32 lines of text (signednote.MaxTextLines of kingres/verifier): one line per file of the release and one for the upgrade manifest.
+# Count what this plan lists and say so now, not after the builds.
+planned_per_major=5
+[ "${skip_debt}" -eq 1 ] || planned_per_major=$((planned_per_major + 5 * ${#debt_targets[@]}))
+[ "${skip_rpm}" -eq 1 ] || planned_per_major=$((planned_per_major + 5 * ${#rpm_targets[@]}))
+[ "${skip_images}" -eq 1 ] || planned_per_major=$((planned_per_major + 2))
+if [ "${skip_cdc}" -eq 0 ]; then
+    planned_per_major=$((planned_per_major + 1))
+    [ "${skip_debt}" -eq 1 ] || planned_per_major=$((planned_per_major + ${#debt_targets[@]}))
+    [ "${skip_rpm}" -eq 1 ] || planned_per_major=$((planned_per_major + ${#rpm_targets[@]}))
+    [ "${skip_images}" -eq 1 ] || planned_per_major=$((planned_per_major + 1))
+fi
+planned_lines=$((2 * planned_per_major + 1))
+if [ "${planned_lines}" -gt 32 ]; then
+    printf 'WARNING  this plan lists %s files in kingres-SHA256SUMS; a signed note holds at most 32 lines of text (kingres/verifier, signednote.MaxTextLines), so the signing step will refuse it unless that limit was raised\n' "${planned_lines}"
 fi
 printf '\nPlan:\n'
 printf '  pg18  commit %s  ->  %s%s\n' "${actual18:0:12}" "${deb18}" "${with_image18}"
@@ -879,8 +923,11 @@ Manual steps (this script never pushes and never contacts GitHub):
        docker push kingres/kingres:${version}-pg18 && docker push kingres/kingres:${version}-pg19
        docker load -i ${out}/pg18/kingres-${version}-pg18-image-full.tar.gz && docker tag kingres:${version}-pg18-full kingres/kingres:${version}-pg18-full   # the image with PL/Python, PL/Perl and JIT (phase 16); likewise pg19
        docker push kingres/kingres:${version}-pg18-full && docker push kingres/kingres:${version}-pg19-full
+       docker load -i ${out}/pg18/kingres-${version}-pg18-image-cdc.tar.gz && docker tag kingres:${version}-pg18-cdc kingres/kingres:${version}-pg18-cdc   # the image with the change data capture runner (phase 25); likewise pg19 (not with --skip-cdc)
+       docker push kingres/kingres:${version}-pg18-cdc && docker push kingres/kingres:${version}-pg19-cdc
        docker tag kingres/kingres:${version}-pg18 kingres/kingres:latest-pg18 && docker push kingres/kingres:latest-pg18   # likewise latest-pg19
        docker tag kingres/kingres:${version}-pg18-full kingres/kingres:latest-pg18-full && docker push kingres/kingres:latest-pg18-full   # likewise latest-pg19-full
+       docker tag kingres/kingres:${version}-pg18-cdc kingres/kingres:latest-pg18-cdc && docker push kingres/kingres:latest-pg18-cdc   # likewise latest-pg19-cdc
      The archive stays on the release page. There is no tag without the major.
   6. Push the operator image (from 0.3.1 with every release; printed text only, this script builds and pushes nothing of it). It is one image for both PostgreSQL majors and the Helm charts default to it (kingres/operator:<appVersion>), so build it once from the tagged source of the pg18 tag, in a clean checkout of the tag, with the Go that kingres/packaging/build/versions.env pins on the PATH (no Go on the machine: kingres/packaging/build/toolchain.sh installs it) and Docker, and check what it made before you push:
        git worktree add <scratch>/operator-src ${tag18} && cd <scratch>/operator-src
@@ -895,7 +942,7 @@ Manual steps (this script never pushes and never contacts GitHub):
        docker login ghcr.io -u <user> --password-stdin   # the token on standard input
        docker buildx imagetools create -t ghcr.io/kingresdb/kingres:${version}-pg18 kingres/kingres:${version}-pg18 && docker buildx imagetools create -t ghcr.io/kingresdb/kingres:${version}-pg19 kingres/kingres:${version}-pg19
        docker buildx imagetools create -t ghcr.io/kingresdb/kingres:latest-pg18 kingres/kingres:${version}-pg18 && docker buildx imagetools create -t ghcr.io/kingresdb/kingres:latest-pg19 kingres/kingres:${version}-pg19
-       for t in pg18-full pg19-full; do docker buildx imagetools create -t ghcr.io/kingresdb/kingres:${version}-$t kingres/kingres:${version}-$t && docker buildx imagetools create -t ghcr.io/kingresdb/kingres:latest-$t kingres/kingres:${version}-$t; done
+       for t in pg18-full pg19-full pg18-cdc pg19-cdc; do docker buildx imagetools create -t ghcr.io/kingresdb/kingres:${version}-$t kingres/kingres:${version}-$t && docker buildx imagetools create -t ghcr.io/kingresdb/kingres:latest-$t kingres/kingres:${version}-$t; done
        docker buildx imagetools create -t ghcr.io/kingresdb/operator:${version} kingres/operator:${version}     # the multi-architecture tag
        helm package kingres/deploy/helm/kingres-operator kingres/deploy/helm/kingres-cluster && helm push kingres-operator-${version}.tgz oci://ghcr.io/kingresdb/charts && helm push kingres-cluster-${version}.tgz oci://ghcr.io/kingresdb/charts
        docker logout ghcr.io
@@ -1014,6 +1061,31 @@ out="$(cd "${out}" && pwd)"
 work="$(cd "${work}" && pwd)"
 sums_files=()
 artifact_lines=""
+# The change data capture packages (phase 25): the runner (a Java program with the jars of cdc/runner/cdc-runner.lock) is built ONCE, the Java runtime is one pinned
+# archive (CDC_JRE_URL and its SHA-256 in build/versions.env), and every package of every major and target carries the same runner and the same runtime.
+cdc_runner_dir=""
+cdc_jre=""
+if [ "${skip_cdc}" -eq 0 ]; then
+    printf '\n==> change data capture: the runner and the Java runtime (shared by every cdc package and image)\n'
+    cdc_runner_dir="${work}/cdc-runner"
+    rm -rf "${cdc_runner_dir}" "${work}/cdc-runner-work"
+    "${cdc_runner_sh}" --out "${cdc_runner_dir}" --work "${work}/cdc-runner-work" || die "the runner of the change data capture package was not built (nothing was tagged)"
+    [ -f "${cdc_runner_dir}/kingres-cdc-runner.jar" ] || die "build-runner.sh did not produce ${cdc_runner_dir}/kingres-cdc-runner.jar (nothing was tagged)"
+    cdc_jre="${KINGRES_REL_CDC_JRE:-}"
+    if [ -z "${cdc_jre}" ]; then
+        cdc_url="$(sed -n 's/^CDC_JRE_URL=//p' "${pkg}/build/versions.env")"
+        cdc_sha="$(sed -n 's/^CDC_JRE_SHA256_X64=//p' "${pkg}/build/versions.env")"
+        [ -n "${cdc_url}" ] && [ -n "${cdc_sha}" ] || die "build/versions.env has no CDC_JRE_URL or CDC_JRE_SHA256_X64"
+        mkdir -p "${work}/cdc-jre"
+        cdc_jre="${work}/cdc-jre/$(basename "${cdc_url}")"
+        if [ ! -f "${cdc_jre}" ] || [ "$(sha256sum "${cdc_jre}" | cut -d' ' -f1)" != "${cdc_sha}" ]; then
+            command -v curl >/dev/null || die "curl is not on the PATH: it downloads the Java runtime of the change data capture package (or give KINGRES_REL_CDC_JRE)"
+            curl -fsSL --retry 3 -o "${cdc_jre}.part" "${cdc_url}" || die "the Java runtime ${cdc_url} cannot be downloaded (nothing was tagged)"
+            mv "${cdc_jre}.part" "${cdc_jre}"
+        fi
+    fi
+    [ -f "${cdc_jre}" ] || die "the Java runtime archive ${cdc_jre} does not exist"
+fi
 for m in 18 19; do
     want="actual${m}"
     sha="${!want}"
@@ -1029,6 +1101,8 @@ for m in 18 19; do
         "${image_sh}" --rev "${sha}" --tag "${!img}"
         imgf="imgf${m}"
         "${image_sh}" --rev "${sha}" --tag "${!imgf}" --variant full
+        labelf="$("${docker_cmd}" inspect --format '{{ index .Config.Labels "org.kingres.extensions.unpinned" }}' "${!imgf}")" || die "cannot read the labels of ${!imgf}"
+        [ -z "${labelf}" ] || die "the image ${!imgf} says its extensions are unpinned (label org.kingres.extensions.unpinned=${labelf}): it is not a release (nothing was tagged)"
         label="$("${docker_cmd}" inspect --format '{{ index .Config.Labels "org.kingres.extensions.unpinned" }}' "${!img}")" || die "cannot read the labels of ${!img}"
         [ -z "${label}" ] || die "the image ${!img} says its extensions are unpinned (label org.kingres.extensions.unpinned=${label}): it is not a release (nothing was tagged)"
         rm -rf "${work}/pg${m}-ext"
@@ -1055,6 +1129,17 @@ for m in 18 19; do
         sums_files+=("pg${m}/${of}")
         artifact_lines="${artifact_lines}- \`pg${m}/${of}\` (the optional package $(optional_label "${n}"); install it with the main package, see the upgrade guide)"$'\n'
     done
+    if [ "${skip_cdc}" -eq 0 ]; then
+        printf '\n==> PostgreSQL %s: change data capture package (Debian)\n' "${m}"
+        cdcf="$(cdc_deb_file "${m}")"
+        rm -rf "${work}/pg${m}-cdc"
+        "${cdc_deb_sh}" --runner "${cdc_runner_dir}" --jre-archive "${cdc_jre}" --version "${version}" --pg-major "${m}" --revision "${revision}" --out "${work}/pg${m}-cdc" || die "build-cdc-deb.sh failed for PostgreSQL ${m}"
+        [ -f "${work}/pg${m}-cdc/${cdcf}" ] || die "build-cdc-deb.sh did not produce ${work}/pg${m}-cdc/${cdcf}"
+        cp "${work}/pg${m}-cdc/${cdcf}" "${out}/pg${m}/${cdcf}"
+        check_size "${out}/pg${m}/${cdcf}"
+        sums_files+=("pg${m}/${cdcf}")
+        artifact_lines="${artifact_lines}- \`pg${m}/${cdcf}\` (change data capture from MySQL, MariaDB, SQL Server, Oracle and Db2: the package \`kingres-cdc\`, with its own Java runtime; install it with the main package of the same version)"$'\n'
+    fi
     if [ "${skip_debt}" -eq 0 ]; then
         for i in "${!debt_targets[@]}"; do
             t="${debt_targets[$i]}"
@@ -1076,6 +1161,17 @@ for m in 18 19; do
                 sums_files+=("pg${m}/${of}")
                 artifact_lines="${artifact_lines}- \`pg${m}/${of}\` ($(target_label "${t}"); the optional package $(optional_label "${n}"))"$'\n'
             done
+            if [ "${skip_cdc}" -eq 0 ]; then
+                # the package has no code of the target, but its version must be the main package's (the exact dependency), so it is made again with the suffix of the target
+                cdcf="$(cdc_deb_file "${m}" "${debt_dists[$i]}")"
+                rm -rf "${work}/pg${m}-cdc-${t}"
+                "${cdc_deb_sh}" --runner "${cdc_runner_dir}" --jre-archive "${cdc_jre}" --version "${version}" --pg-major "${m}" --revision "${revision}${debt_dists[$i]}" --out "${work}/pg${m}-cdc-${t}" || die "build-cdc-deb.sh failed for PostgreSQL ${m} and ${t}"
+                [ -f "${work}/pg${m}-cdc-${t}/${cdcf}" ] || die "build-cdc-deb.sh did not produce ${work}/pg${m}-cdc-${t}/${cdcf}"
+                cp "${work}/pg${m}-cdc-${t}/${cdcf}" "${out}/pg${m}/${cdcf}"
+                check_size "${out}/pg${m}/${cdcf}"
+                sums_files+=("pg${m}/${cdcf}")
+                artifact_lines="${artifact_lines}- \`pg${m}/${cdcf}\` ($(target_label "${t}"); the change data capture package \`kingres-cdc\`)"$'\n'
+            fi
         done
     fi
     if [ "${skip_rpm}" -eq 0 ]; then
@@ -1100,6 +1196,16 @@ for m in 18 19; do
                 sums_files+=("pg${m}/${of}")
                 artifact_lines="${artifact_lines}- \`pg${m}/${of}\` ($(target_label "${t}"); the optional package $(optional_label "${n}"))"$'\n'
             done
+            if [ "${skip_cdc}" -eq 0 ]; then
+                cdcf="$(cdc_rpm_file "${m}" "${i}")"
+                rm -rf "${work}/pg${m}-cdc-rpm-${t}"
+                "${cdc_rpm_sh}" --target "${t}" --runner "${cdc_runner_dir}" --jre-archive "${cdc_jre}" --version "${version}" --pg-major "${m}" --revision "${revision}" --out "${work}/pg${m}-cdc-rpm-${t}" || die "build-cdc-rpm.sh failed for PostgreSQL ${m} and ${t}"
+                [ -f "${work}/pg${m}-cdc-rpm-${t}/${cdcf}" ] || die "build-cdc-rpm.sh did not produce ${work}/pg${m}-cdc-rpm-${t}/${cdcf}"
+                cp "${work}/pg${m}-cdc-rpm-${t}/${cdcf}" "${out}/pg${m}/${cdcf}"
+                check_size "${out}/pg${m}/${cdcf}"
+                sums_files+=("pg${m}/${cdcf}")
+                artifact_lines="${artifact_lines}- \`pg${m}/${cdcf}\` ($(target_label "${t}"); the change data capture package \`kingres-pg${m}-cdc\`)"$'\n'
+            fi
         done
     fi
     if [ "${skip_images}" -eq 0 ]; then
@@ -1115,6 +1221,19 @@ for m in 18 19; do
         check_size "${out}/pg${m}/${tarball_full}"
         sums_files+=("pg${m}/${tarball_full}")
         artifact_lines="${artifact_lines}- \`pg${m}/${tarball_full}\` (\`docker load\`, image \`${!imgf}\` with PL/Python, PL/Perl and JIT)"$'\n'
+        if [ "${skip_cdc}" -eq 0 ]; then
+            imgc="imgc${m}"
+            printf '\n==> PostgreSQL %s: change data capture image %s (on top of %s)\n' "${m}" "${!imgc}" "${!img}"
+            "${cdc_image_sh}" --deb "${out}/pg${m}/$(cdc_deb_file "${m}")" --base "${!img}" --tag "${!imgc}" || die "build-cdc-image.sh failed for ${!imgc}"
+            label="$("${docker_cmd}" inspect --format '{{ index .Config.Labels "org.kingres.extensions.unpinned" }}' "${!imgc}")" || die "cannot read the labels of ${!imgc}"
+            [ -z "${label}" ] || die "the image ${!imgc} says its extensions are unpinned (label org.kingres.extensions.unpinned=${label}): it is not a release (nothing was tagged)"
+            tarball_cdc="kingres-${version}-pg${m}-image-cdc.tar.gz"
+            "${docker_cmd}" save "${!imgc}" | gzip -n >"${out}/pg${m}/${tarball_cdc}"
+            [ -s "${out}/pg${m}/${tarball_cdc}" ] || die "docker save wrote nothing for ${!imgc}"
+            check_size "${out}/pg${m}/${tarball_cdc}"
+            sums_files+=("pg${m}/${tarball_cdc}")
+            artifact_lines="${artifact_lines}- \`pg${m}/${tarball_cdc}\` (\`docker load\`, image \`${!imgc}\` with the change data capture runner)"$'\n'
+        fi
     fi
 done
 if [ -n "${dropped_deb_notes}" ]; then
@@ -1145,6 +1264,10 @@ if [ "${skip_debt}" -eq 1 ]; then
     printf '\nSKIPPED: Debian packages of the targets (--skip-deb-targets, or --skip-rpm). Nothing in %s is a Debian 12 or 13 package.\n' "${out}"
     artifact_lines="${artifact_lines}- Debian packages for Debian 12 and 13: **not built** for this release (the build machine has no Docker, or --skip-deb-targets)."$'\n'
 fi
+if [ "${skip_cdc}" -eq 1 ]; then
+    printf '\nSKIPPED: change data capture (--skip-cdc). Nothing in %s is a kingres-cdc package or a -cdc image.\n' "${out}"
+    artifact_lines="${artifact_lines}- Change data capture packages and images (\`kingres-cdc\`, \`kingres-pgNN-cdc\`, \`-cdc\` images): **not built** for this release (--skip-cdc)."$'\n'
+fi
 if [ "${skip_images}" -eq 1 ]; then
     printf '\nSKIPPED: container images (--skip-images). Nothing in %s is an image.\n' "${out}"
     artifact_lines="${artifact_lines}- Container images: **not built** for this release (the build machine has no Docker)."$'\n'
@@ -1160,10 +1283,11 @@ manifest_name="kingres-upgrade-${version}.json"
 manifest_path="${manifest_dir}/${manifest_name}"
 pkg_paths=()
 for f in "${sums_files[@]}"; do
+    # The change data capture packages (phase 25) are not part of the set the console upgrade installs: the manifest names the main package and its optional packages only.
     # The Debian packages of the targets (+debNN) are not listed in the upgrade manifest of 0.4.0 (ADR 0076): a 0.3.x node reads a manifest strictly and refuses one with a platform
     # key it does not know (deb12-amd64), so listing them would break the console upgrade of every 0.3.x node to 0.4.0, and a Debian node of 0.4.0 has no earlier Debian
     # release to upgrade from.  The parsers, the platform detection and this tool already know the keys; remove this filter in the first release after 0.4.0.
-    case "${f}" in *+deb[0-9]*_amd64.deb) ;; *.deb|*.rpm) pkg_paths+=("${out}/${f}") ;; esac
+    case "${f}" in */kingres-cdc_*|*/kingres-pg[0-9][0-9]-cdc-*) ;; *+deb[0-9]*_amd64.deb) ;; *.deb|*.rpm) pkg_paths+=("${out}/${f}") ;; esac
 done
 "${rel_tool}" manifest --in "${src_dir}/${manifest_in_rel}" --out "${manifest_path}" --version "${version}" --sysdb-version "${sysdb_version}" \
     --internal-version "${internal_version}" --preload-changes "${preload_changes}" "${pkg_paths[@]}" \

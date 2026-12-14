@@ -1,3 +1,10 @@
+    # enabled on a first installation only ($1 is 1): an upgrade keeps what the administrator made of the socket (a socket they disabled stays disabled and stopped)
+    if [ "$1" -eq 1 ]; then
+        systemctl enable kingres-cdc.socket >/dev/null 2>&1 || :
+    fi
+    if systemctl is-enabled --quiet kingres-cdc.socket 2>/dev/null; then
+        systemctl start kingres-cdc.socket >/dev/null 2>&1 || :
+    fi
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026, RooyeKhat Media Co
 #
