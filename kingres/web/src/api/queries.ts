@@ -19,6 +19,7 @@ import { ApiError, isRejectedCursor, isSessionLost, isUnsupported, shouldRetry }
 import type { MetricName, MissingServer, TableChangeRequest } from './types'
 import { useAnnounce } from '@/composables/useAnnounce'
 import { mergeCompleteness } from '@/lib/partial'
+import { isAskableDatabase } from '@/lib/databaseNames'
 
 /**
  * How many pages a "load everything" query follows. A server that keeps answering with a cursor
@@ -109,6 +110,14 @@ export const keys = {
   serverGroups: ['serverGroups'] as const,
   transferConnections: ['transferConnections'] as const,
   liveTransfers: ['liveTransfers'] as const,
+  cdcSources: ['cdcSources'] as const,
+  cdcMirrors: ['cdcMirrors'] as const,
+  cdcMirror: (id: number) => ['cdcMirror', id] as const,
+  cdcTables: (id: number) => ['cdcMirror', id, 'tables'] as const,
+  cdcEvents: (id: number) => ['cdcMirror', id, 'events'] as const,
+  cdcCutover: (id: number) => ['cdcMirror', id, 'cutover'] as const,
+  cdcServers: ['cdcServers'] as const,
+  incomingReport: (id: number) => ['liveTransferReport', id] as const,
   databases: ['databases'] as const,
   unmanagedDatabases: ['unmanagedDatabases'] as const,
   adoption: (name: string) => ['adoption', name] as const,
@@ -1066,7 +1075,8 @@ export const useFeatureSet = (name: MaybeRefOrGetter<string>) =>
   useQuery({
     queryKey: computed(() => keys.featureSet(toValue(name))),
     queryFn: () => endpoints.getDatabaseFeatureSet(toValue(name)),
-    enabled: computed(() => toValue(name) !== ''),
+    // The server answers 404 for a system database (postgres, the templates), and the browser logs it (issue 82).
+    enabled: computed(() => isAskableDatabase(toValue(name))),
     refetchInterval: every(POLL.normal),
     retry: false,
   })

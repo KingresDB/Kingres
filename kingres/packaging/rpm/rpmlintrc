@@ -59,3 +59,10 @@ addFilter("invalid-url")
 # The three bundled extensions are built against the same installation, so their abi.txt (the digests of the struct layouts they were built
 # against) is the same file for each; every extension keeps its own document directory, as in the Debian package (rpmlint 2 only).
 addFilter("files-duplicate /usr/share/doc/kingres/extensions/")
+
+# ---- phase 16 (release 0.5.0) ----
+# The scriptlets remove only marker files that they made themselves under /run (/run/kingres-rpm-state, /run/kingres-upgrade-had-socket and the like); no path comes from
+# the user or from the package manager, so rpmlint's "dangerous command" check has nothing to guard here.
+addFilter("dangerous-command-in-%pre")
+addFilter("dangerous-command-in-%post")
+addFilter("dangerous-command-in-%posttrans")

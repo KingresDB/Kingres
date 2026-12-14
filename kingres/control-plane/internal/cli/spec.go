@@ -52,7 +52,7 @@ type FlagSpec struct {
 	// Query is the query parameter the flag fills, or Body the dotted body member.
 	Query, Body string
 	// Kind is "string", "int", "float", "bool", "list" (comma separated or repeated),
-	// "intlist", "json" (the value is a JSON document or @file), "text" (a string, or @file or @- to read it, spaces at both ends cut), "file" (the value is the path of a text file, or - for the standard input;
+	// "intlist", "truncatemap" (repeated SCHEMA.TABLE=inherit|block|apply; the member is a list of objects), "json" (the value is a JSON document or @file), "text" (a string, or @file or @- to read it, spaces at both ends cut), "file" (the value is the path of a text file, or - for the standard input;
 	// the member is the text of the file) or "duration" (a Go duration such as 24h; the member is the whole seconds).
 	Kind string
 	Help string
@@ -115,6 +115,9 @@ type SecretSpec struct {
 	// Strict refuses a file whose mode is wider than 0600 (the password of a service account that stays in clear text in an access file: phase 16). The file
 	// '-' (the standard input) has no mode.
 	Strict bool
+	// Alt is another secret member that replaces this one when its file flag is given (a ready SCRAM verifier instead of a password). It is read from
+	// a file only ('-' is the standard input); both flags together are refused.
+	Alt *SecretSpec
 }
 
 // fval is a flag value that remembers whether it was set.
@@ -159,13 +162,17 @@ func (f *fval) Set(s string) error {
 				return fmt.Errorf("%q is not a list of integers", s)
 			}
 		}
+	case "truncatemap":
+		if _, _, _, err := parseTruncateTable(s); err != nil {
+			return err
+		}
 	case "gobackmethod":
 		if s != "swap" && s != "copy" && s != "copy-open" && s != "copyOpen" {
 			return fmt.Errorf("%q is not swap, copy or copy-open", s)
 		}
 	}
 	f.set = true
-	if f.kind == "list" || f.kind == "intlist" {
+	if f.kind == "list" || f.kind == "intlist" || f.kind == "truncatemap" {
 		f.raw = append(f.raw, s)
 	} else {
 		f.raw = []string{s}
@@ -201,6 +208,13 @@ func (f *fval) value(stdin io.Reader) (any, error) {
 				n, _ := strconv.ParseInt(p, 10, 64)
 				out = append(out, n)
 			}
+		}
+		return out, nil
+	case "truncatemap":
+		out := []map[string]any{}
+		for _, p := range f.raw {
+			sch, tbl, mode, _ := parseTruncateTable(p)
+			out = append(out, map[string]any{"schema": sch, "table": tbl, "onTruncate": mode})
 		}
 		return out, nil
 	case "nstring":
@@ -240,6 +254,16 @@ func (f *fval) value(stdin io.Reader) (any, error) {
 		return v, nil
 	}
 	return s, nil
+}
+
+// parseTruncateTable reads SCHEMA.TABLE=inherit|block|apply (the per-table truncate setting of a mirror).
+func parseTruncateTable(s string) (schema, table, mode string, err error) {
+	name, mode, ok := strings.Cut(s, "=")
+	schema, table, ok2 := strings.Cut(name, ".")
+	if !ok || !ok2 || schema == "" || table == "" || (mode != "inherit" && mode != "block" && mode != "apply") {
+		return "", "", "", fmt.Errorf("%q is not SCHEMA.TABLE=inherit|block|apply", s)
+	}
+	return schema, table, mode, nil
 }
 
 // queryString is the flag as a query value.

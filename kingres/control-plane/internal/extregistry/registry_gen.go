@@ -6,7 +6,7 @@
 package extregistry
 
 // GeneratedRevision is the revision of the file the registry was generated from.
-const GeneratedRevision = "a36be02dc4d8cab8"
+const GeneratedRevision = "a502af3b63455abd"
 
 // generated is the content of extensions.yaml.
 var generated = File{Revision: 1, Entries: []Entry{
@@ -39,6 +39,51 @@ var generated = File{Revision: 1, Entries: []Entry{
 		Bundled:       true,
 		Contrib:       true,
 		TestedVersion: "1.12",
+	},
+	{
+		Name: "plpython3u", Summary: "The PL/Python untrusted procedural language (Python 3).", Status: "supported", Placement: "everywhere",
+		Description: "PL/Python: functions, procedures and DO blocks written in Python 3, which can use the whole Python standard library and the server programming interface (SPI) to run SQL. The language is untrusted: only a superuser can create a function in it, and the code runs with the operating-system rights of the server's service user, which can read the key of the certificate authority, the ledger signing keys and the credential files of this cluster. For that reason only kingres_admin may switch it on, after a confirmation text and with a reason that goes into the audit record. The files are in the optional package plpython, which must be installed on every server of the database (the package set check refuses a server that lacks it, KE004). Drop the extension and its functions before the package is removed. It is installed on every node. Like every extension it needs sharding on in the database.",
+		Classes:     []string{"pureTypes"},
+		Versions: []MajorVersions{
+			{Major: 18, Versions: []string{"1.0"}, Default: "1.0"},
+			{Major: 19, Versions: []string{"1.0"}, Default: "1.0"},
+		},
+		Package:           "plpython",
+		UntrustedLanguage: true,
+		Limits:            []string{"The functions of a user in this language are never shipped to the groups of a distributed table: a function that is used in a statement on a distributed table runs on the node that was asked, and a statement that needs it on a group is answered by the complete scan or refused as not shippable.", "Removing the package plpython while a database uses the language leaves functions that cannot be called: drop the extension in every database first."},
+		Bundled:           true,
+		Contrib:           true,
+		TestedVersion:     "1.0",
+	},
+	{
+		Name: "plperlu", Summary: "The PL/Perl untrusted procedural language.", Status: "supported", Placement: "everywhere",
+		Description: "PL/Perl, the untrusted form: functions, procedures and DO blocks written in Perl with no restriction, which can load any Perl module, read files and open network connections. The language is untrusted: only a superuser can create a function in it, and the code runs with the operating-system rights of the server's service user, which can read the key of the certificate authority, the ledger signing keys and the credential files of this cluster. For that reason only kingres_admin may switch it on, after a confirmation text and with a reason that goes into the audit record. The files are in the optional package plperl, which must be installed on every server of the database (the package set check refuses a server that lacks it, KE004). Drop the extension and its functions before the package is removed. It is installed on every node. Like every extension it needs sharding on in the database.",
+		Classes:     []string{"pureTypes"},
+		Versions: []MajorVersions{
+			{Major: 18, Versions: []string{"1.0"}, Default: "1.0"},
+			{Major: 19, Versions: []string{"1.0"}, Default: "1.0"},
+		},
+		Package:           "plperl",
+		UntrustedLanguage: true,
+		Limits:            []string{"The functions of a user in this language are never shipped to the groups of a distributed table: a function that is used in a statement on a distributed table runs on the node that was asked, and a statement that needs it on a group is answered by the complete scan or refused as not shippable.", "Removing the package plperl while a database uses the language leaves functions that cannot be called: drop the extension in every database first."},
+		Bundled:           true,
+		Contrib:           true,
+		TestedVersion:     "1.0",
+	},
+	{
+		Name: "plperl", Summary: "The PL/Perl trusted procedural language.", Status: "supported", Placement: "everywhere",
+		Description: "PL/Perl, the trusted form: functions, procedures and DO blocks written in Perl that run in a Safe compartment, which blocks file and network access and the loading of most modules. The compartment is a weaker boundary than the rest of the registry, and PostgreSQL grants USAGE on a trusted language to every role (PUBLIC) when it is created, so that every role that may create functions could run Perl code inside the server. For that reason a database owner or any other role that is not a superuser cannot switch it on: only kingres_admin may, after a confirmation text and with a reason that goes into the audit record, and the install revokes USAGE from PUBLIC in the database, so that USAGE is granted to a role by name. The files are in the optional package plperl, which must be installed on every server of the database (the package set check refuses a server that lacks it, KE004). It is installed on every node. Like every extension it needs sharding on in the database.",
+		Classes:     []string{"pureTypes"},
+		Versions: []MajorVersions{
+			{Major: 18, Versions: []string{"1.0"}, Default: "1.0"},
+			{Major: 19, Versions: []string{"1.0"}, Default: "1.0"},
+		},
+		Package:           "plperl",
+		RevokePublicUsage: true,
+		Limits:            []string{"The functions of a user in this language are never shipped to the groups of a distributed table: a function that is used in a statement on a distributed table runs on the node that was asked, and a statement that needs it on a group is answered by the complete scan or refused as not shippable.", "Removing the package plperl while a database uses the language leaves functions that cannot be called: drop the extension in every database first."},
+		Bundled:           true,
+		Contrib:           true,
+		TestedVersion:     "1.0",
 	},
 	{
 		Name: "vector", Summary: "Vector types, distance operators and the HNSW and IVFFlat index methods (pgvector).", Status: "supported", Placement: "everywhere",

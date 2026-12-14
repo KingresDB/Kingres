@@ -51,6 +51,12 @@ func newRebalance(svc *cluster.Service, o *ops.Ops, st store.Store, reg *ha.Regi
 			return d.Resources.DiskUsedBytes, d.Resources.DiskTotalBytes
 		},
 	}
+	pgb.BeforeMove = func(ctx context.Context, db string, group int32) error {
+		if o.CdcGuardReady == nil {
+			return nil
+		}
+		return o.CdcGuardReady(ctx, db, group)
+	}
 	return &rebalance.Service{
 		Conns: svc, Backend: pgb, Engine: o.Engine, Log: log, Audit: auditFn,
 		SetShouldHaveShards: o.SetShouldHaveShards,

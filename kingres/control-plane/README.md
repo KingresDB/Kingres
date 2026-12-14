@@ -473,10 +473,10 @@ and "Results of the spikes and changes made by the code (phase 14c)").
 
 ## What is implemented
 
-The server implements revision **0.52.0** of the contract (358 operations, 280
+The server implements revision **0.56.0** of the contract (397 operations, 312
 paths). "Real" means the operation works against PostgreSQL or the local node
 state. An operation that a server does not implement answers, after authentication, CSRF and role checks,
-**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **358 of 358 operations are real; 0 answer "not yet".**
+**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **397 of 397 operations are real; 0 answer "not yet".**
 
 | Tag | Real | Not yet |
 |---|---|---|
@@ -506,7 +506,8 @@ state. An operation that a server does not implement answers, after authenticati
 | Settings | `getClusterSettings`, `updateClusterSettings`, `resetAutoFailoverCounter`, `getCloneSnapshotSettings`, `updateCloneSnapshotSettings` |  |
 | Secrets (0.43.0) | `listSecrets`, `getSecret`, `discardStagedSecret`, `confirmSecretRotated`, `rekeyServerStore` |  |
 | Network access | `getNetworkAccess`, `replaceNetworkAccess`, `listLdapBindSecrets`, `getLdapBindSecretStatus`, `setLdapBindSecret`, `deleteLdapBindSecret`, `activateLdapBindSecret`, `confirmLdapBindPasswordChanged` |  |
-| LiveTransfer (0.52.0) | `listTransferConnections`, `createTransferConnection`, `getTransferConnection`, `updateTransferConnection`, `deleteTransferConnection`, `testTransferConnection`, `listLiveTransfers`, `getLiveTransfer`, `startLiveTransfer`, `abandonLiveTransfer`, `rotateLiveTransferSecret`, `setLiveTransferSequences` |  |
+| Cdc (0.56.0) | `listCdcSources`, `createCdcSource`, `getCdcSource`, `updateCdcSource`, `deleteCdcSource`, `testCdcSource`, `listCdcMirrors`, `createCdcMirror`, `getCdcMirror`, `updateCdcMirror`, `deleteCdcMirror`, `updateCdcMirrorSettings`, `preflightCdcMirror`, `startCdcMirror`, `pauseCdcMirror`, `resumeCdcMirror`, `stopCdcMirror`, `resnapshotCdcMirror`, `listCdcMirrorTables`, `retryCdcTable`, `excludeCdcTable`, `applyCdcTruncate`, `listCdcMirrorEvents`, `repairCdcMirrorGuard`, `resumeCdcMirrorAfterRestore`, `releaseCdcMirrorTables`, `listCdcServers`, `confirmCdcDriver`, `planCdcCutover`, `cutoverCdcMirror`, `getCdcCutover`, `finishCdcMirror`, `cancelCdcCutover` |  |
+| LiveTransfer (0.52.0, 0.55.0) | `listTransferConnections`, `createTransferConnection`, `getTransferConnection`, `updateTransferConnection`, `deleteTransferConnection`, `testTransferConnection`, `listLiveTransfers`, `getLiveTransfer`, `startLiveTransfer`, `abandonLiveTransfer`, `rotateLiveTransferSecret`, `setLiveTransferSequences`, `previewIncomingTransfer`, `startIncomingTransfer`, `getIncomingTransferReport`, `cutoverIncomingTransfer`, `pauseLiveTransfer`, `resumeLiveTransfer` |  |
 | Data transfer | `exportTable`, `importTable`, `createDataUpload`, `getDataUpload`, `uploadDataChunk`, `deleteDataUpload`, `listDataExports`, `getDataExport`, `downloadDataExport`, `deleteDataExport`, `exportDatabase`, `validateDatabaseArchive`, `importDatabase` |  |
 | Upgrade (0.39.0) | `getUpgradeStatus`, `getUpgradeSettings`, `updateUpgradeSettings`, `checkUpgrade`, `listUpgradeReleases`, `fetchUpgradeRelease`, `getUpgradePreflight`, `startUpgrade`, `pauseUpgrade`, `resumeUpgrade`, `cancelUpgrade`, `declareUpgradeConsistent`, `restoreUpgradePrimaries`, `listUpgradeKeys`, `addUpgradeKey`, `retireUpgradeKey`, `createUpgradeUpload`, `getUpgradeUpload`, `uploadUpgradeChunk`, `deleteUpgradeUpload` |  |
 | Setup | `initCluster`, `joinCluster`, `getNodeState`, `checkSetupToken` |  |
@@ -2215,8 +2216,10 @@ What exists (design `ha-phase5.md`, "Fencing by lease"; code in `internal/lease`
   with an immediate shutdown. It exits when the instance is no longer running (the pid in `postmaster.pid` is gone) or
   after the fence. It starts at the next renewal after the group counts as enforced (a standby appeared), so there is a window of at most `lease-renew` in which a frozen kingresd is not yet covered by it. It is looked for in `pg-bin-dir`, then next to the kingresd binary; without it kingresd warns once
   and only the in-process fence protects the group.
-- **Views.** `GET /replication/topology` shows, per group, `lease` (`holder`, `state`, `remainingMillis`, `enforced`) as
-  the answering server knows it: `held` or `lost` for the group whose primary it runs, `granted` (holder and time left)
+- **Views.** `GET /replication/topology` shows, per group, `lease` (`holder`, `state`, `remainingMillis`, `enforced`, `enforcedBy`) as
+  the answering server knows it, except `enforced`: that is the answer of the server that runs the primary, which the answering
+  server asks over `GET /lease/state` (once per server, 2 seconds at most; none for a silent server) and names in `enforcedBy`
+  (null: not known). The other fields are: `held` or `lost` for the group whose primary it runs, `granted` (holder and time left)
   for a group it granted to another server. `GET /internal/v1/lease/state` shows the same with the grants.
 
 #### Why this is safe (the two timelines)

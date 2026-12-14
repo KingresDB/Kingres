@@ -52,7 +52,10 @@ func bkNeedHelper(t *testing.T) {
 
 // bkCluster forms the three-server cluster of the failover tests (database fo with the distributed table items), makes a directory repository, switches
 // backup on, takes the one restart and waits until the archive of every group has a first segment.
-func bkCluster(t *testing.T) bkEnv {
+func bkCluster(t *testing.T) bkEnv { return bkClusterWith(t, nil) }
+
+// bkClusterWith is bkCluster with a step that runs on the formed cluster before the repository is made (a test that needs a switchover before backup is on).
+func bkClusterWith(t *testing.T, before func(c *clustertest.Cluster, leader *clustertest.Node, port int, pool *x509.CertPool)) bkEnv {
 	t.Helper()
 	bkNeedHelper(t)
 	// The lease is long enough for the managers to be restarted by the claim step of a cluster restore: the lease watchdog stops a primary whose lease lapsed, and a restored
@@ -62,6 +65,9 @@ func bkCluster(t *testing.T) bkEnv {
 	bkClusters.Store(t, c)
 	bkDumping.Store(false)
 	t.Cleanup(func() { bkClusters.Delete(t) })
+	if before != nil {
+		before(c, leader, port, pool)
+	}
 	// The service accepts a directory only below its own data directory (design 8.3, K5), and every server of this test cluster has one of its own. The test builds of
 	// kingresd and kingres-backup also accept the directory KINGRES_TEST_BACKUP_BASE (run-wsl-tests.sh sets it); the file system is the one of the data directories, so the
 	// switch-on acknowledges it (acknowledgePlainDirectory).
@@ -100,7 +106,13 @@ func bkCluster(t *testing.T) bkEnv {
 	until(t, 5*time.Minute, "the archive of every group to have a segment", func() bool {
 		return len(bkArchiveTimelines(e.dir)) >= len(c.Nodes)
 	})
-	bkReviveWatchdogs(t, c)
+	if before == nil {
+		bkReviveWatchdogs(t, c)
+	} else {
+		// The watchdog lock of instance 1 is the one that bkReviveWatchdogs looks at: after a switchover the primary of the group is another instance, so it waits for the
+		// archive to be active only.
+		bkWaitArchiveActive(t, c)
+	}
 	return e
 }
 
@@ -500,10 +512,9 @@ func bkArchiveTimelines(repoDir string) map[string]int {
 // so a gap lasts at most one renewal. The revive still guards against the window of that renewal and against a group that was not enforced at the restart: setup waits
 // until every node has held its lock for 20 seconds in a row, and a node without one gets its kingresd restarted (which adopts the lease and starts the watchdog), so
 // that the cluster is as a failover test expects it (otherwise a failover or switchover is refused with cluster_inconsistent, no watchdog).
-func bkReviveWatchdogs(t *testing.T, c *clustertest.Cluster) {
+// bkWaitArchiveActive waits until the overview says the archive is active (the restart is over).
+func bkWaitArchiveActive(t *testing.T, c *clustertest.Cluster) {
 	t.Helper()
-	// The restart is over when the overview says the archive is active, and a watchdog that was alive before can still end when its own instance restarts, so the locks are
-	// looked at until every one has been held for 20 seconds in a row.
 	until(t, 10*time.Minute, "the archive to be active", func() bool {
 		st, o := c.Leader().Do("GET", "/backup", nil, nil)
 		if st != 200 {
@@ -512,6 +523,13 @@ func bkReviveWatchdogs(t *testing.T, c *clustertest.Cluster) {
 		a, _ := o["archiving"].(map[string]any)
 		return a != nil && a["state"] == "active"
 	})
+}
+
+func bkReviveWatchdogs(t *testing.T, c *clustertest.Cluster) {
+	t.Helper()
+	// The restart is over when the overview says the archive is active, and a watchdog that was alive before can still end when its own instance restarts, so the locks are
+	// looked at until every one has been held for 20 seconds in a row.
+	bkWaitArchiveActive(t, c)
 	stableSince := time.Time{}
 	for deadline := time.Now().Add(10 * time.Minute); time.Now().Before(deadline); time.Sleep(2 * time.Second) {
 		all := true

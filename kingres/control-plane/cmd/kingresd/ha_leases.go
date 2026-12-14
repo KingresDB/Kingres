@@ -59,6 +59,14 @@ func startLeases(d *haDeps) error {
 	pc := peerclient.New(peerclient.Config{Self: d.ServerHost, PKIDir: d.Svc.PKIDir(), Peers: d.Peers, Revoked: d.Svc.RevokedSerials,
 		Timeout: d.Cfg.HA.LeaseDuration - d.Cfg.HA.LeaseMargin, Fault: d.Fault})
 	d.OnCertificateInstalled(pc.ForgetAll)
+	// The topology of any server reports the enforcement of a group as the server that runs its primary knows it (issue 81).
+	d.Registry.SetPeerLeases(d.ServerHost, func(ctx context.Context, server string) ([]ha.LeaseInfo, error) {
+		var out leaseState
+		if err := pc.Do(ctx, server, http.MethodGet, "/lease/state", nil, &out); err != nil {
+			return nil, err
+		}
+		return out.Leases, nil
+	})
 	wd := &watchdogs{d: d, leaseDir: leaseDir, byInstance: map[int]*watchdogRunner{}}
 	d.Watchdogs = wd
 	mgr, err := lease.New(lease.Config{

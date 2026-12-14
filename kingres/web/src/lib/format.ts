@@ -84,3 +84,12 @@ export function shortHash(hash: string | null | undefined): string {
 export function percent(n: number | null | undefined): string {
   return n === null || n === undefined ? '-' : `${n.toFixed(n < 10 ? 1 : 0)}%`
 }
+
+const dateOnly = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeZone: 'UTC' })
+
+/** "14 Nov 2026" (UTC), for a column that has no room for the time. */
+export function formatDate(iso: string | null | undefined): string {
+  if (!iso) return '-'
+  const d = new Date(iso)
+  return Number.isNaN(d.getTime()) ? iso : dateOnly.format(d)
+}

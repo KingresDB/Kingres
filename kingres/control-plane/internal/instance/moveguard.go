@@ -142,6 +142,7 @@ var ErrStopWaitExceeded = errors.New("instance: the shutdown is not finished")
 // instance that is not stopped within wait is not reported as stopped: the shutdown goes on by itself and the caller pauses. The instance's lifecycle lock is
 // held for the whole stop. It does not set the mark of the stop of the service.
 func (m *Manager) StopForMove(ctx context.Context, id int, wait time.Duration) error {
+	m.clearCrash(id)
 	unlock, err := m.lifecycle(ctx, id)
 	if err != nil {
 		return err

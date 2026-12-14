@@ -35,7 +35,8 @@ describe('labels', () => {
     // 0.50.0 (phase 23) added six: cloneOverDeadline, databaseClosedStale, snapshotIncomplete, snapshotExpiring, snapshotSpaceHigh and snapshotKeptStateOld: 101.
     // Phase 8 (0.51.0, the ledger line and atomic visibility) added 7 ledger kinds (ledgerWitnessRefused, ledgerWitnessBelowThreshold, ledgerWitnessStale, ledgerEpochStartFrozen and the three of the notary) and eight of atomic visibility: 101 + 15 = 116.
     // Phase 24 (live transfer, revision 0.52.0) added fifteen: the eight of the outgoing push, six of the slots and the structure, and liveTransferSequencesFailed: 116 + 15 = 131.
-    expect(Object.keys(ALERT_KIND_LABEL)).toHaveLength(131)
+    // Phase 25 (revision 0.56.0) added eighteen alert kinds of the mirror: 131 + 18 = 149.
+    expect(Object.keys(ALERT_KIND_LABEL)).toHaveLength(149)
     // 18 in 0.4.0, plus the two certificate kinds (0.5.0), standby.reconcile (0.7.0), config.apply and config.restart (0.8.0).
     // 0.11.0 added eight: ledger.key.create, .rotate, .retire, .revoke, .distribute, ledger.bundle.create, ledger.epoch.start
     // and ledger.upgrade: 31.
@@ -52,7 +53,8 @@ describe('labels', () => {
     // 0.50.0 (phase 23) added database.reopen, database.clone and the three database and three table snapshot kinds (8): 86.
     // 0.51.0 (phase 8) added atomicVisibility.setMode: 87.
     // Phase 24 (revision 0.52.0) added the six kinds of the live transfer: 87 + 6 = 93.
-    expect(Object.keys(TASK_KIND_LABEL)).toHaveLength(93)
+    // Phase 25 (revision 0.56.0) added the twelve kinds of the mirror: 93 + 12 = 105.
+    expect(Object.keys(TASK_KIND_LABEL)).toHaveLength(105)
   })
   it('shows an unknown kind as sent', () => {
     expect(alertKindLabel('somethingNew')).toBe('somethingNew')

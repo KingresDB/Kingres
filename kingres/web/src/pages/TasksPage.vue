@@ -15,6 +15,7 @@ import AppDialog from '@/components/AppDialog.vue'
 import TaskProgress from '@/components/TaskProgress.vue'
 import { endpoints } from '@/api/endpoints'
 import { keys, usePagedQuery } from '@/api/queries'
+import { useStoredRef } from '@/composables/useStoredRef'
 import FailoverReportDialog from '@/components/FailoverReportDialog.vue'
 import { isFailoverTaskKind } from '@/lib/failover'
 import { taskKindLabel, taskSubjectText, TASK_STATE } from '@/lib/status'
@@ -23,7 +24,10 @@ import { WAL_MOVE_WARNING_RESUME, isWalMoveWarningPause } from '@/lib/walmove'
 import type { TaskState } from '@/api/types'
 
 const client = useQueryClient()
-const state = ref<'' | TaskState>('')
+// The filter is remembered in this browser.
+const state = useStoredRef<'' | TaskState>('tasks.state', '', (v): v is '' | TaskState =>
+  ['', 'pending', 'running', 'paused', 'failed', 'done'].includes(v),
+)
 const { query, items } = usePagedQuery(
   () => [...keys.tasks, 'page', state.value],
   (cursor) => endpoints.listTasks({ cursor, limit: 50, state: state.value || undefined }),
@@ -74,6 +78,7 @@ const hasReport = (t: { kind: string; state: string }): boolean =>
     :error="query.error.value"
     :empty="items.length === 0"
     empty-title="No tasks"
+    empty-icon="tasks"
     empty-hint="Operations such as creating a database or adding a server appear here."
     @retry="query.refetch()"
   >

@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+# kingres-cdc: purge removes the state directory; the drivers the administrator added stay unless purged.
+set -e
+case "$1" in
+    purge)
+        rm -rf /var/lib/kingres-cdc /opt/kingres-cdc/drivers /opt/kingres-cdc/drivers.manifest
+        ;;
+    remove)
+        [ -d /run/systemd/system ] && systemctl daemon-reload || true
+        ;;
+esac
+exit 0

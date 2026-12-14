@@ -15,6 +15,7 @@ import { endpoints } from '@/api/endpoints'
 import { keys } from '@/api/queries'
 import { useSessionStore } from '@/stores/session'
 import { useTask } from '@/composables/useTask'
+import { useToastStore } from '@/stores/toasts'
 import { renderApp } from './helpers'
 
 const expired = () =>
@@ -39,6 +40,23 @@ async function loadSecurity() {
 }
 
 describe('every way a session can end clears the server state', () => {
+  it('a toast of the first user is gone when the next user signs in (M4)', async () => {
+    const user = userEvent.setup()
+    const { router, pinia } = await loadSecurity()
+    const toasts = useToastStore(pinia)
+    toasts.push({ kind: 'danger', message: 'Drop database secret_db: failed' })
+    expect(toasts.toasts).toHaveLength(1)
+    await user.click(screen.getByRole('button', { name: /sign out/i }))
+    await waitFor(() => expect(router.currentRoute.value.name).toBe('login'))
+    expect(toasts.toasts).toHaveLength(0)
+    await router.isReady()
+    await user.type(await screen.findByLabelText(/user name/i), 'viewer')
+    await user.type(screen.getByLabelText('Password'), 'demo-password')
+    await user.click(screen.getByRole('button', { name: /sign in/i }))
+    await waitFor(() => expect(router.currentRoute.value.name).not.toBe('login'))
+    expect(screen.queryByText(/secret_db/)).not.toBeInTheDocument()
+  })
+
   it('sign-out', async () => {
     const user = userEvent.setup()
     const { queryClient, router } = await loadSecurity()

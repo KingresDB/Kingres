@@ -1,0 +1,32 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# Entrypoint of the image variant kingres:<version>-pgNN-cdc (phase 25, design section 13, decision P25-15).
+# Starts as root, starts kingres-cdc-launcher (which restarts here when it exits), and drops to the user kingres to run the
+# image's own entrypoint unchanged.  A root container without CAP_SETUID or CAP_SETGID is refused (it cannot drop to the user
+# kingres); a container started with --user runs as the plain image (a start of a mirror is refused with package_missing).
+set -eu
+real=/usr/local/bin/kingres-entrypoint
+if [ "$(id -u)" != 0 ]; then
+    echo "kingres-cdc-entrypoint: not started as root (--user): the runner is not offered" >&2
+    exec "$real" "$@"
+fi
+# CapEff bits 6 (CAP_SETGID) and 7 (CAP_SETUID)
+capeff=$(sed -n 's/^CapEff:[[:space:]]*//p' /proc/self/status)
+if [ $(( 0x$capeff & 0xC0 )) -ne $(( 0xC0 )) ]; then
+    echo "kingres-cdc-entrypoint: started as root without CAP_SETUID or CAP_SETGID: the image cannot drop to the user kingres; use the plain image or start with the default capabilities" >&2
+    exit 1
+fi
+install -d -m 0700 -o kingres-cdc -g kingres-cdc /var/lib/kingres-cdc /var/lib/kingres-cdc/state
+(
+    delay=1
+    while true; do
+        start=$(date +%s)
+        /opt/kingres-cdc/bin/kingres-cdc-launcher || true
+        if [ $(( $(date +%s) - start )) -gt 60 ]; then delay=1; fi
+        sleep "$delay"
+        [ "$delay" -lt 30 ] && delay=$(( delay * 2 ))
+    done
+) &
+exec setpriv --reuid kingres --regid kingres --init-groups --inh-caps=-all --no-new-privs "$real" "$@"

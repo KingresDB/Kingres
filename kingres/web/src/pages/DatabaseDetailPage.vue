@@ -24,6 +24,7 @@ import SchemasSection from '@/components/SchemasSection.vue'
 import EnableLedgerDialog from '@/components/EnableLedgerDialog.vue'
 import ApproximateAggregatesCard from '@/components/ApproximateAggregatesCard.vue'
 import StorageBadge from '@/components/tables/StorageBadge.vue'
+import TableSetupGuide from '@/components/TableSetupGuide.vue'
 import SetStorageDialog from '@/components/tables/SetStorageDialog.vue'
 import PartitionPolicyDialog from '@/components/tables/PartitionPolicyDialog.vue'
 import { matchesStorage, storageKind, type StorageFilter } from '@/lib/analytics'
@@ -119,7 +120,7 @@ function storageBlocked(t: Table): string {
 </script>
 
 <template>
-  <PageHeader :title="`Database ${name}`" :subtitle="createdText">
+  <PageHeader :title="`Database ${name}`" :subtitle="createdText" :copy-value="name">
     <template #actions>
       <DatabaseTransferActions v-if="db" :database-name="name" />
       <RouterLink
@@ -187,6 +188,13 @@ function storageBlocked(t: Table): string {
           {{ formatDateTime(db.closure.deadlineAt) }} at most. Every ordinary role is refused until
           the task ends.
         </p>
+        <TableSetupGuide
+          v-if="shardingOn && tables.data.value"
+          :database-name="name"
+          :tables="tableRows"
+          @distribute="(t) => (distributing = t)"
+        />
+
         <section class="grid-2" aria-label="Settings">
           <div class="card stack">
             <h2>General</h2>

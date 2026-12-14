@@ -47,7 +47,7 @@ either from **the source it is given**; the major is never typed a second time:
 
 `kingres:<version>` without a suffix is not produced.
 
-`<version>` is `kingres_version` in the top-level `meson.build`, set in the commit that is tagged (0.4.1 was set on the maintenance branches `kingres-18-0.4` and `kingres-19-0.4`; 0.4.0 was set on the main branches `kingres-18` and `kingres-19`, and the maintenance branches `kingres-18-0.4` and `kingres-19-0.4` are at its tag commits; 0.3.1 was set on the maintenance branches `kingres-18-0.3` and `kingres-19-0.3`, which are the source of the 0.3 patch releases; 0.3.0 was set on the main branches `kingres-18` and `kingres-19`, and the maintenance branches were made at its tag commits; 0.2.3 was set on the 0.2 maintenance branches; 0.1.0 was the first release). If it changes, every file name, tag, label and command below that names `0.1.0` stands for the new value; the numbers of the runs further down are the versions that were built then.
+`<version>` is `kingres_version` in the top-level `meson.build`, set in the commit that is tagged (0.5.0 was set on the main branches `kingres-18` and `kingres-19`; 0.4.1 was set on the maintenance branches `kingres-18-0.4` and `kingres-19-0.4`; 0.4.0 was set on the main branches `kingres-18` and `kingres-19`, and the maintenance branches `kingres-18-0.4` and `kingres-19-0.4` are at its tag commits; 0.3.1 was set on the maintenance branches `kingres-18-0.3` and `kingres-19-0.3`, which are the source of the 0.3 patch releases; 0.3.0 was set on the main branches `kingres-18` and `kingres-19`, and the maintenance branches were made at its tag commits; 0.2.3 was set on the 0.2 maintenance branches; 0.1.0 was the first release). If it changes, every file name, tag, label and command below that names `0.1.0` stands for the new value; the numbers of the runs further down are the versions that were built then.
 
 ### Checking the files of a release
 
@@ -232,8 +232,7 @@ unfinished work.
 
 The version is read from `kingres_version` in `meson.build` and embedded in
 `kingresd` and `kingres-verify`; the staged tree and the package carry it.
-Development files (headers, static libraries, the PGXS kit, ecpg) are pruned: a
-future `kingres-dev` package would carry them.
+The development files (headers, the PGXS kit, `libpq.so`, the static `libpgcommon` and `libpgport`) are the package `kingres-dev` (RPM: `kingres-pg<N>-devel`) from release 0.5.0; `libpq.a`, `libecpg` and `ecpg` are not in any package.
 
 **Meson options and why** (the full list with reasons is in the header of
 `build/build.sh`):
@@ -247,7 +246,7 @@ future `kingres-dev` package would carry them.
 | `-Dlibxml`, `-Duuid=e2fs`, `-Dliburing`, `-Dlibnuma` | SQL/XML, `uuid-ossp` from libuuid, `io_uring` I/O method, NUMA views |
 | `-Dsystem_tzdata=/usr/share/zoneinfo` | time zone rules come from the OS `tzdata` package (package depends on it) |
 | `-Dgssapi`, `-Dldap`, `-Dpam` `=enabled` | authentication by Kerberos, LDAP and PAM from release 0.3.0 (owner decision of 2026-12-03); run-time dependencies on `libgssapi-krb5`, `libldap`, `libpam` (found by `dpkg-shlibdeps` and `rpm`); `share/BUILD-OPTIONS` says so and `build.sh` checks that `bin/postgres` links the three libraries |
-| `-Dllvm`, `-Dselinux`, `-Dlibcurl`, `-Dlibxslt`, `-Dnls`, `-Dplperl/plpython/pltcl` `=disabled` | not in the product: each adds a run-time dependency and attack surface not needed yet (JIT, PL/Python and PL/Perl come with the split into packages, a later release) |
+| `-Dselinux`, `-Dlibcurl`, `-Dlibxslt`, `-Dnls`, `-Dpltcl` `=disabled` | not in the product: each adds a run-time dependency and attack surface not needed yet (`-Dllvm`, `-Dplperl` and `-Dplpython` are on from 0.5.0, in their own packages) |
 | `--libdir lib` | libraries in `<prefix>/lib`, the same in every container |
 | `-Dc_link_args=['-Wl,-z,relro,-z,now']` | full RELRO and immediate binding |
 | rpath (default on) | binaries find `libpq` in `/opt/kingres/lib` without `ld.so` configuration |
@@ -978,10 +977,8 @@ with the files of the package, and the flow test of this directory expects the n
 - `kingres-cli` is in the package and the image, but the compose test does not run it; removing or leaving servers, standbys and rebalancing in the compose test
   (the test does not exercise them, nor failover or switchover, which `kingresd` has; the cluster tests of the control plane cover those).
 - RPM for other distributions than the RHEL 9 and 10 families and Fedora 44 and 45 (see rpm/README.md), arm64, Windows; package signing and an apt or dnf repository; image signing and
-  publishing; SBOM; debug symbols package (`-dbgsym`); a `kingres-dev` package;
-  man pages beyond one-page stubs; the licences of every compiled-in Go and npm
-  dependency as full texts (only the dependency lists are shipped); NLS, JIT, PL languages (GSSAPI, LDAP and PAM
-  are built in from release 0.3.0).
+  publishing; SBOM; debug symbols package (`-dbgsym`); man pages beyond one-page stubs; the licences of every compiled-in Go and npm
+  dependency as full texts (only the dependency lists are shipped); NLS and PL/Tcl (GSSAPI, LDAP and PAM are built in from release 0.3.0; PL/Python, PL/Perl, JIT and `kingres-dev` are optional packages from release 0.5.0).
 - Package upgrades are tested for a revision bump, and the extensions of a database made by
   an earlier package are updated with `ALTER EXTENSION ... UPDATE` (from `kingres_shard` 0.6 and from 0.7,
   `kingres_ledger` 0.1, `kingres_timepart` 0.1 and `kingres_columnar` 0.1); there is no

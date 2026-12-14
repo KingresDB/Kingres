@@ -6,7 +6,8 @@ import userEvent from '@testing-library/user-event'
 import { getState } from '@/mocks/http'
 import { fakeHash } from '@/mocks/state'
 import { SERVER_STATUS } from '@/lib/status'
-import { renderApp } from './helpers'
+import { GLYPH_ICON } from '@/lib/icons'
+import { renderApp, clickRowAction } from './helpers'
 
 describe('Servers page', () => {
   it('renders every status as icon plus text, never colour alone', async () => {
@@ -23,9 +24,10 @@ describe('Servers page', () => {
     expect(within(row3).getByText('PENDING REBALANCE')).toBeInTheDocument()
     // The icon is decorative (aria-hidden) and the label carries the meaning.
     const badge = within(row3).getByText('PENDING REBALANCE').closest('.badge')
-    expect(badge?.querySelector('[aria-hidden="true"]')?.textContent).toBe(
-      SERVER_STATUS.pendingRebalance.icon,
-    )
+    // Since 0.5.0 the status glyph is drawn as an svg icon (lib/icons.ts maps each glyph to one).
+    expect(GLYPH_ICON[SERVER_STATUS.pendingRebalance.icon]).toBe('clock')
+    const icon = badge?.querySelector('svg[aria-hidden="true"]')
+    expect(icon?.getAttribute('data-icon')).toBe('clock')
   })
 
   it('has a distinct icon and label for each of the six statuses', () => {
@@ -65,7 +67,7 @@ describe('Servers page', () => {
     const user = userEvent.setup()
     await renderApp('/servers')
     const row2 = await screen.findByTestId('server-row-10.0.0.12')
-    await user.click(within(row2).getByRole('button', { name: /fail ?over/i }))
+    await clickRowAction(user, row2, /fail ?over/i)
     const dialog = await screen.findByRole('dialog', { name: /fail over server/i })
     expect(within(dialog).getByText(/hand over to their standbys/i)).toBeInTheDocument()
 

@@ -26,11 +26,11 @@ func TestEmbeddedRegistry(t *testing.T) {
 			supported[e.Name] = true
 		}
 	}
-	// The entries that are not refused: the two of the first release and the contrib set that the owner approved on 2026-11-28. Nothing else is listed until the
+	// The entries that are not refused: the two of the first release and the contrib set that the owner approved on 2026-11-28 and the three languages of the optional packages (phase 16, 2026-12-13). Nothing else is listed until the
 	// owner approves it: the files that are not contrib come with the packaging of the third-party extensions.
 	wantSupported := []string{"plpgsql", "pg_stat_statements", "pgcrypto", "uuid-ossp", "citext", "hstore", "pg_trgm", "btree_gin", "btree_gist", "fuzzystrmatch", "unaccent",
 		"intarray", "ltree", "cube", "earthdistance", "isn", "seg", "tablefunc", "bloom", "lo", "tsm_system_rows", "tsm_system_time", "dict_int",
-		"amcheck", "pgstattuple", "pg_buffercache", "pg_visibility", "pg_prewarm", "vector", "pg_cron", "pgaudit"}
+		"amcheck", "pgstattuple", "pg_buffercache", "pg_visibility", "pg_prewarm", "plpython3u", "plperlu", "plperl", "vector", "pg_cron", "pgaudit"}
 	contribSet := wantSupported[2 : len(wantSupported)-3]
 	if len(supported) != len(wantSupported) {
 		t.Errorf("the entries that are not refused are the approved ones and no other: %v", supported)

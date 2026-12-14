@@ -51,6 +51,7 @@ RUN retry() { n=0; until "$@"; do n=$((n + 1)); if [ "${n}" -ge 3 ]; then return
         libreadline-dev zlib1g-dev libicu-dev libssl-dev liblz4-dev libzstd-dev \
         libsystemd-dev libxml2-dev liburing-dev libnuma-dev uuid-dev \
         libldap-dev libkrb5-dev libpam0g-dev \
+        python3-dev libperl-dev llvm-dev clang \
         dpkg-dev file git curl xz-utils ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
@@ -223,3 +224,31 @@ HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \
     CMD ["/usr/local/bin/kingres-healthcheck"]
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/kingres-entrypoint"]
 CMD []
+
+# ------------------------------------------------------------------- full
+# The image with the optional packages (phase 16, design 3.5; owner decision Q3): the plain image plus PL/Python, PL/Perl and JIT, with their own run-time
+# libraries (the lists that dpkg-shlibdeps made for each optional package) and the Perl interpreter and modules that PL/Perl loads when it runs. kingres-dev is not in
+# it. Built FROM the plain image, so the layers of the main package are shared and its files are the same bytes in both. Tag: kingres:<version>-pg<major>-full.
+# The files of share/packages/<name>.json come with the files of each package: kingresd lists them as the optional packages of the server.
+FROM runtime AS full
+USER root
+COPY --from=build /work/info/shlibs.plpython.depends /work/info/shlibs.plperl.depends /work/info/shlibs.jit.depends /tmp/
+RUN retry() { n=0; until "$@"; do n=$((n + 1)); if [ "${n}" -ge 3 ]; then return 1; fi; echo "retrying after a failed step (${n} of 2)" >&2; sleep 20; done; } \
+ && ! grep -q '^#' /tmp/shlibs.plpython.depends /tmp/shlibs.plperl.depends /tmp/shlibs.jit.depends \
+ && retry apt-get -o Acquire::Retries=5 update \
+ && packages="$(cat /tmp/shlibs.plpython.depends /tmp/shlibs.plperl.depends /tmp/shlibs.jit.depends | sed -e 's/([^)]*)//g' -e 's/|[^,]*//g' | tr ',' '\n' | sed 's/^ *//; s/ *$//' | sort -u | tr '\n' ' ')" \
+ && retry apt-get -o Acquire::Retries=5 install -y --no-install-recommends ${packages} perl \
+ && rm -rf /var/lib/apt/lists/* /tmp/shlibs.*.depends
+COPY --from=build /work/stage-plpython/opt/kingres /opt/kingres
+COPY --from=build /work/stage-plperl/opt/kingres /opt/kingres
+COPY --from=build /work/stage-jit/opt/kingres /opt/kingres
+ARG VERSION
+ARG PG_MAJOR
+LABEL org.opencontainers.image.version="${VERSION}-pg${PG_MAJOR}-full" \
+      org.kingres.image.variant="full"
+USER kingres:kingres
+
+# ------------------------------------------------------------------ plain
+# The default target: the image without the interpreters and JIT (kingres:<version>-pg<major>), the image of the earlier releases plus the three authentication methods.
+FROM runtime AS plain
+LABEL org.kingres.image.variant="plain"

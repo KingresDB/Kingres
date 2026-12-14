@@ -35,9 +35,9 @@ fake_stage() {
         lib/postgresql/plpython3.so lib/postgresql/hstore_plpython3.so lib/postgresql/jsonb_plpython3.so \
         lib/postgresql/plperl.so lib/postgresql/hstore_plperl.so \
         lib/postgresql/llvmjit.so lib/postgresql/llvmjit_types.bc lib/postgresql/bitcode/postgres/main.bc lib/postgresql/bitcode/postgres.index.bc \
-        share/extension/plpgsql.control share/extension/plpython3u.control share/extension/hstore_plpython3u.control share/extension/plperl.control \
-        share/extension/plperlu--1.0.sql share/extension/kingres_shard.control share/BUILD-INFO \
-        include/postgres.h lib/pkgconfig/libpq.pc lib/postgresql/pgxs/Makefile.global; do mk "${f}"; done
+        share/postgresql/extension/plpgsql.control share/postgresql/extension/plpython3u.control share/postgresql/extension/hstore_plpython3u.control share/postgresql/extension/plperl.control \
+        share/postgresql/extension/plperlu--1.0.sql share/postgresql/extension/kingres_shard.control share/BUILD-INFO \
+        include/postgres.h lib/pkgconfig/libpq.pc lib/postgresql/pgxs/Makefile.global lib/libpgcommon.a lib/libpgport.a; do mk "${f}"; done
 }
 lines() { grep -c '' "$1" 2>/dev/null || echo 0; }
 
@@ -49,8 +49,9 @@ check "the split of a right stage passes with every optional package required" "
 check_eq "plpython owns the language, its transforms and its control files" "5" "$(lines "${out}/plpython.files")"
 check_eq "plperl owns the language, its transform and its files" "4" "$(lines "${out}/plperl.files")"
 check_eq "jit owns the provider, the types file and the bitcode" "4" "$(lines "${out}/jit.files")"
-check_eq "dev owns the headers, the PGXS kit, pkgconfig, libpq.so and pg_config" "5" "$(lines "${out}/dev.files")"
+check_eq "dev owns the headers, the PGXS kit, pkgconfig, libpq.so and the two static libraries" "6" "$(lines "${out}/dev.files")"
 check "the main package owns the server and the clients" grep -qx 'bin/postgres' "${out}/main.files"
+check "the main package owns pg_config (the PG_CONFIG of PGXS needs no header)" grep -qx 'bin/pg_config' "${out}/main.files"
 check "the main package owns the languages that need no package (plpgsql)" grep -qx 'lib/postgresql/plpgsql.so' "${out}/main.files"
 check "the main package owns the KingresDB extensions" grep -qx 'lib/postgresql/kingres_shard.so' "${out}/main.files"
 check "the main package owns no file of an optional package" bash -c "! grep -E 'plpython|plperl|llvmjit|bitcode|pgxs' '${out}/main.files'"

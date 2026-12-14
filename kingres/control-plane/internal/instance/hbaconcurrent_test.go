@@ -5,6 +5,7 @@ package instance
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -254,5 +255,60 @@ func TestWriteIdentReadsTheTrustAfterItHasTheLock(t *testing.T) {
 	got := readText(t, filepath.Join(data, "pg_ident.conf"))
 	if !strings.Contains(got, "b.svc") || strings.Contains(got, "a.svc") {
 		t.Errorf("WriteIdent wrote the mapping of the trust it read before the lock:\n%s", got)
+	}
+}
+
+// WriteHBAKeepingNetwork (the apply of the transfer rules) writes the network rules that the last WriteHBA of the instance wrote, read inside the lock of the rules: a change of
+// the network rules that is written while another writer holds the lock is seen by the writer that waits, so it never writes the older rules that its caller had read.
+func TestWriteHBAKeepingNetworkUsesTheRecordedRulesInsideTheLock(t *testing.T) {
+	m := buildRig(t, BuildOptions{}, 1)
+	data := seedRules(t, m, trustOf(map[string][]string{"a.svc": {"10.0.0.1/32"}}))
+	stale := ruleFor("192.0.2.0/24") // what the caller read before the change below
+	unlock := hbaLock(data)
+	running, wait := blocked(func() {
+		if err := m.WriteHBAKeepingNetwork(1, stale, false); err != nil {
+			t.Error(err)
+		}
+	})
+	if !running {
+		unlock()
+		t.Fatal("WriteHBAKeepingNetwork finished while the lock of the rules was held")
+	}
+	// the change that the holder of the lock makes meanwhile: a new set of network rules is written (and recorded) by WriteHBA
+	dir, err := m.Dir(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(networkRecord{Rules: ruleFor("198.51.100.0/24")})
+	if err := os.WriteFile(filepath.Join(dir, NetworkFile), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	wait()
+	got := readText(t, filepath.Join(data, "pg_hba.conf"))
+	if !strings.Contains(got, "198.51.100.0/24") || strings.Contains(got, "192.0.2.0/24") {
+		t.Fatalf("the rules written are not the ones recorded when the lock was got:\n%s", got)
+	}
+	// WriteHBA records what it writes; an instance with no record takes the fallback and does not record it
+	if err := m.WriteHBA(1, ruleFor("203.0.113.0/24"), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.WriteHBAKeepingNetwork(1, stale, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := readText(t, filepath.Join(data, "pg_hba.conf")); !strings.Contains(got, "203.0.113.0/24") || strings.Contains(got, "192.0.2.0/24") {
+		t.Fatalf("the recorded rules were not kept:\n%s", got)
+	}
+	if err := os.Remove(filepath.Join(dir, NetworkFile)); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.WriteHBAKeepingNetwork(1, stale, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := readText(t, filepath.Join(data, "pg_hba.conf")); !strings.Contains(got, "192.0.2.0/24") {
+		t.Fatalf("without a record the fallback must be written:\n%s", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, NetworkFile)); err == nil {
+		t.Fatal("the fallback was recorded")
 	}
 }

@@ -44,7 +44,7 @@ var specs = []Spec{
 			{Head: "servers", Path: "servers"}, {Head: "rebalance needed", Path: "rebalance.needed"}, {Head: "rebalance running", Path: "rebalance.running"}, {Head: "updated", Path: "updatedAt"}}},
 	{Name: "cluster summary", Short: "the short form of the cluster status (works with the kingres_stats role)", Op: "getClusterSummary"},
 	{Name: "cluster topology", Short: "shard groups, their primaries and standbys, and the replication lag", Op: "getReplicationTopology", Items: "groups",
-		Cols: []Col{{Head: "group", Path: "id"}, {Head: "map", Path: "isMapGroup"}, {Head: "primary", Path: "primary.serverId"}, {Head: "standbys", Path: "standbys", Fmt: "count"}, {Head: "health", Path: "health"}, {Head: "preferred primary", Path: "preferredPrimaryServerId"}}},
+		Cols: []Col{{Head: "group", Path: "id"}, {Head: "map", Path: "isMapGroup"}, {Head: "primary", Path: "primary.serverId"}, {Head: "standbys", Path: "standbys", Fmt: "count"}, {Head: "health", Path: "health"}, {Head: "lease enforced", Path: "lease.enforced"}, {Head: "enforced by", Path: "lease.enforcedBy"}, {Head: "preferred primary", Path: "preferredPrimaryServerId"}}},
 	{Name: "cluster settings", Short: "cluster-wide settings (replica count, automatic failover ...)", Op: "getClusterSettings", Detail: renderClusterSettings},
 	{Name: "settings clone-snapshot show", Short: "the settings of clone and snapshot: the three switches (off until turned on) and every limit", Op: "getCloneSnapshotSettings"},
 	{Name: "settings clone-snapshot set", Short: "change the settings of clone and snapshot (a change applies to the next task)", Op: "updateCloneSnapshotSettings", SendBody: true,
@@ -350,10 +350,16 @@ var specs = []Spec{
 		Cols:  []Col{{Head: "name", Path: "name"}, {Head: "login", Path: "canLogin"}, {Head: "superuser", Path: "isSuperuser"}, {Head: "createdb", Path: "canCreateDatabase"}, {Head: "createrole", Path: "canCreateRole"}, {Head: "external", Path: "externalAuth"}, {Head: "cluster roles", Path: "clusterRoles"}, {Head: "member of", Path: "memberOf"}},
 		Flags: []FlagSpec{qs("search", "search", "part of the name"), qs("can-login", "canLogin", "true or false")}},
 	{Name: "role show", Short: "one role", Op: "getRole", Args: []ArgSpec{{Name: "NAME", Path: "roleName"}}},
-	{Name: "role create", Short: "create a role (a password comes from --password-file or KINGRES_ROLE_PASSWORD, never from an argument)", Op: "createRole", Args: []ArgSpec{{Name: "NAME", Body: "name"}},
-		Secret: &SecretSpec{Flag: "password-file", Env: "KINGRES_ROLE_PASSWORD", Body: "password", What: "password of the new role", Optional: true},
+	{Name: "role create", Short: "create a role (a password comes from --password-file or KINGRES_ROLE_PASSWORD, never from an argument; a ready SCRAM-SHA-256 verifier from --password-verifier-file)", Op: "createRole", Args: []ArgSpec{{Name: "NAME", Body: "name"}},
+		Secret: &SecretSpec{Flag: "password-file", Env: "KINGRES_ROLE_PASSWORD", Body: "password", What: "password of the new role", Optional: true,
+			Alt: &SecretSpec{Flag: "password-verifier-file", Body: "passwordVerifier", What: "SCRAM-SHA-256 verifier of the role (copied from another PostgreSQL)"}},
 		Flags: []FlagSpec{bf("login", "canLogin", "bool", "LOGIN attribute (default true)"), bf("external-auth", "externalAuth", "bool", "a role that logs in with gss, ldap or pam: no password is accepted or stored, and it cannot sign in to the console"), bf("createdb", "canCreateDatabase", "bool", "CREATEDB attribute"), bf("createrole", "canCreateRole", "bool", "CREATEROLE attribute"),
 			bf("connection-limit", "connectionLimit", "int", "connection limit, -1 for none"), bf("cluster-roles", "clusterRoles", "list", "cluster roles, comma separated"), bf("member-of", "memberOf", "list", "roles to be a member of, comma separated"), bf("valid-until", "validUntil", "string", "password expiry (RFC 3339)")}},
+	{Name: "role update", Short: "change a role; the control plane copies the role to every server, so this also brings a role that was made with SQL on one server to the others (a new password comes from --password-file or KINGRES_ROLE_PASSWORD, a ready SCRAM-SHA-256 verifier from --password-verifier-file)", Op: "updateRole", Args: []ArgSpec{{Name: "NAME", Path: "roleName"}},
+		Secret: &SecretSpec{Flag: "password-file", Env: "KINGRES_ROLE_PASSWORD", Body: "password", What: "new password of the role", Optional: true,
+			Alt: &SecretSpec{Flag: "password-verifier-file", Body: "passwordVerifier", What: "SCRAM-SHA-256 verifier of the role (copied from another PostgreSQL)"}},
+		Flags: []FlagSpec{bf("login", "canLogin", "bool", "LOGIN attribute"), bf("createdb", "canCreateDatabase", "bool", "CREATEDB attribute"), bf("createrole", "canCreateRole", "bool", "CREATEROLE attribute"),
+			bf("connection-limit", "connectionLimit", "int", "connection limit, -1 for none"), bf("valid-until", "validUntil", "string", "password expiry (RFC 3339)")}},
 	{Name: "role delete", Short: "drop a role", Op: "deleteRole", Args: []ArgSpec{{Name: "NAME", Path: "roleName"}}, Confirm: "drop the role %s"},
 	{Name: "role set-cluster-roles", Short: "replace the cluster roles of a role (kingres_admin, kingres_ops, kingres_readonly, kingres_stats)", Op: "setRoleClusterRoles", Args: []ArgSpec{{Name: "NAME", Path: "roleName"}},
 		Flags: []FlagSpec{{Name: "roles", Body: "clusterRoles", Kind: "list", Help: "cluster roles, comma separated; empty for none", Required: true}}},
@@ -409,6 +415,7 @@ func Commands() []*Command {
 	}
 	out = append(out, loginCommand(), logoutCommand(), versionCommand(), apiListCommand(), apiCallCommand(), taskWaitCommand())
 	out = append(out, transferCommands()...)
+	out = append(out, cdcStopAllCommand())
 	out = append(out, trustedOwnersCommands()...)
 	out = append(out, upgradeUploadCommand())
 	out = append(out, configCommands()...)

@@ -11,6 +11,7 @@ import userEvent from '@testing-library/user-event'
 import { axe } from 'vitest-axe'
 import { getState } from '@/mocks/http'
 import { applySwitches } from '@/mocks/switches'
+import { extensionsOf } from '@/mocks/extensions'
 import { renderApp } from './helpers'
 
 const sw = (q: string) => applySwitches(new URLSearchParams(q), getState())
@@ -154,6 +155,22 @@ describe('the Extensions tab of a database', () => {
     expect(d.getByTestId('plan-blocked')).toBeInTheDocument()
     expect(d.getByTestId('blockers')).toHaveTextContent(/missing on server 10.0.0.13/)
     expect(getState().tasks.some((x) => x.task.kind === 'extension.install')).toBe(false)
+  })
+
+  it('an extension that exists on some servers only is completed by the install, which keeps the version that exists (issue 79)', async () => {
+    extensionsOf(getState()).knobs.partial.add('fixture_index@10.0.0.13')
+    await renderApp(dbTab('shop'))
+    const r = await row('fixture_index')
+    const user = userEvent.setup()
+    await user.click(r.getByTestId('complete-fixture_index'))
+    await waitFor(
+      () => expect(getState().tasks.some((x) => x.task.kind === 'extension.install')).toBe(true),
+      { timeout: 20_000 },
+    )
+    await waitFor(() => expect(extensionsOf(getState()).knobs.partial.size).toBe(0), {
+      timeout: 20_000,
+    })
+    expect(getState().extensions?.installed.shop?.fixture_index?.version).toBe('2.1')
   })
 
   it('turning off asks for a confirmation and drops the extension', async () => {

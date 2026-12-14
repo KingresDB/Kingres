@@ -236,6 +236,42 @@ const (
 	PreflightFailed           Code = "preflight_failed"
 	PreflightStale            Code = "preflight_stale"
 	TargetUnreachable         Code = "target_unreachable"
+
+	// Contract 0.55.0 (phase 25, change data capture).
+	CdcDisabled              Code = "cdc_disabled"
+	MirrorActive             Code = "mirror_active"
+	SourceInUse              Code = "source_in_use"
+	CutoverNotReady          Code = "cutover_not_ready"
+	CutoverOpen              Code = "cutover_open"
+	SettingsNotApplicable    Code = "settings_not_applicable"
+	CutoverNotLevel          Code = "cutover_not_level"
+	FinishCommitted          Code = "finish_committed"
+	NotBlockedByTruncate     Code = "not_blocked_by_truncate"
+	ResnapshotRequired       Code = "resnapshot_required"
+	DriverChanged            Code = "driver_changed"
+	PositionLost             Code = "position_lost"
+	RestoreUnsafe            Code = "restore_unsafe"
+	VerificationFailed       Code = "verification_failed"
+	FkUnresolved             Code = "fk_unresolved"
+	OwnerRoleInvalid         Code = "owner_role_invalid"
+	SecretRebindRequired     Code = "secret_rebind_required"
+	DurabilityAsync          Code = "durability_async"
+	AckRequired              Code = "ack_required"
+	PackageMissing           Code = "package_missing"
+	DriverMissing            Code = "driver_missing"
+	RunnerIncompatible       Code = "runner_incompatible"
+	SourceNotReady           Code = "source_not_ready"
+	SourceVersionUnsupported Code = "source_version_unsupported"
+	TypeRefused              Code = "type_refused"
+	TablesWithoutKey         Code = "tables_without_key"
+	NameCollision            Code = "name_collision"
+	SnapshotTooLong          Code = "snapshot_too_long"
+	NotAvailableInContainer  Code = "not_available_in_container"
+	RunnerUnavailable        Code = "runner_unavailable"
+	RunnerMemoryUnavailable  Code = "runner_memory_unavailable"
+	// Contract 0.55.0 (the incoming direction of the live transfer).
+	TransferNotReady       Code = "transfer_not_ready"
+	AcknowledgementMissing Code = "acknowledgement_missing"
 	// Contract 0.41.0 (phase 20: Warm-up).
 	WarmupDisabled                Code = "warmup_disabled"
 	WarmupSettingConflict         Code = "warmup_setting_conflict"
@@ -571,6 +607,41 @@ var specs = map[Code]struct {
 	PreflightFailed:           {422, "The preflight found a blocker", "preflight-failed"},
 	PreflightStale:            {409, "The preflight is out of date", "preflight-stale"},
 	TargetUnreachable:         {409, "The target does not answer", "target-unreachable"},
+
+	// change data capture (contract 0.55.0)
+	CdcDisabled:              {403, "Mirroring is disabled", "cdc-disabled"},
+	MirrorActive:             {409, "The mirror is active", "mirror-active"},
+	SourceInUse:              {409, "The source is in use", "source-in-use"},
+	CutoverNotReady:          {409, "The cutover is not ready", "cutover-not-ready"},
+	CutoverOpen:              {409, "A cutover is open", "cutover-open"},
+	SettingsNotApplicable:    {409, "The setting cannot be changed in this state", "settings-not-applicable"},
+	CutoverNotLevel:          {409, "The mirror is not level with the source", "cutover-not-level"},
+	FinishCommitted:          {409, "The finish is committed", "finish-committed"},
+	NotBlockedByTruncate:     {409, "The table is not blocked by a truncate", "not-blocked-by-truncate"},
+	ResnapshotRequired:       {409, "The table must be copied again", "resnapshot-required"},
+	DriverChanged:            {409, "A driver changed", "driver-changed"},
+	PositionLost:             {409, "The source no longer has the position", "position-lost"},
+	RestoreUnsafe:            {409, "The mirror cannot continue after a restore", "restore-unsafe"},
+	VerificationFailed:       {422, "The verification failed", "verification-failed"},
+	FkUnresolved:             {422, "A foreign key cannot be made", "fk-unresolved"},
+	OwnerRoleInvalid:         {422, "The owner role is not valid", "owner-role-invalid"},
+	SecretRebindRequired:     {422, "The secret must be given again", "secret-rebind-required"},
+	DurabilityAsync:          {422, "The target database has asynchronous durability", "durability-async"},
+	AckRequired:              {422, "An acknowledgement is required", "ack-required"},
+	PackageMissing:           {422, "A server lacks the package", "package-missing"},
+	DriverMissing:            {422, "A server lacks the driver", "driver-missing"},
+	RunnerIncompatible:       {422, "The runner is not compatible", "runner-incompatible"},
+	SourceNotReady:           {422, "The source is not set up for a mirror", "source-not-ready"},
+	SourceVersionUnsupported: {422, "The source version is not supported", "source-version-unsupported"},
+	TypeRefused:              {422, "A column type is refused", "type-refused"},
+	TablesWithoutKey:         {422, "A table has no key", "tables-without-key"},
+	NameCollision:            {422, "A target name is taken", "name-collision"},
+	SnapshotTooLong:          {422, "The snapshot would take longer than the log is kept", "snapshot-too-long"},
+	NotAvailableInContainer:  {422, "Not available in this container", "not-available-in-container"},
+	RunnerUnavailable:        {503, "The runner is not available", "runner-unavailable"},
+	RunnerMemoryUnavailable:  {503, "There is not enough memory for the runner", "runner-memory-unavailable"},
+	TransferNotReady:          {409, "The transfer is not in a state that allows this", "transfer-not-ready"},
+	AcknowledgementMissing:    {422, "An acknowledgement is missing", "acknowledgement-missing"},
 }
 
 // New returns a Problem for the code with the standard status, title and

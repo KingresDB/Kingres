@@ -22,7 +22,13 @@ defineProps<{ title: string }>()
   flex-direction: column;
   align-items: center;
   gap: var(--s-3);
-  padding: var(--s-6) var(--s-4);
+  max-width: 560px;
+  margin: var(--s-6) auto;
+  padding: var(--s-6) var(--s-5);
   text-align: center;
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
 }
 </style>

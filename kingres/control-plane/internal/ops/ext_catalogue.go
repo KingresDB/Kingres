@@ -42,7 +42,9 @@ const (
 	blkInstalled     = "alreadyInstalled"
 	blkNotInstalled  = "notInstalled"
 	blkUnreachable   = "serverUnreachable"
-	blkNotChecked    = "notChecked"
+	// blkWorkerSlots: a server would run too few background worker slots for the list (the refusal of the check, 409 preload_worker_slots).
+	blkWorkerSlots = "preloadWorkerSlots"
+	blkNotChecked  = "notChecked"
 	// blkUnsupported: the database cannot take a cluster-wide install of an extension (sharding is off in it, or the sharding extension is too old).
 	blkUnsupported = "unsupportedHere"
 )
@@ -524,6 +526,87 @@ type switchFacts struct {
 	// featuresErr and dependentsErr say that the use of the features or the dependents could not be read on every server: nothing is allowed on that evidence.
 	featuresErr, dependentsErr error
 	version                    string // the requested version, "" for the default
+	schema                     string // the requested schema, "" for the default
+	// updating says that the request is an update of the extension: an extension that is on some servers only is no obstacle to it and is not completed by it.
+	updating bool
+}
+
+// extSpread is where an installed extension is: the servers that have it, the servers that lack it (not counted for an extension that lives on the primary of
+// the placement map group only), and the versions and schemas that the servers that have it show.
+type extSpread struct {
+	have, lack, versions, schemas []string
+}
+
+// complete says that the extension is on every server that must have it.
+func (x extSpread) complete() bool { return len(x.have) > 0 && len(x.lack) == 0 }
+
+// partial says that the extension exists on some server and must still be made on another (an extension that was made with SQL on one server, for example by
+// pg_restore): the install completes it.
+func (x extSpread) partial() bool { return len(x.have) > 0 && len(x.lack) > 0 }
+
+// consistent says that the servers that have it agree on the version and the schema.
+func (x extSpread) consistent() bool { return len(x.versions) <= 1 && len(x.schemas) <= 1 }
+
+func spreadOf(g gathered, name string, e extregistry.Entry, listed bool) extSpread {
+	var x extSpread
+	vs, ss := map[string]bool{}, map[string]bool{}
+	mapOnly := listed && e.Placement == extregistry.PlacementMapGroup
+	for _, s := range g.reachable() {
+		if in, ok := s.Installed[name]; ok {
+			x.have = append(x.have, s.Server)
+			vs[in.Version], ss[in.Schema] = true, true
+		} else if !mapOnly {
+			x.lack = append(x.lack, s.Server)
+		}
+	}
+	for v := range vs {
+		x.versions = append(x.versions, v)
+	}
+	for v := range ss {
+		x.schemas = append(x.schemas, v)
+	}
+	sort.Strings(x.versions)
+	sort.Strings(x.schemas)
+	return x
+}
+
+// ownRemedy says how an extension of KingresDB that is missing on some server is made there.
+func ownRemedy(name string, sp extSpread) string {
+	if name == "kingres_shard" && sp.partial() {
+		return "Repeat the sharding setting of the database (updateDatabase with sharding.enabled true): it makes the extension on the servers that lack it."
+	}
+	return "Use the operation of its feature."
+}
+
+// partialBlockers says why an extension that exists on some servers cannot be completed: the servers that have it must agree on the version and the schema, the
+// version must be one that the registry lists for this major, and a version or schema that the request names must be the existing one (a change is an update).
+func partialBlockers(name string, e extregistry.Entry, listed bool, f switchFacts, sp extSpread) []api.SwitchBlocker {
+	var out []api.SwitchBlocker
+	if len(sp.versions) > 1 {
+		out = append(out, mkBlocker(blkVersionDiffer, fmt.Sprintf("The servers that have %s have it at different versions: %s. The install would not know which one to follow.", name, strings.Join(sp.versions, ", ")),
+			"Bring the extension to one version on those servers (update it there), then install again.", ke003, "servers", sp.have...))
+	}
+	if len(sp.schemas) > 1 {
+		out = append(out, mkBlocker(blkVersionDiffer, fmt.Sprintf("The servers that have %s have it in different schemas: %s.", name, strings.Join(sp.schemas, ", ")),
+			"Make the extension the same on those servers, then install again.", ke003, "servers", sp.have...))
+	}
+	if !sp.consistent() {
+		return out
+	}
+	v, sch := sp.versions[0], sp.schemas[0]
+	if listed && e.Installable() && !e.HasVersion(f.major, v) {
+		out = append(out, mkBlocker(blkNotListed, fmt.Sprintf("%s exists at version %s on %s, and that version is not tested for PostgreSQL %d.", name, v, strings.Join(sp.have, ", "), f.major),
+			"Update or remove the extension there to a version the registry lists, then install again.", ke001, "registry"))
+	}
+	if f.version != "" && f.version != v {
+		out = append(out, mkBlocker(blkVersionDiffer, fmt.Sprintf("%s exists at version %s on %s and the request names %s.", name, v, strings.Join(sp.have, ", "), f.version),
+			"Install without a version to make the extension the same everywhere, then update it.", ke003, "servers", sp.have...))
+	}
+	if f.schema != "" && f.schema != sch {
+		out = append(out, mkBlocker(blkVersionDiffer, fmt.Sprintf("%s exists in schema %s on %s and the request names %s.", name, sch, strings.Join(sp.have, ", "), f.schema),
+			"Install without a schema to make the extension the same everywhere.", ke003, "servers", sp.have...))
+	}
+	return out
 }
 
 // installedAnywhere: the extension is installed in the database on at least one reachable server.
@@ -541,6 +624,14 @@ func installedAnywhere(g gathered, name string) bool {
 // through the registry check and nothing else; it never lets a refused one through.
 func (o *Ops) onBlockers(name string, e extregistry.Entry, listed bool, f switchFacts) []api.SwitchBlocker {
 	var out []api.SwitchBlocker
+	if !listed && ownExtensions[name] {
+		// an extension of KingresDB is made with the feature it belongs to (sharding, the ledger, ...), never by a switch; it is not in the registry
+		sp := spreadOf(f.g, name, e, listed)
+		if sp.complete() {
+			return []api.SwitchBlocker{mkBlocker(blkInstalled, "The extension is installed in this database on every server.", "Nothing to do.", "", "servers", sp.have...)}
+		}
+		return []api.SwitchBlocker{mkBlocker(blkRefused, name+" is a part of KingresDB and is not switched here.", ownRemedy(name, sp), ke002, "registry")}
+	}
 	if !listed {
 		if r, ok := o.registry().RefusedBy(name); ok {
 			return []api.SwitchBlocker{mkBlocker(blkRefused, fmt.Sprintf("%s belongs to the refused extension %s: %s", name, r.Name, r.Reason), "It cannot be switched on: it duplicates a function of KingresDB.", ke002, "registry")}
@@ -566,8 +657,14 @@ func (o *Ops) onBlockers(name string, e extregistry.Entry, listed bool, f switch
 		out = append(out, mkBlocker(blkNotChecked, "The use of the features of this database could not be read on every server, so nothing is known about what the extension needs free.", "Bring every server back, then try again.", ke004, "servers"))
 	}
 	out = append(out, installBlockers(f)...)
-	if installedAnywhere(f.g, name) {
-		out = append(out, mkBlocker(blkInstalled, "The extension is installed in this database.", "Nothing to do.", "", "servers"))
+	sp := spreadOf(f.g, name, e, listed)
+	switch {
+	case sp.complete():
+		out = append(out, mkBlocker(blkInstalled, "The extension is installed in this database on every server.", "Nothing to do.", "", "servers", sp.have...))
+	case sp.partial() && !f.updating:
+		// installed on some servers only (made with SQL, for example by pg_restore): the install makes it on the others and keeps the one that exists, when
+		// the servers that have it agree and it is what the install would make
+		out = append(out, partialBlockers(name, e, listed, f, sp)...)
 	}
 	if !listed {
 		return out
@@ -734,7 +831,7 @@ func (o *Ops) offBlockers(name string, f switchFacts) []api.SwitchBlocker {
 		return []api.SwitchBlocker{mkBlocker(blkNotInstalled, "The extension is not installed in this database.", "Nothing to do.", "", "servers")}
 	}
 	if ownExtensions[name] {
-		return []api.SwitchBlocker{mkBlocker(blkRefused, name+" is a part of KingresDB and is not switched here.", "Use the operation of its feature.", ke002, "registry")}
+		return []api.SwitchBlocker{mkBlocker(blkRefused, name+" is a part of KingresDB and is not switched here.", ownRemedy(name, spreadOf(f.g, name, extregistry.Entry{}, false)), ke002, "registry")}
 	}
 	var out []api.SwitchBlocker
 	if len(f.g.missing) > 0 {
@@ -851,6 +948,7 @@ func (o *Ops) PlanSwitch(ctx context.Context, db, name string, req api.Extension
 	if err != nil {
 		return out, err
 	}
+	f.schema = req.Schema
 	if on {
 		out.Blockers = o.onBlockers(name, e, listed, f)
 		if listed && e.Installable() {
@@ -858,6 +956,9 @@ func (o *Ops) PlanSwitch(ctx context.Context, db, name string, req api.Extension
 				out.Version = strp(v.Default)
 				if req.Version != "" {
 					out.Version = strp(req.Version)
+				}
+				if sp := spreadOf(f.g, name, e, listed); sp.partial() && sp.consistent() {
+					out.Version = strp(sp.versions[0])
 				}
 			}
 			out.LocksApplied = nzs(e.Locks)
@@ -1007,6 +1108,11 @@ func (o *Ops) GetDatabaseExtensionCatalogue(ctx context.Context, db string) (api
 			}
 			bl := o.offBlockers(e.Name, f)
 			item.Switch = api.ExtensionSwitch{CanTurnOff: len(bl) == 0, Blockers: bl}
+			// An extension that is on some servers only (made with SQL, for example by pg_restore) can also be switched on: the install completes it.
+			if sp := spreadOf(g, e.Name, e, true); e.Installable() && sp.partial() {
+				f.version, f.schema = "", ""
+				item.Switch.CanTurnOn = len(o.onBlockers(e.Name, e, true, f)) == 0
+			}
 		} else {
 			bl := o.onBlockers(e.Name, e, true, f)
 			item.Switch = api.ExtensionSwitch{CanTurnOn: len(bl) == 0, Blockers: bl}

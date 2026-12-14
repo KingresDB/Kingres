@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# A small plan that proves the orchestrator end to end (campaign-run.sh with PROOF=1): one cell of each kind, tiny sizes, about 35 minutes. It gives no figure.
+wl s1 w1  proof 2 -- --rows 100000 --clients 8 --seconds 15 --mix 90/10
+wl s1 w4  proof 1 -- --rows 100000 --clients 4 --seconds 3
+wl s3 w2a proof 2 -- --scale 2 --clients 8 --seconds 15
+wl s4 w1  proof 1 -- --rows 100000 --clients 8 --seconds 15 --mix 90/10
+wl s4 w4  proof 1 -- --rows 400000 --clients 4 --seconds 3
+fo s4 P1 defaults 1 -- --seconds 150 --fault-at 30 --failover-timeout 30
+mv s4 proof 1 -- --bucket-mb 8 --buckets 16 --load none

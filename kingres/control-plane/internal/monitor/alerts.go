@@ -32,7 +32,7 @@ const (
 )
 
 // Managed lists the alert kinds the checks own; others are never cleared by them.
-var Managed = []string{"serverDown", "serverSuspect", "diskSpaceLow", "memoryPressure", "replicationLagHigh", "certificateExpiring", "ledgerPendingTooOld", "versionMismatch", "certificateRenewalFailed", "replicationPending", "leaseLost", "groupWithoutSynchronousStandby", "groupUnderReplicated", "clockDifference", "transferStagingLow", "extensionSchemaUntrusted", "walMoveIncomplete", "walDirectoryUnrecognised"}
+var Managed = []string{"serverDown", "serverSuspect", "diskSpaceLow", "memoryPressure", "replicationLagHigh", "certificateExpiring", "ledgerPendingTooOld", "versionMismatch", "certificateRenewalFailed", "replicationPending", "leaseLost", "groupWithoutSynchronousStandby", "groupUnderReplicated", "unavailableBuckets", "clockDifference", "transferStagingLow", "extensionSchemaUntrusted", "walMoveIncomplete", "walDirectoryUnrecognised"}
 
 // Readings are the inputs of the checks; nil means "not measured", which
 // neither raises nor clears an alert.
@@ -193,7 +193,7 @@ var titles = map[string]string{
 	"replicationLagHigh": "Replication lag high", "certificateExpiring": "Certificate expiring",
 	"ledgerPendingTooOld": "Ledger entries pending for too long", "versionMismatch": "KingresDB versions differ",
 	"certificateRenewalFailed": "Certificate renewal failed", "replicationPending": "A server is behind on role and grant changes", "leaseLost": "A group lease was lost",
-	"groupWithoutSynchronousStandby": "A shard group runs without a synchronous standby", "groupUnderReplicated": "A shard group has too few standbys", "clockDifference": "A server's clock is off", "transferStagingLow": "The staging area of the data transfer is nearly full",
+	"groupWithoutSynchronousStandby": "A shard group runs without a synchronous standby", "groupUnderReplicated": "A shard group has too few standbys", "unavailableBuckets": "A shard group has no primary that answers", "clockDifference": "A server's clock is off", "transferStagingLow": "The staging area of the data transfer is nearly full",
 	"clusterSlotMissing": "A slot that the cluster needs is missing", "slotHeadroomLow": "A server is short of replication slots", "foreignSlotRetainsWal": "A slot of another user holds back WAL",
 	"transferSlotUntracked": "A slot looks like one of a transfer but belongs to none", "liveTransferStructureChanged": "A published table of a transfer changed", "liveTransferConnectionHint": "A transfer needs its connection updated",
 	"liveTransferBehind": "A live transfer lags", "liveTransferSlotBehind": "A slot of a live transfer holds back WAL", "liveTransferBroken": "A live transfer is broken",
@@ -209,6 +209,13 @@ var titles = map[string]string{
 	"atomicVisibilityGroupNotReady": "Atomic visibility cannot read a group", "dtxWindowOverrun": "A prepare phase was longer than dtx_window",
 	"dtxIncident": "A distributed transaction lost a part", "monotonicClockAnomaly": "The monotonic clock of a node is not steady",
 	"secretKeyLocationWarning": "The key of the secrets lies beside the files that a backup carries",
+	// Phase 25, change data capture (contract 0.56.0); raised by internal/cdckeeper.
+	"cdcBehind": "A mirror lags behind its source", "cdcRetentionRisk": "A mirror may lose its position at the source", "cdcRetentionLost": "A mirror lost its position at the source",
+	"cdcBroken": "A mirror is broken", "cdcStructureChanged": "A table of the source changed its structure", "cdcTableBlocked": "A table of a mirror is blocked",
+	"cdcCutoverBlocked": "A cutover of a mirror cannot go on", "mirrorGuardBroken": "The write guard of a mirror is broken",
+	"cdcRunnerFailing": "The runner of a mirror keeps failing", "cdcPackageMissing": "A server lacks the package a mirror needs",
+	"cdcSlotBehind":     "The slot of a mirror holds back WAL at the source",
+	"cdcSecretUnsealed": "A server cannot hold the secret of a mirror source", "cdcConnectionHint": "A mirror needs its source connection updated", "cdcReferenceWritable": "A mirrored reference table can be written by a role",
 }
 
 func scanAlert(r pgx.Row) (api.Alert, error) {

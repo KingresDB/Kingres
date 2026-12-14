@@ -81,6 +81,7 @@ while [ "$#" -gt 0 ]; do case "$1" in --work) work="$2"; shift 2 ;; --out) out="
 major="${work##*pg}"
 echo "deb ${major} ${revision}" >>"${KINGRES_TEST_LOG}"
 printf 'fake package for pg%s\n' "${major}" >"${out}/kingres_${KINGRES_TEST_VERSION}+pg${major}-${revision}_amd64.deb"
+for n in plpython plperl jit dev; do printf 'fake optional package %s for pg%s\n' "${n}" "${major}" >"${out}/kingres-${n}_${KINGRES_TEST_VERSION}+pg${major}-${revision}_amd64.deb"; done
 if [ -n "${KINGRES_TEST_BIGDEB:-}" ]; then truncate -s 1073741825 "${out}/kingres_${KINGRES_TEST_VERSION}+pg${major}-${revision}_amd64.deb"; fi
 STUB
 cat >"${stubs}/build-rpm.sh" <<'STUB'
@@ -95,6 +96,7 @@ mkdir -p "${out}"
 echo "rpm ${major} ${revision} ${rev} ${out} ${target}" >>"${KINGRES_TEST_LOG}"
 name="kingres-pg${major}-${KINGRES_TEST_VERSION}-${revision}${dist}.x86_64.rpm"
 printf 'fake rpm for pg%s\n' "${major}" >"${out}/${name}"
+for n in plpython plperl jit devel; do printf 'fake optional rpm %s for pg%s on %s\n' "${n}" "${major}" "${target}" >"${out}/kingres-pg${major}-${n}-${KINGRES_TEST_VERSION}-${revision}${dist}.x86_64.rpm"; done
 if [ -n "${KINGRES_TEST_BIGRPM:-}" ]; then truncate -s 1073741825 "${out}/${name}"; fi
 # the real builder writes more than the package: none of it may reach the release
 echo "lint" >"${out}/rpmlint.txt"; echo "deps" >"${out}/dependencies.txt"; echo "sums" >"${out}/SHA256SUMS"
@@ -111,14 +113,15 @@ mkdir -p "${out}"
 echo "debt ${major} ${revision} ${rev} ${out} ${target}" >>"${KINGRES_TEST_LOG}"
 name="kingres_${KINGRES_TEST_VERSION}+pg${major}-${revision}${dist}_amd64.deb"
 printf 'fake debian package for pg%s on %s\n' "${major}" "${target}" >"${out}/${name}"
+for n in plpython plperl jit dev; do printf 'fake optional debian package %s for pg%s on %s\n' "${n}" "${major}" "${target}" >"${out}/kingres-${n}_${KINGRES_TEST_VERSION}+pg${major}-${revision}${dist}_amd64.deb"; done
 # the real builder writes more than the package: none of it may reach the release
 echo "deps" >"${out}/dependencies.txt"; echo "sums" >"${out}/SHA256SUMS"; echo "info" >"${out}/BUILD-INFO"
 STUB
 cat >"${stubs}/build-image.sh" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
-rev=""; tag=""
-while [ "$#" -gt 0 ]; do case "$1" in --rev) rev="$2"; shift 2 ;; --tag) tag="$2"; shift 2 ;; *) exit 2 ;; esac; done
+rev=""; tag=""; variant=""
+while [ "$#" -gt 0 ]; do case "$1" in --rev) rev="$2"; shift 2 ;; --tag) tag="$2"; shift 2 ;; --variant) variant="$2"; shift 2 ;; *) exit 2 ;; esac; done
 echo "image ${rev} ${tag}" >>"${KINGRES_TEST_LOG}"
 STUB
 cat >"${stubs}/extract.sh" <<'STUB'
@@ -138,10 +141,50 @@ cat >"${stubs}/docker" <<'STUB'
 #!/usr/bin/env bash
 case "$1" in
     save) printf 'fake image %s\n' "$2" ;;
-    inspect) printf '%s\n' "${KINGRES_TEST_UNPINNED_LABEL:-}" ;;
+    inspect) case "${@: -1}" in *"${KINGRES_TEST_UNPINNED_ONLY:-}") printf '%s\n' "${KINGRES_TEST_UNPINNED_LABEL:-}" ;; *) echo ;; esac ;;
     *) exit 2 ;;
 esac
 STUB
+cat >"${stubs}/cdc-runner.sh" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+out=""; work=""
+while [ "$#" -gt 0 ]; do case "$1" in --out) out="$2"; shift 2 ;; --work) work="$2"; shift 2 ;; *) exit 2 ;; esac; done
+mkdir -p "${out}/lib"
+echo "cdcrunner" >>"${KINGRES_TEST_LOG}"
+echo "runner" >"${out}/kingres-cdc-runner.jar"
+STUB
+cat >"${stubs}/cdc-deb.sh" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+runner=""; jre=""; version=""; major=""; revision=""; out=""
+while [ "$#" -gt 0 ]; do case "$1" in --runner) runner="$2"; shift 2 ;; --jre-archive) jre="$2"; shift 2 ;; --version) version="$2"; shift 2 ;; --pg-major) major="$2"; shift 2 ;; --revision) revision="$2"; shift 2 ;; --out) out="$2"; shift 2 ;; *) exit 2 ;; esac; done
+[ -f "${runner}/kingres-cdc-runner.jar" ] && [ -f "${jre}" ] || exit 3
+mkdir -p "${out}"
+echo "cdcdeb ${major} ${revision}" >>"${KINGRES_TEST_LOG}"
+printf 'fake cdc package for pg%s %s\n' "${major}" "${revision}" >"${out}/kingres-cdc_${version}+pg${major}-${revision}_amd64.deb"
+STUB
+cat >"${stubs}/cdc-rpm.sh" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+target=""; runner=""; jre=""; version=""; major=""; revision=""; out=""
+while [ "$#" -gt 0 ]; do case "$1" in --target) target="$2"; shift 2 ;; --runner) runner="$2"; shift 2 ;; --jre-archive) jre="$2"; shift 2 ;; --version) version="$2"; shift 2 ;; --pg-major) major="$2"; shift 2 ;; --revision) revision="$2"; shift 2 ;; --out) out="$2"; shift 2 ;; *) exit 2 ;; esac; done
+[ -f "${runner}/kingres-cdc-runner.jar" ] && [ -f "${jre}" ] || exit 3
+dist="$(git -c safe.directory='*' -C "${KINGRES_REL_REPO}" show "kingres-18:kingres/packaging/rpm/targets.txt" | awk -v t="${target}" '$1 == t {print $2}')"
+[ -n "${dist}" ] || exit 3
+mkdir -p "${out}"
+echo "cdcrpm ${major} ${revision} ${target}" >>"${KINGRES_TEST_LOG}"
+printf 'fake cdc rpm for pg%s on %s\n' "${major}" "${target}" >"${out}/kingres-pg${major}-cdc-${version}-${revision}${dist}.x86_64.rpm"
+STUB
+cat >"${stubs}/cdc-image.sh" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+deb=""; base=""; tag=""
+while [ "$#" -gt 0 ]; do case "$1" in --deb) deb="$2"; shift 2 ;; --base) base="$2"; shift 2 ;; --tag) tag="$2"; shift 2 ;; *) exit 2 ;; esac; done
+[ -f "${deb}" ] || exit 3
+echo "cdcimage ${tag} ${base} $(basename "${deb}")" >>"${KINGRES_TEST_LOG}"
+STUB
+printf 'fake java runtime\n' >"${stubs}/jre.tar.gz"
 chmod +x "${stubs}"/*
 export KINGRES_TEST_LOG="${run}/stub.log"
 export KINGRES_TEST_VERSION="${version}"
@@ -154,6 +197,11 @@ export KINGRES_REL_IMAGE_SH="${stubs}/build-image.sh"
 export KINGRES_REL_EXTRACT_SH="${stubs}/extract.sh"
 export KINGRES_REL_FETCH_SH="${stubs}/fetch.sh"
 export KINGRES_REL_DOCKER="${stubs}/docker"
+export KINGRES_REL_CDC_RUNNER_SH="${stubs}/cdc-runner.sh"
+export KINGRES_REL_CDC_DEB_SH="${stubs}/cdc-deb.sh"
+export KINGRES_REL_CDC_RPM_SH="${stubs}/cdc-rpm.sh"
+export KINGRES_REL_CDC_IMAGE_SH="${stubs}/cdc-image.sh"
+export KINGRES_REL_CDC_JRE="${stubs}/jre.tar.gz"
 
 # ---- the signing tools and a throwaway key ---------------------------------------
 if [ -z "${KINGRES_REL_TOOL:-}" ] || [ -z "${KINGRES_REL_VERIFY:-}" ]; then
@@ -304,7 +352,7 @@ checks="${run}/checks.txt"
 write_checks() { # COMMIT18 COMMIT19 [CHECK_TO_LEAVE_OUT]
     {
         echo "# a record written by hand"
-        for k in tree-build core-regress extension-suites integration packaging-modes package-deb package-deb-deb12 package-deb-deb13 package-rpm-el9 package-rpm-el10 package-rpm-fc45 package-rpm-selinux-el9 package-rpm-selinux-el10 package-rpm-selinux-fc45 package-image package-compose; do
+        for k in tree-build core-regress extension-suites integration packaging-modes package-deb package-deb-deb12 package-deb-deb13 package-rpm-el9 package-rpm-el10 package-rpm-fc45 package-rpm-selinux-el9 package-rpm-selinux-el10 package-rpm-selinux-fc45 package-cdc package-image package-compose; do
             [ "${k}" = "${3:-}" ] || echo "$1 18 ${k} pass"
             echo "$2 19 ${k} pass"
         done
@@ -323,6 +371,7 @@ release() {
     set +e
     text="$(bash "${release}" "$@" 2>&1)"
     rc=$?
+    if [ "${rc}" -ne 0 ] && [ -n "${KINGRES_TEST_SHOW:-}" ]; then printf '%s\n' "${text}" | tail -n 8 >&2; fi
     set -e
 }
 good_args=(--version "${version}" --commit18 "${c18}" --commit19 "${c19}" --checks-file "${checks}" --key-file "${keyfile}" --work "${run}/work" --first-release)
@@ -693,7 +742,10 @@ check "the skipped images are announced" has "SKIPPED: container images"
 check "the pg18 package exists" test -f "${out1}/pg18/kingres_${version}+pg18-1_amd64.deb"
 check "the pg19 package exists" test -f "${out1}/pg19/kingres_${version}+pg19-1_amd64.deb"
 check "no image file was written" bash -c "! ls '${out1}'/pg*/*image* "
-check_eq "kingres-SHA256SUMS lists the two packages by their plain names" "kingres-upgrade-${version}.json kingres_${version}+pg18-1_amd64.deb kingres_${version}+pg19-1_amd64.deb " "$(awk '{print $2}' "${out1}/kingres-SHA256SUMS" | sort | tr '\n' ' ')"
+check_eq "kingres-SHA256SUMS has thirteen lines (of each major: the package, its four optional packages and the change data capture package; and the upgrade manifest)" 13 "$(wc -l <"${out1}/kingres-SHA256SUMS" | tr -d ' ')"
+check "kingres-SHA256SUMS names the packages of both majors by their plain names" bash -c 'for m in 18 19; do for n in kingres kingres-plpython kingres-plperl kingres-jit kingres-dev kingres-cdc; do grep -q " ${n}_$2+pg${m}-1_amd64.deb$" "$1" || exit 1; done; done' _ "${out1}/kingres-SHA256SUMS" "${version}"
+check "the change data capture runner was built once and its package once per major" bash -c "[ \"\$(grep -c '^cdcrunner' '${KINGRES_TEST_LOG}')\" = 1 ] && [ \"\$(grep -c '^cdcdeb ' '${KINGRES_TEST_LOG}')\" = 2 ]"
+check "the change data capture packages are not in the upgrade manifest" bash -c "! grep -q -e 'kingres-cdc' -e '-cdc-' '${out1}/kingres-upgrade-${version}.json'"
 check "the checksums are accepted by sha256sum -c in a folder that holds the files" bash -c "d='${run}/flat1' && mkdir -p \"\$d\" && cp '${out1}'/pg*/*.deb \"\$d\"/ && cp '${out1}'/kingres-upgrade-*.json \"\$d\"/ && cd \"\$d\" && sha256sum -c '${out1}/kingres-SHA256SUMS'"
 check "no file named SHA256SUMS is written (it would collide with the sums of the verifier on the release page)" test ! -e "${out1}/SHA256SUMS"
 check "the signed note exists" test -s "${out1}/kingres-SHA256SUMS.note"
@@ -792,7 +844,7 @@ check "the revision 2 package exists" test -f "${out2}/pg18/kingres_${version}+p
 check "the revision 2 RPM of each major and target exists, next to the package" bash -c 'for d in el9 el10 fc45; do test -f "$1/pg18/kingres-pg18-$2-2.$d.x86_64.rpm" && test -f "$1/pg19/kingres-pg19-$2-2.$d.x86_64.rpm" || exit 1; done' _ "${out2}" "${version}"
 check "the RPM builder was called for every target with the commit of each branch, a work directory of its own and the revision" bash -c 'for d in el9 el10 fc45; do grep -q "rpm 18 2 $3 $4/work/pg18-rpm-$d $d" "$1" && grep -q "rpm 19 2 $5 $4/work/pg19-rpm-$d $d" "$1" || exit 1; done' _ "${KINGRES_TEST_LOG}" "" "${c18}" "${run}" "${c19}"
 check "what the RPM builder writes besides the package does not reach the release" bash -c "! ls '${out2}'/pg*/ | grep -q 'rpmlint.txt\|dependencies.txt\|^SHA256SUMS' && test ! -e '${out2}/pg18/SHA256SUMS'"
-check_eq "kingres-SHA256SUMS has fifteen lines (deb, two Debian targets, three RPMs and image of each major, and the upgrade manifest)" 15 "$(wc -l <"${out2}/kingres-SHA256SUMS" | tr -d ' ')"
+check_eq "kingres-SHA256SUMS has 79 lines (of each major: the package and four optional packages on Ubuntu, two Debian targets and three RPM targets, the change data capture package for each of them, three images; and the upgrade manifest)" 79 "$(wc -l <"${out2}/kingres-SHA256SUMS" | tr -d ' ')"
 check "the sums name the RPMs of every target by their plain names" bash -c 'for d in el9 el10 fc45; do grep -q " kingres-pg18-$2-2.$d.x86_64.rpm$" "$1" && grep -q " kingres-pg19-$2-2.$d.x86_64.rpm$" "$1" || exit 1; done' _ "${out2}/kingres-SHA256SUMS" "${version}"
 for d in el9 el10 fc45; do check "the verifier accepts the ${d} RPM with the public key" "${KINGRES_REL_VERIFY}" release verify --sums "${out2}/kingres-SHA256SUMS" --note "${out2}/kingres-SHA256SUMS.note" --key "${pubkey}" --binary "${out2}/pg18/kingres-pg18-${version}-2.${d}.x86_64.rpm"; done
 check "the notes list the RPMs of every target, with what each is for" bash -c 'grep -q "kingres-pg19-$2-2.el9.x86_64.rpm. (RHEL 9 family" "$1" && grep -q "kingres-pg19-$2-2.el10.x86_64.rpm. (RHEL 10 family" "$1" && grep -q "kingres-pg19-$2-2.fc45.x86_64.rpm. (Fedora 45" "$1"' _ "${out2}/RELEASE-NOTES.md" "${version}"
@@ -811,6 +863,16 @@ check "the image of pg19 carries the major in its tag" grep -q "image ${c19} kin
 check "the saved image is the image of that tag" bash -c "gzip -dc '${out2}/pg19/kingres-${version}-pg19-image.tar.gz' | grep -q 'kingres:${version}-pg19'"
 check "the notes list the image files" grep -q "docker load" "${out2}/RELEASE-NOTES.md"
 check "the notes do not say the images were not built" bash -c "! grep -q 'not built' '${out2}/RELEASE-NOTES.md'"
+check "the change data capture package of each major exists on Ubuntu, for each Debian target (the suffix of the target) and as an RPM of each RPM target" bash -c 'for m in 18 19; do test -f "$1/pg$m/kingres-cdc_$2+pg$m-2_amd64.deb" || exit 1; for d in deb12 deb13; do test -f "$1/pg$m/kingres-cdc_$2+pg$m-2+${d}_amd64.deb" || exit 1; done; for d in el9 el10 fc45; do test -f "$1/pg$m/kingres-pg$m-cdc-$2-2.$d.x86_64.rpm" || exit 1; done; done' _ "${out2}" "${version}"
+check "the Debian target packages were made with the revision and the suffix of the target (the exact dependency on the main package)" bash -c 'for d in deb12 deb13; do grep -q "^cdcdeb 18 2+$d\$" "$1" && grep -q "^cdcdeb 19 2+$d\$" "$1" || exit 1; done' _ "${KINGRES_TEST_LOG}"
+check "the runner was built once for the whole release" bash -c "[ \"\$(grep -c '^cdcrunner' '${KINGRES_TEST_LOG}')\" = 1 ]"
+check "the -cdc image of each major is built on the plain image from the cdc package of that major" bash -c "grep -q '^cdcimage kingres:${version}-pg18-cdc kingres:${version}-pg18 kingres-cdc_${version}+pg18-2_amd64.deb\$' '${KINGRES_TEST_LOG}' && grep -q '^cdcimage kingres:${version}-pg19-cdc kingres:${version}-pg19 kingres-cdc_${version}+pg19-2_amd64.deb\$' '${KINGRES_TEST_LOG}'"
+check "the -cdc image files exist and are in the signed sums" bash -c 'for m in 18 19; do test -s "$1/pg$m/kingres-$2-pg$m-image-cdc.tar.gz" && grep -q " kingres-$2-pg$m-image-cdc.tar.gz\$" "$1/kingres-SHA256SUMS" || exit 1; done' _ "${out2}" "${version}"
+check "the verifier accepts the change data capture files with the public key" "${KINGRES_REL_VERIFY}" release verify --sums "${out2}/kingres-SHA256SUMS" --note "${out2}/kingres-SHA256SUMS.note" --key "${pubkey}" --binary "${out2}/pg18/kingres-cdc_${version}+pg18-2_amd64.deb" --binary "${out2}/pg19/kingres-pg19-cdc-${version}-2.el9.x86_64.rpm" --binary "${out2}/pg18/kingres-${version}-pg18-image-cdc.tar.gz"
+check "the change data capture packages are not in the upgrade manifest" bash -c "! grep -q -e 'kingres-cdc' -e '-cdc-' '${out2}'/kingres-upgrade-*.json"
+check "the notes list the change data capture packages and images" bash -c 'grep -q "kingres-cdc_$2+pg18-2_amd64.deb" "$1" && grep -q "kingres-pg19-cdc-$2-2.el10.x86_64.rpm" "$1" && grep -q "image-cdc.tar.gz" "$1"' _ "${out2}/RELEASE-NOTES.md" "${version}"
+check "the manual steps push the -cdc images" has "docker push kingres/kingres:${version}-pg18-cdc"
+check "the manual steps copy the -cdc images to GitHub Packages" has "for t in pg18-full pg19-full pg18-cdc pg19-cdc"
 check "nothing was pushed" remote_empty
 
 note "release with the RPMs and without images (no docker needed for the images)"
@@ -820,7 +882,7 @@ out3="${run}/release-rpm"
 release "${good_args[@]}" --out "${out3}" --skip-images
 check_eq "the run exits 0" 0 "${rc}"
 check "the RPMs of every target, the package and no image exist" bash -c 'for d in el9 el10 fc45; do test -f "$1/pg18/kingres-pg18-$2-1.$d.x86_64.rpm" || exit 1; done; test -f "$1/pg19/kingres_$2+pg19-1_amd64.deb" && ! ls "$1"/pg*/*image* 2>/dev/null' _ "${out3}" "${version}"
-check_eq "kingres-SHA256SUMS has thirteen lines (deb, two Debian targets and three RPMs of each major, and the upgrade manifest)" 13 "$(wc -l <"${out3}/kingres-SHA256SUMS" | tr -d ' ')"
+check_eq "kingres-SHA256SUMS has 73 lines (the same without the three images of each major)" 73 "$(wc -l <"${out3}/kingres-SHA256SUMS" | tr -d ' ')"
 check "the checksums are accepted by sha256sum -c in a folder that holds the files" bash -c "d='${run}/flat3' && mkdir -p \"\$d\" && cp '${out3}'/pg*/* \"\$d\"/ && cp '${out3}'/kingres-upgrade-*.json \"\$d\"/ && cd \"\$d\" && sha256sum -c '${out3}/kingres-SHA256SUMS'"
 check "the notes say the images were not built, and not that the RPMs were not" bash -c "grep -q 'Container images: \*\*not built' '${out3}/RELEASE-NOTES.md' && ! grep -q 'RPMs: \*\*not built' '${out3}/RELEASE-NOTES.md'"
 tg tag -d kingres-0.1.0-pg18 kingres-0.1.0-pg19 >/dev/null 2>&1 || true
@@ -875,6 +937,26 @@ KINGRES_TEST_UNPINNED_LABEL=true release "${good_args[@]}" --out "${run}/o-unpin
 if [ "${rc}" -ne 0 ] && has "org.kingres.extensions.unpinned=true"; then pass "refused: the image says its extensions are unpinned"; else fail "unpinned image accepted: rc ${rc}"; fi
 check "nothing was extracted from it, no package was built from it" bash -c "! grep -q '^extract\|^deb' '${KINGRES_TEST_LOG}'"
 check "no tag was made" bash -c "test -z \"\$(git -C '${repo}' tag -l 'kingres-0.1.0-pg*')\""
+for suffix in -full -cdc; do
+    tg tag -d kingres-0.1.0-pg18 kingres-0.1.0-pg19 >/dev/null 2>&1 || true
+    rm -f "${KINGRES_TEST_LOG}"
+    KINGRES_TEST_UNPINNED_LABEL=true KINGRES_TEST_UNPINNED_ONLY="${suffix}" release "${good_args[@]}" --out "${run}/o-unpinned${suffix}" --revision 3 --date "${today}"
+    if [ "${rc}" -ne 0 ] && has "pg18${suffix} says its extensions are unpinned"; then pass "refused: the ${suffix} image says its extensions are unpinned"; else fail "unpinned ${suffix} image accepted: rc ${rc}"; fi
+    check "no tag was made for the ${suffix} image" bash -c "test -z \"\$(git -C '${repo}' tag -l 'kingres-0.1.0-pg*')\""
+done
+# without the change data capture packages the check of them is not required, and nothing of them is built
+tg tag -d kingres-0.1.0-pg18 kingres-0.1.0-pg19 >/dev/null 2>&1 || true
+grep -v ' package-cdc ' "${checks}" >"${checks}.nocdc"
+release "${good_args[@]}" --checks-file "${checks}.nocdc" --out "${run}/o-skipc-dry" --dry-run
+if [ "${rc}" -ne 0 ] && has "check package-cdc on PostgreSQL 18: missing" && has "check package-cdc on PostgreSQL 19: missing"; then pass "refused: the package-cdc check is not recorded"; else fail "package-cdc missing: rc ${rc}"; fi
+rm -f "${KINGRES_TEST_LOG}"
+release "${good_args[@]}" --checks-file "${checks}.nocdc" --out "${run}/o-skipc" --revision 4 --skip-images --skip-cdc --date "${today}"
+check_eq "a run with --skip-cdc exits 0 without the package-cdc check" 0 "${rc}"
+check "with --skip-cdc no change data capture build was called" bash -c "! grep -q '^cdc' '${KINGRES_TEST_LOG}'"
+check "with --skip-cdc no change data capture file is in the release" bash -c "! ls '${run}/o-skipc'/pg*/ | grep -q cdc"
+check "with --skip-cdc no change data capture file is in the signed sums" bash -c "! grep -q -e '-cdc' -e 'cdc_' '${run}/o-skipc/kingres-SHA256SUMS'"
+check "the notes say the change data capture packages were not built" grep -q "Change data capture packages and images.*not built" "${run}/o-skipc/RELEASE-NOTES.md"
+tg tag -d kingres-0.1.0-pg18 kingres-0.1.0-pg19 >/dev/null 2>&1 || true
 # without images the package build stages nothing from an image
 rm -f "${KINGRES_TEST_LOG}"
 KINGRES_REL_DOCKER="${stubs}/no-such-docker" release "${good_args[@]}" --out "${run}/o-noimg" --revision 3 --skip-images --skip-rpm --date "${today}"

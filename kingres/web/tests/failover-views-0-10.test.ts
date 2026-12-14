@@ -29,7 +29,7 @@ import { applySwitches } from '@/mocks/switches'
 import { mockConfig } from '@/mocks/state'
 import { seedAutomaticFailover } from '@/mocks/failover'
 import { createPinia } from 'pinia'
-import { renderApp, renderComponent, signInAs } from './helpers'
+import { openRowMenu, renderApp, renderComponent, signInAs } from './helpers'
 
 const loss = (over: Partial<DataLossAssessment> = {}): DataLossAssessment => ({
   verdict: 'none',
@@ -93,7 +93,8 @@ describe('the verdict about lost data, in words, for every verdict', () => {
     })
     const badge = container.querySelector('.badge') as HTMLElement
     expect(badge.textContent).toMatch(/data can be lost/i)
-    expect(badge.querySelector('[aria-hidden="true"]')?.textContent).toBeTruthy()
+    // The symbol is a drawn icon (an svg that is hidden from readers), not a character.
+    expect(badge.querySelector('svg[aria-hidden="true"]')).not.toBeNull()
   })
 
   it('with the numbers: positions, the age of the check, the databases and the unreadable standbys', () => {
@@ -420,7 +421,8 @@ describe('what each role sees and does (8.6)', () => {
   it('read-only: the Failover button of a server is disabled with the reason', async () => {
     await renderApp('/servers', { user: 'viewer' })
     const row = await screen.findByTestId('server-row-10.0.0.12')
-    const button = within(row).getByRole('button', { name: /fail ?over/i })
+    await openRowMenu(userEvent.setup(), row)
+    const button = await screen.findByRole('menuitem', { name: /fail ?over/i })
     expect(button).toHaveAttribute('aria-disabled', 'true')
     expect(button).toHaveTextContent(/requires the kingres_ops/i)
     await userEvent.setup().click(button)
@@ -431,7 +433,8 @@ describe('what each role sees and does (8.6)', () => {
     const user = userEvent.setup()
     await renderApp('/servers', { user: 'ops' })
     const row = await screen.findByTestId('server-row-10.0.0.12')
-    const button = within(row).getByRole('button', { name: /fail ?over/i })
+    await openRowMenu(user, row)
+    const button = await screen.findByRole('menuitem', { name: /fail ?over/i })
     expect(button).not.toHaveAttribute('aria-disabled')
     await user.click(button)
     expect(await screen.findByRole('dialog', { name: /fail over server/i })).toBeInTheDocument()
@@ -499,7 +502,7 @@ describe('hostile text is text', () => {
         },
       },
     })
-    expect(container.querySelector('img, svg, script')).toBeNull()
+    expect(container.querySelector('img, svg:not(.icon), script')).toBeNull()
     expect((window as unknown as { __pwn?: number }).__pwn).toBeUndefined()
     // The reversing character is shown as a visible escape, not obeyed.
     expect(container.textContent).not.toContain(RLO)
@@ -577,7 +580,7 @@ describe('hostile text is text', () => {
     await renderComponent(FailoverReportDialog, { reportId: 77 })
     const dialog = await screen.findByRole('dialog', { name: /failover report #77/i })
     await within(dialog).findByTestId('report-outcome')
-    expect(dialog.querySelector('img, svg, script')).toBeNull()
+    expect(dialog.querySelector('img, svg:not(.icon), script')).toBeNull()
     expect((window as unknown as { __pwn?: number }).__pwn).toBeUndefined()
     expect(dialog.textContent).not.toContain(RLO)
     expect(dialog.textContent).toContain('<img src=x onerror=window.__pwn=1>')
@@ -600,7 +603,7 @@ describe('hostile text is text', () => {
     if (t?.task.error) t.task.error.message = HOSTILE.markup
     if (t?.task.subject) t.task.subject.id = HOSTILE.breakout
     const card = await screen.findByTestId('failover-progress', {}, { timeout: 30_000 })
-    expect(card.querySelector('img, svg, script')).toBeNull()
+    expect(card.querySelector('img, svg:not(.icon), script')).toBeNull()
     expect((window as unknown as { __pwn?: number }).__pwn).toBeUndefined()
   })
 })

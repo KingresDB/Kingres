@@ -59,7 +59,16 @@ type importSeqItem struct {
 	// Table and Column are the column that owns the sequence, as the catalog of the archive says; the server checks that the sequence is linked to it.
 	Table  string `json:"table"`
 	Column string `json:"column"`
+	// Mode is how the value is set: empty (the import, and an ascending sequence of a live transfer): the larger of the value and the state here; "descending": the smaller of them
+	// (a sequence that counts down); "exact": the value as it is (a sequence that cycles: its position on the source is the only truth). A value of 0 or below is set only with a mode.
+	Mode string `json:"mode,omitempty"`
 }
+
+// The modes of importSeqItem.
+const (
+	seqModeDescending = "descending"
+	seqModeExact      = "exact"
+)
 
 type importSeqOp struct {
 	Name  string          `json:"name"`
@@ -553,11 +562,17 @@ func raiseSequence(ctx context.Context, c *pgx.Conn, it importSeqItem, owner str
 	if _, err := sqlx.QualifiedIdent(it.Schema, it.Name); err != nil || protectedSequenceSchema(it.Schema) {
 		return errors.New("a sequence is refused: its schema is not one that an import may change")
 	}
-	ts, tn, ok := splitQualified(it.Table)
-	if !ok {
-		return errors.New("a sequence is refused: its column is not named")
+	var ts, tn string
+	if full {
+		var ok bool
+		if ts, tn, ok = splitQualified(it.Table); !ok {
+			return errors.New("a sequence is refused: its column is not named")
+		}
 	}
-	tag, err := c.Exec(ctx, `SELECT pg_catalog.setval(c.oid, GREATEST($3::pg_catalog.int8, coalesce(pg_catalog.pg_sequence_last_value(c.oid), 0)), true)
+	tag, err := c.Exec(ctx, `SELECT pg_catalog.setval(c.oid, CASE $9::pg_catalog.text
+		        WHEN 'descending' THEN LEAST($3::pg_catalog.int8, coalesce(pg_catalog.pg_sequence_last_value(c.oid), $3::pg_catalog.int8))
+		        WHEN 'exact' THEN $3::pg_catalog.int8
+		        ELSE GREATEST($3::pg_catalog.int8, coalesce(pg_catalog.pg_sequence_last_value(c.oid), 0)) END, true)
 		FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 		WHERE n.nspname = $1::pg_catalog.text AND c.relname = $2::pg_catalog.text AND c.relkind = 'S'
 		  AND n.nspname !~ '^(pg_|kingres$|kingres_|information_schema$)' AND pg_catalog.pg_get_userbyid(c.relowner) = $4::pg_catalog.text
@@ -565,7 +580,7 @@ func raiseSequence(ctx context.Context, c *pgx.Conn, it importSeqItem, owner str
 		        JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = d.refobjsubid
 		        WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.objid = c.oid AND d.refclassid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.deptype IN ('a', 'i')
 		          AND tn.nspname = $6::pg_catalog.text AND t.relname = $7::pg_catalog.text AND a.attname = $8::pg_catalog.text))`,
-		it.Schema, it.Name, it.Value, owner, full, ts, tn, it.Column)
+		it.Schema, it.Name, it.Value, owner, full, ts, tn, it.Column, it.Mode)
 	if err != nil {
 		return err
 	}
@@ -603,7 +618,7 @@ func (o *Ops) countRows(ctx context.Context, conn *pgx.Conn, a *archiveFile) str
 
 // importSequencesLocal raises the sequences to the values: setval(seq, greatest(value, the state here)). A sequence that this server does not have is skipped.
 func (o *Ops) importSequencesLocal(ctx context.Context, op importSeqOp) error {
-	if !strings.HasPrefix(op.Name, privatePrefix) || !dbNameRE.MatchString(op.Name) {
+	if !importOrTransferName(op.Name) || !dbNameRE.MatchString(op.Name) {
 		return errors.New("this database cannot be changed")
 	}
 	c, err := o.Service.ServiceConn(ctx, op.Name)
@@ -618,7 +633,7 @@ func (o *Ops) importSequencesLocal(ctx context.Context, op importSeqOp) error {
 		return errors.New("the importing role is not valid")
 	}
 	for _, it := range op.Items {
-		if it.Value <= 0 {
+		if it.Value <= 0 && it.Mode == "" {
 			continue
 		}
 		if err := raiseSequence(ctx, c, it, op.Owner, op.Full); err != nil {

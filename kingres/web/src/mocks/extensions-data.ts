@@ -241,6 +241,8 @@ export interface ExtensionsState {
     changed: Set<string>
     /** Extensions whose versions differ between servers (KE003). */
     mismatch: Set<string>
+    /** `extension@server`: the extension exists on the other servers and not on this one (made with SQL, for example by pg_restore). */
+    partial: Set<string>
     /** Features whose use cannot be read on every server (FeatureState unknown). */
     unknownFeatures: Set<string>
     /** Every check of a switch-on could not be made (the blocker notChecked). */
@@ -288,6 +290,7 @@ export function createExtensionsState(serverIds: string[]): ExtensionsState {
       noPackage: new Set(),
       changed: new Set(),
       mismatch: new Set(),
+      partial: new Set(),
       failWith: null,
       unknownFeatures: new Set(),
       notChecked: false,

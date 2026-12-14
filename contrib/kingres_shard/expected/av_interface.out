@@ -4,7 +4,7 @@
 -- Atomic visibility of distributed transactions, increment P8-1 part 1: the objects that kingresd looks for exist,
 -- the settings hash has the vector of the design, and the modes are accepted.
 CREATE EXTENSION kingres_shard;
-SELECT extversion = '0.12' AS version_is_current FROM pg_extension WHERE extname = 'kingres_shard';
+SELECT extversion = '0.13' AS version_is_current FROM pg_extension WHERE extname = 'kingres_shard';
  version_is_current 
 --------------------
  t

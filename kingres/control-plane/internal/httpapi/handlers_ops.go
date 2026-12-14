@@ -64,10 +64,16 @@ func (s *Server) opsHandlers() map[string]handlerFunc {
 	for id, h := range s.transferHandlers() {
 		m[id] = h
 	}
+	for id, h := range s.liveInHandlers() {
+		m[id] = h
+	}
 	for id, h := range s.liveOutHandlers() {
 		m[id] = h
 	}
 	for id, h := range s.liveHandlers() {
+		m[id] = h
+	}
+	for id, h := range s.cdcHandlers() {
 		m[id] = h
 	}
 	for id, h := range s.adoptHandlers() {
@@ -150,7 +156,7 @@ func (s *Server) updateRole(c *call, w http.ResponseWriter, r *http.Request) err
 	if err := s.body(w, r, &req); err != nil {
 		return err
 	}
-	if req.Password == nil && req.CanLogin == nil && req.CanCreateDatabase == nil && req.CanCreateRole == nil &&
+	if req.Password == nil && req.PasswordVerifier == nil && req.CanLogin == nil && req.CanCreateDatabase == nil && req.CanCreateRole == nil &&
 		req.ConnectionLimit == nil && !req.ValidUntil.Set {
 		return problem.Validation("The role update is empty.", problem.FieldError{Field: "/", Message: "at least one property is required", Code: "required"})
 	}

@@ -181,7 +181,7 @@ type importAccessOp struct {
 // importAccessLocal gives the importing role access to the private database of this server or takes it away. Taking it away withdraws CONNECT and ends the
 // sessions of the role in that database: the role cannot change an object between a check of the control plane and the call of the service role that uses it.
 func (o *Ops) importAccessLocal(ctx context.Context, op importAccessOp) error {
-	if !strings.HasPrefix(op.Name, privatePrefix) || !dbNameRE.MatchString(op.Name) {
+	if !importOrTransferName(op.Name) || !dbNameRE.MatchString(op.Name) {
 		return errors.New("this database cannot be changed")
 	}
 	db, err := sqlx.NewIdent(op.Name)

@@ -55,7 +55,7 @@ table="${run}/table"
 make_table() {
     : >"${table}"
     local n=1
-    for img in "kingres/kingres:${v}-pg18|kingres" "kingres/kingres:${v}-pg19|kingres" "kingres/operator:${v}|operator"; do
+    for img in "kingres/kingres:${v}-pg18|kingres" "kingres/kingres:${v}-pg19|kingres" "kingres/operator:${v}|operator" "kingres/kingres:${v}-pg18-full|kingres" "kingres/kingres:${v}-pg19-full|kingres" "kingres/kingres:${v}-pg18-cdc|kingres" "kingres/kingres:${v}-pg19-cdc|kingres"; do
         for reg in docker.io ghcr.io; do
             local name="${img%%|*}"
             [ "${reg}" = docker.io ] || name="${name/kingres\//kingresdb/}"
@@ -70,9 +70,11 @@ args=(--version "${v}" --key-file "${keyfile}" --release-tool "${KINGRES_REL_TOO
 
 note "a dry run reads and prints, and writes nothing"
 dry="$("${script}" --version "${v}" --out "${run}/dry" --dry-run)"
-check_eq "seven lines: the marker and three images on two registries" "7" "$(printf '%s\n' "${dry}" | grep -c .)"
+check_eq "fifteen lines: the marker and seven images (plain, -full and -cdc of two majors, the operator) on two registries" "15" "$(printf '%s\n' "${dry}" | grep -c .)"
 check "the list names the operator and both majors on both registries" bash -c "printf '%s\n' '${dry}' | grep -q 'docker.io_kingres_operator_${v}\$' && printf '%s\n' '${dry}' | grep -q 'ghcr.io_kingresdb_kingres_${v}-pg19\$'"
 check "nothing was written" test ! -e "${run}/dry"
+check "the -full and -cdc images of both majors are listed" bash -c "for t in pg18-full pg19-full pg18-cdc pg19-cdc; do printf '%s\n' '${dry}' | grep -q \"docker.io_kingres_kingres_${v}-\$t\$\" || exit 1; done"
+check_eq "--skip-cdc lists no -cdc image (eleven lines)" "11" "$("${script}" --version "${v}" --out "${run}/dry2" --skip-cdc --dry-run | grep -c .)"
 
 note "a real run writes the list, the signed note and the lines for the notes"
 out="${run}/out"
@@ -114,6 +116,6 @@ check "a registry that does not answer is refused" bash -c "! '${script}' ${args
 cp "${run}/table.good" "${table}"
 check "a version that is not three numbers is refused" bash -c "! '${script}' --version 0.4 --out '${run}/o5' --dry-run"
 check "a real run needs the key" bash -c "! '${script}' --version ${v} --out '${run}/o6'"
-check "a PostgreSQL 18 only release lists the marker and four lines" bash -c "test \"\$('${script}' --version ${v} --out '${run}/o7' --majors 18 --dry-run | grep -c .)\" = 5"
+check "a PostgreSQL 18 only release lists the marker and eight lines" bash -c "test \"\$('${script}' --version ${v} --out '${run}/o7' --majors 18 --dry-run | grep -c .)\" = 9"
 
 summary

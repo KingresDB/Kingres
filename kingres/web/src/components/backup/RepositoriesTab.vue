@@ -76,6 +76,7 @@ function failedStep(r: Repo): string {
       :error="repos.query.error.value"
       :empty="repos.items.value.length === 0"
       empty-title="No repository yet"
+      empty-icon="backup"
       empty-hint="A repository is a directory that every server mounts at the same path. Add one, then probe it."
       @retry="repos.query.refetch()"
     >

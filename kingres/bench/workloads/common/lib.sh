@@ -13,6 +13,11 @@
 
 die() { echo "error: $*" >&2; exit 2; }
 
+# The owner's go-ahead (rig/go-ahead.sh): a runner that sources this file starts its load only with it. In the client container the file is mounted by kgb_client_up.
+# shellcheck source=../../rig/go-ahead.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../../rig/go-ahead.sh"
+bench_require_go
+
 # psql_q CONNSTR SQL... prints the single value of a query.
 psql_q() {
   local c="${1:?connstr}"
@@ -105,12 +110,13 @@ check_rows() {
 }
 
 # shellcheck disable=SC2034 # the variables are read by the runners that source this file
-# parse_common sets CONNSTR OUT CLIENTS SECONDS RATE MODE SCALE ROWS DISTRIBUTED from the options all runners share.
+# parse_common sets CONNSTR SETUP_CONNSTR OUT CLIENTS SECONDS RATE MODE SCALE ROWS DISTRIBUTED from the options all runners share.
 parse_common() {
-  CLIENTS=4 SECONDS_RUN=10 RATE="" MODE=prepared SCALE=1 ROWS=100000 DISTRIBUTED=0 OUT="" CONNSTR="" SAMPLING=""
+  CLIENTS=4 SECONDS_RUN=10 RATE="" MODE=prepared SCALE=1 ROWS=100000 DISTRIBUTED=0 OUT="" CONNSTR="" SETUP_CONNSTR="" SAMPLING=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --connstr) CONNSTR="$2"; shift 2 ;;
+      --setup-connstr) SETUP_CONNSTR="$2"; shift 2 ;;
       --out) OUT="$2"; shift 2 ;;
       --clients) CLIENTS="$2"; shift 2 ;;
       --seconds) SECONDS_RUN="$2"; shift 2 ;;
@@ -124,6 +130,8 @@ parse_common() {
     esac
   done
   [ -n "${CONNSTR}" ] || die "--connstr is required"
+  # the connection of the set-up (DDL, load, counts, checks): the same as the measured one unless the system needs one primary for it (S3 and S4: the map group)
+  [ -n "${SETUP_CONNSTR}" ] || SETUP_CONNSTR="${CONNSTR}"
   [ -n "${OUT}" ] || die "--out is required"
   case "${MODE}" in simple | prepared) ;; *) die "--mode is simple or prepared" ;; esac
   mkdir -p "${OUT}"
@@ -136,4 +144,17 @@ pgbench_flags() {
   printf '%s\n' -n -M "${MODE}" -c "${CLIENTS}" -j "${THREADS}" -T "${SECONDS_RUN}" -P 10 --failures-detailed -l "--log-prefix=${prefix}"
   [ -z "${RATE}" ] || printf '%s\n' -R "${RATE}"
   [ -z "${SAMPLING}" ] || printf '%s\n' "--sampling-rate=${SAMPLING}"
+}
+
+# unattributed OUTFILE prints how many transactions pgbench counted in its total but in no script's own line (zero with one script). With several scripts the
+# total of "number of transactions actually processed" was found on 2026-12-13 to run a few tens ahead of the sum of the per-script lines (26041 against
+# 23440 + 2548 in one run), and the data of a write script moved by about that surplus: those transactions belong to some script and cannot be told apart, so
+# the rows-affected check of a script allows them besides the transactions in flight at the end of the time.
+unattributed() {
+  local out="${1:?pgbench output}"
+  awk '
+    /^number of transactions actually processed:/ { total = $NF }
+    /^ - [0-9]+ transactions \(/ { sum += $2 }
+    END { if (sum > 0 && total > sum) print total - sum; else print 0 }
+  ' "${out}"
 }

@@ -23,6 +23,8 @@ const empty = ref(false)
 const done = ref(false)
 
 const check = useMutation({
+  // The request holds a secret: nothing of it stays in the mutation cache.
+  gcTime: 0,
   mutationFn: () => endpoints.checkBackupKey(props.repositoryId, typed.value.trim()),
   onSuccess: async () => {
     done.value = true

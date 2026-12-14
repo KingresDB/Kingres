@@ -12,13 +12,14 @@
 # It never logs in, never pushes and never contacts GitHub. It asks each registry only for the digest of a tag.
 #
 # Usage:
-#   registry-digests.sh --version V --out DIR --key-file FILE --release-tool PATH --verify-tool PATH [--majors "18 19"] [--dry-run]
+#   registry-digests.sh --version V --out DIR --key-file FILE --release-tool PATH --verify-tool PATH [--majors "18 19"] [--skip-cdc] [--dry-run]
 #
-#   --version V        the release version (for example 0.4.0); the tags are V-pg18, V-pg19 and V (the operator)
+#   --version V        the release version (for example 0.4.0); the tags are V-pgNN, V-pgNN-full, V-pgNN-cdc for each major and V (the operator)
 #   --out DIR          where kingres-image-digests, kingres-image-digests.note and IMAGE-DIGESTS.md are written; must not contain them
 #   --key-file FILE    the release key (the one release.sh signs with)
 #   --release-tool P   kingres-release-tool, and --verify-tool P kingres-verify (built from the commit of kingres-18, as release.sh does)
 #   --majors LIST      the PostgreSQL majors whose images exist (default "18 19")
+#   --skip-cdc         the release was made with release.sh --skip-cdc: there are no -cdc images to read
 #   --dry-run          read and check the digests, print the list, write nothing
 #
 # The command that reads a digest is KINGRES_REGISTRY_DIGEST_CMD (default: docker buildx imagetools inspect --format '{{json .Manifest.Digest}}', quotes removed:
@@ -33,7 +34,7 @@ set -euo pipefail
 
 die() { printf 'registry-digests.sh: %s\n' "$*" >&2; exit 1; }
 
-version=""; out=""; keyfile=""; rel_tool=""; rel_verify=""; majors="18 19"; dry=0
+version=""; out=""; keyfile=""; rel_tool=""; rel_verify=""; majors="18 19"; dry=0; cdc=1
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --version) version="${2:-}"; shift 2 ;;
@@ -42,6 +43,7 @@ while [ "$#" -gt 0 ]; do
         --release-tool) rel_tool="${2:-}"; shift 2 ;;
         --verify-tool) rel_verify="${2:-}"; shift 2 ;;
         --majors) majors="${2:-}"; shift 2 ;;
+        --skip-cdc) cdc=0; shift ;;
         --dry-run) dry=1; shift ;;
         *) die "unknown argument '$1'" ;;
     esac
@@ -73,11 +75,12 @@ read_digest() {
     [[ "${d}" =~ ^sha256:[0-9a-f]{64}$ ]] || die "the digest of ${ref} is not sha256:<64 hex characters>: '${d:0:80}'"
     printf '%s' "${d}"
 }
-
-# the images of a release: the server image of each major and the operator; each on both registries
+# the images of a release: the server image of each major (plain, -full and, unless --skip-cdc, -cdc) and the operator; each on both registries
 declare -a pairs=()   # "<docker hub ref>|<ghcr ref>"
 for m in ${majors}; do
     pairs+=("docker.io/kingres/kingres:${version}-pg${m}|ghcr.io/kingresdb/kingres:${version}-pg${m}")
+    pairs+=("docker.io/kingres/kingres:${version}-pg${m}-full|ghcr.io/kingresdb/kingres:${version}-pg${m}-full")
+    if [ "${cdc}" -eq 1 ]; then pairs+=("docker.io/kingres/kingres:${version}-pg${m}-cdc|ghcr.io/kingresdb/kingres:${version}-pg${m}-cdc"); fi
 done
 pairs+=("docker.io/kingres/operator:${version}|ghcr.io/kingresdb/operator:${version}")
 

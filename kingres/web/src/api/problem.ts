@@ -1298,6 +1298,199 @@ const entries: Record<ProblemCode, Entry> = {
     withDetail: true,
     retryable: true,
   },
+  cdc_disabled: {
+    tone: 'warning',
+    heading: 'Mirroring is turned off',
+    message:
+      'An administrator has not turned on the mirroring of other databases for this cluster. It is a cluster setting (Settings, Mirroring). Nothing was changed.',
+    withDetail: true,
+  },
+  mirror_active: {
+    tone: 'warning',
+    heading: 'The mirror is active',
+    message: 'A running mirror blocks this change. Stop the mirror first.',
+    withDetail: true,
+  },
+  source_in_use: {
+    tone: 'warning',
+    heading: 'The source is in use',
+    message: 'A mirror uses this source. Delete or finish the mirror first.',
+    withDetail: true,
+  },
+  cutover_not_ready: {
+    tone: 'warning',
+    heading: 'The cutover is not ready',
+    message: 'The mirror has not reached the state in which a cutover can go on.',
+    withDetail: true,
+  },
+  cutover_open: {
+    tone: 'warning',
+    heading: 'A cutover is open',
+    message: 'A cutover of this mirror is not finished. Finish or cancel it first.',
+    withDetail: true,
+  },
+  settings_not_applicable: {
+    tone: 'warning',
+    heading: 'The setting cannot be changed now',
+    message: 'This setting cannot be changed in the present state of the mirror.',
+    withDetail: true,
+  },
+  cutover_not_level: {
+    tone: 'warning',
+    heading: 'Not level with the source',
+    message:
+      'The cutover needs every change of the source to be applied. Make sure the writers of the source are stopped and ask again in a moment.',
+    withDetail: true,
+  },
+  finish_committed: {
+    tone: 'warning',
+    heading: 'The finish is committed',
+    message:
+      'The finish of this mirror already went past the point of no return and cannot be changed.',
+    withDetail: true,
+  },
+  not_blocked_by_truncate: {
+    tone: 'warning',
+    heading: 'The table is not blocked by a truncate',
+    message: 'Only a table that waits for a truncate of the source can be released this way.',
+    withDetail: true,
+  },
+  resnapshot_required: {
+    tone: 'warning',
+    heading: 'The table must be copied again',
+    message: 'The table can only go on after it is copied again from the source.',
+    withDetail: true,
+  },
+  driver_changed: {
+    tone: 'warning',
+    heading: 'A driver changed',
+    message: 'The driver of a server changed since it was confirmed. Confirm it again.',
+    withDetail: true,
+  },
+  position_lost: {
+    tone: 'danger',
+    heading: 'The source no longer has the position',
+    message:
+      'The source has removed the log that the mirror needs. The tables have to be copied again.',
+    withDetail: true,
+  },
+  restore_unsafe: {
+    tone: 'danger',
+    heading: 'The mirror cannot continue after a restore',
+    message:
+      'The restored data is older than the position of the mirror. The tables have to be copied again.',
+    withDetail: true,
+  },
+  verification_failed: {
+    tone: 'danger',
+    heading: 'The verification failed',
+    message: 'The mirror and the source differ. Nothing was changed.',
+    withDetail: true,
+  },
+  fk_unresolved: {
+    tone: 'warning',
+    heading: 'A foreign key cannot be made',
+    message: 'A foreign key of the source points to a table that the mirror does not have.',
+    withDetail: true,
+  },
+  owner_role_invalid: {
+    tone: 'warning',
+    heading: 'The owner role is not valid',
+    message: 'The role chosen to own the mirrored tables cannot be used.',
+    withDetail: true,
+  },
+  secret_rebind_required: {
+    tone: 'warning',
+    heading: 'The secret must be given again',
+    message: 'The connection of the source changed, so its secret has to be given again.',
+    withDetail: true,
+  },
+  durability_async: {
+    tone: 'warning',
+    heading: 'The database has asynchronous durability',
+    message:
+      'A mirror needs a target database whose commits are durable before they are acknowledged.',
+    withDetail: true,
+  },
+  ack_required: {
+    tone: 'warning',
+    heading: 'An acknowledgement is required',
+    message: 'This change needs an explicit acknowledgement of its consequence.',
+    withDetail: true,
+  },
+  package_missing: {
+    tone: 'warning',
+    heading: 'A server lacks the package',
+    message: 'A server of the cluster does not have the package the mirror needs.',
+    withDetail: true,
+  },
+  driver_missing: {
+    tone: 'warning',
+    heading: 'A server lacks the driver',
+    message: 'A server of the cluster does not have the driver the mirror needs.',
+    withDetail: true,
+  },
+  runner_incompatible: {
+    tone: 'warning',
+    heading: 'The runner is not compatible',
+    message: 'The runner and the control plane do not agree on a version.',
+    withDetail: true,
+  },
+  source_not_ready: {
+    tone: 'warning',
+    heading: 'The source is not set up for a mirror',
+    message:
+      'The source needs a setting or a right that the mirror depends on. The detail names it.',
+    withDetail: true,
+  },
+  source_version_unsupported: {
+    tone: 'warning',
+    heading: 'The source version is not supported',
+    message: 'This version of the source cannot be mirrored.',
+    withDetail: true,
+  },
+  type_refused: {
+    tone: 'warning',
+    heading: 'A column type is refused',
+    message: 'A column of the source has a type that cannot be mirrored.',
+    withDetail: true,
+  },
+  tables_without_key: {
+    tone: 'warning',
+    heading: 'A table has no key',
+    message: 'A table without a primary key or a unique key cannot be mirrored.',
+    withDetail: true,
+  },
+  name_collision: {
+    tone: 'warning',
+    heading: 'A target name is taken',
+    message: 'A table of the target database already has the name of a mirrored table.',
+    withDetail: true,
+  },
+  snapshot_too_long: {
+    tone: 'warning',
+    heading: 'The snapshot would take longer than the log is kept',
+    message: 'The source would remove its log before the copy ends.',
+    withDetail: true,
+  },
+  not_available_in_container: {
+    tone: 'warning',
+    heading: 'Not available in this container',
+    message: 'This operation is not available when the server runs in a container.',
+    withDetail: true,
+  },
+  runner_unavailable: {
+    tone: 'danger',
+    heading: 'The runner is not available',
+    message: 'The runner of mirrors is not available on this server. Nothing was changed.',
+    withDetail: true,
+  },
+  runner_memory_unavailable: {
+    tone: 'danger',
+    heading: 'There is not enough memory for the runner',
+    message: 'The runner needs more memory than is free. Nothing was changed.',
+    withDetail: true,
+  },
   live_transfer_disabled: {
     tone: 'warning',
     heading: 'Live transfer is turned off',
@@ -1348,6 +1541,18 @@ const entries: Record<ProblemCode, Entry> = {
     tone: 'warning',
     heading: 'The preflight is out of date',
     message: 'The cluster or the target changed since the report was read. Read the report again.',
+  },
+  transfer_not_ready: {
+    tone: 'warning',
+    heading: 'The transfer is not ready for this',
+    message:
+      'The state of the transfer does not allow this operation now. Read its state and try again when it is streaming.',
+  },
+  acknowledgement_missing: {
+    tone: 'warning',
+    heading: 'An acknowledgement is missing',
+    message:
+      'The text that confirms the cutover is not the one asked for, or an acknowledgement was not given.',
   },
   target_unreachable: {
     tone: 'warning',

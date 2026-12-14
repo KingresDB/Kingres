@@ -62,6 +62,7 @@ const tone = (s: string): string =>
       :error="backups.query.error.value"
       :empty="backups.items.value.length === 0"
       empty-title="No backup yet"
+      empty-icon="backup"
       empty-hint="Take the first one with the button above. The first backup of a group is always a full one."
       @retry="backups.query.refetch()"
     >

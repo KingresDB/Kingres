@@ -19,7 +19,7 @@ import { operations } from '@/api/operations.generated'
 import { groupFingerprint } from '@/lib/fingerprint'
 import OwnFingerprint from '@/components/OwnFingerprint.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
-import { renderApp } from './helpers'
+import { renderApp, clickRowAction } from './helpers'
 
 type User = ReturnType<typeof userEvent.setup>
 const hex = 'ab'.repeat(32)
@@ -373,7 +373,7 @@ describe('Additive 3 (problem code): internal_api_disabled', () => {
     await user.click(within(dialog).getByRole('button', { name: /cancel/i }))
 
     const row = await screen.findByTestId('server-row-10.0.0.13')
-    await user.click(within(row).getByRole('button', { name: /remove/i }))
+    await clickRowAction(user, row, /remove/i)
     const remove = await screen.findByRole('dialog', { name: /remove server/i })
     await user.type(within(remove).getByLabelText(/to confirm/i), '10.0.0.13:8091')
     await user.click(within(remove).getByRole('button', { name: /^remove server$/i }))

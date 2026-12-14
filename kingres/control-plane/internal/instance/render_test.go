@@ -119,3 +119,22 @@ func TestRenderManaged(t *testing.T) {
 		}
 	}
 }
+
+// Phase 16, ADR 0081: JIT is off in the rendered defaults, and an override of the administrator (a setting of the override file or Extra) wins over the default.
+func TestRenderManagedJITIsOffByDefault(t *testing.T) {
+	got, err := RenderManaged(ManagedSettings{Port: 56010})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i, j := strings.Index(got, "jit = 'off'"), strings.Index(got, "include_if_exists")
+	if i < 0 || j < 0 || i > j {
+		t.Errorf("jit = 'off' must be written before the include of the override file:\n%s", got)
+	}
+	got, err = RenderManaged(ManagedSettings{Port: 56010, Extra: map[string]string{"jit": "on"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(got, "jit = 'off'") || !strings.Contains(got, "jit = 'on'") {
+		t.Errorf("an explicit jit setting replaces the default:\n%s", got)
+	}
+}

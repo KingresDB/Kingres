@@ -63,6 +63,15 @@ is(compare($out12, "$dir/kingres_shard--0.12.sql"), 0,
 	'kingres_shard--0.12.sql is what mk-install-script.sh generates (run it in contrib/kingres_shard and commit the result)')
   or diag("diff -u $dir/kingres_shard--0.12.sql $out12");
 
+# the install script of 0.13 is the 0.12 install script with the 0.12--0.13 upgrade script appended
+my $out13 = "$tmp/kingres_shard--0.13.sql";
+local $ENV{KS_INSTALL_SCRIPT_OUT_013} = $out13;
+$rc = system('sh', "$dir/mk-install-script.sh");
+is($rc, 0, 'mk-install-script.sh runs again for 0.13');
+is(compare($out13, "$dir/kingres_shard--0.13.sql"), 0,
+	'kingres_shard--0.13.sql is what mk-install-script.sh generates (run it in contrib/kingres_shard and commit the result)')
+  or diag("diff -u $dir/kingres_shard--0.13.sql $out13");
+
 # The comment on the catalog column partition_method said "Nothing sets it in this version" from 0.7 on, and a table that the user partitioned sets it.
 # The released scripts cannot change; the generator corrects the text for 0.10 only.
 sub slurp { my ($p) = @_; open(my $fh, '<', $p) or die "$p: $!"; local $/; my $t = <$fh>; close($fh); return $t; }

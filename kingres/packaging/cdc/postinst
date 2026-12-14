@@ -1,0 +1,26 @@
+            # enabled on a first installation only: an upgrade keeps what the administrator made of the socket (a socket they disabled stays disabled and stopped)
+            if [ -z "${2:-}" ]; then
+                systemctl enable kingres-cdc.socket >/dev/null 2>&1 || true
+            fi
+            if systemctl is-enabled --quiet kingres-cdc.socket 2>/dev/null; then
+                systemctl start kingres-cdc.socket || true
+            fi
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+# kingres-cdc: the user of the runner and the (inert) socket.  Nothing is started: the socket only listens.
+set -e
+case "$1" in
+    configure)
+        getent group kingres-cdc >/dev/null || addgroup --system kingres-cdc
+        getent passwd kingres-cdc >/dev/null || adduser --system --ingroup kingres-cdc --no-create-home --home /nonexistent --shell /usr/sbin/nologin kingres-cdc
+        install -d -m 0755 -o root -g root /opt/kingres-cdc/drivers /opt/kingres-cdc/drivers/oracle /opt/kingres-cdc/drivers/db2 /opt/kingres-cdc/drivers/mysql
+        [ -f /opt/kingres-cdc/drivers.manifest ] || install -m 0644 -o root -g root /dev/null /opt/kingres-cdc/drivers.manifest
+        if [ -d /run/systemd/system ]; then
+            systemctl daemon-reload || true
+            systemctl enable kingres-cdc.socket >/dev/null 2>&1 || true
+            systemctl start kingres-cdc.socket || true
+        fi
+        ;;
+esac
+exit 0

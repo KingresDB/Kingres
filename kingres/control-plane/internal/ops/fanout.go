@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -265,25 +266,60 @@ func healable(err error) bool {
 		case ae.Code == "not_leader" || ae.Code == "leader_unavailable" || ae.Code == "service_unavailable":
 			return true
 		case ae.Code == "apply_failed":
-			return sqlstateHealable(ae.Message)
+			var lag *roleLagError
+			return sqlstateHealable(ae.Message, errors.As(err, &lag))
 		}
 		return false
 	}
 	return true
 }
 
-// sqlstateHealable reads "SQLSTATE xxxxx: text" (cluster.pgReason) and classifies the code; text without a
-// code is a statement that failed without an answer of PostgreSQL (a lost connection), which can heal.
-func sqlstateHealable(msg string) bool {
-	rest, ok := strings.CutPrefix(msg, "SQLSTATE ")
-	if !ok || len(rest) < 5 {
+// sqlstateRE finds the SQLSTATE in the two forms an apply failure takes: "SQLSTATE xxxxx: text" (cluster.pgReason) and
+// "ERROR: text (SQLSTATE xxxxx)", the text of a raw PostgreSQL error as the database steps return it, also inside a wrapped
+// error ("installing kingres_shard: ERROR: ... (SQLSTATE xxxxx)"). Before 0.5.0 only the first form was read, so a missing
+// owner role (42704) of a database create was classified as a state that heals and was retried for the whole budget (issue 75).
+var sqlstateRE = regexp.MustCompile(`^SQLSTATE ([0-9A-Z]{5})(?:\b|$)|\(SQLSTATE ([0-9A-Z]{5})\)\s*$`)
+
+// roleLagError marks an error of a role or grant fan-out (the replicate.apply task, and the primaries of this server). Those changes reach a server one after the other, so
+// a role or an object that the change names can arrive on that server a moment later than the change that needs it: "does not exist" (42704, 42P01) heals, within the budget.
+// A database create does not carry the mark: it checks its owner on every server first (ownerOnEveryServer) and fails at once.
+type roleLagError struct{ err error }
+
+func (e *roleLagError) Error() string { return e.err.Error() }
+func (e *roleLagError) Unwrap() error { return e.err }
+
+// sqlstateHealable classifies the SQLSTATE of the message of an apply failure; text without a code is a statement that
+// failed without an answer of PostgreSQL (a lost connection), which can heal. The code is read only at the start of the message or at its end, never from the middle (a
+// message may quote the text of data). lag is true for a role or grant fan-out (roleLagError)...
+func sqlstateHealable(msg string, lag bool) bool {
+	m := sqlstateRE.FindStringSubmatch(strings.TrimSpace(msg))
+	if m == nil {
 		return true
 	}
-	switch rest[:2] {
+	code := m[1] + m[2]
+	if lag && (code == "42704" || code == "42P01") {
+		return true
+	}
+	switch code[:2] {
 	case "22", "23", "28", "2B", "42", "0A":
 		return false
 	}
 	return true
+}
+
+// lastErrorText is the error of a refusal for the detail of a task: one line, cut, so that an operator sees why a server refuses
+// without reading the log of the leader. PostgreSQL messages do not repeat a password or a verifier.
+func lastErrorText(err error) string {
+	var ae *peerclient.APIError
+	msg := err.Error()
+	if errors.As(err, &ae) && ae.Message != "" {
+		msg = ae.Message
+	}
+	msg = strings.Join(strings.Fields(msg), " ")
+	if r := []rune(msg); len(r) > 300 {
+		msg = string(r[:300]) + "..."
+	}
+	return msg
 }
 
 // onServer runs f for a server, waiting while the server cannot be reached
@@ -353,7 +389,7 @@ func (o *Ops) onServerWithin(ctx context.Context, env *task.Env, server, doing s
 				lastText = err.Error()
 				o.Log.Warn("a server refused a change that is repeated", "server", server, "doing", doing, "error", err)
 			}
-			_ = env.SetDetail(ctx, fmt.Sprintf("Server %s refused (%s); trying again.", server, doing))
+			_ = env.SetDetail(ctx, fmt.Sprintf("Server %s refused (%s): %s; trying again.", server, doing, lastErrorText(err)))
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
@@ -521,7 +557,10 @@ func (o *Ops) replicateDefinition() task.Definition {
 			if err != nil {
 				return err
 			}
-			return o.Fanout.Apply(ctx, server, cur.Kind, params)
+			if err := o.Fanout.Apply(ctx, server, cur.Kind, params); err != nil {
+				return &roleLagError{err}
+			}
+			return nil
 		}), nil
 	}}
 }
@@ -564,7 +603,17 @@ func (o *Ops) roleChanged(ctx context.Context, role string) {
 func localHealable(err error) bool {
 	msg := err.Error()
 	if i := strings.Index(msg, "SQLSTATE "); i >= 0 {
-		return sqlstateHealable(msg[i:])
+		if i > 0 && msg[i-1] == '(' {
+			i--
+		}
+		return sqlstateHealable(msg[i:], true) // only role and grant changes (and the ledger client) are applied to the own primaries
 	}
 	return true
+}
+
+// ApplyTransferRulesEverywhere writes the set of transfer rules (the outgoing allow rules and the incoming reject rules, phase 24) on this server and on every other one
+// (livetransfer.RuleApplier). It is ApplyTransferAccess: one record, one kind and one revision guard serve both directions, so the two writers cannot overwrite each
+// other. The set is the whole set of the cluster (livetransfer reads the rows of both kinds), so a repeat is harmless.
+func (o *Ops) ApplyTransferRulesEverywhere(ctx context.Context, set instance.TransferRules) error {
+	return o.ApplyTransferAccess(ctx, set)
 }

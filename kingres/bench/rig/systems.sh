@@ -13,8 +13,7 @@
 # Starting the system is not done here: the connection string comes from whatever formed it (the cluster glue of the campaign, design section 22). The three
 # systems never run together (rule 5): the caller runs this script once per system, one after the other.
 #
-# W4 (the join paths) has no workload script in this build. The script says so on the standard error and in DIR/not-built.txt, and the smoke is therefore
-# partial; it never reports W4 as run.
+# W4 (the join paths) runs at a smaller size and for 3 seconds a run (seven scripts, each with and without its switch, with 1 and 4 clients), so its step takes a few minutes.
 #
 # Usage: systems.sh [--dry-run] --system s1b|s3|s4 --connstr STR --root DIR --out DIR [--seconds 30]
 
@@ -45,6 +44,8 @@ case "${out}" in "${root}"/*) ;; *) die "--out must be below --root: nothing is 
 case "/${out}/${root}/" in */../* | */./*) die "--out and --root may not hold . or .. components" ;; esac
 # The connection string always asks for TLS where the system has it (design F5); the smoke on a plain local instance of S1b uses a socket, so it is not forced.
 
+[ "${DRY_RUN}" -eq 1 ] || bench_require_go # the owner's go-ahead (a dry run only prints the commands)
+
 dist=()
 case "${system}" in s3 | s4) dist=(--distributed) ;; esac
 timeout_s=$((seconds * 3 + 120))
@@ -62,7 +63,6 @@ step w1 "${wl}/w01-single-key/run.sh" --rows 100000 --clients 4 --rate 100 --mix
 step w2a "${wl}/w02a-routed-tpcb/run.sh" --scale 2 --clients 4 --rate 100 ${dist[@]+"${dist[@]}"}
 step w6 "${wl}/w06-bulk-load/run.sh" --rows 100000 --streams 4 --multirow-tx 100 ${dist[@]+"${dist[@]}"}
 
-note "${system}: W4 has no workload script in this build: the smoke is partial"
-if [ "${DRY_RUN}" -eq 0 ]; then
-  printf 'W4 was not run: no workload script exists in this build (system %s)\n' "${system}" >>"${out}/not-built.txt"
-fi
+# W4 at the smoke size: the seconds of one pgbench run are 3 (a script runs with and without its switch, with 1 and 4 clients), and the step has its own time limit
+seconds=3 timeout_s=900
+step w4 "${wl}/w04-joins/run.sh" --rows 40000 --clients 4 ${dist[@]+"${dist[@]}"}

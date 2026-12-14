@@ -726,3 +726,48 @@ func TestThePutBackNoteNamesTheFinalName(t *testing.T) {
 		t.Error("a note without a failure")
 	}
 }
+
+// A sequence that counts down is set to the smaller of the two values (GREATEST would move it away from its own end), and one that cycles is set to the source's position
+// whatever it holds here (review, the sequences of the finish).
+func TestRaiseSequenceDescendingAndCycling(t *testing.T) {
+	_, c, o := newGuardInstance(t)
+	ctx := context.Background()
+	pgExecAll(t, c, "create role imp", "grant usage, create on schema public to imp",
+		"create sequence public.sd increment -1 minvalue -1000 maxvalue -1 start -1", "alter sequence public.sd owner to imp",
+		"create sequence public.sc minvalue 1 maxvalue 5 cycle", "alter sequence public.sc owner to imp")
+	val := func(n string) int64 {
+		var v *int64
+		if err := c.QueryRow(ctx, "select last_value from "+n).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		if v == nil {
+			return 0
+		}
+		return *v
+	}
+	conn := pgConnect(t, o, "postgres")
+	_, _ = conn.Exec(ctx, "SET search_path = pg_catalog")
+	set := func(it importSeqItem) {
+		t.Helper()
+		if err := raiseSequence(ctx, conn, it, "imp", false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(importSeqItem{Schema: "public", Name: "sd", Value: -20, Mode: seqModeDescending})
+	if v := val("public.sd"); v != -20 {
+		t.Fatalf("a descending sequence is set to the source's position: %d", v)
+	}
+	set(importSeqItem{Schema: "public", Name: "sd", Value: -5, Mode: seqModeDescending})
+	if v := val("public.sd"); v != -20 {
+		t.Fatalf("a descending sequence is never moved back up: %d", v)
+	}
+	set(importSeqItem{Schema: "public", Name: "sd", Value: -30, Mode: seqModeDescending})
+	if v := val("public.sd"); v != -30 {
+		t.Fatalf("a descending sequence goes further down: %d", v)
+	}
+	set(importSeqItem{Schema: "public", Name: "sc", Value: 4, Mode: seqModeExact})
+	set(importSeqItem{Schema: "public", Name: "sc", Value: 2, Mode: seqModeExact})
+	if v := val("public.sc"); v != 2 {
+		t.Fatalf("a cycling sequence is set exactly, down as well as up: %d", v)
+	}
+}

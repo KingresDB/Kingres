@@ -1314,6 +1314,7 @@ func (o *Ops) PlanPreload(ctx context.Context, req api.PreloadCheckRequest) (api
 			out.Blockers = append(out.Blockers, mkBlocker(blkDependents, "The library "+l+" is needed by an installed extension.", "Remove the extension first.", ke008, "catalogues", blocked[l]...))
 		}
 	}
+	out.Blockers = append(out.Blockers, o.workerSlotBlockers(ctx, p.Effective, addsPrewarm(p.Previous, p.Extra))...)
 	if derr == nil && dir != extregistry.DirectionNone {
 		out.RestartPlan = o.restartPlan(ctx, dir)
 	}

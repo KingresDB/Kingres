@@ -192,6 +192,23 @@ export const endpoints = {
       api.POST('/transfer-connections/{connectionId}/test', { params: { path: { connectionId } } }),
     ),
   listLiveTransfers: () => j(api.GET('/live-transfers')),
+  previewIncomingTransfer: (body: S['LiveTransferIncomingStart']) =>
+    j(api.POST('/live-transfers/incoming/preview', { body })),
+  startIncomingTransfer: (body: S['LiveTransferIncomingStart']) =>
+    j(api.POST('/live-transfers/incoming', { body })),
+  getIncomingTransferReport: (transferId: number) =>
+    j(api.GET('/live-transfers/{transferId}/report', { params: { path: { transferId } } })),
+  cutoverIncomingTransfer: (transferId: number, body: S['LiveTransferIncomingCutover']) =>
+    j(
+      api.POST('/live-transfers/{transferId}/cutover', {
+        params: { path: { transferId } },
+        body,
+      }),
+    ),
+  pauseLiveTransfer: (transferId: number) =>
+    j(api.POST('/live-transfers/{transferId}/pause', { params: { path: { transferId } } })),
+  resumeLiveTransfer: (transferId: number) =>
+    j(api.POST('/live-transfers/{transferId}/resume', { params: { path: { transferId } } })),
   startLiveTransfer: (body: S['LiveTransferStart']) => j(api.POST('/live-transfers', { body })),
   abandonLiveTransfer: (transferId: number, body: S['LiveTransferAbandon']) =>
     j(
@@ -200,6 +217,76 @@ export const endpoints = {
         body,
       }),
     ),
+
+  // --- mirrors (0.55.0, phase 25)
+  listCdcSources: () => j(api.GET('/cdc/sources')),
+  createCdcSource: (body: S['CdcSourceCreate']) => j(api.POST('/cdc/sources', { body })),
+  updateCdcSource: (sourceId: number, body: S['CdcSourceUpdate']) =>
+    j(api.PUT('/cdc/sources/{sourceId}', { params: { path: { sourceId } }, body })),
+  deleteCdcSource: (sourceId: number) =>
+    j(api.DELETE('/cdc/sources/{sourceId}', { params: { path: { sourceId } } })),
+  testCdcSource: (sourceId: number) =>
+    j(api.POST('/cdc/sources/{sourceId}/test', { params: { path: { sourceId } } })),
+  listCdcMirrors: () => j(api.GET('/cdc/mirrors')),
+  getCdcMirror: (mirrorId: number) =>
+    j(api.GET('/cdc/mirrors/{mirrorId}', { params: { path: { mirrorId } } })),
+  createCdcMirror: (body: S['CdcMirrorCreate']) => j(api.POST('/cdc/mirrors', { body })),
+  deleteCdcMirror: (mirrorId: number) =>
+    j(api.DELETE('/cdc/mirrors/{mirrorId}', { params: { path: { mirrorId } } })),
+  updateCdcMirrorSettings: (mirrorId: number, body: S['CdcMirrorSettingsUpdate']) =>
+    j(api.PATCH('/cdc/mirrors/{mirrorId}/settings', { params: { path: { mirrorId } }, body })),
+  preflightCdcMirror: (mirrorId: number) =>
+    j(api.POST('/cdc/mirrors/{mirrorId}/preflight', { params: { path: { mirrorId } } })),
+  startCdcMirror: (mirrorId: number, body: S['CdcMirrorStart']) =>
+    j(api.POST('/cdc/mirrors/{mirrorId}/start', { params: { path: { mirrorId } }, body })),
+  pauseCdcMirror: (mirrorId: number) =>
+    j(api.POST('/cdc/mirrors/{mirrorId}/pause', { params: { path: { mirrorId } } })),
+  resumeCdcMirror: (mirrorId: number) =>
+    j(api.POST('/cdc/mirrors/{mirrorId}/resume', { params: { path: { mirrorId } } })),
+  stopCdcMirror: (mirrorId: number, body: S['CdcMirrorStop']) =>
+    j(api.POST('/cdc/mirrors/{mirrorId}/stop', { params: { path: { mirrorId } }, body })),
+  resnapshotCdcMirror: (mirrorId: number, body: S['CdcMirrorResnapshot']) =>
+    j(api.POST('/cdc/mirrors/{mirrorId}/resnapshot', { params: { path: { mirrorId } }, body })),
+  listCdcMirrorTables: (mirrorId: number) =>
+    j(api.GET('/cdc/mirrors/{mirrorId}/tables', { params: { path: { mirrorId } } })),
+  retryCdcTable: (mirrorId: number, schemaName: string, tableName: string) =>
+    j(
+      api.POST('/cdc/mirrors/{mirrorId}/tables/{schemaName}/{tableName}/retry', {
+        params: { path: { mirrorId, schemaName, tableName } },
+      }),
+    ),
+  excludeCdcTable: (mirrorId: number, schemaName: string, tableName: string) =>
+    j(
+      api.POST('/cdc/mirrors/{mirrorId}/tables/{schemaName}/{tableName}/exclude', {
+        params: { path: { mirrorId, schemaName, tableName } },
+      }),
+    ),
+  applyCdcTruncate: (mirrorId: number, schemaName: string, tableName: string) =>
+    j(
+      api.POST('/cdc/mirrors/{mirrorId}/tables/{schemaName}/{tableName}/apply-truncate', {
+        params: { path: { mirrorId, schemaName, tableName } },
+      }),
+    ),
+  listCdcMirrorEvents: (mirrorId: number, query: { limit?: number; cursor?: string } = {}) =>
+    j(
+      api.GET('/cdc/mirrors/{mirrorId}/events', {
+        params: { path: { mirrorId }, query },
+      }),
+    ),
+  repairCdcMirrorGuard: (mirrorId: number, body: S['CdcConfirm']) =>
+    j(api.POST('/cdc/mirrors/{mirrorId}/guard/repair', { params: { path: { mirrorId } }, body })),
+  releaseCdcMirrorTables: (body: S['CdcRelease']) => j(api.POST('/cdc/release', { body })),
+  listCdcServers: () => j(api.GET('/cdc/servers')),
+  planCdcCutover: (mirrorId: number) =>
+    j(api.POST('/cdc/mirrors/{mirrorId}/cutover/plan', { params: { path: { mirrorId } } })),
+  getCdcCutover: (mirrorId: number) =>
+    j(api.GET('/cdc/mirrors/{mirrorId}/cutover', { params: { path: { mirrorId } } })),
+  cutoverCdcMirror: (mirrorId: number, body: S['CdcCutoverRequest']) =>
+    j(api.POST('/cdc/mirrors/{mirrorId}/cutover', { params: { path: { mirrorId } }, body })),
+  finishCdcMirror: (mirrorId: number, body: S['CdcFinishRequest']) =>
+    j(api.POST('/cdc/mirrors/{mirrorId}/finish', { params: { path: { mirrorId } }, body })),
+  cancelCdcCutover: (mirrorId: number) =>
+    j(api.POST('/cdc/mirrors/{mirrorId}/cutover/cancel', { params: { path: { mirrorId } } })),
 
   // --- databases
   listDatabases: () => j(api.GET('/databases')),

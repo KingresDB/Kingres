@@ -1,0 +1,4 @@
+{"t":"hello","cceVersion":1,"producer":"runner","producerVersion":"0.1.0"}
+{"t":"ready","kind":"mariadb","sourceVersion":"11.4.14-MariaDB-ubu2404-log","sourceId":"server_id:2","capabilities":["txnMetadata","snapshotInitial","snapshotIncremental","beforeImage","levelAnswer"]}
+{"t":"catalog","id":1,"foreignKeys":[],"sequences":[{"name":"src.s1","table":"src.sq","column":"id","kind":"sequence","lastValue":null,"nextValue":"200","increment":5,"cycle":false,"columnType":"bigint(20)"},{"name":"src.s2","table":"src.sq","column":"id2","kind":"sequence","lastValue":null,"nextValue":"1007","increment":1,"cycle":false,"columnType":"int(11)"}],"sizes":{"src.sq":16384},"notCarried":[]}
+{"t":"observed","id":1}

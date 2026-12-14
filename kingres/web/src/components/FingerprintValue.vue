@@ -3,6 +3,7 @@
 <script setup lang="ts">
 // What the cluster recorded about the first contact with a server: the fingerprint of the
 // certificate it presented and whether the administrator pinned it beforehand.
+import CopyButton from './CopyButton.vue'
 import SafeName from './SafeName.vue'
 import { groupFingerprint } from '@/lib/fingerprint'
 
@@ -11,9 +12,12 @@ defineProps<{ fingerprint: string | null; pinned: boolean }>()
 
 <template>
   <div v-if="fingerprint" class="stack" style="gap: var(--s-1)">
-    <code class="mono wrap" data-testid="fingerprint"
-      ><SafeName :value="groupFingerprint(fingerprint)" kind="text" :max="100"
-    /></code>
+    <span class="row fp-row">
+      <code class="mono wrap" data-testid="fingerprint"
+        ><SafeName :value="groupFingerprint(fingerprint)" kind="text" :max="100"
+      /></code>
+      <CopyButton :value="fingerprint" label="Copy the fingerprint" />
+    </span>
     <span v-if="pinned" data-testid="fingerprint-state"
       ><span aria-hidden="true">&#10003;</span> Pinned: checked against the fingerprint you gave
       before the server was trusted.</span
@@ -29,3 +33,9 @@ defineProps<{ fingerprint: string | null; pinned: boolean }>()
     server that joined by its own request.</span
   >
 </template>
+
+<style scoped>
+.fp-row {
+  gap: var(--s-1);
+}
+</style>

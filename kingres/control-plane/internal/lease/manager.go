@@ -1042,3 +1042,48 @@ func (m *Manager) fenceUnattached(ctx context.Context, group int32) {
 		}
 	}
 }
+
+// StartIfHeld runs start, a start of the primary instance of the group that something else than the lease manager makes (the supervisor of crashed
+// primaries), in the order the lease protocol needs. It holds the same lock as the start the lease manager makes after it won the lease, refuses the start
+// when a marker keeps the instance down (a hand-over, a fence, the wait for the first lease) or, for an enforced group, when the lease is not held, and
+// looks again after the start: a fence that arrived while the instance came up (it does not wait for a start, ST-04) or a lease that ended meanwhile gets
+// the instance an immediate stop, so that no primary without a lease stays up. A refusal wraps instance.ErrLeaseRequired.
+func (m *Manager) StartIfHeld(ctx context.Context, group int32, start func(context.Context) error) error {
+	m.op.Lock()
+	defer m.op.Unlock()
+	if err := m.startAllowed(group); err != nil {
+		return err
+	}
+	if err := start(ctx); err != nil {
+		return err
+	}
+	err := m.startAllowed(group)
+	if err == nil {
+		return nil
+	}
+	if inst, have := m.instance(group); have {
+		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if serr := inst.StopImmediate(sctx); serr != nil {
+			return fmt.Errorf("%w; stopping the instance again failed: %v", err, serr)
+		}
+	}
+	return fmt.Errorf("%w (the instance that came up was stopped again)", err)
+}
+
+// startAllowed says why the primary of the group may not start now (nil: it may).
+func (m *Manager) startAllowed(group int32) error {
+	for _, c := range []struct{ marker, why string }{
+		{RelinquishedMarker, "this server gave the lease of the group up"},
+		{FencedMarker, "the lease of the group was lost"},
+		{WaitMarker, "the lease of the group is not held yet"},
+	} {
+		if markerExists(m.c.Dir, c.marker, group) {
+			return fmt.Errorf("%w: %s", instance.ErrLeaseRequired, c.why)
+		}
+	}
+	if m.enforced(group) && !m.Holds(group) {
+		return fmt.Errorf("%w: the lease of the group is not held", instance.ErrLeaseRequired)
+	}
+	return nil
+}

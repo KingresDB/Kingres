@@ -17,6 +17,10 @@ html {
 
 body {
   margin: 0;
+  -webkit-font-smoothing: antialiased;
+  font-feature-settings:
+    'tnum' 0,
+    'cv11' 1;
   background: var(--c-bg);
   color: var(--c-text);
   font-size: var(--fs-md);
@@ -33,6 +37,8 @@ h4 {
 }
 h1 {
   font-size: var(--fs-2xl);
+  font-weight: 650;
+  letter-spacing: -0.02em;
 }
 h2 {
   font-size: var(--fs-xl);
@@ -135,8 +141,9 @@ pre,
 .card {
   background: var(--c-surface);
   border: 1px solid var(--c-border);
-  border-radius: var(--radius);
-  padding: var(--s-4);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  padding: var(--s-4) var(--s-5);
 }
 .card > h2,
 .card > h3,
@@ -165,19 +172,27 @@ pre,
   display: inline-flex;
   align-items: center;
   gap: var(--s-2);
-  min-height: 32px;
-  padding: 0 var(--s-3);
+  min-height: 34px;
+  padding: 0 var(--s-4);
   font: inherit;
   font-weight: 500;
   color: var(--c-text);
   background: var(--c-surface);
   border: 1px solid var(--c-border-strong);
   border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-sm);
   cursor: pointer;
   text-decoration: none;
+  transition:
+    background var(--dur) var(--ease),
+    border-color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease);
 }
 .btn:hover:not(:disabled) {
   background: var(--c-surface-2);
+}
+.btn:active:not(:disabled) {
+  transform: translateY(1px);
 }
 .btn:disabled,
 .btn[aria-disabled='true'] {
@@ -242,9 +257,24 @@ textarea {
   background: var(--c-surface);
   border: 1px solid var(--c-border-strong);
   border-radius: var(--radius-sm);
-  min-height: 32px;
-  padding: var(--s-1) var(--s-2);
+  min-height: 34px;
+  padding: var(--s-1) var(--s-3);
   max-width: 100%;
+  transition:
+    border-color var(--dur) var(--ease),
+    box-shadow var(--dur) var(--ease);
+}
+.input:hover:not(:disabled),
+select:hover:not(:disabled),
+textarea:hover:not(:disabled) {
+  border-color: var(--c-text-muted);
+}
+.input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--c-focus);
+  outline-offset: 0;
+  border-color: var(--c-focus);
 }
 textarea {
   width: 100%;
@@ -284,7 +314,7 @@ legend {
   position: relative;
   overflow-x: auto;
   border: 1px solid var(--c-border);
-  border-radius: var(--radius);
+  border-radius: var(--radius-lg);
   /* A shadow at the edge that has more to scroll to (0.4.1, C25): the two local gradients cover the shadows at the ends. */
   background:
     linear-gradient(to right, var(--c-surface) 30%, transparent) left center / 2rem 100% no-repeat
@@ -309,17 +339,19 @@ table.table {
 }
 .table th,
 .table td {
-  padding: var(--s-2) var(--s-3);
+  padding: var(--s-3) var(--s-3);
   text-align: left;
   border-bottom: 1px solid var(--c-border);
   vertical-align: top;
 }
 .table th {
-  font-size: var(--fs-sm);
+  font-size: var(--fs-xs);
   font-weight: 600;
+  letter-spacing: 0.03em;
   color: var(--c-text-muted);
   background: var(--c-surface-2);
   white-space: nowrap;
+  border-bottom: 1px solid var(--c-border-strong);
 }
 /* Row headers (first column) read as content, not as column headers. */
 .table tbody th {
@@ -328,6 +360,8 @@ table.table {
   font-size: inherit;
   font-weight: 500;
   white-space: normal;
+  /* A row header names the row; it keeps room for a host name instead of breaking it letter by letter. */
+  min-width: 9em;
 }
 .table td.nowrap,
 .table .nowrap {
@@ -342,15 +376,15 @@ table.table {
   font-variant-numeric: tabular-nums;
 }
 .table tbody tr:hover {
-  background: var(--c-surface-2);
+  background: var(--c-hover);
 }
 
 /* Status badge and banners */
 .badge {
   display: inline-flex;
   align-items: center;
-  gap: var(--s-1);
-  padding: 1px var(--s-2);
+  gap: 0.3em;
+  padding: 2px var(--s-2);
   border-radius: 999px;
   font-size: var(--fs-xs);
   font-weight: 600;
@@ -524,4 +558,188 @@ textarea {
 .kv dd {
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+/* --- 0.5.0 design: keys, skeletons, empty states, small shared pieces ------------------------- */
+
+kbd {
+  display: inline-block;
+  min-width: 1.6em;
+  padding: 0 0.4em;
+  font-family: var(--font-mono);
+  font-size: 0.85em;
+  line-height: 1.6;
+  text-align: center;
+  color: var(--c-text);
+  background: var(--c-surface-2);
+  border: 1px solid var(--c-border-strong);
+  border-bottom-width: 2px;
+  border-radius: var(--radius-sm);
+}
+
+/* Placeholders shaped like what is coming: a pulse, still when the user asked for less motion. */
+.skeleton-line,
+.skeleton-block {
+  display: block;
+  background: linear-gradient(
+    90deg,
+    var(--c-surface-2) 25%,
+    var(--c-border) 50%,
+    var(--c-surface-2) 75%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.4s linear infinite;
+  border-radius: var(--radius-sm);
+}
+.skeleton-line {
+  height: 14px;
+}
+.skeleton-block {
+  height: 72px;
+  border-radius: var(--radius);
+}
+@keyframes shimmer {
+  to {
+    background-position: -200% 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-line,
+  .skeleton-block {
+    animation: none;
+  }
+}
+
+/* An empty list says what it is for and what to do next. */
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--s-2);
+  padding: var(--s-6) var(--s-4);
+  text-align: center;
+  background: var(--c-surface);
+  border: 1px dashed var(--c-border-strong);
+  border-radius: var(--radius-lg);
+}
+.notice h2.h3 {
+  font-size: var(--fs-lg);
+}
+.empty-state .empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  margin-bottom: var(--s-1);
+  color: var(--c-info-fg);
+  background: var(--c-info-bg);
+  border-radius: 50%;
+}
+.empty-state strong {
+  font-size: var(--fs-lg);
+}
+.empty-state > .muted {
+  max-width: 48ch;
+}
+
+/* Page head: title, one line of purpose, the actions at the right. */
+.page-head h1 {
+  line-height: 1.2;
+}
+.page-head .muted {
+  max-width: 70ch;
+}
+
+/* The banner stack under the top bar reads as one calm strip, not as a set of alarms. */
+.banner {
+  align-items: center;
+  font-size: var(--fs-md);
+}
+
+/* A selected row or card that the user can act on. */
+a.card-link {
+  display: block;
+  color: inherit;
+  text-decoration: none;
+  transition:
+    box-shadow var(--dur) var(--ease),
+    border-color var(--dur) var(--ease);
+}
+a.card-link:hover {
+  border-color: var(--c-border-strong);
+  box-shadow: var(--shadow);
+}
+
+@media (max-width: 860px) {
+  .card {
+    padding: var(--s-3) var(--s-4);
+  }
+  .grid-2 {
+    grid-template-columns: 1fr;
+  }
+}
+
+.alert-fix {
+  display: inline-block;
+  margin-top: var(--s-1);
+  font-weight: 500;
+}
+
+/* --- 0.5.0 second pass: tables that become cards on a narrow screen --------------------------- */
+
+/* A table with data-label on its cells shows each row as a card below 640 px: no sideways scroll, the
+   column name is written above every value. The header row stays for assistive technology. */
+@media (max-width: 640px) {
+  .table-wrap:has(> .table-cards) {
+    border: 0;
+    background: none;
+    overflow-x: visible;
+  }
+  .table-cards thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+  .table-cards,
+  .table-cards tbody,
+  .table-cards tr,
+  .table-cards td,
+  .table-cards tbody th {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+  .table-cards tbody tr {
+    margin-bottom: var(--s-3);
+    padding: var(--s-2) 0;
+    background: var(--c-surface);
+    border: 1px solid var(--c-border);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-sm);
+  }
+  .table-cards td,
+  .table-cards tbody th {
+    border: 0;
+    padding: var(--s-1) var(--s-4);
+    text-align: left;
+  }
+  .table-cards td.num {
+    text-align: left;
+  }
+  .table-cards td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    font-size: var(--fs-xs);
+    font-weight: 600;
+    color: var(--c-text-muted);
+  }
+  .table-cards td.actions-col {
+    width: 100%;
+  }
+  .table-cards .actions {
+    justify-content: flex-start;
+  }
 }

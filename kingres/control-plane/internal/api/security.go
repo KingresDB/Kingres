@@ -11,6 +11,8 @@ type RoleCreateRequest struct {
 	Name string `json:"name"`
 	// Password is write-only; it reaches PostgreSQL as a SCRAM verifier.
 	Password *string `json:"password,omitempty"`
+	// PasswordVerifier is a SCRAM-SHA-256 verifier computed elsewhere (contract 0.56.0). Write-only and a secret: never logged or returned.
+	PasswordVerifier *string `json:"passwordVerifier,omitempty"`
 	// CanLogin defaults to true.
 	CanLogin *bool `json:"canLogin,omitempty"`
 	// CanCreateDatabase and CanCreateRole default to false.
@@ -31,6 +33,7 @@ type RoleCreateRequest struct {
 // ValidUntil with a null value clears the expiry.
 type RoleUpdateRequest struct {
 	Password          *string      `json:"password,omitempty"`
+	PasswordVerifier  *string      `json:"passwordVerifier,omitempty"`
 	CanLogin          *bool        `json:"canLogin,omitempty"`
 	CanCreateDatabase *bool        `json:"canCreateDatabase,omitempty"`
 	CanCreateRole     *bool        `json:"canCreateRole,omitempty"`

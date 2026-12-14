@@ -35,6 +35,7 @@ case "${timeout_s}" in '' | *[!0-9]*) die "--timeout must be a number of seconds
 { [ "${timeout_s}" -gt 0 ]; } || die "every command runs under a timeout"
 if [ "${DRY_RUN}" -eq 0 ]; then
   [ -e "${root}/.kingres-bench-root" ] || die "${root} carries no harness marker: refused"
+  bench_require_go # the owner's go-ahead (a dry run only prints the command)
 fi
 
 ncpu="$(nproc 2>/dev/null || echo 2)"
@@ -64,7 +65,10 @@ env_args=(
 # The binaries and the port ranges of the cluster glue (the product server, the PostgreSQL installation of the major, the harness directory) are passed
 # through when set; nothing else of the caller's environment is. A dry run prints the fixed list only, so that its output does not depend on the host.
 if [ "${DRY_RUN}" -eq 0 ]; then
-  for v in KINGRES_BENCH_STAT_CONNSTRS KINGRESD_BIN KINGRES_PG_BIN KINGRES_PG18 KINGRES_PG19 KINGRES_BENCH_DIR KINGRES_TEST_PORT_BASE KINGRES_TEST_PORT_END KINGRES_TEST_STANDBY_PORT_BASE KINGRES_TEST_STANDBY_PORT_END; do
+  env_args+=("KINGRES_BENCH_GO_FILE=$(bench_go_file)") # the runners below check the go-ahead again (workloads/common/lib.sh)
+fi
+if [ "${DRY_RUN}" -eq 0 ]; then
+  for v in KINGRES_BENCH_STAT_CONNSTRS KINGRESD_BIN KINGRES_PG_BIN KINGRES_PG18 KINGRES_PG19 LD_LIBRARY_PATH KINGRES_BENCH_DIR KINGRES_TEST_PORT_BASE KINGRES_TEST_PORT_END KINGRES_TEST_STANDBY_PORT_BASE KINGRES_TEST_STANDBY_PORT_END; do
     [ -z "${!v:-}" ] || env_args+=("${v}=${!v}")
   done
 fi

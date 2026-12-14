@@ -96,12 +96,33 @@ var ManagedParameters = map[string]Reason{
 	"external_pid_file":                 managed("the location of a process file."),
 }
 
+// PerInstanceManaged are the managed parameters whose value kingresd sets for each instance on its own, so that two servers of one shard group hold
+// different values on purpose and nobody can make them equal: the address, port and socket of the instance, its name, its certificate files, its
+// log directory and the files and paths of its data directory (RenderManaged: ListenAddresses, Port, SocketDir, ClusterName, TLSCertFile, TLSKeyFile,
+// TLSCAFile, TLSCRLFile, LogDirectory, NodeConninfo and the paths of the store of the stored LDAP bind password), the connection and the slot of a standby to its
+// primary (internal/standby: primary_conninfo, primary_slot_name), and the synchronous_standby_names that the agent of each primary writes from the standbys
+// that stream (internal/standby: syncNamesKey). The comparison of the servers of a group (differsInGroup, differingInGroup of the configuration summary) leaves
+// them out: a difference there is never a setting that an operator forgot (issue 80). A managed parameter that is NOT in this list (wal_level,
+// password_encryption, shared_preload_libraries, ...) is still compared: it is meant to be equal in a group. TestPerInstanceManagedAreManaged keeps every
+// name here inside ManagedParameters.
+var PerInstanceManaged = map[string]bool{
+	"listen_addresses": true, "port": true, "unix_socket_directories": true, "cluster_name": true,
+	"ssl_cert_file": true, "ssl_key_file": true, "ssl_ca_file": true, "ssl_crl_file": true,
+	"log_directory": true, "kingres_shard.node_conninfo": true,
+	"kingres_ldap_password.store_dir": true, "kingres_ldap_password.key_file": true,
+	"hba_file": true, "ident_file": true, "config_file": true, "data_directory": true, "external_pid_file": true,
+	"primary_conninfo": true, "primary_slot_name": true, "synchronous_standby_names": true,
+}
+
 // DerivedDefaults are values kingresd chooses when it creates an instance (from the memory quota of
 // the server and the connection count). They are written before the include of the override file, so
 // an override wins over them; they are not managed.
 var DerivedDefaults = map[string]bool{
 	"max_connections": true, "max_prepared_transactions": true,
 	"shared_buffers": true, "effective_cache_size": true, "maintenance_work_mem": true, "work_mem": true,
+	// jit is off until the measurements of phase 17 (phase 16, ADR 0081): the package jit is optional, and the forced-JIT run of the extension suites that would allow
+	// the default of PostgreSQL has not been made. An administrator switches it on at any level; a server without the package ignores the setting.
+	"jit": true,
 }
 
 // ManagedNames returns the managed names in order.

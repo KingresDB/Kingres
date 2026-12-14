@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# Nothing in this plan runs without the owner's go-ahead file (rig/go-ahead.sh, KINGRES_BENCH_GO_FILE) and the measured runs are only on a build of the 0.5.0 integration branch (KGB_IMAGE has no default).
+# The scaled comparison campaign on the developer machine (design 22, note of 2026-12-13; ADR 0082), about 84 machine hours with an exclusive machine.
+# One line per cell, see campaign-run.sh. Order: the headline cells first, so that a stop leaves the most useful results. The sizes follow a 6 GB server:
+# "fits" holds at most half of shared_buffers (1.5 GB) per server, "spills" at least three times the container memory in total.
+#
+# --- headline workloads, fits (3 repetitions) ---
+wl s1 w1  fits-mix  3 -- --rows 5000000 --clients 16 --seconds 300 --mix 90/10
+wl s2 w1  fits-mix  3 -- --rows 5000000 --clients 16 --seconds 300 --mix 90/10
+wl s3 w1  fits-mix  3 -- --rows 5000000 --clients 16 --seconds 300 --mix 90/10
+wl s4 w1  fits-mix  3 -- --rows 5000000 --clients 16 --seconds 300 --mix 90/10
+wl s1 w2a fits      3 -- --scale 50 --clients 16 --seconds 300
+wl s2 w2a fits      3 -- --scale 50 --clients 16 --seconds 300
+wl s3 w2a fits      3 -- --scale 50 --clients 16 --seconds 300
+wl s4 w2a fits      3 -- --scale 50 --clients 16 --seconds 300
+wl s1 w3  p5        3 -- --scale 48 --clients 16 --seconds 300 --remote-pct 5
+wl s2 w3  p5        3 -- --scale 48 --clients 16 --seconds 300 --remote-pct 5
+wl s3 w3  p0        3 -- --scale 48 --clients 16 --seconds 300 --remote-pct 0
+wl s4 w3  p0        3 -- --scale 48 --clients 16 --seconds 300 --remote-pct 0
+wl s4 w3  p1        3 -- --scale 48 --clients 16 --seconds 300 --remote-pct 1
+wl s4 w3  p5        3 -- --scale 48 --clients 16 --seconds 300 --remote-pct 5
+wl s4 w3  p25       3 -- --scale 48 --clients 16 --seconds 300 --remote-pct 25
+wl s4 w3  p100      3 -- --scale 48 --clients 16 --seconds 300 --remote-pct 100
+wl s1 w5  fits      3 -- --rows 6000000 --clients 4 --seconds 600
+wl s2 w5  fits      3 -- --rows 6000000 --clients 4 --seconds 600
+wl s3 w5  fits      3 -- --rows 6000000 --clients 4 --seconds 600
+wl s4 w5  fits      3 -- --rows 6000000 --clients 4 --seconds 600
+wl s1 w6  fits      3 -- --rows 2000000 --streams 8
+wl s2 w6  fits      3 -- --rows 2000000 --streams 8
+wl s3 w6  fits      3 -- --rows 2000000 --streams 8
+wl s4 w6  fits      3 -- --rows 2000000 --streams 8
+# --- W4, joins in each path with its fallback switch (1 and 8 clients, 45 s each), S1, S3, S4, fits (3 repetitions) ---
+wl s1 w4  fits      3 -- --rows 4000000 --clients 8 --seconds 45
+wl s3 w4  fits      3 -- --rows 4000000 --clients 8 --seconds 45
+wl s4 w4  fits      3 -- --rows 4000000 --clients 8 --seconds 45
+# --- failover W8: S2 2c at the floor and at the defaults, S4 at the 30 s floor, faults P1 to P4, 5 repetitions ---
+fo s2 P1 floor    5 -- --seconds 150 --fault-at 30
+fo s2 P2 floor    5 -- --seconds 150 --fault-at 30
+fo s2 P3 floor    5 -- --seconds 150 --fault-at 30
+fo s2 P4 floor    5 -- --seconds 150 --fault-at 30
+fo s4 P1 defaults 5 -- --seconds 180 --fault-at 30 --failover-timeout 30
+fo s4 P2 defaults 5 -- --seconds 180 --fault-at 30 --failover-timeout 30
+fo s4 P3 defaults 5 -- --seconds 180 --fault-at 30 --failover-timeout 30
+fo s4 P4 defaults 5 -- --seconds 180 --fault-at 30 --failover-timeout 30
+fo s2 P1 defaults 5 -- --seconds 150 --fault-at 30
+fo s2 P3 defaults 5 -- --seconds 150 --fault-at 30
+fo s4 P1 t60      5 -- --seconds 180 --fault-at 30 --failover-timeout 60
+fo s4 P3 t60      5 -- --seconds 180 --fault-at 30 --failover-timeout 60
+# --- bucket moves W7 (three bucket sizes, idle and under a write load) ---
+mv s4 b64-idle    3 -- --bucket-mb 64  --buckets 16 --load none
+mv s4 b512-idle   3 -- --bucket-mb 512 --buckets 16 --load none
+mv s4 b512-load50 3 -- --bucket-mb 512 --buckets 16 --load write50
+mv s4 b4096-idle  3 -- --bucket-mb 4096 --buckets 4 --load none

@@ -94,3 +94,21 @@ describe('saving a role (W-07)', () => {
     expect(writes).toHaveLength(0)
   })
 })
+
+describe('a ready SCRAM-SHA-256 verifier (contract 0.56.0)', () => {
+  const good = 'SCRAM-SHA-256$4096:c2FsdHNhbHRzYWx0$c3RvcmVk:c2VydmVy'
+
+  it('is sent on its own, never next to a password, and a wrong format is refused', async () => {
+    const writes = recordWrites()
+    const { dialog, user } = await editRole('analyst')
+    const field = within(dialog).getByTestId('password-verifier')
+    await fireEvent.update(field, 'md5' + 'a'.repeat(32))
+    await user.click(within(dialog).getByRole('button', { name: /^save role$/i }))
+    expect(await within(dialog).findByText(/SCRAM-SHA-256\$<iterations>/)).toBeInTheDocument()
+    expect(writes).toHaveLength(0)
+    await fireEvent.update(field, good)
+    await user.click(within(dialog).getByRole('button', { name: /^save role$/i }))
+    await waitFor(() => expect(writes.some((w) => w.method === 'PATCH')).toBe(true))
+    expect(writes.find((w) => w.method === 'PATCH')?.body).toEqual({ passwordVerifier: good })
+  })
+})

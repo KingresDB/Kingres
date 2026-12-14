@@ -1,0 +1,214 @@
+#!/usr/bin/env bash
+#
+# kingres/bench/campaign-run.sh
+#
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# The orchestrator of the comparison campaign on the developer machine (design 22, note of 2026-12-13, ADR 0082). It runs the cells of a plan file in order,
+# one system at a time, keeps every repetition below the result directory, marks a repetition invalid when the machine was not exclusive, and writes the
+# draft report. It publishes nothing. It can be stopped and started again: a repetition that has a result is not run again.
+#
+# PROOF=1 runs the orchestrator on a shared machine to prove it end to end: no exclusivity check, every repetition invalid.
+# Usage: campaign-run.sh [--dry-run] --image IMAGE --out DIR [--only REGEX] PLAN
+#   IMAGE   the image of the build under test (required, no default; the bench scripts refuse a default)
+#   --only  run only the cells whose id matches the regular expression
+# Needs: docker, a heavy slot held by the caller under HEAVY_NAME (~/bin/heavy.sh claim), the kingres-bench binary at $KINGRES_BENCH_BIN (default: ./kingres-bench next to this script's results).
+#
+# The plan, one cell per line (blank lines and # lines are ignored):
+#   wl  SYSTEM WORKLOAD TAG REPS -- ARGS...     a workload script on s1, s2, s3 or s4; ARGS are the arguments of the script (--distributed, the connection strings and
+#                                               --out are added); TAG names the parameters in the cell id
+#   fo  SYSTEM FAULT PROFILE REPS [-- ARGS...]  a failover cell (failover.sh) on s2 or s4; PROFILE is defaults, equal or floor for s2 and the timeout for s4 is in ARGS
+#   mv  s4 TAG REPS -- ARGS...                  a bucket-move cell (w7-move.sh)
+# Workload names: w1 w2a w3 w4 w5 w6.
+#
+# A repetition is valid when, before and after it, no other heavy slot was held, the one-minute load average of the machine before it started was below
+# LOAD_MAX (2), the swap in use did not grow, MemAvailable was at least 24 GB and C: held at least 30 GB. Otherwise meta.json says why and the repetition is run
+# again, up to two more times; the report lists the invalid ones.
+
+set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
+dry=0 image="" out="" only="" plan=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run) dry=1; shift ;;
+    --image) image="$2"; shift 2 ;;
+    --out) out="$2"; shift 2 ;;
+    --only) only="$2"; shift 2 ;;
+    -*) echo "unknown option $1" >&2; exit 2 ;;
+    *) plan="$1"; shift ;;
+  esac
+done
+{ [ -n "${image}" ] && [ -n "${out}" ] && [ -n "${plan}" ]; } || { echo "usage: campaign-run.sh [--dry-run] --image IMAGE --out DIR [--only REGEX] PLAN" >&2; exit 2; }
+[ -r "${plan}" ] || { echo "no plan file ${plan}" >&2; exit 2; }
+export KGB_IMAGE="${image}"
+LOAD_MAX="${LOAD_MAX:-2}"
+HEAVY_NAME="${HEAVY_NAME:-p17bench2}" # the name under which the caller holds its heavy slot (the slots held by anybody else make a repetition invalid)
+PROOF="${PROOF:-0}" # 1: a proof run of the orchestrator on a shared machine: the exclusivity checks are skipped and every repetition is marked invalid, so no figure of it can be read as a result
+bin="${KINGRES_BENCH_BIN:-${out}/kingres-bench}"
+export KGB_BENCH_BIN="${bin}" # failover.sh runs this binary
+sys="${here}/systems"
+note() { printf '%s %s\n' "$(date -u +%T)" "$*" | tee -a "${out}/log.txt" >&2; }
+die() { echo "error: $*" >&2; exit 2; }
+case "${out}" in /?*) ;; *) die "--out must be an absolute path" ;; esac
+case "${out}" in /tmp | /tmp/* | /dev/shm | /dev/shm/* | /run | /run/*) die "--out may not be below /tmp, /dev/shm or /run" ;; esac
+
+# shellcheck source=rig/go-ahead.sh
+. "${here}/rig/go-ahead.sh"
+[ "${dry}" = 1 ] || bench_require_go # the owner's go-ahead (a dry run only lists the cells)
+mkdir -p "${out}/cells" "${out}/failover"
+[ "${dry}" = 1 ] || [ -x "${bin}" ] || die "no kingres-bench binary at ${bin} (build it: go build ./cmd/kingres-bench)"
+
+foreign_slots() { # the heavy slots held by anybody but us
+  if [ -x "${HOME}/bin/heavy.sh" ]; then "${HOME}/bin/heavy.sh" list | grep -v ': free' | grep -vc ": ${HEAVY_NAME} " || true; else echo 0; fi
+}
+swap_used_kb() { awk '/^SwapTotal:/ {t=$2} /^SwapFree:/ {f=$2} END {print t-f}' /proc/meminfo; }
+mem_avail_kb() { awk '/^MemAvailable:/ {print $2}' /proc/meminfo; }
+c_free_kb() { if [ -d /mnt/c ]; then df -Pk /mnt/c | awk 'NR==2 {print $4}'; else echo 999999999; fi; }
+
+# precheck prints the reason the machine is not fit for a repetition, or nothing
+precheck() {
+  local l
+  l="$(awk '{print $1}' /proc/loadavg)"
+  if [ "${PROOF}" != 1 ]; then
+    [ "$(foreign_slots)" = 0 ] || { echo "another heavy slot is held"; return; }
+    awk -v l="${l}" -v m="${LOAD_MAX}" 'BEGIN { exit !(l >= m) }' && { echo "load average ${l} is not below ${LOAD_MAX}"; return; }
+  fi
+  mem_need=24; [ "${PROOF}" != 1 ] || mem_need=8
+  [ "$(mem_avail_kb)" -ge $((mem_need * 1024 * 1024)) ] || { echo "MemAvailable is below ${mem_need} GB"; return; }
+  [ "$(c_free_kb)" -ge $((30 * 1024 * 1024)) ] || { echo "C: has less than 30 GB free"; return; }
+}
+
+prepare_machine_description() {
+  [ -s "${out}/label.txt" ] && return
+  {
+    echo "label: one developer machine, WSL2, not dedicated hardware"
+    echo "image: ${KGB_IMAGE} id $(docker image inspect -f '{{.Id}}' "${KGB_IMAGE}" | cut -c8-19)"
+    echo "docker: $(docker version --format '{{.Server.Version}}' 2>/dev/null || echo unknown)"
+    grep -E '^(PATRONI_VERSION|PSYCOPG_VERSION|ETCD_IMAGE)=' "${sys}/versions.lock"
+    bash "${here}/rig/describe.sh" "${HOME}"
+    echo "wsl_memory_total_kb: $(awk '/^MemTotal:/ {print $2}' /proc/meminfo)"
+    echo "wsl_swap_total_kb: $(awk '/^SwapTotal:/ {print $2}' /proc/meminfo)"
+  } >"${out}/label.txt"
+}
+
+# bring a system up (S1, S2, S3, S4)
+sys_up() {
+  case "$1" in
+    s1) "${sys}/s1-postgres.sh" up ;;
+    s2) "${sys}/s2-patroni.sh" up --topology "${2:-2c}" --profile "${3:-defaults}" ;;
+    s3) "${sys}/kingres-cluster.sh" up --servers 1 ;;
+    s4) "${sys}/kingres-cluster.sh" up --servers 3 ;;
+  esac
+}
+sys_down() {
+  case "$1" in
+    s1) "${sys}/s1-postgres.sh" down ;;
+    s2) "${sys}/s2-patroni.sh" down ;;
+    s3 | s4) "${sys}/kingres-cluster.sh" down ;;
+  esac >/dev/null 2>&1 || true
+}
+connstrs() { # sets CS, SC, WAL, DIST for the running system
+  SC="" WAL="" DIST=""
+  case "$1" in
+    s1) CS="$("${sys}/s1-postgres.sh" connstr)" ;;
+    s2) CS="$("${sys}/s2-patroni.sh" connstr)" ;;
+    s3 | s4) CS="$("${sys}/kingres-cluster.sh" connstr)"; SC="$("${sys}/kingres-cluster.sh" setup-connstr)"; WAL="$("${sys}/kingres-cluster.sh" wal-connstrs)"; DIST="--distributed" ;;
+  esac
+}
+script_of() {
+  case "$1" in
+    w1) echo w01-single-key ;; w2a) echo w02a-routed-tpcb ;; w3) echo w03-remote-share ;; w4) echo w04-joins ;; w5) echo w05-analytics ;; w6) echo w06-bulk-load ;;
+    *) die "unknown workload $1" ;;
+  esac
+}
+
+write_meta() { # write_meta DIR VALID REASON LOAD_BEFORE (a proof run is never valid)
+  if [ "${PROOF}" = 1 ]; then set -- "$1" false "proof run on a shared machine" "$4"; fi
+  printf '{"valid":%s,"reason":"%s","load_before":%s,"load_after":%s,"swap_kb_before":%s,"swap_kb_after":%s,"image":"%s"}\n' \
+    "$2" "$3" "$4" "$(awk '{print $1}' /proc/loadavg)" "${SWAP0}" "$(swap_used_kb)" "${KGB_IMAGE}" >"$1/meta.json"
+}
+
+run_wl_rep() { # run_wl_rep SYSTEM WORKLOAD CELLDIR REP ARGS...
+  local s="$1" w="$2" d="$3" r="$4" ad; shift 4
+  [ ! -s "${d}/rep${r}/summary.tsv" ] || { note "skip ${d##*/} rep${r}: has a result"; return 0; }
+  local try why l0
+  for try in 1 2 3; do
+    why="$(precheck)"
+    if [ -n "${why}" ]; then note "${d##*/} rep${r}: not fit: ${why}"; mkdir -p "${d}/rep${r}-invalid${try}"; printf '{"valid":false,"reason":"%s"}\n' "${why}" >"${d}/rep${r}-invalid${try}/meta.json"; sleep 60; continue; fi
+    ad="${d}/rep${r}"; rm -rf "${ad}"; mkdir -p "${ad}"
+    l0="$(awk '{print $1}' /proc/loadavg)"; SWAP0="$(swap_used_kb)"
+    note "${d##*/} rep${r} start"
+    # shellcheck disable=SC2086
+    if docker exec -e KINGRES_BENCH_WAL_CONNSTRS="${WAL}" kgb-client bash "/bench/workloads/$(script_of "${w}")/run.sh" --connstr "${CS}" ${SC:+--setup-connstr "${SC}"} --out "/out/cell" ${DIST} "$@" >"${ad}/stdout.txt" 2>"${ad}/stderr.txt"; then
+      docker cp kgb-client:/out/cell/. "${ad}/" >/dev/null 2>&1 || true
+      docker exec kgb-client rm -rf /out/cell || true
+      if [ "${PROOF}" != 1 ] && [ "$(foreign_slots)" != 0 ]; then why="another heavy slot appeared during the run"; else why=""; fi
+      if [ -n "${why}" ]; then write_meta "${ad}" false "${why}" "${l0}"; mv "${ad}" "${d}/rep${r}-invalid${try}"; continue; fi
+      write_meta "${ad}" true "" "${l0}"
+      return 0
+    fi
+    note "${d##*/} rep${r} FAILED: $(tail -2 "${ad}/stderr.txt" | tr '\n' ' ')"
+    docker exec kgb-client rm -rf /out/cell || true
+    mv "${ad}" "${d}/rep${r}-failed${try}"
+    return 1
+  done
+  return 1
+}
+
+# the cells, grouped as in the plan (a system is brought up when the system of the line changes)
+cur_sys="" cur_key=""
+cleanup() { [ -z "${cur_sys}" ] || sys_down "${cur_sys}"; }
+trap cleanup EXIT
+
+while IFS= read -r line || [ -n "${line}" ]; do
+  case "${line}" in '' | '#'*) continue ;; esac
+  kind="${line%% *}"
+  pre="${line%% -- *}"; post=""; [ "${pre}" = "${line}" ] || post="${line#* -- }"
+  read -r -a f <<<"${pre}"
+  read -r -a extra <<<"${post}"
+  case "${kind}" in
+    wl) s="${f[1]}" w="${f[2]}" tag="${f[3]}" reps="${f[4]}"; id="${w}__${s}__${tag}"; key="${s}" ;;
+    fo) s="${f[1]}" fault="${f[2]}" prof="${f[3]}" reps="${f[4]}"; id="${s}__${prof}__${fault}"; key="fo" ;;
+    mv) s="s4" tag="${f[2]}" reps="${f[3]}"; id="w7__s4__${tag}"; key="mv" ;;
+    *) die "bad plan line: ${line}" ;;
+  esac
+  [ -z "${only}" ] || [[ "${kind}__${id}" =~ ${only} ]] || continue
+  if [ "${dry}" = 1 ]; then echo "${kind} ${id} x${reps} ${extra[*]:-}"; continue; fi
+  prepare_machine_description
+  case "${kind}" in
+    wl)
+      if [ "${cur_key}" != "${key}" ]; then cleanup; cur_sys=""; sys_up "${s}"; cur_sys="${s}"; cur_key="${key}"; fi
+      # shellcheck source=systems/common.sh
+      . "${sys}/common.sh"; kgb_bench_sync; kgb_client_up; connstrs "${s}"
+      d="${out}/cells/${id}"; mkdir -p "${d}"
+      for ((r = 1; r <= reps; r++)); do run_wl_rep "${s}" "${w}" "${d}" "${r}" ${extra[@]+"${extra[@]}"} || break; done
+      ;;
+    fo)
+      cleanup; cur_sys=""; cur_key=""
+      d="${out}/failover/${id}"; mkdir -p "${d}"
+      for ((r = 1; r <= reps; r++)); do
+        [ ! -s "${d}/rep${r}/cell.json" ] || continue
+        why="$(precheck)"; [ -z "${why}" ] || { note "${id} rep${r}: not fit: ${why}"; sleep 60; }
+        SWAP0="$(swap_used_kb)"; l0="$(awk '{print $1}' /proc/loadavg)"
+        note "${id} rep${r} start"
+        if bash "${here}/failover.sh" --system "${s}" --fault "${fault}" --profile "${prof}" --out "${d}/rep${r}" ${extra[@]+"${extra[@]}"} >"${d}/rep${r}.log" 2>&1; then
+          write_meta "${d}/rep${r}" true "" "${l0}"
+        else note "${id} rep${r} FAILED: $(tail -2 "${d}/rep${r}.log" | tr '\n' ' ')"; fi
+      done
+      ;;
+    mv)
+      cleanup; cur_sys=""; cur_key=""
+      d="${out}/cells/${id}"; mkdir -p "${d}"
+      for ((r = 1; r <= reps; r++)); do
+        [ ! -s "${d}/rep${r}/summary.tsv" ] || continue
+        note "${id} rep${r} start"
+        SWAP0="$(swap_used_kb)"; l0="$(awk '{print $1}' /proc/loadavg)"
+        if bash "${here}/w7-move.sh" --out "${d}/rep${r}" ${extra[@]+"${extra[@]}"} >"${d}/rep${r}.log" 2>&1; then
+          write_meta "${d}/rep${r}" true "" "${l0}"
+        else note "${id} rep${r} FAILED: $(tail -2 "${d}/rep${r}.log" | tr '\n' ' ')"; fi
+      done
+      ;;
+  esac
+done <"${plan}"
+[ "${dry}" = 1 ] || { cleanup; cur_sys=""; "${bin}" campaign-report -dir "${out}" >"${out}/report.md" && note "draft report: ${out}/report.md"; }

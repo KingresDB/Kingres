@@ -1,0 +1,207 @@
+#!/usr/bin/env bash
+#
+# kingres/bench/systems/kingres-cluster.sh
+#
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# S3 (one KingresDB server) and S4 (the product's own cluster of three servers, three groups, replica count 1), both from the release image of the product
+# as containers of the benchmark network (design 6.2). The cluster is formed through the REST API only, as an operator does (the flow of
+# packaging/test/test-compose.sh): initCluster on server 1, addServer for the others with the fingerprint pinned, then the database "bench" with sharding
+# (128 buckets, the design's default), automatic failover on (design 6.2: it is off by default and the descriptor records its settings). The common
+# settings are applied through the configuration API at the cluster level (design 6.3, F5).
+#
+# Usage: kingres-cluster.sh up --servers 1|3 [--failover-timeout SECONDS] [--buckets 128] | down | status | connstr | api N METHOD PATH [JSON] | admin-psql N SQL
+# The scripts s3-kingres-single.sh and s4-kingres-cluster.sh call this with --servers 1 and 3.
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+# shellcheck source=common.sh
+. "${here}/common.sh"
+
+admin=root_admin
+admin_pw='Bench-Passw0rd-1'
+sdir="${KGB_DATA}/kc"
+net_prefix="172.30.0.1" # server n has the address 172.30.0.1n
+
+ip_of() { echo "${net_prefix}$1"; }
+rest() { # rest N METHOD PATH [JSON]: the answer body then the HTTP code on its own line
+  local n="$1" p="$3" b="${4:-}" a=(-s -X "$2" -w $'\n%{http_code}' -H 'Content-Type: application/json')
+  [ ! -s "${sdir}/token${n}" ] || a+=(-H "Authorization: Bearer $(cat "${sdir}/token${n}")")
+  [ -z "${b}" ] || a+=(-d "${b}")
+  curl "${a[@]}" "http://$(ip_of "${n}"):8091/api/v1${p}" || true
+}
+code_of() { printf '%s' "${1##*$'\n'}"; }
+body_of() { printf '%s' "${1%$'\n'*}"; }
+login() { # login N
+  local n="$1" out t="" i
+  for i in 1 2 3 4 5 6; do
+    out="$(rest "${n}" POST /auth/login "{\"username\":\"${admin}\",\"password\":\"${admin_pw}\",\"issueToken\":true}")"
+    t="$(body_of "${out}" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
+    [ -z "${t}" ] || break
+    sleep 2
+  done
+  [ -n "${t}" ] || die "sign-in on server ${n} failed: $(code_of "${out}")"
+  printf '%s' "${t}" >"${sdir}/token${n}"
+}
+task_wait() { # task_wait N ID SECONDS
+  local n="$1" id="$2" s="$3" st="" i
+  for ((i = 0; i < s * 2; i++)); do
+    st="$(body_of "$(rest "${n}" GET "/tasks/${id}")" | sed -n 's/^{"id":[0-9]*,"kind":"[^"]*","state":"\([a-z]*\)".*/\1/p')"
+    case "${st}" in done) return 0 ;; failed | cancelled) die "task ${id} is ${st}: $(body_of "$(rest "${n}" GET "/tasks/${id}")" | cut -c1-400)" ;; esac
+    sleep 0.5
+  done
+  die "task ${id} did not finish in ${s} s (state '${st}')"
+}
+fp_of() { docker exec "kgb-k$1" cat /var/lib/kingres/pki/bootstrap.crt | sed -n '/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/{/-----/d;p}' | base64 -d | sha256sum | cut -d' ' -f1; }
+
+# standbys_ready N succeeds when the system database lists N standbys and every one is ready
+standbys_ready() {
+  local n
+  n="$(docker exec kgb-k1 sh -c 'PGPASSWORD=$(cat /var/lib/kingres/service-credentials) psql -X -h 127.0.0.1 -U kingresd -d kingres_system -Atc "select count(*) from kingres_cp.standby where state = '"'"'ready'"'"'"')"
+  [ "${n}" = "$1" ]
+}
+
+# start_server N: the volume and the container of server N (server N has the address 172.30.0.1N)
+start_server() {
+  local n="$1"
+  docker volume create "kgb-k${n}-data" >/dev/null
+  # shellcheck disable=SC2046
+  docker run -d --name "kgb-k${n}" --hostname "kgb-k${n}" --network "${KGB_NET}" --ip "$(ip_of "${n}")" \
+    --memory "${KGB_SERVER_MEM}" --shm-size 1g --cpus "${KGB_SERVER_CPUS}" $(kgb_cpuset "server${n}") --stop-timeout 120 \
+    --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges:true \
+    -e KINGRES_INTERNAL_LISTEN=0.0.0.0:8092 -e "KINGRES_SERVER_HOST=kgb-k${n}" -e KINGRES_LOGIN_RATE_LIMIT=100000 \
+    -v "kgb-k${n}-data:/var/lib/kingres" "${KGB_BASE_IMAGE}" >/dev/null
+}
+
+cmd_up() {
+  bench_require_go # the owner's go-ahead: no system starts without it
+  local servers=1 ftimeout=30 buckets=128 n
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --servers) servers="$2"; shift 2 ;;
+      --failover-timeout) ftimeout="$2"; shift 2 ;;
+      --buckets) buckets="$2"; shift 2 ;;
+      *) die "unknown option $1" ;;
+    esac
+  done
+  case "${servers}" in 1 | 3) ;; *) die "--servers is 1 (S3) or 3 (S4)" ;; esac
+  [ -z "$(kgb_names 'kgb-(etcd|pg|k[0-9]|s1)')" ] || [ -n "${KGB_ALLOW_OTHERS:-}" ] || die "kgb-* containers exist: bring the other system down first (one system at a time)"
+  docker image inspect "${KGB_BASE_IMAGE}" >/dev/null 2>&1 || die "image ${KGB_BASE_IMAGE} is missing"
+  kgb_net_up
+  rm -rf "${sdir}"
+  mkdir -p "${sdir}"
+  echo "${servers} ${ftimeout} ${buckets}" >"${sdir}/shape"
+  for n in $(seq 1 "${servers}"); do
+    start_server "${n}"
+  done
+  for n in $(seq 1 "${servers}"); do
+    kgb_wait 120 bash -c "[ \"\$(docker inspect --format '{{.State.Health.Status}}' kgb-k${n})\" = healthy ]" || die "kgb-k${n} did not become healthy: docker logs kgb-k${n}"
+  done
+  local token mem=$((${KGB_SERVER_MEM%g} * 1024)) out
+  token="$(docker exec kgb-k1 cat /var/lib/kingres/setup-token)"
+  out="$(curl -s -X POST -w $'\n%{http_code}' -H 'Content-Type: application/json' -H "X-Setup-Token: ${token}" \
+    -d "{\"clusterName\":\"kgb\",\"admin\":{\"username\":\"${admin}\",\"password\":\"${admin_pw}\"},\"dataPaths\":{\"dataDirectory\":\"/var/lib/kingres\"},\"memoryQuota\":{\"totalMegabytes\":${mem}}}" \
+    "http://$(ip_of 1):8091/api/v1/setup/init-cluster")"
+  [ "$(code_of "${out}")" = 202 ] || die "init-cluster answered $(code_of "${out}")"
+  kgb_wait 240 bash -c "curl -s http://$(ip_of 1):8091/api/v1/setup/state | grep -q '\"state\":\"clustered\"'" || die "server 1 did not become clustered"
+  login 1
+  for n in $(seq 2 "${servers}"); do
+    token="$(docker exec "kgb-k${n}" cat /var/lib/kingres/setup-token)"
+    out="$(rest 1 POST /servers "{\"address\":\"kgb-k${n}:8091\",\"setupToken\":\"${token}\",\"expectedFingerprint\":\"$(fp_of "${n}")\"}")"
+    [ "$(code_of "${out}")" = 202 ] || die "addServer ${n} answered $(code_of "${out}"): $(body_of "${out}" | cut -c1-300)"
+    task_wait 1 "$(body_of "${out}" | sed -n 's/^{"id":\([0-9]*\),"kind":"server.add".*/\1/p')" 300
+  done
+  # the benchmark network may connect with TLS and SCRAM (the product refuses every client address that no rule names)
+  rtype=hostssl; [ "${servers}" != 1 ] || rtype=host # S3 has no TLS for clients (see ssl_mode)
+  out="$(rest 1 GET /settings/network-access)"
+  rev="$(body_of "${out}" | sed -n 's/^{"revision":\([0-9]*\),.*/\1/p')"
+  rules="$(body_of "${out}" | sed -n 's/.*"rules":\(\[.*\]\),"applyStatus".*/\1/p')"
+  out="$(rest 1 PUT /settings/network-access "{\"revision\":${rev},\"tlsRequired\":false,\"rules\":${rules%]},{\"type\":\"${rtype}\",\"databases\":[\"all\"],\"users\":[\"all\"],\"address\":\"${KGB_SUBNET}\",\"method\":\"scram-sha-256\",\"comment\":\"benchmark network\"}]}")"
+  [ "$(code_of "${out}")" = 202 ] || die "network access answered $(code_of "${out}"): $(body_of "${out}" | cut -c1-300)"
+  task_wait 1 "$(body_of "${out}" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')" 120
+  # automatic failover on, at the timeout asked, the counter as high as the contract allows (design 12.3)
+  out="$(rest 1 PATCH /settings/cluster "{\"autoFailover\":{\"enabled\":true,\"timeoutSeconds\":${ftimeout},\"maxCount\":100}}")"
+  case "$(code_of "${out}")" in 200 | 202) ;; *) die "cluster settings answered $(code_of "${out}"): $(body_of "${out}" | cut -c1-300)" ;; esac
+  out="$(rest 1 POST /databases "{\"name\":\"bench\",\"sharding\":{\"enabled\":true,\"bucketCount\":${buckets}}}")"
+  case "$(code_of "${out}")" in 200 | 201 | 202) ;; *) die "create database answered $(code_of "${out}"): $(body_of "${out}" | cut -c1-300)" ;; esac
+  kgb_wait 120 bash -c "docker exec -e PGPASSWORD='${admin_pw}' kgb-k1 psql -X -h 127.0.0.1 -U ${admin} -d bench -Atc \"select count(*) from pg_extension where extname='kingres_shard'\" | grep -qx 1" || die "the database bench has no kingres_shard"
+  # the benchmark connects as the service role of the servers (a superuser: create_distributed_table is for superusers only, and the harness distributes
+  # its tables through SQL); each server has its own password, so the client holds a password file with one line per server
+  kgb_client_up
+  : >"${sdir}/pgpass"
+  for n in $(seq 1 "${servers}"); do
+    printf "kgb-k%s:5432:*:kingresd:%s\n" "${n}" "$(docker exec "kgb-k${n}" cat /var/lib/kingres/service-credentials)" >>"${sdir}/pgpass"
+  done
+  docker cp "${sdir}/pgpass" kgb-client:/root/.pgpass
+  docker exec kgb-client chmod 0600 /root/.pgpass
+  # the standbys are built in the background after the cluster is formed (one to several minutes); the replicas must be streaming before any load or fault,
+  # or a failover has no standby to promote ("Group N has no standby to promote", found on 2026-12-13)
+  if [ "${servers}" -gt 1 ]; then
+    kgb_wait 900 standbys_ready "${servers}" || die "the standbys are not ready after 15 minutes"
+  fi
+  note "S$([ "${servers}" = 1 ] && echo 3 || echo 4) up: ${servers} server(s), failover timeout ${ftimeout} s, ${buckets} buckets"
+}
+
+# A cluster of one server does not turn TLS on for its clients (the cluster certificates come when a second server joins; found 2026-12-13, ssl = off on S3),
+# so S3 is reached with sslmode=prefer and S4 with require. The campaign report names this difference next to every S3 figure.
+ssl_mode() { if docker inspect kgb-k2 >/dev/null 2>&1; then printf require; else printf prefer; fi; }
+
+cmd_connstr() { # the connection string of the clients: every running server, load spread by libpq (design 6.2, P5)
+  local hosts="" n c=0
+  for n in 1 2 3 4; do docker inspect "kgb-k${n}" >/dev/null 2>&1 && { hosts="${hosts:+${hosts},}kgb-k${n}:5432"; c=$((c + 1)); }; done
+  printf 'postgresql://kingresd@%s/bench?sslmode=%s' "${hosts}" "$(ssl_mode)"
+  [ "${c}" -le 1 ] || printf '&load_balance_hosts=random'
+}
+
+cmd_setup_connstr() { printf 'postgresql://kingresd@kgb-k1:5432/bench?sslmode=%s' "$(ssl_mode)"; } # the map group starts on server 1 (DDL and create_distributed_table go there)
+cmd_wal_connstrs() { local n; for n in 1 2 3 4; do if docker inspect "kgb-k${n}" >/dev/null 2>&1; then printf 'postgresql://kingresd@kgb-k%s:5432/bench?sslmode=%s\n' "${n}" "$(ssl_mode)"; fi; done; }
+
+# add-server N: a new, empty server joins the running cluster (W7: the fourth server; the rebalance is a separate command)
+cmd_add_server() {
+  bench_require_go # the owner's go-ahead: a new server is a start
+  local n="${1:?server number}" token out
+  start_server "${n}"
+  kgb_wait 120 bash -c "[ \"\$(docker inspect --format '{{.State.Health.Status}}' kgb-k${n})\" = healthy ]" || die "kgb-k${n} did not become healthy"
+  token="$(docker exec "kgb-k${n}" cat /var/lib/kingres/setup-token)"
+  out="$(rest 1 POST /servers "{\"address\":\"kgb-k${n}:8091\",\"setupToken\":\"${token}\",\"expectedFingerprint\":\"$(fp_of "${n}")\"}")"
+  [ "$(code_of "${out}")" = 202 ] || die "addServer ${n} answered $(code_of "${out}"): $(body_of "${out}" | cut -c1-300)"
+  task_wait 1 "$(body_of "${out}" | sed -n 's/^{"id":\([0-9]*\),"kind":"server.add".*/\1/p')" 600
+  printf "kgb-k%s:5432:*:kingresd:%s\n" "${n}" "$(docker exec "kgb-k${n}" cat /var/lib/kingres/service-credentials)" >>"${sdir}/pgpass"
+  docker cp "${sdir}/pgpass" kgb-client:/root/.pgpass
+  docker exec kgb-client chmod 0600 /root/.pgpass
+  note "server ${n} joined"
+}
+
+# rebalance: starts the rebalance of the control plane and prints the id of its task (the caller waits and reads the report)
+cmd_rebalance() {
+  bench_require_go # the owner's go-ahead: a rebalance is a load on the cluster
+  local out
+  out="$(rest 1 POST /rebalance '{"maxConcurrentMoves":1}')"
+  [ "$(code_of "${out}")" = 202 ] || die "rebalance answered $(code_of "${out}"): $(body_of "${out}" | cut -c1-300)"
+  body_of "${out}" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p'
+}
+
+cmd_down() {
+  local c
+  for c in $(kgb_names "kgb-k[0-9]"); do docker rm -f "${c}" >/dev/null; done
+  for c in $(docker volume ls -q | grep -E '^kgb-k[0-9]-data' || true); do docker volume rm "${c}" >/dev/null; done
+  rm -rf "${sdir}"
+}
+
+sub="${1:-}"
+[ -n "${sub}" ] || die "usage: kingres-cluster.sh up|down|status|connstr|api"
+shift
+case "${sub}" in
+  up) cmd_up "$@" ;;
+  down) cmd_down ;;
+  add-server) cmd_add_server "$@" ;;
+  rebalance) cmd_rebalance ;;
+  connstr) cmd_connstr ;;
+  setup-connstr) cmd_setup_connstr ;;
+  wal-connstrs) cmd_wal_connstrs ;;
+  api) rest "$@" ;;
+  admin-psql) n="$1"; shift; docker exec -e "PGPASSWORD=${admin_pw}" "kgb-k${n}" psql -X -h 127.0.0.1 -U "${admin}" -d bench -Atc "$*" ;;
+  status) docker ps --filter name=kgb-k --format '{{.Names}} {{.Status}}' ;;
+  *) die "unknown command ${sub}" ;;
+esac

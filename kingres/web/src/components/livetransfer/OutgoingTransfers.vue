@@ -15,6 +15,7 @@ import ProblemNotice from '@/components/ProblemNotice.vue'
 import AppDialog from '@/components/AppDialog.vue'
 import FormField from '@/components/FormField.vue'
 import SafeName from '@/components/SafeName.vue'
+import { safeText } from '@/lib/safe-text'
 import { endpoints } from '@/api/endpoints'
 import { keys } from '@/api/queries'
 import type { LiveTransfer } from '@/api/types'
@@ -25,7 +26,7 @@ const ENDED = ['finished', 'abandoned', 'failed', 'expired']
 
 const client = useQueryClient()
 const list = useQuery({ queryKey: keys.liveTransfers, queryFn: endpoints.listLiveTransfers })
-const rows = computed(() => list.data.value?.items ?? [])
+const rows = computed(() => (list.data.value?.items ?? []).filter((t) => t.direction !== 'in'))
 const connections = useQuery({
   queryKey: keys.transferConnections,
   queryFn: endpoints.listTransferConnections,
@@ -222,7 +223,7 @@ const abandon = useMutation({
         <select v-bind="slot" v-model="form.connectionId" class="input">
           <option value="">Choose a target</option>
           <option v-for="c in targets" :key="c.connectionId" :value="c.connectionId">
-            {{ c.name }}
+            {{ safeText(c.name, 80) }}
           </option>
         </select>
       </FormField>

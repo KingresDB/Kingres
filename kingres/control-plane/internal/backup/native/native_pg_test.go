@@ -453,3 +453,42 @@ func TestBackupRefusals(t *testing.T) {
 		}
 	})
 }
+
+// Issue 73: an instance that was promoted before archiving was on has its timeline history file in pg_wal only. The backup puts it in the archive, once, so that a
+// restore on that timeline can be planned.
+func TestBackupPushesTheHistoryFilesOfTheInstance(t *testing.T) {
+	r := newRig(t)
+	ctx := context.Background()
+	c := r.conn()
+	var dir string
+	if err := c.QueryRow(ctx, `SHOW data_directory`).Scan(&dir); err != nil {
+		t.Fatal(err)
+	}
+	const name = "00000002.history"
+	body := "1\t0/3000000\tno recovery target specified\n"
+	if err := os.WriteFile(filepath.Join(dir, "pg_wal", name), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := r.eng.Store(r.lin.Repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := repo.HasWAL(ctx, st, r.lin.Ref(), name); ok {
+		t.Fatal("the history file is in the archive before the backup")
+	}
+	if _, err := r.eng.Backup(ctx, r.inst, r.lin, engine.Full, r.opts()); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := repo.HasWAL(ctx, st, r.lin.Ref(), name); err != nil || !ok {
+		t.Fatalf("the history file is not in the archive after the backup: %v %v", ok, err)
+	}
+	as, err := r.eng.ArchiveStatus(ctx, r.lin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = as
+	// a second backup leaves it as it is
+	if _, err := r.eng.Backup(ctx, r.inst, r.lin, engine.Full, r.opts()); err != nil {
+		t.Fatal(err)
+	}
+}

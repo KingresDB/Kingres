@@ -356,7 +356,8 @@ func (s *Server) listTasks(_ *call, w http.ResponseWriter, r *http.Request) erro
 			"ledger.key.create", "ledger.key.rotate", "ledger.key.retire", "ledger.key.revoke", "ledger.key.distribute",
 			"ledger.bundle.create", "ledger.epoch.start", "ledger.upgrade", "table.export", "table.import", "database.export", "archive.validate", "database.import", "database.adopt",
 			"extension.install", "extension.update", "extension.remove", "preload.update", "preload.check", "memory.run", "memory.apply", "warmup.install", "wal.move", "ldapSecret.stage", "ldapSecret.activate", "ldapSecret.delete", "secret.rekey", "cluster.upgrade", "cluster.upgrade.image", "upgrade.fetch", "backup.run", "backup.expire", "backup.repository.probe", "backup.verify", "backup.restorepoint", "backup.catalog.rebuild", "backup.enable", "backup.disable", "backup.restore.table", "backup.restore.database", "backup.restore.instance", "backup.restore.cluster", "backup.restore.rollback", "backup.restore.cleanup", "backup.repository.credentials", "database.reopen", "database.clone", "database.snapshot.create", "database.snapshot.delete", "database.snapshot.revert", "table.snapshot.create", "table.snapshot.delete", "table.snapshot.revert", "atomicVisibility.setMode",
-			"transfer.preflight", "transfer.out.prepare", "transfer.out.cutover", "transfer.out.finish", "transfer.abandon", "transfer.failoverslots.apply"),
+			"transfer.preflight", "transfer.out.prepare", "transfer.out.cutover", "transfer.out.finish", "transfer.abandon", "transfer.failoverslots.apply",
+			"cdc.preflight", "cdc.prepare", "cdc.snapshot.table", "cdc.stop", "cdc.guard.repair", "cdc.resumeAfterRestore", "cdc.release", "cdc.abandon", "cdc.cutover.plan", "cdc.cutover", "cdc.cutover.cancel", "cdc.finish"),
 	}
 	page := pp.page()
 	if p := pp.err(); p != nil {

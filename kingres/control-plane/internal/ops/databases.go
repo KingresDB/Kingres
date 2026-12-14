@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcruntime"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clusterupgrade"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/importdb"
@@ -73,6 +74,7 @@ func (o *Ops) Definitions() []task.Definition {
 	defs = append(append(append(defs, o.extDefinitions()...), o.preloadDefinitions()...), append(o.warmInstallDefinitions(), append(o.warmRunDefinitions(), append(o.memoryApplyDefinitions(), o.walMoveDefinitions()...)...)...)...)
 	defs = append(defs, o.secretDefinitions()...)
 	defs = append(defs, livetransfer.Definitions(o.LiveDriver, o.LiveRecover)...)
+	defs = append(defs, cdcruntime.Definitions(o.CdcDriver)...)
 	defs = append(defs, o.credDefinitions()...)
 	return append(defs, o.upgradeDefinitions()...)
 }
@@ -334,7 +336,31 @@ func (o *Ops) PrepareCreateDatabase(ctx context.Context, actor string, req api.D
 	if err != nil {
 		return nil, wrap(err)
 	}
+	if err := o.ownerOnEveryServer(ctx, p.Owner, servers); err != nil {
+		return nil, err
+	}
 	return p, nil
+}
+
+// ownerOnEveryServer refuses a create request whose owner role is missing on another server (issue 75). A role that was made with SQL on one server is not
+// copied to the others: only the role operations of the control plane copy a role. Without this check the task found it at CREATE DATABASE on the other server
+// and the request was accepted for nothing. A server that cannot be asked is not judged here: the task waits for it and its own steps then decide.
+func (o *Ops) ownerOnEveryServer(ctx context.Context, owner string, servers []OtherServer) error {
+	if o.Remote == nil || owner == "" {
+		return nil
+	}
+	q := "SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '" + strings.ReplaceAll(owner, "'", "''") + "'"
+	for _, s := range servers {
+		sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		rows, err := o.Remote.Query(sctx, s.ID, "postgres", q)
+		cancel()
+		if err != nil || len(rows) > 0 {
+			continue
+		}
+		return problem.New(problem.Unprocessable, fmt.Sprintf("The owner role %q does not exist on server %s. A role that was made with SQL on one server is not copied to the others. "+
+			"Make it known to the control plane with PATCH /api/v1/roles/%s (kingres-cli role update %s), which copies it to every server, and create the database again.", owner, s.ID, owner, owner))
+	}
+	return nil
 }
 
 // probeLibcLocale asks the instance whether the operating system has the libc locale: CREATE COLLATION makes PostgreSQL call newlocale() on the name, and
@@ -699,12 +725,20 @@ func (o *Ops) UpdateDatabase(ctx context.Context, actor, name string, req api.Da
 			}
 			return err
 		}
-		if s := req.Sharding; s != nil && s.Enabled != nil && *s.Enabled && !sharding {
+		if s := req.Sharding; s != nil && s.Enabled != nil && *s.Enabled {
+			// kingres_shard goes into the database on this server and, with kingres.add_node, on every other server (the catalog is a copy in every node's copy of
+			// the database, and the router, the bucket moves and the recovery of a node need the extension there). A repeat of the request makes it on the servers
+			// that still lack it (add_node is not repeated for a server that is registered).
 			if err := o.installExtensions(ctx, name, true, false); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, "UPDATE kingres_cp.database_setting SET sharding_enabled = true, bucket_count = coalesce(bucket_count, 128) WHERE database_name = $1", name); err != nil {
+			if err := o.registerOnOthers(ctx, name); err != nil {
 				return err
+			}
+			if !sharding {
+				if _, err := tx.Exec(ctx, "UPDATE kingres_cp.database_setting SET sharding_enabled = true, bucket_count = coalesce(bucket_count, 128) WHERE database_name = $1", name); err != nil {
+					return err
+				}
 			}
 			sharding = true
 		}
@@ -723,6 +757,9 @@ func (o *Ops) UpdateDatabase(ctx context.Context, actor, name string, req api.Da
 		if l := req.Ledger; l != nil {
 			if l.Mode == "optIn" && ledger == "off" {
 				if err := o.installExtensions(ctx, name, false, true); err != nil {
+					return err
+				}
+				if err := o.ledgerOnOthers(ctx, name); err != nil {
 					return err
 				}
 				if _, err := tx.Exec(ctx, "UPDATE kingres_cp.database_setting SET ledger_mode = 'optIn' WHERE database_name = $1", name); err != nil {
@@ -780,4 +817,40 @@ func (o *Ops) clearSkippedExtensionAlerts(ctx context.Context, database string) 
 	if err != nil && o.Log != nil {
 		o.Log.Warn("the alerts of the skipped extensions of a dropped database could not be cleared", "database", database, "error", err)
 	}
+}
+
+// registerOnOthers registers every other server as a node of the sharded database db, which makes kingres_shard in the database there (kingres.add_node). A server
+// that is registered already is left as it is, so a repeat only makes what is missing. A server that cannot be reached stops it and is named: the database is not
+// marked as sharded before every server has the extension.
+func (o *Ops) registerOnOthers(ctx context.Context, db string) error {
+	if o.Fanout == nil {
+		return nil
+	}
+	others, err := o.Fanout.Others(ctx)
+	if err != nil {
+		return fmt.Errorf("reading the other servers: %w", err)
+	}
+	for _, s := range others {
+		if err := o.Fanout.Register(ctx, db, s); err != nil {
+			return fmt.Errorf("making kingres_shard in database %s on server %s: %w", db, s.ID, err)
+		}
+	}
+	return nil
+}
+
+// ledgerOnOthers makes kingres_ledger in database db on every other server (the step that a new database makes on each server, without the creation).
+func (o *Ops) ledgerOnOthers(ctx context.Context, db string) error {
+	if o.Fanout == nil {
+		return nil
+	}
+	others, err := o.Fanout.Others(ctx)
+	if err != nil {
+		return fmt.Errorf("reading the other servers: %w", err)
+	}
+	for _, s := range others {
+		if err := o.Fanout.Apply(ctx, s.ID, ApplyDatabaseCreate, createParams{Name: db, LedgerMode: "optIn"}); err != nil {
+			return fmt.Errorf("making kingres_ledger in database %s on server %s: %w", db, s.ID, err)
+		}
+	}
+	return nil
 }

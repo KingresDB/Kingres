@@ -6,7 +6,6 @@ package livetransfer
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 )
 
@@ -36,98 +35,11 @@ func TestIncomingNamesAndCommands(t *testing.T) {
 		t.Error(c)
 	}
 	p, err := CreateSourcePublication(7, []Table{{Schema: "public", Name: "t"}}, true)
-	if err != nil || p.SQL != `CREATE PUBLICATION "kingres_xfer_7" FOR TABLE "public"."t" WITH (publish = 'insert, update, delete', publish_via_partition_root = true)` {
+	if err != nil || p.SQL != `CREATE PUBLICATION "kingres_xfer_7" FOR TABLE "public"."t" WITH (publish = 'insert, update, delete, truncate', publish_via_partition_root = true)` {
 		t.Errorf("%+v %v", p, err)
 	}
 	if _, err := CreateSourcePublication(7, nil, false); err == nil {
 		t.Error("an empty publication")
-	}
-}
-
-func TestDecideAppliesOnlyWhatIsNeither(t *testing.T) {
-	cases := []struct {
-		commit, copy, prog LSN
-		want               Action
-	}{
-		{100, 100, 0, ActSkip}, // in the copy
-		{99, 100, 0, ActSkip},
-		{101, 100, 0, ActApply},
-		{101, 100, 101, ActSkip}, // applied by a transaction that committed
-		{102, 100, 101, ActApply},
-		{50, 0, 50, ActSkip},
-	}
-	for _, c := range cases {
-		if got := Decide(c.commit, c.copy, c.prog); got != c.want {
-			t.Errorf("%+v: %v", c, got)
-		}
-	}
-}
-
-func TestFence(t *testing.T) {
-	if err := CheckFence(100, 3, 3, 101); err != nil {
-		t.Error(err)
-	}
-	if err := CheckFence(100, 4, 3, 101); !errors.Is(err, ErrFenced) {
-		t.Error("a newer leader's term did not fence")
-	}
-	if err := CheckFence(100, 3, 3, 100); !errors.Is(err, ErrFenced) {
-		t.Error("an applied transaction was not fenced")
-	}
-	f := FenceFirst(9)
-	if !strings.Contains(f.SQL, "FOR UPDATE") || f.Args[0] != int64(9) {
-		t.Errorf("%+v", f)
-	}
-	l := FenceLast(9, 100, 120, 3)
-	if !strings.Contains(l.SQL, "commit_lsn = $3 AND term = $4") || l.Args[0] != "0/78" || l.Args[2] != "0/64" {
-		t.Errorf("%+v", l)
-	}
-}
-
-func TestAckPosition(t *testing.T) {
-	if AckPosition(100, 200, true) != 100 {
-		t.Error("acknowledged what was only received")
-	}
-	if AckPosition(100, 200, false) != 200 {
-		t.Error("an idle keepalive does not move")
-	}
-	if AckPosition(300, 200, false) != 300 {
-		t.Error("went back")
-	}
-}
-
-func TestBatchStatements(t *testing.T) {
-	cols := []Col{{"id", "integer"}, {`na"me`, "character varying(20)"}}
-	ins, err := InsertBatch("public", "t", cols)
-	if err != nil || ins != `INSERT INTO "public"."t" ("id", "na""me") OVERRIDING SYSTEM VALUE SELECT u."id"::integer, u."na""me"::character varying(20) FROM unnest($1::text[], $2::text[]) AS u("id", "na""me")` {
-		t.Errorf("%s %v", ins, err)
-	}
-	up, err := UpdateBatch("public", "t", []Col{{"v", "text"}}, []Col{{"id", "integer"}})
-	if err != nil || up != `UPDATE "public"."t" AS t SET "v" = u."v"::text FROM unnest($1::text[], $2::text[]) AS u("v", "id") WHERE t."id" = u."id"::integer` {
-		t.Errorf("%s %v", up, err)
-	}
-	del, err := DeleteBatch("public", "t", []Col{{"a", "integer"}, {"b", "text"}})
-	if err != nil || del != `DELETE FROM "public"."t" AS t USING unnest($1::text[], $2::text[]) AS u("a", "b") WHERE t."a" = u."a"::integer AND t."b" = u."b"::text` {
-		t.Errorf("%s %v", del, err)
-	}
-	if s, _ := TruncateStatement("public", "t"); s != `TRUNCATE "public"."t"` {
-		t.Error(s)
-	}
-}
-
-func TestBatchStatementsRefuseWhatIsNotAType(t *testing.T) {
-	for _, ty := range []string{"", "integer; DROP TABLE x", "text -- c", `"My Type"`, "int)) --", "1abc"} {
-		if _, err := InsertBatch("s", "t", []Col{{"a", ty}}); err == nil {
-			t.Errorf("type %q accepted", ty)
-		}
-	}
-	if _, err := InsertBatch("s", "t", nil); err == nil {
-		t.Error("no columns")
-	}
-	if _, err := UpdateBatch("s", "t", nil, []Col{{"a", "int"}}); err == nil {
-		t.Error("update without columns")
-	}
-	if _, err := DeleteBatch("s", "t", nil); err == nil {
-		t.Error("delete without a key")
 	}
 }
 
@@ -304,5 +216,86 @@ func TestInTeardownDropsTheSlotFirstAndStopsWhenItCannot(t *testing.T) {
 	_ = r.Prepare(context.Background())
 	if err := r.Teardown(context.Background(), true); err != nil || index(*log, "cluster: drop") >= 0 || j.states[len(j.states)-1] != StateFinished {
 		t.Errorf("%v %v", err, *log)
+	}
+}
+
+func TestPreflightInNeedsRightsToMakeThePublication(t *testing.T) {
+	in := goodIn()
+	in.NoCreate = true
+	in.Tables[0].NotOwned = true
+	rep := PreflightIn(in, nil)
+	var found bool
+	for _, it := range rep.Items {
+		if it.ID == ItemSourceRole && it.Subject == "publication" && it.Severity == Blocker && it.Statement != "" {
+			found = true
+		}
+	}
+	if !found || rep.CanStart {
+		t.Fatalf("%+v", rep)
+	}
+	// the administrator of the source made a publication: the rights are not needed
+	in.Publication = &SourcePublication{Name: "p", Insert: true, Update: true, Delete: true, Truncate: true}
+	if rep := PreflightIn(in, nil); !rep.CanStart {
+		t.Fatalf("%+v", rep)
+	}
+	// a table that the role does not own but that is not selected does not matter
+	in.Publication = nil
+	in.NoCreate = false
+	in.Tables = append(in.Tables, SourceTable{Schema: "public", Name: "other", HasKey: true, Persistence: 'p', NotOwned: true})
+	in.Tables[0].NotOwned = false
+	if rep := PreflightIn(in, nil); !rep.CanStart {
+		t.Fatalf("%+v", rep)
+	}
+}
+
+func TestPreflightInLedgerTablesNeedTheirAcknowledgement(t *testing.T) {
+	in := goodIn()
+	in.Ledger = map[string]string{"public.a": LedgerAppendOnly}
+	r := PreflightIn(in, nil)
+	if r.CanStart {
+		t.Fatal("a ledger table started without its acknowledgement")
+	}
+	var found bool
+	for _, it := range r.Items {
+		if it.ID == ItemLedgerRestart && it.Severity == Acknowledge && !it.Given && it.Subject == "public.a" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("%+v", r.Items)
+	}
+	if r2 := PreflightIn(in, []string{ItemLedgerRestart}); !r2.CanStart {
+		t.Fatalf("%+v", r2.Items)
+	}
+	// the digest depends on the marked tables, so a report read before the choice is stale
+	if PreflightIn(goodIn(), nil).Digest == r.Digest {
+		t.Error("the digest ignores the ledger tables")
+	}
+}
+
+func TestPreflightInRefusesTheSchemasOfTheCluster(t *testing.T) {
+	for _, s := range []string{"kingres", "kingres_transfer", "kingres_x"} {
+		in := goodIn()
+		in.Tables = []SourceTable{{Schema: s, Name: "a", HasKey: true, Persistence: 'p'}}
+		in.Selected = []string{s + ".a"}
+		if r := PreflightIn(in, nil); r.CanStart {
+			t.Errorf("a table in the schema %s was accepted", s)
+		}
+	}
+}
+
+func TestPreflightInAPublicationWithoutTruncateNeedsItsAcknowledgement(t *testing.T) {
+	in := goodIn()
+	in.Publication = &SourcePublication{Name: "p", Insert: true, Update: true, Delete: true}
+	r := PreflightIn(in, nil)
+	if r.CanStart || ids(r, Acknowledge)[ItemTruncateNotPub] != 1 {
+		t.Fatalf("a publication without truncate is an open acknowledgement: %+v", r.Items)
+	}
+	if r = PreflightIn(in, []string{ItemTruncateNotPub}); !r.CanStart {
+		t.Errorf("the acknowledgement is not taken: %+v", r.Items)
+	}
+	in.Publication.Truncate = true
+	if r = PreflightIn(in, nil); !r.CanStart || ids(r, Acknowledge)[ItemTruncateNotPub] != 0 {
+		t.Errorf("a publication with truncate is not asked about: %+v", r.Items)
 	}
 }

@@ -1,0 +1,108 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package cdcnative
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
+)
+
+// SlotName is the name of the replication slot and of the publication of a mirror on its PostgreSQL source (one name for both: they are made and dropped together, and
+// the mirror's record names them in kingres_cp.cdc_mirror_object before they are made, as phase 24's R13).
+func SlotName(mirrorID int64) string { return fmt.Sprintf("kingres_cdc_%d", mirrorID) }
+
+// CreatePublicationSQL makes the publication of the mirror's tables ("schema.name", at most what the person selected; every action; no row filter, no column list).
+func CreatePublicationSQL(mirrorID int64, tables [][2]string) (string, error) {
+	if len(tables) == 0 {
+		return "", fmt.Errorf("cdcnative: a publication needs a table")
+	}
+	var qs []string
+	for _, t := range tables {
+		q, err := qualified(t[0], t[1])
+		if err != nil {
+			return "", err
+		}
+		qs = append(qs, q)
+	}
+	name, err := sqlx.NewIdent(SlotName(mirrorID))
+	if err != nil {
+		return "", err
+	}
+	return "CREATE PUBLICATION " + name.String() + " FOR TABLE " + strings.Join(qs, ", ") + " WITH (publish = 'insert, update, delete, truncate')", nil
+}
+
+// CreateSlotCommand is the replication command that makes the slot with no snapshot of its own (the consistent point is the start of the stream; the initial copy of
+// a table is the incremental snapshot). The answer is one row: slot name, consistent point, snapshot name, plugin.
+func CreateSlotCommand(mirrorID int64) (string, error) {
+	n, err := sqlx.NewIdent(SlotName(mirrorID))
+	if err != nil {
+		return "", err
+	}
+	return "CREATE_REPLICATION_SLOT " + n.String() + " LOGICAL pgoutput (SNAPSHOT 'nothing')", nil
+}
+
+// StartCommand starts the stream at lsn with the protocol of version 1 (whole committed transactions) and the option messages, so the watermarks arrive (PostgreSQL 14
+// or later).
+func StartCommand(mirrorID int64, lsn uint64) (string, error) {
+	n, err := sqlx.NewIdent(SlotName(mirrorID))
+	if err != nil {
+		return "", err
+	}
+	lit, err := sqlx.QuoteLiteral(SlotName(mirrorID) + "," + InsertPublicationName(mirrorID))
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("START_REPLICATION SLOT %s LOGICAL %X/%X (proto_version '1', publication_names %s, messages 'true')", n.String(), uint32(lsn>>32), uint32(lsn), lit), nil
+}
+
+// DropSlotSQL drops the slot and the publication (as the source's role that made them); a slot that does not exist is not an error.
+func DropSlotSQL(mirrorID int64) []string {
+	lit, _ := sqlx.QuoteLiteral(SlotName(mirrorID))
+	n, _ := sqlx.NewIdent(SlotName(mirrorID))
+	return []string{
+		"SELECT pg_catalog.pg_drop_replication_slot(slot_name) FROM pg_catalog.pg_replication_slots WHERE slot_name = " + lit + " AND NOT active",
+		"DROP PUBLICATION IF EXISTS " + n.String(),
+		"DROP PUBLICATION IF EXISTS " + sqlx.MustIdent(InsertPublicationName(mirrorID)).String(),
+	}
+}
+
+// InsertPublicationName is the second publication of a mirror: the tables with no key, which publish inserts only. A table with no replica identity in a publication that
+// publishes updates or deletes makes every UPDATE and DELETE of the source's own application fail, so such a table must never be in the first one (review of phase 24, H1).
+func InsertPublicationName(mirrorID int64) string { return SlotName(mirrorID) + "_ins" }
+
+// CreatePublicationsSQL makes both publications in the order to run them in one transaction: the first for the tables with a key (every action), the second for the tables with no
+// key (inserts only). Both exist after it, one of them possibly with no table, because the stream is started naming both.
+func CreatePublicationsSQL(mirrorID int64, keyed, keyless [][2]string) ([]string, error) {
+	n, err := sqlx.NewIdent(SlotName(mirrorID))
+	if err != nil {
+		return nil, err
+	}
+	ni, err := sqlx.NewIdent(InsertPublicationName(mirrorID))
+	if err != nil {
+		return nil, err
+	}
+	out := []string{
+		"CREATE PUBLICATION " + n.String() + " WITH (publish = 'insert, update, delete, truncate')",
+		"CREATE PUBLICATION " + ni.String() + " WITH (publish = 'insert')",
+	}
+	for _, g := range []struct {
+		name   string
+		tables [][2]string
+	}{{n.String(), keyed}, {ni.String(), keyless}} {
+		var qs []string
+		for _, t := range g.tables {
+			q, err := qualified(t[0], t[1])
+			if err != nil {
+				return nil, err
+			}
+			qs = append(qs, q)
+		}
+		if len(qs) > 0 {
+			out = append(out, "ALTER PUBLICATION "+g.name+" ADD TABLE "+strings.Join(qs, ", "))
+		}
+	}
+	return out, nil
+}

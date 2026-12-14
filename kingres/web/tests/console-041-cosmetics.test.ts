@@ -6,7 +6,10 @@
 import { describe, expect, it } from 'vitest'
 import { screen, within } from '@testing-library/vue'
 import { taskSubjectText } from '@/lib/status'
-import { renderApp } from './helpers'
+import userEvent from '@testing-library/user-event'
+import { getState } from '@/mocks/http'
+import { mockConfig, silenceServer } from '@/mocks/state'
+import { openRowMenu, renderApp } from './helpers'
 
 describe('words', () => {
   it('says the subject of a task of the whole cluster once', () => {
@@ -38,8 +41,17 @@ describe('the console', () => {
   })
 
   it('has the same name on the Fail over action of a live and of a dead server', async () => {
+    const user = userEvent.setup()
+    silenceServer(getState(), '10.0.0.13', Date.now() - mockConfig.failureMs - 1000)
     await renderApp('/servers')
-    const buttons = await screen.findAllByRole('button', { name: /fail ?over/i })
-    expect(new Set(buttons.map((b) => b.textContent?.trim()))).toEqual(new Set(['Fail over']))
+    // A live server has the action in its menu, a dead one as a button of its own: the same words.
+    const live = await screen.findByTestId('server-row-10.0.0.11')
+    await openRowMenu(user, live)
+    const names = [
+      ...(await screen.findAllByRole('menuitem', { name: /fail ?over/i })),
+      ...screen.getAllByRole('button', { name: /^fail ?over$/i }),
+    ].map((b) => b.textContent?.trim())
+    expect(new Set(names)).toEqual(new Set(['Fail over']))
+    expect(names.length).toBe(2)
   })
 })

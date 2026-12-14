@@ -1,0 +1,4 @@
+{"t":"hello","cceVersion":1,"producer":"runner","producerVersion":"0.1.0"}
+{"t":"ready","kind":"db2","sourceVersion":"DB2 v11.5.9.0","sourceId":"SRC","capabilities":["txnMetadata","snapshotInitial","snapshotIncremental","beforeImage"]}
+{"t":"catalog","id":1,"foreignKeys":[],"sequences":[{"name":"DB2INST1.SEQ1","table":"DB2INST1.TS2","column":"ID","kind":"sequence","lastValue":null,"nextValue":"200","increment":5,"cycle":false,"columnType":"BIGINT"}],"sizes":{"DB2INST1.TS2":524288},"notCarried":["DB2INST1.TS2: trigger TS2T"]}
+{"t":"observed","id":1}

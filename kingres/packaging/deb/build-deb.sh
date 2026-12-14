@@ -4,7 +4,8 @@
 #
 # kingres/packaging/deb/build-deb.sh
 #
-# Build kingres_<version>+pg<major>-<revision>_amd64.deb from the tree that
+# Build kingres_<version>+pg<major>-<revision>_amd64.deb, and the four packages kingres-plpython, kingres-plperl, kingres-jit and kingres-dev of the same
+# version (phase 16, packages.manifest), from the tree that
 # kingres/packaging/build/build.sh staged.  The PostgreSQL major is the one the
 # build recorded (WORK/info/pg-major); it is part of the package version, so
 # one package name serves both majors and dpkg never has two of them.
@@ -203,6 +204,9 @@ Maintainer: Mohammad Rasoul Kazemi (RooyeKhat) <rooyekhat.media@gmail.com>
 Installed-Size: ${installed_size}
 Depends: ${shlibs}, adduser, init-system-helpers (>= 1.62), tzdata
 Recommends: ca-certificates, locales
+Breaks: kingres-plpython (<< ${full_version}), kingres-plpython (>> ${full_version}), kingres-plperl (<< ${full_version}), kingres-plperl (>> ${full_version}),
+ kingres-jit (<< ${full_version}), kingres-jit (>> ${full_version}), kingres-dev (<< ${full_version}), kingres-dev (>> ${full_version}),
+ kingres-cdc (<< ${full_version}), kingres-cdc (>> ${full_version})
 Section: database
 Priority: optional
 Homepage: https://github.com/KingresDB/Kingres
@@ -232,9 +236,106 @@ rm -f "${deb}"
 dpkg-deb --root-owner-group -Zxz -z6 --build "${root}" "${deb}"
 printf 'built %s (%s bytes)\n' "${deb}" "$(stat -c %s "${deb}")"
 
+# ---- the optional packages and kingres-dev (phase 16, design 3.1 to 3.3) --------------------------------------------------------------------------------
+# The files of plpython, plperl, jit and dev are in WORK/stage-<name> (build.sh moved them out of the main package by packages.manifest). Each package depends on
+# the main package at the EXACT version, so that a module and the server it loads into are one build, and the main package Breaks them in both directions (a
+# file of another version of the main package never stays configured next to an installed optional package: apt would otherwise remove it without a word). They
+# have no maintainer scripts: PostgreSQL loads a module on first use, so installing, upgrading or removing one never restarts the service. A package owns only
+# files that the main package does not own.
+make_optional() { # make_optional NAME SUMMARY DESCRIPTION [EXTRA-DEPENDS] [EXTRA-RECOMMENDS]
+    local name="$1" summary="$2" description="$3" extra_depends="${4:-}" extra_recommends="${5:-}"
+    local tree="${work}/stage-${name}" proot="${work}/deb-root-${name}" pshl="" pdeps pdoc psize pdeb
+    [ -d "${tree}${prefix}" ] || die "no staged tree ${tree}${prefix} of the package ${name}; run build/build.sh again"
+    if [ "${name}" != dev ]; then
+        pshl="$(cat "${info}/shlibs.${name}.depends" 2>/dev/null || true)"
+        case "${pshl}" in "#"*|"") die "${info}/shlibs.${name}.depends is not a Debian dependency list; run build/build.sh again without KINGRES_SKIP_SHLIBDEPS" ;; esac
+    fi
+    rm -rf "${proot}"
+    mkdir -p "${proot}/opt"
+    cp -a "${tree}${prefix}" "${proot}${prefix}"
+    pdoc="${proot}/usr/share/doc/kingres-${name}"
+    install -D -m 0644 "${here}/copyright" "${pdoc}/copyright"
+    sed -e "s/@DEB_VERSION@/${deb_version}/" -e "s/@REVISION@/${revision}${dist_suffix}/" -e "s/@CODENAME@/${codename}/" \
+        -e "s/@PG_MAJOR@/${pg_major}/" -e "s/@PG_VERSION@/${pg_version}/" "${here}/changelog" | gzip -9n >"${pdoc}/changelog.Debian.gz"
+    chmod 0644 "${pdoc}/changelog.Debian.gz"
+    install -D -m 0644 "${info}/doc/AGPL-3.0.txt" "${pdoc}/AGPL-3.0.txt"
+    find "${proot}" -type d -exec chmod 0755 {} +
+    find "${proot}${prefix}" -type f -perm -u+x -exec chmod 0755 {} +
+    find "${proot}${prefix}" -type f ! -perm -u+x -exec chmod 0644 {} +
+    find "${proot}${prefix}/lib" -type f -name '*.so*' -exec chmod 0644 {} + 2>/dev/null || true
+    mkdir -p "${proot}/DEBIAN"
+    ( cd "${proot}" && find . -path ./DEBIAN -prune -o -type f -print0 | sort -z | xargs -0 md5sum | sed 's# \./# #' ) >"${proot}/DEBIAN/md5sums"
+    chmod 0644 "${proot}/DEBIAN/md5sums"
+    pdeps="kingres (= ${full_version})"
+    [ -z "${pshl}" ] || pdeps="${pdeps}, ${pshl}"
+    [ -z "${extra_depends}" ] || pdeps="${pdeps}, ${extra_depends}"
+    psize="$(du -sk --exclude=DEBIAN "${proot}" | cut -f1)"
+    {
+        echo "Package: kingres-${name}"
+        echo "Version: ${full_version}"
+        echo "Architecture: amd64"
+        echo "Maintainer: Mohammad Rasoul Kazemi (RooyeKhat) <rooyekhat.media@gmail.com>"
+        echo "Installed-Size: ${psize}"
+        echo "Depends: ${pdeps}"
+        [ -z "${extra_recommends}" ] || echo "Recommends: ${extra_recommends}"
+        echo "Section: database"
+        echo "Priority: optional"
+        echo "Homepage: https://github.com/KingresDB/Kingres"
+        echo "Description: ${summary}"
+        printf '%s\n' "${description}" | sed 's/^/ /'
+    } >"${proot}/DEBIAN/control"
+    chmod 0644 "${proot}/DEBIAN/control"
+    find "${proot}" -exec touch -h --date="@${epoch}" {} +
+    pdeb="${out}/kingres-${name}_${full_version}_amd64.deb"
+    rm -f "${pdeb}"
+    dpkg-deb --root-owner-group -Zxz -z6 --build "${proot}" "${pdeb}"
+    printf 'built %s (%s bytes)\n' "${pdeb}" "$(stat -c %s "${pdeb}")"
+    optional_debs+=("${pdeb}")
+}
+optional_debs=()
+make_optional plpython "PL/Python (plpython3u) for KingresDB, an untrusted procedural language" \
+"The PL/Python language module of KingresDB ${deb_version} and the transform modules built
+with it. The language is untrusted: only a superuser creates a function in it, and
+the code runs with the rights of the server's service user. KingresDB lets only
+kingres_admin switch it on, with a confirmation and a reason that are audited.
+.
+Install it on every server of a cluster that uses it, with the same version as the
+kingres package, and drop the extension in the databases before you remove it. The
+package needs no restart of the service."
+make_optional plperl "PL/Perl (plperl and plperlu) for KingresDB, procedural languages" \
+"The PL/Perl language modules of KingresDB ${deb_version} (the trusted plperl and the
+untrusted plperlu) and the transform modules built with them. plperlu is untrusted:
+only a superuser creates a function in it, and the code runs with the rights of the
+server's service user. KingresDB lets only kingres_admin switch either language on,
+with a confirmation and a reason that are audited.
+.
+Install it on every server of a cluster that uses it, with the same version as the
+kingres package, and drop the extension in the databases before you remove it. The
+package needs no restart of the service." "perl"
+make_optional jit "JIT compilation (LLVM) for KingresDB" \
+"The LLVM JIT provider of KingresDB ${deb_version} (llvmjit.so and its types file; the meson
+build of PostgreSQL makes no bitcode, so server functions are not inlined). With this package
+a server can compile expressions and tuple deforming of long, expensive queries
+when jit is on; KingresDB sets jit off in its managed configuration, and an
+administrator switches it on. Without the package the setting has no effect.
+.
+The package needs no restart of the service; it depends on the LLVM library of the
+build, which the package manager installs."
+make_optional dev "Headers and the build kit (PGXS) for KingresDB extensions" \
+"The server and libpq headers, the pkg-config files, the PGXS kit (Makefile.global,
+pgxs.mk and the makefile fragments), libpq.so and the static libraries of libpgcommon
+and libpgport of KingresDB ${deb_version}, so that an extension that is not part of
+KingresDB can be built against it:
+.
+    make PG_CONFIG=/opt/kingres/bin/pg_config with_llvm=no
+.
+It needs a compiler and make (build-essential); it does not install them. Every
+extension that you build must pass with_llvm=no unless the kingres-jit package and
+clang of the same LLVM version are installed." "" "build-essential"
+
 if [ "${lint}" -eq 1 ]; then
     command -v lintian >/dev/null || die "lintian is not installed"
     # --fail-on error: exit non-zero only for errors; warnings are listed.
-    lintian --info --display-info --fail-on error --tag-display-limit 0 "${deb}" |
+    lintian --info --display-info --fail-on error --tag-display-limit 0 "${deb}" "${optional_debs[@]}" |
         tee "${out}/lintian.txt" || die "lintian reported errors (see ${out}/lintian.txt)"
 fi

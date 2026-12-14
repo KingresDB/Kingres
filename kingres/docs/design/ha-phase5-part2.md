@@ -1997,6 +1997,9 @@ Each has a recommendation, so that the implementer does not have to stop and ask
    trigger is "seconds without heartbeat". *Recommendation*: v1 does server death only; a later increment
    adds "the primary instance of group `g` has been down for `timeoutSeconds` while its `kingresd` answers" after
    checking how the instance supervisor restarts a crashed primary (to be verified).
+   *Checked 2026-12-13 (finding F-1 of the phase 17 benchmark): there was no supervisor. A primary whose postmaster was killed stayed down while its `kingresd` renewed the
+   lease, and no failover came because the server was alive. Since then `kingresd` starts a crashed primary again (`internal/supervise`, the release after 0.4.1); the failover of a
+   group whose instance cannot be started is still not built: the alert `unavailableBuckets` and the overview say so, and an administrator fails the group over by hand.*
 8. **The contract's `timeoutSeconds` floor** (30). *Recommendation*: accept the tightening in 0.10.0.
 9. **Sequential groups.** A server with many primaries (after repeated failovers) takes the sum. *Recommendation*:
    accept; a later change can run F1 to F6 of several groups in parallel and keep F7 serial, which the design

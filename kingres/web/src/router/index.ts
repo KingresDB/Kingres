@@ -92,6 +92,27 @@ export const routes: RouteRecordRaw[] = [
         meta: { title: 'Table', operation: 'getTable' },
       },
       {
+        path: 'mirrors',
+        name: 'mirrors',
+        component: () => import('@/pages/MirrorsPage.vue'),
+        // Reading needs kingres_ops; every change needs kingres_admin (the buttons say so). The page has its own Off state.
+        meta: { title: 'Mirrors', operation: 'listCdcMirrors', nav: 'cluster' },
+      },
+      {
+        path: 'mirrors/:id',
+        name: 'mirror',
+        component: () => import('@/pages/MirrorDetailPage.vue'),
+        props: (route) => ({ id: String(route.params.id) }),
+        meta: { title: 'Mirror', operation: 'getCdcMirror' },
+      },
+      {
+        path: 'mirrors/:id/cutover',
+        name: 'mirror-cutover',
+        component: () => import('@/pages/MirrorCutoverPage.vue'),
+        props: (route) => ({ id: String(route.params.id) }),
+        meta: { title: 'Cutover of a mirror', operation: 'getCdcCutover' },
+      },
+      {
         path: 'shards',
         name: 'shards',
         component: () => import('@/pages/ShardsPage.vue'),

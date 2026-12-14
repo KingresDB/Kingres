@@ -84,3 +84,70 @@ export function addressRefused(host: string): boolean {
 /** What the mock cluster answers to the two questions that decide the switch (tests change them): a readable key of the credential store on every server that can lead, and the transfers in an active state. `superuser` is whether the login of the target is a superuser
  * of it (a login that is not asks for the acknowledgement target_may_log_password). */
 export const liveSwitches = { sealed: true, active: 0, blocked: false, superuser: true }
+
+/** The source that the incoming preview of the mock reads: a small shop database. `liveSwitches.blocked` makes it not ready. */
+export function incomingPreview(b: {
+  databaseName: string
+  connectionId: number
+  tables?: S['LiveTransferIncomingChoice'][]
+  acknowledge?: string[]
+}): S['LiveTransferIncomingPreview'] {
+  const choice = (name: string, kind: 'local' | 'reference' | 'distributed', column?: string) =>
+    ({
+      schema: 'public',
+      name,
+      kind,
+      ...(column ? { distribution: { column, bucketCount: 128 } } : {}),
+    }) as S['LiveTransferIncomingChoice']
+  const row = (
+    name: string,
+    kind: 'local' | 'reference' | 'distributed',
+    sizeBytes: number,
+    hasKey: boolean,
+    column?: string,
+  ): S['LiveTransferIncomingTable'] => ({
+    schema: 'public',
+    name,
+    kind,
+    sizeBytes,
+    hasKey,
+    proposal: choice(name, kind, column),
+  })
+  const items: S['LiveTransferIncomingReport']['report']['items'] = [
+    {
+      id: 'insert_only:public.audit_log',
+      severity: 'acknowledge',
+      subject: hostileReport.on ? hostileReport.text : 'public.audit_log',
+      detail: hostileReport.on
+        ? hostileReport.text
+        : 'no key: an update or delete of this table cannot be carried; declared insert-only',
+      given: (b.acknowledge ?? []).includes('insert_only:public.audit_log'),
+    },
+  ]
+  if (blockedSource.on)
+    items.unshift({
+      id: 'source_not_ready',
+      severity: 'blocker',
+      detail: 'wal_level is replica',
+      statement: 'ALTER SYSTEM SET wal_level = logical',
+    })
+  const canStart = items.every(
+    (i) => i.severity === 'note' || (i.severity === 'acknowledge' && i.given),
+  )
+  return {
+    report: { digest: 'mock-digest-1', items, canStart },
+    sourceVersion: 170004,
+    tables: [
+      row('orders', 'distributed', 5 * 2 ** 30, true, 'id'),
+      row('order_lines', 'distributed', 3 * 2 ** 30, true, 'order_id'),
+      row('countries', 'reference', 2 ** 20, true),
+      row('audit_log', 'local', 64 * 2 ** 20, false),
+    ],
+  }
+}
+
+/** The incoming preview is not ready while this is on (a blocker). */
+export const blockedSource = { on: false }
+
+/** Tests of hostile text: the acknowledge item of the incoming report carries this text while it is on. */
+export const hostileReport = { on: false, text: `${String.fromCodePoint(0x202e)}gol_tidua.cilbup` }

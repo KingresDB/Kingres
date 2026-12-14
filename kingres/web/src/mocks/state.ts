@@ -49,6 +49,7 @@ import {
   type TransferState,
 } from './transfer-data'
 import { defaultLiveTransferSettings } from './livetransfer'
+import { defaultCdcSettings } from './cdc-data'
 
 type S = components['schemas']
 
@@ -1000,6 +1001,7 @@ export function createMockState(options: { uninitialized?: boolean } = {}): Mock
       restart: { required: false, serverIds: [] },
       dataTransfer: defaultDataTransferSettings(),
       liveTransfer: defaultLiveTransferSettings(),
+      cdc: defaultCdcSettings(),
     },
     failover: { reports: [], runs: [] },
     drain: null,
@@ -1625,27 +1627,28 @@ export function serverView(s: MockState, rec: ServerRec): Server {
   }
 }
 
-/** The lease of a group as the answering server knows it (contract 0.7.0), or undefined for an older server. */
+/** The lease of a group as the answering server knows it (contract 0.7.0), or undefined for an older server. `enforced` is the primary's server's answer, named in `enforcedBy` (0.56.0). */
 export function leaseView(s: MockState, g: GroupRec): S['GroupLease'] | undefined {
   if (mockConfig.leaseAbsent) return undefined
   const enforced = hasStandby(g)
   if (g.primaryServerId === null)
-    return { holder: g.preferredPrimaryServerId, state: 'none', enforced }
+    return { holder: g.preferredPrimaryServerId, state: 'none', enforced, enforcedBy: null }
   const holder = g.primaryServerId
   if (holder === ANSWERING_SERVER) {
-    if (g.leaseLost === true) return { holder, state: 'lost', enforced }
+    if (g.leaseLost === true) return { holder, state: 'lost', enforced, enforcedBy: holder }
     const left = mockConfig.leaseDurationMs - (Date.now() % 2000)
-    return { holder, state: 'held', remainingMillis: left, enforced }
+    return { holder, state: 'held', remainingMillis: left, enforced, enforcedBy: holder }
   }
   // A group whose primary runs elsewhere: the answering server only knows what it granted.
   const rec = s.servers.find((x) => x.id === holder)
   if (rec && isSilent(rec)) {
     const left = mockConfig.leaseDurationMs - (Date.now() - (rec.silentSince as number))
-    if (left <= 0) return { holder, state: 'none', enforced }
-    return { holder, state: 'granted', remainingMillis: left, enforced }
+    // The primary's server is silent: nobody can say what it enforces.
+    if (left <= 0) return { holder, state: 'none', enforced: false, enforcedBy: null }
+    return { holder, state: 'granted', remainingMillis: left, enforced: false, enforcedBy: null }
   }
   const left = mockConfig.leaseDurationMs - (Date.now() % 2000)
-  return { holder, state: 'granted', remainingMillis: left, enforced }
+  return { holder, state: 'granted', remainingMillis: left, enforced, enforcedBy: holder }
 }
 
 /** Whether a failover or a restore is running or waits for a person. */

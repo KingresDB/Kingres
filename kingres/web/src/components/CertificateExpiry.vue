@@ -6,9 +6,9 @@
 import { computed } from 'vue'
 import NotAvailable from './NotAvailable.vue'
 import { certificateState, CERTIFICATE_WARN_DAYS } from '@/lib/fingerprint'
-import { formatDateTime } from '@/lib/format'
+import { formatDate, formatDateTime } from '@/lib/format'
 
-const props = defineProps<{ expiresAt: string | null }>()
+const props = defineProps<{ expiresAt: string | null; compact?: boolean }>()
 const state = computed(() => certificateState(props.expiresAt))
 </script>
 
@@ -16,7 +16,9 @@ const state = computed(() => certificateState(props.expiresAt))
   <NotAvailable v-if="state === 'unknown'" />
   <span v-else>
     <!-- The date stays in one piece; the flag may wrap below it on a narrow screen (W2-16). -->
-    <span class="nowrap">{{ formatDateTime(expiresAt) }}</span>
+    <span class="nowrap" :title="compact ? formatDateTime(expiresAt) : undefined">{{
+      compact ? formatDate(expiresAt) : formatDateTime(expiresAt)
+    }}</span>
     <span v-if="state === 'expired'" class="badge flag tone-danger" data-testid="cert-flag"
       ><span aria-hidden="true">&#10006;</span> Certificate expired</span
     >

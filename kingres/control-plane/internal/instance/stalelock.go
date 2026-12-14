@@ -294,7 +294,21 @@ func (m *Manager) clearStaleDataLock(id int) bool {
 	if err != nil {
 		return false
 	}
-	return m.removeIfStale(filepath.Join(data, "postmaster.pid"), data)
+	path := filepath.Join(data, "postmaster.pid")
+	// A lock whose process is a zombie is the trace of a postmaster that was killed and not reaped: removing it must not hide the crash from the supervisor (crashed.go).
+	zombie := false
+	if b, rerr := os.ReadFile(path); rerr == nil { //nolint:gosec // a lock file in a data directory
+		if l, ok := parseLock(b); ok {
+			if info, perr := m.procView().Info(l.pid); perr == nil && info.Alive && info.Zombie {
+				zombie = true
+			}
+		}
+	}
+	removed := m.removeIfStale(path, data)
+	if removed && zombie {
+		m.noteCrash(id)
+	}
+	return removed
 }
 
 // clearStaleSocketLocks removes the stale socket lock files (and the sockets of them) in the socket directory of an instance whose data directory is data.

@@ -4,7 +4,11 @@
 import { computed } from 'vue'
 import SafeName from '@/components/SafeName.vue'
 import { RouterLink } from 'vue-router'
+import AppIcon from '@/components/AppIcon.vue'
 import PageHeader from '@/components/PageHeader.vue'
+import SegmentBar from '@/components/SegmentBar.vue'
+import Sparkline from '@/components/Sparkline.vue'
+import NextSteps from '@/components/NextSteps.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import NullableValue from '@/components/NullableValue.vue'
@@ -27,7 +31,7 @@ import {
 } from '@/api/queries'
 import { alertTitle, HEALTH, SERVER_STATUS, SEVERITY, TASK_STATE } from '@/lib/status'
 import { formatAgo, formatNumber } from '@/lib/format'
-import { toChartSeries } from '@/lib/metrics'
+import { meanPoints, toChartSeries } from '@/lib/metrics'
 import { isUnsupported } from '@/api/problem'
 import ProblemNotice from '@/components/ProblemNotice.vue'
 import { useSessionStore } from '@/stores/session'
@@ -43,13 +47,29 @@ const cluster = useCluster(canCluster)
 // A stats-only account cannot read /cluster; GET /cluster/summary is open to it.
 const summary = useClusterSummary(() => !canCluster.value)
 const alerts = useAlerts('open', canAlerts)
-const tasks = useTasks(5, canTasks)
+// The same list as the top bar reads (one request): the running ones are counted, the newest few are listed.
+const tasks = useTasks(50, canTasks)
 const cpu = useMetric('cpuUsagePercent', 60, 'server')
 const tps = useMetric('transactionsPerSecond', 60)
 const lag = useMetric('replicationLagSeconds', 60, 'server')
 const memory = useMetric('memoryUsedBytes', 60, 'server')
 
 const c = computed(() => cluster.data.value)
+const healthyBuckets = computed(() =>
+  c.value
+    ? Math.max(
+        0,
+        c.value.buckets.total - c.value.buckets.underReplicated - c.value.buckets.unavailable,
+      )
+    : 0,
+)
+const tpsPoints = computed(() => meanPoints(tps.data.value))
+const cpuPoints = computed(() => meanPoints(cpu.data.value))
+const allTasks = computed(() => tasks.data.value?.items ?? [])
+const runningTasks = computed(() =>
+  allTasks.value.filter((t) => t.state === 'running' || t.state === 'pending'),
+)
+const failedTasks = computed(() => allTasks.value.filter((t) => t.state === 'failed').length)
 // The servers that are not live, with the time since their last heartbeat (0.7.0). The list is read only while the
 // overview says that some server is not live, and only by accounts that may read servers.
 const notLive = computed(() => (c.value ? c.value.servers.total - c.value.servers.live : 0))
@@ -75,7 +95,19 @@ const metricsUnsupported = computed(() =>
 </script>
 
 <template>
-  <PageHeader title="Dashboard" subtitle="Cluster health at a glance." />
+  <PageHeader title="Dashboard" subtitle="Cluster health at a glance.">
+    <template #actions>
+      <RouterLink v-if="session.can('executeQuery')" class="btn" :to="{ name: 'workbench' }"
+        >Query workbench</RouterLink
+      >
+      <RouterLink
+        v-if="session.can('createDatabase')"
+        class="btn btn-primary"
+        :to="{ name: 'databases', query: { new: '1' } }"
+        >Create database</RouterLink
+      >
+    </template>
+  </PageHeader>
   <div class="stack-lg">
     <QueryBoundary
       v-if="!canCluster"
@@ -120,20 +152,50 @@ const metricsUnsupported = computed(() =>
       :error="cluster.error.value"
       @retry="cluster.refetch()"
     >
-      <section v-if="c" class="grid-cards summary" aria-label="Summary">
-        <div class="card kpi">
-          <span class="label">Cluster health</span>
-          <span class="value"><StatusBadge :meta="HEALTH[c.health]" /></span>
-          <span class="muted">Map version {{ formatNumber(c.mapVersion) }}</span>
-        </div>
-        <div class="card kpi">
-          <span class="label">Servers</span>
-          <span class="value">{{ c.servers.live }} / {{ c.servers.total }} live</span>
-          <span class="muted">
+      <NextSteps v-if="c" :servers="c.servers.total" :databases="c.databaseCount" />
+      <section v-if="c" class="hero" aria-label="Summary">
+        <article class="card hero-card" data-testid="hero-health">
+          <header class="hero-head">
+            <AppIcon name="health" :size="16" />
+            <h2 class="hero-title">Cluster health</h2>
+          </header>
+          <div class="hero-value"><StatusBadge :meta="HEALTH[c.health]" /></div>
+          <SegmentBar
+            name="Buckets"
+            :segments="[
+              { label: 'healthy', value: healthyBuckets, tone: 'ok' },
+              { label: 'under-replicated', value: c.buckets.underReplicated, tone: 'warn' },
+              { label: 'unavailable', value: c.buckets.unavailable, tone: 'danger' },
+            ]"
+          />
+          <p class="muted">
+            {{ formatNumber(healthyBuckets) }} of {{ formatNumber(c.buckets.total) }} buckets fully
+            replicated. Map version {{ formatNumber(c.mapVersion) }}.
+          </p>
+          <div v-if="tpsPoints.length > 1" class="hero-spark">
+            <Sparkline :points="tpsPoints" />
+            <span class="muted">Transactions per second, last hour</span>
+          </div>
+        </article>
+        <article class="card hero-card" data-testid="hero-servers">
+          <header class="hero-head">
+            <AppIcon name="servers" :size="16" />
+            <h2 class="hero-title">Servers</h2>
+          </header>
+          <div class="hero-value">{{ c.servers.live }} / {{ c.servers.total }} live</div>
+          <SegmentBar
+            name="Servers"
+            :segments="[
+              { label: 'live', value: c.servers.live, tone: 'ok' },
+              { label: 'suspect', value: c.servers.suspect, tone: 'warn' },
+              { label: 'dead', value: c.servers.dead, tone: 'danger' },
+            ]"
+          />
+          <p class="muted">
             {{ c.servers.suspect }} suspect, {{ c.servers.dead }} dead,
             {{ c.servers.pendingRebalance }} pending rebalance (should hold shards, primary of no
             bucket yet)
-          </span>
+          </p>
           <ul v-if="silentServers.length" class="plain-list muted" data-testid="not-live-servers">
             <li v-for="x in silentServers" :key="x.id">
               <RouterLink :to="{ name: 'server', params: { id: x.id } }"
@@ -145,8 +207,80 @@ const metricsUnsupported = computed(() =>
               ><template v-else>no heartbeat on record</template>
             </li>
           </ul>
-          <RouterLink :to="{ name: 'servers' }">View servers</RouterLink>
-        </div>
+          <div v-if="cpuPoints.length > 1" class="hero-spark">
+            <Sparkline :points="cpuPoints" />
+            <span class="muted">Mean CPU, last hour</span>
+          </div>
+          <RouterLink :to="{ name: 'servers' }" class="hero-link">View servers</RouterLink>
+        </article>
+        <article class="card hero-card" data-testid="kpi-open-alerts">
+          <header class="hero-head">
+            <AppIcon name="alerts" :size="16" />
+            <h2 class="hero-title">Open alerts</h2>
+          </header>
+          <div class="hero-value">
+            {{ c.openAlerts.critical + c.openAlerts.warning + c.openAlerts.info }}
+            <StatusBadge
+              v-if="c.openAlerts.critical > 0"
+              :meta="{ tone: 'danger', icon: '✖', label: 'Critical' }"
+            />
+            <StatusBadge
+              v-else-if="c.openAlerts.warning > 0"
+              :meta="{ tone: 'warn', icon: '▲', label: 'Needs attention' }"
+            />
+          </div>
+          <SegmentBar
+            name="Open alerts"
+            :segments="[
+              { label: 'critical', value: c.openAlerts.critical, tone: 'danger' },
+              { label: 'warning', value: c.openAlerts.warning, tone: 'warn' },
+              { label: 'info', value: c.openAlerts.info, tone: 'info' },
+            ]"
+          />
+          <p class="muted">
+            {{ c.openAlerts.critical }} critical, {{ c.openAlerts.warning }} warning,
+            {{ c.openAlerts.info }} info, over all servers
+          </p>
+          <p
+            v-if="alertCountsCompleteness.partial"
+            class="muted"
+            data-testid="kpi-open-alerts-partial"
+          >
+            The count is incomplete: no count from
+            <template v-if="alertCountsCompleteness.missing.length === 0">some servers</template>
+            <template
+              v-for="(m, i) in alertCountsCompleteness.missing"
+              :key="`${m.serverId}-${m.reason}`"
+              ><template v-if="i > 0">, </template
+              ><SafeName :value="m.serverId" kind="text" :max="60" /> ({{
+                reasonWords(m.reason)
+              }})</template
+            >. Alerts on these servers are not in the numbers.
+          </p>
+          <RouterLink v-if="canAlerts" :to="{ name: 'alerts' }" class="hero-link"
+            >View alerts</RouterLink
+          >
+        </article>
+        <article v-if="canTasks" class="card hero-card" data-testid="hero-tasks">
+          <header class="hero-head">
+            <AppIcon name="tasks" :size="16" />
+            <h2 class="hero-title">Running tasks</h2>
+          </header>
+          <div class="hero-value">{{ runningTasks.length }}</div>
+          <ul v-if="runningTasks.length" class="plain-list">
+            <li v-for="t in runningTasks.slice(0, 3)" :key="t.id" class="row">
+              <StatusBadge :meta="TASK_STATE[t.state]" />
+              <span class="mono"><SafeName :value="t.kind" kind="text" :max="40" /></span>
+            </li>
+          </ul>
+          <p v-else class="muted">Nothing is running. Operations such as a rebalance show here.</p>
+          <p v-if="failedTasks > 0" class="muted" data-testid="hero-tasks-failed">
+            {{ failedTasks }} of the last {{ allTasks.length }} tasks failed.
+          </p>
+          <RouterLink :to="{ name: 'tasks' }" class="hero-link">View tasks</RouterLink>
+        </article>
+      </section>
+      <section v-if="c" class="grid-cards stat-strip" aria-label="Details">
         <div class="card kpi" data-testid="kpi-under-replicated">
           <span class="label">Under-replicated buckets</span>
           <span class="value">
@@ -184,40 +318,6 @@ const metricsUnsupported = computed(() =>
               kind="text"
               :max="80"
           /></span>
-        </div>
-        <div class="card kpi" data-testid="kpi-open-alerts">
-          <span class="label">Open alerts</span>
-          <span class="value">
-            {{ c.openAlerts.critical + c.openAlerts.warning + c.openAlerts.info }}
-            <StatusBadge
-              v-if="c.openAlerts.critical > 0"
-              :meta="{ tone: 'danger', icon: '✖', label: 'Critical' }"
-            />
-            <StatusBadge
-              v-else-if="c.openAlerts.warning > 0"
-              :meta="{ tone: 'warn', icon: '▲', label: 'Needs attention' }"
-            />
-          </span>
-          <span class="muted"
-            >{{ c.openAlerts.critical }} critical, {{ c.openAlerts.warning }} warning,
-            {{ c.openAlerts.info }} info, over all servers</span
-          >
-          <span
-            v-if="alertCountsCompleteness.partial"
-            class="muted"
-            data-testid="kpi-open-alerts-partial"
-          >
-            The count is incomplete: no count from
-            <template v-if="alertCountsCompleteness.missing.length === 0">some servers</template>
-            <template
-              v-for="(m, i) in alertCountsCompleteness.missing"
-              :key="`${m.serverId}-${m.reason}`"
-              ><template v-if="i > 0">, </template
-              ><SafeName :value="m.serverId" kind="text" :max="60" /> ({{
-                reasonWords(m.reason)
-              }})</template
-            >. Alerts on these servers are not in the numbers.
-          </span>
         </div>
         <div class="card kpi" data-testid="kpi-auto-failover">
           <span class="label">Auto-failover</span>
@@ -341,7 +441,7 @@ const metricsUnsupported = computed(() =>
           empty-hint="Operations such as creating a database appear here."
         >
           <ul class="plain-list">
-            <li v-for="t in tasks.data.value?.items" :key="t.id" class="row">
+            <li v-for="t in tasks.data.value?.items.slice(0, 5)" :key="t.id" class="row">
               <StatusBadge :meta="TASK_STATE[t.state]" />
               <span class="mono"><SafeName :value="t.kind" kind="text" :max="40" /></span>
               <span v-if="t.subject" class="muted"
@@ -357,9 +457,66 @@ const metricsUnsupported = computed(() =>
 </template>
 
 <style scoped>
-/* The six summary cards fill whole rows (6, 3, 2 or 1 per row), so none is left alone on a row. */
-.summary {
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+/* Four summary cards in a row, two on a medium screen, one on a phone; the details strip under them has four small ones. */
+.hero {
+  display: grid;
+  gap: var(--s-4);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.hero-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-3);
+  padding: var(--s-4) var(--s-5) var(--s-4);
+}
+.hero-head {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  color: var(--c-text-muted);
+}
+.hero-card .hero-title {
+  margin: 0;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--c-text-muted);
+}
+.hero-value {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--s-2);
+  font-size: 1.75rem;
+  line-height: 1.15;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+.hero-card p {
+  font-size: var(--fs-sm);
+}
+.hero-spark {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: auto;
+  font-size: var(--fs-xs);
+}
+.hero-link {
+  margin-top: auto;
+  font-size: var(--fs-sm);
+  font-weight: 500;
+}
+.hero-spark + .hero-link {
+  margin-top: 0;
+}
+.stat-strip {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--s-4);
+}
+.stat-strip .kpi .value {
+  font-size: var(--fs-xl);
 }
 /* The four charts are two rows of two, or one row of four on a very wide screen. */
 .charts {
@@ -372,21 +529,20 @@ const metricsUnsupported = computed(() =>
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
-@media (max-width: 1500px) {
-  .summary {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+@media (max-width: 1280px) {
+  .hero,
+  .stat-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 @media (max-width: 700px) {
-  .summary {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
   .charts {
     grid-template-columns: minmax(0, 1fr);
   }
 }
-@media (max-width: 460px) {
-  .summary {
+@media (max-width: 560px) {
+  .hero,
+  .stat-strip {
     grid-template-columns: minmax(0, 1fr);
   }
 }

@@ -862,6 +862,9 @@ func (p *parser) generated(col *Column, allowExpr bool) {
 
 // constraintBody reads PRIMARY KEY, UNIQUE, CHECK, FOREIGN KEY, REFERENCES or EXCLUDE with the tails pg_dump writes.
 func (p *parser) constraintBody(table bool) {
+	if p.st != nil && p.st.Kind == "ALTER TABLE ADD CONSTRAINT" {
+		p.st.Constraint = constraintKindAt(p)
+	}
 	switch {
 	case p.acceptKw("primary"):
 		p.expectKw("key")
@@ -1318,4 +1321,21 @@ func (p *parser) comment() {
 	} else {
 		p.expectKw("null")
 	}
+}
+
+// constraintKindAt names the kind of the constraint that starts at the current token, for the statement ALTER TABLE ... ADD CONSTRAINT.
+func constraintKindAt(p *parser) string {
+	switch {
+	case p.isKw("primary"):
+		return "PRIMARY KEY"
+	case p.isKw("unique"):
+		return "UNIQUE"
+	case p.isKw("check"):
+		return "CHECK"
+	case p.isKw("foreign"), p.isKw("references"):
+		return "FOREIGN KEY"
+	case p.isKw("exclude"):
+		return "EXCLUDE"
+	}
+	return ""
 }

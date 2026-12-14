@@ -55,7 +55,7 @@ sed -i 's/^\\set tid .*/\\set tid random(1, 10 * :scale)/' "${mut}/w02a-routed-t
 if grep -q 'random(1, 10 \* :scale)' "${mut}/w02a-routed-tpcb/w2a_routed.sql"; then
   if bash "${mut}/w02a-routed-tpcb/run.sh" --connstr "${CONNSTR}" --out "${out}/w2a-mutant" --seconds "${SECS}" --scale 2 >/dev/null 2>"${out}/mutant.err"; then
     bad "the rows-affected check accepted a teller that matches no row"
-  elif ! grep -q 'ROWS-AFFECTED MISMATCH pgbench_tellers' "${out}/mutant.err"; then
+  elif ! grep -q 'ROWS-AFFECTED MISMATCH: the sums moved by accounts' "${out}/mutant.err"; then
     bad "the mutant failed for another reason: $(tail -2 "${out}/mutant.err")"
   fi
 else

@@ -17,7 +17,7 @@ import { getState } from '@/mocks/http'
 import { applySwitches } from '@/mocks/switches'
 import { mockConfig } from '@/mocks/state'
 import { ok } from './schema-check'
-import { renderApp, signInAs } from './helpers'
+import { renderApp, signInAs, clickRowAction } from './helpers'
 
 const sw = (q: string) => applySwitches(new URLSearchParams(q), getState())
 
@@ -65,7 +65,7 @@ describe('the plan that comes with a refusal that needs a decision', () => {
   async function startDialog(user: ReturnType<typeof userEvent.setup>) {
     await renderApp('/servers')
     const row = await screen.findByTestId('server-row-10.0.0.12')
-    await user.click(within(row).getByRole('button', { name: /fail ?over/i }))
+    await clickRowAction(user, row, /fail ?over/i)
     const dialog = await screen.findByRole('dialog', { name: /fail over server/i })
     await user.click(within(dialog).getByRole('radio', { name: /^hard/i }))
     await user.click(within(dialog).getByRole('button', { name: /^show the plan$/i }))

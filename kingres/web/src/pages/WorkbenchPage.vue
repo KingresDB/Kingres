@@ -30,10 +30,15 @@ const session = useSessionStore()
 const announce = useAnnounce()
 const databases = useDatabases()
 const database = ref('')
+// Asked only for a database the control plane manages: the server answers 404 for the others (postgres, for one), and the
+// browser logs an error for it (issue 82).
+const selectedManaged = computed(
+  () => databases.data.value?.items.find((d) => d.name === database.value)?.managed === true,
+)
 /** Whether the database has the sketch types (contract 0.18.0); the help text next to the editor lists the functions. */
 const aggregates = useApproximateAggregates(
   () => database.value,
-  () => database.value !== '',
+  () => selectedManaged.value,
 )
 const sketchesOn = computed(() => aggregates.data.value?.enabled === true)
 const SKETCH_FUNCTIONS =
@@ -73,7 +78,9 @@ function newStatementId(): string {
 watch(
   () => databases.data.value,
   (d) => {
-    if (!database.value) database.value = d?.items[0]?.name ?? ''
+    // The first database that the control plane manages, else the first one (the Workbench runs SQL on any database).
+    if (!database.value)
+      database.value = (d?.items.find((x) => x.managed) ?? d?.items[0])?.name ?? ''
   },
   { immediate: true },
 )

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sort"
 	"strconv"
 	"sync"
 	"syscall"
@@ -213,4 +214,21 @@ func clusterHealth(sum store.ClusterSummary, unreachable int) string {
 		return "degraded"
 	}
 	return "healthy"
+}
+
+// UnavailablePrimaries returns the shard groups whose active primary does not accept connections (the same probe as the overview: it needs
+// primaryProbeFailures failures in a row, so one lost packet raises nothing). The manager leader raises the alert unavailableBuckets for each of them. A group
+// whose primary could not be asked is not in the answer: nothing is claimed of it.
+func (s *Store) UnavailablePrimaries(ctx context.Context) ([]int32, error) {
+	cat, err := s.loadCatalog(ctx)
+	if err != nil {
+		return nil, err
+	}
+	down, _ := s.probePrimaries(ctx, cat)
+	out := make([]int32, 0, len(down))
+	for g := range down {
+		out = append(out, g)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out, nil
 }

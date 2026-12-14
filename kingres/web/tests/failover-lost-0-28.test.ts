@@ -11,7 +11,7 @@ import { endpoints } from '@/api/endpoints'
 import { getState } from '@/mocks/http'
 import { applySwitches } from '@/mocks/switches'
 import { mockConfig, silenceServer } from '@/mocks/state'
-import { renderApp, signInAs } from './helpers'
+import { renderApp, signInAs, clickRowAction } from './helpers'
 import { ok } from './schema-check'
 
 type User = ReturnType<typeof userEvent.setup>
@@ -22,7 +22,7 @@ async function movingManager(user: User): Promise<void> {
   mockConfig.taskDurationMs = 60_000
   await renderApp('/servers')
   const row = await screen.findByTestId('server-row-10.0.0.11')
-  await user.click(within(row).getByRole('button', { name: /fail ?over/i }))
+  await clickRowAction(user, row, /fail ?over/i)
   const dialog = await screen.findByRole('dialog', { name: /fail over server/i })
   await user.click(within(dialog).getByRole('radio', { name: /^hard/i }))
   await user.click(within(dialog).getByRole('button', { name: /^show the plan$/i }))

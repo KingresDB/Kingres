@@ -1,0 +1,7 @@
+{"t":"hello","cceVersion":1,"producer":"runner","producerVersion":"0.1.0"}
+{"t":"ready","kind":"sqlserver","sourceVersion":"16.0.4335.5 Developer Edition (64-bit)","sourceId":"5:3f8031724392","capabilities":["txnMetadata","snapshotInitial","snapshotIncremental","beforeImage","levelAnswer"]}
+{"t":"catalog","id":1,"foreignKeys":[{"name":"fk_c","table":"dbo.child","columns":["pid"],"refTable":"dbo.parent","refColumns":["id"],"onDelete":"CASCADE","onUpdate":"NO ACTION","enforced":true}],"sequences":[{"name":"dbo.parent.id","table":"dbo.parent","column":"id","kind":"identity","lastValue":"16","nextValue":null,"increment":2,"cycle":false,"columnType":"int"},{"name":"dbo.sq1","table":"dbo.child","column":"id","kind":"sequence","lastValue":"105","nextValue":null,"increment":5,"cycle":false,"columnType":"bigint"}],"sizes":{"dbo.parent":32768,"dbo.child":32768},"notCarried":["dbo.parent: index ux","dbo.child: index ix_pid","dbo.child: constraint ck_p","dbo.child: trigger tr_c"]}
+{"t":"writers","id":1,"sessions":[]}
+{"t":"count","id":1,"table":"dbo.child","rows":2,"isolation":"read committed (the database does not allow snapshot isolation; a shared lock can hold a straggler's write)","oneSnapshot":false}
+{"t":"rows","id":1,"table":"dbo.child","rows":[["100","10"],["105","12"]],"last":true}
+{"t":"observed","id":1}

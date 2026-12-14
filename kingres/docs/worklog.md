@@ -6,6 +6,14 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 ---
+## 2026-12-14 (branch docs050): the release step of 0.5.0 (versions, date, texts, goldens)
+
+- **What the release commit changes.** `kingres_version` 0.5.0 (`meson.build`); `version` and `appVersion` 0.5.0 of both Helm charts and the golden renderings of the chart tests, the default image tags of the chart tests and the operator builder test, the CHANGELOG section `[0.5.0] - 2026-12-14` (grouped: Added, Changed, Fixed, Upgrade, Known issues, Documentation; a new empty `[Unreleased]` above it), the current release in the READMEs and the guide, the section of 0.5.0 in `releases.md`, and the upgrade page (from 0.4.1 to 0.5.0).
+- **Not changed on purpose.** The release script, `registry-digests.sh`, `test-release.sh`, the verifier and the pages that describe how to verify a release (the signed checksums are split into parts by another change); no released migration and no released extension script.
+- Not done here: the golden renderings were changed by replacing the version strings, not by `go test -update`; the signing, the push, the release pages and the registries.
+
+---
+
 ## 2026-12-12 (branch rel041): the release step of 0.4.1 (versions, date, texts, goldens)
 
 - **What the release commit changes.** `kingres_version` 0.4.1 (`meson.build`); `version` and `appVersion` 0.4.1 of both Helm charts and the golden renderings of the chart tests (made again with `go test -update`); the default image tags of the chart tests and of the operator builder test; the CHANGELOG heading `## [0.4.1] - 2026-12-13` with the release lead, the issues 68 to 72, the contract, the system database and the extensions, "Upgrade", and the empty `## [Unreleased]` above it; the current release in the READMEs, the guide, the Kubernetes pages and `releases.md`; "From 0.4.0 to 0.4.1" in the upgrade guide; the contract entry 0.54.0 in `api/README.md` (it said descriptions only and "None" under Additive, although the revision adds `BucketCounts.unknown`, `ClusterSummary.underReplicatedGroups`, the code `no_cluster_role` and the 409 of `getWalDirectory`).
@@ -10724,3 +10732,9 @@ KP-0003 (`contrib/meson.build`).
 ### Core patches
 
 KP-0001 (`meson.build`), KP-0002 (`README.md`).
+
+## 2026-12-13 (branch p18-rest): phase 18 closed on paper: inventory of task 2 against the design (documents only)
+
+- **Inventory at release 0.4.0:** everything the design asks of task 2 is in the code and the evidence: `kingres-ots-run` (submit, upgrade, verify, headers), `kingres-verify ots`, the cross-checked header refresh (2026-12-06 and 2026-12-11), and the recorded run of 2026-12-06 (three digests, anchored in block 978980). `go test ./internal/otsrun ./internal/anchor/ots` (control plane) and `go test ./internal/cli` (verifier) pass; `kingres-ots-run verify` on the committed run says verified for e01 to e03.
+- **Fixed:** the README row 18 and the Phase 18 section of `architecture.md` still said task 2 was not done; the operator guide said the OpenTimestamps target was tested against fakes only; two texts had a stray backslash around `kingres-verify ots`.
+- **Not done:** a second live run (the design asks for one only when the calendar code changed, and once a year); RFC 3161 (decision L1).

@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026 RooyeKhat Media Co
+#
+# Recipe of the extension plperlu: part of the PostgreSQL contrib tree of this repository (src/pl), built with the server (meson option for PL/Perl, phase 16) and
+# packaged in the optional package plperl. There is no external source to pin and no binary in git. The files differ by platform (another interpreter, libc and
+# compiler), so the registry lists no digests for them: a server without the package finds the extension unavailable (KE004).
+name: plperlu
+source: contrib
+license: PostgreSQL
+build: [make-world]

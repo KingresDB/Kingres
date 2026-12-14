@@ -13,7 +13,10 @@
 // not running answers "unknown" or "nothing").
 package ha
 
-import "sync"
+import (
+	"context"
+	"sync"
+)
 
 // Registry connects the features. It is safe for concurrent use.
 type Registry struct {
@@ -21,6 +24,30 @@ type Registry struct {
 	liveness Liveness
 	leases   Leases
 	standbys Standbys
+	// peerSelf and peerLeases read the lease records of another server (see PeerLeases).
+	peerSelf   string
+	peerLeases PeerLeasesFunc
+}
+
+// PeerLeasesFunc asks a server of the cluster for the lease records it keeps (GET /lease/state of the internal API).
+type PeerLeasesFunc func(ctx context.Context, server string) ([]LeaseInfo, error)
+
+// SetPeerLeases installs the call that reads the lease records of another server; self is the name of this server.
+func (r *Registry) SetPeerLeases(self string, f PeerLeasesFunc) {
+	r.mu.Lock()
+	r.peerSelf, r.peerLeases = self, f
+	r.mu.Unlock()
+}
+
+// PeerLeases returns the name of this server and the call that reads the lease records of another one; the call is nil
+// when none is installed (a server without an internal API).
+func (r *Registry) PeerLeases() (string, PeerLeasesFunc) {
+	if r == nil {
+		return "", nil
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.peerSelf, r.peerLeases
 }
 
 // NewRegistry returns a registry whose slots answer "nothing known".

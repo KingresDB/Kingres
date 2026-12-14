@@ -111,7 +111,7 @@ func TestFeedBuildsTheInputFromTheClusterAndTheTarget(t *testing.T) {
 	if in.MaxRetainedWALBytes != 1<<30 || in.WALFreeMinPercent != 15 {
 		t.Fatalf("settings %+v", in)
 	}
-	rep, err := f.Report(context.Background(), livetransfer.StartRequest{Database: "app", ConnectionID: 4, Acknowledge: []string{livetransfer.ItemTrustedTarget}})
+	rep, err := f.Report(context.Background(), livetransfer.StartRequest{Database: "app", ConnectionID: 4, Acknowledge: []string{livetransfer.ItemTrustedTarget, livetransfer.ItemTransferRoleAnyAddress}})
 	if err != nil || !rep.CanStart {
 		t.Fatalf("%v %+v", err, rep.Items)
 	}
@@ -232,7 +232,7 @@ func TestFeedATableThatNeedsWhatAPushDoesNotCarryIsABlocker(t *testing.T) {
 	g = goodGroups()
 	g.byQuery["kingres_depends"] = [][]string{{"column id takes its default from a sequence", "true"}, {"column n is an identity column", "true"}}
 	f = newTestFeed(g, goodTgt(), okProbe)
-	rep, err = f.Report(context.Background(), livetransfer.StartRequest{Database: "app", ConnectionID: 4, Acknowledge: []string{livetransfer.ItemTrustedTarget}})
+	rep, err = f.Report(context.Background(), livetransfer.StartRequest{Database: "app", ConnectionID: 4, Acknowledge: []string{livetransfer.ItemTrustedTarget, livetransfer.ItemTransferRoleAnyAddress}})
 	if err != nil || !rep.CanStart {
 		t.Fatalf("a sequence blocked the start: %v %+v", err, rep.Items)
 	}
@@ -250,7 +250,7 @@ func TestFeedATableThatNeedsWhatAPushDoesNotCarryIsABlocker(t *testing.T) {
 	}
 	// and a table that needs nothing is not blocked
 	f = newTestFeed(goodGroups(), goodTgt(), okProbe)
-	if rep, err = f.Report(context.Background(), livetransfer.StartRequest{Database: "app", ConnectionID: 4, Acknowledge: []string{livetransfer.ItemTrustedTarget}}); err != nil || !rep.CanStart {
+	if rep, err = f.Report(context.Background(), livetransfer.StartRequest{Database: "app", ConnectionID: 4, Acknowledge: []string{livetransfer.ItemTrustedTarget, livetransfer.ItemTransferRoleAnyAddress}}); err != nil || !rep.CanStart {
 		t.Errorf("%v %+v", err, rep)
 	}
 }

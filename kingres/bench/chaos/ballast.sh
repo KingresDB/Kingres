@@ -28,6 +28,7 @@ set -- ${args[@]+"${args[@]}"}
 action="${1:-}"; host="${2:-}"; dir="${3:-}"
 { [ -n "${action}" ] && [ -n "${host}" ] && [ -n "${dir}" ]; } || die "usage: ballast.sh [--dry-run] apply|heal HOST DIR"
 guard_destructive "${host}"
+guard_go "${action}" # the owner's go-ahead for a fault that starts (a heal never needs it)
 ballast="${dir}/chaos-ballast-${CHAOS_COMMENT}"
 case "${action}" in
   apply)

@@ -103,3 +103,28 @@ func TestPrewarmEntryNeverBlocksRemoval(t *testing.T) {
 		t.Fatalf("entry: %+v %v", e, ok)
 	}
 }
+
+// The plan reports the shortage of worker slots as a blocker, with the same rule as the check (issue 77); the value is the one of the next start.
+func TestPlanReportsWorkerSlotShortage(t *testing.T) {
+	o := &Ops{ServerHost: "s1", Log: slog.New(slog.DiscardHandler)}
+	o.maxWorkerProcessesOverride = func(context.Context) (int, error) { return 8, nil }
+	bl := o.workerSlotBlockers(context.Background(), []string{"pg_prewarm"}, true)
+	if len(bl) != 1 || bl[0].Code != blkWorkerSlots || !strings.Contains(bl[0].Reason, "at least 10") || bl[0].Objects[0] != "s1" {
+		t.Fatalf("blockers: %+v", bl)
+	}
+	// the value that the same restart applies (a staged 16) is enough
+	o.maxWorkerProcessesOverride = func(context.Context) (int, error) { return 16, nil }
+	if bl := o.workerSlotBlockers(context.Background(), []string{"pg_prewarm"}, true); len(bl) != 0 {
+		t.Fatalf("a staged 16 still blocks: %+v", bl)
+	}
+	// a change that does not add pg_prewarm has no blocker (the rule is a warning there)
+	o.maxWorkerProcessesOverride = func(context.Context) (int, error) { return 8, nil }
+	if bl := o.workerSlotBlockers(context.Background(), []string{"pg_cron"}, false); len(bl) != 0 {
+		t.Fatalf("pg_cron: %+v", bl)
+	}
+	// a value that cannot be read is not a blocker
+	o.maxWorkerProcessesOverride = func(context.Context) (int, error) { return 0, errors.New("no instance") }
+	if bl := o.workerSlotBlockers(context.Background(), []string{"pg_prewarm"}, true); len(bl) != 0 {
+		t.Fatalf("unreadable: %+v", bl)
+	}
+}

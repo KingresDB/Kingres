@@ -14,8 +14,10 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import AutoFailoverCounter from '@/components/AutoFailoverCounter.vue'
 import AnchorSettings from '@/components/ledger/AnchorSettings.vue'
 import LiveTransferSettings from '@/components/livetransfer/LiveTransferSettings.vue'
+import CdcSettings from '@/components/cdc/CdcSettings.vue'
 import TransferConnections from '@/components/livetransfer/TransferConnections.vue'
 import OutgoingTransfers from '@/components/livetransfer/OutgoingTransfers.vue'
+import IncomingTransfers from '@/components/livetransfer/IncomingTransfers.vue'
 import TrustedOwnersCard from '@/components/settings/TrustedOwnersCard.vue'
 import CloneSnapshotSettings from '@/components/clone/CloneSnapshotSettings.vue'
 import { AUTO_FAILOVER_REQUIREMENTS } from '@/lib/failover'
@@ -481,11 +483,17 @@ function submit(): void {
   <div style="max-width: 720px; margin-top: var(--s-5)">
     <LiveTransferSettings />
   </div>
+  <div style="max-width: 720px; margin-top: var(--s-5)">
+    <CdcSettings />
+  </div>
   <div v-if="s?.liveTransfer?.enabled" style="max-width: 720px; margin-top: var(--s-5)">
     <TransferConnections />
   </div>
   <div v-if="s?.liveTransfer?.enabled" style="max-width: 960px; margin-top: var(--s-5)">
     <OutgoingTransfers />
+  </div>
+  <div v-if="s?.liveTransfer?.enabled" style="max-width: 960px; margin-top: var(--s-5)">
+    <IncomingTransfers />
   </div>
   <ConfirmDialog
     v-if="confirmingOwners"

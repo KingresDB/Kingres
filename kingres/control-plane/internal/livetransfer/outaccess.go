@@ -87,7 +87,14 @@ func (a AccessStore) Set(ctx context.Context) (instance.TransferRules, error) {
 			}
 			out.Rules = append(out.Rules, rs...)
 		}
-		return rows.Err()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		rows.Close()
+		// the reject rules of the incoming transfers belong to the same set (one record and one file serve both directions)
+		rejects, err := readRejects(ctx, tx)
+		out.Rules = append(out.Rules, rejects...)
+		return err
 	})
 	if err != nil {
 		return instance.TransferRules{}, err

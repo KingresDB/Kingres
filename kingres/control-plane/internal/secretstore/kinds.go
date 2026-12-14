@@ -27,6 +27,8 @@ const (
 	KindBackupRepoKey      Kind = "backup.repokey"
 	KindTransferConnection Kind = "transfer.connection"
 	KindTransferRole       Kind = "transfer.role"
+	// KindCDCSource is the login of a source of a mirror (phase 25, design F4 and C12): the password, the client key and certificate and the root certificate of one source.
+	KindCDCSource Kind = "cdc-source"
 )
 
 // Audience says which servers hold a secret (design 7.3).
@@ -42,13 +44,13 @@ const (
 
 // Kinds lists every kind in a fixed order.
 func Kinds() []Kind {
-	return []Kind{KindLDAPBind, KindBackupS3, KindBackupRepoKey, KindTransferConnection, KindTransferRole}
+	return []Kind{KindLDAPBind, KindBackupS3, KindBackupRepoKey, KindTransferConnection, KindTransferRole, KindCDCSource}
 }
 
 // AudienceOf is the audience of a kind.
 func AudienceOf(k Kind) Audience {
 	switch k {
-	case KindTransferConnection, KindTransferRole:
+	case KindTransferConnection, KindTransferRole, KindCDCSource:
 		return AudienceMapGroup
 	}
 	return AudienceAll
@@ -297,6 +299,34 @@ func (b ConnectionBinding) Canonical() (string, error) {
 	return canon(KindTransferConnection, b.Purpose, strings.ToLower(b.Host), strconv.Itoa(port), b.Database, b.User, b.SSLMode, strings.ToLower(b.RootCertDigest)), nil
 }
 
+// SourceBinding is the binding of cdc-source: the engine, the host, the port, the database (or service name), the Oracle container and the SQL Server instance (empty when
+// the kind has none), the user, the TLS mode and the digest of the root certificate. A change of any of them is a new secret (decision C12).
+type SourceBinding struct {
+	Engine         string // postgres, mysql, mariadb, sqlserver, oracle or db2
+	Host           string
+	Port           int
+	Database       string
+	Container      string
+	Instance       string
+	User           string
+	SSLMode        string // verify-full or verify-ca
+	RootCertDigest string
+}
+
+// SecretKind of a source.
+func (SourceBinding) SecretKind() Kind { return KindCDCSource }
+
+var cdcEngines = map[string]bool{"postgres": true, "mysql": true, "mariadb": true, "sqlserver": true, "oracle": true, "db2": true}
+
+// Canonical is the authenticated text.
+func (b SourceBinding) Canonical() (string, error) {
+	if !cdcEngines[b.Engine] || !cleanHost(b.Host) || !validPort(b.Port) || b.Database == "" || b.User == "" ||
+		strings.ContainsAny(b.Database+b.Container+b.Instance+b.User, "\x00\r\n") || (b.SSLMode != "verify-full" && b.SSLMode != "verify-ca") || !validDigest(b.RootCertDigest) || b.RootCertDigest == "" {
+		return "", ErrBadTuple
+	}
+	return canon(KindCDCSource, b.Engine, strings.ToLower(b.Host), strconv.Itoa(b.Port), b.Database, b.Container, b.Instance, b.User, b.SSLMode, strings.ToLower(b.RootCertDigest)), nil
+}
+
 // RoleBinding is the binding of transfer.role: the transfer, the role name, the host list of the groups, the TLS mode and the digest of the cluster root.
 type RoleBinding struct {
 	TransferID  string
@@ -356,6 +386,11 @@ func ParseBinding(k Kind, canonical string) (Binding, error) {
 			return nil, ErrBadTuple
 		}
 		b = ConnectionBinding{Purpose: parts[1], Host: parts[2], Port: atoi(parts[3]), Database: parts[4], User: parts[5], SSLMode: parts[6], RootCertDigest: parts[7]}
+	case KindCDCSource:
+		if len(parts) != 10 {
+			return nil, ErrBadTuple
+		}
+		b = SourceBinding{Engine: parts[1], Host: parts[2], Port: atoi(parts[3]), Database: parts[4], Container: parts[5], Instance: parts[6], User: parts[7], SSLMode: parts[8], RootCertDigest: parts[9]}
 	case KindTransferRole:
 		if len(parts) != 6 {
 			return nil, ErrBadTuple
@@ -459,6 +494,16 @@ func ValidateFields(k Kind, b Binding, f Fields) error {
 			return ErrBadFields
 		}
 	case KindTransferConnection:
+		if err := allowed(f, FieldPassword, FieldClientKey, FieldClientCert, FieldRootCertificate); err != nil {
+			return err
+		}
+		if !has(f, FieldPassword) && !(has(f, FieldClientKey) && has(f, FieldClientCert)) {
+			return ErrBadFields
+		}
+		if has(f, FieldClientKey) != has(f, FieldClientCert) {
+			return ErrBadFields
+		}
+	case KindCDCSource:
 		if err := allowed(f, FieldPassword, FieldClientKey, FieldClientCert, FieldRootCertificate); err != nil {
 			return err
 		}
