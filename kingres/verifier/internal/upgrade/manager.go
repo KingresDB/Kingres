@@ -138,13 +138,14 @@ func (d Dpkg) Installed(ctx context.Context) (Inventory, error) {
 			return Inventory{}, errors.New("dpkg-query gave an answer that is not understood")
 		}
 		name, status, version := f[0], f[1], f[2]
+		// the status is "<want> <error flag> <state>"; only the state says whether files are on
+		// disk, whatever is wanted: a package removed down to its configuration files, or one
+		// dpkg only knows of (for example one named in the Breaks of the main package,
+		// "unknown ok not-installed"), has none; an interrupted removal ("deinstall ok
+		// half-installed", "purge reinstreq unpacked", ...) still has them and is refused below
+		words := strings.Fields(status)
 		switch {
-		case strings.HasPrefix(status, "deinstall ") || strings.HasPrefix(status, "purge "):
-			continue // removed (configuration files may remain): not installed
-		case strings.HasSuffix(status, " not-installed") || strings.HasSuffix(status, " config-files"):
-			// dpkg keeps an entry for a package it only knows of, for example one named in the
-			// Breaks of the main package ("unknown ok not-installed"), or one removed down to its
-			// configuration files: none of its files are installed
+		case len(words) == 3 && (words[2] == "not-installed" || words[2] == "config-files"):
 			continue
 		case status != "install ok installed":
 			return Inventory{}, fmt.Errorf("%w: %s is in the state %q", ErrHalfInstalled, cleanLine(name), cleanLine(status))

@@ -21,6 +21,8 @@ func TestDpkgEntriesWithoutFilesAreNotHalfInstalled(t *testing.T) {
 		"kingres-dev\tunknown ok not-installed\t\n" +
 		"kingres-jit\tunknown ok not-installed\t\n" +
 		"kingres-plperl\tunknown ok config-files\t0.5.0+pg18-1\n" +
+		"kingres-plpython\tdeinstall ok config-files\t0.5.0+pg18-1\n" +
+		"kingres-old\tpurge ok not-installed\t\n" +
 		"kingres-cdc\tunknown ok not-installed\t\n"
 	inv, err := Dpkg{R: cannedRunner(out)}.Installed(context.Background())
 	if err != nil {
@@ -29,7 +31,9 @@ func TestDpkgEntriesWithoutFilesAreNotHalfInstalled(t *testing.T) {
 	if inv.Main.Name != "kingres" || len(inv.Parts) != 0 {
 		t.Fatalf("inventory %+v, want the main package only", inv)
 	}
-	for _, st := range []string{"install ok unpacked", "install ok half-configured", "install reinstreq half-installed"} {
+	for _, st := range []string{"install ok unpacked", "install ok half-configured", "install reinstreq half-installed",
+		"deinstall ok half-installed", "deinstall reinstreq half-installed", "deinstall ok unpacked", "deinstall ok half-configured",
+		"purge reinstreq half-installed", "purge ok triggers-pending", "hold ok half-configured"} {
 		_, err := Dpkg{R: cannedRunner("kingres\t" + st + "\t0.5.0+pg18-1\n")}.Installed(context.Background())
 		if !errors.Is(err, ErrHalfInstalled) {
 			t.Fatalf("state %q: err %v, want ErrHalfInstalled", st, err)
