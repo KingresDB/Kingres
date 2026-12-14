@@ -20,7 +20,6 @@ ALLOWED = [r"apache", r"\bmit\b", r"bsd", r"public domain", r"isc", r"cc0", r"mo
 # artifact -> (SPDX id as recorded, why)
 EXCEPTIONS = {
     "org.mariadb.jdbc:mariadb-java-client": ("LGPL-2.1-or-later", "shipped as a separate replaceable jar; lawyer reading L3 open"),
-    "jakarta.transaction:jakarta.transaction-api": ("GPL-2.0-only WITH Classpath-exception-2.0", "dual EPL-2.0 or GPL-2.0 with the Classpath Exception; taken under the second option"),
     "com.google.code.findbugs:jsr305": ("BSD-3-Clause", "jsr305 3.0.2 is BSD-licensed; its POM names no licence"),
 }
 NS = {"m": "http://maven.apache.org/POM/4.0.0"}

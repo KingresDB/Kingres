@@ -35,6 +35,7 @@
         <exclusion><groupId>jakarta.annotation</groupId><artifactId>*</artifactId></exclusion>
         <exclusion><groupId>jakarta.xml.bind</groupId><artifactId>*</artifactId></exclusion>
         <exclusion><groupId>jakarta.activation</groupId><artifactId>*</artifactId></exclusion>
+        <exclusion><groupId>jakarta.transaction</groupId><artifactId>*</artifactId></exclusion>
         <exclusion><groupId>com.fasterxml.jackson.jakarta.rs</groupId><artifactId>*</artifactId></exclusion>
         <exclusion><groupId>com.fasterxml.jackson.module</groupId><artifactId>jackson-module-jakarta-xmlbind-annotations</artifactId></exclusion>
         <exclusion><groupId>javax.activation</groupId><artifactId>*</artifactId></exclusion>
@@ -66,6 +67,7 @@
         <exclusion><groupId>jakarta.annotation</groupId><artifactId>*</artifactId></exclusion>
         <exclusion><groupId>jakarta.xml.bind</groupId><artifactId>*</artifactId></exclusion>
         <exclusion><groupId>jakarta.activation</groupId><artifactId>*</artifactId></exclusion>
+        <exclusion><groupId>jakarta.transaction</groupId><artifactId>*</artifactId></exclusion>
         <exclusion><groupId>com.fasterxml.jackson.jakarta.rs</groupId><artifactId>*</artifactId></exclusion>
         <exclusion><groupId>com.fasterxml.jackson.module</groupId><artifactId>jackson-module-jakarta-xmlbind-annotations</artifactId></exclusion>
         <exclusion><groupId>javax.activation</groupId><artifactId>*</artifactId></exclusion>
@@ -97,6 +99,7 @@
         <exclusion><groupId>jakarta.annotation</groupId><artifactId>*</artifactId></exclusion>
         <exclusion><groupId>jakarta.xml.bind</groupId><artifactId>*</artifactId></exclusion>
         <exclusion><groupId>jakarta.activation</groupId><artifactId>*</artifactId></exclusion>
+        <exclusion><groupId>jakarta.transaction</groupId><artifactId>*</artifactId></exclusion>
         <exclusion><groupId>com.fasterxml.jackson.jakarta.rs</groupId><artifactId>*</artifactId></exclusion>
         <exclusion><groupId>com.fasterxml.jackson.module</groupId><artifactId>jackson-module-jakarta-xmlbind-annotations</artifactId></exclusion>
         <exclusion><groupId>javax.activation</groupId><artifactId>*</artifactId></exclusion>
@@ -128,6 +131,7 @@
         <exclusion><groupId>jakarta.annotation</groupId><artifactId>*</artifactId></exclusion>
         <exclusion><groupId>jakarta.xml.bind</groupId><artifactId>*</artifactId></exclusion>
         <exclusion><groupId>jakarta.activation</groupId><artifactId>*</artifactId></exclusion>
+        <exclusion><groupId>jakarta.transaction</groupId><artifactId>*</artifactId></exclusion>
         <exclusion><groupId>com.fasterxml.jackson.jakarta.rs</groupId><artifactId>*</artifactId></exclusion>
         <exclusion><groupId>com.fasterxml.jackson.module</groupId><artifactId>jackson-module-jakarta-xmlbind-annotations</artifactId></exclusion>
         <exclusion><groupId>javax.activation</groupId><artifactId>*</artifactId></exclusion>
@@ -159,6 +163,7 @@
         <exclusion><groupId>jakarta.annotation</groupId><artifactId>*</artifactId></exclusion>
         <exclusion><groupId>jakarta.xml.bind</groupId><artifactId>*</artifactId></exclusion>
         <exclusion><groupId>jakarta.activation</groupId><artifactId>*</artifactId></exclusion>
+        <exclusion><groupId>jakarta.transaction</groupId><artifactId>*</artifactId></exclusion>
         <exclusion><groupId>com.fasterxml.jackson.jakarta.rs</groupId><artifactId>*</artifactId></exclusion>
         <exclusion><groupId>com.fasterxml.jackson.module</groupId><artifactId>jackson-module-jakarta-xmlbind-annotations</artifactId></exclusion>
         <exclusion><groupId>javax.activation</groupId><artifactId>*</artifactId></exclusion>
@@ -190,6 +195,7 @@
         <exclusion><groupId>jakarta.annotation</groupId><artifactId>*</artifactId></exclusion>
         <exclusion><groupId>jakarta.xml.bind</groupId><artifactId>*</artifactId></exclusion>
         <exclusion><groupId>jakarta.activation</groupId><artifactId>*</artifactId></exclusion>
+        <exclusion><groupId>jakarta.transaction</groupId><artifactId>*</artifactId></exclusion>
         <exclusion><groupId>com.fasterxml.jackson.jakarta.rs</groupId><artifactId>*</artifactId></exclusion>
         <exclusion><groupId>com.fasterxml.jackson.module</groupId><artifactId>jackson-module-jakarta-xmlbind-annotations</artifactId></exclusion>
         <exclusion><groupId>javax.activation</groupId><artifactId>*</artifactId></exclusion>
@@ -221,6 +227,7 @@
         <exclusion><groupId>jakarta.annotation</groupId><artifactId>*</artifactId></exclusion>
         <exclusion><groupId>jakarta.xml.bind</groupId><artifactId>*</artifactId></exclusion>
         <exclusion><groupId>jakarta.activation</groupId><artifactId>*</artifactId></exclusion>
+        <exclusion><groupId>jakarta.transaction</groupId><artifactId>*</artifactId></exclusion>
         <exclusion><groupId>com.fasterxml.jackson.jakarta.rs</groupId><artifactId>*</artifactId></exclusion>
         <exclusion><groupId>com.fasterxml.jackson.module</groupId><artifactId>jackson-module-jakarta-xmlbind-annotations</artifactId></exclusion>
         <exclusion><groupId>javax.activation</groupId><artifactId>*</artifactId></exclusion>
