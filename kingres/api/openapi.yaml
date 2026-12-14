@@ -11194,7 +11194,7 @@ paths:
       description: |
         Added in 0.56.0 (phase 25, change data capture). Records a mirror in the state `draft`: the source, the target database, the tables and their targets,
         `nameCase`, `onTruncate` (default `block`, with a per-table override), `onBlockedTable` (default `pause`) and `snapshotMode`. Nothing is connected or
-        made. 409 `already_exists`: the name is taken. 422 `validation_failed`. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over
+        made. 409 `already_exists`: the name is taken. 422 `validation_failed`. A Db2 mirror names its heartbeat table in `options` (`heartbeatTable`, `heartbeatTableSeconds`, see `CdcMirrorOptions`); the members are checked here (422 on the member `/options/heartbeatTable`, a table for a source that is not Db2 included) and the table is checked at the source by the preflight. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over
         TLS.
       tags: [Cdc]
       x-required-role: kingres_admin
@@ -11245,7 +11245,7 @@ paths:
       description: |
         Added in 0.56.0 (phase 25, change data capture). Changes `nameCase`, `onBlockedTable`, `snapshotMode`, the options or the tables, while the mirror is
         `draft`, `ready` or `paused`. 409 `mirror_active` otherwise. `onTruncate` is changed by `updateCdcMirrorSettings`, which also works on a running
-        mirror. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
+        mirror. `options` replaces the whole object; its heartbeat members are checked as at the creation (422). Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
       tags: [Cdc]
       x-required-role: kingres_admin
       requestBody:
@@ -26202,6 +26202,21 @@ components:
       type: string
       description: Added in 0.56.0 (phase 25). The state of a mirror. Clients must tolerate states they do not know.
       enum: [draft, preflight, ready, preparing, snapshotting, streaming, degraded, paused, stopping, stopped, cutover, finishing, finished, broken, failed]
+    CdcMirrorOptions:
+      type: object
+      additionalProperties: true
+      description: |
+        Added in 0.56.0 (phase 25). The options of a mirror: what the client keeps with it (the acknowledgements that the start asked for, in `acknowledge`) and the members this version reads. The members that are
+        not named here are kept as they come and not read.
+        The heartbeat table of a Db2 source (design decision P25-19) is named by the two members below; any other kind of source is refused (422). The administrator of the source makes the table, registers
+        capture for it and lets the user of the runner update it; the product makes nothing at the source. The runner then updates the row with `ID = 1` every `heartbeatTableSeconds`, so that the Db2 connector, which
+        ends a transaction only when the next one starts, delivers the newest transaction of a quiet source. The table is never mirrored, never counted as a writer by the cutover and never compared. It needs the
+        acknowledgement `connector_writes:db2`, which the preflight asks for. The preflight refuses a table that does not exist, lacks the columns `ID INTEGER` and `TS TIMESTAMP`, has no capture, has no row with `ID = 1`
+        or cannot be updated by the user of the runner, and each refusal carries the statements the administrator runs.
+      properties:
+        acknowledge: { type: array, items: { type: string }, description: The acknowledgements given at the start, by name. }
+        heartbeatTable: { type: [string, 'null'], pattern: '^[A-Z][A-Z0-9_$#]{0,127}\.[A-Z][A-Z0-9_$#]{0,127}$', description: The heartbeat table of a Db2 source as SCHEMA.TABLE in upper case; null or absent for none. }
+        heartbeatTableSeconds: { type: integer, minimum: 1, maximum: 300, default: 5, description: Seconds between two heartbeat rows; needs `heartbeatTable`. }
     CdcTruncateMode:
       type: string
       enum: [block, apply]
@@ -26225,7 +26240,7 @@ components:
         onTruncate: { $ref: '#/components/schemas/CdcTruncateMode' }
         onBlockedTable: { type: string, enum: [pause, skip] }
         snapshotMode: { type: string, enum: [auto, initial, incremental] }
-        options: { type: object, additionalProperties: true }
+        options: { $ref: '#/components/schemas/CdcMirrorOptions' }
         preflight: { type: object, additionalProperties: true, description: 'The report of the last preflight (the items, the way each table is copied and the digest that the start names). Absent before the first preflight.' }
         lagSeconds: { type: [number, 'null'], description: The age of the last applied transaction of the source. Null when none was applied yet. }
         position: { type: [string, 'null'], description: The committed position in its display form. }
@@ -26273,7 +26288,7 @@ components:
         onTruncate: { $ref: '#/components/schemas/CdcTruncateMode' }
         onBlockedTable: { type: string, enum: [pause, skip], default: pause }
         snapshotMode: { type: string, enum: [auto, initial, incremental], default: auto }
-        options: { type: object, additionalProperties: true }
+        options: { $ref: '#/components/schemas/CdcMirrorOptions' }
         tables: { type: array, items: { $ref: '#/components/schemas/CdcMirrorTableSpec' } }
     CdcMirrorUpdate:
       type: object
@@ -26284,7 +26299,7 @@ components:
         nameCase: { type: string, enum: [lower, exact] }
         onBlockedTable: { type: string, enum: [pause, skip] }
         snapshotMode: { type: string, enum: [auto, initial, incremental] }
-        options: { type: object, additionalProperties: true }
+        options: { $ref: '#/components/schemas/CdcMirrorOptions' }
         tables: { type: array, items: { $ref: '#/components/schemas/CdcMirrorTableSpec' } }
     CdcMirrorSettingsUpdate:
       type: object

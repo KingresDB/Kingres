@@ -77,6 +77,20 @@ export const TRUNCATE_EXPLAIN = {
   inherit: 'Inherit: this table does what the whole mirror does.',
 } as const
 
+/** The heartbeat table of a Db2 mirror (design decision P25-19): SCHEMA.TABLE in upper case, as the server checks it. */
+export const HEARTBEAT_TABLE_RE = /^[A-Z][A-Z0-9_$#]{0,127}\.[A-Z][A-Z0-9_$#]{0,127}$/
+
+/** The statements that the administrator of a Db2 source runs for the heartbeat table (the report of the preflight carries the same): make it, seed its row, register capture, let the connector's user update it. */
+export function heartbeatStatements(table: string): string[] {
+  const [schema, name] = table.split('.')
+  return [
+    `CREATE TABLE ${table} (ID INTEGER NOT NULL PRIMARY KEY, TS TIMESTAMP NOT NULL);`,
+    `INSERT INTO ${table} (ID, TS) VALUES (1, CURRENT TIMESTAMP);`,
+    `CALL ASNCDC.ADDTABLE('${schema}', '${name}'); VALUES ASNCDC.ASNCDCSERVICES('reinit', 'asncdc');`,
+    `GRANT SELECT, UPDATE ON ${table} TO USER <the connector user>;`,
+  ]
+}
+
 export interface PreflightItem {
   code: string
   text: string
@@ -104,9 +118,12 @@ function readItems(v: unknown): PreflightItem[] {
 }
 
 /** The report of the preflight as the mirror record holds it (the `preflight` field of the record; older records held it in `options.preflight`), or null while there has been none. */
-export function readPreflight(mirror: Pick<CdcMirror, 'options' | 'preflight'>): PreflightReport | null {
+export function readPreflight(
+  mirror: Pick<CdcMirror, 'options' | 'preflight'>,
+): PreflightReport | null {
   const p = (mirror.preflight ?? mirror.options.preflight) as Record<string, unknown> | undefined
   if (!p || typeof p.digest !== 'string') return null
+  if (Array.isArray(p.items) && !Array.isArray(p.blockers)) return readItemsReport(p, p.digest)
   const est = (p.estimates ?? {}) as Record<string, unknown>
   return {
     digest: p.digest,
@@ -213,4 +230,33 @@ export function guardState(events: CdcEvent[]): { broken: boolean; at: string | 
   return e?.code === 'guard_broken'
     ? { broken: true, at: e.at }
     : { broken: false, at: e?.at ?? null }
+}
+
+/**
+ * The report as the server writes it: one list of `items`, each with an id, a severity (blocker, acknowledge or note), a subject and a text. The code of an
+ * acknowledgement is the one the start names (the id, with the subject after a colon when the id has none).
+ */
+function readItemsReport(p: Record<string, unknown>, digest: string): PreflightReport {
+  const items = asList(p.items).map((x) => (x ?? {}) as Record<string, unknown>)
+  const code = (o: Record<string, unknown>): string => {
+    const id = asText(o.id)
+    const subject = asText(o.subject)
+    if (id === 'insert_only') return `insert_only:${subject}`
+    return subject && !id.includes(':') ? `${id}:${subject}` : id
+  }
+  const of = (sev: string): PreflightItem[] =>
+    items
+      .filter((o) => o.severity === sev)
+      .map((o) => ({
+        code: sev === 'acknowledge' ? code(o) : asText(o.id),
+        text: asText(o.text),
+        statements: [],
+      }))
+  return {
+    digest,
+    blockers: of('blocker'),
+    acknowledgements: of('acknowledge'),
+    notes: items.filter((o) => o.severity === 'note').map((o) => asText(o.text)),
+    estimates: { copyBytes: null, seconds: null },
+  }
 }

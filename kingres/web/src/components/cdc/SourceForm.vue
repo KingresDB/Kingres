@@ -152,6 +152,11 @@ function submit(): void {
     >
       <input v-bind="slot" v-model="form.instance" class="input" />
     </FormField>
+    <p v-if="form.kind === 'db2'" class="muted" data-testid="src-db2-note">
+      A Db2 mirror needs a heartbeat table that the administrator of this source makes (capture on,
+      one row, the account may update it). You name it when you set up the mirror; the product makes
+      nothing at the source.
+    </p>
     <FormField v-slot="slot" label="Account" :error="err('userName')" required>
       <input v-bind="slot" v-model="form.userName" class="input" data-testid="src-user" />
     </FormField>

@@ -49,7 +49,7 @@ func debeziumKind(k string) bool {
 }
 
 // dbzStructures reads the live structure of the selected tables, the head and the retention of the source.
-func (d *Driver) dbzObserve(ctx context.Context, m cdcstore.Mirror, s cdcstore.Source, recs []cdcstore.TableRecord) (*cdcframe.ObserveResult, error) {
+func (d *Driver) dbzObserve(ctx context.Context, m cdcstore.Mirror, s cdcstore.Source, recs []cdcstore.TableRecord, withHeartbeat bool) (*cdcframe.ObserveResult, error) {
 	if d.Observer == nil {
 		return nil, problem.New(problem.RunnerUnavailable, "The runner of the "+s.Kind+" kind is not wired into this server.")
 	}
@@ -57,7 +57,11 @@ func (d *Driver) dbzObserve(ctx context.Context, m cdcstore.Mirror, s cdcstore.S
 	for _, t := range tableSources(recs) {
 		names = append(names, t[0]+"."+t[1])
 	}
-	res, err := d.Observer.Observe(ctx, m, s, names, []string{cdcframe.ObserveHead, cdcframe.ObserveRetention, cdcframe.ObserveStructure})
+	what := []string{cdcframe.ObserveHead, cdcframe.ObserveRetention, cdcframe.ObserveStructure}
+	if withHeartbeat && s.Kind == "db2" && cdcstore.HeartbeatOf(m.Options).Table != "" {
+		what = append(what, cdcframe.ObserveHeartbeatTable) // the table is named in the properties of the session (HeartbeatSpec)
+	}
+	res, err := d.Observer.Observe(ctx, m, s, names, what)
 	if err != nil {
 		return nil, fmt.Errorf("the observer of the source: %w", err)
 	}
@@ -99,7 +103,7 @@ func (d *Driver) dbzReport(ctx context.Context, m cdcstore.Mirror, s cdcstore.So
 	if err != nil {
 		return cdcnative.Report{}, err
 	}
-	res, err := d.dbzObserve(ctx, m, s, recs)
+	res, err := d.dbzObserve(ctx, m, s, recs, true)
 	if err != nil {
 		return cdcnative.Report{}, err
 	}
@@ -165,6 +169,16 @@ func (d *Driver) dbzReport(ctx context.Context, m cdcstore.Mirror, s cdcstore.So
 	if it, ok := writesToSourceItem(s.Kind); ok {
 		add(it.ID, it.Severity, it.Subject, it.Text)
 	}
+	if s.Kind == "db2" {
+		hb := cdcstore.HeartbeatOf(m.Options)
+		mirrored := map[string]bool{}
+		for _, t := range tableSources(recs) {
+			mirrored[t[0]+"."+t[1]] = true
+		}
+		for _, it := range heartbeatItems(hb, mirrored, res.Heartbeat) {
+			add(it.ID, it.Severity, it.Subject, it.Text)
+		}
+	}
 	add(cdcnative.ItemNotTested, cdcnative.SevNote, "", "Only self-managed servers are tested (decision P25-9).")
 	r.Finish()
 	return r, nil
@@ -172,7 +186,7 @@ func (d *Driver) dbzReport(ctx context.Context, m cdcstore.Mirror, s cdcstore.So
 
 // dbzShapes reads the shapes of the selected tables, by source name, with the refusals as an error.
 func (d *Driver) dbzShapes(ctx context.Context, m cdcstore.Mirror, s cdcstore.Source, recs []cdcstore.TableRecord) (map[string]cdcnative.TableShape, error) {
-	res, err := d.dbzObserve(ctx, m, s, recs)
+	res, err := d.dbzObserve(ctx, m, s, recs, false)
 	if err != nil {
 		return nil, err
 	}

@@ -69,3 +69,23 @@ func TestCountCarriesTheIsolationOfTheRead(t *testing.T) {
 		t.Fatal("a runner that does not say is read as not one snapshot")
 	}
 }
+
+func TestObserverSessionHeartbeatTable(t *testing.T) {
+	fr, conn := newPair(t)
+	go func() {
+		fr.handshake("db2", "observe")
+		_ = fr.wr.Write(map[string]any{"t": "heartbeatTable", "id": 2, "table": "SRC.KINGRES_HB", "exists": true, "columnsOk": true, "dataCapture": true, "captured": true, "seeded": true, "writable": false,
+			"detail": "the connector's user cannot update the table: SQL0551N"})
+		_ = fr.wr.Write(map[string]any{"t": "observed", "id": 2})
+		_, _ = fr.rd.Payload()
+	}()
+	ob := NewObserveSession(2, cce.KindDB2, "m1", map[string]any{"host": "h", "heartbeatTable": "SRC.KINGRES_HB"}, []string{ObserveHeartbeatTable}, nil)
+	r, err := RunObserver(context.Background(), conn, Options{Observe: &ob})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := r.Heartbeat
+	if h == nil || h.Table != "SRC.KINGRES_HB" || !h.Exists || !h.ColumnsOK || !h.DataCapture || !h.Captured || !h.Seeded || h.Writable || h.Detail == "" {
+		t.Fatalf("%+v", h)
+	}
+}

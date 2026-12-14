@@ -137,6 +137,52 @@ class RunnerUnitTest {
         assertTrue(java.nio.file.Files.exists(java.nio.file.Path.of(d.getProperty("driver.sslTrustStoreLocation"))));
     }
 
+    private static final String DB2HB = "{\"host\":\"db.example\",\"port\":50001,\"user\":\"u\",\"password\":\"pw\",\"database\":\"SRC\",\"ssl\":\"verify-full\",\"tables\":[\"SRC.T1\"],"
+        + "\"heartbeatTable\":\"SRC.KINGRES_HB\",\"heartbeatTableSeconds\":3";
+
+    /** P25-19: the heartbeat table of a Db2 source is captured, written with a fixed statement, and needs the acknowledgement of the connector's write. */
+    @Test
+    void aDb2HeartbeatTableIsCapturedAndNeedsItsAcknowledgement() throws Exception {
+        assertThrows(Props.Rejected.class, () -> Props.build("db2", "d1", spec(DB2HB + "}"), "/s"), "the heartbeat row is a write to the source");
+        assertThrows(Props.Rejected.class, () -> Props.build("db2", "d1", spec(DB2HB + ",\"acknowledge\":[\"connector_writes:oracle\"]}"), "/s"));
+        Properties p = Props.build("db2", "d1", spec(DB2HB + ",\"acknowledge\":[\"connector_writes:db2\"]}"), "/s");
+        assertEquals("SRC\\.T1,SRC\\.KINGRES_HB", p.getProperty("table.include.list"));
+        // the runner writes the row itself (Db2HeartbeatWriter): the connector's own heartbeat is not asked to
+        assertEquals(null, p.getProperty("heartbeat.action.query"));
+        assertEquals(null, p.getProperty("driver.clientApplicationInformation"));
+        assertEquals(3, Props.heartbeatSeconds(spec(DB2HB + "}")));
+        // an observer session only reads: no acknowledgement
+        Properties o = Props.build("db2", "d1", spec(DB2HB + "}"), "/s", false);
+        assertEquals("SRC\\.T1,SRC\\.KINGRES_HB", o.getProperty("table.include.list"));
+        // no interval named: five seconds; an interval out of its range is refused
+        assertEquals(5, Props.heartbeatSeconds(spec(DB2HB.replace(",\"heartbeatTableSeconds\":3", "") + "}")));
+        assertThrows(Props.Rejected.class, () -> Props.build("db2", "d1", spec(DB2HB.replace(":3", ":0") + ",\"acknowledge\":[\"connector_writes:db2\"]}"), "/s"));
+        assertThrows(Props.Rejected.class, () -> Props.build("db2", "d1", spec(DB2HB.replace(":3", ":301") + ",\"acknowledge\":[\"connector_writes:db2\"]}"), "/s"));
+        // without a heartbeat table nothing of it is set
+        Properties n = Props.build("db2", "d1", spec(DB2HB.replace(",\"heartbeatTable\":\"SRC.KINGRES_HB\"", "") + "}"), "/s");
+        assertEquals("SRC\\.T1", n.getProperty("table.include.list"));
+    }
+
+    /** P25-19: the connector's own connection (named by the property above) is not a writer of the source, and so is the capture's. */
+    @Test
+    void theCutoversWriterCheckOfDb2LeavesTheConnectorOut() {
+        String sql = CutoverCatalog.DB2_WRITERS_SQL;
+        assertTrue(sql.contains("UPPER(COALESCE(x.CLIENT_APPLNAME, '')) <> 'KINGRES-CDC'"), sql);
+        assertTrue(sql.contains("NOT LIKE 'ASN%'"), sql);
+        assertEquals("kingres-cdc", Props.CONNECTOR_APPLICATION.toLowerCase(java.util.Locale.ROOT), "the name the runner's heartbeat connection gives itself");
+    }
+
+    @Test
+    void theHeartbeatTableIsOnlyForDb2AndNeverAMirroredTable() throws Exception {
+        String ack = ",\"acknowledge\":[\"connector_writes:db2\"]}";
+        assertThrows(Props.Rejected.class, () -> Props.build("mysql", "m1", spec(BASE + ",\"heartbeatTable\":\"SRC.KINGRES_HB\"}"), "/s"));
+        for (String bad : new String[] {"kingres_hb", "SRC.KINGRES_HB;DROP", "SRC", "SRC.\\\"HB\\\"", "SRC.A.B", "1SRC.HB", "SRC. HB"}) {
+            assertThrows(Props.Rejected.class, () -> Props.build("db2", "d1", spec(DB2HB.replace("SRC.KINGRES_HB", bad) + ack), "/s"), bad);
+        }
+        assertThrows(Props.Rejected.class, () -> Props.build("db2", "d1", spec(DB2HB.replace("\"SRC.T1\"", "\"SRC.KINGRES_HB\"") + ack), "/s"), "a mirrored table");
+        assertThrows(Props.Rejected.class, () -> Props.build("db2", "d1", spec(DB2HB.replace("\"SRC.KINGRES_HB\"", "5") + ack), "/s"));
+    }
+
     @Test
     void driversMustMatchTheManifestAtStart(@org.junit.jupiter.api.io.TempDir java.nio.file.Path root) throws Exception {
         DriverCheck.verify(root); // no drivers directory: nothing to check

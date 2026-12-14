@@ -10,6 +10,7 @@ import userEvent from '@testing-library/user-event'
 import { getState } from '@/mocks/http'
 import { cdcOf, cdcPlant, seedMirror } from '@/mocks/cdc'
 import { mockServer } from '@/mocks/server'
+import { readPreflight } from '@/lib/cdc'
 import { renderApp } from './helpers'
 
 const bodies: { path: string; body: Record<string, unknown> }[] = []
@@ -29,7 +30,10 @@ beforeEach(() => {
   cdcPlant.blocker = null
 })
 
-async function toStep(user: ReturnType<typeof userEvent.setup>, kind: 'postgres' | 'sqlserver') {
+async function toStep(
+  user: ReturnType<typeof userEvent.setup>,
+  kind: 'postgres' | 'sqlserver' | 'db2',
+) {
   const s = getState()
   s.settings.cdc!.enabled = true
   // a source that the person saved before
@@ -112,6 +116,43 @@ describe('the guided set-up of a mirror', () => {
     expect(await setup.findByTestId('ms-ack-truncate_not_seen')).toBeInTheDocument()
   })
 
+  it('asks a Db2 mirror for its heartbeat table, shows the statements, sends it in the options and needs the acknowledgement', async () => {
+    const user = userEvent.setup()
+    const setup = await toStep(user, 'db2')
+    await user.click(setup.getByTestId('ms-next-2'))
+    // no table named: the console says what a Db2 mirror without one cannot do
+    expect(setup.getByTestId('ms-hb-none')).toHaveTextContent(
+      /newest transaction .* not delivered/i,
+    )
+    await user.type(setup.getByTestId('ms-hb-table'), 'src.hb')
+    expect(setup.getByTestId('ms-hb-error')).toHaveTextContent(/SCHEMA\.TABLE in upper case/)
+    expect(setup.getByTestId('ms-create')).toHaveAttribute('aria-disabled', 'true')
+    await user.clear(setup.getByTestId('ms-hb-table'))
+    await user.type(setup.getByTestId('ms-hb-table'), 'SRC.KINGRES_HB')
+    await user.type(setup.getByTestId('ms-hb-seconds'), '3')
+    const hb = within(setup.getByTestId('ms-heartbeat'))
+    expect(
+      hb.getByText(
+        /CREATE TABLE SRC\.KINGRES_HB \(ID INTEGER NOT NULL PRIMARY KEY, TS TIMESTAMP NOT NULL\);/,
+      ),
+    ).toBeInTheDocument()
+    expect(hb.getByText(/CALL ASNCDC\.ADDTABLE\('SRC', 'KINGRES_HB'\)/)).toBeInTheDocument()
+    expect(hb.getByText(/connector_writes:db2/)).toBeInTheDocument()
+    await user.click(setup.getByTestId('ms-create'))
+    expect(await setup.findByTestId('ms-ack-connector_writes:db2')).toBeInTheDocument()
+    const created = bodies.find((b) => b.path.endsWith('/cdc/mirrors'))!
+    expect(created.body).toMatchObject({
+      options: { heartbeatTable: 'SRC.KINGRES_HB', heartbeatTableSeconds: 3 },
+    })
+  })
+
+  it('shows no heartbeat fields for a source that is not Db2', async () => {
+    const user = userEvent.setup()
+    const setup = await toStep(user, 'postgres')
+    await user.click(setup.getByTestId('ms-next-2'))
+    expect(setup.queryByTestId('ms-heartbeat')).toBeNull()
+  })
+
   it('says the note about a reference table in step 2 when one is chosen', async () => {
     const user = userEvent.setup()
     const setup = await toStep(user, 'postgres')
@@ -131,5 +172,36 @@ describe('the guided set-up of a mirror', () => {
     expect(setup.getByTestId('ms-next-1')).toHaveAttribute('aria-disabled', 'true')
     await user.click(setup.getByTestId('ms-add-source'))
     expect(setup.getByTestId('source-form')).toBeInTheDocument()
+  })
+})
+
+describe('the report of the preflight as the server writes it', () => {
+  it('reads the list of items into blockers, acknowledgements and notes, with the code the start names', () => {
+    const r = readPreflight({
+      options: {},
+      preflight: {
+        digest: 'd1',
+        items: [
+          {
+            id: 'source_not_ready:heartbeat_table_missing',
+            severity: 'blocker',
+            subject: 'SRC.HB',
+            text: 'The heartbeat table SRC.HB does not exist. CREATE TABLE SRC.HB (...)',
+          },
+          { id: 'connector_writes:db2', severity: 'acknowledge', text: 'writes one row' },
+          { id: 'insert_only', severity: 'acknowledge', subject: 'SRC.T', text: 'no key' },
+          { id: 'heartbeat_not_set', severity: 'note', text: 'no heartbeat table' },
+        ],
+        methods: {},
+      },
+    })
+    expect(r?.digest).toBe('d1')
+    expect(r?.blockers.map((b) => b.code)).toEqual(['source_not_ready:heartbeat_table_missing'])
+    expect(r?.blockers[0]?.text).toMatch(/CREATE TABLE SRC\.HB/)
+    expect(r?.acknowledgements.map((a) => a.code)).toEqual([
+      'connector_writes:db2',
+      'insert_only:SRC.T',
+    ])
+    expect(r?.notes).toEqual(['no heartbeat table'])
   })
 })

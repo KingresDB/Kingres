@@ -24,7 +24,7 @@ final class Props {
     /** The names kingresd may send (all kinds); kind-specific ones are checked below. */
     private static final Set<String> COMMON = Set.of("host", "port", "user", "password", "database", "tables", "columnsExcluded",
         "readOnly", "snapshotMode", "snapshotLocking", "snapshotThreads", "chunkSize", "heartbeatSeconds", "frameMaxBytes", "ssl", "sslRootCert", "signalTable",
-        "acknowledge");
+        "heartbeatTable", "heartbeatTableSeconds", "acknowledge");
     private static final Map<String, Set<String>> SPECIFIC = Map.of(
         "mysql", Set.of("serverId"), "mariadb", Set.of("serverId"),
         "sqlserver", Set.of("databaseNames"), "oracle", Set.of("pdb"), "db2", Set.of());
@@ -209,6 +209,11 @@ final class Props {
             }
             inc.append(inc.length() == 0 ? "" : ",").append(quote(t));
         }
+        String hb = heartbeatTable(kind, spec);
+        if (hb != null) {
+            // the heartbeat table of a Db2 source (decision P25-19): captured, so that the row the connector writes closes the open transaction of the capture; its events never leave the runner
+            inc.append(",").append(quote(hb));
+        }
         p.put("table.include.list", inc.toString());
         if (spec.has("columnsExcluded")) {
             StringBuilder ex = new StringBuilder();
@@ -245,7 +250,41 @@ final class Props {
         if (spec.has("heartbeatSeconds")) {
             p.put("heartbeat.interval.ms", Integer.toString(num(spec, "heartbeatSeconds", 1, 3600) * 1000));
         }
+        if (hb != null) {
+            heartbeatSeconds(spec); // the shape is checked here; the runner's own writer (Db2HeartbeatWriter) applies the value
+        }
         return new TreeMapProps(p);
+    }
+
+    /** How the runner's connection that writes the heartbeat row names itself (CLIENT_APPLNAME); the cutover's check for writers leaves it out. */
+    static final String CONNECTOR_APPLICATION = "kingres-cdc";
+
+    /** The shape of the heartbeat table of a Db2 source: SCHEMA.TABLE, upper case, as the catalog holds the names of an unquoted identifier. */
+    static final java.util.regex.Pattern HEARTBEAT_TABLE = java.util.regex.Pattern.compile("[A-Z][A-Z0-9_$#]{0,127}\\.[A-Z][A-Z0-9_$#]{0,127}");
+
+    /** The seconds between two rows of the heartbeat table (1 to 300; 5 when the frame names none). */
+    static int heartbeatSeconds(JsonNode spec) {
+        return spec.has("heartbeatTableSeconds") ? num(spec, "heartbeatTableSeconds", 1, 300) : 5;
+    }
+
+    /** The heartbeat table the start frame names, or null; only a Db2 source has one, and it is never one of the mirrored tables. */
+    static String heartbeatTable(String kind, JsonNode spec) {
+        if (!spec.has("heartbeatTable")) {
+            return null;
+        }
+        if (!"db2".equals(kind)) {
+            throw new Rejected("a heartbeat table is only for a Db2 source");
+        }
+        JsonNode v = spec.get("heartbeatTable");
+        if (!v.isTextual() || !HEARTBEAT_TABLE.matcher(v.asText()).matches()) {
+            throw new Rejected("value shape of heartbeatTable");
+        }
+        for (JsonNode t : spec.path("tables")) {
+            if (t.asText().equalsIgnoreCase(v.asText())) {
+                throw new Rejected("the heartbeat table cannot be a mirrored table: " + v.asText());
+            }
+        }
+        return v.asText();
     }
 
     /** Acknowledgements the start frame carries by name (decision P25-10); a kind that writes to its source by itself needs its own. */
@@ -261,6 +300,10 @@ final class Props {
                 }
                 given.add(a.asText());
             }
+        }
+        // the heartbeat of a Db2 source is a row the connector writes in a table of the DBA's (P25-19)
+        if (writes && "db2".equals(kind) && spec.has("heartbeatTable") && !given.contains("connector_writes:db2")) {
+            throw new Rejected("the connector writes a heartbeat row to the Db2 source: acknowledge connector_writes:db2");
         }
         // Oracle's connector creates its own flush table in the connector user's schema and writes to it (X4)
         if (writes && "oracle".equals(kind) && !given.contains("connector_writes:oracle")) {

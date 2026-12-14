@@ -68,6 +68,7 @@ public class Runner {
     private volatile String processedGtids = ""; // set only after the Txn that reaches it is written (H1)
     private volatile JsonNode streamSpec; // the connection properties of the streaming session, for Observe frames
     private String signalKey; // schema.table of the signal table, whose events are never sent on
+    private String heartbeatKey; // schema.table of the heartbeat table of a Db2 source (P25-19): the same
 
     private static final class Open {
         String id;
@@ -281,6 +282,21 @@ public class Runner {
         signalKey = signalTable;
     }
 
+    /** Test seam: the heartbeat table a runner that was not started through run() ignores. */
+    void setHeartbeatTable(String schemaDotTable) {
+        heartbeatKey = schemaDotTable;
+    }
+
+    /** A table whose events never leave the runner: the signal table and the heartbeat table (key is schema.table; a name of more parts is taken by its last two). */
+    boolean ignoredTable(String key) {
+        if (key == null) {
+            return false;
+        }
+        String[] sp = key.replace("\"", "").replace("`", "").split("\\.");
+        String k = sp.length >= 2 ? sp[sp.length - 2] + "." + sp[sp.length - 1] : key;
+        return k.equals(signalKey) || k.equals(heartbeatKey);
+    }
+
     /** The capabilities of the producer for a kind (design section 4, Hello): Db2 has no levelAnswer (P25-17). */
     static boolean levelProvable(String kind) {
         return !"db2".equals(kind);
@@ -419,6 +435,9 @@ public class Runner {
             signalKey = sp.length >= 2 ? sp[sp.length - 2] + "." + sp[sp.length - 1] : spec.get("signalTable").asText();
         }
         String stateDir = StateDir.get();
+        if (spec.has("heartbeatTable")) {
+            heartbeatKey = spec.get("heartbeatTable").asText();
+        }
         if (mirror.matches("[A-Za-z0-9_-]{1,64}")) { // Props.build rejects any other id below
             Props.discardStaleHistory(stateDir, mirror, token != null && !token.isNull());
         }
@@ -433,6 +452,12 @@ public class Runner {
             }
         }
         prefix = p.getProperty("topic.prefix");
+        if (heartbeatKey != null) { // Db2 (P25-19): the runner writes the heartbeat row itself, from now on (see Db2HeartbeatWriter)
+            Observer named = new Observer(fr, kind, spec).named(Props.CONNECTOR_APPLICATION);
+            Thread w = new Thread(new Db2HeartbeatWriter(named::connect, heartbeatKey, Props.heartbeatSeconds(spec), done::get), "db2-heartbeat");
+            w.setDaemon(true);
+            w.start();
+        }
         sendReady();
         KingresNotificationChannel.handler = n -> {
             try {
@@ -686,7 +711,7 @@ public class Runner {
         String table = src.getString("table");
         Schema rowSchema = (v.schema().field("after") != null ? v.schema().field("after") : v.schema().field("before")).schema();
         String key = schema + "." + table;
-        if (key.equals(signalKey)) { // an event of the signal table is the connector's own bookkeeping: counted for the END check, never sent
+        if (ignoredTable(key)) { // an event of the signal or the heartbeat table is the connector's own bookkeeping: counted for the END check, never sent
             if (open != null) {
                 open.received++;
             }
@@ -982,6 +1007,9 @@ public class Runner {
             return;
         }
         for (Struct tc : tcs) {
+            if (ignoredTable(tc.getString("id"))) { // the heartbeat table and the signal table are not the mirror's: no frame about their structure
+                continue;
+            }
             String k = tc.getString("type").toLowerCase(java.util.Locale.ROOT);
             sendSchemaChange(tc.getString("id"), k, ddl, r);
         }

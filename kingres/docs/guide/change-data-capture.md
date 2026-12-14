@@ -99,6 +99,28 @@ Db2 has the longest list of limits; read it before you choose it.
 | Permissions | `SELECT` on the capture tables and the source tables, `EXECUTE` on the `ASNCDC` procedures the reader calls. **For the cutover reads add `EXECUTE` on `MON_GET_UNIT_OF_WORK` and `MON_GET_CONNECTION`** (the list of open write transactions; the capture's own sessions are left out) and `SELECT` on `SYSCAT` (the default for every user). |
 | Driver | **You supply** IBM's `jcc` jar (11.5.9.0 tried). |
 | Retention | The capture's `RETENTION_LIMIT` (default seven days) prunes the change data tables whether or not they were read. |
+| **Heartbeat table** | **A small table that you make, with capture on, named in the options of the mirror** (next section). Without it the newest transaction of a quiet source is not delivered. The runner writes one row to it every few seconds, so the mirror needs the acknowledgement **`connector_writes:db2`**. |
+
+#### The heartbeat table of a Db2 mirror (decision P25-19)
+
+The Db2 connector ends a transaction **only when the next transaction starts**. On a source that is quiet, the **newest transaction is therefore not delivered** until another transaction of a captured table commits, a first copy of a quiet source does not end until a first change, and the verification of a cutover finds the last transaction missing at the target. The remedy is the standard one for a low-traffic source: **a heartbeat table**. You make it (the product makes nothing at the source, as with the signal table of SQL Server), and the connector updates one row of it every few seconds; that row is a later transaction of the capture, so it ends the one before.
+
+1. **Run these statements** as a user of the source that may create tables and register capture (the table name is yours; upper case; `SRC.KINGRES_HB` is an example):
+
+   ```sql
+   CREATE TABLE SRC.KINGRES_HB (ID INTEGER NOT NULL PRIMARY KEY, TS TIMESTAMP NOT NULL);
+   INSERT INTO SRC.KINGRES_HB (ID, TS) VALUES (1, CURRENT TIMESTAMP);
+   CALL ASNCDC.ADDTABLE('SRC', 'KINGRES_HB');
+   VALUES ASNCDC.ASNCDCSERVICES('reinit', 'asncdc');
+   GRANT SELECT, UPDATE ON SRC.KINGRES_HB TO USER <the connector user>;
+   ```
+
+2. **Name it in the options of the mirror**: `{"heartbeatTable": "SRC.KINGRES_HB", "heartbeatTableSeconds": 5}` (`kingres cdc mirror create ... --heartbeat-table SRC.KINGRES_HB --heartbeat-seconds 5`, or the field in step 3 of the console's set-up). The seconds are 1 to 300 and default to 5; they are also the time a last transaction waits for the row that delivers it. Only a Db2 source has them (422 otherwise), and the name must be `SCHEMA.TABLE` in upper case. The settings belong to the mirror, not to the source: the connector that writes the row is the mirror's.
+3. **Give the acknowledgement `connector_writes:db2`** at the start. The preflight asks for it as soon as a table is named, and the runner refuses a start without it (`property_rejected`), as it does for `connector_writes:oracle`.
+
+**What the preflight checks, and the refusals.** It reads whether the table exists with the columns `ID INTEGER` and `TS TIMESTAMP`, whether capture is on for it (`DATA CAPTURE` and the capture's registration), whether the row `ID = 1` is there, and whether the user of the runner may update it (a statement that changes no row is prepared and rolled back; nothing is changed). Each failure is a **blocker** with the statements to run in its text: `source_not_ready:heartbeat_table_missing`, `..._columns`, `..._not_captured`, `source_not_ready:heartbeat_row_missing`, `..._not_writable`, and `source_not_ready:heartbeat_table_mirrored` when you chose the heartbeat table as one of the mirror's own tables. A Db2 mirror **without** a heartbeat table is allowed and gets the note `heartbeat_not_set` that says what it cannot do.
+
+**What it is not.** The heartbeat table is **never mirrored, never counted as a writer by the cutover and never compared**: its events never leave the runner, the cutover's list of open write transactions leaves out the runner's heartbeat connection (it names itself `kingres-cdc`), and the verification reads only the mirror's tables. The statement the connector runs is fixed in the runner (`UPDATE <table> SET TS = CURRENT TIMESTAMP WHERE ID = 1`) and is never taken from the request. The row is one small write a few seconds apart, in a transaction of its own; it adds to the source's log and to the capture's change table (which the capture prunes with the others).
 
 **Known limits of Db2 (from the trials):**
 
@@ -109,6 +131,7 @@ Db2 has the longest list of limits; read it before you choose it.
 5. **Latency depends on the capture's commit interval.** The capture writes its change tables at its commit interval and the reader sees only what the capture has committed: with the default of **30 seconds** the tail of a burst arrives up to about 38 seconds after its commit, and the latency is 30 to 60 seconds. **Set `COMMIT_INTERVAL` to 1 second** on the capture (`UPDATE ASNCDC.IBMSNAP_CAPPARMS SET COMMIT_INTERVAL = 1`, then restart the capture) for a lag of about 5 seconds at 6,000 changes a second. The product never changes this setting; the preflight **warns** (it does not refuse) when the interval is above 1 second and it can read it.
 6. **A key update arrives as a delete and an insert**, not as one update.
 7. **The cutover level cannot be proved** (next section).
+8. **A mirror without a heartbeat table loses its newest transaction until the next one** (see the heartbeat table above), and its cutover cannot verify the last transaction. Name a heartbeat table.
 
 ### PostgreSQL (15 to 19)
 
@@ -126,7 +149,7 @@ The same as the incoming live transfer ([live-transfer.md](live-transfer.md)): `
 
 A cutover is offered for **every** source. You stop the writers at the source; the mirror catches up and **proves** it has seen the last committed change (the level); a quiet window follows in which no transaction of a selected table may arrive; the target is **compared** with the source (`counts`, `keys`, or `checksums`); sequences and identity values are set (with the margin `cdc.cutover.sequenceMargin`); the foreign keys among the mirrored tables are made; and on a second request the guard is removed and the tables become ordinary tables of the role you name. It creates no index and only the foreign keys among the mirrored tables, and it cannot finish over a failed comparison.
 
-**Db2: the cutover by quiet window plus checksums (decision P25-17).** The Db2 reader has no heartbeat and its position moves only with data, so while the source is idle it cannot prove that it has read everything up to a given point. The cutover for Db2 therefore does not use the level proof. It needs the acknowledgement **`level_by_quiet_window`** and a comparison of at least **`checksums`**: you stop the writers, wait out a quiet window of `max(cdc.cutover.quietSeconds, 2 x the capture's commit interval + polling)` (**60 seconds or more** with the default 30-second commit interval), and the checksums decide. The runner answers a level request on Db2 with "unprovable" and never reads the capture's synchronisation point. For the other kinds the level is proved by the stream.
+**Db2: the cutover by quiet window plus checksums (decision P25-17).** The Db2 reader's position moves only with data, so while the source is idle it cannot prove that it has read everything up to a given point (the heartbeat table above delivers the newest transaction, but the runner does not use it as a proof of the level: not shown by a trial yet). The cutover for Db2 therefore does not use the level proof. It needs the acknowledgement **`level_by_quiet_window`** and a comparison of at least **`checksums`**: you stop the writers, wait out a quiet window of `max(cdc.cutover.quietSeconds, 2 x the capture's commit interval + polling)` (**60 seconds or more** with the default 30-second commit interval), and the checksums decide. The runner answers a level request on Db2 with "unprovable" and never reads the capture's synchronisation point. For the other kinds the level is proved by the stream.
 
 ## Source retention and the loud stop
 

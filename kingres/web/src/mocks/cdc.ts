@@ -316,6 +316,22 @@ export function cdcHandlers(): Partial<Record<OperationId, Handler>> {
         errors.push({ field: '/databaseName', message: 'The target database is required.' })
       const src = st.sources.find((x) => x.sourceId === b.sourceId)
       if (!src) errors.push({ field: '/sourceId', message: 'There is no such source.' })
+      const hb = b.options?.heartbeatTable
+      if (hb !== undefined && hb !== null && src) {
+        if (src.kind !== 'db2')
+          errors.push({
+            field: '/options/heartbeatTable',
+            message: 'only a Db2 source has a heartbeat table',
+          })
+        else if (
+          typeof hb !== 'string' ||
+          !/^[A-Z][A-Z0-9_$#]{0,127}\.[A-Z][A-Z0-9_$#]{0,127}$/.test(hb)
+        )
+          errors.push({
+            field: '/options/heartbeatTable',
+            message: 'must be SCHEMA.TABLE in upper case',
+          })
+      }
       if (errors.length || !src) throw validationFailed(errors)
       if (st.mirrors.some((x) => x.m.name === b.name))
         throw problem('already_exists', 'A mirror of this name exists.')
@@ -467,6 +483,14 @@ export function cdcHandlers(): Partial<Record<OperationId, Handler>> {
       rec.m.state = 'preflight'
       const t = taskFor(c, rec, 'cdc.preflight', ['connect', 'inspect', 'report'], () => {
         const acks = [
+          ...(src.kind === 'db2' && rec.m.options.heartbeatTable
+            ? [
+                {
+                  code: 'connector_writes:db2',
+                  text: 'The Db2 connector updates one row of the heartbeat table every few seconds; nothing else is written to the source.',
+                },
+              ]
+            : []),
           ...(NO_TRUNCATE.includes(src.kind)
             ? [
                 {

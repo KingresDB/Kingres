@@ -63,6 +63,13 @@ final class Observer {
             if (what.contains("head")) {
                 fr.write(head(c, id));
             }
+            if (what.contains("heartbeatTable")) {
+                if (!"db2".equals(kind) || !spec.has("heartbeatTable") || !Props.HEARTBEAT_TABLE.matcher(spec.get("heartbeatTable").asText()).matches()) {
+                    error(id, "observe_failed", "no heartbeat table is named for this source");
+                    return;
+                }
+                fr.write(Db2Heartbeat.check(c, this::connect, id, spec.get("heartbeatTable").asText()));
+            }
             if (what.contains("structure")) {
                 for (String t : tables) {
                     fr.write(structure(c, id, t));
@@ -124,6 +131,14 @@ final class Observer {
     /** The timeouts in the URL of a MySQL or MariaDB connection. A verification read (rows) has no socket timeout (M7): its COUNT(*) of a large table is silent for longer than 60 s, and the read has the statement timeout of CutoverReads instead. */
     static String timeouts(boolean rows) {
         return "connectTimeout=10000" + (rows ? "" : "&socketTimeout=60000");
+    }
+
+    private String clientName;
+
+    /** The connections of this observer name themselves to a Db2 source (CLIENT_APPLNAME), so that the cutover's check for writers can tell them. */
+    Observer named(String name) {
+        clientName = name;
+        return this;
     }
 
     Connection connect() throws SQLException {
@@ -209,6 +224,9 @@ final class Observer {
                 break;
             case "db2":
                 url = "jdbc:db2://" + host + ":" + port + "/" + text("database", "[A-Za-z0-9_$#]{1,128}");
+                if (clientName != null) {
+                    p.setProperty("clientApplicationInformation", clientName);
+                }
                 if (!plain) {
                     p.setProperty("sslConnection", "true");
                     p.setProperty("sslTrustStoreLocation", trust.path.toString());

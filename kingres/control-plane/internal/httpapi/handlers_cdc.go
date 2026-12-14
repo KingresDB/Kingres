@@ -466,6 +466,9 @@ func (s *Server) createCdcMirror(c *call, w http.ResponseWriter, r *http.Request
 	if err != nil {
 		return err
 	}
+	if err := s.checkMirrorOptions(r.Context(), rec, req.SourceID, req.Options); err != nil {
+		return err
+	}
 	var opts json.RawMessage
 	if len(req.Options) > 0 {
 		opts, _ = json.Marshal(req.Options)
@@ -521,6 +524,9 @@ func (s *Server) updateCdcMirror(c *call, w http.ResponseWriter, r *http.Request
 	cur, err := rec.GetMirror(r.Context(), id)
 	if err != nil {
 		return cdcsource.Problem(err)
+	}
+	if err := s.checkMirrorOptions(r.Context(), rec, cur.SourceID, req.Options); err != nil {
+		return err
 	}
 	var tabs []cdcstore.TableInput
 	if req.Tables != nil {
@@ -1081,4 +1087,22 @@ func (s *Server) requireCdcCapability(ctx context.Context, rec cdcstore.Records,
 func reservedTargetSchema(s string) bool {
 	l := strings.ToLower(s)
 	return l == "kingres" || l == "information_schema" || strings.HasPrefix(l, "kingres_") || strings.HasPrefix(l, "pg_")
+}
+
+// checkMirrorOptions refuses the members of a mirror's options that this version reads and that are wrong for the source: the heartbeat table of a Db2 source (P25-19).
+// The other members are the client's own (the acknowledgements) and are kept as they come.
+func (s *Server) checkMirrorOptions(ctx context.Context, rec cdcstore.Records, sourceID int64, opts map[string]any) error {
+	_, t := opts[cdcstore.OptHeartbeatTable]
+	_, n := opts[cdcstore.OptHeartbeatSeconds]
+	if !t && !n {
+		return nil
+	}
+	src, err := rec.GetSource(ctx, sourceID)
+	if err != nil {
+		return cdcsource.Problem(err)
+	}
+	if member, reason := cdcstore.CheckHeartbeatOptions(src.Kind, opts); member != "" {
+		return problem.Validation("The options are not valid.", problem.FieldError{Field: "/options/" + member, Message: reason, Code: "invalid"})
+	}
+	return nil
 }

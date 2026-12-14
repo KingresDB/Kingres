@@ -68,6 +68,23 @@ type Writers struct {
 	Detail   string   `json:"detail"`
 }
 
+// ObserveHeartbeatTable asks about the heartbeat table of a Db2 source (P25-19); the table is named in the properties of the session.
+const ObserveHeartbeatTable = "heartbeatTable"
+
+// HeartbeatTable is the answer to Observe "heartbeatTable": the facts about the table that the connector writes a row to, as the runner read them. The control plane judges them
+// (cdcruntime) and says what the administrator of the source must run.
+type HeartbeatTable struct {
+	ID          uint64 `json:"id"`
+	Table       string `json:"table"`
+	Exists      bool   `json:"exists"`
+	ColumnsOK   bool   `json:"columnsOk"`   // ID INTEGER and TS TIMESTAMP
+	DataCapture bool   `json:"dataCapture"` // DATA CAPTURE CHANGES is on for the table
+	Captured    bool   `json:"captured"`    // the capture of Db2 (ASNCDC) has registered it
+	Seeded      bool   `json:"seeded"`      // the row with ID 1 is there
+	Writable    bool   `json:"writable"`    // the connector user may update it
+	Detail      string `json:"detail"`
+}
+
 // Count is the number of rows the source counted in a table (the answer to a Verify of any level).
 type Count struct {
 	ID    uint64 `json:"id"`
@@ -106,6 +123,10 @@ func decodeCutoverFrame(t string, payload []byte) (Frame, bool, error) {
 		out = &x
 	case "writers":
 		var x Writers
+		err = json.Unmarshal(payload, &x)
+		out = &x
+	case "heartbeatTable":
+		var x HeartbeatTable
 		err = json.Unmarshal(payload, &x)
 		out = &x
 	case "count":

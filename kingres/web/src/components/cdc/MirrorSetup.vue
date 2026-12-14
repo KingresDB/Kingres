@@ -21,7 +21,14 @@ import { endpoints } from '@/api/endpoints'
 import { keys, useDatabases } from '@/api/queries'
 import { useTaskAction } from '@/composables/useTask'
 import { formatBytes, formatDuration } from '@/lib/format'
-import { TRUNCATE_EXPLAIN, kindLabel, readPreflight, truncatesReported } from '@/lib/cdc'
+import {
+  HEARTBEAT_TABLE_RE,
+  TRUNCATE_EXPLAIN,
+  heartbeatStatements,
+  kindLabel,
+  readPreflight,
+  truncatesReported,
+} from '@/lib/cdc'
 import type { CdcMirror, CdcSource } from '@/api/types'
 import type { components } from '@/api/schema'
 
@@ -83,6 +90,29 @@ const choices = reactive({
   onTruncate: 'block' as 'block' | 'apply',
 })
 
+// 3b. a Db2 source: the heartbeat table that the administrator of the source made (decision P25-19)
+const heartbeat = reactive({ table: '', seconds: '' })
+const isDb2 = computed(() => source.value?.kind === 'db2')
+const heartbeatTable = computed(() => heartbeat.table.trim())
+const heartbeatSeconds = computed(() =>
+  heartbeat.seconds.trim() === '' ? null : Number(heartbeat.seconds),
+)
+const heartbeatError = computed(() => {
+  if (!isDb2.value) return ''
+  if (heartbeatTable.value && !HEARTBEAT_TABLE_RE.test(heartbeatTable.value))
+    return 'Write the heartbeat table as SCHEMA.TABLE in upper case.'
+  if (
+    heartbeatSeconds.value !== null &&
+    (!Number.isInteger(heartbeatSeconds.value) ||
+      heartbeatSeconds.value < 1 ||
+      heartbeatSeconds.value > 300)
+  )
+    return 'The seconds between two heartbeat rows are a whole number from 1 to 300.'
+  if (heartbeatSeconds.value !== null && !heartbeatTable.value)
+    return 'Name the heartbeat table, or leave the seconds empty.'
+  return ''
+})
+
 // 4. the draft and the preflight
 const mirror = ref<CdcMirror | null>(null)
 const createError = ref<unknown>(null)
@@ -117,6 +147,16 @@ async function createDraft(): Promise<void> {
       onTruncate: choices.onTruncate,
       onBlockedTable: choices.onBlockedTable,
       snapshotMode: choices.snapshotMode,
+      ...(isDb2.value && heartbeatTable.value
+        ? {
+            options: {
+              heartbeatTable: heartbeatTable.value,
+              ...(heartbeatSeconds.value !== null
+                ? { heartbeatTableSeconds: heartbeatSeconds.value }
+                : {}),
+            },
+          }
+        : {}),
       tables,
     })
     await client.invalidateQueries({ queryKey: keys.cdcMirrors })
@@ -406,13 +446,59 @@ function next2(): void {
           can have its own value there.
         </p>
       </fieldset>
+      <fieldset v-if="isDb2" class="stack" data-testid="ms-heartbeat">
+        <legend>The heartbeat table of the Db2 source</legend>
+        <p class="muted">
+          The Db2 connector ends a transaction only when the next one starts, so on a quiet source
+          the newest transaction would not arrive, a first copy would not end, and a cutover could
+          not verify the last transaction. The administrator of the source makes a small table with
+          capture on; the connector updates one row of it every few seconds. The table is never
+          mirrored, never counted as a writer and never compared. The product makes nothing at the
+          source.
+        </p>
+        <FormField v-slot="slot" label="Heartbeat table (SCHEMA.TABLE, upper case)">
+          <input
+            v-bind="slot"
+            v-model="heartbeat.table"
+            class="input"
+            placeholder="SRC.KINGRES_HB"
+            data-testid="ms-hb-table"
+          />
+        </FormField>
+        <FormField v-slot="slot" label="Seconds between two heartbeat rows (1 to 300, default 5)">
+          <input
+            v-bind="slot"
+            v-model="heartbeat.seconds"
+            class="input"
+            inputmode="numeric"
+            data-testid="ms-hb-seconds"
+          />
+        </FormField>
+        <p v-if="heartbeatError" class="field-error" role="alert" data-testid="ms-hb-error">
+          {{ heartbeatError }}
+        </p>
+        <template v-else-if="heartbeatTable">
+          <p>
+            The administrator of the source runs this once (the check of the next step tells what is
+            missing). The start needs the acknowledgement
+            <code>connector_writes:db2</code>.
+          </p>
+          <pre v-for="st in heartbeatStatements(heartbeatTable)" :key="st" class="mono">{{
+            st
+          }}</pre>
+        </template>
+        <p v-else class="notice tone-warn" data-testid="ms-hb-none">
+          Without a heartbeat table the newest transaction of a quiet Db2 source is not delivered
+          until another transaction commits.
+        </p>
+      </fieldset>
       <ProblemNotice v-if="createError" :error="createError" />
       <div class="row">
         <button type="button" class="btn" :disabled="creating" @click="step = 2">Back</button>
         <GateButton
           op="createCdcMirror"
           variant="primary"
-          :disabled="creating"
+          :disabled="creating || heartbeatError !== ''"
           data-testid="ms-create"
           @click="createDraft"
         >

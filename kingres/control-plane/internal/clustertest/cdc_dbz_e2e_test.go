@@ -55,8 +55,9 @@ type dbzEngine struct {
 	quiet bool
 	// afterStream: the live changes wait until the mirror streams (SQL Server: a change committed but not yet captured when the snapshot starts shows in the snapshot and again in the stream, which the connector leaves to the consumer)
 	afterStream bool
-	// poke: an update of a mirrored table that the comparison does not read, run while the trial waits (for the stream and for the target to catch up) (Db2: the connector has no heartbeat, so a snapshot ends only when the capture reports a change)
-	poke string
+	// mirrorOptions are the options of the mirror (Db2: the heartbeat table and its interval, P25-19); heartbeatRefusals are mirrors whose preflight must refuse (a heartbeat table the source cannot use): the table and the code of the refusal that the report must carry
+	mirrorOptions     map[string]any
+	heartbeatRefusals [][2]string
 }
 
 // tcol is a target column in a statement: every engine's columns are lower case on the target (Oracle and Db2 upper case names are folded, owner decision of 2026-12-14).
@@ -158,7 +159,7 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 		}
 		return m
 	}
-	mir := leader.Expect(201, "POST", "/cdc/mirrors", map[string]any{"name": "m1", "sourceId": srcID, "databaseName": "mdb", "tables": []map[string]any{
+	mir := leader.Expect(201, "POST", "/cdc/mirrors", map[string]any{"name": "m1", "sourceId": srcID, "databaseName": "mdb", "options": e.mirrorOptions, "tables": []map[string]any{
 		table("orders", "distributed", map[string]any{"distributionColumn": e.rawCol("id")}),
 		table("refs", "reference", nil),
 		table("notes", "local", nil),
@@ -166,6 +167,35 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 	}})
 	mid := int64(mir["mirrorId"].(float64))
 	mpath := fmt.Sprintf("/cdc/mirrors/%d", mid)
+	// a heartbeat table the source cannot use is refused by the preflight, with the statements the administrator must run (P25-19)
+	for i, hr := range e.heartbeatRefusals {
+		opts := map[string]any{}
+		for k, v := range e.mirrorOptions {
+			opts[k] = v
+		}
+		opts["heartbeatTable"] = hr[0]
+		neg := leader.Expect(201, "POST", "/cdc/mirrors", map[string]any{"name": fmt.Sprintf("hbneg%d", i), "sourceId": srcID, "databaseName": "mdb", "options": opts,
+			"tables": []map[string]any{table("refs", "reference", nil)}})
+		np := fmt.Sprintf("/cdc/mirrors/%d", int64(neg["mirrorId"].(float64)))
+		if res := leader.WaitTaskDone(clustertest.TaskID(leader.Expect(202, "POST", np+"/preflight", nil)), 3*time.Minute); res["state"] != "done" {
+			t.Fatalf("preflight of the refusal %s: %v\n%s", hr[0], res["error"], leader.LogTail(60))
+		}
+		rep, _ := leader.Expect(200, "GET", np, nil)["preflight"].(map[string]any)
+		found := false
+		its, _ := rep["items"].([]any)
+		for _, x := range its {
+			if it, _ := x.(map[string]any); it["id"] == hr[1] && it["severity"] == "blocker" && it["subject"] == hr[0] && strings.Contains(fmt.Sprint(it["text"]), "ASNCDC.ADDTABLE") {
+				found = true
+				t.Logf("refusal of %s: %v", hr[0], it["text"])
+			}
+		}
+		if !found {
+			t.Fatalf("the preflight of the heartbeat table %s has no blocker %s with the statements to run: %v", hr[0], hr[1], its)
+		}
+		if res := leader.WaitTaskDone(clustertest.TaskID(leader.Expect(202, "DELETE", np, nil)), 3*time.Minute); res["state"] != "done" {
+			t.Fatalf("the refused mirror is not removed: %v", res["error"])
+		}
+	}
 	failTask := func(what string, res map[string]any) {
 		t.Helper()
 		if res["state"] != "done" {
@@ -209,9 +239,6 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 
 	if e.afterStream {
 		for end := time.Now().Add(6 * time.Minute); time.Now().Before(end); time.Sleep(time.Second) {
-			if e.poke != "" {
-				my(e.poke)
-			}
 			if m := leader.Expect(200, "GET", mpath, nil); m["state"] == "streaming" {
 				break
 			}
@@ -297,9 +324,6 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 		for time.Now().Before(deadline) {
 			if have = tgtState(); have == want {
 				return
-			}
-			if e.poke != "" { // the connector ends a transaction when the next one starts (Db2): a change of a table that the comparison does not read moves the stream on
-				my(e.poke)
 			}
 			time.Sleep(2 * time.Second)
 		}
