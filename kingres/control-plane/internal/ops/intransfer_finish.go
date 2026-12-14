@@ -216,15 +216,22 @@ func (o *Ops) IncomingRename(ctx context.Context, priv, final, role string, buck
 		if err := o.finishRename(ctx, final, marker); err != nil {
 			return err
 		}
-		fin := importRenameOp{From: final, To: priv, Finish: true, Marker: marker}
-		for _, s := range servers {
-			s := s
-			if o.Fanout == nil {
-				break
-			}
-			if err := o.onOther(ctx, s, func() error { return o.Fanout.Apply(ctx, s, ApplyImportRename, fin) }); err != nil {
-				return fmt.Errorf("a server could not finish the rename: %w", err)
-			}
+	}
+	// Replayed also when this server is finished (review of 0.5.0, L4): a crash or a change of leader after the local finish and before this call leaves the marker on the other
+	// servers, and the state of this server alone cannot tell. The call is idempotent (it removes the marker when it is there).
+	return o.incomingFinishOthers(ctx, servers, final, priv, marker)
+}
+
+// incomingFinishOthers removes the marker of the task from the final name on every other server.
+func (o *Ops) incomingFinishOthers(ctx context.Context, servers []string, final, priv, marker string) error {
+	fin := importRenameOp{From: final, To: priv, Finish: true, Marker: marker}
+	for _, s := range servers {
+		s := s
+		if o.Fanout == nil {
+			break
+		}
+		if err := o.onOther(ctx, s, func() error { return o.Fanout.Apply(ctx, s, ApplyImportRename, fin) }); err != nil {
+			return fmt.Errorf("a server could not finish the rename: %w", err)
 		}
 	}
 	return nil

@@ -266,7 +266,8 @@ func healable(err error) bool {
 		case ae.Code == "not_leader" || ae.Code == "leader_unavailable" || ae.Code == "service_unavailable":
 			return true
 		case ae.Code == "apply_failed":
-			return sqlstateHealable(ae.Message)
+			var lag *roleLagError
+			return sqlstateHealable(ae.Message, errors.As(err, &lag))
 		}
 		return false
 	}
@@ -277,16 +278,29 @@ func healable(err error) bool {
 // "ERROR: text (SQLSTATE xxxxx)", the text of a raw PostgreSQL error as the database steps return it, also inside a wrapped
 // error ("installing kingres_shard: ERROR: ... (SQLSTATE xxxxx)"). Before 0.5.0 only the first form was read, so a missing
 // owner role (42704) of a database create was classified as a state that heals and was retried for the whole budget (issue 75).
-var sqlstateRE = regexp.MustCompile("SQLSTATE ([0-9A-Z]{5})")
+var sqlstateRE = regexp.MustCompile(`^SQLSTATE ([0-9A-Z]{5})(?:\b|$)|\(SQLSTATE ([0-9A-Z]{5})\)\s*$`)
+
+// roleLagError marks an error of a role or grant fan-out (the replicate.apply task, and the primaries of this server). Those changes reach a server one after the other, so
+// a role or an object that the change names can arrive on that server a moment later than the change that needs it: "does not exist" (42704, 42P01) heals, within the budget.
+// A database create does not carry the mark: it checks its owner on every server first (ownerOnEveryServer) and fails at once.
+type roleLagError struct{ err error }
+
+func (e *roleLagError) Error() string { return e.err.Error() }
+func (e *roleLagError) Unwrap() error { return e.err }
 
 // sqlstateHealable classifies the SQLSTATE of the message of an apply failure; text without a code is a statement that
-// failed without an answer of PostgreSQL (a lost connection), which can heal.
-func sqlstateHealable(msg string) bool {
-	m := sqlstateRE.FindStringSubmatch(msg)
+// failed without an answer of PostgreSQL (a lost connection), which can heal. The code is read only at the start of the message or at its end, never from the middle (a
+// message may quote the text of data). lag is true for a role or grant fan-out (roleLagError)...
+func sqlstateHealable(msg string, lag bool) bool {
+	m := sqlstateRE.FindStringSubmatch(strings.TrimSpace(msg))
 	if m == nil {
 		return true
 	}
-	switch m[1][:2] {
+	code := m[1] + m[2]
+	if lag && (code == "42704" || code == "42P01") {
+		return true
+	}
+	switch code[:2] {
 	case "22", "23", "28", "2B", "42", "0A":
 		return false
 	}
@@ -543,7 +557,10 @@ func (o *Ops) replicateDefinition() task.Definition {
 			if err != nil {
 				return err
 			}
-			return o.Fanout.Apply(ctx, server, cur.Kind, params)
+			if err := o.Fanout.Apply(ctx, server, cur.Kind, params); err != nil {
+				return &roleLagError{err}
+			}
+			return nil
 		}), nil
 	}}
 }
@@ -586,7 +603,10 @@ func (o *Ops) roleChanged(ctx context.Context, role string) {
 func localHealable(err error) bool {
 	msg := err.Error()
 	if i := strings.Index(msg, "SQLSTATE "); i >= 0 {
-		return sqlstateHealable(msg[i:])
+		if i > 0 && msg[i-1] == '(' {
+			i--
+		}
+		return sqlstateHealable(msg[i:], true) // only role and grant changes (and the ledger client) are applied to the own primaries
 	}
 	return true
 }

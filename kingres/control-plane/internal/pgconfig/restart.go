@@ -71,20 +71,31 @@ func (l *Leader) StartRestart(ctx context.Context, actor string, req api.Restart
 		if !instancePending(sn, st.Server, st.Instance) {
 			continue
 		}
-		in.Order = append(in.Order, restartEntry{Server: st.Server, Instance: st.Instance, Role: st.Role,
-			StoreHost: st.Role == "primary" && st.Group == 0 && (sn.primaries[0] == st.Server || len(sn.primaries) == 0)})
+		in.Order = append(in.Order, restartEntry{Server: st.Server, Instance: st.Instance, Role: st.Role, StoreHost: holdsStore(sn, st.Server, st.Role, st.Group)})
 	}
 	in.Order = appendMissingPending(sn, pending, in.Order)
 	return l.startConfigTask(ctx, KindRestart, SubjectType, SubjectRestart, in, actor)
 }
 
-// appendMissingPending adds, last, every instance of the given servers that reports a pending setting and is not in the order yet: the restart and the
-// reports of "a restart is needed" read the same state, so the task never says "Nothing to restart" while an instance still waits (issue 73).
+// holdsStore says whether an instance is the primary of the map group, which holds the system database and the lease row of the restart task.
+func holdsStore(sn *snapshot, server, role string, group int32) bool {
+	return role == "primary" && group == 0 && (sn.primaries[0] == server || len(sn.primaries) == 0)
+}
+
+// appendMissingPending adds every instance of the given servers that reports a pending setting and is not in the order yet: the restart and the reports of "a restart is
+// needed" read the same state, so the task never says "Nothing to restart" while an instance still waits (issue 73). An added instance is made as restartOrder makes
+// one (its group and StoreHost, so a primary of the map group extends the lease), and keeps the rule of the order (review of 0.5.0, L5): the added ones go last in the order of
+// less, and an added standby goes before the first primary of its group that the order already has.
 func appendMissingPending(sn *snapshot, servers map[string]bool, order []restartEntry) []restartEntry {
 	have := map[[2]any]bool{}
 	for _, e := range order {
 		have[[2]any{e.Server, e.Instance}] = true
 	}
+	type added struct {
+		step  RestartStep
+		entry restartEntry
+	}
+	var extra []added
 	for _, id := range sortedKeys(servers) {
 		st := sn.states[id]
 		if st == nil {
@@ -92,9 +103,28 @@ func appendMissingPending(sn *snapshot, servers map[string]bool, order []restart
 		}
 		for _, in := range st.Instances {
 			if len(in.Pending) > 0 && !have[[2]any{id, in.ID}] {
-				order = append(order, restartEntry{Server: id, Instance: in.ID, Role: roleAt(sn, id, in.ID, "standby")})
+				role := roleAt(sn, id, in.ID, "standby")
+				g := groupOfInstance(sn, id, in.ID)
+				extra = append(extra, added{RestartStep{Server: id, Instance: in.ID, Role: role, Group: g},
+					restartEntry{Server: id, Instance: in.ID, Role: role, StoreHost: holdsStore(sn, id, role, g)}})
 			}
 		}
+	}
+	sort.SliceStable(extra, func(i, j int) bool { return less(extra[i].step, extra[j].step) })
+	groupOf := func(e restartEntry) int32 { return groupOfInstance(sn, e.Server, e.Instance) }
+	for _, x := range extra {
+		at := len(order)
+		if x.step.Role != "primary" {
+			for i, e := range order {
+				if e.Role == "primary" && groupOf(e) == x.step.Group {
+					at = i
+					break
+				}
+			}
+		}
+		order = append(order, restartEntry{})
+		copy(order[at+1:], order[at:])
+		order[at] = x.entry
 	}
 	return order
 }
@@ -198,3 +228,13 @@ func (l *Leader) pendingNow(ctx context.Context, server string, inst int) bool {
 }
 
 var _ = sort.Strings
+
+// groupOfInstance is the shard group of an instance: the group of the standby record it has, else instanceGroup.
+func groupOfInstance(sn *snapshot, server string, inst int) int32 {
+	for _, p := range sn.pairs {
+		if p.Server == server && p.InstanceID == inst {
+			return p.Group
+		}
+	}
+	return instanceGroup(sn, server, inst)
+}

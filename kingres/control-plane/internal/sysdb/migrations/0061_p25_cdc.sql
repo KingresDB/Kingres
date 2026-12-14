@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Copyright (c) 2026, RooyeKhat Media Co
--- kingres_cp 0061: change data capture from other databases, the permanent mirror (phase 25). The number is provisional: it is taken at the merge from the allocation
+-- kingres_cp 0061: change data capture from other databases, the permanent mirror (phase 25). The number comes from the allocation
 -- table of the integration plan (design cdc-phase25.md, section 14, "NNNN_p25_cdc").
 -- Applied inside one transaction by internal/sysdb; do not add BEGIN/COMMIT.
 --
