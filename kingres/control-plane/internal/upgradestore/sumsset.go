@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -27,8 +28,13 @@ func IsSumsName(name string) bool {
 		return true
 	}
 	rest, ok := strings.CutPrefix(name, SumsBase+"-")
-	return ok && rest != "" && ValidName(name) && !strings.HasSuffix(name, ".note")
+	return ok && sumsPart.MatchString(rest) && ValidName(name)
 }
+
+// sumsPart is the set of part names that release.sh writes (packaging/release/release.sh, sums_part_of). Any other asset that starts with
+// kingres-SHA256SUMS- is not a sums file: an uploader who cannot sign cannot make a release unreadable by adding one. A release that adds a new kind of
+// part must add it here first, in a release before it is used.
+var sumsPart = regexp.MustCompile(`^(pg[0-9]{2}-(deb|rpm|image)|manifest)$`)
 
 // IsNoteName reports whether name is the note of a sums file.
 func IsNoteName(name string) bool {

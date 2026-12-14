@@ -105,3 +105,21 @@ func TestVerifySetJoinsPartsAndRefusesWhatDoesNotFit(t *testing.T) {
 		t.Error("no part")
 	}
 }
+
+func TestOnlyTheKnownPartNamesAreSums(t *testing.T) {
+	for _, n := range []string{"kingres-SHA256SUMS", "kingres-SHA256SUMS-pg18-deb", "kingres-SHA256SUMS-pg19-rpm", "kingres-SHA256SUMS-pg18-image", "kingres-SHA256SUMS-manifest"} {
+		if !IsSumsName(n) {
+			t.Errorf("%s is a sums name", n)
+		}
+	}
+	for _, n := range []string{"kingres-SHA256SUMS-x", "kingres-SHA256SUMS-pg18-deb.note", "kingres-SHA256SUMS-pg1-deb", "kingres-SHA256SUMS-pg18-exe", "kingres-SHA256SUMS-", "kingres-SHA256SUMS-manifest-2"} {
+		if IsSumsName(n) {
+			t.Errorf("%s is not a sums name", n)
+		}
+	}
+	// a junk asset next to a legacy file does not hide it
+	got, err := SelectSums([]string{"kingres-SHA256SUMS", "kingres-SHA256SUMS.note", "kingres-SHA256SUMS-evil", "kingres-SHA256SUMS-evil.note"})
+	if err != nil || len(got) != 1 || got[0] != "kingres-SHA256SUMS" {
+		t.Errorf("SelectSums with a junk part: %v %v", got, err)
+	}
+}

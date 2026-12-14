@@ -22,7 +22,7 @@ import (
 // The wire (ADR 0038). One connection is one request and one answer. Each is a 4 byte big endian length and then that many bytes of JSON. The
 // request carries the package file as one SCM_RIGHTS file descriptor in the same message as the first bytes. Nothing else is read.
 const (
-	// MaxFrame is the largest request: two sixty-four kilobyte files in base64 and the fields.
+	// MaxFrame is the largest request: the signed sums and their notes in base64 (the main pair and at most MaxMoreSums more; the parts of a release are a few kilobytes each) and the fields.
 	MaxFrame = 256 << 10
 	// ReadTimeout bounds the time to receive a request.
 	ReadTimeout = 30 * time.Second
