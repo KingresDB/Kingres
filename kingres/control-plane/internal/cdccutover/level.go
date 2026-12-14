@@ -4,7 +4,7 @@
 package cdccutover
 
 import (
-	"fmt"
+	"strings"
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcmap"
@@ -157,7 +157,17 @@ func (s Status) Error(w *Writer) error {
 	case Writers:
 		d := "writers_active"
 		if w != nil {
-			d = fmt.Sprintf("%s: table %s, source commit time %s", ReasonWritersActive, w.Table, w.CommitTime.UTC().Format(time.RFC3339Nano))
+			var parts []string
+			if w.Table != "" {
+				parts = append(parts, "table "+w.Table)
+			}
+			if !w.CommitTime.IsZero() {
+				parts = append(parts, "source commit time "+w.CommitTime.UTC().Format(time.RFC3339Nano))
+			}
+			d = ReasonWritersActive
+			if len(parts) > 0 {
+				d += ": " + strings.Join(parts, ", ")
+			}
 		}
 		return &Error{CodeNotLevel, d}
 	case OpenTxn:

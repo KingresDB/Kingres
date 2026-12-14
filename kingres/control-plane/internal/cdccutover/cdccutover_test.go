@@ -504,3 +504,21 @@ func TestQueriesAreReadOnly(t *testing.T) {
 		t.Error("a word inside a literal or an identifier is not a write")
 	}
 }
+
+// A writer whose table the stream does not name (the activity of the stream carries no table) is said without an empty "table ,".
+func TestTheWritersActiveAnswerNeverNamesAnEmptyTable(t *testing.T) {
+	at := time.Date(2026, 12, 1, 3, 4, 5, 0, time.UTC)
+	for _, c := range []struct {
+		w    *Writer
+		want string
+	}{
+		{&Writer{CommitTime: at}, "writers_active: source commit time 2026-12-01T03:04:05Z"},
+		{&Writer{Table: "orders", CommitTime: at}, "writers_active: table orders, source commit time 2026-12-01T03:04:05Z"},
+		{&Writer{Table: "orders"}, "writers_active: table orders"},
+		{nil, "writers_active"},
+	} {
+		if got := Writers.Error(c.w).Error(); !strings.Contains(got, c.want) || strings.Contains(got, "table ,") {
+			t.Fatalf("%q does not hold %q", got, c.want)
+		}
+	}
+}
