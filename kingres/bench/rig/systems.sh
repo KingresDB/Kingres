@@ -44,6 +44,8 @@ case "${out}" in "${root}"/*) ;; *) die "--out must be below --root: nothing is 
 case "/${out}/${root}/" in */../* | */./*) die "--out and --root may not hold . or .. components" ;; esac
 # The connection string always asks for TLS where the system has it (design F5); the smoke on a plain local instance of S1b uses a socket, so it is not forced.
 
+[ "${DRY_RUN}" -eq 1 ] || bench_require_go # the owner's go-ahead (a dry run only prints the commands)
+
 dist=()
 case "${system}" in s3 | s4) dist=(--distributed) ;; esac
 timeout_s=$((seconds * 3 + 120))

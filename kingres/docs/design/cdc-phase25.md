@@ -2,7 +2,9 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # Change data capture from other databases: design of phase 25
 
-Status: **designed, reviewed independently, corrected, and decided by the owner; not built.** Written 2026-12-05 on the request of the project owner of the same day; the decisions D1 to D4 below are the owner's, taken before this design;
+Status (2026-12-14): **built in 0.5.0, all six sources** (see the CHANGELOG and the guide for what it does and does not do); the "not built" below is the state of the design text when it was written.
+
+Status of the design text: **designed, reviewed independently, corrected, and decided by the owner; not built.** Written 2026-12-05 on the request of the project owner of the same day; the decisions D1 to D4 below are the owner's, taken before this design;
 the owner answered the fourteen questions of the phase (ids P25-1 to P25-14) on 2026-12-05 (section "Owner answers of 2026-12-05", recorded in [ADR 0063](../adr/0063-change-data-capture-is-one-release-for-six-sources-with-a-bundled-java-runtime-and-a-cutover-for-every-source.md)); four of the answers differ from the writer's
 recommendation and are carried through the sections they touch (P25-1, P25-4, P25-6 and P25-7); **nothing of it is built**, and it ships after phase 24 in one release (so after 0.4.0 at the earliest; the release number is set when that release is planned). It implements the requirements of
 the section "Phase 25: change data capture from other databases" of [architecture.md](../architecture.md) (the section is there). What is marked **[Needs verification]** was not settled by reading the repository (or it concerns a third-party tool that is not in the repository) and names the

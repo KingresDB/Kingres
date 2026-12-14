@@ -75,6 +75,7 @@ start_server() {
 }
 
 cmd_up() {
+  bench_require_go # the owner's go-ahead: no system starts without it
   local servers=1 ftimeout=30 buckets=128 n
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -158,6 +159,7 @@ cmd_wal_connstrs() { local n; for n in 1 2 3 4; do if docker inspect "kgb-k${n}"
 
 # add-server N: a new, empty server joins the running cluster (W7: the fourth server; the rebalance is a separate command)
 cmd_add_server() {
+  bench_require_go # the owner's go-ahead: a new server is a start
   local n="${1:?server number}" token out
   start_server "${n}"
   kgb_wait 120 bash -c "[ \"\$(docker inspect --format '{{.State.Health.Status}}' kgb-k${n})\" = healthy ]" || die "kgb-k${n} did not become healthy"
@@ -173,6 +175,7 @@ cmd_add_server() {
 
 # rebalance: starts the rebalance of the control plane and prints the id of its task (the caller waits and reads the report)
 cmd_rebalance() {
+  bench_require_go # the owner's go-ahead: a rebalance is a load on the cluster
   local out
   out="$(rest 1 POST /rebalance '{"maxConcurrentMoves":1}')"
   [ "$(code_of "${out}")" = 202 ] || die "rebalance answered $(code_of "${out}"): $(body_of "${out}" | cut -c1-300)"

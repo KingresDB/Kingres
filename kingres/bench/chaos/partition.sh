@@ -29,6 +29,7 @@ action="${1:-}"; host="${2:-}"
 { [ -n "${action}" ] && [ -n "${host}" ]; } || die "usage: partition.sh [--dry-run] apply|heal HOST PEER_ADDR..."
 shift 2
 guard_destructive "${host}"
+guard_go "${action}" # the owner's go-ahead for a fault that starts (a heal never needs it)
 heal_after=120
 peers=()
 while [ $# -gt 0 ]; do

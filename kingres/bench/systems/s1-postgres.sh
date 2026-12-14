@@ -19,6 +19,7 @@ s1="${KGB_DATA}/s1"
 
 case "${1:-}" in
   up)
+    bench_require_go # the owner's go-ahead: no system starts without it
     [ -z "$(kgb_names 'kgb-(etcd|pg|k[0-9]|s1)')" ] || [ -n "${KGB_ALLOW_OTHERS:-}" ] || die "kgb-* containers exist: bring the other system down first (one system at a time)"
     kgb_net_up
     rm -rf "${s1}"

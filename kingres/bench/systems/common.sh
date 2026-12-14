@@ -23,6 +23,10 @@
 
 set -euo pipefail
 
+# The owner's go-ahead (rig/go-ahead.sh): kgb_net_up and kgb_client_up, which every `up` calls, refuse without it. down, status and connstr start nothing.
+# shellcheck source=../rig/go-ahead.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../rig/go-ahead.sh"
+
 kgb_fatal() { echo "error: $*" >&2; exit 2; } # common.sh is sourced: this ends the script that sourced it
 KGB_MAJOR="${KGB_MAJOR:-18}"
 [ -n "${KGB_IMAGE:-}" ] || kgb_fatal "KGB_IMAGE is not set: name the image of the build under test (no default)"
@@ -61,6 +65,7 @@ kgb_cpuset() {
 }
 
 kgb_net_up() {
+  bench_require_go
   docker network inspect "${KGB_NET}" >/dev/null 2>&1 || docker network create --subnet "${KGB_SUBNET}" "${KGB_NET}" >/dev/null
 }
 
@@ -110,6 +115,7 @@ kgb_wait() {
 # kgb_client_up: the client container (psql, pgbench and the workload scripts of the repository mounted read-only at /bench), on the benchmark network.
 # The results directory KGB_DATA/out is mounted at /out. One client serves every system.
 kgb_client_up() {
+  bench_require_go
   kgb_net_up
   if [ "$(docker inspect -f "{{.State.Running}}" kgb-client 2>/dev/null)" = true ]; then return 0; fi
   docker rm -f kgb-client >/dev/null 2>&1 || true # a client left over from a restart of the machine is not running: make it again
@@ -118,7 +124,7 @@ kgb_client_up() {
   # shellcheck disable=SC2046
   docker run -d --name kgb-client --network "${KGB_NET}" --user root --entrypoint sleep \
     --memory "${KGB_CLIENT_MEM}" --cpus "${KGB_CLIENT_CPUS}" $(kgb_cpuset client) \
-    -v "${KGB_DATA}/bench:/bench:ro" -v "${KGB_DATA}/out:/out" "${KGB_BASE_IMAGE}" infinity >/dev/null
+    -v "${KGB_DATA}/bench:/bench:ro" -v "${KGB_DATA}/out:/out" -v "$(bench_go_file):/etc/kingres-bench-go:ro" -e KINGRES_BENCH_GO_FILE=/etc/kingres-bench-go "${KGB_BASE_IMAGE}" infinity >/dev/null
 }
 
 # kgb_bench_sync copies the bench directory of the repository to KGB_DATA/bench, which the client container mounts read-only at /bench (the files are

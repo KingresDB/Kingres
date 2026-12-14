@@ -13,6 +13,11 @@
 
 die() { echo "error: $*" >&2; exit 2; }
 
+# The owner's go-ahead (rig/go-ahead.sh): a runner that sources this file starts its load only with it. In the client container the file is mounted by kgb_client_up.
+# shellcheck source=../../rig/go-ahead.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../../rig/go-ahead.sh"
+bench_require_go
+
 # psql_q CONNSTR SQL... prints the single value of a query.
 psql_q() {
   local c="${1:?connstr}"

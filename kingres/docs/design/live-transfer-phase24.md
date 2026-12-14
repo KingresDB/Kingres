@@ -2,7 +2,9 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # Live transfer of a database, in and out: design of phase 24
 
-Status: written 2026-11-29 and revised the same day after an independent review; **the owner decided its open questions on 2026-11-30** (section "Owner decisions of 2026-11-30"); the parts rewritten for push were then reviewed again on 2026-11-30 and corrected (what that review settled is in the sections it touches, and the three points that only the owner could decide were decided in a second round the same day, R-P24-1 to R-P24-3); nothing of it is built. It implements the requirements of the section "Phase 24: live
+Status (2026-12-14): **built: the outgoing push in 0.4.0, the incoming direction in 0.5.0** (see the CHANGELOG and the guide); the sentence "nothing of it is built" below is the state of the design text when it was written.
+
+Status of the design text: written 2026-11-29 and revised the same day after an independent review; **the owner decided its open questions on 2026-11-30** (section "Owner decisions of 2026-11-30"); the parts rewritten for push were then reviewed again on 2026-11-30 and corrected (what that review settled is in the sections it touches, and the three points that only the owner could decide were decided in a second round the same day, R-P24-1 to R-P24-3); nothing of it is built. It implements the requirements of the section "Phase 24: live
 transfer of a database, in and out" of [architecture.md](../architecture.md) (the tasks 1 to 12 and the open decisions T-a to T-f) and adds the open
 decisions T-g to T-j that the facts below make necessary. What was a recommendation is a decision of the owner where the table of the next section says so (T-a to T-j);
 what is still open is collected in "Open points"; what is marked **[Needs verification]** was not settled by reading and names the test that settles it. The contract revision is written
