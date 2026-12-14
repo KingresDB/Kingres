@@ -206,14 +206,22 @@ if [ "$1" -ge 2 ] && [ -e /usr/lib/systemd/system/kingres-upgrade.socket ]; then
 # The state of the service for %posttrans (phase 16, design 3.3): the restart of an upgrade happens once, after the whole transaction, so that the optional
 # packages of the same transaction are installed when the server restarts. One word: install (a first installation), active or stopped (an upgrade of a running
 # service or of one that was stopped on purpose). Written only where systemd runs (a container build or an --installroot has none and starts nothing).
+# More exactly: only where the systemd that runs is the one of THIS system: a container build or an --installroot has none, and an --installroot on a host
+# that runs systemd (its root is not the root of process 1) must not write a marker on the host or act on the host's service.
+# The state is install (a first installation), active (an upgrade of a running service, also one that is still starting), failed (an upgrade of a service that
+# failed: the new programs restart it) or stopped (an upgrade of a service that was stopped on purpose).
 rm -f /run/kingres-rpm-state
-if [ -d /run/systemd/system ]; then
+kingres_host_systemd=0
+if [ -d /run/systemd/system ] && [ "$(stat -c %d:%i / 2>/dev/null)" = "$(stat -L -c %d:%i /proc/1/root 2>/dev/null)" ]; then kingres_host_systemd=1; fi
+if [ "${kingres_host_systemd}" -eq 1 ]; then
     if [ "$1" -eq 1 ]; then
         echo install >/run/kingres-rpm-state
-    elif systemctl is-active --quiet kingres.service 2>/dev/null; then
-        echo active >/run/kingres-rpm-state
     else
-        echo stopped >/run/kingres-rpm-state
+        case "$(systemctl is-active kingres.service 2>/dev/null)" in
+            active|activating|reloading) echo active >/run/kingres-rpm-state ;;
+            failed) echo failed >/run/kingres-rpm-state ;;
+            *) echo stopped >/run/kingres-rpm-state ;;
+        esac
     fi
 fi
 exit 0
@@ -233,7 +241,9 @@ if [ "$1" -eq 1 ] || [ ! -e /run/kingres-upgrade-had-socket ]; then
     systemctl enable kingres-upgrade.socket >/dev/null 2>&1 || :
 fi
 rm -f /run/kingres-upgrade-had-socket
-if [ -d /run/systemd/system ]; then
+kingres_host_systemd=0
+if [ -d /run/systemd/system ] && [ "$(stat -c %d:%i / 2>/dev/null)" = "$(stat -L -c %d:%i /proc/1/root 2>/dev/null)" ]; then kingres_host_systemd=1; fi
+if [ "${kingres_host_systemd}" -eq 1 ]; then
     systemctl daemon-reload >/dev/null 2>&1 || :
     # The socket of the upgrade helper: a first installation starts it; an upgrade restarts it so that a changed unit file reaches the running system, but only when no
     # instance kingres-upgrade@*.service is active (a restart would cut the connection of the helper that runs this very script; then a note is left in /run and the
@@ -281,16 +291,17 @@ exit 0
 
 %posttrans
 # The start or the restart of the service, once, after the whole transaction (phase 16, design 3.3).  %pre wrote the state: install starts the service, active
-# restarts it (new server programs must not run under an old postmaster; the unit shuts the database down and starts it), stopped leaves a service that was stopped
+# restarts it (new server programs must not run under an old postmaster; the unit shuts the database down and starts it), failed restarts a service that had failed, stopped leaves a service that was stopped
 # on purpose stopped.  No marker (a transaction of the optional packages alone, or a build root without systemd) does nothing: an optional package never touches the
 # service.  The marker is removed whatever it said.
 if [ -f /run/kingres-rpm-state ]; then
     state="$(cat /run/kingres-rpm-state 2>/dev/null || :)"
     rm -f /run/kingres-rpm-state
-    if [ -d /run/systemd/system ]; then
+    if [ -d /run/systemd/system ] && [ "$(stat -c %d:%i / 2>/dev/null)" = "$(stat -L -c %d:%i /proc/1/root 2>/dev/null)" ]; then
         case "${state}" in
             install) systemctl start kingres.service >/dev/null 2>&1 || : ;;
             active)  systemctl try-restart kingres.service >/dev/null 2>&1 || : ;;
+            failed)  systemctl restart kingres.service >/dev/null 2>&1 || : ;;
         esac
     fi
 fi
