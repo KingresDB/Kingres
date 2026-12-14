@@ -19463,10 +19463,10 @@ export interface components {
          * @description Added in 0.56.0 (phase 25). The options of a mirror: what the client keeps with it (the acknowledgements that the start asked for, in `acknowledge`) and the members this version reads. The members that are
          *     not named here are kept as they come and not read.
          *     The heartbeat table of a Db2 source (design decision P25-19) is named by the two members below; any other kind of source is refused (422). The administrator of the source makes the table, registers
-         *     capture for it and lets the connector user update it; the product makes nothing at the source. The connector then updates the row with `ID = 1` every `heartbeatTableSeconds`, so that the Db2 connector, which
+         *     capture for it and lets the user of the runner update it; the product makes nothing at the source. The runner then updates the row with `ID = 1` every `heartbeatTableSeconds`, so that the Db2 connector, which
          *     ends a transaction only when the next one starts, delivers the newest transaction of a quiet source. The table is never mirrored, never counted as a writer by the cutover and never compared. It needs the
          *     acknowledgement `connector_writes:db2`, which the preflight asks for. The preflight refuses a table that does not exist, lacks the columns `ID INTEGER` and `TS TIMESTAMP`, has no capture, has no row with `ID = 1`
-         *     or cannot be updated by the connector user, and each refusal carries the statements the administrator runs.
+         *     or cannot be updated by the user of the runner, and each refusal carries the statements the administrator runs.
          */
         CdcMirrorOptions: {
             /** @description The acknowledgements given at the start */
