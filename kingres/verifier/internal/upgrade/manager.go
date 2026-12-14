@@ -141,6 +141,11 @@ func (d Dpkg) Installed(ctx context.Context) (Inventory, error) {
 		switch {
 		case strings.HasPrefix(status, "deinstall ") || strings.HasPrefix(status, "purge "):
 			continue // removed (configuration files may remain): not installed
+		case strings.HasSuffix(status, " not-installed") || strings.HasSuffix(status, " config-files"):
+			// dpkg keeps an entry for a package it only knows of, for example one named in the
+			// Breaks of the main package ("unknown ok not-installed"), or one removed down to its
+			// configuration files: none of its files are installed
+			continue
 		case status != "install ok installed":
 			return Inventory{}, fmt.Errorf("%w: %s is in the state %q", ErrHalfInstalled, cleanLine(name), cleanLine(status))
 		}

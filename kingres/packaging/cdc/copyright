@@ -21,3 +21,6 @@ License: GPL-2+ with Classpath exception
  /usr/share/doc/kingres-cdc/NOTICE.temurin and /usr/share/doc/kingres-cdc/legal-temurin. The corresponding source is the
  public repository https://github.com/adoptium/jdk21u at the tag named in the package description (jdk-21.0.13.1+2); the
  project keeps the source archive of every bundled build with its release assets.
+ .
+ On Debian systems, the full text of the GNU General Public License version 2 can be found in
+ /usr/share/common-licenses/GPL-2.
