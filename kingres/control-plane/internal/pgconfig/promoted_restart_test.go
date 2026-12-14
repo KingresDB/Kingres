@@ -40,3 +40,59 @@ func TestRestartOrderKeepsAPromotedStandby(t *testing.T) {
 		t.Errorf("an instance was added twice: %d", n)
 	}
 }
+
+// Review of 0.5.0, L5: an instance that restartOrder did not list is added with its StoreHost (the primary of the map group extends the lease of the task) and keeps the rule
+// that a standby comes before the primary of its group.
+func TestAppendMissingPendingKeepsStoreHostAndTheStandbyFirstOrder(t *testing.T) {
+	pairs := []standbyPair{{Group: 0, Server: "s2", InstanceID: 101, PrimaryServer: "s1"}}
+	sn := snap(pairs, map[string]map[string]string{}, "s1", "s2")
+	sn.primaries = map[int32]string{0: "s1"}
+	for _, s := range []string{"s1", "s2"} {
+		for i := range sn.states[s].Instances {
+			sn.states[s].Instances[i].Pending = []string{"archive_mode"}
+		}
+	}
+	all := map[string]bool{"s1": true, "s2": true}
+	// the order holds the primary of group 0 first, and lacks the standby and the other instances
+	got := appendMissingPending(sn, all, []restartEntry{{Server: "s1", Instance: 1, Role: "primary", StoreHost: true}})
+	pi, si := -1, -1
+	for i, e := range got {
+		if e.Server == "s1" && e.Instance == 1 {
+			pi = i
+			if !e.StoreHost {
+				t.Error("the order's own entry lost its StoreHost")
+			}
+		}
+		if e.Server == "s2" && e.Instance == 101 {
+			si = i
+			if e.StoreHost {
+				t.Error("a standby does not hold the store")
+			}
+		}
+	}
+	if pi < 0 || si < 0 || si > pi {
+		t.Fatalf("the standby of group 0 must come before its primary: %+v", got)
+	}
+	// the primary of the map group, when the order lacks it, is added with StoreHost
+	got = appendMissingPending(sn, all, nil)
+	for _, e := range got {
+		if e.Server == "s1" && e.Instance == 1 && !e.StoreHost {
+			t.Errorf("an added primary of the map group has no StoreHost: %+v", got)
+		}
+		if e.StoreHost && !(e.Server == "s1" && e.Instance == 1) {
+			t.Errorf("StoreHost on %+v", e)
+		}
+	}
+	if si, pi = index2(got, "s2", 101), index2(got, "s1", 1); si < 0 || pi < 0 || si > pi {
+		t.Errorf("added standby after its primary: %+v", got)
+	}
+}
+
+func index2(o []restartEntry, server string, inst int) int {
+	for i, e := range o {
+		if e.Server == server && e.Instance == inst {
+			return i
+		}
+	}
+	return -1
+}
