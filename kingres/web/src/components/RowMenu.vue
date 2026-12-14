@@ -60,7 +60,7 @@ async function show(focus: 'first' | 'last' = 'first'): Promise<void> {
   open.value = true
   document.addEventListener('pointerdown', onOutside, true)
   window.addEventListener('resize', hide)
-  window.addEventListener('scroll', hide, true)
+  window.addEventListener('scroll', onScroll, true)
   await nextTick()
   const all = itemButtons()
   ;(focus === 'last' ? all[all.length - 1] : all[0])?.focus()
@@ -70,7 +70,13 @@ function hide(): void {
   open.value = false
   document.removeEventListener('pointerdown', onOutside, true)
   window.removeEventListener('resize', hide)
-  window.removeEventListener('scroll', hide, true)
+  window.removeEventListener('scroll', onScroll, true)
+}
+
+// A scroll closes the menu (it is placed against the window). When focus was in the menu, it goes back to the
+// button, so the person does not lose their place.
+function onScroll(): void {
+  close(list.value?.contains(document.activeElement) ?? false)
 }
 
 function close(returnFocus: boolean): void {

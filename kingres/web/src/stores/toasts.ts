@@ -6,6 +6,7 @@
 // no server data, only the texts the console composed itself or the label of a task.
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
+import { registerServerStateReset } from '@/api/server-state'
 
 export type ToastKind = 'ok' | 'info' | 'warn' | 'danger'
 
@@ -50,6 +51,9 @@ export const useToastStore = defineStore('toasts', () => {
     timers.clear()
     toasts.value = []
   }
+
+  // A toast can name a task, a server or a database: it must not outlive the session that saw it.
+  registerServerStateReset(clear)
 
   return { toasts, push, dismiss, clear }
 })

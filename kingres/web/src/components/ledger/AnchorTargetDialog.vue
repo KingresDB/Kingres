@@ -90,6 +90,8 @@ function usePublic(): void {
 }
 
 const save = useMutation({
+  // The request holds a secret: nothing of it stays in the mutation cache.
+  gcTime: 0,
   mutationFn: async (): Promise<LedgerAnchorTarget | null> => {
     const config = buildConfig(kind.value, values, extra.value)
     // `{}` asks the server to remove the stored credentials (the typed ones are ignored then).

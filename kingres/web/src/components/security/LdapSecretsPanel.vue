@@ -49,6 +49,8 @@ const serverList = computed(() =>
 )
 
 const set = useMutation({
+  // The request holds a secret: nothing of it stays in the mutation cache.
+  gcTime: 0,
   mutationFn: () =>
     endpoints.setLdapBindSecret(reference.value, {
       password: password.value,

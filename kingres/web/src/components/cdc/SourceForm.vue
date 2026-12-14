@@ -50,6 +50,8 @@ function pickKind(): void {
 }
 
 const save = useMutation({
+  // The request holds a secret: nothing of it stays in the mutation cache.
+  gcTime: 0,
   mutationFn: () =>
     endpoints.createCdcSource({
       name: form.name.trim(),

@@ -131,7 +131,8 @@ const remove = useMutation({
                       v-for="c in results[s.sourceId]!.checks"
                       :key="`${c.name}${c.serverId ?? ''}`"
                     >
-                      {{ c.ok ? 'Passed' : 'Failed' }}: {{ c.name }}
+                      {{ c.ok ? 'Passed' : 'Failed' }}:
+                      <SafeName :value="c.name" kind="text" :max="80" />
                       <span v-if="c.serverId" class="muted"> (on {{ c.serverId }})</span>
                     </li>
                   </ul>

@@ -244,7 +244,7 @@ const canCancel = computed(() => m.value?.state === 'cutover')
             <h3>Foreign keys</h3>
             <ul>
               <li v-for="f in plan.foreignKeys" :key="f.name">
-                {{ f.name }}:
+                <SafeName :value="f.name" :max="80" />:
                 {{
                   f.disposition === 'create' ? 'will be made' : `only reported (${f.disposition})`
                 }}
@@ -254,7 +254,7 @@ const canCancel = computed(() => m.value?.state === 'cutover')
             <h3>Sequences and identity columns</h3>
             <ul>
               <li v-for="s in plan.sequences" :key="s.name">
-                {{ s.name }}:
+                <SafeName :value="s.name" :max="80" />:
                 {{
                   s.disposition === 'set'
                     ? `set to ${s.value} plus the margin of ${plan.sequenceMargin}`

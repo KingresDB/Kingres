@@ -140,6 +140,9 @@ async function save(): Promise<void> {
     emit('close')
   } catch (e) {
     error.value = e
+    // A failed save must not leave the password or the verifier in the open form: it is asked for again.
+    form.password = ''
+    form.passwordVerifier = ''
     await client.invalidateQueries({ queryKey: keys.roles })
   } finally {
     busy.value = false

@@ -4,8 +4,13 @@
 // The keyboard shortcuts of the console, in one dialog ("?").
 import AppDialog from './AppDialog.vue'
 import { GO_KEYS } from '@/composables/useNavItems'
+import { useSingleKeyShortcuts } from '@/composables/useSingleKeyShortcuts'
 
 const emit = defineEmits<{ close: [] }>()
+const singleKeys = useSingleKeyShortcuts()
+function choose(event: Event): void {
+  singleKeys.value = (event.target as HTMLInputElement).checked ? 'on' : 'off'
+}
 const GENERAL: [string, string][] = [
   ['Ctrl K or /', 'Open the search: pages, databases, servers'],
   ['?', 'Show this list'],
@@ -15,6 +20,20 @@ const GENERAL: [string, string][] = [
 
 <template>
   <AppDialog title="Keyboard shortcuts" @close="emit('close')">
+    <label class="check">
+      <input
+        type="checkbox"
+        :checked="singleKeys === 'on'"
+        data-testid="single-key-shortcuts"
+        @change="choose($event)"
+      />
+      Use the shortcuts of one key (<kbd>g</kbd>, <kbd>/</kbd> and <kbd>?</kbd>)
+    </label>
+    <p class="muted">
+      Switch them off if a single key triggers something by accident (for example with speech
+      input).
+      <kbd>Ctrl K</kbd> and the buttons on the page keep working. Kept in this browser only.
+    </p>
     <dl class="kv">
       <template v-for="[keys, what] in GENERAL" :key="keys">
         <dt>
