@@ -46,6 +46,9 @@ type Options struct {
 	HandshakeTimeout time.Duration
 	// OnRows receives the Rows frames of an observer session that carries a Verify (RunObserver).
 	OnRows func(*Rows) error
+	// KeepaliveEvery is how often the client sends a Keepalive frame (default DefaultKeepaliveEvery). The runner ends after 60 s without any frame from the applier,
+	// and a source that is quiet and sends no heartbeat (Db2) makes no acknowledgement either, so without it the runner of an idle mirror is restarted every minute.
+	KeepaliveEvery time.Duration
 }
 
 type unacked struct {
@@ -173,6 +176,7 @@ func Open(ctx context.Context, rwc io.ReadWriteCloser, o Options) (*Client, erro
 		return nil, fmt.Errorf("cdcframe: handshake: %w", hctx.Err())
 	}
 	go c.loop()
+	go c.keepalive(o.KeepaliveEvery)
 	return c, nil
 }
 
@@ -674,6 +678,30 @@ func RunObserver(ctx context.Context, rwc io.ReadWriteCloser, o Options) (*Obser
 				return nil, r.err
 			}
 			return nil, fmt.Errorf("cdcframe: the runner streamed %T in an observer session", r.item)
+		}
+	}
+}
+
+// DefaultKeepaliveEvery is the interval of the Keepalive frames: a third of the runner's 60 s limit.
+const DefaultKeepaliveEvery = 20 * time.Second
+
+// keepalive sends a Keepalive frame every d until the connection ends or is closed.
+func (c *Client) keepalive(d time.Duration) {
+	if d <= 0 {
+		d = DefaultKeepaliveEvery
+	}
+	t := time.NewTicker(d)
+	defer t.Stop()
+	for {
+		select {
+		case <-t.C:
+			if c.wr.Write(Keepalive) != nil {
+				return
+			}
+		case <-c.ended:
+			return
+		case <-c.done:
+			return
 		}
 	}
 }

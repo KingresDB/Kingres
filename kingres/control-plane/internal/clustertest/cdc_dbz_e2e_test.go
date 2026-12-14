@@ -55,6 +55,8 @@ type dbzEngine struct {
 	quiet bool
 	// afterStream: the live changes wait until the mirror streams (SQL Server: a change committed but not yet captured when the snapshot starts shows in the snapshot and again in the stream, which the connector leaves to the consumer)
 	afterStream bool
+	// poke: an update of a mirrored table that the comparison does not read, run while the trial waits (for the stream and for the target to catch up) (Db2: the connector has no heartbeat, so a snapshot ends only when the capture reports a change)
+	poke string
 	// upperColumns: the target columns keep the source's upper case (Oracle, Db2)
 	upperColumns bool
 }
@@ -218,6 +220,9 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 
 	if e.afterStream {
 		for end := time.Now().Add(6 * time.Minute); time.Now().Before(end); time.Sleep(time.Second) {
+			if e.poke != "" {
+				my(e.poke)
+			}
 			if m := leader.Expect(200, "GET", mpath, nil); m["state"] == "streaming" {
 				break
 			}
@@ -304,6 +309,9 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 			if have = tgtState(); have == want {
 				return
 			}
+			if e.poke != "" { // the connector ends a transaction when the next one starts (Db2): a change of a table that the comparison does not read moves the stream on
+				my(e.poke)
+			}
 			time.Sleep(2 * time.Second)
 		}
 		m := leader.Expect(200, "GET", mpath, nil)
@@ -320,6 +328,18 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 	}
 	if m["state"] != "streaming" {
 		t.Fatalf("the mirror is %v (%v), not streaming\ntables %v\nevents %v\n%s", m["state"], m["stateDetail"], leader.Expect(200, "GET", mpath+"/tables", nil)["items"], leader.Expect(200, "GET", mpath+"/events", nil)["items"], leader.LogTail(60))
+	}
+	// a runner restart in the middle of the stream (KINGRES_TEST_CDC_STATE names the runner's state directory): the runner is killed, changes are made while it is away, and the
+	// mirror must come back from its token and the stored schema history and end equal to the source (phase 25, Db2: the schema recovered at the restart lost the scale of a column)
+	if st := os.Getenv("KINGRES_TEST_CDC_STATE"); st != "" {
+		if n := killRunners(t, st); n == 0 {
+			t.Fatalf("no runner found for the state directory %s", st)
+		}
+		my(e.insertNote(1500, "while-away"))
+		my(e.insertNote(1501, "while-away-2"))
+		waitEqual("after the runner restart", 6*time.Minute)
+		my(e.insertNote(1502, "after-restart"))
+		waitEqual("after the runner restart and a change", 3*time.Minute)
 	}
 	for i, n := range c.Nodes {
 		conn := n.ServicePG("mdb")

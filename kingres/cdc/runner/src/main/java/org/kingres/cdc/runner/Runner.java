@@ -400,6 +400,9 @@ public class Runner {
             signalKey = sp.length >= 2 ? sp[sp.length - 2] + "." + sp[sp.length - 1] : spec.get("signalTable").asText();
         }
         String stateDir = System.getProperty("kingres.cdc.state", System.getenv().getOrDefault("STATE_DIRECTORY", "."));
+        if (mirror.matches("[A-Za-z0-9_-]{1,64}")) { // Props.build rejects any other id below
+            Props.discardStaleHistory(stateDir, mirror, token != null && !token.isNull());
+        }
         Properties p = Props.build(kind, mirror, spec, stateDir);
         if ("sqlserver".equals(kind)) { // one point in time for the snapshot when the database allows it (found by the end-to-end trial: a delete during the read left an update to replay on a row that was not there)
             try (java.sql.Connection c = new Observer(fr, kind, spec).connect()) {
