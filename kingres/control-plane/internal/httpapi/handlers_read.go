@@ -55,6 +55,12 @@ func (s *Server) getCluster(c *call, w http.ResponseWriter, r *http.Request) err
 }
 
 func (s *Server) listServers(c *call, w http.ResponseWriter, r *http.Request) error {
+	pp := newParams(r)
+	status := pp.enum("status", "live", "suspect", "draining", "decommissioning", "dead", "pendingRebalance")
+	group := pp.q.Get("serverGroup")
+	if p := pp.err(); p != nil {
+		return p
+	}
 	items, err := s.deps.Store.Servers(r.Context())
 	if err != nil {
 		return s.storeProblem(r, err, "")
@@ -64,6 +70,20 @@ func (s *Server) listServers(c *call, w http.ResponseWriter, r *http.Request) er
 		ptrs[i] = &items[i]
 	}
 	s.completeServers(c, r, ptrs)
+	if status != "" || group != "" {
+		// The status is what completeServers decided from the heartbeats, so the filter runs after it.
+		kept := items[:0:0]
+		for _, sv := range items {
+			if status != "" && sv.Status != status {
+				continue
+			}
+			if group != "" && (sv.ServerGroup == nil || *sv.ServerGroup != group) {
+				continue
+			}
+			kept = append(kept, sv)
+		}
+		items = kept
+	}
 	s.writeJSON(w, r, http.StatusOK, api.ServerList{Items: nonNil(items)})
 	return nil
 }
