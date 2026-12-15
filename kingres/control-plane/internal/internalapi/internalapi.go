@@ -280,7 +280,7 @@ var Calls = map[string]Policy{
 	"POST /backup/restore/fence":    LeaderOrRestoreExecutor,
 	"POST /backup/restore/instance": LeaderOrRestoreExecutor,
 	// The file of the archive of the cluster for a server that joins after the switch-on (internal-api.md).
-	"POST /backup/state/put": LeaderOnly,
+	"POST /backup/state/put": LeaderOrJoining,
 	// The keys of a repository: the leader gives each server the sealed file of the access keys and of the key of an encrypted repository, and asks which generation it holds.
 	// The restore of a cluster: the sequences of a primary, and the exit of a kingresd (step 10). Both carry the fence header of the task run.
 	"POST /backup/restore/sequences":      LeaderOnly,
