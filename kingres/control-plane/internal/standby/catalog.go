@@ -190,6 +190,23 @@ func (r *PGRegistrar) EnsurePrimaries(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+// EnsurePrimariesIn is EnsurePrimaries for one database, for the request that switches sharding on in it: only a refusal of that database's own catalog is
+// returned (it names the database and the rows that disagree). The other databases are not read: a catalog there that shows a group differently (a cluster
+// upgraded from a release that numbered the groups per catalog) is no reason to refuse this database, and the leader's own check reports it every round.
+func (r *PGRegistrar) EnsurePrimariesIn(ctx context.Context, db string) error {
+	if r.DBConn == nil {
+		return nil
+	}
+	want, err := r.systemPrimaries(ctx)
+	if err != nil {
+		return err
+	}
+	if err := r.in(db).ensurePrimaries(ctx, want); err != nil {
+		return fmt.Errorf("the catalog of database %s does not show the primaries of the cluster as the system catalog does: %w", db, err)
+	}
+	return nil
+}
+
 // ensurePrimaries is EnsurePrimaries for the catalog this registrar's Conn opens: kingres.add_node(host, port, group) for each primary that is missing, in
 // the order of the groups. A server that is declared dead is left for the next check (add_node needs it to answer).
 func (r *PGRegistrar) ensurePrimaries(ctx context.Context, want []catPrimary) error {
@@ -251,13 +268,8 @@ func (r *PGRegistrar) EnsureEverywhere(ctx context.Context, e Entry) error {
 	if err != nil {
 		return err
 	}
-	if len(dbs) > 0 {
-		// A refusal for one group must not hold back the standbys of the others: the leader's own call of EnsurePrimaries reports it, and a standby whose
-		// group is still missing is refused by the catalog with its own reason.
-		if err := r.EnsurePrimaries(ctx); err != nil {
-			r.logger().Debug("standby: registering the primaries before a standby", "error", err)
-		}
-	}
+	// The primaries are the caller's: the leader's check runs EnsurePrimaries once per round, before the standbys, and Register does it for one standby (a
+	// standby whose group is still missing in a catalog is refused by that catalog with its own reason).
 	e.CatalogNode = 0
 	for _, db := range dbs {
 		if _, err := r.in(db).register(ctx, e); err != nil {
@@ -295,6 +307,10 @@ func (r *PGRegistrar) Register(ctx context.Context, e Entry) (int32, error) {
 	id, err := r.register(ctx, e)
 	if err != nil {
 		return 0, err
+	}
+	// A refusal for one group must not hold back the standby: the leader's own call of EnsurePrimaries reports it.
+	if err := r.EnsurePrimaries(ctx); err != nil {
+		r.logger().Debug("standby: registering the primaries before a standby", "error", err)
 	}
 	if err := r.EnsureEverywhere(ctx, e); err != nil {
 		return 0, err

@@ -130,8 +130,10 @@ func (o *Ops) baseDefinitions() []task.Definition {
 			return append(steps, task.Step{Name: "Record the settings", Run: o.stepRecordSettings}), nil
 		},
 			// A cancel ends a step that waits for a server (Step.Interruptible of perServer), so that a server that refuses cannot hold the task and the lock of the
-			// operation for ever. The guard allows it at any point: what was done stays (cancelTask says so).
-			Cancellable: func(task.Task) bool { return true }},
+			// operation for ever. The guard allows it at any point: what was done stays, and the cancel message says what is left. Every step is idempotent (the database
+			// is made where it is missing, a node is registered once), but a canceled task is not resumed: the database is dropped and made again.
+			Cancellable: func(task.Task) bool { return true },
+			CancelNote:  "The database may exist on some servers, with its extensions and nodes, without its settings. Drop the database and create it again."},
 		{Kind: KindDatabaseDrop, Dynamic: func(in json.RawMessage) ([]task.Step, error) {
 			p, err := rawInput[dropParams](in)
 			if err != nil {
@@ -139,13 +141,16 @@ func (o *Ops) baseDefinitions() []task.Definition {
 			}
 			// The publication of the ledger ends first: the final round needs the database, and the chain-retired events are what tells an
 			// auditor that the chains ended by an act of the control plane and were not rolled back.
-			steps := []task.Step{{Name: "End the publication of the ledger", Run: o.stepLedgerRetire}}
+			steps := []task.Step{{Name: stepLedgerRetireName, Run: o.stepLedgerRetire}}
 			steps = append(steps, o.perServer(p.Servers, "Drop the database on server %s", o.stepDropOn)...)
 			return o.withDropDatabase(append(steps,
 				task.Step{Name: "Drop the database", Irreversible: true, Run: o.stepDropDB},
 				task.Step{Name: "Remove the settings", Run: o.stepDropSettings}), p.Name), nil
 		},
-			Cancellable: func(task.Task) bool { return true }},
+			// A cancel is let in only until the publication of the ledger has ended: after that the chain-retired events are out, and a database that is left
+			// alive with retired chains would show an auditor a chain that ended while the database goes on. From then on the drop rolls forward only.
+			Cancellable: dropCancellable,
+			CancelNote:  "The database is dropped on some servers only; drop it again to finish."},
 		{Kind: KindLedgerVerify, Steps: []task.Step{
 			{Name: "Verify the ledger", Run: o.stepVerifyLedger},
 		}},
@@ -409,7 +414,15 @@ type writableConnector interface {
 // step went to the home instance, which refused with 25006 (read-only) and was tried again until its budget was over (0.5.1).
 func (o *Ops) noPrimaryHere() bool {
 	w, ok := o.Service.(writableConnector)
-	return ok && !w.HasWritable()
+	if !ok {
+		return false
+	}
+	// A server without instance management (no manager, no pg-bin-dir, an external single instance) knows no instances at all: its service connection is the
+	// database it has, as before 0.5.1, and "no writable instance" would be only the absence of the list.
+	if e, ok := o.Service.(interface{ Enabled() bool }); ok && !e.Enabled() {
+		return false
+	}
+	return !w.HasWritable()
 }
 
 // onPostgres calls f with a connection to the postgres database of each primary this server runs (the one instance ServiceConn names for a connector
@@ -515,6 +528,14 @@ func (o *Ops) stepRecordSettings(ctx context.Context, env *task.Env) error {
 	p, err := inputOf[createParams](env.Task)
 	if err != nil {
 		return err
+	}
+	if p.Sharding && o.EnsureCatalogPrimaries != nil {
+		// The primaries that are not the default instance of their server (a promoted standby on its own port) are skipped by the registration of the other servers
+		// (registerMirrored); they are added here, so that the new database shows every primary at once. A refusal (a failover is running) is not the create.s: the
+		// leader.s check of the catalogs adds them in its next round.
+		if err := o.EnsureCatalogPrimaries(ctx, p.Name); err != nil && o.Log != nil {
+			o.Log.Warn("the catalog of a new sharded database does not show every primary of the cluster yet; the next check of the leader adds them", "database", p.Name, "error", err)
+		}
 	}
 	if err := o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
 		bc := any(nil)
@@ -772,7 +793,7 @@ func (o *Ops) UpdateDatabase(ctx context.Context, actor, name string, req api.Da
 			}
 			if o.EnsureCatalogPrimaries != nil {
 				// the primaries that are not the default instance of their server (after a failover) and the groups that were added later (issue 84)
-				if err := o.EnsureCatalogPrimaries(ctx); err != nil {
+				if err := o.EnsureCatalogPrimaries(ctx, name); err != nil {
 					return problem.New(problem.Conflict, "Sharding could not be switched on for database "+name+": "+err.Error())
 				}
 			}
@@ -894,4 +915,18 @@ func (o *Ops) ledgerOnOthers(ctx context.Context, db string) error {
 		}
 	}
 	return nil
+}
+
+// stepLedgerRetireName is the name of the first step of a database drop, the one that emits the chain-retired events.
+const stepLedgerRetireName = "End the publication of the ledger"
+
+// dropCancellable says whether a database drop may still be canceled: only while the step that ends the publication of the ledger has not run (pending, or
+// skipped because this server publishes no ledger). Once it is running or done the chains are retired and the drop goes forward to the end.
+func dropCancellable(t task.Task) bool {
+	for _, s := range t.Steps {
+		if s.Name == stepLedgerRetireName {
+			return s.State == task.StepPending || s.State == task.StepSkipped
+		}
+	}
+	return true
 }
