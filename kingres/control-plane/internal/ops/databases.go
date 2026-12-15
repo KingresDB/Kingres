@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"regexp"
 	"strconv"
 	"strings"
@@ -978,5 +980,16 @@ func settingProblem(what string, err error) error {
 	if errors.As(err, &pe) {
 		return err
 	}
+	if connectionError(err) {
+		return PGProblem(err) // a restarting or unreachable local instance is retryable (503), not a conflict
+	}
 	return problem.New(problem.Conflict, what+": "+clipText(err.Error()))
+}
+
+// connectionError says whether err means that the local instance could not be reached (a refused or lost connection, a restarting pool), as opposed to a
+// refusal of the setting itself.
+func connectionError(err error) bool {
+	var ne net.Error
+	var ce *pgconn.ConnectError
+	return errors.As(err, &ne) || errors.As(err, &ce) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || pgconn.SafeToRetry(err)
 }

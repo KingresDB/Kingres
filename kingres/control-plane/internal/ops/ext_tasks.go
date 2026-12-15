@@ -550,8 +550,11 @@ func (o *Ops) stepExtCreate(ctx context.Context, env *task.Env) error {
 	// The extension follows to the nodes that the catalogue of the database lists. A server that the catalogue lacks (a group primary that was never registered, issue 90)
 	// would stay without it while this step said done: register the primaries, ask again, and fail here, by the name of the server, when one still lacks it.
 	lack := o.serversLackingExt(ctx, p)
+	reason := ""
 	if len(lack) > 0 && o.EnsureCatalogPrimaries != nil {
-		if err := o.EnsureCatalogPrimaries(ctx, p.Database); err == nil {
+		if err := o.EnsureCatalogPrimaries(ctx, p.Database); err != nil {
+			reason = " (registering the group primaries failed: " + clipText(err.Error()) + ")"
+		} else {
 			if err := ce.SwitchOn(ctx, p.Database, p.Name, p.Version, p.Schema); err != nil {
 				return err
 			}
@@ -559,7 +562,7 @@ func (o *Ops) stepExtCreate(ctx context.Context, env *task.Env) error {
 		}
 	}
 	if len(lack) > 0 {
-		return extErr(problem.ServerRequirementMissing, "%s was not made on server %s: the catalogue of the sharding extension in database %s does not list it as a node (SQLSTATE KE004)", p.Name, strings.Join(lack, ", "), p.Database)
+		return extErr(problem.ServerRequirementMissing, "%s was not made on server %s: the catalogue of the sharding extension in database %s does not list it as a node%s (SQLSTATE KE004)", p.Name, strings.Join(lack, ", "), p.Database, reason)
 	}
 	return nil
 }
@@ -995,6 +998,12 @@ func (o *Ops) ownExtensionUpdate(ctx context.Context, actor, db, name, version s
 	if target == "" || version != target {
 		return nil, problem.New(problem.ExtensionVersionMismatch, fmt.Sprintf("%s is a part of KingresDB and is updated to the version of the installed package, %s, not to %q (SQLSTATE KE003).", name, target, version))
 	}
+	if srv, offered, skew := ownVersionSkew(g, name, target); skew {
+		if offered == "" {
+			offered = "none"
+		}
+		return nil, problem.New(problem.ExtensionVersionMismatch, fmt.Sprintf("Server %s offers %s version %s, not %s: the servers run different packages, so the update waits until every server has the same package (SQLSTATE KE003).", srv, name, offered, target))
+	}
 	p.Major = majorOf(g.states)
 	p.Current = installedVersion(g, name)
 	p.Servers = []string{o.ServerHost}
@@ -1013,8 +1022,10 @@ func (o *Ops) stepExtUpdateOwn(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return err
 	}
-	if err := o.UpgradeExtensions(ctx, []string{p.Database}, []string{p.Name}); err != nil {
-		return extErr(problem.ServerRequirementMissing, "%s (SQLSTATE KE004)", clipText(err.Error()))
+	// Not UpgradeExtensions: it skips the extension when this server lacks it, while the update was accepted because it is installed on some server. The
+	// per-server path updates every server that has it and skips each one that does not.
+	if bad := o.upgradeExtensionEverywhere(ctx, p.Database, p.Name); len(bad) > 0 {
+		return extErr(problem.ServerRequirementMissing, "updating %s in database %s: %s (SQLSTATE KE004)", p.Name, p.Database, clipText(strings.Join(bad, "; ")))
 	}
 	return nil
 }

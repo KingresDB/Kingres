@@ -5,12 +5,17 @@ package ops
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net"
 	"strings"
 	"testing"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
 func TestOwnTargetVersionAndUpdateAvailable(t *testing.T) {
@@ -71,5 +76,66 @@ func TestSettingProblemNamesTheReason(t *testing.T) {
 	var p *problem.Problem
 	if !errors.As(err, &p) || p.Code == problem.ServiceUnavailable || !strings.Contains(p.Detail, "group 2 has no primary node") {
 		t.Fatalf("%v", err)
+	}
+}
+
+// A connection that fails (a restarting local instance) is the retryable 503; a real refusal of the setting stays a conflict.
+func TestSettingProblemConnectionErrorsAreRetryable(t *testing.T) {
+	for _, e := range []error{io.EOF, io.ErrUnexpectedEOF, &net.OpError{Op: "dial", Err: errors.New("connection refused")}, errors.New("closed pool")} {
+		wrapped := fmt.Errorf("making kingres_shard: %w", e)
+		err := settingProblem("Sharding could not be switched on", wrapped)
+		var p *problem.Problem
+		if errors.Is(e, io.EOF) || errors.Is(e, io.ErrUnexpectedEOF) || errors.As(e, new(net.Error)) {
+			if !errors.As(err, &p) || p.Code != problem.ServiceUnavailable {
+				t.Errorf("%v: %v", e, err)
+			}
+		} else if !errors.As(err, &p) || p.Code != problem.Conflict {
+			t.Errorf("%v: %v", e, err)
+		}
+	}
+}
+
+// The update of an extension of KingresDB reaches every server that has it, also when the server that runs the step does not.
+func TestStepExtUpdateOwnUpdatesServersThatHaveIt(t *testing.T) {
+	c := newFakeCluster("a", "b")
+	for _, id := range c.ids {
+		c.ext[id].available[ExtShard] = "0.3"
+	}
+	c.ext["b"].installed[ExtShard] = "0.2"
+	delete(c.ext["a"].installed, ExtShard)
+	in, _ := json.Marshal(extTaskParams{Database: "shop", Name: ExtShard, Own: true})
+	if err := c.ops["a"].stepExtUpdateOwn(context.Background(), &task.Env{Task: task.Task{Input: in}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := c.ext["b"].installed[ExtShard]; got != "0.3" {
+		t.Fatalf("server b has %q", got)
+	}
+	if _, there := c.ext["a"].installed[ExtShard]; there {
+		t.Fatal("the extension was created on a server that lacked it")
+	}
+}
+
+// A rolling upgrade (the servers offer different default versions) is refused up front, by the name of the server, and no update is offered.
+func TestOwnExtensionUpdateRefusesMixedPackages(t *testing.T) {
+	c := newExtCluster(t, "a", "b")
+	c.cp.states["a"].Available["kingres_shard"] = "0.13"
+	c.cp.states["b"].Available["kingres_shard"] = "0.12"
+	for _, id := range []string{"a", "b"} {
+		c.cp.states[id].Installed["kingres_shard"] = extInstalled{Version: "0.12", Schema: "kingres"}
+	}
+	o := c.leader()
+	_, err := o.PrepareUpdateExtension(context.Background(), "admin", "shop", "kingres_shard", api.UpdateExtensionRequest{Version: "0.13"})
+	var p *problem.Problem
+	if !errors.As(err, &p) || p.Code != problem.ExtensionVersionMismatch || !strings.Contains(p.Detail, "Server b") {
+		t.Fatalf("%v", err)
+	}
+	list, err := o.ListDatabaseExtensions(context.Background(), "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range list.Items {
+		if d.Name == "kingres_shard" && d.UpdateAvailable {
+			t.Fatalf("an update is offered: %+v", d)
+		}
 	}
 }
