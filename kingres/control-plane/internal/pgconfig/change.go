@@ -103,7 +103,11 @@ func (l *Leader) check(ctx context.Context, sn *snapshot, req api.ConfigChangeRe
 			continue
 		}
 		if code, msg := CheckLevel(meta, cl, c.Level); code != "" {
-			bad("/level", code, msg)
+			ptr := "/level"
+			if code == "config_parameter_managed" || code == "config_parameter_refused" {
+				ptr = "/name"
+			}
+			bad(ptr, code, msg)
 			continue
 		}
 		switch c.Level {
