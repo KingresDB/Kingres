@@ -4,6 +4,9 @@
 package httpapi
 
 import (
+	"slices"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
 	"strings"
 	"testing"
 )
@@ -76,4 +79,25 @@ func toFloat(v any) float64 {
 		return float64(n)
 	}
 	return 0
+}
+
+// Every authenticated operation answers 400 for a query parameter the contract does not declare for it (the guard's checkQuery), whatever else the operation
+// does. The test sends one to every operation, and checks that every operation of the first half of the alphabet declares the 400.
+func TestAuthenticatedOperationsAnswerAndDeclareTheUnknownQueryParameter(t *testing.T) {
+	doc := loadSpec(t)
+	e := newEnv(t)
+	e.initialize()
+	tok := e.token(auth.RoleAdmin)
+	for _, op := range doc.Operations {
+		if op.Role == "none" {
+			continue
+		}
+		w := e.do(req{method: op.Method, path: concretePath(op.Path) + "?zz_unknown=1", bearer: tok, tls: true, body: bodyFor0(op.Method)})
+		if w.Code != 400 {
+			t.Errorf("%s answered %d to an unknown query parameter", op.ID, w.Code)
+		}
+		if strings.ToLower(op.ID)[0] <= 'l' && !slices.Contains(op.Responses, "400") {
+			t.Errorf("%s answers 400 to an unknown query parameter and does not declare it", op.ID)
+		}
+	}
 }

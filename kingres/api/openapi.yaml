@@ -204,6 +204,7 @@ paths:
               schema: { type: string }
         '304':
           description: The representation of the `If-None-Match` ETag is still current; no body.
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -249,6 +250,7 @@ paths:
               schema: { type: object, description: "The OpenAPI document (the same as the YAML one)." }
         '304':
           description: The representation of the `If-None-Match` ETag is still current; no body.
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -323,6 +325,7 @@ paths:
       x-required-role: kingres_stats
       responses:
         '204': { description: Signed out. }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -366,6 +369,7 @@ paths:
                     serverId: 10.0.0.11
                     clusterId: 7d1f2c0e-3b2a-4d58-9c51-2f6f0a1b9e11
                     clusterName: prod
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -582,6 +586,7 @@ paths:
                       - { name: api, state: running, since: '2026-11-13T08:00:00Z' }
                       - { name: agent, state: running, since: '2026-11-13T08:00:00Z' }
                       - { name: etcd, state: running, since: '2026-11-13T08:00:01Z' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -600,6 +605,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ServerResources' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -624,6 +630,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/InstanceList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -644,6 +651,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Instance' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -788,6 +796,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LocalSettings' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -956,6 +965,7 @@ paths:
                     openAlerts: { critical: 0, warning: 1, info: 0 }
                     features: { sharding: true, ledger: true }
                     updatedAt: '2026-11-14T10:00:00Z'
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -979,6 +989,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ClusterSummary' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -1089,6 +1100,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ServerDetail' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -1461,6 +1473,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/BackupOverview' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -1480,6 +1493,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/BackupSettings' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -1622,6 +1636,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/BackupRepository' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -1638,6 +1653,7 @@ paths:
       x-required-role: kingres_admin
       responses:
         '204': { description: Removed. }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -1785,6 +1801,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/BackupRetention' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -1834,6 +1851,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/BackupServerSettings' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -1879,6 +1897,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/BackupArchiveState' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -1965,6 +1984,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Backup' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -2115,6 +2135,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/BackupSchedule' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -2157,6 +2178,7 @@ paths:
       x-required-role: kingres_admin
       responses:
         '204': { description: Removed. }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -2184,6 +2206,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/BackupRun' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -2256,6 +2279,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RestorePoint' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -2354,6 +2378,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Restore' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -2515,6 +2540,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CaEscrowStatus' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -2608,6 +2634,7 @@ paths:
                     items:
                       - { name: rack-a, description: Row 1, serverIds: [10.0.0.11, 10.0.0.12] }
                       - { name: rack-b, description: Row 2, serverIds: [10.0.0.13] }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -2657,6 +2684,7 @@ paths:
       x-required-role: kingres_ops
       responses:
         '204': { description: Deleted. }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -2681,6 +2709,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/TransferConnectionList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -2732,6 +2761,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/TransferConnection' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -2776,6 +2806,7 @@ paths:
       x-required-role: kingres_admin
       responses:
         '204': { description: Deleted. }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -2826,6 +2857,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LiveTransferList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -2951,6 +2983,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LiveTransfer' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -3007,6 +3040,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LiveTransferIncomingReport' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -3197,6 +3231,7 @@ paths:
                     replicaCount: 1
                     defaultDurability: sync
                     ledgerDigestIntervalSeconds: { default: 3600, minimum: 60, maximum: 86400 }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -3234,6 +3269,7 @@ paths:
                         rebalanceRequired: false
                         createdBy: kingres_root
                         createdAt: '2026-10-01T09:30:00Z'
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -3295,6 +3331,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Database' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -3382,6 +3419,7 @@ paths:
                   value:
                     items:
                       - { name: kexp, owner: app, encoding: UTF8, sizeBytes: 52428800, adoptable: true, refusalCount: 0 }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -3407,6 +3445,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/DatabaseAdoptionPreflight' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -3564,6 +3603,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/OrphanSnapshotList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -3586,6 +3626,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/DatabaseSnapshotList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -3636,6 +3677,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/DatabaseSnapshot' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -3710,6 +3752,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/GoBackPlan' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -3809,6 +3852,7 @@ paths:
                     servers:
                       - { serverId: srv-a, installedVersion: '1.0', state: ok }
                       - { serverId: srv-b, installedVersion: '1.0', state: ok }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -3902,6 +3946,7 @@ paths:
                     switch: { nextMode: enforce, allowed: false, reasons: [{ code: av_window_action, object: node 1, message: 'node 1 (primary of group 0, srv-a:5432) has dtx_window_action "count", it must be "rollback".' }] }
                     taskId: null
                     partial: false
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -3963,6 +4008,7 @@ paths:
               schema: { $ref: '#/components/schemas/AtomicVisibilityKill' }
               examples:
                 on: { value: { active: true, since: '2026-12-01T10:00:00Z', by: alice, pendingServerIds: [] } }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -4111,6 +4157,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/SchemaDetail' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -4237,6 +4284,7 @@ paths:
                       - { name: id, type: bigint, nullable: false, canBeDistributionColumn: true, distributionBlockedReason: null, blockingKeys: [] }
                       - { name: customer_id, type: bigint, nullable: false, canBeDistributionColumn: false, distributionBlockedReason: notInUniqueKey, blockingKeys: [orders_pkey] }
                       - { name: payload, type: jsonb, nullable: true, canBeDistributionColumn: false, distributionBlockedReason: unsupportedType, blockingKeys: [] }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -4427,6 +4475,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/TableSnapshotList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -4477,6 +4526,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/TableSnapshotPlan' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -4503,6 +4553,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/TableSnapshot' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -4908,6 +4959,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/PartitionPolicy' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -4958,6 +5010,7 @@ paths:
       x-required-role: kingres_admin
       responses:
         '204': { description: Removed. }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -5041,6 +5094,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/PartitionRun' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -5453,6 +5507,7 @@ paths:
                           - { instanceId: 5, serverId: 10.0.0.11, role: standby, state: running, port: 5435, timeline: 1, syncState: sync, lagBytes: 512, lagSeconds: 0.05, isOnPreferredServer: true }
                         slots:
                           - { name: kg_g1_i5, type: physical, active: true, instanceId: 5, retainedWalBytes: 8388608 }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -5521,6 +5576,7 @@ paths:
               examples:
                 idle:
                   value: { state: idle, needsDecision: [], groups: [], cancellable: false, lastReport: null }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -5603,6 +5659,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/FailoverReport' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -5688,6 +5745,7 @@ paths:
                     progress: null
                     inFlightMoves: []
                     lastReport: null
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -5843,6 +5901,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/RebalanceReport' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -5899,6 +5958,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Task' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -5924,6 +5984,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Task' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -5969,6 +6030,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/WarmupOverview' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -5988,6 +6050,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/WarmupSettings' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -6087,6 +6150,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/WarmupReport' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -6225,6 +6289,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/WarmPolicy' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -6267,6 +6332,7 @@ paths:
       x-required-role: kingres_admin
       responses:
         '204': { description: Removed. Nothing is evicted. }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -6404,6 +6470,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/WarmupRun' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -6576,6 +6643,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/AutoPrewarmState' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -6622,6 +6690,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/HostReport' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -6666,6 +6735,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/WalDirectoryState' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -6740,6 +6810,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ClusterRoleInfoList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -6824,6 +6895,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Role' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -6870,6 +6942,7 @@ paths:
       x-required-role: kingres_admin
       responses:
         '204': { description: Dropped. }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -7081,6 +7154,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CloneSnapshotSettings' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -7134,6 +7208,7 @@ paths:
                       - { type: hostssl, databases: [all], users: [all], address: 10.0.0.0/24, method: scram-sha-256, comment: Internal clients }
                     applyStatus:
                       - { serverId: 10.0.0.11, appliedRevision: 7, error: null }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -7198,6 +7273,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/StoredSecretList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -7221,6 +7297,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/StoredSecret' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -7321,6 +7398,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LdapBindSecretList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -7342,6 +7420,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LdapBindSecret' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -7382,6 +7461,7 @@ paths:
       x-required-role: kingres_admin
       responses:
         '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -7536,6 +7616,7 @@ paths:
                     rebalance: { maxConcurrentMoves: 4 }
                     features: { sharding: true, ledger: true }
                     restart: { required: false, serverIds: [] }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -7660,6 +7741,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ConfigParameter' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -7802,6 +7884,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ConfigServerList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -7823,6 +7906,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ConfigSummary' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -7847,6 +7931,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ClusterTime' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -7865,6 +7950,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/TimeZoneList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -7916,6 +8002,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ExtensionCatalog' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -7937,6 +8024,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ExtensionCatalogEntry' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -7957,6 +8045,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ExtensionPackages' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -7976,6 +8065,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ServerPackages' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -7997,6 +8087,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/DatabaseExtensionList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -8041,6 +8132,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/DatabaseExtensionCatalogue' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -8149,6 +8241,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/DatabaseFeatureSet' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -8169,6 +8262,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/PreloadLibraries' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -8262,6 +8356,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LedgerStatusList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -8296,6 +8391,7 @@ paths:
                     chains:
                       - { shardGroupId: 1, latestBlockHeight: 4210, latestBlockHash: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08, latestBlockAt: '2026-11-14T09:59:00Z', lastVerifiedBlockHeight: 4200, verificationState: passed }
                       - { shardGroupId: 2, latestBlockHeight: 3980, latestBlockHash: 60303ae22b998861bce3b28f33eec1be758a213c86c93c076dbe9f558c11c752, latestBlockAt: '2026-11-14T09:59:30Z', lastVerifiedBlockHeight: 3980, verificationState: passed }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -8389,6 +8485,7 @@ paths:
                         document: { database: shop, chain_id: 17202ffe706c2492b94de2c0b2d5b17aabc8619befa91746fbf798ddd0905249, hash_version: 1, height: 4211, block_hash: 2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae, block_closed_at: '2026-11-14T10:00:00.000000Z', generated_at: '2026-11-14T10:00:00.250000Z' }
                     aggregateHash: null
                     anchors: []
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -8482,6 +8579,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LedgerVerification' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -8674,6 +8772,7 @@ paths:
       responses:
         '204':
           description: The cancel was requested.
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -8696,6 +8795,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LedgerSettingsCluster' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -8742,6 +8842,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LedgerSigning' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -8882,6 +8983,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LedgerPublication' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -8905,6 +9007,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LedgerPublicationAudit' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -9057,6 +9160,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LedgerCheckReport' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -9078,6 +9182,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LedgerAnchorTargetList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -9130,6 +9235,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LedgerAnchorTarget' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -9174,6 +9280,7 @@ paths:
       responses:
         '204':
           description: The target was deleted.
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -9228,6 +9335,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LedgerWitnessList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -9347,6 +9455,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LedgerNotary' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -9391,6 +9500,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LedgerWitnessPolicy' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -9443,6 +9553,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LedgerAggregateEpoch' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -9740,6 +9851,7 @@ paths:
           content:
             application/gzip:
               schema: { type: string, format: binary, description: The bundle archive. }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -9764,6 +9876,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/LedgerClientKeyList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -9985,6 +10098,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Alert' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -10263,6 +10377,7 @@ paths:
                     chunkAlign: 65536
                     sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
                     expiresAt: '2026-11-23T10:15:00Z'
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/DataTransferForbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -10319,6 +10434,7 @@ paths:
       x-required-role: kingres_admin
       responses:
         '204': { description: The upload was deleted. }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/DataTransferForbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -10511,6 +10627,7 @@ paths:
                     createdAt: '2026-11-22T09:40:00Z'
                     expiresAt: '2026-11-23T09:40:00Z'
                     downloadedAt: null
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/DataTransferForbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -10527,6 +10644,7 @@ paths:
       x-required-role: kingres_admin
       responses:
         '204': { description: The export was deleted. }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/DataTransferForbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -10590,6 +10708,7 @@ paths:
               schema: { type: string, format: binary, description: The bytes of the range of a compressed file. }
               examples:
                 gzipRange: { summary: Bytes of a compressed export (binary), value: '' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/DataTransferForbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -10619,6 +10738,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/UpgradeStatus' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -10637,6 +10757,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/UpgradeSettings' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -10683,6 +10804,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/UpgradeReleaseList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -10702,6 +10824,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/UpgradeReleaseList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -10927,6 +11050,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/UpgradeKeyList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -11038,6 +11162,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/UpgradeUpload' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -11086,6 +11211,7 @@ paths:
       x-required-role: kingres_admin
       responses:
         '204': { description: The upload was deleted. }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -11108,6 +11234,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CdcSourceList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -11160,6 +11287,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CdcSource' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -11205,6 +11333,7 @@ paths:
       x-required-role: kingres_admin
       responses:
         '204': { description: Done. }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -11255,6 +11384,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CdcMirrorList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -11305,6 +11435,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CdcMirror' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -11350,6 +11481,7 @@ paths:
       x-required-role: kingres_admin
       responses:
         '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -11561,6 +11693,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CdcMirrorTableList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -11613,6 +11746,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CdcMirrorTable' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -11640,6 +11774,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CdcMirrorTable' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -11762,6 +11897,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CdcServerList' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
@@ -11858,6 +11994,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/CdcCutover' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
@@ -11905,6 +12042,7 @@ paths:
       x-required-role: kingres_admin
       responses:
         '202': { $ref: '#/components/responses/AcceptedTask' }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
