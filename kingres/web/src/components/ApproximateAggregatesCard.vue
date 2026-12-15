@@ -91,7 +91,7 @@ const lockedReason = () =>
             </thead>
             <tbody>
               <tr v-for="s in aggregates.data.value.servers" :key="s.serverId">
-                <th scope="row" class="mono">
+                <th scope="row" class="mono server-id">
                   <SafeName :value="s.serverId" kind="text" :max="60" />
                 </th>
                 <td><NullableValue :value="s.installedVersion" safe /></td>
@@ -112,6 +112,10 @@ const lockedReason = () =>
 </template>
 
 <style scoped>
+/* The card is a narrow column: the 9em that base.css gives a row header pushed the State badge out of view. */
+.table tbody th.server-id {
+  min-width: 0;
+}
 .kv {
   display: grid;
   grid-template-columns: fit-content(45%) minmax(0, 1fr);
