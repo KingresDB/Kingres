@@ -12,6 +12,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -149,6 +150,18 @@ func (s *Server) bodyWith(w http.ResponseWriter, r *http.Request, dst any, close
 	return nil
 }
 
+// uniqueItems refuses a list that the contract declares with uniqueItems when it holds a value twice; the field names the second place.
+func uniqueItems(field string, items []string) error {
+	seen := make(map[string]bool, len(items))
+	for i, v := range items {
+		if seen[v] {
+			return problem.Validation("The request is invalid.", problem.FieldError{Field: field + "/" + strconv.Itoa(i), Message: "must not repeat a value", Code: "unique"})
+		}
+		seen[v] = true
+	}
+	return nil
+}
+
 func (s *Server) createRole(c *call, w http.ResponseWriter, r *http.Request) error {
 	o, err := s.needOps()
 	if err != nil {
@@ -239,6 +252,9 @@ func (s *Server) setRoleMemberships(c *call, w http.ResponseWriter, r *http.Requ
 	if err := s.bodyWith(w, r, &req, false, "memberOf"); err != nil {
 		return err
 	}
+	if err := uniqueItems("/memberOf", req.MemberOf); err != nil {
+		return err
+	}
 	if err := o.SetMemberships(r.Context(), c.session.Username, name, req.MemberOf); err != nil {
 		return err
 	}
@@ -257,6 +273,9 @@ func (s *Server) setRoleClusterRoles(c *call, w http.ResponseWriter, r *http.Req
 	}
 	var req api.RoleClusterRolesRequest
 	if err := s.bodyWith(w, r, &req, false, "clusterRoles"); err != nil {
+		return err
+	}
+	if err := uniqueItems("/clusterRoles", req.ClusterRoles); err != nil {
 		return err
 	}
 	if err := o.SetClusterRoles(r.Context(), c.session.Username, name, req.ClusterRoles); err != nil {
