@@ -5,7 +5,7 @@
 // the way to the cutover. Every consequence is said before the button that does it, and what the server requires to be typed is typed.
 import { computed, ref } from 'vue'
 import { useMutation, useQueryClient } from '@tanstack/vue-query'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRouter } from 'vue-router'
 import GateButton from '@/components/GateButton.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
 import TaskActionDialog from '@/components/TaskActionDialog.vue'
@@ -47,6 +47,12 @@ const direct = useMutation({
 
 type Dialog = 'stop' | 'repair' | 'release' | 'delete' | null
 const dialog = ref<Dialog>(null)
+const router = useRouter()
+/** The mirror is gone: its page would only say "Not found", so the console goes back to the list. */
+function leaveDeleted(): void {
+  dialog.value = null
+  void router.push({ name: 'mirrors' })
+}
 const keep = ref<'keep' | 'drop'>('keep')
 const releaseDb = ref('')
 const releaseTables = ref('')
@@ -261,6 +267,7 @@ const canDelete = computed(() => ['draft', 'ready', 'failed', 'stopped'].include
     danger
     :start="() => endpoints.deleteCdcMirror(id)"
     :invalidate="invalidate"
+    @done="leaveDeleted"
     @close="dialog = null"
   >
     <p>

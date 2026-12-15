@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cce"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdccutover"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdckeeper"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcmirror"
@@ -538,10 +540,8 @@ func (d *Driver) stopSourceIn(ctx context.Context, m cdcstore.Mirror) error {
 	if _, err := q.Exec(ctx, "SET default_transaction_read_only = off"); err != nil {
 		return err
 	}
-	for _, s := range cdcnative.DropSlotSQL(m.ID) {
-		if _, err := q.Exec(ctx, s); err != nil {
-			return err
-		}
+	if err := dropSlotThenPublications(ctx, q, m.ID, "The slot of the source is still in use; the stop is repeated."); err != nil {
+		return err
 	}
 	name := cdcnative.SlotName(m.ID)
 	for _, k := range []string{"slot", "publication"} {
@@ -690,4 +690,156 @@ func startAcks(m cdcstore.Mirror, in TaskInput) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// clearSourceLeftovers is the first step of abandoning a mirror: what a preparation that failed left at the source (the publications and the slot, recorded as planned or
+// created before they were made) is dropped there, and its record is closed, so that the mirror can be removed. A preparation that stopped at its first statement
+// (a role that owns none of the tables cannot make the publication) leaves only the record of the plan, and nothing at the source. What the mirror holds on the cluster
+// (its tables, triggers and progress row) is not touched: those are released or dropped by their own tasks. A source that cannot be reached answers an error that says so,
+// and nothing is removed. The slot of a stream that still runs is never dropped (the abandon of an active mirror is refused by the store before this).
+func (d *Driver) clearSourceLeftovers(ctx context.Context, mirrorID int64) error {
+	if d.Cut == nil || d.Run == nil {
+		return nil
+	}
+	var left []cdcstore.Object
+	for _, k := range []string{"publication", "slot"} {
+		objs, err := d.Cut.ListObjects(ctx, mirrorID, k)
+		if err != nil {
+			return err
+		}
+		for _, o := range objs {
+			if o.Side == "source" && o.State != "left" {
+				left = append(left, o)
+			}
+		}
+	}
+	if len(left) == 0 {
+		return nil
+	}
+	m, err := d.Records.GetMirror(ctx, mirrorID)
+	if err != nil {
+		return err
+	}
+	src, err := d.Run.GetSource(ctx, m.SourceID)
+	if err != nil {
+		return err
+	}
+	if cdccutover.State(m.State).Active() {
+		return problem.New(problem.MirrorActive, "The mirror "+m.Name+" is "+m.State+"; stop it first.")
+	}
+	if src.Kind == "postgres" && d.Sources != nil {
+		if err := d.dropSourceObjects(ctx, m); err != nil {
+			return err
+		}
+	}
+	for _, o := range left {
+		if err := d.Run.PutObject(ctx, mirrorID, "source", o.Kind, o.Name, "dropped"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// clearTargetProgress closes the record of the progress row of a mirror whose preparation failed at that row (the target database was missing, the router refused): the row
+// was planned and never made, so nothing is left to remove, and the record stopped the abandon ("The mirror still has 1 recorded objects"). A row that was made is deleted first.
+func (d *Driver) clearTargetProgress(ctx context.Context, mirrorID int64) error {
+	if d.Cut == nil || d.Run == nil {
+		return nil
+	}
+	objs, err := d.Cut.ListObjects(ctx, mirrorID, "progress_row")
+	if err != nil {
+		return err
+	}
+	for _, o := range objs {
+		if o.Side != "target" || o.State == "dropped" || o.State == "left" {
+			continue
+		}
+		m, err := d.Records.GetMirror(ctx, mirrorID)
+		if err != nil {
+			return err
+		}
+		if cdccutover.State(m.State).Active() {
+			return problem.New(problem.MirrorActive, "The mirror "+m.Name+" is "+m.State+"; stop it first.")
+		}
+		if d.Nodes == nil {
+			return errors.New("the progress row cannot be removed: no session on the target is available")
+		}
+		stmts := []string{fmt.Sprintf(`DELETE FROM kingres_mirror.progress WHERE mirror_id = %d`, mirrorID)}
+		if err := d.Nodes.Router(ctx, m.Database, stmts); err != nil && !(o.State == "planned" && provesNothingMade(err)) {
+			return fmt.Errorf("the progress row: %w", err)
+		}
+		if err := d.Run.PutObject(ctx, mirrorID, "target", o.Kind, o.Name, "dropped"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dropSourceObjects drops the slot and the publications of a mirror at a PostgreSQL source (each statement ignores what does not exist) and refuses a slot that is in use.
+func (d *Driver) dropSourceObjects(ctx context.Context, m cdcstore.Mirror) error {
+	dl, err := d.Sources.Dialer(ctx, m)
+	if err != nil {
+		return err
+	}
+	q, err := dl.Query(ctx)
+	if err != nil {
+		return problem.New(problem.Conflict, "The source cannot be reached to remove what the mirror made there ("+clipText(err.Error())+"); repair the connection of the source and remove the mirror again.")
+	}
+	defer q.Close(context.Background())
+	if _, err := q.Exec(ctx, "SET default_transaction_read_only = off"); err != nil {
+		return err
+	}
+	// Asked again now that the session is open: the mirror may have been started (a run of the stream, a repeated start) since the objects were listed.
+	now, err := d.Records.GetMirror(ctx, m.ID)
+	if err != nil {
+		return err
+	}
+	if cdccutover.State(now.State).Active() {
+		return problem.New(problem.MirrorActive, "The mirror "+now.Name+" is "+now.State+"; stop it first.")
+	}
+	return dropSlotThenPublications(ctx, q, m.ID, "The slot of the source is still in use; the removal is repeated when it is free.")
+}
+
+// dropSlotThenPublications drops the slot of a mirror and, only when it is gone, its publications. A slot that a walsender uses (a runner that is still connected, also one
+// that the control plane believes stopped) is read first and again after the drop; while it exists the publications stay, so that the stream is not left without them.
+// inUse is the refusal.
+func dropSlotThenPublications(ctx context.Context, q slotSession, mirrorID int64, inUse string) error {
+	slot, err := cdcnative.ReadSlot(ctx, q, mirrorID)
+	if err != nil {
+		return err
+	}
+	if slot.Exists && slot.Active {
+		return problem.New(problem.Conflict, inUse)
+	}
+	if _, err := q.Exec(ctx, cdcnative.DropSlotStatement(mirrorID)); err != nil {
+		return err
+	}
+	if slot, err = cdcnative.ReadSlot(ctx, q, mirrorID); err != nil {
+		return err
+	}
+	if slot.Exists {
+		return problem.New(problem.Conflict, inUse)
+	}
+	for _, s := range cdcnative.DropPublicationsSQL(mirrorID) {
+		if _, err := q.Exec(ctx, s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// slotSession is the part of a session at the source that dropSlotThenPublications uses.
+type slotSession interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// provesNothingMade is true for the answers that show the progress row of a planned record was never made: the target database does not exist (3D000) or the table of the
+// row does not (42P01). Any other error (network, no leader, timeout) may hide a row whose insert succeeded before the record was marked created, so the record is kept.
+func provesNothingMade(err error) bool {
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) {
+		return pe.Code == "3D000" || pe.Code == "42P01"
+	}
+	return strings.Contains(err.Error(), "does not exist")
 }

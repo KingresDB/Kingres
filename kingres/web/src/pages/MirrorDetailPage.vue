@@ -16,7 +16,7 @@ import MirrorTables from '@/components/cdc/MirrorTables.vue'
 import MirrorTruncatePanel from '@/components/cdc/MirrorTruncatePanel.vue'
 import ReferenceNote from '@/components/cdc/ReferenceNote.vue'
 import { endpoints } from '@/api/endpoints'
-import { keys, POLL } from '@/api/queries'
+import { keys, POLL, useCdcAsk } from '@/api/queries'
 import { formatAgo, formatDateTime, formatLag } from '@/lib/format'
 import { MOVING_STATES, guardState, kindLabel } from '@/lib/cdc'
 import { CDC_MIRROR_STATE } from '@/lib/status'
@@ -41,8 +41,18 @@ const events = useQuery({
   queryFn: () => endpoints.listCdcMirrorEvents(mirrorId.value, { limit: 100 }),
   refetchInterval: POLL.normal,
 })
-const sources = useQuery({ queryKey: keys.cdcSources, queryFn: endpoints.listCdcSources })
-const servers = useQuery({ queryKey: keys.cdcServers, queryFn: endpoints.listCdcServers })
+const ask = useCdcAsk()
+const sources = useQuery({
+  queryKey: keys.cdcSources,
+  queryFn: endpoints.listCdcSources,
+  enabled: ask,
+})
+const servers = useQuery({
+  queryKey: keys.cdcServers,
+  queryFn: endpoints.listCdcServers,
+  enabled: ask,
+  retry: false,
+})
 
 const m = computed(() => mirror.data.value)
 const rows = computed(() => tables.data.value?.items ?? [])

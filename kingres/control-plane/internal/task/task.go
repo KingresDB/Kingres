@@ -456,6 +456,8 @@ type Definition struct {
 	// cancellable once its irreversible step is done: it rolls forward only. Nil: every
 	// unfinished task is cancellable.
 	Cancellable func(t Task) bool
+	// CancelNote, when set, is added to the message of a task of this kind that was canceled: what the cancel leaves behind and what finishes it.
+	CancelNote string
 	// Committed, when set, says whether a task has passed a point of no return that its steps recorded in its Mark (the task is read as the store has it now;
 	// its Mark is MarkUnreadable when the store could not be asked, which counts as passed). The engine never fails or cancels such a task: where it would
 	// (a step that returns an error, the give-up after repeated fence refusals, a cancel request), the task is paused instead, with note and the reason as its
@@ -1330,6 +1332,9 @@ func (e *Engine) cancelTask(ctx context.Context, t Task, def Definition, next in
 	msg := "The task was canceled between steps."
 	if len(irrev) > 0 {
 		msg += " Steps already done are not undone, including irreversible ones."
+	}
+	if def.CancelNote != "" {
+		msg += " " + def.CancelNote
 	}
 	te := &Error{Code: CodeCanceled, Message: msg, Retryable: false}
 	if err := e.finish(ctx, t, Failed, te); err != nil {

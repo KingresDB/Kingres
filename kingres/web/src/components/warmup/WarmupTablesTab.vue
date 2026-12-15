@@ -168,8 +168,8 @@ const act = useMutation({
         @retry="list.refetch()"
       >
         <TableWrap>
-          <table data-testid="tables-table">
-            <caption>
+          <table class="table" data-testid="tables-table">
+            <caption class="sr-only">
               Warm tables
             </caption>
             <thead>
@@ -231,8 +231,8 @@ const act = useMutation({
                     <p v-else-if="p.binding.state === 'tableMissing'" role="status">
                       The table {{ p.schema }}.{{ p.table }} is not in the database any more.
                     </p>
-                    <table>
-                      <caption>
+                    <table class="table">
+                      <caption class="sr-only">
                         {{
                           p.table
                         }}
@@ -355,8 +355,8 @@ const act = useMutation({
             The table does not fit the budget of at least one instance. It cannot be saved.
           </p>
           <TableWrap>
-            <table>
-              <caption>
+            <table class="table">
+              <caption class="sr-only">
                 The budget per instance
               </caption>
               <thead>

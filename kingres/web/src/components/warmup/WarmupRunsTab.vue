@@ -79,8 +79,8 @@ const act = useMutation({
         @retry="runs.refetch()"
       >
         <TableWrap>
-          <table data-testid="runs-table">
-            <caption>
+          <table class="table" data-testid="runs-table">
+            <caption class="sr-only">
               Runs
             </caption>
             <thead>

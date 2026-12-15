@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/config"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ha"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/membership"
@@ -47,6 +49,13 @@ func newStandbyParts(cfg config.Config, svc *cluster.Service, self string, log *
 		return nil, err
 	}
 	// The share of a standby made on a server the phase has touched is computed from the bounds of the system database (phase 20, design 13.3).
+	if bound := failover.MaxCheckAge; cfg.HA.LeaseDuration+cfg.HA.LeaseMargin >= bound {
+		// The check of a group that saw a synchronous standby streaming is counted up to the last moment a lost primary could act, which is its last heartbeat plus the lease and the margin: it can never be
+		// within the limit then, and an automatic failover of a crashed primary always waits for a decision (issue 85).
+		// The limit is the fixed 30 s: standby-sync-grace of this server does not raise it, the old primary's server may run with another value.
+		log.Warn("lease-duration plus lease-margin is not shorter than 30 s: the verdict of a failover of a lost primary is always \"possible\", so an automatic failover waits for a decision",
+			"leaseDuration", cfg.HA.LeaseDuration, "leaseMargin", cfg.HA.LeaseMargin)
+	}
 	agent.MemoryBounds = func(ctx context.Context) (instance.CalcParams, error) {
 		return opsSvc.WarmupMemoryBounds(ctx, self, false)
 	}
@@ -90,6 +99,17 @@ func newStandbyParts(cfg config.Config, svc *cluster.Service, self string, log *
 	})
 	reg.SetStandbys(agent)
 	members.Standbys = l
+	// Enabling sharding on a database registers every primary of the cluster in its catalog under the system catalog's group ids (issue 84).
+	if pr, ok := l.Registrar.(interface {
+		EnsurePrimariesIn(ctx context.Context, db string) error
+	}); ok {
+		opsSvc.EnsureCatalogPrimaries = ensureNotInFailover(func(ctx context.Context) map[int32]bool {
+			if l.Busy == nil { // set by the failover wiring, which is made after this
+				return nil
+			}
+			return l.Busy(ctx)
+		}, pr.EnsurePrimariesIn)
+	}
 	opsSvc.OnReplicaCount = func(ctx context.Context) (*task.Task, error) {
 		eng := opsSvc.Engine()
 		if eng == nil {
@@ -135,4 +155,17 @@ func probesOf(p *standbyParts) []func(context.Context, time.Time) ([]monitor.Con
 			}
 			return (*f)(ctx, now)
 		}}
+}
+
+// ensureNotInFailover wraps the registration of the primaries in the catalog of one database for a request: the leader skips its own check while a group is in a
+// failover (its catalogs are being moved), and a request must not write them then either. busy may be nil (no failover machinery: nothing is busy).
+func ensureNotInFailover(busy func(ctx context.Context) map[int32]bool, ensure func(ctx context.Context, db string) error) func(ctx context.Context, db string) error {
+	return func(ctx context.Context, db string) error {
+		if busy != nil {
+			if groups := busy(ctx); len(groups) > 0 {
+				return errors.New("a failover is running; the catalog of the database cannot be changed until it has finished, try again then")
+			}
+		}
+		return ensure(ctx, db)
+	}
 }

@@ -553,6 +553,13 @@ type GroupFacts struct {
 	// LastKnownLsn and LastKnownAge are the primary's flush position at that check.
 	LastKnownLsn string
 	LastKnownAge time.Duration
+	// CheckedAt is when that check was made (zero: not known) and Window is what was added to its age for the time the old primary could still act
+	// unobserved (its last heartbeat plus lease and margin; zero when none was added): the verdict says both (issue 85).
+	CheckedAt time.Time
+	Window    time.Duration
+	// Grace is the setting standby-sync-grace: a primary drops its synchronous standby only after that long without it, so a check that saw the
+	// standby streaming stays true for that long. Zero: MaxCheckAge. It is never below MaxCheckAge.
+	Grace time.Duration
 	// PrimaryPlanned is the number of standbys the primary's server held in its plan at the last check (F3-02).
 	PrimaryPlanned int
 	// AsyncDatabases are the databases whose durability is async.

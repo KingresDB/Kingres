@@ -148,7 +148,14 @@ func (o *Ops) DatabaseClonePlan(ctx context.Context, req ClonePlanRequest) (clon
 	} else if rec != nil {
 		in.ClosedByTask = rec.Task
 	}
-	return clonesnap.BuildPlan(in), nil
+	plan := clonesnap.BuildPlan(in)
+	// The ledger is refused by the task itself (7.4, N10), after it has closed the source and copied it; the plan says so up front, so that nothing is closed for a clone that cannot end.
+	if !req.snapshot {
+		if n, refused := liveLedgerRefusal(o.snapshotSettings(ctx, req.Database)); refused {
+			plan.Refusals = append(plan.Refusals, n)
+		}
+	}
+	return plan, nil
 }
 
 // snapshotCloneRefusals are the refusals of 13.2 that a clone from a snapshot has too (12.5): the snapshot is not ready or not there on every group, the cluster is not as it was
@@ -409,4 +416,17 @@ func probeKey(device, dir string) string {
 		return dir
 	}
 	return "device:" + device
+}
+
+// liveLedgerRefusal is the refusal of a clone of a database that has the ledger extension (7.4, N10), read from the settings document of the live database
+// (snapshotSettings). A document that cannot be read gives no refusal: the task checks again on its private copy.
+func liveLedgerRefusal(settingsDoc string) (clonesnap.Note, bool) {
+	set, err := settingsOfDoc([]byte(settingsDoc))
+	if err != nil {
+		return clonesnap.Note{}, false
+	}
+	if _, has := set.Extensions[extguard.Ledger]; !has {
+		return clonesnap.Note{}, false
+	}
+	return clonesnap.Note{Code: checkLedgerInUse, Detail: "the database has the ledger extension; a clone of it is refused"}, true
 }

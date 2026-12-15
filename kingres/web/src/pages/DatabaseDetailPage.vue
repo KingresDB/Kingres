@@ -460,7 +460,7 @@ function storageBlocked(t: Table): string {
       <span>
         All tables and data of <strong><SafeName :value="db.name" :max="80" /></strong>
         <template v-if="db.stats.sizeBytes !== null"
-          >({{ formatBytes(db.stats.sizeBytes) }})</template
+          >{{ ' ' }}({{ formatBytes(db.stats.sizeBytes) }})</template
         >
         are deleted on every server, including the replicas. This cannot be undone.
       </span>

@@ -347,6 +347,7 @@ export const ALERT_KIND_LABEL: Record<AlertKind, string> = {
   cdcSecretUnsealed: 'A server cannot hold the secret of a mirror source',
   cdcConnectionHint: 'A mirror needs its source connection updated',
   cdcReferenceWritable: 'A mirrored reference table can be written by a role',
+  systemMigrationPending: 'The system database of a server has migrations that are not applied',
   walDirectoryUnrecognised: 'The WAL directory is not recognised',
   trustedOwnerMissing: 'A trusted table owner is no longer the role that was listed',
   packageSetDiffers: 'The servers do not have the same optional packages',

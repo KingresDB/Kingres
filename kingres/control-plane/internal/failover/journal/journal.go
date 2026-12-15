@@ -112,7 +112,9 @@ type Store struct {
 	path string
 	mu   sync.Mutex
 	j    *Journal
-	now  func() time.Time
+	// OnAbandon, when set, is called (outside the lock) with the journal after a bootstrap was given up; the report of it is kept from there (issue 86).
+	OnAbandon func(Journal)
+	now       func() time.Time
 }
 
 // Open reads the journal of dir (the failover directory of the data directory), or starts with none. A file that cannot be
@@ -329,16 +331,23 @@ func (s *Store) AbandonUnpromoted(reason string) error { return s.abandon(reason
 
 func (s *Store) abandon(reason string, unpromoted bool) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.j == nil || s.finishedLocked() || !s.j.Abandoned.IsZero() {
+		s.mu.Unlock()
 		return nil
 	}
 	if !s.j.Done[StepPromote].IsZero() || (!unpromoted && s.promotionStartedLocked()) {
+		s.mu.Unlock()
 		return ErrPromoted
 	}
 	s.j.Abandoned = s.now().UTC()
 	s.j.Events = append(s.j.Events, Event{At: s.j.Abandoned, Step: "abandon", Kind: "abandoned", Detail: map[string]any{"reason": reason}})
-	return s.saveLocked()
+	err := s.saveLocked()
+	cb, given := s.OnAbandon, s.copyLocked()
+	s.mu.Unlock()
+	if cb != nil {
+		cb(given)
+	}
+	return err
 }
 
 // Stuck says whether the bootstrap in progress should be given up: it did not reach the promotion and either the catalog has a newer term

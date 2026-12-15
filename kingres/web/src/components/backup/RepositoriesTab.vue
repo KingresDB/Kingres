@@ -19,6 +19,7 @@ import { endpoints } from '@/api/endpoints'
 import { keys, useBackupRepositories } from '@/api/queries'
 import type { components } from '@/api/schema'
 import { formatDateTime } from '@/lib/format'
+import { plainRepositoryText, repositoryWarningText } from '@/lib/backup-text'
 
 type Repo = components['schemas']['BackupRepository']
 type Plan = components['schemas']['BackupExpirePlan']
@@ -52,7 +53,7 @@ function keysLine(r: Repo): string {
   return `set on ${on} of ${c.servers.length} servers, generation ${c.generation}${by}`
 }
 function failedStep(r: Repo): string {
-  for (const s of r.lastProbe ?? []) {
+  for (const s of Array.isArray(r.lastProbe) ? r.lastProbe : []) {
     const bad = s.steps.find((x) => !x.ok)
     if (!s.ok && bad) return `${s.serverId}: ${bad.name}${bad.error ? ': ' + bad.error : ''}`
   }
@@ -119,11 +120,11 @@ function failedStep(r: Repo): string {
                   >{{ r.state }}</span
                 >
                 <div v-if="r.stateDetail" class="muted">
-                  <SafeName :value="r.stateDetail" kind="text" :max="200" />
+                  <SafeName :value="plainRepositoryText(r.stateDetail)" kind="text" :max="200" />
                 </div>
                 <ul v-if="r.warnings?.length" class="muted">
                   <li v-for="w in r.warnings" :key="w">
-                    <SafeName :value="w" kind="text" :max="200" />
+                    <SafeName :value="repositoryWarningText(w)" kind="text" :max="200" />
                   </li>
                 </ul>
               </td>

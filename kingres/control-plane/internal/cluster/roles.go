@@ -72,6 +72,10 @@ func (s *Service) WritableInstances() []LocalInstance {
 	return out
 }
 
+// HasWritable tells whether this server runs the primary of any group. A server that runs only standbys has nothing to apply of a change that is made on the
+// primaries (a database create or drop): it gets it by replication.
+func (s *Service) HasWritable() bool { return len(s.WritableInstances()) > 0 }
+
 // WritableIDs is the ids of WritableInstances. A server that has none (its home
 // instance is a standby and it promoted nothing) answers the home instance, so
 // that a caller that has to touch "the instance" of the server never gets

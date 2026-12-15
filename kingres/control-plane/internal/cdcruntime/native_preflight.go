@@ -6,9 +6,12 @@ package cdcruntime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcmirror"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcnative"
@@ -47,6 +50,35 @@ func optionsAcks(m cdcstore.Mirror) map[string]bool {
 
 // report reads the facts of the source for the selected tables and makes the report with the given acknowledgements.
 func (d *Driver) report(ctx context.Context, m cdcstore.Mirror, acks map[string]bool) (cdcnative.Report, error) {
+	rep, err := d.sourceReport(ctx, m, acks)
+	if err != nil {
+		return rep, err
+	}
+	return d.withTargetCheck(ctx, m, rep), nil
+}
+
+// withTargetCheck adds the blocker of a target database that does not exist (the mirror does not create it, and its start would fail with "database does not exist"). Only the
+// answer 3D000 of the server counts: any other failure to open the target is left to the steps that use it, and a driver without a target session checks nothing.
+func (d *Driver) withTargetCheck(ctx context.Context, m cdcstore.Mirror, rep cdcnative.Report) cdcnative.Report {
+	if d.Target == nil {
+		return rep
+	}
+	c, err := d.Target(ctx, m.Database)
+	if err == nil {
+		if c != nil {
+			_ = c.Close(context.WithoutCancel(ctx))
+		}
+		return rep
+	}
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && pe.Code == "3D000" {
+		rep.Items = append(rep.Items, cdcnative.Item{ID: cdcnative.ItemTargetMissing, Severity: cdcnative.SevBlocker, Subject: m.Database, Text: "The target database " + m.Database + " does not exist in this cluster; create it first (the mirror does not create it)."})
+		rep.Finish()
+	}
+	return rep
+}
+
+func (d *Driver) sourceReport(ctx context.Context, m cdcstore.Mirror, acks map[string]bool) (cdcnative.Report, error) {
 	if src, err := d.Run.GetSource(ctx, m.SourceID); err == nil && src.Kind != "postgres" {
 		return d.dbzReport(ctx, m, src, acks)
 	}

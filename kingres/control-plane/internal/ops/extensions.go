@@ -12,12 +12,14 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
@@ -151,19 +153,129 @@ func (o *Ops) ext() extBackend {
 
 type pgExt struct{ o *Ops }
 
-func (p pgExt) conn(ctx context.Context, db string) (*pgx.Conn, error) {
-	if p.o.Service == nil {
-		return nil, problem.New(problem.UnsupportedOp, "This server has no managed instance.")
+// extConnKey carries the connection of one instance that an extension install runs on (see onPrimaryInstances).
+type extConnKey struct{}
+
+type extConnVal struct {
+	db string
+	c  *pgx.Conn
+}
+
+// conn opens a service connection to database db on the home instance, or returns the connection that onPrimaryInstances put in ctx for this database (that
+// one is closed by its owner: the release function does nothing).
+func (p pgExt) conn(ctx context.Context, db string) (*pgx.Conn, func(), error) {
+	if v, ok := ctx.Value(extConnKey{}).(extConnVal); ok && v.db == db {
+		return v.c, func() {}, nil
 	}
-	return p.o.Service.ServiceConn(ctx, db)
+	if p.o.Service == nil {
+		return nil, nil, problem.New(problem.UnsupportedOp, "This server has no managed instance.")
+	}
+	c, err := p.o.Service.ServiceConn(ctx, db)
+	if err != nil {
+		return nil, nil, err
+	}
+	return c, func() { _ = c.Close(context.WithoutCancel(ctx)) }, nil
+}
+
+// onPrimaryInstances calls f for database db once per primary this server runs; every extension step that f calls through the extension backend
+// (pgExt) uses the connection of that primary and not the home instance, which can be a standby (25006 on CREATE EXTENSION). A server that runs no primary has
+// the extensions by replication: f is not called. A connector that does not know the instances (a test double, a server without instance
+// management) gets one call on the connection that ServiceConn opens, as before 0.5.1.
+func (o *Ops) onPrimaryInstances(ctx context.Context, db string, f func(ctx context.Context) error) error {
+	w, ok := o.Service.(writableConnector)
+	if e, has := o.Service.(interface{ Enabled() bool }); ok && has && !e.Enabled() {
+		ok = false
+	}
+	if !ok {
+		return f(ctx)
+	}
+	if db == sysdb.Database {
+		// The system database lives on the map group's primary and, on a server that runs none, in the home instance; the other primaries of the server (groups 1..N)
+		// may have no kingres_system, so EachWritable would fail there with 3D000 (review of 0.5.1). It goes where MigrateSystem goes; a standby has it by replication.
+		if sc, has := o.Service.(systemConnector); has {
+			return onSystemDatabase(ctx, db, sc.SystemConn, f)
+		}
+	}
+	if !w.HasWritable() {
+		return nil
+	}
+	return w.EachWritable(ctx, db, func(c *pgx.Conn) error {
+		return f(context.WithValue(ctx, extConnKey{}, extConnVal{db: db, c: c}))
+	})
+}
+
+// systemConnector opens the connection to this server's own system database (cluster.Service.SystemConn).
+type systemConnector interface {
+	SystemConn(ctx context.Context) (*pgx.Conn, error)
+}
+
+// onSystemDatabase calls f once on the connection of the system database of this server; nothing when that database is a standby (it has the change by replication).
+func onSystemDatabase(ctx context.Context, db string, open func(context.Context) (*pgx.Conn, error), f func(ctx context.Context) error) error {
+	c, err := open(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	var recovery bool
+	if err := c.QueryRow(ctx, `SELECT pg_is_in_recovery()`).Scan(&recovery); err != nil {
+		return err
+	}
+	if recovery {
+		return nil
+	}
+	return f(context.WithValue(ctx, extConnKey{}, extConnVal{db: db, c: c}))
+}
+
+// extLockSQL serializes the creation of one extension in one database: two runs of the same step (a retry of the leader's call while the first still runs)
+// would both see it absent and the second CREATE EXTENSION would fail on pg_namespace_nspname_index or pg_extension_name_index.
+const extLockSQL = "SELECT pg_advisory_xact_lock(hashtext('kingres-ext:' || $1::text))"
+
+// isDuplicateKey is true for SQLSTATE 23505, which a concurrent CREATE EXTENSION of the same extension ends with.
+func isDuplicateKey(err error) bool {
+	var pe *pgconn.PgError
+	return errors.As(err, &pe) && pe.Code == "23505"
+}
+
+// inExtTx runs f in a transaction that holds the advisory lock of extension ext (released at the end). A duplicate key (a run that was not serialized: another
+// process, an older control plane) is "already installed" when the extension is there after all; the check is made outside the failed transaction.
+func inExtTx(ctx context.Context, c *pgx.Conn, ext string, f func(tx pgx.Tx) error) error {
+	tx, err := c.Begin(ctx)
+	if err != nil {
+		return connectProblem(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	err = func() error {
+		if _, err := tx.Exec(ctx, extLockSQL, ext); err != nil {
+			return err
+		}
+		if err := f(tx); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	}()
+	if err != nil && isDuplicateKey(err) {
+		_ = tx.Rollback(context.WithoutCancel(ctx))
+		var n int
+		if qe := c.QueryRow(ctx, "SELECT count(*) FROM pg_catalog.pg_extension WHERE extname = $1", ext).Scan(&n); qe == nil && n > 0 {
+			return nil
+		}
+	}
+	return err
+}
+
+// createExtensionLocked is CREATE EXTENSION IF NOT EXISTS ext under the lock of the extension (kingres_shard and kingres_ledger of installExtensions).
+func createExtensionLocked(ctx context.Context, c *pgx.Conn, ext string) error {
+	return inExtTx(ctx, c, ext, func(tx pgx.Tx) error {
+		return run(ctx, tx, stmt().Text("CREATE EXTENSION IF NOT EXISTS").ID(sqlx.MustIdent(ext)))
+	})
 }
 
 func (p pgExt) Available(ctx context.Context, db, ext string) (string, error) {
-	c, err := p.conn(ctx, db)
+	c, release, err := p.conn(ctx, db)
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	defer release()
 	var v string
 	err = c.QueryRow(ctx, "SELECT default_version FROM pg_catalog.pg_available_extensions WHERE name = $1", ext).Scan(&v)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -173,11 +285,11 @@ func (p pgExt) Available(ctx context.Context, db, ext string) (string, error) {
 }
 
 func (p pgExt) Installed(ctx context.Context, db, ext string) (string, error) {
-	c, err := p.conn(ctx, db)
+	c, release, err := p.conn(ctx, db)
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	defer release()
 	if !extguard.IsKingres(ext) { // pg_stat_statements of PostgreSQL: it lives in the schema public, which the control plane never reads (see Install)
 		var v string
 		err = c.QueryRow(ctx, "SELECT extversion FROM pg_catalog.pg_extension WHERE extname = $1", ext).Scan(&v)
@@ -203,11 +315,17 @@ func extUntrusted(err error) error {
 }
 
 func (p pgExt) Install(ctx context.Context, db, ext string) error {
-	c, err := p.conn(ctx, db)
+	c, release, err := p.conn(ctx, db)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	defer release()
+	// The check and the create are one transaction under the advisory lock of the extension: a second run waits and then finds it installed.
+	return inExtTx(ctx, c, ext, func(tx pgx.Tx) error { return p.installIn(ctx, tx, ext) })
+}
+
+func (p pgExt) installIn(ctx context.Context, c pgx.Tx, ext string) error {
+	var err error
 	var def string
 	var info extguard.Info
 	if extguard.IsKingres(ext) {
@@ -250,11 +368,11 @@ func (p pgExt) Install(ctx context.Context, db, ext string) error {
 }
 
 func (p pgExt) SelfTest(ctx context.Context, db string) (string, error) {
-	c, err := p.conn(ctx, db)
+	c, release, err := p.conn(ctx, db)
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	defer release()
 	// self_test runs as the service role: the extension and its schema are checked first (extguard), so the function is the extension's own.
 	info, err := extguard.Verify(ctx, c, ExtSketch)
 	if err != nil {
@@ -269,11 +387,11 @@ func (p pgExt) SelfTest(ctx context.Context, db string) (string, error) {
 }
 
 func (p pgExt) Preloaded(ctx context.Context, lib string) (bool, error) {
-	c, err := p.conn(ctx, "postgres")
+	c, release, err := p.conn(ctx, "postgres")
 	if err != nil {
 		return false, err
 	}
-	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	defer release()
 	var s string
 	if err := c.QueryRow(ctx, "SELECT current_setting('shared_preload_libraries')").Scan(&s); err != nil {
 		return false, err
@@ -321,11 +439,11 @@ func libraryListed(list, lib string) bool {
 }
 
 func (p pgExt) SetDatabaseSettings(ctx context.Context, db string, settings map[string]string) ([]string, error) {
-	c, err := p.conn(ctx, db)
+	c, release, err := p.conn(ctx, db)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	defer release()
 	names := make([]string, 0, len(settings))
 	for n := range settings {
 		names = append(names, n)

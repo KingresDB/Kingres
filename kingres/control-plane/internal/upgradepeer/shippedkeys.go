@@ -137,7 +137,7 @@ func (s ShippedKeys) Read() []helperclient.KeyInfo {
 			s.warn("the shipped release keys: %s does not hold the key of its name and is ignored", e.Name())
 			continue
 		}
-		keys[fp] = &helperclient.KeyInfo{Fingerprint: fp, Source: "shipped"}
+		keys[fp] = &helperclient.KeyInfo{Fingerprint: fp, Source: "shipped", KeyString: ks}
 	}
 	for fp := range retired {
 		k := keys[fp]

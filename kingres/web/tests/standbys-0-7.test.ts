@@ -183,7 +183,7 @@ describe('changing the replica count', () => {
     expect(skipped).toHaveTextContent(/skipped on purpose, not a failure/i)
     expect(skipped).toHaveTextContent(CATALOG_SKIPPED_DETAIL.replace('skipped: ', ''))
     expect(within(dialog).getByTestId('task-skip-note')).toHaveTextContent(/not a failure/i)
-    const step = within(dialog).getByText('standby.register_in_catalog').closest('li')
+    const step = within(dialog).getByText('Register the standby in the shard catalog').closest('li')
     expect(step).toHaveAttribute('data-state', 'skipped')
     expect(within(dialog).queryByText(/failed/i)).toBeNull()
     await user.click(within(dialog).getAllByRole('button', { name: /close/i }).at(-1)!)

@@ -89,9 +89,8 @@ const unknown = computed(() => props.lease !== undefined && props.lease.enforced
         >
         <template v-else-if="lease.enforced"
           >Enforced<template v-if="enforcedBy">
-            by server <SafeName :value="enforcedBy" kind="text" :max="60"
-          /></template>
-          : the group has a standby, so a primary that loses the lease is stopped.</template
+            by server <SafeName :value="enforcedBy" kind="text" :max="60" /></template
+          >: the group has a standby, so a primary that loses the lease is stopped.</template
         >
         <template v-else-if="hasStandby"
           >Watched only<template v-if="enforcedBy">

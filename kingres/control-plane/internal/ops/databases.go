@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"regexp"
 	"strconv"
 	"strings"
@@ -128,7 +130,12 @@ func (o *Ops) baseDefinitions() []task.Definition {
 			// sharded database registers the server as a node.
 			steps = append(steps, o.perServer(p.Servers, "Create the database on server %s", o.stepCreateOn)...)
 			return append(steps, task.Step{Name: "Record the settings", Run: o.stepRecordSettings}), nil
-		}},
+		},
+			// A cancel ends a step that waits for a server (Step.Interruptible of perServer), so that a server that refuses cannot hold the task and the lock of the
+			// operation for ever. The guard allows it at any point: what was done stays, and the cancel message says what is left. Every step is idempotent (the database
+			// is made where it is missing, a node is registered once), but a canceled task is not resumed: the database is dropped and made again.
+			Cancellable: func(task.Task) bool { return true },
+			CancelNote:  "The database may exist on some servers, with its extensions and nodes, without its settings. Drop the database and create it again."},
 		{Kind: KindDatabaseDrop, Dynamic: func(in json.RawMessage) ([]task.Step, error) {
 			p, err := rawInput[dropParams](in)
 			if err != nil {
@@ -136,12 +143,16 @@ func (o *Ops) baseDefinitions() []task.Definition {
 			}
 			// The publication of the ledger ends first: the final round needs the database, and the chain-retired events are what tells an
 			// auditor that the chains ended by an act of the control plane and were not rolled back.
-			steps := []task.Step{{Name: "End the publication of the ledger", Run: o.stepLedgerRetire}}
+			steps := []task.Step{{Name: stepLedgerRetireName, Run: o.stepLedgerRetire}}
 			steps = append(steps, o.perServer(p.Servers, "Drop the database on server %s", o.stepDropOn)...)
 			return o.withDropDatabase(append(steps,
 				task.Step{Name: "Drop the database", Irreversible: true, Run: o.stepDropDB},
 				task.Step{Name: "Remove the settings", Run: o.stepDropSettings}), p.Name), nil
-		}},
+		},
+			// A cancel is let in only until the publication of the ledger has ended: after that the chain-retired events are out, and a database that is left
+			// alive with retired chains would show an auditor a chain that ended while the database goes on. From then on the drop rolls forward only.
+			Cancellable: dropCancellable,
+			CancelNote:  "The database is dropped on some servers only; drop it again to finish."},
 		{Kind: KindLedgerVerify, Steps: []task.Step{
 			{Name: "Verify the ledger", Run: o.stepVerifyLedger},
 		}},
@@ -392,38 +403,102 @@ func (o *Ops) stepCreateDB(ctx context.Context, env *task.Env) error {
 	return o.createDB(ctx, p)
 }
 
-// createDB creates the database on the local instance (not an error when it
-// exists).
-func (o *Ops) createDB(ctx context.Context, p createParams) error {
+// writableConnector is what a service connector that knows the instances of this server adds (cluster.Service): the connection to every instance that
+// is the primary of a group, and whether there is one. A database exists in the cluster of every group, so it is made on the primaries the server
+// runs; the standbys get it by replication. A connector without it (a test double) has the one instance that ServiceConn names.
+type writableConnector interface {
+	HasWritable() bool
+	EachWritable(ctx context.Context, db string, f func(c *pgx.Conn) error) error
+}
+
+// noPrimaryHere is true on a server that runs only standbys (its home instance became a standby by a switchover and it promoted nothing): a
+// database is made and dropped on the primaries, and this server gets the change by replication, so there is nothing to apply here. Before this check the
+// step went to the home instance, which refused with 25006 (read-only) and was tried again until its budget was over (0.5.1).
+func (o *Ops) noPrimaryHere() bool {
+	w, ok := o.Service.(writableConnector)
+	if !ok {
+		return false
+	}
+	// A server without instance management (no manager, no pg-bin-dir, an external single instance) knows no instances at all: its service connection is the
+	// database it has, as before 0.5.1, and "no writable instance" would be only the absence of the list.
+	if e, ok := o.Service.(interface{ Enabled() bool }); ok && !e.Enabled() {
+		return false
+	}
+	return !w.HasWritable()
+}
+
+// onPostgres calls f with a connection to the postgres database of each primary this server runs (the one instance ServiceConn names for a connector
+// that does not know the instances).
+func (o *Ops) onPostgres(ctx context.Context, f func(c *pgx.Conn) error) error {
+	if w, ok := o.Service.(writableConnector); ok {
+		return w.EachWritable(ctx, "postgres", f)
+	}
 	c, err := o.Service.ServiceConn(ctx, "postgres")
 	if err != nil {
 		return err
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
-	if ok, err := dbExists(ctx, c, p.Name); err != nil || ok {
-		return err // an earlier run of this step already created it
+	return f(c)
+}
+
+// createDB creates the database on the primaries of this server (not an error when it exists). A server that runs no primary has nothing to do.
+func (o *Ops) createDB(ctx context.Context, p createParams) error {
+	if o.noPrimaryHere() {
+		return nil
 	}
-	b := stmt().Text("CREATE DATABASE").ID(sqlx.MustIdent(p.Name)).Text("OWNER").ID(sqlx.MustIdent(p.Owner)).
-		Text("TEMPLATE template0 ENCODING").Lit(p.Encoding)
-	if p.LcCollate != "" {
-		b.Text("LC_COLLATE").Lit(p.LcCollate)
-	}
-	if p.LcCtype != "" {
-		b.Text("LC_CTYPE").Lit(p.LcCtype)
-	}
-	b.Text("CONNECTION LIMIT").Text(sqlx.Fixed(strconv.Itoa(p.ConnectionLimit)))
-	return run(ctx, c, b)
+	return o.onPostgres(ctx, func(c *pgx.Conn) error {
+		if ok, err := dbExists(ctx, c, p.Name); err != nil || ok {
+			return err // an earlier run of this step already created it
+		}
+		b := stmt().Text("CREATE DATABASE").ID(sqlx.MustIdent(p.Name)).Text("OWNER").ID(sqlx.MustIdent(p.Owner)).
+			Text("TEMPLATE template0 ENCODING").Lit(p.Encoding)
+		if p.LcCollate != "" {
+			b.Text("LC_COLLATE").Lit(p.LcCollate)
+		}
+		if p.LcCtype != "" {
+			b.Text("LC_CTYPE").Lit(p.LcCtype)
+		}
+		b.Text("CONNECTION LIMIT").Text(sqlx.Fixed(strconv.Itoa(p.ConnectionLimit)))
+		return run(ctx, c, b)
+	})
 }
 
 // installExtensions installs the selected extensions in database db.
 func (o *Ops) installExtensions(ctx context.Context, db string, sharding, ledger bool) error {
+	if sharding {
+		if err := o.installShard(ctx, db); err != nil {
+			return err
+		}
+	}
+	// The ledger and the analytics extensions go into the database of every primary this server runs (the home instance can be a standby); a server without a primary
+	// has them by replication. kingres_shard stays on the home instance: the leader that asks for it runs its catalog there.
+	return o.onPrimaryInstances(ctx, db, func(ctx context.Context) error {
+		if ledger {
+			if err := o.installLedgerExt(ctx, db); err != nil {
+				return err
+			}
+		}
+		return o.installAnalytics(ctx, db)
+	})
+}
+
+// installShard installs kingres_shard in database db on the home instance and registers this node when the catalog is empty.
+func (o *Ops) installShard(ctx context.Context, db string) error {
 	c, err := o.Service.ServiceConn(ctx, db)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
-	if sharding {
-		if _, err := c.Exec(ctx, "CREATE EXTENSION IF NOT EXISTS kingres_shard"); err != nil {
+	// A home instance that is a standby cannot install anything (25006); say why instead of failing inside CREATE EXTENSION. The leader's catalog is not here then.
+	var recovery bool
+	if err := c.QueryRow(ctx, `SELECT pg_is_in_recovery()`).Scan(&recovery); err != nil {
+		return err
+	}
+	if recovery {
+		return fmt.Errorf("kingres_shard is installed in the home instance of this server, which is a standby (read-only) since a failover or switchover; it has the extension by replication from its primary")
+	}
+	{
+		if err := createExtensionLocked(ctx, c, "kingres_shard"); err != nil {
 			return fmt.Errorf("installing kingres_shard: %w", err)
 		}
 		// the owner of the database may connect between CREATE DATABASE and here: what is read and called next must belong to the extension
@@ -440,12 +515,20 @@ func (o *Ops) installExtensions(ctx context.Context, db string, sharding, ledger
 			}
 		}
 	}
-	if ledger {
-		if _, err := c.Exec(ctx, "CREATE EXTENSION IF NOT EXISTS kingres_ledger"); err != nil {
-			return fmt.Errorf("installing kingres_ledger: %w", err)
-		}
+	return nil
+}
+
+// installLedgerExt installs kingres_ledger in database db on the instance that ctx names (onPrimaryInstances) or the home instance.
+func (o *Ops) installLedgerExt(ctx context.Context, db string) error {
+	c, release, err := (pgExt{o: o}).conn(ctx, db)
+	if err != nil {
+		return err
 	}
-	return o.installAnalytics(ctx, db)
+	defer release()
+	if err := createExtensionLocked(ctx, c, "kingres_ledger"); err != nil {
+		return fmt.Errorf("installing kingres_ledger: %w", err)
+	}
+	return nil
 }
 
 // installAnalytics installs the storage and partitioning extensions of phase 12, kingres_columnar and kingres_timepart, and pg_stat_statements, in a database that is made
@@ -482,6 +565,14 @@ func (o *Ops) stepRecordSettings(ctx context.Context, env *task.Env) error {
 	p, err := inputOf[createParams](env.Task)
 	if err != nil {
 		return err
+	}
+	if p.Sharding && o.EnsureCatalogPrimaries != nil {
+		// The primaries that are not the default instance of their server (a promoted standby on its own port) are skipped by the registration of the other servers
+		// (registerMirrored); they are added here, so that the new database shows every primary at once. A refusal (a failover is running) is not the create.s: the
+		// leader.s check of the catalogs adds them in its next round.
+		if err := o.EnsureCatalogPrimaries(ctx, p.Name); err != nil && o.Log != nil {
+			o.Log.Warn("the catalog of a new sharded database does not show every primary of the cluster yet; the next check of the leader adds them", "database", p.Name, "error", err)
+		}
 	}
 	if err := o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
 		bc := any(nil)
@@ -592,16 +683,18 @@ func (o *Ops) stepDropDB(ctx context.Context, env *task.Env) error {
 	return o.dropDB(ctx, p)
 }
 
-// dropDB drops the database on the local instance.
+// dropDB drops the database on the primaries of this server (a server that runs none has nothing to do: the drop reaches its standbys by replication).
 func (o *Ops) dropDB(ctx context.Context, p dropParams) error {
 	if protectedDB[p.Name] || !dbNameRE.MatchString(p.Name) {
 		return fmt.Errorf("refusing to drop %q", p.Name)
 	}
-	c, err := o.Service.ServiceConn(ctx, "postgres")
-	if err != nil {
-		return err
+	if o.noPrimaryHere() {
+		return nil
 	}
-	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	return o.onPostgres(ctx, func(c *pgx.Conn) error { return o.dropDBOn(ctx, c, p) })
+}
+
+func (o *Ops) dropDBOn(ctx context.Context, c *pgx.Conn, p dropParams) error {
 	// DROP DATABASE makes an immediate checkpoint first, so it takes as long as the checkpointer needs to write the dirty data of the instance (seconds after a load).
 	// WITH (FORCE) ends the sessions that are there, but a session that connects in the moment between that and the drop (the collector of the
 	// ledger reads every database) makes the drop fail with 55006: that is tried again a few times before the step fails.
@@ -730,10 +823,16 @@ func (o *Ops) UpdateDatabase(ctx context.Context, actor, name string, req api.Da
 			// the database, and the router, the bucket moves and the recovery of a node need the extension there). A repeat of the request makes it on the servers
 			// that still lack it (add_node is not repeated for a server that is registered).
 			if err := o.installExtensions(ctx, name, true, false); err != nil {
-				return err
+				return settingProblem("Sharding could not be switched on for database "+name, err)
 			}
 			if err := o.registerOnOthers(ctx, name); err != nil {
-				return err
+				return settingProblem("Sharding could not be switched on for database "+name, err)
+			}
+			if o.EnsureCatalogPrimaries != nil {
+				// the primaries that are not the default instance of their server (after a failover) and the groups that were added later (issue 84)
+				if err := o.EnsureCatalogPrimaries(ctx, name); err != nil {
+					return problem.New(problem.Conflict, "Sharding could not be switched on for database "+name+": "+err.Error())
+				}
 			}
 			if !sharding {
 				if _, err := tx.Exec(ctx, "UPDATE kingres_cp.database_setting SET sharding_enabled = true, bucket_count = coalesce(bucket_count, 128) WHERE database_name = $1", name); err != nil {
@@ -757,10 +856,10 @@ func (o *Ops) UpdateDatabase(ctx context.Context, actor, name string, req api.Da
 		if l := req.Ledger; l != nil {
 			if l.Mode == "optIn" && ledger == "off" {
 				if err := o.installExtensions(ctx, name, false, true); err != nil {
-					return err
+					return settingProblem("The ledger could not be switched on for database "+name, err)
 				}
 				if err := o.ledgerOnOthers(ctx, name); err != nil {
-					return err
+					return settingProblem("The ledger could not be switched on for database "+name, err)
 				}
 				if _, err := tx.Exec(ctx, "UPDATE kingres_cp.database_setting SET ledger_mode = 'optIn' WHERE database_name = $1", name); err != nil {
 					return err
@@ -853,4 +952,44 @@ func (o *Ops) ledgerOnOthers(ctx context.Context, db string) error {
 		}
 	}
 	return nil
+}
+
+// stepLedgerRetireName is the name of the first step of a database drop, the one that emits the chain-retired events.
+const stepLedgerRetireName = "End the publication of the ledger"
+
+// dropCancellable says whether a database drop may still be canceled: only while the step that ends the publication of the ledger has not run (pending, or
+// skipped because this server publishes no ledger). Once it is running or done the chains are retired and the drop goes forward to the end.
+func dropCancellable(t task.Task) bool {
+	for _, s := range t.Steps {
+		if s.Name == stepLedgerRetireName {
+			return s.State == task.StepPending || s.State == task.StepSkipped
+		}
+	}
+	return true
+}
+
+// settingProblem names the real reason of a failed step of a database setting. An error that is a problem already, a PostgreSQL error with a code that PGProblem
+// maps to something other than "not available", or a timeout keeps its own answer; any other error (a server that cannot register, a function that refuses)
+// was answered by the generic 503 "The local PostgreSQL instance is not available", which hid the cause while the instance was up (issue 90).
+func settingProblem(what string, err error) error {
+	var p *problem.Problem
+	if errors.As(err, &p) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return err
+	}
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) {
+		return err
+	}
+	if connectionError(err) {
+		return PGProblem(err) // a restarting or unreachable local instance is retryable (503), not a conflict
+	}
+	return problem.New(problem.Conflict, what+": "+clipText(err.Error()))
+}
+
+// connectionError says whether err means that the local instance could not be reached (a refused or lost connection, a restarting pool), as opposed to a
+// refusal of the setting itself.
+func connectionError(err error) bool {
+	var ne net.Error
+	var ce *pgconn.ConnectError
+	return errors.As(err, &ne) || errors.As(err, &ce) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || pgconn.SafeToRetry(err)
 }

@@ -93,3 +93,8 @@ export function formatDate(iso: string | null | undefined): string {
   const d = new Date(iso)
   return Number.isNaN(d.getTime()) ? iso : dateOnly.format(d)
 }
+
+/** The data moved by a rebalance: a run with moves done and no bytes counted did not learn the size of what it moved. */
+export function formatMovedBytes(bytes: number, movesDone: number): string {
+  return bytes === 0 && movesDone > 0 ? 'size not known' : formatBytes(bytes)
+}

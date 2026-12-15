@@ -46,7 +46,7 @@ func TestCdcSettingsAreValidated(t *testing.T) {
 		t.Errorf("the path of the field: %q", p.Errors[0].Field)
 	}
 	// a valid update reaches the store, which this test has none of
-	if p := problemOf(t, cdcUpdate(t, &Ops{}, `{"maxMirrors": 8, "snapshot": {"workers": 4}}`)); p.Code != problem.UnsupportedOp {
+	if p := problemOf(t, cdcUpdate(t, &Ops{}, `{"maxMirrors": 8, "snapshot": {"chunkRows": 5000}}`)); p.Code != problem.UnsupportedOp {
 		t.Errorf("a valid update must reach the store: %+v", p)
 	}
 }

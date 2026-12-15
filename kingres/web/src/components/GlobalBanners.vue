@@ -67,8 +67,14 @@ const failover = computed(() =>
     <div v-if="upgradeMixed" class="banner tone-warning" data-testid="banner-upgrade">
       <span aria-hidden="true">!</span>
       <span>
-        <strong>The servers run different versions</strong> after an upgrade to
-        {{ upgradeStatus.data.value?.targetVersion }}. Some operations wait until it has ended.
+        <strong>The servers run different versions</strong
+        ><template v-if="upgradeStatus.data.value?.targetVersion">
+          after an upgrade to {{ upgradeStatus.data.value.targetVersion }}. Some operations wait
+          until it has ended.</template
+        ><template v-else>
+          (no upgrade of the console is recorded). Do not start a rebalance, a move or an operation
+          on the extensions until every server runs the same version.</template
+        >
         <RouterLink to="/settings/upgrade">Open the upgrade</RouterLink>
       </span>
     </div>
@@ -110,7 +116,7 @@ const failover = computed(() =>
           {{ c.openAlerts.critical }} critical, {{ c.openAlerts.warning }} warning
           {{ c.openAlerts.critical + c.openAlerts.warning === 1 ? 'alert' : 'alerts' }} open.
         </strong>
-        <RouterLink :to="{ name: 'alerts' }">View alerts</RouterLink>
+        {{ ' ' }}<RouterLink :to="{ name: 'alerts' }">View alerts</RouterLink>
       </span>
     </div>
     <div
@@ -120,7 +126,7 @@ const failover = computed(() =>
     >
       <span aria-hidden="true">&#9432;</span>
       <span>
-        <strong>The count of open alerts may be incomplete.</strong>
+        <strong>The count of open alerts may be incomplete.</strong>{{ ' ' }}
         <template v-if="alertCountsPartial.missing.length"
           >No count from
           <template v-for="(m, i) in alertCountsPartial.missing" :key="`${m.serverId}-${m.reason}`"
@@ -153,7 +159,10 @@ const failover = computed(() =>
       <span aria-hidden="true">&#9680;</span>
       <span>
         <strong>Rebalance running.</strong>
-        <RouterLink v-if="canSeeRebalance" :to="{ name: 'rebalance' }">Follow progress</RouterLink>
+        {{ ' '
+        }}<RouterLink v-if="canSeeRebalance" :to="{ name: 'rebalance' }"
+          >Follow progress</RouterLink
+        >
       </span>
     </div>
     <div v-else-if="c?.rebalance.needed" class="banner tone-warn" data-testid="banner-rebalance">

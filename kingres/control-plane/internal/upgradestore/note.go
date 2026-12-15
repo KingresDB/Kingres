@@ -139,7 +139,7 @@ func VerifyNote(sums, note []byte, keys []Key) ([]string, error) {
 	if len(sigPart) == 0 {
 		return nil, ErrNoteMalformed
 	}
-	var signed []string
+	var signed, seenIDs []string
 	for _, line := range strings.Split(strings.TrimSuffix(string(sigPart), "\n"), "\n") {
 		rest, ok := strings.CutPrefix(line, "— ")
 		if !ok {
@@ -154,6 +154,7 @@ func VerifyNote(sums, note []byte, keys []Key) ([]string, error) {
 			return nil, ErrNoteMalformed
 		}
 		id := binary.BigEndian.Uint32(raw[:4])
+		seenIDs = append(seenIDs, fmt.Sprintf("%s+%08x", name, id))
 		for _, k := range keys {
 			if name != KeyName || id != k.id() {
 				continue
@@ -165,7 +166,14 @@ func VerifyNote(sums, note []byte, keys []Key) ([]string, error) {
 		}
 	}
 	if len(signed) == 0 {
-		return nil, ErrNoteSignature
+		var trusted []string
+		for _, k := range keys {
+			trusted = append(trusted, fmt.Sprintf("%s (%s+%08x)", k.Fingerprint(), KeyName, k.id()))
+		}
+		if len(trusted) == 0 {
+			trusted = []string{"none"}
+		}
+		return nil, fmt.Errorf("%w: the note is signed by %s, the trusted keys are %s", ErrNoteSignature, strings.Join(seenIDs, ", "), strings.Join(trusted, ", "))
 	}
 	if !bytes.Equal(text, sums) {
 		return nil, ErrNoteText

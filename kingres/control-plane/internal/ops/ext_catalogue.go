@@ -442,9 +442,45 @@ func (o *Ops) ListDatabaseExtensions(ctx context.Context, db string) (api.Databa
 				d.UpdateAvailable = d.Version != nil && compareVersions(v.Default, *d.Version) > 0
 			}
 		}
+		if !listed && ownExtensions[n] {
+			// an extension of KingresDB follows the package: the target is the default version of the newest package on a reachable server, and an update is
+			// available when a server has it at a lower version (issue 90)
+			if t := ownTargetVersion(g, n); t != "" {
+				d.TargetVersion = strp(t)
+				// a rolling upgrade (a server that has the extension offers another version) cannot be updated to the target: no update is offered
+				_, _, skew := ownVersionSkew(g, n, t)
+				for _, s := range g.reachable() {
+					if in, ok := s.Installed[n]; ok && !skew && compareVersions(t, in.Version) > 0 {
+						d.UpdateAvailable = true
+					}
+				}
+			}
+		}
 		out.Items = append(out.Items, d)
 	}
 	return out, nil
+}
+
+// ownVersionSkew finds a reachable server that has the extension installed but offers a default version other than the target (a rolling upgrade: the servers
+// run different packages). It returns the server and the version it offers ("" when it has no package).
+func ownVersionSkew(g gathered, name, target string) (server, offered string, skew bool) {
+	for _, s := range g.reachable() {
+		if _, ok := s.Installed[name]; ok && s.Available[name] != target {
+			return s.Server, s.Available[name], true
+		}
+	}
+	return "", "", false
+}
+
+// ownTargetVersion is the highest default version of an extension of KingresDB among the reachable servers ("" when none has the package).
+func ownTargetVersion(g gathered, name string) string {
+	best := ""
+	for _, s := range g.reachable() {
+		if v := s.Available[name]; v != "" && (best == "" || compareVersions(v, best) > 0) {
+			best = v
+		}
+	}
+	return best
 }
 
 // ---------------------------------------------------------------- the files of every server

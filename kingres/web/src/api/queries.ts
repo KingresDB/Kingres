@@ -305,6 +305,12 @@ export const useOrphanSnapshots = () =>
     refetchInterval: 10_000,
   })
 
+/** True once the settings are read and mirroring is not off: the mirror pages ask the server for sources and servers only then (off answers 403 cdc_disabled). */
+export function useCdcAsk() {
+  const settings = useClusterSettings()
+  return computed(() => settings.isSuccess.value && settings.data.value?.cdc?.enabled !== false)
+}
+
 export const useClusterSettings = () =>
   useQuery({ queryKey: keys.clusterSettings, queryFn: endpoints.getClusterSettings })
 

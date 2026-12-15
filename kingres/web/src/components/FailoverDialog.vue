@@ -23,6 +23,7 @@ import { endpoints } from '@/api/endpoints'
 import { ApiError } from '@/api/problem'
 import { keys, useTopology } from '@/api/queries'
 import { hardBlockers, groupTitle, needsDecision } from '@/lib/failover'
+import { groupLabel } from '@/lib/cluster'
 import { formatLag } from '@/lib/format'
 import { safeText } from '@/lib/safe-text'
 import { SYNC_STATE } from '@/lib/status'
@@ -136,7 +137,7 @@ const startBlocked = computed(() => {
 
 const config = computed(() => ({
   title: props.group
-    ? `Switch over ${groupTitle(props.group.id, props.group.isMapGroup)}`
+    ? `Switch over ${groupLabel(props.group.id, props.group.isMapGroup)}`
     : `Fail over server ${props.server.address}`,
   confirmLabel:
     stage.value === 'choose'
@@ -278,7 +279,7 @@ function standbyText(g: ShardGroup, serverId: string): string {
           >
         </p>
         <fieldset v-else class="stack" data-testid="failover-groups">
-          <legend>Groups to fail over</legend>
+          <legend>{{ group ? 'Group to switch over' : 'Groups to fail over' }}</legend>
           <div
             v-for="g in owned"
             :key="g.id"
@@ -305,7 +306,8 @@ function standbyText(g: ShardGroup, serverId: string): string {
             >
               <select
                 v-bind="slot"
-                v-model="target[g.id]"
+                :value="target[g.id] ?? ''"
+                @change="target[g.id] = ($event.target as HTMLSelectElement).value"
                 :disabled="unticked[g.id] || g.standbys.length === 0"
               >
                 <option value="">The one that holds the most WAL (recommended)</option>

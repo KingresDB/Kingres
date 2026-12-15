@@ -10,8 +10,9 @@ import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { mockServer } from '@/mocks/server'
 import { mockConfig } from '@/mocks/state'
+import { getState } from '@/mocks/http'
 import { keys } from '@/api/queries'
-import { renderApp } from './helpers'
+import { clickRowAction, renderApp } from './helpers'
 
 const REBALANCE_OPS = [
   'getRebalanceStatus',
@@ -91,8 +92,9 @@ describe('failover and restoring primaries', () => {
     const user = userEvent.setup()
     mockConfig.unsupported.add('failoverServer')
     await renderApp('/servers')
-    const failover = (await screen.findAllByRole('button', { name: /^fail over$/i }))[0]
-    await user.click(failover as HTMLElement)
+    // Fail over of a live server is an item of the row menu since 0.5.0.
+    const rows = await screen.findAllByTestId(/^server-row-/)
+    await clickRowAction(user, rows[0]!, /^fail over$/i)
     let dialog = await screen.findByRole('dialog')
     await user.click(within(dialog).getByRole('button', { name: /^show the plan$/i }))
     const notice = await within(dialog).findByText(/not available on this server version yet/i)
@@ -101,9 +103,7 @@ describe('failover and restoring primaries', () => {
     await user.click(within(dialog).getByRole('button', { name: /^cancel$/i }))
 
     mockConfig.unsupported.delete('failoverServer')
-    await user.click(
-      (await screen.findAllByRole('button', { name: /^fail over$/i }))[1] as HTMLElement,
-    )
+    await clickRowAction(user, (await screen.findAllByTestId(/^server-row-/))[1]!, /^fail over$/i)
     dialog = await screen.findByRole('dialog')
     // Graceful is what the real server refuses for now, so the first server's plan comes only with the switch.
     await user.click(within(dialog).getByRole('radio', { name: /hard/i }))
@@ -116,6 +116,7 @@ describe('failover and restoring primaries', () => {
 
   it('restore preferred primaries: 422 is shown in the dialog, then it works when supported', async () => {
     const user = userEvent.setup()
+    awayFromPreferred()
     mockConfig.unsupported.add('restorePreferredPrimaries')
     await renderApp('/servers')
     await user.click(await screen.findByRole('button', { name: /restore preferred primaries/i }))
@@ -130,3 +131,10 @@ describe('failover and restoring primaries', () => {
     await within(dialog).findByRole('progressbar')
   })
 })
+
+// The restore button of the Servers page waits for a group that is away from its preferred primary: put one away.
+function awayFromPreferred(): void {
+  const g = getState().groups.find((x) => !x.isMapGroup)
+  if (!g) throw new Error('no group')
+  g.preferredPrimaryServerId = '10.0.0.99'
+}

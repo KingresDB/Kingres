@@ -96,6 +96,11 @@ func TestVerifyNote(t *testing.T) {
 	if _, err := VerifyNote(sums, note, nil); !errors.Is(err, ErrNoteSignature) {
 		t.Errorf("no key: %v", err)
 	}
+	// the message names the key that signed and the keys that the cluster trusts (issue 89)
+	_, err := VerifyNote(sums, note, []Key{keyOf(c)})
+	if err == nil || !strings.Contains(err.Error(), "signed by "+KeyName+"+") || !strings.Contains(err.Error(), keyOf(c).Fingerprint()) {
+		t.Errorf("the message does not name the keys: %v", err)
+	}
 	if _, err := VerifyNote(append(append([]byte{}, sums...), 'x', '\n'), note, []Key{keyOf(a)}); !errors.Is(err, ErrNoteText) {
 		t.Errorf("another text: %v", err)
 	}

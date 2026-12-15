@@ -310,7 +310,7 @@ const start = () => {
           <tbody>
             <tr v-for="(r, i) in rules" :key="i">
               <td>
-                <select v-model="r.type" :aria-label="`Rule ${i + 1} type`">
+                <select v-model="r.type" class="rule-select" :aria-label="`Rule ${i + 1} type`">
                   <option value="host">host</option>
                   <option value="hostssl">hostssl</option>
                   <option value="hostnossl">hostnossl</option>
@@ -338,7 +338,7 @@ const start = () => {
                 />
               </td>
               <td>
-                <select v-model="r.method" :aria-label="`Rule ${i + 1} method`">
+                <select v-model="r.method" class="rule-select" :aria-label="`Rule ${i + 1} method`">
                   <option value="scram-sha-256">scram-sha-256</option>
                   <option value="cert">cert (client certificate)</option>
                   <option value="reject">reject</option>
@@ -609,5 +609,14 @@ const start = () => {
 .plain-list ul {
   margin: 0;
   padding-left: var(--s-4);
+}
+/* A select is as wide as its longest option; the long options of the type and the method pushed the Comment and Remove columns out of the table. */
+td > .input {
+  width: 100%;
+  min-width: 6rem;
+}
+.rule-select {
+  width: 9.5rem;
+  max-width: 100%;
 }
 </style>

@@ -26,6 +26,11 @@ const running = ref(false)
 const verifying = ref<B | null>(null)
 const run = ref({ kind: 'incremental' as 'full' | 'incremental', fallbackToFull: true })
 const level = ref<Level>('restore')
+/** The first backup of a group is always a full one, so the dialog offers a full backup until one exists. */
+const openRun = () => {
+  run.value.kind = backups.items.value.some((b) => b.kind === 'full') ? 'incremental' : 'full'
+  running.value = true
+}
 
 const LEVELS: { id: Level; text: string }[] = [
   {
@@ -49,11 +54,7 @@ const tone = (s: string): string =>
 <template>
   <div class="stack" data-testid="backup-backups">
     <div class="row">
-      <GateButton
-        op="startBackupRun"
-        variant="primary"
-        data-testid="run-backup"
-        @click="running = true"
+      <GateButton op="startBackupRun" variant="primary" data-testid="run-backup" @click="openRun"
         >Take a backup</GateButton
       >
     </div>

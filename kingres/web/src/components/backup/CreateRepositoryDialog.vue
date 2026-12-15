@@ -13,6 +13,7 @@ import ProblemNotice from '@/components/ProblemNotice.vue'
 import KeyCheck from './KeyCheck.vue'
 import { endpoints } from '@/api/endpoints'
 import { describeProblem } from '@/api/problem'
+import { plainDirectoryError } from '@/lib/repository-errors'
 import { keys } from '@/api/queries'
 import type { components } from '@/api/schema'
 
@@ -73,9 +74,10 @@ const save = useMutation({
     emit('close')
   },
 })
-const serverErrors = computed(() =>
-  save.error.value ? describeProblem(save.error.value).fieldErrors : {},
-)
+const serverErrors = computed(() => {
+  const fe = save.error.value ? describeProblem(save.error.value).fieldErrors : {}
+  return Object.fromEntries(Object.entries(fe).map(([k, v]) => [k, plainDirectoryError(v)]))
+})
 const errorFor = (f: string): string | undefined => errors.value[f] ?? serverErrors.value[f]
 const onDataDisk = computed(() => {
   const code = save.error.value ? describeProblem(save.error.value).code : ''

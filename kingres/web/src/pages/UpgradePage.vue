@@ -10,6 +10,7 @@ import { useQueryClient } from '@tanstack/vue-query'
 import PageHeader from '@/components/PageHeader.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
 import TableWrap from '@/components/TableWrap.vue'
+import ReleaseNotes from '@/components/ReleaseNotes.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
 import GateButton from '@/components/GateButton.vue'
 import SafeName from '@/components/SafeName.vue'
@@ -18,7 +19,13 @@ import TaskActionDialog from '@/components/TaskActionDialog.vue'
 import TaskProgress from '@/components/TaskProgress.vue'
 import TypeToConfirm from '@/components/TypeToConfirm.vue'
 import { endpoints } from '@/api/endpoints'
-import { upgradeKeys, useUpgradeKeys, useUpgradeReleases, useUpgradeStatus } from '@/api/queries'
+import {
+  upgradeKeys,
+  useServers,
+  useUpgradeKeys,
+  useUpgradeReleases,
+  useUpgradeStatus,
+} from '@/api/queries'
 import { useTask } from '@/composables/useTask'
 import type { components } from '@/api/schema'
 
@@ -28,7 +35,19 @@ const status = useUpgradeStatus()
 const releases = useUpgradeReleases()
 const keys = useUpgradeKeys()
 
-const mixed = computed(() => status.data.value?.state === 'mixed')
+// `mixed` with a target is a run that the console recorded; `mixed` without one is only the servers running different versions (issue 91): nothing was started here, so there is nothing to clear.
+const mixed = computed(
+  () => status.data.value?.state === 'mixed' && !!status.data.value.targetVersion,
+)
+const versionsDiffer = computed(
+  () => status.data.value?.state === 'mixed' && !status.data.value.targetVersion,
+)
+const versionList = computed(() => {
+  const by = new Map<string, number>()
+  for (const s of status.data.value?.servers ?? [])
+    if (s.version) by.set(s.version, (by.get(s.version) ?? 0) + 1)
+  return [...by].map(([v, n]) => `${v} (${n})`).join(', ')
+})
 // A cluster whose servers all run from the container image is upgraded by the Kubernetes operator (contract 0.48.0): the console shows the run and does not start it.
 // The field that says so is `orchestrator`, not the image: a cluster of plain Docker containers runs from the image too, and nothing upgrades it (0.4.1, C11).
 const allFromImage = computed(() => {
@@ -43,6 +62,26 @@ const imageCluster = computed(
 /** Every server runs from the image and none is managed by Kubernetes: the console cannot upgrade it, and no operator will. */
 const plainImageCluster = computed(() => allFromImage.value && !imageCluster.value)
 const awaiting = computed(() => status.data.value?.awaiting)
+// The manual replacement of a cluster of containers with no operator (issue 89): the target is the newest known release, the servers are shown in the order to replace them
+// (the manager leader last) with the version each runs, so the page tracks the progress by itself.
+const servers = useServers(() => plainImageCluster.value)
+const targetRelease = computed(
+  () => status.data.value?.available?.version ?? releases.data.value?.items[0]?.version ?? '',
+)
+const replaceOrder = computed(() => {
+  const leaders = new Set(
+    (servers.data.value?.items ?? [])
+      .filter((x) => x.isManagerLeader)
+      .flatMap((x) => [x.id, x.address]),
+  )
+  const rows = (status.data.value?.servers ?? []).map((s) => ({
+    id: s.serverId,
+    version: s.version,
+    leader: leaders.has(s.serverId),
+    done: targetRelease.value !== '' && s.version === targetRelease.value,
+  }))
+  return [...rows.filter((r) => !r.leader), ...rows.filter((r) => r.leader)]
+})
 const refresh = (): void => {
   void client.invalidateQueries({ queryKey: ['upgrade'] })
 }
@@ -195,6 +234,22 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
   >
     <div v-if="status.data.value" class="stack-lg" data-testid="upgrade-page">
       <section
+        v-if="versionsDiffer"
+        class="banner tone-warning"
+        role="status"
+        aria-labelledby="up-differ-h"
+        data-testid="upgrade-differ"
+      >
+        <h2 id="up-differ-h">The servers run different versions</h2>
+        <p>
+          <SafeName :value="versionList" :max="200" />. No upgrade run of the console is recorded,
+          so the servers are being replaced or were replaced by hand. Until every server runs the
+          same version, do not start a rebalance, a move of buckets or tables, or an operation on
+          the extensions.
+        </p>
+      </section>
+
+      <section
         v-if="mixed"
         class="banner tone-warning"
         role="status"
@@ -244,7 +299,15 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
                   <template v-if="s.fromImage">Container image</template>
                   <SafeName v-else :value="s.platform" :max="40" />
                 </td>
-                <td>{{ s.helperPresent ? s.helperVersion || 'present' : 'missing' }}</td>
+                <td>
+                  {{
+                    s.helperPresent
+                      ? s.helperVersion || 'present'
+                      : s.fromImage
+                        ? 'none (image)'
+                        : 'missing'
+                  }}
+                </td>
                 <td>{{ s.storeVerified ? 'yes' : 'no' }}</td>
                 <td class="num">{{ s.keys?.length ?? 0 }}</td>
               </tr>
@@ -283,6 +346,7 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
                 {{ r.verified ? 'verified' : 'not verified' }}</span
               >
               <GateButton
+                v-if="!plainImageCluster"
                 op="fetchUpgradeRelease"
                 small
                 :disabled="r.stored"
@@ -292,7 +356,7 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
                 Fetch the files
               </GateButton>
             </div>
-            <pre v-if="r.notes" class="notes" data-testid="upgrade-notes">{{ r.notes }}</pre>
+            <ReleaseNotes v-if="r.notes" :notes="r.notes" data-testid="upgrade-notes" />
           </li>
         </ul>
       </section>
@@ -328,10 +392,45 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
         <h2 id="up-plain-h">Upgraded by replacing the container</h2>
         <p>
           Every server runs from the container image and no Kubernetes operator manages the cluster,
-          so the console does not upgrade it. Replace the containers with the newer image yourself,
-          one server at a time and the server of the manager leader last, and check the Servers
-          table above until every server reports the new version.
+          so the console does not fetch, check or install an upgrade for it. Replace the containers
+          yourself:
         </p>
+        <ol data-testid="upgrade-manual-steps">
+          <li>Make a backup that can be restored.</li>
+          <li>
+            Take the image digest of
+            <strong v-if="targetRelease"><SafeName :value="targetRelease" :max="20" /></strong
+            ><template v-else>the new release</template> from its release page (the file
+            <code>kingres-image-digests</code> with its note) and check its signature.
+          </li>
+          <li>
+            Replace the container of one server at a time with that image, and wait until the server
+            runs the new version below. Replace the manager leader's server last.
+          </li>
+          <li>Check the alerts and this page when every server runs the new version.</li>
+        </ol>
+        <table class="table" data-testid="upgrade-replace-order">
+          <caption>
+            Order of the replacement
+          </caption>
+          <thead>
+            <tr>
+              <th scope="col">Server</th>
+              <th scope="col">Runs</th>
+              <th scope="col">Replaced</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="r in replaceOrder" :key="r.id">
+              <th scope="row">
+                <SafeName :value="r.id" :max="60" />
+                <span v-if="r.leader" class="badge tone-info">Manager leader, last</span>
+              </th>
+              <td><SafeName :value="r.version" :max="30" /></td>
+              <td>{{ r.done ? 'yes' : 'not yet' }}</td>
+            </tr>
+          </tbody>
+        </table>
       </section>
 
       <section v-if="!allFromImage" aria-labelledby="up-pre-h" class="stack">

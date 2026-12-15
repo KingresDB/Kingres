@@ -26,13 +26,26 @@ import {
 } from '@/api/queries'
 import { useTaskAction } from '@/composables/useTask'
 import { REBALANCE_REASON_LABEL, tolerant, type StatusMeta } from '@/lib/status'
-import { formatBytes, formatDateTime, formatDuration, formatNumber } from '@/lib/format'
+import {
+  formatBytes,
+  formatDateTime,
+  formatDuration,
+  formatMovedBytes,
+  formatNumber,
+} from '@/lib/format'
+import { isInternalDatabase } from '@/lib/databaseNames'
 import type { RebalancePlan, RebalanceStatus } from '@/api/types'
 
 const client = useQueryClient()
 const status = useRebalanceStatus()
 const reports = useRebalanceReports()
 const databases = useDatabases()
+/** The databases that can be rebalanced: sharded ones, without the private copy of an incoming transfer and the other product-made ones. */
+const shardedDbs = computed(() =>
+  (databases.data.value?.items ?? []).filter(
+    (d) => d.sharding.enabled && !isInternalDatabase(d.name),
+  ),
+)
 const settings = useClusterSettings()
 
 const st = computed(() => status.data.value)
@@ -278,7 +291,13 @@ const stoppedByText = computed(() =>
           >
             <span :style="{ width: `${percent}%` }" />
           </div>
-          <p class="muted">{{ formatBytes(st.progress.bytesMoved) }} moved</p>
+          <p class="muted">
+            {{
+              st.progress.bytesMoved === 0 && st.progress.movesDone > 0
+                ? 'The size of the data moved so far is not known.'
+                : `${formatBytes(st.progress.bytesMoved)} moved`
+            }}
+          </p>
         </template>
         <TableWrap v-if="st.inFlightMoves?.length">
           <table class="table">
@@ -334,13 +353,9 @@ const stoppedByText = computed(() =>
 
       <section class="card stack" aria-labelledby="opt-h">
         <h2 id="opt-h">Options</h2>
-        <fieldset v-if="databases.data.value?.items.some((d) => d.sharding.enabled)">
+        <fieldset v-if="shardedDbs.length > 0">
           <legend>Databases (none selected means all)</legend>
-          <label
-            v-for="d in databases.data.value.items.filter((x) => x.sharding.enabled)"
-            :key="d.name"
-            class="check"
-          >
+          <label v-for="d in shardedDbs" :key="d.name" class="check">
             <input v-model="selectedDbs" type="checkbox" :value="d.name" :disabled="running" />
             <SafeName :value="d.name" :max="80" />
           </label>
@@ -593,7 +608,9 @@ const stoppedByText = computed(() =>
                     >
                   </td>
                   <td class="num">{{ r.totals.movesDone }} / {{ r.totals.movesTotal }}</td>
-                  <td class="num">{{ formatBytes(r.totals.bytesMoved) }}</td>
+                  <td class="num">
+                    {{ formatMovedBytes(r.totals.bytesMoved, r.totals.movesDone) }}
+                  </td>
                   <td class="num">{{ formatDuration(r.totals.durationSeconds) }}</td>
                 </tr>
               </tbody>

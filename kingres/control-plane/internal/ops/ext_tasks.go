@@ -279,6 +279,8 @@ type extTaskParams struct {
 	// language from PUBLIC on every server (the trusted plperl).
 	Reason       string `json:"reason,omitempty"`
 	RevokePublic bool   `json:"revokePublic,omitempty"`
+	// Own marks the update of an extension of KingresDB itself (kingres_shard, ...) to the version of the package on every server (issue 90).
+	Own bool `json:"own,omitempty"`
 }
 
 const (
@@ -323,6 +325,11 @@ func (o *Ops) extDefinitions() []task.Definition {
 			p, err := rawInput[extTaskParams](in)
 			if err != nil {
 				return nil, err
+			}
+			if p.Own {
+				steps := []task.Step{{Name: stepExtUpdate, Run: o.stepExtUpdateOwn}}
+				steps = append(steps, perServer(p, stepExtRead, o.stepExtReadBack)...)
+				return append(steps, task.Step{Name: stepExtRecord, Run: o.stepExtRecord}), nil
 			}
 			steps := append(common(p), task.Step{Name: stepExtVersion, Interruptible: true, Run: o.stepExtVersionPath}, task.Step{Name: stepExtRestore, Run: o.stepExtRestorePoint},
 				task.Step{Name: stepExtUpdate, Run: o.stepExtUpdate})
@@ -537,7 +544,27 @@ func (o *Ops) stepExtCreate(ctx context.Context, env *task.Env) error {
 	if ok, err := ce.Available(ctx, p.Database); err != nil || !ok {
 		return unsupportedExt()
 	}
-	return ce.SwitchOn(ctx, p.Database, p.Name, p.Version, p.Schema)
+	if err := ce.SwitchOn(ctx, p.Database, p.Name, p.Version, p.Schema); err != nil {
+		return err
+	}
+	// The extension follows to the nodes that the catalogue of the database lists. A server that the catalogue lacks (a group primary that was never registered, issue 90)
+	// would stay without it while this step said done: register the primaries, ask again, and fail here, by the name of the server, when one still lacks it.
+	lack := o.serversLackingExt(ctx, p)
+	reason := ""
+	if len(lack) > 0 && o.EnsureCatalogPrimaries != nil {
+		if err := o.EnsureCatalogPrimaries(ctx, p.Database); err != nil {
+			reason = " (registering the group primaries failed: " + clipText(err.Error()) + ")"
+		} else {
+			if err := ce.SwitchOn(ctx, p.Database, p.Name, p.Version, p.Schema); err != nil {
+				return err
+			}
+			lack = o.serversLackingExt(ctx, p)
+		}
+	}
+	if len(lack) > 0 {
+		return extErr(problem.ServerRequirementMissing, "%s was not made on server %s: the catalogue of the sharding extension in database %s does not list it as a node%s (SQLSTATE KE004)", p.Name, strings.Join(lack, ", "), p.Database, reason)
+	}
+	return nil
 }
 
 func (o *Ops) stepExtUpdate(ctx context.Context, env *task.Env) error {
@@ -654,6 +681,9 @@ var grantServerWait = 2 * time.Minute
 
 // stepExtRecord: the record is kept by the sharding extension (kingres.extension_registry) in the same transaction as the change; this step names it.
 func (o *Ops) stepExtRecord(ctx context.Context, env *task.Env) error {
+	if o.RefreshExtensionAlerts != nil {
+		o.RefreshExtensionAlerts(context.WithoutCancel(ctx)) // the alert text names the servers: it must not stay as it was before the task
+	}
 	_ = env.SetDetail(ctx, "recorded by the sharding extension in kingres.extension_registry")
 	return nil
 }
@@ -828,6 +858,9 @@ func (o *Ops) PrepareUpdateExtension(ctx context.Context, actor, db, name string
 	if req.Version == "" {
 		return nil, problem.Validation("The request is invalid.", field("/version", "is required", "required"))
 	}
+	if _, listed := o.registry().Lookup(name); !listed && ownExtensions[name] {
+		return o.ownExtensionUpdate(ctx, actor, db, name, req.Version)
+	}
 	// An update is checked like an install (the registry, the packages, the servers, the version), and the extension must be installed. What depends on it
 	// is no obstacle: an update keeps the objects, it is the removal that is refused while there are dependents.
 	p, bl, err := o.extTaskPrepare(ctx, actor, db, name, req.Version, "", true, true)
@@ -941,4 +974,78 @@ func asProblem(err error) error {
 		return problem.New(ee.code, ee.msg)
 	}
 	return err
+}
+
+// ownExtensionUpdate validates the update of an extension of KingresDB itself to the version of the package on the servers (issue 90): no registry, no
+// version path; the version must be the default version of the newest package, and the extension must exist in the database.
+func (o *Ops) ownExtensionUpdate(ctx context.Context, actor, db, name, version string) (any, error) {
+	p := extTaskParams{Database: db, Name: name, Version: version, Actor: actor, Own: true}
+	if err := o.checkDatabase(ctx, db); err != nil {
+		return nil, err
+	}
+	g := o.gather(ctx, db, nil)
+	if len(g.missing) > 0 {
+		ids := make([]string, 0, len(g.missing))
+		for _, m := range g.missing {
+			ids = append(ids, m.ServerID)
+		}
+		return nil, problem.New(problem.ExtensionRefused, fmt.Sprintf("A server could not be read (%s), so the update is not started (SQLSTATE KE004).", strings.Join(ids, ", ")))
+	}
+	if !installedAnywhere(g, name) {
+		return nil, problem.New(problem.NotFound, fmt.Sprintf("The extension %s is not installed in database %s.", name, db))
+	}
+	target := ownTargetVersion(g, name)
+	if target == "" || version != target {
+		return nil, problem.New(problem.ExtensionVersionMismatch, fmt.Sprintf("%s is a part of KingresDB and is updated to the version of the installed package, %s, not to %q (SQLSTATE KE003).", name, target, version))
+	}
+	if srv, offered, skew := ownVersionSkew(g, name, target); skew {
+		if offered == "" {
+			offered = "none"
+		}
+		return nil, problem.New(problem.ExtensionVersionMismatch, fmt.Sprintf("Server %s offers %s version %s, not %s: the servers run different packages, so the update waits until every server has the same package (SQLSTATE KE003).", srv, name, offered, target))
+	}
+	p.Major = majorOf(g.states)
+	p.Current = installedVersion(g, name)
+	p.Servers = []string{o.ServerHost}
+	for _, s := range g.states[1:] {
+		p.Servers = append(p.Servers, s.Server)
+	}
+	if err := o.extBusy(ctx, db, name); err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+
+// stepExtUpdateOwn updates the extension of KingresDB on every server through the update path of the upgrade (ALTER EXTENSION ... UPDATE as the service role).
+func (o *Ops) stepExtUpdateOwn(ctx context.Context, env *task.Env) error {
+	p, err := inputOf[extTaskParams](env.Task)
+	if err != nil {
+		return err
+	}
+	// Not UpgradeExtensions: it skips the extension when this server lacks it, while the update was accepted because it is installed on some server. The
+	// per-server path updates every server that has it and skips each one that does not.
+	if bad := o.upgradeExtensionEverywhere(ctx, p.Database, p.Name); len(bad) > 0 {
+		return extErr(problem.ServerRequirementMissing, "updating %s in database %s: %s (SQLSTATE KE004)", p.Name, p.Database, clipText(strings.Join(bad, "; ")))
+	}
+	return nil
+}
+
+// serversLackingExt lists the servers of the task that cannot be read or do not have the extension. An extension with the placement map group is on the primary of
+// the map group only and is not asked of the others.
+func (o *Ops) serversLackingExt(ctx context.Context, p extTaskParams) []string {
+	if e, listed := o.registry().Lookup(p.Name); listed && e.Placement == extregistry.PlacementMapGroup {
+		return nil
+	}
+	var out []string
+	for _, s := range p.Servers {
+		st, err := o.extReaderOrDefault().ServerState(ctx, s, p.Database, nil)
+		if err != nil || !st.Reachable {
+			out = append(out, s)
+			continue
+		}
+		if _, ok := st.Installed[p.Name]; !ok {
+			out = append(out, s)
+		}
+	}
+	return out
 }

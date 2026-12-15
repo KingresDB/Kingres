@@ -41,9 +41,9 @@ func (m *Manager) Apply(ctx context.Context, server, kind string, params any) er
 	return m.do(ctx, server, "POST", "/apply", wire.ApplyRequest{Kind: kind, Params: raw}, nil)
 }
 
-// Register registers a server in a sharded database.
+// Register registers a server in a sharded database, under the group that the system catalog gives its primary (registerMirrored).
 func (m *Manager) Register(ctx context.Context, db string, s ops.OtherServer) error {
-	return m.registerNode(ctx, db, s.ID, s.PGPort)
+	return m.registerMirrored(ctx, db, s.ID, s.PGPort)
 }
 
 // Manager reads from another server with the internal call exec (leader only; the callers are leader operations).

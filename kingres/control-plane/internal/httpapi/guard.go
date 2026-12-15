@@ -261,7 +261,7 @@ func (s *Server) checkSession(c *call, r *http.Request) *problem.Problem {
 		// Identity verified by the forwarding server and delivered through the
 		// internal API (mutual TLS); there is no cookie, token or CSRF here.
 		sess := forwardedSession(f)
-		cur, perr := s.currentRoles(r, sess.Username)
+		cur, perr := s.currentRolesFor(r, sess.Username, c.op.ID)
 		if perr != nil {
 			return perr
 		}
@@ -458,7 +458,23 @@ func requireJSON(r *http.Request) *problem.Problem {
 // dropped, can no longer log in, has expired or lost its cluster roles loses
 // the session at once. A backend that cannot be asked fails closed.
 func (s *Server) currentRoles(r *http.Request, username string) ([]string, *problem.Problem) {
-	if s.deps.LeaderTrusted != nil && !s.deps.LeaderTrusted() {
+	return s.currentRolesFor(r, username, "")
+}
+
+// leaderLossOperations are the operations that must be answered while the manager leader is gone: the failover of the map group is run by the
+// standby's server, and its status, the request that carries the operator's decision and the abandon are the only way to end a pause of it. They
+// are authorized from this server's own copy of the roles even when the leader was not heard for longer than leader-loss-bound (issue 83): a
+// failover that waits for a decision must never leave every call answering 503. Each still needs the cluster role its contract entry names, and
+// the server still asks PostgreSQL whether the role may sign in; only the leader's word on revoked roles is missing, as it is during the bound.
+var leaderLossOperations = map[string]bool{"getFailoverStatus": true, "failoverServer": true, "abandonMapGroupBootstrap": true, "getTask": true}
+
+// currentRolesFor is currentRoles for the operation opID ("" for none): the operations of leaderLossOperations are not refused for the loss of the leader.
+func (s *Server) currentRolesFor(r *http.Request, username, opID string) ([]string, *problem.Problem) {
+	if opID == "getTask" && r.PathValue("taskId") != "0" {
+		// Only the pseudo task 0 of the map-group bootstrap is answered here without the leader; any other task is read from the leader.
+		opID = ""
+	}
+	if s.deps.LeaderTrusted != nil && !s.deps.LeaderTrusted() && !leaderLossOperations[opID] {
 		p := problem.New(problem.LeaderUnavailable, "This server has lost contact with the manager leader and cannot tell whether the roles of this session were changed; try again when the leader is reachable, or open another server.").WithRetryAfter(5)
 		p.ServerIDs = s.alternativeServers(r.Context())
 		return nil, p

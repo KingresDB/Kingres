@@ -14,14 +14,19 @@ import SafeName from '@/components/SafeName.vue'
 import TableWrap from '@/components/TableWrap.vue'
 import SourceForm from './SourceForm.vue'
 import { endpoints } from '@/api/endpoints'
-import { keys } from '@/api/queries'
+import { keys, useCdcAsk } from '@/api/queries'
 import { formatDateTime } from '@/lib/format'
 import { kindLabel } from '@/lib/cdc'
 import type { CdcSource } from '@/api/types'
 import type { components } from '@/api/schema'
 
 const client = useQueryClient()
-const list = useQuery({ queryKey: keys.cdcSources, queryFn: endpoints.listCdcSources })
+const ask = useCdcAsk()
+const list = useQuery({
+  queryKey: keys.cdcSources,
+  queryFn: endpoints.listCdcSources,
+  enabled: ask,
+})
 const refresh = () => client.invalidateQueries({ queryKey: keys.cdcSources })
 
 const adding = ref(false)

@@ -111,6 +111,9 @@ func (o *Ops) ApplyLocal(ctx context.Context, kind string, raw json.RawMessage) 
 		if err := o.createDB(ctx, p); err != nil {
 			return err
 		}
+		if o.noPrimaryHere() {
+			return nil // a server that runs only standbys gets the extensions by replication
+		}
 		// kingres_shard is installed by kingres.add_node on the leader.
 		return o.installExtensions(ctx, p.Name, false, p.LedgerMode != "off")
 	case ApplyDatabaseDrop:
@@ -415,7 +418,7 @@ func (o *Ops) onServerWithin(ctx context.Context, env *task.Env, server, doing s
 func (o *Ops) perServer(servers []string, name string, f func(ctx context.Context, env *task.Env, server string) error) []task.Step {
 	steps := make([]task.Step, 0, len(servers))
 	for _, s := range servers {
-		steps = append(steps, task.Step{Name: fmt.Sprintf(name, s), Run: func(ctx context.Context, env *task.Env) error {
+		steps = append(steps, task.Step{Name: fmt.Sprintf(name, s), Interruptible: true, Run: func(ctx context.Context, env *task.Env) error {
 			return o.onServer(ctx, env, s, strings.ToLower(fmt.Sprintf(name, s)), func() error { return f(ctx, env, s) })
 		}})
 	}

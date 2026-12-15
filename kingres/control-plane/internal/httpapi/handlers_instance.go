@@ -281,7 +281,7 @@ func (s *Server) stoppedProblem() *problem.Problem {
 // refused by a check or was never checked by this process gets nothing. Every
 // other operation fails closed as before (CP-02).
 func (s *Server) sessionRoles(c *call, r *http.Request, sess auth.Session) ([]string, *problem.Problem) {
-	roles, perr := s.currentRoles(r, sess.Username)
+	roles, perr := s.currentRolesFor(r, sess.Username, c.op.ID)
 	if perr == nil || !worksWhileStopped[c.op.ID] || perr.Status != http.StatusServiceUnavailable ||
 		s.deps.Ops == nil || !s.deps.Ops.StartMayUseStaleRoles(r.Context()) {
 		return roles, perr
