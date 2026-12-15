@@ -65,7 +65,9 @@ type mapFailover struct {
 	pl      *foPlanner
 	rr      *failover.Runner
 	journal *journal.Store
-	runner  *mapgroup.Runner
+	// attempts keeps the reports of the bootstraps that were given up until the leader records them (issue 86).
+	attempts *attempts
+	runner   *mapgroup.Runner
 
 	// releaseFence lets go of the fence and holder lease that the bootstrap of this server holds for the map group; tellOldLeader tells the old leader of a planned
 	// switchover that its switchover is refused (its task rolls back). They are fields so that a test can see them called.
@@ -120,7 +122,14 @@ func newMapFailover(dataDir string, svc *cluster.Service, self string, log *slog
 	if err != nil {
 		return nil, err
 	}
-	m := &mapFailover{svc: svc, self: self, log: log, fd: fd, peers: peers, cat: cat, pl: pl, rr: rr, journal: js, dataDir: dataDir}
+	m := &mapFailover{svc: svc, self: self, log: log, fd: fd, peers: peers, cat: cat, pl: pl, rr: rr, journal: js, dataDir: dataDir, attempts: newAttempts(dataDir)}
+	js.OnAbandon = func(j journal.Journal) {
+		if m.attempts != nil {
+			if err := m.attempts.add(attemptOf(j, m.self)); err != nil {
+				m.log.Warn("the report of the bootstrap of the map group that was given up could not be kept", "error", err)
+			}
+		}
+	}
 	m.releaseFence = m.releaseOwnLease
 	m.tellOldLeader = func(ctx context.Context, oldServer string, taskID int64, reason string) error {
 		return m.peers.do(ctx, oldServer, http.MethodPost, "/failover/map/refused", mapRefusedBody{Reason: reason, TaskID: taskID}, nil)

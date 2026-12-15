@@ -1035,6 +1035,8 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		hd.MapFailover.ResumeOnStart()
 		wg.Add(1)
 		go func() { defer wg.Done(); hd.MapFailover.WatchHeldBack(bgCtx) }()
+		wg.Add(1)
+		go func() { defer wg.Done(); hd.MapFailover.DeliverAttempts(bgCtx) }()
 	}
 
 	if cfg.InternalListen != "" && svc.Enabled() {

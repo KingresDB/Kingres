@@ -155,3 +155,89 @@ func nullJSON(b []byte) any {
 	}
 	return b
 }
+
+// MapAttempt is a bootstrap of the map group that was given up before the promotion (issue 86): the standby's server had no writable system database, so the
+// report is written later, by the leader, from what the journal holds. It records an outcome of "cancelled" with the group 0 failed, and the events of the journal.
+type MapAttempt struct {
+	JournalID     string
+	OldServer     string
+	Trigger       string
+	RequestedBy   string
+	AllowDataLoss bool
+	TermBefore    int64
+	StartedAt     time.Time
+	// AbandonedAt and Reason are when and why it was given up.
+	AbandonedAt time.Time
+	Reason      string
+	// Candidate is the server that ran the bootstrap.
+	Candidate string
+	// PinServer is the standby that was chosen (empty when none was).
+	PinServer string
+	// Verdict and Message are the verdict of the data-loss rule that the bootstrap read last (empty when it never judged).
+	Verdict, Message string
+	Events           []MapEvent
+}
+
+// RecordMapAttempt inserts the report of a given-up bootstrap in one transaction on conn (the system database of the leader). A second call for the same
+// journal changes nothing and returns the same id, and so does a journal that was recorded as a promotion (RecordMapGroupRun).
+func (r *Runner) RecordMapAttempt(ctx context.Context, conn *pgx.Conn, a MapAttempt) (int64, error) {
+	var existing int64
+	err := conn.QueryRow(ctx, `SELECT task_id FROM kingres_cp.failover_run WHERE options->>'journalId' = $1`, a.JournalID).Scan(&existing)
+	if err == nil {
+		return existing, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return 0, err
+	}
+	in := Input{Mode: ModeHard, ServerID: a.OldServer, Groups: []int32{0}, Trigger: orStr(a.Trigger, "manual"), RequestedBy: a.RequestedBy, AllowDataLoss: a.AllowDataLoss,
+		Comment: "the map group (bootstrap " + a.JournalID + ", given up)"}
+	names, err := r.StepNames(in)
+	if err != nil {
+		return 0, err
+	}
+	states := make([]task.StepState, len(names))
+	for i, n := range names {
+		states[i] = task.StepState{Name: n, State: task.StepPending}
+	}
+	raw, _ := json.Marshal(in)
+	opts := map[string]any{}
+	_ = json.Unmarshal(raw, &opts)
+	opts["journalId"] = a.JournalID
+	ob, _ := json.Marshal(opts)
+	prog, _ := json.Marshal(map[string]any{"steps": states, "detail": "given up: " + a.Reason})
+	now := time.Now()
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	var id int64
+	if err := tx.QueryRow(ctx, `INSERT INTO kingres_cp.task (kind, state, subject_type, subject_id, input, progress, created_at, updated_at, created_by)
+		VALUES ($1, 'failed', $2, $3, $4, $5, $6, $7, $8) RETURNING id`, KindFailover, SubjectType, a.OldServer, raw, prog, startOr(a.StartedAt, now), now, orStr(a.RequestedBy, "system")).Scan(&id); err != nil {
+		return 0, err
+	}
+	end := startOr(a.AbandonedAt, now)
+	if _, err := tx.Exec(ctx, `INSERT INTO kingres_cp.failover_run (task_id, kind, trigger, mode, server_id, requested_by, options, expected_term, started_at, finished_at, outcome, error)
+		VALUES ($1, 'failover', $2, $3, $4, $5, $6, $7, $8, $9, 'cancelled', $10)`,
+		id, in.Trigger, in.Mode, a.OldServer, a.RequestedBy, ob, a.TermBefore, startOr(a.StartedAt, now), end, truncate("the bootstrap of the map group was given up: "+a.Reason, 500)); err != nil {
+		return 0, err
+	}
+	dl := DataLoss{Verdict: orStr(a.Verdict, VerdictUnknown), Message: a.Message, AsyncDatabases: []string{}, UnreadableServerIDs: []string{}}
+	dlb, _ := json.Marshal(dl)
+	if _, err := tx.Exec(ctx, `INSERT INTO kingres_cp.failover_group (task_id, group_id, seq, state, old_server, new_server, data_loss, term_before, started_at, finished_at, error)
+		VALUES ($1, 0, 0, 'failed', $2, nullif($3, ''), $4, $5, $6, $7, $8)`,
+		id, a.OldServer, a.PinServer, dlb, a.TermBefore, startOr(a.StartedAt, now), end, truncate("given up by "+orStr(a.Candidate, "a standby's server")+": "+a.Reason, 500)); err != nil {
+		return 0, err
+	}
+	for i, e := range a.Events {
+		b, _ := json.Marshal(e.Detail)
+		if _, err := tx.Exec(ctx, `INSERT INTO kingres_cp.failover_event (task_id, seq, at, group_id, step, kind, detail) VALUES ($1, $2, $3, 0, $4, $5, $6)`,
+			id, i+1, startOr(e.At, now), e.Step, e.Kind, b); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	return id, nil
+}

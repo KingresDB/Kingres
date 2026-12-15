@@ -230,7 +230,9 @@ func (a *Auto) Step(ctx context.Context) (AutoDecision, error) {
 	}
 	v.Now = a.now()
 	d := Evaluate(v)
-	if s, ok := a.P.(interface{ Settle(ctx context.Context, unfinished bool) }); ok {
+	if s, ok := a.P.(interface {
+		Settle(ctx context.Context, unfinished bool)
+	}); ok {
 		// What waits for a decision is a failover that is unfinished: the alert of a decision that nothing waits for ends here (issue 86).
 		s.Settle(ctx, v.Unfinished)
 	}

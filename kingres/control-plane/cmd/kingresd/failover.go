@@ -1232,6 +1232,9 @@ func registerFailoverCallee(d *haDeps) {
 	d.Calls.Register(callMapCheckpoint, func(ctx context.Context, caller string, body []byte) (any, error) {
 		return handleMapCheckpoint(ctx, d, caller, body)
 	})
+	d.Calls.Register(callMapAttempt, func(ctx context.Context, caller string, body []byte) (any, error) {
+		return handleMapAttempt(ctx, d, caller, body)
+	})
 	d.Calls.Register(callMapRefused, func(ctx context.Context, caller string, body []byte) (any, error) {
 		return handleMapRefused(ctx, d, caller, body)
 	})

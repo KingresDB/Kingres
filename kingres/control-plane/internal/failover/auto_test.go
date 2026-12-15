@@ -216,7 +216,9 @@ type settleFake struct {
 	settled []bool
 }
 
-func (f *settleFake) Settle(_ context.Context, unfinished bool) { f.settled = append(f.settled, unfinished) }
+func (f *settleFake) Settle(_ context.Context, unfinished bool) {
+	f.settled = append(f.settled, unfinished)
+}
 
 // Issue 86: every look of the leader tells the port whether a failover is unfinished, so that the alert of a decision nothing waits for ends.
 func TestAutoTellsThePortWhetherAFailoverIsUnfinished(t *testing.T) {
