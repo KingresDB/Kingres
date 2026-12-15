@@ -14841,8 +14841,9 @@ components:
     LedgerMode:
       type: string
       description: |
-        `off` no ledger; `optIn` tables choose ledger individually; `appendOnly` or `updatable` make every
-        new table a ledger table of that type.
+        `off` no ledger; `optIn` tables choose ledger individually (`enableTableLedger`). `appendOnly` and `updatable`
+        (every new table a ledger table of that type) are part of the contract but not built: `createDatabase`,
+        `updateDatabase` and `adoptDatabase` answer 422 `unsupported_operation` for them.
       enum: [off, optIn, appendOnly, updatable]
     DatabaseClosure:
       type: object
@@ -15338,7 +15339,7 @@ components:
               $ref: '#/components/schemas/Durability'
         ledger:
           type: object
-          description: Ledger changes. The mode can be raised from `off` and switched between `appendOnly` and `updatable` for new tables, but never set back to `off`.
+          description: Ledger changes. The mode can be raised from `off` to `optIn`, never set back to `off`; `appendOnly` and `updatable` are refused with 422 `unsupported_operation` (not built).
           minProperties: 1
           properties:
             mode:

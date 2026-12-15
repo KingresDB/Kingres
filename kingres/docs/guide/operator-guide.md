@@ -382,7 +382,7 @@ The Prometheus endpoint of each server has, besides the archive series of its in
 
 ## 8. Ledger, anchoring and the verifier
 
-A database created with a ledger mode (`appendOnly` or `updatable`) gets `kingres_ledger`. Ledger tables keep a hash chain; blocks close at the digest interval (60 to 86400 seconds, default 3600); `kingres.ledger_verify()` checks the chain inside the database. A ledger mode can be raised from off and switched between the two modes for new tables, never set back to off. The extension README ([../../../contrib/kingres_ledger/README.md](../../../contrib/kingres_ledger/README.md)) has the rules; read its "Limitations of this version".
+A database created with the ledger mode `optIn` gets `kingres_ledger`, and each table is put under it by `PUT .../tables/{table}/ledger` with its own mode (`appendOnly` or `updatable`). A database-wide `appendOnly` or `updatable` (every new table a ledger table) is not built: `POST /databases` and `PATCH /databases/{db}` answer 422 `unsupported_operation` for it, and the console does not offer it. Ledger tables keep a hash chain; blocks close at the digest interval (60 to 86400 seconds, default 3600); `kingres.ledger_verify()` checks the chain inside the database. A ledger mode can be raised from off to `optIn`, never set back to off; the table mode of a table cannot be changed afterwards. The extension README ([../../../contrib/kingres_ledger/README.md](../../../contrib/kingres_ledger/README.md)) has the rules; read its "Limitations of this version".
 
 A check inside the database proves nothing against someone who controls it, so the ledger has three outside parts.
 

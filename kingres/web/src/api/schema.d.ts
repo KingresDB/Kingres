@@ -9937,8 +9937,9 @@ export interface components {
          */
         Durability: "async" | "sync" | "syncApply";
         /**
-         * @description `off` no ledger; `optIn` tables choose ledger individually; `appendOnly` or `updatable` make every
-         *     new table a ledger table of that type.
+         * @description `off` no ledger; `optIn` tables choose ledger individually (`enableTableLedger`). `appendOnly` and `updatable`
+         *     (every new table a ledger table of that type) are part of the contract but not built: `createDatabase`,
+         *     `updateDatabase` and `adoptDatabase` answer 422 `unsupported_operation` for them.
          * @enum {string}
          */
         LedgerMode: "off" | "optIn" | "appendOnly" | "updatable";
@@ -10258,7 +10259,7 @@ export interface components {
             replication?: {
                 durability: components["schemas"]["Durability"];
             };
-            /** @description Ledger changes. The mode can be raised from `off` and switched between `appendOnly` and `updatable` for new tables, but never set back to `off`. */
+            /** @description Ledger changes. The mode can be raised from `off` to `optIn`, never set back to `off`; `appendOnly` and `updatable` are refused with 422 `unsupported_operation` (not built). */
             ledger?: {
                 mode?: components["schemas"]["LedgerMode"];
                 /** @description New digest interval. */

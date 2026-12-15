@@ -93,6 +93,10 @@ Read this before you decide what to run on KingresDB. Each item is a boundary th
 - Witnesses (phase 8, layer 1) cosign the aggregate logs only, not the chain logs, and only with Ed25519 cosignatures (no ML-DSA-44). A witness run by the project or by you is one trust domain with the operator: it proves that the mechanism works, not that the operator is honest; the console and the verifier report how many witnesses are marked independent. A cosignature has a time from the witness's own clock, the only freshness signal; the verifier warns when the clocks of the witnesses differ by more than `max_cosignature_skew`. Offline, a bundle proves "agreed by `k` witnesses as of the cosignature time", not that it is the latest state. After an accepted restore of the system database the witnesses refuse the forked aggregate log until the operator starts a new epoch of it (a new origin that every witness must be told to expect; what the old log held above the checkpoint the witnesses cosigned is declared lost). The epoch lines of a checkpoint are claims that `kingres-verify` shows as unverified, and the epoch change is not prevented, only visible. The notary (layer 2, `kingres-notary`) is off by default and is for a cluster that is a member of a notary network only ([operator-guide.md](operator-guide.md), chapter 8, "The notary").
 - The signing key's passphrase and the private keys must be backed up by you, apart from each other.
 
+## Ledger mode of a database
+
+The database-wide ledger modes `appendOnly` and `updatable` are in the contract but not built: they are refused with 422 `unsupported_operation`. Use `optIn` and put each table under the ledger (operator guide, section 8).
+
 ## Columnar storage, sketches and time partitioning
 
 - `kingres_columnar`: append-only (no update or delete of rows), B-tree indexes only, no TOAST, serial and parallel scans only, no vectorised execution, logical decoding covers inserts only. Up to about 8.8 x 10^12 rows per table.
