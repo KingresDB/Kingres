@@ -238,7 +238,8 @@ var specs = []Spec{
 		Cols:  []Col{{Head: "change", Path: "changeId"}, {Head: "time", Path: "changedAt"}, {Head: "by", Path: "changedBy"}, {Head: "level", Path: "level"}, {Head: "scope", Path: "scopeId"}, {Head: "name", Path: "name"}, {Head: "old", Path: "oldValue"}, {Head: "new", Path: "newValue"}, {Head: "task", Path: "taskState"}},
 		Flags: []FlagSpec{qs("name", "name", "only this parameter"), qs("level", "level", "cluster, serverGroup, server or database")}},
 	{Name: "config revert", Short: "undo a configuration change", Op: "revertConfigChange", Async: true, Args: []ArgSpec{{Name: "CHANGE-ID", Path: "changeId"}}},
-	{Name: "config restart", Short: "restart the instances that wait for a restart, one server at a time", Op: "restartPendingInstances", Async: true, SendBody: true, Confirm: "restart the instances that wait for a restart"},
+	{Name: "config restart", Short: "restart the instances that wait for a restart, one server at a time", Op: "restartPendingInstances", Async: true, SendBody: true, Confirm: "restart the instances that wait for a restart",
+		Flags: []FlagSpec{{Name: "acknowledge-downtime", Body: "acknowledgeDowntime", Kind: "bool", Help: "accept that a primary that restarts is downtime for its shard group", Required: true}, bf("servers", "serverIds", "list", "restart only the instances of these servers, comma separated (default every server that waits)")}},
 
 	// Ledger.
 	{Name: "ledger status", Short: "ledger state of a database", Op: "getLedgerStatus", Args: []ArgSpec{dbArg}},

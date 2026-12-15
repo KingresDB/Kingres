@@ -335,6 +335,35 @@ func setPath(m map[string]any, path string, v any) {
 	m[parts[len(parts)-1]] = v
 }
 
+// getPath reads the member that setPath writes; ok is false when the path is not there (or the flag has no member of the body).
+func getPath(m map[string]any, path string) (any, bool) {
+	if path == "" {
+		return nil, false
+	}
+	parts := strings.Split(path, ".")
+	for _, p := range parts[:len(parts)-1] {
+		next, ok := m[p].(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		m = next
+	}
+	v, ok := m[parts[len(parts)-1]]
+	return v, ok
+}
+
+// requireTrueAcknowledgement refuses a required acknowledge-* flag that says false, from the flag or from --data: the acknowledgement is what the server asks for, and a request
+// that carries false would only be sent to be refused.
+func requireTrueAcknowledgement(command string, f FlagSpec, v any) error {
+	if f.Kind != "bool" || !strings.HasPrefix(f.Name, "acknowledge-") {
+		return nil
+	}
+	if b, _ := v.(bool); !b {
+		return usagef("%s: --%s must be true: it is the acknowledgement that the command needs (false is not an answer; leave the command out instead)", command, f.Name)
+	}
+	return nil
+}
+
 func firstArg(args []string) string {
 	if len(args) > 0 {
 		return args[0]
@@ -414,7 +443,14 @@ func (s Spec) request(args []string, vals map[string]*fval, data string, stdin i
 		v := vals[f.Name]
 		if v == nil || !v.set {
 			if f.Required {
-				return req, usagef("%s: --%s is required", s.Name, f.Name)
+				// --data may carry it: what counts is the body that is merged
+				given, ok := getPath(body, f.Body)
+				if !ok {
+					return req, usagef("%s: --%s is required", s.Name, f.Name)
+				}
+				if err := requireTrueAcknowledgement(s.Name, f, given); err != nil {
+					return req, err
+				}
 			}
 			continue
 		}
@@ -425,6 +461,11 @@ func (s Spec) request(args []string, vals map[string]*fval, data string, stdin i
 			jv, err := v.value(stdin)
 			if err != nil {
 				return req, err
+			}
+			if f.Required {
+				if err := requireTrueAcknowledgement(s.Name, f, jv); err != nil {
+					return req, err
+				}
 			}
 			setPath(body, f.Body, jv)
 		}
