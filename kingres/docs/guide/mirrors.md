@@ -20,7 +20,7 @@ A table can be a mirror target as a **reference table** (decision P25-16), but *
 
 ## Operations refused while a mirror is active
 
-A mirror in an active state (every state but draft, preflight, ready, stopped, finished and failed) refuses, with 409 `mirror_active`, the drop, update, clone, snapshots and reopen of its database, the restore of its database or tables, a table operation on a mirrored table, and a restore of a whole cluster or instance (unless it names `endMirrors`). A mirror in `cutover` or `finishing` also refuses the moves of buckets and schemas that touch its tables. A failover is never refused or held up by a mirror. The rows are a trigger of the system database (migration 0061) and are tested against the Go rules for every state and operation.
+A mirror in an active state (every state but draft, preflight, ready, stopped, finished and failed) refuses, with 409 `mirror_active`, the drop, update, clone, snapshots and reopen of its database, the restore of its database or tables, a table operation on a mirrored table, and a restore of a whole cluster or instance. The exclusion rule of the system database lets a restore through when the task input says `endMirrors: true`, but no restore request of the contract (0.56.0) has that member, so in 0.5.0 stop or finish the mirrors first. A mirror in `cutover` or `finishing` also refuses the moves of buckets and schemas that touch its tables. A failover is never refused or held up by a mirror. The rows are a trigger of the system database (migration 0061) and are tested against the Go rules for every state and operation.
 
 ## Commands
 
