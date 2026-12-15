@@ -137,6 +137,7 @@ func TestBodiesAndQueries(t *testing.T) {
 			"/api/v1/databases/sales/schemas/public/tables/orders/distribution", `{"bucketCount":128,"deleteSnapshots":true}`, ""},
 		{"table undistribute delete snapshots", []string{"table", "undistribute", "sales/public.orders", "--yes", "--delete-snapshots", "true"},
 			"/api/v1/databases/sales/schemas/public/tables/orders/distribution?deleteSnapshots=true", "", ""},
+		{"rebalance plan options", []string{"rebalance", "plan", "--drain-only", "--move-limit", "5", "--exclude-servers", "s1,s2", "--max-concurrent-moves", "2"}, "/api/v1/rebalance/plan", `{"drainOnly":true,"moveLimit":5,"excludeServerIds":["s1","s2"],"maxConcurrentMoves":2}`, ""},
 		{"bucket split parts", []string{"bucket", "split", "sales", "3", "5", "--parts", "4", "--verify", "none"}, "/api/v1/databases/sales/colocation-groups/3/buckets/5/split", `{"parts":4,"verify":"none"}`, ""},
 		{"bucket split-preview parts", []string{"bucket", "split-preview", "sales", "3", "5", "--parts", "8"}, "/api/v1/databases/sales/colocation-groups/3/buckets/5/split-preview", `{"parts":8}`, ""},
 		{"table distribute related", []string{"table", "distribute", "sales/public.orders", "--column", "id", "--related-tables", `[{"schema":"public","table":"items","distributionColumn":"order_id"}]`},
