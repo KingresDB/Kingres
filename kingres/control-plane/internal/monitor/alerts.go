@@ -215,7 +215,7 @@ var titles = map[string]string{
 	"cdcCutoverBlocked": "A cutover of a mirror cannot go on", "mirrorGuardBroken": "The write guard of a mirror is broken",
 	"cdcRunnerFailing": "The runner of a mirror keeps failing", "cdcPackageMissing": "A server lacks the package a mirror needs",
 	"cdcSlotBehind":     "The slot of a mirror holds back WAL at the source",
-	"cdcSecretUnsealed": "A server cannot hold the secret of a mirror source", "cdcConnectionHint": "A mirror needs its source connection updated", "cdcReferenceWritable": "A mirrored reference table can be written by a role",
+	"cdcSecretUnsealed": "A server cannot hold the secret of a mirror source", "cdcConnectionHint": "A mirror needs its source connection updated", "systemMigrationPending": "The system database of a server has migrations that are not applied", "cdcReferenceWritable": "A mirrored reference table can be written by a role",
 }
 
 func scanAlert(r pgx.Row) (api.Alert, error) {
