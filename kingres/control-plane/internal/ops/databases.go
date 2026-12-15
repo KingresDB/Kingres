@@ -263,9 +263,9 @@ func (o *Ops) PrepareCreateDatabase(ctx context.Context, actor string, req api.D
 	if _, err := sqlx.NewIdent(p.Owner); err != nil {
 		errs = append(errs, field("/general/owner", "is not a valid role name", "pattern"))
 	}
-	for f, v := range map[string]string{"/general/encoding": p.Encoding, "/general/lcCollate": p.LcCollate, "/general/lcCtype": p.LcCtype} {
-		if v != "" && !localeRE.MatchString(v) {
-			errs = append(errs, field(f, "contains characters that are not allowed", "pattern"))
+	for _, l := range []struct{ f, v string }{{"/general/encoding", p.Encoding}, {"/general/lcCollate", p.LcCollate}, {"/general/lcCtype", p.LcCtype}} { // in this order: the answer is the same every time
+		if l.v != "" && !localeRE.MatchString(l.v) {
+			errs = append(errs, field(l.f, "contains characters that are not allowed", "pattern"))
 		}
 	}
 	if p.ConnectionLimit < -1 {
@@ -315,42 +315,53 @@ func (o *Ops) PrepareCreateDatabase(ctx context.Context, actor string, req api.D
 			p.DigestInterval = l.DigestIntervalSeconds
 		}
 	}
-	if len(errs) > 0 {
-		return nil, problem.Validation("The database request is invalid.", errs...)
+	// What the instance has to say (does the owner exist, are the locales known) is asked also when the request has a mistake already, so that one answer lists every mistake
+	// that can be found; a name that is taken is a 409 and only when nothing else is wrong.
+	bad := map[string]bool{}
+	for _, e := range errs {
+		bad[e.Field] = true
 	}
 	err := o.asService(ctx, "postgres", func(tx pgx.Tx) error {
 		if ok, err := dbExists(ctx, tx, p.Name); err != nil {
 			return err
-		} else if ok {
+		} else if ok && len(errs) == 0 {
 			return problem.New(problem.AlreadyExists, fmt.Sprintf("Database %q already exists.", p.Name))
 		}
-		if ok, err := roleExistsTx(ctx, tx, p.Owner); err != nil {
-			return err
-		} else if !ok {
-			return problem.Validation("The database request is invalid.", field("/general/owner", "role does not exist", "not_found"))
+		if !bad["/general/owner"] {
+			if ok, err := roleExistsTx(ctx, tx, p.Owner); err != nil {
+				return err
+			} else if !ok {
+				errs = append(errs, field("/general/owner", "role does not exist", "not_found"))
+			}
 		}
-		var lerrs []problem.FieldError
-		if msg, err := probeEncoding(ctx, tx, p.Encoding); err != nil {
-			return err
-		} else if msg != "" {
-			lerrs = append(lerrs, field("/general/encoding", msg, "not_found"))
+		if !bad["/general/encoding"] {
+			if msg, err := probeEncoding(ctx, tx, p.Encoding); err != nil {
+				return err
+			} else if msg != "" {
+				errs = append(errs, field("/general/encoding", msg, "not_found"))
+			}
 		}
 		for _, l := range []struct{ pointer, value string }{{"/general/lcCollate", p.LcCollate}, {"/general/lcCtype", p.LcCtype}} {
-			if l.value == "" {
+			if l.value == "" || bad[l.pointer] {
 				continue
 			}
 			if msg, err := probeLibcLocale(ctx, tx, l.value); err != nil {
 				return err
 			} else if msg != "" {
-				lerrs = append(lerrs, field(l.pointer, msg, "not_found"))
+				errs = append(errs, field(l.pointer, msg, "not_found"))
 			}
 		}
-		if len(lerrs) > 0 {
-			return problem.Validation("The database request is invalid.", lerrs...)
+		if len(errs) > 0 {
+			return problem.Validation("The database request is invalid.", errs...)
 		}
 		return nil
 	})
 	if err != nil {
+		var pr *problem.Problem
+		if len(errs) > 0 && !(errors.As(err, &pr) && pr.Code == problem.ValidationFailed) {
+			// the instance could not be asked, and the request has mistakes of its own: those are the answer, as they were before the instance was asked at all
+			return nil, problem.Validation("The database request is invalid.", errs...)
+		}
 		return nil, wrap(err)
 	}
 	if err := o.ownerOnEveryServer(ctx, p.Owner, servers); err != nil {

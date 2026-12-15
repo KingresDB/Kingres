@@ -220,38 +220,43 @@ func hasStored(rows []valueRow, name, level, scope string) bool {
 	return false
 }
 
-// asProblem turns the first problem of a refused request into the API's answer.
+// asProblem turns a refused request into the API's answer. The code and the sentence are those of the first problem; when the request has more than one, the answer lists
+// every one of them in errors, so that a request is corrected once and not once for each of its mistakes.
 func asProblem(ps []api.ConfigProblem) error {
 	if len(ps) == 0 {
 		return nil
 	}
-	var errs []problem.FieldError
+	all := make([]problem.FieldError, 0, len(ps))
 	for _, p := range ps {
-		if p.Code == "config_value_invalid" {
-			errs = append(errs, problem.FieldError{Field: p.Pointer, Message: p.Message, Code: "invalid_value"})
+		code := p.Code
+		if code == "config_value_invalid" {
+			code = "invalid_value"
 		}
+		all = append(all, problem.FieldError{Field: p.Pointer, Message: p.Message, Code: code})
 	}
 	first := ps[0]
+	typed := func(c problem.Code) error {
+		pr := problem.New(c, first.Message)
+		if len(ps) > 1 {
+			pr.Errors = all
+		}
+		return pr
+	}
 	switch first.Code {
 	case "config_parameter_unknown":
-		return problem.New(problem.ConfigParameterUnknown, first.Message)
+		return typed(problem.ConfigParameterUnknown)
 	case "config_parameter_managed":
-		return problem.New(problem.ConfigParameterManaged, first.Message)
+		return typed(problem.ConfigParameterManaged)
 	case "config_parameter_refused":
-		return problem.New(problem.ConfigParameterRefused, first.Message)
+		return typed(problem.ConfigParameterRefused)
 	case "config_level_not_allowed":
-		return problem.New(problem.ConfigLevelNotAllowed, first.Message)
+		return typed(problem.ConfigLevelNotAllowed)
 	case "config_value_below_floor":
-		return problem.New(problem.ConfigValueBelowFloor, first.Message)
+		return typed(problem.ConfigValueBelowFloor)
 	case "not_found":
-		return problem.New(problem.NotFound, first.Message)
+		return typed(problem.NotFound)
 	}
-	if len(errs) == 0 {
-		for _, p := range ps {
-			errs = append(errs, problem.FieldError{Field: p.Pointer, Message: p.Message, Code: "invalid_value"})
-		}
-	}
-	return problem.Validation("A value is not valid for its parameter.", errs...)
+	return problem.Validation("A value is not valid for its parameter.", all...)
 }
 
 // Preview answers previewConfigChange.

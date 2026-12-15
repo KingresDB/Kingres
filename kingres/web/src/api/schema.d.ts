@@ -8639,7 +8639,7 @@ export interface components {
             code: components["schemas"]["ProblemCode"];
             /** @description Value of the `X-Request-Id` response header, for log correlation. */
             requestId?: string;
-            /** @description Field-level problems; present for `validation_failed`. */
+            /** @description Field-level problems; present for `validation_failed`, one entry for each mistake that was found (a request with several mistakes is answered with all of them), and for the refusal of a configuration change that had more than one problem (`config_parameter_unknown`, `config_parameter_managed`, `config_parameter_refused`, `config_level_not_allowed`, `config_value_below_floor`, `not_found`: the code and the detail are those of the first). */
             errors?: components["schemas"]["ValidationIssue"][];
             /** @description PostgreSQL SQLSTATE; present when `code` is `sql_error`. */
             sqlState?: string;

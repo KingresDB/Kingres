@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -48,6 +49,42 @@ var (
 type ValidationError struct{ Field, Message string }
 
 func (e *ValidationError) Error() string { return e.Field + ": " + e.Message }
+
+// ValidationErrors is 400 validation_failed with a message for each field that is wrong, so that a request is corrected once and not once for each of its mistakes. A request
+// with one mistake is the ValidationError itself (see validationOf).
+type ValidationErrors struct{ Items []*ValidationError }
+
+func (e *ValidationErrors) Error() string {
+	parts := make([]string, len(e.Items))
+	for i, it := range e.Items {
+		parts[i] = it.Error()
+	}
+	return strings.Join(parts, "; ")
+}
+
+// validationOf is nil for no mistake, the ValidationError for one, and the ValidationErrors for several.
+func validationOf(items []*ValidationError) error {
+	switch len(items) {
+	case 0:
+		return nil
+	case 1:
+		return items[0]
+	}
+	return &ValidationErrors{Items: items}
+}
+
+// asValidation returns the mistakes that err holds when it is a ValidationError or ValidationErrors; for any other error it returns nil and false.
+func asValidation(err error) ([]*ValidationError, bool) {
+	var vs *ValidationErrors
+	if errors.As(err, &vs) {
+		return vs.Items, true
+	}
+	var ve *ValidationError
+	if errors.As(err, &ve) {
+		return []*ValidationError{ve}, true
+	}
+	return nil, false
+}
 
 // Service is the read and settings side of backup and restore.
 type Service struct {
@@ -197,11 +234,27 @@ func (s *Service) UpdateSettings(ctx context.Context, patch []byte) (settings.Se
 	if err == nil && s.OnSettings != nil {
 		s.OnSettings(ctx, st)
 	}
+	return st, settingsValidation(err)
+}
+
+// settingsValidation turns what the settings say about a refused document into the ValidationError of the request: every refused value is a mistake of its own, named by
+// its setting; an unknown name is one mistake. Any other error is returned as it is.
+func settingsValidation(err error) error {
 	var ve *settings.ValidationError
-	if errors.As(err, &ve) || errors.Is(err, settings.ErrUnknownField) {
-		return st, &ValidationError{"settings", err.Error()}
+	if errors.As(err, &ve) {
+		items := make([]*ValidationError, 0, len(ve.Problems))
+		for _, p := range ve.Problems {
+			items = append(items, &ValidationError{p.Field, p.Reason})
+		}
+		if len(items) == 0 {
+			items = append(items, &ValidationError{"settings", err.Error()})
+		}
+		return validationOf(items)
 	}
-	return st, err
+	if errors.Is(err, settings.ErrUnknownField) {
+		return &ValidationError{"settings", err.Error()}
+	}
+	return err
 }
 
 // repositoryJSON is the shape of BackupRepository: no field holds a secret.

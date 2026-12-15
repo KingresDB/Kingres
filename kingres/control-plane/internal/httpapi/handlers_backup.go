@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
@@ -129,6 +130,7 @@ func (s *Server) needBackup() (BackupService, error) {
 // backupProblem maps what the service says to a problem of the contract.
 func backupProblem(err error) error {
 	var ve *service.ValidationError
+	var vs *service.ValidationErrors
 	var re *service.RequirementError
 	var we *service.WalChoiceError
 	var wt *service.WalTooSmallError
@@ -195,6 +197,14 @@ func backupProblem(err error) error {
 		return problem.New(problem.WalDeviceTooSmall, wt.Error())
 	case errors.As(err, &xe):
 		return xe.Problem()
+	case errors.As(err, &vs):
+		// several mistakes: one entry of errors for each, and the detail is the sentence of the contract for them all
+		fe := make([]problem.FieldError, 0, len(vs.Items))
+		for _, it := range vs.Items {
+			code, msg := splitMachineCode(it.Message)
+			fe = append(fe, problem.FieldError{Field: fieldPointer(it.Field), Message: msg, Code: code})
+		}
+		return problem.Validation("The request has "+strconv.Itoa(len(fe))+" mistakes: see errors.", fe...)
 	case errors.As(err, &ve):
 		code, msg := splitMachineCode(ve.Message)
 		return problem.Validation(msg, problem.FieldError{Field: fieldPointer(ve.Field), Message: msg, Code: code})
