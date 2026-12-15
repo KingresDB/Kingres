@@ -137,6 +137,8 @@ func TestBodiesAndQueries(t *testing.T) {
 			"/api/v1/databases/sales/schemas/public/tables/orders/distribution", `{"bucketCount":128,"deleteSnapshots":true}`, ""},
 		{"table undistribute delete snapshots", []string{"table", "undistribute", "sales/public.orders", "--yes", "--delete-snapshots", "true"},
 			"/api/v1/databases/sales/schemas/public/tables/orders/distribution?deleteSnapshots=true", "", ""},
+		{"table distribute related", []string{"table", "distribute", "sales/public.orders", "--column", "id", "--related-tables", `[{"schema":"public","table":"items","distributionColumn":"order_id"}]`},
+			"/api/v1/databases/sales/schemas/public/tables/orders/distribution", `{"method":"hash","distributionColumn":"id","relatedTables":[{"schema":"public","table":"items","distributionColumn":"order_id"}]}`, ""},
 		{"table undistribute target group", []string{"table", "undistribute", "sales/public.orders", "--yes", "--target-group-id", "2"},
 			"/api/v1/databases/sales/schemas/public/tables/orders/distribution?targetGroupId=2", "", ""},
 		{"config params filters", []string{"config", "params", "--differing", "true", "--kind", "settable", "--state", "pendingRestart"}, "/api/v1/config/parameters?differing=true&kind=settable&state=pendingRestart", "", ""},
