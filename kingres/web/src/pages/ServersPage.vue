@@ -303,11 +303,12 @@ function choose(id: string, s: Server): void {
   gap: var(--s-1);
   margin-top: var(--s-1);
 }
+/* A table cell stays a table cell (display: flex would make an anonymous cell around it and break the row rule); the stack is made with margins. */
 .resources {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
   min-width: 9.5rem;
+}
+.resources > * + * {
+  margin-top: 3px;
 }
 .actions-col {
   width: 1%;
@@ -319,6 +320,9 @@ function choose(id: string, s: Server): void {
 }
 @media (max-width: 640px) {
   .resources {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
     min-width: 0;
   }
 }

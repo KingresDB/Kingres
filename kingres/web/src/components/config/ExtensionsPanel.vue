@@ -98,8 +98,8 @@ const shown = (library: string) => {
         </div>
         <p>{{ e.text }}</p>
         <TableWrap>
-          <table>
-            <caption>
+          <table class="table">
+            <caption class="sr-only">
               Preloaded per server:
               {{
                 e.library

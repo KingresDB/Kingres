@@ -77,8 +77,8 @@ function close(): void {
           refused for it.
         </p>
         <TableWrap v-if="wal.data.value.instances.length">
-          <table>
-            <caption>
+          <table class="table">
+            <caption class="sr-only">
               The WAL of the instances of
               <SafeName :value="serverId" kind="text" />
             </caption>

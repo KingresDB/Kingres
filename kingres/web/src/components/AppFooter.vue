@@ -39,7 +39,11 @@ const sourceUrl = computed(() => {
 const versionText = computed(() => {
   const d = node.data.value
   if (!d?.version) return ''
-  const pg = d.postgresVersion ? ` on PostgreSQL ${safeText(d.postgresVersion, 30)}` : ''
+  // A server that is not set up yet answers 'unknown' (it has no database to ask): that is not a version.
+  const pg =
+    d.postgresVersion && d.postgresVersion !== 'unknown'
+      ? ` on PostgreSQL ${safeText(d.postgresVersion, 30)}`
+      : ''
   return `KingresDB ${safeText(d.version, 30)}${pg}`
 })
 </script>

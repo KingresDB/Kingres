@@ -55,8 +55,8 @@ const set = useMutation({
         @retry="list.refetch()"
       >
         <TableWrap>
-          <table data-testid="databases-table">
-            <caption>
+          <table class="table" data-testid="databases-table">
+            <caption class="sr-only">
               Warm-up per database
             </caption>
             <thead>

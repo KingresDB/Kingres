@@ -79,8 +79,8 @@ const result = computed(() => calc.data.value?.servers ?? [])
     </label>
     <ProblemNotice v-if="error" :error="error" />
     <TableWrap v-if="result.length">
-      <table data-testid="calc-result">
-        <caption>
+      <table class="table" data-testid="calc-result">
+        <caption class="sr-only">
           The memory of each server
         </caption>
         <thead>

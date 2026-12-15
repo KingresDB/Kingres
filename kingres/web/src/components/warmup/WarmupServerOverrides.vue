@@ -72,8 +72,8 @@ function dirty(id: string): boolean {
     </p>
     <ProblemNotice v-if="error" :error="error" />
     <TableWrap>
-      <table>
-        <caption>
+      <table class="table">
+        <caption class="sr-only">
           The overrides of each server
         </caption>
         <thead>
