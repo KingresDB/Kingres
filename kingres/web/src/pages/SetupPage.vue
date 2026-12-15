@@ -278,7 +278,12 @@ function choose(next: 'create' | 'join'): void {
 async function submit(): Promise<void> {
   submitted.value = true
   const invalid = mode.value === 'create' ? createErrors.value : joinErrors.value
-  if (Object.keys(invalid).length > 0) return
+  if (Object.keys(invalid).length > 0) {
+    // The first field with an error takes the focus, so a keyboard user lands on what has to be corrected.
+    await nextTick()
+    document.querySelector<HTMLElement>('main [aria-invalid="true"]')?.focus()
+    return
+  }
   const accepted = await action.value.run()
   if (accepted) step.value = 'progress'
 }
