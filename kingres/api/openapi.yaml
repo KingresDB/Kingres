@@ -1046,7 +1046,7 @@ paths:
           application/json:
             schema: { $ref: '#/components/schemas/AddServerRequest' }
             examples:
-              default: { value: { address: 10.0.0.13:8091, setupToken: 7f3a-91bc-44d0, serverGroup: rack-c } }
+              default: { value: { address: 10.0.0.13:8091, setupToken: 7f3a-91bc-44d0 } }
       responses:
         '202': { $ref: '#/components/responses/AcceptedTask' }
         '400': { $ref: '#/components/responses/BadRequest' }
@@ -13436,7 +13436,7 @@ components:
           type:
             - string
             - 'null'
-          description: Server group (rack or zone) to place this server in.
+          description: "Must be null or left out: a server joins with no group (422). Set the group afterwards with `updateServer`."
         advertiseAddress:
           oneOf:
             - $ref: '#/components/schemas/NodeAddress'
@@ -14378,7 +14378,7 @@ components:
           type:
             - string
             - 'null'
-          description: Server group to place the server in.
+          description: "Must be null or left out: the server refuses a group here (422 `unsupported` on `/serverGroup`). Set the group afterwards with `updateServer`."
         expectedFingerprint:
           type:
             - string

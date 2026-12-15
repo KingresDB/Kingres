@@ -8947,7 +8947,7 @@ export interface components {
             admin: components["schemas"]["AdminCredentials"];
             dataPaths: components["schemas"]["DataPaths"];
             memoryQuota?: components["schemas"]["MemoryQuota"];
-            /** @description Server group (rack or zone) to place this server in. */
+            /** @description Must be null or left out: a server joins with no group (422). Set the group afterwards with `updateServer`. */
             serverGroup?: string | null;
             /** @description Address other servers use to reach this one, if different from its listen address. */
             advertiseAddress?: components["schemas"]["NodeAddress"] | null;
@@ -9570,7 +9570,7 @@ export interface components {
             address: components["schemas"]["NodeAddress"];
             /** @description The new server's one-time setup token. */
             setupToken: string;
-            /** @description Server group to place the server in. */
+            /** @description Must be null or left out: the server refuses a group here (422 `unsupported` on `/serverGroup`). Set the group afterwards with `updateServer`. */
             serverGroup?: string | null;
             /**
              * @description SHA-256 fingerprint (hex, colons allowed) that the bootstrap certificate of the new server must have

@@ -71,7 +71,7 @@ var specs = []Spec{
 			"or accept trust on first use with --allow-unpinned. The setup token of the new server is read from --setup-token-file\n" +
 			"('-' is the standard input) or the environment variable KINGRES_SETUP_TOKEN.",
 		Args: []ArgSpec{{Name: "ADDRESS", Body: "address"}},
-		Flags: []FlagSpec{bf("group", "serverGroup", "string", "server group to place the server in"), bf("fingerprint", "expectedFingerprint", "string", "SHA-256 fingerprint the bootstrap certificate must have"),
+		Flags: []FlagSpec{bf("fingerprint", "expectedFingerprint", "string", "SHA-256 fingerprint the bootstrap certificate must have"),
 			bf("allow-unpinned", "allowUnpinned", "bool", "trust whatever certificate answers (trust on first use)")}},
 	{Name: "server update", Short: "change the server group, the weight or the bucket placement of a server", Op: "updateServer", Args: []ArgSpec{serverArg},
 		Flags: []FlagSpec{bf("group", "serverGroup", "string", "server group name"), bf("weight", "weight", "float", "placement weight"), bf("should-have-shards", "shouldHaveShards", "bool", "false excludes the server from the next rebalance")}},

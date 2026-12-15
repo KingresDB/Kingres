@@ -142,7 +142,7 @@ func TestBodiesAndQueries(t *testing.T) {
 		{"schema move", []string{"schema", "move", "sales/audit", "--to-group", "3"}, "/api/v1/databases/sales/schemas/audit/moves", `{"targetShardGroupId":3}`, ""},
 		{"server drain", []string{"server", "drain", "10.0.0.2", "--remove-when-done", "--max-concurrent-moves", "2"}, "/api/v1/servers/10.0.0.2/drain", `{"removeWhenDone":true,"maxConcurrentMoves":2}`, ""},
 		{"server failover switchover", []string{"server", "failover", "10.0.0.2", "--mode", "graceful", "--dry-run", "--groups", "1,2"}, "/api/v1/servers/10.0.0.2/failover", `{"mode":"graceful","dryRun":true,"shardGroupIds":[1,2]}`, ""},
-		{"server add", []string{"server", "add", "10.0.0.9:8091", "--fingerprint", "ab:cd", "--group", "rack1", "--setup-token-file", "-"}, "/api/v1/servers", `{"address":"10.0.0.9:8091","expectedFingerprint":"ab:cd","serverGroup":"rack1","setupToken":"tok-new"}`, "tok-new\n"},
+		{"server add", []string{"server", "add", "10.0.0.9:8091", "--fingerprint", "ab:cd", "--setup-token-file", "-"}, "/api/v1/servers", `{"address":"10.0.0.9:8091","expectedFingerprint":"ab:cd","setupToken":"tok-new"}`, "tok-new\n"},
 		{"server update", []string{"server", "update", "s1", "--weight", "1.5", "--should-have-shards=false"}, "/api/v1/servers/s1", `{"weight":1.5,"shouldHaveShards":false}`, ""},
 		{"server id with colons is escaped", []string{"server", "show", "fe80::1"}, "/api/v1/servers/fe80::1", "", ""},
 		{"rebalance start", []string{"rebalance", "start", "--strategy", "byDiskSize", "--database", "a,b", "--force"}, "/api/v1/rebalance", `{"strategy":"byDiskSize","databases":["a","b"],"force":true}`, ""},
