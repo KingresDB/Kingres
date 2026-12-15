@@ -15,6 +15,7 @@ import { ApiError, isSessionLost } from '@/api/problem'
 import { useAnnounce } from '@/composables/useAnnounce'
 import { useApproximateAggregates, useDatabases } from '@/api/queries'
 import { formatNumber } from '@/lib/format'
+import { isInternalDatabase } from '@/lib/databaseNames'
 import { columnTypeName, formatCellDate } from '@/lib/workbench-values'
 import { vBlockEnterSubmit } from '@/lib/forms'
 import { hasHidden, safeText } from '@/lib/safe-text'
@@ -30,6 +31,10 @@ const session = useSessionStore()
 const announce = useAnnounce()
 const databases = useDatabases()
 const database = ref('')
+/** The databases to choose from: the ones the product made for its own work (a transfer's private copy) are left out. */
+const pickable = computed(() =>
+  (databases.data.value?.items ?? []).filter((d) => !isInternalDatabase(d.name)),
+)
 // Asked only for a database the control plane manages: the server answers 404 for the others (postgres, for one), and the
 // browser logs an error for it (issue 82).
 const selectedManaged = computed(
@@ -79,8 +84,10 @@ watch(
   () => databases.data.value,
   (d) => {
     // The first database that the control plane manages, else the first one (the Workbench runs SQL on any database).
-    if (!database.value)
-      database.value = (d?.items.find((x) => x.managed) ?? d?.items[0])?.name ?? ''
+    if (!database.value) {
+      const items = (d?.items ?? []).filter((x) => !isInternalDatabase(x.name))
+      database.value = (items.find((x) => x.managed) ?? items[0])?.name ?? ''
+    }
   },
   { immediate: true },
 )
@@ -303,7 +310,7 @@ const hiddenRows = computed(() => (result.value?.data.rows.length ?? 0) - shownR
       <div class="field">
         <label for="w-db">Database</label>
         <select id="w-db" v-model="database" :disabled="running">
-          <option v-for="d in databases.data.value?.items" :key="d.name" :value="d.name">
+          <option v-for="d in pickable" :key="d.name" :value="d.name">
             {{ safeText(d.name) }}
           </option>
         </select>

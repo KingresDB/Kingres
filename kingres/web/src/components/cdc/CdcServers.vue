@@ -3,21 +3,34 @@
 <script setup lang="ts">
 // What every server has for mirrors: the optional package, its Java runtime, the drivers the user added, the socket and the runners.
 // A server without the package is named with the step that fixes it.
+import { computed } from 'vue'
 import { useQuery } from '@tanstack/vue-query'
 import QueryBoundary from '@/components/QueryBoundary.vue'
 import SafeName from '@/components/SafeName.vue'
 import TableWrap from '@/components/TableWrap.vue'
 import { endpoints } from '@/api/endpoints'
+import { ApiError } from '@/api/problem'
 import { keys } from '@/api/queries'
 import { formatBytes } from '@/lib/format'
 
 const servers = useQuery({ queryKey: keys.cdcServers, queryFn: endpoints.listCdcServers })
+// 503 runner_unavailable is the answer of a server that has no -cdc package at all: not a failure. PostgreSQL mirrors run without it.
+const noPackage = computed(
+  () =>
+    servers.error.value instanceof ApiError && servers.error.value.code === 'runner_unavailable',
+)
 </script>
 
 <template>
   <section class="card stack" aria-labelledby="cv-h" data-testid="cdc-servers">
     <h2 id="cv-h">Servers</h2>
+    <p v-if="noPackage" role="status" data-testid="cdc-no-package">
+      The package kingres-cdc is not installed on this server, so the runner for MySQL, MariaDB, SQL
+      Server, Oracle and DB2 sources is missing. Mirrors of a PostgreSQL source do not need it.
+      Install the package (or use the -cdc image) on every server to mirror the other kinds.
+    </p>
     <QueryBoundary
+      v-else
       :loading="servers.isPending.value"
       :error="servers.error.value"
       :empty="(servers.data.value?.items.length ?? 0) === 0"

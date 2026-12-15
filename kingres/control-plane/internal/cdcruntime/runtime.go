@@ -215,6 +215,9 @@ func (d *Driver) recordRepair(ctx context.Context, in TaskInput) error {
 // abandon removes the record of a mirror that is draft, ready, stopped, finished or failed (the state is checked by the store: an active mirror answers mirror_active). A mirror
 // that still has recorded objects is refused: they are released first, so that nothing is left behind without a record.
 func (d *Driver) abandon(ctx context.Context, in TaskInput) error {
+	if err := d.clearSourceLeftovers(ctx, in.MirrorID); err != nil {
+		return err
+	}
 	n, err := d.Records.ObjectsLeft(ctx, in.MirrorID)
 	if err != nil {
 		return err

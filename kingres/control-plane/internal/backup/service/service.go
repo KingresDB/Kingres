@@ -244,11 +244,45 @@ func repositoryJSON(r catalog.Repository) map[string]any {
 	if r.LastProbeAt != nil {
 		out["lastProbeAt"] = r.LastProbeAt.UTC().Format(time.RFC3339)
 	}
-	if len(r.LastProbe) > 0 {
-		var probe any
-		if json.Unmarshal(r.LastProbe, &probe) == nil && probe != nil {
-			out["lastProbe"] = probe
+	if probe := lastProbeJSON(r.LastProbe); probe != nil {
+		out["lastProbe"] = probe
+	}
+	return out
+}
+
+// lastProbeJSON is the "lastProbe" of BackupRepository: an array with one entry per server (serverId, ok, steps and the measured rates). The catalog keeps the whole
+// probe document ({at, ok, servers: [...]}) in last_probe; the answer is the list of its servers, as the contract says (the console iterated the document and failed).
+// nil when nothing was recorded.
+func lastProbeJSON(raw json.RawMessage) []map[string]any {
+	if len(raw) == 0 {
+		return nil
+	}
+	var doc struct {
+		Servers []struct {
+			Server           string          `json:"server"`
+			OK               bool            `json:"ok"`
+			Steps            json.RawMessage `json:"steps"`
+			WriteBytesPerSec float64         `json:"writeBytesPerSec"`
+			ReadBytesPerSec  float64         `json:"readBytesPerSec"`
+		} `json:"servers"`
+	}
+	if json.Unmarshal(raw, &doc) != nil || len(doc.Servers) == 0 {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(doc.Servers))
+	for _, s := range doc.Servers {
+		steps := []any{}
+		if len(s.Steps) > 0 {
+			_ = json.Unmarshal(s.Steps, &steps)
 		}
+		e := map[string]any{"serverId": s.Server, "ok": s.OK, "steps": steps}
+		if s.WriteBytesPerSec > 0 {
+			e["writeBytesPerSecond"] = s.WriteBytesPerSec
+		}
+		if s.ReadBytesPerSec > 0 {
+			e["readBytesPerSecond"] = s.ReadBytesPerSec
+		}
+		out = append(out, e)
 	}
 	return out
 }

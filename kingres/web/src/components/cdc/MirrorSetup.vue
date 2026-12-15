@@ -210,7 +210,7 @@ function next2(): void {
       <h2 id="ms-h">Set up a mirror</h2>
       <button type="button" class="btn" data-testid="ms-close" @click="emit('close')">Close</button>
     </div>
-    <ol class="row" aria-label="Steps">
+    <ol class="row" style="list-style: none; padding: 0; margin: 0" aria-label="Steps">
       <li
         v-for="(s, i) in STEPS"
         :key="s"

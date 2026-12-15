@@ -16,3 +16,16 @@ export const PROTECTED_DATABASES: readonly string[] = [
 export function isAskableDatabase(name: string): boolean {
   return name !== '' && !PROTECTED_DATABASES.includes(name)
 }
+
+/** The prefixes of the databases the product makes for its own work: an import, a clone, a snapshot and the copy of an incoming transfer (the server refuses them as names). */
+export const INTERNAL_DATABASE_PREFIXES: readonly string[] = [
+  'kingres_import_',
+  'kingres_clone_',
+  'kingres_snap_',
+  'kingres_transfer_',
+]
+
+/** Whether the database is one the product made for its own work: it is not offered where a person picks a database to work in or to rebalance. */
+export function isInternalDatabase(name: string): boolean {
+  return INTERNAL_DATABASE_PREFIXES.some((p) => name.startsWith(p))
+}

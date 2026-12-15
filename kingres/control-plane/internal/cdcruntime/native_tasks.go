@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cce"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdccutover"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdckeeper"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcmirror"
@@ -690,4 +691,81 @@ func startAcks(m cdcstore.Mirror, in TaskInput) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// clearSourceLeftovers is the first step of abandoning a mirror: what a preparation that failed left at the source (the publications and the slot, recorded as planned or
+// created before they were made) is dropped there, and its record is closed, so that the mirror can be removed. A preparation that stopped at its first statement
+// (a role that owns none of the tables cannot make the publication) leaves only the record of the plan, and nothing at the source. What the mirror holds on the cluster
+// (its tables, triggers and progress row) is not touched: those are released or dropped by their own tasks. A source that cannot be reached answers an error that says so,
+// and nothing is removed. The slot of a stream that still runs is never dropped (the abandon of an active mirror is refused by the store before this).
+func (d *Driver) clearSourceLeftovers(ctx context.Context, mirrorID int64) error {
+	if d.Cut == nil || d.Run == nil {
+		return nil
+	}
+	var left []cdcstore.Object
+	for _, k := range []string{"publication", "slot"} {
+		objs, err := d.Cut.ListObjects(ctx, mirrorID, k)
+		if err != nil {
+			return err
+		}
+		for _, o := range objs {
+			if o.Side == "source" && o.State != "left" {
+				left = append(left, o)
+			}
+		}
+	}
+	if len(left) == 0 {
+		return nil
+	}
+	m, err := d.Records.GetMirror(ctx, mirrorID)
+	if err != nil {
+		return err
+	}
+	src, err := d.Run.GetSource(ctx, m.SourceID)
+	if err != nil {
+		return err
+	}
+	if cdccutover.State(m.State).Active() {
+		return problem.New(problem.MirrorActive, "The mirror "+m.Name+" is "+m.State+"; stop it first.")
+	}
+	if src.Kind == "postgres" && d.Sources != nil {
+		if err := d.dropSourceObjects(ctx, m); err != nil {
+			return err
+		}
+	}
+	for _, o := range left {
+		if err := d.Run.PutObject(ctx, mirrorID, "source", o.Kind, o.Name, "dropped"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dropSourceObjects drops the slot and the publications of a mirror at a PostgreSQL source (each statement ignores what does not exist) and refuses a slot that is in use.
+func (d *Driver) dropSourceObjects(ctx context.Context, m cdcstore.Mirror) error {
+	dl, err := d.Sources.Dialer(ctx, m)
+	if err != nil {
+		return err
+	}
+	q, err := dl.Query(ctx)
+	if err != nil {
+		return problem.New(problem.Conflict, "The source cannot be reached to remove what the mirror made there ("+clipText(err.Error())+"); repair the connection of the source and remove the mirror again.")
+	}
+	defer q.Close(context.Background())
+	if _, err := q.Exec(ctx, "SET default_transaction_read_only = off"); err != nil {
+		return err
+	}
+	for _, s := range cdcnative.DropSlotSQL(m.ID) {
+		if _, err := q.Exec(ctx, s); err != nil {
+			return err
+		}
+	}
+	slot, err := cdcnative.ReadSlot(ctx, q, m.ID)
+	if err != nil {
+		return err
+	}
+	if slot.Exists {
+		return problem.New(problem.Conflict, "The slot of the source is still in use; the removal is repeated when it is free.")
+	}
+	return nil
 }

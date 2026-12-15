@@ -305,7 +305,8 @@ function standbyText(g: ShardGroup, serverId: string): string {
             >
               <select
                 v-bind="slot"
-                v-model="target[g.id]"
+                :value="target[g.id] ?? ''"
+                @change="target[g.id] = ($event.target as HTMLSelectElement).value"
                 :disabled="unticked[g.id] || g.standbys.length === 0"
               >
                 <option value="">The one that holds the most WAL (recommended)</option>
