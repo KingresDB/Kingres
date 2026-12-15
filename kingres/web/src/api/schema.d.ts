@@ -6026,7 +6026,7 @@ export interface paths {
          * @description Starts `kingres.ledger_verify` as a task: recomputes block, Merkle and row hashes and compares
          *     them with a digest. The task's `subject` is the verification (`type` is `ledgerVerification`).
          *     The check `anchors` of `checks` is implemented since 0.36.0: its result is a report with evidence (`listLedgerCheckReports`, `taskId` of the task); a difference fails the task, a missing input is `incomplete`.
-         *     Returns 409 when a verification of this database is already running.
+         *     Returns 409 when a verification of this database is already running, and 409 `conflict` when the ledger has no block yet (there is nothing to verify and no record can be made; it is refused at the request, as the digest of an empty ledger is, and no task is started).
          */
         post: operations["startLedgerVerification"];
         delete?: never;
