@@ -207,6 +207,12 @@ type StagedMemory struct {
 	Settings    []StagedMemorySetting `json:"settings"`
 }
 
+// InitFeatureFlags is FeatureFlags as the request carries it: the members are pointers so that one that is left out can be told from false.
+type InitFeatureFlags struct {
+	Sharding *bool `json:"sharding"`
+	Ledger   *bool `json:"ledger"`
+}
+
 // InitClusterRequest is the body of POST /setup/init-cluster.
 type InitClusterRequest struct {
 	// ClusterName is the display name of the cluster.
@@ -217,8 +223,8 @@ type InitClusterRequest struct {
 	DataPaths DataPaths `json:"dataPaths"`
 	// MemoryQuota is the memory budget.
 	MemoryQuota MemoryQuota `json:"memoryQuota"`
-	// Features selects the extensions; both on when omitted.
-	Features *FeatureFlags `json:"features,omitempty"`
+	// Features selects the extensions; both on when omitted. When present it names both (the contract requires sharding and ledger).
+	Features *InitFeatureFlags `json:"features,omitempty"`
 	// DefaultReplicaCount is 0 to 3; 1 when omitted.
 	DefaultReplicaCount *int `json:"defaultReplicaCount,omitempty"`
 	// DefaultDurability is async, sync or syncApply; sync when omitted.

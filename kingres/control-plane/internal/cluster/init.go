@@ -65,6 +65,14 @@ func ValidateInit(req api.InitClusterRequest, dataDir string) []FieldError {
 	} else if strings.ContainsRune(req.Admin.Password, 0) {
 		bad("/admin/password", "must not contain NUL", "pattern")
 	}
+	if f := req.Features; f != nil {
+		if f.Sharding == nil {
+			bad("/features/sharding", "is required when features is given", "required")
+		}
+		if f.Ledger == nil {
+			bad("/features/ledger", "is required when features is given", "required")
+		}
+	}
 	if req.MemoryQuota.TotalMegabytes < 512 || req.MemoryQuota.TotalMegabytes > 1<<24 {
 		bad("/memoryQuota/totalMegabytes", "must be at least 512", "out_of_range")
 	}
@@ -125,7 +133,9 @@ func (s *Service) Init(req api.InitClusterRequest, actor string) (task.Task, err
 		Sharding: true, Ledger: true, Replicas: 1, Durability: "sync", MemoryMB: req.MemoryQuota.TotalMegabytes,
 		Profile: req.MemoryQuota.Profile, Custom: req.MemoryQuota.Custom}
 	if f := req.Features; f != nil {
-		p.Sharding, p.Ledger = f.Sharding, f.Ledger
+		if f.Sharding != nil && f.Ledger != nil {
+			p.Sharding, p.Ledger = *f.Sharding, *f.Ledger
+		}
 	}
 	if req.DefaultReplicaCount != nil {
 		p.Replicas = *req.DefaultReplicaCount
