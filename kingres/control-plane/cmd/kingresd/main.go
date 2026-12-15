@@ -954,6 +954,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		wg.Wait()
 		return err
 	}
+	// The migration of the system database is a loop and not a step of the start (issue 87): a server whose lease is not held yet starts its primary later.
+	wg.Add(1)
+	go func() { defer wg.Done(); svc.RunMigrateWatch(bgCtx, reportSystemMigration(serviceAlertSys(svc), serverHost, log)) }()
 	if cfg.PeerRefreshInterval() > 0 && members != nil {
 		// Tell the peers that this server is up, so that a rebuilt pod is refused for the time of one
 		// lookup and not for an interval plus the cache of the DNS (the peers that do not know the
