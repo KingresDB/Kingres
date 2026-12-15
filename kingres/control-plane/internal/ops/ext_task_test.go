@@ -222,7 +222,7 @@ func TestInstallTaskFailuresNameTheStepAndCode(t *testing.T) {
 	if got.State != task.Failed || got.Error == nil || got.Error.Step != stepExtCreate {
 		t.Fatalf("%s %+v", got.State, got.Error)
 	}
-	// A step that reads back and finds a difference ends the task failed.
+	// A server that the create did not reach fails the create step by its name (issue 90: it said done and the read back failed).
 	c = newExtCluster(t, "a", "b")
 	in, _ = c.install1(t, "fx_pure", "")
 	c.ext.failOn = ""
@@ -231,7 +231,7 @@ func TestInstallTaskFailuresNameTheStepAndCode(t *testing.T) {
 		o.clusterExtOverride = bad
 	}
 	got = c.run(t, KindExtensionInstall, "extension", "shop/fx_pure", in)
-	if got.State != task.Failed || got.Error == nil || got.Error.Code != string(problem.ExtensionMissing) || got.Error.Step != "Read back on server b" {
+	if got.State != task.Failed || got.Error == nil || got.Error.Code != string(problem.ServerRequirementMissing) || got.Error.Step != stepExtCreate || !strings.Contains(got.Error.Message, "server b") {
 		t.Fatalf("%s %+v", got.State, got.Error)
 	}
 }

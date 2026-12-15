@@ -392,6 +392,11 @@ func newLedgerParts(cfg config.Config, svc *cluster.Service, self string, log *s
 	if err := addPartitionJobs(sched, opsSvc, sys, cfg.PartitionSchedulerInterval, log); err != nil {
 		return nil, err
 	}
+	opsSvc.RefreshExtensionAlerts = func(ctx context.Context) {
+		if opsSvc != nil {
+			_ = opsSvc.CheckExtensionAlerts(ctx, sysAlerts{sys: sys})
+		}
+	}
 	if err := addExtensionAlertJob(sched, opsSvc, sys, 5*cfg.PartitionSchedulerInterval); err != nil {
 		return nil, err
 	}
