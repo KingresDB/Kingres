@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgconninfo"
@@ -69,12 +70,21 @@ func TestCancelAfterTheStatementEndedNeverCancels(t *testing.T) {
 type roleConn struct{ in *pgtest.Instance }
 
 func (r roleConn) Connect(ctx context.Context, db, role string) (*pgx.Conn, error) {
+	return r.connect(ctx, db, role, nil)
+}
+
+func (r roleConn) connect(ctx context.Context, db, role string, onNotice pgconn.NoticeHandler) (*pgx.Conn, error) {
 	dsn, err := pgconninfo.Format(pgconninfo.Pair{Key: "host", Value: "127.0.0.1"}, pgconninfo.Pair{Key: "port", Value: strconv.Itoa(r.in.Port)},
 		pgconninfo.Pair{Key: "dbname", Value: db}, pgconninfo.Pair{Key: "user", Value: role}, pgconninfo.Pair{Key: "password", Value: "pw-" + role}, pgconninfo.Pair{Key: "sslmode", Value: "disable"})
 	if err != nil {
 		return nil, err
 	}
-	return pgx.Connect(ctx, dsn)
+	cfg, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	cfg.OnNotice = onNotice
+	return pgx.ConnectConfig(ctx, cfg)
 }
 func (roleConn) Revoke(context.Context, string) {}
 

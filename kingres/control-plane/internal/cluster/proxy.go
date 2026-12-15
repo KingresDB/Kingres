@@ -40,6 +40,8 @@ type Proxy struct {
 
 	mu    sync.Mutex
 	roles map[string]struct{}
+
+	notices NoticeRouter // the notices of the connections of Connect
 }
 
 // NewProxy returns the proxy of the service. It fails when the operating
@@ -118,6 +120,11 @@ func (p *Proxy) Revoke(ctx context.Context, role string) {
 	}
 }
 
+// WatchNotices delivers the notices of a connection made by Connect to fn until stop is called.
+func (p *Proxy) WatchNotices(conn *pgx.Conn, fn func(*pgconn.Notice)) (stop func()) {
+	return p.notices.Watch(conn, fn)
+}
+
 // Connect opens a connection to database db as role. The role must have
 // signed in (ErrNotEnabled otherwise). The caller closes the connection.
 func (p *Proxy) Connect(ctx context.Context, db, role string) (*pgx.Conn, error) {
@@ -143,6 +150,7 @@ func (p *Proxy) Connect(ctx context.Context, db, role string) (*pgx.Conn, error)
 	// read it into memory whole, so the stream is cut at the size of a result (CP-04).
 	cfg.DialFunc = pgframe.Dialer(pgframe.MaxRoleMessage)
 	cfg.RuntimeParams["application_name"] = "kingresd-proxy"
+	cfg.OnNotice = p.notices.Handler()
 	// A reload that has just happened may not have reached a new backend yet.
 	var last error
 	for attempt := 0; attempt < 10; attempt++ {

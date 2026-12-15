@@ -294,6 +294,9 @@ const plan = computed(() => {
   const lines = r ? planLines(r.data) : null
   return lines ? { lines, summary: summarizePlan(lines) } : null
 })
+// Older answers (and some test doubles) carry no notices.
+const notices = computed(() => result.value?.data.notices ?? [])
+const noticesDropped = computed(() => result.value?.data.noticesDropped ?? 0)
 const hiddenRows = computed(() => (result.value?.data.rows.length ?? 0) - shownRows.value.length)
 </script>
 
@@ -473,6 +476,30 @@ const hiddenRows = computed(() => (result.value?.data.rows.length ?? 0) - shownR
           result.
         </span>
       </p>
+      <div v-if="notices.length" class="stack" data-testid="notices" role="status">
+        <p
+          v-for="(n, i) in notices"
+          :key="i"
+          class="notice"
+          :class="n.severity === 'WARNING' ? 'tone-warn' : 'tone-info'"
+          data-testid="notice"
+        >
+          <span aria-hidden="true">{{ n.severity === 'WARNING' ? '&#9650;' : '&#9432;' }}</span>
+          <span>
+            <strong>{{ n.severity }}</strong>:
+            <SafeName :value="n.message" kind="text" :max="LONG" />
+            <template v-if="n.detail">
+              Detail: <SafeName :value="n.detail" kind="text" :max="LONG"
+            /></template>
+            <template v-if="n.hint">
+              Hint: <SafeName :value="n.hint" kind="text" :max="LONG"
+            /></template>
+          </span>
+        </p>
+        <p v-if="noticesDropped > 0" class="muted" data-testid="notices-dropped">
+          {{ formatNumber(noticesDropped) }} more notice(s) are not shown.
+        </p>
+      </div>
       <div v-if="plan" class="stack" data-testid="plan">
         <p v-if="plan.summary" class="notice tone-info" role="status" data-testid="plan-summary">
           <span aria-hidden="true">&#9432;</span>

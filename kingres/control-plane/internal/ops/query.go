@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -26,6 +27,60 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 )
+
+// NoticeSource is implemented by a RoleConnector whose connections can report the notices of
+// PostgreSQL (RAISE NOTICE, warnings). A connector without it gives a statement no notices.
+type NoticeSource interface {
+	// WatchNotices delivers the notices of conn to fn until stop is called.
+	WatchNotices(conn *pgx.Conn, fn func(*pgconn.Notice)) (stop func())
+}
+
+const (
+	maxNotices    = 100  // notices kept for one statement; the rest are only counted
+	maxNoticeText = 4096 // bytes of a message, detail or hint
+)
+
+// noticeBox collects the notices of one statement; the driver calls it from the goroutine that reads the
+// answer, the result reads it after the statement ended.
+type noticeBox struct {
+	mu      sync.Mutex
+	list    []api.QueryNotice
+	dropped int
+}
+
+func (b *noticeBox) add(n *pgconn.Notice) {
+	if n == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.list) >= maxNotices {
+		b.dropped++
+		return
+	}
+	b.list = append(b.list, api.QueryNotice{Severity: n.Severity, Message: cutText(n.Message), Code: n.Code, Detail: cutText(n.Detail), Hint: cutText(n.Hint)})
+}
+
+// result is the notices kept (never nil) and the number that did not fit.
+func (b *noticeBox) result() ([]api.QueryNotice, int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]api.QueryNotice, len(b.list))
+	copy(out, b.list)
+	return out, b.dropped
+}
+
+// cutText cuts s to maxNoticeText bytes without splitting a character.
+func cutText(s string) string {
+	if len(s) <= maxNoticeText {
+		return s
+	}
+	cut := maxNoticeText
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
 
 // StatementFingerprint is what the audit log records of a workbench
 // statement instead of its text: its length and a hash prefix.
@@ -86,6 +141,10 @@ func (o *Ops) ExecuteQuery(ctx context.Context, actor string, req api.QueryReque
 		return api.QueryResult{}, err
 	}
 
+	var notices noticeBox
+	if src, ok := o.Roles.(NoticeSource); ok {
+		defer src.WatchNotices(conn, notices.add)()
+	}
 	started := time.Now()
 	qctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Millisecond+2*time.Second)
 	defer cancel()
@@ -130,7 +189,7 @@ func (o *Ops) ExecuteQuery(ctx context.Context, actor string, req api.QueryReque
 	// committed: abandoning an UPDATE ... RETURNING half way would roll it back while the
 	// answer says it succeeded (CP2-11).
 	readOnly := plainRead(req.SQL)
-	res := api.QueryResult{Columns: []api.QueryColumn{}, Rows: [][]any{}}
+	res := api.QueryResult{Columns: []api.QueryColumn{}, Rows: [][]any{}, Notices: []api.QueryNotice{}}
 	bytesSoFar := 0
 	tm := conn.TypeMap()
 	for _, fd := range rows.FieldDescriptions() {
@@ -188,6 +247,7 @@ func (o *Ops) ExecuteQuery(ctx context.Context, actor string, req api.QueryReque
 		res.RowCount = len(res.Rows)
 		res.CommandTag = "SELECT " + strconv.Itoa(res.RowCount)
 		res.DurationMs = float64(time.Since(started).Microseconds()) / 1000
+		res.Notices, res.NoticesDropped = notices.result()
 		return res, nil
 	}
 	rows.Close()
@@ -203,6 +263,7 @@ func (o *Ops) ExecuteQuery(ctx context.Context, actor string, req api.QueryReque
 		return api.QueryResult{}, fail(err)
 	}
 	res.DurationMs = float64(time.Since(started).Microseconds()) / 1000
+	res.Notices, res.NoticesDropped = notices.result()
 	return res, nil
 }
 

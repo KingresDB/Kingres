@@ -1355,6 +1355,14 @@ function runQuery(ctx: Ctx): S['QueryResult'] {
   const sql = b.sql.trim().replace(/;+\s*$/, '')
   const started = Date.now()
   if (sql.includes(';')) throw problem('bad_request', 'Only one statement per request is allowed.')
+  // RAISE NOTICE / RAISE WARNING 'text' in the statement becomes a notice, as PostgreSQL sends it.
+  const notices: S['QueryNotice'][] = [
+    ...sql.matchAll(/raise\s+(notice|warning)\s+'([^']*)'/gi),
+  ].map((m) => ({
+    severity: (m[1] ?? 'notice').toUpperCase(),
+    message: m[2] ?? '',
+    code: m[1]?.toLowerCase() === 'warning' ? '01000' : '00000',
+  }))
   const done = (columns: S['QueryColumn'][], rows: unknown[][], tag?: string): S['QueryResult'] => {
     const limit = b.rowLimit ?? 1000
     return {
@@ -1364,6 +1372,8 @@ function runQuery(ctx: Ctx): S['QueryResult'] {
       truncated: rows.length > limit,
       commandTag: tag ?? `SELECT ${Math.min(rows.length, limit)}`,
       durationMs: Date.now() - started + 1.5,
+      notices,
+      noticesDropped: 0,
     }
   }
   if (/\bhugevalue\b/i.test(sql))
@@ -1377,6 +1387,7 @@ function runQuery(ctx: Ctx): S['QueryResult'] {
       plan.map((line) => [line]),
       'EXPLAIN',
     )
+  if (/^do\s/i.test(sql)) return done([], [], 'DO')
   let m = /^select\s+1(\s+as\s+(\w+))?$/i.exec(sql)
   if (m) return done([{ name: m[2] ?? '?column?', type: 'int4' }], [[1]])
   if (/^select\s+version\(\)$/i.test(sql))
@@ -1408,6 +1419,8 @@ function runQuery(ctx: Ctx): S['QueryResult'] {
       truncated: affected > limit,
       commandTag: verb === 'INSERT' ? `INSERT 0 ${affected}` : `${verb} ${affected}`,
       durationMs: Date.now() - started + 1.5,
+      notices: [],
+      noticesDropped: 0,
     }
   }
   throw problem('sql_error', `syntax error at or near "${sql.split(/\s+/)[0] ?? ''}"`, {
@@ -1471,6 +1484,8 @@ async function executeStatement(ctx: Ctx): Promise<S['QueryResult']> {
       truncated: false,
       commandTag: 'SELECT 1',
       durationMs: Date.now() - rec.startedAt,
+      notices: [],
+      noticesDropped: 0,
     }
   } finally {
     s.statements.delete(key)

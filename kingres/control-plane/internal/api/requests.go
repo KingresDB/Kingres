@@ -124,6 +124,19 @@ type QueryResult struct {
 	Truncated  bool          `json:"truncated"`
 	CommandTag string        `json:"commandTag"`
 	DurationMs float64       `json:"durationMs"`
+	// Notices are the non-error messages PostgreSQL sent while the statement ran; [] when none.
+	Notices []QueryNotice `json:"notices"`
+	// NoticesDropped counts the notices beyond the cap that are not in Notices.
+	NoticesDropped int `json:"noticesDropped"`
+}
+
+// QueryNotice is one notice or warning of PostgreSQL.
+type QueryNotice struct {
+	Severity string `json:"severity"`
+	Message  string `json:"message"`
+	Code     string `json:"code,omitempty"`
+	Detail   string `json:"detail,omitempty"`
+	Hint     string `json:"hint,omitempty"`
 }
 
 // LedgerDigestChain is the head of one chain in a digest.

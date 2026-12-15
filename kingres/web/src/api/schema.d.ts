@@ -16164,6 +16164,23 @@ export interface components {
             commandTag: string;
             /** @description Execution time. */
             durationMs: number;
+            /** @description The messages PostgreSQL sent while the statement ran and that are not an error - `RAISE NOTICE` and `RAISE WARNING` of a function or a DO block, "table does not exist, skipping", "there is already a transaction in progress" and the like - in the order they arrived. Empty (`[]`) when there were none. At most 100 are kept, each text cut at 4096 bytes; the number of the ones left out is in `noticesDropped`. A statement that fails answers with a problem, which carries its own error and no notices. */
+            notices: components["schemas"]["QueryNotice"][];
+            /** @description Notices that arrived after the 100th and are not in `notices`; 0 when none were left out. */
+            noticesDropped: number;
+        };
+        /** @description One message of PostgreSQL that is not an error, as the server worded it. */
+        QueryNotice: {
+            /** @description The severity PostgreSQL gave, in upper case, for example `NOTICE`, `WARNING`, `INFO`, `LOG` or `DEBUG1`. */
+            severity: string;
+            /** @description The primary text of the message. */
+            message: string;
+            /** @description The SQLSTATE of the message, for example `00000` for a plain `RAISE NOTICE` or `01000` for a warning. Absent when the server gave none. */
+            code?: string;
+            /** @description The detail text, when the server gave one. */
+            detail?: string;
+            /** @description The hint text, when the server gave one. */
+            hint?: string;
         };
         /**
          * @description Alert severity.
