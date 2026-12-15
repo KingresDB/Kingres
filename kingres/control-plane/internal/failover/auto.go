@@ -204,7 +204,9 @@ type Auto struct {
 	until   map[string]time.Time
 	back    map[string]time.Duration
 	blocked map[int32]bool
-	limited bool
+	// notStarted are the servers whose automatic failover was refused or failed to start and has an open alert failoverBlocked (issue 86).
+	notStarted map[string]bool
+	limited    bool
 	// limitKnown says that this loop has told the alert about the limit at least once: a leader that took over does not know what its predecessor
 	// raised, so its first look raises or clears the alert, which is idempotent (F4-13).
 	limitKnown bool
@@ -254,6 +256,7 @@ func (a *Auto) Step(ctx context.Context) (AutoDecision, error) {
 		}
 	}
 	a.blocked = cur
+	wanted := d.Start
 	if d.Start != "" && a.now().Before(a.until[d.Start]) {
 		d.Start, d.Reason = "", "backing off after a failed start"
 	}
@@ -263,6 +266,19 @@ func (a *Auto) Step(ctx context.Context) (AutoDecision, error) {
 	}
 	for _, g := range clear {
 		a.P.Alert(ctx, "failoverBlocked", "warning", fmt.Sprintf("group:%d", g), "", false)
+	}
+	// A server that is no longer to be failed over (it was heard again, or the cause went away) ends its alert about the start that did not happen.
+	a.mu.Lock()
+	var ended []string
+	for s := range a.notStarted {
+		if s != wanted {
+			ended = append(ended, s)
+			delete(a.notStarted, s)
+		}
+	}
+	a.mu.Unlock()
+	for _, s := range ended {
+		a.P.Alert(ctx, "failoverBlocked", "critical", notStartedSubject(s), "", false)
 	}
 	if d.Start == "" {
 		return d, nil
@@ -284,8 +300,23 @@ func (a *Auto) Step(ctx context.Context) (AutoDecision, error) {
 		a.back[server] = b
 		a.until[server] = a.now().Add(b)
 		a.mu.Unlock()
+		a.mu.Lock()
+		if a.notStarted == nil {
+			a.notStarted = map[string]bool{}
+		}
+		a.notStarted[server] = true
+		a.mu.Unlock()
+		a.P.Log("automatic failover did not start", "server", server, "error", err.Error(), "retryAfter", b.String())
+		a.P.Alert(ctx, "failoverBlocked", "critical", notStartedSubject(server), fmt.Sprintf("The automatic failover of server %s is wanted (%s) but did not start: %s. It is tried again after %s.", server, d.Reason, err.Error(), b.Round(time.Second)), true)
 		d.Start, d.Reason = "", "the start failed: "+err.Error()
 		return d, nil
+	}
+	a.mu.Lock()
+	was := a.notStarted[d.Start]
+	delete(a.notStarted, d.Start)
+	a.mu.Unlock()
+	if was {
+		a.P.Alert(ctx, "failoverBlocked", "critical", notStartedSubject(d.Start), "", false)
 	}
 	return d, nil
 }
@@ -309,3 +340,6 @@ func (a *Auto) Run(ctx context.Context) {
 		}
 	}
 }
+
+// notStartedSubject is the subject of the alert failoverBlocked for an automatic failover that is wanted and did not start.
+func notStartedSubject(server string) string { return "server:" + server + "|auto" }
