@@ -543,9 +543,8 @@ func (p *foPlanner) Facts(ctx context.Context, group int32) (failover.GroupFacts
 			// takes longer than the check's validity, and the check stops when the primary's server stops answering.
 			f.LastKnownAge, f.Window = p.checkAge(ctx, primary, seen)
 			f.CheckedAt = seen
-			if p.stby != nil && p.stby.agent != nil {
-				f.Grace = p.stby.agent.Grace
-			}
+			// f.Grace stays zero (the fixed MaxCheckAge of 0.5.0): the grace that matters is the one the OLD PRIMARY's server ran with,
+			// the setting is per server and is not published, so this server's value must not raise the limit of a data-loss verdict.
 			if lsn != nil {
 				f.LastKnownLsn = *lsn
 			}

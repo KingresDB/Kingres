@@ -48,11 +48,12 @@ func newStandbyParts(cfg config.Config, svc *cluster.Service, self string, log *
 		return nil, err
 	}
 	// The share of a standby made on a server the phase has touched is computed from the bounds of the system database (phase 20, design 13.3).
-	if bound := max(cfg.HA.StandbySyncGrace, failover.MaxCheckAge); cfg.HA.LeaseDuration+cfg.HA.LeaseMargin >= bound {
+	if bound := failover.MaxCheckAge; cfg.HA.LeaseDuration+cfg.HA.LeaseMargin >= bound {
 		// The check of a group that saw a synchronous standby streaming is counted up to the last moment a lost primary could act, which is its last heartbeat plus the lease and the margin: it can never be
 		// within the limit then, and an automatic failover of a crashed primary always waits for a decision (issue 85).
-		log.Warn("lease-duration plus lease-margin is not shorter than standby-sync-grace: the verdict of a failover of a lost primary is always \"possible\", so an automatic failover waits for a decision",
-			"leaseDuration", cfg.HA.LeaseDuration, "leaseMargin", cfg.HA.LeaseMargin, "standbySyncGrace", cfg.HA.StandbySyncGrace)
+		// The limit is the fixed 30 s: standby-sync-grace of this server does not raise it, the old primary's server may run with another value.
+		log.Warn("lease-duration plus lease-margin is not shorter than 30 s: the verdict of a failover of a lost primary is always \"possible\", so an automatic failover waits for a decision",
+			"leaseDuration", cfg.HA.LeaseDuration, "leaseMargin", cfg.HA.LeaseMargin)
 	}
 	agent.MemoryBounds = func(ctx context.Context) (instance.CalcParams, error) {
 		return opsSvc.WarmupMemoryBounds(ctx, self, false)
