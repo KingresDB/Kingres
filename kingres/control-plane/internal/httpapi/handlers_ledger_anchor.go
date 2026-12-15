@@ -92,7 +92,7 @@ func (s *Server) getLedgerAnchorTarget(_ *call, w http.ResponseWriter, r *http.R
 		return err
 	}
 	pp := newParams(r)
-	id := pp.pathInt64("targetId")
+	id := pp.pathInt64Min("targetId", 1)
 	if p := pp.err(); p != nil {
 		return p
 	}
@@ -135,7 +135,7 @@ func (s *Server) updateLedgerAnchorTarget(c *call, w http.ResponseWriter, r *htt
 		return err
 	}
 	pp := newParams(r)
-	id := pp.pathInt64("targetId")
+	id := pp.pathInt64Min("targetId", 1)
 	if p := pp.err(); p != nil {
 		return p
 	}
@@ -158,7 +158,7 @@ func (s *Server) deleteLedgerAnchorTarget(c *call, w http.ResponseWriter, r *htt
 		return err
 	}
 	pp := newParams(r)
-	id := pp.pathInt64("targetId")
+	id := pp.pathInt64Min("targetId", 1)
 	if p := pp.err(); p != nil {
 		return p
 	}
@@ -176,7 +176,7 @@ func (s *Server) testLedgerAnchorTarget(c *call, w http.ResponseWriter, r *http.
 		return err
 	}
 	pp := newParams(r)
-	id := pp.pathInt64("targetId")
+	id := pp.pathInt64Min("targetId", 1)
 	if p := pp.err(); p != nil {
 		return p
 	}
@@ -252,7 +252,7 @@ func (s *Server) retryLedgerAnchor(c *call, w http.ResponseWriter, r *http.Reque
 	}
 	pp := newParams(r)
 	db := pp.pathName("databaseName")
-	id := pp.pathInt64("anchorId")
+	id := pp.pathInt64Min("anchorId", 1)
 	if p := pp.err(); p != nil {
 		return p
 	}
@@ -278,7 +278,7 @@ func (s *Server) downloadLedgerAnchor(_ *call, w http.ResponseWriter, r *http.Re
 	}
 	pp := newParams(r)
 	db := pp.pathName("databaseName")
-	id := pp.pathInt64("anchorId")
+	id := pp.pathInt64Min("anchorId", 1)
 	format := pp.enum("format", "json", "ots", "tsr")
 	if p := pp.err(); p != nil {
 		return p

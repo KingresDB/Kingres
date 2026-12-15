@@ -195,7 +195,7 @@ func (s *Server) getLedgerBundle(_ *call, w http.ResponseWriter, r *http.Request
 	}
 	pp := newParams(r)
 	db := pp.pathName("databaseName")
-	id := pp.pathInt64("bundleId")
+	id := pp.pathInt64Min("bundleId", 1)
 	if p := pp.err(); p != nil {
 		return p
 	}
