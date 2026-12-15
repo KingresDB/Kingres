@@ -3205,6 +3205,8 @@ paths:
         at once with 422 `unprocessable` that names the server and the role and says how to make the role known (`PATCH /roles/{roleName}`, which copies it to every
         server). A server that cannot be reached is not judged here: the task waits for it. A step that a server refuses with an error that waiting does not change
         (a SQLSTATE of class 22, 23, 28, 2B, 42 or 0A) ends the task at once with that error; the detail of a step that is tried again shows the last error.
+        The encoding is checked at the request: a name PostgreSQL does not know, or one that only clients use (SJIS, GBK and the like), is refused at once with 400
+        `validation_failed` on `/general/encoding`; `GET /database-create-options` lists the encodings a database can have.
         Immutable after creation: `name`, `general.encoding`, `general.lcCollate`, `general.lcCtype`,
         `sharding.bucketCount`.
       tags: [Databases]

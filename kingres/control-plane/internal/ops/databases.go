@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -329,6 +330,11 @@ func (o *Ops) PrepareCreateDatabase(ctx context.Context, actor string, req api.D
 			return problem.Validation("The database request is invalid.", field("/general/owner", "role does not exist", "not_found"))
 		}
 		var lerrs []problem.FieldError
+		if msg, err := probeEncoding(ctx, tx, p.Encoding); err != nil {
+			return err
+		} else if msg != "" {
+			lerrs = append(lerrs, field("/general/encoding", msg, "not_found"))
+		}
 		for _, l := range []struct{ pointer, value string }{{"/general/lcCollate", p.LcCollate}, {"/general/lcCtype", p.LcCtype}} {
 			if l.value == "" {
 				continue
@@ -372,6 +378,22 @@ func (o *Ops) ownerOnEveryServer(ctx context.Context, owner string, servers []Ot
 			"Make it known to the control plane with PATCH /api/v1/roles/%s (kingres-cli role update %s), which copies it to every server, and create the database again.", owner, s.ID, owner, owner))
 	}
 	return nil
+}
+
+// clientOnlyEncodings are the names that pg_char_to_encoding knows but a database cannot use (the list GET /database-create-options leaves out).
+var clientOnlyEncodings = []string{"BIG5", "GBK", "GB18030", "JOHAB", "SJIS", "SHIFT_JIS_2004", "UHC"}
+
+// probeEncoding asks the instance whether it knows the server encoding. A name it does not know, or one that only clients use, is refused here with the
+// text of the refusal; without the probe the request was accepted (202) and the task failed at CREATE DATABASE. It returns "" for a usable name.
+func probeEncoding(ctx context.Context, tx pgx.Tx, name string) (string, error) {
+	var id int
+	if err := tx.QueryRow(ctx, "SELECT pg_catalog.pg_char_to_encoding($1)", name).Scan(&id); err != nil {
+		return "", err
+	}
+	if id < 0 || slices.Contains(clientOnlyEncodings, strings.ToUpper(name)) {
+		return fmt.Sprintf("the encoding %q is not an encoding a database can have; GET /database-create-options lists them", name), nil
+	}
+	return "", nil
 }
 
 // probeLibcLocale asks the instance whether the operating system has the libc locale: CREATE COLLATION makes PostgreSQL call newlocale() on the name, and
