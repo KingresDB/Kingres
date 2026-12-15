@@ -37,10 +37,11 @@ func TestIntegrationCreateDatabaseNamesEveryMistakeAtOnce(t *testing.T) {
 		sort.Strings(out)
 		return out
 	}
+	tooMany := 9999
 	_, err := o.PrepareCreateDatabase(ctx, "adm", api.DatabaseCreateRequest{
 		Name:     "Bad Name",
 		General:  &api.DatabaseGeneralInput{Owner: "ghost", LcCollate: "zz_ZZ.nope"},
-		Sharding: &api.ShardingInput{Enabled: true, BucketCount: 9999},
+		Sharding: &api.ShardingInput{Enabled: true, BucketCount: &tooMany},
 	})
 	got := fields(wrap(err))
 	want := []string{"/general/lcCollate", "/general/owner", "/name", "/sharding/bucketCount"}

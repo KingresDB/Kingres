@@ -284,11 +284,12 @@ func (o *Ops) PrepareCreateDatabase(ctx context.Context, actor string, req api.D
 		}
 		p.ShardingMode = s.Mode
 		p.DistributeNew = s.DistributeNewSchemas != nil && *s.DistributeNewSchemas
-		if s.BucketCount != 0 {
-			if s.BucketCount < 1 || s.BucketCount > 4096 {
+		if s.BucketCount != nil {
+			if *s.BucketCount < 1 || *s.BucketCount > 4096 {
 				errs = append(errs, field("/sharding/bucketCount", "must be between 1 and 4096", "out_of_range"))
+			} else {
+				p.BucketCount = *s.BucketCount
 			}
-			p.BucketCount = s.BucketCount
 		}
 	}
 	if r := req.Replication; r != nil && r.Durability != "" {
@@ -308,11 +309,12 @@ func (o *Ops) PrepareCreateDatabase(ctx context.Context, actor string, req api.D
 		default:
 			errs = append(errs, field("/ledger/mode", "is not a ledger mode", "enum"))
 		}
-		if l.DigestIntervalSeconds != 0 {
-			if l.DigestIntervalSeconds < 60 || l.DigestIntervalSeconds > 86400 {
+		if l.DigestIntervalSeconds != nil {
+			if *l.DigestIntervalSeconds < 60 || *l.DigestIntervalSeconds > 86400 {
 				errs = append(errs, field("/ledger/digestIntervalSeconds", "must be between 60 and 86400", "out_of_range"))
+			} else {
+				p.DigestInterval = *l.DigestIntervalSeconds
 			}
-			p.DigestInterval = l.DigestIntervalSeconds
 		}
 	}
 	// What the instance has to say (does the owner exist, are the locales known) is asked also when the request has a mistake already, so that one answer lists every mistake
@@ -806,7 +808,7 @@ func (o *Ops) UpdateDatabase(ctx context.Context, actor, name string, req api.Da
 		default:
 			return problem.New(problem.UnsupportedOp, "A database-wide ledger mode of "+l.Mode+" is not supported yet.")
 		}
-		if l.DigestIntervalSeconds != 0 && (l.DigestIntervalSeconds < 60 || l.DigestIntervalSeconds > 86400) {
+		if l.DigestIntervalSeconds != nil && (*l.DigestIntervalSeconds < 60 || *l.DigestIntervalSeconds > 86400) {
 			errs = append(errs, field("/ledger/digestIntervalSeconds", "must be between 60 and 86400", "out_of_range"))
 		}
 	}
@@ -898,8 +900,8 @@ func (o *Ops) UpdateDatabase(ctx context.Context, actor, name string, req api.Da
 					return err
 				}
 			}
-			if l.DigestIntervalSeconds != 0 {
-				if _, err := tx.Exec(ctx, "UPDATE kingres_cp.database_setting SET ledger_digest_interval = $2 WHERE database_name = $1", name, l.DigestIntervalSeconds); err != nil {
+			if l.DigestIntervalSeconds != nil {
+				if _, err := tx.Exec(ctx, "UPDATE kingres_cp.database_setting SET ledger_digest_interval = $2 WHERE database_name = $1", name, *l.DigestIntervalSeconds); err != nil {
 					return err
 				}
 			}

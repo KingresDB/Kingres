@@ -28,8 +28,9 @@ type DatabaseGeneralInput struct {
 
 // ShardingInput are the sharding settings of a new database.
 type ShardingInput struct {
-	Enabled     bool `json:"enabled"`
-	BucketCount int  `json:"bucketCount,omitempty"`
+	Enabled bool `json:"enabled"`
+	// BucketCount is a pointer so that an explicit 0 is told from a member that is left out: 0 is below the contract's minimum of 1.
+	BucketCount *int `json:"bucketCount,omitempty"`
 	// Mode is row (the default), schema or both (contract 0.15.0).
 	Mode string `json:"mode,omitempty"`
 	// DistributeNewSchemas places every new schema on a shard group; only with mode schema or both.
@@ -43,8 +44,9 @@ type ReplicationInput struct {
 
 // LedgerInput are the ledger settings of a new database.
 type LedgerInput struct {
-	Mode                  string `json:"mode"`
-	DigestIntervalSeconds int    `json:"digestIntervalSeconds,omitempty"`
+	Mode string `json:"mode"`
+	// DigestIntervalSeconds is a pointer so that an explicit 0 is told from a member that is left out: 0 is below the contract's minimum of 60.
+	DigestIntervalSeconds *int `json:"digestIntervalSeconds,omitempty"`
 }
 
 // DatabaseUpdateRequest is the body of PATCH /databases/{databaseName}.
