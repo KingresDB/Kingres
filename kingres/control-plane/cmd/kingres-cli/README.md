@@ -68,7 +68,7 @@ By default a table (a list) or a list of fields (one object); a value that the s
 shown as `-`, never as 0. `--json` prints the answer of the server as it came, indented, and nothing else on the
 standard output, so `kingres-cli server list --json | jq` works. Progress lines and warnings go to the standard
 error (`--quiet` hides them). A problem answer (RFC 9457) is printed to the standard error: the code, the detail,
-the field errors, the blockers, `Retry-After` and the request id; with `--json` the standard error holds the problem
+the field errors, the blockers, `Retry-After` and the request id, and for a refusal that the client side can cure (`insecure_transport`, `data_transfer_disabled`, `live_transfer_disabled`) a `remedy:` line; with `--json` the standard error holds the problem
 document alone.
 
 Lists that have pages take `--limit`, `--cursor` and `--all` (follow every page; with `--json` the pages are joined

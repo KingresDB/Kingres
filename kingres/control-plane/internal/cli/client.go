@@ -465,6 +465,9 @@ func (e *APIError) Error() string {
 		fmt.Fprintf(&sb, "\n  %s: %s", sanitize(f.Field), sanitize(firstNonEmpty(f.Message, f.Code)))
 	}
 	sb.WriteString(e.extraLines())
+	if h := remedyOf(e.Code); h != "" {
+		sb.WriteString("\n  remedy: " + h)
+	}
 	if e.RetryAfter > 0 {
 		fmt.Fprintf(&sb, "\n  retry after %s (--retry N repeats the call by itself)", e.RetryAfter)
 	}
@@ -473,6 +476,16 @@ func (e *APIError) Error() string {
 	}
 	return sb.String()
 }
+
+// remedies are the one-line hints for refusals whose cause is on the client
+// side or in a setting, so that the operator does not have to look the code up.
+var remedies = map[string]string{
+	"insecure_transport":     "this operation needs HTTPS: use --url https://HOST:8091 (with --ca-file for a private CA); a plain http:// address is for the local console only",
+	"data_transfer_disabled": "an administrator turns it on with the cluster setting dataTransfer.enabled",
+	"live_transfer_disabled": "an administrator turns it on with 'kingres-cli live-transfer enable'",
+}
+
+func remedyOf(code string) string { return remedies[code] }
 
 // Short is "HTTP 409 operation_in_progress (title)".
 func (e *APIError) Short() string {
