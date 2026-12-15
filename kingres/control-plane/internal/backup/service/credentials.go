@@ -279,6 +279,9 @@ func (s *Service) CreateRepository(ctx context.Context, req CreateRepositoryRequ
 		if (rerr != nil || rel == "." || strings.HasPrefix(rel, "..")) && !repo.UnderExtraBase(dir) {
 			return nil, &ValidationError{"directory", "the directory must lie below the data directory of kingresd, the only place the service may write"}
 		}
+		if repo.OverlapsHelperDir(s.DataDir, dir) {
+			return nil, &ValidationError{"directory", "repository_overlaps_helper_directory: " + dir + " is, lies below or contains " + filepath.Join(filepath.Clean(s.DataDir), repo.HelperDirName) + ", where each server keeps the state of its own instances; use another directory below the data directory"}
+		}
 		rep, cerr := repo.CheckDirectory(repo.DirCheck{Path: dir, Base: filepath.Clean(s.DataDir), DataPaths: []string{filepath.Join(s.DataDir, "instances")}, AcknowledgePlainDirectory: req.AcknowledgePlainDirectory})
 		if cerr != nil {
 			return nil, &ValidationError{"directory", cerr.Error()}
