@@ -4,9 +4,13 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -112,6 +116,39 @@ func (s *Server) bodyClosed(w http.ResponseWriter, r *http.Request, dst any) err
 	return nil
 }
 
+// bodyWith is body or bodyClosed for a request whose contract schema lists required members: a member that is missing or null is 400 validation_failed with the member
+// named, because a Go value that was never sent is the zero value, and for these requests the zero value is a valid and often destructive answer (an empty list of
+// memberships, TLS not required, no retention). closed is the contract's additionalProperties: false.
+func (s *Server) bodyWith(w http.ResponseWriter, r *http.Request, dst any, closed bool, required ...string) error {
+	if p := requireJSON(r); p != nil {
+		return p
+	}
+	raw, rerr := io.ReadAll(http.MaxBytesReader(w, r.Body, s.deps.MaxBodyBytes))
+	if rerr != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(rerr, &tooBig) {
+			return problem.New(problem.BadRequest, fmt.Sprintf("The request body exceeds %d bytes.", tooBig.Limit))
+		}
+		return problem.New(problem.BadRequest, "The request body could not be read.")
+	}
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	if p := s.decodeJSONMode(w, r, dst, closed); p != nil {
+		return p
+	}
+	var members map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &members) // the decoding above has accepted raw as the document of a struct
+	var errs []problem.FieldError
+	for _, name := range required {
+		if v, ok := members[name]; !ok || string(bytes.TrimSpace(v)) == "null" {
+			errs = append(errs, problem.FieldError{Field: "/" + name, Message: "is required", Code: "required"})
+		}
+	}
+	if len(errs) > 0 {
+		return problem.Validation("The request is missing members that it must have.", errs...)
+	}
+	return nil
+}
+
 func (s *Server) createRole(c *call, w http.ResponseWriter, r *http.Request) error {
 	o, err := s.needOps()
 	if err != nil {
@@ -199,7 +236,7 @@ func (s *Server) setRoleMemberships(c *call, w http.ResponseWriter, r *http.Requ
 		return p
 	}
 	var req api.RoleMembershipsRequest
-	if err := s.body(w, r, &req); err != nil {
+	if err := s.bodyWith(w, r, &req, false, "memberOf"); err != nil {
 		return err
 	}
 	if err := o.SetMemberships(r.Context(), c.session.Username, name, req.MemberOf); err != nil {
@@ -219,7 +256,7 @@ func (s *Server) setRoleClusterRoles(c *call, w http.ResponseWriter, r *http.Req
 		return p
 	}
 	var req api.RoleClusterRolesRequest
-	if err := s.body(w, r, &req); err != nil {
+	if err := s.bodyWith(w, r, &req, false, "clusterRoles"); err != nil {
 		return err
 	}
 	if err := o.SetClusterRoles(r.Context(), c.session.Username, name, req.ClusterRoles); err != nil {
@@ -353,7 +390,7 @@ func (s *Server) replaceNetworkAccess(c *call, w http.ResponseWriter, r *http.Re
 		return problem.Validation("The query is invalid.", problem.FieldError{Field: "dryRun", Message: "must be true or false", Code: "invalid"})
 	}
 	var req api.NetworkAccessUpdateRequest
-	if err := s.body(w, r, &req); err != nil {
+	if err := s.bodyWith(w, r, &req, false, "revision", "rules"); err != nil {
 		return err
 	}
 	in, err := o.PrepareReplaceNetworkAccess(r.Context(), c.session.Username, c.ip, req)

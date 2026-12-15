@@ -14148,15 +14148,18 @@ export interface components {
              */
             revision: number;
         };
-        /** @description The complete new rule set. */
+        /** @description The complete new rule set. A request that leaves out tlsRequired does not require TLS, as the command line does when it is not given --tls-required. */
         NetworkAccessUpdateRequest: {
             /**
              * Format: int64
              * @description Revision the client based its change on.
              */
             revision: number;
-            /** @description Require TLS for client connections. */
-            tlsRequired: boolean;
+            /**
+             * @description Require TLS for client connections. Left out, it is false.
+             * @default false
+             */
+            tlsRequired?: boolean;
             /** @description The complete ordered rule list. */
             rules: components["schemas"]["NetworkAccessRule"][];
         };

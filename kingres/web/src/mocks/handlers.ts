@@ -3393,7 +3393,7 @@ paths: {}
             const revision = s.network.revision + 1
             s.network = {
               revision,
-              tlsRequired: b.tlsRequired,
+              tlsRequired: b.tlsRequired ?? false,
               rules: b.rules,
               applyStatus: s.servers.map((x) => ({
                 serverId: x.id,

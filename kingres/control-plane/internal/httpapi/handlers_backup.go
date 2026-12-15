@@ -393,7 +393,7 @@ func (s *Server) setBackupRetention(c *call, w http.ResponseWriter, r *http.Requ
 		return p
 	}
 	var req service.RetentionRequest
-	if err := s.bodyClosed(w, r, &req); err != nil {
+	if err := s.bodyWith(w, r, &req, true, "fullCount", "fullDays", "incrementalPerFull", "archiveDays", "keepRestorePoints"); err != nil {
 		return err
 	}
 	out, err := b.SetRetention(r.Context(), id, req, c.session.Username)

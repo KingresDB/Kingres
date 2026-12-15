@@ -20249,8 +20249,8 @@ components:
           description: The current revision of the rule set, which the request matched.
     NetworkAccessUpdateRequest:
       type: object
-      description: The complete new rule set.
-      required: [revision, tlsRequired, rules]
+      description: The complete new rule set. A request that leaves out tlsRequired does not require TLS, as the command line does when it is not given --tls-required.
+      required: [revision, rules]
       properties:
         revision:
           type: integer
@@ -20259,7 +20259,8 @@ components:
           description: Revision the client based its change on.
         tlsRequired:
           type: boolean
-          description: Require TLS for client connections.
+          default: false
+          description: Require TLS for client connections. Left out, it is false.
         rules:
           type: array
           description: The complete ordered rule list.
