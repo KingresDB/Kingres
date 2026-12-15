@@ -12,7 +12,7 @@ import { mockServer } from '@/mocks/server'
 import { mockConfig } from '@/mocks/state'
 import { getState } from '@/mocks/http'
 import { keys } from '@/api/queries'
-import { renderApp } from './helpers'
+import { clickRowAction, renderApp } from './helpers'
 
 const REBALANCE_OPS = [
   'getRebalanceStatus',
@@ -92,8 +92,9 @@ describe('failover and restoring primaries', () => {
     const user = userEvent.setup()
     mockConfig.unsupported.add('failoverServer')
     await renderApp('/servers')
-    const failover = (await screen.findAllByRole('button', { name: /^fail over$/i }))[0]
-    await user.click(failover as HTMLElement)
+    // Fail over of a live server is an item of the row menu since 0.5.0.
+    const rows = await screen.findAllByTestId(/^server-row-/)
+    await clickRowAction(user, rows[0]!, /^fail over$/i)
     let dialog = await screen.findByRole('dialog')
     await user.click(within(dialog).getByRole('button', { name: /^show the plan$/i }))
     const notice = await within(dialog).findByText(/not available on this server version yet/i)
@@ -102,9 +103,7 @@ describe('failover and restoring primaries', () => {
     await user.click(within(dialog).getByRole('button', { name: /^cancel$/i }))
 
     mockConfig.unsupported.delete('failoverServer')
-    await user.click(
-      (await screen.findAllByRole('button', { name: /^fail over$/i }))[1] as HTMLElement,
-    )
+    await clickRowAction(user, (await screen.findAllByTestId(/^server-row-/))[1]!, /^fail over$/i)
     dialog = await screen.findByRole('dialog')
     // Graceful is what the real server refuses for now, so the first server's plan comes only with the switch.
     await user.click(within(dialog).getByRole('radio', { name: /hard/i }))
