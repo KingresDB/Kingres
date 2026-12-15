@@ -33,7 +33,7 @@ type fakeServer struct {
 func newFake() *fakeServer {
 	return &fakeServer{
 		locals: []Local{{ID: 1, Group: 0, Primary: true}, {ID: 2, Group: 0}, {ID: 3, Group: 1, Unfinished: true}},
-		sysid:  map[int]string{1: "7001", 2: "7001", 3: "7002"}, managed: map[int]*instance.ManagedSettings{1: {}, 2: {}, 3: {}}, access: map[int]bool{}, reloads: map[int]int{},
+		sysid:  map[int]string{1: "7001", 2: "7001", 3: "7002", 4: "7004"}, managed: map[int]*instance.ManagedSettings{1: {}, 2: {}, 3: {}, 4: {}}, access: map[int]bool{}, reloads: map[int]int{},
 		notUp: map[int]bool{},
 	}
 }
@@ -245,8 +245,26 @@ func TestProvisionStagesAnInstanceThatIsMadeAfterTheSwitchOn(t *testing.T) {
 	if err := s.Provision(ctx, 3); err != nil || f.managed[3].Backup != nil {
 		t.Fatalf("an unfinished copy: %v %+v", err, f.managed[3].Backup)
 	}
-	if err := s.Provision(ctx, 4); err == nil || !strings.Contains(err.Error(), "group") {
+	// an instance whose group is not known is armed in the state awaitGroup (it keeps its WAL), and completed once the group is named
+	if err := s.Provision(ctx, 4); err != nil {
 		t.Fatalf("an instance whose group is not known: %v", err)
+	}
+	st4, err := archive.ReadState(archive.StatePath(s.DataDir, false, 4))
+	if err != nil || st4.State != archive.StateAwaitGroup || f.managed[4].Backup == nil || !f.access[4] {
+		t.Fatalf("awaiting the group: %+v %v %+v", st4, err, f.managed[4])
+	}
+	if done, err := s.CompleteGroups(ctx); err != nil || len(done) != 0 {
+		t.Fatalf("the group is still unknown: %v %v", done, err)
+	}
+	f.locals[3].Group = 7
+	if done, err := s.CompleteGroups(ctx); err != nil || len(done) != 1 || done[0] != 4 {
+		t.Fatalf("the group is named: %v %v", done, err)
+	}
+	if st4, err = archive.ReadState(archive.StatePath(s.DataDir, false, 4)); err != nil || st4.State != archive.StateActive || st4.Lineage.GroupID != 7 || st4.Lineage.SystemIdentifier == "" {
+		t.Fatalf("completed: %+v %v", st4, err)
+	}
+	if done, err := s.CompleteGroups(ctx); err != nil || len(done) != 0 {
+		t.Fatalf("a second pass: %v %v", done, err)
 	}
 	f.locals = append(f.locals, Local{ID: 5, Group: 2})
 	f.managed[5] = &instance.ManagedSettings{}

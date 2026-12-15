@@ -31,6 +31,9 @@ type Instance struct {
 	// Primary is true for the instance whose role is primary: only it runs the WAL summarizer (design 9.1a).
 	Primary bool
 	Lineage repo.Lineage
+	// GroupUnknown is true for an instance whose group the catalog has not named yet: Provision then stages it in the state awaitGroup (only Lineage.SystemIdentifier is
+	// used) and CompleteGroup makes it active once the group is known.
+	GroupUnknown bool
 }
 
 // Config is what the switch-on needs.

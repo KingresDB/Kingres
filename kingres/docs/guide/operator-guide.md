@@ -353,6 +353,7 @@ All are in the alert list and the Overview; the thresholds are settings (`archiv
 | `archiveFailing` | warning, critical after three evaluations | The last attempt of the archiver failed |
 | `archiveWalDiskLow` | critical | The WAL file system is past the critical level and the waiting segments explain it |
 | `archiveStuck` | warning | A helper has run longer than `archive.helperDeadlineSeconds` (a mount that does not answer) |
+| `archiveAwaitingGroup` | warning | An instance that started before the catalog named its shard group (the first instance of a server that joins while backup is on) is in the archive state `awaitGroup`: it archives nothing and keeps its WAL segments in `pg_wal` until the group is known, which the lease round does by itself; the message names the instance and the number of segments |
 | `summarizerBehind`, `summarizerBehindCritical` | warning, critical | The WAL summarizer of a primary is behind, and WAL is not removed until it is summarized |
 | `summarizerOnStandby` | warning | A summarizer ran on an instance that is not a primary; it was reloaded off |
 | `summarizerStopped` | critical | The summaries were switched off by an exit: the incremental chain is broken |

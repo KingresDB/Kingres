@@ -262,6 +262,9 @@ func (c catalogTopology) Topology(ctx context.Context) (lease.Topology, error) {
 	// group was not known gets it), and the groups this server holds the lease of are the catalog's
 	// primaries on a port of one of its primary instances.
 	c.d.Svc.SyncRoles(c.d.ServerHost, catalog)
+	if c.d.AfterRoles != nil {
+		c.d.AfterRoles(ctx)
+	}
 	var groups []int32
 	for _, r := range catalog {
 		if r.Host != c.d.ServerHost || r.Role != "primary" {

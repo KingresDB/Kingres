@@ -69,7 +69,7 @@ func cellCut(v any, f string) (string, bool) {
 		}
 	case "storage":
 		if m, ok := v.(map[string]any); ok {
-			return storageText(m)
+			return storageText(m), false
 		}
 	case "pct":
 		if n, ok := v.(json.Number); ok {

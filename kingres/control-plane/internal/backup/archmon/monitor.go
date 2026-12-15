@@ -41,10 +41,11 @@ const (
 	AlertSummarizerCritical = "summarizerBehindCritical"
 	AlertSummarizerStandby  = "summarizerOnStandby"
 	AlertRestartPending     = "backupRestartPending"
+	AlertAwaitingGroup      = "archiveAwaitingGroup"
 )
 
 // Kinds are the alert kinds a pass raises and clears.
-var Kinds = []string{AlertArchiveBehind, AlertArchiveBehindCrit, AlertArchiveFailing, AlertArchiveWalDiskLow, AlertArchiveStuck, AlertSummarizerBehind, AlertSummarizerCritical, AlertSummarizerStandby, AlertRestartPending}
+var Kinds = []string{AlertArchiveBehind, AlertArchiveBehindCrit, AlertArchiveFailing, AlertArchiveWalDiskLow, AlertArchiveStuck, AlertSummarizerBehind, AlertSummarizerCritical, AlertSummarizerStandby, AlertRestartPending, AlertAwaitingGroup}
 
 // FailingCriticalPasses is how many passes in a row the archiver must have been failing for the alert archiveFailing to become critical.
 const FailingCriticalPasses = 3
@@ -277,6 +278,12 @@ func (mo *Monitor) instance(ctx context.Context, cfg settings.Settings, id int, 
 		if rd.Archiver.LastArchivedTime != nil {
 			rep.Restarts[n-1].LastSuccessUnix = rd.Archiver.LastArchivedTime.Unix()
 		}
+	}
+	if st.State == archive.StateAwaitGroup && ready > 0 {
+		// the state awaitGroup refuses every segment until the catalog names the group of the instance (archive.StateAwaitGroup): the WAL stays in pg_wal, which is why
+		// the archive does not move, and it ends by itself at the next lease round once the group is known
+		rep.Findings = append(rep.Findings, Finding{AlertAwaitingGroup, "warning", subj,
+			fmt.Sprintf("The archive of instance %d on server %s waits for its shard group (state awaitGroup): the catalog has not named the group yet, so %d WAL segments stay in pg_wal and nothing is archived. It goes on by itself when the group is known; if it does not, check that the instance is in the catalog (kingres.node) and that this server holds a lease round.", id, mo.Host, ready)})
 	}
 	used := mo.walPercent(dataDir, ready, rep, id)
 	a := cfg.Archive

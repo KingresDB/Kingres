@@ -996,6 +996,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 				log.Error("writing the audit log", "error", err)
 			}
 		}}
+	if bkp != nil {
+		hd.AfterRoles = afterRolesRunner(bgCtx, &wg, completeGroupsTimeout, bkp.switcher.CompleteGroups, log)
+	}
 	if members != nil {
 		hd.PC = members.Client
 	}

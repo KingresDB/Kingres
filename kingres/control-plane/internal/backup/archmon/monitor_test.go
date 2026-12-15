@@ -540,3 +540,29 @@ func TestThePassReadsTheNumbersOfTheArchive(t *testing.T) {
 		}
 	}
 }
+
+// An instance in the state awaitGroup refuses every segment until the catalog names its group: the alert names the state and the number of segments that stay in pg_wal, and it
+// is not raised while nothing waits or once the group is known.
+func TestAnInstanceThatAwaitsItsGroupRaisesItsOwnAlert(t *testing.T) {
+	f := newFake(t)
+	f.add(1, instance.RolePrimary, true, archive.StateAwaitGroup, 3)
+	pc := 10
+	m := f.monitor(&pc, settings.Defaults())
+	rep := pass(t, m)
+	if !has(rep, archmon.AlertAwaitingGroup) {
+		t.Fatalf("not raised: %+v", rep.Findings)
+	}
+	for _, fd := range rep.Findings {
+		if fd.Kind == archmon.AlertAwaitingGroup && (!strings.Contains(fd.Message, "awaitGroup") || !strings.Contains(fd.Message, "3 WAL segments")) {
+			t.Errorf("the message does not name the state and the count: %s", fd.Message)
+		}
+	}
+	f.add(1, instance.RolePrimary, true, archive.StateAwaitGroup, 0)
+	if rep := pass(t, m); has(rep, archmon.AlertAwaitingGroup) {
+		t.Errorf("raised with nothing waiting: %+v", rep.Findings)
+	}
+	f.add(1, instance.RolePrimary, true, archive.StateActive, 3)
+	if rep := pass(t, m); has(rep, archmon.AlertAwaitingGroup) {
+		t.Errorf("raised for an active archive: %+v", rep.Findings)
+	}
+}

@@ -293,6 +293,7 @@ export const ALERT_KIND_LABEL: Record<AlertKind, string> = {
   archiveFailing: 'The WAL archiver is failing',
   archiveWalDiskLow: 'The WAL disk is filling because the archive does not drain',
   archiveStuck: 'An archive helper does not finish',
+  archiveAwaitingGroup: 'The archive waits for the group of its instance',
   summarizerBehind: 'The WAL summarizer is behind',
   summarizerBehindCritical: 'The WAL summarizer is far behind',
   summarizerOnStandby: 'The WAL summarizer was on in a standby and was switched off',

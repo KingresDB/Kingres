@@ -271,17 +271,44 @@ func (s *Switcher) Provision(ctx context.Context, id int) error {
 		if l.Unfinished {
 			return nil
 		}
-		if l.Group < 0 {
-			return fmt.Errorf("the group of instance %d is not known yet, so its archive cannot be staged", id)
-		}
 		sid, err := s.S.SystemIdentifier(ctx, id)
 		if err != nil {
 			return fmt.Errorf("instance %d: the system identifier: %w", id, err)
 		}
-		_, err = enable.Provision(ctx, s.S, s.DataDir, enable.Instance{ID: id, Primary: l.Primary, Lineage: repo.Lineage{GroupID: l.Group, SystemIdentifier: sid}})
+		// An instance whose group the catalog has not named (the home instance of a server that joins) is armed in the state awaitGroup: it archives nothing and keeps
+		// every segment until CompleteGroup, so no WAL is lost for a restore to a point in time.
+		_, err = enable.Provision(ctx, s.S, s.DataDir, enable.Instance{ID: id, Primary: l.Primary, GroupUnknown: l.Group < 0, Lineage: repo.Lineage{GroupID: max(l.Group, 0), SystemIdentifier: sid}})
 		return err
 	}
 	return nil
+}
+
+// CompleteGroups gives the archive of every instance that waits for its group (Provision, state awaitGroup) the lineage once the catalog names the group. It is called after
+// the role files were read from the catalog. It returns the ids it completed.
+func (s *Switcher) CompleteGroups(ctx context.Context) ([]int, error) {
+	var done []int
+	var first error
+	for _, l := range s.S.Locals() {
+		if l.Unfinished || l.Group < 0 {
+			continue
+		}
+		st, err := archive.ReadState(archive.StatePath(s.DataDir, false, l.ID))
+		if err != nil || st.State != archive.StateAwaitGroup {
+			continue
+		}
+		sid, err := s.S.SystemIdentifier(ctx, l.ID)
+		if err == nil {
+			var ok bool
+			ok, err = enable.CompleteGroup(s.DataDir, enable.Instance{ID: l.ID, Primary: l.Primary, Lineage: repo.Lineage{GroupID: l.Group, SystemIdentifier: sid}})
+			if ok {
+				done = append(done, l.ID)
+			}
+		}
+		if err != nil && first == nil {
+			first = fmt.Errorf("instance %d: %w", l.ID, err)
+		}
+	}
+	return done, first
 }
 
 // Describe is a short text of a check for a message.

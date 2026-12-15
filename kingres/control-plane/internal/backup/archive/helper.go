@@ -29,6 +29,9 @@ const (
 	StateActive = "active"
 	StateHold   = "hold"
 	StateOff    = "off"
+	// StateAwaitGroup is the state of an instance that started before the catalog named its group (the home instance of a server that joins while backup is on): the lineage of
+	// the archive needs the group, so every segment is refused (it stays in pg_wal, nothing is lost) until the group is known and the state is made active.
+	StateAwaitGroup = "awaitGroup"
 )
 
 // DefaultDataDir is where kingresd keeps its state when the helper is not told otherwise.
@@ -138,7 +141,7 @@ func ReadState(path string) (State, error) {
 		return State{}, fmt.Errorf("state file %s: %w", path, err)
 	}
 	switch st.State {
-	case StateActive, StateHold, StateOff:
+	case StateActive, StateHold, StateOff, StateAwaitGroup:
 	default:
 		return State{}, fmt.Errorf("state file %s: unknown state %q", path, st.State)
 	}
@@ -386,6 +389,9 @@ func (h *Helper) Push(ctx context.Context, id int, path string) int {
 		return 1
 	}
 	switch st.State {
+	case StateAwaitGroup:
+		h.logf(id, "push %s: the group of the instance is not known yet: refused, the segment stays", name)
+		return 1
 	case StateOff:
 		if !st.Abandoned {
 			h.logf(id, "push %s: the archive is off and was not abandoned: refused, the segment stays", name)
