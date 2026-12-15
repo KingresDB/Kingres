@@ -32,4 +32,11 @@ func TestDatabaseCreateAndDropAfterASwitchoverLeavesAServerWithOnlyStandbys(t *t
 	// the lock of the operation is free: another change of the servers is accepted at once
 	body = leader.Expect(202, "POST", "/databases", map[string]any{"name": "afterswitch2"})
 	leader.WaitTaskDone(body["id"], 3*time.Minute)
+	// Review of 0.5.1: the extensions of the database went into the primaries (the new primary of the group runs next to a home instance that may be a standby) and not
+	// into a home standby, where CREATE EXTENSION was refused with 25006; every server shows them, the standbys by replication.
+	for _, n := range c.Nodes {
+		until(t, 2*time.Minute, "the extensions of afterswitch2 on every server", func() bool {
+			return psScalar(t, n, "afterswitch2", `SELECT count(*) FROM pg_extension WHERE extname IN ('kingres_columnar', 'kingres_timepart', 'pg_stat_statements')`) == "3"
+		})
+	}
 }
