@@ -66,3 +66,13 @@ func TestInsecureTransportSaysTheRemedy(t *testing.T) {
 		t.Fatalf("--json must stay the problem document alone: %q", js)
 	}
 }
+
+// A missing path parameter of "api call" is a usage error (exit 2) that names the flag.
+func TestApiCallMissingPathParameterIsUsage(t *testing.T) {
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte) { writeJSONBody(w, 200, `{}`) })
+	e := newEnv(t, f)
+	code, _, errs := e.run("api", "call", "getDatabase")
+	if code != ExitUsage || !strings.Contains(errs, "--path databaseName=VALUE") {
+		t.Fatalf("%d %q", code, errs)
+	}
+}

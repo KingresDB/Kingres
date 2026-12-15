@@ -167,7 +167,7 @@ func (c *Client) build(ctx context.Context, id string, r Request) (*http.Request
 	for _, p := range op.PathParams {
 		v, ok := r.Path[p]
 		if !ok || v == "" {
-			return nil, op, fmt.Errorf("%s: path parameter %q is missing", id, p)
+			return nil, op, usagef("%s needs the path parameter %s (api call: --path %s=VALUE)", id, p, p)
 		}
 		if v == "." || v == ".." || strings.ContainsFunc(v, unicode.IsControl) {
 			return nil, op, usagef("%q is not a valid value for %s", v, p)
