@@ -10,6 +10,7 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ### Fixed
 
+- Enabling sharding on a database registers every primary of the cluster in the catalog of that database under the group ids and addresses of the system catalog (it used to register the other servers by position, and not the primaries that are not the default instance of their server). The leader's reconcile also registers, at every check and also with no standby, the primaries that a database catalog lacks, so a cluster in which sharding was switched on by an older release (the leader logged "group N has no primary node" every 15 seconds and a failover was refused with `cluster_inconsistent`: "The primary of shard group N is not in the catalog of database D") is repaired after the upgrade; a group that a catalog shows with another primary is left alone and named in the log (issue 84).
 - The guide no longer calls phases 24 and 25 unreleased: `change-data-capture.md`, `mirrors.md`, the incoming-transfer item of `limitations.md` and the guide index said "not released" or "not built yet" in the 0.5.0 tag, which ships both.
 
 ## [0.5.0] - 2026-12-15
