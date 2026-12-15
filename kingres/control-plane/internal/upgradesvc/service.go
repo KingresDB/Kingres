@@ -744,6 +744,9 @@ func (s *Service) AddKey(ctx context.Context, keyString, endorsement, actor stri
 	return Key{Fingerprint: fp, State: rec.State, Endorsed: rec.Endorsed}, nil
 }
 
+// maxStatementChars is the maxLength of RetireUpgradeKeyRequest.statement.
+const maxStatementChars = 8192
+
 // RetireKey retires a key with the statement of the project. An administrator's request alone retires nothing: the statement is verified by every helper.
 func (s *Service) RetireKey(ctx context.Context, fingerprint, statement string) (Key, error) {
 	if !fingerprintRE.MatchString(fingerprint) {
@@ -751,6 +754,9 @@ func (s *Service) RetireKey(ctx context.Context, fingerprint, statement string) 
 	}
 	if strings.TrimSpace(statement) == "" {
 		return Key{}, problem.New(problem.StatementInvalid, "A retirement needs the statement of the project, signed by another trusted key.")
+	}
+	if utf8.RuneCountInString(statement) > maxStatementChars {
+		return Key{}, problem.New(problem.StatementInvalid, "The statement of the project is at most 8192 characters.")
 	}
 	recs, err := s.Repo.Keys(ctx)
 	if err != nil {
