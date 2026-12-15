@@ -474,7 +474,7 @@ func restartOrder(sn *snapshot, servers map[string]bool, want map[string]map[str
 		}
 	}
 	for _, id := range sortedKeys(servers) {
-		add(id, 1, roleAt(sn, id, 1, "primary"), 0)
+		add(id, 1, roleAt(sn, id, 1, "primary"), instanceGroup(sn, id, 1))
 		for _, p := range sn.pairs {
 			if p.Server == id {
 				add(id, p.InstanceID, roleAt(sn, id, p.InstanceID, "standby"), p.Group)
@@ -697,11 +697,37 @@ func roleAt(sn *snapshot, server string, inst int, def string) string {
 	return def
 }
 
-// instanceGroup is the shard group of an instance that has no standby record: instance 1 belongs to group 0, and a primary that a switchover or a failover made
-// from a standby belongs to the one group whose primary its server runs now and that no other primary of the server explains. -1 when that is not clear.
+// firstInstanceGroup is the shard group that instance 1 of a server serves. On a cluster of several servers every server's own instance 1 is the primary of
+// its own group (the first server the map group 0, the next one group 1 and so on), so when the server runs the primary of exactly one group and has no other
+// primary instance, instance 1 is that one. Anything less clear (no primaries known, a promoted standby beside instance 1) gives group 0 as before.
+func firstInstanceGroup(sn *snapshot, server string) int32 {
+	st := sn.states[server]
+	if st == nil {
+		return 0
+	}
+	for _, in := range st.Instances {
+		if in.ID != 1 && in.Role == "primary" {
+			return 0
+		}
+	}
+	found, n := int32(0), 0
+	for g, s := range sn.primaries {
+		if s == server {
+			found, n = g, n+1
+		}
+	}
+	if n != 1 {
+		return 0
+	}
+	return found
+}
+
+// instanceGroup is the shard group of an instance that has no standby record: instance 1 belongs to the group that firstInstanceGroup names, and a primary that a
+// switchover or a failover made from a standby belongs to the one group whose primary its server runs now and that no other primary of the server explains. -1 when
+// that is not clear.
 func instanceGroup(sn *snapshot, server string, inst int) int32 {
 	if inst == 1 {
-		return 0
+		return firstInstanceGroup(sn, server)
 	}
 	st := sn.states[server]
 	if st == nil || roleAt(sn, server, inst, "standby") != "primary" {
@@ -713,7 +739,7 @@ func instanceGroup(sn *snapshot, server string, inst int) int32 {
 			continue
 		}
 		if in.ID == 1 {
-			taken[0] = true
+			taken[firstInstanceGroup(sn, server)] = true
 		}
 		for _, p := range sn.pairs {
 			if p.Server == server && p.InstanceID == in.ID {
