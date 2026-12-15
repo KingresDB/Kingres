@@ -46,7 +46,12 @@ import {
 } from '@/lib/extensions'
 import { completenessOf } from '@/lib/partial'
 import { useCompletenessAnnouncement } from '@/composables/useCompletenessAnnouncement'
-import type { DatabaseExtensionCatalogueEntry, ExtensionSwitchPlan, PreloadPlan } from '@/api/types'
+import type {
+  DatabaseExtensionCatalogueEntry,
+  ExtensionSwitchPlan,
+  PreloadPlan,
+  SwitchBlocker,
+} from '@/api/types'
 
 const props = withDefaults(
   defineProps<{
@@ -142,6 +147,30 @@ const newList = computed(() => {
 })
 const updateBody = (e: DatabaseExtensionCatalogueEntry) => ({ version: e.targetVersion ?? '' })
 
+/**
+ * The blockers that several rows have, word for word and with no object list (a database without sharding cannot switch any extension): said once above the
+ * table, not under every switch. A row that has other reasons as well keeps those under its switch.
+ */
+const commonBlockers = computed(() => {
+  const rows = items.value
+  if (rows.length < 3) return []
+  const seen = new Map<string, { b: SwitchBlocker; n: number }>()
+  for (const e of rows)
+    for (const b of switchView(e).blockers) {
+      // a check that could not be made is said under the switch that it concerns
+      if (b.objects.length > 0 || b.code === 'notChecked') continue
+      const k = b.code + '\u0000' + b.reason
+      const cur = seen.get(k)
+      if (cur) cur.n++
+      else seen.set(k, { b, n: 1 })
+    }
+  return [...seen.values()].filter((x) => x.n >= 3 && x.n > rows.length / 3).map((x) => x.b)
+})
+const ownBlockers = (e: DatabaseExtensionCatalogueEntry) =>
+  switchView(e).blockers.filter(
+    (x) => !commonBlockers.value.some((c) => c.code === x.code && c.reason === x.reason),
+  )
+const COMMON_REASON_ID = 'ext-common-reason'
 function reasonId(e: DatabaseExtensionCatalogueEntry): string {
   return `ext-reason-${e.name}`
 }
@@ -204,6 +233,14 @@ function reasonId(e: DatabaseExtensionCatalogueEntry): string {
         empty-title="The registry is empty"
         @retry="catalogue.refetch()"
       >
+        <div
+          v-if="commonBlockers.length > 0"
+          :id="COMMON_REASON_ID"
+          class="reason"
+          data-testid="common-reason"
+        >
+          <BlockerList :blockers="commonBlockers" :database="name" />
+        </div>
         <TableWrap>
           <table class="table" data-testid="extension-table">
             <caption class="sr-only">
@@ -232,7 +269,9 @@ function reasonId(e: DatabaseExtensionCatalogueEntry): string {
                     :label="`${e.installed ? 'Turn off' : 'Turn on'} ${e.name}`"
                     :describedby="
                       switchView(e).disabled || switchView(e).libraryStep
-                        ? reasonId(e)
+                        ? ownBlockers(e).length > 0
+                          ? reasonId(e)
+                          : COMMON_REASON_ID
                         : mayChange(e)
                           ? undefined
                           : roleId(e)
@@ -257,12 +296,15 @@ function reasonId(e: DatabaseExtensionCatalogueEntry): string {
                     }}
                   </p>
                   <div
-                    v-if="switchView(e).disabled || switchView(e).libraryStep"
+                    v-if="
+                      (switchView(e).disabled || switchView(e).libraryStep) &&
+                      ownBlockers(e).length > 0
+                    "
                     :id="reasonId(e)"
                     class="reason"
                     data-testid="switch-reason"
                   >
-                    <BlockerList :blockers="switchView(e).blockers" :database="name" />
+                    <BlockerList :blockers="ownBlockers(e)" :database="name" />
                   </div>
                 </td>
                 <th scope="row" class="name-cell">

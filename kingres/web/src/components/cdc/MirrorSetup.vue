@@ -194,6 +194,13 @@ const step2Errors = computed(() => {
   const e: string[] = []
   if (!name.value.trim()) e.push('Give the mirror a name.')
   if (!target.value.trim()) e.push('Choose the target database of this cluster.')
+  else if (
+    databases.data.value &&
+    !databases.data.value.items.some((d) => d.name === target.value.trim())
+  )
+    e.push(
+      `The database ${target.value.trim()} does not exist in this cluster. Create it on the Databases page first: the mirror does not create it, and a mirror whose target is missing fails when it starts.`,
+    )
   if (filled.value.length === 0) e.push('Name at least one table.')
   return e
 })

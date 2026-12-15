@@ -165,7 +165,7 @@ onBeforeUnmount(() => {
         v-if="!stopped"
         type="button"
         class="top-btn search-btn"
-        aria-label="Search pages, databases and servers"
+        title="Search pages, databases and servers"
         aria-keyshortcuts="Control+K Meta+K /"
         @click="paletteOpen = true"
       >

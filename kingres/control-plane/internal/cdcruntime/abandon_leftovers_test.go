@@ -139,3 +139,27 @@ func TestAbandonDropsTheSlotAndThePublicationsAtARealSource(t *testing.T) {
 		t.Errorf("publications %d, slots %d, deleted %v, closed %v", pubs, slots, rr.deleted, rr.objects)
 	}
 }
+
+// A preparation that failed at the progress row (the target database was missing) left that row planned; the abandon closes the record and removes the mirror
+// (it was a dead end: "The mirror still has 1 recorded objects").
+func TestAbandonClosesAProgressRowThatWasPlannedAndNeverMade(t *testing.T) {
+	d, rr, n := nativeDriver("failed")
+	n.routeErr = errors.New("database does not exist")
+	cut := &cutObjects{objs: []cdcstore.Object{{Side: "target", Kind: "progress_row", Name: "4", State: "planned"}}}
+	d.Cut = cut
+	if err := d.clearTargetProgress(context.Background(), 4); err != nil {
+		t.Fatal(err)
+	}
+	if len(rr.objects) != 1 || rr.objects[0] != "target progress_row 4 dropped" {
+		t.Errorf("the record must be closed: %v", rr.objects)
+	}
+}
+
+func TestAbandonKeepsARowThatWasMadeWhenItCannotBeDeleted(t *testing.T) {
+	d, rr, n := nativeDriver("failed")
+	n.routeErr = errors.New("no router")
+	d.Cut = &cutObjects{objs: []cdcstore.Object{{Side: "target", Kind: "progress_row", Name: "4", State: "created"}}}
+	if err := d.clearTargetProgress(context.Background(), 4); err == nil || len(rr.objects) != 0 {
+		t.Errorf("a made row stays recorded: %v %v", err, rr.objects)
+	}
+}

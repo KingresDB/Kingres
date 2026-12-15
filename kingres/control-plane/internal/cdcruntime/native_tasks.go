@@ -740,6 +740,40 @@ func (d *Driver) clearSourceLeftovers(ctx context.Context, mirrorID int64) error
 	return nil
 }
 
+// clearTargetProgress closes the record of the progress row of a mirror whose preparation failed at that row (the target database was missing, the router refused): the row
+// was planned and never made, so nothing is left to remove, and the record stopped the abandon ("The mirror still has 1 recorded objects"). A row that was made is deleted first.
+func (d *Driver) clearTargetProgress(ctx context.Context, mirrorID int64) error {
+	if d.Cut == nil || d.Run == nil {
+		return nil
+	}
+	objs, err := d.Cut.ListObjects(ctx, mirrorID, "progress_row")
+	if err != nil {
+		return err
+	}
+	for _, o := range objs {
+		if o.Side != "target" || o.State == "dropped" || o.State == "left" {
+			continue
+		}
+		m, err := d.Records.GetMirror(ctx, mirrorID)
+		if err != nil {
+			return err
+		}
+		if cdccutover.State(m.State).Active() {
+			return problem.New(problem.MirrorActive, "The mirror "+m.Name+" is "+m.State+"; stop it first.")
+		}
+		if d.Nodes != nil {
+			stmts := []string{fmt.Sprintf(`DELETE FROM kingres_mirror.progress WHERE mirror_id = %d`, mirrorID)}
+			if err := d.Nodes.Router(ctx, m.Database, stmts); err != nil && o.State != "planned" {
+				return fmt.Errorf("the progress row: %w", err)
+			}
+		}
+		if err := d.Run.PutObject(ctx, mirrorID, "target", o.Kind, o.Name, "dropped"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // dropSourceObjects drops the slot and the publications of a mirror at a PostgreSQL source (each statement ignores what does not exist) and refuses a slot that is in use.
 func (d *Driver) dropSourceObjects(ctx context.Context, m cdcstore.Mirror) error {
 	dl, err := d.Sources.Dialer(ctx, m)

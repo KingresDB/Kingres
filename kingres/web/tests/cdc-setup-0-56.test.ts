@@ -47,7 +47,7 @@ async function toStep(
   expect(await setup.findByTestId('ms-test-result')).toHaveTextContent(/test result: ok/i)
   await user.click(setup.getByTestId('ms-next-1'))
   await user.type(setup.getByTestId('ms-name'), 'shop-mirror')
-  await user.type(setup.getByTestId('ms-target'), 'shopcopy')
+  await user.type(setup.getByTestId('ms-target'), 'reports')
   await user.type(setup.getByTestId('ms-schema-0'), 'public')
   await user.type(setup.getByTestId('ms-table-0'), 'orders')
   return setup
@@ -69,7 +69,7 @@ describe('the guided set-up of a mirror', () => {
     const created = bodies.find((b) => b.path.endsWith('/cdc/mirrors'))!
     expect(created.body).toMatchObject({
       name: 'shop-mirror',
-      databaseName: 'shopcopy',
+      databaseName: 'reports',
       onTruncate: 'block',
       onBlockedTable: 'pause',
       snapshotMode: 'auto',
