@@ -813,10 +813,10 @@ func (o *Ops) UpdateDatabase(ctx context.Context, actor, name string, req api.Da
 			// the database, and the router, the bucket moves and the recovery of a node need the extension there). A repeat of the request makes it on the servers
 			// that still lack it (add_node is not repeated for a server that is registered).
 			if err := o.installExtensions(ctx, name, true, false); err != nil {
-				return err
+				return settingProblem("Sharding could not be switched on for database "+name, err)
 			}
 			if err := o.registerOnOthers(ctx, name); err != nil {
-				return err
+				return settingProblem("Sharding could not be switched on for database "+name, err)
 			}
 			if o.EnsureCatalogPrimaries != nil {
 				// the primaries that are not the default instance of their server (after a failover) and the groups that were added later (issue 84)
@@ -846,10 +846,10 @@ func (o *Ops) UpdateDatabase(ctx context.Context, actor, name string, req api.Da
 		if l := req.Ledger; l != nil {
 			if l.Mode == "optIn" && ledger == "off" {
 				if err := o.installExtensions(ctx, name, false, true); err != nil {
-					return err
+					return settingProblem("The ledger could not be switched on for database "+name, err)
 				}
 				if err := o.ledgerOnOthers(ctx, name); err != nil {
-					return err
+					return settingProblem("The ledger could not be switched on for database "+name, err)
 				}
 				if _, err := tx.Exec(ctx, "UPDATE kingres_cp.database_setting SET ledger_mode = 'optIn' WHERE database_name = $1", name); err != nil {
 					return err
@@ -956,4 +956,19 @@ func dropCancellable(t task.Task) bool {
 		}
 	}
 	return true
+}
+
+// settingProblem names the real reason of a failed step of a database setting. An error that is a problem already, a PostgreSQL error with a code that PGProblem
+// maps to something other than "not available", or a timeout keeps its own answer; any other error (a server that cannot register, a function that refuses)
+// was answered by the generic 503 "The local PostgreSQL instance is not available", which hid the cause while the instance was up (issue 90).
+func settingProblem(what string, err error) error {
+	var p *problem.Problem
+	if errors.As(err, &p) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return err
+	}
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) {
+		return err
+	}
+	return problem.New(problem.Conflict, what+": "+clipText(err.Error()))
 }

@@ -115,6 +115,8 @@ type Ops struct {
 	// refusal of that database counts: another database whose catalog disagrees is the leader.s warning, not this request.s. It refuses while a failover runs. nil: not
 	// done here.
 	EnsureCatalogPrimaries func(ctx context.Context, db string) error
+	// RefreshExtensionAlerts re-reads the servers and raises or clears the extension alerts at once (called when an extension task ends; nil in tests).
+	RefreshExtensionAlerts func(ctx context.Context)
 	// OnReplicaCount is called after the cluster setting defaultReplicaCount was stored
 	// (also when the value is the same): the standby task checks the standbys at once.
 	OnReplicaCount func(ctx context.Context) (*task.Task, error)
