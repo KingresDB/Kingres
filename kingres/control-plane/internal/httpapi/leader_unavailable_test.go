@@ -49,6 +49,9 @@ func (f *fakeMapFailover) Start(_ context.Context, _ string, _ internalapi.Forwa
 func (f *fakeMapFailover) Active() bool                    { return true }
 func (f *fakeMapFailover) TaskZero() (task.Task, bool)     { return task.Task{}, false }
 func (f *fakeMapFailover) Status() (failover.Status, bool) { return f.status, true }
+func (f *fakeMapFailover) RemoteStatus(context.Context) (failover.Status, bool) {
+	return failover.Status{}, false
+}
 func (f *fakeMapFailover) Abandon(context.Context, string, internalapi.ForwardIdentity, string, string) (failover.MapAbandonResult, error) {
 	f.abandoned++
 	return failover.MapAbandonResult{Abandoned: true}, nil
