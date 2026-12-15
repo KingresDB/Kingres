@@ -49,6 +49,9 @@ func (f *fakeMapFailover) Start(_ context.Context, _ string, _ internalapi.Forwa
 func (f *fakeMapFailover) Active() bool                    { return true }
 func (f *fakeMapFailover) TaskZero() (task.Task, bool)     { return task.Task{}, false }
 func (f *fakeMapFailover) Status() (failover.Status, bool) { return f.status, true }
+func (f *fakeMapFailover) RemoteStatus(context.Context) (failover.Status, bool) {
+	return failover.Status{}, false
+}
 func (f *fakeMapFailover) Abandon(context.Context, string, internalapi.ForwardIdentity, string, string) (failover.MapAbandonResult, error) {
 	f.abandoned++
 	return failover.MapAbandonResult{Abandoned: true}, nil
@@ -79,6 +82,11 @@ func TestMapGroupFailoverCallsAreAnsweredWithoutTheLeader(t *testing.T) {
 	w = e.do(req{method: "POST", path: "/api/v1/failover/map/abandon", bearer: tok, body: map[string]any{"reason": "test"}})
 	if w.Code != http.StatusOK || mf.abandoned != 1 {
 		t.Fatalf("abandon without the leader: %d %s (abandoned %d)", w.Code, w.Body.String(), mf.abandoned)
+	}
+	// Only the task 0 is exempt: another task is read from the leader, so it stays 503.
+	wantProblem(t, e.do(req{method: "GET", path: "/api/v1/tasks/5", bearer: tok}), 503, "leader_unavailable")
+	if w := e.do(req{method: "GET", path: "/api/v1/tasks/0", bearer: tok}); w.Code == http.StatusServiceUnavailable && strings.Contains(w.Body.String(), "leader_unavailable") {
+		t.Errorf("task 0 was refused for the lost leader: %d %s", w.Code, w.Body.String())
 	}
 	// The role is still needed: a read-only session is refused by role, not let through.
 	if w := e.do(req{method: "POST", path: "/api/v1/servers/dead-leader/failover", bearer: e.token(auth.RoleReadonly), body: map[string]any{"mode": "hard"}}); w.Code != http.StatusForbidden {

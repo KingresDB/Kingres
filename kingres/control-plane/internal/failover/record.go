@@ -181,8 +181,18 @@ type MapAttempt struct {
 // RecordMapAttempt inserts the report of a given-up bootstrap in one transaction on conn (the system database of the leader). A second call for the same
 // journal changes nothing and returns the same id, and so does a journal that was recorded as a promotion (RecordMapGroupRun).
 func (r *Runner) RecordMapAttempt(ctx context.Context, conn *pgx.Conn, a MapAttempt) (int64, error) {
+	// One transaction holds an advisory lock on the journal id from the look to the insert: a retry after a timeout and the leader's own delivery run at the same
+	// time, and without the lock both would look, find nothing and insert (two reports of one bootstrap).
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext($1))`, "kingres.mapattempt:"+a.JournalID); err != nil {
+		return 0, err
+	}
 	var existing int64
-	err := conn.QueryRow(ctx, `SELECT task_id FROM kingres_cp.failover_run WHERE options->>'journalId' = $1`, a.JournalID).Scan(&existing)
+	err = tx.QueryRow(ctx, `SELECT task_id FROM kingres_cp.failover_run WHERE options->>'journalId' = $1`, a.JournalID).Scan(&existing)
 	if err == nil {
 		return existing, nil
 	}
@@ -206,11 +216,6 @@ func (r *Runner) RecordMapAttempt(ctx context.Context, conn *pgx.Conn, a MapAtte
 	ob, _ := json.Marshal(opts)
 	prog, _ := json.Marshal(map[string]any{"steps": states, "detail": "given up: " + a.Reason})
 	now := time.Now()
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	var id int64
 	if err := tx.QueryRow(ctx, `INSERT INTO kingres_cp.task (kind, state, subject_type, subject_id, input, progress, created_at, updated_at, created_by)
 		VALUES ($1, 'failed', $2, $3, $4, $5, $6, $7, $8) RETURNING id`, KindFailover, SubjectType, a.OldServer, raw, prog, startOr(a.StartedAt, now), now, orStr(a.RequestedBy, "system")).Scan(&id); err != nil {

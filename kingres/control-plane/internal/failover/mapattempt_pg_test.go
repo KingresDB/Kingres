@@ -69,3 +69,60 @@ func TestAGivenUpMapBootstrapLeavesAReportAndStaleDecisionAlertsEnd(t *testing.T
 		t.Fatalf("open alerts: %v", open)
 	}
 }
+
+// Review findings: two deliveries of the report of one bootstrap at the same time (a retry after a timeout and the leader's own) leave one report, and the
+// sweep of stale alerts ends nothing while a failover task is unfinished and ends the alert of a missing task row once it is a day old.
+func TestAMapAttemptRecordedTwiceAtOnceIsOneReportAndTheSweepChecksTasks(t *testing.T) {
+	in := pgtest.Start(t, nil)
+	ctx := context.Background()
+	if _, err := in.Connect(t, "postgres").Exec(ctx, "CREATE DATABASE kingres_system"); err != nil {
+		t.Fatal(err)
+	}
+	conn := in.Connect(t, "kingres_system")
+	if _, err := sysdb.Migrate(ctx, conn); err != nil {
+		t.Fatal(err)
+	}
+	r := &Runner{}
+	at := MapAttempt{JournalID: "jrace", OldServer: "s1", Trigger: "automatic", RequestedBy: "system", Reason: "x", Candidate: "s2", Verdict: VerdictPossible}
+	ids := make(chan int64, 8)
+	errs := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		c := in.Connect(t, "kingres_system")
+		go func() {
+			id, err := r.RecordMapAttempt(ctx, c, at)
+			ids <- id
+			errs <- err
+		}()
+	}
+	var first int64
+	for i := 0; i < 8; i++ {
+		id, err := <-ids, <-errs
+		if err != nil || id == 0 || (first != 0 && id != first) {
+			t.Fatalf("record %d: %d %v (first %d)", i, id, err, first)
+		}
+		first = id
+	}
+	var n int
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM kingres_cp.failover_run WHERE options->>'journalId' = 'jrace'`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("%d reports: %v", n, err)
+	}
+	s := &Service{Conns: pgConns{in}}
+	for _, a := range []struct{ subject, ago string }{{"group:0", "2 minutes"}, {"group:0" + MapRowMissingSubject, "25 hours"}} {
+		if _, err := conn.Exec(ctx, `INSERT INTO kingres_cp.alert (severity, kind, subject, message, raised_at) VALUES ('critical', 'failoverNeedsDecision', $1, 'x', now() - $2::interval)`, a.subject, a.ago); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An unfinished failover task keeps every alert, whatever the caller said.
+	if _, err := conn.Exec(ctx, `INSERT INTO kingres_cp.task (kind, state, subject_type, subject_id, input, progress, created_by) VALUES ($1, 'paused', $2, 's1', '{}', '{}', 'x')`, KindFailover, SubjectType); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.ClearStaleDecisionAlerts(ctx); err != nil || n != 0 {
+		t.Fatalf("cleared %d with an unfinished task: %v", n, err)
+	}
+	if _, err := conn.Exec(ctx, `UPDATE kingres_cp.task SET state = 'failed' WHERE state = 'paused'`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.ClearStaleDecisionAlerts(ctx); err != nil || n != 2 {
+		t.Fatalf("cleared %d: %v", n, err)
+	}
+}

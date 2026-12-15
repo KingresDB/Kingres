@@ -866,6 +866,9 @@ func (r *Runner) makeLeader(ctx context.Context, j journal.Journal) (bool, error
 				return false, &failover.PauseError{Reason: "the map group was promoted, but the row of the old leader's task is missing in the new system database; read the journal events, then repeat the request"}
 			} else if err != nil {
 				return false, fmt.Errorf("marking the map group of the task promoted: %w", err)
+			} else {
+				// The row is there (repaired, or never missing): the alert that said it was missing ends.
+				r.P.Alert(ctx, "failoverNeedsDecision", "critical", "group:0"+failover.MapRowMissingSubject, "", false)
 			}
 		} else {
 			var err error

@@ -210,6 +210,9 @@ type Auto struct {
 	// limitKnown says that this loop has told the alert about the limit at least once: a leader that took over does not know what its predecessor
 	// raised, so its first look raises or clears the alert, which is idempotent (F4-13).
 	limitKnown bool
+	// blockedKnown says that this loop has ended the alerts failoverBlocked "server:X|auto" of the servers that are not wanted: notStarted lives in memory only, so a
+	// leader that took over (or a restart) does not know which of them its predecessor raised and ends them once, which is idempotent.
+	blockedKnown bool
 }
 
 func (a *Auto) now() time.Time {
@@ -276,6 +279,14 @@ func (a *Auto) Step(ctx context.Context) (AutoDecision, error) {
 	// A server that is no longer to be failed over (it was heard again, or the cause went away) ends its alert about the start that did not happen.
 	a.mu.Lock()
 	var ended []string
+	if !a.blockedKnown {
+		a.blockedKnown = true
+		for _, sv := range v.Servers {
+			if sv.ID != wanted && !a.notStarted[sv.ID] {
+				ended = append(ended, sv.ID)
+			}
+		}
+	}
 	for s := range a.notStarted {
 		if s != wanted {
 			ended = append(ended, s)

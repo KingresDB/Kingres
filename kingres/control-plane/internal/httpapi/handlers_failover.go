@@ -170,6 +170,8 @@ type MapFailoverer interface {
 	Active() bool
 	TaskZero() (task.Task, bool)
 	Status() (failover.Status, bool)
+	// RemoteStatus answers the status from the candidate of the bootstrap when this server does not run it and the old leader is gone (false: not known).
+	RemoteStatus(ctx context.Context) (failover.Status, bool)
 	// Abandon gives up the bootstrap of the map group that is in progress on this server or on a standby's server (F4-06): false when none is.
 	// id is the identity of the operator's session: a declaration that a server is lost travels to the old leader with its proof.
 	Abandon(ctx context.Context, actor string, id internalapi.ForwardIdentity, reason, lostServer string) (failover.MapAbandonResult, error)
@@ -206,6 +208,10 @@ func (s *Server) mapFailoverIntercept(c *call, w http.ResponseWriter, r *http.Re
 		return true, s.abandonMapGroupBootstrap(c, w, r)
 	case "getFailoverStatus":
 		if st, ok := mf.Status(); ok {
+			s.writeJSON(w, r, http.StatusOK, st)
+			return true, nil
+		}
+		if st, ok := mf.RemoteStatus(r.Context()); ok {
 			s.writeJSON(w, r, http.StatusOK, st)
 			return true, nil
 		}

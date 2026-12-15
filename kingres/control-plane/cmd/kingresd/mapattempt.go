@@ -7,9 +7,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,12 +30,66 @@ const (
 	callMapAttempt   = "POST /failover/map/attempt"
 	attemptsFileName = "map-attempts.json"
 	attemptsEvery    = 15 * time.Second
+	// attemptsMax is how many undelivered reports are kept (the oldest is dropped, with a warning, past it), attemptsBackoffMax the longest wait between two tries of one
+	// report, and attemptsOldPeer the wait after the leader answered that it does not know the call (a server of release 0.5.0).
+	attemptsMax        = 100
+	attemptsBackoffMax = 10 * time.Minute
+	attemptsOldPeer    = 30 * time.Minute
 )
 
 // attempts is the file of the reports that are not delivered yet.
 type attempts struct {
 	mu   sync.Mutex
 	path string
+	log  *slog.Logger // nil: nothing is logged
+	// tries is the delivery state of each report in this process (not kept in the file): when it may be tried again and how often it failed.
+	tries       map[string]*attemptTry
+	lastReadErr string
+	lastLeader  string
+}
+
+type attemptTry struct {
+	fails int
+	next  time.Time
+}
+
+// due says whether the report may be tried now.
+func (a *attempts) due(id string, now time.Time) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	t := a.tries[id]
+	return t == nil || !now.Before(t.next)
+}
+
+// failed counts a failed delivery and sets the next try: the wait doubles from the interval to attemptsBackoffMax, and a leader that does not know the call
+// (release 0.5.0, answer 404) is asked rarely. It returns the number of failures, so that the caller says the first one and stays quiet after it.
+func (a *attempts) failed(id string, now time.Time, tooOld bool) int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.tries == nil {
+		a.tries = map[string]*attemptTry{}
+	}
+	t := a.tries[id]
+	if t == nil {
+		t = &attemptTry{}
+		a.tries[id] = t
+	}
+	t.fails++
+	wait := attemptsEvery << min(t.fails, 10)
+	if wait > attemptsBackoffMax || wait <= 0 {
+		wait = attemptsBackoffMax
+	}
+	if tooOld {
+		wait = attemptsOldPeer
+	}
+	t.next = now.Add(wait)
+	return t.fails
+}
+
+func (a *attempts) delivered(id string) {
+	a.mu.Lock()
+	delete(a.tries, id)
+	a.mu.Unlock()
 }
 
 func newAttempts(dataDir string) *attempts {
@@ -74,14 +131,25 @@ func (a *attempts) add(at failover.MapAttempt) error {
 	defer a.mu.Unlock()
 	list, err := a.read()
 	if err != nil {
-		list = nil // a file that cannot be read is replaced: a lost report is better than one that is never written
+		// A file that cannot be read is replaced: a lost report is better than one that is never written. It is said, not dropped silently.
+		if a.log != nil {
+			a.log.Warn("the file of the undelivered reports of given-up bootstraps of the map group cannot be read and is replaced", "path", a.path, "error", err)
+		}
+		list = nil
 	}
 	for _, x := range list {
 		if x.JournalID == at.JournalID {
 			return nil
 		}
 	}
-	return a.write(append(list, at))
+	list = append(list, at)
+	if len(list) > attemptsMax {
+		if a.log != nil {
+			a.log.Warn("too many undelivered reports of given-up bootstraps of the map group: the oldest are dropped", "kept", attemptsMax, "dropped", len(list)-attemptsMax)
+		}
+		list = list[len(list)-attemptsMax:]
+	}
+	return a.write(list)
 }
 
 // attemptOf is the report of a journal that was given up.
@@ -144,7 +212,13 @@ func (m *mapFailover) deliverOnce(ctx context.Context) {
 	m.attempts.mu.Lock()
 	list, err := m.attempts.read()
 	m.attempts.mu.Unlock()
-	if err != nil || len(list) == 0 {
+	if err != nil {
+		if m.attempts.noteReadError(err) {
+			m.log.Warn("the file of the undelivered reports of given-up bootstraps of the map group cannot be read", "error", err)
+		}
+		return
+	}
+	if len(list) == 0 {
 		return
 	}
 	leader := ""
@@ -156,8 +230,13 @@ func (m *mapFailover) deliverOnce(ctx context.Context) {
 	if leader == "" {
 		return
 	}
+	m.attempts.leaderIs(leader)
 	var left []failover.MapAttempt
 	for _, at := range list {
+		if !m.attempts.due(at.JournalID, time.Now()) {
+			left = append(left, at)
+			continue
+		}
 		cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		var err error
 		if leader == m.self {
@@ -167,8 +246,17 @@ func (m *mapFailover) deliverOnce(ctx context.Context) {
 		}
 		cancel()
 		if err != nil {
-			m.log.Warn("the report of a bootstrap of the map group that was given up is not recorded yet", "journal", at.JournalID, "leader", leader, "error", err)
+			var ce *failover.CallError
+			tooOld := errors.As(err, &ce) && ce.Status == http.StatusNotFound
+			n := m.attempts.failed(at.JournalID, time.Now(), tooOld)
+			if n == 1 {
+				m.log.Warn("the report of a bootstrap of the map group that was given up is not recorded yet; it is tried again with growing waits", "journal", at.JournalID, "leader", leader, "peerTooOld", tooOld, "error", err)
+			} else {
+				m.log.Debug("the report of a bootstrap of the map group that was given up is not recorded yet", "journal", at.JournalID, "leader", leader, "failures", n, "error", err)
+			}
 			left = append(left, at)
+		} else {
+			m.attempts.delivered(at.JournalID)
 		}
 	}
 	m.attempts.mu.Lock()
@@ -200,12 +288,76 @@ func handleMapAttempt(ctx context.Context, d *haDeps, _ string, body []byte) (an
 		return nil, notStarted
 	}
 	var at failover.MapAttempt
-	if err := json.Unmarshal(body, &at); err != nil || at.JournalID == "" || at.OldServer == "" {
-		return nil, errors.New("the report of the bootstrap is not valid")
+	if len(body) > attemptBodyMax {
+		return nil, badBody("a report of a bootstrap of the map group (too large)")
 	}
+	if err := json.Unmarshal(body, &at); err != nil || at.JournalID == "" || at.OldServer == "" || len(at.JournalID) > 100 {
+		return nil, badBody("a report of a bootstrap of the map group")
+	}
+	// The old server must be a server of the catalog: a report is a record of the cluster's history and does not name a server that is not in it.
+	members, err := d.MapFailover.members(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Contains(members, at.OldServer) {
+		return nil, badBody("a report of a bootstrap that names a server of the cluster")
+	}
+	limitAttempt(&at)
 	id, err := d.MapFailover.recordAttempt(ctx, at)
 	if err != nil {
 		return nil, err
 	}
 	return map[string]int64{"id": id}, nil
+}
+
+// leaderIs forgets the waits when the leader is another server: the new leader may know the call that the old one did not.
+func (a *attempts) leaderIs(leader string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.lastLeader != leader {
+		a.lastLeader, a.tries = leader, nil
+	}
+}
+
+// noteReadError says whether this read error is a new one (the delivery loop runs every 15 s and says a file that stays unreadable once).
+func (a *attempts) noteReadError(err error) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.lastReadErr == err.Error() {
+		return false
+	}
+	a.lastReadErr = err.Error()
+	return true
+}
+
+// The bounds of a report that a member hands over: the journal of a real bootstrap is far below them.
+const (
+	attemptBodyMax   = 1 << 20
+	attemptEventsMax = 200
+	attemptTextMax   = 500
+	attemptDetailMax = 8 << 10
+)
+
+// limitAttempt cuts the text of a report and keeps at most attemptEventsMax events, the detail of an event only when it is small.
+func limitAttempt(at *failover.MapAttempt) {
+	cut := func(s string) string { return truncateAttempt(s, attemptTextMax) }
+	at.Trigger, at.RequestedBy, at.Reason, at.Candidate, at.PinServer = cut(at.Trigger), cut(at.RequestedBy), cut(at.Reason), cut(at.Candidate), cut(at.PinServer)
+	at.Verdict, at.Message = cut(at.Verdict), cut(at.Message)
+	if len(at.Events) > attemptEventsMax {
+		at.Events = at.Events[:attemptEventsMax]
+	}
+	for i := range at.Events {
+		e := &at.Events[i]
+		e.Step, e.Kind = truncateAttempt(e.Step, 100), truncateAttempt(e.Kind, 100)
+		if b, err := json.Marshal(e.Detail); err != nil || len(b) > attemptDetailMax {
+			e.Detail = map[string]any{"truncated": true}
+		}
+	}
+}
+
+func truncateAttempt(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return strings.ToValidUTF8(s[:n], "")
 }

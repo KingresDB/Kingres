@@ -128,7 +128,7 @@ func TestStaleCheckAndNoStandbyAreTold(t *testing.T) {
 	if ch.Verdict != VerdictPossible {
 		t.Fatalf("verdict %s", ch.Verdict)
 	}
-	for _, want := range []string{"saw a synchronous standby streaming", "10:00:00 UTC", "40 s", "30 s (standby-sync-grace)", "35 s of that"} {
+	for _, want := range []string{"saw a synchronous standby streaming", "10:00:00 UTC", "40 s", "over the limit of 30 s", "35 s of that"} {
 		if !strings.Contains(ch.Message, want) {
 			t.Errorf("the message lacks %q: %s", want, ch.Message)
 		}
@@ -141,13 +141,27 @@ func TestStaleCheckAndNoStandbyAreTold(t *testing.T) {
 		t.Errorf("no standby: %s %s", none.Verdict, none.Message)
 	}
 	// A grace longer than MaxCheckAge is the limit; a shorter one never lowers it.
-	if got := Choose(ChooseInput{Candidates: two, Facts: GroupFacts{SyncStreaming: true, LastKnownAge: 40 * time.Second, Grace: time.Minute}}); got.Verdict != VerdictNone {
+	if got := Choose(ChooseInput{Candidates: two, Facts: GroupFacts{SyncStreaming: true, LastKnownAge: 40 * time.Second, Grace: time.Minute, PrimaryPlanned: 1}}); got.Verdict != VerdictNone {
 		t.Errorf("age 40 s under a grace of 60 s: %s %s", got.Verdict, got.Message)
 	}
-	if got := Choose(ChooseInput{Candidates: two, Facts: GroupFacts{SyncStreaming: true, LastKnownAge: 20 * time.Second, Grace: 5 * time.Second}}); got.Verdict != VerdictNone {
+	if got := Choose(ChooseInput{Candidates: two, Facts: GroupFacts{SyncStreaming: true, LastKnownAge: 20 * time.Second, Grace: 5 * time.Second, PrimaryPlanned: 1}}); got.Verdict != VerdictNone {
 		t.Errorf("a grace of 5 s lowered the limit: %s %s", got.Verdict, got.Message)
 	}
-	if got := Choose(ChooseInput{Candidates: two, Facts: GroupFacts{SyncStreaming: true, LastKnownAge: 61 * time.Second, Grace: time.Minute}}); got.Verdict != VerdictPossible {
+	if got := Choose(ChooseInput{Candidates: two, Facts: GroupFacts{SyncStreaming: true, LastKnownAge: 61 * time.Second, Grace: time.Minute, PrimaryPlanned: 1}}); got.Verdict != VerdictPossible {
 		t.Errorf("age 61 s under a grace of 60 s: %s", got.Verdict)
+	}
+}
+
+// Review finding: the grace does not cover a dropped plan (the synchronous names are cleared at once then), so a grace longer than MaxCheckAge
+// counts only while the primary's plan held a standby.
+func TestGraceNeedsAPlannedStandby(t *testing.T) {
+	two := []Candidate{cand(1, "a", "0/20", "0/20", nil)}
+	f := GroupFacts{SyncStreaming: true, LastKnownAge: 40 * time.Second, Grace: time.Minute}
+	if got := Choose(ChooseInput{Candidates: two, Facts: f}); got.Verdict != VerdictPossible {
+		t.Errorf("grace counted with no planned standby: %s", got.Verdict)
+	}
+	f.PrimaryPlanned = 1
+	if got := Choose(ChooseInput{Candidates: two, Facts: f}); got.Verdict != VerdictNone {
+		t.Errorf("grace ignored with a planned standby: %s", got.Verdict)
 	}
 }
