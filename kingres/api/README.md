@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.56.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.57.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). A running server serves the document of its own build at `GET /api/v1/openapi.yaml` and `/api/v1/openapi.json` (signed in, any role; the release page of a version carries the same file, and `kingres-cli openapi` fetches it). `go generate ./internal/contract` (in `kingres/control-plane`) also writes the compressed copy that `kingresd` embeds, so a change of this file is followed by that command. Lint it and run the mechanical rule check with:
 
 ```
@@ -450,6 +450,22 @@ Tag `Atomic visibility`: four operations for phase 8 (`kingres/docs/design/phase
   `dtx_member_retention >= 2 * Wt`). They are changed with the configuration operations of 0.8.0, not here.
 
 ## Changelog
+
+### 0.57.0
+
+Revision for the patch release 0.5.1: documentation only. The example of `addServer` and the descriptions of `JoinClusterRequest.serverGroup` and `AddServerRequest.serverGroup` said that a server can be placed in a group when it joins or is added; the server has always refused it (422 `unsupported` on `/serverGroup`), so they now say that the member must be null or left out and that the group is set afterwards with `updateServer`. 0 operations added (397 operations, 312 paths), on top of the 397 of 0.56.0. **No change that is not additive:** no operation, schema member, enum value or problem code is added, removed or changes meaning, and a client built for 0.56.0 keeps working. The two new calls of the failover of the map group (`POST /failover/map/attempt` and `GET /failover/map/status`) are internal peer calls of the server-to-server API (`control-plane/internal-api.md`), not operations of this contract. The operation table of `kingres-cli` and the embedded copy of the document are regenerated; the console types need no change (`kingres-cli server add` loses its `--group` flag, which the server refused).
+
+#### Breaking
+
+None.
+
+#### Additive
+
+None.
+
+#### Documentation
+
+- The example of `addServer` has no `serverGroup`, and the descriptions of `serverGroup` of `AddServerRequest` and `JoinClusterRequest` say that it must be null or left out and that `updateServer` sets the group afterwards.
 
 ### 0.56.0
 
