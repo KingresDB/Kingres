@@ -323,8 +323,10 @@ var specs = []Spec{
 
 	// Colocation, partitions, local instances, time.
 	{Name: "colocation list", Short: "colocation groups of a database", Op: "listColocationGroups", Args: []ArgSpec{dbArg}, Flags: []FlagSpec{qs("kind", "kind", "only this kind")}},
-	{Name: "bucket split-preview", Short: "what splitting a bucket would do", Op: "previewBucketSplit", Args: []ArgSpec{dbArg, {Name: "COLOCATION-ID", Path: "colocationId"}, {Name: "BUCKET", Path: "bucket"}}, SendBody: true},
-	{Name: "bucket split", Short: "split a bucket", Op: "splitBucket", Async: true, Args: []ArgSpec{dbArg, {Name: "COLOCATION-ID", Path: "colocationId"}, {Name: "BUCKET", Path: "bucket"}}, SendBody: true},
+	{Name: "bucket split-preview", Short: "what splitting a bucket would do", Op: "previewBucketSplit", Args: []ArgSpec{dbArg, {Name: "COLOCATION-ID", Path: "colocationId"}, {Name: "BUCKET", Path: "bucket"}}, SendBody: true,
+		Flags: []FlagSpec{bf("parts", "parts", "int", "into how many buckets: 2, 4, 8 or 16 (default 2)"), bf("verify", "verify", "string", "how the copy is checked before the switch: count (default) or none")}},
+	{Name: "bucket split", Short: "split a bucket", Op: "splitBucket", Async: true, Args: []ArgSpec{dbArg, {Name: "COLOCATION-ID", Path: "colocationId"}, {Name: "BUCKET", Path: "bucket"}}, SendBody: true,
+		Flags: []FlagSpec{bf("parts", "parts", "int", "into how many buckets: 2, 4, 8 or 16 (default 2)"), bf("verify", "verify", "string", "how the copy is checked before the switch: count (default) or none")}},
 	{Name: "table partitions", Short: "partitions of a table", Op: "listTablePartitions", Args: []ArgSpec{tableArg}, Paged: true},
 	{Name: "table alter", Short: "change the distribution column, the bucket count or the colocation of a table", Op: "alterTableDistribution", Async: true, Args: []ArgSpec{tableArg},
 		Flags: []FlagSpec{bf("column", "distributionColumn", "string", "new distribution column"), bf("buckets", "bucketCount", "int", "new bucket count"), bf("colocate-with", "colocateWith", "json", `a table {"schema":"s","table":"t"}, "default" or "none"`),
