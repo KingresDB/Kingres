@@ -13177,7 +13177,7 @@ components:
                 description: Human-readable step name (English).
               state:
                 type: string
-                enum: [pending, running, done, failed]
+                enum: [pending, running, done, failed, skipped]
                 description: State of the step.
         createdAt:
           type: string

@@ -8765,7 +8765,7 @@ export interface components {
                  * @description State of the step.
                  * @enum {string}
                  */
-                state: "pending" | "running" | "done" | "failed";
+                state: "pending" | "running" | "done" | "failed" | "skipped";
             }[];
             /**
              * Format: date-time
