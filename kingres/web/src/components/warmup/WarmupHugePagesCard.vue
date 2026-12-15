@@ -123,8 +123,8 @@ const STATUS: Record<string, string> = {
               pages.
             </li>
           </ul>
-          <table v-if="s.hugePages.recommendations?.length">
-            <caption>
+          <table class="table" v-if="s.hugePages.recommendations?.length">
+            <caption class="sr-only">
               Recommended settings of
               {{
                 s.serverId

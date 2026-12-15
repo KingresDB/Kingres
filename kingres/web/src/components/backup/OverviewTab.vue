@@ -119,7 +119,12 @@ const staged = computed(() => (card.value?.staged ?? []).filter((s) => s.name !=
 
     <section class="card" aria-labelledby="bk-runs">
       <h2 id="bk-runs">Latest runs</h2>
+      <!-- The list is not asked while backup is off, so its query stays pending: say so instead of showing the loading skeleton for ever. -->
+      <p v-if="!overview.enabled" class="muted" data-testid="backup-runs-off">
+        Backup is off, so there are no runs to show.
+      </p>
       <QueryBoundary
+        v-else
         :loading="runs.query.isPending.value"
         :error="runs.query.error.value"
         :empty="lastRuns.length === 0"
@@ -160,7 +165,7 @@ const staged = computed(() => (card.value?.staged ?? []).filter((s) => s.name !=
       </QueryBoundary>
     </section>
 
-    <section class="card" aria-labelledby="bk-off">
+    <section v-if="overview.enabled" class="card" aria-labelledby="bk-off">
       <h2 id="bk-off">Switch backup off</h2>
       <p class="muted">
         Stops archiving on every instance and breaks the chain of every lineage; nothing in a

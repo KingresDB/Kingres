@@ -171,8 +171,8 @@ const lingering = computed(
           </span>
         </p>
         <TableWrap v-if="status.recipients.length > 0">
-          <table data-testid="ca-recipients">
-            <caption>
+          <table class="table" data-testid="ca-recipients">
+            <caption class="sr-only">
               Servers that hold a copy
             </caption>
             <thead>

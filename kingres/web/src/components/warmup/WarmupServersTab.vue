@@ -165,8 +165,8 @@ const CANNOT: Record<string, string> = {
             >
           </p>
           <TableWrap v-if="s.instances.length">
-            <table>
-              <caption>
+            <table class="table">
+              <caption class="sr-only">
                 Instances of
                 {{
                   s.serverId
@@ -224,8 +224,8 @@ const CANNOT: Record<string, string> = {
     <AppDialog v-if="advice && !applying" title="Memory advice" wide @close="advice = null">
       <p data-testid="advice-summary">{{ advice.summary }}</p>
       <TableWrap>
-        <table data-testid="advice-table">
-          <caption>
+        <table class="table" data-testid="advice-table">
+          <caption class="sr-only">
             The proposed memory of each server
           </caption>
           <thead>

@@ -22,7 +22,8 @@ import { keys, useRestorePoints, useRestores, useTopology } from '@/api/queries'
 import { groupTitle } from '@/lib/failover'
 import type { components } from '@/api/schema'
 import type { Task } from '@/api/types'
-import { formatBytes } from '@/lib/format'
+import { describeProblem } from '@/api/problem'
+import { formatBytes, formatDateTime } from '@/lib/format'
 import { useSessionStore } from '@/stores/session'
 
 type Req = components['schemas']['BackupRestoreRequest']
@@ -117,6 +118,11 @@ function request(): Req {
   return r
 }
 
+/** The refusal of the plan, field by field: the server names a field as `newName` or as the pointer `/newName`. */
+const fieldError = (name: string): string | undefined => {
+  const errors = planning.error.value ? describeProblem(planning.error.value).fieldErrors : {}
+  return errors[`/${name}`] ?? errors[name]
+}
 const planning = useMutation({
   mutationFn: () => endpoints.planRestore(request()),
   onSuccess: (p) => {
@@ -277,7 +283,7 @@ const duration = (s: number): string =>
           >
             <option :value="0">The newest</option>
             <option v-for="p in usablePoints" :key="p.id" :value="p.id">
-              {{ p.name }} ({{ p.takenAt }})
+              {{ p.name }} ({{ formatDateTime(p.takenAt) }})
             </option>
           </select>
         </FormField>
@@ -285,6 +291,7 @@ const duration = (s: number): string =>
           v-else-if="!isInstance && !isCluster && form.targetType === 'time'"
           v-slot="slot"
           label="Time"
+          :error="fieldError('time')"
         >
           <input
             v-bind="slot"
@@ -295,7 +302,12 @@ const duration = (s: number): string =>
             @input="changed"
           />
         </FormField>
-        <FormField v-if="!isInstance && !isCluster" v-slot="slot" label="Database">
+        <FormField
+          v-if="!isInstance && !isCluster"
+          v-slot="slot"
+          label="Database"
+          :error="fieldError('database')"
+        >
           <input
             v-bind="slot"
             v-model="form.database"
@@ -304,7 +316,12 @@ const duration = (s: number): string =>
             @input="changed"
           />
         </FormField>
-        <FormField v-if="form.kind === 'table'" v-slot="slot" label="Table (schema.table)">
+        <FormField
+          v-if="form.kind === 'table'"
+          v-slot="slot"
+          label="Table (schema.table)"
+          :error="fieldError('table')"
+        >
           <input
             v-bind="slot"
             v-model="form.table"
@@ -318,6 +335,7 @@ const duration = (s: number): string =>
           v-if="!isInstance && !isCluster"
           v-slot="slot"
           :label="form.kind === 'table' ? 'New table (a name or schema.name)' : 'New database'"
+          :error="fieldError('newName')"
         >
           <input
             v-bind="slot"
@@ -333,6 +351,7 @@ const duration = (s: number): string =>
           :label="
             isInstance ? 'Group that lost every copy' : 'Group (when the cluster has several)'
           "
+          :error="fieldError('groupId')"
         >
           <select
             v-if="pickGroup"

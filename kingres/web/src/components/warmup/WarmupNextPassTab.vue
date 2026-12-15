@@ -74,8 +74,8 @@ const rows = computed(() =>
         stale.
       </p>
       <TableWrap>
-        <table data-testid="nextpass-table">
-          <caption>
+        <table class="table" data-testid="nextpass-table">
+          <caption class="sr-only">
             The next pass, by table and instance
           </caption>
           <thead>

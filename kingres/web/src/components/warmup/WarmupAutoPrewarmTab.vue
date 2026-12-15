@@ -103,8 +103,8 @@ function close(): void {
           page (Preload).
         </p>
         <TableWrap>
-          <table data-testid="autoprewarm-table">
-            <caption>
+          <table class="table" data-testid="autoprewarm-table">
+            <caption class="sr-only">
               The automatic prewarm per server
             </caption>
             <thead>

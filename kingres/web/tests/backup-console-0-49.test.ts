@@ -416,7 +416,9 @@ describe('the page, with the feature on', () => {
     await user.type(screen.getByTestId('restore-new-name'), 'shop')
     await user.selectOptions(screen.getByTestId('restore-kind'), 'database')
     await user.click(screen.getByTestId('restore-plan'))
-    expect(await screen.findByRole('alert')).toHaveTextContent(/never overwrites/i)
+    expect((await screen.findAllByRole('alert')).map((a) => a.textContent).join(' ')).toMatch(
+      /never overwrites/i,
+    )
     const req = {
       kind: 'table' as const,
       target: { type: 'latest' as const },

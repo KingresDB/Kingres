@@ -110,7 +110,7 @@ const failover = computed(() =>
           {{ c.openAlerts.critical }} critical, {{ c.openAlerts.warning }} warning
           {{ c.openAlerts.critical + c.openAlerts.warning === 1 ? 'alert' : 'alerts' }} open.
         </strong>
-        <RouterLink :to="{ name: 'alerts' }">View alerts</RouterLink>
+        {{ ' ' }}<RouterLink :to="{ name: 'alerts' }">View alerts</RouterLink>
       </span>
     </div>
     <div
@@ -120,7 +120,7 @@ const failover = computed(() =>
     >
       <span aria-hidden="true">&#9432;</span>
       <span>
-        <strong>The count of open alerts may be incomplete.</strong>
+        <strong>The count of open alerts may be incomplete.</strong>{{ ' ' }}
         <template v-if="alertCountsPartial.missing.length"
           >No count from
           <template v-for="(m, i) in alertCountsPartial.missing" :key="`${m.serverId}-${m.reason}`"
@@ -153,7 +153,10 @@ const failover = computed(() =>
       <span aria-hidden="true">&#9680;</span>
       <span>
         <strong>Rebalance running.</strong>
-        <RouterLink v-if="canSeeRebalance" :to="{ name: 'rebalance' }">Follow progress</RouterLink>
+        {{ ' '
+        }}<RouterLink v-if="canSeeRebalance" :to="{ name: 'rebalance' }"
+          >Follow progress</RouterLink
+        >
       </span>
     </div>
     <div v-else-if="c?.rebalance.needed" class="banner tone-warn" data-testid="banner-rebalance">

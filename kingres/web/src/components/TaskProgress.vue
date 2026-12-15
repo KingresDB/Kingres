@@ -65,6 +65,10 @@ const blocks = computed(() => {
   const steps = props.task?.progress.steps ?? []
   return hasGroupSteps(steps) ? stepBlocks(steps) : [{ groupId: null, steps }]
 })
+/** A step the server names by a code is read out in words; every other step is shown as the server names it. */
+const STEP_WORDS: Record<string, string> = {
+  'standby.register_in_catalog': 'Register the standby in the shard catalog',
+}
 const grouped = computed(() => hasGroupSteps(props.task?.progress.steps ?? []))
 const taskSkip = computed(() => skippedReason(props.task?.detail))
 // 0.11.0: a key task of the ledger has words for the error codes it can end with (the code itself is not shown as text).
@@ -138,7 +142,11 @@ watch(
             :data-state="stepState(step)"
           >
             <span aria-hidden="true">{{ stepIcon(step) }}</span>
-            <SafeName :value="grouped ? stepName(step) : step.name" kind="text" :max="120" />
+            <SafeName
+              :value="grouped ? stepName(step) : (STEP_WORDS[step.name] ?? step.name)"
+              kind="text"
+              :max="120"
+            />
             <span class="muted">({{ stepState(step) }})</span>
             <span v-if="step.detail && step.detail !== task.detail" class="muted step-detail"
               ><SafeName :value="step.detail" kind="text" :max="200"
@@ -205,5 +213,12 @@ watch(
   flex-direction: column;
   gap: 2px;
   font-size: var(--fs-sm);
+}
+/* The icon, the name and the state are separate elements with no text between them: the gap is what keeps them apart. */
+.steps li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 0.35em;
 }
 </style>

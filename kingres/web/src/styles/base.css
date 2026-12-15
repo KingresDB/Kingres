@@ -240,6 +240,12 @@ pre,
 .field > .label {
   font-weight: 500;
 }
+/* A badge or a checkbox in a field keeps its own size instead of stretching across the column. */
+.field > .badge,
+.field > input[type='checkbox'],
+.field > input[type='radio'] {
+  align-self: flex-start;
+}
 .field .hint {
   font-size: var(--fs-sm);
   color: var(--c-text-muted);
@@ -249,7 +255,13 @@ pre,
   color: var(--c-danger-fg);
   font-weight: 500;
 }
+/* An input with no class of its own (the fields of a form made with FormField and the warm-up pages) looks like .input. */
 .input,
+input:where(
+  :not([class]):not([type='checkbox']):not([type='radio']):not([type='file']):not(
+      [type='range']
+    ):not([type='hidden']):not([type='color'])
+),
 select,
 textarea {
   font: inherit;
@@ -265,11 +277,21 @@ textarea {
     box-shadow var(--dur) var(--ease);
 }
 .input:hover:not(:disabled),
+input:where(
+    :not([class]):not([type='checkbox']):not([type='radio']):not([type='file']):not(
+        [type='range']
+      ):not([type='hidden']):not([type='color'])
+  ):hover:not(:disabled),
 select:hover:not(:disabled),
 textarea:hover:not(:disabled) {
   border-color: var(--c-text-muted);
 }
 .input:focus-visible,
+input:where(
+    :not([class]):not([type='checkbox']):not([type='radio']):not([type='file']):not(
+        [type='range']
+      ):not([type='hidden']):not([type='color'])
+  ):focus-visible,
 select:focus-visible,
 textarea:focus-visible {
   outline: 2px solid var(--c-focus);
@@ -284,6 +306,11 @@ textarea {
   border-width: 2px;
 }
 .input:disabled,
+input:where(
+    :not([class]):not([type='checkbox']):not([type='radio']):not([type='file']):not(
+        [type='range']
+      ):not([type='hidden']):not([type='color'])
+  ):disabled,
 select:disabled {
   background: var(--c-surface-2);
   color: var(--c-text-muted);
@@ -362,6 +389,11 @@ table.table {
   white-space: normal;
   /* A row header names the row; it keeps room for a host name instead of breaking it letter by letter. */
   min-width: 9em;
+  /* The row separator is the one of the cells, not the strong rule under a column header. */
+  border-bottom: 1px solid var(--c-border);
+}
+.table tbody tr:last-child th {
+  border-bottom: 0;
 }
 .table td.nowrap,
 .table .nowrap {
@@ -477,6 +509,11 @@ code,
   text-align: left;
 }
 .input,
+input:where(
+  :not([class]):not([type='checkbox']):not([type='radio']):not([type='file']):not(
+      [type='range']
+    ):not([type='hidden']):not([type='color'])
+),
 select,
 textarea {
   min-width: 0;

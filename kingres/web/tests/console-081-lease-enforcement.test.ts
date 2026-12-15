@@ -24,7 +24,7 @@ describe('the enforcement of a lease, said the same on every server', () => {
     await renderComponent(GroupLeaseInfo, { lease: lease(), standbyCount: 1 })
     expect(screen.getByTestId('lease-enforced')).toHaveTextContent(/^\s*⚑\s*Enforced\s*$/)
     const text = (screen.getByTestId('lease-enforcement').textContent ?? '').replace(/\s+/g, ' ')
-    expect(text).toMatch(/Enforced by server kc3-n2 : the group has a standby/)
+    expect(text).toMatch(/Enforced by server kc3-n2: the group has a standby/)
     expect(text).not.toMatch(/Watched only/)
   })
 

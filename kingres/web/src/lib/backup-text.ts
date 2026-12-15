@@ -30,3 +30,12 @@ export function plainRepositoryText(text: string): string {
       .replace(/^./, (c) => c.toUpperCase())}.`
   return rest === '' ? lead : `${lead} ${rest}`
 }
+
+/** A warning of a repository that exists (the code alone, as the server lists it) in a sentence that does not ask for a box to be ticked. */
+const WARNING: Record<string, string> = {
+  repository_on_data_disk:
+    'The directory is on the disk of the instances: a copy beside the original is no protection against the loss of the disk or of the server.',
+}
+export function repositoryWarningText(text: string): string {
+  return WARNING[text.trim()] ?? plainRepositoryText(text)
+}
