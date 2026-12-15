@@ -216,6 +216,17 @@ func requirePartitioned(ctx context.Context, tx pgx.Tx, schema, table string) er
 	return nil
 }
 
+// requirePartitionedForRead is requirePartitioned for the reads: a table that exists and is not partitioned has no policy and no runs, which is
+// the answer of a read (404 for the policy, an empty list of runs), not a conflict; ok is false for it. A table that is not there is the same 404 as ever.
+func requirePartitionedForRead(ctx context.Context, tx pgx.Tx, schema, table string) (ok bool, err error) {
+	err = requirePartitioned(ctx, tx, schema, table)
+	var p *problem.Problem
+	if errors.As(err, &p) && p.Code == problem.PartitionPolicyConflict {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 const policyColumns = `p.partition_every::text, p.create_ahead::text, p.retention::text, p.retention_action, p.columnar_after::text, p.columnar_sort,
 	p.columnar_options->>'compression', (p.columnar_options->>'compression_level')::int, p.timezone, p.run_every::text, p.enabled, p.next_run_at,
 	p.created_by::text, p.updated_at`
@@ -232,8 +243,10 @@ func (o *Ops) GetPartitionPolicy(ctx context.Context, db, schema, table string) 
 		return out, noPolicy(schema, table, false)
 	}
 	err := o.policyTx(ctx, db, func(tx pgx.Tx) (err error) {
-		if err := requirePartitioned(ctx, tx, schema, table); err != nil {
+		if ok, err := requirePartitionedForRead(ctx, tx, schema, table); err != nil {
 			return err
+		} else if !ok {
+			return noPolicy(schema, table, true)
 		}
 		out, err = readPolicy(ctx, tx, schema, table)
 		if err != nil {
