@@ -9,6 +9,8 @@ import { screen, waitFor } from '@testing-library/vue'
 import { endpoints } from '@/api/endpoints'
 import AppFooter from '@/components/AppFooter.vue'
 import GroupLeaseInfo from '@/components/GroupLeaseInfo.vue'
+import ProblemNotice from '@/components/ProblemNotice.vue'
+import { ApiError } from '@/api/problem'
 import { keys } from '@/api/queries'
 import { repositoryWarningText } from '@/lib/backup-text'
 import { getState } from '@/mocks/http'
@@ -117,5 +119,35 @@ describe('tables and fields that were left unstyled (Q10, Q11, Q12)', () => {
     const page = src('pages/ServersPage.vue')
     const wide = /\.resources \{([^}]*)\}/.exec(page)?.[1] ?? ''
     expect(wide).not.toMatch(/display:\s*flex/)
+  })
+})
+
+describe('the notice of a refused form and the network rules (Q14, Q15, Q16)', () => {
+  it('names a field without the slash of its JSON pointer (Q14)', async () => {
+    await renderComponent(ProblemNotice, {
+      error: new ApiError({
+        type: 'about:blank',
+        title: 'Validation failed',
+        status: 400,
+        code: 'validation_failed',
+        errors: [{ field: '/newName', message: 'name the new database', code: 'required' }],
+      }),
+    })
+    expect(screen.getByRole('alert')).toHaveTextContent(/newName: name the new database/)
+    expect(screen.getByRole('alert')).not.toHaveTextContent(/\/newName/)
+  })
+
+  it('puts a space after "The count of open alerts may be incomplete." (Q15)', () => {
+    const text = readFileSync(join(process.cwd(), 'src/components/GlobalBanners.vue'), 'utf8')
+    expect(text).toMatch(/may be incomplete\.<\/strong>\{\{ ' ' \}\}/)
+  })
+
+  it('the rules table of the network access keeps its selects and inputs narrow (Q16)', () => {
+    const text = readFileSync(
+      join(process.cwd(), 'src/components/security/NetworkPanel.vue'),
+      'utf8',
+    )
+    expect(text).toMatch(/\.rule-select \{\s*width: 9\.5rem/)
+    expect(text).toMatch(/td > \.input \{\s*width: 100%/)
   })
 })

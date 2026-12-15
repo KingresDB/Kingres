@@ -120,7 +120,7 @@ const failover = computed(() =>
     >
       <span aria-hidden="true">&#9432;</span>
       <span>
-        <strong>The count of open alerts may be incomplete.</strong>
+        <strong>The count of open alerts may be incomplete.</strong>{{ ' ' }}
         <template v-if="alertCountsPartial.missing.length"
           >No count from
           <template v-for="(m, i) in alertCountsPartial.missing" :key="`${m.serverId}-${m.reason}`"

@@ -67,7 +67,7 @@ const toneClass = computed(() => `tone-${view.value.tone === 'warning' ? 'warn' 
       <span v-if="view.sqlState" class="mono">SQLSTATE {{ safeText(view.sqlState, 10) }}</span>
       <ul v-if="Object.keys(view.fieldErrors).length" style="margin: 0; padding-left: 1.2em">
         <li v-for="(msg, field) in view.fieldErrors" :key="field">
-          <code><SafeName :value="String(field)" kind="text" :max="80" /></code>:
+          <code><SafeName :value="String(field).replace(/^\//, '')" kind="text" :max="80" /></code>:
           <SafeName :value="msg" kind="text" :max="300" />
         </li>
       </ul>
