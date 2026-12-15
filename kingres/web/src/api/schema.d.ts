@@ -13748,7 +13748,7 @@ export interface components {
             name: string;
             /**
              * Format: password
-             * @description Initial password; required when `canLogin` is true, unless `externalAuth` is true (then it must be absent).
+             * @description Initial password. Optional: a role that can log in and is created without a password or a verifier is accepted, has no password verifier, and is read back with `externalAuth` true, so that only an external method or a certificate of the network access can authenticate it (this is how a certificate role is made). `externalAuth` true makes that explicit and then the password must be absent.
              */
             password?: string;
             /** @description Added in 0.56.0. A ready SCRAM-SHA-256 verifier, `SCRAM-SHA-256$<iterations>:<salt>$<StoredKey>:<ServerKey>`, as PostgreSQL stores it in pg_authid.rolpassword (for a role copied from another PostgreSQL with its password). It is stored as it is and the role signs in with the original password. Only this format is accepted: md5 and other formats are 400 validation_failed with a reason that does not repeat the value. It is a secret: write-only, never returned, never logged and never put in an audit record or task detail. It is copied to every server as the password verifier is. Not together with `password`; absent for a role with `externalAuth`. */
