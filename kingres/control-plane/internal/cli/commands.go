@@ -377,8 +377,8 @@ var specs = []Spec{
 	{Name: "network show", Short: "the client network rules (pg_hba style) of the cluster", Op: "getNetworkAccess"},
 	{Name: "network set", Short: "replace the client network rules: --rules is the complete list as JSON or @file (the methods scram-sha-256, cert, reject, gss, ldap and pam; the options of gss and ldap are in 'options' of a rule); --revision is the revision that 'network show' answered",
 		Op: "replaceNetworkAccess", Async: true,
-		Flags: []FlagSpec{qs("dry-run", "dryRun", "true: only check the request, change nothing"), {Name: "revision", Body: "revision", Kind: "int", Help: "the revision the change is based on", Required: true}, bf("tls-required", "tlsRequired", "bool", "accept only hostssl, hostgssenc and cert rules"),
-			{Name: "rules", Body: "rules", Kind: "json", Help: "the complete ordered list of rules, as a JSON document or @file", Required: true}}, Confirm: "replace the network access rules of the cluster"},
+		Flags: []FlagSpec{qs("dry-run", "dryRun", "true: only check the request, change nothing"), {Name: "revision", Body: "revision", Kind: "int", Help: "the revision the change is based on", Required: true}, bf("tls-required", "tlsRequired", "bool", "accept only hostssl, hostgssenc and cert rules; left out, the setting that the cluster has now is kept (--tls-required=false turns it off)"),
+			{Name: "rules", Body: "rules", Kind: "json", Help: "the complete ordered list of rules, as a JSON document or @file", Required: true}}, Confirm: "replace the network access rules of the cluster", Prepare: keepTLSRequired},
 	// Held out of 0.3.0 (owner decision of 2026-12-04, ADR 0062) and available from 0.3.1 (a reference in pg_hba.conf and the library kingres_ldap_password).
 	// The stored LDAP bind password of search and bind (phase 16, increment 9b). The password is read from a file ('-' is the standard input; a file must have the mode
 	// 0600) or from the environment, never from an argument. It is sealed in the store of every server and the access file carries only a reference: --acknowledge-clear-password says that the

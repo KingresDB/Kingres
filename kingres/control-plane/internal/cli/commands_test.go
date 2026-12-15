@@ -76,7 +76,14 @@ func TestEverySpecCallsItsOperation(t *testing.T) {
 	}
 	for _, s := range specs {
 		t.Run(s.Name, func(t *testing.T) {
-			f := newFake(t, nil)
+			// "network set" reads the setting that it keeps before it replaces the rules
+			f := newFake(t, func(w http.ResponseWriter, r *http.Request, _ []byte) {
+				if r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/settings/network-access") {
+					writeJSONBody(w, 200, `{"revision":1,"tlsRequired":false,"rules":[]}`)
+					return
+				}
+				writeJSONBody(w, 200, `{}`)
+			})
 			e := newEnv(t, f)
 			e.vars["KINGRES_SETUP_TOKEN"] = "setup-secret"
 			e.vars["KINGRES_BACKUP_KEY"] = "sheet-secret"
@@ -150,7 +157,7 @@ func TestBodiesAndQueries(t *testing.T) {
 		{"config changes scope", []string{"config", "changes", "--scope-id", "kc3-n1"}, "/api/v1/config/changes?scopeId=kc3-n1", "", ""},
 		{"schema list state", []string{"schema", "list", "sales", "--state", "moving"}, "/api/v1/databases/sales/schemas?state=moving", "", ""},
 		{"table partitions paged", []string{"table", "partitions", "sales/public.orders", "--limit", "5", "--cursor", "c1"}, "/api/v1/databases/sales/schemas/public/tables/orders/partitions?cursor=c1&limit=5", "", ""},
-		{"network set dry run", []string{"network", "set", "--dry-run", "true", "--revision", "3", "--rules", "[]", "--yes"}, "/api/v1/settings/network-access?dryRun=true", `{"revision":3,"rules":[]}`, ""},
+		{"network set dry run", []string{"network", "set", "--dry-run", "true", "--revision", "3", "--tls-required=false", "--rules", "[]"}, "/api/v1/settings/network-access?dryRun=true", `{"revision":3,"rules":[],"tlsRequired":false}`, ""},
 		{"table undistribute", []string{"table", "undistribute", "sales/public.orders", "--yes", "--mode", "blocking"},
 			"/api/v1/databases/sales/schemas/public/tables/orders/distribution?mode=blocking", "", ""},
 		{"schema move", []string{"schema", "move", "sales/audit", "--to-group", "3"}, "/api/v1/databases/sales/schemas/audit/moves", `{"targetShardGroupId":3}`, ""},

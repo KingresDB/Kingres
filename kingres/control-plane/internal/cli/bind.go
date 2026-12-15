@@ -149,7 +149,13 @@ func (s Spec) Command() *Command {
 			}
 			setPath(req.Body.(map[string]any), sc.Body, v)
 		}
-		if s.Confirm != "" {
+		if s.Prepare != nil {
+			if err := s.Prepare(c, args, &req); err != nil {
+				return err
+			}
+		}
+		// a request that only checks (dryRun=true) changes nothing: there is nothing to confirm
+		if s.Confirm != "" && req.Query.Get("dryRun") != "true" {
 			if s.Explain != nil && !c.G.Yes && c.App.terminal() {
 				text, err := s.Explain(c, args, req)
 				if err != nil {

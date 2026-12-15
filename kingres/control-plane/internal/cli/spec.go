@@ -78,6 +78,9 @@ type Spec struct {
 	// Explain, when set, returns what is said before the question (with a terminal and without --yes): it may call the server (the plan of a going back, whose per-method
 	// loss text is printed before the operator confirms).
 	Explain func(c *Ctx, args []string, req Request) (string, error)
+	// Prepare, when set, runs after the request is built and before the question: it may complete the body from the server (the setting that a replacing request keeps
+	// when it is not given). An error ends the command.
+	Prepare func(c *Ctx, args []string, req *Request) error
 	// Cols are the columns of a list or the rows of a detail view.
 	Cols []Col
 	// Detail, when set, prints a detail answer (an object, not a list) instead of the generic view; --json is not affected.

@@ -14159,7 +14159,7 @@ export interface components {
              */
             revision: number;
         };
-        /** @description The complete new rule set. A request that leaves out tlsRequired does not require TLS, as the command line does when it is not given --tls-required. */
+        /** @description The complete new rule set. A request that leaves out tlsRequired does not require TLS. `kingres-cli network set` does not leave it out: without `--tls-required` it reads the current setting and sends it back, so a change of the rules keeps the requirement of TLS. */
         NetworkAccessUpdateRequest: {
             /**
              * Format: int64
