@@ -199,6 +199,7 @@ const STATUS: Record<ProblemCode, number> = {
   ledger_in_use: 409,
   extension_version_required: 409,
   standby_replay_too_long: 409,
+  copy_speed_not_measured: 409,
   tablespace_in_use: 409,
   truncate_trigger_present: 409,
   snapshot_limit: 409,

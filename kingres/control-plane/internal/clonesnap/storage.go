@@ -261,8 +261,8 @@ func ReplayCheck(in InstanceStorage, c Choice, s Clone) (seconds int64, r *Refus
 		return SharedCopySeconds, nil
 	}
 	if in.CopyBytesPerSecond <= 0 {
-		return 0, &Refusal{Code: "standby_replay_too_long", ServerID: in.ServerID, Instance: in.InstanceID,
-			Detail: fmt.Sprintf("the standby of server %s (instance %d) has no measured copy speed (not measured): its replay of the copy cannot be estimated", in.ServerID, in.InstanceID)}
+		return 0, &Refusal{Code: "copy_speed_not_measured", ServerID: in.ServerID, Instance: in.InstanceID,
+			Detail: fmt.Sprintf("the copy speed of the disk of the standby of server %s (instance %d) is not measured yet, so its replay of the copy cannot be estimated. The measurement runs when a plan is asked for and its result is kept for ten minutes: ask for the plan again in a minute", in.ServerID, in.InstanceID)}
 	}
 	t, _ := CopySeconds(in, c)
 	if t > int64(s.MaxStandbyReplaySeconds) {

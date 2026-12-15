@@ -916,6 +916,13 @@ const entries: Record<ProblemCode, Entry> = {
       'The standby replays the copy after the primary, and a failover waits for it. The detail names the standby.',
     withDetail: true,
   },
+  copy_speed_not_measured: {
+    tone: 'warning',
+    heading: 'The copy speed is not measured yet',
+    message:
+      'The speed of the disk of a standby is measured when a plan is asked for, and the measurement did not finish in time. Ask for the plan again in a minute: the result of the measurement is kept for ten minutes. The detail names the standby.',
+    withDetail: true,
+  },
   tablespace_in_use: {
     tone: 'warning',
     heading: 'The database has objects in a tablespace',

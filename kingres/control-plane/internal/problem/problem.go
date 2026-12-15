@@ -147,6 +147,7 @@ const (
 	LedgerInUse                Code = "ledger_in_use"
 	ExtensionVersionRequired   Code = "extension_version_required"
 	StandbyReplayTooLong       Code = "standby_replay_too_long"
+	CopySpeedNotMeasured       Code = "copy_speed_not_measured"
 	TablespaceInUse            Code = "tablespace_in_use"
 	TruncateTriggerPresent     Code = "truncate_trigger_present"
 	SnapshotLimit              Code = "snapshot_limit"
@@ -490,6 +491,7 @@ var specs = map[Code]struct {
 	LedgerInUse:                     {409, "The database has the ledger", "ledger-in-use"},
 	ExtensionVersionRequired:        {409, "A newer extension version is required", "extension-version-required"},
 	StandbyReplayTooLong:            {409, "A standby would replay the copy for too long", "standby-replay-too-long"},
+	CopySpeedNotMeasured:            {409, "The copy speed is not measured yet", "copy-speed-not-measured"},
 	TablespaceInUse:                 {409, "The database has objects in a tablespace", "tablespace-in-use"},
 	TruncateTriggerPresent:          {409, "A table has a truncate trigger", "truncate-trigger-present"},
 	SnapshotLimit:                   {409, "The snapshot limit is reached", "snapshot-limit"},
