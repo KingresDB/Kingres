@@ -40,7 +40,12 @@ func TestMigrateWatchRetriesAndReports(t *testing.T) {
 				}
 				return nil
 			},
-			report: func(_ context.Context, r MigrateReport) { mu.Lock(); reports = append(reports, r); mu.Unlock() },
+			report: func(_ context.Context, r MigrateReport) error {
+				mu.Lock()
+				reports = append(reports, r)
+				mu.Unlock()
+				return nil
+			},
 		})
 	}()
 	deadline := time.Now().Add(5 * time.Second)
@@ -78,7 +83,7 @@ func TestMigrateWatchQuietWhenItWorks(t *testing.T) {
 		defer close(done)
 		runMigrateWatch(ctx, migrateWatch{retry: time.Millisecond, recheck: time.Millisecond, alertAfter: time.Minute, now: time.Now,
 			pass:   func(context.Context) error { mu.Lock(); calls++; mu.Unlock(); return nil },
-			report: func(context.Context, MigrateReport) { mu.Lock(); reports++; mu.Unlock() }})
+			report: func(context.Context, MigrateReport) error { mu.Lock(); reports++; mu.Unlock(); return nil }})
 	}()
 	for {
 		mu.Lock()
@@ -93,5 +98,73 @@ func TestMigrateWatchQuietWhenItWorks(t *testing.T) {
 	<-done
 	if reports != 0 {
 		t.Fatalf("%d reports for a pass that worked", reports)
+	}
+}
+
+// Review of 0.5.1 (second review, finding 1): a report is made again on the next pass until it was written; the watch counts it as made only then.
+func TestMigrateWatchRepeatsAReportUntilItIsWritten(t *testing.T) {
+	var mu sync.Mutex
+	calls, raises, clears, raiseTries, clearTries := 0, 0, 0, 0, 0
+	clock := time.Unix(1000, 0)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runMigrateWatch(ctx, migrateWatch{
+			retry: time.Millisecond, recheck: time.Millisecond, alertAfter: time.Minute,
+			now: func() time.Time { mu.Lock(); defer mu.Unlock(); return clock },
+			pass: func(context.Context) error {
+				mu.Lock()
+				defer mu.Unlock()
+				calls++
+				if calls <= 6 {
+					clock = clock.Add(time.Minute)
+					return errors.New("the instance is down")
+				}
+				return nil
+			},
+			report: func(_ context.Context, r MigrateReport) error {
+				mu.Lock()
+				defer mu.Unlock()
+				if r.Stuck {
+					raiseTries++
+					if raiseTries < 3 { // the database cannot be written yet
+						return errors.New("read-only")
+					}
+					raises++
+					return nil
+				}
+				clearTries++
+				if clearTries < 3 {
+					return errors.New("read-only")
+				}
+				clears++
+				return nil
+			},
+		})
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		mu.Lock()
+		c := clears
+		mu.Unlock()
+		if c >= 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			mu.Lock()
+			defer mu.Unlock()
+			t.Fatalf("raise tries %d raises %d clear tries %d clears %d", raiseTries, raises, clearTries, clears)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	<-done
+	mu.Lock()
+	defer mu.Unlock()
+	if raises != 1 || raiseTries != 3 || clears != 1 || clearTries != 3 {
+		t.Fatalf("raise tries %d raises %d clear tries %d clears %d: each must be repeated until written and then made once", raiseTries, raises, clearTries, clears)
 	}
 }
