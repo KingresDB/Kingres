@@ -103,7 +103,7 @@ Then create or join a cluster: [quickstart.md](quickstart.md).
 | Several servers | `server-host`, `internal-listen` (the console port plus one; **required on every server, the first one too**, and not set by the container image: without it nothing can be joined, see the troubleshooting entry in [quickstart.md](quickstart.md)), `pg-listen`: see [quickstart.md](quickstart.md) |
 | Prometheus scraping | `KINGRES_METRICS_TOKEN` in `kingresd.env`; metrics are at `/metrics` |
 
-All settings of `kingresd` are listed in [../../control-plane/README.md](../../control-plane/README.md), "Configuration".
+All settings of `kingresd`, with their defaults, are listed in [settings.md](settings.md) (`kingresd -h` prints the same list); [../../control-plane/README.md](../../control-plane/README.md), "Configuration", describes how they are read.
 
 **Service control.**
 
