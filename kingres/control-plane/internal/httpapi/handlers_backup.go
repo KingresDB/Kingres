@@ -9,7 +9,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"regexp"
 	"sort"
+	"strings"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
@@ -184,7 +186,7 @@ func backupProblem(err error) error {
 	case errors.As(err, &rf):
 		return restoreRefusal(rf)
 	case errors.As(err, &iv):
-		return problem.Validation(iv.Message, problem.FieldError{Field: "/" + iv.Field, Message: iv.Message, Code: "invalid"})
+		return problem.Validation(iv.Message, problem.FieldError{Field: fieldPointer(iv.Field), Message: iv.Message, Code: "invalid"})
 	case errors.As(err, &re):
 		return problem.New(problem.ServerRequirementMissing, "Nothing was changed. "+re.Error())
 	case errors.As(err, &we):
@@ -194,7 +196,8 @@ func backupProblem(err error) error {
 	case errors.As(err, &xe):
 		return xe.Problem()
 	case errors.As(err, &ve):
-		return problem.Validation(ve.Message, problem.FieldError{Field: ve.Field, Message: ve.Message, Code: "invalid"})
+		code, msg := splitMachineCode(ve.Message)
+		return problem.Validation(msg, problem.FieldError{Field: fieldPointer(ve.Field), Message: msg, Code: code})
 	}
 	return err
 }
@@ -844,4 +847,26 @@ func restoreRefusal(r *restoreplan.Refusal) error {
 		return problem.New(problem.EngineMajorMismatch, r.Text)
 	}
 	return problem.New(problem.TargetNotAllowed, r.Text)
+}
+
+// fieldPointer is the JSON Pointer of a body property that the service names as "confirm.word" or "s3/region" (a query parameter, which the contract names without a slash, stays as it is).
+func fieldPointer(f string) string {
+	switch {
+	case f == "cursor" || f == "limit":
+		return f
+	case strings.HasPrefix(f, "/"):
+		return f
+	}
+	return "/" + strings.ReplaceAll(f, ".", "/")
+}
+
+var machineCodeRE = regexp.MustCompile(`^([a-z][a-z0-9]*(?:_[a-z0-9]+)+):\s+`)
+
+// splitMachineCode takes the machine code off the front of a message ("repository_plain_directory_not_acknowledged: /srv/x is not a mount point"): the code goes to the code
+// of the field error and the sentence stays the message. A message that has none is "invalid".
+func splitMachineCode(m string) (code, msg string) {
+	if loc := machineCodeRE.FindStringSubmatchIndex(m); loc != nil {
+		return m[loc[2]:loc[3]], m[loc[1]:]
+	}
+	return "invalid", m
 }

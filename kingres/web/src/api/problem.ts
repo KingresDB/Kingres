@@ -1754,7 +1754,11 @@ export function describeProblem(error: unknown): ProblemView {
       : { ...unknownEntry, withDetail: true })
   const fieldErrors: Record<string, string> = {}
   for (const issue of p.errors ?? []) {
-    if (!(issue.field in fieldErrors)) fieldErrors[issue.field] = plainRepositoryText(issue.message)
+    if (!(issue.field in fieldErrors)) {
+      // the code of a repository check travels as the code of the field error; the sentence is made from it
+      const lead = issue.code && issue.code.startsWith('repository_') ? `${issue.code}: ` : ''
+      fieldErrors[issue.field] = plainRepositoryText(lead + issue.message)
+    }
   }
   let message = entry.message
   // For SQL errors the server's text is the useful part; elsewhere it is an addition.
