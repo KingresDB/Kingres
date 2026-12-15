@@ -670,6 +670,14 @@ func (t *Tasks) withServerRate(ctx context.Context, server string, opts RunOptio
 func (t *Tasks) runOn(ctx context.Context, env *task.Env, spec RepoSpec, group int, kind string, opts RunOptions, server, source, primaryServer, key string) groupOutcome {
 	out := groupOutcome{server: server, source: source}
 	st, err := t.Peers.Status(ctx, server, StatusRequest{Key: key})
+	if err == nil && st.State == JobFailed {
+		// A step that runs again finds the job of its earlier attempt under the same key. The earlier attempt of a step that was recorded ended with its result in the
+		// run and the step never repeats; a failed job here is therefore the leftover of an attempt that was cut (the task lease was lost and the step cancelled
+		// the job, or the process went), and taking it over would put its "context canceled" or "unexpected EOF" into the run as the failure of this attempt.
+		// The attempt starts again under a key of its own.
+		key = fmt.Sprintf("%s-r%d", key, time.Now().Unix())
+		st, err = t.Peers.Status(ctx, server, StatusRequest{Key: key})
+	}
 	if err == nil && st.State == JobUnknown {
 		opts = t.withServerRate(ctx, server, opts)
 		st, err = t.Peers.Start(ctx, server, RunRequest{Key: key, Repo: spec, Group: group, Kind: kind, Source: source, PrimaryServer: primaryServer, RunOptions: opts})
