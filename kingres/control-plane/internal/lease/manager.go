@@ -139,6 +139,12 @@ type Manager struct {
 
 	// wmu is held while the watchdog file of a group is written, from the reading of the state to the end of the write (F6-05); it is taken before mu.
 	wmu sync.Mutex
+	// fmu orders the writes of the small state files (topology cache, enforced record); they are written without mu.
+	fmu sync.Mutex
+	// topoSeq numbers the topologies that were taken into the cache (under mu); savedSeq is the newest one that reached the cache file (under fmu): the file is written
+	// outside mu, and a write that was overtaken by a newer one is dropped, so the file never goes back to an older topology.
+	topoSeq  uint64
+	savedSeq uint64
 
 	op sync.Mutex // serializes fencing and starting the instance
 
@@ -281,13 +287,22 @@ func (m *Manager) refreshTopology(ctx context.Context) {
 	if err != nil {
 		return
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	changed := !sameTopology(m.topo, topo)
+	// File work never runs under m.mu: every round, every check and the answers of Info and Confirming take it, and a disk that stalls
+	// (a checkpoint, a backup, a full volume) must not hold them, or a lease that every grantor still honours is judged lost.
 	migrateLegacyMarkers(m.c.Dir, topo.Groups)
+	m.mu.Lock()
+	changed := !sameTopology(m.topo, topo)
 	m.topo, m.haveT = topo, true
+	var saved []byte
+	var seq uint64
 	if changed {
-		m.saveTopologyLocked()
+		m.topoSeq++
+		seq = m.topoSeq
+		saved = m.topologyBytesLocked()
+	}
+	m.mu.Unlock()
+	if saved != nil {
+		m.saveTopology(seq, saved)
 	}
 }
 
@@ -404,9 +419,22 @@ func sameTopology(a, b Topology) bool {
 	return true
 }
 
-func (m *Manager) saveTopologyLocked() {
+// topologyBytesLocked is the content of the topology cache file; the caller holds m.mu and writes it with saveTopology after it let go.
+func (m *Manager) topologyBytesLocked() []byte {
 	sort.Slice(m.topo.Members, func(i, j int) bool { return m.topo.Members[i] < m.topo.Members[j] })
 	b, _ := json.Marshal(m.topo)
+	return b
+}
+
+// saveTopology writes the cache file, without m.mu (fmu orders the writers). Only a topology newer than the last one written is written: two refreshes that ran side by
+// side may reach the file in the other order than they took the topology.
+func (m *Manager) saveTopology(seq uint64, b []byte) {
+	m.fmu.Lock()
+	defer m.fmu.Unlock()
+	if seq <= m.savedSeq {
+		return
+	}
+	m.savedSeq = seq
 	if err := pki.WriteFile(filepath.Join(m.c.Dir, topologyFile), b, 0o600); err != nil {
 		m.c.Log.Warn("caching the lease topology", "error", err)
 	}
@@ -905,7 +933,7 @@ func (m *Manager) Info() []ha.LeaseInfo {
 	now := m.c.Clock.Mono()
 	byGroup := map[int32]ha.LeaseInfo{}
 	for g, st := range m.groups {
-		li := ha.LeaseInfo{Group: g, Holder: m.c.Self, State: StateNone, Enforced: m.enforced(g)}
+		li := ha.LeaseInfo{Group: g, Holder: m.c.Self, State: StateNone}
 		switch {
 		case st.have && !st.lost && now < st.validUntil-m.c.Margin:
 			li.State = StateHeld
@@ -916,6 +944,11 @@ func (m *Manager) Info() []ha.LeaseInfo {
 		byGroup[g] = li
 	}
 	m.mu.Unlock()
+	// Enforced asks the standby registry and the lease directory: not under m.mu.
+	for g, li := range byGroup {
+		li.Enforced = m.enforced(g)
+		byGroup[g] = li
+	}
 	if m.c.Grantor != nil {
 		for _, e := range m.c.Grantor.Snapshot() {
 			if _, mine := byGroup[e.Group]; mine {
@@ -950,20 +983,36 @@ var _ ha.Leases = (*Manager)(nil)
 // fences the instance (see Check); from then on the instance is simply not there,
 // which the requests meet in the usual way.
 func (m *Manager) Confirming() bool {
+	// The state is copied under m.mu and judged after it: the judgement reads files and asks the standby registry.
+	type view struct {
+		g    int32
+		have bool // the group has a state
+		held bool // the state says the lease is held or lost
+	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if !m.haveT {
+		m.mu.Unlock()
 		return false // unknown groups
 	}
+	now := m.c.Clock.Mono()
+	var views []view
 	for _, g := range m.topo.Groups {
-		if waitMarkerExists(m.c.Dir, g) {
+		v := view{g: g}
+		if st := m.groups[g]; st != nil {
+			v.have = true
+			v.held = st.lost || (st.have && now < st.validUntil-m.c.Margin)
+		}
+		views = append(views, v)
+	}
+	m.mu.Unlock()
+	for _, v := range views {
+		if waitMarkerExists(m.c.Dir, v.g) {
 			continue // an instance that is held back anyway
 		}
-		st := m.groups[g]
-		if st != nil && (st.lost || (st.have && m.c.Clock.Mono() < st.validUntil-m.c.Margin)) {
+		if v.held {
 			continue
 		}
-		if m.enforced(g) || (st == nil && slices.Contains(readEnforced(m.c.Dir).Groups, g)) {
+		if m.enforced(v.g) || (!v.have && slices.Contains(readEnforced(m.c.Dir).Groups, v.g)) {
 			return true
 		}
 	}
