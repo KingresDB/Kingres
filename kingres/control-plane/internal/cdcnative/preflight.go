@@ -25,6 +25,8 @@ const (
 	ItemVersion        = "source_version_unsupported"
 	ItemWALLevel       = "source_not_ready:wal_level"
 	ItemReplication    = "source_not_ready:replication_role"
+	ItemNoCreate       = "source_not_ready:create_privilege"
+	ItemNotOwner       = "source_not_ready:table_owner"
 	ItemSlots          = "source_not_ready:slots"
 	ItemSenders        = "source_not_ready:senders"
 	ItemNoTables       = "source_not_ready:no_tables"
@@ -109,6 +111,10 @@ func PGPreflight(f intransfer.SourceFacts, req PreflightRequest) Report {
 	if !f.Replication && !f.Super {
 		add(ItemReplication, SevBlocker, "", "The login of the source needs the REPLICATION attribute (and SELECT on the tables).")
 	}
+	if f.NoCreate {
+		// the start makes two publications on the source (CREATE PUBLICATION needs CREATE on the database) and fails with "permission denied for database" without it
+		add(ItemNoCreate, SevBlocker, "", "The login of the source needs CREATE on the database (the start makes the publications there): GRANT CREATE ON DATABASE <database> TO <login>;")
+	}
 	if f.MaxSlots-f.UsedSlots < 1 {
 		add(ItemSlots, SevBlocker, "", fmt.Sprintf("The source has no free replication slot (%d of %d are used).", f.UsedSlots, f.MaxSlots))
 	}
@@ -127,6 +133,10 @@ func PGPreflight(f intransfer.SourceFacts, req PreflightRequest) Report {
 		if s, _, ok := strings.Cut(q, "."); ok && (s == "kingres" || strings.HasPrefix(s, "kingres_") || s == "pg_catalog" || s == "information_schema") {
 			add(ItemReservedSchema, SevBlocker, q, "The schema of the table is one that the product keeps for itself (kingres, kingres_*) and cannot be mirrored.")
 			continue
+		}
+		if t.NotOwned {
+			// CREATE PUBLICATION ... FOR TABLE needs the owner of the table (or a member of its owner role)
+			add(ItemNotOwner, SevBlocker, q, "The login of the source does not own the table, and the start makes a publication for it: ALTER TABLE "+q+" OWNER TO <login>; or make the login a member of the owner role.")
 		}
 		switch {
 		case t.Persistence == 'u':

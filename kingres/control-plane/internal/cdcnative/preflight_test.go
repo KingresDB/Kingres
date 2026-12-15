@@ -4,6 +4,7 @@
 package cdcnative
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/intransfer"
@@ -73,6 +74,27 @@ func TestPGPreflight(t *testing.T) {
 	a, b := PGPreflight(f, req).Digest, PGPreflight(f, PreflightRequest{IncrementalMinBytes: 10 << 30}).Digest
 	if a == b || a == "" {
 		t.Error("the digest must follow the report")
+	}
+}
+
+// A role with REPLICATION and SELECT passed the preflight and then failed the start with "permission denied for database": the preflight now blocks for the missing CREATE on
+// the database and for every selected table the role does not own, and says the statement that grants it.
+func TestPreflightBlocksARoleThatCannotMakeThePublications(t *testing.T) {
+	f := goodFacts()
+	f.NoCreate = true
+	f.Tables[0].NotOwned = true
+	r := PGPreflight(f, PreflightRequest{})
+	got := ids(r)
+	if got[ItemNoCreate+"|"] != SevBlocker || got[ItemNotOwner+"|public.a"] != SevBlocker {
+		t.Fatalf("not blocked: %v", got)
+	}
+	for _, it := range r.Items {
+		if (it.ID == ItemNoCreate && !strings.Contains(it.Text, "GRANT CREATE ON DATABASE")) || (it.ID == ItemNotOwner && !strings.Contains(it.Text, "ALTER TABLE public.a OWNER TO")) {
+			t.Errorf("no remedy in %q", it.Text)
+		}
+	}
+	if b, _ := PGPreflight(goodFacts(), PreflightRequest{}).Blockers(); b != 0 {
+		t.Errorf("a role that can: %d blockers", b)
 	}
 }
 
