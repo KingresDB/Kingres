@@ -3129,6 +3129,8 @@ paths:
         bucket count and its allowed range, the default durability and the cluster's replica count (a
         cluster setting, shown for information; see `PATCH /settings/cluster`). Static for a given
         server version except `replicaCount` and `defaultDurability`, which follow the cluster settings.
+        A collation is listed only when the instance can use it as a database locale: the aliases that `pg_collation` holds without the encoding suffix
+        (`en_US` for `en_US.utf8`) are left out when the operating system has no locale of that name, so every name offered is accepted by `createDatabase`.
       tags: [Databases]
       x-required-role: kingres_readonly
       responses:

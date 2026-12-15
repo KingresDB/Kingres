@@ -652,6 +652,25 @@ func TestIntegrationDatabaseCreateOptions(t *testing.T) {
 	if defaults != 1 {
 		t.Errorf("%d default collations", defaults)
 	}
+	// Every name the dialog offers is one the instance can use: pg_collation holds aliases (en_US for en_US.utf8) that CREATE DATABASE refuses.
+	pool, perr := s.pool(ctx(t), "")
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	// one connection, so that the temporary collation of one name is dropped before the next is made (a pooled Exec may reuse the session that still holds it)
+	conn, aerr := pool.Acquire(ctx(t))
+	if aerr != nil {
+		t.Fatal(aerr)
+	}
+	defer conn.Release()
+	for _, c := range o.Collations {
+		if _, err := conn.Exec(ctx(t), "DROP COLLATION IF EXISTS pg_temp.kx_probe"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Exec(ctx(t), "CREATE COLLATION pg_temp.kx_probe (provider = libc, locale = '"+c.Name+"')"); err != nil && !c.IsDefault {
+			t.Errorf("collation %q is offered but not usable: %v", c.Name, err)
+		}
+	}
 	if o.BucketCount != (api.IntegerRange{Default: 128, Minimum: 1, Maximum: 4096}) ||
 		o.LedgerDigestIntervalSeconds != (api.IntegerRange{Default: 3600, Minimum: 60, Maximum: 86400}) ||
 		o.ReplicaCount != 1 || o.DefaultDurability != "sync" {
