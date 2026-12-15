@@ -129,6 +129,13 @@ func newMapFailover(dataDir string, svc *cluster.Service, self string, log *slog
 				m.log.Warn("the report of the bootstrap of the map group that was given up could not be kept", "error", err)
 			}
 		}
+		// The alert of the decision that this bootstrap raised ends with it (issue 86); the leader's loop ends one that is left in another copy.
+		if m.pl != nil {
+			cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			m.pl.Alert(cctx, "failoverNeedsDecision", "critical", "group:0", "", false)
+			m.pl.Alert(cctx, "failoverNeedsDecision", "critical", "server:"+j.OldServer+"|group:0", "", false)
+		}
 	}
 	m.releaseFence = m.releaseOwnLease
 	m.tellOldLeader = func(ctx context.Context, oldServer string, taskID int64, reason string) error {

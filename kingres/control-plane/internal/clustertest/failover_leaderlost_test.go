@@ -117,6 +117,7 @@ func TestIssue86AGivenUpMapFailoverLeavesAReport(t *testing.T) {
 			}
 			for _, a := range items(t, body) {
 				if a["kind"] == "failoverNeedsDecision" && a["state"] != "resolved" {
+					t.Logf("open on %s: %v", n.Host, a)
 					return false
 				}
 			}

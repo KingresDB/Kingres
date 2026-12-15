@@ -126,7 +126,9 @@ func (p *autoPorts) View(ctx context.Context) (failover.AutoView, error) {
 		return v, err
 	}
 	if !v.Settings.Enabled {
-		return v, nil // nothing else is read while it is off
+		// Only what the sweep of stale alerts needs is read while it is off: whether a failover waits (a paused one must keep its alert).
+		v.Unfinished, err = p.fos.Unfinished(ctx)
+		return v, err
 	}
 	if p.restoreMarker != nil {
 		m, held, merr := p.restoreMarker()
