@@ -91,7 +91,10 @@ func (s *Server) decodeJSONMode(w http.ResponseWriter, r *http.Request, dst any,
 	if dec.More() {
 		return problem.New(problem.BadRequest, "The request body has data after the JSON document.")
 	}
-	return checkEmptyMembers(r, seen.Bytes())
+	if p := checkEmptyMembers(r, seen.Bytes()); p != nil {
+		return p
+	}
+	return checkRequiredScalars(r, seen.Bytes())
 }
 
 // safeJSONError describes a decoding error without echoing request content.
