@@ -470,7 +470,7 @@ None.
 
 ### 0.56.0
 
-Revision for phase 25 (change data capture: a permanent read-only mirror of another database, and the cutover; not released). Built on top of 0.55.0 (the incoming direction of the live transfer). Summary for the panel:
+Revision for phase 25 (change data capture: a permanent read-only mirror of another database, and the cutover; released in 0.5.0). Built on top of 0.55.0 (the incoming direction of the live transfer). Summary for the panel:
 33 operations added (397 operations, 312 paths), on top of the 364 of 0.55.0: the tag `Cdc` with `listCdcSources`, `createCdcSource`, `getCdcSource`, `updateCdcSource`, `deleteCdcSource`, `testCdcSource`, `listCdcMirrors`, `createCdcMirror`, `getCdcMirror`, `updateCdcMirror`, `deleteCdcMirror`, `updateCdcMirrorSettings`, `preflightCdcMirror`, `startCdcMirror`, `pauseCdcMirror`, `resumeCdcMirror`, `stopCdcMirror`, `resnapshotCdcMirror`, `listCdcMirrorTables`, `retryCdcTable`, `excludeCdcTable`, `applyCdcTruncate`, `listCdcMirrorEvents`, `repairCdcMirrorGuard`, `resumeCdcMirrorAfterRestore`, `releaseCdcMirrorTables`, `listCdcServers`, `confirmCdcDriver`, `planCdcCutover`, `cutoverCdcMirror`, `getCdcCutover`, `finishCdcMirror` and `cancelCdcCutover`. **No change that is not additive.**
 
 #### Breaking
