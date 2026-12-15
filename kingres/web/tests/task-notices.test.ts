@@ -60,6 +60,8 @@ describe('a task whose dialog was closed is still followed (W-13a)', () => {
 
   it('tells the person that a hidden task finished', async () => {
     const user = userEvent.setup()
+    const g = getState().groups.find((x) => !x.isMapGroup)
+    if (g) g.preferredPrimaryServerId = '10.0.0.99'
     await renderApp('/servers')
     await user.click(await screen.findByRole('button', { name: /restore preferred primaries/i }))
     const dialog = await screen.findByRole('dialog', { name: /restore preferred primaries/i })

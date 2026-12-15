@@ -761,11 +761,12 @@ func (d *Driver) clearTargetProgress(ctx context.Context, mirrorID int64) error 
 		if cdccutover.State(m.State).Active() {
 			return problem.New(problem.MirrorActive, "The mirror "+m.Name+" is "+m.State+"; stop it first.")
 		}
-		if d.Nodes != nil {
-			stmts := []string{fmt.Sprintf(`DELETE FROM kingres_mirror.progress WHERE mirror_id = %d`, mirrorID)}
-			if err := d.Nodes.Router(ctx, m.Database, stmts); err != nil && o.State != "planned" {
-				return fmt.Errorf("the progress row: %w", err)
-			}
+		if d.Nodes == nil {
+			return errors.New("the progress row cannot be removed: no session on the target is available")
+		}
+		stmts := []string{fmt.Sprintf(`DELETE FROM kingres_mirror.progress WHERE mirror_id = %d`, mirrorID)}
+		if err := d.Nodes.Router(ctx, m.Database, stmts); err != nil && !(o.State == "planned" && provesNothingMade(err)) {
+			return fmt.Errorf("the progress row: %w", err)
 		}
 		if err := d.Run.PutObject(ctx, mirrorID, "target", o.Kind, o.Name, "dropped"); err != nil {
 			return err
@@ -831,4 +832,14 @@ func dropSlotThenPublications(ctx context.Context, q slotSession, mirrorID int64
 type slotSession interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+// provesNothingMade is true for the answers that show the progress row of a planned record was never made: the target database does not exist (3D000) or the table of the
+// row does not (42P01). Any other error (network, no leader, timeout) may hide a row whose insert succeeded before the record was marked created, so the record is kept.
+func provesNothingMade(err error) bool {
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) {
+		return pe.Code == "3D000" || pe.Code == "42P01"
+	}
+	return strings.Contains(err.Error(), "does not exist")
 }

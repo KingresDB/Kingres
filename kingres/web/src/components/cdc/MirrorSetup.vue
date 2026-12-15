@@ -18,7 +18,8 @@ import TaskProgress from '@/components/TaskProgress.vue'
 import SourceForm from './SourceForm.vue'
 import ReferenceNote from './ReferenceNote.vue'
 import { endpoints } from '@/api/endpoints'
-import { keys, useDatabases } from '@/api/queries'
+import { keys, useCdcAsk, useDatabases, useUnmanagedDatabases } from '@/api/queries'
+import { useSessionStore } from '@/stores/session'
 import { useTaskAction } from '@/composables/useTask'
 import { formatBytes, formatDuration } from '@/lib/format'
 import {
@@ -39,7 +40,12 @@ const STEPS = ['Source', 'Tables', 'Choices', 'Check', 'Review and start']
 const step = ref(1)
 
 // 1. the source
-const sources = useQuery({ queryKey: keys.cdcSources, queryFn: endpoints.listCdcSources })
+const ask = useCdcAsk()
+const sources = useQuery({
+  queryKey: keys.cdcSources,
+  queryFn: endpoints.listCdcSources,
+  enabled: ask,
+})
 const sourceId = ref<number | ''>('')
 const addingSource = ref(false)
 const source = computed<CdcSource | undefined>(() =>
@@ -81,6 +87,16 @@ const hasReference = computed(() => filled.value.some((r) => r.kind === 'referen
 const databases = useDatabases()
 const name = ref('')
 const target = ref('')
+// A database that SQL made is a valid target too (the service role connects to any database by name): the check knows those names when the person may list them;
+// otherwise it cannot tell and leaves the answer to the preflight of the server.
+const session = useSessionStore()
+const unmanaged = useUnmanagedDatabases(() => session.can('listUnmanagedDatabases'))
+const targetKnown = computed(() => {
+  const n = target.value.trim()
+  if (databases.data.value?.items.some((d) => d.name === n)) return true
+  if (!session.can('listUnmanagedDatabases') || !unmanaged.data.value) return true
+  return unmanaged.data.value.items.some((d) => d.name === n)
+})
 const nameCase = ref<'lower' | 'exact'>('lower')
 
 // 3. the choices
@@ -194,10 +210,7 @@ const step2Errors = computed(() => {
   const e: string[] = []
   if (!name.value.trim()) e.push('Give the mirror a name.')
   if (!target.value.trim()) e.push('Choose the target database of this cluster.')
-  else if (
-    databases.data.value &&
-    !databases.data.value.items.some((d) => d.name === target.value.trim())
-  )
+  else if (databases.data.value && !targetKnown.value)
     e.push(
       `The database ${target.value.trim()} does not exist in this cluster. Create it on the Databases page first: the mirror does not create it, and a mirror whose target is missing fails when it starts.`,
     )
@@ -309,6 +322,11 @@ function next2(): void {
         />
         <datalist id="ms-databases">
           <option v-for="d in databases.data.value?.items ?? []" :key="d.name" :value="d.name" />
+          <option
+            v-for="d in unmanaged.data.value?.items ?? []"
+            :key="'u-' + d.name"
+            :value="d.name"
+          />
         </datalist>
       </FormField>
       <FormField v-slot="slot" label="Names in the target">

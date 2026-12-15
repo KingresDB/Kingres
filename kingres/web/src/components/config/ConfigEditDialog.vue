@@ -171,7 +171,27 @@ const typedUnit = computed(() => {
   const m = /^[+-]?\d+(?:\.\d+)? ?([A-Za-z]+)$/.exec(form.value)
   return m && unitChoices.value.includes(m[1] as string) ? (m[1] as string) : ''
 })
+// The number and the unit are two controls over one text (`4MB`): the field shows the number and the select the unit (the unit is kept while the number is typed).
+const keptUnit = ref('')
+watch(
+  typedUnit,
+  (u) => {
+    if (u) keptUnit.value = u
+  },
+  { immediate: true },
+)
+const shownUnit = computed(() => typedUnit.value || keptUnit.value)
+const numberText = computed<string>({
+  get: () => (typedUnit.value ? form.value.replace(/ ?[A-Za-z]+$/, '') : form.value),
+  set: (v) => {
+    form.value =
+      unitChoices.value.length > 0 && keptUnit.value && v !== '-1' && /^[+-]?\d+(?:\.\d+)?$/.test(v)
+        ? `${v}${keptUnit.value}`
+        : v
+  },
+})
 function pickUnit(unit: string): void {
+  keptUnit.value = unit
   const m = /^([+-]?\d+(?:\.\d+)?) ?[A-Za-z]*$/.exec(form.value)
   if (m) form.value = `${m[1]}${unit}`
 }
@@ -488,7 +508,7 @@ const valueId = 'cfg-value'
             <div class="row">
               <input
                 :id="valueId"
-                v-model="form.value"
+                v-model="numberText"
                 class="input mono"
                 type="text"
                 spellcheck="false"
@@ -500,7 +520,7 @@ const valueId = 'cfg-value'
               <select
                 v-if="unitChoices.length > 0"
                 aria-label="Unit"
-                :value="typedUnit"
+                :value="shownUnit"
                 @change="pickUnit(($event.target as HTMLSelectElement).value)"
               >
                 <option value="" disabled>unit</option>

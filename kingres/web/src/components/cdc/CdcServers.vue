@@ -10,10 +10,17 @@ import SafeName from '@/components/SafeName.vue'
 import TableWrap from '@/components/TableWrap.vue'
 import { endpoints } from '@/api/endpoints'
 import { ApiError } from '@/api/problem'
-import { keys } from '@/api/queries'
+import { keys, useCdcAsk } from '@/api/queries'
 import { formatBytes } from '@/lib/format'
 
-const servers = useQuery({ queryKey: keys.cdcServers, queryFn: endpoints.listCdcServers })
+// One try: a 503 (no -cdc package on the server) does not change by asking again.
+const ask = useCdcAsk()
+const servers = useQuery({
+  queryKey: keys.cdcServers,
+  queryFn: endpoints.listCdcServers,
+  enabled: ask,
+  retry: false,
+})
 // 503 runner_unavailable is the answer of a server that has no -cdc package at all: not a failure. PostgreSQL mirrors run without it.
 const noPackage = computed(
   () =>

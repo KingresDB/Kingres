@@ -37,6 +37,8 @@ const (
 	ItemNoEmit         = "source_not_ready:emit_message_privilege"
 	ItemRetentionCap   = "retention_by_cap"
 	ItemNotTested      = "managed_services_untested"
+	// ItemTargetMissing: the target database of the mirror does not exist (a blocker, added by the driver, which owns the target session).
+	ItemTargetMissing = "target_not_ready:database_missing"
 )
 
 // Item is one line of the report.
