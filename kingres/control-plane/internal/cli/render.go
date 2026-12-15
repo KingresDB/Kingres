@@ -55,6 +55,10 @@ func cell(v any, f string) string {
 				return humanBytes(i)
 			}
 		}
+	case "storage":
+		if m, ok := v.(map[string]any); ok {
+			return storageText(m)
+		}
 	case "pct":
 		if n, ok := v.(json.Number); ok {
 			if f, err := n.Float64(); err == nil {
@@ -98,6 +102,26 @@ func cell(v any, f string) string {
 		s = string([]rune(s)[:67]) + "..."
 	}
 	return s
+}
+
+// storageText names the storage of a table: its access method, or for a partitioned table (the contract gives it no access method of its own) "partitioned" with the number
+// of partitions in each format when the answer has them: "partitioned (heap 3, columnar 1)".
+func storageText(m map[string]any) string {
+	if am, ok := m["accessMethod"].(string); ok && am != "" {
+		return sanitize(am)
+	}
+	var parts []string
+	if pf, ok := m["partitionFormats"].(map[string]any); ok {
+		for _, k := range []string{"heap", "columnar", "other"} {
+			if n, ok := pf[k].(json.Number); ok && n.String() != "0" {
+				parts = append(parts, k+" "+n.String())
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return "partitioned"
+	}
+	return "partitioned (" + strings.Join(parts, ", ") + ")"
 }
 
 func humanBytes(n int64) string {

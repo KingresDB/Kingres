@@ -153,7 +153,7 @@ var specs = []Spec{
 		Flags: []FlagSpec{{Name: "to-group", Body: "targetShardGroupId", Kind: "int", Help: "target shard group", Required: true}, bf("replica-identity-full", "setReplicaIdentityFull", "bool", "set REPLICA IDENTITY FULL on tables without a key")}},
 	{Name: "table list", Short: "tables of a database with their distribution", Op: "listTables", Args: []ArgSpec{dbArg}, Paged: true,
 		Cols: []Col{{Head: "schema", Path: "schema"}, {Head: "table", Path: "name"}, {Head: "distribution", Path: "distribution.method"}, {Head: "column", Path: "distribution.column"},
-			{Head: "rows", Path: "estimatedRows"}, {Head: "size", Path: "sizeBytes", Fmt: "bytes"}, {Head: "storage", Path: "storage"}},
+			{Head: "rows", Path: "estimatedRows"}, {Head: "size", Path: "sizeBytes", Fmt: "bytes"}, {Head: "storage", Path: "storage", Fmt: "storage"}},
 		Flags: []FlagSpec{qs("schema", "schema", "only this schema"), qs("class", "class", "only this table class"), qs("storage", "storage", "only this storage (heap or columnar)")}},
 	{Name: "table show", Short: "one table with its distribution, colocation and operation", Op: "getTable", Args: []ArgSpec{tableArg}},
 	{Name: "table snapshot list", Short: "the snapshots of a table (a snapshot is a copy of its rows in the same database: it is not a backup)", Op: "listTableSnapshots", Args: []ArgSpec{tableArg}, Items: "items",
