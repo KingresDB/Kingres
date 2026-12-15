@@ -90,7 +90,7 @@ func (s *Server) setStorage(c *call, w http.ResponseWriter, r *http.Request, par
 	db, schema, table := pp.pathName("databaseName"), pp.pathName("schemaName"), pp.pathName("tableName")
 	part := ""
 	if partition {
-		part = pp.pathName("partitionName")
+		part = pp.pathPartitionName("partitionName")
 	}
 	dry := pp.boolQuery("dryRun")
 	if p := pp.err(); p != nil {

@@ -171,6 +171,17 @@ func (p *params) pathName(name string) string {
 	return v
 }
 
+// pathPartitionName reads the partitionName path parameter of an operation on an EXISTING partition (drop, detach, set storage): 1 to 63 bytes, the limit of a name of
+// PostgreSQL, because a partition made with SQL may have a name of 58 to 63 bytes. The names that the API creates are limited to 57 bytes (the leaf names of the buckets
+// append `_bNNNN`; ops.checkPartitionName), as the contract says for the requests that create one.
+func (p *params) pathPartitionName(name string) string {
+	v := p.r.PathValue(name)
+	if v == "" || len(v) > 63 {
+		p.fail(name, "must be between 1 and 63 characters", "out_of_range")
+	}
+	return v
+}
+
 // pathServerID reads the ServerId path parameter (1 to 255 characters; the
 // router has already percent-decoded it).
 func (p *params) pathServerID(name string) string {

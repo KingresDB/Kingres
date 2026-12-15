@@ -12079,8 +12079,8 @@ components:
       name: partitionName
       in: path
       required: true
-      description: Name of a user partition (added in 0.14.0).
-      schema: { type: string, minLength: 1, maxLength: 57 }
+      description: 'Name of an existing user partition (added in 0.14.0). Up to 63 bytes, the limit of a PostgreSQL name, in `dropTablePartition`, `detachTablePartition` and `setPartitionStorage`: a partition that was made with SQL may have a name of 58 to 63 bytes. The names that the API creates (`createTablePartition`, `attachTablePartition`) are limited to 57 bytes, because the leaf names of the buckets append `_bNNNN`.'
+      schema: { type: string, minLength: 1, maxLength: 63 }
     DeleteSnapshots:
       name: deleteSnapshots
       in: query

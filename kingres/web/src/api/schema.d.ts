@@ -3327,7 +3327,7 @@ export interface paths {
                 schemaName: components["parameters"]["SchemaName"];
                 /** @description Table name. */
                 tableName: components["parameters"]["TableName"];
-                /** @description Name of a user partition (added in 0.14.0). */
+                /** @description Name of an existing user partition (added in 0.14.0). Up to 63 bytes, the limit of a PostgreSQL name, in `dropTablePartition`, `detachTablePartition` and `setPartitionStorage`: a partition that was made with SQL may have a name of 58 to 63 bytes. The names that the API creates (`createTablePartition`, `attachTablePartition`) are limited to 57 bytes, because the leaf names of the buckets append `_bNNNN`. */
                 partitionName: components["parameters"]["PartitionName"];
             };
             cookie?: never;
@@ -3357,7 +3357,7 @@ export interface paths {
                 schemaName: components["parameters"]["SchemaName"];
                 /** @description Table name. */
                 tableName: components["parameters"]["TableName"];
-                /** @description Name of a user partition (added in 0.14.0). */
+                /** @description Name of an existing user partition (added in 0.14.0). Up to 63 bytes, the limit of a PostgreSQL name, in `dropTablePartition`, `detachTablePartition` and `setPartitionStorage`: a partition that was made with SQL may have a name of 58 to 63 bytes. The names that the API creates (`createTablePartition`, `attachTablePartition`) are limited to 57 bytes, because the leaf names of the buckets append `_bNNNN`. */
                 partitionName: components["parameters"]["PartitionName"];
             };
             cookie?: never;
@@ -3425,7 +3425,7 @@ export interface paths {
                 schemaName: components["parameters"]["SchemaName"];
                 /** @description Table name. */
                 tableName: components["parameters"]["TableName"];
-                /** @description Name of a user partition (added in 0.14.0). */
+                /** @description Name of an existing user partition (added in 0.14.0). Up to 63 bytes, the limit of a PostgreSQL name, in `dropTablePartition`, `detachTablePartition` and `setPartitionStorage`: a partition that was made with SQL may have a name of 58 to 63 bytes. The names that the API creates (`createTablePartition`, `attachTablePartition`) are limited to 57 bytes, because the leaf names of the buckets append `_bNNNN`. */
                 partitionName: components["parameters"]["PartitionName"];
             };
             cookie?: never;
@@ -20238,7 +20238,7 @@ export interface components {
         SchemaName: string;
         /** @description Table name. */
         TableName: string;
-        /** @description Name of a user partition (added in 0.14.0). */
+        /** @description Name of an existing user partition (added in 0.14.0). Up to 63 bytes, the limit of a PostgreSQL name, in `dropTablePartition`, `detachTablePartition` and `setPartitionStorage`: a partition that was made with SQL may have a name of 58 to 63 bytes. The names that the API creates (`createTablePartition`, `attachTablePartition`) are limited to 57 bytes, because the leaf names of the buckets append `_bNNNN`. */
         PartitionName: string;
         /** @description Added in 0.50.0. Delete the snapshots of the table first (phase 23): without it the request is refused with 409 `table_has_snapshots` while the table has a snapshot. */
         DeleteSnapshots: boolean;
@@ -24701,7 +24701,7 @@ export interface operations {
                 schemaName: components["parameters"]["SchemaName"];
                 /** @description Table name. */
                 tableName: components["parameters"]["TableName"];
-                /** @description Name of a user partition (added in 0.14.0). */
+                /** @description Name of an existing user partition (added in 0.14.0). Up to 63 bytes, the limit of a PostgreSQL name, in `dropTablePartition`, `detachTablePartition` and `setPartitionStorage`: a partition that was made with SQL may have a name of 58 to 63 bytes. The names that the API creates (`createTablePartition`, `attachTablePartition`) are limited to 57 bytes, because the leaf names of the buckets append `_bNNNN`. */
                 partitionName: components["parameters"]["PartitionName"];
             };
             cookie?: never;
@@ -24730,7 +24730,7 @@ export interface operations {
                 schemaName: components["parameters"]["SchemaName"];
                 /** @description Table name. */
                 tableName: components["parameters"]["TableName"];
-                /** @description Name of a user partition (added in 0.14.0). */
+                /** @description Name of an existing user partition (added in 0.14.0). Up to 63 bytes, the limit of a PostgreSQL name, in `dropTablePartition`, `detachTablePartition` and `setPartitionStorage`: a partition that was made with SQL may have a name of 58 to 63 bytes. The names that the API creates (`createTablePartition`, `attachTablePartition`) are limited to 57 bytes, because the leaf names of the buckets append `_bNNNN`. */
                 partitionName: components["parameters"]["PartitionName"];
             };
             cookie?: never;
@@ -24809,7 +24809,7 @@ export interface operations {
                 schemaName: components["parameters"]["SchemaName"];
                 /** @description Table name. */
                 tableName: components["parameters"]["TableName"];
-                /** @description Name of a user partition (added in 0.14.0). */
+                /** @description Name of an existing user partition (added in 0.14.0). Up to 63 bytes, the limit of a PostgreSQL name, in `dropTablePartition`, `detachTablePartition` and `setPartitionStorage`: a partition that was made with SQL may have a name of 58 to 63 bytes. The names that the API creates (`createTablePartition`, `attachTablePartition`) are limited to 57 bytes, because the leaf names of the buckets append `_bNNNN`. */
                 partitionName: components["parameters"]["PartitionName"];
             };
             cookie?: never;
