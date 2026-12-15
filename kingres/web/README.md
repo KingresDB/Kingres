@@ -4,7 +4,7 @@
 # KingresDB web panel
 
 The management console of KingresDB: a single-page application (Vue 3, TypeScript, Vite) that is a client
-of the REST API in `kingres/api/openapi.yaml` (contract 0.56.0, 397 operations; the generated files follow the same
+of the REST API in `kingres/api/openapi.yaml` (contract 0.57.0, 398 operations; the generated files follow the same
 revision) and nothing else. The information architecture follows the
 "Management panel" chapter of `docs/architecture.md`: a first-run wizard, a **Cluster** scope and a
 **This server** scope. The guide for operators is in [../docs/guide/README.md](../docs/guide/README.md).

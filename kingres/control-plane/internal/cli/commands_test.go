@@ -306,6 +306,7 @@ func TestBodiesAndQueries(t *testing.T) {
 		{"backup schedule create needs the cron", []string{"backup", "schedule", "create", "nightly", "--kind", "full"}, "", "", ""},
 		{"backup schedule update", []string{"backup", "schedule", "update", "4", "nightly", "--kind", "full", "--cron", "0 3 * * 0", "--enabled=false"}, "/api/v1/backup/schedules/4", `{"name":"nightly","kind":"full","cron":"0 3 * * 0","enabled":false}`, ""},
 		{"backup schedule delete", []string{"backup", "schedule", "delete", "4", "--yes"}, "/api/v1/backup/schedules/4", "", ""},
+		{"backup repository delete", []string{"backup", "repository", "delete", "4", "--yes"}, "/api/v1/backup/repositories/4", "", ""},
 		{"extension show", []string{"extension", "show", "pg_trgm"}, "/api/v1/extensions/pg_trgm", "", ""},
 		{"extension catalog", []string{"extension", "catalog"}, "/api/v1/extensions", "", ""},
 		{"extension packages", []string{"extension", "packages"}, "/api/v1/extensions/packages", "", ""},

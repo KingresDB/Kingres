@@ -749,3 +749,36 @@ func (s *Service) dropNewRepository(ctx context.Context, r catalog.Repository, a
 		_, _ = s.Creds.Delete(ctx, actor, r.KeySecretID)
 	}
 }
+
+// DeleteRepository removes a repository from the cluster when nothing needs it: a refusal is a *catalog.InUseError that names every reason (catalog.RepositoryUse). It works while the
+// feature is off, as reading a repository does. The files of the repository are not touched; its secrets are released from the credential store after the row has gone (best
+// effort: the store refuses to delete a secret that an owner still references, so the row goes first).
+func (s *Service) DeleteRepository(ctx context.Context, id int64, actor string) error {
+	var gone catalog.Repository
+	err := s.Sys(ctx, func(c *pgx.Conn) error {
+		tx, err := c.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+		if gone, err = catalog.DeleteRepository(ctx, tx, id); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	})
+	if errors.Is(err, catalog.ErrNotFound) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if s.Creds != nil {
+		ctx = context.WithoutCancel(ctx)
+		for _, secret := range []string{gone.S3SecretID, gone.KeySecretID} {
+			if secret != "" {
+				_, _ = s.Creds.Delete(ctx, actor, secret)
+			}
+		}
+	}
+	return nil
+}

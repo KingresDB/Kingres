@@ -56,6 +56,7 @@ type BackupService interface {
 	CreateSchedule(ctx context.Context, req service.ScheduleRequest, actor string) (map[string]any, error)
 	UpdateSchedule(ctx context.Context, id int64, req service.ScheduleRequest, actor string) (map[string]any, error)
 	DeleteSchedule(ctx context.Context, id int64) error
+	DeleteRepository(ctx context.Context, id int64, actor string) error
 	Runs(ctx context.Context, limit int, cursor string) (service.Page[map[string]any], error)
 	Run(ctx context.Context, id int64) (map[string]any, error)
 	StartRestorePoint(ctx context.Context, req service.PointRequest, trigger string, scheduleID int64, actor string) (task.Task, error)
@@ -101,6 +102,7 @@ func (s *Server) backupHandlers() map[string]handlerFunc {
 		"getBackupSchedule":              s.getBackupSchedule,
 		"updateBackupSchedule":           s.updateBackupSchedule,
 		"deleteBackupSchedule":           s.deleteBackupSchedule,
+		"deleteBackupRepository":         s.deleteBackupRepository,
 		"listBackupRuns":                 s.listBackupRuns,
 		"getBackupRun":                   s.getBackupRun,
 		"createRestorePoint":             s.createRestorePoint,
@@ -130,6 +132,7 @@ func (s *Server) needBackup() (BackupService, error) {
 // backupProblem maps what the service says to a problem of the contract.
 func backupProblem(err error) error {
 	var ve *service.ValidationError
+	var iu *catalog.InUseError
 	var vs *service.ValidationErrors
 	var re *service.RequirementError
 	var we *service.WalChoiceError
@@ -141,6 +144,8 @@ func backupProblem(err error) error {
 	switch {
 	case err == nil:
 		return nil
+	case errors.As(err, &iu):
+		return problem.New(problem.RepositoryInUse, "The repository is still in use: "+strings.Join(iu.Reasons, "; ")+".")
 	case errors.Is(err, service.ErrDisabled):
 		return problem.New(problem.BackupDisabled, "Backup and restore is not switched on for this cluster.")
 	case errors.Is(err, service.ErrNotFound):
@@ -729,6 +734,24 @@ func (s *Server) deleteBackupSchedule(c *call, w http.ResponseWriter, r *http.Re
 		return backupProblem(err)
 	}
 	c.addDetails(map[string]any{"scheduleId": id})
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func (s *Server) deleteBackupRepository(c *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	id := pp.pathInt64("repositoryId")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	if err := b.DeleteRepository(r.Context(), id, c.session.Username); err != nil {
+		return backupProblem(err)
+	}
+	c.addDetails(map[string]any{"repositoryId": id})
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }

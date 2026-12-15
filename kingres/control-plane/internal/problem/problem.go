@@ -218,6 +218,7 @@ const (
 	PlanStale                         Code = "plan_stale"
 	RestoreInProgress                 Code = "restore_in_progress"
 	NewNameExists                     Code = "new_name_exists"
+	RepositoryInUse                   Code = "repository_in_use"
 	ScratchNoRoom                     Code = "scratch_no_room"
 	RestorePromoted                   Code = "restore_promoted"
 	OlderGeneration                   Code = "older_generation"
@@ -548,6 +549,7 @@ var specs = map[Code]struct {
 	PlanStale:                         {409, "The plan is stale", "plan-stale"},
 	RestoreInProgress:                 {409, "A restore is under way", "restore-in-progress"},
 	NewNameExists:                     {409, "The new name is taken", "new-name-exists"},
+	RepositoryInUse:                   {409, "The repository is in use", "repository-in-use"},
 	ScratchNoRoom:                     {409, "There is no room for the scratch restore", "scratch-no-room"},
 	RestorePromoted:                   {409, "The restored instance was promoted", "restore-promoted"},
 	OlderGeneration:                   {409, "A server holds newer keys", "older-generation"},

@@ -1624,6 +1624,22 @@ paths:
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
+    delete:
+      operationId: deleteBackupRepository
+      summary: Delete a repository of backups
+      description: |
+        Removes the repository from the cluster: its row, its backup lineages, the rows of its expired or failed backups, its finished runs and its retention policy. The files in the directory or the bucket are not touched, and the keys of the repository are released from the credential store. A repository that is still needed is refused with 409 `repository_in_use`, and the detail names every reason: backup is switched on and this is the repository the archive goes to; a schedule names it; a backup run is writing into it; a restore is planned or running (a paused restore task counts: no repository is deleted while one is open, because the restore does not name the repository its plan chose); a restore point that was taken needs it; it holds a backup that retention still keeps (expire it first). 404 `not_found`. Works while the feature is off.
+      tags: [Backup]
+      x-required-role: kingres_admin
+      responses:
+        '204': { description: Removed. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /backup/repositories/{repositoryId}/probe:
     parameters:
       - name: repositoryId
@@ -12843,6 +12859,7 @@ components:
         - plan_stale
         - restore_in_progress
         - new_name_exists
+        - repository_in_use
         - scratch_no_room
         - restore_promoted
         - older_generation
@@ -20406,6 +20423,7 @@ components:
         - createBackupSchedule
         - updateBackupSchedule
         - deleteBackupSchedule
+        - deleteBackupRepository
         - createRestorePoint
         - rebuildBackupCatalog
         - enableBackup

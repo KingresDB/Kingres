@@ -617,6 +617,13 @@ const entries: Record<ProblemCode, Entry> = {
     message: 'A restore never overwrites an object. Choose a name that does not exist.',
     withDetail: true,
   },
+  repository_in_use: {
+    tone: 'warning',
+    heading: 'The repository is still in use',
+    message:
+      'Something still needs this repository. The details name each reason; remove or expire it first, then delete the repository.',
+    withDetail: true,
+  },
   scratch_no_room: {
     tone: 'danger',
     heading: 'There is no room for the scratch restore',

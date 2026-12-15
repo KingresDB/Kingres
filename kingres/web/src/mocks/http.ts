@@ -228,6 +228,7 @@ const STATUS: Record<ProblemCode, number> = {
   plan_stale: 409,
   restore_in_progress: 409,
   new_name_exists: 409,
+  repository_in_use: 409,
   scratch_no_room: 409,
   restore_promoted: 409,
   older_generation: 409,

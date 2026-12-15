@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -51,6 +52,23 @@ func readBool(ctx context.Context, db DB, key string) (bool, error) {
 	var b bool
 	if err := json.Unmarshal(raw, &b); err != nil {
 		return false, fmt.Errorf("%s holds %q, which is not a boolean", key, raw)
+	}
+	return b, nil
+}
+
+// enabledShared reads backup.enabled and keeps its row under a shared lock until the transaction ends.
+func enabledShared(ctx context.Context, tx pgx.Tx) (bool, error) {
+	var raw []byte
+	err := tx.QueryRow(ctx, `SELECT value FROM kingres_cp.cluster_setting WHERE key = $1 FOR SHARE`, KeyEnabled).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading %s: %w", KeyEnabled, err)
+	}
+	var b bool
+	if err := json.Unmarshal(raw, &b); err != nil {
+		return false, fmt.Errorf("%s holds %q, which is not a boolean", KeyEnabled, raw)
 	}
 	return b, nil
 }
@@ -567,4 +585,129 @@ func (r Repository) SheetUnchecked() bool { return r.Encrypted() && r.KeySheetCh
 func DeleteNewRepository(ctx context.Context, db DB, id int64) error {
 	_, err := db.Exec(ctx, `DELETE FROM kingres_cp.backup_repository WHERE id = $1 AND state = 'new'`, id)
 	return err
+}
+
+// InUseError says why a repository cannot be deleted: each reason is one sentence for the administrator.
+type InUseError struct{ Reasons []string }
+
+func (e *InUseError) Error() string {
+	return "the repository is in use: " + strings.Join(e.Reasons, "; ")
+}
+
+// RepositoryUse lists what still needs a repository (nothing: it may be deleted). enabled is whether backup and restore is switched on. A repository is in use when
+//   - backup is switched on and it is the default repository, which is the one the archive goes to;
+//   - a schedule names it;
+//   - a backup or an expiry runs into it;
+//   - a restore is planned or running (a paused task of a restore has a running restore): the restore row does not name its repository (the plan chose one, the default when
+//     the request names none), so while one is open no repository is deleted;
+//   - a restore point that was taken needs it (the restore point names the repository that holds the WAL it restores to);
+//   - it holds a backup that is not expired or failed: retention keeps it until it expires it (expireBackups), and a backup that is kept is what a restore reads.
+func RepositoryUse(ctx context.Context, db DB, id int64, enabled bool) ([]string, error) {
+	var out []string
+	var def bool
+	if err := db.QueryRow(ctx, `SELECT cluster_default FROM kingres_cp.backup_repository WHERE id = $1`, id).Scan(&def); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	if enabled && def {
+		out = append(out, "backup is switched on and this repository is the one the archive goes to: switch backup off first")
+	}
+	var n int
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM kingres_cp.backup_restore WHERE state IN ('planned', 'running')`).Scan(&n); err != nil {
+		return nil, err
+	}
+	if n > 0 {
+		out = append(out, fmt.Sprintf("%d restore(s) are planned or running (also paused): a repository is not deleted while a restore may read it", n))
+	}
+	var names []string
+	rows, err := db.Query(ctx, `SELECT name FROM kingres_cp.backup_schedule WHERE repository_id = $1 ORDER BY name`, id)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var nm string
+		if err := rows.Scan(&nm); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		names = append(names, nm)
+	}
+	rows.Close()
+	if len(names) > 0 {
+		out = append(out, fmt.Sprintf("%d schedule(s) name it (%s): delete them or give them another repository", len(names), joinFirst(names, 3)))
+	}
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM kingres_cp.backup_run WHERE repository_id = $1 AND state = 'running'`, id).Scan(&n); err != nil {
+		return nil, err
+	}
+	if n > 0 {
+		out = append(out, fmt.Sprintf("%d backup run(s) are writing into it", n))
+	}
+	names = nil
+	rows, err = db.Query(ctx, `SELECT name FROM kingres_cp.backup_restore_point WHERE repository_id = $1 AND state = 'taken' ORDER BY taken_at DESC`, id)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var nm string
+		if err := rows.Scan(&nm); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		names = append(names, nm)
+	}
+	rows.Close()
+	if len(names) > 0 {
+		out = append(out, fmt.Sprintf("%d restore point(s) need it (%s)", len(names), joinFirst(names, 3)))
+	}
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM kingres_cp.backup_backup b JOIN kingres_cp.backup_lineage l ON l.id = b.lineage_id
+		WHERE l.repository_id = $1 AND b.state NOT IN ('failed', 'expired')`, id).Scan(&n); err != nil {
+		return nil, err
+	}
+	if n > 0 {
+		out = append(out, fmt.Sprintf("it holds %d backup(s) that retention still keeps: expire them first (expireBackups)", n))
+	}
+	return out, nil
+}
+
+func joinFirst(names []string, max int) string {
+	if len(names) > max {
+		return strings.Join(names[:max], ", ") + ", ..."
+	}
+	return strings.Join(names, ", ")
+}
+
+// DeleteRepository removes a repository from the catalogue when nothing needs it (RepositoryUse; *InUseError otherwise) and returns the row that was removed. The rows that
+// only describe what the repository held (its lineages, its expired and failed backups, its finished runs) go with it; the retention policy goes by the foreign key. What is in the
+// directory or the bucket is not touched: this removes the repository from the cluster, not its files. The caller holds a transaction.
+func DeleteRepository(ctx context.Context, tx pgx.Tx, id int64) (Repository, error) {
+	r, err := scanRepo(tx.QueryRow(ctx, `SELECT `+repoCols+` FROM kingres_cp.backup_repository WHERE id = $1 FOR UPDATE`, id))
+	if err != nil {
+		return r, err
+	}
+	// The switch is read here, in the transaction, and held with a shared lock until it ends: a switch-on that is written meanwhile waits for the delete, so the
+	// repository cannot be the archive's after the check said that it was not.
+	enabled, err := enabledShared(ctx, tx)
+	if err != nil {
+		return r, err
+	}
+	use, err := RepositoryUse(ctx, tx, id, enabled)
+	if err != nil {
+		return r, err
+	}
+	if len(use) > 0 {
+		return r, &InUseError{Reasons: use}
+	}
+	for _, q := range []string{
+		`DELETE FROM kingres_cp.backup_backup WHERE lineage_id IN (SELECT id FROM kingres_cp.backup_lineage WHERE repository_id = $1)`,
+		`DELETE FROM kingres_cp.backup_lineage WHERE repository_id = $1`,
+		`DELETE FROM kingres_cp.backup_run WHERE repository_id = $1`,
+		`DELETE FROM kingres_cp.backup_repository WHERE id = $1`,
+	} {
+		if _, err := tx.Exec(ctx, q, id); err != nil {
+			return r, err
+		}
+	}
+	return r, nil
 }

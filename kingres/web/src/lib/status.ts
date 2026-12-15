@@ -695,6 +695,7 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   updateBackupSettings: 'Change the settings of backup and restore',
   createBackupRepository: 'Add a repository of backups',
   probeBackupRepository: 'Probe a repository of backups',
+  deleteBackupRepository: 'Delete a repository of backups',
   setBackupRepositoryCredentials: 'Set the keys of a repository in a bucket',
   checkBackupKey: 'Check the key of a repository against the recovery sheet',
   setBackupRetention: 'Change the retention policy of a repository',
