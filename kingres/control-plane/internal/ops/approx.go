@@ -226,7 +226,7 @@ func (o *Ops) stepApproxVerify(ctx context.Context, env *task.Env) error {
 	}
 	msgs := make([]string, len(bad))
 	for i, e := range bad {
-		msgs[i] = e.msg
+		msgs[i] = e.text()
 	}
 	return &extError{code: bad[0].code, msg: strings.Join(msgs, "; ")}
 }

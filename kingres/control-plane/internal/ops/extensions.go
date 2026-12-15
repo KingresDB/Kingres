@@ -79,17 +79,32 @@ var databaseSettingNames = map[string]func(string) bool{
 // extError is an error of an extension step: its code is a problem code that the task records as its own.
 type extError struct {
 	code problem.Code
-	msg  string
+	// msg is the sentence for people without the state (text() adds it). state is the five-character state of the failure (a KE code of the extension steps, or the SQLSTATE
+	// of PostgreSQL), carried between servers in the field SQLState of the answer.
+	msg   string
+	state string
 	// retry says that the same request may succeed later (a lock that is held).
 	retry bool
 }
 
-func (e *extError) Error() string       { return e.msg }
+func (e *extError) Error() string { return e.text() }
+
+// text is the sentence with the state at its end as "(SQLSTATE xxxxx)": clients of the API match KE001 ... KE008 in the detail of a refusal and in the message of a task, so
+// what a person reads keeps it, while servers read the field state and not the text.
+func (e *extError) text() string {
+	if e.state == "" {
+		return e.msg
+	}
+	return e.msg + " (SQLSTATE " + e.state + ")"
+}
 func (e *extError) TaskCode() string    { return string(e.code) }
 func (e *extError) TaskRetryable() bool { return e.retry }
 
+// extErr makes the error of an extension step. A state written at the end of the text as "(SQLSTATE xxxxx)" is taken out of the sentence and kept in the field state, so
+// that a user reads the sentence and a server reads the state.
 func extErr(code problem.Code, format string, a ...any) *extError {
-	return &extError{code: code, msg: fmt.Sprintf(format, a...)}
+	msg, state := SplitSQLState(fmt.Sprintf(format, a...))
+	return &extError{code: code, msg: msg, state: state}
 }
 
 // callError makes the error travel over the internal API with its code.
@@ -100,7 +115,7 @@ func (e *extError) callError() *internalapi.CallError {
 	} else if e.code == problem.Forbidden {
 		status = http.StatusForbidden
 	}
-	return &internalapi.CallError{Status: status, Code: string(e.code), Message: e.msg}
+	return &internalapi.CallError{Status: status, Code: string(e.code), Message: e.msg, SQLState: e.state}
 }
 
 // extensionCodes are the codes that cross the internal API.
@@ -115,11 +130,16 @@ var extensionCodes = map[string]bool{
 func asExtError(server string, err error) error {
 	var ee *extError
 	if errors.As(err, &ee) {
-		return extErr(ee.code, "server %s: %s", server, ee.msg)
+		return &extError{code: ee.code, msg: fmt.Sprintf("server %s: %s", server, ee.msg), state: ee.state, retry: ee.retry}
 	}
 	var ae *peerclient.APIError
 	if errors.As(err, &ae) && extensionCodes[ae.Code] {
-		return extErr(problem.Code(ae.Code), "server %s: %s", server, ae.Message)
+		// the state is read from its field first; a server of 0.5.0 wrote it at the end of the text
+		msg, state := SplitSQLState(ae.Message)
+		if validSQLState(ae.SQLState) {
+			state = ae.SQLState
+		}
+		return &extError{code: problem.Code(ae.Code), msg: fmt.Sprintf("server %s: %s", server, msg), state: state}
 	}
 	return err
 }

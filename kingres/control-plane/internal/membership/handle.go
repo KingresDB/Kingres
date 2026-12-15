@@ -199,7 +199,7 @@ func (r *Receiver) Handle(ctx context.Context, key, peer string, body []byte) (a
 		}
 		res, err := m.Ops.PreloadInstancesLocal(ctx)
 		if err != nil {
-			return nil, &internalapi.CallError{Status: http.StatusUnprocessableEntity, Code: "apply_failed", Message: err.Error()}
+			return nil, applyFailed(err)
 		}
 		return res, nil
 	case "POST /database/inspect":
@@ -212,7 +212,7 @@ func (r *Receiver) Handle(ctx context.Context, key, peer string, body []byte) (a
 		}
 		res, err := m.Ops.InspectDatabaseLocal(ctx, req)
 		if err != nil {
-			return nil, &internalapi.CallError{Status: http.StatusUnprocessableEntity, Code: "apply_failed", Message: err.Error()}
+			return nil, applyFailed(err)
 		}
 		return res, nil
 	case "POST /clone/step":
@@ -230,7 +230,7 @@ func (r *Receiver) Handle(ctx context.Context, key, peer string, body []byte) (a
 		case errors.Is(err, ops.ErrCloneStep):
 			return nil, &internalapi.CallError{Status: http.StatusBadRequest, Code: "bad_request", Message: err.Error()}
 		case err != nil:
-			return nil, &internalapi.CallError{Status: http.StatusUnprocessableEntity, Code: "apply_failed", Message: err.Error()}
+			return nil, applyFailed(err)
 		}
 		return res, nil
 	case "POST /storage/report":
@@ -243,7 +243,7 @@ func (r *Receiver) Handle(ctx context.Context, key, peer string, body []byte) (a
 		}
 		res, err := m.Ops.StorageReportLocal(ctx, req.Database)
 		if err != nil {
-			return nil, &internalapi.CallError{Status: http.StatusUnprocessableEntity, Code: "apply_failed", Message: err.Error()}
+			return nil, applyFailed(err)
 		}
 		return res, nil
 	case "POST /apply":
@@ -259,7 +259,7 @@ func (r *Receiver) Handle(ctx context.Context, key, peer string, body []byte) (a
 			if errors.As(err, &ce) {
 				return nil, err
 			}
-			return nil, &internalapi.CallError{Status: http.StatusUnprocessableEntity, Code: "apply_failed", Message: err.Error()}
+			return nil, applyFailed(err)
 		}
 		return wire.Empty{}, nil
 	}
@@ -407,4 +407,10 @@ func answerMemberCheck(ctx context.Context, body []byte, isMember func(context.C
 		return nil, &internalapi.CallError{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "Whether the server is a member cannot be checked now."}
 	}
 	return MemberCheckAnswer{Member: ok}, nil
+}
+
+// applyFailed is the answer of a call whose change failed on this server. The text is the error as it is; the SQLSTATE that it names is also sent in its own field, which is
+// what the caller reads first (a server of 0.5.0 read it from the text, and still can).
+func applyFailed(err error) *internalapi.CallError {
+	return &internalapi.CallError{Status: http.StatusUnprocessableEntity, Code: "apply_failed", Message: err.Error(), SQLState: ops.SQLStateOf(err.Error())}
 }

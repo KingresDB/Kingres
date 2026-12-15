@@ -971,7 +971,7 @@ func UnsupportedExtensionTask(in any) bool {
 func asProblem(err error) error {
 	var ee *extError
 	if errors.As(err, &ee) {
-		return problem.New(ee.code, ee.msg)
+		return problem.New(ee.code, ee.text())
 	}
 	return err
 }
