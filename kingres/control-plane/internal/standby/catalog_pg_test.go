@@ -123,3 +123,70 @@ func TestADeadServerIsNotReadBack(t *testing.T) {
 		t.Fatal("a primary that is not skipped must still be read")
 	}
 }
+
+// Issue 84: the catalog of a database that was made sharded by an older release holds its own server only. EnsurePrimaries registers every primary of
+// the system catalog under its group id and address, leaves what is there alone, skips a dead server, and names a group that the catalog shows differently
+// without touching it.
+func TestEnsurePrimariesRegistersTheMissingPrimariesOfTheSystemCatalog(t *testing.T) {
+	ctx := context.Background()
+	sys := pgtest.Start(t, nil)
+	dbi := pgtest.Start(t, nil)
+	sc := stubCatalog(t, sys, false)
+	for _, q := range []string{
+		`INSERT INTO kingres.node (host, port, role, group_id) VALUES ('p2', 7002, 'primary', 1), ('p3', 7003, 'primary', 2)`,
+	} {
+		if _, err := sc.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dc := stubCatalog(t, dbi, false) // only p1, as group 0
+	r := &PGRegistrar{Conn: func(ctx context.Context) (*pgx.Conn, error) { return pgx.Connect(ctx, sys.DSN("postgres")) }}
+	// the registrar of the database (what in() makes, without the extension gate that the stub cannot pass)
+	db := &PGRegistrar{Conn: func(ctx context.Context) (*pgx.Conn, error) { return pgx.Connect(ctx, dbi.DSN("postgres")) }}
+	// the extension gate of a database of a client is not part of this test: the stub has no extension
+	got := func() string {
+		var s string
+		if err := dc.QueryRow(ctx, `SELECT coalesce(string_agg(group_id || ' ' || host || ':' || port || ' ' || role, ', ' ORDER BY group_id, node_id), '') FROM kingres.node`).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	db.Skip = func(h string) bool { return h == "p3" }
+	if err := db.ensurePrimaries(ctx, mustPrimaries(t, r, ctx)); err != nil {
+		t.Fatal(err)
+	}
+	if want := "0 p1:7001 primary, 1 p2:7002 primary"; got() != want {
+		t.Fatalf("a dead server must be skipped: %q, want %q", got(), want)
+	}
+	db.Skip = nil
+	prim := mustPrimaries(t, r, ctx)
+	if err := db.ensurePrimaries(ctx, prim); err != nil {
+		t.Fatal(err)
+	}
+	want := "0 p1:7001 primary, 1 p2:7002 primary, 2 p3:7003 primary"
+	if got() != want {
+		t.Fatalf("after the repair: %q, want %q", got(), want)
+	}
+	if err := db.ensurePrimaries(ctx, prim); err != nil || got() != want {
+		t.Fatalf("a second run changes nothing: %v %q", err, got())
+	}
+	// a group that the catalog shows with another primary is named, and left as it is
+	if _, err := dc.Exec(ctx, `DELETE FROM kingres.node WHERE group_id = 2; INSERT INTO kingres.node (host, port, role, group_id) VALUES ('x', 9, 'primary', 2)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ensurePrimaries(ctx, prim); err == nil || !strings.Contains(err.Error(), "x:9") || !strings.Contains(err.Error(), "p3:7003") {
+		t.Fatalf("a conflicting group was not named: %v", err)
+	}
+	if got() != "0 p1:7001 primary, 1 p2:7002 primary, 2 x:9 primary" {
+		t.Fatalf("a conflicting group was touched: %q", got())
+	}
+}
+
+func mustPrimaries(t *testing.T, r *PGRegistrar, ctx context.Context) []catPrimary {
+	t.Helper()
+	p, err := r.systemPrimaries(ctx)
+	if err != nil || len(p) != 3 {
+		t.Fatalf("the system primaries: %v %v", p, err)
+	}
+	return p
+}
