@@ -293,7 +293,7 @@ func (c *Client) Do(ctx context.Context, id string, r Request) (*http.Response, 
 			if guard.stalled() {
 				return nil, exitf(ExitConnect, "%s: no data moved for %s (--stall-timeout)", id, guard.d)
 			}
-			return nil, exitf(ExitConnect, "%v", unwrapURLError(err))
+			return nil, connectError(c.conn.URL, timeout, err)
 		}
 		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 			if guard != nil && r.Stream != nil {
@@ -417,12 +417,19 @@ func (c *Client) sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-func unwrapURLError(err error) error {
+// connectError is the failure of a request that got no answer. It names the
+// server, so that an operator with several profiles knows which one did not
+// answer, and says which flag lengthens the wait when the time ran out (the
+// text of a net/http error is only "Get: context deadline exceeded").
+func connectError(server string, timeout time.Duration, err error) error {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return exitf(ExitConnect, "no answer from %s within %s (--request-timeout)", server, timeout)
+	}
 	var ue *url.Error
 	if errors.As(err, &ue) {
-		return fmt.Errorf("%s: %w", ue.Op, ue.Err)
+		err = ue.Err
 	}
-	return err
+	return exitf(ExitConnect, "cannot reach %s: %v", server, err)
 }
 
 // APIError is a problem answer (RFC 9457) of the server.

@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package cli
+
+import (
+	"net/http"
+	"strings"
+	"testing"
+)
+
+// A request that got no answer names the server, and a request that ran out of
+// time names the flag that lengthens it (the text of net/http alone is
+// "Get: context deadline exceeded").
+func TestNoAnswerNamesTheServerAndTheTimeoutFlag(t *testing.T) {
+	release := make(chan struct{})
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte) {
+		<-release
+		writeJSONBody(w, 200, `{"items":[]}`)
+	})
+	defer close(release)
+	e := newEnv(t, f)
+	code, _, errs := e.run("server", "list", "--request-timeout", "50ms")
+	if code != ExitConnect {
+		t.Fatalf("exit %d, %q", code, errs)
+	}
+	if !strings.Contains(errs, "no answer from "+f.srv.URL+" within 50ms (--request-timeout)") {
+		t.Fatalf("timeout text: %q", errs)
+	}
+	if strings.Contains(errs, "Get:") {
+		t.Fatalf("raw net/http text: %q", errs)
+	}
+
+	// A server that is gone.
+	e.vars["KINGRES_URL"] = "http://127.0.0.1:1"
+	code, _, errs = e.run("server", "list")
+	if code != ExitConnect || !strings.Contains(errs, "cannot reach "+e.vars["KINGRES_URL"]+": ") || strings.Contains(errs, "Get:") {
+		t.Fatalf("unreachable: %d %q", code, errs)
+	}
+}
