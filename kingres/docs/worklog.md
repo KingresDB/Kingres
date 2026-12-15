@@ -6,6 +6,14 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 ---
+## 2026-12-15 (branch rel051-step): the release step of 0.5.1 (versions, date, texts, goldens, contract 0.57.0)
+
+- **What the release commit changes.** `kingres_version` 0.5.1 (`meson.build`); `version` and `appVersion` 0.5.1 of both Helm charts and the golden renderings of the chart tests (made again with `go test -update`, helm 3.22.1); the default image tags of the chart tests and the operator builder test; the CHANGELOG section `[0.5.1] - 2026-12-16` (lead, the issues 83 to 91, the contract, the system database and the extensions, Fixed, Upgrade, and a new empty `[Unreleased]` above it); the current release in the READMEs, the guide, the Kubernetes pages, the packaging READMEs and `releases.md`; "From 0.5.0 to 0.5.1" in the upgrade guide.
+- **The contract is revision 0.57.0.** The change since 0.5.0 in `kingres/api` is texts only (the example of `addServer` and the descriptions of `serverGroup` of `AddServerRequest` and `JoinClusterRequest`), no operation. As 0.4.1 did for its texts (0.54.0), the revision is numbered: `info.version`, the entry in `api/README.md`, `scripts/check-contract.mjs`, `ops.ContractRevision`, the generated table and the embedded copy (`go generate ./internal/contract`), the revision list of `web/tests/contract-0-4.test.ts` and the README of the control plane. The two new calls of the failover of the map group are internal peer calls (`internal-api.md`), not in the public OpenAPI (checked: no `/failover/map/attempt` or `/failover/map/status` in `openapi.yaml`).
+- **Not changed on purpose.** No released migration, no extension version script, the upgrade manifest template and the release script.
+- Not done here: the signing, the push, the release pages and the registries (the coordinator).
+
+---
 ## 2026-12-14 (branch docs050): the release step of 0.5.0 (versions, date, texts, goldens)
 
 - **What the release commit changes.** `kingres_version` 0.5.0 (`meson.build`); `version` and `appVersion` 0.5.0 of both Helm charts and the golden renderings of the chart tests, the default image tags of the chart tests and the operator builder test, the CHANGELOG section `[0.5.0] - 2026-12-14` (grouped: Added, Changed, Fixed, Upgrade, Known issues, Documentation; a new empty `[Unreleased]` above it), the current release in the READMEs and the guide, the section of 0.5.0 in `releases.md`, and the upgrade page (from 0.4.1 to 0.5.0).
