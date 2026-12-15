@@ -550,6 +550,7 @@ paths:
       x-required-role: none
       responses:
         '204': { description: The setup token is valid. }
+        '400': { $ref: '#/components/responses/BadRequest' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
