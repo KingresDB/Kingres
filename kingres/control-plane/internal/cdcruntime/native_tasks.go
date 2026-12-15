@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cce"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdccutover"
@@ -539,10 +540,8 @@ func (d *Driver) stopSourceIn(ctx context.Context, m cdcstore.Mirror) error {
 	if _, err := q.Exec(ctx, "SET default_transaction_read_only = off"); err != nil {
 		return err
 	}
-	for _, s := range cdcnative.DropSlotSQL(m.ID) {
-		if _, err := q.Exec(ctx, s); err != nil {
-			return err
-		}
+	if err := dropSlotThenPublications(ctx, q, m.ID, "The slot of the source is still in use; the stop is repeated."); err != nil {
+		return err
 	}
 	name := cdcnative.SlotName(m.ID)
 	for _, k := range []string{"slot", "publication"} {
@@ -755,17 +754,47 @@ func (d *Driver) dropSourceObjects(ctx context.Context, m cdcstore.Mirror) error
 	if _, err := q.Exec(ctx, "SET default_transaction_read_only = off"); err != nil {
 		return err
 	}
-	for _, s := range cdcnative.DropSlotSQL(m.ID) {
+	// Asked again now that the session is open: the mirror may have been started (a run of the stream, a repeated start) since the objects were listed.
+	now, err := d.Records.GetMirror(ctx, m.ID)
+	if err != nil {
+		return err
+	}
+	if cdccutover.State(now.State).Active() {
+		return problem.New(problem.MirrorActive, "The mirror "+now.Name+" is "+now.State+"; stop it first.")
+	}
+	return dropSlotThenPublications(ctx, q, m.ID, "The slot of the source is still in use; the removal is repeated when it is free.")
+}
+
+// dropSlotThenPublications drops the slot of a mirror and, only when it is gone, its publications. A slot that a walsender uses (a runner that is still connected, also one
+// that the control plane believes stopped) is read first and again after the drop; while it exists the publications stay, so that the stream is not left without them.
+// inUse is the refusal.
+func dropSlotThenPublications(ctx context.Context, q slotSession, mirrorID int64, inUse string) error {
+	slot, err := cdcnative.ReadSlot(ctx, q, mirrorID)
+	if err != nil {
+		return err
+	}
+	if slot.Exists && slot.Active {
+		return problem.New(problem.Conflict, inUse)
+	}
+	if _, err := q.Exec(ctx, cdcnative.DropSlotStatement(mirrorID)); err != nil {
+		return err
+	}
+	if slot, err = cdcnative.ReadSlot(ctx, q, mirrorID); err != nil {
+		return err
+	}
+	if slot.Exists {
+		return problem.New(problem.Conflict, inUse)
+	}
+	for _, s := range cdcnative.DropPublicationsSQL(mirrorID) {
 		if _, err := q.Exec(ctx, s); err != nil {
 			return err
 		}
 	}
-	slot, err := cdcnative.ReadSlot(ctx, q, m.ID)
-	if err != nil {
-		return err
-	}
-	if slot.Exists {
-		return problem.New(problem.Conflict, "The slot of the source is still in use; the removal is repeated when it is free.")
-	}
 	return nil
+}
+
+// slotSession is the part of a session at the source that dropSlotThenPublications uses.
+type slotSession interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
