@@ -38,7 +38,7 @@ func TestHidePackagePaths(t *testing.T) {
 // A follower has no network rules, preload setting or client-key actors of its own: the three reads that use them go to the leader
 // (the follower answered 503 "The local PostgreSQL instance is not available" for getNetworkAccess).
 func TestSystemDatabaseReadsGoToTheLeader(t *testing.T) {
-	for _, id := range []string{"getNetworkAccess", "getPreloadLibraries", "listLedgerClientKeys"} {
+	for _, id := range []string{"getNetworkAccess", "getPreloadLibraries", "listLedgerClientKeys", "getUpgradeStatus", "listUpgradeReleases", "listUpgradeKeys", "getUpgradeSettings"} {
 		op := operationOf(t, id)
 		if op.Mutating() {
 			t.Errorf("%s is expected to be a read", id)

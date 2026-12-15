@@ -24,6 +24,8 @@ export interface UpgradeState {
   /** The servers run from the image with no orchestrator (plain Docker): `orchestrator: none`. */
   plainDocker?: boolean
   awaiting?: string
+  /** The version that a server runs, by server id (the default is 0.2.0). */
+  versions?: Record<string, string>
 }
 
 const states = new WeakMap<MockState, UpgradeState>()
@@ -50,7 +52,8 @@ const release = (): S['UpgradeRelease'] => ({
   version: NEWER,
   source: 'github',
   publishedAt: '2026-12-01T00:00:00Z',
-  notes: 'Release notes (text from GitHub, shown escaped).',
+  notes:
+    '<!-- SPDX-License-Identifier: AGPL-3.0-only -->\n# Release 0.3.0\n\nText from GitHub, shown as text: <img src=x onerror=alert(1)> and **bold** and `code`.\n\n- first item\n- second item\n',
   stored: true,
   verified: true,
   signedBy: 'a'.repeat(64),
@@ -72,7 +75,7 @@ function status(s: MockState): S['UpgradeStatus'] {
     servers: s.servers.map((x) => ({
       serverId: x.id,
       name: x.id,
-      version: '0.2.0',
+      version: u.versions?.[x.id] ?? '0.2.0',
       platform: 'deb-amd64',
       packages: ['kingres-pg18 0.2.0'],
       helperVersion: '0.2.0',

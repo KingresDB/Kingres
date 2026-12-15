@@ -19214,7 +19214,7 @@ export interface components {
         /** @description The state of the upgrade of the cluster (added in 0.39.0, phase 19). */
         UpgradeStatus: {
             /**
-             * @description `mixed` from the first install of a run until the versions agree and the final check is clean.
+             * @description `mixed` from the first install of a run until the versions agree and the final check is clean. Since 0.5.1 it is also `mixed` whenever the servers run different versions although no run recorded it (then `targetVersion` is absent and no operation is refused by the state: the page warns).
              * @enum {string}
              */
             state: "none" | "mixed";

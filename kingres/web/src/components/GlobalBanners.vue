@@ -67,8 +67,14 @@ const failover = computed(() =>
     <div v-if="upgradeMixed" class="banner tone-warning" data-testid="banner-upgrade">
       <span aria-hidden="true">!</span>
       <span>
-        <strong>The servers run different versions</strong> after an upgrade to
-        {{ upgradeStatus.data.value?.targetVersion }}. Some operations wait until it has ended.
+        <strong>The servers run different versions</strong
+        ><template v-if="upgradeStatus.data.value?.targetVersion">
+          after an upgrade to {{ upgradeStatus.data.value.targetVersion }}. Some operations wait
+          until it has ended.</template
+        ><template v-else>
+          (no upgrade of the console is recorded). Do not start a rebalance, a move or an operation
+          on the extensions until every server runs the same version.</template
+        >
         <RouterLink to="/settings/upgrade">Open the upgrade</RouterLink>
       </span>
     </div>
