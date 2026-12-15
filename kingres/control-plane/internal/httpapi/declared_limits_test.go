@@ -73,18 +73,6 @@ func TestDeclaredParameterLimitsMatchTheHandlers(t *testing.T) {
 	}
 }
 
-func toFloat(v any) float64 {
-	switch n := v.(type) {
-	case float64:
-		return n
-	case int:
-		return float64(n)
-	case int64:
-		return float64(n)
-	}
-	return 0
-}
-
 // Every authenticated operation answers 400 for a query parameter the contract does not declare for it (the guard's checkQuery), whatever else the operation
 // does. The test sends one to every operation, and checks that every operation of the first half of the alphabet declares the 400.
 func TestAuthenticatedOperationsAnswerAndDeclareTheUnknownQueryParameter(t *testing.T) {

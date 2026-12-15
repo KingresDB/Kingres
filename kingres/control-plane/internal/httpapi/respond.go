@@ -5,6 +5,7 @@ package httpapi
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -69,7 +70,8 @@ func (s *Server) decodeJSON(w http.ResponseWriter, r *http.Request, dst any) *pr
 // contract declares closed); otherwise it is 400 bad_request.
 func (s *Server) decodeJSONMode(w http.ResponseWriter, r *http.Request, dst any, closed bool) *problem.Problem {
 	r.Body = http.MaxBytesReader(w, r.Body, s.deps.MaxBodyBytes)
-	dec := json.NewDecoder(r.Body)
+	var seen bytes.Buffer
+	dec := json.NewDecoder(io.TeeReader(r.Body, &seen))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
 		var tooBig *http.MaxBytesError
@@ -89,7 +91,7 @@ func (s *Server) decodeJSONMode(w http.ResponseWriter, r *http.Request, dst any,
 	if dec.More() {
 		return problem.New(problem.BadRequest, "The request body has data after the JSON document.")
 	}
-	return nil
+	return checkEmptyMembers(r, seen.Bytes())
 }
 
 // safeJSONError describes a decoding error without echoing request content.

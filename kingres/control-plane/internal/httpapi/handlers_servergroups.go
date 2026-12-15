@@ -56,6 +56,9 @@ func (s *Server) bodyObject(w http.ResponseWriter, r *http.Request) (map[string]
 	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
 		return nil, problem.New(problem.BadRequest, "The request body must be a JSON object.")
 	}
+	if p := checkEmptyMembers(r, raw); p != nil {
+		return nil, p
+	}
 	return obj, nil
 }
 
