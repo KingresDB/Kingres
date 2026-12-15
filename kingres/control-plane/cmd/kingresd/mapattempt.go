@@ -167,7 +167,7 @@ func (m *mapFailover) deliverOnce(ctx context.Context) {
 		}
 		cancel()
 		if err != nil {
-			m.log.Debug("the report of a bootstrap of the map group that was given up is not recorded yet", "journal", at.JournalID, "leader", leader, "error", err)
+			m.log.Warn("the report of a bootstrap of the map group that was given up is not recorded yet", "journal", at.JournalID, "leader", leader, "error", err)
 			left = append(left, at)
 		}
 	}
