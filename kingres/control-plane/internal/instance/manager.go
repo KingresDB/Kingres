@@ -740,6 +740,12 @@ func (m *Manager) restart(ctx context.Context, id int, before func() (func(error
 		startCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), m.startTO+30*time.Second)
 		defer cancel()
 	}
+	if stopErr == nil {
+		// a switch-off of the backup left its block until this restart: the instance is down, so the block goes now and it starts without an archive (archive_mode off)
+		if uerr := m.UpdateManaged(ctx, id, dropEndedBackupBlock); uerr != nil && !errors.Is(uerr, os.ErrNotExist) {
+			m.log.Warn("instance: the block of the switched-off backup could not be removed at the restart", "instance", id, "error", uerr)
+		}
+	}
 	var undo func(error) error
 	if before != nil && stopErr == nil {
 		var berr error

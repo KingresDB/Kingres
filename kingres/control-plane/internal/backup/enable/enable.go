@@ -129,7 +129,8 @@ func Enable(ctx context.Context, m Instances, cfg Config, insts []Instance, pend
 // Disable switches archiving off (design 9.6): the state of each instance becomes off with an abandon, which the helper answers for every segment by letting it go
 // and counting it, because a switch-off is the administrator's knowing break of the chain; the neutral values (no archive_timeout, no summarizer) are reloaded at once
 // so that nothing keeps forcing a segment every few minutes; the replication rule goes. The block stays until the next restart of the instance (archive_mode is
-// still always, and an empty archive_command with it would keep every segment): RemoveBlock takes it out.
+// still always, and an empty archive_command with it would keep every segment); the file says archive_mode off, so PostgreSQL reports it as waiting for a restart, and
+// Manager.restart drops the block (RemoveBlock does the same when called).
 func Disable(ctx context.Context, m Instances, dataDir string, insts []Instance) ([]Result, error) {
 	// an instance made from now on starts without an archive
 	if err := RemoveServerConfig(dataDir); err != nil {

@@ -566,3 +566,27 @@ func TestAnInstanceThatAwaitsItsGroupRaisesItsOwnAlert(t *testing.T) {
 		t.Errorf("raised for an active archive: %+v", rep.Findings)
 	}
 }
+
+// After a switch-off (the block is Off, or gone after a restart) the alerts that the instance had close at the next pass: the archive no longer exists to be behind or failing,
+// and an instance that archive_mode off waits to restart is not an archive that waits for a restart.
+func TestTheAlertsOfAnInstanceCloseWhenBackupIsSwitchedOff(t *testing.T) {
+	f := newFake(t)
+	f.add(1, instance.RolePrimary, true, archive.StateActive, 40)
+	f.read[1] = archmon.Reading{SummarizeOn: true, SegmentBytes: seg, PendingRestart: []string{"archive_mode"}, Archiver: archmon.ArchiverStat{FailedCount: 5, LastFailedWAL: "000000010000000000000001"}}
+	pc := 10
+	m := f.monitor(&pc, settings.Defaults())
+	rep := pass(t, m)
+	if !has(rep, archmon.AlertArchiveBehind) || !has(rep, archmon.AlertRestartPending) || len(f.open) < 2 {
+		t.Fatalf("setup: %+v %v", rep, f.open)
+	}
+	f.managed[1].Backup.Off, f.managed[1].Backup.Summarize, f.managed[1].Backup.TimeoutSeconds = true, false, 0
+	if rep = pass(t, m); len(rep.Findings) != 0 || len(f.open) != 0 {
+		t.Fatalf("after the switch-off: %+v %v", rep, f.open)
+	}
+	// and when the restart took the block out altogether
+	f.open[partsched.OpenAlert{Kind: archmon.AlertArchiveBehind, Subject: "server:s1|aspect:instance:1"}] = "warning"
+	f.managed[1].Backup = nil
+	if rep = pass(t, m); len(f.open) != 0 {
+		t.Fatalf("after the restart: %v", f.open)
+	}
+}
