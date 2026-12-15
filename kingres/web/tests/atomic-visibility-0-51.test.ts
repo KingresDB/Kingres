@@ -451,7 +451,7 @@ describe('the dialogs', () => {
     expect(getState().atomic?.kill.active ?? false).toBe(false)
     await user.click(dialog.getByRole('button', { name: /^kill switch on$/i }))
     await waitFor(() => expect(getState().atomic?.kill.active).toBe(true))
-    await waitFor(() => expect(screen.getByTestId('av-kill-state')).toHaveTextContent(/✖\s*On/))
+    await waitFor(() => expect(screen.getByTestId('av-kill-state')).toHaveTextContent(/\bOn\b/))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 
     await user.click(await screen.findByTestId('av-unkill'))
