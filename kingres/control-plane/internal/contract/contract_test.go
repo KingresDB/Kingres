@@ -91,6 +91,19 @@ func TestAuditActions(t *testing.T) {
 	}
 }
 
+// The task engines write audit events whose action is not an operationId; GET /audit returns them, so each must be a value of the AuditAction enum.
+func TestAuditActionsOfTheTaskEngines(t *testing.T) {
+	for _, a := range []string{
+		"addServerDone", "joinClusterDone", "removeServerDone", "cleanupMovedBucketsForced",
+		"rebalance.started", "rebalance.resumed", "rebalance.completed", "rebalance.stopped", "rebalance.cancelled", "rebalance.failed", "rebalance.mapGroupHandover",
+		"upgrade.start",
+	} {
+		if !IsAuditAction(a) {
+			t.Errorf("%s is written to the audit log and must be an audit action", a)
+		}
+	}
+}
+
 // contractFile is the contract; the WSL runner sets KINGRES_CONTRACT.
 func contractFile() string {
 	if p := os.Getenv("KINGRES_CONTRACT"); p != "" {
