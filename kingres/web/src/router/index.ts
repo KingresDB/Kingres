@@ -99,14 +99,14 @@ export const routes: RouteRecordRaw[] = [
         meta: { title: 'Mirrors', operation: 'listCdcMirrors', nav: 'cluster' },
       },
       {
-        path: 'mirrors/:id',
+        path: 'mirrors/:id(\\d+)',
         name: 'mirror',
         component: () => import('@/pages/MirrorDetailPage.vue'),
         props: (route) => ({ id: String(route.params.id) }),
         meta: { title: 'Mirror', operation: 'getCdcMirror' },
       },
       {
-        path: 'mirrors/:id/cutover',
+        path: 'mirrors/:id(\\d+)/cutover',
         name: 'mirror-cutover',
         component: () => import('@/pages/MirrorCutoverPage.vue'),
         props: (route) => ({ id: String(route.params.id) }),
