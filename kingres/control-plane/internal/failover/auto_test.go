@@ -210,3 +210,22 @@ func TestAutoRaisesAnAlertForAStartThatDoesNotHappenAndEndsIt(t *testing.T) {
 		t.Fatalf("a start that worked did not end the alert: cleared %v started %v", f2.cleared, f2.started)
 	}
 }
+
+type settleFake struct {
+	autoFake
+	settled []bool
+}
+
+func (f *settleFake) Settle(_ context.Context, unfinished bool) { f.settled = append(f.settled, unfinished) }
+
+// Issue 86: every look of the leader tells the port whether a failover is unfinished, so that the alert of a decision nothing waits for ends.
+func TestAutoTellsThePortWhetherAFailoverIsUnfinished(t *testing.T) {
+	f := &settleFake{autoFake: autoFake{v: autoView(), stopOK: true}}
+	a := &Auto{P: f}
+	_, _ = a.Step(context.Background())
+	f.v.Unfinished = true
+	_, _ = a.Step(context.Background())
+	if len(f.settled) != 2 || f.settled[0] || !f.settled[1] {
+		t.Fatalf("settled %v", f.settled)
+	}
+}
