@@ -95,9 +95,10 @@ for (const o of operations) {
   const codes = Object.keys(responsesOf(o));
   const has = (c) => codes.includes(c);
 
-  // Rule: authenticated operations list 401, 403, 422 and 503.
+  // Rule: authenticated operations list 400, 401, 403, 422 and 503. The guard answers 400 for a query parameter the operation does not declare, and the
+  // path-parameter validators answer it too, so every operation that authenticates can.
   if (!isPublic(o)) {
-    for (const c of ['401', '403', '422', '503']) if (!has(c)) fail(where, `authenticated operation lacks ${c}`);
+    for (const c of ['400', '401', '403', '422', '503']) if (!has(c)) fail(where, `authenticated operation lacks ${c}`);
   } else {
     // Public operations (security: []): 429 and 503.
     for (const c of ['429', '503']) if (!has(c)) fail(where, `unauthenticated operation lacks ${c}`);
