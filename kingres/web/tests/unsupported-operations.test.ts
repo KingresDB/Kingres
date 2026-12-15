@@ -10,6 +10,7 @@ import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { mockServer } from '@/mocks/server'
 import { mockConfig } from '@/mocks/state'
+import { getState } from '@/mocks/http'
 import { keys } from '@/api/queries'
 import { renderApp } from './helpers'
 
@@ -116,6 +117,7 @@ describe('failover and restoring primaries', () => {
 
   it('restore preferred primaries: 422 is shown in the dialog, then it works when supported', async () => {
     const user = userEvent.setup()
+    awayFromPreferred()
     mockConfig.unsupported.add('restorePreferredPrimaries')
     await renderApp('/servers')
     await user.click(await screen.findByRole('button', { name: /restore preferred primaries/i }))
@@ -130,3 +132,10 @@ describe('failover and restoring primaries', () => {
     await within(dialog).findByRole('progressbar')
   })
 })
+
+// The restore button of the Servers page waits for a group that is away from its preferred primary: put one away.
+function awayFromPreferred(): void {
+  const g = getState().groups.find((x) => !x.isMapGroup)
+  if (!g) throw new Error('no group')
+  g.preferredPrimaryServerId = '10.0.0.99'
+}

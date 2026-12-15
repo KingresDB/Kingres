@@ -1678,7 +1678,11 @@ func (r *Runner) repointRun(ctx context.Context, env *task.Env, sc *stepCtx) err
 			sc.event(ctx, "repointSkipped", map[string]any{"standby": s.ID, "server": s.Server, "error": err.Error()})
 		}
 	}
-	sc.detail(ctx, "%d standbys follow the new primary, %d skipped", done, skipped)
+	if done == 1 {
+		sc.detail(ctx, "1 standby follows the new primary, %d skipped", skipped)
+	} else {
+		sc.detail(ctx, "%d standbys follow the new primary, %d skipped", done, skipped)
+	}
 	return nil
 }
 

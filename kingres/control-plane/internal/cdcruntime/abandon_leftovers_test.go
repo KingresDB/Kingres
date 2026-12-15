@@ -6,6 +6,7 @@ package cdcruntime
 import (
 	"context"
 	"errors"
+	"github.com/jackc/pgx/v5/pgconn"
 	"os"
 	"strings"
 	"testing"
@@ -161,5 +162,36 @@ func TestAbandonKeepsARowThatWasMadeWhenItCannotBeDeleted(t *testing.T) {
 	d.Cut = &cutObjects{objs: []cdcstore.Object{{Side: "target", Kind: "progress_row", Name: "4", State: "created"}}}
 	if err := d.clearTargetProgress(context.Background(), 4); err == nil || len(rr.objects) != 0 {
 		t.Errorf("a made row stays recorded: %v %v", err, rr.objects)
+	}
+}
+
+// A planned row is closed only on proof that nothing was made (3D000, 42P01); a transient error keeps the record, and so does a driver without a session on the target.
+func TestAbandonKeepsAPlannedRowOnATransientError(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		keep bool
+	}{
+		{"no leader", errors.New("no leader"), true},
+		{"network", errors.New("connection reset by peer"), true},
+		{"database missing code", &pgconn.PgError{Code: "3D000", Message: "x"}, false},
+		{"relation missing code", &pgconn.PgError{Code: "42P01", Message: "x"}, false},
+	} {
+		d, rr, n := nativeDriver("failed")
+		n.routeErr = tc.err
+		d.Cut = &cutObjects{objs: []cdcstore.Object{{Side: "target", Kind: "progress_row", Name: "4", State: "planned"}}}
+		err := d.clearTargetProgress(context.Background(), 4)
+		if tc.keep && (err == nil || len(rr.objects) != 0) {
+			t.Errorf("%s: the record must be kept: %v %v", tc.name, err, rr.objects)
+		}
+		if !tc.keep && (err != nil || len(rr.objects) != 1) {
+			t.Errorf("%s: the record must be closed: %v %v", tc.name, err, rr.objects)
+		}
+	}
+	d, rr, _ := nativeDriver("failed")
+	d.Nodes = nil
+	d.Cut = &cutObjects{objs: []cdcstore.Object{{Side: "target", Kind: "progress_row", Name: "4", State: "planned"}}}
+	if err := d.clearTargetProgress(context.Background(), 4); err == nil || len(rr.objects) != 0 {
+		t.Errorf("without a session the record must be kept: %v %v", err, rr.objects)
 	}
 }

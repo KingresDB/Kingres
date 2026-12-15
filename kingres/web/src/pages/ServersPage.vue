@@ -22,7 +22,7 @@ import ServerGroupsPanel from '@/components/ServerGroupsPanel.vue'
 import ServerPackagesCard from '@/components/ServerPackagesCard.vue'
 import NullableValue from '@/components/NullableValue.vue'
 import CertificateExpiry from '@/components/CertificateExpiry.vue'
-import { useServers, keys } from '@/api/queries'
+import { useServers, useTopology, keys } from '@/api/queries'
 import { SERVER_STATUS } from '@/lib/status'
 import { instanceLabel } from '@/lib/cluster'
 import { safeText } from '@/lib/safe-text'
@@ -37,6 +37,13 @@ import {
 import type { Server } from '@/api/types'
 
 const servers = useServers()
+// The restore button waits for a group that is away from its preferred primary (the same rule as the dialog and the Replication page).
+const topology = useTopology()
+const nothingToRestore = computed(
+  () =>
+    !!topology.data.value &&
+    !topology.data.value.groups.some((g) => g.primary && !g.primary.isOnPreferredServer),
+)
 const rows = computed(() => servers.data.value?.items ?? [])
 
 /** The dialog being shown: which action on which server. */
@@ -96,7 +103,11 @@ function choose(id: string, s: Server): void {
 <template>
   <PageHeader title="Servers" subtitle="Every server in the cluster, its instances and its load.">
     <template #actions>
-      <GateButton op="restorePreferredPrimaries" @click="dialog = { kind: 'restore' }">
+      <GateButton
+        op="restorePreferredPrimaries"
+        :blocked-reason="nothingToRestore ? 'Every group is already on its preferred server.' : ''"
+        @click="dialog = { kind: 'restore' }"
+      >
         Restore preferred primaries
       </GateButton>
       <GateButton op="addServer" variant="primary" @click="dialog = { kind: 'add' }"

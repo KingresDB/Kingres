@@ -390,7 +390,7 @@ watch(
       >
         Cancel the failover
       </GateButton>
-      <span v-if="cancelBlocked" class="muted" data-testid="cancel-reason">{{
+      <span v-if="cancelBlocked" class="muted" data-testid="cancel-reason" aria-hidden="true">{{
         cancelBlocked
       }}</span>
     </div>

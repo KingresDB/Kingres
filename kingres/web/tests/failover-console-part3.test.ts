@@ -68,7 +68,7 @@ describe('Switch over... on a group card', () => {
     await renderApp('/replication')
     const before = getState().groups.find((x) => x.id === 2)!.primaryServerId
     await user.click(await screen.findByTestId('switch-2'))
-    const dialog = within(await screen.findByRole('dialog', { name: /^Switch over Group 2/ }))
+    const dialog = within(await screen.findByRole('dialog', { name: /^Switch over Shard group 2/ }))
     expect(dialog.getByTestId('switchover-intro')).toHaveTextContent(/without losing a commit/i)
     expect(dialog.queryByRole('radio')).not.toBeInTheDocument()
     expect(dialog.queryByRole('checkbox')).not.toBeInTheDocument()
@@ -95,7 +95,7 @@ describe('Switch over... on a group card', () => {
     await renderApp('/replication')
     const before = getState().groups.find((x) => x.id === 2)!.primaryServerId
     await user.click(await screen.findByTestId('switch-2'))
-    const dialog = within(await screen.findByRole('dialog', { name: /^Switch over Group 2/ }))
+    const dialog = within(await screen.findByRole('dialog', { name: /^Switch over Shard group 2/ }))
     await user.click(dialog.getByRole('button', { name: /^show the plan$/i }))
     const notice = await dialog.findByTestId('failover-refusal')
     expect(notice).toHaveTextContent('Not available on this server version yet')
