@@ -198,7 +198,39 @@ func newBackupService(svc *cluster.Service, node *setup.Manager, dataDir, binDir
 		ClusterID: func() string { return node.Snapshot().ClusterID },
 		DataDir:   dataDir,
 		Source:    creds,
+		Distributed: func(ctx context.Context, database string) ([]string, error) {
+			return distributedTablesOf(ctx, svc, database)
+		},
 	}
+}
+
+// distributedTablesOf lists the distributed tables of a database as this server sees it. A database that is gone, or that this server cannot open, gives none: the plan
+// of a restore then leaves the judgement to the run.
+func distributedTablesOf(ctx context.Context, svc *cluster.Service, database string) ([]string, error) {
+	c, err := svc.ServiceConn(ctx, database)
+	if err != nil {
+		return nil, nil //nolint:nilerr // see above
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	var has bool
+	if err := c.QueryRow(ctx, `SELECT to_regclass('kingres.dist_table') IS NOT NULL`).Scan(&has); err != nil || !has {
+		return nil, nil //nolint:nilerr // see above
+	}
+	rows, err := c.Query(ctx, `SELECT n.nspname || '.' || k.relname FROM kingres.dist_table dt JOIN pg_catalog.pg_class k ON k.oid = dt.relid::pg_catalog.oid
+		JOIN pg_catalog.pg_namespace n ON n.oid = k.relnamespace ORDER BY 1 LIMIT 200`)
+	if err != nil {
+		return nil, nil //nolint:nilerr // see above
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, nil //nolint:nilerr // see above
+		}
+		out = append(out, n)
+	}
+	return out, nil
 }
 
 // newArchiveReceiver is the leader's side of the report of the archive monitors of the other servers.

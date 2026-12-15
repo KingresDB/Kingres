@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -248,6 +249,9 @@ func (s *Service) PlanRestore(ctx context.Context, req restoreplan.Request) (res
 	if err := s.checkNameFree(ctx, req); err != nil {
 		return out, err
 	}
+	if err := s.refuseDistributed(ctx, req); err != nil {
+		return out, err
+	}
 	err := s.Sys(ctx, func(c *pgx.Conn) error {
 		if err := s.enabled(ctx, c); err != nil {
 			return err
@@ -379,6 +383,9 @@ func (s *Service) StartRestore(ctx context.Context, req RestoreRequest, actor st
 	if err := s.checkNameFree(ctx, req.Request); err != nil {
 		return task.Task{}, 0, err
 	}
+	if err := s.refuseDistributed(ctx, req.Request); err != nil {
+		return task.Task{}, 0, err
+	}
 	var plan restoreplan.Plan
 	var rep catalog.Repository
 	var row catalog.Restore
@@ -472,6 +479,43 @@ func (s *Service) checkNameFree(ctx context.Context, req restoreplan.Request) er
 		}
 	}
 	return nil
+}
+
+// refuseDistributed is the refusal of a table or a database restore of a distributed table, which the plan and the start both make: such a restore loads rows into a new
+// ordinary name, and the run stops with "only an ordinary table can be restored" at the first distributed table, after a plan that said yes. It judges by what the database
+// has now; the run reads the table as it was at the point. A server that cannot read the live database, or a database that is gone, refuses nothing here.
+func (s *Service) refuseDistributed(ctx context.Context, req restoreplan.Request) error {
+	if s.Distributed == nil || (req.Kind != restoreplan.KindDatabase && req.Kind != restoreplan.KindTable) {
+		return nil
+	}
+	names, err := s.Distributed(ctx, req.Database)
+	if err != nil || len(names) == 0 {
+		return nil
+	}
+	what := "the database " + req.Database
+	if req.Kind == restoreplan.KindTable {
+		sch, tab, _ := restoreplan.SplitName(req.Table)
+		found := false
+		for _, n := range names {
+			if n == sch+"."+tab {
+				found = true
+			}
+		}
+		if !found {
+			return nil
+		}
+		names, what = []string{sch + "." + tab}, "the table "+sch+"."+tab
+	}
+	shown := names
+	if len(shown) > 10 {
+		shown = shown[:10]
+	}
+	list := strings.Join(shown, ", ")
+	if len(names) > len(shown) {
+		list += fmt.Sprintf(" and %d more", len(names)-len(shown))
+	}
+	return &restoreplan.Refusal{Code: restoreplan.CodeTargetNotAllowed, Text: what + " has distributed tables (" + list + "), and a restore of a table or a database loads rows into a new ordinary " +
+		"name and cannot carry a distributed table: use the restore of the cluster to a restore point"}
 }
 
 func restoreJSON(r catalog.Restore) map[string]any {

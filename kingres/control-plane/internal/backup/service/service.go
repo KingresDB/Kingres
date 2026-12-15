@@ -67,6 +67,9 @@ type Service struct {
 	// Live reads the live cluster for the checks of a restore (a name that is taken); ServerID names this server in a plan.
 	Live     Live
 	ServerID string
+	// Distributed lists the distributed tables ("schema.table") that a database has now; nil on a server that cannot tell. It lets the plan of a table or a database restore
+	// refuse what the run would refuse (a distributed table is not restored by a logical load). A database that is gone or cannot be read gives none.
+	Distributed func(ctx context.Context, database string) ([]string, error)
 	// ClusterName gives the name of the cluster that a cluster restore asks to be typed (nil: not checked).
 	ClusterName func() string
 	// RestorePeers reaches the other servers for the takeover of a restore (the journals they hold); nil on a server that cannot.
