@@ -10,7 +10,7 @@ import QueryBoundary from './QueryBoundary.vue'
 import NullableValue from './NullableValue.vue'
 import { computed } from 'vue'
 import { endpoints } from '@/api/endpoints'
-import { formatBytes, formatDateTime, formatDuration } from '@/lib/format'
+import { formatBytes, formatDateTime, formatDuration, formatMovedBytes } from '@/lib/format'
 
 const props = defineProps<{ reportId: number }>()
 const emit = defineEmits<{ close: [] }>()
@@ -105,7 +105,14 @@ const RUN_OUTCOME: Record<string, string> = {
             {{ report.data.value.totals.movesTotal }} planned
           </dd>
           <dt>Data moved</dt>
-          <dd>{{ formatBytes(report.data.value.totals.bytesMoved) }}</dd>
+          <dd>
+            {{
+              formatMovedBytes(
+                report.data.value.totals.bytesMoved,
+                report.data.value.totals.movesDone,
+              )
+            }}
+          </dd>
         </dl>
         <TableWrap v-if="placement.length" data-testid="report-placement">
           <table class="table">

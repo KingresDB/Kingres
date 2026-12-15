@@ -26,7 +26,13 @@ import {
 } from '@/api/queries'
 import { useTaskAction } from '@/composables/useTask'
 import { REBALANCE_REASON_LABEL, tolerant, type StatusMeta } from '@/lib/status'
-import { formatBytes, formatDateTime, formatDuration, formatNumber } from '@/lib/format'
+import {
+  formatBytes,
+  formatDateTime,
+  formatDuration,
+  formatMovedBytes,
+  formatNumber,
+} from '@/lib/format'
 import { isInternalDatabase } from '@/lib/databaseNames'
 import type { RebalancePlan, RebalanceStatus } from '@/api/types'
 
@@ -285,7 +291,13 @@ const stoppedByText = computed(() =>
           >
             <span :style="{ width: `${percent}%` }" />
           </div>
-          <p class="muted">{{ formatBytes(st.progress.bytesMoved) }} moved</p>
+          <p class="muted">
+            {{
+              st.progress.bytesMoved === 0 && st.progress.movesDone > 0
+                ? 'The size of the data moved so far is not known.'
+                : `${formatBytes(st.progress.bytesMoved)} moved`
+            }}
+          </p>
         </template>
         <TableWrap v-if="st.inFlightMoves?.length">
           <table class="table">
@@ -596,7 +608,9 @@ const stoppedByText = computed(() =>
                     >
                   </td>
                   <td class="num">{{ r.totals.movesDone }} / {{ r.totals.movesTotal }}</td>
-                  <td class="num">{{ formatBytes(r.totals.bytesMoved) }}</td>
+                  <td class="num">
+                    {{ formatMovedBytes(r.totals.bytesMoved, r.totals.movesDone) }}
+                  </td>
                   <td class="num">{{ formatDuration(r.totals.durationSeconds) }}</td>
                 </tr>
               </tbody>

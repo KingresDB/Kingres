@@ -1649,6 +1649,8 @@ const entries: Record<ProblemCode, Entry> = {
     heading: 'Not available on this server version yet',
     message:
       'This server version does not implement this feature yet. It will appear after an upgrade.',
+    // The server often names a plain reason (a table a push does not carry yet): it is shown under the general text.
+    withDetail: true,
   },
   node_state_invalid: {
     tone: 'warning',
