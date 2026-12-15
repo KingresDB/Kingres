@@ -35,9 +35,10 @@ const acknowledged = ref(false)
         chain.
       </p>
       <p class="muted">
-        <code>archive_mode</code> stays on in each running instance until its next restart, with nothing
-        to archive: until then one idle process starts for every WAL segment. The Configuration page
-        shows <code>archive_mode</code> as waiting for a restart, and the restart removes the rest.
+        <code>archive_mode</code> stays on in each running instance until its next restart, with
+        nothing to archive: until then one idle process starts for every WAL segment. The
+        Configuration page shows <code>archive_mode</code> as waiting for a restart, and the restart
+        removes the rest.
       </p>
       <label class="check">
         <input v-model="acknowledged" type="checkbox" />
