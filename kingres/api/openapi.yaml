@@ -663,6 +663,11 @@ paths:
         or restart of this instance is running; 409 `instance_already_stopped` when the instance is stopped
         (use `startThisServerInstance`). Restarting the instance that hosts the system database is allowed
         (the task step that writes to it retries for 30 seconds).
+
+        `instanceId` is the id of any instance that `listThisServerInstances` shows. The first instance of the server (the one that
+        hosts the system database on a server that runs the map group) is the one described below. Any other instance of the server
+        (a standby, a second primary) is addressed alone: only its own PostgreSQL process is stopped, started or restarted, the
+        state of the system database does not change, and the same 409 conflicts apply to it. An id that is not listed is 404.
       tags: [This server]
       x-required-role: kingres_ops
       requestBody:
@@ -692,6 +697,11 @@ paths:
         `operation_in_progress` (another start, stop or restart of this instance is running),
         `no_replica_available` (the instance is the only up-to-date copy of a shard group and replicas exist
         that are not caught up; `force: true` overrides this and only this).
+
+        `instanceId` is the id of any instance that `listThisServerInstances` shows. The first instance of the server (the one that
+        hosts the system database on a server that runs the map group) is the one described below. Any other instance of the server
+        (a standby, a second primary) is addressed alone: only its own PostgreSQL process is stopped, started or restarted, the
+        state of the system database does not change, and the same 409 conflicts apply to it. An id that is not listed is 404.
 
         **The instance that hosts the system database** (the primary of the map group, on the server of the
         manager leader; it holds the tasks and answers the role checks of every request) **may be stopped
@@ -735,6 +745,11 @@ paths:
         Starts a stopped local PostgreSQL instance. Conflicts (409): `instance_already_running` (the
         instance is `running`, `starting` or `restarting`) and `operation_in_progress` (another start, stop
         or restart of this instance is running).
+
+        `instanceId` is the id of any instance that `listThisServerInstances` shows. The first instance of the server (the one that
+        hosts the system database on a server that runs the map group) is the one described below. Any other instance of the server
+        (a standby, a second primary) is addressed alone: only its own PostgreSQL process is stopped, started or restarted, the
+        state of the system database does not change, and the same 409 conflicts apply to it. An id that is not listed is 404.
 
         This operation **keeps working while the system database is stopped** (see
         `stopThisServerInstance`). For it (and, from 0.6.0, for `getSession` and `listThisServerInstances`) the session or bearer token is checked in memory and the

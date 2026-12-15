@@ -699,13 +699,17 @@ func (s *Server) restartThisServerInstance(c *call, w http.ResponseWriter, r *ht
 	if err != nil {
 		return err
 	}
-	id, err := s.instanceTarget(r)
+	ref, err := s.instanceTarget(r)
 	if err != nil {
 		return err
 	}
+	id := ref.id
 	force, err := s.forceOf(w, r)
 	if err != nil {
 		return err
+	}
+	if ref.other {
+		return s.runOneInstance(c, w, r, o, ops.OtherRestart, ref, force)
 	}
 	if st, serr := o.InstanceState(r.Context()); serr == nil && (st == ops.StateStopped || st == ops.StateStopping) {
 		return problem.New(problem.InstanceAlreadyStopped, "The instance is stopped; use startThisServerInstance.")

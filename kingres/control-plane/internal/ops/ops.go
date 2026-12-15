@@ -91,6 +91,9 @@ type Ops struct {
 	// server's instance act on (nil: instance 1 only, the layout of a server that never
 	// had a failover).
 	WritableIDs func() []int
+	// LocalDirOfPort resolves the instance that listens on a port to its directory id on this server, and says whether it hosts the system database; nil: no instance
+	// other than the first can be addressed (the start, stop and restart of an instance that is not the first answer 404).
+	LocalDirOfPort func(port int) (dir int, hostsSystemDB bool, ok bool)
 	// EnforcedPrimary tells whether this server runs the primary of a group that has a standby: a stop or restart of
 	// its instances is then never run on a record that could not be written (F2-09): the exclusion of a failover
 	// lives in that record. nil: no group is enforced.

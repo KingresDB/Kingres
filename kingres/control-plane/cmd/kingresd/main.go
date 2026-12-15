@@ -447,7 +447,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		ring = monitor.NewRing(1440, 2000)
 		// Local is set whether or not the internal API is on: the steps of a task that run on this server (the preload change, the restart of an
 		// instance, the extension checks) use it, and a one-server install, which a package starts without "internal-listen", has no one else to run them.
-		opsSvc = &ops.Ops{Service: svc, Local: svc, Roles: proxy, Instances: svc.Manager(), WritableIDs: svc.WritableIDs, ServerHost: serverHost, PGPort: cfg.PGPort, Log: log, DiskFree: diskFreeOf(serverHost, cfg.DataDir), ExtAllowUnlisted: cfg.ExtensionsAllowUnlisted, Fault: faultHook}
+		opsSvc = &ops.Ops{Service: svc, Local: svc, Roles: proxy, Instances: svc.Manager(), WritableIDs: svc.WritableIDs, LocalDirOfPort: localDirOfPort(svc), ServerHost: serverHost, PGPort: cfg.PGPort, Log: log, DiskFree: diskFreeOf(serverHost, cfg.DataDir), ExtAllowUnlisted: cfg.ExtensionsAllowUnlisted, Fault: faultHook}
 		opsSvc.Audit = auditFn(sink, log)
 		opsSvc.Transfer = transferConfig(cfg, checkedAuthn, auditFn(sink, log))
 		opsSvc.HostFacts = hostFactsOf(cfg)
@@ -1199,4 +1199,16 @@ func writeServiceStoppingMark(dir string) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(dir, serviceStoppingMark), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
+}
+
+// localDirOfPort resolves a port to the local instance that listens on it and says whether that instance hosts the system database (the primary of the map group).
+func localDirOfPort(svc *cluster.Service) func(port int) (int, bool, bool) {
+	return func(port int) (int, bool, bool) {
+		for _, li := range svc.LocalInstances() {
+			if li.Port == port && !li.Unfinished {
+				return li.ID, li.ID == svc.ConnectID() && li.Role.Group == 0 && li.Role.Writable(), true
+			}
+		}
+		return 0, false, false
+	}
 }

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -706,4 +707,92 @@ func (f *fakeSettingsInstances) Modify(id int, fn func(*instance.ManagedSettings
 		return err
 	}
 	return f.WriteManaged(id, s)
+}
+
+// dirsFake is an instance manager with one process per directory id.
+type dirsFake struct {
+	mu  sync.Mutex
+	up  map[int]bool
+	log []string
+}
+
+func (f *dirsFake) Running(_ context.Context, id int) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.up[id], nil
+}
+func (f *dirsFake) set(id int, up bool, what string) {
+	f.mu.Lock()
+	f.up[id] = up
+	f.log = append(f.log, what)
+	f.mu.Unlock()
+}
+func (f *dirsFake) Start(_ context.Context, id int) error { f.set(id, true, "start "+strconv.Itoa(id)); return nil }
+func (f *dirsFake) Stop(_ context.Context, id int) error  { f.set(id, false, "stop "+strconv.Itoa(id)); return nil }
+func (f *dirsFake) Restart(_ context.Context, id int) error {
+	f.set(id, true, "restart "+strconv.Itoa(id))
+	return nil
+}
+func (f *dirsFake) WriteHBA(int, []instance.HBARule, bool) error { return nil }
+func (f *dirsFake) Reload(context.Context, int) error            { return nil }
+
+// A server with two instances lists both, and the second one can be stopped, started and restarted alone (it answered 404 before): the first one keeps running, the
+// state of the system database is untouched, an instance that is not on the server is still 404, and a stopped one answers the documented conflicts.
+func TestSecondInstanceOfTheServerCanBeStoppedStartedAndRestarted(t *testing.T) {
+	fd := &dirsFake{up: map[int]bool{1: true, 101: true}}
+	o := &ops.Ops{Instances: fd, Log: slog.New(slog.DiscardHandler),
+		LocalDirOfPort: func(port int) (int, bool, bool) {
+			switch port {
+			case 5432:
+				return 1, true, true
+			case 5433:
+				return 101, false, true
+			}
+			return 0, false, false
+		}}
+	e := newEnv(t, func(d *Deps) { d.Ops = o })
+	e.initialize()
+	ms := task.NewMemStore()
+	eng, err := task.NewEngine(ms, o.InstanceDefinitions(), task.Options{Holder: "test", Logger: slog.New(slog.DiscardHandler), Poll: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.SetEngine(eng)
+	t.Cleanup(o.Wait)
+	h := "h1"
+	e.mem.ServerList = []api.Server{{ID: h, Address: h + ":8091", Hostname: h, Status: "live", Instances: []api.Instance{
+		{ID: 1, ServerID: h, ShardGroupID: 0, IsMapGroup: true, Role: "primary", State: "running", Port: 5432},
+		{ID: 3, ServerID: h, ShardGroupID: 2, Role: "standby", State: "running", Port: 5433}}}}
+	e.mem.LocalServer = &h
+	ops1 := e.token(auth.RoleOps)
+	post := func(path string) int {
+		return e.do(req{method: "POST", path: "/api/v1/this-server/instances/" + path, bearer: ops1}).Code
+	}
+	if c := post("3/stop"); c != 202 {
+		t.Fatalf("stop of the second instance: %d", c)
+	}
+	eventually(t, "the stop", func() bool { up, _ := fd.Running(context.Background(), 101); return !up })
+	if up, _ := fd.Running(context.Background(), 1); !up {
+		t.Fatal("the stop of the second instance stopped the first")
+	}
+	wantProblem(t, e.do(req{method: "POST", path: "/api/v1/this-server/instances/3/stop", bearer: ops1}), 409, "instance_already_stopped")
+	wantProblem(t, e.do(req{method: "POST", path: "/api/v1/this-server/instances/3/restart", bearer: ops1}), 409, "instance_already_stopped")
+	if c := post("3/start"); c != 202 {
+		t.Fatalf("start of the second instance: %d", c)
+	}
+	eventually(t, "the start", func() bool { up, _ := fd.Running(context.Background(), 101); return up })
+	wantProblem(t, e.do(req{method: "POST", path: "/api/v1/this-server/instances/3/start", bearer: ops1}), 409, "instance_already_running")
+	if c := post("3/restart"); c != 202 {
+		t.Fatalf("restart of the second instance: %d", c)
+	}
+	eventually(t, "the restart", func() bool { fd.mu.Lock(); defer fd.mu.Unlock(); return fd.log[len(fd.log)-1] == "restart 101" })
+	wantProblem(t, e.do(req{method: "POST", path: "/api/v1/this-server/instances/9/stop", bearer: ops1}), 404, "not_found")
+	if st, _ := o.InstanceState(context.Background()); st != ops.StateRunning {
+		t.Fatalf("the state of the system database instance: %s", st)
+	}
+	for _, l := range fd.log {
+		if strings.HasSuffix(l, " 1") {
+			t.Fatalf("the first instance was touched: %v", fd.log)
+		}
+	}
 }
