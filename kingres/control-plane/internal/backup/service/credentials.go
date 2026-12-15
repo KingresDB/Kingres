@@ -27,6 +27,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/jobs"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repocreds"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/s3store"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/storeopen"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/credsvc"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
@@ -98,6 +99,9 @@ func checkS3(c *storeopen.S3Config) (storeopen.S3Config, error) {
 	u, err := url.Parse(strings.TrimSpace(c.Endpoint))
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
 		return out, &ValidationError{"s3/endpoint", "the endpoint is a URL with a host and no path, user or query"}
+	}
+	if err := s3store.CheckEndpointHost(u.Hostname()); err != nil {
+		return out, &ValidationError{"s3/endpoint", "the endpoint is a link-local, multicast or unspecified address (169.254.0.0/16, fe80::/10, 224.0.0.0/4, ff00::/8, 0.0.0.0, ::); loopback and private addresses are allowed"}
 	}
 	out.Endpoint = strings.TrimSuffix(u.String(), "/")
 	if u.Scheme != "https" {

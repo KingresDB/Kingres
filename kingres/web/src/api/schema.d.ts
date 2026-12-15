@@ -17526,7 +17526,7 @@ export interface components {
         };
         /** @description Added in 0.49.0. Where an S3 bucket is and how it is addressed. No secret. */
         BackupS3Config: {
-            /** @description URL of the S3 API, for example `https://s3.eu-west-1.amazonaws.com`. */
+            /** @description URL of the S3 API, for example `https://s3.eu-west-1.amazonaws.com`. An endpoint that is a link-local (169.254.0.0/16, fe80::/10), multicast or unspecified address is refused with 422 `validation_failed` (`/s3/endpoint`), and a host name that resolves to one is refused when the server connects to it; loopback and private addresses stay allowed (an on-premise MinIO). */
             endpoint: string;
             region: string;
             bucket: string;

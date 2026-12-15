@@ -24259,7 +24259,7 @@ components:
       required: [endpoint, region, bucket]
       additionalProperties: false
       properties:
-        endpoint: { type: string, description: 'URL of the S3 API, for example `https://s3.eu-west-1.amazonaws.com`.' }
+        endpoint: { type: string, description: 'URL of the S3 API, for example `https://s3.eu-west-1.amazonaws.com`. An endpoint that is a link-local (169.254.0.0/16, fe80::/10), multicast or unspecified address is refused with 422 `validation_failed` (`/s3/endpoint`), and a host name that resolves to one is refused when the server connects to it; loopback and private addresses stay allowed (an on-premise MinIO).' }
         region: { type: string }
         bucket: { type: string }
         prefix: { type: string, description: 'Optional key prefix inside the bucket.' }

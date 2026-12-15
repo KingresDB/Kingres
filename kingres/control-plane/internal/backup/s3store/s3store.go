@@ -87,6 +87,9 @@ func New(c Config) (*Store, error) {
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.Path != "" && u.Path != "/" || u.RawQuery != "" {
 		return nil, errors.New("s3: the endpoint must be a URL of the form https://host[:port]")
 	}
+	if err := CheckEndpointHost(u.Hostname()); err != nil {
+		return nil, err
+	}
 	if u.Scheme == "http" && !c.AllowInsecure && !isLoopback(u.Hostname()) {
 		return nil, errors.New("s3: the endpoint is plain http and not a loopback address: use https, or acknowledge the insecure transport")
 	}
@@ -123,7 +126,7 @@ func New(c Config) (*Store, error) {
 	}
 	cl := c.Client
 	if cl == nil {
-		cl = &http.Client{Timeout: 120 * time.Second}
+		cl = &http.Client{Timeout: 120 * time.Second, Transport: NewTransport(nil)}
 	}
 	return &Store{cfg: c, base: u, client: cl, signer: sigv4.Signer{Credentials: c.Credentials, Region: c.Region, Service: "s3"}}, nil
 }
