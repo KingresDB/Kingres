@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -57,6 +58,9 @@ func validatePolicy(req api.PartitionPolicyRequest) (policyArgs, error) {
 		}
 	}
 	dur("/partitionEvery", req.PartitionEvery, true)
+	if req.PartitionEvery != "" && isoDuration(req.PartitionEvery) && !partitionEveryOK(req.PartitionEvery) {
+		errs = append(errs, field("/partitionEvery", "must be one unit: PT1H, PT2H, PT3H, PT4H, PT6H, PT8H or PT12H, P<n>D (1 to 3660), P1M, P2M, P3M, P4M, P6M, or P<n>Y (1 to 1000)", "pattern"))
+	}
 	a.every = req.PartitionEvery
 	if req.CreateAhead != "" {
 		dur("/createAhead", req.CreateAhead, false)
@@ -570,3 +574,23 @@ func (o *Ops) maintainRunning(ctx context.Context, db, schema, table string) (bo
 }
 
 var _ = sqlx.Fixed("")
+
+var everyRE = regexp.MustCompile(`^(?:PT(?:1|2|3|4|6|8|12)H|P([1-9][0-9]{0,3})D|P(?:1|2|3|4|6)M|P([1-9][0-9]{0,3})Y)$`)
+
+// partitionEveryOK is the shape of partitionEvery that the contract allows: one unit, and the hours and months that divide a day and a year. The checks are made here, before the
+// owner of the table is looked at, so that a body that is wrong is 400 whoever owns the table.
+func partitionEveryOK(s string) bool {
+	m := everyRE.FindStringSubmatch(s)
+	if m == nil {
+		return false
+	}
+	if m[1] != "" {
+		n, _ := strconv.Atoi(m[1])
+		return n >= 1 && n <= 3660
+	}
+	if m[2] != "" {
+		n, _ := strconv.Atoi(m[2])
+		return n >= 1 && n <= 1000
+	}
+	return true
+}
