@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcmirror"
@@ -449,10 +450,33 @@ func tableInputs(in []api.CdcMirrorTableSpec, nameCase string) ([]cdcstore.Table
 	return out, nil
 }
 
+// validateMirrorCreate checks the members of CdcMirrorCreate that have a pattern or a length in the contract, so a name the table of mirrors would refuse
+// with its CHECK is answered with a 400 and the member's pointer instead of a 500.
+func validateMirrorCreate(req api.CdcMirrorCreate) []problem.FieldError {
+	var errs []problem.FieldError
+	if !cdcstore.NameRE.MatchString(req.Name) {
+		errs = append(errs, problem.FieldError{Field: "/name", Message: "must match ^[a-z0-9][a-z0-9_-]{0,62}$", Code: "pattern"})
+	}
+	if n := utf8.RuneCountInString(req.DatabaseName); n < 1 || n > 63 {
+		errs = append(errs, problem.FieldError{Field: "/databaseName", Message: "must be 1 to 63 characters", Code: "out_of_range"})
+	}
+	for i, t := range req.Tables {
+		switch t.Kind {
+		case "", "distributed", "reference", "local", "schema":
+		default:
+			errs = append(errs, problem.FieldError{Field: "/tables/" + strconv.Itoa(i) + "/kind", Message: "must be distributed, reference, local or schema", Code: "unknown_value"})
+		}
+	}
+	return errs
+}
+
 func (s *Server) createCdcMirror(c *call, w http.ResponseWriter, r *http.Request) error {
 	var req api.CdcMirrorCreate
 	if err := s.decodeStrict(w, r, &req); err != nil {
 		return err
+	}
+	if errs := validateMirrorCreate(req); len(errs) > 0 {
+		return problem.Validation("The mirror is not valid.", errs...)
 	}
 	rec, err := s.cdcRecords()
 	if err != nil {

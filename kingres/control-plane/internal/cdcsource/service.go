@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -90,8 +91,32 @@ func fieldErr(f, msg, code string) problem.FieldError {
 	return problem.FieldError{Field: f, Message: msg, Code: code}
 }
 
+// maxLengths are the maxLength members of CdcSourceCreate and CdcSourceUpdate, counted in characters.
+var maxLengths = []struct {
+	field string
+	max   int
+	of    func(in Input) string
+}{
+	{"/host", 253, func(in Input) string { return in.Host }},
+	{"/databaseName", 128, func(in Input) string { return in.Database }},
+	{"/container", 128, func(in Input) string { return in.Container }},
+	{"/instance", 128, func(in Input) string { return in.Instance }},
+	{"/userName", 128, func(in Input) string { return in.User }},
+}
+
 func (in Input) validate(create bool) []problem.FieldError {
 	var errs []problem.FieldError
+	if create && !cdcstore.NameRE.MatchString(in.Name) {
+		errs = append(errs, fieldErr("/name", "must match ^[a-z0-9][a-z0-9_-]{0,62}$", "pattern"))
+	}
+	for _, m := range maxLengths {
+		if utf8.RuneCountInString(m.of(in)) > m.max {
+			errs = append(errs, fieldErr(m.field, "must be at most "+strconv.Itoa(m.max)+" characters", "out_of_range"))
+		}
+	}
+	if utf8.RuneCount(in.Secrets[SecretPassword]) > 1024 {
+		errs = append(errs, fieldErr("/password", "must be at most 1024 characters", "out_of_range"))
+	}
 	has := func(n string) bool { return len(in.Secrets[n]) > 0 }
 	if create && !has(SecretPassword) && !(has(SecretClientKey) && has(SecretClientCert)) {
 		errs = append(errs, fieldErr("/password", "a password, or a client certificate with its key, is required", "required"))
