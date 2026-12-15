@@ -247,7 +247,7 @@ watch(
         </div>
         <FailoverReadiness :readiness="g.failover" />
         <TableWrap>
-          <table class="table">
+          <table class="table table-cards">
             <caption class="sr-only">
               Members of
               {{
@@ -277,7 +277,7 @@ watch(
                     standby {{ managedStandbyId(m) }}, managed by kingresd
                   </div>
                 </th>
-                <td>
+                <td data-label="Server">
                   Server {{ m.serverId }}
                   <span
                     v-if="m.role === 'primary' && !m.isOnPreferredServer"
@@ -285,9 +285,9 @@ watch(
                     ><span aria-hidden="true">&#9650;</span> Not preferred</span
                   >
                 </td>
-                <td>{{ m.role }}</td>
-                <td><StatusBadge :meta="INSTANCE_STATE[m.state]" /></td>
-                <td>
+                <td data-label="Role">{{ m.role }}</td>
+                <td data-label="State"><StatusBadge :meta="INSTANCE_STATE[m.state]" /></td>
+                <td data-label="Sync state">
                   <template v-if="m.syncState">
                     <StatusBadge :meta="SYNC_STATE[m.syncState]" />
                     <div class="muted">
@@ -300,7 +300,7 @@ watch(
                   </template>
                   <span v-else class="muted">-</span>
                 </td>
-                <td class="num">
+                <td class="num" data-label="Lag">
                   <template v-if="m.role === 'standby'">
                     <template v-if="m.lagSeconds === null && m.lagBytes === null"
                       ><span class="muted">not streaming</span></template
@@ -314,7 +314,7 @@ watch(
                   </template>
                   <template v-else>-</template>
                 </td>
-                <td class="num">{{ m.timeline }}</td>
+                <td class="num" data-label="Timeline">{{ m.timeline }}</td>
               </tr>
               <tr v-if="!g.primary">
                 <td colspan="7">
