@@ -150,4 +150,9 @@ describe('the notice of a refused form and the network rules (Q14, Q15, Q16)', (
     expect(text).toMatch(/\.rule-select \{\s*width: 9\.5rem/)
     expect(text).toMatch(/td > \.input \{\s*width: 100%/)
   })
+
+  it('puts a space before the size in the drop database dialog', () => {
+    const text = readFileSync(join(process.cwd(), 'src', 'pages', 'DatabaseDetailPage.vue'), 'utf8')
+    expect(text).toMatch(/>\{\{ ' ' \}\}\(\{\{ formatBytes\(db\.stats\.sizeBytes\) \}\}\)</)
+  })
 })
