@@ -4,6 +4,7 @@
 package httpapi
 
 import (
+	"net/http/httptest"
 	"slices"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
@@ -100,4 +101,112 @@ func TestAuthenticatedOperationsAnswerAndDeclareTheUnknownQueryParameter(t *test
 			t.Errorf("%s answers 400 to an unknown query parameter and does not declare it", op.ID)
 		}
 	}
+}
+
+// idPathParameters are the path parameters that the handlers read with pathInt64 (at least 1) or with pathInt32Min / pathInt64Min at 0: the contract declares
+// the same minimum on every operation that has one of them.
+var idPathParameters = map[string]float64{
+	"anchorId": 1, "backupId": 1, "bundleId": 1, "changeId": 1, "mirrorId": 1, "reportId": 1, "repositoryId": 1, "restoreId": 1, "restorePointId": 1, "runId": 1,
+	"scheduleId": 1, "snapshotId": 1, "sourceId": 1, "targetId": 1, "taskId": 1, "verificationId": 1, "witnessId": 1,
+	"bucket": 0, "shardGroupId": 0,
+}
+
+func TestIntegerPathParametersDeclareTheMinimumTheHandlersEnforce(t *testing.T) {
+	doc := loadSpec(t)
+	seen := map[string]bool{}
+	for _, op := range doc.Operations {
+		for _, name := range op.PathParams {
+			want, ok := idPathParameters[name]
+			if !ok {
+				continue
+			}
+			schema := pathParamSchema(doc.Raw, op.ID, name)
+			min, declared := schema["minimum"]
+			if !declared || toFloat(min) != want {
+				t.Errorf("%s: path parameter %s declares minimum %v, the handler enforces %v", op.ID, name, min, want)
+			}
+			seen[name] = true
+		}
+	}
+	for name := range idPathParameters {
+		if !seen[name] {
+			t.Errorf("no operation has the path parameter %s", name)
+		}
+	}
+}
+
+func TestPathParameterMinimums(t *testing.T) {
+	read := func(value string, f func(p *params)) *params {
+		r := httptest.NewRequest("GET", "/x", nil)
+		r.SetPathValue("id", value)
+		p := newParams(r)
+		f(p)
+		return p
+	}
+	for _, c := range []struct {
+		value string
+		f     func(p *params)
+		bad   bool
+	}{
+		{"1", func(p *params) { p.pathInt64("id") }, false},
+		{"0", func(p *params) { p.pathInt64("id") }, true},
+		{"-5", func(p *params) { p.pathInt64("id") }, true},
+		{"x", func(p *params) { p.pathInt64("id") }, true},
+		{"0", func(p *params) { p.pathInt64Min("id", 0) }, false},
+		{"-1", func(p *params) { p.pathInt64Min("id", 0) }, true},
+		{"0", func(p *params) { p.pathInt32Min("id", 0) }, false},
+		{"-1", func(p *params) { p.pathInt32Min("id", 0) }, true},
+	} {
+		if got := read(c.value, c.f).err() != nil; got != c.bad {
+			t.Errorf("%q: refused = %v, want %v", c.value, got, c.bad)
+		}
+	}
+}
+
+// pathParamSchema returns the schema of a path parameter of an operation (declared on the operation or on its path), with $ref followed.
+func pathParamSchema(raw map[string]any, opID, name string) map[string]any {
+	deref := func(v any) map[string]any {
+		m, _ := v.(map[string]any)
+		for i := 0; i < 5 && m != nil; i++ {
+			r, ok := m["$ref"].(string)
+			if !ok {
+				break
+			}
+			var cur any = raw
+			for _, part := range strings.Split(strings.TrimPrefix(r, "#/"), "/") {
+				cm, _ := cur.(map[string]any)
+				cur = cm[part]
+			}
+			m, _ = cur.(map[string]any)
+		}
+		return m
+	}
+	paths, _ := raw["paths"].(map[string]any)
+	for _, pi := range paths {
+		pim, _ := pi.(map[string]any)
+		var hit map[string]any
+		for k, o := range pim {
+			if om, ok := o.(map[string]any); ok && k != "parameters" && om["operationId"] == opID {
+				hit = om
+			}
+		}
+		if hit == nil {
+			continue
+		}
+		var all []any
+		all = append(all, asAnySlice(pim["parameters"])...)
+		all = append(all, asAnySlice(hit["parameters"])...)
+		for _, p := range all {
+			pm := deref(p)
+			if pm["name"] == name && pm["in"] == "path" {
+				return deref(pm["schema"])
+			}
+		}
+	}
+	return nil
+}
+
+func asAnySlice(v any) []any {
+	s, _ := v.([]any)
+	return s
 }

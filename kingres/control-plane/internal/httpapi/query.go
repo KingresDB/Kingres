@@ -151,33 +151,30 @@ func (p *params) pathInt32(name string) int32 {
 	return int32(n)
 }
 
-// pathInt64 reads an int64 path parameter.
-func (p *params) pathInt64(name string) int64 {
+// pathInt32Min reads an int32 path parameter of at least min.
+func (p *params) pathInt32Min(name string, min int32) int32 {
+	before := len(p.errs)
+	n := p.pathInt32(name)
+	if len(p.errs) == before && n < min {
+		p.fail(name, "must be at least "+strconv.FormatInt(int64(min), 10), "out_of_range")
+	}
+	return n
+}
+
+// pathInt64 reads an int64 path parameter that names a record: the contract declares minimum 1 for them, and the numbers are never lower.
+func (p *params) pathInt64(name string) int64 { return p.pathInt64Min(name, 1) }
+
+// pathInt64Min reads an int64 path parameter of at least min.
+func (p *params) pathInt64Min(name string, min int64) int64 {
 	v := p.r.PathValue(name)
 	n, err := strconv.ParseInt(v, 10, 64)
 	if err != nil {
 		p.fail(name, "must be an integer", "type")
 		return 0
 	}
-	return n
-}
-
-// pathInt64Min reads an int64 path parameter that the contract gives a minimum; a smaller value is refused as a parameter, not looked up.
-func (p *params) pathInt64Min(name string, min int64) int64 {
-	before := len(p.errs)
-	n := p.pathInt64(name)
-	if len(p.errs) == before && n < min {
+	if n < min {
 		p.fail(name, "must be at least "+strconv.FormatInt(min, 10), "out_of_range")
-	}
-	return n
-}
-
-// pathInt32Min is pathInt64Min for an int32 path parameter.
-func (p *params) pathInt32Min(name string, min int32) int32 {
-	before := len(p.errs)
-	n := p.pathInt32(name)
-	if len(p.errs) == before && n < min {
-		p.fail(name, "must be at least "+strconv.FormatInt(int64(min), 10), "out_of_range")
+		return 0
 	}
 	return n
 }

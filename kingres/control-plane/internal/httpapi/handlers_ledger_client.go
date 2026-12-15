@@ -225,7 +225,7 @@ func (s *Server) acknowledgeLedgerDivergence(c *call, w http.ResponseWriter, r *
 	}
 	pp := newParams(r)
 	db := pp.pathName("databaseName")
-	group := pp.pathInt64("shardGroupId")
+	group := pp.pathInt64Min("shardGroupId", 0)
 	if p := pp.err(); p != nil {
 		return p
 	}

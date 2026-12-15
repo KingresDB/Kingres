@@ -115,17 +115,19 @@ func (s *Server) cdcActor(ctx context.Context, c *call) (cdcstore.Actor, error) 
 }
 
 func sourceID(r *http.Request) (int64, error) {
-	id, err := strconv.ParseInt(r.PathValue("sourceId"), 10, 64)
-	if err != nil || id < 1 {
-		return 0, problem.New(problem.NotFound, "There is no such source.")
+	pp := newParams(r)
+	id := pp.pathInt64("sourceId")
+	if p := pp.err(); p != nil {
+		return 0, p
 	}
 	return id, nil
 }
 
 func mirrorID(r *http.Request) (int64, error) {
-	id, err := strconv.ParseInt(r.PathValue("mirrorId"), 10, 64)
-	if err != nil || id < 1 {
-		return 0, problem.New(problem.NotFound, "There is no such mirror.")
+	pp := newParams(r)
+	id := pp.pathInt64("mirrorId")
+	if p := pp.err(); p != nil {
+		return 0, p
 	}
 	return id, nil
 }
