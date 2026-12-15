@@ -172,8 +172,8 @@ func TestLedgerDigestsVerificationsAndUpdatableTables(t *testing.T) {
 	e.expect(t, 200, "PUT", "/databases/old01/schemas/public/tables/t/ledger", map[string]any{"mode": "updatable"})
 	oq("insert into public.t values (1)")
 	e.expect(t, 201, "POST", "/databases/old01/ledger/digests", nil)
-	e.mustTask(t, "DELETE", "/databases/old01", nil)
-	e.mustTask(t, "DELETE", "/databases/ldb", nil)
+	e.mustTask(t, "DELETE", "/databases/old01?confirm=old01", nil)
+	e.mustTask(t, "DELETE", "/databases/ldb?confirm=ldb", nil)
 }
 
 // call3 starts a verification and returns the last recorded verification state

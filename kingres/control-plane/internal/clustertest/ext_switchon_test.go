@@ -283,7 +283,7 @@ func swSwitchOn(t *testing.T, leader *clustertest.Node, all []*clustertest.Node)
 	}
 
 	// the database of pg_cron is not dropped while the setting names it (and the setting is not removed while the library is preloaded and a job could run)
-	if st, pr := leader.Do("DELETE", "/databases/cr", nil, nil); st != 409 || !strings.Contains(fmt.Sprint(pr["detail"]), "cron.database_name") {
+	if st, pr := leader.Do("DELETE", "/databases/cr?confirm=cr", nil, nil); st != 409 || !strings.Contains(fmt.Sprint(pr["detail"]), "cron.database_name") {
 		t.Errorf("dropping the database of pg_cron: %d %v", st, pr)
 	}
 

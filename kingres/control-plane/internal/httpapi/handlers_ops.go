@@ -428,14 +428,20 @@ func (s *Server) updateDatabase(c *call, w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) dropDatabase(c *call, w http.ResponseWriter, r *http.Request) error {
+	pp := newParams(r)
+	name := pp.pathName("databaseName")
+	// The type-the-name confirmation of the contract: required, and equal to the name in the path.
+	if confirm := pp.q.Get("confirm"); confirm == "" {
+		pp.fail("confirm", "is required: repeat the name of the database", "required")
+	} else if confirm != name {
+		pp.fail("confirm", "must equal the name of the database", "confirmation")
+	}
+	if p := pp.err(); p != nil {
+		return p
+	}
 	o, err := s.needOps()
 	if err != nil {
 		return err
-	}
-	pp := newParams(r)
-	name := pp.pathName("databaseName")
-	if p := pp.err(); p != nil {
-		return p
 	}
 	in, err := o.PrepareDropDatabase(r.Context(), name)
 	if err != nil {

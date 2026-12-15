@@ -236,7 +236,7 @@ func TestMutationsNeedAdmin(t *testing.T) {
 		{"PUT", "/settings/network-access", map[string]any{"revision": 1, "tlsRequired": false, "rules": []any{}}},
 		{"POST", "/databases", map[string]any{"name": "zzdb"}},
 		{"PATCH", "/databases/postgres", map[string]any{"replication": map[string]any{"durability": "async"}}},
-		{"DELETE", "/databases/postgres", nil},
+		{"DELETE", "/databases/postgres?confirm=postgres", nil},
 		{"PUT", "/databases/postgres/schemas/public/tables/t/distribution", map[string]any{"method": "hash", "distributionColumn": "id"}},
 		{"PUT", "/databases/postgres/schemas/public/tables/t/ledger", map[string]any{"mode": "appendOnly"}},
 	}
@@ -287,7 +287,7 @@ func TestInjectionAttempts(t *testing.T) {
 			{"POST", "/databases", map[string]any{"name": s}},
 			{"POST", "/databases", map[string]any{"name": "injdb", "general": map[string]any{"encoding": s, "lcCollate": s}}},
 			{"PATCH", "/databases/" + safePath(s), map[string]any{"general": map[string]any{"owner": s}}},
-			{"DELETE", "/databases/" + safePath(s), nil},
+			{"DELETE", "/databases/" + safePath(s) + "?confirm=" + safePath(s), nil},
 			{"PUT", "/databases/postgres/schemas/" + safePath(s) + "/tables/" + safePath(s) + "/distribution", map[string]any{"method": "hash", "distributionColumn": s}},
 			{"PUT", "/databases/postgres/schemas/public/tables/x/ledger", map[string]any{"mode": s}},
 			{"PUT", "/settings/network-access", map[string]any{"revision": 1, "tlsRequired": false, "rules": []any{
@@ -477,13 +477,13 @@ func TestDatabasesTablesAndLedger(t *testing.T) {
 
 	// Drop every database; a protected one cannot be dropped.
 	for _, c := range combos {
-		e.mustTask(t, "DELETE", "/databases/"+c.name, nil)
+		e.mustTask(t, "DELETE", "/databases/"+c.name+"?confirm="+c.name, nil)
 		if st, _, _ := e.call("GET", "/databases/"+c.name, nil, nil); st != 404 {
 			t.Errorf("%s still exists: %d", c.name, st)
 		}
 	}
 	for _, p := range []string{"postgres", "template1", "kingres_system"} {
-		if st, _, _ := e.call("DELETE", "/databases/"+p, nil, nil); st < 400 {
+		if st, _, _ := e.call("DELETE", "/databases/"+p+"?confirm="+p, nil, nil); st < 400 {
 			t.Errorf("dropping %s: %d", p, st)
 		}
 	}
@@ -584,7 +584,7 @@ func TestGrantsAndWorkbench(t *testing.T) {
 	if !strings.Contains(string(auditBytes), `"executeQuery"`) || !strings.Contains(string(auditBytes), "sqlHash") {
 		t.Error("workbench execution not audited with length and hash")
 	}
-	e.mustTask(t, "DELETE", "/databases/gdb", nil)
+	e.mustTask(t, "DELETE", "/databases/gdb?confirm=gdb", nil)
 	e.expect(t, 204, "DELETE", "/roles/reader", nil)
 }
 

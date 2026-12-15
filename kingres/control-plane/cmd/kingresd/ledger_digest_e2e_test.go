@@ -119,6 +119,6 @@ func TestLedgerVerificationAgainstARecordedDigest(t *testing.T) {
 	if bc, _ := run["blocksChecked"].(float64); run["state"] != "passed" || run["digestId"] != nil || bc < 2 {
 		t.Errorf("a run without a digest after it: %v", run)
 	}
-	e.mustTask(t, "DELETE", "/databases/vdgdb", nil)
-	e.mustTask(t, "DELETE", "/databases/vdgother", nil)
+	e.mustTask(t, "DELETE", "/databases/vdgdb?confirm=vdgdb", nil)
+	e.mustTask(t, "DELETE", "/databases/vdgother?confirm=vdgother", nil)
 }

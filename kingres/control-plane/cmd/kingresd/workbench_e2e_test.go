@@ -30,7 +30,7 @@ func (e *cp) wbq(db, sql string, extra map[string]any) (int, map[string]any) {
 func TestWorkbenchCutDMLIsCommitted(t *testing.T) {
 	e := shared(t)
 	e.mustTask(t, "POST", "/databases", map[string]any{"name": "cutdb"})
-	defer e.mustTask(t, "DELETE", "/databases/cutdb", nil)
+	defer e.mustTask(t, "DELETE", "/databases/cutdb?confirm=cutdb", nil)
 	for _, sql := range []string{
 		"create table public.big (id int primary key, x int not null default 0)",
 		"insert into public.big select g from generate_series(1, 5000) g",
@@ -98,7 +98,7 @@ func TestWorkbenchHugeValueIsBounded(t *testing.T) {
 func TestLedgerDigestScopeAttributionAndBytes(t *testing.T) {
 	e := shared(t)
 	e.mustTask(t, "POST", "/databases", map[string]any{"name": "scopedb", "ledger": map[string]any{"mode": "optIn"}})
-	defer e.mustTask(t, "DELETE", "/databases/scopedb", nil)
+	defer e.mustTask(t, "DELETE", "/databases/scopedb?confirm=scopedb", nil)
 	for _, sql := range []string{"create table public.a (id int primary key)", "select 1"} {
 		if st, out := e.wbq("scopedb", sql, nil); st != 200 {
 			t.Fatalf("%s: %d %v", sql, st, out)
@@ -184,7 +184,7 @@ func TestWorkbenchIgnoresBareAdminMemberships(t *testing.T) {
 func TestWorkbenchCancelStatementRoute(t *testing.T) {
 	e := shared(t)
 	e.mustTask(t, "POST", "/databases", map[string]any{"name": "canceldb"})
-	defer e.mustTask(t, "DELETE", "/databases/canceldb", nil)
+	defer e.mustTask(t, "DELETE", "/databases/canceldb?confirm=canceldb", nil)
 	done := make(chan map[string]any, 1)
 	status := make(chan int, 1)
 	go func() {

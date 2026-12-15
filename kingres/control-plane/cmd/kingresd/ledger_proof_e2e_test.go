@@ -435,7 +435,7 @@ func TestInclusionProofOnLedger01(t *testing.T) {
 	if st, raw = e.proof("pf01", map[string]any{"schema": "public", "table": "t", "primaryKey": key}); st != 200 {
 		t.Errorf("proof of a 0.1 row after the update: %d %s", st, raw)
 	}
-	e.mustTask(t, "DELETE", "/databases/pf01", nil)
+	e.mustTask(t, "DELETE", "/databases/pf01?confirm=pf01", nil)
 }
 
 func TestInclusionProofOnADatabaseWithoutLedger(t *testing.T) {
@@ -450,7 +450,7 @@ func TestInclusionProofOnADatabaseWithoutLedger(t *testing.T) {
 		t.Errorf("verifications of a database without ledger: %v", out)
 	}
 	e.expect(t, 404, "GET", "/databases/nosuchdb/ledger/verifications", nil)
-	e.mustTask(t, "DELETE", "/databases/pfplain", nil)
+	e.mustTask(t, "DELETE", "/databases/pfplain?confirm=pfplain", nil)
 }
 
 func TestLedgerVerificationRecords(t *testing.T) {
@@ -580,6 +580,6 @@ func TestLedgerVerificationRecords(t *testing.T) {
 	}
 	e.expect(t, 204, "DELETE", "/roles/vr_ro", nil)
 	e.expect(t, 204, "DELETE", "/roles/vr_stats", nil)
-	e.mustTask(t, "DELETE", "/databases/vrdb", nil)
-	e.mustTask(t, "DELETE", "/databases/vrdb2", nil)
+	e.mustTask(t, "DELETE", "/databases/vrdb?confirm=vrdb", nil)
+	e.mustTask(t, "DELETE", "/databases/vrdb2?confirm=vrdb2", nil)
 }

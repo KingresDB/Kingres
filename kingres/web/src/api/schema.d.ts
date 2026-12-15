@@ -2353,7 +2353,7 @@ export interface paths {
         /**
          * Drop a database
          * @description Drops the database on every shard group. Irreversible. The caller must repeat the database name in the
-         *     `confirm` query parameter (type-the-name confirmation), otherwise 422. Ledger tables do not
+         *     `confirm` query parameter (type-the-name confirmation), otherwise 400 `validation_failed` with the field `confirm`. Ledger tables do not
          *     protect a database from being dropped; the audit log keeps the record.
          */
         delete: operations["dropDatabase"];
