@@ -135,7 +135,7 @@ The Db2 connector ends a transaction **only when the next transaction starts**. 
 
 ### PostgreSQL (15 to 19)
 
-The same as the incoming live transfer ([live-transfer.md](live-transfer.md)): `wal_level = logical`, a role with `REPLICATION` and `SELECT`, free slots, and the source's own administrator's publication if you use one. A mirror keeps its slot for months, so the cap on retained WAL (`liveTransfer.maxRetainedWalBytes`) is the only protection of the source's disk: set it knowingly. A **failover of the source** loses the slot (unless the source made it a failover slot) and ends the mirror as `position_lost`.
+The same as the incoming live transfer ([live-transfer.md](live-transfer.md)): `wal_level = logical`, a role with `REPLICATION` and `SELECT`, free slots, and the source's own administrator's publication if you use one. Without one, the start makes two publications on the source (`kingres_cdc_<id>` for the tables and `kingres_cdc_<id>_ins` for the insert-only ones), so the role also needs `CREATE` on the source database and must own the mirrored tables: a role that only has `SELECT` passes the test of the source and the preflight and then fails the start with `permission denied for database` (the mirror ends `failed`; grant the right and run the preflight and the start again). A mirror keeps its slot for months, so the cap on retained WAL (`liveTransfer.maxRetainedWalBytes`) is the only protection of the source's disk: set it knowingly. A **failover of the source** loses the slot (unless the source made it a failover slot) and ends the mirror as `position_lost`.
 
 ## Target tables of the mirror
 
