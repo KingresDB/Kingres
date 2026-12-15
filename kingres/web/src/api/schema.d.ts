@@ -10031,13 +10031,13 @@ export interface components {
          * @enum {string}
          */
         ShardingMode: "row" | "schema" | "both";
-        /** @description Sharding settings of a create request. A group that is present must be complete. */
+        /** @description Sharding settings of a create request. A group that is present may leave out any member; a member that is left out takes the cluster default (`enabled` false). */
         ShardingCreateSettings: {
             /**
              * @description Whether tables of this database can be distributed. Can be turned on later, never off.
              * @default false
              */
-            enabled: boolean;
+            enabled?: boolean;
             /**
              * @description Number of hash buckets per colocation group, 1 to 4096, default 128. Fixed at creation (immutable). Optional since 0.15.0 (it was required) and ignored in mode `schema`.
              * @default 128
@@ -10061,9 +10061,9 @@ export interface components {
              */
             replicaCount: number;
         };
-        /** @description Replication settings of a create request. The replica count is a cluster setting and cannot be given here. */
+        /** @description Replication settings of a create request. The replica count is a cluster setting and cannot be given here. `durability` may be left out and then takes the default (`sync`). */
         ReplicationCreateSettings: {
-            durability: components["schemas"]["Durability"];
+            durability?: components["schemas"]["Durability"];
         };
         /** @description Ledger settings as read back (response only; the create request uses `LedgerCreateSettings`). */
         LedgerSettings: {
@@ -10072,14 +10072,14 @@ export interface components {
             /** @description How often a block is closed and a digest generated automatically; null when not available. */
             digestIntervalSeconds: number | null;
         };
-        /** @description Ledger settings of a create request. A group that is present must be complete. */
+        /** @description Ledger settings of a create request. A group that is present may leave out any member; a member that is left out takes the default (`mode` off, `digestIntervalSeconds` 3600). */
         LedgerCreateSettings: {
-            mode: components["schemas"]["LedgerMode"];
+            mode?: components["schemas"]["LedgerMode"];
             /**
              * @description How often a block is closed and a digest generated automatically.
              * @default 3600
              */
-            digestIntervalSeconds: number;
+            digestIntervalSeconds?: number;
         };
         /** @description Live statistics of a database. A statistic the backend cannot measure is null ("not available"), never 0. */
         DatabaseStats: {
@@ -10249,7 +10249,7 @@ export interface components {
             /** @description The databases. */
             items: components["schemas"]["Database"][];
         };
-        /** @description A new database. A settings group that is present must be complete; an omitted group takes cluster defaults. */
+        /** @description A new database. A settings group that is present may leave out any of its members, and an omitted group is left out as a whole; what is left out takes the cluster default (the command line sends only the members that its flags name). */
         DatabaseCreateRequest: {
             /** @description Database name; lower-case letters, digits and underscore. */
             name: string;

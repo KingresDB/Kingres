@@ -14976,8 +14976,7 @@ components:
       enum: [row, schema, both]
     ShardingCreateSettings:
       type: object
-      description: Sharding settings of a create request. A group that is present must be complete.
-      required: [enabled]
+      description: Sharding settings of a create request. A group that is present may leave out any member; a member that is left out takes the cluster default (`enabled` false).
       properties:
         enabled:
           type: boolean
@@ -15016,8 +15015,7 @@ components:
             in any request schema.
     ReplicationCreateSettings:
       type: object
-      description: Replication settings of a create request. The replica count is a cluster setting and cannot be given here.
-      required: [durability]
+      description: Replication settings of a create request. The replica count is a cluster setting and cannot be given here. `durability` may be left out and then takes the default (`sync`).
       properties:
         durability:
           $ref: '#/components/schemas/Durability'
@@ -15040,8 +15038,7 @@ components:
           description: How often a block is closed and a digest generated automatically; null when not available.
     LedgerCreateSettings:
       type: object
-      description: Ledger settings of a create request. A group that is present must be complete.
-      required: [mode, digestIntervalSeconds]
+      description: Ledger settings of a create request. A group that is present may leave out any member; a member that is left out takes the default (`mode` off, `digestIntervalSeconds` 3600).
       properties:
         mode:
           $ref: '#/components/schemas/LedgerMode'
@@ -15317,7 +15314,7 @@ components:
           items: { $ref: '#/components/schemas/Database' }
     DatabaseCreateRequest:
       type: object
-      description: A new database. A settings group that is present must be complete; an omitted group takes cluster defaults.
+      description: A new database. A settings group that is present may leave out any of its members, and an omitted group is left out as a whole; what is left out takes the cluster default (the command line sends only the members that its flags name).
       required: [name]
       properties:
         name:
