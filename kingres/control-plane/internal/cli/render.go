@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -20,8 +21,8 @@ type Col struct {
 	Head string
 	// Path is a dotted path into the JSON object ("progress.percent").
 	Path string
-	// Fmt is "" (plain), "bytes" (a size), "pct" (a percentage) "alerts" (open alert counts per severity with a partial marker) or "count"
-	// (the number of elements of a list).
+	// Fmt is "" (plain), "bytes" (a size), "pct" (a percentage) "alerts" (open alert counts per severity with a partial marker) "count"
+	// (the number of elements of a list) or "counts" (an object of counts as "live 3, suspect 1", zeros left out).
 	Fmt string
 }
 
@@ -39,20 +40,31 @@ func lookup(v any, path string) any {
 
 // cell renders a JSON value for a table: null is "-" (not available, never 0).
 func cell(v any, f string) string {
+	s, _ := cellCut(v, f)
+	return s
+}
+
+// cellCut is cell that also says whether it cut the text of a document (a value that is not a scalar or a list of scalars, longer than 70 characters): a text that happens to end
+// in "..." is not a cut one.
+func cellCut(v any, f string) (string, bool) {
 	switch f {
 	case "count":
 		if l, ok := v.([]any); ok {
-			return strconv.Itoa(len(l))
+			return strconv.Itoa(len(l)), false
 		}
-		return "-"
+		return "-", false
+	case "counts":
+		if m, ok := v.(map[string]any); ok {
+			return countsLine(m), false
+		}
 	case "alerts":
 		if m, ok := v.(map[string]any); ok {
-			return alertCounts(m)
+			return alertCounts(m), false
 		}
 	case "bytes":
 		if n, ok := v.(json.Number); ok {
 			if i, err := n.Int64(); err == nil {
-				return humanBytes(i)
+				return humanBytes(i), false
 			}
 		}
 	case "storage":
@@ -62,26 +74,26 @@ func cell(v any, f string) string {
 	case "pct":
 		if n, ok := v.(json.Number); ok {
 			if f, err := n.Float64(); err == nil {
-				return strconv.FormatFloat(f, 'f', 0, 64) + "%"
+				return strconv.FormatFloat(f, 'f', 0, 64) + "%", false
 			}
-			return n.String() + "%"
+			return n.String() + "%", false
 		}
 	}
 	switch x := v.(type) {
 	case nil:
-		return "-"
+		return "-", false
 	case string:
 		if x == "" {
-			return "-"
+			return "-", false
 		}
-		return strings.Join(strings.Fields(sanitize(strings.ReplaceAll(x, "\n", " "))), " ")
+		return strings.Join(strings.Fields(sanitize(strings.ReplaceAll(x, "\n", " "))), " "), false
 	case json.Number:
-		return x.String()
+		return x.String(), false
 	case bool:
-		return strconv.FormatBool(x)
+		return strconv.FormatBool(x), false
 	case []any:
 		if len(x) == 0 {
-			return "-"
+			return "-", false
 		}
 		parts := make([]string, len(x))
 		scalar := true
@@ -93,15 +105,15 @@ func cell(v any, f string) string {
 			parts[i] = cell(e, "")
 		}
 		if scalar {
-			return strings.Join(parts, ",")
+			return strings.Join(parts, ","), false
 		}
 	}
 	b, _ := json.Marshal(v)
 	s := string(b)
 	if utf8.RuneCountInString(s) > 70 {
-		s = string([]rune(s)[:67]) + "..."
+		return string([]rune(s)[:67]) + "...", true
 	}
-	return s
+	return s, false
 }
 
 // storageText names the storage of a table: its access method, or for a partitioned table (the contract gives it no access method of its own) "partitioned" with the number
@@ -122,6 +134,25 @@ func storageText(m map[string]any) string {
 		return "partitioned"
 	}
 	return "partitioned (" + strings.Join(parts, ", ") + ")"
+}
+
+// countsLine writes an object of counts as "live 3, suspect 1": the members that
+// are not zero, and "live" always, so that nothing of the object is cut off.
+func countsLine(m map[string]any) string {
+	var parts []string
+	keys := sortedKeys(m)
+	sort.SliceStable(keys, func(i, j int) bool { return keys[i] == "live" && keys[j] != "live" })
+	for _, k := range keys {
+		n := cell(m[k], "")
+		if n == "0" && k != "live" {
+			continue
+		}
+		parts = append(parts, k+" "+n)
+	}
+	if len(parts) == 0 {
+		return "-"
+	}
+	return strings.Join(parts, ", ")
 }
 
 func humanBytes(n int64) string {
@@ -192,9 +223,20 @@ func renderList(w io.Writer, items []any, cols []Col) {
 // renderDetail prints one object as "name  value" lines.
 func renderDetail(w io.Writer, obj map[string]any, cols []Col) {
 	if len(cols) == 0 {
-		for _, k := range sortedKeys(obj) {
-			cols = append(cols, Col{Head: k, Path: k})
+		// No columns of its own: every member, a nested object as its own members
+		// (a dotted head), so that nothing is cut off at 70 characters.
+		var heads, vals []string
+		flattenDetail("", obj, &heads, &vals)
+		width := 0
+		for _, h := range heads {
+			if n := utf8.RuneCountInString(h); n > width {
+				width = n
+			}
 		}
+		for i, h := range heads {
+			fmt.Fprintf(w, "%-*s  %s\n", width, h, vals[i])
+		}
+		return
 	}
 	width := 0
 	for _, c := range cols {
@@ -204,6 +246,33 @@ func renderDetail(w io.Writer, obj map[string]any, cols []Col) {
 	}
 	for _, c := range cols {
 		fmt.Fprintf(w, "%-*s  %s\n", width, c.Head, cell(lookup(obj, c.Path), c.Fmt))
+	}
+}
+
+// detailLimit is the most characters of one member of a detail view (a long list of objects is cut there and says so).
+const detailLimit = 2000
+
+// flattenDetail lists the members of an object; a member that is an object
+// (not empty) is listed through its own members as "parent.child".
+func flattenDetail(prefix string, obj map[string]any, heads, vals *[]string) {
+	for _, k := range sortedKeys(obj) {
+		v := obj[k]
+		if m, ok := v.(map[string]any); ok && len(m) > 0 {
+			flattenDetail(prefix+k+".", m, heads, vals)
+			continue
+		}
+		*heads = append(*heads, prefix+k)
+		s, cut := cellCut(v, "")
+		if cut {
+			// a list of objects: the document, not the first 67 characters, but not without a bound either
+			if b, err := json.Marshal(v); err == nil {
+				s = string(b)
+				if r := []rune(s); len(r) > detailLimit {
+					s = string(r[:detailLimit]) + fmt.Sprintf("... (%d more characters; --json prints all of it)", len(r)-detailLimit)
+				}
+			}
+		}
+		*vals = append(*vals, s)
 	}
 }
 

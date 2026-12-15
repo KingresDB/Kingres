@@ -41,7 +41,7 @@ var specs = []Spec{
 		Long: "Open alerts are counted per severity over all servers. When a server did not answer (or runs a version before 0.53.0) the line says partial and names it: the numbers may then be too low. Use --json for the members partial and missingServers; use \"alert list --state open\" to see the alerts.",
 		Cols: []Col{{Head: "name", Path: "name"}, {Head: "health", Path: "health"}, {Head: "version", Path: "version"}, {Head: "databases", Path: "databaseCount"},
 			{Head: "open alerts", Path: "openAlerts", Fmt: "alerts"}, {Head: "manager leader", Path: "managerLeader.serverId"}, {Head: "map group available", Path: "mapGroupAvailable"},
-			{Head: "servers", Path: "servers"}, {Head: "rebalance needed", Path: "rebalance.needed"}, {Head: "rebalance running", Path: "rebalance.running"}, {Head: "updated", Path: "updatedAt"}}},
+			{Head: "servers", Path: "servers", Fmt: "counts"}, {Head: "rebalance needed", Path: "rebalance.needed"}, {Head: "rebalance running", Path: "rebalance.running"}, {Head: "updated", Path: "updatedAt"}}},
 	{Name: "cluster summary", Short: "the short form of the cluster status (works with the kingres_stats role)", Op: "getClusterSummary"},
 	{Name: "cluster topology", Short: "shard groups, their primaries and standbys, and the replication lag", Op: "getReplicationTopology", Items: "groups",
 		Cols: []Col{{Head: "group", Path: "id"}, {Head: "map", Path: "isMapGroup"}, {Head: "primary", Path: "primary.serverId"}, {Head: "standbys", Path: "standbys", Fmt: "count"}, {Head: "health", Path: "health"}, {Head: "lease enforced", Path: "lease.enforced"}, {Head: "enforced by", Path: "lease.enforcedBy"}, {Head: "preferred primary", Path: "preferredPrimaryServerId"}}},
