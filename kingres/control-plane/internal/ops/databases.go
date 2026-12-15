@@ -770,6 +770,12 @@ func (o *Ops) UpdateDatabase(ctx context.Context, actor, name string, req api.Da
 			if err := o.registerOnOthers(ctx, name); err != nil {
 				return err
 			}
+			if o.EnsureCatalogPrimaries != nil {
+				// the primaries that are not the default instance of their server (after a failover) and the groups that were added later (issue 84)
+				if err := o.EnsureCatalogPrimaries(ctx); err != nil {
+					return problem.New(problem.Conflict, "Sharding could not be switched on for database "+name+": "+err.Error())
+				}
+			}
 			if !sharding {
 				if _, err := tx.Exec(ctx, "UPDATE kingres_cp.database_setting SET sharding_enabled = true, bucket_count = coalesce(bucket_count, 128) WHERE database_name = $1", name); err != nil {
 					return err

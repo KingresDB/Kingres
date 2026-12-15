@@ -475,6 +475,10 @@ func (l *Leader) round(ctx context.Context) error {
 			busy = true
 		}
 	}
+	if len(inFailover) == 0 {
+		// Not while a group is in a failover: its catalogs are being moved, and the next check reads the new state.
+		l.ensurePrimaries(ctx)
+	}
 	l.ensureEverywhere(ctx, t, recs)
 	l.catchUp(ctx, t, statuses)
 	if !busy {
@@ -1306,6 +1310,21 @@ func (l *Leader) recordReplicationState(ctx context.Context, statuses map[string
 	})
 	if err != nil {
 		l.Log.Debug("standby: recording the replication state of the groups", "error", err)
+	}
+}
+
+// ensurePrimaries makes the catalogs of the databases show every primary of the cluster (a database whose sharding was switched on by an older release has
+// its own server only: no failover of the other groups can be planned, and their standbys cannot be registered, issue 84). Errors are logged; the next check
+// repeats.
+func (l *Leader) ensurePrimaries(ctx context.Context) {
+	prim, ok := l.Registrar.(interface {
+		EnsurePrimaries(ctx context.Context) error
+	})
+	if !ok {
+		return
+	}
+	if err := prim.EnsurePrimaries(ctx); err != nil {
+		l.Log.Warn("standby: the catalogs of the databases lack primaries of the cluster, and a failover of those groups is refused until they are registered", "error", err)
 	}
 }
 

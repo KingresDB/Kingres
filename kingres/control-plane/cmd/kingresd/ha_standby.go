@@ -90,6 +90,12 @@ func newStandbyParts(cfg config.Config, svc *cluster.Service, self string, log *
 	})
 	reg.SetStandbys(agent)
 	members.Standbys = l
+	// Enabling sharding on a database registers every primary of the cluster in its catalog under the system catalog's group ids (issue 84).
+	if pr, ok := l.Registrar.(interface {
+		EnsurePrimaries(ctx context.Context) error
+	}); ok {
+		opsSvc.EnsureCatalogPrimaries = pr.EnsurePrimaries
+	}
 	opsSvc.OnReplicaCount = func(ctx context.Context) (*task.Task, error) {
 		eng := opsSvc.Engine()
 		if eng == nil {

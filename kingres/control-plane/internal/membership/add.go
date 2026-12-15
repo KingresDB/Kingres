@@ -778,9 +778,57 @@ func (m *Manager) registerNode(ctx context.Context, db, host string, port int) e
 	return registerNodeOn(ctx, c, db, host, port)
 }
 
+// registerMirrored registers host:port in database db under the group id that the system catalog gives it, so that the catalogs of the databases agree on the group of
+// every primary (a failover finds the group of a database by the id and the address of the system catalog). A server that has other nodes in the system catalog but
+// not this one as a primary (its default instance is a standby now, after a failover) is left to the reconcile of the leader, which registers the primaries by their
+// addresses; a server that the system catalog does not know yet gets the next group, as registerNode does.
+func (m *Manager) registerMirrored(ctx context.Context, db, host string, port int) error {
+	var group *int32
+	skip := false
+	err := m.sys(ctx, func(c *pgx.Conn) error {
+		var g int32
+		var role string
+		err := c.QueryRow(ctx, `SELECT group_id, role FROM kingres.node WHERE host = $1 AND port = $2`, host, port).Scan(&g, &role)
+		switch {
+		case err == nil:
+			if role == "primary" {
+				group = &g
+			} else {
+				skip = true
+			}
+			return nil
+		case !errors.Is(err, pgx.ErrNoRows):
+			return err
+		}
+		var n int
+		if err := c.QueryRow(ctx, `SELECT count(*) FROM kingres.node WHERE host = $1`, host).Scan(&n); err != nil {
+			return err
+		}
+		skip = n > 0
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("reading the system catalog: %w", err)
+	}
+	if skip {
+		return nil
+	}
+	c, err := m.Svc.ServiceConn(ctx, db)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	return registerNodeIn(ctx, c, db, host, port, group)
+}
+
 // registerNodeOn is registerNode on the session c of the service role, which is open to database db. The catalog is read and called as a superuser: its schema must
 // be the extension's.
 func registerNodeOn(ctx context.Context, c *pgx.Conn, db, host string, port int) error {
+	return registerNodeIn(ctx, c, db, host, port, nil)
+}
+
+// registerNodeIn is registerNodeOn with the group of the node (nil: the next group).
+func registerNodeIn(ctx context.Context, c *pgx.Conn, db, host string, port int, group *int32) error {
 	if err := extgate.Require(ctx, c, extguard.Shard, db); err != nil {
 		return err
 	}
@@ -791,7 +839,7 @@ func registerNodeOn(ctx context.Context, c *pgx.Conn, db, host string, port int)
 	if have {
 		return nil
 	}
-	if _, err := c.Exec(ctx, `SELECT kingres.add_node($1, $2)`, host, port); err != nil {
+	if _, err := c.Exec(ctx, `SELECT kingres.add_node($1, $2, $3)`, host, port, group); err != nil {
 		return fmt.Errorf("registering the node in database %s: %w", db, cleanPG(err))
 	}
 	return nil

@@ -138,13 +138,125 @@ func (r *PGRegistrar) others(ctx context.Context) ([]string, error) {
 	return r.Databases(ctx)
 }
 
+// catPrimary is a primary of the system catalog: the group and the address that every other catalog must show too.
+type catPrimary struct {
+	group int32
+	host  string
+	port  int
+}
+
+// systemPrimaries reads the primaries of the system catalog, by group.
+func (r *PGRegistrar) systemPrimaries(ctx context.Context) ([]catPrimary, error) {
+	c, err := r.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	rows, err := c.Query(ctx, `SELECT group_id, host, port FROM kingres.node WHERE role = 'primary' ORDER BY group_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []catPrimary
+	for rows.Next() {
+		var p catPrimary
+		if err := rows.Scan(&p.group, &p.host, &p.port); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// EnsurePrimaries makes the catalog of every other database show every primary of the system catalog under the same group id and address (idempotent: a
+// primary that is there is left alone). A database whose sharding was switched on by an older release has its own server only, and a failover of any other
+// group is refused ("the primary of shard group N is not in the catalog of database D", and a standby of that group cannot be registered either); the groups
+// that other catalogs show differently are not touched and are named. Every database is tried; the errors are joined.
+func (r *PGRegistrar) EnsurePrimaries(ctx context.Context) error {
+	dbs, err := r.others(ctx)
+	if err != nil || len(dbs) == 0 {
+		return err
+	}
+	want, err := r.systemPrimaries(ctx)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, db := range dbs {
+		if err := r.in(db).ensurePrimaries(ctx, want); err != nil {
+			errs = append(errs, fmt.Errorf("registering the primaries in the catalog of database %s: %w", db, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// ensurePrimaries is EnsurePrimaries for the catalog this registrar's Conn opens: kingres.add_node(host, port, group) for each primary that is missing, in
+// the order of the groups. A server that is declared dead is left for the next check (add_node needs it to answer).
+func (r *PGRegistrar) ensurePrimaries(ctx context.Context, want []catPrimary) error {
+	ctx, cancel := context.WithTimeout(ctx, r.timeout())
+	defer cancel()
+	c, err := r.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	if err := readCommitted(ctx, c); err != nil {
+		return err
+	}
+	var errs []error
+	for _, p := range want {
+		_, role, group, found, err := find(ctx, c, p.host, p.port)
+		if err != nil {
+			return err
+		}
+		if found {
+			if role != "primary" || group != p.group {
+				errs = append(errs, fmt.Errorf("the catalog has %s:%d as a %s of group %d, the system catalog as the primary of group %d", p.host, p.port, role, group, p.group))
+			}
+			continue
+		}
+		var other string
+		err = c.QueryRow(ctx, `SELECT host || ':' || port FROM kingres.node WHERE group_id = $1 AND role = 'primary'`, p.group).Scan(&other)
+		if err == nil {
+			errs = append(errs, fmt.Errorf("the catalog has %s as the primary of group %d, the system catalog has %s:%d", other, p.group, p.host, p.port))
+			continue
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if r.Skip != nil && r.Skip(p.host) {
+			r.logger().Warn("standby: a dead server is not registered in a catalog", "server", p.host, "group", p.group)
+			continue
+		}
+		var id int32
+		if err := c.QueryRow(ctx, `SELECT kingres.add_node($1, $2, $3, 'primary')`, p.host, p.port, p.group).Scan(&id); err != nil {
+			var pe *pgconn.PgError
+			if errors.As(err, &pe) && pe.Code == sqlstateAlreadyThere {
+				continue // registered meanwhile: the next check reads it
+			}
+			errs = append(errs, classify("add_node", err))
+			break // the catalog call failed: the same call for the next group would fail the same way now
+		}
+		r.logger().Info("standby: a primary of the system catalog was missing in the catalog of a database and is registered", "server", p.host, "port", p.port, "group", p.group, "node", id)
+	}
+	return errors.Join(errs...)
+}
+
 // EnsureEverywhere registers the standby in the catalog of every other database where it is not (idempotent: a
 // standby that is there is found by its host and port and left alone). The system database's node id is the
-// one the records keep; the other databases have ids of their own, found again by host and port.
+// one the records keep; the other databases have ids of their own, found again by host and port. The primaries of
+// the system catalog come first: the catalog of a database that lacks the group of the standby refuses the standby.
 func (r *PGRegistrar) EnsureEverywhere(ctx context.Context, e Entry) error {
 	dbs, err := r.others(ctx)
 	if err != nil {
 		return err
+	}
+	if len(dbs) > 0 {
+		// A refusal for one group must not hold back the standbys of the others: the leader's own call of EnsurePrimaries reports it, and a standby whose
+		// group is still missing is refused by the catalog with its own reason.
+		if err := r.EnsurePrimaries(ctx); err != nil {
+			r.logger().Debug("standby: registering the primaries before a standby", "error", err)
+		}
 	}
 	e.CatalogNode = 0
 	for _, db := range dbs {
