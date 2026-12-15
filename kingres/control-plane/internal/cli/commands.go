@@ -144,7 +144,7 @@ var specs = []Spec{
 	{Name: "database drop", Short: "drop a database and all its data", Op: "dropDatabase", Async: true, Args: []ArgSpec{{Name: "DATABASE", Kind: ArgDatabase, AlsoQuery: "confirm"}}, Confirm: "DROP the database %s and all its data",
 		Flags: nil},
 	{Name: "schema list", Short: "schemas of a database and whether they are distributed", Op: "listSchemas", Args: []ArgSpec{dbArg}, Paged: true,
-		Flags: []FlagSpec{qs("distributed", "distributed", "true or false"), qs("shard-group", "shardGroupId", "only schemas that live in this shard group")}},
+		Flags: []FlagSpec{qs("distributed", "distributed", "true or false"), qs("shard-group", "shardGroupId", "only schemas that live in this shard group"), qs("state", "state", "only distributed schemas in this state: active or moving")}},
 	{Name: "schema show", Short: "one schema", Op: "getSchema", Args: []ArgSpec{schemaArg}},
 	{Name: "schema distribute", Short: "make a schema live in one shard group, spread over the cluster by schema", Op: "distributeSchema", Async: true, SendBody: true, Args: []ArgSpec{schemaArg},
 		Flags: []FlagSpec{bf("shard-group", "shardGroupId", "int", "shard group to place it in")}},
@@ -182,7 +182,7 @@ var specs = []Spec{
 	{Name: "table reference", Short: "make a table a reference table (a full copy on every server)", Op: "distributeTable", Async: true, Args: []ArgSpec{tableArg}, Fixed: map[string]any{"method": "reference"},
 		Flags: []FlagSpec{bf("mode", "mode", "string", "auto, online or blocking"), bf("dependent-views", "dependentViews", "string", "refuse or recreate"), bf("delete-snapshots", "deleteSnapshots", "bool", "delete the snapshots of the table first (without it a table with snapshots is refused)")}},
 	{Name: "table undistribute", Short: "make a distributed or reference table a plain table again", Op: "undistributeTable", Async: true, Args: []ArgSpec{tableArg}, Confirm: "undistribute the table %s",
-		Flags: []FlagSpec{qs("mode", "mode", "auto, online or blocking"), qs("dependent-views", "dependentViews", "refuse or recreate"), qs("cascade-foreign-keys", "cascadeViaForeignKeys", "true: also the tables linked by foreign keys"), qs("delete-snapshots", "deleteSnapshots", "true: delete the snapshots of the table first (without it a table with snapshots is refused)")}},
+		Flags: []FlagSpec{qs("mode", "mode", "auto, online or blocking"), qs("dependent-views", "dependentViews", "refuse or recreate"), qs("cascade-foreign-keys", "cascadeViaForeignKeys", "true: also the tables linked by foreign keys"), qs("delete-snapshots", "deleteSnapshots", "true: delete the snapshots of the table first (without it a table with snapshots is refused)"), qs("target-group-id", "targetGroupId", "shard group whose primary receives the table (default 0, the map group)")}},
 
 	// Rebalance and buckets.
 	{Name: "rebalance status", Short: "whether a rebalance is needed or running", Op: "getRebalanceStatus",
@@ -231,12 +231,14 @@ var specs = []Spec{
 	// Configuration.
 	{Name: "config summary", Short: "settings that differ or wait for a restart", Op: "getConfigSummary"},
 	{Name: "config params", Short: "PostgreSQL parameters with their values per level", Op: "listConfigParameters", Paged: true,
-		Cols:  []Col{{Head: "name", Path: "name"}, {Head: "category", Path: "category"}, {Head: "type", Path: "type"}, {Head: "default", Path: "defaultValue"}, {Head: "restart", Path: "restartRequired"}, {Head: "differs", Path: "differs"}},
-		Flags: []FlagSpec{qs("q", "q", "search text"), qs("category", "category", "only this category"), qs("changed", "changed", "true: only parameters that were changed"), qs("pending-restart", "pendingRestart", "true: only parameters that wait for a restart")}},
+		Cols: []Col{{Head: "name", Path: "name"}, {Head: "category", Path: "category"}, {Head: "type", Path: "type"}, {Head: "default", Path: "defaultValue"}, {Head: "restart", Path: "restartRequired"}, {Head: "differs", Path: "differs"}},
+		Flags: []FlagSpec{qs("q", "q", "search text"), qs("category", "category", "only this category"), qs("changed", "changed", "true: only parameters that were changed"), qs("pending-restart", "pendingRestart", "true: only parameters that wait for a restart"),
+			qs("differing", "differing", "true: only parameters whose effective value differs between servers"), qs("kind", "kind", "only this kind: settable, managed or refused"),
+			qs("state", "state", "only parameters in this state on at least one server: applied, pendingRestart, failed, waiting or unknown")}},
 	{Name: "config param", Short: "one parameter with its values on every server", Op: "getConfigParameter", Args: []ArgSpec{{Name: "NAME", Path: "name"}}},
 	{Name: "config changes", Short: "the history of configuration changes", Op: "listConfigChanges", Paged: true,
 		Cols:  []Col{{Head: "change", Path: "changeId"}, {Head: "time", Path: "changedAt"}, {Head: "by", Path: "changedBy"}, {Head: "level", Path: "level"}, {Head: "scope", Path: "scopeId"}, {Head: "name", Path: "name"}, {Head: "old", Path: "oldValue"}, {Head: "new", Path: "newValue"}, {Head: "task", Path: "taskState"}},
-		Flags: []FlagSpec{qs("name", "name", "only this parameter"), qs("level", "level", "cluster, serverGroup, server or database")}},
+		Flags: []FlagSpec{qs("name", "name", "only this parameter"), qs("level", "level", "cluster, serverGroup, server or database"), qs("scope-id", "scopeId", "only changes of this server group, server or database")}},
 	{Name: "config revert", Short: "undo a configuration change", Op: "revertConfigChange", Async: true, Args: []ArgSpec{{Name: "CHANGE-ID", Path: "changeId"}}},
 	{Name: "config restart", Short: "restart the instances that wait for a restart, one server at a time", Op: "restartPendingInstances", Async: true, SendBody: true, Confirm: "restart the instances that wait for a restart",
 		Flags: []FlagSpec{{Name: "acknowledge-downtime", Body: "acknowledgeDowntime", Kind: "bool", Help: "accept that a primary that restarts is downtime for its shard group", Required: true}, bf("servers", "serverIds", "list", "restart only the instances of these servers, comma separated (default every server that waits)")}},
@@ -322,7 +324,7 @@ var specs = []Spec{
 	{Name: "colocation list", Short: "colocation groups of a database", Op: "listColocationGroups", Args: []ArgSpec{dbArg}, Flags: []FlagSpec{qs("kind", "kind", "only this kind")}},
 	{Name: "bucket split-preview", Short: "what splitting a bucket would do", Op: "previewBucketSplit", Args: []ArgSpec{dbArg, {Name: "COLOCATION-ID", Path: "colocationId"}, {Name: "BUCKET", Path: "bucket"}}, SendBody: true},
 	{Name: "bucket split", Short: "split a bucket", Op: "splitBucket", Async: true, Args: []ArgSpec{dbArg, {Name: "COLOCATION-ID", Path: "colocationId"}, {Name: "BUCKET", Path: "bucket"}}, SendBody: true},
-	{Name: "table partitions", Short: "partitions of a table", Op: "listTablePartitions", Args: []ArgSpec{tableArg}},
+	{Name: "table partitions", Short: "partitions of a table", Op: "listTablePartitions", Args: []ArgSpec{tableArg}, Paged: true},
 	{Name: "table alter", Short: "change the distribution column, the bucket count or the colocation of a table", Op: "alterTableDistribution", Async: true, Args: []ArgSpec{tableArg},
 		Flags: []FlagSpec{bf("column", "distributionColumn", "string", "new distribution column"), bf("buckets", "bucketCount", "int", "new bucket count"), bf("colocate-with", "colocateWith", "json", `a table {"schema":"s","table":"t"}, "default" or "none"`),
 			bf("cascade-colocated", "cascadeToColocated", "bool", "change the colocated tables together (blocking mode)"), bf("mode", "mode", "string", "auto, online or blocking"), bf("dependent-views", "dependentViews", "string", "refuse or recreate"), bf("delete-snapshots", "deleteSnapshots", "bool", "delete the snapshots of the table first (without it a table with snapshots is refused)")}},
@@ -369,7 +371,7 @@ var specs = []Spec{
 	{Name: "network show", Short: "the client network rules (pg_hba style) of the cluster", Op: "getNetworkAccess"},
 	{Name: "network set", Short: "replace the client network rules: --rules is the complete list as JSON or @file (the methods scram-sha-256, cert, reject, gss, ldap and pam; the options of gss and ldap are in 'options' of a rule); --revision is the revision that 'network show' answered",
 		Op: "replaceNetworkAccess", Async: true,
-		Flags: []FlagSpec{{Name: "revision", Body: "revision", Kind: "int", Help: "the revision the change is based on", Required: true}, bf("tls-required", "tlsRequired", "bool", "accept only hostssl, hostgssenc and cert rules"),
+		Flags: []FlagSpec{qs("dry-run", "dryRun", "true: only check the request, change nothing"), {Name: "revision", Body: "revision", Kind: "int", Help: "the revision the change is based on", Required: true}, bf("tls-required", "tlsRequired", "bool", "accept only hostssl, hostgssenc and cert rules"),
 			{Name: "rules", Body: "rules", Kind: "json", Help: "the complete ordered list of rules, as a JSON document or @file", Required: true}}, Confirm: "replace the network access rules of the cluster"},
 	// Held out of 0.3.0 (owner decision of 2026-12-04, ADR 0062) and available from 0.3.1 (a reference in pg_hba.conf and the library kingres_ldap_password).
 	// The stored LDAP bind password of search and bind (phase 16, increment 9b). The password is read from a file ('-' is the standard input; a file must have the mode
