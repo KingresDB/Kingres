@@ -4,10 +4,13 @@
 package httpapi
 
 import (
+	"encoding/json"
+	"log/slog"
 	"net/http/httptest"
 	"slices"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
 	"strings"
 	"testing"
 )
@@ -209,4 +212,47 @@ func pathParamSchema(raw map[string]any, opID, name string) map[string]any {
 func asAnySlice(v any) []any {
 	s, _ := v.([]any)
 	return s
+}
+
+// closedRequestSchemas are request bodies (and objects only they contain) that the handlers decode with DisallowUnknownFields: a member that is not listed is a 400,
+// so the contract says additionalProperties false.
+var closedRequestSchemas = strings.Fields(`AddServerRequest AlterTableDistributionRequest ApproximateAggregatesRequest AttachTablePartitionRequest CaEscrowUpdate
+	ClusterSettingsUpdateRequest CreateDataUploadRequest CreateTablePartitionRequest DatabaseCreateRequest DatabaseUpdateRequest DetachTablePartitionRequest
+	DistributeTableRequest EnableTableLedgerRequest ExportTableRequest FailoverRequest GrantRequest GrantTemplateRequest InitClusterRequest InstanceActionRequest
+	JoinClusterRequest LeaveClusterRequest LedgerSettingsUpdate LedgerVerifyRequest LoginRequest NetworkAccessUpdateRequest PartitionPolicyRequest
+	PlanPartitionPolicyRequest QueryRequest RebalanceOptions RestorePreferredPrimariesRequest RoleClusterRolesRequest RoleCreateRequest RoleMembershipsRequest
+	RoleUpdateRequest RunPartitionPolicyRequest ServerGroupCreateRequest TableChangeRequest TableStorageRequest AdminAccount AdminCredentials DatabaseGeneralCreate
+	LedgerCreateSettings ReplicationCreateSettings ShardingCreateSettings FailoverTarget RelatedTableChoice DataTransferSettingsUpdate LiveTransferSettingsUpdate`)
+
+func TestClosedRequestSchemasSayAdditionalPropertiesFalse(t *testing.T) {
+	raw := loadSpec(t).Raw
+	comp, _ := raw["components"].(map[string]any)
+	schemas, _ := comp["schemas"].(map[string]any)
+	for _, name := range closedRequestSchemas {
+		s, _ := schemas[name].(map[string]any)
+		if s == nil {
+			t.Errorf("no schema %s", name)
+			continue
+		}
+		if v, ok := s["additionalProperties"].(bool); !ok || v {
+			t.Errorf("%s: additionalProperties is %v, the handlers refuse an unknown member", name, s["additionalProperties"])
+		}
+	}
+}
+
+// The refusal itself, on requests that reach their decoding without a service: an unknown member is a 400.
+func TestAnUnknownMemberOfAClosedRequestIsRefused(t *testing.T) {
+	e := newEnv(t, withOps(&ops.Ops{ServerHost: "a", Log: slog.New(slog.DiscardHandler)}))
+	e.initialize()
+	tok := e.token(auth.RoleAdmin)
+	for _, c := range []struct{ method, path, body string }{
+		{"POST", "/api/v1/roles", `{"name":"r1","zz_unknown":1}`},
+		{"POST", "/api/v1/grants", `{"zz_unknown":1}`},
+		{"PUT", "/api/v1/settings/network-access", `{"zz_unknown":1}`},
+	} {
+		w := e.do(req{method: c.method, path: c.path, bearer: tok, tls: true, body: json.RawMessage(c.body)})
+		if w.Code != 400 {
+			t.Errorf("%s %s: %d %s", c.method, c.path, w.Code, w.Body.String())
+		}
+	}
 }

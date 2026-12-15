@@ -13263,6 +13263,7 @@ components:
       enum: [kingres_admin, kingres_ops, kingres_readonly, kingres_stats]
     LoginRequest:
       type: object
+      additionalProperties: false
       description: Credentials of a PostgreSQL role.
       required: [username, password]
       properties:
@@ -13577,6 +13578,7 @@ components:
           description: The `kingres_ledger` extension is enabled.
     AdminAccount:
       type: object
+      additionalProperties: false
       description: The first administrator account (a PostgreSQL role in `kingres_admin`).
       required: [username, password]
       properties:
@@ -13593,6 +13595,7 @@ components:
           description: Password, at least 12 characters.
     AdminCredentials:
       type: object
+      additionalProperties: false
       description: Credentials of an existing cluster administrator.
       required: [username, password]
       properties:
@@ -13606,6 +13609,7 @@ components:
           description: Role password.
     InitClusterRequest:
       type: object
+      additionalProperties: false
       description: |
         Settings for creating a new cluster on this server. From 0.41.0 (phase 20) `memoryQuota.profile` and `custom` choose the
         memory profile of this server (balanced when left out); a profile other than `balanced` that the memory calculator refuses for this machine is
@@ -13641,6 +13645,7 @@ components:
           items: { $ref: '#/components/schemas/NetworkAccessRule' }
     JoinClusterRequest:
       type: object
+      additionalProperties: false
       description: |
         Settings for joining this server to an existing cluster. From 0.41.0 (phase 20) `memoryQuota.profile` and `custom` choose the
         memory profile of this server, checked on this machine as for `initCluster`.
@@ -13932,6 +13937,7 @@ components:
           items: { $ref: '#/components/schemas/Instance' }
     InstanceActionRequest:
       type: object
+      additionalProperties: false
       description: Options of an instance stop or restart.
       properties:
         force:
@@ -14010,6 +14016,7 @@ components:
           description: Absolute log directory; null for the system default.
     LeaveClusterRequest:
       type: object
+      additionalProperties: false
       description: Options of leaving the cluster.
       properties:
         force:
@@ -14586,6 +14593,7 @@ components:
           items: { $ref: '#/components/schemas/Server' }
     AddServerRequest:
       type: object
+      additionalProperties: false
       description: A server to add.
       required: [address, setupToken]
       properties:
@@ -14646,6 +14654,7 @@ components:
           description: 'Added in 0.15.0. The capacity of the server relative to the others (default 1): a server of weight 2 receives twice the buckets, or bytes, of one of weight 1. A change is written to every node of the server and shows at the next rebalance; it needs the sharding extension 0.8 (422 `unsupported_operation` otherwise).'
     FailoverRequest:
       type: object
+      additionalProperties: false
       description: Failover options. Members after `mode` were added in 0.10.0 and are optional.
       required: [mode]
       properties:
@@ -14677,6 +14686,7 @@ components:
           description: Recorded in the audit event.
     FailoverTarget:
       type: object
+      additionalProperties: false
       description: The standby to promote for one group.
       required: [shardGroupId, serverId]
       properties:
@@ -14688,6 +14698,7 @@ components:
           $ref: '#/components/schemas/ServerId'
     RestorePreferredPrimariesRequest:
       type: object
+      additionalProperties: false
       description: Added in 0.10.0. Options of `restorePreferredPrimaries`; every member is optional.
       properties:
         shardGroupIds:
@@ -15016,6 +15027,7 @@ components:
           items: { $ref: '#/components/schemas/ServerId' }
     ServerGroupCreateRequest:
       type: object
+      additionalProperties: false
       description: A new server group.
       required: [name]
       properties:
@@ -15104,6 +15116,7 @@ components:
           description: Maximum concurrent connections; -1 is unlimited. Can be changed later. Null when not available.
     DatabaseGeneralCreate:
       type: object
+      additionalProperties: false
       description: General settings for a new database; omitted fields take server defaults.
       properties:
         owner:
@@ -15151,6 +15164,7 @@ components:
       enum: [row, schema, both]
     ShardingCreateSettings:
       type: object
+      additionalProperties: false
       description: Sharding settings of a create request. A group that is present may leave out any member; a member that is left out takes the cluster default (`enabled` false).
       properties:
         enabled:
@@ -15190,6 +15204,7 @@ components:
             in any request schema.
     ReplicationCreateSettings:
       type: object
+      additionalProperties: false
       description: Replication settings of a create request. The replica count is a cluster setting and cannot be given here. `durability` may be left out and then takes the default (`sync`).
       properties:
         durability:
@@ -15213,6 +15228,7 @@ components:
           description: How often a block is closed and a digest generated automatically; null when not available.
     LedgerCreateSettings:
       type: object
+      additionalProperties: false
       description: Ledger settings of a create request. A group that is present may leave out any member; a member that is left out takes the default (`mode` off, `digestIntervalSeconds` 3600).
       properties:
         mode:
@@ -15489,6 +15505,7 @@ components:
           items: { $ref: '#/components/schemas/Database' }
     DatabaseCreateRequest:
       type: object
+      additionalProperties: false
       description: A new database. A settings group that is present may leave out any of its members, and an omitted group is left out as a whole; what is left out takes the cluster default (the command line sends only the members that its flags name).
       required: [name]
       properties:
@@ -15506,6 +15523,7 @@ components:
           $ref: '#/components/schemas/LedgerCreateSettings'
     DatabaseUpdateRequest:
       type: object
+      additionalProperties: false
       description: Partial update of the mutable settings. Immutable fields are not accepted.
       minProperties: 1
       properties:
@@ -15823,6 +15841,7 @@ components:
           description: Table name.
     EnableTableLedgerRequest:
       type: object
+      additionalProperties: false
       description: How to put a table under ledger control.
       required: [mode]
       properties:
@@ -15832,6 +15851,7 @@ components:
           description: '`appendOnly` allows INSERT only; `updatable` also allows UPDATE and DELETE and keeps a history table.'
     DistributeTableRequest:
       type: object
+      additionalProperties: false
       description: How to distribute a plain table.
       required: [method]
       properties:
@@ -15880,6 +15900,7 @@ components:
       default: refuse
     AlterTableDistributionRequest:
       type: object
+      additionalProperties: false
       description: |
         Added in 0.14.0. What to change; at least one of `distributionColumn`, `bucketCount` and `colocateWith`.
       minProperties: 1
@@ -15927,6 +15948,7 @@ components:
           description: Human-readable text.
     TableChangeRequest:
       type: object
+      additionalProperties: false
       description: Added in 0.14.0. A change to preview.
       required: [kind]
       properties:
@@ -15952,6 +15974,7 @@ components:
             table: { $ref: '#/components/schemas/TableRef' }
     RelatedTableChoice:
       type: object
+      additionalProperties: false
       description: Added in 0.32.0. A table that is distributed together with the table of the request.
       required: [schema, table]
       properties:
@@ -16105,6 +16128,7 @@ components:
           $ref: '#/components/schemas/NextCursor'
     CreateTablePartitionRequest:
       type: object
+      additionalProperties: false
       description: Added in 0.14.0.
       required: [name, bound]
       properties:
@@ -16121,6 +16145,7 @@ components:
         deleteSnapshots: { type: boolean, default: false, description: 'Added in 0.50.0. Delete the snapshots of the table first (phase 23): without it the request is refused with 409 `table_has_snapshots` while the table has a snapshot, because a snapshot is a copy with the structure the table has now.' }
     AttachTablePartitionRequest:
       type: object
+      additionalProperties: false
       description: Added in 0.14.0.
       required: [table, bound]
       properties:
@@ -16131,6 +16156,7 @@ components:
         deleteSnapshots: { type: boolean, default: false, description: 'Added in 0.50.0. Delete the snapshots of the table first (phase 23): without it the request is refused with 409 `table_has_snapshots` while the table has a snapshot, because a snapshot is a copy with the structure the table has now.' }
     DetachTablePartitionRequest:
       type: object
+      additionalProperties: false
       description: Added in 0.14.0. Reserved for options; the body may be absent.
       properties:
         deleteSnapshots: { type: boolean, default: false, description: 'Added in 0.50.0. Delete the snapshots of the table first (phase 23): without it the request is refused with 409 `table_has_snapshots` while the table has a snapshot, because a snapshot is a copy with the structure the table has now.' }
@@ -16679,6 +16705,7 @@ components:
     # ------------------------------------------------------------------ rebalance
     RebalanceOptions:
       type: object
+      additionalProperties: false
       description: Options of a rebalance.
       properties:
         databases:
@@ -17340,6 +17367,7 @@ components:
               state: { type: string, enum: [ok, notInstalled, versionMismatch, unreachable] }
     ApproximateAggregatesRequest:
       type: object
+      additionalProperties: false
       description: Added in 0.17.0.
       required: [enabled]
       properties:
@@ -17507,6 +17535,7 @@ components:
       enum: [none, pglz, lz4, zstd]
     TableStorageRequest:
       type: object
+      additionalProperties: false
       description: Added in 0.17.0.
       required: [accessMethod]
       properties:
@@ -17517,16 +17546,22 @@ components:
         chunkRowCount: { type: integer, minimum: 100, maximum: 100000 }
         deleteSnapshots: { type: boolean, default: false, description: 'Added in 0.50.0. Delete the snapshots of the table first (phase 23): without it the request is refused with 409 `table_has_snapshots` while the table has a snapshot, because a snapshot is a copy with the structure the table has now.' }
     PartitionStorageRequest:
-      description: Added in 0.17.0. The request of `setTableStorage`, plus a sort order.
-      allOf:
-        - $ref: '#/components/schemas/TableStorageRequest'
-        - type: object
-          properties:
-            sortBy:
-              type: array
-              description: Columns that order the rows of a columnar partition (at most 16, each a column name).
-              maxItems: 16
-              items: { type: string }
+      type: object
+      additionalProperties: false
+      description: Added in 0.17.0. The request of `setTableStorage`, plus a sort order. It lists the members of TableStorageRequest again, because a schema that closes its members cannot be extended by allOf.
+      required: [accessMethod]
+      properties:
+        accessMethod: { $ref: '#/components/schemas/TableStorageAccessMethod' }
+        compression: { $ref: '#/components/schemas/ColumnarCompression' }
+        compressionLevel: { type: integer, minimum: 1, maximum: 19 }
+        stripeRowCount: { type: integer, minimum: 1000, maximum: 10000000 }
+        chunkRowCount: { type: integer, minimum: 100, maximum: 100000 }
+        deleteSnapshots: { type: boolean, default: false, description: 'Added in 0.50.0. Delete the snapshots of the table first (phase 23): without it the request is refused with 409 `table_has_snapshots` while the table has a snapshot, because a snapshot is a copy with the structure the table has now.' }
+        sortBy:
+          type: array
+          description: Columns that order the rows of a columnar partition (at most 16, each a column name).
+          maxItems: 16
+          items: { type: string }
     TableStoragePreview:
       type: object
       description: Added in 0.17.0. The answer of a storage request with `dryRun=true`.
@@ -17582,6 +17617,7 @@ components:
             - type: 'null'
     PartitionPolicyRequest:
       type: object
+      additionalProperties: false
       description: Added in 0.17.0. Every duration is ISO 8601 (`P1D`, `P1M`, `PT6H`).
       required: [partitionEvery]
       properties:
@@ -17704,11 +17740,13 @@ components:
           $ref: '#/components/schemas/NextCursor'
     RunPartitionPolicyRequest:
       type: object
+      additionalProperties: false
       description: Added in 0.17.0.
       properties:
         asOf: { type: string, format: date-time, description: 'Within five minutes of the time of the instance, otherwise 400. For a dry replay at another time use planPartitionPolicy.' }
     PlanPartitionPolicyRequest:
       type: object
+      additionalProperties: false
       description: Added in 0.17.0. With `policy` the plan is made for that policy instead of the stored one.
       properties:
         asOf: { type: string, format: date-time }
@@ -19879,6 +19917,7 @@ components:
           $ref: '#/components/schemas/NextCursor'
     RoleCreateRequest:
       type: object
+      additionalProperties: false
       description: A new role.
       required: [name]
       properties:
@@ -19936,6 +19975,7 @@ components:
           items: { $ref: '#/components/schemas/ClusterRoleName' }
     RoleUpdateRequest:
       type: object
+      additionalProperties: false
       description: Partial update of a role.
       minProperties: 1
       properties:
@@ -19973,6 +20013,7 @@ components:
           description: Password expiry; null removes it.
     RoleMembershipsRequest:
       type: object
+      additionalProperties: false
       description: The complete ordinary-role membership of a role.
       required: [memberOf]
       properties:
@@ -19983,6 +20024,7 @@ components:
           items: { type: string }
     RoleClusterRolesRequest:
       type: object
+      additionalProperties: false
       description: The complete cluster-role membership of a role.
       required: [clusterRoles]
       properties:
@@ -20041,6 +20083,7 @@ components:
           $ref: '#/components/schemas/NextCursor'
     GrantRequest:
       type: object
+      additionalProperties: false
       description: Privileges to grant or revoke.
       required: [grantee, level, database, privileges]
       properties:
@@ -20066,6 +20109,7 @@ components:
           items: { $ref: '#/components/schemas/Privilege' }
     GrantTemplateRequest:
       type: object
+      additionalProperties: false
       description: A grant template to apply.
       required: [template, grantee, database]
       properties:
@@ -20425,6 +20469,7 @@ components:
           description: The current revision of the rule set, which the request matched.
     NetworkAccessUpdateRequest:
       type: object
+      additionalProperties: false
       description: The complete new rule set. A request that leaves out tlsRequired does not require TLS, as the command line does when it is not given --tls-required.
       required: [revision, rules]
       properties:
@@ -21230,6 +21275,7 @@ components:
         error: { type: [string, 'null'], description: The last error of a send. }
     CaEscrowUpdate:
       type: object
+      additionalProperties: false
       description: Request of setCaEscrow.
       required: [enabled]
       properties:
@@ -21658,6 +21704,7 @@ components:
           $ref: '#/components/schemas/RebalanceAutomaticSettingsUpdate'
     ClusterSettingsUpdateRequest:
       type: object
+      additionalProperties: false
       description: Partial update of cluster settings.
       minProperties: 1
       properties:
@@ -22592,6 +22639,7 @@ components:
           $ref: '#/components/schemas/NextCursor'
     LedgerVerifyRequest:
       type: object
+      additionalProperties: false
       description: Options of a verification.
       properties:
         scope:
@@ -22941,6 +22989,7 @@ components:
     # ------------------------------------------------------------------ query
     QueryRequest:
       type: object
+      additionalProperties: false
       description: A SQL statement to run.
       required: [database, sql]
       properties:
@@ -23336,6 +23385,7 @@ components:
         intervalSeconds: { type: integer, format: int32, minimum: 300, maximum: 604800 }
     LedgerSettingsUpdate:
       type: object
+      additionalProperties: false
       description: Added in 0.11.0. The same shape as `LedgerSettingsCluster`; every member is optional and a member that is absent is left as it is. `originPrefixLocked` is read-only and ignored.
       properties:
         publication:
@@ -25272,6 +25322,7 @@ components:
       default: UTF8
     ExportTableRequest:
       type: object
+      additionalProperties: false
       description: |
         Added in 0.19.0. Options of a table export. Every member is optional; the server never accepts a `WHERE`, an order or SQL of any kind.
       properties:
@@ -25386,6 +25437,7 @@ components:
           description: Keep the upload after a successful import (until its retention time).
     CreateDataUploadRequest:
       type: object
+      additionalProperties: false
       description: Added in 0.19.0. A new resumable upload.
       required: [purpose, sizeBytes]
       properties:
@@ -25735,6 +25787,7 @@ components:
           description: The largest decompressed file that one import accepts on the server that answers (a flag of the server, 256 MiB for a reference table whatever the flag). Not part of the update; added to 0.19.0 before its release.
     DataTransferSettingsUpdate:
       type: object
+      additionalProperties: false
       description: Added in 0.19.0. A partial update of `DataTransferSettings`.
       minProperties: 1
       properties:
@@ -25899,6 +25952,7 @@ components:
           description: "How long a cutover waits for the cluster-wide commit barrier of the restore point."
     LiveTransferSettingsUpdate:
       type: object
+      additionalProperties: false
       description: Added in 0.52.0. A partial update of `LiveTransferSettings`; a member that is absent is not changed.
       minProperties: 1
       properties:

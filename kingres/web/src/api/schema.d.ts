@@ -11738,8 +11738,18 @@ export interface components {
              */
             deleteSnapshots?: boolean;
         };
-        /** @description Added in 0.17.0. The request of `setTableStorage`, plus a sort order. */
-        PartitionStorageRequest: components["schemas"]["TableStorageRequest"] & {
+        /** @description Added in 0.17.0. The request of `setTableStorage`, plus a sort order. It lists the members of TableStorageRequest again, because a schema that closes its members cannot be extended by allOf. */
+        PartitionStorageRequest: {
+            accessMethod: components["schemas"]["TableStorageAccessMethod"];
+            compression?: components["schemas"]["ColumnarCompression"];
+            compressionLevel?: number;
+            stripeRowCount?: number;
+            chunkRowCount?: number;
+            /**
+             * @description Added in 0.50.0. Delete the snapshots of the table first (phase 23): without it the request is refused with 409 `table_has_snapshots` while the table has a snapshot, because a snapshot is a copy with the structure the table has now.
+             * @default false
+             */
+            deleteSnapshots?: boolean;
             /** @description Columns that order the rows of a columnar partition (at most 16, each a column name). */
             sortBy?: string[];
         };
