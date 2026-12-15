@@ -304,6 +304,41 @@ func (m *Manager) refreshTopology(ctx context.Context) {
 	if saved != nil {
 		m.saveTopology(seq, saved)
 	}
+	m.dropStatesOfOtherServers()
+}
+
+// dropStatesOfOtherServers forgets the lease state of a group that this server does not run the primary of any more: the catalog does not name it, nothing of this
+// server's serves it, it is not adopted, not given up and no start or fence of it is on its way. Without it the state of a group whose primary was failed over (or
+// switched over) and rebuilt as a standby here stays "lost" for ever once its lease ran out: the console shows a critical "A group lease was lost" alert, saying the
+// primary was stopped, for a group of another server, and it never closes.
+func (m *Manager) dropStatesOfOtherServers() {
+	m.mu.Lock()
+	var cands []int32
+	for g := range m.groups {
+		if m.servesLocked(g) {
+			continue
+		}
+		cands = append(cands, g)
+	}
+	m.mu.Unlock()
+	for _, g := range cands {
+		if _, have := m.instance(g); have || len(m.unattributed(g)) > 0 {
+			continue
+		}
+		m.mu.Lock()
+		if !m.servesLocked(g) {
+			delete(m.groups, g)
+		}
+		m.mu.Unlock()
+	}
+}
+
+// servesLocked says that the group is this server's to judge: the catalog names it, or it is adopted, given up, or a start or a fence of it runs.
+func (m *Manager) servesLocked(g int32) bool {
+	if slices.Contains(m.topo.Groups, g) || m.adopted[g] != nil || m.relinq[g] || m.starting[g] || m.fencing[g] || m.fenceRun[g] {
+		return true
+	}
+	return false
 }
 
 // renewGroups runs a round for every group from the cached topology, side by side (at most maxParallelRounds at once):

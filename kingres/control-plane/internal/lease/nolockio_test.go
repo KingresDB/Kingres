@@ -5,6 +5,7 @@ package lease
 
 import (
 	"context"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ha"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -56,4 +57,36 @@ func TestInfoAndConfirmingDoNotHoldTheLockWhileTheyWaitOnOutsideState(t *testing
 	close(release)
 	<-infoDone
 	<-confDone
+}
+
+// A group whose primary was failed over and rebuilt as a standby on this server is not this server's to judge: its lease state must not stay "lost" for ever (the
+// critical alert "A group lease was lost", "the primary was stopped", for a group of another server, which never closed; kx47, 2026-12-15).
+func TestTheLeaseStateOfAGroupOfAnotherServerIsForgotten(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t, []string{"a"}, true)
+	r.m.Renew(ctx)
+	if !r.m.Holds(1) {
+		t.Fatal("the lease was not obtained")
+	}
+	// the group was failed over: the catalog names another server, and nothing here serves it
+	r.m.c.Source = fakeSource{Topology{Groups: nil, Members: []string{"a"}}}
+	r.m.c.Instance = nil
+	r.clk.Advance(dur)
+	r.m.Check(ctx)
+	if got := stateOf(r.m.Info(), 1); got != StateLost {
+		t.Fatalf("before the catalog is read again the lease is %q, want %q", got, StateLost)
+	}
+	r.m.refreshTopology(ctx)
+	if got := stateOf(r.m.Info(), 1); got == StateLost || got == StateHeld {
+		t.Fatalf("the lease of a group of another server is still %q", got)
+	}
+}
+
+func stateOf(infos []ha.LeaseInfo, group int32) string {
+	for _, li := range infos {
+		if li.Group == group && li.Holder == "a" {
+			return li.State
+		}
+	}
+	return ""
 }

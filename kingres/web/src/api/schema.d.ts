@@ -11044,7 +11044,8 @@ export interface components {
          *     majority of the servers every two seconds, and stops its instance when it cannot (a group with a standby) or
          *     raises the alert `leaseLost` (a group without one). The state is **the answering server's knowledge**, not a
          *     cluster-wide agreement: `held`/`lost` for a group whose primary the answering server runs, `granted` for
-         *     a group it granted to another server.
+         *     a group it granted to another server. Changed in 0.5.1: a group that was failed over or switched over to another server, and whose old primary was rebuilt as a standby here,
+         *     is no longer reported as `held` or `lost` by this server once its catalog names another primary (it stayed `lost` for ever, and kept the alert `leaseLost` open).
          */
         GroupLease: {
             /** @description The server that holds the lease as far as the answering server knows; **null when `state` is `none`** (0.9.0; the property stays required, its value can now be null). */
