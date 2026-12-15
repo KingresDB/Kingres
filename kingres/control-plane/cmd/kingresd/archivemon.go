@@ -200,6 +200,7 @@ func newBackupService(svc *cluster.Service, node *setup.Manager, dataDir, binDir
 		ClusterID: func() string { return node.Snapshot().ClusterID },
 		DataDir:   dataDir,
 		Source:    creds,
+		Live:      liveNames{open: func(ctx context.Context, database string) (liveConn, error) { return svc.ServiceConn(ctx, database) }},
 		Distributed: func(ctx context.Context, database string) ([]string, error) {
 			return distributedTablesOf(ctx, svc, database)
 		},
