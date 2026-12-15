@@ -6968,7 +6968,7 @@ export interface paths {
         /**
          * List the registered client keys of a database
          * @description Added in 0.11.0 (ledger phase 7). Until the server version implements it, the answer is 422 `unsupported_operation`.
-         *     The keys clients registered to sign ledger entries. 404 for an unknown database; 422 `unsupported_operation` when `kingres_ledger` is older than 0.3.
+         *     The keys clients registered to sign ledger entries. 404 for an unknown database; 409 `conflict` when the ledger is not enabled on the database (the extension is not installed there); 422 `unsupported_operation` when `kingres_ledger` is older than 0.3.
          */
         get: operations["listLedgerClientKeys"];
         put?: never;
@@ -30015,6 +30015,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];
         };
