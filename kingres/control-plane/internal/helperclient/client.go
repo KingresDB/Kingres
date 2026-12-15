@@ -73,6 +73,8 @@ type KeyInfo struct {
 	How         string `json:"how,omitempty"`
 	EndorsedBy  string `json:"endorsed_by,omitempty"`
 	Retired     bool   `json:"retired"`
+	// KeyString is the key itself. Only a server that runs from the image fills it, from its key file (ADR 0083); a helper does not.
+	KeyString string `json:"key_string,omitempty"`
 }
 
 // Response is the answer.

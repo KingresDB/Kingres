@@ -131,6 +131,21 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 			FromImage: x.FromImage, Orchestrator: x.Orchestrator})
 		out.ImageRun = out.ImageRun && x.ImageRun
 	}
+	// Servers that run different versions are a mixed cluster whether or not a run recorded it (issue 91): the state says so, without a target (a recorded mixed state has one).
+	if out.State != "mixed" {
+		first := ""
+		for _, x := range servers {
+			if x.Version == "" {
+				continue
+			}
+			if first == "" {
+				first = x.Version
+			} else if x.Version != first {
+				out.State = "mixed"
+				break
+			}
+		}
+	}
 	rels, err := s.Repo.Releases(ctx)
 	if err != nil {
 		return Status{}, err
@@ -611,6 +626,44 @@ func (s *Service) reconcileKeys(ctx context.Context) {
 		if want != k.State {
 			_ = s.Repo.SetKeyState(ctx, k.Fingerprint, want)
 		}
+	}
+	s.adoptShippedKeys(ctx, states, servers, recs)
+}
+
+// ShippedKeySource gives the key strings that the servers of an image report from the key files of their image (ADR 0083).
+type ShippedKeySource interface {
+	Shipped(ctx context.Context) (map[string]string, error)
+}
+
+// adoptShippedKeys records, as trusted, a key that every server lists as trusted from the files of its image and that the table does not know yet (not even as retired). The files of the
+// image are the evidence, as the files of a helper are; without this the table of an image cluster stays empty and no release can be verified (issue 89). A key that is only in
+// the table is still not trusted, and a key that one server lacks, or that any server retired, is not adopted.
+func (s *Service) adoptShippedKeys(ctx context.Context, states map[string][]KeyServer, servers []ServerInfo, recs []KeyRec) {
+	src, ok := s.Keys.(ShippedKeySource)
+	if !ok || len(servers) == 0 {
+		return
+	}
+	known := map[string]bool{}
+	for _, r := range recs {
+		known[r.Fingerprint] = true
+	}
+	shipped, err := src.Shipped(ctx)
+	if err != nil {
+		return
+	}
+	for fp, ks := range shipped {
+		list := states[fp]
+		if known[fp] || len(list) < len(servers) {
+			continue
+		}
+		all := true
+		for _, x := range list {
+			all = all && x.State == "trusted"
+		}
+		if pk, err := upgradestore.ParseKeyString(ks); !all || err != nil || pk.Fingerprint() != fp {
+			continue
+		}
+		_ = s.Repo.PutKey(ctx, KeyRec{Fingerprint: fp, KeyString: ks, AddedBy: "image", State: "trusted"})
 	}
 }
 

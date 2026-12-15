@@ -29,10 +29,13 @@ describe('the Upgrade page', () => {
     await user.click(await screen.findByTestId('upgrade-check'))
     const list = await screen.findByTestId('upgrade-releases')
     expect(within(list).getByText('0.3.0')).toBeInTheDocument()
-    // text, never markup
+    // the notes are read as Markdown and shown as text: no element comes from the HTML in them, and the comment is hidden (issue 91)
     const notes = within(list).getByTestId('upgrade-notes')
-    expect(notes.tagName).toBe('PRE')
-    expect(notes.children.length).toBe(0)
+    expect(notes).toHaveTextContent('Release 0.3.0')
+    expect(notes).toHaveTextContent('<img src=x onerror=alert(1)>')
+    expect(notes).not.toHaveTextContent('SPDX')
+    expect(notes.querySelector('img, script')).toBeNull()
+    expect(notes.querySelectorAll('li').length).toBe(2)
   })
 
   it('runs the checks, then starts only with the backup confirmed and the version typed', async () => {
@@ -134,5 +137,61 @@ describe('the Upgrade page of a cluster that runs from the container image', () 
     await screen.findByTestId('upgrade-servers')
     expect(screen.queryByTestId('upgrade-image')).not.toBeInTheDocument()
     expect(screen.getByTestId('upgrade-start')).toBeInTheDocument()
+  })
+})
+
+// Issue 89: a cluster of containers with no operator is replaced by hand; the page does not offer the fetch or the checks and shows the order and the progress.
+describe('the Upgrade page of containers with no operator (issue 89)', () => {
+  it('offers no fetch, shows the manual steps and the order with the manager leader last', async () => {
+    const user = userEvent.setup()
+    const s = getState()
+    const u = upgradeOf(s)
+    u.image = true
+    u.plainDocker = true
+    await renderApp('/settings/upgrade')
+    await user.click(await screen.findByTestId('upgrade-check'))
+    await screen.findByTestId('upgrade-releases')
+    expect(screen.queryByTestId('upgrade-fetch-0.3.0')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('upgrade-preflight')).not.toBeInTheDocument()
+    const steps = await screen.findByTestId('upgrade-manual-steps')
+    expect(steps).toHaveTextContent(/digest/)
+    expect(steps).toHaveTextContent(/leader/)
+    const order = await screen.findByTestId('upgrade-replace-order')
+    await waitFor(() => expect(order).toHaveTextContent(/Manager leader, last/))
+    const rows = within(order).getAllByRole('row')
+    expect(rows[rows.length - 1]).toHaveTextContent(/Manager leader, last/)
+    expect(order).toHaveTextContent('not yet')
+  })
+
+  it('marks a server that already runs the new version', async () => {
+    const user = userEvent.setup()
+    const s = getState()
+    const u = upgradeOf(s)
+    u.image = true
+    u.plainDocker = true
+    u.versions = { [s.servers[0]!.id]: '0.3.0' }
+    await renderApp('/settings/upgrade')
+    await user.click(await screen.findByTestId('upgrade-check'))
+    const order = await screen.findByTestId('upgrade-replace-order')
+    await waitFor(() => expect(within(order).getAllByText('yes').length).toBe(1))
+  })
+})
+
+// Issue 91 (4): servers of different versions are a mixed cluster although no run of the console is recorded.
+describe('the Upgrade page while the servers run different versions without a recorded run', () => {
+  it('shows a warning and the global banner, and no button to clear a state that nobody recorded', async () => {
+    const s = getState()
+    const u = upgradeOf(s)
+    u.state = 'mixed'
+    u.versions = { [s.servers[0]!.id]: '0.3.0' }
+    await renderApp('/settings/upgrade')
+    const banner = await screen.findByTestId('upgrade-differ')
+    expect(banner).toHaveTextContent(/do not start a rebalance/i)
+    expect(banner).toHaveTextContent('0.3.0 (1)')
+    expect(screen.queryByTestId('upgrade-mixed')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('upgrade-clear')).not.toBeInTheDocument()
+    expect(await screen.findByTestId('banner-upgrade')).toHaveTextContent(
+      /no upgrade of the console is recorded/,
+    )
   })
 })

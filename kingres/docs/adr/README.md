@@ -89,6 +89,7 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0080](0080-a-server-that-runs-from-an-image-reads-the-release-keys-of-its-image-for-the-key-state-of-the-cluster.md) | A server that runs from an image reads the release keys of its image for the key state of the cluster | Accepted | 2026-12-09 | - |
 | [0081](0081-phase-16-is-finished-in-0-5-0-one-build-five-packages-two-images-and-jit-off-by-default.md) | Phase 16 is finished in 0.5.0: one build, five packages, two images, the language entries, and JIT off by default | Accepted | 2026-12-13 | - |
 | [0082](0082-the-comparison-campaign-of-0-5-0-runs-on-the-developer-machine-and-every-figure-says-so.md) | The comparison campaign of 0.5.0 runs on the developer machine, and every figure says so | Accepted | 2026-12-13 | changes 0056 (P17-B1) for 0.5.0 |
+| [0083](0083-the-key-of-the-image-files-is-recorded-when-every-server-lists-it.md) | The key of the image files is recorded as trusted when every server lists it | Accepted | 2026-12-15 | amends 0080 (issues 88, 89) |
 "Open decision #" refers to the table "Open decisions" in architecture.md.
 
 ## Statuses

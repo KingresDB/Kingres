@@ -4,6 +4,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strconv"
@@ -158,7 +159,8 @@ func (s *Server) getUpgradePreflight(c *call, w http.ResponseWriter, r *http.Req
 	if err := s.bodyClosed(w, r, &in); err != nil {
 		return err
 	}
-	out, err := u.Preflight(r.Context(), in.Version, in.Driver)
+	ctx := s.withClusterAlerts(c, r)
+	out, err := u.Preflight(ctx, in.Version, in.Driver)
 	if err != nil {
 		return s.upgradeErr(w, r, err)
 	}
@@ -178,7 +180,7 @@ func (s *Server) startUpgrade(c *call, w http.ResponseWriter, r *http.Request) e
 	}
 	// the audit event of the start is written before the first install: the task is made here, and its first step is the preflight
 	c.addDetails(map[string]any{"version": in.Version, "confirmBackup": in.ConfirmBackup, "acceptOutageGroups": in.AcceptOutageGroups, "acceptVisibilityGap": in.AcceptVisibilityGap, "driver": in.Driver, "approvedBy": in.ApprovedBy, "imageDigest": in.ImageDigest})
-	t, err := u.Start(r.Context(), in, c.session.Username)
+	t, err := u.Start(s.withClusterAlerts(c, r), in, c.session.Username)
 	if err != nil {
 		return s.upgradeErr(w, r, err)
 	}
@@ -388,4 +390,11 @@ func (s *Server) deleteUpgradeUpload(c *call, w http.ResponseWriter, r *http.Req
 	c.addDetails(map[string]any{"uploadId": id})
 	w.WriteHeader(http.StatusNoContent)
 	return nil
+}
+
+// withClusterAlerts puts the open critical alerts of the whole cluster, counted as the overview counts them, into the context of a preflight: the alerts are kept by the server that
+// raised them, and the leader's own table does not hold them all (issue 91, P6).
+func (s *Server) withClusterAlerts(c *call, r *http.Request) context.Context {
+	oa := s.clusterOpenAlerts(c, r)
+	return upgradesvc.WithOpenAlerts(r.Context(), upgradesvc.OpenAlertFact{Critical: oa.Critical, Partial: oa.Partial})
 }

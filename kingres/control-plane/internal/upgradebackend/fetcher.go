@@ -40,7 +40,7 @@ func (f *Fetcher) keys(ctx context.Context) ([]upgradestore.Key, error) {
 		return nil, err
 	}
 	if len(k) == 0 {
-		return nil, errors.New("no release key is trusted")
+		return nil, errors.New("no release key is trusted: the cluster has no key in state trusted (see the release keys of the Upgrade page; a key becomes trusted when every server lists it)")
 	}
 	return k, nil
 }

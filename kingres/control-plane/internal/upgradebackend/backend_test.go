@@ -626,3 +626,21 @@ func TestKeyStatesOfImageServersComeFromTheirFiles(t *testing.T) {
 		t.Errorf("mixed cluster: %v", got)
 	}
 }
+
+// The key strings of the files of an image (ADR 0083): a key that the servers report with one string is given; one with two strings, a retired one and one a helper lists are not.
+func TestShippedKeyStringsAreTheOnesEveryImageServerReports(t *testing.T) {
+	r := newRemote("10.0.0.1", "10.0.0.2", "10.0.0.3")
+	image := func(keys ...helperclient.KeyInfo) upgradepeer.StatusResult {
+		return upgradepeer.StatusResult{Platform: "deb-amd64", FromImage: true, Orchestrator: "none", Keys: keys}
+	}
+	r.servers["10.0.0.1"].status = image(helperclient.KeyInfo{Fingerprint: "aa", KeyString: "ks-a"}, helperclient.KeyInfo{Fingerprint: "bb", KeyString: "ks-b"}, helperclient.KeyInfo{Fingerprint: "cc", KeyString: "ks-c"})
+	r.servers["10.0.0.2"].status = image(helperclient.KeyInfo{Fingerprint: "aa", KeyString: "ks-a"}, helperclient.KeyInfo{Fingerprint: "bb", KeyString: "other"}, helperclient.KeyInfo{Fingerprint: "cc", KeyString: "ks-c", Retired: true})
+	r.servers["10.0.0.3"].status = upgradepeer.StatusResult{Platform: "deb-amd64", HelperPresent: true, Keys: []helperclient.KeyInfo{{Fingerprint: "aa"}}}
+	got, err := (Keys{Members: threeMembers(), Peers: r}).Shipped(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got["aa"] != "ks-a" {
+		t.Errorf("%v", got)
+	}
+}
