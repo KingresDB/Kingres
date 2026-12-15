@@ -42,6 +42,7 @@ describe('a result cut at the limit', () => {
     await renderApp('/workbench')
     await screen.findByRole('option', { name: 'shop' })
     await fireEvent.update(screen.getByLabelText(/Row limit/), '2')
+    await fireEvent.update(screen.getByLabelText(/^SQL/), 'select * from orders')
     await user.click(screen.getByRole('button', { name: /^run$/i }))
     await screen.findByText(/cut at the row limit or at the 16/i)
     expect(screen.getByText(/the statement only read data/i)).toBeInTheDocument()

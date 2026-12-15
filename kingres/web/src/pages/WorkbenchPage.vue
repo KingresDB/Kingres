@@ -48,7 +48,8 @@ const aggregates = useApproximateAggregates(
 const sketchesOn = computed(() => aggregates.data.value?.enabled === true)
 const SKETCH_FUNCTIONS =
   'hll_add_agg, hll_union_agg, hll_cardinality, approx_count_distinct, topn_add_agg, topn_union_agg, topn_list, tdigest_agg, tdigest_quantile'
-const sql = ref('select * from orders')
+// Empty on purpose: a statement that names a table of one particular database does not belong in a box that every database shares.
+const sql = ref('')
 const rowLimit = ref<number | string>(1000)
 /** Seconds; empty means the server default (30 s). */
 const timeoutSeconds = ref<number | string>(30)
@@ -121,6 +122,13 @@ const canRun = computed(
     !limitError.value &&
     !timeoutError.value,
 )
+/** Why Run does nothing right now, said on the button (title and the text a screen reader gets). */
+const runBlockedReason = computed(() => {
+  if (running.value) return ''
+  if (!database.value) return 'Choose a database first.'
+  if (sql.value.trim() === '') return 'Type a statement first.'
+  return limitError.value || timeoutError.value ? 'Fix the row limit or the timeout first.' : ''
+})
 
 async function runStatement(): Promise<void> {
   if (!canRun.value) return
@@ -348,9 +356,14 @@ const hiddenRows = computed(() => (result.value?.data.rows.length ?? 0) - shownR
         }}</span>
         <span v-else id="w-timeout-hint" class="hint">Empty uses the server default.</span>
       </div>
-      <GateButton op="executeQuery" variant="primary" :disabled="!canRun" @click="runStatement">{{
-        running ? 'Running...' : 'Run'
-      }}</GateButton>
+      <GateButton
+        op="executeQuery"
+        variant="primary"
+        :disabled="!canRun"
+        :blocked-reason="runBlockedReason"
+        @click="runStatement"
+        >{{ running ? 'Running...' : 'Run' }}</GateButton
+      >
       <GateButton
         v-if="running"
         op="cancelStatement"
@@ -378,6 +391,7 @@ const hiddenRows = computed(() => (result.value?.data.rows.length ?? 0) - shownR
         class="mono"
         rows="8"
         spellcheck="false"
+        placeholder="select 1"
         :readonly="running"
         @keydown="onKey"
       />

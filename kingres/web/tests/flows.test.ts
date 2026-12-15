@@ -151,6 +151,7 @@ describe('query workbench', () => {
     const user = userEvent.setup()
     await renderApp('/workbench')
     await screen.findByRole('option', { name: 'shop' })
+    await user.type(screen.getByLabelText(/^sql/i), 'select * from orders')
     await user.click(screen.getByRole('button', { name: /^run$/i }))
     const result = await screen.findByTestId('result')
     expect(within(result).getByText(/SELECT 40/)).toBeInTheDocument()
