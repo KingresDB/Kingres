@@ -1766,7 +1766,8 @@ export interface paths {
          *     and goes on. Without it the new leader raises the alert `certificateAuthorityUnavailable` until an operator
          *     restores `pki/ca.key` and `pki/revoked.json` by hand. The answer is the leader's (the request is forwarded).
          *     Needs `kingres_admin`. The key itself is never in an answer, in a task, in an audit event or in the
-         *     PostgreSQL instances.
+         *     PostgreSQL instances. 409 `internal_api_disabled` when the server was started without its internal API (it cannot
+         *     take part in a cluster, so it holds no escrow).
          */
         get: operations["getCaEscrow"];
         /**
@@ -22444,6 +22445,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];
         };
