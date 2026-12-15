@@ -425,7 +425,7 @@ func transferCommands() []*Command {
 		if err != nil {
 			return c.problem(err)
 		}
-		c.Infof("upload %s; the report is in 'kingres-cli export upload-show %s' once the task is done", id, id)
+		c.Infof("upload %s; the report is in 'kingres-cli upload show %s' once the task is done", id, id)
 		return c.show(validate, resp)
 	}
 	return []*Command{tableExport, tableImport, databaseExport, databaseImport, validateCmd, exportDownloadCommand()}

@@ -335,3 +335,22 @@ func TestDatabaseArchiveCommands(t *testing.T) {
 		t.Fatal("archive differs")
 	}
 }
+
+// The hint printed after a validation names a command that exists.
+func TestValidateArchiveHintNamesARealCommand(t *testing.T) {
+	archive := bytes.Repeat([]byte("PK"), 4096)
+	f, _ := newTransferFake(t, archive)
+	e := newEnv(t, f)
+	path, _ := randomFile(t, e.dir, "sales.kdb", 70000)
+	code, out, errs := e.run("database", "validate-archive", "--file", path)
+	if code != 0 {
+		t.Fatalf("validate: %d %q %q", code, out, errs)
+	}
+	all := out + errs
+	if !strings.Contains(all, "kingres-cli upload show 42") || strings.Contains(all, "upload-show") {
+		t.Fatalf("hint %q", all)
+	}
+	if code, _, errs := e.run("upload", "show", "--help"); code == 2 && strings.Contains(errs, "unknown command") {
+		t.Fatalf("upload show is not a command: %s", errs)
+	}
+}
