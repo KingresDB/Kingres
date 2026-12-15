@@ -481,16 +481,12 @@ func (o *Ops) RevertDatabaseToSnapshot(ctx context.Context, req clonesnap.GoBack
 	if len(bad) > 0 {
 		return task.Task{}, problem.Validation("The request is invalid.", bad...)
 	}
-	var allowed bool
-	if err := o.asServiceRO(ctx, "postgres", func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `SELECT coalesce((SELECT r.rolsuper OR (r.rolcreatedb AND pg_catalog.pg_has_role(r.oid, d.datdba, 'USAGE'))
-			FROM pg_catalog.pg_roles r, pg_catalog.pg_database d WHERE r.rolname = $1::pg_catalog.text AND d.datname = $2::pg_catalog.text::pg_catalog.name), false)`,
-			actor, req.Database).Scan(&allowed)
-	}); err != nil {
+	allowed, err := o.mayCopyAs(ctx, actor, req.Database, "")
+	if err != nil {
 		return task.Task{}, err
 	}
 	if !allowed {
-		return task.Task{}, problem.New(problem.Forbidden, "The role is not the owner of the database (it must be a superuser, or be able to act as the owner and have CREATEDB).")
+		return task.Task{}, problem.New(problem.Forbidden, copyForbiddenText)
 	}
 	checks, live, topo, err := o.goBackBase(ctx, req.Database, row, req.Acknowledge)
 	if err != nil {
