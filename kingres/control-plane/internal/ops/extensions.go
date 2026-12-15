@@ -142,6 +142,10 @@ type extBackend interface {
 	PreloadedOnAll(ctx context.Context, lib string) ([]string, error)
 	// SetDatabaseSettings sets the settings that the server knows (an empty value resets one) and returns the names it did not know.
 	SetDatabaseSettings(ctx context.Context, db string, settings map[string]string) (unknown []string, err error)
+	// GrantSketchUsage gives PUBLIC USAGE on the schema kingres_sketch of the database, when the schema exists. Without it a role that is not the
+	// owner of the schema (no role that people sign in with is) never gets the rewrite of count(DISTINCT x) of kingres_shard, and cannot be
+	// given the privilege: only the owner of the schema may grant it.
+	GrantSketchUsage(ctx context.Context, db string) error
 }
 
 func (o *Ops) ext() extBackend {
@@ -472,6 +476,19 @@ func (p pgExt) SetDatabaseSettings(ctx context.Context, db string, settings map[
 	return unknown, nil
 }
 
+func (p pgExt) GrantSketchUsage(ctx context.Context, db string) error {
+	c, release, err := p.conn(ctx, db)
+	if err != nil {
+		return err
+	}
+	defer release()
+	var have bool
+	if err := c.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = 'kingres_sketch')").Scan(&have); err != nil || !have {
+		return err
+	}
+	return run(ctx, c, stmt().Text(sqlx.Fixed("GRANT USAGE ON SCHEMA kingres_sketch TO PUBLIC")))
+}
+
 // ---------------------------------------------------------------- the local side of the kinds
 
 // extCheckLocal is ApplyExtensionCheck on this server.
@@ -549,7 +566,18 @@ func (o *Ops) settingsLocal(ctx context.Context, p settingsOp) ([]string, error)
 			return nil, errors.New("the setting is not valid")
 		}
 	}
-	return o.ext().SetDatabaseSettings(ctx, p.Database, p.Settings)
+	unknown, err := o.ext().SetDatabaseSettings(ctx, p.Database, p.Settings)
+	if err != nil {
+		return unknown, err
+	}
+	if p.Settings["kingres_shard.count_distinct_mode"] == "approximate" {
+		// The schema of kingres_sketch is owned by the service role and has no privilege for anyone else; the rewrite of count(DISTINCT x) stays
+		// off for a role without USAGE on it (kingres_shard warns once per session). The functions themselves are executable by PUBLIC already.
+		if err := o.ext().GrantSketchUsage(ctx, p.Database); err != nil {
+			return unknown, err
+		}
+	}
+	return unknown, nil
 }
 
 // applyExtensionKind runs the kinds of this file for ApplyLocal; it reports whether the kind was one of them.
