@@ -1923,7 +1923,7 @@ paths:
         - name: lineageId
           in: query
           description: Only the backups of this lineage.
-          schema: { type: integer, format: int64 }
+          schema: { type: integer, format: int64, minimum: 1 }
         - name: kind
           in: query
           description: Only full or only incremental backups.
