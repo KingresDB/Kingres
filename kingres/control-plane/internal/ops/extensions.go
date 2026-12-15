@@ -19,6 +19,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
@@ -188,12 +189,41 @@ func (o *Ops) onPrimaryInstances(ctx context.Context, db string, f func(ctx cont
 	if !ok {
 		return f(ctx)
 	}
+	if db == sysdb.Database {
+		// The system database lives on the map group's primary and, on a server that runs none, in the home instance; the other primaries of the server (groups 1..N)
+		// may have no kingres_system, so EachWritable would fail there with 3D000 (review of 0.5.1). It goes where MigrateSystem goes; a standby has it by replication.
+		if sc, has := o.Service.(systemConnector); has {
+			return onSystemDatabase(ctx, db, sc.SystemConn, f)
+		}
+	}
 	if !w.HasWritable() {
 		return nil
 	}
 	return w.EachWritable(ctx, db, func(c *pgx.Conn) error {
 		return f(context.WithValue(ctx, extConnKey{}, extConnVal{db: db, c: c}))
 	})
+}
+
+// systemConnector opens the connection to this server's own system database (cluster.Service.SystemConn).
+type systemConnector interface {
+	SystemConn(ctx context.Context) (*pgx.Conn, error)
+}
+
+// onSystemDatabase calls f once on the connection of the system database of this server; nothing when that database is a standby (it has the change by replication).
+func onSystemDatabase(ctx context.Context, db string, open func(context.Context) (*pgx.Conn, error), f func(ctx context.Context) error) error {
+	c, err := open(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	var recovery bool
+	if err := c.QueryRow(ctx, `SELECT pg_is_in_recovery()`).Scan(&recovery); err != nil {
+		return err
+	}
+	if recovery {
+		return nil
+	}
+	return f(context.WithValue(ctx, extConnKey{}, extConnVal{db: db, c: c}))
 }
 
 // extLockSQL serializes the creation of one extension in one database: two runs of the same step (a retry of the leader's call while the first still runs)

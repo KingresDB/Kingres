@@ -37,8 +37,9 @@ type MigrateReport struct {
 }
 
 // RunMigrateWatch applies the pending migrations of the system database of this server until ctx ends. report is called when the passes begin to fail for good
-// (Stuck) and when they work again (not Stuck); it may be nil.
-func (s *Service) RunMigrateWatch(ctx context.Context, report func(context.Context, MigrateReport)) {
+// (Stuck) and when they work again (not Stuck); it may be nil. A report that returns an error (the alert could not be written, for example while the instance is down) is
+// made again on the next pass until it succeeds: the watch counts a report as made only after it was written.
+func (s *Service) RunMigrateWatch(ctx context.Context, report func(context.Context, MigrateReport) error) {
 	if !s.Enabled() {
 		return
 	}
@@ -57,13 +58,15 @@ type migrateWatch struct {
 	retry, recheck, alertAfter time.Duration
 	now                        func() time.Time
 	log                        *slog.Logger
-	report                     func(context.Context, MigrateReport)
+	report                     func(context.Context, MigrateReport) error
 	pass                       func(context.Context) error
 }
 
 func runMigrateWatch(ctx context.Context, w migrateWatch) {
 	var since time.Time
-	stuck := false
+	// stuck: the failure has lasted past alertAfter, so the alert is wanted. raised: it was written. The clear after the end of the failure is made until it is written
+	// too (the instance can be down, or a standby after a failover, at the moment of the first try).
+	stuck, raised := false, false
 	failures := 0
 	for {
 		pctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
@@ -84,18 +87,24 @@ func runMigrateWatch(ctx context.Context, w migrateWatch) {
 			}
 			if !stuck && w.now().Sub(since) >= w.alertAfter {
 				stuck = true
-				if w.report != nil {
-					w.report(ctx, MigrateReport{Stuck: true, Since: since, Err: err})
-				}
+			}
+			if stuck && !raised && w.report != nil {
+				raised = w.report(ctx, MigrateReport{Stuck: true, Since: since, Err: err}) == nil
 			}
 		} else {
 			if failures > 0 && w.log != nil {
 				w.log.Info("the system database is migrated", "failedPasses", failures)
 			}
-			if stuck && w.report != nil {
-				w.report(ctx, MigrateReport{Since: since})
+			failures = 0
+			if stuck {
+				if w.report == nil || w.report(ctx, MigrateReport{Since: since}) == nil {
+					since, stuck, raised = time.Time{}, false, false
+				} else {
+					wait = w.retry
+				}
+			} else {
+				since = time.Time{}
 			}
-			since, stuck, failures = time.Time{}, false, 0
 		}
 		select {
 		case <-ctx.Done():

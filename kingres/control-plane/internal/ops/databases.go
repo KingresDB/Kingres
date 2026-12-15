@@ -487,6 +487,14 @@ func (o *Ops) installShard(ctx context.Context, db string) error {
 		return err
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	// A home instance that is a standby cannot install anything (25006); say why instead of failing inside CREATE EXTENSION. The leader's catalog is not here then.
+	var recovery bool
+	if err := c.QueryRow(ctx, `SELECT pg_is_in_recovery()`).Scan(&recovery); err != nil {
+		return err
+	}
+	if recovery {
+		return fmt.Errorf("kingres_shard is installed in the home instance of this server, which is a standby (read-only) since a failover or switchover; it has the extension by replication from its primary")
+	}
 	{
 		if err := createExtensionLocked(ctx, c, "kingres_shard"); err != nil {
 			return fmt.Errorf("installing kingres_shard: %w", err)

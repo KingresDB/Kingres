@@ -12,6 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 )
 
 // primaryOnlyService is a server whose home instance is a standby but which runs a promoted primary of another group: ServiceConn (the home instance) is
@@ -58,5 +60,30 @@ func TestDuplicateKeyIsRecognised(t *testing.T) {
 	}
 	if isDuplicateKey(&pgconn.PgError{Code: "25006"}) || isDuplicateKey(errors.New("x")) {
 		t.Fatal("another error taken as a duplicate")
+	}
+}
+
+type systemOnlyService struct {
+	primaryOnlyService
+	system int
+}
+
+func (s *systemOnlyService) SystemConn(context.Context) (*pgx.Conn, error) {
+	s.system++
+	return nil, errors.New("the system database is asked for")
+}
+
+// Review of 0.5.1 (second review, finding 2): the extensions of kingres_system go through the system connection of the server (the map primary, else the home
+// instance), never through EachWritable, because the primaries of the other groups may have no kingres_system (3D000).
+func TestSystemDatabaseExtensionsDoNotVisitEveryPrimary(t *testing.T) {
+	svc := &systemOnlyService{primaryOnlyService: primaryOnlyService{writable: true}}
+	o := &Ops{ServerHost: "s1", Log: slog.New(slog.DiscardHandler), Service: svc}
+	err := o.installExtensions(context.Background(), sysdb.Database, false, true)
+	if err == nil || svc.system != 1 || len(svc.each) != 0 || len(svc.home) != 0 {
+		t.Fatalf("err %v, system %d, each %v, home %v", err, svc.system, svc.each, svc.home)
+	}
+	// another database still goes to every primary
+	if err := o.installExtensions(context.Background(), "appdb", false, true); err != nil || len(svc.each) != 1 || svc.system != 1 {
+		t.Fatalf("err %v, each %v, system %d", err, svc.each, svc.system)
 	}
 }

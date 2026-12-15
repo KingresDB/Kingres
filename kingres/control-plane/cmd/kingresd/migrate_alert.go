@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -27,8 +28,9 @@ func systemMigrationMessage(host string, since time.Time, err error) string {
 }
 
 // reportSystemMigration is the report handler of the migration watch: it raises the alert when the passes are stuck and clears it when they work again.
-func reportSystemMigration(sys alertSys, host string, log *slog.Logger) func(ctx context.Context, r cluster.MigrateReport) {
-	return func(ctx context.Context, r cluster.MigrateReport) {
+func reportSystemMigration(sys alertSys, host string, log *slog.Logger) func(ctx context.Context, r cluster.MigrateReport) error {
+	tries := 0
+	return func(ctx context.Context, r cluster.MigrateReport) error {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
 		subject := "server:" + host
@@ -46,8 +48,36 @@ func reportSystemMigration(sys alertSys, host string, log *slog.Logger) func(ctx
 			return e
 		})
 		if err != nil {
-			log.Warn("the alert about the system database migration could not be written", "stuck", r.Stuck, "error", err)
+			tries++
+			if tries == 1 || tries%12 == 0 {
+				log.Warn("the alert about the system database migration could not be written; the watch tries again", "stuck", r.Stuck, "tries", tries, "error", err)
+			}
+			return err
 		}
+		tries = 0
+		return nil
 	}
 }
 
+var errSystemStandby = errors.New("the system database of this server is a standby (read-only), so the alert cannot be written here")
+
+// systemAlertSys runs f on a writable connection to the system database of this server: the primary of the map group when this server runs it, else the home instance.
+// ServiceConn is not used: it fails with the home instance (the instance that is down while it waits for its lease, issue 87) and a home instance that became a standby
+// after a failover is read-only, so a critical alert written or cleared through it stayed open for ever (second review of 0.5.1, finding 1).
+func systemAlertSys(svc *cluster.Service) alertSys {
+	return func(ctx context.Context, f func(c *pgx.Conn) error) error {
+		c, err := svc.SystemConn(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+		var recovery bool
+		if err := c.QueryRow(ctx, `SELECT pg_is_in_recovery()`).Scan(&recovery); err != nil {
+			return err
+		}
+		if recovery {
+			return errSystemStandby
+		}
+		return f(c)
+	}
+}
