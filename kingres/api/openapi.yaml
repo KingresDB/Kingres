@@ -667,7 +667,7 @@ paths:
         `instanceId` is the id of any instance that `listThisServerInstances` shows. The first instance of the server (the one that
         hosts the system database on a server that runs the map group) is the one described below. Any other instance of the server
         (a standby, a second primary) is addressed alone: only its own PostgreSQL process is stopped, started or restarted, the
-        state of the system database does not change, and the same 409 conflicts apply to it. An id that is not listed is 404.
+        state of the system database does not change, and the same 409 conflicts apply to it. A standby that was stopped stays stopped (the supervision of the standbys does not start it again) until `startThisServerInstance` or any other start of it (a restart, a failover, a promotion, a rebuild); a restart of the service of this server does not forget the stop (the mark is a file of the instance directory), and a stop that left the instance running is not kept. An id that is not listed is 404.
       tags: [This server]
       x-required-role: kingres_ops
       requestBody:
@@ -701,7 +701,7 @@ paths:
         `instanceId` is the id of any instance that `listThisServerInstances` shows. The first instance of the server (the one that
         hosts the system database on a server that runs the map group) is the one described below. Any other instance of the server
         (a standby, a second primary) is addressed alone: only its own PostgreSQL process is stopped, started or restarted, the
-        state of the system database does not change, and the same 409 conflicts apply to it. An id that is not listed is 404.
+        state of the system database does not change, and the same 409 conflicts apply to it. A standby that was stopped stays stopped (the supervision of the standbys does not start it again) until `startThisServerInstance` or any other start of it (a restart, a failover, a promotion, a rebuild); a restart of the service of this server does not forget the stop (the mark is a file of the instance directory), and a stop that left the instance running is not kept. An id that is not listed is 404.
 
         **The instance that hosts the system database** (the primary of the map group, on the server of the
         manager leader; it holds the tasks and answers the role checks of every request) **may be stopped
@@ -749,7 +749,7 @@ paths:
         `instanceId` is the id of any instance that `listThisServerInstances` shows. The first instance of the server (the one that
         hosts the system database on a server that runs the map group) is the one described below. Any other instance of the server
         (a standby, a second primary) is addressed alone: only its own PostgreSQL process is stopped, started or restarted, the
-        state of the system database does not change, and the same 409 conflicts apply to it. An id that is not listed is 404.
+        state of the system database does not change, and the same 409 conflicts apply to it. A standby that was stopped stays stopped (the supervision of the standbys does not start it again) until `startThisServerInstance` or any other start of it (a restart, a failover, a promotion, a rebuild); a restart of the service of this server does not forget the stop (the mark is a file of the instance directory), and a stop that left the instance running is not kept. An id that is not listed is 404.
 
         This operation **keeps working while the system database is stopped** (see
         `stopThisServerInstance`). For it (and, from 0.6.0, for `getSession` and `listThisServerInstances`) the session or bearer token is checked in memory and the

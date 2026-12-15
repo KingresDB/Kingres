@@ -115,15 +115,28 @@ func (o *Ops) runOne(lc LifecycleControl, rec TaskRecorder, op OtherOp, dir int,
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(o.bg()), timeout)
 	defer cancel()
 	var err error
+	h, _ := o.Instances.(interface{ HoldStopped(id int, on bool) })
 	switch op {
 	case OtherStop:
+		if h != nil {
+			h.HoldStopped(dir, true) // the supervision of the standbys must not start it again
+		}
 		err = lc.Stop(ctx, dir)
+		if err != nil && h != nil {
+			h.HoldStopped(dir, false)
+		}
 		if err == nil {
 			if up, rerr := lc.Running(ctx, dir); rerr == nil && up {
 				err = problem.New(problem.ServiceUnavailable, "the instance is still running after the shutdown")
+				if h != nil {
+					h.HoldStopped(dir, false) // it was not stopped, so there is nothing to keep stopped
+				}
 			}
 		}
 	case OtherStart:
+		if h != nil {
+			h.HoldStopped(dir, false)
+		}
 		err = lc.Start(ctx, dir)
 	default:
 		err = lc.Restart(ctx, dir)

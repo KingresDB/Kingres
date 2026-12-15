@@ -121,7 +121,7 @@ func (m *Manager) RemoveHalfMadeStandby(id, from int) (bool, error) {
 // the socket directory when it lies in the instance directory ("run"). Anything else in a directory without data is not ours to delete.
 func creationEntries(name string) bool {
 	switch name {
-	case MarkerName, MarkerName + ".tmp", RoleFileName, TrustFile, TrustFile + ".tmp", CopyUnfinishedMarker, NeverStartedMarker, NeverStartedMarker + ".tmp", "run":
+	case MarkerName, MarkerName + ".tmp", RoleFileName, TrustFile, TrustFile + ".tmp", CopyUnfinishedMarker, NeverStartedMarker, NeverStartedMarker + ".tmp", OperatorStoppedMarker, OperatorStoppedMarker + ".tmp", "run":
 		return true
 	}
 	return strings.HasPrefix(name, ".pki-")

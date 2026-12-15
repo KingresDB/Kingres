@@ -711,9 +711,21 @@ func (f *fakeSettingsInstances) Modify(id int, fn func(*instance.ManagedSettings
 
 // dirsFake is an instance manager with one process per directory id.
 type dirsFake struct {
-	mu  sync.Mutex
-	up  map[int]bool
-	log []string
+	mu   sync.Mutex
+	up   map[int]bool
+	held map[int]bool
+	log  []string
+	// stuck are the instances whose Stop returns without bringing them down
+	stuck map[int]bool
+}
+
+func (f *dirsFake) HoldStopped(id int, on bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.held == nil {
+		f.held = map[int]bool{}
+	}
+	f.held[id] = on
 }
 
 func (f *dirsFake) Running(_ context.Context, id int) (bool, error) {
@@ -727,8 +739,21 @@ func (f *dirsFake) set(id int, up bool, what string) {
 	f.log = append(f.log, what)
 	f.mu.Unlock()
 }
-func (f *dirsFake) Start(_ context.Context, id int) error { f.set(id, true, "start "+strconv.Itoa(id)); return nil }
-func (f *dirsFake) Stop(_ context.Context, id int) error  { f.set(id, false, "stop "+strconv.Itoa(id)); return nil }
+func (f *dirsFake) Start(_ context.Context, id int) error {
+	f.set(id, true, "start "+strconv.Itoa(id))
+	return nil
+}
+func (f *dirsFake) Stop(_ context.Context, id int) error {
+	f.mu.Lock()
+	stuck := f.stuck[id]
+	f.mu.Unlock()
+	if stuck {
+		f.set(id, true, "stop "+strconv.Itoa(id))
+		return nil
+	}
+	f.set(id, false, "stop "+strconv.Itoa(id))
+	return nil
+}
 func (f *dirsFake) Restart(_ context.Context, id int) error {
 	f.set(id, true, "restart "+strconv.Itoa(id))
 	return nil
@@ -772,6 +797,9 @@ func TestSecondInstanceOfTheServerCanBeStoppedStartedAndRestarted(t *testing.T) 
 		t.Fatalf("stop of the second instance: %d", c)
 	}
 	eventually(t, "the stop", func() bool { up, _ := fd.Running(context.Background(), 101); return !up })
+	if !fd.held[101] {
+		t.Fatal("the stopped instance is not held: the supervision of the standbys would start it again")
+	}
 	if up, _ := fd.Running(context.Background(), 1); !up {
 		t.Fatal("the stop of the second instance stopped the first")
 	}
@@ -781,6 +809,9 @@ func TestSecondInstanceOfTheServerCanBeStoppedStartedAndRestarted(t *testing.T) 
 		t.Fatalf("start of the second instance: %d", c)
 	}
 	eventually(t, "the start", func() bool { up, _ := fd.Running(context.Background(), 101); return up })
+	if fd.held[101] {
+		t.Fatal("a started instance is still held")
+	}
 	wantProblem(t, e.do(req{method: "POST", path: "/api/v1/this-server/instances/3/start", bearer: ops1}), 409, "instance_already_running")
 	if c := post("3/restart"); c != 202 {
 		t.Fatalf("restart of the second instance: %d", c)
@@ -794,5 +825,43 @@ func TestSecondInstanceOfTheServerCanBeStoppedStartedAndRestarted(t *testing.T) 
 		if strings.HasSuffix(l, " 1") {
 			t.Fatalf("the first instance was touched: %v", fd.log)
 		}
+	}
+}
+
+// A stop that left the instance running is not an operator's stop: the mark is cleared, or the supervision would not start the instance again if it later goes down.
+func TestStopThatLeavesTheInstanceRunningDoesNotHoldIt(t *testing.T) {
+	fd := &dirsFake{up: map[int]bool{1: true, 101: true}, stuck: map[int]bool{101: true}}
+	o := &ops.Ops{Instances: fd, Log: slog.New(slog.DiscardHandler),
+		LocalDirOfPort: func(port int) (int, bool, bool) {
+			if port == 5433 {
+				return 101, false, true
+			}
+			return 1, true, true
+		}}
+	e := newEnv(t, func(d *Deps) { d.Ops = o })
+	e.initialize()
+	ms := task.NewMemStore()
+	eng, err := task.NewEngine(ms, o.InstanceDefinitions(), task.Options{Holder: "test", Logger: slog.New(slog.DiscardHandler), Poll: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.SetEngine(eng)
+	t.Cleanup(o.Wait)
+	h := "h1"
+	e.mem.ServerList = []api.Server{{ID: h, Address: h + ":8091", Hostname: h, Status: "live", Instances: []api.Instance{
+		{ID: 1, ServerID: h, ShardGroupID: 0, IsMapGroup: true, Role: "primary", State: "running", Port: 5432},
+		{ID: 3, ServerID: h, ShardGroupID: 2, Role: "standby", State: "running", Port: 5433}}}}
+	e.mem.LocalServer = &h
+	ops1 := e.token(auth.RoleOps)
+	if c := e.do(req{method: "POST", path: "/api/v1/this-server/instances/3/stop", bearer: ops1}).Code; c != 202 {
+		t.Fatalf("stop: %d", c)
+	}
+	eventually(t, "the stop task", func() bool { fd.mu.Lock(); defer fd.mu.Unlock(); return len(fd.log) > 0 })
+	o.Wait()
+	fd.mu.Lock()
+	held := fd.held[101]
+	fd.mu.Unlock()
+	if held {
+		t.Fatal("an instance that is still running is held as stopped")
 	}
 }

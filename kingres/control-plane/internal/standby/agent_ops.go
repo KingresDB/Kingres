@@ -348,6 +348,9 @@ func (a *Agent) superviseStandbys(ctx context.Context) {
 			continue
 		}
 		if !up {
+			if a.mgr().HeldStopped(id) {
+				continue // an operator stopped it on purpose: it stays stopped until startThisServerInstance
+			}
 			if err := a.startStandbyInstance(ctx, id, e); err != nil {
 				a.Log.Warn("standby: starting a standby instance", "group", e.Group, "error", err)
 			}
