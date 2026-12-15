@@ -58,15 +58,25 @@ func StartCommand(mirrorID int64, lsn uint64) (string, error) {
 	return fmt.Sprintf("START_REPLICATION SLOT %s LOGICAL %X/%X (proto_version '1', publication_names %s, messages 'true')", n.String(), uint32(lsn>>32), uint32(lsn), lit), nil
 }
 
-// DropSlotSQL drops the slot and the publication (as the source's role that made them); a slot that does not exist is not an error.
-func DropSlotSQL(mirrorID int64) []string {
+// DropSlotStatement drops the slot of a mirror when no walsender uses it (a slot that does not exist, or one that is in use, is left: not an error). The caller reads the slot
+// afterwards and drops the publications only when it is gone: a runner that is still connected keeps its publications.
+func DropSlotStatement(mirrorID int64) string {
 	lit, _ := sqlx.QuoteLiteral(SlotName(mirrorID))
+	return "SELECT pg_catalog.pg_drop_replication_slot(slot_name) FROM pg_catalog.pg_replication_slots WHERE slot_name = " + lit + " AND NOT active"
+}
+
+// DropPublicationsSQL drops the two publications of a mirror (as the source.s role that made them); one that does not exist is not an error. They go after the slot, never before it.
+func DropPublicationsSQL(mirrorID int64) []string {
 	n, _ := sqlx.NewIdent(SlotName(mirrorID))
 	return []string{
-		"SELECT pg_catalog.pg_drop_replication_slot(slot_name) FROM pg_catalog.pg_replication_slots WHERE slot_name = " + lit + " AND NOT active",
 		"DROP PUBLICATION IF EXISTS " + n.String(),
 		"DROP PUBLICATION IF EXISTS " + sqlx.MustIdent(InsertPublicationName(mirrorID)).String(),
 	}
+}
+
+// DropSlotSQL is the slot and then the publications, for a caller that has made sure that no stream uses the slot.
+func DropSlotSQL(mirrorID int64) []string {
+	return append([]string{DropSlotStatement(mirrorID)}, DropPublicationsSQL(mirrorID)...)
 }
 
 // InsertPublicationName is the second publication of a mirror: the tables with no key, which publish inserts only. A table with no replica identity in a publication that

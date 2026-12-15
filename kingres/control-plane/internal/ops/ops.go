@@ -110,9 +110,11 @@ type Ops struct {
 	// the named server's. A peer may record and settle tasks only of its own
 	// instances (CP2-20); nil refuses every such call.
 	InstanceOwner func(ctx context.Context, instanceID, server string) (bool, error)
-	// EnsureCatalogPrimaries registers every primary of the cluster in the catalogs of the sharded databases (the leader's reconcile does it every check; the
-	// switch of sharding on a database calls it once more, so that the answer of the switch is the state). nil: not done here.
-	EnsureCatalogPrimaries func(ctx context.Context) error
+	// EnsureCatalogPrimaries registers every primary of the cluster in the catalog of one sharded database (the leader.s reconcile does it for every database every
+	// check; the switch of sharding on a database, and the creation of a sharded one, call it for that database once more, so that the answer is the state). Only a
+	// refusal of that database counts: another database whose catalog disagrees is the leader.s warning, not this request.s. It refuses while a failover runs. nil: not
+	// done here.
+	EnsureCatalogPrimaries func(ctx context.Context, db string) error
 	// OnReplicaCount is called after the cluster setting defaultReplicaCount was stored
 	// (also when the value is the same): the standby task checks the standbys at once.
 	OnReplicaCount func(ctx context.Context) (*task.Task, error)

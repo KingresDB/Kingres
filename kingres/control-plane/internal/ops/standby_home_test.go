@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
@@ -106,5 +107,54 @@ func TestCancelEndsAPerServerStepThatKeepsBeingRefused(t *testing.T) {
 	got, _ := e.Get(context.Background(), tk.ID)
 	if got.State != task.Failed || got.Error == nil || got.Error.Code != task.CodeCanceled {
 		t.Fatalf("%s %+v", got.State, got.Error)
+	}
+}
+
+// Review of 0.5.1 (finding 2): a server without instance management (no manager, an external single instance) knows no instances, which is not the same as
+// running only standbys: its service connection is the database it has, so a create or drop is applied there as before.
+func TestAServerWithoutInstanceManagementIsNotAServerWithOnlyStandbys(t *testing.T) {
+	disabled := &cluster.Service{}
+	if disabled.Enabled() || disabled.HasWritable() {
+		t.Fatal("the zero service must be disabled and list no writable instance")
+	}
+	o := &Ops{Log: slog.New(slog.DiscardHandler), Service: disabled}
+	if o.noPrimaryHere() {
+		t.Fatal("a server without instance management was taken for one that runs only standbys: its database create and drop would do nothing and report success")
+	}
+	// a connector that knows its instances and has no primary is still skipped
+	if !(&Ops{Service: &standbyOnlyService{}}).noPrimaryHere() {
+		t.Fatal("a server that runs only standbys must be skipped")
+	}
+}
+
+// Review of 0.5.1 (finding 3): a database drop may be canceled only until the publication of the ledger has ended; a create may be canceled at any point and
+// says what is left. A cancel is not let in after the chain-retired events are out.
+func TestADropIsCancellableOnlyBeforeTheLedgerIsRetired(t *testing.T) {
+	steps := func(first string) task.Task {
+		return task.Task{Steps: []task.StepState{{Name: stepLedgerRetireName, State: first}, {Name: "Drop the database on server s3", State: task.StepPending}}}
+	}
+	for state, want := range map[string]bool{task.StepPending: true, task.StepSkipped: true, task.StepRunning: false, task.StepDone: false} {
+		if got := dropCancellable(steps(state)); got != want {
+			t.Errorf("retire step %s: cancellable %v, want %v", state, got, want)
+		}
+	}
+	o := &Ops{Log: slog.New(slog.DiscardHandler)}
+	for _, d := range o.baseDefinitions() {
+		switch d.Kind {
+		case KindDatabaseCreate, KindDatabaseDrop:
+			if d.CancelNote == "" {
+				t.Errorf("%s: the cancel message does not say what is left", d.Kind)
+			}
+		case KindNetworkApply:
+			if d.Cancellable != nil {
+				t.Errorf("%s: no guard was meant (a cancel is taken at the next step boundary, as before 0.5.1)", d.Kind)
+			}
+		}
+	}
+	if d := o.replicateDefinition(); d.Cancellable != nil {
+		t.Error("the replicate task has no guard: its per-server steps are not interrupted")
+	}
+	if d := o.ledgerUpgradeDefinition(); d.Cancellable != nil {
+		t.Error("the ledger upgrade has no guard: its per-server steps are not interrupted")
 	}
 }

@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -99,9 +100,14 @@ func newStandbyParts(cfg config.Config, svc *cluster.Service, self string, log *
 	members.Standbys = l
 	// Enabling sharding on a database registers every primary of the cluster in its catalog under the system catalog's group ids (issue 84).
 	if pr, ok := l.Registrar.(interface {
-		EnsurePrimaries(ctx context.Context) error
+		EnsurePrimariesIn(ctx context.Context, db string) error
 	}); ok {
-		opsSvc.EnsureCatalogPrimaries = pr.EnsurePrimaries
+		opsSvc.EnsureCatalogPrimaries = ensureNotInFailover(func(ctx context.Context) map[int32]bool {
+			if l.Busy == nil { // set by the failover wiring, which is made after this
+				return nil
+			}
+			return l.Busy(ctx)
+		}, pr.EnsurePrimariesIn)
 	}
 	opsSvc.OnReplicaCount = func(ctx context.Context) (*task.Task, error) {
 		eng := opsSvc.Engine()
@@ -148,4 +154,17 @@ func probesOf(p *standbyParts) []func(context.Context, time.Time) ([]monitor.Con
 			}
 			return (*f)(ctx, now)
 		}}
+}
+
+// ensureNotInFailover wraps the registration of the primaries in the catalog of one database for a request: the leader skips its own check while a group is in a
+// failover (its catalogs are being moved), and a request must not write them then either. busy may be nil (no failover machinery: nothing is busy).
+func ensureNotInFailover(busy func(ctx context.Context) map[int32]bool, ensure func(ctx context.Context, db string) error) func(ctx context.Context, db string) error {
+	return func(ctx context.Context, db string) error {
+		if busy != nil {
+			if groups := busy(ctx); len(groups) > 0 {
+				return errors.New("a failover is running; the catalog of the database cannot be changed until it has finished, try again then")
+			}
+		}
+		return ensure(ctx, db)
+	}
 }
