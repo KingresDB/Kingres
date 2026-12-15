@@ -784,8 +784,8 @@ func (o *Ops) extTaskPrepare(ctx context.Context, actor, db, name, version, sche
 	if !extNameRE.MatchString(name) {
 		return p, nil, problem.Validation("The request is invalid.", field("/name", "is not a valid extension name", "pattern"))
 	}
-	if schema != "" && !dbNameRE.MatchString(schema) {
-		return p, nil, problem.Validation("The request is invalid.", field("/schema", "is not a valid schema name", "pattern"))
+	if err := checkExtensionArgs(version, schema); err != nil {
+		return p, nil, err
 	}
 	e, listed := o.registry().Lookup(name)
 	p.Unsupported = !listed && on && o.ExtAllowUnlisted
