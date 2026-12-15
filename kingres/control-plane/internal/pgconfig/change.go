@@ -39,6 +39,19 @@ func prob(i int, field, code, msg string) api.ConfigProblem {
 	return api.ConfigProblem{Index: i, Pointer: "/changes/" + strconv.Itoa(i) + field, Code: code, Message: msg}
 }
 
+// levelRefusal is CheckLevel with the pointer of the member of the change that the refusal is about: a managed or a refused parameter is about the name, a level that the
+// parameter cannot be set at is about the level.
+func levelRefusal(meta Setting, cl Class, level string) (ptr, code, msg string) {
+	code, msg = CheckLevel(meta, cl, level)
+	switch code {
+	case "":
+		return "", "", ""
+	case "config_parameter_managed", "config_parameter_refused":
+		return "/name", code, msg
+	}
+	return "/level", code, msg
+}
+
 // check runs layers 1 to 3 of the validation (design config-phase13.md, "Validation") for a request.
 // Nothing is written.
 func (l *Leader) check(ctx context.Context, sn *snapshot, req api.ConfigChangeRequest) (checked, error) {
@@ -102,11 +115,7 @@ func (l *Leader) check(ctx context.Context, sn *snapshot, req api.ConfigChangeRe
 			bad("/level", "config_level_not_allowed", "The level must be cluster, serverGroup, server or database.")
 			continue
 		}
-		if code, msg := CheckLevel(meta, cl, c.Level); code != "" {
-			ptr := "/level"
-			if code == "config_parameter_managed" || code == "config_parameter_refused" {
-				ptr = "/name"
-			}
+		if ptr, code, msg := levelRefusal(meta, cl, c.Level); code != "" {
 			bad(ptr, code, msg)
 			continue
 		}
