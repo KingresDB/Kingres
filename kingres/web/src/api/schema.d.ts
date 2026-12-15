@@ -20746,6 +20746,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -21021,6 +21022,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -21149,6 +21151,7 @@ export interface operations {
                     "application/json": components["schemas"]["DrainPreview"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -21170,6 +21173,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -21192,6 +21196,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -21461,6 +21466,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -22303,6 +22309,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -22489,6 +22496,7 @@ export interface operations {
                     "application/json": components["schemas"]["CaEscrowStatus"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -22749,6 +22757,7 @@ export interface operations {
                     "application/json": components["schemas"]["ConnectionTest"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -23027,6 +23036,7 @@ export interface operations {
                     "application/json": components["schemas"]["LiveTransfer"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -23057,6 +23067,7 @@ export interface operations {
                     "application/json": components["schemas"]["LiveTransfer"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -23400,6 +23411,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -23884,6 +23896,7 @@ export interface operations {
                     "application/json": components["schemas"]["AtomicVisibilityKill"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -25546,6 +25559,7 @@ export interface operations {
                     "application/json": components["schemas"]["ClusterSettings"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -25649,6 +25663,7 @@ export interface operations {
                     "application/json": components["schemas"]["RebalanceStatus"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -25832,6 +25847,7 @@ export interface operations {
                     "application/json": components["schemas"]["Task"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -26439,6 +26455,7 @@ export interface operations {
                     "application/json": components["schemas"]["WarmupRun"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -26469,6 +26486,7 @@ export interface operations {
                     "application/json": components["schemas"]["WarmupRun"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -26687,6 +26705,7 @@ export interface operations {
                     "application/json": components["schemas"]["HostReport"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -27418,6 +27437,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -29435,6 +29455,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -29708,6 +29729,7 @@ export interface operations {
                     "application/json": components["schemas"]["LedgerAggregateEpochResult"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -30931,6 +30953,7 @@ export interface operations {
                     "application/json": components["schemas"]["Task"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -30961,6 +30984,7 @@ export interface operations {
                     "application/json": components["schemas"]["Task"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -31046,6 +31070,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -31441,6 +31466,7 @@ export interface operations {
                     "application/json": components["schemas"]["CdcSourceTest"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -31639,6 +31665,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -31696,6 +31723,7 @@ export interface operations {
                     "application/json": components["schemas"]["CdcMirror"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -31726,6 +31754,7 @@ export interface operations {
                     "application/json": components["schemas"]["CdcMirror"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -31843,6 +31872,7 @@ export interface operations {
                     "application/json": components["schemas"]["CdcMirrorTable"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -31995,6 +32025,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -32098,6 +32129,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
