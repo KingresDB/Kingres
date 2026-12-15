@@ -270,7 +270,7 @@ const lastCode = (c: TransferConnection): string | null =>
       <FormField
         v-slot="slot"
         label="Purpose"
-        hint="A target is written to by a push (PostgreSQL 16 to 19). A source is kept for the incoming direction, which is not built yet."
+        hint="A target is written to by a push (PostgreSQL 16 to 19). A source is kept for the incoming direction (a transfer into this cluster)."
       >
         <select v-bind="slot" v-model="form.purpose" class="input">
           <option value="source">Source</option>

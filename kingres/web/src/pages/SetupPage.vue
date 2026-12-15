@@ -67,7 +67,6 @@ const join = reactive({
   dataDirectory: '/var/lib/kingres',
   memoryMb: 4096,
   profile: 'balanced' as 'balanced' | 'cache' | 'analytic',
-  serverGroup: '',
   expectedFingerprint: '',
 })
 /** The person chose to skip the check (never pre-selected): sent as `allowUnpinned: true`. */
@@ -180,7 +179,7 @@ const joinAction = useTaskAction(
           totalMegabytes: join.memoryMb,
           ...(join.profile !== 'balanced' ? { profile: join.profile } : {}),
         },
-        serverGroup: join.serverGroup || null,
+        serverGroup: null,
         ...(joinUnpinned.value
           ? { allowUnpinned: true }
           : { expectedFingerprint: normalizeFingerprint(join.expectedFingerprint) }),
@@ -658,9 +657,10 @@ async function finish(): Promise<void> {
                 <option value="analytic">analytic (provisional until measured)</option>
               </select>
             </FormField>
-            <FormField v-slot="slot" label="Server group (optional)" hint="Rack or zone name.">
-              <input v-bind="slot" v-model="join.serverGroup" class="input" />
-            </FormField>
+            <p class="muted">
+              A server cannot join a server group while it joins. Choose its group on its page
+              afterwards.
+            </p>
           </fieldset>
           <p class="muted">
             After joining, this server shows as "pending rebalance". Data moves only when you start

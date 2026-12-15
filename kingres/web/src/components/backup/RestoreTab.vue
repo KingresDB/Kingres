@@ -18,7 +18,8 @@ import FormField from '@/components/FormField.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
 import TaskActionDialog from '@/components/TaskActionDialog.vue'
 import { endpoints } from '@/api/endpoints'
-import { keys, useRestorePoints, useRestores } from '@/api/queries'
+import { keys, useRestorePoints, useRestores, useTopology } from '@/api/queries'
+import { groupTitle } from '@/lib/failover'
 import type { components } from '@/api/schema'
 import type { Task } from '@/api/types'
 import { formatBytes } from '@/lib/format'
@@ -60,6 +61,11 @@ const acks = ref({
 const endTransfers = ref(false)
 const isInstance = computed(() => form.value.kind === 'instance')
 const isCluster = computed(() => form.value.kind === 'cluster')
+// The groups of the cluster: a table or a database is restored from the backups of one group, which a select names when there are several (an instance is typed, a group
+// that lost every copy may not be in the topology any more).
+const topology = useTopology()
+const groupChoices = computed(() => topology.data.value?.groups ?? [])
+const pickGroup = computed(() => !isInstance.value && groupChoices.value.length > 1)
 // a live transfer of phase 24 refuses the restore unless the request ends it: the plan says so with this code
 const transferRefusal = computed(
   () => plan.value?.refusals.some((r) => r.code === 'transfer_active') ?? false,
@@ -191,6 +197,8 @@ const tone = (s: string): string =>
       : s === 'rolledBack'
         ? 'tone-warning'
         : 'tone-info'
+/** A rate of the estimate, rounded: the planner sends the measured value as it is. */
+const rate = (v: number): string => String(Math.round(v * 10) / 10)
 const duration = (s: number): string =>
   s < 90
     ? `${s} seconds`
@@ -326,7 +334,21 @@ const duration = (s: number): string =>
             isInstance ? 'Group that lost every copy' : 'Group (when the cluster has several)'
           "
         >
+          <select
+            v-if="pickGroup"
+            v-bind="slot"
+            v-model="form.groupId"
+            class="input"
+            data-testid="restore-group"
+            @change="changed"
+          >
+            <option value="">Choose a group</option>
+            <option v-for="g in groupChoices" :key="g.id" :value="String(g.id)">
+              {{ groupTitle(g.id, g.isMapGroup) }}
+            </option>
+          </select>
           <input
+            v-else
             v-bind="slot"
             v-model="form.groupId"
             class="input"
@@ -334,6 +356,10 @@ const duration = (s: number): string =>
             data-testid="restore-group"
             @input="changed"
           />
+          <p v-if="pickGroup" class="muted" data-testid="restore-group-hint">
+            The restore reads the backups of the one group you choose. A distributed table keeps its
+            rows in several groups, so read the plan to see what is brought back.
+          </p>
         </FormField>
         <ProblemNotice v-if="planning.error.value" :error="planning.error.value" />
         <div class="row">
@@ -382,9 +408,9 @@ const duration = (s: number): string =>
               <td>{{ formatBytes(g.bytes) }}</td>
               <td data-testid="restore-estimate">
                 about {{ duration(g.estimatedSeconds) }} (replay
-                {{ g.estimateInputs.replayMegabytesPerSecond }} MB/s<template
+                {{ rate(g.estimateInputs.replayMegabytesPerSecond) }} MB/s<template
                   v-if="g.estimateInputs.downloadMeasured"
-                  >, download {{ g.estimateInputs.downloadMegabytesPerSecond }} MB/s
+                  >, download {{ rate(g.estimateInputs.downloadMegabytesPerSecond) }} MB/s
                   measured</template
                 ><template v-else>, download not measured</template>)
               </td>

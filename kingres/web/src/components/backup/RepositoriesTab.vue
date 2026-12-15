@@ -52,7 +52,7 @@ function keysLine(r: Repo): string {
   return `set on ${on} of ${c.servers.length} servers, generation ${c.generation}${by}`
 }
 function failedStep(r: Repo): string {
-  for (const s of r.lastProbe ?? []) {
+  for (const s of Array.isArray(r.lastProbe) ? r.lastProbe : []) {
     const bad = s.steps.find((x) => !x.ok)
     if (!s.ok && bad) return `${s.serverId}: ${bad.name}${bad.error ? ': ' + bad.error : ''}`
   }

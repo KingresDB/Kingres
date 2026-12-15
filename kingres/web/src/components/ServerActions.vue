@@ -5,13 +5,12 @@
 // server, restore preferred primaries, and (0.5.0) renew and revoke the certificates of a server. The failover has a
 // dialog of its own (`FailoverDialog.vue`): it needs a plan, and its refusals have words of their own.
 import { computed, reactive, ref } from 'vue'
-import { safeText } from '@/lib/safe-text'
 import SafeName from './SafeName.vue'
 import type { QueryKey } from '@tanstack/vue-query'
 import TaskActionDialog from './TaskActionDialog.vue'
 import FormField from './FormField.vue'
 import { endpoints } from '@/api/endpoints'
-import { useServerGroups, useServers } from '@/api/queries'
+import { useServers } from '@/api/queries'
 import { RouterLink } from 'vue-router'
 import PinChoice from './PinChoice.vue'
 import FingerprintValue from './FingerprintValue.vue'
@@ -26,10 +25,9 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ close: [] }>()
 
-const form = reactive({ address: '', setupToken: '', serverGroup: '', expectedFingerprint: '' })
+const form = reactive({ address: '', setupToken: '', expectedFingerprint: '' })
 const unpinned = ref(false)
 const submitted = ref(false)
-const groups = useServerGroups()
 const servers = useServers()
 /** The server a finished add task registered, with what the cluster recorded at first contact. */
 function addedServer(task: { subject: { id: string } | null } | null) {
@@ -66,7 +64,7 @@ const config = computed(() => {
           endpoints.addServer({
             address: form.address,
             setupToken: form.setupToken,
-            serverGroup: form.serverGroup || null,
+            serverGroup: null,
             // The pin is the normal path; `allowUnpinned` is sent only for the explicit choice.
             ...(unpinned.value
               ? { allowUnpinned: true }
@@ -188,14 +186,10 @@ const config = computed(() => {
         </section>
         <section class="form-step" aria-labelledby="add-s3">
           <h3 id="add-s3"><span class="step-num" aria-hidden="true">3</span> Where it belongs</h3>
-          <FormField v-slot="slot" label="Server group (optional)">
-            <select v-bind="slot" v-model="form.serverGroup">
-              <option value="">None</option>
-              <option v-for="g in groups.data.value?.items" :key="g.name" :value="g.name">
-                {{ safeText(g.name) }}
-              </option>
-            </select>
-          </FormField>
+          <p class="muted" data-testid="add-group-note">
+            A server cannot be put into a server group while it is added. Add it first, then choose
+            its group on the page of the server.
+          </p>
         </section>
       </template>
 
