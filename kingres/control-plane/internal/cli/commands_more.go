@@ -258,7 +258,8 @@ func queryCommand() *Command {
 			rows, _ := m["rows"].([]any)
 			head := make([]string, len(cols))
 			for i, col := range cols {
-				head[i] = strings.ToUpper(cell(lookup(col, "name"), ""))
+				// The name of a column is the one the statement gave it: "MixedCase" and "mixedcase" are two columns in SQL.
+				head[i] = cell(lookup(col, "name"), "")
 			}
 			if len(head) > 0 {
 				out := make([][]string, len(rows))
