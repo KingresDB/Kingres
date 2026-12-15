@@ -848,7 +848,11 @@ export interface paths {
          *     waits for an operator is `paused`; a repeat of this request for the same server resumes it. From the moment
          *     the task starts to stop the old primary of a group the task can only go forward (`Task.cancellable` is false:
          *     the group has no primary until a standby is promoted, so a rollback is not offered in this revision; a cancel
-         *     before it lifts the freezes). The report id is
+         *     before it lifts the freezes). Changed in 0.5.1: a `paused` hard failover of groups other than the map group that has
+         *     promoted nothing is cancellable (`Task.cancellable` is true) although it is past the stop: `POST /tasks/{taskId}/cancel`
+         *     ends it as `failed` with code `cancelled`, lifts the freezes and gives up the fence lease that the task holds, so the old
+         *     primaries can be started again by their servers. A running task, a switchover and a failover that includes the map group (`failover/map/abandon`) keep the rule
+         *     above. The report id is
          *     the task id (`getFailoverReport`). Needs `kingres_ops`.
          */
         post: operations["failoverServer"];

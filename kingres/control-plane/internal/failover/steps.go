@@ -181,12 +181,39 @@ func Cancellable(t task.Task) bool {
 	if !t.State.Active() {
 		return false
 	}
+	promoted := false
 	for _, s := range t.Steps {
-		if strings.HasSuffix(s.Name, ": "+StepStop) && s.State != task.StepPending {
-			return false
-		}
 		// The promotion is the point of no return of a switchover (design 5.3).
 		if strings.HasSuffix(s.Name, ": "+StepPromote) && s.State != task.StepPending {
+			promoted = true
+		}
+	}
+	if promoted {
+		return false
+	}
+	for _, s := range t.Steps {
+		if strings.HasSuffix(s.Name, ": "+StepStop) && s.State != task.StepPending {
+			return pausedBeforeAnyPromotion(t)
+		}
+	}
+	return true
+}
+
+// pausedBeforeAnyPromotion says that a hard failover of ordinary groups waits for an operator (it is paused) and promoted nothing: the old primaries were stopped
+// or cut off and the task holds their fence, so the groups stay down until the task ends. A cancel then ends the task the way a failed one ends (OnFail lifts
+// the freezes and gives the fence lease up, so the old primaries come back), which is the only way out of a pause that the operator does not want to
+// answer (it was the repeat of the request or nothing). A running task is past the point of no return, as are a switchover (it has its rollback
+// before the promotion, but its stop is clean and proven) and a failover that includes the map group, which has its own way out (failover abandon).
+func pausedBeforeAnyPromotion(t task.Task) bool {
+	if t.State != task.Paused {
+		return false
+	}
+	var in Input
+	if err := json.Unmarshal(t.Input, &in); err != nil || in.Mode != ModeHard || in.MapLive {
+		return false
+	}
+	for _, g := range in.Groups {
+		if g == 0 {
 			return false
 		}
 	}
