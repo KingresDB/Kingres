@@ -44,9 +44,10 @@ func (r *recs) AppendEvent(_ context.Context, _ int64, code, _ string, _ any) er
 }
 
 type nodes struct {
-	owners map[string]string
-	execs  map[string][]string
-	routed []string
+	owners   map[string]string
+	execs    map[string][]string
+	routed   []string
+	routeErr error
 }
 
 func (n *nodes) Servers(context.Context, string) ([]string, error) { return []string{"s1", "s2"}, nil }
@@ -55,7 +56,7 @@ func (n *nodes) Observe(_ context.Context, _, s string, _ int64, _ []cdcguard.Ta
 }
 func (n *nodes) Router(_ context.Context, _ string, s []string) error {
 	n.routed = append(n.routed, s...)
-	return nil
+	return n.routeErr
 }
 func (n *nodes) Exec(_ context.Context, _, s string, q []string) error {
 	if n.execs == nil {

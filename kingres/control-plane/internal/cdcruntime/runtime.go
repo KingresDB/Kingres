@@ -218,6 +218,9 @@ func (d *Driver) abandon(ctx context.Context, in TaskInput) error {
 	if err := d.clearSourceLeftovers(ctx, in.MirrorID); err != nil {
 		return err
 	}
+	if err := d.clearTargetProgress(ctx, in.MirrorID); err != nil {
+		return err
+	}
 	n, err := d.Records.ObjectsLeft(ctx, in.MirrorID)
 	if err != nil {
 		return err
