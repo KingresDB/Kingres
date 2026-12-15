@@ -470,6 +470,10 @@ var leaderLossOperations = map[string]bool{"getFailoverStatus": true, "failoverS
 
 // currentRolesFor is currentRoles for the operation opID ("" for none): the operations of leaderLossOperations are not refused for the loss of the leader.
 func (s *Server) currentRolesFor(r *http.Request, username, opID string) ([]string, *problem.Problem) {
+	if opID == "getTask" && r.PathValue("taskId") != "0" {
+		// Only the pseudo task 0 of the map-group bootstrap is answered here without the leader; any other task is read from the leader.
+		opID = ""
+	}
 	if s.deps.LeaderTrusted != nil && !s.deps.LeaderTrusted() && !leaderLossOperations[opID] {
 		p := problem.New(problem.LeaderUnavailable, "This server has lost contact with the manager leader and cannot tell whether the roles of this session were changed; try again when the leader is reachable, or open another server.").WithRetryAfter(5)
 		p.ServerIDs = s.alternativeServers(r.Context())

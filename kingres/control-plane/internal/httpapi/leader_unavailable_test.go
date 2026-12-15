@@ -83,6 +83,11 @@ func TestMapGroupFailoverCallsAreAnsweredWithoutTheLeader(t *testing.T) {
 	if w.Code != http.StatusOK || mf.abandoned != 1 {
 		t.Fatalf("abandon without the leader: %d %s (abandoned %d)", w.Code, w.Body.String(), mf.abandoned)
 	}
+	// Only the task 0 is exempt: another task is read from the leader, so it stays 503.
+	wantProblem(t, e.do(req{method: "GET", path: "/api/v1/tasks/5", bearer: tok}), 503, "leader_unavailable")
+	if w := e.do(req{method: "GET", path: "/api/v1/tasks/0", bearer: tok}); w.Code == http.StatusServiceUnavailable && strings.Contains(w.Body.String(), "leader_unavailable") {
+		t.Errorf("task 0 was refused for the lost leader: %d %s", w.Code, w.Body.String())
+	}
 	// The role is still needed: a read-only session is refused by role, not let through.
 	if w := e.do(req{method: "POST", path: "/api/v1/servers/dead-leader/failover", bearer: e.token(auth.RoleReadonly), body: map[string]any{"mode": "hard"}}); w.Code != http.StatusForbidden {
 		t.Errorf("a read-only session asked for a failover: %d", w.Code)

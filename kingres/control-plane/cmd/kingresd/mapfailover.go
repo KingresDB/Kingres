@@ -124,6 +124,7 @@ func newMapFailover(dataDir string, svc *cluster.Service, self string, log *slog
 		return nil, err
 	}
 	m := &mapFailover{svc: svc, self: self, log: log, fd: fd, peers: peers, cat: cat, pl: pl, rr: rr, journal: js, dataDir: dataDir, attempts: newAttempts(dataDir)}
+	m.attempts.log = log
 	js.OnAbandon = func(j journal.Journal) {
 		if m.attempts != nil {
 			if err := m.attempts.add(attemptOf(j, m.self)); err != nil {
