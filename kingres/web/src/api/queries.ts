@@ -15,7 +15,14 @@ import {
   type QueryKey,
 } from '@tanstack/vue-query'
 import { endpoints } from './endpoints'
-import { ApiError, isRejectedCursor, isSessionLost, isUnsupported, shouldRetry } from './problem'
+import {
+  ApiError,
+  isInsecureTransport,
+  isRejectedCursor,
+  isSessionLost,
+  isUnsupported,
+  shouldRetry,
+} from './problem'
 import type { MetricName, MissingServer, TableChangeRequest } from './types'
 import { useAnnounce } from '@/composables/useAnnounce'
 import { mergeCompleteness } from '@/lib/partial'
@@ -85,7 +92,9 @@ export const every =
   (query: {
     state: { error: unknown; status?: string; errorUpdateCount?: number }
   }): number | false =>
-    isUnsupported(query.state.error) || isServerUnreachable(query.state.error)
+    isUnsupported(query.state.error) ||
+    isServerUnreachable(query.state.error) ||
+    isInsecureTransport(query.state.error)
       ? false
       : query.state.status === 'error'
         ? backedOff(ms, query.state.errorUpdateCount ?? 1)

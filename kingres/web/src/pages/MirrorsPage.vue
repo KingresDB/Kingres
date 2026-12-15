@@ -19,8 +19,8 @@ import CdcServers from '@/components/cdc/CdcServers.vue'
 import CdcSources from '@/components/cdc/CdcSources.vue'
 import MirrorSetup from '@/components/cdc/MirrorSetup.vue'
 import { endpoints } from '@/api/endpoints'
-import { ApiError } from '@/api/problem'
-import { keys, POLL, useClusterSettings } from '@/api/queries'
+import { ApiError, isInsecureTransport } from '@/api/problem'
+import { every, keys, POLL, useClusterSettings } from '@/api/queries'
 import { formatLag } from '@/lib/format'
 import { SOURCE_KINDS } from '@/lib/cdc'
 import { CDC_MIRROR_STATE } from '@/lib/status'
@@ -32,13 +32,16 @@ const mirrors = useQuery({
   queryKey: keys.cdcMirrors,
   queryFn: endpoints.listCdcMirrors,
   enabled: computed(() => settings.isSuccess.value && !off.value),
-  refetchInterval: POLL.normal,
+  // every() stops the polling after a refusal that no later call can change (no TLS, an unsupported server)
+  refetchInterval: every(POLL.normal),
 })
 const sources = useQuery({
   queryKey: keys.cdcSources,
   queryFn: endpoints.listCdcSources,
-  enabled: computed(() => settings.isSuccess.value && !off.value),
+  // After the list of mirrors: a refusal of the first call (no TLS) is then the only one, not three.
+  enabled: computed(() => settings.isSuccess.value && !off.value && mirrors.isSuccess.value),
 })
+const needsTls = computed(() => isInsecureTransport(mirrors.error.value))
 const disabledAnswer = computed(
   () => mirrors.error.value instanceof ApiError && mirrors.error.value.code === 'cdc_disabled',
 )
@@ -130,8 +133,16 @@ const turnOn = useMutation({
       Not available on a cluster formed by the chart or the operator. A mirror needs a runner that
       the container image of this cluster does not offer, so there is no button for it here.
     </p>
+    <div v-else-if="needsTls" class="stack" data-testid="mirrors-needs-tls">
+      <p>
+        Mirrors need a connection over TLS: a mirror moves data and the credentials of a source, and
+        the server refuses that over plain HTTP. Open the console through an address that ends TLS
+        at the server (https://...), then reload this page. Nothing was started.
+      </p>
+      <p class="muted">The same holds for live transfer and for exporting and importing data.</p>
+    </div>
     <ProblemNotice v-else :error="mirrors.error.value" @retry="mirrors.refetch()" />
-    <CdcServers v-if="!inContainer" />
+    <CdcServers v-if="!inContainer && !needsTls" />
   </section>
 
   <div v-else class="stack-lg">
@@ -193,7 +204,8 @@ const turnOn = useMutation({
       </QueryBoundary>
     </section>
 
-    <CdcSources />
-    <CdcServers />
+    <!-- Only after the list of mirrors has answered: a refusal of it (no TLS) is then the only failing call. -->
+    <CdcSources v-if="mirrors.isSuccess.value" />
+    <CdcServers v-if="mirrors.isSuccess.value" />
   </div>
 </template>

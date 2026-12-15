@@ -1776,6 +1776,14 @@ export function isUnsupported(error: unknown): boolean {
 }
 
 /**
+ * The operations that move data (export, import, live transfer, mirrors) are refused with 403 `insecure_transport` for a
+ * request that did not reach the server over TLS. The refusal does not change by asking again, so the page asks once.
+ */
+export function isInsecureTransport(error: unknown): boolean {
+  return error instanceof ApiError && error.code === 'insecure_transport'
+}
+
+/**
  * A 400 for a request that carried a cursor. Since 0.5.0 a cursor of an earlier revision (and one
  * the server cannot place any more) answers 400; the panel then starts the list again.
  */
