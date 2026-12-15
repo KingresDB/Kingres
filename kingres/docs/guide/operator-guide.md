@@ -237,7 +237,7 @@ Standbys, leases and failover are part of `kingresd`. A group has a primary on o
 
 ## 7. Backups, and the system database
 
-Release 0.2.1 does not make backups for you: there is no schedule, no archive configuration and no point-in-time recovery set up by the product. The managed backup and restore of phase 22 ([section 7a](#7a-backup-and-restore-phase-22-new-in-040)) is built for release 0.4.0 and is off until an administrator switches it on; it does not replace the copies listed here (the certificate authority key, the ledger keys and the recovery sheet of a repository live outside the database and need their own copy). What the product gives you without it:
+A cluster that has not switched on the managed backup makes no backups for you: there is no schedule, no archive configuration and no point-in-time recovery set up by the product. The managed backup and restore of phase 22 ([section 7a](#7a-backup-and-restore-phase-22-new-in-040)) is built since release 0.4.0 and is off until an administrator switches it on; it does not replace the copies listed here (the certificate authority key, the ledger keys and the recovery sheet of a repository live outside the database and need their own copy). What the product gives you without it:
 
 - **Logical backups.** `kingres-pg_dump -h 127.0.0.1 -U <admin> -Fc shop > shop.dump` on a server dumps what that server holds; restore the dump into an empty database. A dump of one node of a cluster holds that node's partitions and the reference tables in full, not the cluster catalog. The extension README ([../../../contrib/kingres_shard/README.md](../../../contrib/kingres_shard/README.md), "Restoring a node from a logical dump") gives the steps, tested, to put a node back, and says what a restore of an old dump loses (rows written after it, buckets that moved).
 
@@ -280,7 +280,7 @@ Without witnesses nothing of this is needed: the log continues from the restored
 
 ## 7a. Backup and restore (phase 22, new in 0.4.0)
 
-This chapter describes the managed backup and restore of release 0.4.0. It is off in every cluster until an administrator switches it on, and it is not in release 0.2.1. The Backup page of the console and the group `backup` of `kingres-cli` do everything below; the operations are in the tag `Backup` of the contract.
+This chapter describes the managed backup and restore of release 0.4.0. It is off in every cluster until an administrator switches it on. The Backup page of the console and the group `backup` of `kingres-cli` do everything below; the operations are in the tag `Backup` of the contract.
 
 **What it is.** Every instance of every shard group archives its WAL to a repository, and a backup is PostgreSQL's own backup (a full one, then incremental ones that use the WAL summaries) written to the same repository by the helper `kingres-backup`. A **restore point** is a name written into the WAL of every primary at one moment when no distributed transaction is half committed (section 7, "Coordinated restore points"); the backup runs take one before and one after each run. With a repository and a restore point the product can restore a table, a database, the instance of one group, or the whole cluster. The engine is the PostgreSQL one: there is no third-party backup tool to install.
 
