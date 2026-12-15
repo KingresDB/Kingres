@@ -5589,7 +5589,7 @@ export interface paths {
          *     standby needs at least as high as its primary (`max_connections`, `max_worker_processes`, `max_wal_senders`,
          *     `max_prepared_transactions`, `max_locks_per_transaction`) a standby is restarted before its primary when
          *     a value goes up and after it when a value goes down. **Restarting a primary is downtime for its shard group**
-         *     (writes to its buckets fail until it is back; failover does not exist yet), so `acknowledgeDowntime` must be
+         *     (writes to its buckets fail until it is back; the restart does not move the primary to a standby), so `acknowledgeDowntime` must be
          *     true (400 `validation_failed` otherwise). 409 `nothing_pending` when no instance waits, 409
          *     `config_restart_order_conflict` when one pair has a setting going up and another going down, 409
          *     `operation_in_progress` while a configuration task runs.
@@ -15595,7 +15595,7 @@ export interface components {
         };
         /** @description Restart the instances that wait for a restart. */
         RestartPendingRequest: {
-            /** @description Must be true. A primary that restarts is downtime for its shard group, and failover does not exist yet. */
+            /** @description Must be true. A primary that restarts is downtime for its shard group, because the restart does not move the primary to a standby. */
             acknowledgeDowntime: boolean;
             /** @description Restart only the instances of these servers; default every server that waits. */
             serverIds?: components["schemas"]["ServerId"][];

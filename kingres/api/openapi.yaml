@@ -102,7 +102,7 @@ tags:
   - name: LiveTransfer
     description: "Added in 0.52.0. The live transfer of a database, in and out (phase 24). Every operation needs `kingres_ops` or `kingres_admin`, the cluster setting `liveTransfer.enabled` (403 `live_transfer_disabled`) and a request over TLS. This revision has the connections to other servers. The logins of the connections and the password of the replication role of a push are secrets of the shared credential store (see `listSecrets`): sealed on every server that can lead, bound to the address they may be sent to, never returned, never in the system database. `liveTransfer.enabled` cannot be switched on (422 `credential_seal_unavailable`) while a server that can lead does not answer or cannot open the key of its store; while it is off every operation of the tag answers 403 `live_transfer_disabled`."
   - name: Cdc
-    description: "Added in 0.56.0 (phase 25, not released). Change data capture: a permanent read-only mirror of another database (PostgreSQL, MySQL, MariaDB, SQL Server, Oracle or Db2) in a database of this cluster, and the cutover that turns the mirror into ordinary tables. Every operation needs `kingres_ops` or `kingres_admin`, the cluster setting `cdc.enabled` (403 `cdc_disabled`) and a request over TLS. The secret of a source is a secret of the shared credential store (kind `cdc-source`): sealed on every server that can lead, bound to the address it may be sent to, never returned, never in the system database."
+    description: "Added in 0.56.0 (phase 25, released in 0.5.0). Change data capture: a permanent read-only mirror of another database (PostgreSQL, MySQL, MariaDB, SQL Server, Oracle or Db2) in a database of this cluster, and the cutover that turns the mirror into ordinary tables. Every operation needs `kingres_ops` or `kingres_admin`, the cluster setting `cdc.enabled` (403 `cdc_disabled`) and a request over TLS. The secret of a source is a secret of the shared credential store (kind `cdc-source`): sealed on every server that can lead, bound to the address it may be sent to, never returned, never in the system database."
   - name: Extensions
     description: Third-party PostgreSQL extensions and the preload list (0.35.0, phase 15). The reviewed registry, the switches of a database, its feature set, and the tasks that install, update and remove an extension on every server or change the cluster-wide `shared_preload_libraries`.
   - name: Backup
@@ -7816,7 +7816,7 @@ paths:
         standby needs at least as high as its primary (`max_connections`, `max_worker_processes`, `max_wal_senders`,
         `max_prepared_transactions`, `max_locks_per_transaction`) a standby is restarted before its primary when
         a value goes up and after it when a value goes down. **Restarting a primary is downtime for its shard group**
-        (writes to its buckets fail until it is back; failover does not exist yet), so `acknowledgeDowntime` must be
+        (writes to its buckets fail until it is back; the restart does not move the primary to a standby), so `acknowledgeDowntime` must be
         true (400 `validation_failed` otherwise). 409 `nothing_pending` when no instance waits, 409
         `config_restart_order_conflict` when one pair has a setting going up and another going down, 409
         `operation_in_progress` while a configuration task runs.
@@ -22057,7 +22057,7 @@ components:
       properties:
         acknowledgeDowntime:
           type: boolean
-          description: Must be true. A primary that restarts is downtime for its shard group, and failover does not exist yet.
+          description: Must be true. A primary that restarts is downtime for its shard group, because the restart does not move the primary to a standby.
         serverIds:
           type: array
           description: Restart only the instances of these servers; default every server that waits.
