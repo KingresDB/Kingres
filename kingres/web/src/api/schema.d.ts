@@ -11739,7 +11739,7 @@ export interface components {
         };
         /** @description Added in 0.17.0. The request of `setTableStorage`, plus a sort order. */
         PartitionStorageRequest: components["schemas"]["TableStorageRequest"] & {
-            /** @description Columns that order the rows of a columnar partition. */
+            /** @description Columns that order the rows of a columnar partition (at most 16, each a column name). */
             sortBy?: string[];
         };
         /** @description Added in 0.17.0. The answer of a storage request with `dryRun=true`. */
@@ -19871,7 +19871,7 @@ export interface components {
             connectTimeoutSeconds: number;
             retentionDays: number;
         };
-        /** @description Added in 0.56.0 (phase 25). A partial update of `CdcSettings`; the nested groups are merged. A value outside its range is 422 `validation_failed` with the field. */
+        /** @description Added in 0.56.0 (phase 25). A partial update of `CdcSettings`; the nested groups are merged. A value outside its range is 400 `validation_failed` with the field. */
         CdcSettingsUpdate: {
             enabled?: boolean;
             paused?: boolean;

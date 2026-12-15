@@ -17370,8 +17370,8 @@ components:
         accessMethod: { $ref: '#/components/schemas/TableStorageAccessMethod' }
         compression: { $ref: '#/components/schemas/ColumnarCompression' }
         compressionLevel: { type: integer, minimum: 1, maximum: 19 }
-        stripeRowCount: { type: integer, minimum: 1000 }
-        chunkRowCount: { type: integer, minimum: 100 }
+        stripeRowCount: { type: integer, minimum: 1000, maximum: 10000000 }
+        chunkRowCount: { type: integer, minimum: 100, maximum: 100000 }
         deleteSnapshots: { type: boolean, default: false, description: 'Added in 0.50.0. Delete the snapshots of the table first (phase 23): without it the request is refused with 409 `table_has_snapshots` while the table has a snapshot, because a snapshot is a copy with the structure the table has now.' }
     PartitionStorageRequest:
       description: Added in 0.17.0. The request of `setTableStorage`, plus a sort order.
@@ -17381,7 +17381,8 @@ components:
           properties:
             sortBy:
               type: array
-              description: Columns that order the rows of a columnar partition.
+              description: Columns that order the rows of a columnar partition (at most 16, each a column name).
+              maxItems: 16
               items: { type: string }
     TableStoragePreview:
       type: object
@@ -17448,10 +17449,10 @@ components:
         retention: { type: [string, 'null'] }
         retentionAction: { type: string, enum: [drop, detach], default: drop }
         columnarAfter: { type: [string, 'null'] }
-        columnarSortBy: { type: [array, 'null'], items: { type: string } }
+        columnarSortBy: { type: [array, 'null'], maxItems: 16, items: { type: string } }
         compression: { oneOf: [{ $ref: '#/components/schemas/ColumnarCompression' }, { type: 'null' }] }
-        compressionLevel: { type: [integer, 'null'] }
-        timezone: { type: string, default: UTC }
+        compressionLevel: { type: [integer, 'null'], minimum: 1, maximum: 19 }
+        timezone: { type: string, maxLength: 64, default: UTC }
         runEvery: { type: string, default: PT1H }
         enabled: { type: boolean, default: true }
     PartitionRunState:
@@ -26668,40 +26669,40 @@ components:
         retentionDays: { type: integer, minimum: 1, maximum: 365 }
     CdcSettingsUpdate:
       type: object
-      description: Added in 0.56.0 (phase 25). A partial update of `CdcSettings`; the nested groups are merged. A value outside its range is 422 `validation_failed` with the field.
+      description: Added in 0.56.0 (phase 25). A partial update of `CdcSettings`; the nested groups are merged. A value outside its range is 400 `validation_failed` with the field.
       additionalProperties: false
       minProperties: 1
       properties:
         enabled: { type: boolean }
         paused: { type: boolean }
-        maxMirrors: { type: integer }
+        maxMirrors: { type: integer, minimum: 1, maximum: 16 }
         giveWay: { type: boolean }
-        applyGroupTx: { type: integer }
-        applyBatchRows: { type: integer }
-        applyMaxTps: { type: integer }
-        heartbeatSeconds: { type: integer }
-        frameMaxBytes: { type: integer, format: int64 }
-        inflightBytes: { type: integer, format: int64 }
-        maxTransactionBytes: { type: integer, format: int64 }
-        runnerMaxRestarts: { type: integer }
+        applyGroupTx: { type: integer, minimum: 1, maximum: 1000 }
+        applyBatchRows: { type: integer, minimum: 1, maximum: 10000 }
+        applyMaxTps: { type: integer, minimum: 0, maximum: 100000 }
+        heartbeatSeconds: { type: integer, minimum: 10, maximum: 3600 }
+        frameMaxBytes: { type: integer, format: int64, minimum: 1048576, maximum: 67108864 }
+        inflightBytes: { type: integer, format: int64, minimum: 4194304, maximum: 1073741824 }
+        maxTransactionBytes: { type: integer, format: int64, minimum: 67108864, maximum: 68719476736 }
+        runnerMaxRestarts: { type: integer, minimum: 1, maximum: 100 }
         snapshot:
           type: object
           additionalProperties: false
           properties:
-            incrementalMinBytes: { type: integer, format: int64 }
-            chunkRows: { type: integer }
-        cutoverWaitMinutes: { type: integer }
+            incrementalMinBytes: { type: integer, format: int64, minimum: 1073741824, maximum: 10995116277760 }
+            chunkRows: { type: integer, minimum: 100, maximum: 1000000 }
+        cutoverWaitMinutes: { type: integer, minimum: 1, maximum: 1440 }
         cutover:
           type: object
           additionalProperties: false
           properties:
-            readyMaxMinutes: { type: integer }
-            quietSeconds: { type: integer }
-            sequenceMargin: { type: integer, format: int64 }
-        structurePollSeconds: { type: integer }
-        guardAuditSeconds: { type: integer }
+            readyMaxMinutes: { type: integer, minimum: 1, maximum: 1440 }
+            quietSeconds: { type: integer, minimum: 5, maximum: 600 }
+            sequenceMargin: { type: integer, format: int64, minimum: 0, maximum: 1000000000 }
+        structurePollSeconds: { type: integer, minimum: 10, maximum: 3600 }
+        guardAuditSeconds: { type: integer, minimum: 10, maximum: 3600 }
         guardRepair: { type: boolean }
-        maxRetainedWalBytes: { type: integer, format: int64 }
-        lagWarnSeconds: { type: integer }
-        connectTimeoutSeconds: { type: integer }
-        retentionDays: { type: integer }
+        maxRetainedWalBytes: { type: integer, format: int64, minimum: 1073741824, maximum: 1099511627776 }
+        lagWarnSeconds: { type: integer, minimum: 10, maximum: 86400 }
+        connectTimeoutSeconds: { type: integer, minimum: 2, maximum: 120 }
+        retentionDays: { type: integer, minimum: 1, maximum: 365 }
