@@ -67,7 +67,7 @@ func TestShippedKeysAreReadAsAHelperWouldAnswer(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 	by := map[string]helperclient.KeyInfo{got[0].Fingerprint: got[0], got[1].Fingerprint: got[1]}
-	if by[fp1].Retired || !by[fp2].Retired || by[fp1].Source != "shipped" {
+	if by[fp1].Retired || !by[fp2].Retired || by[fp1].Source != "shipped" || by[fp1].KeyString != ks1 {
 		t.Errorf("%+v", got)
 	}
 	if got[0].Fingerprint > got[1].Fingerprint {

@@ -10,6 +10,7 @@ import (
 	"sort"
 	"sync"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/helperclient"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/upgradepeer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/upgradesvc"
 )
@@ -181,4 +182,42 @@ func (c Cleaner) Clean(ctx context.Context, keep func(version string, major int)
 		return err
 	}
 	return first
+}
+
+// Shipped reads the key strings that the servers of an image report from their key files (ADR 0083): the key string of every fingerprint, for the keys that every server that answered reports with
+// the same string. A key that one server reports differently, or reports as retired, is left out. Servers that run from packages report no string.
+func (k Keys) Shipped(ctx context.Context) (map[string]string, error) {
+	members, err := k.Members.Servers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	reads := make([][]helperclient.KeyInfo, len(members))
+	var wg sync.WaitGroup
+	for i, m := range members {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sctx, cancel := context.WithTimeout(ctx, StatusTimeout)
+			defer cancel()
+			if st, err := k.Peers.Status(sctx, m.ID, nil, ""); err == nil && st.FromImage && !st.HelperPresent {
+				reads[i] = st.Keys
+			}
+		}()
+	}
+	wg.Wait()
+	out := map[string]string{}
+	bad := map[string]bool{}
+	for _, keys := range reads {
+		for _, ki := range keys {
+			if ki.Retired || ki.KeyString == "" || (out[ki.Fingerprint] != "" && out[ki.Fingerprint] != ki.KeyString) {
+				bad[ki.Fingerprint] = true
+				continue
+			}
+			out[ki.Fingerprint] = ki.KeyString
+		}
+	}
+	for fp := range bad {
+		delete(out, fp)
+	}
+	return out, nil
 }

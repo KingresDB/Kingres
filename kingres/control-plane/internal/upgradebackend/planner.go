@@ -125,6 +125,9 @@ func (p *Planner) Facts(ctx context.Context, version, driver string) (upgradesvc
 	}
 	f.Groups, f.FailoverRunning, f.LeaseLost = cf.Groups, cf.FailoverRunning, cf.LeaseLost
 	f.ActiveTaskKinds, f.CheckClusterBad, f.CriticalAlerts, f.KeyOpRunning = cf.ActiveTaskKinds, cf.CheckClusterBad, cf.CriticalAlerts, cf.KeyOpRunning
+	if oa, ok := upgradesvc.OpenAlertsFrom(ctx); ok {
+		f.CriticalAlerts, f.AlertsPartial = max(f.CriticalAlerts, oa.Critical), oa.Partial
+	}
 	f.Extensions, f.Visibility = cf.Extensions, cf.Visibility
 	f.InternalVersion, f.SysdbReadableMax = cf.InternalVersion, cf.SysdbReadableMax
 	f.Unread = cf.Unread

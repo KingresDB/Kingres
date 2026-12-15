@@ -4,6 +4,7 @@
 package upgradesvc
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -67,6 +68,7 @@ type Facts struct {
 	ActiveTaskKinds  []string // unfinished tasks
 	CheckClusterBad  []string // databases whose check_cluster() reports a problem
 	CriticalAlerts   int
+	AlertsPartial    bool // the alerts of a server could not be counted
 	KeyOpRunning     bool
 	Extensions       []ExtensionFacts
 	Visibility       []VisibilityDB
@@ -287,6 +289,9 @@ func Evaluate(f Facts, version string) Preflight {
 		}
 		if f.CriticalAlerts > 0 {
 			bad = append(bad, fmt.Sprintf("%d critical alerts are open", f.CriticalAlerts))
+		}
+		if f.AlertsPartial {
+			bad = append(bad, "the open alerts of some servers cannot be counted")
 		}
 		for _, g := range f.Groups {
 			if g.SynchronousCommit && !g.StandbyInSync {
@@ -515,3 +520,23 @@ const (
 	DriverOperator = "operator"
 	DriverConsole  = "console"
 )
+
+type openAlertsKey struct{}
+
+// OpenAlertFact is the count of the open critical alerts of the whole cluster, as the overview of the cluster counts them (every server counts its own store and the leader adds them
+// up). Partial says that a server could not be counted.
+type OpenAlertFact struct {
+	Critical int
+	Partial  bool
+}
+
+// WithOpenAlerts puts the count of the cluster into the context of a preflight, so that P6 reads the alerts that the overview shows and not only those of the leader's table.
+func WithOpenAlerts(ctx context.Context, f OpenAlertFact) context.Context {
+	return context.WithValue(ctx, openAlertsKey{}, f)
+}
+
+// OpenAlertsFrom reads what WithOpenAlerts put there.
+func OpenAlertsFrom(ctx context.Context) (OpenAlertFact, bool) {
+	f, ok := ctx.Value(openAlertsKey{}).(OpenAlertFact)
+	return f, ok
+}
