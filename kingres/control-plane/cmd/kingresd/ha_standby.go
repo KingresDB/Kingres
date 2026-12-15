@@ -14,6 +14,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/config"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ha"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/membership"
@@ -47,6 +48,12 @@ func newStandbyParts(cfg config.Config, svc *cluster.Service, self string, log *
 		return nil, err
 	}
 	// The share of a standby made on a server the phase has touched is computed from the bounds of the system database (phase 20, design 13.3).
+	if bound := max(cfg.HA.StandbySyncGrace, failover.MaxCheckAge); cfg.HA.LeaseDuration+cfg.HA.LeaseMargin >= bound {
+		// The check of a group that saw a synchronous standby streaming is counted up to the last moment a lost primary could act, which is its last heartbeat plus the lease and the margin: it can never be
+		// within the limit then, and an automatic failover of a crashed primary always waits for a decision (issue 85).
+		log.Warn("lease-duration plus lease-margin is not shorter than standby-sync-grace: the verdict of a failover of a lost primary is always \"possible\", so an automatic failover waits for a decision",
+			"leaseDuration", cfg.HA.LeaseDuration, "leaseMargin", cfg.HA.LeaseMargin, "standbySyncGrace", cfg.HA.StandbySyncGrace)
+	}
 	agent.MemoryBounds = func(ctx context.Context) (instance.CalcParams, error) {
 		return opsSvc.WarmupMemoryBounds(ctx, self, false)
 	}

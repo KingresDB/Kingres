@@ -212,8 +212,11 @@ func judge(in ChooseInput, c Choice) (string, string) {
 			c.BestLsn-c.ChosenLsn, FormatLSN(c.ChosenLsn), FormatLSN(c.BestLsn))
 	}
 	f := in.Facts
-	if !f.SyncStreaming || f.LastKnownAge > MaxCheckAge || f.LastKnownAge < 0 {
-		return VerdictPossible, "the group did not stream a synchronous standby at its last check; commits acknowledged after the standby stopped confirming may be lost"
+	if !f.SyncStreaming {
+		return VerdictPossible, "the group did not stream a synchronous standby at its last check" + f.checkWhen() + "; commits acknowledged after the standby stopped confirming may be lost"
+	}
+	if !f.CheckCurrent() {
+		return VerdictPossible, f.staleText()
 	}
 	if len(f.AsyncDatabases) > 0 {
 		return VerdictAsyncOnly, "only commits of the asynchronous databases (" + strings.Join(f.AsyncDatabases, ", ") + ") acknowledged after the standby's last confirmed position can be lost"
@@ -274,4 +277,37 @@ func GatherSilences(ctx context.Context, members []string, deadline time.Duratio
 	}
 	wg.Wait()
 	return out
+}
+
+// Bound is how old the check of a group may be (as counted in LastKnownAge) and still say that a synchronous standby streamed: the setting
+// standby-sync-grace, the time a primary waits for a lost standby before it stops waiting for it, and never less than MaxCheckAge. Within that time
+// of a check that saw the standby streaming, nothing can have been acknowledged without it.
+func (f GroupFacts) Bound() time.Duration {
+	if f.Grace > MaxCheckAge {
+		return f.Grace
+	}
+	return MaxCheckAge
+}
+
+// CheckCurrent says that the check saw a synchronous standby streaming and is not older than Bound.
+func (f GroupFacts) CheckCurrent() bool {
+	return f.SyncStreaming && f.LastKnownAge >= 0 && f.LastKnownAge <= f.Bound()
+}
+
+// checkWhen names the check for a message: " (at <time>, <n> s before the old primary stopped being heard)" or empty when it is not known.
+func (f GroupFacts) checkWhen() string {
+	if f.CheckedAt.IsZero() {
+		return ""
+	}
+	return " (made at " + f.CheckedAt.UTC().Format("15:04:05 MST") + ")"
+}
+
+// staleText is why a check that saw a synchronous standby streaming does not prove that nothing was lost: it is too old.
+func (f GroupFacts) staleText() string {
+	s := fmt.Sprintf("the last check of the group%s saw a synchronous standby streaming, but it counts as %d s old when the old primary could last have acted, over the limit of %d s (standby-sync-grace)",
+		f.checkWhen(), int64(f.LastKnownAge.Seconds()), int64(f.Bound().Seconds()))
+	if f.Window > 0 {
+		s += fmt.Sprintf("; %d s of that is the time the old primary could still act after it was last heard (lease duration plus margin), during which the group may have dropped its standby and acknowledged commits without it", int64(f.Window.Seconds()))
+	}
+	return s + ". Keep lease-duration plus lease-margin and the check interval below standby-sync-grace to let an automatic failover decide alone, or accept the loss"
 }

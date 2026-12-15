@@ -344,7 +344,11 @@ func (m *mapFailover) resumeInBackground() {
 func (m *mapFailover) setErr(s string) { m.mu.Lock(); m.lastErr, m.pausedFor = s, ""; m.mu.Unlock() }
 
 // setPause records that the bootstrap waits for an operator.
-func (m *mapFailover) setPause(reason string) { m.mu.Lock(); m.lastErr, m.pausedFor = reason, reason; m.mu.Unlock() }
+func (m *mapFailover) setPause(reason string) {
+	m.mu.Lock()
+	m.lastErr, m.pausedFor = reason, reason
+	m.mu.Unlock()
+}
 
 // ResumeOnStart goes on with a journal that a restart of kingresd found in progress (design: "a restarted kingresd reads it first").
 func (m *mapFailover) ResumeOnStart() {
