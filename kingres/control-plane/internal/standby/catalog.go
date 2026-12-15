@@ -195,6 +195,9 @@ func (r *PGRegistrar) EnsurePrimaries(ctx context.Context) error {
 // upgraded from a release that numbered the groups per catalog) is no reason to refuse this database, and the leader's own check reports it every round.
 func (r *PGRegistrar) EnsurePrimariesIn(ctx context.Context, db string) error {
 	if r.DBConn == nil {
+		if r.Log != nil {
+			r.Log.Info("the catalog of a database is not checked: this registrar has no means to open other databases", "database", db)
+		}
 		return nil
 	}
 	want, err := r.systemPrimaries(ctx)

@@ -463,13 +463,32 @@ func (o *Ops) createDB(ctx context.Context, p createParams) error {
 
 // installExtensions installs the selected extensions in database db.
 func (o *Ops) installExtensions(ctx context.Context, db string, sharding, ledger bool) error {
+	if sharding {
+		if err := o.installShard(ctx, db); err != nil {
+			return err
+		}
+	}
+	// The ledger and the analytics extensions go into the database of every primary this server runs (the home instance can be a standby); a server without a primary
+	// has them by replication. kingres_shard stays on the home instance: the leader that asks for it runs its catalog there.
+	return o.onPrimaryInstances(ctx, db, func(ctx context.Context) error {
+		if ledger {
+			if err := o.installLedgerExt(ctx, db); err != nil {
+				return err
+			}
+		}
+		return o.installAnalytics(ctx, db)
+	})
+}
+
+// installShard installs kingres_shard in database db on the home instance and registers this node when the catalog is empty.
+func (o *Ops) installShard(ctx context.Context, db string) error {
 	c, err := o.Service.ServiceConn(ctx, db)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
-	if sharding {
-		if _, err := c.Exec(ctx, "CREATE EXTENSION IF NOT EXISTS kingres_shard"); err != nil {
+	{
+		if err := createExtensionLocked(ctx, c, "kingres_shard"); err != nil {
 			return fmt.Errorf("installing kingres_shard: %w", err)
 		}
 		// the owner of the database may connect between CREATE DATABASE and here: what is read and called next must belong to the extension
@@ -486,12 +505,20 @@ func (o *Ops) installExtensions(ctx context.Context, db string, sharding, ledger
 			}
 		}
 	}
-	if ledger {
-		if _, err := c.Exec(ctx, "CREATE EXTENSION IF NOT EXISTS kingres_ledger"); err != nil {
-			return fmt.Errorf("installing kingres_ledger: %w", err)
-		}
+	return nil
+}
+
+// installLedgerExt installs kingres_ledger in database db on the instance that ctx names (onPrimaryInstances) or the home instance.
+func (o *Ops) installLedgerExt(ctx context.Context, db string) error {
+	c, release, err := (pgExt{o: o}).conn(ctx, db)
+	if err != nil {
+		return err
 	}
-	return o.installAnalytics(ctx, db)
+	defer release()
+	if err := createExtensionLocked(ctx, c, "kingres_ledger"); err != nil {
+		return fmt.Errorf("installing kingres_ledger: %w", err)
+	}
+	return nil
 }
 
 // installAnalytics installs the storage and partitioning extensions of phase 12, kingres_columnar and kingres_timepart, and pg_stat_statements, in a database that is made
