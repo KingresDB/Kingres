@@ -25,6 +25,7 @@ async function runStatement() {
   const user = userEvent.setup()
   await renderApp('/workbench')
   await screen.findByRole('option', { name: 'shop' })
+  await user.type(screen.getByLabelText(/^sql/i), 'select 1')
   await user.click(screen.getByRole('button', { name: /^run$/i }))
   return screen.findByTestId('result')
 }

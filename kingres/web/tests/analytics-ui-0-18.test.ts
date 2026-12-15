@@ -1158,6 +1158,7 @@ describe('the plan summary of the workbench', () => {
     expect(screen.getByTestId('mode')).toHaveTextContent(
       /explain analyze and\s+merge run the statement too/i,
     )
+    await user.type(screen.getByLabelText(/^sql/i), 'select * from orders')
     await user.click(screen.getByRole('button', { name: /^run$/i }))
     expect(await screen.findByRole('table', { name: /query result/i })).toBeInTheDocument()
     expect(screen.queryByTestId('plan')).not.toBeInTheDocument()
