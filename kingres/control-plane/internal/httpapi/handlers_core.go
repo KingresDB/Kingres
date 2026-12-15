@@ -198,27 +198,33 @@ var commitRE = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
 
 func (s *Server) getNodeState(c *call, w http.ResponseWriter, r *http.Request) error {
 	snap := s.deps.Setup.Snapshot()
-	pgv := "unknown"
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-	defer cancel()
-	if v, err := s.deps.Store.PostgresVersion(ctx); err == nil {
-		pgv = v
-	}
 	info := api.NodeStateInfo{
-		State: string(snap.State), Address: s.advertisedAddress(), Hostname: s.deps.Hostname,
-		Version: s.deps.Version, PostgresVersion: pgv,
+		State: string(snap.State), Version: s.deps.Version,
 		SetupTokenRequired: snap.State == setup.Uninitialized,
 		LocalhostOnly:      snap.State == setup.Uninitialized && s.deps.LoopbackOnly,
-		SetupTask:          snap.SetupTask,
+		SetupTask:          s.publicSetupTask(snap),
 	}
+	// The source commit is served in every state: the footer of the console, also on the sign-in page, links the source of the running version
+	// with it (AGPL-3.0-only, section 13), and it is the only way a caller without a session can find that source.
 	if commitRE.MatchString(s.deps.Commit) {
 		cm := s.deps.Commit
 		info.Commit = &cm
 	}
-	if snap.State != setup.Uninitialized {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if snap.State == setup.Uninitialized {
+		// The wizard needs these before there is a session. An initialized node does not tell them to a caller without one: the address and
+		// the host name map the network, the exact PostgreSQL version fingerprints the build (the signed-in roles read it from getThisServer), and the version of PostgreSQL is not even looked up for such a caller.
+		pgv := "unknown"
+		if v, err := s.deps.Store.PostgresVersion(ctx); err == nil {
+			pgv = v
+		}
+		info.Address, info.Hostname, info.PostgresVersion = s.advertisedAddress(), s.deps.Hostname, pgv
+		if s.setupAudience(c, r) {
+			info.InternalFingerprint = s.internalFingerprint()
+		}
+	} else {
 		info.ServerID = s.localServerID(ctx)
-	} else if s.setupAudience(c, r) {
-		info.InternalFingerprint = s.internalFingerprint()
 	}
 	if snap.ClusterID != "" {
 		id := snap.ClusterID
@@ -226,6 +232,29 @@ func (s *Server) getNodeState(c *call, w http.ResponseWriter, r *http.Request) e
 	}
 	s.writeJSON(w, r, http.StatusOK, info)
 	return nil
+}
+
+// setupTaskGrace is how long after it ended the steps and the text of the setup task are still served to a caller without a session: the wizard
+// reads the end of the task and shows its steps. After that only the summary line (id, kind, state, progress, times) is served, which is what a
+// script that waits for "done" needs.
+const setupTaskGrace = 10 * time.Minute
+
+// publicSetupTask is the setup task as an unauthenticated caller sees it.
+func (s *Server) publicSetupTask(snap setup.Persisted) *api.SetupTaskSummary {
+	t := snap.SetupTask
+	if t == nil || snap.State == setup.Uninitialized {
+		return t
+	}
+	switch t.State {
+	case "pending", "running", "paused":
+		return t
+	}
+	if s.now().Sub(t.UpdatedAt) < setupTaskGrace {
+		return t
+	}
+	cp := *t
+	cp.Steps, cp.Error, cp.Detail = []api.SetupTaskStep{}, nil, nil
+	return &cp
 }
 
 // advertisedAddress is host:port of this server; when the server listens on

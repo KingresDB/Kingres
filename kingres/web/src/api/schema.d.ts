@@ -208,7 +208,9 @@ export interface paths {
          *
          *     This is also the only endpoint the setup wizard polls. While or after `initCluster` or
          *     `joinCluster` has been accepted, `setupTask` summarizes that task (id, kind, state, progress
-         *     percent, error); it is null while no setup task exists. `setupTask` stays available after the task
+         *     percent, error); it is null while no setup task exists. Once the server is initialized the answer is reduced to what a caller
+         *     without a session needs: the state, the version, the ids of the cluster and the server and the (later reduced) `setupTask`; the
+         *     address, host name, source commit and PostgreSQL version are served only while the server is `uninitialized`. `setupTask` stays available after the task
          *     finished, and after the node left `uninitialized`, so the wizard needs neither the setup token (it is
          *     consumed on success) nor a session (`GET /tasks/{taskId}`) to learn the outcome. A failed setup task
          *     leaves the node `uninitialized` with the setup token still valid, so the wizard can retry.
@@ -8792,16 +8794,16 @@ export interface components {
         /** @description Setup state of a server. */
         NodeStateInfo: {
             state: components["schemas"]["NodeState"];
-            /** @description Address (host:port) of this server's panel and REST API. */
-            address: string;
-            /** @description Host name of the machine. */
-            hostname: string;
+            /** @description Address (host:port) of this server's panel and REST API. Optional; served only while the server is `uninitialized` (the wizard needs it); an initialized server leaves it out for a caller without a session (a signed-in role reads it from `getThisServer`). */
+            address?: string;
+            /** @description Host name of the machine. Optional; served only while the server is `uninitialized`, like `address`. */
+            hostname?: string;
             /** @description KingresDB version. */
             version: string;
             /** @description Added in 0.8.0 (optional; absent from a server of an older revision). The source commit this server was built from, as 7 to 64 lower-case hexadecimal characters; null when the build does not know it. The panel links the source of the running version to it (the licence, AGPL-3.0-only section 13, asks that users of a network service can get the source). A client must check the pattern before it builds a link. */
             commit?: string | null;
-            /** @description Version of the bundled PostgreSQL. */
-            postgresVersion: string;
+            /** @description Version of the bundled PostgreSQL. Optional; served only while the server is `uninitialized`; an initialized server leaves it out and does not look it up for a caller without a session (a signed-in role reads it from `getThisServer`). */
+            postgresVersion?: string;
             /** @description True while the node is uninitialized and `X-Setup-Token` is needed for setup calls. */
             setupTokenRequired: boolean;
             /** @description True while the panel listens only on localhost (until the setup token is used). */
@@ -8815,7 +8817,10 @@ export interface components {
             clusterId?: string | null;
             /**
              * @description Summary of the setup task. Null while no `initCluster` or `joinCluster` request was accepted; set
-             *     from acceptance on, and kept after the task finished and after the node left `uninitialized`.
+             *     from acceptance on, and kept after the task finished and after the node left `uninitialized`. For a caller
+             *     without a session, ten minutes after an initialized node's task ended only its summary line is served: `steps`
+             *     is empty and `error` and `detail` are null (id, kind, state, progress and the times stay, so a script that waits
+             *     for `done` still works).
              */
             setupTask: components["schemas"]["SetupTaskSummary"] | null;
             /**

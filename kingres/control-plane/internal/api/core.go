@@ -86,16 +86,16 @@ type Session struct {
 type NodeStateInfo struct {
 	// State is uninitialized, standalone or clustered.
 	State string `json:"state"`
-	// Address is host:port of this server's panel and REST API.
-	Address string `json:"address"`
-	// Hostname is the machine name.
-	Hostname string `json:"hostname"`
+	// Address is host:port of this server's panel and REST API; left out once the node is initialized.
+	Address string `json:"address,omitempty"`
+	// Hostname is the machine name; left out once the node is initialized.
+	Hostname string `json:"hostname,omitempty"`
 	// Version is the KingresDB version.
 	Version string `json:"version"`
 	// Commit is the source commit of the build (contract 0.8.0), nil when unknown or not a hexadecimal id.
 	Commit *string `json:"commit"`
-	// PostgresVersion is the version of the local PostgreSQL.
-	PostgresVersion string `json:"postgresVersion"`
+	// PostgresVersion is the version of the local PostgreSQL; left out once the node is initialized.
+	PostgresVersion string `json:"postgresVersion,omitempty"`
 	// SetupTokenRequired is true while the node is uninitialized.
 	SetupTokenRequired bool `json:"setupTokenRequired"`
 	// LocalhostOnly is true while the panel listens on loopback only.

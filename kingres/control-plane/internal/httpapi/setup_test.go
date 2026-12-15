@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
@@ -67,11 +68,20 @@ func TestSetupStateReflectsNode(t *testing.T) {
 		m["clusterId"] != "7d1f2c0e-3b2a-4d58-9c51-2f6f0a1b9e11" {
 		t.Errorf("standalone node: %v", m)
 	}
-	// PostgreSQL down: the state endpoint must still work.
+	// An initialized node tells a caller without a session nothing that maps or fingerprints it, and does not even look up the PostgreSQL version.
+	for _, k := range []string{"address", "hostname", "postgresVersion"} {
+		if _, ok := m[k]; ok {
+			t.Errorf("an initialized node must not serve %s: %v", k, m)
+		}
+	}
+	if m["commit"] != nil || m["version"] != "test" {
+		t.Errorf("commit and version of an initialized node: %v", m)
+	}
+	// PostgreSQL down: the state endpoint must still work, and it asks no one.
 	e.mem.Err = store.ErrUnavailable
 	m = decode(t, e.do(req{method: "GET", path: "/api/v1/setup/state"}))
-	if m["postgresVersion"] != "unknown" {
-		t.Errorf("postgresVersion without PostgreSQL = %v", m["postgresVersion"])
+	if m["state"] != "standalone" {
+		t.Errorf("state with PostgreSQL down: %v", m)
 	}
 }
 
@@ -209,5 +219,30 @@ func TestSetupStateReportsSetupTask(t *testing.T) {
 	e.initialize()
 	if m := decode(t, e.do(req{method: "GET", path: "/api/v1/setup/state"})); m["setupTask"] == nil {
 		t.Error("setupTask must survive initialization")
+	}
+}
+
+// Ten minutes after an initialized node's setup task ended, a caller without a session gets the summary line only.
+func TestSetupStateReducesTheFinishedSetupTask(t *testing.T) {
+	e := newEnv(t)
+	done := api.SetupTaskSummary{ID: 5, Kind: "cluster.init", State: "done", ProgressPercent: 100,
+		Steps:     []api.SetupTaskStep{{Name: "Prepare the WAL directory", State: "done"}},
+		CreatedAt: e.clock.Now(), UpdatedAt: e.clock.Now()}
+	detail := "the WAL stays in the data directory"
+	done.Detail = &detail
+	if err := e.node.SetSetupTask(done); err != nil {
+		t.Fatal(err)
+	}
+	e.initialize()
+	read := func() map[string]any {
+		return decode(t, e.do(req{method: "GET", path: "/api/v1/setup/state"}))["setupTask"].(map[string]any)
+	}
+	if st := read(); len(st["steps"].([]any)) != 1 || st["detail"] == nil {
+		t.Errorf("the wizard must still see the steps just after the end: %v", st)
+	}
+	e.clock.Advance(11 * time.Minute)
+	st := read()
+	if len(st["steps"].([]any)) != 0 || st["detail"] != nil || st["error"] != nil || st["state"] != "done" || st["progressPercent"] != float64(100) || st["id"] != float64(5) {
+		t.Errorf("reduced setupTask = %v", st)
 	}
 }

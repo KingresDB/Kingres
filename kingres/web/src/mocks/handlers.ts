@@ -1543,11 +1543,16 @@ paths: {}
     getNodeState: (c) =>
       ok({
         state: c.s.node.leftCluster ? 'standalone' : c.s.node.state,
-        address: '10.0.0.11:8091',
-        hostname: 'kdb-1.example.internal',
-        version: '0.1.0',
+        // Address, host name and PostgreSQL version are served only while the server is uninitialized (getNodeState).
+        ...(c.s.node.state === 'uninitialized'
+          ? {
+              address: '10.0.0.11:8091',
+              hostname: 'kdb-1.example.internal',
+              postgresVersion: '18.7',
+            }
+          : {}),
         commit: mockConfig.commit,
-        postgresVersion: '18.7',
+        version: '0.1.0',
         setupTokenRequired: c.s.node.state === 'uninitialized',
         localhostOnly: c.s.node.state === 'uninitialized',
         serverId: c.s.node.state === 'uninitialized' ? null : LOCAL,
