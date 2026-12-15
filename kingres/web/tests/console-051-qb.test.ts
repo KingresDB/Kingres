@@ -137,3 +137,12 @@ describe('the mirror wizard asks for a target database that exists', () => {
     expect(await setup.findByText(/database nowhere does not exist in this cluster/i)).toBeVisible()
   })
 })
+
+describe('the search button of the top bar (axe: label-content-name-mismatch)', () => {
+  it('is named by its visible text, so the name holds the words that are on the button', async () => {
+    await renderApp('/dashboard')
+    const button = await screen.findByRole('button', { name: 'Search' })
+    expect(button).toHaveAttribute('title', 'Search pages, databases and servers')
+    expect(button).not.toHaveAttribute('aria-label')
+  })
+})
