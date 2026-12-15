@@ -143,7 +143,11 @@ func (s *Server) confirmLdapBindPasswordChanged(c *call, w http.ResponseWriter, 
 			return err
 		}
 	}
-	out, err := o.ConfirmLdapBindPasswordChanged(r.Context(), id, req.ServerID)
+	server, err := optionalServerID(req.ServerID)
+	if err != nil {
+		return err
+	}
+	out, err := o.ConfirmLdapBindPasswordChanged(r.Context(), id, server)
 	if err != nil {
 		return err
 	}
