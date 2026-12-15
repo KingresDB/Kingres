@@ -43,3 +43,18 @@ func TestCaEscrowReadOfAServerWithoutItsInternalAPI(t *testing.T) {
 	e.initialize()
 	wantProblem(t, e.do(req{method: "GET", path: "/api/v1/certificate-authority/escrow", bearer: e.token(auth.RoleAdmin)}), http.StatusConflict, "internal_api_disabled")
 }
+
+// A status that no code path of the operation can answer is not declared: a client would write a branch for it that never runs.
+func TestUnreachableStatusesAreNotDeclared(t *testing.T) {
+	doc := loadSpec(t)
+	for _, c := range []struct{ op, status, why string }{
+		{"listLiveTransfers", "422", "the handler reads no parameter and no body, and its errors are 403, 404 and 503"},
+		{"getLiveTransfer", "422", "a malformed transferId is a 404, and the service answers 404, 403 or 503"},
+	} {
+		for _, op := range doc.Operations {
+			if op.ID == c.op && slices.Contains(op.Responses, c.status) {
+				t.Errorf("%s declares %s: %s", c.op, c.status, c.why)
+			}
+		}
+	}
+}
