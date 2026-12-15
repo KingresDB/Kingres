@@ -347,7 +347,7 @@ export interface paths {
         };
         /**
          * List local PostgreSQL instances
-         * @description Instances running on this server with their roles (primary or standby of a shard group).
+         * @description Instances running on this server with their roles (primary or standby of a shard group). The `state` of an instance other than the first is read from its process, so an instance stopped with `stopThisServerInstance` is `stopped`.
          *
          *     While the system database of this server is stopped (`stopThisServerInstance`) this operation answers from
          *     the memory of this server, like `getSession`: the list of the last successful read, with `state` taken from

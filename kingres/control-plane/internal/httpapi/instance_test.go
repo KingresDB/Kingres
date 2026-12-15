@@ -5,6 +5,7 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -797,6 +798,12 @@ func TestSecondInstanceOfTheServerCanBeStoppedStartedAndRestarted(t *testing.T) 
 		t.Fatalf("stop of the second instance: %d", c)
 	}
 	eventually(t, "the stop", func() bool { up, _ := fd.Running(context.Background(), 101); return !up })
+	// the list says what the process does: the catalog's "running" is corrected for the instance that was stopped
+	lw := e.do(req{method: "GET", path: "/api/v1/this-server/instances", bearer: ops1})
+	var li api.InstanceList
+	if err := json.Unmarshal(lw.Body.Bytes(), &li); err != nil || len(li.Items) != 2 || li.Items[0].State != "running" || li.Items[1].State != "stopped" {
+		t.Fatalf("the list after the stop: %v %s", err, lw.Body.String())
+	}
 	if !fd.held[101] {
 		t.Fatal("the stopped instance is not held: the supervision of the standbys would start it again")
 	}
