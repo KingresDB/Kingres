@@ -188,7 +188,7 @@ func (s *Server) runPartitionPolicy(c *call, w http.ResponseWriter, r *http.Requ
 		return err
 	}
 	var req api.RunPartitionPolicyRequest
-	if r.ContentLength != 0 { // the body is optional
+	if hasBody(r) { // the body is optional
 		if err := s.bodyClosed(w, r, &req); err != nil {
 			return err
 		}
@@ -260,7 +260,7 @@ func (s *Server) planPartitionPolicy(_ *call, w http.ResponseWriter, r *http.Req
 		return err
 	}
 	var req api.PlanPartitionPolicyRequest
-	if r.ContentLength != 0 {
+	if hasBody(r) {
 		if err := s.bodyClosed(w, r, &req); err != nil {
 			return err
 		}

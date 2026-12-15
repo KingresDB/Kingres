@@ -4,6 +4,7 @@
 package httpapi
 
 import (
+	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,26 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
 )
+
+// hasBody reports whether the request carries a body, for an operation whose body is optional. A request of a known length says so; a chunked request (length -1)
+// is asked for its first byte, which is put back, so an empty chunked body is no body and not a decoding error. A body that cannot be read (a connection that broke, a
+// timeout) is not "no body": it is reported as a body, so that the decoder meets the same error and the request is a 400 decode error, and is not run as if the client had
+// sent nothing.
+func hasBody(r *http.Request) bool {
+	if r.Body == nil || r.Body == http.NoBody || r.ContentLength == 0 {
+		return false
+	}
+	if r.ContentLength > 0 {
+		return true
+	}
+	br := bufio.NewReader(r.Body)
+	_, err := br.Peek(1)
+	r.Body = struct {
+		io.Reader
+		io.Closer
+	}{br, r.Body}
+	return err == nil || !errors.Is(err, io.EOF)
+}
 
 // writeProblem sends p with the request path and id of r.
 func writeProblem(w http.ResponseWriter, r *http.Request, p *problem.Problem) {

@@ -92,7 +92,7 @@ func (s *Server) restorePreferredPrimaries(c *call, w http.ResponseWriter, r *ht
 		return err
 	}
 	var req failover.RestoreRequest
-	if r.ContentLength != 0 {
+	if hasBody(r) {
 		if err := s.body(w, r, &req); err != nil {
 			return err
 		}

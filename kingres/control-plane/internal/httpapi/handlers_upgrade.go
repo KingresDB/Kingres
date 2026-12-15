@@ -243,7 +243,7 @@ func (s *Server) declareUpgradeConsistent(c *call, w http.ResponseWriter, r *htt
 		return err
 	}
 	var in upgradesvc.ClearRequest
-	if r.ContentLength != 0 {
+	if hasBody(r) {
 		if err := s.bodyClosed(w, r, &in); err != nil {
 			return err
 		}

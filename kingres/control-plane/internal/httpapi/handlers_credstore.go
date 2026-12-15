@@ -99,7 +99,7 @@ func (s *Server) confirmSecretRotated(c *call, w http.ResponseWriter, r *http.Re
 		return err
 	}
 	var req api.StoredSecretRotationConfirmation
-	if r.ContentLength != 0 {
+	if hasBody(r) {
 		if err := s.bodyClosed(w, r, &req); err != nil {
 			return err
 		}

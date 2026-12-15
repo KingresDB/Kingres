@@ -733,7 +733,7 @@ func (s *Server) startLedgerVerification(c *call, w http.ResponseWriter, r *http
 		return p
 	}
 	var req api.LedgerVerifyRequest
-	if r.ContentLength != 0 {
+	if hasBody(r) {
 		if err := s.body(w, r, &req); err != nil {
 			return err
 		}

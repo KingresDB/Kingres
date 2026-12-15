@@ -134,7 +134,7 @@ func (s *Server) upgradeLedgerExtension(c *call, w http.ResponseWriter, r *http.
 	if p := pp.err(); p != nil {
 		return p
 	}
-	if r.ContentLength != 0 {
+	if hasBody(r) {
 		var req struct{}
 		if err := s.bodyClosed(w, r, &req); err != nil {
 			return err

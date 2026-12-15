@@ -209,7 +209,7 @@ func (s *Server) detachTablePartition(c *call, w http.ResponseWriter, r *http.Re
 	}
 	// the body is optional and has no members yet
 	var req api.DetachTablePartitionRequest
-	if r.ContentLength > 0 {
+	if hasBody(r) {
 		if err := s.bodyClosed(w, r, &req); err != nil {
 			return err
 		}

@@ -138,7 +138,7 @@ func (s *Server) confirmLdapBindPasswordChanged(c *call, w http.ResponseWriter, 
 		return err
 	}
 	var req api.LdapBindPasswordConfirmation
-	if r.ContentLength != 0 {
+	if hasBody(r) {
 		if err := s.bodyClosed(w, r, &req); err != nil {
 			return err
 		}

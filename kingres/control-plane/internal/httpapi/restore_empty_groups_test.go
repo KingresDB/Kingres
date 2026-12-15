@@ -16,10 +16,12 @@ import (
 type primariesFake struct {
 	Failoverer
 	started int
+	last    failover.RestoreRequest
 }
 
-func (f *primariesFake) StartRestore(context.Context, string, failover.RestoreRequest) (*task.Task, *failover.Plan, error) {
+func (f *primariesFake) StartRestore(_ context.Context, _ string, req failover.RestoreRequest) (*task.Task, *failover.Plan, error) {
 	f.started++
+	f.last = req
 	return &task.Task{ID: 1}, nil, nil
 }
 
