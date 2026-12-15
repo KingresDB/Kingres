@@ -101,7 +101,7 @@ const hasReport = (t: { kind: string; state: string }): boolean =>
         </thead>
         <tbody>
           <tr v-for="t in items" :key="t.id">
-            <th scope="row" class="num">{{ t.id }}</th>
+            <th scope="row" class="num task-id">{{ t.id }}</th>
             <td>
               <span class="mono"><SafeName :value="t.kind" kind="text" :max="40" /></span>
               <div class="muted task-kind-label">
@@ -133,9 +133,9 @@ const hasReport = (t: { kind: string; state: string }): boolean =>
                 {{ WAL_MOVE_WARNING_RESUME }}
               </div>
             </td>
-            <td class="num">{{ Math.round(t.progress.percent) }}%</td>
-            <td>{{ formatAgo(t.updatedAt) }}</td>
-            <td><SafeName :value="t.createdBy" :max="60" /></td>
+            <td class="num nowrap">{{ Math.round(t.progress.percent) }}%</td>
+            <td class="nowrap">{{ formatAgo(t.updatedAt) }}</td>
+            <td class="nowrap"><SafeName :value="t.createdBy" :max="60" /></td>
             <td>
               <div class="row">
                 <button type="button" class="btn btn-small" @click="openId = t.id">Details</button>
@@ -194,3 +194,10 @@ const hasReport = (t: { kind: string; state: string }): boolean =>
   </AppDialog>
   <FailoverReportDialog v-if="reportId !== null" :report-id="reportId" @close="reportId = null" />
 </template>
+
+<style scoped>
+/* The id is a row header, which base.css gives room for a host name; a number needs none of it. */
+.table tbody th.task-id {
+  min-width: 0;
+}
+</style>
