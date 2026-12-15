@@ -227,6 +227,9 @@ func (s *Server) updateCdcSource(c *call, w http.ResponseWriter, r *http.Request
 	if err := s.decodeStrict(w, r, &req); err != nil {
 		return err
 	}
+	if (api.CdcSourceUpdate{}) == req {
+		return problem.Validation("The source is not valid.", problem.FieldError{Field: "", Message: "must have at least one member", Code: "min_properties"})
+	}
 	var errs []problem.FieldError
 	for name, p := range map[string]*string{"kind": req.Kind, "host": req.Host, "databaseName": req.DatabaseName, "userName": req.UserName, "sslmode": req.SSLMode} {
 		if p != nil && *p == "" {
