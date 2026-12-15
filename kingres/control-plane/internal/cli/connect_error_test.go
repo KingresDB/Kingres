@@ -39,6 +39,18 @@ func TestNoAnswerNamesTheServerAndTheTimeoutFlag(t *testing.T) {
 	}
 }
 
+// A call without a session says how to sign in.
+func TestUnauthenticatedSaysHowToSignIn(t *testing.T) {
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte) {
+		problem(w, 401, "unauthenticated", "No valid session or token was presented.")
+	})
+	e := newEnv(t, f)
+	code, _, errs := e.run("server", "list")
+	if code != ExitAuth || !strings.Contains(errs, "remedy: sign in with 'kingres-cli login --url") {
+		t.Fatalf("%d %q", code, errs)
+	}
+}
+
 // A refusal that the client side can cure carries the remedy.
 func TestInsecureTransportSaysTheRemedy(t *testing.T) {
 	f := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte) {

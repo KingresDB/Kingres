@@ -480,6 +480,7 @@ func (e *APIError) Error() string {
 // remedies are the one-line hints for refusals whose cause is on the client
 // side or in a setting, so that the operator does not have to look the code up.
 var remedies = map[string]string{
+	"unauthenticated":        "sign in with 'kingres-cli login --url https://HOST:8091' (a stored session is sent only to the server that issued it), or give --token-file / KINGRES_TOKEN",
 	"insecure_transport":     "this operation needs HTTPS: use --url https://HOST:8091 (with --ca-file for a private CA); a plain http:// address is for the local console only",
 	"data_transfer_disabled": "an administrator turns it on with the cluster setting dataTransfer.enabled",
 	"live_transfer_disabled": "an administrator turns it on with 'kingres-cli live-transfer enable'",
