@@ -10,6 +10,7 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ### Fixed
 
+- A database create or drop no longer waits for ever for a server that holds only standbys. After a switchover the home instance of a server can be a standby; the step of that server went to it and was refused with "cannot execute CREATE DATABASE in a read-only transaction" (SQLSTATE 25006), tried again, and held the lock of the operation, so that restore-preferred-primaries and a new failover answered 409. The database is now made and dropped on the primaries a server runs (every one of them, not only the home instance), a server that runs none is skipped (it gets the change by replication), and the per-server steps of the two tasks end at once when the task is cancelled.
 - The guide no longer calls phases 24 and 25 unreleased: `change-data-capture.md`, `mirrors.md`, the incoming-transfer item of `limitations.md` and the guide index said "not released" or "not built yet" in the 0.5.0 tag, which ships both.
 
 ## [0.5.0] - 2026-12-15
