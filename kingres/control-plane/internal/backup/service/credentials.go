@@ -79,6 +79,9 @@ func (CredentialsRequest) GoString() string { return "[credentials]" }
 // Format implements fmt.Formatter: no verb prints a secret.
 func (CredentialsRequest) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, "[credentials]") }
 
+// repositoryNameRE is the pattern of the name of a repository (BackupRepositoryCreateRequest.name; the CHECK of kingres_cp.backup_repository).
+var repositoryNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
+
 var bucketRE = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
 
 // The two fields of the Service that the store needs are Creds (the leader's writes) and Source (this server's reads, with the binding).
@@ -272,6 +275,11 @@ func (s *Service) recordHolders(ctx context.Context, db catalog.DB, id, gen int6
 func (s *Service) CreateRepository(ctx context.Context, req CreateRepositoryRequest, actor string) (map[string]any, error) {
 	// Every mistake of the request that can be found without writing anything is named in one answer: the encryption, and what belongs to the kind.
 	var bad []*ValidationError
+	// The name is the contract's pattern. The table has the same CHECK, but a name that only the table refuses comes back as an error of PostgreSQL (a 500) after the
+	// directory was checked and the identity file written, so the pattern is the first thing looked at.
+	if !repositoryNameRE.MatchString(req.Name) {
+		bad = append(bad, &ValidationError{"name", "the name of a repository is 1 to 63 letters, digits, dot, dash or underscore, and starts with a letter or a digit"})
+	}
 	mode, keys, sheetKey, err := encryptionMode(req)
 	if err != nil {
 		if items, ok := asValidation(err); ok {
