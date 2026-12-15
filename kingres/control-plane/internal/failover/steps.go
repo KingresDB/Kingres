@@ -671,7 +671,7 @@ func (sc *stepCtx) ensureFrozen(ctx context.Context) error {
 	r := sc.r
 	// A server that the tracker calls dead needs no freeze, and its dial is not waited for: its lease fences it (a dead server that is still
 	// reachable is not frozen: see deadServer for what that costs).
-	if r.deadServer(ctx, sc.old()) {
+	if r.deadServer(ctx, sc.old()) || sc.oldBehindOurFence(ctx) {
 		return nil
 	}
 	ttl := orDur(r.FreezeTTL, 5*time.Minute)
@@ -723,7 +723,7 @@ func (r *Runner) stopOld(ctx context.Context, env *task.Env, sc *stepCtx) error 
 	if err := sc.ensureFrozen(ctx); err != nil {
 		return err
 	}
-	if _, err := r.stateOfOld(ctx, sc.old(), sc.group); err != nil {
+	if _, err := sc.stateOfOldGroup(ctx); err != nil {
 		if errors.Is(err, ErrUnreachable) || IsCode(err, "no_instance") {
 			sc.event(ctx, "oldUnreachable", map[string]any{"error": err.Error()})
 			return task.Skip("the server does not answer; its lease fences it (the next step)")
@@ -2121,6 +2121,27 @@ func (r *Runner) deadServer(ctx context.Context, server string) bool {
 // errDeadServer is what a call that was not made to a dead server answers: the same as a server that does not answer.
 func errDeadServer(server string) error {
 	return fmt.Errorf("%w: %s: the liveness tracker calls the server dead", ErrUnreachable, server)
+}
+
+// oldBehindOurFence says that the server of the old primary is held back by the fence lease that this failover itself holds for the group (this server
+// holds it as an adopted lease): the server answers "not ready, its instance waits for its group lease" because of us, and a task step that asked it would
+// wait for the answer to change until peerclient.NotReadyBound ends, while the answer cannot change before the failover ends (a paused failover that was
+// repeated after the old server came back from a partition). Such a server is known not to serve the group, as a dead one is: the lease fences it.
+func (sc *stepCtx) oldBehindOurFence(ctx context.Context) bool {
+	self := sc.r.Plan.Self()
+	if sc.old() == self {
+		return false
+	}
+	st, err := sc.r.Peers.State(ctx, self, sc.group)
+	return err == nil && st.Holds && st.Adopted != "" && len(st.OutOfRecovery()) == 0
+}
+
+// stateOfOldGroup is stateOfOld for the old primary of the step, which is not asked while our own fence holds it back.
+func (sc *stepCtx) stateOfOldGroup(ctx context.Context) (State, error) {
+	if sc.oldBehindOurFence(ctx) {
+		return State{}, errDeadServer(sc.old())
+	}
+	return sc.r.stateOfOld(ctx, sc.old(), sc.group)
 }
 
 // stateOfOld reads the state of a group on the server of its old primary, without asking a dead server.
