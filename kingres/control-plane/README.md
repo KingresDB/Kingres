@@ -156,7 +156,7 @@ server at start. The DSN is never logged.
 | `request-timeout` | `KINGRES_REQUEST_TIMEOUT` | `30s` | processing time of one API request |
 | `shutdown-timeout` | `KINGRES_SHUTDOWN_TIMEOUT` | `15s` | graceful shutdown |
 | `max-body-bytes` | `KINGRES_MAX_BODY_BYTES` | `1048576` | request body limit |
-| `login-rate-limit` | `KINGRES_LOGIN_RATE_LIMIT` | `10` | login attempts per client address and per user name per window |
+| `login-rate-limit` | `KINGRES_LOGIN_RATE_LIMIT` | `10` | login attempts per client address, and failed attempts per user name, per window |
 | `login-rate-window` | `KINGRES_LOGIN_RATE_WINDOW` | `1m` | |
 | `pg-bin-dir` | `KINGRES_PG_BIN_DIR` | none | directory of `postgres`, `initdb`, `pg_ctl`, `pg_config` (the package sets `/opt/kingres/bin`). Unset: the directory of the kingresd binary, then `PATH`; none found: instance management is off and `initCluster` answers 422. A directory that is not a KingresDB build of a supported PostgreSQL major (18 or 19, pre-releases such as `19rc2` included; all programs of one major) stops the server |
 | `ledger-keys-dir` | `KINGRES_LEDGER_KEYS_DIR` | `<data-dir>/ledger/keys` | directory of the private signing keys of the ledger (`signing/<fingerprint>.key`, mode 0600, directory 0700). It may be on another volume; back it up off the cluster, separately from the passphrase file (design 9.2) |

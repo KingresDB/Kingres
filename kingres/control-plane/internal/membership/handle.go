@@ -360,7 +360,9 @@ func (r *Receiver) join(ctx context.Context, addr string, body []byte) (any, err
 	if len(req.Username) < 1 || len(req.Username) > 63 || len(req.Password) < 1 || len(req.Password) > 1024 {
 		return nil, bad("the credentials are not valid")
 	}
-	if ok, _ := r.limiter.Allow("join-user:" + req.Username); !ok {
+	// Only failed attempts count against the role (below). A join comes from the address of the server that is being added, which has never signed in
+	// as the role, so there is no known address to exempt: during a flood of wrong passwords for a role the join waits, which a console sign-in does not.
+	if blocked, _ := r.limiter.Blocked("join-user:" + req.Username); blocked {
 		return nil, &internalapi.CallError{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "Too many attempts; try again later."}
 	}
 	roles, err := r.Authn.Authenticate(ctx, req.Username, req.Password)
@@ -369,6 +371,7 @@ func (r *Receiver) join(ctx context.Context, addr string, body []byte) (any, err
 		return nil, &internalapi.CallError{Status: http.StatusForbidden, Code: "forbidden", Message: "Only a cluster administrator (kingres_admin) can add a server."}
 	case errors.Is(err, auth.ErrInvalidCredentials):
 		r.limiter.Record(addr)
+		r.limiter.Record("join-user:" + req.Username)
 		return nil, &internalapi.CallError{Status: http.StatusUnauthorized, Code: "invalid_credentials", Message: "The user name or password is wrong."}
 	case err != nil:
 		return nil, &internalapi.CallError{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "The credentials cannot be checked now."}

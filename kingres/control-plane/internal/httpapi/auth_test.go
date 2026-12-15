@@ -4,8 +4,13 @@
 package httpapi
 
 import (
+	"context"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -176,6 +181,55 @@ func TestLoginRateLimitPerUserAcrossAddresses(t *testing.T) {
 	wantProblem(t, e.do(req{method: "POST", path: "/api/v1/auth/login", body: bad, remote: "203.0.113.9:1"}), 429, "rate_limited")
 }
 
+// A flood of wrong passwords for a role name keeps strangers out of that role, but not an address that signed in as the role before, and a successful
+// sign-in does not use up the bucket of the role.
+func TestLoginRoleBucketCountsFailuresAndSparesKnownAddresses(t *testing.T) {
+	good := map[string]any{"username": "alice", "password": "s3cret"}
+	bad := map[string]any{"username": "alice", "password": "wrong"}
+	login := func(e *env, body map[string]any, addr string) *httptest.ResponseRecorder {
+		return e.do(req{method: "POST", path: "/api/v1/auth/login", body: body, remote: addr})
+	}
+	e := newEnv(t) // limit is 5 per minute
+	e.initialize()
+	if w := login(e, good, "192.0.2.10:1"); w.Code != 200 {
+		t.Fatalf("known address first sign-in: %d", w.Code)
+	}
+	for i := 0; i < 5; i++ {
+		wantProblem(t, login(e, bad, "198.51.100."+string(rune('1'+i))+":1"), 401, "invalid_credentials")
+	}
+	// A stranger is refused, even with the right password.
+	wantProblem(t, login(e, good, "203.0.113.9:1"), 429, "rate_limited")
+	// The address that signed in as the role is not.
+	wantProblem(t, login(e, bad, "192.0.2.10:1"), 401, "invalid_credentials")
+	if w := login(e, good, "192.0.2.10:1"); w.Code != 200 {
+		t.Fatalf("known address during the flood: %d %s", w.Code, w.Body.String())
+	}
+	// The window of the known address is the lifetime of a session.
+	e2 := newEnv(t)
+	e2.initialize()
+	login(e2, good, "192.0.2.10:1")
+	e2.clock.Advance(2 * time.Hour) // the session lifetime of the test environment is one hour
+	for i := 0; i < 5; i++ {
+		login(e2, bad, "198.51.100."+string(rune('1'+i))+":1")
+	}
+	wantProblem(t, login(e2, good, "192.0.2.10:1"), 429, "rate_limited")
+}
+
+func TestLoginSuccessesDoNotUseTheRoleBucket(t *testing.T) {
+	e := newEnv(t)
+	e.initialize()
+	good := map[string]any{"username": "alice", "password": "s3cret"}
+	for i := 0; i < 8; i++ {
+		w := e.do(req{method: "POST", path: "/api/v1/auth/login", body: good, remote: "192.0.2." + string(rune('1'+i)) + ":1"})
+		if w.Code != 200 {
+			t.Fatalf("sign-in %d: %d %s", i, w.Code, w.Body.String())
+		}
+	}
+	if w := e.do(req{method: "POST", path: "/api/v1/auth/login", body: good, remote: "203.0.113.9:1"}); w.Code != 200 {
+		t.Fatalf("stranger after successes: %d", w.Code)
+	}
+}
+
 func TestCSRFAndSessionLifecycle(t *testing.T) {
 	e := newEnv(t)
 	e.initialize()
@@ -333,5 +387,47 @@ func TestSessionCarriesClusterIdentityForEveryRole(t *testing.T) {
 	m := decode(t, e2.do(req{method: "GET", path: "/api/v1/auth/session", bearer: e2.token(auth.RoleStats)}))
 	if m["serverId"] != nil || m["clusterName"] == nil {
 		t.Errorf("session without catalog = %v", m)
+	}
+}
+
+// slowAuth is an authenticator that takes a while to refuse, so that attempts overlap.
+type slowAuth struct {
+	*fakeAuth
+	delay time.Duration
+	calls atomic.Int64
+}
+
+func (a *slowAuth) Authenticate(_ context.Context, _, _ string) ([]string, error) {
+	a.calls.Add(1)
+	time.Sleep(a.delay)
+	return nil, auth.ErrInvalidCredentials
+}
+
+// Sixty wrong passwords for one role that arrive from sixty addresses at once must not all reach PostgreSQL: the slot of the role bucket is taken
+// before the password is checked, not after.
+func TestLoginRoleBucketHoldsUnderParallelAttempts(t *testing.T) {
+	sa := &slowAuth{fakeAuth: &fakeAuth{}, delay: 100 * time.Millisecond}
+	e := newEnv(t, func(d *Deps) { d.Authenticator = sa })
+	e.initialize()
+	const attempts = 60
+	var wg sync.WaitGroup
+	var limited atomic.Int64
+	for i := 0; i < attempts; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			w := e.do(req{method: "POST", path: "/api/v1/auth/login", remote: fmt.Sprintf("198.51.100.%d:1", i+1),
+				body: map[string]any{"username": "alice", "password": "wrong"}})
+			if w.Code == 429 {
+				limited.Add(1)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if got := sa.calls.Load(); got > 5 {
+		t.Fatalf("%d attempts reached the authenticator, the limit is 5", got)
+	}
+	if limited.Load() != attempts-5 {
+		t.Fatalf("%d attempts were limited, want %d", limited.Load(), attempts-5)
 	}
 }

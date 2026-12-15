@@ -806,3 +806,11 @@ and the stage is refused until the control plane reads the configuration (not in
 ## 21. Live transfer of a database
 
 The outgoing push of a database to another PostgreSQL server (16 to 19), its settings, connections, preflight, abandon and limits, is described in [live-transfer.md](live-transfer.md) with what is built and what is not. A start runs the preflight, refuses in a fixed order, writes the record of the transfer and submits the task that makes the objects on the groups and on the target, and it answers 201 with the transfer; the keeper, the rotation of the replication password and the setting of the sequences are built. The pull direction and the REST operations for the cutover and the finish on their own are not built.
+
+## 22. Security notes
+
+### 22.1 Sign-in rate limits
+
+A sign-in (`POST /api/v1/auth/login`) is limited twice, in the memory of each server. Every attempt from one client address counts against `login-rate-limit` per `login-rate-window` (the address as resolved through `trusted-proxies`; an IPv6 address counts as its /64). Only **failed** attempts (wrong password) count against the user name: a successful sign-in never uses up the bucket of the role. When the bucket of a role is used up, every address that has not signed in as that role gets 429 `rate_limited`, which stops password guessing from many addresses. An address that signed in as that role successfully within the lifetime of a session (the setting `session-ttl`) is still admitted, held only by its own per-address bucket, so a flood of wrong passwords for a role name cannot lock out the people who use the role.
+
+The limit of this: the list of such addresses is in memory (at most 64 addresses for each of 4,096 roles, the oldest leave first) and is lost when the server restarts. A first sign-in from an address the role has not used yet, or after a restart, waits for the window to pass during an attack. The same holds for adding a server (`bootstrap/join`): only failed attempts count against the administrator's name, and the joining server's address has never signed in, so a join waits during a flood.
