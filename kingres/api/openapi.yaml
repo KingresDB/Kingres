@@ -20733,7 +20733,7 @@ components:
         totalBytes: { type: integer, format: int64, description: The sum of the sizes on the primaries; the cost on every standby is the same again. }
         topology: { $ref: '#/components/schemas/DatabaseSnapshotTopology' }
         extensions: { type: array, items: { type: string }, description: 'The extensions of the database with their versions as they were at the closure (`getDatabaseSnapshot` only).' }
-        canGoBack: { type: boolean, description: 'The checks that read the row and the topology; the plan of the going back makes the others.' }
+        canGoBack: { type: boolean, description: 'In a list: the checks that read the row and the topology; the plan of the going back makes the others. In the plan (`getDatabaseSnapshotGoBackPlan`): true when every check passed and at least one method is available, and `cannotGoBackBecause` is empty (it was false with no reason when the plan was fine, up to 0.5.0).' }
         cannotGoBackBecause: { type: array, items: { type: string, enum: [snapshot_not_ready, topology_changed, settings_changed, ledger_in_use, logical_slots_present, database_closed, source_busy, server_unreachable, database_gone] } }
         createdAt: { type: string, format: date-time }
     DatabaseSnapshotLimits:

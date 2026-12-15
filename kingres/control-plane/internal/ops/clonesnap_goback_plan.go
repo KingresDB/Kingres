@@ -407,7 +407,22 @@ func (o *Ops) DatabaseSnapshotGoBackPlan(ctx context.Context, db string, id int6
 		mp.Available = len(mp.Refusals) == 0 && firstFailed(checks) == nil
 		plan.Methods = append(plan.Methods, mp)
 	}
+	plan.Snapshot.CanGoBack = goBackPlanCan(plan.Snapshot.CannotGoBackBecause, plan.Methods)
 	return plan, nil
+}
+
+// goBackPlanCan is the canGoBack of the snapshot inside a plan: no check failed and at least one method is available. The row the plan starts from has
+// the zero value (false) and the plan used to leave it, so a plan whose checks all passed said "canGoBack: false" with no reason.
+func goBackPlanCan(because []string, methods []api.GoBackMethodPlan) bool {
+	if len(because) > 0 {
+		return false
+	}
+	for _, m := range methods {
+		if m.Available {
+			return true
+		}
+	}
+	return false
 }
 
 // maxSnapshotServerBytes is the largest size of the snapshot on one group (what the copy needs on that server).

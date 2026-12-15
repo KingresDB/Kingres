@@ -14474,7 +14474,7 @@ export interface components {
             topology: components["schemas"]["DatabaseSnapshotTopology"];
             /** @description The extensions of the database with their versions as they were at the closure (`getDatabaseSnapshot` only). */
             extensions?: string[];
-            /** @description The checks that read the row and the topology; the plan of the going back makes the others. */
+            /** @description In a list: the checks that read the row and the topology; the plan of the going back makes the others. In the plan (`getDatabaseSnapshotGoBackPlan`): true when every check passed and at least one method is available, and `cannotGoBackBecause` is empty (it was false with no reason when the plan was fine, up to 0.5.0). */
             canGoBack: boolean;
             cannotGoBackBecause: ("snapshot_not_ready" | "topology_changed" | "settings_changed" | "ledger_in_use" | "logical_slots_present" | "database_closed" | "source_busy" | "server_unreachable" | "database_gone")[];
             /** Format: date-time */
