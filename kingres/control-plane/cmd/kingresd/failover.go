@@ -541,7 +541,11 @@ func (p *foPlanner) Facts(ctx context.Context, group int32) (failover.GroupFacts
 			f.PrimaryPlanned = planned
 			// The age that counts is the age of the last check at the moment the primary was last heard, not now: a failover
 			// takes longer than the check's validity, and the check stops when the primary's server stops answering.
-			f.LastKnownAge = p.checkAge(ctx, primary, seen)
+			f.LastKnownAge, f.Window = p.checkAge(ctx, primary, seen)
+			f.CheckedAt = seen
+			if p.stby != nil && p.stby.agent != nil {
+				f.Grace = p.stby.agent.Grace
+			}
 			if lsn != nil {
 				f.LastKnownLsn = *lsn
 			}
@@ -1228,6 +1232,9 @@ func registerFailoverCallee(d *haDeps) {
 	d.Calls.Register(callMapCheckpoint, func(ctx context.Context, caller string, body []byte) (any, error) {
 		return handleMapCheckpoint(ctx, d, caller, body)
 	})
+	d.Calls.Register(callMapAttempt, func(ctx context.Context, caller string, body []byte) (any, error) {
+		return handleMapAttempt(ctx, d, caller, body)
+	})
 	d.Calls.Register(callMapRefused, func(ctx context.Context, caller string, body []byte) (any, error) {
 		return handleMapRefused(ctx, d, caller, body)
 	})
@@ -1338,13 +1345,13 @@ func dbOrSystem(db string) string {
 // (F3-03, failover.UnobservedAge; decided by the owner on 2026-12-02). The silences are asked of the other members, in parallel under one
 // deadline, because the silence of the leader alone says nothing about the server. The age is taken after the answers are in, so that the
 // time the questions took is in it: an age taken before them would be understated by it, and the guard would be less strict.
-func (p *foPlanner) checkAge(ctx context.Context, primary string, seen time.Time) time.Duration {
+func (p *foPlanner) checkAge(ctx context.Context, primary string, seen time.Time) (time.Duration, time.Duration) {
 	if primary == "" || primary == p.self {
-		return time.Since(seen)
+		return time.Since(seen), 0
 	}
 	members, err := p.Members(ctx)
 	if err != nil {
-		return time.Since(seen)
+		return time.Since(seen), 0
 	}
 	var silences []time.Duration
 	if s, ok := p.reg.Liveness().Silence(primary); ok {
@@ -1371,9 +1378,15 @@ func (p *foPlanner) checkAge(ctx context.Context, primary string, seen time.Time
 	peers := &foPeers{self: p.self, calls: p.calls, client: p.client}
 	ls, err := peers.LeaseSettings(ctx, p.self)
 	if err != nil {
-		return time.Since(seen)
+		return time.Since(seen), 0
 	}
-	return failover.UnobservedAge(time.Since(seen), silences, len(members), time.Duration(ls.DurationMs)*time.Millisecond, time.Duration(ls.MarginMs)*time.Millisecond)
+	plain := time.Since(seen)
+	window := time.Duration(ls.DurationMs)*time.Millisecond + time.Duration(ls.MarginMs)*time.Millisecond
+	aged := failover.UnobservedAge(plain, silences, len(members), time.Duration(ls.DurationMs)*time.Millisecond, time.Duration(ls.MarginMs)*time.Millisecond)
+	if aged == plain {
+		window = 0 // the age was not counted to the end of the lease: nothing was added for it
+	}
+	return aged, window
 }
 
 // What the promote call does for an instance, from its state and its role file.

@@ -961,3 +961,22 @@ func syncStateOf(listed []int64, listedOK bool, id int64, streaming bool) string
 	}
 	return "async"
 }
+
+// ClearStaleDecisionAlerts ends the alerts failoverNeedsDecision that nothing waits for any more (issue 86): the caller says that no failover task is
+// unfinished and no bootstrap of the map group is in progress on this server. The task that raised one ends it when it goes on after the decision; a
+// task that was cancelled, an abandoned bootstrap of the map group and a failover that ended another way left it open. An alert is left alone for a
+// minute after it was raised, so that the pause that raised it is recorded first, and the alert that says that a promoted map group has no row for the
+// task of the old leader (subject ending in MapRowMissingSubject) stays until that is repaired. It returns the number of alerts ended.
+func (s *Service) ClearStaleDecisionAlerts(ctx context.Context) (int64, error) {
+	var n int64
+	err := s.sys(ctx, func(c *pgx.Conn) error {
+		tag, err := c.Exec(ctx, `UPDATE kingres_cp.alert SET cleared_at = now() WHERE kind = 'failoverNeedsDecision' AND cleared_at IS NULL
+			AND raised_at < now() - interval '1 minute' AND subject NOT LIKE '%'||$1`, MapRowMissingSubject)
+		n = tag.RowsAffected()
+		return err
+	})
+	return n, err
+}
+
+// MapRowMissingSubject ends the subject of the alert of a promoted map group whose task row is missing.
+const MapRowMissingSubject = "|taskRow"

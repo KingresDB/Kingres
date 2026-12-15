@@ -126,7 +126,9 @@ func (p *autoPorts) View(ctx context.Context) (failover.AutoView, error) {
 		return v, err
 	}
 	if !v.Settings.Enabled {
-		return v, nil // nothing else is read while it is off
+		// Only what the sweep of stale alerts needs is read while it is off: whether a failover waits (a paused one must keep its alert).
+		v.Unfinished, err = p.fos.Unfinished(ctx)
+		return v, err
 	}
 	if p.restoreMarker != nil {
 		m, held, merr := p.restoreMarker()
@@ -219,4 +221,16 @@ func (p *autoPorts) Start(ctx context.Context, server string) error {
 	p.log.Info("automatic failover started", "server", server, "task", t.ID)
 	p.mf.pl.Audit(ctx, "autoFailover", 0, map[string]any{"server": server, "task": t.ID})
 	return nil
+}
+
+// Settle ends the alerts failoverNeedsDecision that no failover waits for: no task is unfinished and no bootstrap of the map group runs here (issue 86).
+func (p *autoPorts) Settle(ctx context.Context, unfinished bool) {
+	if unfinished || (p.mf != nil && p.mf.Active()) {
+		return
+	}
+	if n, err := p.fos.ClearStaleDecisionAlerts(ctx); err != nil {
+		p.log.Debug("failover: ending the stale alerts about a decision", "error", err)
+	} else if n > 0 {
+		p.log.Info("failover: ended the alert about a decision that nothing waits for", "alerts", n)
+	}
 }

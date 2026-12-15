@@ -71,7 +71,7 @@ func (r *Runner) stopOldMap(ctx context.Context, env *task.Env, sc *stepCtx, run
 		return fail(CodeTargetUnavailable, true, "the standby of the map group on %s is on the server of its primary; nothing was changed", chosen.Server)
 	}
 	sc.event(ctx, "mapHardStop", map[string]any{"candidate": chosen.Server, "standby": chosen.ID, "verdict": ch.Verdict})
-	mf := &MapFacts{SyncStreaming: facts.SyncStreaming && facts.LastKnownAge >= 0 && facts.LastKnownAge <= MaxCheckAge, LastKnownLsn: facts.LastKnownLsn, PrimaryPlanned: facts.PrimaryPlanned, AsyncDatabases: facts.AsyncDatabases}
+	mf := &MapFacts{SyncStreaming: facts.CheckCurrent(), LastKnownLsn: facts.LastKnownLsn, PrimaryPlanned: facts.PrimaryPlanned, AsyncDatabases: facts.AsyncDatabases}
 	if r.Inject != nil && r.Inject("maphard:facts") == "async" {
 		// A test: the facts the candidate judges with differ from those this task accepted (a synchronous standby that stopped confirming): the candidate pauses.
 		mf.SyncStreaming = false
@@ -96,7 +96,7 @@ func (r *Runner) stopOldMap(ctx context.Context, env *task.Env, sc *stepCtx, run
 		r.Plan.Alert(ctx, "failoverNeedsDecision", "critical", subjectOf(0, sc.old()), "The failover of the map group could lose data: "+msg, true)
 		return &PauseError{Reason: fmt.Sprintf("The loss of the failover of the map group changed before the old primary was stopped (%s). Nothing was stopped. Repeat the request.", msg)}
 	} else {
-		mf.SyncStreaming = f2.SyncStreaming && f2.LastKnownAge >= 0 && f2.LastKnownAge <= MaxCheckAge && mf.SyncStreaming
+		mf.SyncStreaming = f2.CheckCurrent() && mf.SyncStreaming
 		mf.LastKnownLsn, mf.PrimaryPlanned, mf.AsyncDatabases = f2.LastKnownLsn, f2.PrimaryPlanned, f2.AsyncDatabases
 	}
 	ans, err := r.Peers.Demote(ctx, sc.old(), DemoteRequest{Group: 0, Mode: "immediate", ExpectedTerm: run.ExpectedTerm, TransferTo: chosen.Server, Candidate: chosen.Server})

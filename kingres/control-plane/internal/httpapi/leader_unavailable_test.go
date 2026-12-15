@@ -4,11 +4,17 @@
 package httpapi
 
 import (
+	"context"
+	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
 // leader_unavailable names the servers that can be opened instead: the leader first, never this server.
@@ -27,5 +33,55 @@ func TestLeaderUnavailableNamesOtherServers(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, []string{"c", "b"}) {
 		t.Errorf("serverIds = %v", got)
+	}
+}
+
+// fakeMapFailover answers the operations of the map-group failover on this server.
+type fakeMapFailover struct {
+	status    failover.Status
+	abandoned int
+}
+
+func (f *fakeMapFailover) Handles(context.Context, string) bool { return true }
+func (f *fakeMapFailover) Start(_ context.Context, _ string, _ internalapi.ForwardIdentity, server string, _ failover.Request) (task.Task, error) {
+	return task.Task{ID: 0, SubjectID: server}, nil
+}
+func (f *fakeMapFailover) Active() bool                    { return true }
+func (f *fakeMapFailover) TaskZero() (task.Task, bool)     { return task.Task{}, false }
+func (f *fakeMapFailover) Status() (failover.Status, bool) { return f.status, true }
+func (f *fakeMapFailover) Abandon(context.Context, string, internalapi.ForwardIdentity, string, string) (failover.MapAbandonResult, error) {
+	f.abandoned++
+	return failover.MapAbandonResult{Abandoned: true}, nil
+}
+
+// Issue 83: while the manager leader is gone for longer than the bound, a failover of the map group that waits for a decision can still be seen,
+// answered and given up through the surviving servers; every other session-authorized call stays 503 leader_unavailable.
+func TestMapGroupFailoverCallsAreAnsweredWithoutTheLeader(t *testing.T) {
+	reason := "The failover of the map group could lose data"
+	mf := &fakeMapFailover{status: failover.Status{State: "paused", PausedReason: &reason, NeedsDecision: []failover.Blocker{{Code: "failoverNeedsDecision", Message: reason}}, Groups: []failover.GroupProgress{}}}
+	fw := &direct{leader: "dead-leader"}
+	e := newEnv(t, func(d *Deps) {
+		d.LeaderTrusted = func() bool { return false }
+		d.Forwarder = fw
+		d.MapFailover = mf
+	})
+	e.initialize()
+	tok := e.token(auth.RoleAdmin)
+	wantProblem(t, e.do(req{method: "GET", path: "/api/v1/cluster", bearer: tok}), 503, "leader_unavailable")
+	w := e.do(req{method: "GET", path: "/api/v1/failover", bearer: tok})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "failoverNeedsDecision") {
+		t.Fatalf("failover status without the leader: %d %s", w.Code, w.Body.String())
+	}
+	w = e.do(req{method: "POST", path: "/api/v1/servers/dead-leader/failover", bearer: tok, body: map[string]any{"mode": "hard", "allowDataLoss": true}})
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("the decision without the leader: %d %s", w.Code, w.Body.String())
+	}
+	w = e.do(req{method: "POST", path: "/api/v1/failover/map/abandon", bearer: tok, body: map[string]any{"reason": "test"}})
+	if w.Code != http.StatusOK || mf.abandoned != 1 {
+		t.Fatalf("abandon without the leader: %d %s (abandoned %d)", w.Code, w.Body.String(), mf.abandoned)
+	}
+	// The role is still needed: a read-only session is refused by role, not let through.
+	if w := e.do(req{method: "POST", path: "/api/v1/servers/dead-leader/failover", bearer: e.token(auth.RoleReadonly), body: map[string]any{"mode": "hard"}}); w.Code != http.StatusForbidden {
+		t.Errorf("a read-only session asked for a failover: %d", w.Code)
 	}
 }

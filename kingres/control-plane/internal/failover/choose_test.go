@@ -4,6 +4,7 @@
 package failover
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -114,5 +115,39 @@ func TestNoEligibleStandby(t *testing.T) {
 	}
 	if ch.Ineligible[1] == "" {
 		t.Fatal("no reason")
+	}
+}
+
+// Issue 85: a check that saw a synchronous standby streaming and a check that saw none are told apart in the verdict, the first one names the
+// check, its age, the limit and the time that was added for the old primary, and the limit is standby-sync-grace when that is longer than MaxCheckAge.
+func TestStaleCheckAndNoStandbyAreTold(t *testing.T) {
+	two := []Candidate{cand(1, "a", "0/20", "0/20", nil)}
+	at := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
+	stale := GroupFacts{SyncStreaming: true, LastKnownAge: 40 * time.Second, CheckedAt: at, Window: 35 * time.Second}
+	ch := Choose(ChooseInput{Candidates: two, Facts: stale})
+	if ch.Verdict != VerdictPossible {
+		t.Fatalf("verdict %s", ch.Verdict)
+	}
+	for _, want := range []string{"saw a synchronous standby streaming", "10:00:00 UTC", "40 s", "30 s (standby-sync-grace)", "35 s of that"} {
+		if !strings.Contains(ch.Message, want) {
+			t.Errorf("the message lacks %q: %s", want, ch.Message)
+		}
+	}
+	if strings.Contains(ch.Message, "did not stream") {
+		t.Errorf("a check that saw the standby streaming is called one that did not: %s", ch.Message)
+	}
+	none := Choose(ChooseInput{Candidates: two, Facts: GroupFacts{LastKnownAge: time.Second, CheckedAt: at}})
+	if none.Verdict != VerdictPossible || !strings.Contains(none.Message, "did not stream a synchronous standby at its last check (made at 10:00:00 UTC)") {
+		t.Errorf("no standby: %s %s", none.Verdict, none.Message)
+	}
+	// A grace longer than MaxCheckAge is the limit; a shorter one never lowers it.
+	if got := Choose(ChooseInput{Candidates: two, Facts: GroupFacts{SyncStreaming: true, LastKnownAge: 40 * time.Second, Grace: time.Minute}}); got.Verdict != VerdictNone {
+		t.Errorf("age 40 s under a grace of 60 s: %s %s", got.Verdict, got.Message)
+	}
+	if got := Choose(ChooseInput{Candidates: two, Facts: GroupFacts{SyncStreaming: true, LastKnownAge: 20 * time.Second, Grace: 5 * time.Second}}); got.Verdict != VerdictNone {
+		t.Errorf("a grace of 5 s lowered the limit: %s %s", got.Verdict, got.Message)
+	}
+	if got := Choose(ChooseInput{Candidates: two, Facts: GroupFacts{SyncStreaming: true, LastKnownAge: 61 * time.Second, Grace: time.Minute}}); got.Verdict != VerdictPossible {
+		t.Errorf("age 61 s under a grace of 60 s: %s", got.Verdict)
 	}
 }

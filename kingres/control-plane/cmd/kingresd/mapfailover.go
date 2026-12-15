@@ -65,7 +65,9 @@ type mapFailover struct {
 	pl      *foPlanner
 	rr      *failover.Runner
 	journal *journal.Store
-	runner  *mapgroup.Runner
+	// attempts keeps the reports of the bootstraps that were given up until the leader records them (issue 86).
+	attempts *attempts
+	runner   *mapgroup.Runner
 
 	// releaseFence lets go of the fence and holder lease that the bootstrap of this server holds for the map group; tellOldLeader tells the old leader of a planned
 	// switchover that its switchover is refused (its task rolls back). They are fields so that a test can see them called.
@@ -103,6 +105,8 @@ type mapFailover struct {
 	mu      sync.Mutex
 	running bool
 	lastErr string
+	// pausedFor is why the bootstrap waits for an operator (a PauseError of its last run), empty while it runs or after a repeated request; the status lists it as the decision that is needed (issue 83).
+	pausedFor string
 
 	// releasePending says that the lease of a bootstrap that was given up could not be let go of: the next abandon finishes the release (F7-02).
 	releasePending atomic.Bool
@@ -118,7 +122,21 @@ func newMapFailover(dataDir string, svc *cluster.Service, self string, log *slog
 	if err != nil {
 		return nil, err
 	}
-	m := &mapFailover{svc: svc, self: self, log: log, fd: fd, peers: peers, cat: cat, pl: pl, rr: rr, journal: js, dataDir: dataDir}
+	m := &mapFailover{svc: svc, self: self, log: log, fd: fd, peers: peers, cat: cat, pl: pl, rr: rr, journal: js, dataDir: dataDir, attempts: newAttempts(dataDir)}
+	js.OnAbandon = func(j journal.Journal) {
+		if m.attempts != nil {
+			if err := m.attempts.add(attemptOf(j, m.self)); err != nil {
+				m.log.Warn("the report of the bootstrap of the map group that was given up could not be kept", "error", err)
+			}
+		}
+		// The alert of the decision that this bootstrap raised ends with it (issue 86); the leader's loop ends one that is left in another copy.
+		if m.pl != nil {
+			cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			m.pl.Alert(cctx, "failoverNeedsDecision", "critical", "group:0", "", false)
+			m.pl.Alert(cctx, "failoverNeedsDecision", "critical", "server:"+j.OldServer+"|group:0", "", false)
+		}
+	}
 	m.releaseFence = m.releaseOwnLease
 	m.tellOldLeader = func(ctx context.Context, oldServer string, taskID int64, reason string) error {
 		return m.peers.do(ctx, oldServer, http.MethodPost, "/failover/map/refused", mapRefusedBody{Reason: reason, TaskID: taskID}, nil)
@@ -294,7 +312,7 @@ func (m *mapFailover) resumeInBackground() {
 		m.mu.Unlock()
 		return
 	}
-	m.running = true
+	m.running, m.pausedFor = true, ""
 	m.mu.Unlock()
 	d := m.fd.d
 	bg := context.Background()
@@ -312,9 +330,9 @@ func (m *mapFailover) resumeInBackground() {
 				m.setErr("")
 				return
 			}
-			m.setErr(err.Error())
 			var pe *task.PauseError
 			if errors.As(err, &pe) {
+				m.setPause(pe.Reason)
 				m.log.Warn("the failover of the map group waits for an operator", "reason", pe.Reason)
 				return
 			}
@@ -339,7 +357,14 @@ func (m *mapFailover) resumeInBackground() {
 	go run()
 }
 
-func (m *mapFailover) setErr(s string) { m.mu.Lock(); m.lastErr = s; m.mu.Unlock() }
+func (m *mapFailover) setErr(s string) { m.mu.Lock(); m.lastErr, m.pausedFor = s, ""; m.mu.Unlock() }
+
+// setPause records that the bootstrap waits for an operator.
+func (m *mapFailover) setPause(reason string) {
+	m.mu.Lock()
+	m.lastErr, m.pausedFor = reason, reason
+	m.mu.Unlock()
+}
 
 // ResumeOnStart goes on with a journal that a restart of kingresd found in progress (design: "a restarted kingresd reads it first").
 func (m *mapFailover) ResumeOnStart() {
@@ -421,6 +446,13 @@ func (m *mapFailover) Status() (failover.Status, bool) {
 	m.mu.Lock()
 	if m.lastErr != "" {
 		st.Groups[0].Message = &m.lastErr
+	}
+	if why := m.pausedFor; why != "" {
+		// The bootstrap waits for an operator: the status says so and lists the decision, so that it can be answered through any server (issue 83).
+		g0 := int32(0)
+		st.State, st.PausedReason = "paused", &why
+		st.Groups[0].State = "paused"
+		st.NeedsDecision = []failover.Blocker{{Code: "failoverNeedsDecision", ShardGroupID: &g0, Message: why}}
 	}
 	m.mu.Unlock()
 	return st, true
