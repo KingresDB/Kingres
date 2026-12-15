@@ -8899,7 +8899,7 @@ export interface components {
          */
         MemoryQuota: {
             /**
-             * @description Total memory in MiB that KingresDB may use on this server. Every instance of the server derives its memory settings from the whole quota,
+             * @description Total memory in MiB that KingresDB may use on this server (at most 16777216, 16 TiB). Every instance of the server derives its memory settings from the whole quota,
              *     unless the advice of the Warm-up page gave the instances shares of it (`MemoryAdvice`). In an answer this is the quota in force.
              */
             totalMegabytes: number;
@@ -17025,7 +17025,7 @@ export interface components {
         /** @description Added in 0.11.0. A new anchor target. */
         LedgerAnchorTargetCreate: {
             kind: components["schemas"]["LedgerAnchorKind"];
-            /** @description A unique name. */
+            /** @description A unique name: letters, digits, space, dot, hyphen and underscore, starting with a letter or a digit. */
             name: string;
             /**
              * @description Whether the target is used.
@@ -17044,7 +17044,7 @@ export interface components {
         /** @description Added in 0.11.0. Changes to an anchor target; every member is optional. `kind` cannot change (409 `immutable_field`). */
         LedgerAnchorTargetUpdate: {
             kind?: components["schemas"]["LedgerAnchorKind"];
-            /** @description The new name. */
+            /** @description The new name; the same characters as at creation. */
             name?: string;
             /** @description Whether the target is used. */
             enabled?: boolean;

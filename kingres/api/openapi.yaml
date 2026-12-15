@@ -13396,8 +13396,9 @@ components:
         totalMegabytes:
           type: integer
           minimum: 512
+          maximum: 16777216
           description: |
-            Total memory in MiB that KingresDB may use on this server. Every instance of the server derives its memory settings from the whole quota,
+            Total memory in MiB that KingresDB may use on this server (at most 16777216, 16 TiB). Every instance of the server derives its memory settings from the whole quota,
             unless the advice of the Warm-up page gave the instances shares of it (`MemoryAdvice`). In an answer this is the quota in force.
         profile:
           $ref: '#/components/schemas/MemoryProfile'
@@ -23682,7 +23683,7 @@ components:
       additionalProperties: false
       properties:
         kind: { $ref: '#/components/schemas/LedgerAnchorKind' }
-        name: { type: string, minLength: 1, maxLength: 63, description: A unique name. }
+        name: { type: string, minLength: 1, maxLength: 63, pattern: '^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$', description: 'A unique name: letters, digits, space, dot, hyphen and underscore, starting with a letter or a digit.' }
         enabled: { type: boolean, default: false, description: Whether the target is used. }
         config: { type: object, additionalProperties: true, description: The non-secret configuration; its shape depends on `kind`. }
         credentials: { type: object, additionalProperties: true, description: Write-only credentials; stored in a sealed file and never returned or logged. }
@@ -23692,7 +23693,7 @@ components:
       additionalProperties: false
       properties:
         kind: { $ref: '#/components/schemas/LedgerAnchorKind' }
-        name: { type: string, minLength: 1, maxLength: 63, description: The new name. }
+        name: { type: string, minLength: 1, maxLength: 63, pattern: '^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$', description: 'The new name; the same characters as at creation.' }
         enabled: { type: boolean, description: Whether the target is used. }
         config: { type: object, additionalProperties: true, description: The new non-secret configuration. }
         credentials: { type: object, additionalProperties: true, description: New credentials, which replace the stored ones. Write-only. }
