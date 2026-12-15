@@ -33,7 +33,7 @@ type fakeExt struct {
 	settings    map[string]string
 	unknown     map[string]bool // settings this server's kingres_shard does not know
 	installs    int
-	sketchUsage int // GRANT USAGE ON SCHEMA kingres_sketch TO PUBLIC calls
+	sketchUsage int    // GRANT USAGE ON SCHEMA kingres_sketch TO PUBLIC calls
 	failOnce    string // "install" or "settings": the next such call fails once
 }
 
