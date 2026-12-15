@@ -6,6 +6,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -45,7 +46,7 @@ func TestPlanRefusesADistributedTable(t *testing.T) {
 	if !errors.As(err, &r) || r.Code != restoreplan.CodeTargetNotAllowed {
 		t.Fatalf("a database with distributed tables: %v", err)
 	}
-	for _, want := range []string{"public.accounts", "public.orders", "restore of the cluster"} {
+	for _, want := range []string{"public.accounts", "public.orders", "restore of the cluster", "the database shop is sharded"} {
 		if !strings.Contains(r.Text, want) {
 			t.Errorf("the text %q lacks %q", r.Text, want)
 		}
@@ -62,6 +63,23 @@ func TestPlanRefusesADistributedTable(t *testing.T) {
 	tbl.Table = "public.notes"
 	if err := s.refuseDistributed(context.Background(), tbl); err != nil {
 		t.Fatalf("an ordinary table of the same database: %v", err)
+	}
+	// a read that fails is an error, not "none"
+	bad := &Service{Distributed: func(context.Context, string) ([]string, error) { return nil, errors.New("connection refused") }}
+	if err := bad.refuseDistributed(context.Background(), db); err == nil || errors.As(err, &r) {
+		t.Fatalf("a failed read must fail the request: %v", err)
+	}
+	// more than ten tables: ten are named and the rest are counted, and the text is the plan's
+	var many []string
+	for i := 0; i < 250; i++ {
+		many = append(many, fmt.Sprintf("public.t%03d", i))
+	}
+	big := &Service{Distributed: func(context.Context, string) ([]string, error) { return many, nil }}
+	if err := big.refuseDistributed(context.Background(), db); !errors.As(err, &r) || !strings.Contains(r.Text, "and 240 more") {
+		t.Fatalf("many tables: %v", err)
+	}
+	if err := big.refuseDistributed(context.Background(), restoreplan.Request{Kind: restoreplan.KindTable, Target: latest, Database: "shop", Table: "public.t249", NewName: "x"}); !errors.As(err, &r) {
+		t.Fatalf("a table past the old cap of 200 must be found: %v", err)
 	}
 	// a database without distributed tables, a cluster or an instance restore, and a server that cannot tell: no refusal here
 	if err := s.refuseDistributed(context.Background(), restoreplan.Request{Kind: restoreplan.KindDatabase, Target: latest, Database: "plaindb", NewName: "p2"}); err != nil {

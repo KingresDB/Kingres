@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -132,6 +131,11 @@ func (s *Service) plan(ctx context.Context, c *pgx.Conn, req restoreplan.Request
 			return restoreplan.Plan{}, zero, err
 		}
 	}
+	if req.Kind == restoreplan.KindDatabase || req.Kind == restoreplan.KindTable {
+		if in.Database, err = s.databaseFacts(ctx, c, req); err != nil {
+			return restoreplan.Plan{}, zero, err
+		}
+	}
 	in.ReservePercent = st.Restore.ScratchReservePercent
 	in.ReplayMBps = float64(st.Restore.AssumedReplayMegabytesPerSecond)
 	in.ReadMBps = readRate(chosen.LastProbe)
@@ -152,6 +156,30 @@ func (s *Service) plan(ctx context.Context, c *pgx.Conn, req restoreplan.Request
 	in.Servers = s.restoreServers(req, groupsOfRequest(req, in), primaries, st, over)
 	plan, err := restoreplan.Build(ctx, in)
 	return plan, *chosen, err
+}
+
+// databaseFacts reads what the registry says of the database of a table or a database restore: whether it is sharded, and for a table of a sharded database whether the table
+// is distributed (read in the database itself, when the server can). A database that is not registered gives nil: the planner then decides as it did, and the run refuses.
+func (s *Service) databaseFacts(ctx context.Context, c *pgx.Conn, req restoreplan.Request) (*restoreplan.DatabaseFacts, error) {
+	var sharded bool
+	registered := true
+	err := c.QueryRow(ctx, `SELECT sharding_enabled FROM kingres_cp.database_setting WHERE database_name = $1`, req.Database).Scan(&sharded)
+	if errors.Is(err, pgx.ErrNoRows) {
+		registered = false
+	} else if err != nil {
+		return nil, fmt.Errorf("reading the settings of the database %s: %w", req.Database, err)
+	}
+	f := &restoreplan.DatabaseFacts{Sharded: sharded}
+	if s.Distributed != nil {
+		// the one source of the distributed tables, all of them: a read that fails fails the plan, it is not taken for "none"
+		if f.Distributed, err = s.Distributed(ctx, req.Database); err != nil {
+			return nil, fmt.Errorf("reading the distributed tables of the database %s: %w", req.Database, err)
+		}
+	}
+	if !registered && len(f.Distributed) == 0 {
+		return nil, nil
+	}
+	return f, nil
 }
 
 // groupsOfRequest lists the groups that a request concerns, for the choice of the servers; the planner decides the same way and refuses what does not fit.
@@ -483,39 +511,26 @@ func (s *Service) checkNameFree(ctx context.Context, req restoreplan.Request) er
 
 // refuseDistributed is the refusal of a table or a database restore of a distributed table, which the plan and the start both make: such a restore loads rows into a new
 // ordinary name, and the run stops with "only an ordinary table can be restored" at the first distributed table, after a plan that said yes. It judges by what the database
-// has now; the run reads the table as it was at the point. A server that cannot read the live database, or a database that is gone, refuses nothing here.
+// has now; the run reads the table as it was at the point. It reads the same list as the plan (Service.Distributed), and the texts are the plan's (restoreplan.ShardedDatabaseRefusal,
+// DistributedTableRefusal). A read that fails is an error, not "no distributed table"; only a server that has no reader (Distributed is nil) refuses nothing here.
 func (s *Service) refuseDistributed(ctx context.Context, req restoreplan.Request) error {
 	if s.Distributed == nil || (req.Kind != restoreplan.KindDatabase && req.Kind != restoreplan.KindTable) {
 		return nil
 	}
 	names, err := s.Distributed(ctx, req.Database)
-	if err != nil || len(names) == 0 {
+	if err != nil {
+		return fmt.Errorf("reading the distributed tables of the database %s: %w", req.Database, err)
+	}
+	if len(names) == 0 {
 		return nil
 	}
-	what := "the database " + req.Database
-	if req.Kind == restoreplan.KindTable {
-		sch, tab, _ := restoreplan.SplitName(req.Table)
-		found := false
-		for _, n := range names {
-			if n == sch+"."+tab {
-				found = true
-			}
-		}
-		if !found {
-			return nil
-		}
-		names, what = []string{sch + "." + tab}, "the table "+sch+"."+tab
+	if req.Kind == restoreplan.KindDatabase {
+		return &restoreplan.Refusal{Code: restoreplan.CodeTargetNotAllowed, Text: restoreplan.ShardedDatabaseRefusal(req.Database, names)}
 	}
-	shown := names
-	if len(shown) > 10 {
-		shown = shown[:10]
+	if (&restoreplan.DatabaseFacts{Distributed: names}).IsDistributed(req.Table) {
+		return &restoreplan.Refusal{Code: restoreplan.CodeTargetNotAllowed, Text: restoreplan.DistributedTableRefusal(req.Table)}
 	}
-	list := strings.Join(shown, ", ")
-	if len(names) > len(shown) {
-		list += fmt.Sprintf(" and %d more", len(names)-len(shown))
-	}
-	return &restoreplan.Refusal{Code: restoreplan.CodeTargetNotAllowed, Text: what + " has distributed tables (" + list + "), and a restore of a table or a database loads rows into a new ordinary " +
-		"name and cannot carry a distributed table: use the restore of the cluster to a restore point"}
+	return nil
 }
 
 func restoreJSON(r catalog.Restore) map[string]any {

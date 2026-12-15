@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/abandon"
@@ -204,33 +206,40 @@ func newBackupService(svc *cluster.Service, node *setup.Manager, dataDir, binDir
 	}
 }
 
-// distributedTablesOf lists the distributed tables of a database as this server sees it. A database that is gone, or that this server cannot open, gives none: the plan
-// of a restore then leaves the judgement to the run.
+// distributedTablesOf lists every distributed table of a database as this server sees it, "schema.table", sorted: the one source of the plan and the start of a restore.
+// A database that is gone, or that has no kingres.dist_table, has none; any other failure is an error, so a plan that cannot read does not say "none".
 func distributedTablesOf(ctx context.Context, svc *cluster.Service, database string) ([]string, error) {
 	c, err := svc.ServiceConn(ctx, database)
 	if err != nil {
-		return nil, nil //nolint:nilerr // see above
+		var pe *pgconn.PgError
+		if errors.As(err, &pe) && pe.Code == "3D000" { // invalid_catalog_name: the database does not exist
+			return nil, nil
+		}
+		return nil, err
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
 	var has bool
-	if err := c.QueryRow(ctx, `SELECT to_regclass('kingres.dist_table') IS NOT NULL`).Scan(&has); err != nil || !has {
-		return nil, nil //nolint:nilerr // see above
+	if err := c.QueryRow(ctx, `SELECT to_regclass('kingres.dist_table') IS NOT NULL`).Scan(&has); err != nil {
+		return nil, err
+	}
+	if !has {
+		return nil, nil
 	}
 	rows, err := c.Query(ctx, `SELECT n.nspname || '.' || k.relname FROM kingres.dist_table dt JOIN pg_catalog.pg_class k ON k.oid = dt.relid::pg_catalog.oid
-		JOIN pg_catalog.pg_namespace n ON n.oid = k.relnamespace ORDER BY 1 LIMIT 200`)
+		JOIN pg_catalog.pg_namespace n ON n.oid = k.relnamespace ORDER BY 1`)
 	if err != nil {
-		return nil, nil //nolint:nilerr // see above
+		return nil, err
 	}
 	defer rows.Close()
 	var out []string
 	for rows.Next() {
 		var n string
 		if err := rows.Scan(&n); err != nil {
-			return nil, nil //nolint:nilerr // see above
+			return nil, err
 		}
 		out = append(out, n)
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 // newArchiveReceiver is the leader's side of the report of the archive monitors of the other servers.
