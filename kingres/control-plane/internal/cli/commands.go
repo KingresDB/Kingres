@@ -196,7 +196,7 @@ var specs = []Spec{
 	{Name: "rebalance start", Short: "start a rebalance, or resume a stopped one", Op: "startRebalance", Async: true, SendBody: true,
 		Flags: []FlagSpec{bf("strategy", "strategy", "string", "byBucketCount or byDiskSize"), bf("threshold", "threshold", "float", "imbalance that starts moves"), bf("database", "databases", "list", "only these databases, comma separated"),
 			bf("max-concurrent-moves", "maxConcurrentMoves", "int", "moves at the same time"), bf("max-moves-per-server", "maxMovesPerServer", "int", "moves at the same time on one server"),
-			bf("cleanup-delay-seconds", "cleanupDelaySeconds", "int", "wait before the old copies are removed"), bf("drain-only", "drainOnly", "bool", "only move buckets off draining servers"), bf("force", "force", "bool", "start although the cluster looks balanced"),
+			bf("cleanup-delay-seconds", "cleanupDelaySeconds", "int", "wait before the old copies are removed"), bf("drain-only", "drainOnly", "bool", "only move buckets off draining servers"), bf("force", "force", "bool", "start although a group is degraded (a standby behind its primary by more than maxStandbyLagBytes); it lifts only the group_degraded refusal"),
 			bf("acknowledge-failures", "acknowledgeFailures", "bool", "start although the last run had failures")}},
 	{Name: "rebalance stop", Short: "stop the running rebalance after the moves in flight", Op: "stopRebalance"},
 	{Name: "rebalance reports", Short: "reports of earlier rebalances", Op: "listRebalanceReports", Paged: true},
