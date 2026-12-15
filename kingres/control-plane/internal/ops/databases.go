@@ -128,7 +128,10 @@ func (o *Ops) baseDefinitions() []task.Definition {
 			// sharded database registers the server as a node.
 			steps = append(steps, o.perServer(p.Servers, "Create the database on server %s", o.stepCreateOn)...)
 			return append(steps, task.Step{Name: "Record the settings", Run: o.stepRecordSettings}), nil
-		}},
+		},
+			// A cancel ends a step that waits for a server (Step.Interruptible of perServer), so that a server that refuses cannot hold the task and the lock of the
+			// operation for ever. The guard allows it at any point: what was done stays (cancelTask says so).
+			Cancellable: func(task.Task) bool { return true }},
 		{Kind: KindDatabaseDrop, Dynamic: func(in json.RawMessage) ([]task.Step, error) {
 			p, err := rawInput[dropParams](in)
 			if err != nil {
@@ -141,7 +144,8 @@ func (o *Ops) baseDefinitions() []task.Definition {
 			return o.withDropDatabase(append(steps,
 				task.Step{Name: "Drop the database", Irreversible: true, Run: o.stepDropDB},
 				task.Step{Name: "Remove the settings", Run: o.stepDropSettings}), p.Name), nil
-		}},
+		},
+			Cancellable: func(task.Task) bool { return true }},
 		{Kind: KindLedgerVerify, Steps: []task.Step{
 			{Name: "Verify the ledger", Run: o.stepVerifyLedger},
 		}},
@@ -392,27 +396,56 @@ func (o *Ops) stepCreateDB(ctx context.Context, env *task.Env) error {
 	return o.createDB(ctx, p)
 }
 
-// createDB creates the database on the local instance (not an error when it
-// exists).
-func (o *Ops) createDB(ctx context.Context, p createParams) error {
+// writableConnector is what a service connector that knows the instances of this server adds (cluster.Service): the connection to every instance that
+// is the primary of a group, and whether there is one. A database exists in the cluster of every group, so it is made on the primaries the server
+// runs; the standbys get it by replication. A connector without it (a test double) has the one instance that ServiceConn names.
+type writableConnector interface {
+	HasWritable() bool
+	EachWritable(ctx context.Context, db string, f func(c *pgx.Conn) error) error
+}
+
+// noPrimaryHere is true on a server that runs only standbys (its home instance became a standby by a switchover and it promoted nothing): a
+// database is made and dropped on the primaries, and this server gets the change by replication, so there is nothing to apply here. Before this check the
+// step went to the home instance, which refused with 25006 (read-only) and was tried again until its budget was over (0.5.1).
+func (o *Ops) noPrimaryHere() bool {
+	w, ok := o.Service.(writableConnector)
+	return ok && !w.HasWritable()
+}
+
+// onPostgres calls f with a connection to the postgres database of each primary this server runs (the one instance ServiceConn names for a connector
+// that does not know the instances).
+func (o *Ops) onPostgres(ctx context.Context, f func(c *pgx.Conn) error) error {
+	if w, ok := o.Service.(writableConnector); ok {
+		return w.EachWritable(ctx, "postgres", f)
+	}
 	c, err := o.Service.ServiceConn(ctx, "postgres")
 	if err != nil {
 		return err
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
-	if ok, err := dbExists(ctx, c, p.Name); err != nil || ok {
-		return err // an earlier run of this step already created it
+	return f(c)
+}
+
+// createDB creates the database on the primaries of this server (not an error when it exists). A server that runs no primary has nothing to do.
+func (o *Ops) createDB(ctx context.Context, p createParams) error {
+	if o.noPrimaryHere() {
+		return nil
 	}
-	b := stmt().Text("CREATE DATABASE").ID(sqlx.MustIdent(p.Name)).Text("OWNER").ID(sqlx.MustIdent(p.Owner)).
-		Text("TEMPLATE template0 ENCODING").Lit(p.Encoding)
-	if p.LcCollate != "" {
-		b.Text("LC_COLLATE").Lit(p.LcCollate)
-	}
-	if p.LcCtype != "" {
-		b.Text("LC_CTYPE").Lit(p.LcCtype)
-	}
-	b.Text("CONNECTION LIMIT").Text(sqlx.Fixed(strconv.Itoa(p.ConnectionLimit)))
-	return run(ctx, c, b)
+	return o.onPostgres(ctx, func(c *pgx.Conn) error {
+		if ok, err := dbExists(ctx, c, p.Name); err != nil || ok {
+			return err // an earlier run of this step already created it
+		}
+		b := stmt().Text("CREATE DATABASE").ID(sqlx.MustIdent(p.Name)).Text("OWNER").ID(sqlx.MustIdent(p.Owner)).
+			Text("TEMPLATE template0 ENCODING").Lit(p.Encoding)
+		if p.LcCollate != "" {
+			b.Text("LC_COLLATE").Lit(p.LcCollate)
+		}
+		if p.LcCtype != "" {
+			b.Text("LC_CTYPE").Lit(p.LcCtype)
+		}
+		b.Text("CONNECTION LIMIT").Text(sqlx.Fixed(strconv.Itoa(p.ConnectionLimit)))
+		return run(ctx, c, b)
+	})
 }
 
 // installExtensions installs the selected extensions in database db.
@@ -592,16 +625,18 @@ func (o *Ops) stepDropDB(ctx context.Context, env *task.Env) error {
 	return o.dropDB(ctx, p)
 }
 
-// dropDB drops the database on the local instance.
+// dropDB drops the database on the primaries of this server (a server that runs none has nothing to do: the drop reaches its standbys by replication).
 func (o *Ops) dropDB(ctx context.Context, p dropParams) error {
 	if protectedDB[p.Name] || !dbNameRE.MatchString(p.Name) {
 		return fmt.Errorf("refusing to drop %q", p.Name)
 	}
-	c, err := o.Service.ServiceConn(ctx, "postgres")
-	if err != nil {
-		return err
+	if o.noPrimaryHere() {
+		return nil
 	}
-	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	return o.onPostgres(ctx, func(c *pgx.Conn) error { return o.dropDBOn(ctx, c, p) })
+}
+
+func (o *Ops) dropDBOn(ctx context.Context, c *pgx.Conn, p dropParams) error {
 	// DROP DATABASE makes an immediate checkpoint first, so it takes as long as the checkpointer needs to write the dirty data of the instance (seconds after a load).
 	// WITH (FORCE) ends the sessions that are there, but a session that connects in the moment between that and the drop (the collector of the
 	// ledger reads every database) makes the drop fail with 55006: that is tried again a few times before the step fails.
