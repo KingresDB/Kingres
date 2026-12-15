@@ -386,6 +386,8 @@ table.table {
   color: var(--c-text);
   font-size: inherit;
   font-weight: 500;
+  /* The strong rule belongs to the column headers; a row header has the same hairline as the cells beside it. */
+  border-bottom: 1px solid var(--c-border);
   white-space: normal;
   /* A row header names the row; it keeps room for a host name instead of breaking it letter by letter. */
   min-width: 9em;
