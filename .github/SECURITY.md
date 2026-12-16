@@ -2,14 +2,22 @@
 
 ## Supported versions
 
-KingresDB has not made a release yet, and no version is supported in the sense of receiving security updates. Security fixes are made on the development branches:
+Security fixes are made for the newest release line only. A fix is made on the development branches first and is released as a patch release of the newest line, built from its maintenance branches.
 
-| Branch | PostgreSQL | Status |
+| Version | PostgreSQL | Supported |
+|---|---|---|
+| 0.5.x | 18 and 19 | Yes. Fixes come as 0.5.x patch releases, from the maintenance branches `kingres-18-0.5` and `kingres-19-0.5` |
+| older than 0.5.0 | 18 and 19 | No. Upgrade to the newest 0.5.x release |
+
+The releases and their signed packages and images are listed on the [releases page](https://github.com/KingresDB/Kingres/releases). When a new release line starts, this table moves to it.
+
+| Branch | PostgreSQL | Role |
 |---|---|---|
 | `kingres-18` | 18 | Development branch and default branch. Fixes are made here first |
 | `kingres-19` | 19 | Receives the KingresDB code from `kingres-18` by synchronisation |
+| `kingres-18-0.5`, `kingres-19-0.5` | 18, 19 | Maintenance branches of the 0.5 line; the patch releases are made from them |
 
-When releases exist, this table will list the supported ones. The project states openly which parts are built but not yet independently reviewed; see [`kingres/README.md`](../kingres/README.md) for the state of every phase. Before a release, assume that a part described there as not reviewed, or as having open findings, is not safe to rely on.
+The project states openly which parts are built but not yet independently reviewed; see [`kingres/README.md`](../kingres/README.md) for the state of every phase. Assume that a part described there as not reviewed, or as having open findings, is not safe to rely on.
 
 ## Reporting a vulnerability
 
