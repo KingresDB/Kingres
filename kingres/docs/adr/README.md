@@ -90,6 +90,7 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0081](0081-phase-16-is-finished-in-0-5-0-one-build-five-packages-two-images-and-jit-off-by-default.md) | Phase 16 is finished in 0.5.0: one build, five packages, two images, the language entries, and JIT off by default | Accepted | 2026-12-13 | - |
 | [0082](0082-the-comparison-campaign-of-0-5-0-runs-on-the-developer-machine-and-every-figure-says-so.md) | The comparison campaign of 0.5.0 runs on the developer machine, and every figure says so | Accepted | 2026-12-13 | changes 0056 (P17-B1) for 0.5.0 |
 | [0083](0083-the-key-of-the-image-files-is-recorded-when-every-server-lists-it.md) | The key of the image files is recorded as trusted when every server lists it | Accepted | 2026-12-15 | amends 0080 (issues 88, 89) |
+| [0084](0084-ai-agents-work-through-an-mcp-server-of-kingres-cli-with-the-sign-in-of-the-person.md) | AI agents work through an MCP server of kingres-cli, with the sign-in of the person | Proposed | 2026-12-16 | |
 "Open decision #" refers to the table "Open decisions" in architecture.md.
 
 ## Statuses

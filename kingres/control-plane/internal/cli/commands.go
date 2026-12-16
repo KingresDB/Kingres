@@ -430,6 +430,7 @@ func Commands() []*Command {
 	out = append(out, configCommands()...)
 	out = append(out, ledgerProofCommand(), queryCommand(), openapiCommand())
 	out = append(out, backupLocalCommands()...)
+	out = append(out, mcpCommands()...)
 	withLocalStatus(out)
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out

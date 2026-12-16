@@ -1,0 +1,44 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (c) 2026, RooyeKhat Media Co -->
+# ADR 0084: AI agents work through an MCP server of kingres-cli, with the sign-in of the person
+
+- Status: Proposed
+- Date: 2026-12-16
+- Source in architecture.md: none (the control plane, phase 3, and the REST contract are the base; no section covers AI agents)
+
+## Context
+
+Operators want AI agents (MCP clients such as Claude Code) to work with a KingresDB cluster: look at its state, find what is wrong, and make changes the person asks for. The REST API (`kingres/api/openapi.yaml`, 398 operations in revision 0.57.0) already covers everything the console and `kingres-cli` do, and `kingresd` already checks every call against `x-required-role` and audits it under the signed-in role (`internal/auth`, `internal/httpapi`).
+
+An agent must not get more than the person who runs it, must not hold the person's credentials (what an agent reads ends up in its transcript and in the logs of its provider), and must not destroy data on a misunderstanding. Agents also type whatever their context suggests, including passwords.
+
+`kingres-cli` already holds a bearer token per profile, sends it only to the server that issued it, refuses plain HTTP to another machine, checks every call against the contract table (`internal/contract`), and links no YAML parser and no PostgreSQL driver (DEPENDENCIES.md).
+
+## Decision
+
+KingresDB provides an MCP server as `kingres-cli mcp serve`:
+
+- It speaks MCP over standard input and output only, started by the MCP client; it opens no port.
+- It calls the REST API with the client and the sign-in of `kingres-cli`. The agent never sees the token. `kingresd` remains the only authority over what a role may do; the MCP server only narrows what is offered: by the roles of the sign-in, by an access level (`read`, the default; `operate`; `admin`) and by the operator's allow and deny lists.
+- It offers seven generic tools (session, search, describe, schema, call, wait for a task, overview) over every operation of the contract, not one tool per operation, so that an agent finds what it needs without 398 tool definitions in its context.
+- Calls that destroy data or access, or change who may do what or what the cluster trusts, need a confirmation of the person: by MCP elicitation when the client supports it, otherwise by a one-time token bound to the operation and its arguments; `--require-human` refuses the token path.
+- A secret member (`writeOnly` in the contract, or a known secret name) written in clear is refused; the agent names a file of an operator-chosen directory instead.
+- The descriptions and schemas come from a catalog generated from the contract at build time and embedded (`go generate ./internal/mcpserver`), checked by a test, so the binary still links no YAML parser and needs no new module.
+
+## Consequences
+
+- Every operation of the API is reachable by an agent, with no change to `kingresd`, its contract or its audit; the audit log shows the calls under the signed-in role and the `User-Agent` of `kingres-cli`.
+- The risk of an agent is bounded by the account it signs in with; the guide asks for the least privileged account. The default access level is `read`.
+- The token path of confirmations depends on the agent and its client to show the question to the person. It is documented, and `--require-human` removes it.
+- `kingres-cli` grows by the embedded catalog (about 270 KB compressed) and the package `internal/mcpserver`; the catalog is regenerated with the contract.
+- File transfers and the first-run setup are not offered; agents point the person to `kingres-cli` for them.
+- The answers are cut at a size limit and the calls are rate limited per process; neither replaces the limits of `kingresd`.
+
+No **[Needs verification]** item of architecture.md is involved.
+
+## Alternatives considered
+
+- **An MCP endpoint served by `kingresd` over HTTP.** It would need a new authentication path for agents (tokens an agent holds), a new network surface on every server, and changes to the contract; the agent would hold the credential. Not chosen.
+- **One MCP tool per REST operation.** 398 tools exceed what clients show and what fits an agent's context, and every contract change would change the tool list. The generic tools with search and describe give the same reach.
+- **A separate `kingres-mcp` binary.** It would duplicate the profile, TLS and token handling of `kingres-cli` and need its own package; a subcommand reuses them.
+- **No confirmation, relying on the client's approval of tool calls.** Some clients approve tool calls once for a whole session; a dropped database cannot be undone. The scope `none` keeps that option for an operator who wants it.

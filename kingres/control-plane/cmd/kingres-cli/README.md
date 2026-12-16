@@ -128,6 +128,7 @@ arguments and flags of one. A table is written `DATABASE/SCHEMA.TABLE`, a schema
 | Group | Commands |
 |---|---|
 | session | `login`, `logout`, `whoami`, `version` |
+| AI agents | `mcp serve` (the MCP server for AI agents, on the standard input and output, as the signed-in role), `mcp operations` (what a policy offers, without a server), `mcp config` (the entry of an MCP client); see [docs/guide/mcp.md](../../../docs/guide/mcp.md) |
 | cluster | `cluster status`, `cluster summary`, `cluster topology`, `cluster settings`, `settings trusted-owners list`, `add`, `remove`, `health live`, `health ready`, `node state` |
 | servers | `server list`, `show`, `add`, `update`, `drain-preview`, `drain`, `remove`, `failover` (graceful is the switchover), `packages`, `server-group list`, `create`, `delete` |
 | databases | `database list`, `show`, `create`, `drop`, `export`, `import`, `validate-archive`; adoption of a database that SQL made (issue 59): `database unmanaged`, `adopt-check` (exit status 7 when the database cannot be adopted) and `adopt` (`--confirm` the name again, `--ack CODE` for each warning, `--ledger-mode optIn`, `--durability`, `--owner`) |

@@ -9,6 +9,7 @@ This guide is for the people who install and run KingresDB. It says what to do a
 | [quickstart.md](quickstart.md) | One node, then three nodes, up in a few commands |
 | [install.md](install.md) | Download a release and check it, install from a Debian package (Ubuntu 24.04, Debian 12 or 13), a container image or source, for PostgreSQL 18 and 19 |
 | [credential-store.md](credential-store.md) | What protects the secrets that KingresDB keeps for other systems and what does not, where the key lives, rotation, deletion, restore (0.4.0) |
+| [mcp.md](mcp.md) | The MCP server of `kingres-cli` for AI agents: how it is secured, how to start it, the policy flags, confirmations, the tools |
 | [settings.md](settings.md) | Every setting of `kingresd` (flag, environment variable, config file key) with its default |
 | [operator-guide.md](operator-guide.md) | The control plane and the console, servers, rebalance, failover and switchover, backups and the system database (and, new in 0.4.0, the managed backup and restore), ledger anchoring and the verifier, analytics, export and import of a table and of a database, query statistics, extensions, clone and snapshots of a database and of a table |
 | [change-data-capture.md](change-data-capture.md) | Mirroring and migrating from PostgreSQL, MySQL, MariaDB, SQL Server, Oracle and Db2 (phase 25, released in 0.5.0): prerequisites and permissions per source, drivers, the known limits of each engine, the cutover |
