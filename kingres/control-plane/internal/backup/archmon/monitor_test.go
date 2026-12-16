@@ -633,3 +633,25 @@ func TestTheAwaitingGroupAlertBecomesCritical(t *testing.T) {
 		t.Fatalf("a full pg_wal: %q", sev)
 	}
 }
+
+// An instance that was stopped for a long time and is started again while its archive awaits the group is not critical at once: the wait is counted from the start
+// (review of pull request #93).
+func TestTheAwaitingGroupClockStartsAgainAfterAStop(t *testing.T) {
+	f := newFake(t)
+	f.add(1, instance.RolePrimary, true, archive.StateAwaitGroup, 3)
+	pc := 10
+	m := f.monitor(&pc, settings.Defaults())
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	m.Now = func() time.Time { return now }
+	if sev := severityOf(pass(t, m), archmon.AlertAwaitingGroup); sev != "warning" {
+		t.Fatalf("first pass: %q", sev)
+	}
+	f.readErr[1] = archmon.ErrNotRunning // stopped
+	pass(t, m)
+	now = now.Add(3 * archmon.AwaitGroupCriticalAfter)
+	pass(t, m)
+	delete(f.readErr, 1) // started again
+	if sev := severityOf(pass(t, m), archmon.AlertAwaitingGroup); sev != "warning" {
+		t.Fatalf("after a long stop: %q", sev)
+	}
+}

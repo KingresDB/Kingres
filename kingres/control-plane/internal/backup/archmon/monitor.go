@@ -256,6 +256,8 @@ func (mo *Monitor) instance(ctx context.Context, cfg settings.Settings, id int, 
 			fmt.Sprintf("Instance %d on server %s is not a primary and had the WAL summarizer on; it was reloaded off, so that a promotion never waits for the summarizer.", id, mo.Host)})
 	}
 	if !running {
+		// a stopped instance is not waiting for its group: the wait starts again when it runs (review of pull request #93)
+		mm.awaitSince = time.Time{}
 		return
 	}
 
