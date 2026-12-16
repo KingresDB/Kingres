@@ -5,6 +5,7 @@ package applier
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -227,4 +228,43 @@ func TestPlanWritesAColumnOfAQuotedUserType(t *testing.T) {
 	if err != nil || kinds(ss) != "c" || !strings.Contains(ss[0].SQL, `public."MyEnum"`) {
 		t.Fatalf("a quoted user type is a type like another: %v %+v", err, ss)
 	}
+}
+
+// The incremental snapshot sends the chunks of a table under a copy of its structure: the statements of the table keep the order of the source, so a chunk row of a key that
+// the stream moved afterwards is not written back after the move.
+func TestTwoStructuresOfOneTableKeepTheOrderOfTheSource(t *testing.T) {
+	chunk := tbl(PathNet)
+	chunk.Structure.ID = 2
+	p := &Planner{Tables: map[int]*Table{1: tbl(PathNet), 2: chunk}}
+	on := func(id int, ev cce.Event) *cce.Txn { tx := txn(ev); tx.Events[0].StructureID = id; return tx }
+	ss, err := p.Plan([]*cce.Txn{
+		on(1, cce.Event{Op: cce.OpUpdate, After: row("5", "x", "y")}),
+		on(2, cce.Event{Op: cce.OpRead, After: row("457", "a", "b")}),
+		on(1, cce.Event{Op: cce.OpUpdate, Before: row("457", "?", "?"), After: row("50457", "a", "b")}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := kinds(ss); got != "dcdcdc" {
+		t.Fatalf("statements %q, wanted dcdcdc (the replace of the stream, the chunk row, the move of the key): %+v", got, ss)
+	}
+	last := ss[len(ss)-2]
+	if last.Kind != 'd' || len(last.Args) == 0 || !strings.Contains(strings.Join(argText(last.Args), " "), "457") {
+		t.Fatalf("the statement before the last insert must delete 457: %+v", last)
+	}
+}
+
+func argText(a []any) []string {
+	var out []string
+	for _, v := range a {
+		switch x := v.(type) {
+		case []string:
+			out = append(out, x...)
+		case string:
+			out = append(out, x)
+		default:
+			out = append(out, fmt.Sprint(x))
+		}
+	}
+	return out
 }

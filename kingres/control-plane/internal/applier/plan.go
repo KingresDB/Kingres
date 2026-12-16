@@ -246,6 +246,25 @@ func (p *Planner) Plan(txns []*cce.Txn) ([]Stmt, error) {
 				st = &tstate{t: t}
 				states[ev.StructureID] = st
 			}
+			// One table can come under two structures (the incremental snapshot sends its chunks under a copy of the structure of the stream, cdcnative.Merger.close). Each
+			// structure has its own net effect, and the nets are written in the order in which they began, so a later event of one structure could be written before an earlier
+			// event of the other for the same key (a chunk row of a key that the stream moved afterwards came back after the move). The net of the other structure of this table
+			// is therefore written first and starts again when its structure comes back: the statements of one table keep the order of the source.
+			kept := netOrder[:0:0]
+			for _, id := range netOrder {
+				o := states[id]
+				if id != ev.StructureID && o != nil && o.net != nil && o.t.Schema == t.Schema && o.t.Name == t.Name {
+					ss, err := o.net.stmts(p.rows())
+					if err != nil {
+						return err
+					}
+					out = append(out, ss...)
+					o.net = nil
+					continue
+				}
+				kept = append(kept, id)
+			}
+			netOrder = kept
 			if st.net == nil {
 				st.net = newNetTable(t)
 				if !contains(netOrder, ev.StructureID) {
