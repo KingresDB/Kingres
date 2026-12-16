@@ -45,3 +45,40 @@ func TestIntegrationTheAdministrationGrantIsNotAnAttributeOfARole(t *testing.T) 
 		t.Errorf("a membership with INHERIT must be an attribute of the role:\n%s", a)
 	}
 }
+
+// An ADMIN-only membership that the control plane does not make (a member that is not an administrator) is compared across servers: it can grant the role to anyone,
+// itself included, so a divergent one is a latent escalation path. The grants that createRole makes itself (kingres_admin, the creating administrator) are not compared
+// (review of pull request #93).
+func TestIntegrationAnAdminOnlyMembershipOfAnOrdinaryRoleIsAnAttribute(t *testing.T) {
+	_, in := pgOps(t)
+	ctx := context.Background()
+	c := in.Connect(t, "postgres")
+	for _, s := range []string{
+		`CREATE ROLE kingres_admin NOLOGIN`, `CREATE ROLE adm LOGIN IN ROLE kingres_admin`, `CREATE ROLE ordinary NOLOGIN`,
+		`CREATE ROLE own_c LOGIN`, `CREATE ROLE own_d LOGIN`,
+		// the grants that createRole makes, on one server only
+		`GRANT own_c TO kingres_admin WITH ADMIN OPTION, INHERIT FALSE, SET FALSE`,
+		`GRANT own_c TO adm WITH ADMIN OPTION, INHERIT FALSE, SET FALSE`,
+	} {
+		if _, err := c.Exec(ctx, s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	tokens := func(role string) string {
+		t.Helper()
+		var s string
+		if err := c.QueryRow(ctx, `SELECT `+attrTokens+` FROM pg_catalog.pg_roles r WHERE r.rolname = $1`, role).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	if a, b := tokens("own_c"), tokens("own_d"); a != b {
+		t.Errorf("the grants of createRole made the same role differ:\n%s\n%s", a, b)
+	}
+	if _, err := c.Exec(ctx, `GRANT own_c TO ordinary WITH ADMIN OPTION, INHERIT FALSE, SET FALSE`); err != nil {
+		t.Fatal(err)
+	}
+	if a, b := tokens("own_c"), tokens("own_d"); a == b {
+		t.Errorf("an ADMIN-only membership of an ordinary role must be an attribute of the role:\n%s", a)
+	}
+}
