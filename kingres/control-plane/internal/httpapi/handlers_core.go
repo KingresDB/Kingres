@@ -371,22 +371,23 @@ func (s *Server) login(c *call, w http.ResponseWriter, r *http.Request) error {
 	userKey := "user:" + req.Username
 	addrKey := auth.AddressKey(c.ip)
 	// The slot of the role bucket is taken here, before the password is checked, so that attempts that run in parallel cannot all pass a
-	// check that none of them has recorded yet. It is given back unless the attempt was a wrong password, so only failed attempts fill the
-	// bucket of a role: a flood of wrong passwords can lock the role for strangers but not for an address that signed in as the role within
-	// the session lifetime, which is not held by the bucket and is still held by its own bucket (loginIP).
-	reserved := false
-	if !s.loginKnown.Has(req.Username, addrKey) {
-		ok, wait := s.loginUser.Allow(userKey)
-		if !ok {
-			s.log.Warn("login rate limited for user", "request_id", stateOf(r).id, "remote", c.ip)
-			return rateLimited(wait)
-		}
-		reserved = true
+	// check that none of them has recorded yet. It is given back (that very event, not the newest one) unless the attempt was a wrong password,
+	// so only failed attempts fill the bucket of a role. A flood of wrong passwords can lock the role for strangers but not for an address that
+	// signed in as the role within the session lifetime: that address has a bucket of its own for the role (a larger cap, loginKnownCap), not an
+	// exemption, and it is still held by its own bucket (loginIP).
+	lim, bucket := s.loginUser, "role"
+	if s.loginKnown.Has(req.Username, addrKey) {
+		lim, bucket = s.loginKnownCap, "role, known address"
+	}
+	slot, ok, wait := lim.AllowSlot(userKey)
+	if !ok {
+		s.log.Warn("login rate limited for user: the failed sign-ins of this role are exhausted", "request_id", stateOf(r).id, "remote", c.ip, "bucket", bucket)
+		return rateLimited(wait)
 	}
 	failed := false
 	defer func() {
-		if reserved && !failed {
-			s.loginUser.Release(userKey)
+		if !failed {
+			lim.ReleaseSlot(userKey, slot)
 		}
 	}()
 	audited = true
@@ -402,9 +403,6 @@ func (s *Server) login(c *call, w http.ResponseWriter, r *http.Request) error {
 	case errors.Is(err, auth.ErrInvalidCredentials):
 		ev.Details["reason"] = "invalid_credentials"
 		failed = true
-		if !reserved {
-			s.loginUser.Record(userKey)
-		}
 		return problem.New(problem.InvalidCredentials, "The user name or password is wrong.").
 			WithHeader("WWW-Authenticate", `Bearer realm="kingresd"`)
 	case err != nil:
@@ -439,6 +437,7 @@ func (s *Server) login(c *call, w http.ResponseWriter, r *http.Request) error {
 		out.Token = &tokenCred
 	}
 	s.loginUser.Reset(userKey)
+	s.loginKnownCap.Reset(userKey)
 	s.loginKnown.Add(req.Username, addrKey)
 	http.SetCookie(w, s.sessionCookie(cookieCred, sess.ExpiresAt, int(s.deps.SessionTTL.Seconds())))
 	ev.Action, ev.Outcome = "login", audit.OutcomeSuccess

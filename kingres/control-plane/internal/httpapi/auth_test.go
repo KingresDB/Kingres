@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -469,4 +470,35 @@ func TestLoginShapeMistakesAreNotFailuresOfTheRole(t *testing.T) {
 		wantProblem(t, login(e3, map[string]any{"username": "alice", "password": "wrong"}, "198.51.100."+string(rune('1'+i))+":1"), 401, "invalid_credentials")
 	}
 	wantProblem(t, login(e3, good, "203.0.113.9:1"), 429, "rate_limited")
+}
+
+// An address that signed in as a role is not exempt from the role bucket: it has a larger cap of its own, so that people behind one address with an attacker
+// still have a per-role limit (review of pull request #93).
+func TestLoginKnownAddressesHaveAPerRoleCapToo(t *testing.T) {
+	good := map[string]any{"username": "alice", "password": "s3cret"}
+	bad := map[string]any{"username": "alice", "password": "wrong"}
+	e := newEnv(t) // limit is 5 per minute, so the cap of known addresses is 25
+	e.initialize()
+	var addrs []string
+	for i := 1; i <= 10; i++ {
+		a := "192.0.2." + strconv.Itoa(i) + ":1"
+		addrs = append(addrs, a)
+		if w := e.do(req{method: "POST", path: "/api/v1/auth/login", body: good, remote: a}); w.Code != 200 {
+			t.Fatalf("sign-in from %s: %d", a, w.Code)
+		}
+	}
+	failures := 0
+	for _, a := range addrs {
+		for try := 0; try < 3; try++ {
+			w := e.do(req{method: "POST", path: "/api/v1/auth/login", body: bad, remote: a})
+			if w.Code == 429 {
+				if failures != 25 {
+					t.Fatalf("the cap of known addresses ended after %d failures, want 25", failures)
+				}
+				return
+			}
+			failures++
+		}
+	}
+	t.Fatalf("no cap after %d failures from known addresses", failures)
 }
