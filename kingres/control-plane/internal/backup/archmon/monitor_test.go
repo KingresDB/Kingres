@@ -590,3 +590,46 @@ func TestTheAlertsOfAnInstanceCloseWhenBackupIsSwitchedOff(t *testing.T) {
 		t.Fatalf("after the restart: %v", f.open)
 	}
 }
+
+func severityOf(rep archmon.Report, kind string) string {
+	for _, x := range rep.Findings {
+		if x.Kind == kind {
+			return x.Severity
+		}
+	}
+	return ""
+}
+
+// A group that is never named would fill pg_wal until PostgreSQL stops: the alert is a warning at first and critical after AwaitGroupCriticalAfter, or at once
+// when the WAL file system is past the critical level (review of pull request #93).
+func TestTheAwaitingGroupAlertBecomesCritical(t *testing.T) {
+	f := newFake(t)
+	f.add(1, instance.RolePrimary, true, archive.StateAwaitGroup, 3)
+	pc := 10
+	m := f.monitor(&pc, settings.Defaults())
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	m.Now = func() time.Time { return now }
+	if sev := severityOf(pass(t, m), archmon.AlertAwaitingGroup); sev != "warning" {
+		t.Fatalf("first pass: %q", sev)
+	}
+	now = now.Add(archmon.AwaitGroupCriticalAfter - time.Minute)
+	if sev := severityOf(pass(t, m), archmon.AlertAwaitingGroup); sev != "warning" {
+		t.Fatalf("before the limit: %q", sev)
+	}
+	now = now.Add(2 * time.Minute)
+	if sev := severityOf(pass(t, m), archmon.AlertAwaitingGroup); sev != "critical" {
+		t.Fatalf("after the limit: %q", sev)
+	}
+	// the group is named: the clock starts again for a later wait
+	f.add(1, instance.RolePrimary, true, archive.StateActive, 0)
+	pass(t, m)
+	f.add(1, instance.RolePrimary, true, archive.StateAwaitGroup, 3)
+	if sev := severityOf(pass(t, m), archmon.AlertAwaitingGroup); sev != "warning" {
+		t.Fatalf("a new wait: %q", sev)
+	}
+	// a full WAL file system is critical at once
+	pc = 95
+	if sev := severityOf(pass(t, m), archmon.AlertAwaitingGroup); sev != "critical" {
+		t.Fatalf("a full pg_wal: %q", sev)
+	}
+}
