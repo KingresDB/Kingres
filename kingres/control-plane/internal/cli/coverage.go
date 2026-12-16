@@ -30,14 +30,8 @@ const (
 	reasonSetup = "first-run setup of a node: done once in the setup wizard, authenticated by the setup token, not by a sign-in"
 	// reasonLocal: a node-local page of the console (this server only).
 	reasonLocal = "node-local page of the console (this server only); the CLI works on the cluster"
-	// reasonRare: administration that is rare or needs a structured body; use 'api call' with --data.
-	reasonRare = "rare or structured administration; reachable with 'api call' and --data"
 	// reasonConsole: interactive or visual in the console (charts, log search, workbench helpers).
 	reasonConsole = "interactive in the console (charts, log search, helpers of the workbench); reachable with 'api call'"
-	// reasonLedgerAdmin: ledger key, anchor-target and client-key administration.
-	reasonLedgerAdmin = "ledger key, anchor-target and client-key administration: rare, structured, done with 'api call' and --data until a command is wanted"
-	// reasonTable: table partitions, storage and policies.
-	reasonTableAdmin = "partition, storage and policy administration of a table: structured bodies; reachable with 'api call'"
 )
 
 // notCovered lists the operations of the contract that no command calls, with
@@ -52,21 +46,9 @@ var notCovered = map[string]string{
 	"listThisServerLogs": reasonLocal, "leaveCluster": reasonLocal + " (a server leaves the cluster with its own wizard or is removed with 'server remove')",
 	// Interactive or visual.
 	"listLogs": reasonConsole, "queryMetrics": reasonConsole, "cancelStatement": reasonConsole, "getDatabaseCreateOptions": reasonConsole,
-	// Rare or structured administration.
-	"updateDatabase": reasonRare, "getApproximateAggregates": reasonRare, "configureApproximateAggregates": reasonRare,
-	"createGrant": reasonRare, "revokeGrants": reasonRare, "applyGrantTemplate": reasonRare,
-	"getCaEscrow": reasonRare, "setCaEscrow": reasonRare, "rotateCaEscrow": reasonRare, "renewServerCertificates": reasonRare, "revokeServerCertificates": reasonRare,
-	// Ledger administration.
-	"acknowledgeLedgerDivergence": reasonLedgerAdmin, "createLedgerAnchorTarget": reasonLedgerAdmin, "updateLedgerAnchorTarget": reasonLedgerAdmin, "deleteLedgerAnchorTarget": reasonLedgerAdmin,
-	"getLedgerAnchorTarget": reasonLedgerAdmin, "createLedgerBundle": reasonLedgerAdmin, "getLedgerBundle": reasonLedgerAdmin, "createLedgerSigningKey": reasonLedgerAdmin,
-	"retireLedgerSigningKey": reasonLedgerAdmin, "revokeLedgerSigningKey": reasonLedgerAdmin, "registerLedgerClientKey": reasonLedgerAdmin, "revokeLedgerClientKey": reasonLedgerAdmin,
-	"setTableSignaturePolicy": reasonLedgerAdmin, "updateLedgerSettings": reasonLedgerAdmin, "upgradeLedgerExtension": reasonLedgerAdmin, "getLedgerAggregate": reasonLedgerAdmin,
+	// Downloads.
 	"downloadLedgerAnchor": "streams a file (the anchor evidence); save it with 'api call downloadLedgerAnchor --out FILE'",
-	// Table administration.
-	"attachTablePartition": reasonTableAdmin, "createTablePartition": reasonTableAdmin, "detachTablePartition": reasonTableAdmin, "dropTablePartition": reasonTableAdmin,
-	"deletePartitionPolicy": reasonTableAdmin, "getPartitionPolicy": reasonTableAdmin, "putPartitionPolicy": reasonTableAdmin, "getPartitionPolicyRun": reasonTableAdmin,
-	"listPartitionPolicyRuns": reasonTableAdmin, "planPartitionPolicy": reasonTableAdmin, "runPartitionPolicy": reasonTableAdmin,
-	"setPartitionStorage": reasonTableAdmin, "setTableStorage": reasonTableAdmin, "previewTableChange": reasonTableAdmin, "enableTableLedger": reasonTableAdmin,
+	"getLedgerBundle":      "streams a file (the bundle for offline verification); save it with 'api call getLedgerBundle --out FILE'",
 }
 
 // NotCovered returns a copy of the list of operations without a command.

@@ -53,7 +53,7 @@ type FlagSpec struct {
 	Query, Body string
 	// Kind is "string", "int", "float", "bool", "list" (comma separated or repeated),
 	// "intlist", "truncatemap" (repeated SCHEMA.TABLE=inherit|block|apply; the member is a list of objects), "json" (the value is a JSON document or @file), "text" (a string, or @file or @- to read it, spaces at both ends cut), "file" (the value is the path of a text file, or - for the standard input;
-	// the member is the text of the file) or "duration" (a Go duration such as 24h; the member is the whole seconds).
+	// the member is the text of the file), "jsonfile" (the value is the path of a JSON file, or - for the standard input, never the JSON itself: for credentials) or "duration" (a Go duration such as 24h; the member is the whole seconds).
 	Kind string
 	Help string
 	// Required flags must be given.
@@ -245,6 +245,16 @@ func (f *fval) value(stdin io.Reader) (any, error) {
 			return nil, err
 		}
 		return string(raw), nil
+	case "jsonfile":
+		raw, err := readTextFile(s, stdin)
+		if err != nil {
+			return nil, err
+		}
+		var v any
+		if err := json.Unmarshal(raw, &v); err != nil {
+			return nil, usagef("the file is not valid JSON: %v", err)
+		}
+		return v, nil
 	case "json":
 		raw, err := readAtFile(s, stdin)
 		if err != nil {
