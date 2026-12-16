@@ -29,8 +29,6 @@ var requiredScalars = map[string][]string{
 	"updateThisServerSettings":       {"memoryQuota/totalMegabytes"},
 	"moveSchema":                     {"targetShardGroupId"},
 	"pauseAllWarming":                {"minutes"},
-	"putWarmPolicy":                  {"options/enabled", "options/indexes", "options/toast", "options/priority", "options/targetPercent"},
-	"previewWarmPolicy":              {"options/enabled", "options/indexes", "options/toast", "options/priority", "options/targetPercent"},
 	"activateLdapBindSecret":         {"generation"},
 }
 
@@ -47,6 +45,8 @@ var requiredScalarsExcused = map[string]string{
 	"cloneDatabase":            "acknowledgeClosure false and expectedClosedSecondsMax 0 are refused against the plan",
 	"createDatabaseSnapshot":   "acknowledgeClosure false and expectedClosedSecondsMax 0 are refused against the plan",
 	"adoptWarmPolicy":          "expectedTableOid and expectedDatabaseOid: 0 never matches the table",
+	"putWarmPolicy":            "the options that are absent keep the defaults of a new policy (warmup.ParsePolicyRequest); the spec gives each a default",
+	"previewWarmPolicy":        "the options that are absent keep the defaults of a new policy (warmup.ParsePolicyRequest); the spec gives each a default",
 	"applyMemoryAdvice":        "acknowledgeLowering: false is refused when the advice lowers",
 	"stopAutoPrewarm":          "confirm: false is refused",
 	"moveWalDirectory":         "acknowledgeDowntime: false is refused",
