@@ -644,8 +644,8 @@ var specs = map[Code]struct {
 	NotAvailableInContainer:  {422, "Not available in this container", "not-available-in-container"},
 	RunnerUnavailable:        {503, "The runner is not available", "runner-unavailable"},
 	RunnerMemoryUnavailable:  {503, "There is not enough memory for the runner", "runner-memory-unavailable"},
-	TransferNotReady:          {409, "The transfer is not in a state that allows this", "transfer-not-ready"},
-	AcknowledgementMissing:    {422, "An acknowledgement is missing", "acknowledgement-missing"},
+	TransferNotReady:         {409, "The transfer is not in a state that allows this", "transfer-not-ready"},
+	AcknowledgementMissing:   {422, "An acknowledgement is missing", "acknowledgement-missing"},
 }
 
 // New returns a Problem for the code with the standard status, title and

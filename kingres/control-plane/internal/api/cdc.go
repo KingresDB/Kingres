@@ -106,15 +106,15 @@ type CdcMirror struct {
 	SnapshotMode   string         `json:"snapshotMode"`
 	Options        map[string]any `json:"options"`
 	// Preflight is the report of the last preflight; absent before the first.
-	Preflight json.RawMessage `json:"preflight,omitempty"`
-	LagSeconds     *float64       `json:"lagSeconds"`
-	Position       *string        `json:"position"`
-	Tables         CdcTables      `json:"tables"`
-	CreatedBy      string         `json:"createdBy"`
-	CreatedAt      time.Time      `json:"createdAt"`
-	UpdatedAt      time.Time      `json:"updatedAt"`
-	StartedAt      *time.Time     `json:"startedAt"`
-	StoppedAt      *time.Time     `json:"stoppedAt"`
+	Preflight  json.RawMessage `json:"preflight,omitempty"`
+	LagSeconds *float64        `json:"lagSeconds"`
+	Position   *string         `json:"position"`
+	Tables     CdcTables       `json:"tables"`
+	CreatedBy  string          `json:"createdBy"`
+	CreatedAt  time.Time       `json:"createdAt"`
+	UpdatedAt  time.Time       `json:"updatedAt"`
+	StartedAt  *time.Time      `json:"startedAt"`
+	StoppedAt  *time.Time      `json:"stoppedAt"`
 }
 
 // CdcMirrorList is the answer of listCdcMirrors.
