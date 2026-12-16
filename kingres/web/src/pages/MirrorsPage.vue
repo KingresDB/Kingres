@@ -205,7 +205,7 @@ const turnOn = useMutation({
     </section>
 
     <!-- Only after the list of mirrors has answered: a refusal of it (no TLS) is then the only failing call. -->
-    <CdcSources v-if="mirrors.isSuccess.value" />
-    <CdcServers v-if="mirrors.isSuccess.value" />
+    <CdcSources v-if="mirrors.data.value !== undefined" />
+    <CdcServers v-if="mirrors.data.value !== undefined" />
   </div>
 </template>
