@@ -402,7 +402,7 @@ func TestInitAndJoinRefuseAProfileTheCalculatorRefuses(t *testing.T) {
 	}
 }
 
-// The body of `kingres-cli warmup policy set` and `warmup policy preview` carries only the options that a flag names; the options that are absent keep their defaults.
+// The body of `kingres-cli warmup policy set` and `warmup policy preview` carries only the options that a flag names; the options that are absent keep the stored value of an existing policy and the defaults of a new one (WarmPolicyOptionsInput).
 // Such a body passes the validation of the request and reaches the handler (here it answers 409 warmup_disabled, since the switches are off), not 400 validation_failed.
 func TestAWarmPolicyWithPartialOptionsPassesTheValidation(t *testing.T) {
 	we := newWarmEnv(t)
