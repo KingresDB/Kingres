@@ -16,13 +16,51 @@ import (
 )
 
 // ErrAddressRefused is the error for an endpoint address that is link-local (169.254.0.0/16 with the metadata service of a cloud host, fe80::/10),
-// multicast or unspecified. Loopback and private addresses stay allowed: an on-premise object store (MinIO) is usually on one of them.
-var ErrAddressRefused = errors.New("s3: the endpoint is a link-local, multicast or unspecified address")
+// multicast, unspecified or one of the other addresses where a cloud host keeps its metadata service (see RefusedAddr). Loopback and private addresses
+// stay allowed: an on-premise object store (MinIO) is usually on one of them.
+var ErrAddressRefused = errors.New("s3: the endpoint is a link-local, multicast, unspecified or metadata-service address")
 
-// RefusedAddr reports whether an endpoint may not be connected to.
+var refusedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),     // "this network"
+	netip.MustParsePrefix("100.64.0.0/10"), // shared address space (the metadata service of Alibaba Cloud is 100.100.100.200)
+	netip.MustParsePrefix("255.255.255.255/32"),
+	netip.MustParsePrefix("168.63.129.16/32"),  // the platform address of Azure (metadata and wire server)
+	netip.MustParsePrefix("fd00:ec2::254/128"), // the metadata service of AWS over IPv6
+}
+
+// embeddedV4 returns the IPv4 address that a NAT64 (64:ff9b::/96) or 6to4 (2002::/16) address carries, so that such an address is judged as the IPv4 address
+// it reaches.
+func embeddedV4(a netip.Addr) (netip.Addr, bool) {
+	if !a.Is6() {
+		return netip.Addr{}, false
+	}
+	b := a.As16()
+	if netip.MustParsePrefix("64:ff9b::/96").Contains(a) {
+		return netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}), true
+	}
+	if b[0] == 0x20 && b[1] == 0x02 {
+		return netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]}), true
+	}
+	return netip.Addr{}, false
+}
+
+// RefusedAddr reports whether an endpoint may not be connected to: link-local, multicast and unspecified addresses, the shared address space 100.64.0.0/10,
+// 0.0.0.0/8, 255.255.255.255, the Azure platform address 168.63.129.16 and the AWS IPv6 metadata address. An IPv4-mapped address, and a NAT64 or 6to4 address, is
+// judged as the IPv4 address it stands for.
 func RefusedAddr(a netip.Addr) bool {
 	a = a.Unmap()
-	return a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsMulticast() || a.IsUnspecified()
+	if a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsMulticast() || a.IsUnspecified() {
+		return true
+	}
+	for _, p := range refusedPrefixes {
+		if p.Contains(a) {
+			return true
+		}
+	}
+	if v4, ok := embeddedV4(a); ok {
+		return RefusedAddr(v4)
+	}
+	return false
 }
 
 func checkAddr(a netip.Addr) error {

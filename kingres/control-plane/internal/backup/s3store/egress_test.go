@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 
@@ -45,5 +46,23 @@ func TestTheDialOfTheClientRefusesLinkLocalAndKeepsLoopback(t *testing.T) {
 	cl := &http.Client{Transport: NewTransport(nil)}
 	if _, err := cl.Get("http://169.254.169.254/latest/meta-data/"); err == nil || !errors.Is(err, ErrAddressRefused) {
 		t.Fatalf("request to the metadata address: %v", err)
+	}
+}
+
+// The block list covers the other places where a cloud host keeps its metadata service, and an address that stands for an IPv4 address is judged as that address
+// (review of pull request #93).
+func TestRefusedAddrCoversMetadataAddressesAndEmbeddedIPv4(t *testing.T) {
+	for _, s := range []string{
+		"100.100.100.200", "100.64.0.1", "100.127.255.255", "0.1.2.3", "255.255.255.255", "168.63.129.16", "fd00:ec2::254",
+		"64:ff9b::a9fe:a9fe", "2002:a9fe:a9fe::1", "::ffff:169.254.169.254", "64:ff9b::6464:64c8",
+	} {
+		if !RefusedAddr(netip.MustParseAddr(s)) {
+			t.Errorf("%s was not refused", s)
+		}
+	}
+	for _, s := range []string{"127.0.0.1", "10.0.0.5", "192.168.1.9", "100.128.0.1", "93.184.216.34", "fd00:ec3::254", "64:ff9b::7f00:1", "2002:0a00:0001::1", "2001:db8::1"} {
+		if RefusedAddr(netip.MustParseAddr(s)) {
+			t.Errorf("%s was refused", s)
+		}
 	}
 }
