@@ -250,37 +250,70 @@ func TestANotReadyAnswerDoesNotSkipTheFreezeOfADataGroupWithoutEnforcedLease(t *
 	if w.index("asked-while-held-back s1") < 0 {
 		t.Fatalf("the old primary of a group whose lease is not enforced was not asked to freeze:\n%s", strings.Join(w.log, "\n"))
 	}
-	if w.index("probed-held-back s1") >= 0 {
-		t.Fatalf("a data group needs no probe:\n%s", strings.Join(w.log, "\n"))
-	}
 }
 
-// For the system group the probe decides; for a group with an enforced lease nothing is asked at all.
-func TestOldBehindOurFenceByGroupAndEnforcement(t *testing.T) {
+// The old server is asked once; its answer, or the lack of it, decides (review of pull request #93).
+func TestOldBehindOurFenceByTheOldServersAnswer(t *testing.T) {
+	yes, no := true, false
 	for _, c := range []struct {
-		name     string
-		group    int32
-		enforced bool
-		want     bool
-		probed   bool
+		name         string
+		group        int32
+		selfEnforced bool
+		alive        bool  // the old server answers
+		notReady     bool  // ... with 503 "not ready"
+		writable     bool  // ... and runs a writable primary of the group
+		oldEnforced  *bool // ... and says this about LeaseEnforced (nil: the same as selfEnforced)
+		want         bool
 	}{
-		{"system group, not ready", 0, false, true, true},
-		{"data group, enforced lease", 1, true, true, false},
-		{"data group, lease not enforced", 1, false, false, false},
+		{"answers enforced, no primary", 1, false, true, false, false, &yes, true},
+		{"answers enforced, no primary, we say not enforced", 1, false, true, false, false, &yes, true},
+		{"answers not enforced", 1, true, true, false, false, &no, false},
+		{"answers enforced but a writable primary", 1, true, true, false, true, &yes, false},
+		{"answers without the field", 1, true, true, false, false, nil, true},
+		{"not ready, system group", 0, false, true, true, false, nil, true},
+		{"not ready, data group, we say enforced", 1, true, true, true, false, nil, true},
+		{"not ready, data group, we say not enforced", 1, false, true, true, false, nil, false},
+		{"no answer, we say enforced", 1, true, false, false, false, nil, true},
+		{"no answer, we say not enforced", 1, false, false, false, false, nil, false},
+		{"no answer, system group, we say not enforced", 0, false, false, false, false, nil, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := newWorld()
-			w.oldAlive, w.oldWritable = true, false
-			w.oldWaitsForUs = true
+			w.oldAlive, w.oldWritable = c.alive, c.writable
+			w.oldWaitsForUs = c.notReady
 			w.lease[w.self] = true
-			w.leaseEnforced = c.enforced
+			w.leaseEnforced = c.selfEnforced
+			w.oldLeaseEnforced = c.oldEnforced
 			sc := &stepCtx{r: w.runner(), in: hardInput(), group: c.group}
 			if got := sc.oldBehindOurFence(context.Background()); got != c.want {
 				t.Fatalf("got %v, want %v\n%s", got, c.want, strings.Join(w.log, "\n"))
 			}
-			if probed := w.index("probed-held-back s1") >= 0; probed != c.probed {
-				t.Fatalf("probed %v, want %v", probed, c.probed)
+			if n := w.count("state "+w.oldSrv) + w.count("probed-held-back "+w.oldSrv); n > 1 {
+				t.Fatalf("the old server was asked %d times, want at most once", n)
 			}
 		})
+	}
+}
+
+// Whatever the old server answers, a failed or contrary answer ends in a freeze and a stop before the promotion.
+func TestAnOldServerThatSaysNotEnforcedIsFrozenAndStopped(t *testing.T) {
+	no := false
+	w := newWorld()
+	w.oldAlive, w.oldWritable = true, true
+	w.live["s1"] = "live"
+	w.lease[w.self] = true
+	w.leaseEnforced = true
+	w.oldLeaseEnforced = &no
+	r := w.runner()
+	w.fakeClock(r)
+	in := hardInput()
+	in.AllowDataLoss = true
+	name, err := runAll(t, r, in)
+	if err != nil {
+		t.Fatalf("%s: %v\n%s", name, err, strings.Join(w.log, "\n"))
+	}
+	p, f, d := w.index("promote s2"), w.index("freeze s1"), w.index("demote s1")
+	if p < 0 || f < 0 || d < 0 || f > p || d > p {
+		t.Fatalf("freeze (%d) and stop (%d) must come before the promotion (%d):\n%s", f, d, p, strings.Join(w.log, "\n"))
 	}
 }

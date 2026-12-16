@@ -34,17 +34,18 @@ type world struct {
 	oldWritable   bool // its instance still runs
 	oldRefusesDem error
 	// standbys
-	standbys       []StandbyRec
-	pos            map[string]Position // by server
-	posErr         map[string]error
-	facts          GroupFacts
-	live           map[string]string
-	lease          map[string]bool // server holds the lease of group 1
-	leaseHeldByOld bool            // the grantors still renew the old holder
-	oldWaitsForUs  bool            // the old primary's server answers "not ready" to a task step for as long as this server holds the fence lease (the instance waits for its lease)
-	leaseEnforced  bool            // this server knows a standby of the group (State.LeaseEnforced)
-	leaseErr       error           // the call that takes the fence lease fails with this error
-	frozen         bool
+	standbys         []StandbyRec
+	pos              map[string]Position // by server
+	posErr           map[string]error
+	facts            GroupFacts
+	live             map[string]string
+	lease            map[string]bool // server holds the lease of group 1
+	leaseHeldByOld   bool            // the grantors still renew the old holder
+	oldWaitsForUs    bool            // the old primary's server answers "not ready" to a task step for as long as this server holds the fence lease (the instance waits for its lease)
+	leaseEnforced    bool            // this server knows a standby of the group (State.LeaseEnforced)
+	oldLeaseEnforced *bool           // the old primary server's own answer for State.LeaseEnforced (nil: the same as leaseEnforced)
+	leaseErr         error           // the call that takes the fence lease fails with this error
+	frozen           bool
 	// From the first call that asks for the fence lease on, the renewal of the freeze fails with renewFreezeErr, and a
 	// state read says the group is not frozen when renewUnfrozen is set (an old primary that is stopped).
 	renewFreezeErr error
@@ -289,6 +290,9 @@ func (p fpeers) State(ctx context.Context, server string, g int32) (State, error
 		st.Adopted = "holder"
 	}
 	le := p.w.leaseEnforced
+	if server == p.w.oldSrv && p.w.oldLeaseEnforced != nil {
+		le = *p.w.oldLeaseEnforced
+	}
 	st.LeaseEnforced = &le
 	return st, nil
 }

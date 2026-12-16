@@ -244,7 +244,8 @@ type StateAnswer struct {
 	// Enforced: the lease manager of this server stops a primary of the group whose lease lapsed (it knows of a standby).
 	Enforced *bool `json:"enforced"`
 	// LeaseEnforced: this server's registry knows a standby of the group, so the lease of the group is enforced where its primary runs
-	// (answered whether or not a primary runs here).
+	// (answered whether or not a primary runs here). A failover that repeats after a pause asks the OLD server for it and skips the freeze and the stop
+	// only if that answer is true and the server serves no writable primary of the group (oldBehindOurFence).
 	LeaseEnforced *bool `json:"leaseEnforced"`
 }
 
