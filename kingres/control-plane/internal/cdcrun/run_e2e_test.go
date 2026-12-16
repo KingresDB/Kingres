@@ -95,8 +95,8 @@ func TestMirrorLifecycleOnNativeSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := rec.AddTables(ctx, m.ID, []cdcstore.TableInput{
-		{SourceSchema: "public", SourceTable: "ta", TargetSchema: "public", TargetTable: "ta", Kind: "local", StructureDigest: "d"},
-		{SourceSchema: "public", SourceTable: "tb", TargetSchema: "public", TargetTable: "tb", Kind: "local", StructureDigest: "d"},
+		{SourceSchema: "public", SourceTable: "ta", TargetSchema: "public", TargetTable: "ta", Kind: "local"},
+		{SourceSchema: "public", SourceTable: "tb", TargetSchema: "public", TargetTable: "tb", Kind: "local"},
 	}); err != nil {
 		t.Fatal(err)
 	}
