@@ -82,3 +82,42 @@ func TestIntegrationAnAdminOnlyMembershipOfAnOrdinaryRoleIsAnAttribute(t *testin
 		t.Errorf("an ADMIN-only membership of an ordinary role must be an attribute of the role:\n%s", a)
 	}
 }
+
+// An ADMIN-only grant of a role that createRole does not make (a predefined role such as pg_execute_server_program, a superuser, a cluster role) to an administrator
+// is compared across servers like any other: it can grant the role to the administrator itself, so a divergent one is reported (review of pull request #93, M3).
+func TestIntegrationAnAdminOnlyGrantOfAForeignPrivilegedRoleToAnAdministratorIsAnAttribute(t *testing.T) {
+	_, in := pgOps(t)
+	ctx := context.Background()
+	c := in.Connect(t, "postgres")
+	for _, s := range []string{
+		`CREATE ROLE kingres_admin NOLOGIN`, `CREATE ROLE kingres_ops NOLOGIN`, `CREATE ROLE adm LOGIN IN ROLE kingres_admin`, `CREATE ROLE su_role NOLOGIN SUPERUSER`,
+	} {
+		if _, err := c.Exec(ctx, s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	tokens := func(role string) string {
+		t.Helper()
+		var s string
+		if err := c.QueryRow(ctx, `SELECT `+attrTokens+` FROM pg_catalog.pg_roles r WHERE r.rolname = $1`, role).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	for _, foreign := range []string{"pg_execute_server_program", "su_role", "kingres_ops"} {
+		before := tokens(foreign)
+		if _, err := c.Exec(ctx, `GRANT `+foreign+` TO adm WITH ADMIN OPTION, INHERIT FALSE, SET FALSE`); err != nil {
+			t.Fatalf("%s: %v", foreign, err)
+		}
+		if after := tokens(foreign); after == before {
+			t.Errorf("an ADMIN-only grant of %s to an administrator was left out of the facts:\n%s", foreign, after)
+		}
+		before = tokens("adm")
+		if _, err := c.Exec(ctx, `REVOKE `+foreign+` FROM adm`); err != nil {
+			t.Fatal(err)
+		}
+		if after := tokens("adm"); after == before {
+			t.Errorf("the memberof of the administrator did not show the grant of %s", foreign)
+		}
+	}
+}
