@@ -5,6 +5,7 @@ package anchor
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/netip"
 )
@@ -24,6 +25,9 @@ type DialOptions struct {
 	// Dial connects to an address that has been checked (a net.Dialer when nil); tests replace it.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 }
+
+// ErrNoAddress is the error of a host name whose lookup answered with no address (and no error) when the caller has no ResolveFailed error of its own.
+var ErrNoAddress = errors.New("anchor: the host name resolved to no address")
 
 // DialChecked connects to host:port. A host that is a name is resolved here, every address it resolves to must pass Check, and the connection is
 // made to an address that was checked, so a second lookup cannot lead somewhere else (DNS rebinding).
@@ -51,6 +55,10 @@ func DialChecked(ctx context.Context, network, host, port string, o DialOptions)
 	if err != nil || len(addrs) == 0 {
 		if o.ResolveFailed != nil {
 			return nil, o.ResolveFailed()
+		}
+		if err == nil {
+			// a lookup that answers with no address and no error must not become a nil connection with a nil error
+			err = ErrNoAddress
 		}
 		return nil, err
 	}
