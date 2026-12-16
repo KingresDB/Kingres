@@ -401,3 +401,22 @@ func TestInitAndJoinRefuseAProfileTheCalculatorRefuses(t *testing.T) {
 		t.Errorf("the profile did not reach the service: %+v", fs.joins)
 	}
 }
+
+// The body of `kingres-cli warmup policy set` and `warmup policy preview` carries only the options that a flag names; the options that are absent keep their defaults.
+// Such a body passes the validation of the request and reaches the handler (here it answers 409 warmup_disabled, since the switches are off), not 400 validation_failed.
+func TestAWarmPolicyWithPartialOptionsPassesTheValidation(t *testing.T) {
+	we := newWarmEnv(t)
+	admin := we.token(auth.RoleAdmin)
+	base := contract.BasePath + "/databases/sales/schemas/public/tables/orders/warm-policy"
+	for _, c := range []struct {
+		method, path string
+		body         any
+	}{
+		{"PUT", base, map[string]any{"options": map[string]any{"priority": 200, "toast": true}}},
+		{"POST", base + "/preview", map[string]any{"options": map[string]any{"indexes": true}}},
+		{"POST", base + "/preview", map[string]any{}},
+	} {
+		w := we.do(req{method: c.method, path: c.path, bearer: admin, body: c.body})
+		wantProblem(t, w, http.StatusConflict, "warmup_disabled")
+	}
+}

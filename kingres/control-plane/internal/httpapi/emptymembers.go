@@ -224,11 +224,17 @@ func checkEmptyMembers(r *http.Request, raw []byte) *problem.Problem {
 	checkMemberCase(body, tree, nil, &errs)
 	for _, m := range members {
 		cur := body
+		found := true
 		for _, k := range m.pointer {
 			// the decoder reads a member whatever the case of its key, so the check does too
-			cur, _, _ = member(obj(cur), k)
+			cur, _, found = member(obj(cur), k)
 		}
 		switch v := cur.(type) {
+		case nil:
+			// the members listed here are not nullable in the contract: a null that is sent is not "left out"
+			if found {
+				errs = append(errs, problem.FieldError{Field: "/" + strings.Join(m.pointer, "/"), Message: "must not be null; " + m.reason, Code: "out_of_range"})
+			}
 		case string:
 			if v == "" {
 				errs = append(errs, problem.FieldError{Field: "/" + strings.Join(m.pointer, "/"), Message: m.reason, Code: "out_of_range"})

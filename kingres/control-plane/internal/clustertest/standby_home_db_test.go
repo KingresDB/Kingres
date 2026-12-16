@@ -27,7 +27,7 @@ func TestDatabaseCreateAndDropAfterASwitchoverLeavesAServerWithOnlyStandbys(t *t
 	}
 	body := leader.Expect(202, "POST", "/databases", map[string]any{"name": "afterswitch"})
 	leader.WaitTaskDone(body["id"], 3*time.Minute)
-	body = leader.Expect(202, "DELETE", "/databases/afterswitch", nil)
+	body = leader.Expect(202, "DELETE", "/databases/afterswitch?confirm=afterswitch", nil)
 	leader.WaitTaskDone(body["id"], 3*time.Minute)
 	// the lock of the operation is free: another change of the servers is accepted at once
 	body = leader.Expect(202, "POST", "/databases", map[string]any{"name": "afterswitch2"})
