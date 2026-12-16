@@ -11,6 +11,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
 )
@@ -54,6 +55,12 @@ func (s *Server) getCluster(c *call, w http.ResponseWriter, r *http.Request) err
 }
 
 func (s *Server) listServers(c *call, w http.ResponseWriter, r *http.Request) error {
+	pp := newParams(r)
+	status := pp.enum("status", "live", "suspect", "draining", "decommissioning", "dead", "pendingRebalance")
+	group := pp.q.Get("serverGroup")
+	if p := pp.err(); p != nil {
+		return p
+	}
 	items, err := s.deps.Store.Servers(r.Context())
 	if err != nil {
 		return s.storeProblem(r, err, "")
@@ -63,6 +70,20 @@ func (s *Server) listServers(c *call, w http.ResponseWriter, r *http.Request) er
 		ptrs[i] = &items[i]
 	}
 	s.completeServers(c, r, ptrs)
+	if status != "" || group != "" {
+		// The status is what completeServers decided from the heartbeats, so the filter runs after it.
+		kept := items[:0:0]
+		for _, sv := range items {
+			if status != "" && sv.Status != status {
+				continue
+			}
+			if group != "" && (sv.ServerGroup == nil || *sv.ServerGroup != group) {
+				continue
+			}
+			kept = append(kept, sv)
+		}
+		items = kept
+	}
 	s.writeJSON(w, r, http.StatusOK, api.ServerList{Items: nonNil(items)})
 	return nil
 }
@@ -143,10 +164,32 @@ func (s *Server) localInstances(r *http.Request) ([]api.Instance, error) {
 	}
 	items, err := s.readLocalInstances(r)
 	if err == nil {
+		s.overlayStoppedInstances(r, items)
 		cp := append([]api.Instance(nil), items...)
 		s.inst.last.Store(&cp)
 	}
 	return items, err
+}
+
+// overlayStoppedInstances corrects the state of the instances of this server that are not the first one: the catalog says "running" for every instance of a live server,
+// and an instance that an operator stopped (stopThisServerInstance) is not. The process of the instance is asked, as the state of the first one is.
+func (s *Server) overlayStoppedInstances(r *http.Request, items []api.Instance) {
+	o, err := s.needOps()
+	if err != nil || len(items) < 2 {
+		return
+	}
+	for i := 1; i < len(items); i++ {
+		if items[i].State != ops.StateRunning {
+			continue
+		}
+		t, ok := o.LocalTargetOfPort(items[i].Port)
+		if !ok || !t.Alone {
+			continue
+		}
+		if up, err := o.InstanceRunning(r.Context(), t.Dir); err == nil && !up {
+			items[i].State = ops.StateStopped
+		}
+	}
 }
 
 func (s *Server) readLocalInstances(r *http.Request) ([]api.Instance, error) {

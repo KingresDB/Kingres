@@ -87,6 +87,8 @@ type Store struct {
 	mono     func() time.Duration // replaces the monotonic clock of the probe cache in a test
 	// totals keeps the figures of the other groups for a page of distributed tables for a few seconds (totalscache.go).
 	totals totalsCache
+	// locales keeps which libc locale names the instance can use (databases.go: usableLibcLocales).
+	locales localeCache
 }
 
 var _ store.Store = (*Store)(nil)

@@ -28,6 +28,7 @@ import {
 } from '@/api/queries'
 import { useTask } from '@/composables/useTask'
 import type { components } from '@/api/schema'
+import { isNewerForSomeServer } from '@/lib/release-version'
 
 type S = components['schemas']
 const client = useQueryClient()
@@ -102,11 +103,18 @@ async function checkNow(): Promise<void> {
   }
 }
 const fetching = ref<string | null>(null)
+// The list of releases is what the last check found, and that includes the release the servers already run: it is not
+// "newer" and has nothing to fetch or to upgrade to, and neither has an older one. The versions are compared as numbers (a packaging revision such as 0.56.0-1 is the release 0.56.0);
+// a release that some server does not run yet stays (a mixed cluster).
+const newer = computed(() => {
+  const versions = (status.data.value?.servers ?? []).map((s) => s.version)
+  return (releases.data.value?.items ?? []).filter((r) => isNewerForSomeServer(r.version, versions))
+})
 
 // --- the preflight and the start
 const version = ref('')
 watch(
-  () => releases.data.value?.items,
+  () => newer.value,
   (items) => {
     if (!version.value && items?.length) version.value = items[0]!.version
   },
@@ -334,11 +342,11 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
           check or a fetch.
         </p>
         <ProblemNotice v-if="checkError" :error="checkError" />
-        <p v-if="!releases.data.value?.items.length" class="muted" data-testid="upgrade-none">
+        <p v-if="!newer.length" class="muted" data-testid="upgrade-none">
           No newer release is known.
         </p>
         <ul v-else class="stack" data-testid="upgrade-releases">
-          <li v-for="r in releases.data.value.items" :key="r.version" class="card">
+          <li v-for="r in newer" :key="r.version" class="card">
             <div class="row-between">
               <strong><SafeName :value="r.version" :max="20" /></strong>
               <span class="muted"

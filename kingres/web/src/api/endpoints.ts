@@ -1851,6 +1851,8 @@ export const endpoints = {
       api.PUT('/backup/servers/{serverId}/settings', { params: { path: { serverId } }, body }),
     ) as Promise<S['BackupServerSettings']>,
   /** 202 + task `backup.repository.probe`. */
+  deleteBackupRepository: (repositoryId: number) =>
+    j(api.DELETE('/backup/repositories/{repositoryId}', { params: { path: { repositoryId } } })),
   probeBackupRepository: async (repositoryId: number): Promise<Task> =>
     (await j(
       api.POST('/backup/repositories/{repositoryId}/probe', { params: { path: { repositoryId } } }),

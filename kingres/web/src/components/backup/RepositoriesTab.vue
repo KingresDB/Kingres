@@ -4,12 +4,14 @@
 // The repositories of backups (contract 0.49.0): add one (a directory or a bucket, sealed or not), set the keys of a bucket, check the recovery sheet of an encrypted one,
 // probe it from every server, see the retention plan and expire by it. Nothing here shows a key: the page says which servers hold them and nothing more.
 import { ref } from 'vue'
+import { useMutation, useQueryClient } from '@tanstack/vue-query'
 import SafeName from '@/components/SafeName.vue'
 import TableWrap from '@/components/TableWrap.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
 import GateButton from '@/components/GateButton.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
 import AppDialog from '@/components/AppDialog.vue'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import TaskActionDialog from '@/components/TaskActionDialog.vue'
 import CreateRepositoryDialog from './CreateRepositoryDialog.vue'
 import RepositoryKeysDialog from './RepositoryKeysDialog.vue'
@@ -30,6 +32,23 @@ const checkingKey = ref<Repo | null>(null)
 const probing = ref<Repo | null>(null)
 const editingRetention = ref<Repo | null>(null)
 const expiring = ref<Repo | null>(null)
+const deleting = ref<Repo | null>(null)
+const client = useQueryClient()
+/** A repository whose key the cluster keeps (shared-key): deleting it releases that key. */
+function holdsKey(r: Repo): boolean {
+  return r.encryption === 'shared-key'
+}
+function askDelete(r: Repo): void {
+  remove.reset()
+  deleting.value = r
+}
+const remove = useMutation({
+  mutationFn: (r: Repo) => endpoints.deleteBackupRepository(r.id),
+  onSuccess: async () => {
+    deleting.value = null
+    await client.invalidateQueries({ queryKey: keys.backup })
+  },
+})
 const plan = ref<{ repo: Repo; plan?: Plan; error?: unknown } | null>(null)
 
 async function showPlan(repo: Repo): Promise<void> {
@@ -179,6 +198,14 @@ function failedStep(r: Repo): string {
                   >Retention plan</GateButton
                 >
                 <GateButton op="expireBackups" small @click="expiring = r">Expire now</GateButton>
+                <GateButton
+                  op="deleteBackupRepository"
+                  small
+                  variant="danger"
+                  :data-testid="`delete-repository-${r.id}`"
+                  @click="askDelete(r)"
+                  >Delete</GateButton
+                >
               </td>
             </tr>
           </tbody>
@@ -235,6 +262,31 @@ function failedStep(r: Repo): string {
         the plan first.
       </p>
     </TaskActionDialog>
+    <ConfirmDialog
+      v-if="deleting"
+      title="Delete the repository"
+      confirm-label="Delete"
+      danger
+      :type-to-confirm="holdsKey(deleting) ? deleting.name : undefined"
+      :busy="remove.isPending.value"
+      @confirm="remove.mutate(deleting)"
+      @cancel="deleting = null"
+    >
+      <p>
+        <SafeName :value="deleting.name" :max="60" /> is removed from the cluster, together with its
+        backup lineages, the rows of its expired or failed backups, its finished runs and its
+        retention policy. Its files in the directory or the bucket are not deleted. It is refused
+        while backup is switched on and the archive goes to it, while a schedule or a restore point
+        needs it, or while it holds backups that the retention policy still keeps.
+      </p>
+      <p v-if="holdsKey(deleting)" role="alert" data-testid="delete-releases-key">
+        <strong>The key is released too.</strong> The cluster keeps the key of this repository and
+        deleting the repository removes it from the credential store. Sealed files that are still in
+        the directory or the bucket can then be read only with the recovery sheet. Type the name of
+        the repository below to confirm that you have it.
+      </p>
+      <ProblemNotice v-if="remove.error.value" :error="remove.error.value" />
+    </ConfirmDialog>
     <AppDialog v-if="plan" title="Retention plan" wide @close="plan = null">
       <ProblemNotice v-if="plan.error" :error="plan.error" />
       <p v-else-if="!plan.plan" role="status">Reading the plan.</p>

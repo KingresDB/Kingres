@@ -76,7 +76,14 @@ func TestEverySpecCallsItsOperation(t *testing.T) {
 	}
 	for _, s := range specs {
 		t.Run(s.Name, func(t *testing.T) {
-			f := newFake(t, nil)
+			// "network set" reads the setting that it keeps before it replaces the rules
+			f := newFake(t, func(w http.ResponseWriter, r *http.Request, _ []byte) {
+				if r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/settings/network-access") {
+					writeJSONBody(w, 200, `{"revision":1,"tlsRequired":false,"rules":[]}`)
+					return
+				}
+				writeJSONBody(w, 200, `{}`)
+			})
 			e := newEnv(t, f)
 			e.vars["KINGRES_SETUP_TOKEN"] = "setup-secret"
 			e.vars["KINGRES_BACKUP_KEY"] = "sheet-secret"
@@ -137,6 +144,20 @@ func TestBodiesAndQueries(t *testing.T) {
 			"/api/v1/databases/sales/schemas/public/tables/orders/distribution", `{"bucketCount":128,"deleteSnapshots":true}`, ""},
 		{"table undistribute delete snapshots", []string{"table", "undistribute", "sales/public.orders", "--yes", "--delete-snapshots", "true"},
 			"/api/v1/databases/sales/schemas/public/tables/orders/distribution?deleteSnapshots=true", "", ""},
+		{"rebalance plan options", []string{"rebalance", "plan", "--drain-only", "--move-limit", "5", "--exclude-servers", "s1,s2", "--max-concurrent-moves", "2"}, "/api/v1/rebalance/plan", `{"drainOnly":true,"moveLimit":5,"excludeServerIds":["s1","s2"],"maxConcurrentMoves":2}`, ""},
+		{"schema distribute replica identity", []string{"schema", "distribute", "sales/audit", "--set-replica-identity-full"}, "/api/v1/databases/sales/schemas/audit/distribution", `{"setReplicaIdentityFull":true}`, ""},
+		{"server failover targets", []string{"server", "failover", "s1", "--mode", "graceful", "--targets", `[{"shardGroupId":1,"serverId":"s2"}]`}, "/api/v1/servers/s1/failover", `{"mode":"graceful","targets":[{"shardGroupId":1,"serverId":"s2"}]}`, ""},
+		{"bucket split parts", []string{"bucket", "split", "sales", "3", "5", "--parts", "4", "--verify", "none"}, "/api/v1/databases/sales/colocation-groups/3/buckets/5/split", `{"parts":4,"verify":"none"}`, ""},
+		{"bucket split-preview parts", []string{"bucket", "split-preview", "sales", "3", "5", "--parts", "8"}, "/api/v1/databases/sales/colocation-groups/3/buckets/5/split-preview", `{"parts":8}`, ""},
+		{"table distribute related", []string{"table", "distribute", "sales/public.orders", "--column", "id", "--related-tables", `[{"schema":"public","table":"items","distributionColumn":"order_id"}]`},
+			"/api/v1/databases/sales/schemas/public/tables/orders/distribution", `{"method":"hash","distributionColumn":"id","relatedTables":[{"schema":"public","table":"items","distributionColumn":"order_id"}]}`, ""},
+		{"table undistribute target group", []string{"table", "undistribute", "sales/public.orders", "--yes", "--target-group-id", "2"},
+			"/api/v1/databases/sales/schemas/public/tables/orders/distribution?targetGroupId=2", "", ""},
+		{"config params filters", []string{"config", "params", "--differing", "true", "--kind", "settable", "--state", "pendingRestart"}, "/api/v1/config/parameters?differing=true&kind=settable&state=pendingRestart", "", ""},
+		{"config changes scope", []string{"config", "changes", "--scope-id", "kc3-n1"}, "/api/v1/config/changes?scopeId=kc3-n1", "", ""},
+		{"schema list state", []string{"schema", "list", "sales", "--state", "moving"}, "/api/v1/databases/sales/schemas?state=moving", "", ""},
+		{"table partitions paged", []string{"table", "partitions", "sales/public.orders", "--limit", "5", "--cursor", "c1"}, "/api/v1/databases/sales/schemas/public/tables/orders/partitions?cursor=c1&limit=5", "", ""},
+		{"network set dry run", []string{"network", "set", "--dry-run", "true", "--revision", "3", "--tls-required=false", "--rules", "[]"}, "/api/v1/settings/network-access?dryRun=true", `{"revision":3,"rules":[],"tlsRequired":false}`, ""},
 		{"table undistribute", []string{"table", "undistribute", "sales/public.orders", "--yes", "--mode", "blocking"},
 			"/api/v1/databases/sales/schemas/public/tables/orders/distribution?mode=blocking", "", ""},
 		{"schema move", []string{"schema", "move", "sales/audit", "--to-group", "3"}, "/api/v1/databases/sales/schemas/audit/moves", `{"targetShardGroupId":3}`, ""},
@@ -292,6 +313,7 @@ func TestBodiesAndQueries(t *testing.T) {
 		{"backup schedule create needs the cron", []string{"backup", "schedule", "create", "nightly", "--kind", "full"}, "", "", ""},
 		{"backup schedule update", []string{"backup", "schedule", "update", "4", "nightly", "--kind", "full", "--cron", "0 3 * * 0", "--enabled=false"}, "/api/v1/backup/schedules/4", `{"name":"nightly","kind":"full","cron":"0 3 * * 0","enabled":false}`, ""},
 		{"backup schedule delete", []string{"backup", "schedule", "delete", "4", "--yes"}, "/api/v1/backup/schedules/4", "", ""},
+		{"backup repository delete", []string{"backup", "repository", "delete", "4", "--yes"}, "/api/v1/backup/repositories/4", "", ""},
 		{"extension show", []string{"extension", "show", "pg_trgm"}, "/api/v1/extensions/pg_trgm", "", ""},
 		{"extension catalog", []string{"extension", "catalog"}, "/api/v1/extensions", "", ""},
 		{"extension packages", []string{"extension", "packages"}, "/api/v1/extensions/packages", "", ""},
@@ -359,6 +381,12 @@ func TestBodiesAndQueries(t *testing.T) {
 		{"preload plan", []string{"preload", "plan", "--libraries", "auto_explain,pg_prewarm"}, "/api/v1/cluster/preload/plan", `{"libraries":["auto_explain","pg_prewarm"]}`, ""},
 		{"preload plan empty list", []string{"preload", "plan", "--libraries", ""}, "/api/v1/cluster/preload/plan", `{"libraries":[]}`, ""},
 		{"preload check", []string{"preload", "check", "--libraries", "auto_explain"}, "/api/v1/cluster/preload/check", `{"libraries":["auto_explain"]}`, ""},
+		{"config restart", []string{"config", "restart", "--acknowledge-downtime", "--servers", "a,b", "--yes"}, "/api/v1/config/restarts", `{"acknowledgeDowntime":true,"serverIds":["a","b"]}`, ""},
+		{"config restart, acknowledgement in --data", []string{"config", "restart", "--data", `{"acknowledgeDowntime":true}`, "--yes"}, "/api/v1/config/restarts", `{"acknowledgeDowntime":true}`, ""},
+		{"config restart, acknowledgement in --data with the servers flag", []string{"config", "restart", "--data", `{"acknowledgeDowntime":true}`, "--servers", "a", "--yes"}, "/api/v1/config/restarts", `{"acknowledgeDowntime":true,"serverIds":["a"]}`, ""},
+		{"config restart refuses a false acknowledgement", []string{"config", "restart", "--acknowledge-downtime=false", "--yes"}, "", "", ""},
+		{"config restart refuses a false acknowledgement in --data", []string{"config", "restart", "--data", `{"acknowledgeDowntime":false}`, "--yes"}, "", "", ""},
+		{"config restart needs the acknowledgement", []string{"config", "restart", "--yes"}, "", "", ""},
 		{"preload set", []string{"preload", "set", "--libraries", "auto_explain", "--restart", "--acknowledge-downtime", "--yes"}, "/api/v1/cluster/preload", `{"libraries":["auto_explain"],"restart":true,"acknowledgeDowntime":true}`, ""},
 		{"preload set needs the list", []string{"preload", "set", "--yes"}, "", "", ""},
 		{"api call", []string{"api", "call", "getServer", "--path", "serverId=a b"}, "/api/v1/servers/a%20b", "", ""},

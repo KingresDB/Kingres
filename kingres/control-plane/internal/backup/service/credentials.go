@@ -27,6 +27,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/jobs"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repocreds"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/s3store"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/storeopen"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/credsvc"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
@@ -78,6 +79,9 @@ func (CredentialsRequest) GoString() string { return "[credentials]" }
 // Format implements fmt.Formatter: no verb prints a secret.
 func (CredentialsRequest) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, "[credentials]") }
 
+// repositoryNameRE is the pattern of the name of a repository (BackupRepositoryCreateRequest.name; the CHECK of kingres_cp.backup_repository).
+var repositoryNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
+
 var bucketRE = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
 
 // The two fields of the Service that the store needs are Creds (the leader's writes) and Source (this server's reads, with the binding).
@@ -88,37 +92,51 @@ type Secrets interface {
 	Delete(ctx context.Context, actor, id string) (credsvc.Deleted, error)
 }
 
-// checkS3 validates what says where the bucket is and returns the configuration as it is kept. The endpoint must be https: the keys of a bucket are kept only for an https
-// endpoint (the binding of backup.s3, ADR 0067), so a repository on a plain endpoint could never receive them (review of 2026-12-08, M1).
+// checkS3 validates what says where the bucket is and returns the configuration as it is kept; it returns the first mistake. checkS3All returns them all.
 func checkS3(c *storeopen.S3Config) (storeopen.S3Config, error) {
-	if c == nil {
-		return storeopen.S3Config{}, &ValidationError{"s3", "a repository of the kind s3 needs its endpoint, region and bucket"}
+	out, bad := checkS3All(c)
+	if len(bad) > 0 {
+		return out, bad[0]
 	}
+	return out, nil
+}
+
+// checkS3All validates what says where the bucket is, field by field, and returns the configuration as it is kept and every mistake. The endpoint must be https: the keys of
+// a bucket are kept only for an https endpoint (the binding of backup.s3, ADR 0067), so a repository on a plain endpoint could never receive them (review of 2026-12-08, M1).
+func checkS3All(c *storeopen.S3Config) (storeopen.S3Config, []*ValidationError) {
+	if c == nil {
+		return storeopen.S3Config{}, []*ValidationError{{"s3", "a repository of the kind s3 needs its endpoint, region and bucket"}}
+	}
+	var bad []*ValidationError
 	out := *c
 	u, err := url.Parse(strings.TrimSpace(c.Endpoint))
-	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-		return out, &ValidationError{"s3/endpoint", "the endpoint is a URL with a host and no path, user or query"}
-	}
-	out.Endpoint = strings.TrimSuffix(u.String(), "/")
-	if u.Scheme != "https" {
-		return out, &ValidationError{"s3/endpoint", "the endpoint is not https: the access keys of a bucket are kept only for an https endpoint, so a bucket on a plain endpoint cannot be used"}
+	switch {
+	case err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "":
+		bad = append(bad, &ValidationError{"s3/endpoint", "the endpoint is a URL with a host and no path, user or query"})
+	case s3store.CheckEndpointHost(u.Hostname()) != nil:
+		bad = append(bad, &ValidationError{"s3/endpoint", "the endpoint is a link-local, multicast or unspecified address (169.254.0.0/16, fe80::/10, 224.0.0.0/4, ff00::/8, 0.0.0.0, ::); loopback and private addresses are allowed"})
+	case u.Scheme != "https":
+		out.Endpoint = strings.TrimSuffix(u.String(), "/")
+		bad = append(bad, &ValidationError{"s3/endpoint", "the endpoint is not https: the access keys of a bucket are kept only for an https endpoint, so a bucket on a plain endpoint cannot be used"})
+	default:
+		out.Endpoint = strings.TrimSuffix(u.String(), "/")
 	}
 	if strings.TrimSpace(c.Region) == "" || strings.ContainsFunc(c.Region, unicode.IsSpace) {
-		return out, &ValidationError{"s3/region", "the region is a name without spaces"}
+		bad = append(bad, &ValidationError{"s3/region", "the region is a name without spaces"})
 	}
 	if !bucketRE.MatchString(c.Bucket) {
-		return out, &ValidationError{"s3/bucket", "the bucket is a name of 3 to 63 lower case letters, digits, dots and hyphens"}
+		bad = append(bad, &ValidationError{"s3/bucket", "the bucket is a name of 3 to 63 lower case letters, digits, dots and hyphens"})
 	}
 	if p := c.Prefix; p != "" && (strings.HasPrefix(p, "/") || strings.Contains(p, "..") || strings.Contains(p, "//") || len(p) > 512 || strings.ContainsFunc(p, unicode.IsControl)) {
-		return out, &ValidationError{"s3/prefix", "the prefix is a relative key prefix without .. and without control characters"}
+		bad = append(bad, &ValidationError{"s3/prefix", "the prefix is a relative key prefix without .. and without control characters"})
 	}
 	if c.CAPEM != "" {
 		pool := x509.NewCertPool()
 		if !pool.AppendCertsFromPEM([]byte(c.CAPEM)) {
-			return out, &ValidationError{"s3/caPem", "the CA bundle holds no certificate"}
+			bad = append(bad, &ValidationError{"s3/caPem", "the CA bundle holds no certificate"})
 		}
 	}
-	return out, nil
+	return out, bad
 }
 
 // encryptionMode validates the mode and the public key that goes with it and returns the key material that the servers hold: the shared key made here, or the public key.
@@ -255,46 +273,70 @@ func (s *Service) recordHolders(ctx context.Context, db catalog.DB, id, gen int6
 // to it before. An encrypted repository gets its key here (shared-key: made by this server, the sheet is in the answer once; public-key: the public key of the administrator),
 // kept sealed on this server and sent to the others by the task backup.repository.credentials. The repository is `new` until it has been probed.
 func (s *Service) CreateRepository(ctx context.Context, req CreateRepositoryRequest, actor string) (map[string]any, error) {
+	// Every mistake of the request that can be found without writing anything is named in one answer: the encryption, and what belongs to the kind.
+	var bad []*ValidationError
+	// The name is the contract's pattern. The table has the same CHECK, but a name that only the table refuses comes back as an error of PostgreSQL (a 500) after the
+	// directory was checked and the identity file written, so the pattern is the first thing looked at.
+	if !repositoryNameRE.MatchString(req.Name) {
+		bad = append(bad, &ValidationError{"name", "the name of a repository is 1 to 63 letters, digits, dot, dash or underscore, and starts with a letter or a digit"})
+	}
 	mode, keys, sheetKey, err := encryptionMode(req)
 	if err != nil {
-		return nil, err
+		if items, ok := asValidation(err); ok {
+			bad = append(bad, items...)
+		} else {
+			return nil, err
+		}
 	}
 	var cfgDoc map[string]any
 	var dir string
 	var warnings []string
+	var diskErr error
 	switch req.Kind {
 	case "directory":
 		if req.S3 != nil {
-			return nil, &ValidationError{"s3", "the settings of a bucket belong to the kind s3"}
+			bad = append(bad, &ValidationError{"s3", "the settings of a bucket belong to the kind s3"})
 		}
 		dir = filepath.Clean(req.Directory)
-		if !filepath.IsAbs(dir) || strings.Contains(req.Directory, "..") {
-			return nil, &ValidationError{"directory", "the directory is not an absolute path without .."}
+		switch rel, rerr := filepath.Rel(filepath.Clean(s.DataDir), dir); {
+		case !filepath.IsAbs(dir) || strings.Contains(req.Directory, ".."):
+			bad = append(bad, &ValidationError{"directory", "the directory is not an absolute path without .."})
+		case (rerr != nil || rel == "." || strings.HasPrefix(rel, "..")) && !repo.UnderExtraBase(dir):
+			bad = append(bad, &ValidationError{"directory", "the directory must lie below the data directory of kingresd, the only place the service may write"})
+		case repo.OverlapsHelperDir(s.DataDir, dir):
+			bad = append(bad, &ValidationError{"directory", "repository_overlaps_helper_directory: " + dir + " is, lies below or contains " + filepath.Join(filepath.Clean(s.DataDir), repo.HelperDirName) + ", where each server keeps the state of its own instances; use another directory below the data directory"})
+		default:
+			rep, cerr := repo.CheckDirectory(repo.DirCheck{Path: dir, Base: filepath.Clean(s.DataDir), DataPaths: []string{filepath.Join(s.DataDir, "instances")}, AcknowledgePlainDirectory: req.AcknowledgePlainDirectory})
+			if cerr != nil {
+				bad = append(bad, &ValidationError{"directory", cerr.Error()})
+				break
+			}
+			warnings, err = DataDiskRule(rep.Warnings, req.AcknowledgePlainDirectory)
+			if err != nil {
+				if items, ok := asValidation(err); ok {
+					bad = append(bad, items...)
+				} else {
+					diskErr = err // the refusal for the data disk is answered when nothing else is wrong with the request
+				}
+				break
+			}
+			cfgDoc = map[string]any{"directory": dir, "base": filepath.Clean(s.DataDir), "warnings": warnings, "acknowledgePlainDirectory": req.AcknowledgePlainDirectory}
 		}
-		rel, rerr := filepath.Rel(filepath.Clean(s.DataDir), dir)
-		if (rerr != nil || rel == "." || strings.HasPrefix(rel, "..")) && !repo.UnderExtraBase(dir) {
-			return nil, &ValidationError{"directory", "the directory must lie below the data directory of kingresd, the only place the service may write"}
-		}
-		rep, cerr := repo.CheckDirectory(repo.DirCheck{Path: dir, Base: filepath.Clean(s.DataDir), DataPaths: []string{filepath.Join(s.DataDir, "instances")}, AcknowledgePlainDirectory: req.AcknowledgePlainDirectory})
-		if cerr != nil {
-			return nil, &ValidationError{"directory", cerr.Error()}
-		}
-		warnings, err = DataDiskRule(rep.Warnings, req.AcknowledgePlainDirectory)
-		if err != nil {
-			return nil, err
-		}
-		cfgDoc = map[string]any{"directory": dir, "base": filepath.Clean(s.DataDir), "warnings": warnings, "acknowledgePlainDirectory": req.AcknowledgePlainDirectory}
 	case "s3":
 		if req.Directory != "" {
-			return nil, &ValidationError{"directory", "a directory belongs to the kind directory"}
+			bad = append(bad, &ValidationError{"directory", "a directory belongs to the kind directory"})
 		}
-		s3c, cerr := checkS3(req.S3)
-		if cerr != nil {
-			return nil, cerr
-		}
+		s3c, cerrs := checkS3All(req.S3)
+		bad = append(bad, cerrs...)
 		cfgDoc = map[string]any{"s3": s3c}
 	default:
-		return nil, &ValidationError{"kind", "the kind of a repository is directory or s3"}
+		bad = append(bad, &ValidationError{"kind", "the kind of a repository is directory or s3"})
+	}
+	if len(bad) > 0 {
+		return nil, validationOf(bad)
+	}
+	if diskErr != nil {
+		return nil, diskErr
 	}
 	cfg, _ := json.Marshal(cfgDoc)
 	encDoc, _ := json.Marshal(map[string]any{"mode": mode})
@@ -714,4 +756,37 @@ func (s *Service) dropNewRepository(ctx context.Context, r catalog.Repository, a
 	if s.Creds != nil && r.KeySecretID != "" {
 		_, _ = s.Creds.Delete(ctx, actor, r.KeySecretID)
 	}
+}
+
+// DeleteRepository removes a repository from the cluster when nothing needs it: a refusal is a *catalog.InUseError that names every reason (catalog.RepositoryUse). It works while the
+// feature is off, as reading a repository does. The files of the repository are not touched; its secrets are released from the credential store after the row has gone (best
+// effort: the store refuses to delete a secret that an owner still references, so the row goes first).
+func (s *Service) DeleteRepository(ctx context.Context, id int64, actor string) error {
+	var gone catalog.Repository
+	err := s.Sys(ctx, func(c *pgx.Conn) error {
+		tx, err := c.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+		if gone, err = catalog.DeleteRepository(ctx, tx, id); err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
+	})
+	if errors.Is(err, catalog.ErrNotFound) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if s.Creds != nil {
+		ctx = context.WithoutCancel(ctx)
+		for _, secret := range []string{gone.S3SecretID, gone.KeySecretID} {
+			if secret != "" {
+				_, _ = s.Creds.Delete(ctx, actor, secret)
+			}
+		}
+	}
+	return nil
 }

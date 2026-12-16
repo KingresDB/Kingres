@@ -132,10 +132,16 @@ func Provision(ctx context.Context, m Instances, dataDir string, in Instance) (b
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false, fmt.Errorf("instance %d: the state file: %w", in.ID, err)
 	}
-	if err := in.Lineage.Validate(); err != nil {
+	state := archive.StateActive
+	lin := in.Lineage
+	if in.GroupUnknown {
+		// the first start of an instance whose group the catalog has not named: the archive is armed, and every segment waits in pg_wal until CompleteGroup
+		state, lin.GroupID = archive.StateAwaitGroup, 0
+	}
+	if err := lin.Validate(); err != nil {
 		return false, err
 	}
-	st := archive.State{Instance: in.ID, State: archive.StateActive, Repository: cfg.Repository, ClusterID: cfg.ClusterID, Lineage: in.Lineage,
+	st := archive.State{Instance: in.ID, State: state, Repository: cfg.Repository, ClusterID: cfg.ClusterID, Lineage: lin,
 		Compression: cfg.Compression, CompressionLvl: cfg.CompressionLvl, DeadlineSeconds: cfg.DeadlineSeconds, Tunables: cfg.Tunables}
 	if err := archive.WriteState(archive.StatePath(dataDir, false, in.ID), st); err != nil {
 		return false, fmt.Errorf("instance %d: the state file: %w", in.ID, err)
@@ -146,6 +152,34 @@ func Provision(ctx context.Context, m Instances, dataDir string, in Instance) (b
 	}
 	if err := m.SetBackupAccess(in.ID, true); err != nil {
 		return false, fmt.Errorf("instance %d: the access rule: %w", in.ID, err)
+	}
+	return true, nil
+}
+
+// CompleteGroup makes the archive of an instance that Provision staged in the state awaitGroup active, now that the catalog names its group: the state file gets the
+// lineage and the helper pushes what waited. It returns true when it changed the file. An instance with no state file, or whose state is another, is left alone, and so is an
+// instance whose system identifier differs from the one that was recorded (it was made again).
+func CompleteGroup(dataDir string, in Instance) (bool, error) {
+	p := archive.StatePath(dataDir, false, in.ID)
+	st, err := archive.ReadState(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("instance %d: the state file: %w", in.ID, err)
+	}
+	if st.State != archive.StateAwaitGroup {
+		return false, nil
+	}
+	if err := in.Lineage.Validate(); err != nil {
+		return false, err
+	}
+	if st.Lineage.SystemIdentifier != in.Lineage.SystemIdentifier {
+		return false, fmt.Errorf("instance %d: the system identifier is %s, the state file has %s", in.ID, in.Lineage.SystemIdentifier, st.Lineage.SystemIdentifier)
+	}
+	st.State, st.Lineage = archive.StateActive, in.Lineage
+	if err := archive.WriteState(p, st); err != nil {
+		return false, fmt.Errorf("instance %d: the state file: %w", in.ID, err)
 	}
 	return true, nil
 }

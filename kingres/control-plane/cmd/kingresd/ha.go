@@ -49,6 +49,8 @@ type haDeps struct {
 	// OnCertificateInstalled registers a function run after this server's certificate
 	// was replaced (drop cached connections that were opened with the old one).
 	OnCertificateInstalled func(func())
+	// AfterRoles runs after the role files were brought in line with the catalog (the archive of an instance that waited for its group is completed there).
+	AfterRoles func(ctx context.Context)
 	// LastLeader remembers the leader the catalog named last.
 	LastLeader *leaderMemory
 	// LostIdentityCheck verifies the proof of an operator's declaration that a server is lost against the cached keys of the administrators (nil: refused). It reads nothing from the local instance, which is stopped while the primary of the map group is held back.

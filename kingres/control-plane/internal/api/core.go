@@ -86,16 +86,16 @@ type Session struct {
 type NodeStateInfo struct {
 	// State is uninitialized, standalone or clustered.
 	State string `json:"state"`
-	// Address is host:port of this server's panel and REST API.
-	Address string `json:"address"`
-	// Hostname is the machine name.
-	Hostname string `json:"hostname"`
+	// Address is host:port of this server's panel and REST API; left out once the node is initialized.
+	Address string `json:"address,omitempty"`
+	// Hostname is the machine name; left out once the node is initialized.
+	Hostname string `json:"hostname,omitempty"`
 	// Version is the KingresDB version.
 	Version string `json:"version"`
 	// Commit is the source commit of the build (contract 0.8.0), nil when unknown or not a hexadecimal id.
 	Commit *string `json:"commit"`
-	// PostgresVersion is the version of the local PostgreSQL.
-	PostgresVersion string `json:"postgresVersion"`
+	// PostgresVersion is the version of the local PostgreSQL; left out once the node is initialized.
+	PostgresVersion string `json:"postgresVersion,omitempty"`
 	// SetupTokenRequired is true while the node is uninitialized.
 	SetupTokenRequired bool `json:"setupTokenRequired"`
 	// LocalhostOnly is true while the panel listens on loopback only.
@@ -207,6 +207,12 @@ type StagedMemory struct {
 	Settings    []StagedMemorySetting `json:"settings"`
 }
 
+// InitFeatureFlags is FeatureFlags as the request carries it: the members are pointers so that one that is left out can be told from false.
+type InitFeatureFlags struct {
+	Sharding *bool `json:"sharding"`
+	Ledger   *bool `json:"ledger"`
+}
+
 // InitClusterRequest is the body of POST /setup/init-cluster.
 type InitClusterRequest struct {
 	// ClusterName is the display name of the cluster.
@@ -217,8 +223,8 @@ type InitClusterRequest struct {
 	DataPaths DataPaths `json:"dataPaths"`
 	// MemoryQuota is the memory budget.
 	MemoryQuota MemoryQuota `json:"memoryQuota"`
-	// Features selects the extensions; both on when omitted.
-	Features *FeatureFlags `json:"features,omitempty"`
+	// Features selects the extensions; both on when omitted. When present it names both (the contract requires sharding and ledger).
+	Features *InitFeatureFlags `json:"features,omitempty"`
 	// DefaultReplicaCount is 0 to 3; 1 when omitted.
 	DefaultReplicaCount *int `json:"defaultReplicaCount,omitempty"`
 	// DefaultDurability is async, sync or syncApply; sync when omitted.

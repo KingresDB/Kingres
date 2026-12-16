@@ -41,7 +41,8 @@ type LdapBindSecretActivationRequest struct {
 
 // LdapBindPasswordConfirmation is the optional body of confirmLdapBindPasswordChanged.
 type LdapBindPasswordConfirmation struct {
-	ServerID string `json:"serverId,omitempty"`
+	// ServerID is absent for every server; a member that is present has to be a server id (1 to 255 characters).
+	ServerID *string `json:"serverId,omitempty"`
 }
 
 // LdapBindPasswordConfirmationResult lists the servers whose reminder was cleared.

@@ -79,16 +79,12 @@ func (o *Ops) CloneDatabase(ctx context.Context, req clonesnap.CloneRequest, act
 		return task.Task{}, problem.Validation("The request is invalid.", bad...)
 	}
 	// The copy runs as the service role, so this is the one check that stops a role from copying a database it could not read (P7).
-	var allowed bool
-	if err := o.asServiceRO(ctx, "postgres", func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `SELECT coalesce((SELECT r.rolsuper OR (r.rolcreatedb AND pg_catalog.pg_has_role(r.oid, d.datdba, 'USAGE') AND pg_catalog.pg_has_role(r.oid, o.oid, 'USAGE'))
-			FROM pg_catalog.pg_roles r, pg_catalog.pg_database d, pg_catalog.pg_roles o WHERE r.rolname = $1::pg_catalog.text AND d.datname = $2::pg_catalog.text::pg_catalog.name AND o.rolname = $3::pg_catalog.text), false)`,
-			actor, req.Source, owner).Scan(&allowed)
-	}); err != nil {
+	allowed, err := o.mayCopyAs(ctx, actor, req.Source, owner)
+	if err != nil {
 		return task.Task{}, err
 	}
 	if !allowed {
-		return task.Task{}, problem.New(problem.Forbidden, "The role is not the owner of the database (it must be a superuser, or be able to act as the owner and have CREATEDB).")
+		return task.Task{}, problem.New(problem.Forbidden, copyForbiddenText)
 	}
 	if have[req.Name] {
 		return task.Task{}, problem.New(problem.AlreadyExists, "A database of this name exists.")

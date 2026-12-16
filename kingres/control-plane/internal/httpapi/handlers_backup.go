@@ -9,7 +9,10 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"regexp"
 	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
@@ -53,6 +56,7 @@ type BackupService interface {
 	CreateSchedule(ctx context.Context, req service.ScheduleRequest, actor string) (map[string]any, error)
 	UpdateSchedule(ctx context.Context, id int64, req service.ScheduleRequest, actor string) (map[string]any, error)
 	DeleteSchedule(ctx context.Context, id int64) error
+	DeleteRepository(ctx context.Context, id int64, actor string) error
 	Runs(ctx context.Context, limit int, cursor string) (service.Page[map[string]any], error)
 	Run(ctx context.Context, id int64) (map[string]any, error)
 	StartRestorePoint(ctx context.Context, req service.PointRequest, trigger string, scheduleID int64, actor string) (task.Task, error)
@@ -98,6 +102,7 @@ func (s *Server) backupHandlers() map[string]handlerFunc {
 		"getBackupSchedule":              s.getBackupSchedule,
 		"updateBackupSchedule":           s.updateBackupSchedule,
 		"deleteBackupSchedule":           s.deleteBackupSchedule,
+		"deleteBackupRepository":         s.deleteBackupRepository,
 		"listBackupRuns":                 s.listBackupRuns,
 		"getBackupRun":                   s.getBackupRun,
 		"createRestorePoint":             s.createRestorePoint,
@@ -127,6 +132,8 @@ func (s *Server) needBackup() (BackupService, error) {
 // backupProblem maps what the service says to a problem of the contract.
 func backupProblem(err error) error {
 	var ve *service.ValidationError
+	var iu *catalog.InUseError
+	var vs *service.ValidationErrors
 	var re *service.RequirementError
 	var we *service.WalChoiceError
 	var wt *service.WalTooSmallError
@@ -137,6 +144,8 @@ func backupProblem(err error) error {
 	switch {
 	case err == nil:
 		return nil
+	case errors.As(err, &iu):
+		return problem.New(problem.RepositoryInUse, "The repository is still in use: "+strings.Join(iu.Reasons, "; ")+".")
 	case errors.Is(err, service.ErrDisabled):
 		return problem.New(problem.BackupDisabled, "Backup and restore is not switched on for this cluster.")
 	case errors.Is(err, service.ErrNotFound):
@@ -184,7 +193,7 @@ func backupProblem(err error) error {
 	case errors.As(err, &rf):
 		return restoreRefusal(rf)
 	case errors.As(err, &iv):
-		return problem.Validation(iv.Message, problem.FieldError{Field: "/" + iv.Field, Message: iv.Message, Code: "invalid"})
+		return problem.Validation(iv.Message, problem.FieldError{Field: fieldPointer(iv.Field), Message: iv.Message, Code: "invalid"})
 	case errors.As(err, &re):
 		return problem.New(problem.ServerRequirementMissing, "Nothing was changed. "+re.Error())
 	case errors.As(err, &we):
@@ -193,8 +202,17 @@ func backupProblem(err error) error {
 		return problem.New(problem.WalDeviceTooSmall, wt.Error())
 	case errors.As(err, &xe):
 		return xe.Problem()
+	case errors.As(err, &vs):
+		// several mistakes: one entry of errors for each, and the detail is the sentence of the contract for them all
+		fe := make([]problem.FieldError, 0, len(vs.Items))
+		for _, it := range vs.Items {
+			code, msg := splitMachineCode(it.Message)
+			fe = append(fe, problem.FieldError{Field: fieldPointer(it.Field), Message: msg, Code: code})
+		}
+		return problem.Validation("The request has "+strconv.Itoa(len(fe))+" mistakes: see errors.", fe...)
 	case errors.As(err, &ve):
-		return problem.Validation(ve.Message, problem.FieldError{Field: ve.Field, Message: ve.Message, Code: "invalid"})
+		code, msg := splitMachineCode(ve.Message)
+		return problem.Validation(msg, problem.FieldError{Field: fieldPointer(ve.Field), Message: msg, Code: code})
 	}
 	return err
 }
@@ -375,7 +393,7 @@ func (s *Server) setBackupRetention(c *call, w http.ResponseWriter, r *http.Requ
 		return p
 	}
 	var req service.RetentionRequest
-	if err := s.bodyClosed(w, r, &req); err != nil {
+	if err := s.bodyWith(w, r, &req, true, "fullCount", "fullDays", "incrementalPerFull", "archiveDays", "keepRestorePoints"); err != nil {
 		return err
 	}
 	out, err := b.SetRetention(r.Context(), id, req, c.session.Username)
@@ -720,6 +738,24 @@ func (s *Server) deleteBackupSchedule(c *call, w http.ResponseWriter, r *http.Re
 	return nil
 }
 
+func (s *Server) deleteBackupRepository(c *call, w http.ResponseWriter, r *http.Request) error {
+	b, err := s.needBackup()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	id := pp.pathInt64("repositoryId")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	if err := b.DeleteRepository(r.Context(), id, c.session.Username); err != nil {
+		return backupProblem(err)
+	}
+	c.addDetails(map[string]any{"repositoryId": id})
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
 func (s *Server) listBackupRuns(_ *call, w http.ResponseWriter, r *http.Request) error {
 	b, err := s.needBackup()
 	if err != nil {
@@ -844,4 +880,26 @@ func restoreRefusal(r *restoreplan.Refusal) error {
 		return problem.New(problem.EngineMajorMismatch, r.Text)
 	}
 	return problem.New(problem.TargetNotAllowed, r.Text)
+}
+
+// fieldPointer is the JSON Pointer of a body property that the service names as "confirm.word" or "s3/region" (a query parameter, which the contract names without a slash, stays as it is).
+func fieldPointer(f string) string {
+	switch {
+	case f == "cursor" || f == "limit":
+		return f
+	case strings.HasPrefix(f, "/"):
+		return f
+	}
+	return "/" + strings.ReplaceAll(f, ".", "/")
+}
+
+var machineCodeRE = regexp.MustCompile(`^([a-z][a-z0-9]*(?:_[a-z0-9]+)+):\s+`)
+
+// splitMachineCode takes the machine code off the front of a message ("repository_plain_directory_not_acknowledged: /srv/x is not a mount point"): the code goes to the code
+// of the field error and the sentence stays the message. A message that has none is "invalid".
+func splitMachineCode(m string) (code, msg string) {
+	if loc := machineCodeRE.FindStringSubmatchIndex(m); loc != nil {
+		return m[loc[2]:loc[3]], m[loc[1]:]
+	}
+	return "invalid", m
 }

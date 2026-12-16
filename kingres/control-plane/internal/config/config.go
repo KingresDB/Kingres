@@ -282,7 +282,7 @@ var settings = []setting{
 		apply: dur(func(c *Config) *time.Duration { return &c.ShutdownTimeout })},
 	{key: "max-body-bytes", env: "KINGRES_MAX_BODY_BYTES", usage: "maximum request body size in bytes",
 		apply: integer(func(c *Config) *int64 { return &c.MaxBodyBytes }, 1)},
-	{key: "login-rate-limit", env: "KINGRES_LOGIN_RATE_LIMIT", usage: "login attempts per client address and user name per window",
+	{key: "login-rate-limit", env: "KINGRES_LOGIN_RATE_LIMIT", usage: "login attempts per client address, and failed attempts per user name, per window",
 		apply: func(c *Config, v string) error {
 			n := int64(0)
 			if err := integer(func(*Config) *int64 { return &n }, 1)(c, v); err != nil {

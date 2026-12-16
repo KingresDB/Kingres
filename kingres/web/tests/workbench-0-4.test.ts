@@ -14,6 +14,7 @@ async function runStatement() {
   const user = userEvent.setup()
   await renderApp('/workbench')
   await screen.findByRole('option', { name: 'shop' })
+  await user.type(screen.getByLabelText(/^sql/i), 'select * from orders')
   await user.click(screen.getByRole('button', { name: /^run$/i }))
 }
 
@@ -54,5 +55,20 @@ describe('workbench result limits', () => {
     await runStatement()
     expect(await screen.findByText(/larger than 1 MiB/)).toBeInTheDocument()
     expect(screen.getByText('Cannot be done')).toBeInTheDocument()
+  })
+})
+
+describe('the Run button of the workbench', () => {
+  it('says why it does nothing while the editor is empty, and stops saying so once a statement is typed', async () => {
+    const user = userEvent.setup()
+    await renderApp('/workbench')
+    await screen.findByRole('option', { name: 'shop' })
+    const run = screen.getByRole('button', { name: /^run/i })
+    expect(run).toHaveAttribute('aria-disabled', 'true')
+    expect(run).toHaveAttribute('title', 'Type a statement first.')
+    expect(run).toHaveAccessibleDescription('Type a statement first.')
+    await user.type(screen.getByLabelText(/^sql/i), 'select 1')
+    expect(run).not.toHaveAttribute('aria-disabled', 'true')
+    expect(run).not.toHaveAttribute('title')
   })
 })

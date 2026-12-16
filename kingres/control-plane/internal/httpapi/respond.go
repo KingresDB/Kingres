@@ -4,6 +4,8 @@
 package httpapi
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +17,26 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
 )
+
+// hasBody reports whether the request carries a body, for an operation whose body is optional. A request of a known length says so; a chunked request (length -1)
+// is asked for its first byte, which is put back, so an empty chunked body is no body and not a decoding error. A body that cannot be read (a connection that broke, a
+// timeout) is not "no body": it is reported as a body, so that the decoder meets the same error and the request is a 400 decode error, and is not run as if the client had
+// sent nothing.
+func hasBody(r *http.Request) bool {
+	if r.Body == nil || r.Body == http.NoBody || r.ContentLength == 0 {
+		return false
+	}
+	if r.ContentLength > 0 {
+		return true
+	}
+	br := bufio.NewReader(r.Body)
+	_, err := br.Peek(1)
+	r.Body = struct {
+		io.Reader
+		io.Closer
+	}{br, r.Body}
+	return err == nil || !errors.Is(err, io.EOF)
+}
 
 // writeProblem sends p with the request path and id of r.
 func writeProblem(w http.ResponseWriter, r *http.Request, p *problem.Problem) {
@@ -48,7 +70,8 @@ func (s *Server) decodeJSON(w http.ResponseWriter, r *http.Request, dst any) *pr
 // contract declares closed); otherwise it is 400 bad_request.
 func (s *Server) decodeJSONMode(w http.ResponseWriter, r *http.Request, dst any, closed bool) *problem.Problem {
 	r.Body = http.MaxBytesReader(w, r.Body, s.deps.MaxBodyBytes)
-	dec := json.NewDecoder(r.Body)
+	var seen bytes.Buffer
+	dec := json.NewDecoder(io.TeeReader(r.Body, &seen))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(dst); err != nil {
 		var tooBig *http.MaxBytesError
@@ -68,7 +91,10 @@ func (s *Server) decodeJSONMode(w http.ResponseWriter, r *http.Request, dst any,
 	if dec.More() {
 		return problem.New(problem.BadRequest, "The request body has data after the JSON document.")
 	}
-	return nil
+	if p := checkEmptyMembers(r, seen.Bytes()); p != nil {
+		return p
+	}
+	return checkRequiredScalars(r, seen.Bytes())
 }
 
 // safeJSONError describes a decoding error without echoing request content.

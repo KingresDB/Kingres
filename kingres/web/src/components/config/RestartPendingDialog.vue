@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
 // Restarts the instances that wait for a restart because of a configuration change (`restartPendingInstances`, task
-// `config.restart`). A primary that restarts is downtime for its shard group and failover does not exist yet, so the
+// `config.restart`). A primary that restarts is downtime for its shard group and a restart is not a failover, so the
 // dialog says so first and the button stays off until the administrator has acknowledged it. The task's steps are the
 // order the server follows: a standby before its primary when a setting a standby needs at least as high goes up, the
 // primary first when it goes down; a mixed change is refused with the settings named.

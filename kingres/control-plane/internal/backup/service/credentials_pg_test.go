@@ -209,8 +209,10 @@ func TestTheKeysAreCheckedAndNoRefusalRepeatsThem(t *testing.T) {
 		"public-key with no key":   {Name: "x", Kind: "s3", Encryption: "public-key", S3: &storeopen.S3Config{Endpoint: "https://s3.example", Region: "r", Bucket: "bucket-one"}},
 		"a key with no mode":       {Name: "x", Kind: "s3", PublicKey: "kingres-public-key-v1:AAAAA", S3: &storeopen.S3Config{Endpoint: "https://s3.example", Region: "r", Bucket: "bucket-one"}},
 	} {
+		// one mistake is a *ValidationError, several (a bucket for a directory is the mistake of the kind and of the settings) are a *ValidationErrors
 		var ve *service.ValidationError
-		if _, err := s.CreateRepository(ctx, req, "t"); !errors.As(err, &ve) {
+		var vs *service.ValidationErrors
+		if _, err := s.CreateRepository(ctx, req, "t"); !errors.As(err, &ve) && !errors.As(err, &vs) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -364,7 +366,7 @@ func TestAPublicKeyRepositoryHoldsOnlyThePublicKeyAndTheCheckNeedsThePrivateOne(
 	if _, err := s.CheckKey(ctx, id, pub); !errors.As(err, &ve) {
 		t.Errorf("the public key is not the key that opens: %v", err)
 	}
-	if _, err := s.CreateRepository(ctx, service.CreateRepositoryRequest{Name: "pk2", Kind: "directory", Directory: filepath.Join(dataDir, "pk2"), Encryption: "public-key", PublicKey: priv}, "t"); !errors.As(err, &ve) {
+	if _, err := s.CreateRepository(ctx, service.CreateRepositoryRequest{Name: "pk2", Kind: "directory", Directory: filepath.Join(dataDir, "pk2"), Encryption: "public-key", PublicKey: priv}, "t"); !isInvalid(err) {
 		t.Errorf("a private key given as the public key: %v", err)
 	}
 }
@@ -490,7 +492,7 @@ func TestAPublicKeyRepositoryRefusesTheOperationsThatReadItsBackups(t *testing.T
 	if _, _, err := s.ExpireBackups(ctx, id, false, "t"); !errors.Is(err, service.ErrCredentialsMissing) || len(rec.got) != before {
 		t.Errorf("an expiry: %v (tasks %d)", err, len(rec.got))
 	}
-	g := 0
+	g := 1 // the map group (0) is refused before the repository is read: its restore is a part of the restore of a cluster
 	if _, err := s.PlanRestore(ctx, restoreplan.Request{Kind: restoreplan.KindInstance, GroupID: &g, Target: restoreplan.Target{Type: restoreplan.TargetLatest}}); !errors.Is(err, service.ErrCredentialsMissing) {
 		t.Errorf("the plan of a restore: %v", err)
 	}
@@ -624,4 +626,11 @@ func TestTheKeyOfARepositoryThatCouldNotBeMadeIsRemovedFromTheStore(t *testing.T
 	if rs, err := s.Repositories(ctx, 10, ""); err != nil || len(rs.Items) != 0 {
 		t.Fatalf("%v %v", rs.Items, err)
 	}
+}
+
+// isInvalid is true for a refusal of the request: one mistake is a *ValidationError, several are a *ValidationErrors.
+func isInvalid(err error) bool {
+	var one *service.ValidationError
+	var many *service.ValidationErrors
+	return errors.As(err, &one) || errors.As(err, &many)
 }

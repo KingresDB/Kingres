@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref } from 'vue'
+import { computed, defineAsyncComponent, nextTick, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import ProblemNotice from '@/components/ProblemNotice.vue'
 import FormField from '@/components/FormField.vue'
@@ -19,6 +19,7 @@ const router = useRouter()
 
 const username = ref('')
 const password = ref('')
+const passwordInput = ref<HTMLInputElement | null>(null)
 const error = ref<unknown>(null)
 // bootstrap.ts adds ?expired=1 when a request reports that the session is gone.
 const expired = route.query.expired === '1'
@@ -48,6 +49,10 @@ async function submit(): Promise<void> {
   } catch (e) {
     error.value = e
     password.value = ''
+    busy.value = false
+    // The button was disabled while the request ran and took the focus with it: the field to retype is next.
+    await nextTick()
+    passwordInput.value?.focus()
   } finally {
     busy.value = false
   }
@@ -95,6 +100,7 @@ async function submit(): Promise<void> {
           <FormField v-slot="slot" label="Password">
             <input
               v-bind="slot"
+              ref="passwordInput"
               v-model="password"
               class="input"
               type="password"

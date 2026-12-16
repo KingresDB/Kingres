@@ -40,6 +40,7 @@ type world struct {
 	live           map[string]string
 	lease          map[string]bool // server holds the lease of group 1
 	leaseHeldByOld bool            // the grantors still renew the old holder
+	oldWaitsForUs  bool            // the old primary's server answers "not ready" to a task step for as long as this server holds the fence lease (the instance waits for its lease)
 	leaseErr       error           // the call that takes the fence lease fails with this error
 	frozen         bool
 	// From the first call that asks for the fence lease on, the renewal of the freeze fails with renewFreezeErr, and a
@@ -210,6 +211,10 @@ func (p fpeers) hang(ctx context.Context, op, server string) error {
 }
 
 func (p fpeers) unreach(server string) error {
+	if p.w.oldWaitsForUs && server == p.w.oldSrv && p.w.lease[p.w.self] {
+		p.w.rec("asked-while-held-back %s", server)
+		return fmt.Errorf("%w: not ready, its instance waits for its group lease", ErrUnreachable)
+	}
 	if p.w.stateDown[server] {
 		return ErrUnreachable
 	}

@@ -12,12 +12,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcmirror"
 )
+
+// NameRE is the shape of the name of a source and of a mirror; the tables of both have it as a CHECK, so a name outside it is refused here with a 400 and never reaches
+// the table, which would answer with an error of PostgreSQL.
+var NameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 
 // Records opens a transaction on the system database (the same shape as livetransfer.Records).
 type Records struct {

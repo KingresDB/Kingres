@@ -718,3 +718,13 @@ func TestPreloadChangeAsksThePeersAgainBeforeTheFirstWrite(t *testing.T) {
 		t.Errorf("the record changed: %v", c.store.libs)
 	}
 }
+
+// The refusal of resumeTask for a failed server join says what to do (issue: it said only which kinds can be resumed).
+func TestResumeRefusalOfAServerAddSaysToAddAgain(t *testing.T) {
+	if got := resumeRefusal("server.add"); !strings.Contains(got, "addServer") || !strings.Contains(got, "cleaned up") {
+		t.Errorf("server.add: %q", got)
+	}
+	if got := resumeRefusal("backup.run"); !strings.Contains(got, "preload") {
+		t.Errorf("another kind: %q", got)
+	}
+}

@@ -67,7 +67,8 @@ func fixedNotes(r *Report) {
 		"policies and comments", "views, materialized views and extensions"}
 }
 
-// inspect checks that the source is an ordinary, undistributed table and reads its columns.
+// inspect checks that the source is an ordinary, undistributed table and reads its columns. A distributed table is named as one before it is judged by its relkind: its root is
+// a partitioned table on the group, and "not an ordinary table" is not what a person who asked for a distributed table needs to read.
 func inspect(ctx context.Context, src *pgx.Conn, o Object) (oid uint32, cols []column, err error) {
 	var kind string
 	err = src.QueryRow(ctx, `SELECT c.oid, c.relkind::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = $1 AND c.relname = $2`, o.Schema, o.Table).Scan(&oid, &kind)
@@ -76,13 +77,6 @@ func inspect(ctx context.Context, src *pgx.Conn, o Object) (oid uint32, cols []c
 	}
 	if err != nil {
 		return 0, nil, err
-	}
-	var partitioned bool
-	if err := src.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_inherits WHERE inhrelid = $1) OR EXISTS (SELECT 1 FROM pg_inherits WHERE inhparent = $1)`, oid).Scan(&partitioned); err != nil {
-		return 0, nil, err
-	}
-	if kind != "r" || partitioned {
-		return 0, nil, fmt.Errorf("%w: %s is not one (or it is partitioned, or a partition)", ErrNotTable, o)
 	}
 	var hasDist bool
 	if err := src.QueryRow(ctx, `SELECT to_regclass('kingres.dist_table') IS NOT NULL`).Scan(&hasDist); err != nil {
@@ -96,6 +90,13 @@ func inspect(ctx context.Context, src *pgx.Conn, o Object) (oid uint32, cols []c
 		if dist {
 			return 0, nil, fmt.Errorf("%w: %s", ErrDistributed, o)
 		}
+	}
+	var partitioned bool
+	if err := src.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_inherits WHERE inhrelid = $1) OR EXISTS (SELECT 1 FROM pg_inherits WHERE inhparent = $1)`, oid).Scan(&partitioned); err != nil {
+		return 0, nil, err
+	}
+	if kind != "r" || partitioned {
+		return 0, nil, fmt.Errorf("%w: %s is not one (or it is partitioned, or a partition)", ErrNotTable, o)
 	}
 	rows, err := src.Query(ctx, `SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull, coalesce(pg_get_expr(d.adbin, d.adrelid), ''), a.attgenerated::text, a.attidentity::text
 		FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum

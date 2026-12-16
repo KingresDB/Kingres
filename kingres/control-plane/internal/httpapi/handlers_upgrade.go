@@ -93,7 +93,7 @@ func (s *Server) updateUpgradeSettings(c *call, w http.ResponseWriter, r *http.R
 		return err
 	}
 	var in upgradesvc.Settings
-	if err := s.bodyClosed(w, r, &in); err != nil {
+	if err := s.bodyWith(w, r, &in, true, "checkEnabled", "checkIntervalSeconds", "fetchEnabled"); err != nil {
 		return err
 	}
 	out, err := u.UpdateSettings(r.Context(), in)
@@ -243,7 +243,7 @@ func (s *Server) declareUpgradeConsistent(c *call, w http.ResponseWriter, r *htt
 		return err
 	}
 	var in upgradesvc.ClearRequest
-	if r.ContentLength != 0 {
+	if hasBody(r) {
 		if err := s.bodyClosed(w, r, &in); err != nil {
 			return err
 		}

@@ -138,7 +138,7 @@ func (s *Server) getLedgerCheckReport(_ *call, w http.ResponseWriter, r *http.Re
 	}
 	pp := newParams(r)
 	db := pp.pathName("databaseName")
-	id := pp.pathInt64("reportId")
+	id := pp.pathInt64Min("reportId", 1)
 	if p := pp.err(); p != nil {
 		return p
 	}

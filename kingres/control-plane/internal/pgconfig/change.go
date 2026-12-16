@@ -39,6 +39,19 @@ func prob(i int, field, code, msg string) api.ConfigProblem {
 	return api.ConfigProblem{Index: i, Pointer: "/changes/" + strconv.Itoa(i) + field, Code: code, Message: msg}
 }
 
+// levelRefusal is CheckLevel with the pointer of the member of the change that the refusal is about: a managed or a refused parameter is about the name, a level that the
+// parameter cannot be set at is about the level.
+func levelRefusal(meta Setting, cl Class, level string) (ptr, code, msg string) {
+	code, msg = CheckLevel(meta, cl, level)
+	switch code {
+	case "":
+		return "", "", ""
+	case "config_parameter_managed", "config_parameter_refused":
+		return "/name", code, msg
+	}
+	return "/level", code, msg
+}
+
 // check runs layers 1 to 3 of the validation (design config-phase13.md, "Validation") for a request.
 // Nothing is written.
 func (l *Leader) check(ctx context.Context, sn *snapshot, req api.ConfigChangeRequest) (checked, error) {
@@ -102,8 +115,8 @@ func (l *Leader) check(ctx context.Context, sn *snapshot, req api.ConfigChangeRe
 			bad("/level", "config_level_not_allowed", "The level must be cluster, serverGroup, server or database.")
 			continue
 		}
-		if code, msg := CheckLevel(meta, cl, c.Level); code != "" {
-			bad("/level", code, msg)
+		if ptr, code, msg := levelRefusal(meta, cl, c.Level); code != "" {
+			bad(ptr, code, msg)
 			continue
 		}
 		switch c.Level {
@@ -216,38 +229,43 @@ func hasStored(rows []valueRow, name, level, scope string) bool {
 	return false
 }
 
-// asProblem turns the first problem of a refused request into the API's answer.
+// asProblem turns a refused request into the API's answer. The code and the sentence are those of the first problem; when the request has more than one, the answer lists
+// every one of them in errors, so that a request is corrected once and not once for each of its mistakes.
 func asProblem(ps []api.ConfigProblem) error {
 	if len(ps) == 0 {
 		return nil
 	}
-	var errs []problem.FieldError
+	all := make([]problem.FieldError, 0, len(ps))
 	for _, p := range ps {
-		if p.Code == "config_value_invalid" {
-			errs = append(errs, problem.FieldError{Field: p.Pointer, Message: p.Message, Code: "invalid_value"})
+		code := p.Code
+		if code == "config_value_invalid" {
+			code = "invalid_value"
 		}
+		all = append(all, problem.FieldError{Field: p.Pointer, Message: p.Message, Code: code})
 	}
 	first := ps[0]
+	typed := func(c problem.Code) error {
+		pr := problem.New(c, first.Message)
+		if len(ps) > 1 {
+			pr.Errors = all
+		}
+		return pr
+	}
 	switch first.Code {
 	case "config_parameter_unknown":
-		return problem.New(problem.ConfigParameterUnknown, first.Message)
+		return typed(problem.ConfigParameterUnknown)
 	case "config_parameter_managed":
-		return problem.New(problem.ConfigParameterManaged, first.Message)
+		return typed(problem.ConfigParameterManaged)
 	case "config_parameter_refused":
-		return problem.New(problem.ConfigParameterRefused, first.Message)
+		return typed(problem.ConfigParameterRefused)
 	case "config_level_not_allowed":
-		return problem.New(problem.ConfigLevelNotAllowed, first.Message)
+		return typed(problem.ConfigLevelNotAllowed)
 	case "config_value_below_floor":
-		return problem.New(problem.ConfigValueBelowFloor, first.Message)
+		return typed(problem.ConfigValueBelowFloor)
 	case "not_found":
-		return problem.New(problem.NotFound, first.Message)
+		return typed(problem.NotFound)
 	}
-	if len(errs) == 0 {
-		for _, p := range ps {
-			errs = append(errs, problem.FieldError{Field: p.Pointer, Message: p.Message, Code: "invalid_value"})
-		}
-	}
-	return problem.Validation("A value is not valid for its parameter.", errs...)
+	return problem.Validation("A value is not valid for its parameter.", all...)
 }
 
 // Preview answers previewConfigChange.
@@ -474,7 +492,7 @@ func restartOrder(sn *snapshot, servers map[string]bool, want map[string]map[str
 		}
 	}
 	for _, id := range sortedKeys(servers) {
-		add(id, 1, roleAt(sn, id, 1, "primary"), 0)
+		add(id, 1, roleAt(sn, id, 1, "primary"), instanceGroup(sn, id, 1))
 		for _, p := range sn.pairs {
 			if p.Server == id {
 				add(id, p.InstanceID, roleAt(sn, id, p.InstanceID, "standby"), p.Group)
@@ -697,11 +715,37 @@ func roleAt(sn *snapshot, server string, inst int, def string) string {
 	return def
 }
 
-// instanceGroup is the shard group of an instance that has no standby record: instance 1 belongs to group 0, and a primary that a switchover or a failover made
-// from a standby belongs to the one group whose primary its server runs now and that no other primary of the server explains. -1 when that is not clear.
+// firstInstanceGroup is the shard group that instance 1 of a server serves. On a cluster of several servers every server's own instance 1 is the primary of
+// its own group (the first server the map group 0, the next one group 1 and so on), so when the server runs the primary of exactly one group and has no other
+// primary instance, instance 1 is that one. Anything less clear (no primaries known, a promoted standby beside instance 1) gives group 0 as before.
+func firstInstanceGroup(sn *snapshot, server string) int32 {
+	st := sn.states[server]
+	if st == nil {
+		return 0
+	}
+	for _, in := range st.Instances {
+		if in.ID != 1 && in.Role == "primary" {
+			return 0
+		}
+	}
+	found, n := int32(0), 0
+	for g, s := range sn.primaries {
+		if s == server {
+			found, n = g, n+1
+		}
+	}
+	if n != 1 {
+		return 0
+	}
+	return found
+}
+
+// instanceGroup is the shard group of an instance that has no standby record: instance 1 belongs to the group that firstInstanceGroup names, and a primary that a
+// switchover or a failover made from a standby belongs to the one group whose primary its server runs now and that no other primary of the server explains. -1 when
+// that is not clear.
 func instanceGroup(sn *snapshot, server string, inst int) int32 {
 	if inst == 1 {
-		return 0
+		return firstInstanceGroup(sn, server)
 	}
 	st := sn.states[server]
 	if st == nil || roleAt(sn, server, inst, "standby") != "primary" {
@@ -713,7 +757,7 @@ func instanceGroup(sn *snapshot, server string, inst int) int32 {
 			continue
 		}
 		if in.ID == 1 {
-			taken[0] = true
+			taken[firstInstanceGroup(sn, server)] = true
 		}
 		for _, p := range sn.pairs {
 			if p.Server == server && p.InstanceID == in.ID {

@@ -270,6 +270,9 @@ func healable(err error) bool {
 			return true
 		case ae.Code == "apply_failed":
 			var lag *roleLagError
+			if validSQLState(ae.SQLState) { // the field first; a server of 0.5.0 wrote the state into the text
+				return sqlstateCodeHealable(ae.SQLState, errors.As(err, &lag))
+			}
 			return sqlstateHealable(ae.Message, errors.As(err, &lag))
 		}
 		return false
@@ -299,7 +302,45 @@ func sqlstateHealable(msg string, lag bool) bool {
 	if m == nil {
 		return true
 	}
-	code := m[1] + m[2]
+	return sqlstateCodeHealable(m[1]+m[2], lag)
+}
+
+// validSQLState says whether s is a state as PostgreSQL writes it (five characters, digits and capital letters): what a peer sends in its own field is read only so.
+func validSQLState(s string) bool {
+	if len(s) != 5 {
+		return false
+	}
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'A' || c > 'Z') {
+			return false
+		}
+	}
+	return true
+}
+
+// sqlstatePlainRE is the state at the end of a message in the parentheses of the old carrier: "text (SQLSTATE KE001)".
+var sqlstatePlainRE = regexp.MustCompile(`\s*\(SQLSTATE ([0-9A-Z]{5})\)\s*$`)
+
+// SplitSQLState takes the state off the end of a message of the form "text (SQLSTATE xxxxx)", which is how a server of 0.5.0 carried it between servers and how a state reached
+// the people who read the text. It returns the text without it and the state ("" when the message has none). The carrier of the state is the field of the answer (APIError.SQLState,
+// CallError.SQLState); this is the fallback for a peer that does not send the field, and what keeps the state out of the sentence that a user reads.
+func SplitSQLState(msg string) (clean, state string) {
+	m := sqlstatePlainRE.FindStringSubmatchIndex(msg)
+	if m == nil {
+		return msg, ""
+	}
+	return msg[:m[0]], msg[m[2]:m[3]]
+}
+
+// SQLStateOf returns the state that a message names at its start ("SQLSTATE xxxxx: text") or at its end ("text (SQLSTATE xxxxx)"), "" when it names none.
+func SQLStateOf(msg string) string {
+	if m := sqlstateRE.FindStringSubmatch(strings.TrimSpace(msg)); m != nil {
+		return m[1] + m[2]
+	}
+	return ""
+}
+
+func sqlstateCodeHealable(code string, lag bool) bool {
 	if lag && (code == "42704" || code == "42P01") {
 		return true
 	}

@@ -624,7 +624,8 @@ func (d *Driver) stopTablesIn(ctx context.Context, m cdcstore.Mirror, in TaskInp
 			return err
 		}
 	}
-	stmts := []string{fmt.Sprintf(`DELETE FROM kingres_mirror.progress WHERE mirror_id = %d`, m.ID)}
+	// the lock makes the emptiness check and the drop one step against a prepare that makes the table and its row in the same database (cdcnative.ProgressLockSQL)
+	stmts := []string{cdcnative.ProgressLockSQL, fmt.Sprintf(`DELETE FROM kingres_mirror.progress WHERE mirror_id = %d`, m.ID), DropEmptyProgressSQL}
 	if err := d.Nodes.Router(ctx, m.Database, stmts); err != nil {
 		return fmt.Errorf("the progress row: %w", err)
 	}
@@ -645,6 +646,12 @@ func (d *Driver) stopTablesIn(ctx context.Context, m cdcstore.Mirror, in TaskInp
 	}
 	return nil
 }
+
+// DropEmptyProgressSQL drops the table kingres_mirror.progress once the last mirror of the database has left its row: the table is a plain table that a live transfer of the
+// database would otherwise meet (a push refuses a plain table of a cluster with several groups). A database with another mirror keeps it, and the next cdc.prepare makes it
+// again (CREATE TABLE IF NOT EXISTS, cdcnative.ProgressDDL). The statement list that runs it starts with cdcnative.ProgressLockSQL: a prepare of another mirror takes the same
+// lock first, so the table cannot be dropped between its CREATE and its INSERT.
+const DropEmptyProgressSQL = `DO $kg$ BEGIN IF to_regclass('kingres_mirror.progress') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM kingres_mirror.progress) THEN DROP TABLE kingres_mirror.progress; END IF; END $kg$`
 
 func (d *Driver) stopFinish(ctx context.Context, in TaskInput) error {
 	if err := d.native(); err != nil {

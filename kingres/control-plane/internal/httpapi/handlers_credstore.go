@@ -34,6 +34,18 @@ func storedSecretIDOf(r *http.Request) (string, error) {
 	return id, nil
 }
 
+// optionalServerID is the serverId member of a body that may leave it out ("" then means every server). A member that is present is a ServerId of the contract: 1 to 255
+// characters, so an empty string is refused and never read as "every server".
+func optionalServerID(p *string) (string, error) {
+	if p == nil {
+		return "", nil
+	}
+	if n := len(*p); n < 1 || n > 255 {
+		return "", problem.Validation("The server id is invalid.", problem.FieldError{Field: "/serverId", Message: "must be between 1 and 255 characters", Code: "out_of_range"})
+	}
+	return *p, nil
+}
+
 func (s *Server) listSecrets(_ *call, w http.ResponseWriter, r *http.Request) error {
 	o, err := s.needOps()
 	if err != nil {
@@ -99,12 +111,16 @@ func (s *Server) confirmSecretRotated(c *call, w http.ResponseWriter, r *http.Re
 		return err
 	}
 	var req api.StoredSecretRotationConfirmation
-	if r.ContentLength != 0 {
+	if hasBody(r) {
 		if err := s.bodyClosed(w, r, &req); err != nil {
 			return err
 		}
 	}
-	out, err := o.ConfirmSecretRotated(r.Context(), id, req.ServerID)
+	server, err := optionalServerID(req.ServerID)
+	if err != nil {
+		return err
+	}
+	out, err := o.ConfirmSecretRotated(r.Context(), id, server)
 	if err != nil {
 		return err
 	}

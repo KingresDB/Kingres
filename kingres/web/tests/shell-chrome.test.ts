@@ -110,13 +110,27 @@ describe('the link to the source', () => {
     await renderApp('/servers')
     await screen.findByRole('heading', { level: 1, name: 'Servers' })
     await screen.findByTestId('running-version')
-    expect(screen.getByTestId('running-version')).toHaveTextContent(
-      'KingresDB 0.1.0 on PostgreSQL 18.7',
-    )
+    expect(screen.getByTestId('running-version')).toHaveTextContent('KingresDB 0.1.0')
     expect(await sourceLink()).toHaveAttribute(
       'href',
       'https://github.com/KingresDB/Kingres/tree/0123456789abcdef0123456789abcdef01234567',
     )
+  })
+
+  it('names the PostgreSQL version after the sign-in, from the server that has a session, and not on the sign-in page', async () => {
+    await renderApp('/servers')
+    await screen.findByRole('heading', { level: 1, name: 'Servers' })
+    await screen.findByText(/on PostgreSQL 18\.7/)
+    expect(screen.getByTestId('running-version')).toHaveTextContent(
+      'KingresDB 0.1.0 on PostgreSQL 18.7',
+    )
+  })
+
+  it('does not name the PostgreSQL version to a caller without a session', async () => {
+    await renderApp('/login', { user: null })
+    await screen.findByRole('heading', { name: /sign in to kingresdb/i })
+    await screen.findByTestId('running-version')
+    expect(screen.getByTestId('running-version')).not.toHaveTextContent(/PostgreSQL/)
   })
 
   it('points to the repository when the server reports no commit', async () => {

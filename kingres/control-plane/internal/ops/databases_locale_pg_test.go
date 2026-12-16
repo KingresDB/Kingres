@@ -60,3 +60,26 @@ func TestIntegrationCreateDatabaseChecksTheLibcLocale(t *testing.T) {
 		t.Fatalf("the probe left %d collations (%v)", n, err)
 	}
 }
+
+// An encoding that PostgreSQL does not know, or that only clients use, is refused at the request with a validation error on the field, not accepted and
+// failed later in the task.
+func TestIntegrationCreateDatabaseChecksTheEncoding(t *testing.T) {
+	o, in := pgOps(t)
+	ctx := context.Background()
+	c := in.Connect(t, "postgres")
+	if _, err := c.Exec(ctx, `CREATE ROLE app LOGIN`); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"NOPE", "SJIS"} {
+		req := api.DatabaseCreateRequest{Name: "baddb", General: &api.DatabaseGeneralInput{Owner: "app", Encoding: bad}}
+		_, err := o.PrepareCreateDatabase(ctx, "app", req)
+		var pr *problem.Problem
+		if !errors.As(err, &pr) || len(pr.Errors) != 1 || pr.Errors[0].Field != "/general/encoding" {
+			t.Fatalf("encoding %s: got %v, want one validation error on /general/encoding", bad, err)
+		}
+	}
+	req := api.DatabaseCreateRequest{Name: "okdb", General: &api.DatabaseGeneralInput{Owner: "app", Encoding: "LATIN1"}}
+	if _, err := o.PrepareCreateDatabase(ctx, "app", req); err != nil {
+		t.Fatalf("LATIN1: %v", err)
+	}
+}

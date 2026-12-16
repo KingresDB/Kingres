@@ -330,6 +330,14 @@ func (o *Ops) PrepareVerification(ctx context.Context, db string, req api.Ledger
 		if err := needCurrentLedger(ctx, tx); err != nil {
 			return err
 		}
+		// An empty ledger has nothing to verify and no record can be made of it (CP2-08): it is refused here, as the digest of an empty ledger is, and not started as a task that fails
+		var top *int64
+		if err := tx.QueryRow(ctx, "SELECT max(height) FROM kingres.ledger_blocks").Scan(&top); err != nil {
+			return err
+		}
+		if top == nil {
+			return problem.New(problem.Conflict, "The ledger is empty: there is nothing to verify.")
+		}
 		if req.DigestID == nil {
 			return nil
 		}

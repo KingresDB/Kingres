@@ -259,7 +259,8 @@ async function save(): Promise<void> {
           <input v-model="form.clusterRoles" type="checkbox" :value="c.name" />
           <span
             ><code><SafeName :value="c.name" kind="text" :max="60" /></code>
-            <span class="muted"><SafeName :value="c.description" kind="text" :max="200" /></span
+            <span class="muted role-description"
+              ><SafeName :value="c.description" kind="text" :max="200" /></span
           ></span>
         </label>
         <p v-if="clusterRoleInfo.isPending.value" class="muted">Loading cluster roles...</p>
@@ -281,3 +282,10 @@ async function save(): Promise<void> {
     </template>
   </AppDialog>
 </template>
+
+<style scoped>
+/* The description of a cluster role is a line of its own, not a continuation of the role name. */
+.role-description {
+  display: block;
+}
+</style>

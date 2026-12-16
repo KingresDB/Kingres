@@ -27,7 +27,10 @@ func Held(ctx context.Context) bool { v, _ := ctx.Value(heldKey{}).(bool); retur
 func WithHeld(ctx context.Context) context.Context { return context.WithValue(ctx, heldKey{}, true) }
 
 // TakenOver is the reason a task gives when the poll loop claimed it; Resumer looks for it.
-const TakenOver = "taken_over: the task was claimed by the poll loop of the task engine and is resumed by the starter of the backup feature"
+const TakenOver = "The task was claimed by the poll loop of the task engine and is resumed by the starter of the backup feature."
+
+// takenOverLegacy is the start of the reason that earlier versions wrote (a machine code in front of the sentence); a task paused by one of them is still resumed.
+const takenOverLegacy = "taken_over"
 
 // checkHeld is the first thing a long step does.
 func checkHeld(ctx context.Context) error {
@@ -168,7 +171,7 @@ func (r *Resumer) Once(ctx context.Context) (int, error) {
 	}
 	n := 0
 	for _, t := range tasks {
-		if t.State != task.Paused || !strings.HasPrefix(t.Kind, "backup.") || !strings.HasPrefix(t.Detail, "taken_over") {
+		if t.State != task.Paused || !strings.HasPrefix(t.Kind, "backup.") || (!strings.HasPrefix(t.Detail, TakenOver) && !strings.HasPrefix(t.Detail, takenOverLegacy)) {
 			continue
 		}
 		if err := eng.Resume(ctx, t.ID); err != nil {

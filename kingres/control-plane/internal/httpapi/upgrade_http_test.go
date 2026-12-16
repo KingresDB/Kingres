@@ -596,7 +596,7 @@ func TestTheUploadOfAReleaseSignedInParts(t *testing.T) {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
 	got, _ := svc.Store.List("0.3.0", 18)
-	if strings.Join(got, ",") != "kingres-SHA256SUMS-manifest,kingres-SHA256SUMS-manifest.note,kingres-SHA256SUMS-pg18-deb,kingres-SHA256SUMS-pg18-deb.note,"+deb+",kingres-upgrade-0.3.0.json" {
+	if strings.Join(got, ",") != "kingres-SHA256SUMS-manifest,kingres-SHA256SUMS-manifest.note,kingres-SHA256SUMS-pg18-deb,kingres-SHA256SUMS-pg18-deb.note,kingres-upgrade-0.3.0.json,"+deb { // the store lists in byte order: the hyphen sorts before the underscore
 		t.Errorf("the store holds %v", got)
 	}
 	rels := decode(t, e.do(req{method: "GET", path: "/api/v1/upgrade/releases", bearer: admin}))["items"].([]any)

@@ -214,6 +214,7 @@ func (m *Manager) saveSettings(id int, s ManagedSettings) error {
 // Only a directory with our marker is touched; removing an instance that does
 // not exist is not an error.
 func (m *Manager) Remove(ctx context.Context, id int) error {
+	defer m.HoldStopped(id, false)
 	if _, err := m.Managed(id); err != nil {
 		if errors.Is(err, ErrNotManaged) {
 			if dir, derr := m.Dir(id); derr == nil {

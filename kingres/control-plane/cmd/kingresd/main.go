@@ -210,11 +210,14 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			return fmt.Errorf("%w (setting pg-bin-dir / KINGRES_PG_BIN_DIR)", err)
 		}
 		log.Info("PostgreSQL programs", "dir", binDir)
+	} else if found {
+		// -stop-instances: the programs are there and are not verified (see above); saying that none were found would be false.
+		log.Info("PostgreSQL programs (not verified: orderly stop)", "dir", binDir)
 	} else {
 		log.Warn("no PostgreSQL programs found (set pg-bin-dir): this server cannot create or manage a cluster")
 	}
 	internalPort := 0
-	if cfg.InternalListen == "" && binDir != "" {
+	if cfg.InternalListen == "" && binDir != "" && !stopOnly {
 		// A server that runs alone can ignore this. Servers that will run together need it on every one of them: it is how they find each other when one joins or is
 		// added, and a join that finds nothing there fails (the REST port plus one is where the others look).
 		log.Info("the internal API is off (internal-listen is empty): this server cannot join another server, be added to a cluster or add servers; to run several servers together set internal-listen (environment KINGRES_INTERNAL_LISTEN, for example 0.0.0.0:8092, the REST port plus one) on every server and restart it")
@@ -444,7 +447,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		ring = monitor.NewRing(1440, 2000)
 		// Local is set whether or not the internal API is on: the steps of a task that run on this server (the preload change, the restart of an
 		// instance, the extension checks) use it, and a one-server install, which a package starts without "internal-listen", has no one else to run them.
-		opsSvc = &ops.Ops{Service: svc, Local: svc, Roles: proxy, Instances: svc.Manager(), WritableIDs: svc.WritableIDs, ServerHost: serverHost, PGPort: cfg.PGPort, Log: log, DiskFree: diskFreeOf(serverHost, cfg.DataDir), ExtAllowUnlisted: cfg.ExtensionsAllowUnlisted, Fault: faultHook}
+		opsSvc = &ops.Ops{Service: svc, Local: svc, Roles: proxy, Instances: svc.Manager(), WritableIDs: svc.WritableIDs, LocalDirOfPort: localDirOfPort(svc), ServerHost: serverHost, PGPort: cfg.PGPort, Log: log, DiskFree: diskFreeOf(serverHost, cfg.DataDir), ExtAllowUnlisted: cfg.ExtensionsAllowUnlisted, Fault: faultHook}
 		opsSvc.Audit = auditFn(sink, log)
 		opsSvc.Transfer = transferConfig(cfg, checkedAuthn, auditFn(sink, log))
 		opsSvc.HostFacts = hostFactsOf(cfg)
@@ -993,6 +996,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 				log.Error("writing the audit log", "error", err)
 			}
 		}}
+	if bkp != nil {
+		hd.AfterRoles = afterRolesRunner(bgCtx, &wg, completeGroupsTimeout, bkp.switcher.CompleteGroups, log)
+	}
 	if members != nil {
 		hd.PC = members.Client
 	}
@@ -1193,4 +1199,16 @@ func writeServiceStoppingMark(dir string) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(dir, serviceStoppingMark), []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
+}
+
+// localDirOfPort resolves a port to the local instance that listens on it and says whether that instance hosts the system database (the primary of the map group).
+func localDirOfPort(svc *cluster.Service) func(port int) (int, bool, bool) {
+	return func(port int) (int, bool, bool) {
+		for _, li := range svc.LocalInstances() {
+			if li.Port == port && !li.Unfinished {
+				return li.ID, li.ID == svc.ConnectID() && li.Role.Group == 0 && li.Role.Writable(), true
+			}
+		}
+		return 0, false, false
+	}
 }

@@ -5,7 +5,7 @@ databases            2
 open alerts          critical 1, warning 2, info 0 (partial: no count from 10.0.0.3)
 manager leader       10.0.0.2
 map group available  true
-servers              {"draining":1,"live":1}
+servers              live 1, draining 1
 rebalance needed     true
 rebalance running    false
 updated              2026-11-28T10:00:00Z

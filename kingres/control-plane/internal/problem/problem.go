@@ -147,6 +147,7 @@ const (
 	LedgerInUse                Code = "ledger_in_use"
 	ExtensionVersionRequired   Code = "extension_version_required"
 	StandbyReplayTooLong       Code = "standby_replay_too_long"
+	CopySpeedNotMeasured       Code = "copy_speed_not_measured"
 	TablespaceInUse            Code = "tablespace_in_use"
 	TruncateTriggerPresent     Code = "truncate_trigger_present"
 	SnapshotLimit              Code = "snapshot_limit"
@@ -217,6 +218,7 @@ const (
 	PlanStale                         Code = "plan_stale"
 	RestoreInProgress                 Code = "restore_in_progress"
 	NewNameExists                     Code = "new_name_exists"
+	RepositoryInUse                   Code = "repository_in_use"
 	ScratchNoRoom                     Code = "scratch_no_room"
 	RestorePromoted                   Code = "restore_promoted"
 	OlderGeneration                   Code = "older_generation"
@@ -490,6 +492,7 @@ var specs = map[Code]struct {
 	LedgerInUse:                     {409, "The database has the ledger", "ledger-in-use"},
 	ExtensionVersionRequired:        {409, "A newer extension version is required", "extension-version-required"},
 	StandbyReplayTooLong:            {409, "A standby would replay the copy for too long", "standby-replay-too-long"},
+	CopySpeedNotMeasured:            {409, "The copy speed is not measured yet", "copy-speed-not-measured"},
 	TablespaceInUse:                 {409, "The database has objects in a tablespace", "tablespace-in-use"},
 	TruncateTriggerPresent:          {409, "A table has a truncate trigger", "truncate-trigger-present"},
 	SnapshotLimit:                   {409, "The snapshot limit is reached", "snapshot-limit"},
@@ -546,6 +549,7 @@ var specs = map[Code]struct {
 	PlanStale:                         {409, "The plan is stale", "plan-stale"},
 	RestoreInProgress:                 {409, "A restore is under way", "restore-in-progress"},
 	NewNameExists:                     {409, "The new name is taken", "new-name-exists"},
+	RepositoryInUse:                   {409, "The repository is in use", "repository-in-use"},
 	ScratchNoRoom:                     {409, "There is no room for the scratch restore", "scratch-no-room"},
 	RestorePromoted:                   {409, "The restored instance was promoted", "restore-promoted"},
 	OlderGeneration:                   {409, "A server holds newer keys", "older-generation"},
@@ -640,8 +644,8 @@ var specs = map[Code]struct {
 	NotAvailableInContainer:  {422, "Not available in this container", "not-available-in-container"},
 	RunnerUnavailable:        {503, "The runner is not available", "runner-unavailable"},
 	RunnerMemoryUnavailable:  {503, "There is not enough memory for the runner", "runner-memory-unavailable"},
-	TransferNotReady:          {409, "The transfer is not in a state that allows this", "transfer-not-ready"},
-	AcknowledgementMissing:    {422, "An acknowledgement is missing", "acknowledgement-missing"},
+	TransferNotReady:         {409, "The transfer is not in a state that allows this", "transfer-not-ready"},
+	AcknowledgementMissing:   {422, "An acknowledgement is missing", "acknowledgement-missing"},
 }
 
 // New returns a Problem for the code with the standard status, title and

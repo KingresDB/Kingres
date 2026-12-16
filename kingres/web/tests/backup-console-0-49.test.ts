@@ -329,6 +329,46 @@ describe('the page, with the feature on', () => {
     expect(button).toHaveAttribute('title', expect.stringMatching(/failed cannot be verified/i))
   })
 
+  it('a repository is deleted after a confirmation, and one that a schedule names is refused with the reason', async () => {
+    const user = userEvent.setup()
+    await renderApp('/backup?tab=repositories')
+    const list = within(await screen.findByTestId('backup-repositories'))
+    await list.findByTestId('repository-1')
+    backupMockState().schedules[0]!.repositoryId = 1
+    await user.click(list.getByTestId('delete-repository-1'))
+    let dlg = await dialogOf(/delete the repository/i)
+    await user.click(dlg.getByRole('button', { name: /^delete$/i }))
+    expect(await dlg.findByText(/1 schedule\(s\) name it \(nightly\)/i)).toBeInTheDocument()
+    expect(backupMockState().repositories).toHaveLength(1)
+    await user.click(dlg.getByRole('button', { name: /cancel/i }))
+    backupMockState().schedules[0]!.repositoryId = null
+    await user.click(list.getByTestId('delete-repository-1'))
+    dlg = await dialogOf(/delete the repository/i)
+    expect(
+      dlg.getByText(/files in the directory or the bucket are not deleted/i),
+    ).toBeInTheDocument()
+    expect(dlg.getByText(/backup lineages.*retention policy/is)).toBeInTheDocument()
+    expect(dlg.queryByTestId('delete-releases-key')).toBeNull()
+    await user.click(dlg.getByRole('button', { name: /^delete$/i }))
+    await waitFor(() => expect(backupMockState().repositories).toHaveLength(0))
+  })
+
+  it('deleting a repository whose key the cluster keeps says that the key is released and asks for its name', async () => {
+    const user = userEvent.setup()
+    backupMockState().repositories[0]!.encryption = 'shared-key'
+    await renderApp('/backup?tab=repositories')
+    const list = within(await screen.findByTestId('backup-repositories'))
+    await user.click(await list.findByTestId('delete-repository-1'))
+    const dlg = await dialogOf(/delete the repository/i)
+    expect(dlg.getByTestId('delete-releases-key')).toHaveTextContent(/recovery sheet/i)
+    const button = dlg.getByRole('button', { name: /^delete$/i })
+    expect(button).toBeDisabled()
+    await user.type(dlg.getByRole('textbox'), 'main')
+    expect(button).toBeEnabled()
+    await user.click(button)
+    await waitFor(() => expect(backupMockState().repositories).toHaveLength(0))
+  })
+
   it('the schedules tab adds a schedule, refuses a fast one in the dialog, and removes one after a confirmation', async () => {
     const user = userEvent.setup()
     await renderApp('/backup?tab=schedules')

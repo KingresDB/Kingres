@@ -90,7 +90,7 @@ func (s *Server) setStorage(c *call, w http.ResponseWriter, r *http.Request, par
 	db, schema, table := pp.pathName("databaseName"), pp.pathName("schemaName"), pp.pathName("tableName")
 	part := ""
 	if partition {
-		part = pp.pathName("partitionName")
+		part = pp.pathPartitionName("partitionName")
 	}
 	dry := pp.boolQuery("dryRun")
 	if p := pp.err(); p != nil {
@@ -188,7 +188,7 @@ func (s *Server) runPartitionPolicy(c *call, w http.ResponseWriter, r *http.Requ
 		return err
 	}
 	var req api.RunPartitionPolicyRequest
-	if r.ContentLength != 0 { // the body is optional
+	if hasBody(r) { // the body is optional
 		if err := s.bodyClosed(w, r, &req); err != nil {
 			return err
 		}
@@ -260,7 +260,7 @@ func (s *Server) planPartitionPolicy(_ *call, w http.ResponseWriter, r *http.Req
 		return err
 	}
 	var req api.PlanPartitionPolicyRequest
-	if r.ContentLength != 0 {
+	if hasBody(r) {
 		if err := s.bodyClosed(w, r, &req); err != nil {
 			return err
 		}

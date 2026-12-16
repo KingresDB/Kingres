@@ -198,27 +198,33 @@ var commitRE = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
 
 func (s *Server) getNodeState(c *call, w http.ResponseWriter, r *http.Request) error {
 	snap := s.deps.Setup.Snapshot()
-	pgv := "unknown"
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-	defer cancel()
-	if v, err := s.deps.Store.PostgresVersion(ctx); err == nil {
-		pgv = v
-	}
 	info := api.NodeStateInfo{
-		State: string(snap.State), Address: s.advertisedAddress(), Hostname: s.deps.Hostname,
-		Version: s.deps.Version, PostgresVersion: pgv,
+		State: string(snap.State), Version: s.deps.Version,
 		SetupTokenRequired: snap.State == setup.Uninitialized,
 		LocalhostOnly:      snap.State == setup.Uninitialized && s.deps.LoopbackOnly,
-		SetupTask:          snap.SetupTask,
+		SetupTask:          s.publicSetupTask(snap),
 	}
+	// The source commit is served in every state: the footer of the console, also on the sign-in page, links the source of the running version
+	// with it (AGPL-3.0-only, section 13), and it is the only way a caller without a session can find that source.
 	if commitRE.MatchString(s.deps.Commit) {
 		cm := s.deps.Commit
 		info.Commit = &cm
 	}
-	if snap.State != setup.Uninitialized {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if snap.State == setup.Uninitialized {
+		// The wizard needs these before there is a session. An initialized node does not tell them to a caller without one: the address and
+		// the host name map the network, the exact PostgreSQL version fingerprints the build (the signed-in roles read it from getThisServer), and the version of PostgreSQL is not even looked up for such a caller.
+		pgv := "unknown"
+		if v, err := s.deps.Store.PostgresVersion(ctx); err == nil {
+			pgv = v
+		}
+		info.Address, info.Hostname, info.PostgresVersion = s.advertisedAddress(), s.deps.Hostname, pgv
+		if s.setupAudience(c, r) {
+			info.InternalFingerprint = s.internalFingerprint()
+		}
+	} else {
 		info.ServerID = s.localServerID(ctx)
-	} else if s.setupAudience(c, r) {
-		info.InternalFingerprint = s.internalFingerprint()
 	}
 	if snap.ClusterID != "" {
 		id := snap.ClusterID
@@ -226,6 +232,29 @@ func (s *Server) getNodeState(c *call, w http.ResponseWriter, r *http.Request) e
 	}
 	s.writeJSON(w, r, http.StatusOK, info)
 	return nil
+}
+
+// setupTaskGrace is how long after it ended the steps and the text of the setup task are still served to a caller without a session: the wizard
+// reads the end of the task and shows its steps. After that only the summary line (id, kind, state, progress, times) is served, which is what a
+// script that waits for "done" needs.
+const setupTaskGrace = 10 * time.Minute
+
+// publicSetupTask is the setup task as an unauthenticated caller sees it.
+func (s *Server) publicSetupTask(snap setup.Persisted) *api.SetupTaskSummary {
+	t := snap.SetupTask
+	if t == nil || snap.State == setup.Uninitialized {
+		return t
+	}
+	switch t.State {
+	case "pending", "running", "paused":
+		return t
+	}
+	if s.now().Sub(t.UpdatedAt) < setupTaskGrace {
+		return t
+	}
+	cp := *t
+	cp.Steps, cp.Error, cp.Detail = []api.SetupTaskStep{}, nil, nil
+	return &cp
 }
 
 // advertisedAddress is host:port of this server; when the server listens on
@@ -296,8 +325,9 @@ func (s *Server) checkSetupTokenOp(_ *call, w http.ResponseWriter, _ *http.Reque
 }
 
 // login authenticates a PostgreSQL role. Attempts are rate limited per client
-// address and per user name; a successful login resets only the user's
-// counter, so signing in to one's own account does not erase the address'
+// address; failed attempts are also counted per user name, and an address that signed in as the
+// role within the session lifetime is admitted while that count is exhausted. A successful login
+// resets only the user's counter, so signing in to one's own account does not erase the address'
 // failure history. Passwords are used for the PostgreSQL connection and then
 // dropped; they are never logged or stored.
 func (s *Server) login(c *call, w http.ResponseWriter, r *http.Request) error {
@@ -339,10 +369,26 @@ func (s *Server) login(c *call, w http.ResponseWriter, r *http.Request) error {
 		return problem.Validation("The login request is invalid.", errs...)
 	}
 	userKey := "user:" + req.Username
-	if ok, wait := s.loginUser.Allow(userKey); !ok {
-		s.log.Warn("login rate limited for user", "request_id", stateOf(r).id, "remote", c.ip)
-		return rateLimited(wait)
+	addrKey := auth.AddressKey(c.ip)
+	// The slot of the role bucket is taken here, before the password is checked, so that attempts that run in parallel cannot all pass a
+	// check that none of them has recorded yet. It is given back unless the attempt was a wrong password, so only failed attempts fill the
+	// bucket of a role: a flood of wrong passwords can lock the role for strangers but not for an address that signed in as the role within
+	// the session lifetime, which is not held by the bucket and is still held by its own bucket (loginIP).
+	reserved := false
+	if !s.loginKnown.Has(req.Username, addrKey) {
+		ok, wait := s.loginUser.Allow(userKey)
+		if !ok {
+			s.log.Warn("login rate limited for user", "request_id", stateOf(r).id, "remote", c.ip)
+			return rateLimited(wait)
+		}
+		reserved = true
 	}
+	failed := false
+	defer func() {
+		if reserved && !failed {
+			s.loginUser.Release(userKey)
+		}
+	}()
 	audited = true
 	ev.Actor, ev.ResourceID = req.Username, req.Username
 	ev.Details = map[string]any{"issueToken": req.IssueToken}
@@ -355,6 +401,10 @@ func (s *Server) login(c *call, w http.ResponseWriter, r *http.Request) error {
 		return problem.New(problem.NoClusterRole, noClusterRoleText)
 	case errors.Is(err, auth.ErrInvalidCredentials):
 		ev.Details["reason"] = "invalid_credentials"
+		failed = true
+		if !reserved {
+			s.loginUser.Record(userKey)
+		}
 		return problem.New(problem.InvalidCredentials, "The user name or password is wrong.").
 			WithHeader("WWW-Authenticate", `Bearer realm="kingresd"`)
 	case err != nil:
@@ -389,6 +439,7 @@ func (s *Server) login(c *call, w http.ResponseWriter, r *http.Request) error {
 		out.Token = &tokenCred
 	}
 	s.loginUser.Reset(userKey)
+	s.loginKnown.Add(req.Username, addrKey)
 	http.SetCookie(w, s.sessionCookie(cookieCred, sess.ExpiresAt, int(s.deps.SessionTTL.Seconds())))
 	ev.Action, ev.Outcome = "login", audit.OutcomeSuccess
 	s.writeJSON(w, r, http.StatusOK, out)

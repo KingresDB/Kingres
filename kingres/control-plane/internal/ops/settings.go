@@ -53,8 +53,8 @@ func (o *Ops) UpdateClusterSettings(ctx context.Context, actor string, req api.C
 			set["autoFailover.enabled"] = *a.Enabled
 		}
 		if a.TimeoutSeconds != nil {
-			if *a.TimeoutSeconds < 1 || *a.TimeoutSeconds > 3600 {
-				errs = append(errs, field("/autoFailover/timeoutSeconds", "must be 1 to 3600", "out_of_range"))
+			if *a.TimeoutSeconds < 30 || *a.TimeoutSeconds > 3600 {
+				errs = append(errs, field("/autoFailover/timeoutSeconds", "must be 30 to 3600", "out_of_range"))
 			}
 			set["autoFailover.timeoutSeconds"] = *a.TimeoutSeconds
 		}

@@ -201,7 +201,8 @@ type Server struct {
 	publicLimiter *auth.Limiter     // all unauthenticated operations, per client address
 	reval         *auth.Revalidator // re-derives the cluster roles of every request
 	loginIP       *auth.Limiter     // login attempts per client address
-	loginUser     *auth.Limiter     // login attempts per user name
+	loginUser     *auth.Limiter     // failed login attempts per user name
+	loginKnown    *auth.KnownAddrs  // addresses that signed in as a role within the session lifetime
 	setupLimiter  *auth.Limiter     // setup token attempts per client address
 	inst          instanceState     // start and stop of the local instance
 	resCache      resourcesCache    // the resource figures of the servers (fillResources)
@@ -239,6 +240,7 @@ func build(d Deps, registry func(*Server) map[string]handlerFunc) (*Server, erro
 	s.publicLimiter = auth.NewLimiter(publicRateLimit, time.Minute, now)
 	s.loginIP = auth.NewLimiter(d.LoginRateLimit, d.LoginRateWindow, now)
 	s.loginUser = auth.NewLimiter(d.LoginRateLimit, d.LoginRateWindow, now)
+	s.loginKnown = auth.NewKnownAddrs(d.SessionTTL, now)
 	s.setupLimiter = auth.NewLimiter(setupFailLimit, time.Minute, now)
 
 	mux := http.NewServeMux()

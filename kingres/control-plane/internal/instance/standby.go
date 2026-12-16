@@ -79,6 +79,7 @@ func (m *Manager) IDs() []int {
 // of the standby and marks it as a standby with standby.signal. It does not start
 // the instance. A failure removes what it created.
 func (m *Manager) InitStandby(ctx context.Context, s StandbySpec) (err error) {
+	m.HoldStopped(s.ID, false) // a rebuilt standby has no operator stop behind it
 	dir, err := m.Dir(s.ID)
 	if err != nil {
 		return err

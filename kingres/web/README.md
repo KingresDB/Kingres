@@ -4,7 +4,7 @@
 # KingresDB web panel
 
 The management console of KingresDB: a single-page application (Vue 3, TypeScript, Vite) that is a client
-of the REST API in `kingres/api/openapi.yaml` (contract 0.36.0, 182 operations; the generated files follow the same
+of the REST API in `kingres/api/openapi.yaml` (contract 0.57.0, 398 operations; the generated files follow the same
 revision) and nothing else. The information architecture follows the
 "Management panel" chapter of `docs/architecture.md`: a first-run wizard, a **Cluster** scope and a
 **This server** scope. The guide for operators is in [../docs/guide/README.md](../docs/guide/README.md).
@@ -18,7 +18,7 @@ under `/api/`.
 
 **Pages** (routes of `src/router/index.ts`): the sign-in page (`/login`) and the first-run wizard (`/setup`); then, inside the
 shell, Dashboard, Servers (and one page per server), Databases (and one page per database and per table), Shards, Replication,
-Rebalance, Security, Ledger, Workbench, Tasks, Alerts, Logs, Settings, Configuration, and This server (with its logs). A role
+Rebalance, Security, Ledger, Backup, Mirrors (and one page per mirror and per cutover), Atomic visibility (one page per database), Workbench, Tasks, Alerts, Logs, Settings (with Extensions and Upgrade), Configuration, Warm-up, and This server (with its logs). A role
 that is too low gets the "not allowed" page (`/forbidden`), an unknown path the not-found page. What the pages do is described
 under "What the panel does for contract ..." below, which is the record of how each part was built.
 

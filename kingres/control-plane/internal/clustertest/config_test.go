@@ -489,7 +489,7 @@ func TestConfigClusterAndDatabaseTimeZone(t *testing.T) {
 	leader := c.Nodes[0]
 	mkDB(t, leader, "cfgtz")
 	t.Cleanup(func() {
-		body := leader.Expect(202, "DELETE", "/databases/cfgtz", nil)
+		body := leader.Expect(202, "DELETE", "/databases/cfgtz?confirm=cfgtz", nil)
 		leader.WaitTask(clustertest.TaskID(body), 3*time.Minute)
 	})
 	base := show(t, leader, "postgres", "TimeZone")

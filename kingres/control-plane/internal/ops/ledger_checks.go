@@ -134,6 +134,9 @@ func (o *Ops) ListCheckReports(ctx context.Context, db, kind string, taskID int6
 		page.NextCursor = &next
 		rows = rows[:p.Limit]
 	}
+	if rows == nil {
+		rows = []api.LedgerCheckReport{} // a store that found none answers nil; the contract says an array
+	}
 	page.Items = rows
 	return page, nil
 }

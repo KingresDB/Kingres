@@ -280,7 +280,7 @@ var Calls = map[string]Policy{
 	"POST /backup/restore/fence":    LeaderOrRestoreExecutor,
 	"POST /backup/restore/instance": LeaderOrRestoreExecutor,
 	// The file of the archive of the cluster for a server that joins after the switch-on (internal-api.md).
-	"POST /backup/state/put": LeaderOnly,
+	"POST /backup/state/put": LeaderOrJoining,
 	// The keys of a repository: the leader gives each server the sealed file of the access keys and of the key of an encrypted repository, and asks which generation it holds.
 	// The restore of a cluster: the sequences of a primary, and the exit of a kingresd (step 10). Both carry the fence header of the task run.
 	"POST /backup/restore/sequences":      LeaderOnly,
@@ -374,6 +374,10 @@ type CallError struct {
 	Status  int
 	Code    string
 	Message string
+	// SQLState is the five-character state that classifies the failure (a PostgreSQL SQLSTATE, or a KE code of the extension steps), when there is one. It is the carrier of
+	// the state between servers; the Message is for people and does not repeat it. A server before 0.5.1 sent the state at the end of the Message as "(SQLSTATE xxxxx)" and
+	// the receivers still read that form (see ops.SplitSQLState).
+	SQLState string
 }
 
 func (e *CallError) Error() string { return e.Code + ": " + e.Message }
@@ -594,8 +598,9 @@ func TLSConfig(cert tls.Certificate) *tls.Config {
 }
 
 type problem struct {
-	Error   string `json:"error"`
-	Message string `json:"message"`
+	Error    string `json:"error"`
+	Message  string `json:"message"`
+	SQLState string `json:"sqlState,omitempty"`
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -606,7 +611,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func fail(w http.ResponseWriter, status int, code, msg string) {
-	writeJSON(w, status, problem{code, msg})
+	writeJSON(w, status, problem{Error: code, Message: msg})
 }
 
 // ServeHTTP implements http.Handler.
@@ -831,7 +836,7 @@ func readBody(r *http.Request) ([]byte, error) {
 func (s *Server) answerError(w http.ResponseWriter, key string, err error) {
 	var ce *CallError
 	if errors.As(err, &ce) {
-		fail(w, ce.Status, ce.Code, ce.Message)
+		writeJSON(w, ce.Status, problem{Error: ce.Code, Message: ce.Message, SQLState: ce.SQLState})
 		return
 	}
 	s.log.Error("internal call failed", "call", key, "error", err)

@@ -188,7 +188,7 @@ func (s *Server) cloneDatabaseFromSnapshot(c *call, w http.ResponseWriter, r *ht
 	}
 	pp := newParams(r)
 	db := pp.pathName("databaseName")
-	id := pp.pathInt64("snapshotId")
+	id := pp.pathInt64Min("snapshotId", 1)
 	if p := pp.err(); p != nil {
 		return p
 	}
@@ -234,7 +234,7 @@ func (s *Server) getDatabaseSnapshot(_ *call, w http.ResponseWriter, r *http.Req
 	}
 	pp := newParams(r)
 	db := pp.pathName("databaseName")
-	id := pp.pathInt64("snapshotId")
+	id := pp.pathInt64Min("snapshotId", 1)
 	if p := pp.err(); p != nil {
 		return p
 	}
@@ -285,7 +285,7 @@ func (s *Server) updateDatabaseSnapshot(c *call, w http.ResponseWriter, r *http.
 	}
 	pp := newParams(r)
 	db := pp.pathName("databaseName")
-	id := pp.pathInt64("snapshotId")
+	id := pp.pathInt64Min("snapshotId", 1)
 	if p := pp.err(); p != nil {
 		return p
 	}
@@ -320,7 +320,7 @@ func (s *Server) deleteDatabaseSnapshot(c *call, w http.ResponseWriter, r *http.
 	}
 	pp := newParams(r)
 	db := pp.pathName("databaseName")
-	id := pp.pathInt64("snapshotId")
+	id := pp.pathInt64Min("snapshotId", 1)
 	confirm := pp.maxLen("confirm", 128)
 	if confirm == "" {
 		pp.fail("confirm", "is required: the label of the snapshot, or its id when it has none", "required")
@@ -345,7 +345,7 @@ func (s *Server) getDatabaseSnapshotGoBackPlan(_ *call, w http.ResponseWriter, r
 	}
 	pp := newParams(r)
 	db := pp.pathName("databaseName")
-	id := pp.pathInt64("snapshotId")
+	id := pp.pathInt64Min("snapshotId", 1)
 	if p := pp.err(); p != nil {
 		return p
 	}
@@ -365,7 +365,7 @@ func (s *Server) revertDatabaseToSnapshot(c *call, w http.ResponseWriter, r *htt
 	}
 	pp := newParams(r)
 	db := pp.pathName("databaseName")
-	id := pp.pathInt64("snapshotId")
+	id := pp.pathInt64Min("snapshotId", 1)
 	if p := pp.err(); p != nil {
 		return p
 	}

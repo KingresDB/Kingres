@@ -168,8 +168,9 @@ const staged = computed(() => (card.value?.staged ?? []).filter((s) => s.name !=
     <section v-if="overview.enabled" class="card" aria-labelledby="bk-off">
       <h2 id="bk-off">Switch backup off</h2>
       <p class="muted">
-        Stops archiving on every instance and breaks the chain of every lineage; nothing in a
-        repository is deleted.
+        Stops archiving and breaks the chain of every lineage; nothing in a repository is deleted.
+        Each instance drops the WAL it would have archived (the journal counts it) and reports
+        <code>archive_mode</code> as waiting for a restart; the restart ends the rest.
       </p>
       <GateButton
         op="disableBackup"

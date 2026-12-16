@@ -312,7 +312,7 @@ func TestPreflightOfAServerThatIsToJoin(t *testing.T) {
 	o := c.leader()
 	err := o.PreflightServer(context.Background(), "n")
 	wantCode(t, err, problem.ServerRequirementMissing)
-	if !strings.Contains(err.Error(), "plpython") || !strings.Contains(err.Error(), "KE004") {
+	if !strings.Contains(err.Error(), "plpython") || !strings.Contains(err.Error(), "(SQLSTATE KE004)") {
 		t.Fatalf("%v", err)
 	}
 	n.Packages = a.Packages

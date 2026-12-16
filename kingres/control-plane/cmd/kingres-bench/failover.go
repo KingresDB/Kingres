@@ -25,7 +25,7 @@ import (
 // cmdFailoverRun runs the register workload against a DSN, then reads every key back to find acknowledged writes that are gone.
 func cmdFailoverRun(args []string, out, errw io.Writer) int {
 	fs := newFlags("failover-run", errw)
-	dsn := fs.String("dsn", "", "connection string of the clients (several hosts and target_session_attrs=read-write are read by pgx)")
+	dsn := fs.String("dsn", "", "connection string of the clients (several hosts and the read-write attribute of the target session are read by pgx)")
 	setup := fs.String("setup-dsn", "", "connection string of the set-up (default: -dsn); S4 needs the map group primary")
 	distributed := fs.Bool("distributed", false, "distribute the register table by its key (S3 and S4)")
 	clients := fs.Int("clients", 16, "client goroutines")

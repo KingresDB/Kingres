@@ -137,7 +137,7 @@ func TestInstallRefusalCarriesTheBlockers(t *testing.T) {
 	_, err := c.install1(t, "fx_free", "")
 	p := wantCode(t, err, problem.FeatureLocked)
 	bl, ok := p.Reasons.([]api.TableBlocker)
-	if !ok || bl[0].Code != blkFeatureInUse || len(bl) != 3 || bl[2].Object != "public.t3" || !strings.Contains(p.Detail, "KE006") {
+	if !ok || bl[0].Code != blkFeatureInUse || len(bl) != 3 || bl[2].Object != "public.t3" || !strings.Contains(p.Detail, "(SQLSTATE KE006)") {
 		t.Fatalf("problem %+v", p)
 	}
 }
@@ -185,7 +185,7 @@ func TestInstallTaskFailuresNameTheStepAndCode(t *testing.T) {
 	in, _ := c.install1(t, "fx_files", "")
 	c.cp.states["b"].Digests["$extdir/fx_files/fx_files.so"] = dBad
 	got := c.run(t, KindExtensionInstall, "extension", "shop/fx_files", in)
-	if got.State != task.Failed || got.Error == nil || got.Error.Code != string(problem.ExtensionVersionMismatch) || !strings.Contains(got.Error.Message, "KE003") || !strings.Contains(got.Error.Message, "b") {
+	if got.State != task.Failed || got.Error == nil || got.Error.Code != string(problem.ExtensionVersionMismatch) || strings.Contains(got.Error.Message, "SQLSTATE") || !strings.Contains(got.Error.Message, "b") {
 		t.Fatalf("%s %+v", got.State, got.Error)
 	}
 	if len(c.cp.calls) != 0 {
@@ -196,7 +196,7 @@ func TestInstallTaskFailuresNameTheStepAndCode(t *testing.T) {
 	in, _ = c.install1(t, "fx_files", "")
 	c.cp.states["b"].Digests["$extdir/fx_files/fx_files.so"] = ""
 	got = c.run(t, KindExtensionInstall, "extension", "shop/fx_files", in)
-	if got.Error == nil || got.Error.Code != string(problem.ServerRequirementMissing) || !strings.Contains(got.Error.Message, "KE004") {
+	if got.Error == nil || got.Error.Code != string(problem.ServerRequirementMissing) || strings.Contains(got.Error.Message, "SQLSTATE") {
 		t.Fatalf("%s %+v", got.State, got.Error)
 	}
 	// The library is lost between the request and the run.
@@ -324,7 +324,7 @@ func TestRemoveRefusesDependentsAndNeverCascades(t *testing.T) {
 	c.cp.deps["fx_pure"] = []api.ExtensionDependent{{Kind: "column", Name: "table public.t column c"}, {Kind: "index", Name: "index i"}}
 	_, err := c.leader().PrepareRemoveExtension(context.Background(), "admin", "shop", "fx_pure")
 	p := wantCode(t, err, problem.ExtensionHasDependents)
-	if !strings.Contains(p.Detail, "KE008") || !strings.Contains(p.Detail, "2 objects") {
+	if !strings.Contains(p.Detail, "(SQLSTATE KE008)") || !strings.Contains(p.Detail, "2 objects") {
 		t.Errorf("detail %q", p.Detail)
 	}
 	// The dry run lists them.
@@ -377,7 +377,7 @@ func TestApplyKindsAnswerWithCodes(t *testing.T) {
 	raw := func(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
 	err := c.ops["b"].ApplyLocal(context.Background(), ApplyExtensionPackages, raw(extCheckOp{Database: "shop", Name: "fx_files"}))
 	var ce *internalapi.CallError
-	if !asCallError(err, &ce) || ce.Code != string(problem.ExtensionVersionMismatch) || ce.Status != 409 || !strings.Contains(ce.Message, "KE003") {
+	if !asCallError(err, &ce) || ce.Code != string(problem.ExtensionVersionMismatch) || ce.Status != 409 || ce.SQLState != "KE003" || strings.Contains(ce.Message, "SQLSTATE") {
 		t.Fatalf("package check: %v", err)
 	}
 	err = c.ops["b"].ApplyLocal(context.Background(), ApplyExtensionPackages, raw(extCheckOp{Database: "shop", Name: "stranger"}))

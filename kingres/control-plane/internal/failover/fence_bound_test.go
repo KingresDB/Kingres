@@ -180,3 +180,31 @@ func TestAPausedWaitForTheLeaseReleasesTheFenceAdoption(t *testing.T) {
 		}
 	})
 }
+
+// A failover that was paused for a decision and is repeated while the old primary's server is back from a partition: the server answers "not ready, its
+// instance waits for its group lease" for as long as this failover holds the fence lease, so a task step that asked it (the freeze of "Choose the
+// standby") waited until peerclient.NotReadyBound and the repeat failed after five minutes. The server that is held back by our own fence is not asked.
+func TestAServerHeldBackByTheFenceOfTheFailoverIsNotAskedAgain(t *testing.T) {
+	w := newWorld()
+	w.oldAlive, w.oldWritable = true, false
+	w.live["s1"] = "live"
+	w.oldWaitsForUs = true
+	r := w.runner()
+	w.fakeClock(r)
+	in := hardInput()
+	in.AllowDataLoss = true
+	name, err := runAll(t, r, in)
+	if err != nil {
+		t.Fatalf("%s: %v\n%s", name, err, strings.Join(w.log, "\n"))
+	}
+	p := w.index("promote s2")
+	if p < 0 {
+		t.Fatalf("nothing was promoted:\n%s", strings.Join(w.log, "\n"))
+	}
+	// The calls after the promotion are best effort and are not the subject here.
+	for _, l := range w.log[:p] {
+		if strings.HasPrefix(l, "asked-while-held-back") {
+			t.Fatalf("the server held back by our own fence was asked before the promotion:\n%s", strings.Join(w.log, "\n"))
+		}
+	}
+}

@@ -134,7 +134,7 @@ func (s *Server) upgradeLedgerExtension(c *call, w http.ResponseWriter, r *http.
 	if p := pp.err(); p != nil {
 		return p
 	}
-	if r.ContentLength != 0 {
+	if hasBody(r) {
 		var req struct{}
 		if err := s.bodyClosed(w, r, &req); err != nil {
 			return err
@@ -195,7 +195,7 @@ func (s *Server) getLedgerBundle(_ *call, w http.ResponseWriter, r *http.Request
 	}
 	pp := newParams(r)
 	db := pp.pathName("databaseName")
-	id := pp.pathInt64("bundleId")
+	id := pp.pathInt64Min("bundleId", 1)
 	if p := pp.err(); p != nil {
 		return p
 	}
@@ -225,7 +225,7 @@ func (s *Server) acknowledgeLedgerDivergence(c *call, w http.ResponseWriter, r *
 	}
 	pp := newParams(r)
 	db := pp.pathName("databaseName")
-	group := pp.pathInt64("shardGroupId")
+	group := pp.pathInt64Min("shardGroupId", 0)
 	if p := pp.err(); p != nil {
 		return p
 	}

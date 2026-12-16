@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -134,8 +135,24 @@ func (o *Ops) remoteRunner(server string) sqlRunner {
 		if o.Remote == nil {
 			return nil, errors.New("this server cannot read other servers")
 		}
-		return o.Remote.Query(ctx, server, sysdb.Database, sql)
+		rows, err := o.Remote.Query(ctx, server, sysdb.Database, sql)
+		return wholeNumbers(rows), err
 	}
+}
+
+// wholeNumbers gives the rows of another server the types that a local read has. The rows of the internal exec call travel as JSON, and JSON has one kind of number, so
+// a bigint (the OID of a role, the id of a group) arrives as a float64; the readers of this file ask for an int64, and a role that the server does have was then read as a
+// role with OID 0 (it was warned about as missing there and its identity never matched, so the alert trustedOwnerMissing never closed). A number that is whole and below
+// 2^53 becomes an int64; any other value is left as it is.
+func wholeNumbers(rows [][]any) [][]any {
+	for _, r := range rows {
+		for i, v := range r {
+			if f, ok := v.(float64); ok && f == math.Trunc(f) && math.Abs(f) < 1<<53 {
+				r[i] = int64(f)
+			}
+		}
+	}
+	return rows
 }
 
 // groupKeyVia is the key of the group of the instance that run reads: the shard group when the system database has the sharding catalogue, else the server
@@ -241,16 +258,21 @@ type serverView struct {
 
 // views reads, on this server and on every other, the roles with these names and these OIDs. A server that cannot be read is listed in unread and trusts nothing.
 func (o *Ops) views(ctx context.Context, names []string, oids []uint32) (views []serverView, unread []string) {
-	runners := []struct {
-		server string
-		run    sqlRunner
-	}{{o.ServerHost, o.localRunner()}}
+	runners := []serverRunner{{o.ServerHost, o.localRunner()}}
 	for _, s := range o.others(ctx) {
-		runners = append(runners, struct {
-			server string
-			run    sqlRunner
-		}{s.ID, o.remoteRunner(s.ID)})
+		runners = append(runners, serverRunner{s.ID, o.remoteRunner(s.ID)})
 	}
+	return viewsVia(ctx, runners, names, oids)
+}
+
+// serverRunner is the reader of one server.
+type serverRunner struct {
+	server string
+	run    sqlRunner
+}
+
+// viewsVia reads the roles with these names and OIDs through the given readers.
+func viewsVia(ctx context.Context, runners []serverRunner, names []string, oids []uint32) (views []serverView, unread []string) {
 	var conds []string
 	for _, n := range names {
 		lit, err := sqlx.QuoteLiteral(n)
@@ -300,9 +322,12 @@ type roleFact struct {
 }
 
 // attrTokens is the SQL that makes the Attrs of a role of pg_roles aliased r: the flags, the roles it is a member of and the roles that are its members, each with the grantor.
+// Only the memberships with the INHERIT or the SET option are read: a membership with neither (the ADMIN OPTION that the control plane gives kingres_admin and the creating
+// administrator when it makes a role) cannot act as the role, and it is made on the server that took the request only (the grant is not replicated), so every role that the
+// API made would differ between its servers by it.
 const attrTokens = `concat_ws(';', 'login=' || r.rolcanlogin, 'superuser=' || r.rolsuper, 'createrole=' || r.rolcreaterole, 'createdb=' || r.rolcreatedb, 'replication=' || r.rolreplication, 'bypassrls=' || r.rolbypassrls,
-		'memberof=' || coalesce((SELECT string_agg(g.rolname || '/' || coalesce(gr.rolname, ''), ',' ORDER BY g.rolname, gr.rolname) FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles g ON g.oid = m.roleid LEFT JOIN pg_catalog.pg_roles gr ON gr.oid = m.grantor WHERE m.member = r.oid), ''),
-		'members=' || coalesce((SELECT string_agg(g.rolname || '/' || coalesce(gr.rolname, ''), ',' ORDER BY g.rolname, gr.rolname) FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles g ON g.oid = m.member LEFT JOIN pg_catalog.pg_roles gr ON gr.oid = m.grantor WHERE m.roleid = r.oid), ''))`
+		'memberof=' || coalesce((SELECT string_agg(g.rolname || '/' || coalesce(gr.rolname, ''), ',' ORDER BY g.rolname, gr.rolname) FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles g ON g.oid = m.roleid LEFT JOIN pg_catalog.pg_roles gr ON gr.oid = m.grantor WHERE m.member = r.oid AND (m.inherit_option OR m.set_option)), ''),
+		'members=' || coalesce((SELECT string_agg(g.rolname || '/' || coalesce(gr.rolname, ''), ',' ORDER BY g.rolname, gr.rolname) FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles g ON g.oid = m.member LEFT JOIN pg_catalog.pg_roles gr ON gr.oid = m.grantor WHERE m.roleid = r.oid AND (m.inherit_option OR m.set_option)), ''))`
 
 // differingAttrs names the attributes on which two readings of a role disagree.
 func differingAttrs(a, b []string) []string {

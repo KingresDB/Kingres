@@ -20,6 +20,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cce/pgnative"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/intransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgconninfo"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgoutput"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgtest"
 )
@@ -356,7 +357,11 @@ func TestSourceFactsOnOfficialImages(t *testing.T) {
 				t.Fatalf("docker run: %v: %s", err, out)
 			}
 			t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() })
-			dsn := fmt.Sprintf("host=127.0.0.1 port=%d user=postgres password=pw24 dbname=postgres sslmode=disable", port)
+			dsn, err := pgconninfo.Format(pgconninfo.Pair{Key: "host", Value: "127.0.0.1"}, pgconninfo.Pair{Key: "port", Value: strconv.Itoa(port)}, pgconninfo.Pair{Key: "user", Value: "postgres"},
+				pgconninfo.Pair{Key: "password", Value: "pw24"}, pgconninfo.Pair{Key: "dbname", Value: "postgres"}, pgconninfo.Pair{Key: "sslmode", Value: "disable"})
+			if err != nil {
+				t.Fatal(err)
+			}
 			var c *pgx.Conn
 			deadline := time.Now().Add(90 * time.Second)
 			for {

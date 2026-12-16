@@ -104,6 +104,35 @@ func (s *Service) WireUploads() {
 	s.Uploads.Sink = func(f UploadFile) error { return s.sink(ctx, f) }
 }
 
+// partsFitTogether checks the signed parts that are uploaded together with the one that is being completed (sums and note of the name of file): the same rule as signed, which
+// refuses a set where a file is in two parts. The parts of a release of 0.5.0 are used when there are any, and the single file of an older release only when it is all there is.
+func (s *Service) partsFitTogether(file string, sums, note []byte, keys []upgradestore.Key) error {
+	name := file
+	if upgradestore.IsNoteName(file) {
+		name = strings.TrimSuffix(file, ".note")
+	}
+	all := []upgradestore.Signed{{Name: name, Sums: sums, Note: note}}
+	for _, p := range s.Uploads.uploadedSigned() {
+		if p.Name != name {
+			all = append(all, p)
+		}
+	}
+	var parts []upgradestore.Signed
+	for _, p := range all {
+		if p.Name != upgradestore.SumsBase {
+			parts = append(parts, p)
+		}
+	}
+	if len(parts) > 0 {
+		all = parts
+	}
+	if len(all) < 2 {
+		return nil
+	}
+	_, err := upgradestore.VerifySet(all, keys)
+	return err
+}
+
 func (s *Service) sink(ctx context.Context, f UploadFile) error {
 	kind, version, major := classify(f.Name)
 	switch kind {
@@ -135,11 +164,10 @@ func (s *Service) sink(ctx context.Context, f UploadFile) error {
 		if _, err := upgradestore.ParseSums(sums); err != nil {
 			return problem.New(problem.UploadChecksumMismatch, "The sums file does not read: "+cut(err.Error(), 160)+". The upload was deleted.")
 		}
-		// a file that is listed here and in a part uploaded before is refused (every file is in exactly one part)
-		if all := s.Uploads.uploadedSigned(); len(all) > 1 {
-			if _, err := upgradestore.VerifySet(all, keys); err != nil {
-				return problem.New(problem.UploadChecksumMismatch, "The sums files of this release do not fit together: "+cut(err.Error(), 160)+". The upload was deleted.")
-			}
+		// a file that is listed here and in a part uploaded before is refused (every file is in exactly one part). The upload that is being completed is not complete yet
+		// (its record says so after the sink returns), so uploadedSigned does not hold it: it is added here, or the last part of a pair would never be compared.
+		if err := s.partsFitTogether(f.Name, sums, note, keys); err != nil {
+			return problem.New(problem.UploadChecksumMismatch, "The sums files of this release do not fit together: "+cut(err.Error(), 160)+". The upload was deleted.")
 		}
 		return nil
 	case "package", "manifest":

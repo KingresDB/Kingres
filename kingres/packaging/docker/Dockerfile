@@ -155,11 +155,6 @@ COPY --from=build /src/kingres/packaging/deb/kingres.pam /etc/pam.d/kingres
 # the Debian package).
 COPY --from=build /work/info/doc/ /usr/share/doc/kingres/
 COPY kingres/packaging/deb/copyright /usr/share/doc/kingres/copyright
-# Licences: the text of the AGPL, the lists of third-party modules and the
-# copyright file that says which licence covers which files (the same one as
-# in the Debian package).
-COPY --from=build /work/info/doc/ /usr/share/doc/kingres/
-COPY kingres/packaging/deb/copyright /usr/share/doc/kingres/copyright
 COPY kingres/packaging/docker/entrypoint.sh /usr/local/bin/kingres-entrypoint
 COPY kingres/packaging/docker/healthcheck.sh /usr/local/bin/kingres-healthcheck
 RUN chmod 0755 /usr/local/bin/kingres-entrypoint /usr/local/bin/kingres-healthcheck

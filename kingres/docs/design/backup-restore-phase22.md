@@ -752,7 +752,7 @@ So switching archiving on is **two things**, and the second is never done by the
 The order matters for the standbys: a standby restarted first picks up `archive_mode = always` and is ready to archive when promoted; a primary restarted last
 has the downtime. For the **map group**, whose primary holds the system database that the task engine uses, the restart follows the existing refusal and order of `config.restart` (K26).
 
-**Instances created after the switch** (a new server, a new standby, a rebuilt old primary) are created with the block in their managed file from the first start; they never need
+**Instances created after the switch** (a new server, a new standby, a rebuilt old primary) are created with the block in their managed file from the first start; they never need **The first instance of a server that joins knows no group yet** (the catalog names it when the server is registered, after the instance exists): it starts with the block in its managed file and a state file in the state `awaitGroup`, in which the helper refuses every segment (the segments stay in `pg_wal`, none is lost), and the step that reads the catalog's roles gives the state file its lineage and makes it `active` (`enable.CompleteGroup`).
 the restart. **There is no option that prepares a cluster in advance** (B-h, decided): such an option would run the helper at every WAL segment while backup is off, an exception to R1 ("off means nothing"). An existing cluster needs one planned restart window, and so does a cluster that is created now and switched on later; the restart is offered and taken by an administrator, as above.
 
 ### 9.4 Monitoring the archive

@@ -162,7 +162,7 @@ func TestEstimates(t *testing.T) {
 		t.Errorf("a long replay: %+v", r)
 	}
 	sb.CopyBytesPerSecond = 0
-	if _, r := clonesnap.ReplayCheck(sb, clonesnap.ChooseStrategy(sb, s, "fileCopy"), s); r == nil || !strings.Contains(r.Detail, "not measured") {
+	if _, r := clonesnap.ReplayCheck(sb, clonesnap.ChooseStrategy(sb, s, "fileCopy"), s); r == nil || r.Code != "copy_speed_not_measured" || !strings.Contains(r.Detail, "not measured") {
 		t.Errorf("not measured: %+v", r)
 	}
 	small := inst("c", 3, "standby", 1*gib, clonesnap.ShareNo)

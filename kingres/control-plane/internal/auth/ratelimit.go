@@ -144,3 +144,21 @@ func (l *Limiter) Record(key string) {
 	}
 	l.hits[key] = append(h[i:], now)
 }
+
+// Release gives back the newest event of key, so that an event taken with
+// Allow before the outcome was known can be refunded when the outcome turns
+// out not to count (a successful sign-in). It does nothing when key has no
+// event in the window.
+func (l *Limiter) Release(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	h := l.hits[key]
+	if len(h) == 0 {
+		return
+	}
+	if len(h) == 1 {
+		delete(l.hits, key)
+		return
+	}
+	l.hits[key] = h[:len(h)-1]
+}

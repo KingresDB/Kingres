@@ -504,3 +504,93 @@ func TestATargetTimeAfterTheArchiveIsRefused(t *testing.T) {
 		t.Errorf("notes %v", plan.Notes)
 	}
 }
+
+// A database that is not sharded is wholly on group 0: when the repository has a backup of group 1 only, the plan refuses (it chose group 1 as "the only group" and the run then
+// restored an empty database), and a group other than 0 named by the request is refused too.
+func TestADatabaseThatIsNotShardedIsPlannedFromGroupZeroOnly(t *testing.T) {
+	f := newFixture(t)
+	f.wal(t, 1, 1, 12)
+	b := backup("full-b", "", 1, 5, 6, now.Add(-5*time.Hour))
+	in := f.inputs(tableReq(7), b)
+	in.Point = point("rp-1", 8, 1, true)
+	in.Database = &DatabaseFacts{Sharded: false}
+	if _, err := Build(context.Background(), in); err != nil {
+		t.Fatalf("group 0 has a backup: %v", err)
+	}
+	// only group 1 has a backup
+	lin1 := repo.Lineage{GroupID: 1, SystemIdentifier: "7000000000000000002"}
+	only1 := in
+	only1.Groups = map[int]Group{1: {GroupID: 1, Lineage: lin1, Backups: []repo.BackupRecord{b}}}
+	only1.Point = &Point{ID: 7, Name: "rp-1", TakenAt: now, State: "taken", Nodes: []PointNode{{NodeID: 1, GroupID: 0, RestoreLSN: lsn(8, 5000), Timeline: 1, WALArrived: true}, {NodeID: 2, GroupID: 1, RestoreLSN: lsn(8, 5000), Timeline: 1, WALArrived: true}}}
+	if _, err := Build(context.Background(), only1); code(err) != CodeNoBackup {
+		t.Errorf("only group 1 has a backup: %v, want %s", err, CodeNoBackup)
+	}
+	// with no facts the planner cannot know and takes the only group (the run refuses what it cannot do): it gets as far as the archive, not to a no_backup
+	unknown := only1
+	unknown.Database = nil
+	if _, err := Build(context.Background(), unknown); code(err) == CodeNoBackup {
+		t.Errorf("without facts: %v", err)
+	}
+	// a group other than 0
+	named := in
+	g := 1
+	named.Request.GroupID = &g
+	if _, err := Build(context.Background(), named); code(err) != CodeTargetNotAllowed {
+		t.Errorf("group 1 named for a database that is not sharded: %v", err)
+	}
+}
+
+// What the run cannot do for a sharded database the plan refuses: a restore of the database, and of a distributed table of it (the run fails with "only an ordinary table").
+func TestAShardedDatabaseOrADistributedTableIsRefusedInThePlan(t *testing.T) {
+	f := newFixture(t)
+	f.wal(t, 1, 1, 12)
+	b := backup("full-b", "", 1, 5, 6, now.Add(-5*time.Hour))
+	p := int64(7)
+	dbReq := Request{Kind: KindDatabase, Target: Target{Type: TargetRestorePoint, RestorePointID: &p}, Database: "shop", NewName: "shop2"}
+	in := f.inputs(dbReq, b)
+	in.Point = point("rp-1", 8, 1, true)
+	in.Database = &DatabaseFacts{Sharded: true}
+	if _, err := Build(context.Background(), in); code(err) != CodeTargetNotAllowed {
+		t.Errorf("a sharded database: %v", err)
+	}
+	in = f.inputs(tableReq(7), b)
+	in.Point = point("rp-1", 8, 1, true)
+	in.Database = &DatabaseFacts{Sharded: true, Distributed: []string{"public.orders"}}
+	if _, err := Build(context.Background(), in); code(err) != CodeTargetNotAllowed {
+		t.Errorf("a distributed table: %v", err)
+	}
+	in.Database = &DatabaseFacts{Sharded: true}
+	if _, err := Build(context.Background(), in); err != nil {
+		t.Errorf("a table that is not distributed in a sharded database: %v", err)
+	}
+}
+
+// The refusal of a sharded database is one text, with or without distributed tables; it names at most ten of them and counts the rest.
+func TestTheRefusalOfAShardedDatabaseIsOneTextThatNamesTenTables(t *testing.T) {
+	var many []string
+	for i := 0; i < 25; i++ {
+		many = append(many, fmt.Sprintf("public.t%02d", i))
+	}
+	got := ShardedDatabaseRefusal("shop", many)
+	if !strings.Contains(got, "public.t09") || strings.Contains(got, "public.t10") || !strings.Contains(got, "and 15 more") {
+		t.Errorf("%s", got)
+	}
+	bare := ShardedDatabaseRefusal("shop", nil)
+	if strings.Contains(bare, "distributed tables:") || !strings.HasPrefix(got, strings.TrimSuffix(strings.Split(bare, ". A sharded")[0], "")) {
+		t.Errorf("a sharded database without distributed tables says the same first sentence: %q vs %q", bare, got)
+	}
+	f := newFixture(t)
+	f.wal(t, 1, 1, 12)
+	b := backup("full-b", "", 1, 5, 6, now.Add(-5*time.Hour))
+	p := int64(7)
+	in := f.inputs(Request{Kind: KindDatabase, Target: Target{Type: TargetRestorePoint, RestorePointID: &p}, Database: "shop", NewName: "shop2"}, b)
+	in.Point = point("rp-1", 8, 1, true)
+	for _, facts := range []*DatabaseFacts{{Sharded: true}, {Sharded: true, Distributed: many}, {Distributed: []string{"public.a"}}} {
+		in.Database = facts
+		_, err := Build(context.Background(), in)
+		var r *Refusal
+		if !errors.As(err, &r) || r.Code != CodeTargetNotAllowed || !strings.Contains(r.Text, "the database shop is sharded") {
+			t.Errorf("%+v: %v", facts, err)
+		}
+	}
+}

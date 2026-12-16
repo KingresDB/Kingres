@@ -146,3 +146,14 @@ func TestDistBoundRE(t *testing.T) {
 		}
 	}
 }
+
+// partitionEvery is checked in the request, with the shapes of the contract, so a body that is wrong is 400 whoever owns the table (PT5H used to reach the SQL after the owner check).
+func TestPartitionEveryHasTheShapesOfTheContract(t *testing.T) {
+	for s, want := range map[string]bool{"PT1H": true, "PT12H": true, "PT5H": false, "PT24H": false, "P1D": true, "P3660D": true, "P3661D": false, "P1M": true, "P5M": false, "P6M": true,
+		"P12M": false, "P1Y": true, "P1000Y": true, "P1001Y": false, "P1DT1H": false, "PT90M": false} {
+		_, err := validatePolicy(api.PartitionPolicyRequest{PartitionEvery: s})
+		if (err == nil) != want {
+			t.Errorf("%q: error %v, want ok %v", s, err, want)
+		}
+	}
+}

@@ -85,7 +85,7 @@ What it does:
 
 - Puts the product under `/opt/kingres` and links the commands into `/usr/bin`: `kingresd`, `kingres-verify` and the clients with a `kingres-` prefix (`kingres-psql`, `kingres-pg_dump`, `kingres-pg_dumpall`, `kingres-pg_restore`, `kingres-pg_basebackup`, `kingres-pg_isready`, `kingres-pg_config`). The prefix keeps them apart from the `psql` of the distribution. The server programs (`postgres`, `initdb`, `pg_ctl`) are not on the `PATH`; `kingresd` runs them from `/opt/kingres/bin`. It also installs the root-owned upgrade helper `/opt/kingres/bin/kingres-upgrade-helper` (not on the `PATH`) with the systemd units `kingres-upgrade.socket` and `kingres-upgrade@.service`, and enables the socket: the console upgrade (phase 19) installs packages through it, and only the `kingres` user can connect (`/run/kingres-upgrade/helper.sock`, `root:kingres` 0660). The image has no helper.
 - Installs the service `kingres.service` (runs as the user `kingres`, never root) and starts it. The node is then uninitialized and its console listens on `127.0.0.1:8091` only.
-- Keeps settings in `/etc/kingres/kingresd.json` and secrets in `/etc/kingres/kingresd.env` (mode 0600). Both are conffiles: your changes survive an upgrade.
+- Keeps settings in `/etc/kingres/kingresd.json` and secrets in `/etc/kingres/kingresd.env` (mode 0600). Both are conffiles: your changes survive an upgrade, and a file you delete stays deleted (the package does not make `kingresd.env` again; the service runs without it).
 - Keeps all state in `/var/lib/kingres` (the database in `instances/1/pgdata`, the certificates in `pki/`, the audit log). The server log is in `instances/1/pgdata/log/`, and the log of `kingresd` is in the journal (`journalctl -u kingres`).
 
 Then create or join a cluster: [quickstart.md](quickstart.md).
@@ -103,7 +103,7 @@ Then create or join a cluster: [quickstart.md](quickstart.md).
 | Several servers | `server-host`, `internal-listen` (the console port plus one; **required on every server, the first one too**, and not set by the container image: without it nothing can be joined, see the troubleshooting entry in [quickstart.md](quickstart.md)), `pg-listen`: see [quickstart.md](quickstart.md) |
 | Prometheus scraping | `KINGRES_METRICS_TOKEN` in `kingresd.env`; metrics are at `/metrics` |
 
-All settings of `kingresd` are listed in [../../control-plane/README.md](../../control-plane/README.md), "Configuration".
+All settings of `kingresd`, with their defaults, are listed in [settings.md](settings.md) (`kingresd -h` prints the same list); [../../control-plane/README.md](../../control-plane/README.md), "Configuration", describes how they are read.
 
 **Service control.**
 
@@ -272,4 +272,4 @@ FATAL: lock file "postmaster.pid" already exists
   Then `docker start <container>`. If the log names `postmaster.pid` instead, move that file from `/var/lib/kingres/instances/1/pgdata/` the same way. Never move either file while a process of the instance is running.
 - **Debian package and RPM.** `systemctl stop kingres`, check with `ps -u kingres -o pid,args` that no `postgres` process is left, move `/run/kingres/1/.s.PGSQL.*` (and, if named in the log, `postmaster.pid` of the data directory) to another directory, then `systemctl start kingres`.
 
-**The status of the cluster.** Until 0.3.1 the overall health looked only at the catalog: a primary that the catalog calls active counted as available even when its instance did not accept connections, so a group could be down while the cluster said `healthy`. From 0.3.1 `getClusterOverview` tries the active primary of every group (a connection, at most every few seconds); a primary that does not answer twice in a row makes the cluster `degraded`, and `critical` when the group holds buckets (they are unavailable). Only a failure of the connection counts (refused, timeout, closed); a refused login, a missing certificate or "too many clients" show that the instance answers.
+**The status of the cluster.** Until 0.3.1 the overall health looked only at the catalog: a primary that the catalog calls active counted as available even when its instance did not accept connections, so a group could be down while the cluster said `healthy`. From 0.3.1 `getCluster` tries the active primary of every group (a connection, at most every few seconds); a primary that does not answer twice in a row makes the cluster `degraded`, and `critical` when the group holds buckets (they are unavailable). Only a failure of the connection counts (refused, timeout, closed); a refused login, a missing certificate or "too many clients" show that the instance answers.

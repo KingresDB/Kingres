@@ -92,9 +92,13 @@ func (s *Server) restorePreferredPrimaries(c *call, w http.ResponseWriter, r *ht
 		return err
 	}
 	var req failover.RestoreRequest
-	if r.ContentLength != 0 {
+	if hasBody(r) {
 		if err := s.body(w, r, &req); err != nil {
 			return err
+		}
+		if req.ShardGroupIDs != nil && len(req.ShardGroupIDs) == 0 {
+			return problem.Validation("shardGroupIds must hold at least one id; leave it out to restore every group.",
+				problem.FieldError{Field: "/shardGroupIds", Message: "must have at least 1 item", Code: "min_items"})
 		}
 	}
 	t, plan, err := fo.StartRestore(r.Context(), c.session.Username, req)
