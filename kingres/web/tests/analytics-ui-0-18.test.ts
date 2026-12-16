@@ -115,10 +115,11 @@ describe('the approximate-aggregates card', () => {
     sw('analytics=old')
     await renderApp(db)
     const card = within(await screen.findByTestId('aggregates-card'))
+    // Since 0.5.1 the notice shows its title and the reason the server names, and both say so: one or more.
     await waitFor(() =>
       expect(
-        card.getByText(/not (yet )?available|not implemented|not supported/i),
-      ).toBeInTheDocument(),
+        card.getAllByText(/not (yet )?available|not implemented|not supported/i).length,
+      ).toBeGreaterThan(0),
     )
     expect(card.getByRole('button', { name: /^configure/i })).toHaveAttribute(
       'aria-disabled',

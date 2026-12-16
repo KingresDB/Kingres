@@ -34,7 +34,9 @@ describe('the mirror pages ask only when mirroring is on', () => {
     ])
       expect(src(f)).toMatch(/enabled: ask/)
     expect(src('components/cdc/CdcServers.vue')).toMatch(/retry: false/)
-    expect(src('pages/MirrorDetailPage.vue')).toMatch(/listCdcServers,\s+enabled: ask,\s+retry: false/)
+    expect(src('pages/MirrorDetailPage.vue')).toMatch(
+      /listCdcServers,\s+enabled: ask,\s+retry: false/,
+    )
   })
   it('accepts a database that SQL made as the target, when the person may list them', () => {
     const s = src('components/cdc/MirrorSetup.vue')
