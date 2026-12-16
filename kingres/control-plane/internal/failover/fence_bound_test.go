@@ -190,6 +190,7 @@ func TestAServerHeldBackByTheFenceOfTheFailoverIsNotAskedAgain(t *testing.T) {
 	w.live["s1"] = "live"
 	w.oldWaitsForUs = true
 	w.lease[w.self] = true // this server holds the fence lease that a paused run adopted
+	w.leaseEnforced = true
 	r := w.runner()
 	w.fakeClock(r)
 	in := hardInput()
@@ -229,5 +230,57 @@ func TestAnOldPrimaryThatAnswersIsFrozenAndStoppedWhateverFenceWeHold(t *testing
 	p, f, d := w.index("promote s2"), w.index("freeze s1"), w.index("demote s1")
 	if p < 0 || f < 0 || d < 0 || f > p || d > p {
 		t.Fatalf("the old primary must be frozen (%d) and stopped (%d) before the promotion (%d):\n%s", f, d, p, strings.Join(w.log, "\n"))
+	}
+}
+
+// The "not ready" answer of the old server is the one of its SYSTEM instance: for a data group whose lease is not enforced it proves nothing about the
+// group's primary, so the task asks it (freeze) as it did before pull request #93 (review of pull request #93, M1).
+func TestANotReadyAnswerDoesNotSkipTheFreezeOfADataGroupWithoutEnforcedLease(t *testing.T) {
+	w := newWorld()
+	w.oldAlive, w.oldWritable = true, true
+	w.live["s1"] = "live"
+	w.oldWaitsForUs = true
+	w.lease[w.self] = true
+	w.leaseEnforced = false
+	r := w.runner()
+	w.fakeClock(r)
+	in := hardInput()
+	in.AllowDataLoss = true
+	_, _ = runAll(t, r, in)
+	if w.index("asked-while-held-back s1") < 0 {
+		t.Fatalf("the old primary of a group whose lease is not enforced was not asked to freeze:\n%s", strings.Join(w.log, "\n"))
+	}
+	if w.index("probed-held-back s1") >= 0 {
+		t.Fatalf("a data group needs no probe:\n%s", strings.Join(w.log, "\n"))
+	}
+}
+
+// For the system group the probe decides; for a group with an enforced lease nothing is asked at all.
+func TestOldBehindOurFenceByGroupAndEnforcement(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		group    int32
+		enforced bool
+		want     bool
+		probed   bool
+	}{
+		{"system group, not ready", 0, false, true, true},
+		{"data group, enforced lease", 1, true, true, false},
+		{"data group, lease not enforced", 1, false, false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld()
+			w.oldAlive, w.oldWritable = true, false
+			w.oldWaitsForUs = true
+			w.lease[w.self] = true
+			w.leaseEnforced = c.enforced
+			sc := &stepCtx{r: w.runner(), in: hardInput(), group: c.group}
+			if got := sc.oldBehindOurFence(context.Background()); got != c.want {
+				t.Fatalf("got %v, want %v\n%s", got, c.want, strings.Join(w.log, "\n"))
+			}
+			if probed := w.index("probed-held-back s1") >= 0; probed != c.probed {
+				t.Fatalf("probed %v, want %v", probed, c.probed)
+			}
+		})
 	}
 }

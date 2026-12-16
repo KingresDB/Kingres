@@ -2155,13 +2155,18 @@ func errDeadServer(server string) error {
 const heldBackProbeBound = 5 * time.Second
 
 // oldBehindOurFence says that the server of the old primary is held back by the fence lease that this failover itself holds for the group (this server
-// holds it as an adopted lease) and that the server SAYS so: it answers "not ready, its instance waits for its group lease" because of us. A task step that
-// asked it without a bound would wait for the answer to change until peerclient.NotReadyBound ends, while the answer cannot change before the failover
-// ends (a paused failover that was repeated after the old server came back from a partition). Such a server is known not to serve the group, as a dead one is.
+// holds it as an adopted lease), so that it is not asked: a task step that asked it without a bound would wait for the answer "not ready, its instance waits
+// for its group lease" to change until peerclient.NotReadyBound ends, while the answer cannot change before the failover ends (a paused failover that was
+// repeated after the old server came back from a partition). Such a server is known not to serve the group, as a dead one is.
 //
-// The shortcut is taken only on that answer (a probe with a short bound). Our holding the fence lease alone proves nothing: a group whose lease is not
-// enforced (no ready synchronous standby, the very case that pauses for allowDataLoss) loses its lease without its primary being stopped, so a server that
-// is back from a partition may run a writable primary. A server that answers anything else, or does not answer, is frozen and stopped as before.
+// The shortcut is safe in two cases only (review of pull request #93):
+//   - the lease of the group is enforced (this server knows a standby of the group): the old primary stops itself when it loses its lease and we hold the
+//     adopted fence, so there is nothing to freeze or stop and nothing to ask;
+//   - the group is the system group (0) and the old server answers "not ready" to a probe with a short bound: that answer is the one of the SYSTEM
+//     instance of the server and says nothing about the instance of any other group.
+//
+// In every other case (a group whose lease is not enforced loses its lease without its primary being stopped, and a "not ready" of the system instance
+// proves nothing about a data group's primary) the old primary is frozen and stopped as before. The probe is made only when its answer can change the outcome.
 func (sc *stepCtx) oldBehindOurFence(ctx context.Context) bool {
 	self := sc.r.Plan.Self()
 	if sc.old() == self {
@@ -2169,6 +2174,12 @@ func (sc *stepCtx) oldBehindOurFence(ctx context.Context) bool {
 	}
 	st, err := sc.r.Peers.State(ctx, self, sc.group)
 	if err != nil || !st.Holds || st.Adopted == "" || len(st.OutOfRecovery()) != 0 {
+		return false
+	}
+	if st.LeaseEnforced != nil && *st.LeaseEnforced {
+		return true
+	}
+	if sc.group != 0 {
 		return false
 	}
 	_, err = sc.r.Peers.State(fence.WithNotReadyBound(ctx, heldBackProbeBound), sc.old(), sc.group)
