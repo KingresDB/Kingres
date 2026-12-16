@@ -189,6 +189,7 @@ func TestAServerHeldBackByTheFenceOfTheFailoverIsNotAskedAgain(t *testing.T) {
 	w.oldAlive, w.oldWritable = true, false
 	w.live["s1"] = "live"
 	w.oldWaitsForUs = true
+	w.lease[w.self] = true // this server holds the fence lease that a paused run adopted
 	r := w.runner()
 	w.fakeClock(r)
 	in := hardInput()
@@ -202,9 +203,31 @@ func TestAServerHeldBackByTheFenceOfTheFailoverIsNotAskedAgain(t *testing.T) {
 		t.Fatalf("nothing was promoted:\n%s", strings.Join(w.log, "\n"))
 	}
 	// The calls after the promotion are best effort and are not the subject here.
-	for _, l := range w.log[:p] {
+	for _, l := range w.log[max(w.index("audit failoverGroupStarted"), 0):p] { // from the freeze on: the check of the request is not a task step
 		if strings.HasPrefix(l, "asked-while-held-back") {
 			t.Fatalf("the server held back by our own fence was asked before the promotion:\n%s", strings.Join(w.log, "\n"))
 		}
+	}
+}
+
+// The same repeat when the old primary's server is back from the partition and does NOT say "not ready": the lease of a group that is not enforced
+// fences nothing, so its primary is writable. Our holding the fence lease proves nothing then: the task freezes and stops it before the promotion
+// (review of pull request #93).
+func TestAnOldPrimaryThatAnswersIsFrozenAndStoppedWhateverFenceWeHold(t *testing.T) {
+	w := newWorld()
+	w.oldAlive, w.oldWritable = true, true
+	w.live["s1"] = "live"
+	w.lease[w.self] = true
+	r := w.runner()
+	w.fakeClock(r)
+	in := hardInput()
+	in.AllowDataLoss = true
+	name, err := runAll(t, r, in)
+	if err != nil {
+		t.Fatalf("%s: %v\n%s", name, err, strings.Join(w.log, "\n"))
+	}
+	p, f, d := w.index("promote s2"), w.index("freeze s1"), w.index("demote s1")
+	if p < 0 || f < 0 || d < 0 || f > p || d > p {
+		t.Fatalf("the old primary must be frozen (%d) and stopped (%d) before the promotion (%d):\n%s", f, d, p, strings.Join(w.log, "\n"))
 	}
 }

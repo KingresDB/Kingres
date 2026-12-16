@@ -2150,17 +2150,29 @@ func errDeadServer(server string) error {
 	return fmt.Errorf("%w: %s: the liveness tracker calls the server dead", ErrUnreachable, server)
 }
 
+// heldBackProbeBound is how long the probe of oldBehindOurFence waits for a server that answers "not ready": long enough for a server that
+// has just been asked, short enough that the probe is not the five minutes of peerclient.NotReadyBound that it exists to avoid.
+const heldBackProbeBound = 5 * time.Second
+
 // oldBehindOurFence says that the server of the old primary is held back by the fence lease that this failover itself holds for the group (this server
-// holds it as an adopted lease): the server answers "not ready, its instance waits for its group lease" because of us, and a task step that asked it would
-// wait for the answer to change until peerclient.NotReadyBound ends, while the answer cannot change before the failover ends (a paused failover that was
-// repeated after the old server came back from a partition). Such a server is known not to serve the group, as a dead one is: the lease fences it.
+// holds it as an adopted lease) and that the server SAYS so: it answers "not ready, its instance waits for its group lease" because of us. A task step that
+// asked it without a bound would wait for the answer to change until peerclient.NotReadyBound ends, while the answer cannot change before the failover
+// ends (a paused failover that was repeated after the old server came back from a partition). Such a server is known not to serve the group, as a dead one is.
+//
+// The shortcut is taken only on that answer (a probe with a short bound). Our holding the fence lease alone proves nothing: a group whose lease is not
+// enforced (no ready synchronous standby, the very case that pauses for allowDataLoss) loses its lease without its primary being stopped, so a server that
+// is back from a partition may run a writable primary. A server that answers anything else, or does not answer, is frozen and stopped as before.
 func (sc *stepCtx) oldBehindOurFence(ctx context.Context) bool {
 	self := sc.r.Plan.Self()
 	if sc.old() == self {
 		return false
 	}
 	st, err := sc.r.Peers.State(ctx, self, sc.group)
-	return err == nil && st.Holds && st.Adopted != "" && len(st.OutOfRecovery()) == 0
+	if err != nil || !st.Holds || st.Adopted == "" || len(st.OutOfRecovery()) != 0 {
+		return false
+	}
+	_, err = sc.r.Peers.State(fence.WithNotReadyBound(ctx, heldBackProbeBound), sc.old(), sc.group)
+	return IsCode(err, "service_unavailable")
 }
 
 // stateOfOldGroup is stateOfOld for the old primary of the step, which is not asked while our own fence holds it back.

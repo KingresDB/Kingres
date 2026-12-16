@@ -30,6 +30,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Header is the request header that carries a Token.
@@ -178,4 +179,19 @@ func (r *Registry) save() error {
 		return err
 	}
 	return os.Rename(tmp, r.path)
+}
+
+type notReadyBoundKey struct{}
+
+// WithNotReadyBound returns a context whose calls of a task step keep retrying a server that answers "not ready" for at most d
+// (instead of the long default of the peer client). A call that wants only to learn whether a server is held back asks with a short bound
+// and reads the "not ready" answer when the bound ends.
+func WithNotReadyBound(ctx context.Context, d time.Duration) context.Context {
+	return context.WithValue(ctx, notReadyBoundKey{}, d)
+}
+
+// NotReadyBoundFrom is the bound that WithNotReadyBound put in ctx (ok false: none).
+func NotReadyBoundFrom(ctx context.Context) (time.Duration, bool) {
+	d, ok := ctx.Value(notReadyBoundKey{}).(time.Duration)
+	return d, ok
 }
