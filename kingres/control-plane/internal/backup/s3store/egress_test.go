@@ -55,12 +55,14 @@ func TestRefusedAddrCoversMetadataAddressesAndEmbeddedIPv4(t *testing.T) {
 	for _, s := range []string{
 		"100.100.100.200", "100.64.0.1", "100.127.255.255", "0.1.2.3", "255.255.255.255", "168.63.129.16", "fd00:ec2::254",
 		"64:ff9b::a9fe:a9fe", "2002:a9fe:a9fe::1", "::ffff:169.254.169.254", "64:ff9b::6464:64c8",
+		"::a9fe:a9fe", "::6464:64c8", "2001:0:4136:e378:8000:63bf:5601:5601", "64:ff9b:1:a9fe:a9:fe00::",
 	} {
 		if !RefusedAddr(netip.MustParseAddr(s)) {
 			t.Errorf("%s was not refused", s)
 		}
 	}
-	for _, s := range []string{"127.0.0.1", "10.0.0.5", "192.168.1.9", "100.128.0.1", "93.184.216.34", "fd00:ec3::254", "64:ff9b::7f00:1", "2002:0a00:0001::1", "2001:db8::1"} {
+	for _, s := range []string{"127.0.0.1", "10.0.0.5", "192.168.1.9", "100.128.0.1", "93.184.216.34", "fd00:ec3::254", "64:ff9b::7f00:1", "2002:0a00:0001::1", "2001:db8::1",
+		"::1", "::7f00:1", "2001:0:4136:e378:8000:63bf:f5ff:fffe", "64:ff9b:1:7f00:0:100::"} {
 		if RefusedAddr(netip.MustParseAddr(s)) {
 			t.Errorf("%s was refused", s)
 		}

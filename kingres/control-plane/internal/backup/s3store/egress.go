@@ -28,8 +28,8 @@ var refusedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("fd00:ec2::254/128"), // the metadata service of AWS over IPv6
 }
 
-// embeddedV4 returns the IPv4 address that a NAT64 (64:ff9b::/96) or 6to4 (2002::/16) address carries, so that such an address is judged as the IPv4 address
-// it reaches.
+// embeddedV4 returns the IPv4 address that a NAT64 (64:ff9b::/96 and the local-use 64:ff9b:1::/48), 6to4 (2002::/16), Teredo (2001::/32, the client address)
+// or IPv4-compatible (::a.b.c.d) address carries, so that such an address is judged as the IPv4 address it reaches.
 func embeddedV4(a netip.Addr) (netip.Addr, bool) {
 	if !a.Is6() {
 		return netip.Addr{}, false
@@ -38,15 +38,27 @@ func embeddedV4(a netip.Addr) (netip.Addr, bool) {
 	if netip.MustParsePrefix("64:ff9b::/96").Contains(a) {
 		return netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}), true
 	}
+	if netip.MustParsePrefix("64:ff9b:1::/48").Contains(a) {
+		// RFC 6052 with a prefix of 48 bits: the address is in bytes 6, 7, 9 and 10 (byte 8 is reserved)
+		return netip.AddrFrom4([4]byte{b[6], b[7], b[9], b[10]}), true
+	}
 	if b[0] == 0x20 && b[1] == 0x02 {
 		return netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]}), true
+	}
+	if b[0] == 0x20 && b[1] == 0x01 && b[2] == 0 && b[3] == 0 {
+		// Teredo: the client address is the last 32 bits, each bit inverted
+		return netip.AddrFrom4([4]byte{^b[12], ^b[13], ^b[14], ^b[15]}), true
+	}
+	if netip.MustParsePrefix("::/96").Contains(a) && !a.IsUnspecified() && a != netip.IPv6Loopback() {
+		// IPv4-compatible (deprecated); "::" and "::1" are the unspecified and loopback addresses, not an IPv4 address
+		return netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}), true
 	}
 	return netip.Addr{}, false
 }
 
 // RefusedAddr reports whether an endpoint may not be connected to: link-local, multicast and unspecified addresses, the shared address space 100.64.0.0/10,
-// 0.0.0.0/8, 255.255.255.255, the Azure platform address 168.63.129.16 and the AWS IPv6 metadata address. An IPv4-mapped address, and a NAT64 or 6to4 address, is
-// judged as the IPv4 address it stands for.
+// 0.0.0.0/8, 255.255.255.255, the Azure platform address 168.63.129.16 and the AWS IPv6 metadata address. An IPv4-mapped, IPv4-compatible, NAT64 (both prefixes), 6to4 or Teredo address
+// is judged as the IPv4 address it stands for.
 func RefusedAddr(a netip.Addr) bool {
 	a = a.Unmap()
 	if a.IsLinkLocalUnicast() || a.IsLinkLocalMulticast() || a.IsMulticast() || a.IsUnspecified() {
