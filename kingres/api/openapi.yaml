@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: KingresDB Management API
-  version: 0.57.0
+  version: 0.58.0
   summary: REST API of the KingresDB management panel, CLI and manager.
   description: |
     The single REST API served by `kingresd` on every KingresDB server. The web panel
@@ -10086,7 +10086,7 @@ paths:
         in: path
         required: true
         description: Alert identifier.
-        schema: { type: integer, format: int64 }
+        schema: { type: integer, format: int64, minimum: 1 }
     put:
       operationId: acknowledgeAlert
       summary: Acknowledge an alert
