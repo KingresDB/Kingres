@@ -115,10 +115,11 @@ describe('the approximate-aggregates card', () => {
     sw('analytics=old')
     await renderApp(db)
     const card = within(await screen.findByTestId('aggregates-card'))
+    // The notice names it twice (its title and the server's own words), so it is read as one notice.
     await waitFor(() =>
-      expect(
-        card.getByText(/not (yet )?available|not implemented|not supported/i),
-      ).toBeInTheDocument(),
+      expect(card.getByRole('status')).toHaveTextContent(
+        /not (yet )?available|not implemented|not supported/i,
+      ),
     )
     expect(card.getByRole('button', { name: /^configure/i })).toHaveAttribute(
       'aria-disabled',
