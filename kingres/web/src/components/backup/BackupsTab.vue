@@ -10,6 +10,7 @@ import QueryBoundary from '@/components/QueryBoundary.vue'
 import GateButton from '@/components/GateButton.vue'
 import FormField from '@/components/FormField.vue'
 import TaskActionDialog from '@/components/TaskActionDialog.vue'
+import BackupLineages from '@/components/backup/BackupLineages.vue'
 import { endpoints } from '@/api/endpoints'
 import { keys, useBackupList, useBackupRuns } from '@/api/queries'
 import type { components } from '@/api/schema'
@@ -130,6 +131,7 @@ const tone = (s: string): string =>
         Load more
       </button>
     </QueryBoundary>
+    <BackupLineages />
 
     <TaskActionDialog
       v-if="running"

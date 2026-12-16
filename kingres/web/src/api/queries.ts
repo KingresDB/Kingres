@@ -1170,6 +1170,15 @@ export const useRestores = (enabled: MaybeRefOrGetter<boolean> = true) =>
     enabled,
   )
 
+/** The lineages: one per shard group, system identifier and repository; an instance made again starts a new one. */
+export const useBackupLineages = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  usePagedQuery(
+    () => [...keys.backup, 'lineages'],
+    (cursor) => endpoints.listBackupLineages({ limit: 50, cursor }),
+    POLL.slow,
+    enabled,
+  )
+
 export const useBackupRuns = (enabled: MaybeRefOrGetter<boolean> = true) =>
   usePagedQuery(
     () => [...keys.backup, 'runs'],
