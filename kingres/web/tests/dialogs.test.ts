@@ -9,13 +9,22 @@ import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
 import { mockServer } from '@/mocks/server'
 import { taskPolling } from '@/composables/useTask'
+import { getState } from '@/mocks/http'
 import { renderApp } from './helpers'
+
+// The restore button of the Servers page waits for a group that is away from its preferred primary: put one away.
+function awayFromPreferred(): void {
+  const g = getState().groups.find((x) => !x.isMapGroup)
+  if (!g) throw new Error('no group')
+  g.preferredPrimaryServerId = '10.0.0.99'
+}
 
 const bodyChildren = () => Array.from(document.body.children) as HTMLElement[]
 
 describe('a dialog makes the page behind it inert (W-16)', () => {
   it('marks everything outside the dialog inert, and undoes it when the dialog closes', async () => {
     const user = userEvent.setup()
+    awayFromPreferred()
     const { container } = await renderApp('/servers')
     await user.click(await screen.findByRole('button', { name: /restore preferred primaries/i }))
     const dialog = await screen.findByRole('dialog')
@@ -33,6 +42,7 @@ describe('a dialog makes the page behind it inert (W-16)', () => {
 describe('task progress is announced (W-16)', () => {
   it('the live region is there before the first announcement and keeps its identity', async () => {
     const user = userEvent.setup()
+    awayFromPreferred()
     await renderApp('/servers')
     await user.click(await screen.findByRole('button', { name: /restore preferred primaries/i }))
     const dialog = await screen.findByRole('dialog')
@@ -51,6 +61,7 @@ describe('task progress is announced (W-16)', () => {
     const saved = taskPolling.maxConsecutiveFailures
     taskPolling.maxConsecutiveFailures = 2
     try {
+      awayFromPreferred()
       await renderApp('/servers')
       await user.click(await screen.findByRole('button', { name: /restore preferred primaries/i }))
       const dialog = await screen.findByRole('dialog')
