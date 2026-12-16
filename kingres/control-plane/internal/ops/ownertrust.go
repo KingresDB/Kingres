@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/partsched"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
@@ -134,8 +136,24 @@ func (o *Ops) remoteRunner(server string) sqlRunner {
 		if o.Remote == nil {
 			return nil, errors.New("this server cannot read other servers")
 		}
-		return o.Remote.Query(ctx, server, sysdb.Database, sql)
+		rows, err := o.Remote.Query(ctx, server, sysdb.Database, sql)
+		return wholeNumbers(rows), err
 	}
+}
+
+// wholeNumbers gives the rows of another server the types that a local read has. The rows of the internal exec call travel as JSON, and JSON has one kind of number, so
+// a bigint (the OID of a role, the id of a group) arrives as a float64; the readers of this file ask for an int64, and a role that the server does have was then read as a
+// role with OID 0 (it was warned about as missing there and its identity never matched, so the alert trustedOwnerMissing never closed). A number that is whole and below
+// 2^53 becomes an int64; any other value is left as it is.
+func wholeNumbers(rows [][]any) [][]any {
+	for _, r := range rows {
+		for i, v := range r {
+			if f, ok := v.(float64); ok && f == math.Trunc(f) && math.Abs(f) < 1<<53 {
+				r[i] = int64(f)
+			}
+		}
+	}
+	return rows
 }
 
 // groupKeyVia is the key of the group of the instance that run reads: the shard group when the system database has the sharding catalogue, else the server
@@ -241,16 +259,21 @@ type serverView struct {
 
 // views reads, on this server and on every other, the roles with these names and these OIDs. A server that cannot be read is listed in unread and trusts nothing.
 func (o *Ops) views(ctx context.Context, names []string, oids []uint32) (views []serverView, unread []string) {
-	runners := []struct {
-		server string
-		run    sqlRunner
-	}{{o.ServerHost, o.localRunner()}}
+	runners := []serverRunner{{o.ServerHost, o.localRunner()}}
 	for _, s := range o.others(ctx) {
-		runners = append(runners, struct {
-			server string
-			run    sqlRunner
-		}{s.ID, o.remoteRunner(s.ID)})
+		runners = append(runners, serverRunner{s.ID, o.remoteRunner(s.ID)})
 	}
+	return viewsVia(ctx, runners, names, oids)
+}
+
+// serverRunner is the reader of one server.
+type serverRunner struct {
+	server string
+	run    sqlRunner
+}
+
+// viewsVia reads the roles with these names and OIDs through the given readers.
+func viewsVia(ctx context.Context, runners []serverRunner, names []string, oids []uint32) (views []serverView, unread []string) {
 	var conds []string
 	for _, n := range names {
 		lit, err := sqlx.QuoteLiteral(n)
@@ -299,10 +322,28 @@ type roleFact struct {
 	Attrs []string
 }
 
+// adminOnlyOfOthers is the condition on a row m of pg_auth_members (read with the alias m) that keeps it in the facts of a role, where granted names the alias of the pg_roles
+// row of the role that the membership grants: a membership that can act as the role (INHERIT or SET) always, and a membership with neither (ADMIN OPTION only) unless it
+// is one that the control plane makes itself when it makes a role (review of pull request #93). createRole makes two: the grant of the new role to kingres_admin and PostgreSQL's
+// own grant of it to the creating administrator, a member of kingres_admin. They are made on the server that took the request only (the grant is not replicated), so every role that the
+// API made would differ between its servers by them. They are matched by the member (kingres_admin, or a member of it) and by the granted role, which is an ordinary role that
+// the API can make: not predefined (an OID from 16384), not a superuser and not a cluster role. An ADMIN-only membership of any other granted role (pg_execute_server_program, a
+// superuser, kingres_ops) is not made by the control plane: it can grant the role to anyone, itself included, so a difference in it is a latent escalation path and is reported,
+// also when its member is an administrator. What cannot be told apart is an ADMIN-only grant of an ordinary role to an administrator that nobody made through the API.
+func adminOnlyOfOthers(granted string) string {
+	clusterRoles := make([]string, len(cluster.ClusterRoles))
+	for i, r := range cluster.ClusterRoles {
+		clusterRoles[i] = "'" + r + "'"
+	}
+	return `(m.inherit_option OR m.set_option OR NOT (` + granted + `.oid::pg_catalog.int8 >= 16384 AND NOT ` + granted + `.rolsuper AND ` + granted + `.rolname NOT IN (` + strings.Join(clusterRoles, ", ") + `)
+		AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles ka WHERE ka.rolname = 'kingres_admin' AND (m.member = ka.oid OR pg_catalog.pg_has_role(m.member, ka.oid, 'MEMBER')))))`
+}
+
 // attrTokens is the SQL that makes the Attrs of a role of pg_roles aliased r: the flags, the roles it is a member of and the roles that are its members, each with the grantor.
-const attrTokens = `concat_ws(';', 'login=' || r.rolcanlogin, 'superuser=' || r.rolsuper, 'createrole=' || r.rolcreaterole, 'createdb=' || r.rolcreatedb, 'replication=' || r.rolreplication, 'bypassrls=' || r.rolbypassrls,
-		'memberof=' || coalesce((SELECT string_agg(g.rolname || '/' || coalesce(gr.rolname, ''), ',' ORDER BY g.rolname, gr.rolname) FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles g ON g.oid = m.roleid LEFT JOIN pg_catalog.pg_roles gr ON gr.oid = m.grantor WHERE m.member = r.oid), ''),
-		'members=' || coalesce((SELECT string_agg(g.rolname || '/' || coalesce(gr.rolname, ''), ',' ORDER BY g.rolname, gr.rolname) FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles g ON g.oid = m.member LEFT JOIN pg_catalog.pg_roles gr ON gr.oid = m.grantor WHERE m.roleid = r.oid), ''))`
+// A membership with neither INHERIT nor SET is read unless it is one of the grants that createRole makes itself (see adminOnlyOfOthers).
+var attrTokens = `concat_ws(';', 'login=' || r.rolcanlogin, 'superuser=' || r.rolsuper, 'createrole=' || r.rolcreaterole, 'createdb=' || r.rolcreatedb, 'replication=' || r.rolreplication, 'bypassrls=' || r.rolbypassrls,
+		'memberof=' || coalesce((SELECT string_agg(g.rolname || '/' || coalesce(gr.rolname, ''), ',' ORDER BY g.rolname, gr.rolname) FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles g ON g.oid = m.roleid LEFT JOIN pg_catalog.pg_roles gr ON gr.oid = m.grantor WHERE m.member = r.oid AND ` + adminOnlyOfOthers("g") + `), ''),
+		'members=' || coalesce((SELECT string_agg(g.rolname || '/' || coalesce(gr.rolname, ''), ',' ORDER BY g.rolname, gr.rolname) FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles g ON g.oid = m.member LEFT JOIN pg_catalog.pg_roles gr ON gr.oid = m.grantor WHERE m.roleid = r.oid AND ` + adminOnlyOfOthers("r") + `), ''))`
 
 // differingAttrs names the attributes on which two readings of a role disagree.
 func differingAttrs(a, b []string) []string {

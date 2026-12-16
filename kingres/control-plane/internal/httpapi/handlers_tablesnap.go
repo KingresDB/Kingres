@@ -94,7 +94,7 @@ func (s *Server) getTableSnapshot(_ *call, w http.ResponseWriter, r *http.Reques
 	}
 	pp := newParams(r)
 	db, schema, table := pp.pathName("databaseName"), pp.pathName("schemaName"), pp.pathName("tableName")
-	id := pp.pathInt64("snapshotId")
+	id := pp.pathInt64Min("snapshotId", 1)
 	if p := pp.err(); p != nil {
 		return p
 	}
@@ -113,7 +113,7 @@ func (s *Server) updateTableSnapshot(c *call, w http.ResponseWriter, r *http.Req
 	}
 	pp := newParams(r)
 	db, schema, table := pp.pathName("databaseName"), pp.pathName("schemaName"), pp.pathName("tableName")
-	id := pp.pathInt64("snapshotId")
+	id := pp.pathInt64Min("snapshotId", 1)
 	if p := pp.err(); p != nil {
 		return p
 	}
@@ -148,8 +148,8 @@ func (s *Server) deleteTableSnapshot(c *call, w http.ResponseWriter, r *http.Req
 	}
 	pp := newParams(r)
 	db, schema, table := pp.pathName("databaseName"), pp.pathName("schemaName"), pp.pathName("tableName")
-	id := pp.pathInt64("snapshotId")
-	confirm := pp.maxLen("confirm", 128)
+	id := pp.pathInt64Min("snapshotId", 1)
+	confirm := pp.maxLen("confirm", clonesnap.SnapshotMaxLabel)
 	if confirm == "" {
 		pp.fail("confirm", "is required: the label of the snapshot, or its id when it has none", "required")
 	}
@@ -173,7 +173,7 @@ func (s *Server) getTableSnapshotGoBackPlan(_ *call, w http.ResponseWriter, r *h
 	}
 	pp := newParams(r)
 	db, schema, table := pp.pathName("databaseName"), pp.pathName("schemaName"), pp.pathName("tableName")
-	id := pp.pathInt64("snapshotId")
+	id := pp.pathInt64Min("snapshotId", 1)
 	keepQ := pp.boolQuery("keepBefore")
 	if p := pp.err(); p != nil {
 		return p
@@ -195,7 +195,7 @@ func (s *Server) revertTableToSnapshot(c *call, w http.ResponseWriter, r *http.R
 	}
 	pp := newParams(r)
 	db, schema, table := pp.pathName("databaseName"), pp.pathName("schemaName"), pp.pathName("tableName")
-	id := pp.pathInt64("snapshotId")
+	id := pp.pathInt64Min("snapshotId", 1)
 	if p := pp.err(); p != nil {
 		return p
 	}

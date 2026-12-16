@@ -966,6 +966,18 @@ func (o *Ops) facts(ctx context.Context, db, name string, e extregistry.Entry, l
 	return f, nil
 }
 
+// checkExtensionArgs holds the version and the schema of a request that names them (install, update, switch plan) to what the contract declares: a version of
+// at most 64 characters and a schema that is a valid schema name (at most 63).
+func checkExtensionArgs(version, schema string) error {
+	if len(version) > 64 {
+		return problem.Validation("The request is invalid.", field("/version", "must be at most 64 characters", "maxLength"))
+	}
+	if schema != "" && !dbNameRE.MatchString(schema) {
+		return problem.Validation("The request is invalid.", field("/schema", "is not a valid schema name", "pattern"))
+	}
+	return nil
+}
+
 // PlanSwitch is planDatabaseExtensionSwitch.
 func (o *Ops) PlanSwitch(ctx context.Context, db, name string, req api.ExtensionSwitchPlanRequest) (api.ExtensionSwitchPlan, error) {
 	out := api.ExtensionSwitchPlan{ExtensionName: name, State: req.State, Checks: []api.PlanCheck{}, LocksApplied: []string{}, Blockers: []api.SwitchBlocker{}}
@@ -977,6 +989,9 @@ func (o *Ops) PlanSwitch(ctx context.Context, db, name string, req api.Extension
 	}
 	if !extNameRE.MatchString(name) {
 		return out, problem.New(problem.NotFound, "No such extension name.")
+	}
+	if err := checkExtensionArgs(req.Version, req.Schema); err != nil {
+		return out, err
 	}
 	e, listed := o.registry().Lookup(name)
 	on := req.State == "on"

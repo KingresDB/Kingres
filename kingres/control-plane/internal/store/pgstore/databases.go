@@ -6,11 +6,17 @@ package pgstore
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extguard"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsettings"
@@ -511,6 +517,14 @@ func (s *Store) DatabaseCreateOptions(ctx context.Context) (api.DatabaseCreateOp
 	if err := crows.Err(); err != nil {
 		return out, s.wrap("listing collations", err)
 	}
+	// pg_collation also holds aliases (en_US for en_US.utf8) that CREATE DATABASE cannot use, because the operating system has no locale of that name:
+	// the dialog must not offer a name that the create request refuses. Each name is tried the way the create request tries it (newlocale() through CREATE
+	// COLLATION in a rolled-back savepoint); the default of template1 stays whatever the probe says.
+	if usable, err := s.usableLibcLocales(ctx, p, out.Collations); err != nil {
+		return out, err
+	} else {
+		out.Collations = usable
+	}
 	// template1's locale may be a name that pg_collation does not list.
 	found := false
 	for _, c := range out.Collations {
@@ -529,3 +543,82 @@ func (s *Store) DatabaseCreateOptions(ctx context.Context) (api.DatabaseCreateOp
 	out.DefaultDurability = settings.DefaultDurability
 	return out, nil
 }
+
+// usableLibcLocales keeps the collations that the instance can use as the locale of a database. A probe that fails for another reason than a missing
+// locale (SQLSTATE 22023) is an error, so that a broken connection does not empty the list. The answer for a name is kept for the run of the instance (the operating
+// system's locales do not change under a running postmaster; a restart or another PostgreSQL version has another key), so the page that lists the options does not run one
+// CREATE COLLATION for each row of pg_collation at every request.
+func (s *Store) usableLibcLocales(ctx context.Context, p *pgxpool.Pool, in []api.CollationOption) ([]api.CollationOption, error) {
+	cc := p.Config().ConnConfig
+	var started time.Time
+	var version string
+	if err := p.QueryRow(ctx, `SELECT pg_postmaster_start_time(), current_setting('server_version')`).Scan(&started, &version); err != nil {
+		return nil, s.wrap("probing the locales", err)
+	}
+	key := fmt.Sprintf("%s:%d|%s|%d", cc.Host, cc.Port, version, started.UnixNano())
+	var tx pgx.Tx
+	defer func() {
+		if tx != nil {
+			_ = tx.Rollback(context.WithoutCancel(ctx))
+		}
+	}()
+	return s.locales.filter(key, in, func(name string) (bool, error) {
+		if tx == nil {
+			var err error
+			if tx, err = p.Begin(ctx); err != nil {
+				return false, s.wrap("probing the locales", err)
+			}
+		}
+		sp, err := tx.Begin(ctx)
+		if err != nil {
+			return false, s.wrap("probing the locales", err)
+		}
+		_, err = sp.Exec(ctx, "CREATE COLLATION pg_temp.kingres_locale_probe (provider = libc, locale = "+quoteLiteral(name)+")")
+		_ = sp.Rollback(context.WithoutCancel(ctx))
+		var pe *pgconn.PgError
+		if errors.As(err, &pe) && pe.Code == "22023" {
+			return false, nil
+		}
+		if err != nil {
+			return false, s.wrap("probing the locales", err)
+		}
+		return true, nil
+	})
+}
+
+// localeCache remembers which locale names an instance could use, for one run of that instance (its key).
+type localeCache struct {
+	mu   sync.Mutex
+	key  string
+	know map[string]bool
+}
+
+// filter keeps the collations that are the default or that probe says are usable; a name that the cache knows for key is not probed again, an error is not remembered.
+func (c *localeCache) filter(key string, in []api.CollationOption, probe func(name string) (bool, error)) ([]api.CollationOption, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.key != key || c.know == nil {
+		c.key, c.know = key, map[string]bool{}
+	}
+	out := make([]api.CollationOption, 0, len(in))
+	for _, col := range in {
+		if col.IsDefault {
+			out = append(out, col)
+			continue
+		}
+		ok, known := c.know[col.Name]
+		if !known {
+			var err error
+			if ok, err = probe(col.Name); err != nil {
+				return nil, err
+			}
+			c.know[col.Name] = ok
+		}
+		if ok {
+			out = append(out, col)
+		}
+	}
+	return out, nil
+}
+
+func quoteLiteral(v string) string { return "'" + strings.ReplaceAll(v, "'", "''") + "'" }

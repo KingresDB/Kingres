@@ -228,6 +228,21 @@ func TestOffDropsOnlyAbandonedSegmentsAndCountsThem(t *testing.T) {
 	}
 }
 
+// An instance that waits for its group (the first instance of a server that joins while backup is on) keeps every segment, drops none and writes nothing to the repository.
+func TestAwaitGroupKeepsEverySegment(t *testing.T) {
+	r := newRig(t, StateAwaitGroup)
+	ctx := context.Background()
+	if code := r.h.Main(ctx, []string{"push", "--instance", "1", r.src(seg1, 1)}); code != 1 {
+		t.Fatalf("a segment of an instance that awaits its group must stay: exit %d", code)
+	}
+	if ok, _ := r.archive().Has(ctx, seg1, ""); ok {
+		t.Fatal("a segment was stored before the group was known")
+	}
+	if n, _ := ReadDropped(r.dataDir, 1); n != 0 {
+		t.Fatalf("%d segments dropped", n)
+	}
+}
+
 func leftPad(s string, n int) string {
 	for len(s) < n {
 		s = "0" + s

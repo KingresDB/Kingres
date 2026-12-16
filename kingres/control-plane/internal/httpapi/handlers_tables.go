@@ -203,13 +203,13 @@ func (s *Server) attachTablePartition(c *call, w http.ResponseWriter, r *http.Re
 
 func (s *Server) detachTablePartition(c *call, w http.ResponseWriter, r *http.Request) error {
 	pp := newParams(r)
-	name := pp.pathName("partitionName")
+	name := pp.pathPartitionName("partitionName")
 	if p := pp.err(); p != nil {
 		return p
 	}
 	// the body is optional and has no members yet
 	var req api.DetachTablePartitionRequest
-	if r.ContentLength > 0 {
+	if hasBody(r) {
 		if err := s.bodyClosed(w, r, &req); err != nil {
 			return err
 		}
@@ -219,7 +219,7 @@ func (s *Server) detachTablePartition(c *call, w http.ResponseWriter, r *http.Re
 
 func (s *Server) dropTablePartition(c *call, w http.ResponseWriter, r *http.Request) error {
 	pp := newParams(r)
-	name := pp.pathName("partitionName")
+	name := pp.pathPartitionName("partitionName")
 	del := pp.boolQuery("deleteSnapshots")
 	if p := pp.err(); p != nil {
 		return p

@@ -209,7 +209,8 @@ func (w *secWorld) wait(tk task.Task, err error) task.Task {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	for i := 0; i < 2000; i++ {
+	// a deadline, not a count of polls: every step writes and syncs files, which takes seconds on a loaded Windows disk
+	for deadline := time.Now().Add(60 * time.Second); time.Now().Before(deadline); {
 		got, _ := w.eng.Get(context.Background(), tk.ID)
 		if got.State == task.Done || got.State == task.Failed {
 			return got

@@ -528,3 +528,59 @@ func TestANewPrimaryThatStaysDownPausesTheCatalogStepAfterThePromotion(t *testin
 		t.Fatalf("%s: %v (a failed task is not what the operator meets after the promotion)", name, err)
 	}
 }
+
+// A hard failover of ordinary groups that is paused for an operator has stopped (or cut off) its old primaries and holds their fence: it can be cancelled as
+// long as nothing was promoted, and then the end of the task gives the fence up. A running task, a switchover, a failover that includes the map group
+// and a failover that began the promotion keep the old rule (past the stop, roll forward only).
+func TestAPausedHardFailoverIsCancellableUntilItPromotes(t *testing.T) {
+	mk := func(state task.State, in Input, promote string) task.Task {
+		raw, _ := json.Marshal(in)
+		return task.Task{State: state, Input: raw, Steps: []task.StepState{
+			{Name: StepName(1, StepFreeze), State: task.StepDone},
+			{Name: StepName(1, StepStop), State: task.StepDone},
+			{Name: StepName(1, StepChoose), State: task.StepDone},
+			{Name: StepName(1, StepPromote), State: promote},
+		}}
+	}
+	hard := hardInput()
+	if !Cancellable(mk(task.Paused, hard, task.StepPending)) {
+		t.Error("a paused hard failover that promoted nothing must be cancellable")
+	}
+	if Cancellable(mk(task.Running, hard, task.StepPending)) {
+		t.Error("a running failover past its stop must not be cancellable")
+	}
+	if Cancellable(mk(task.Paused, hard, task.StepRunning)) {
+		t.Error("a failover that began the promotion must not be cancellable")
+	}
+	if Cancellable(mk(task.Paused, hard, task.StepDone)) {
+		t.Error("a failover that promoted must not be cancellable")
+	}
+	grace := hard
+	grace.Mode = ModeGraceful
+	if Cancellable(mk(task.Paused, grace, task.StepPending)) {
+		t.Error("a paused switchover past its stop must not be cancellable here")
+	}
+	withMap := hard
+	withMap.Groups = []int32{0, 1}
+	if Cancellable(mk(task.Paused, withMap, task.StepPending)) {
+		t.Error("a failover of the map group has its own way out (failover abandon)")
+	}
+	live := hard
+	live.MapLive = true
+	if Cancellable(mk(task.Paused, live, task.StepPending)) {
+		t.Error("a failover of a live map group has its own way out")
+	}
+}
+
+// The cancel of such a task ends it as the engine ends a cancelled task: the freeze of the old primary is lifted and the fence lease is given up, so the old
+// primary's server can start its primary again.
+func TestTheCancelOfAPausedHardFailoverGivesTheFenceUp(t *testing.T) {
+	w := newWorld()
+	w.oldAlive = true
+	r := w.runner()
+	raw, _ := json.Marshal(hardInput())
+	r.OnFail(nil)(context.Background(), task.Task{ID: 1, Input: raw, State: task.Failed, Error: &task.Error{Code: task.CodeCanceled, Message: "The task was canceled while it was paused."}})
+	if w.index("unfreeze s1") < 0 || w.index("lease-release s2") < 0 {
+		t.Fatalf("the freeze was not lifted or the fence not given up:\n%s", strings.Join(w.log, "\n"))
+	}
+}

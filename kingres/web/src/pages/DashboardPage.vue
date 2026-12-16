@@ -168,7 +168,11 @@ const metricsUnsupported = computed(() =>
               { label: 'unavailable', value: c.buckets.unavailable, tone: 'danger' },
             ]"
           />
-          <p class="muted">
+          <p v-if="c.buckets.total === 0" class="muted" data-testid="no-buckets">
+            No buckets exist yet, so there is nothing to replicate: a sharded database has buckets
+            once a table is distributed. Map version {{ formatNumber(c.mapVersion) }}.
+          </p>
+          <p v-else class="muted">
             {{ formatNumber(healthyBuckets) }} of {{ formatNumber(c.buckets.total) }} buckets fully
             replicated. Map version {{ formatNumber(c.mapVersion) }}.
           </p>
@@ -290,7 +294,8 @@ const metricsUnsupported = computed(() =>
               :meta="{ tone: 'warn', icon: '▲', label: 'Needs attention' }"
             />
           </span>
-          <span class="muted">of {{ formatNumber(c.buckets.total) }} buckets</span>
+          <span v-if="c.buckets.total === 0" class="muted">No buckets exist yet</span>
+          <span v-else class="muted">of {{ formatNumber(c.buckets.total) }} buckets</span>
         </div>
         <div class="card kpi" data-testid="kpi-unavailable">
           <span class="label">Unavailable buckets</span>

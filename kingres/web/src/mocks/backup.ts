@@ -710,6 +710,21 @@ export function backupHandlers(): Partial<Record<OperationId, Handler>> {
         },
       )
     }),
+    // works while the feature is off, as reading a repository does; a schedule that names it keeps it
+    deleteBackupRepository: (c) => {
+      const id = idOf(c, 'repositoryId')
+      const i = mock.repositories.findIndex((x) => x.id === id)
+      if (i < 0) throw problem('not_found')
+      const named = mock.schedules.filter((x) => x.repositoryId === id)
+      if (named.length > 0) {
+        throw problem(
+          'repository_in_use',
+          `The repository is still in use: ${named.length} schedule(s) name it (${named.map((x) => x.name).join(', ')}): delete them or give them another repository.`,
+        )
+      }
+      mock.repositories.splice(i, 1)
+      return noContent()
+    },
     probeBackupRepository: needsOn((c) => {
       const r = mock.repositories.find((x) => x.id === idOf(c, 'repositoryId'))
       if (!r) throw problem('not_found')

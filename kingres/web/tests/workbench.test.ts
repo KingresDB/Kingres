@@ -42,8 +42,11 @@ async function open() {
   await screen.findByRole('option', { name: 'shop' })
   return { user, ...app }
 }
-const run = (user: ReturnType<typeof userEvent.setup>) =>
-  user.click(screen.getByRole('button', { name: /^run$/i }))
+const run = async (user: ReturnType<typeof userEvent.setup>) => {
+  const box = screen.getByLabelText(/^sql/i) as HTMLTextAreaElement
+  if (box.value === '') await user.type(box, 'select * from orders')
+  await user.click(screen.getByRole('button', { name: /^run$/i }))
+}
 
 describe('cells (W-08)', () => {
   it('tells SQL NULL, the text NULL and the empty string apart without colour', async () => {
@@ -125,7 +128,7 @@ describe('running (W-11b, W-11c, W-11f)', () => {
 
     const limit = screen.getByLabelText(/row limit/i)
     await user.clear(limit)
-    expect(screen.getByRole('button', { name: /^run$/i })).toHaveAttribute('aria-disabled', 'true')
+    expect(screen.getByRole('button', { name: /^run/i })).toHaveAttribute('aria-disabled', 'true')
     expect(screen.getByText(/whole number between 1 and 10,?000/i)).toBeInTheDocument()
   })
 
@@ -142,6 +145,7 @@ describe('running (W-11b, W-11c, W-11f)', () => {
     const seen = recordQueries()
     const { user } = await open()
     await user.click(screen.getByLabelText(/^sql/i))
+    await user.keyboard('select 1')
     await user.keyboard('{Control>}{Enter}{/Control}')
     await waitFor(() => expect(seen).toHaveLength(1))
   })
@@ -208,5 +212,13 @@ describe('large results (W-11d)', () => {
     expect(within(cell).getByRole('button', { name: /show all 100000 characters/i })).toBeVisible()
     await fireEvent.click(within(cell).getByRole('button', { name: /show all/i }))
     expect((cell.textContent ?? '').length).toBeGreaterThan(100000)
+  })
+})
+
+describe('the editor at the start', () => {
+  it('is empty (a statement about one database does not belong in a box all databases share), and Run is off', async () => {
+    await open()
+    expect(screen.getByLabelText(/^sql/i)).toHaveValue('')
+    expect(screen.getByRole('button', { name: /^run/i })).toHaveAttribute('aria-disabled', 'true')
   })
 })

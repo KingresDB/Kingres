@@ -156,7 +156,7 @@ server at start. The DSN is never logged.
 | `request-timeout` | `KINGRES_REQUEST_TIMEOUT` | `30s` | processing time of one API request |
 | `shutdown-timeout` | `KINGRES_SHUTDOWN_TIMEOUT` | `15s` | graceful shutdown |
 | `max-body-bytes` | `KINGRES_MAX_BODY_BYTES` | `1048576` | request body limit |
-| `login-rate-limit` | `KINGRES_LOGIN_RATE_LIMIT` | `10` | login attempts per client address and per user name per window |
+| `login-rate-limit` | `KINGRES_LOGIN_RATE_LIMIT` | `10` | login attempts per client address, and failed attempts per user name, per window |
 | `login-rate-window` | `KINGRES_LOGIN_RATE_WINDOW` | `1m` | |
 | `pg-bin-dir` | `KINGRES_PG_BIN_DIR` | none | directory of `postgres`, `initdb`, `pg_ctl`, `pg_config` (the package sets `/opt/kingres/bin`). Unset: the directory of the kingresd binary, then `PATH`; none found: instance management is off and `initCluster` answers 422. A directory that is not a KingresDB build of a supported PostgreSQL major (18 or 19, pre-releases such as `19rc2` included; all programs of one major) stops the server |
 | `ledger-keys-dir` | `KINGRES_LEDGER_KEYS_DIR` | `<data-dir>/ledger/keys` | directory of the private signing keys of the ledger (`signing/<fingerprint>.key`, mode 0600, directory 0700). It may be on another volume; back it up off the cluster, separately from the passphrase file (design 9.2) |
@@ -183,6 +183,15 @@ server at start. The DSN is never logged.
 | `orchestrator` | `KINGRES_ORCHESTRATOR` | `none` | `none` or `kubernetes`: whether a Kubernetes controller restarts and reschedules this server's pod. The Helm chart and the operator of phase 21 set it to `kubernetes` (released in 0.3.0); nothing else does. In this version it only names the deployment: the settings that depend on it are separate changes of the same phase |
 | `peer-address-refresh` | `KINGRES_PEER_ADDRESS_REFRESH` | `0` | how often the addresses of the trusted peers are looked up again and the node rules of the instances are rewritten (reloaded, never restarted) when they changed: 5s to 1h; `0` is the default of the deployment, 5s when `orchestrator` is `kubernetes` and off otherwise. A starting server also asks its peers to refresh at once (`POST /internal/v1/peers/refresh`). A peer whose name does not resolve keeps its recorded addresses (K21-C3) |
 | `trusted-proxies` | `KINGRES_TRUSTED_PROXIES` | empty | networks (CIDR, comma separated, at most 16) whose `X-Forwarded-For` is believed: the client address of a request is then the right-most entry that is not in a listed network. Refused at the start unless `orchestrator` is `kubernetes`, and never `0.0.0.0/0` or `::/0`. It changes the address used by the sign-in and setup limits, the audit log, the session and the lock-out check; a wrong list lets a sender in a listed network choose its address (K21-C10) |
+| `transfer-dir` | `KINGRES_TRANSFER_DIR` | `<data-dir>/transfer` | directory of the staged files of the data transfer; put it on a volume with room. Refused when it is not empty and not its own, or is or holds a data directory |
+| `transfer-key-file` | `KINGRES_TRANSFER_KEY_FILE` | `<data-dir>/transfer.key` | file (mode 0600) with the master key that encrypts the staged files of the data transfer; created at first use |
+| `transfer-max-duration` | `KINGRES_TRANSFER_MAX_DURATION` | `24h` | longest time of one data transfer task; a COPY carries the time left as its `statement_timeout` |
+| `max-atomic-bytes` | `KINGRES_MAX_ATOMIC_BYTES` | `2147483648` (2 GiB) | largest decompressed CSV file that a table import accepts (the import is one transaction) |
+| `max-import-bytes` | `KINGRES_MAX_IMPORT_BYTES` | `107374182400` (100 GiB) | largest sum of the sizes of the entries of a database archive that an import accepts |
+| `rebalance-retry-backoff` | `KINGRES_REBALANCE_RETRY_BACKOFF` | `30s` | wait before a failed bucket move is tried again, times the number of failures |
+| `partition-scheduler-interval` | `KINGRES_PARTITION_SCHEDULER_INTERVAL` | `1m` | how often the manager leader asks which time-partitioning policies are due |
+| `secrets-key-file` | (config file only) | `<data-dir>/secrets/store.key` | file that holds the root key of the secrets store of this server (the setting `secrets.keyFile`); see [credential-store.md](../docs/guide/credential-store.md). A named file is never made |
+| `extensions-allow-unlisted` | (config file only) | `false` | `true` accepts extensions that the registry does not list as unsupported; a restart changes it; it never overrides a refused extension or a lock |
 | `-version` | | | prints version, contract revision and build commit (`-ldflags "-X main.commit=..."`, else `unknown`) |
 | `-stop-instances` | | | stops the managed instances (fast shutdown) and exits |
 | `tls-cert-file`, `tls-key-file` | `KINGRES_TLS_CERT_FILE`, `KINGRES_TLS_KEY_FILE` | none | enable HTTPS (both or neither); the files are looked at once a minute and a renewed pair is served on new connections without a restart (a pair that does not load is not used and the old one stays; K21-C7) |
@@ -329,7 +338,7 @@ handlers in `internal/httpapi/handlers_config.go`, wiring in `cmd/kingresd/confi
   `postmaster` is pending a restart until the instance restarts; `POST /config/restarts` (task `config.restart`)
   restarts the waiting instances one server at a time, a standby before its primary when a value goes up and after it
   when one goes down (the five settings a hot standby needs at least as high as its primary), and says that
-  restarting a primary is downtime for its group (failover does not exist yet).
+  restarting a primary is downtime for its group (`POST /servers/{serverId}/failover` moves the primary first; see the operator guide).
 - **Time.** The console shows each server's clock, operating system time zone, `TimeZone` and `log_timezone`, and the
   difference between the clocks, measured over the internal API (five probes, the smallest round trip, uncertainty
   half the round trip plus 1 ms; the round trip comes from the monotonic clock). The alert `clockDifference` is
@@ -473,15 +482,15 @@ and "Results of the spikes and changes made by the code (phase 14c)").
 
 ## What is implemented
 
-The server implements revision **0.57.0** of the contract (397 operations, 312
+The server implements revision **0.58.0** of the contract (398 operations, 312
 paths). "Real" means the operation works against PostgreSQL or the local node
 state. An operation that a server does not implement answers, after authentication, CSRF and role checks,
-**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **397 of 397 operations are real; 0 answer "not yet".**
+**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **398 of 398 operations are real; 0 answer "not yet".**
 
 | Tag | Real | Not yet |
 |---|---|---|
 | Alerts | `listAlerts`, `acknowledgeAlert` |  |
-| Backup | `getBackupOverview`, `getBackupSettings`, `updateBackupSettings`, `listBackupRepositories`, `createBackupRepository`, `getBackupRepository`, `getBackupArchive`, `listBackupLineages`, `listBackups`, `getBackup`, `probeBackupRepository`, `expireBackups`, `startBackupRun`, `verifyBackup`, `listBackupSchedules`, `createBackupSchedule`, `getBackupSchedule`, `updateBackupSchedule`, `deleteBackupSchedule`, `listBackupRuns`, `getBackupRun`, `createRestorePoint`, `listRestorePoints`, `getRestorePoint`, `rebuildBackupCatalog`, `enableBackup`, `disableBackup`, `planRestore`, `startRestore`, `listRestores`, `getRestore`, `resumeRestore`, `rollbackRestore`, `takeOverRestore`, `cleanupRestore`, `setBackupRepositoryCredentials`, `checkBackupKey`, `getBackupRetention`, `setBackupRetention`, `getServerBackupSettings`, `setServerBackupSettings` |  |
+| Backup | `getBackupOverview`, `getBackupSettings`, `updateBackupSettings`, `listBackupRepositories`, `createBackupRepository`, `getBackupRepository`, `deleteBackupRepository`, `getBackupArchive`, `listBackupLineages`, `listBackups`, `getBackup`, `probeBackupRepository`, `expireBackups`, `startBackupRun`, `verifyBackup`, `listBackupSchedules`, `createBackupSchedule`, `getBackupSchedule`, `updateBackupSchedule`, `deleteBackupSchedule`, `listBackupRuns`, `getBackupRun`, `createRestorePoint`, `listRestorePoints`, `getRestorePoint`, `rebuildBackupCatalog`, `enableBackup`, `disableBackup`, `planRestore`, `startRestore`, `listRestores`, `getRestore`, `resumeRestore`, `rollbackRestore`, `takeOverRestore`, `cleanupRestore`, `setBackupRepositoryCredentials`, `checkBackupKey`, `getBackupRetention`, `setBackupRetention`, `getServerBackupSettings`, `setServerBackupSettings` |  |
 | Audit | `listAuditEvents` |  |
 | Auth | `login`, `logout`, `getSession` |  |
 | Cluster | `getCluster`, `getClusterSummary` |  |
@@ -1025,7 +1034,7 @@ can leave on its own with `force` (it cannot ask the leader); the cluster keeps 
 which does not wait for a server that has already reset itself.
 
 **The CA key and the manager.** The key lives in `<data-dir>/pki/ca.key` of the server that created the cluster. A
-manager leader that does not hold it (after a change of the manager, which does not exist yet) answers
+manager leader that does not hold it (after a change of the manager leader) answers
 `renewServerCertificates`, `revokeServerCertificates`, `addServer`, `joinCluster`, `removeServer` and
 `leaveCluster` with **503 `certificate_authority_unavailable`** (a problem code of 0.5.0, detail naming the leader
 and the way out) before anything is changed, and the internal call of the renewal job with 503 `ca_unavailable`; the
@@ -2774,8 +2783,8 @@ another holder took over, in the complete runs, showed what the first of them hi
 
 ## Failover groundwork (increments 0 to 2 of ha-phase5-part2.md)
 
-The failover itself (`failoverServer`, `restorePreferredPrimaries`, the map group bootstrap, automatic failover) is not built yet and
-still answers 422 `unsupported_operation`. These increments lay what it stands on; the design is
+*Status in 0.5.0: the failover, the switchover and `restorePreferredPrimaries` are built and released (see the sections below and the operator guide); this paragraph is the record of the groundwork before them.* The failover itself (`failoverServer`, `restorePreferredPrimaries`, the map group bootstrap, automatic failover) was not built yet when these increments were written and
+still answered 422 `unsupported_operation`. These increments lay what it stands on; the design is
 `kingres/docs/design/ha-phase5-part2.md`, section 10.
 
 ### Increment 0: the standbys are in the sharding catalog
@@ -3673,11 +3682,11 @@ submission is partial and passes it to `Resume` at the next attempt, and notes c
   `proofs/proof-N.json`, and `bundle.json`). `getLedgerBundle` is answered by the manager leader (which built it), 404 for another database's bundle, 410 after 24 hours (the file is removed then). A bundle is lost
   with a change of the leader (the record names the server).
 * **The audit of the publication.** `startLedgerVerification` accepts `checks`: `chain` (always run: the task leaves the extension's record), `publication` (every tile and entry bundle of the database's stored logs against
-  the root of the latest checkpoint, and the stored note against the stored size and root; the findings are in the error of the task) and `anchors` (422 `unsupported_operation`: not built). The per-check member of
+  the root of the latest checkpoint, and the stored note against the stored size and root; the findings are in the error of the task) and `anchors` (422 `unsupported_operation` when this part was written; the check exists in 0.5.0, see `listLedgerCheckReports`). The per-check member of
   `LedgerVerification` is a proposal for 0.13.0 (`p7c-work/contract-0.13.0-ledger.yaml`); until it is in the contract the outcome is the state of the task and its error.
 * **The new epoch (step 20).** `acknowledgeLedgerDivergence` (400 for a wrong `confirm`, kind or reason; 409 `chain_not_diverged`) starts the task `ledger.epoch.start`: `Collector.StartEpoch` signs and publishes the event `epoch-closed` (lines `chain`, `epoch`, `final-size`, `final-root`, `common-height`, `kind`, `reason`, `acknowledged-by`), closes the old log (kept and served, detail `retired: epoch-closed (was diverged: ...)`), creates the log of epoch e+1 empty (same chain id, origin `./e<e+1>`), clears the alert and appends the aggregate leaf that flags the old member retired and diverged; the next round builds the new log from block 0 and the next leaf names it. Every step is idempotent and resumable. `common-height` is `unknown` in this version: the highest height whose hash is the same in both histories needs the old blocks, and only the published entries have them (a proposal for the design, correction 213).
-* **Not built yet:** the scheduled audit job, and the
-  check of the anchors.
+* **Not built yet when this was written:** the scheduled audit job, and the
+  check of the anchors (both exist in 0.5.0: `ledger audit-set`, `audit-now` and the check `anchors`).
 
 ### The review of the wiring of anchoring and its fixes (corrections 230 to 245)
 
@@ -4151,10 +4160,10 @@ Everything read-only is served through one interface, `extReader` (`ops/ext_stat
 
 The sharding extension's `kingres.switch_extension_on`/`off`, `update_extension`, `feature_set`, `extension_registry`, `check_cluster` kinds and the `KE` SQLSTATEs; the packages that put the files into the extensions directory (until then every entry that is not contrib is `notBundled`); the console.
 
-## Atomic visibility of distributed transactions (phase 8, part 1; not released)
+## Atomic visibility of distributed transactions (phase 8, part 1; released in 0.4.0)
 
 The control-plane side of `kingres/docs/design/phase8-atomic-visibility.md`, built against an interface before the extension exists (increment P8-4, branch `p8-cp`). The seam is `internal/atomicvis` (`Ext`, the SQL contract in `kingres/docs/design/phase8-av-seams.md`); the extension
-side is not built, so nothing here runs in a real cluster yet. The contract is 0.51.0 and the migration is 0058. The mode is gated on the objects of the extension on the primary of every group (`internal/atomicvis/capability.go`), never on a version number (R-INT-1).
+side was not built when this section was written (it is, in release 0.4.0). The contract is 0.51.0 and the migration is 0058. The mode is gated on the objects of the extension on the primary of every group (`internal/atomicvis/capability.go`), never on a version number (R-INT-1).
 
 | File | What it holds |
 |---|---|

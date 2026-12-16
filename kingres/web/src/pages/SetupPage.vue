@@ -3,7 +3,7 @@
 <script setup lang="ts">
 // First-run wizard, shown while the server is `uninitialized`:
 //   1. setup token  2. create a cluster or join one  3. task progress  4. hand-off to sign-in.
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useQueryClient } from '@tanstack/vue-query'
 import FormField from '@/components/FormField.vue'
@@ -245,6 +245,7 @@ const tokenInvalid = computed(() => {
 
 const tokenChecking = ref(false)
 const tokenError = ref<unknown>(null)
+const tokenInput = ref<HTMLInputElement | null>(null)
 
 /** Validates the token with the server before the user fills in anything (POST /setup/token-check). */
 async function acceptToken(): Promise<void> {
@@ -259,6 +260,10 @@ async function acceptToken(): Promise<void> {
   } catch (error) {
     setSetupToken(null)
     tokenError.value = error
+    tokenChecking.value = false
+    // The button that had the focus is disabled while the check runs: the field to correct is next.
+    await nextTick()
+    tokenInput.value?.focus()
   } finally {
     tokenChecking.value = false
   }
@@ -273,7 +278,12 @@ function choose(next: 'create' | 'join'): void {
 async function submit(): Promise<void> {
   submitted.value = true
   const invalid = mode.value === 'create' ? createErrors.value : joinErrors.value
-  if (Object.keys(invalid).length > 0) return
+  if (Object.keys(invalid).length > 0) {
+    // The first field with an error takes the focus, so a keyboard user lands on what has to be corrected.
+    await nextTick()
+    document.querySelector<HTMLElement>('main [aria-invalid="true"]')?.focus()
+    return
+  }
   const accepted = await action.value.run()
   if (accepted) step.value = 'progress'
 }
@@ -330,9 +340,12 @@ async function finish(): Promise<void> {
           >
             <input
               v-bind="slot"
+              ref="tokenInput"
               v-model="token"
               class="input mono"
               autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
               required
               data-autofocus
             />

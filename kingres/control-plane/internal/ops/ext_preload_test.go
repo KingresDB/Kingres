@@ -157,7 +157,7 @@ func TestPreloadRemovalIsBlockedByAnInstalledExtension(t *testing.T) {
 	_, err := c.preloadIn(t, []string{"fxlib2"}, false)
 	p := wantCode(t, err, problem.ExtensionHasDependents)
 	bl, ok := p.Reasons.([]api.TableBlocker)
-	if !ok || len(bl) != 1 || !strings.Contains(bl[0].Object, "fx_preload") || !strings.Contains(bl[0].Object, "shop") || bl[0].Code != blkDependents || !strings.Contains(p.Detail, "KE008") {
+	if !ok || len(bl) != 1 || !strings.Contains(bl[0].Object, "fx_preload") || !strings.Contains(bl[0].Object, "shop") || bl[0].Code != blkDependents || strings.Contains(p.Detail, "SQLSTATE") {
 		t.Fatalf("problem %+v", p)
 	}
 	// The same removal is allowed when the extension is gone; fx_second needs no library to be created.
@@ -407,7 +407,7 @@ func TestPreloadApplyKindsOnTheLocalServer(t *testing.T) {
 	// The check reports its refusals with the code that crosses the internal API.
 	err := o.ApplyLocal(ctx, ApplyPreloadCheck, []byte(`{"effective":["kingres_shard","nothing_here"]}`))
 	var ce *internalapi.CallError
-	if !asCallError(err, &ce) || ce.Code != string(problem.ServerRequirementMissing) || !strings.Contains(ce.Message, "KE004") {
+	if !asCallError(err, &ce) || ce.Code != string(problem.ServerRequirementMissing) || ce.SQLState != "KE004" || strings.Contains(ce.Message, "SQLSTATE") {
 		t.Fatalf("check: %v", err)
 	}
 }

@@ -95,7 +95,7 @@ func pausedImport(t testing.TB, imp *cp, archive []byte, db string) (upload, tas
 
 func dropImported(e *cp, names ...string) {
 	for _, n := range names {
-		_, _, _ = e.call("DELETE", "/databases/"+n, nil, nil)
+		_, _, _ = e.call("DELETE", "/databases/"+n+"?confirm="+n, nil, nil)
 	}
 }
 

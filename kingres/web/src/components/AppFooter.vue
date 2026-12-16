@@ -4,7 +4,8 @@
 // The line at the bottom of every page of the console (also the sign-in page and the first-run
 // wizard): the copyright, the link to the product's site, the licence and the link to the source of
 // the version that runs (AGPL-3.0-only, section 13: a user of a network service can get its source).
-// The server reports its version and its source commit in GET /setup/state, which needs no session.
+// The server reports its version and its source commit in GET /setup/state, which needs no session; the PostgreSQL version is not there (an initialized server does not tell
+// a caller without a session which PostgreSQL it runs), so the pages after the sign-in read it from GET /this-server.
 // What it reports is text from the server: the commit becomes part of an address only when it is a
 // hexadecimal id, anything else leaves the link at the repository. Every link opens in a new tab
 // without giving the target a handle on this page or its address.
@@ -17,7 +18,7 @@ import { API_BASE_PATH } from '@/api/client'
 
 // The pages after the sign-in set this: the description of the API needs a session, so the pages
 // without one (sign-in, first-run wizard) do not show the link.
-defineProps<{ apiDescription?: boolean }>()
+const props = defineProps<{ apiDescription?: boolean }>()
 
 const REPOSITORY = 'https://github.com/KingresDB/Kingres'
 const LICENCE = 'https://www.gnu.org/licenses/agpl-3.0.html'
@@ -30,6 +31,15 @@ const node = useQuery({
   retry: false,
 })
 
+// Only the pages with a session ask: this-server needs one.
+const thisServer = useQuery({
+  queryKey: keys.thisServer,
+  queryFn: endpoints.getThisServer,
+  staleTime: 30_000,
+  retry: false,
+  enabled: computed(() => props.apiDescription === true),
+})
+
 const sourceUrl = computed(() => {
   const commit = node.data.value?.commit
   return typeof commit === 'string' && COMMIT.test(commit)
@@ -40,10 +50,9 @@ const versionText = computed(() => {
   const d = node.data.value
   if (!d?.version) return ''
   // A server that is not set up yet answers 'unknown' (it has no database to ask): that is not a version.
-  const pg =
-    d.postgresVersion && d.postgresVersion !== 'unknown'
-      ? ` on PostgreSQL ${safeText(d.postgresVersion, 30)}`
-      : ''
+  // An uninitialized server still reports it in the setup state (the first-run wizard has no session).
+  const v = thisServer.data.value?.postgresVersion ?? d.postgresVersion
+  const pg = v && v !== 'unknown' ? ` on PostgreSQL ${safeText(v, 30)}` : ''
   return `KingresDB ${safeText(d.version, 30)}${pg}`
 })
 </script>

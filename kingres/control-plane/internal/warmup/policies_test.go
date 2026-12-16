@@ -252,15 +252,106 @@ func TestPutPreviewAndAdoptAPolicy(t *testing.T) {
 // The body of a policy: options that are absent keep the defaults of a new policy; an unknown member is refused.
 func TestParsePolicyRequest(t *testing.T) {
 	r, err := warmup.ParsePolicyRequest([]byte(`{"options": {"priority": 300, "toast": true}, "revision": 4}`))
-	if err != nil || r.Options == nil || r.Options.Priority != 300 || !r.Options.Toast || !r.Options.Indexes || !r.Options.Enabled || r.Options.TargetPercent != 95 || r.Revision == nil || *r.Revision != 4 {
+	if err != nil || !r.Given["priority"] || !r.Given["toast"] || r.Given["enabled"] || r.Options == nil || r.Options.Priority != 300 || !r.Options.Toast || !r.Options.Indexes || !r.Options.Enabled || r.Options.TargetPercent != 95 || r.Revision == nil || *r.Revision != 4 {
 		t.Errorf("%v %+v", err, r)
 	}
-	if r, err = warmup.ParsePolicyRequest([]byte(`{}`)); err != nil || r.Options != nil {
+	if r, err = warmup.ParsePolicyRequest([]byte(`{}`)); err != nil || r.Options != nil || r.Given == nil || len(r.Given) != 0 {
 		t.Errorf("empty: %v %+v", err, r)
 	}
 	for _, bad := range []string{`{"options": {"prio": 1}}`, `{"x": 1}`, `[1]`, `{"options": {"priority": "high"}}`} {
 		if _, err := warmup.ParsePolicyRequest([]byte(bad)); err == nil {
 			t.Errorf("%s was accepted", bad)
 		}
+	}
+}
+
+// A replace whose body names only some options keeps the stored value of every other option: a paused table stays paused after {"options":{"priority":200}},
+// and a preview is made against the stored values (review of pull request #93, M2).
+func TestAPartialReplaceKeepsTheStoredOptions(t *testing.T) {
+	core, admin := pgCore(t)
+	ctx := context.Background()
+	exec(t, admin, `INSERT INTO kingres_cp.warm_database (database_name, enabled, state, changed_by) VALUES ('shop', true, 'on', 'admin')`)
+	insp := &fakeInspect{servers: twoServers(func(string, int) wire.WarmPolicyState { return okState(5, 7001, 1<<20) })}
+	n := 3
+	stored := warmup.PolicyOptions{Enabled: false, Indexes: false, Toast: true, NewestPartitions: &n, Priority: 100, TargetPercent: 80}
+	if _, err := core.PutPolicy(ctx, insp, "alice", "shop", "public", "orders", warmup.PolicyRequest{Options: &stored}); err != nil {
+		t.Fatal(err)
+	}
+	req, err := warmup.ParsePolicyRequest([]byte(`{"options":{"priority":200},"revision":1}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := core.PreviewPolicy(ctx, insp, "shop", "public", "orders", req); err != nil {
+		t.Fatal(err)
+	}
+	p, err := core.PutPolicy(ctx, insp, "bob", "shop", "public", "orders", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := p.Options
+	if o.Priority != 200 || o.Enabled || o.Indexes || !o.Toast || o.NewestPartitions == nil || *o.NewestPartitions != 3 || o.TargetPercent != 80 {
+		t.Errorf("the stored options were reset: %+v", o)
+	}
+	// A body without options keeps all of them; a named member, including an explicit null, is applied.
+	req, _ = warmup.ParsePolicyRequest([]byte(`{"revision":2}`))
+	if p, err = core.PutPolicy(ctx, insp, "bob", "shop", "public", "orders", req); err != nil || p.Options.Enabled || p.Options.Priority != 200 {
+		t.Errorf("no options: %v %+v", err, p.Options)
+	}
+	req, _ = warmup.ParsePolicyRequest([]byte(`{"options":{"enabled":true,"newestPartitions":null},"revision":3}`))
+	if p, err = core.PutPolicy(ctx, insp, "bob", "shop", "public", "orders", req); err != nil || !p.Options.Enabled || p.Options.NewestPartitions != nil || p.Options.Priority != 200 || p.Options.Indexes {
+		t.Errorf("named members: %v %+v", err, p.Options)
+	}
+	// A new policy gets the defaults for what the body leaves out.
+	req, _ = warmup.ParsePolicyRequest([]byte(`{"options":{"priority":7}}`))
+	if p, err = core.PutPolicy(ctx, insp, "bob", "shop", "public", "fresh", req); err != nil || !p.Options.Enabled || !p.Options.Indexes || p.Options.TargetPercent != 95 || p.Options.Priority != 7 {
+		t.Errorf("new policy: %v %+v", err, p.Options)
+	}
+}
+
+// racingInspect runs a second set of the same policy while the first one is between its read of the stored values and its write.
+type racingInspect struct {
+	fakeInspect
+	once  bool
+	other func()
+}
+
+func (r *racingInspect) Inspect(ctx context.Context, req wire.WarmInspectRequest) ([]warmup.ServerInspect, error) {
+	if !r.once {
+		r.once = true
+		r.other()
+	}
+	return r.fakeInspect.Inspect(ctx, req)
+}
+
+// Two partial sets that read the same revision never lose an update: the one that writes second finds the revision moved and gets revision_conflict
+// instead of writing its stale merge over the other (review of pull request #93).
+func TestTwoConcurrentPartialSetsDoNotLoseAnUpdate(t *testing.T) {
+	core, admin := pgCore(t)
+	ctx := context.Background()
+	exec(t, admin, `INSERT INTO kingres_cp.warm_database (database_name, enabled, state, changed_by) VALUES ('shop', true, 'on', 'admin')`)
+	plain := &fakeInspect{servers: twoServers(func(string, int) wire.WarmPolicyState { return okState(5, 7001, 1<<20) })}
+	def := warmup.PolicyOptions{Enabled: true, Indexes: true, Toast: true, Priority: 100, TargetPercent: 80}
+	if _, err := core.PutPolicy(ctx, plain, "alice", "shop", "public", "orders", warmup.PolicyRequest{Options: &def}); err != nil {
+		t.Fatal(err)
+	}
+	// B reads revision 1; while it works, A sets the priority (revision 2); then B writes its merge of the stale values.
+	setA, _ := warmup.ParsePolicyRequest([]byte(`{"options":{"priority":200}}`))
+	setB, _ := warmup.ParsePolicyRequest([]byte(`{"options":{"indexes":false}}`))
+	racing := &racingInspect{fakeInspect: *plain}
+	racing.other = func() {
+		if _, err := core.PutPolicy(ctx, plain, "alice", "shop", "public", "orders", setA); err != nil {
+			t.Error(err)
+		}
+	}
+	_, err := core.PutPolicy(ctx, racing, "bob", "shop", "public", "orders", setB)
+	if asProblem(t, err).Code != problem.RevisionConflict {
+		t.Fatalf("the second writer got %v, want revision_conflict", err)
+	}
+	p, err := core.Policy(ctx, "shop", "public", "orders")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Options.Priority != 200 || !p.Options.Indexes || p.Revision != 2 {
+		t.Errorf("the update of the first writer was lost or the loser wrote: %+v revision %d", p.Options, p.Revision)
 	}
 }

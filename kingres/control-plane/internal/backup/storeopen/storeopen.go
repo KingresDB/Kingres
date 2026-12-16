@@ -108,7 +108,7 @@ func Open(p Params) (repo.Store, error) {
 			if !pool.AppendCertsFromPEM([]byte(p.S3.CAPEM)) {
 				return nil, errors.New("the CA bundle of the repository holds no certificate")
 			}
-			cfg.Client = &http.Client{Timeout: 120 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}}
+			cfg.Client = &http.Client{Timeout: 120 * time.Second, Transport: s3store.NewTransport(&tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12})}
 		}
 		s, err := s3store.New(cfg)
 		if err != nil {

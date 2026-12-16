@@ -617,6 +617,13 @@ const entries: Record<ProblemCode, Entry> = {
     message: 'A restore never overwrites an object. Choose a name that does not exist.',
     withDetail: true,
   },
+  repository_in_use: {
+    tone: 'warning',
+    heading: 'The repository is still in use',
+    message:
+      'Something still needs this repository. The details name each reason; remove or expire it first, then delete the repository.',
+    withDetail: true,
+  },
   scratch_no_room: {
     tone: 'danger',
     heading: 'There is no room for the scratch restore',
@@ -914,6 +921,13 @@ const entries: Record<ProblemCode, Entry> = {
     heading: 'A standby would replay the copy for too long',
     message:
       'The standby replays the copy after the primary, and a failover waits for it. The detail names the standby.',
+    withDetail: true,
+  },
+  copy_speed_not_measured: {
+    tone: 'warning',
+    heading: 'The copy speed is not measured yet',
+    message:
+      'The speed of the disk of a standby is measured when a plan is asked for, and the measurement did not finish in time. Ask for the plan again in a minute: the result of the measurement is kept for ten minutes. The detail names the standby.',
     withDetail: true,
   },
   tablespace_in_use: {
@@ -1747,7 +1761,11 @@ export function describeProblem(error: unknown): ProblemView {
       : { ...unknownEntry, withDetail: true })
   const fieldErrors: Record<string, string> = {}
   for (const issue of p.errors ?? []) {
-    if (!(issue.field in fieldErrors)) fieldErrors[issue.field] = plainRepositoryText(issue.message)
+    if (!(issue.field in fieldErrors)) {
+      // the code of a repository check travels as the code of the field error; the sentence is made from it
+      const lead = issue.code && issue.code.startsWith('repository_') ? `${issue.code}: ` : ''
+      fieldErrors[issue.field] = plainRepositoryText(lead + issue.message)
+    }
   }
   let message = entry.message
   // For SQL errors the server's text is the useful part; elsewhere it is an addition.
@@ -1773,6 +1791,14 @@ export function describeProblem(error: unknown): ProblemView {
 /** The backend answers with this code for operations it has not implemented yet. */
 export function isUnsupported(error: unknown): boolean {
   return error instanceof ApiError && error.code === 'unsupported_operation'
+}
+
+/**
+ * The operations that move data (export, import, live transfer, mirrors) are refused with 403 `insecure_transport` for a
+ * request that did not reach the server over TLS. The refusal does not change by asking again, so the page asks once.
+ */
+export function isInsecureTransport(error: unknown): boolean {
+  return error instanceof ApiError && error.code === 'insecure_transport'
 }
 
 /**

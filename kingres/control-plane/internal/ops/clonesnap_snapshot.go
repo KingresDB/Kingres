@@ -165,16 +165,12 @@ func (o *Ops) CreateDatabaseSnapshot(ctx context.Context, req clonesnap.Snapshot
 		return task.Task{}, problem.Validation("The request is invalid.", bad...)
 	}
 	// The copy runs as the service role, so this is the one check that stops a role from copying a database it could not read (P7).
-	var allowed bool
-	if err := o.asServiceRO(ctx, "postgres", func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `SELECT coalesce((SELECT r.rolsuper OR (r.rolcreatedb AND pg_catalog.pg_has_role(r.oid, d.datdba, 'USAGE'))
-			FROM pg_catalog.pg_roles r, pg_catalog.pg_database d WHERE r.rolname = $1::pg_catalog.text AND d.datname = $2::pg_catalog.text::pg_catalog.name), false)`,
-			actor, req.Database).Scan(&allowed)
-	}); err != nil {
+	allowed, err := o.mayCopyAs(ctx, actor, req.Database, "")
+	if err != nil {
 		return task.Task{}, err
 	}
 	if !allowed {
-		return task.Task{}, problem.New(problem.Forbidden, "The role is not the owner of the database (it must be a superuser, or be able to act as the owner and have CREATEDB).")
+		return task.Task{}, problem.New(problem.Forbidden, copyForbiddenText)
 	}
 	if p := o.snapshotCount(ctx, req.Database, s); p != nil {
 		return task.Task{}, p
@@ -1101,4 +1097,33 @@ func (o *Ops) ListOrphanDatabaseSnapshots(ctx context.Context) (api.OrphanSnapsh
 		return rows.Err()
 	})
 	return out, err
+}
+
+// copyForbiddenText is the refusal of a role that may not copy a database.
+const copyForbiddenText = "The role may not copy this database: it must be a superuser, or have CREATEDB and be able to act as the owner of the database (be that role, or be a member of it with INHERIT or SET). A kingres_admin that only administers the owner (ADMIN OPTION) cannot read the database, so it may not copy it either; to allow it, run GRANT <owner> TO <role> WITH INHERIT TRUE (or WITH SET TRUE)."
+
+// mayCopyAs says whether the role may make a copy of the database (a snapshot, a clone, the going back to a snapshot): it is a superuser, or it has CREATEDB and
+// acts as the owner of the database and, for a clone, as the owner of the new database (newOwner, "" for no other owner). The copy runs as the service role, so this is the one
+// check that stops a role from copying a database it could not read (P7). A role acts as another only when it can use it (pg_has_role USAGE: it is that role, or a member
+// that inherits it or can SET ROLE to it). A membership with ADMIN OPTION alone does not count: the control plane gives every kingres_admin only that on the roles that it
+// makes, and such a role cannot read the tables of the owner, so letting it copy them would give it the data through the service role.
+func (o *Ops) mayCopyAs(ctx context.Context, actor, database, newOwner string) (bool, error) {
+	// USAGE is the INHERIT of the membership and SET is its SET option (PostgreSQL 16 and later): either one lets the role act as the other
+	const acts = `(pg_catalog.pg_has_role(r.oid, %[1]s, 'USAGE') OR pg_catalog.pg_has_role(r.oid, %[1]s, 'SET'))`
+	q := `SELECT coalesce((SELECT r.rolsuper OR (r.rolcreatedb AND ` + fmt.Sprintf(acts, "d.datdba")
+	args := []any{actor, database}
+	from := `FROM pg_catalog.pg_roles r, pg_catalog.pg_database d`
+	if newOwner != "" {
+		q += ` AND ` + fmt.Sprintf(acts, "o.oid")
+		from += `, pg_catalog.pg_roles o`
+		args = append(args, newOwner)
+	}
+	q += `) ` + from + ` WHERE r.rolname = $1::pg_catalog.text AND d.datname = $2::pg_catalog.text::pg_catalog.name`
+	if newOwner != "" {
+		q += ` AND o.rolname = $3::pg_catalog.text`
+	}
+	q += `), false)`
+	var allowed bool
+	err := o.asServiceRO(ctx, "postgres", func(tx pgx.Tx) error { return tx.QueryRow(ctx, q, args...).Scan(&allowed) })
+	return allowed, err
 }

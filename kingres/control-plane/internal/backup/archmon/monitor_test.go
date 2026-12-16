@@ -540,3 +540,118 @@ func TestThePassReadsTheNumbersOfTheArchive(t *testing.T) {
 		}
 	}
 }
+
+// An instance in the state awaitGroup refuses every segment until the catalog names its group: the alert names the state and the number of segments that stay in pg_wal, and it
+// is not raised while nothing waits or once the group is known.
+func TestAnInstanceThatAwaitsItsGroupRaisesItsOwnAlert(t *testing.T) {
+	f := newFake(t)
+	f.add(1, instance.RolePrimary, true, archive.StateAwaitGroup, 3)
+	pc := 10
+	m := f.monitor(&pc, settings.Defaults())
+	rep := pass(t, m)
+	if !has(rep, archmon.AlertAwaitingGroup) {
+		t.Fatalf("not raised: %+v", rep.Findings)
+	}
+	for _, fd := range rep.Findings {
+		if fd.Kind == archmon.AlertAwaitingGroup && (!strings.Contains(fd.Message, "awaitGroup") || !strings.Contains(fd.Message, "3 WAL segments")) {
+			t.Errorf("the message does not name the state and the count: %s", fd.Message)
+		}
+	}
+	f.add(1, instance.RolePrimary, true, archive.StateAwaitGroup, 0)
+	if rep := pass(t, m); has(rep, archmon.AlertAwaitingGroup) {
+		t.Errorf("raised with nothing waiting: %+v", rep.Findings)
+	}
+	f.add(1, instance.RolePrimary, true, archive.StateActive, 3)
+	if rep := pass(t, m); has(rep, archmon.AlertAwaitingGroup) {
+		t.Errorf("raised for an active archive: %+v", rep.Findings)
+	}
+}
+
+// After a switch-off (the block is Off, or gone after a restart) the alerts that the instance had close at the next pass: the archive no longer exists to be behind or failing,
+// and an instance that archive_mode off waits to restart is not an archive that waits for a restart.
+func TestTheAlertsOfAnInstanceCloseWhenBackupIsSwitchedOff(t *testing.T) {
+	f := newFake(t)
+	f.add(1, instance.RolePrimary, true, archive.StateActive, 40)
+	f.read[1] = archmon.Reading{SummarizeOn: true, SegmentBytes: seg, PendingRestart: []string{"archive_mode"}, Archiver: archmon.ArchiverStat{FailedCount: 5, LastFailedWAL: "000000010000000000000001"}}
+	pc := 10
+	m := f.monitor(&pc, settings.Defaults())
+	rep := pass(t, m)
+	if !has(rep, archmon.AlertArchiveBehind) || !has(rep, archmon.AlertRestartPending) || len(f.open) < 2 {
+		t.Fatalf("setup: %+v %v", rep, f.open)
+	}
+	f.managed[1].Backup.Off, f.managed[1].Backup.Summarize, f.managed[1].Backup.TimeoutSeconds = true, false, 0
+	if rep = pass(t, m); len(rep.Findings) != 0 || len(f.open) != 0 {
+		t.Fatalf("after the switch-off: %+v %v", rep, f.open)
+	}
+	// and when the restart took the block out altogether
+	f.open[partsched.OpenAlert{Kind: archmon.AlertArchiveBehind, Subject: "server:s1|aspect:instance:1"}] = "warning"
+	f.managed[1].Backup = nil
+	if rep = pass(t, m); len(f.open) != 0 {
+		t.Fatalf("after the restart: %v", f.open)
+	}
+}
+
+func severityOf(rep archmon.Report, kind string) string {
+	for _, x := range rep.Findings {
+		if x.Kind == kind {
+			return x.Severity
+		}
+	}
+	return ""
+}
+
+// A group that is never named would fill pg_wal until PostgreSQL stops: the alert is a warning at first and critical after AwaitGroupCriticalAfter, or at once
+// when the WAL file system is past the critical level (review of pull request #93).
+func TestTheAwaitingGroupAlertBecomesCritical(t *testing.T) {
+	f := newFake(t)
+	f.add(1, instance.RolePrimary, true, archive.StateAwaitGroup, 3)
+	pc := 10
+	m := f.monitor(&pc, settings.Defaults())
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	m.Now = func() time.Time { return now }
+	if sev := severityOf(pass(t, m), archmon.AlertAwaitingGroup); sev != "warning" {
+		t.Fatalf("first pass: %q", sev)
+	}
+	now = now.Add(archmon.AwaitGroupCriticalAfter - time.Minute)
+	if sev := severityOf(pass(t, m), archmon.AlertAwaitingGroup); sev != "warning" {
+		t.Fatalf("before the limit: %q", sev)
+	}
+	now = now.Add(2 * time.Minute)
+	if sev := severityOf(pass(t, m), archmon.AlertAwaitingGroup); sev != "critical" {
+		t.Fatalf("after the limit: %q", sev)
+	}
+	// the group is named: the clock starts again for a later wait
+	f.add(1, instance.RolePrimary, true, archive.StateActive, 0)
+	pass(t, m)
+	f.add(1, instance.RolePrimary, true, archive.StateAwaitGroup, 3)
+	if sev := severityOf(pass(t, m), archmon.AlertAwaitingGroup); sev != "warning" {
+		t.Fatalf("a new wait: %q", sev)
+	}
+	// a full WAL file system is critical at once
+	pc = 95
+	if sev := severityOf(pass(t, m), archmon.AlertAwaitingGroup); sev != "critical" {
+		t.Fatalf("a full pg_wal: %q", sev)
+	}
+}
+
+// An instance that was stopped for a long time and is started again while its archive awaits the group is not critical at once: the wait is counted from the start
+// (review of pull request #93).
+func TestTheAwaitingGroupClockStartsAgainAfterAStop(t *testing.T) {
+	f := newFake(t)
+	f.add(1, instance.RolePrimary, true, archive.StateAwaitGroup, 3)
+	pc := 10
+	m := f.monitor(&pc, settings.Defaults())
+	now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	m.Now = func() time.Time { return now }
+	if sev := severityOf(pass(t, m), archmon.AlertAwaitingGroup); sev != "warning" {
+		t.Fatalf("first pass: %q", sev)
+	}
+	f.readErr[1] = archmon.ErrNotRunning // stopped
+	pass(t, m)
+	now = now.Add(3 * archmon.AwaitGroupCriticalAfter)
+	pass(t, m)
+	delete(f.readErr, 1) // started again
+	if sev := severityOf(pass(t, m), archmon.AlertAwaitingGroup); sev != "warning" {
+		t.Fatalf("after a long stop: %q", sev)
+	}
+}

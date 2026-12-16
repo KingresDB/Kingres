@@ -942,3 +942,43 @@ func TestIntegrationTheConvertStepChecksTheTrustAgain(t *testing.T) {
 		t.Errorf("the table was converted: %s", am)
 	}
 }
+
+// The rows of another server travel as JSON, and a JSON number is a float64: the role that the server has must be read with its OID, not as a role with OID 0 (the add
+// warned "server has no role" about every other server and the alert trustedOwnerMissing never closed).
+func TestRolesOfAnotherServerAreReadWithTheirOIDs(t *testing.T) {
+	var res struct{ Rows [][]any }
+	wire := `{"rows": [["m2_owner", 21019, false, true, "login=true;superuser=false;memberof=;members="]]}`
+	if err := json.Unmarshal([]byte(wire), &res); err != nil {
+		t.Fatal(err)
+	}
+	groupRows := `{"rows": [[true]]}`
+	var gr struct{ Rows [][]any }
+	_ = json.Unmarshal([]byte(groupRows), &gr)
+	var gid struct{ Rows [][]any }
+	_ = json.Unmarshal([]byte(`{"rows": [[1]]}`), &gid)
+	n := 0
+	o := &Ops{Remote: scriptedRemote(func(sql string) [][]any {
+		n++
+		switch {
+		case strings.Contains(sql, "to_regclass"):
+			return gr.Rows
+		case strings.Contains(sql, "group_id"):
+			return gid.Rows
+		}
+		return res.Rows
+	})}
+	views, unread := viewsVia(context.Background(), []serverRunner{{"s2", o.remoteRunner("s2")}}, []string{"m2_owner"}, []uint32{21019})
+	if len(unread) != 0 || len(views) != 1 {
+		t.Fatalf("views %v unread %v", views, unread)
+	}
+	v := views[0]
+	if v.key != "g1" || v.byName["m2_owner"] != 21019 || v.byOID[21019] != "m2_owner" {
+		t.Errorf("the role was not read with its OID: key %q byName %v byOID %v", v.key, v.byName, v.byOID)
+	}
+}
+
+type scriptedRemote func(sql string) [][]any
+
+func (f scriptedRemote) Query(_ context.Context, _, _, sql string) ([][]any, error) {
+	return f(sql), nil
+}

@@ -267,6 +267,9 @@ type State struct {
 	// Enforced says whether this server's lease manager would stop the primary of the group when its lease lapsed: it does
 	// only for a group that its plan says has a standby (F3-02; nil: unknown or no primary here).
 	Enforced *bool `json:"enforced"`
+	// LeaseEnforced says whether this server's registry knows a standby of the group, so that the lease of the group is enforced
+	// wherever its primary runs (nil: an older server, unknown). Unlike Enforced it is answered whether or not a primary runs here.
+	LeaseEnforced *bool `json:"leaseEnforced"`
 }
 
 // OutOfRecovery lists the instances of the group on this server that run and are

@@ -219,7 +219,7 @@ func TestLedgerSurvivesAKillAtEveryOtherKindOfWrite(t *testing.T) {
 	afterRestart(t, p, "unread", nil)
 
 	// state: a drop closes the logs of a database
-	killAt(t, leader, "state", func() { follower.Do("DELETE", "/databases/kill_state", nil, nil) })
+	killAt(t, leader, "state", func() { follower.Do("DELETE", "/databases/kill_state?confirm=kill_state", nil, nil) })
 	until(t, 4*time.Minute, "the drop of kill_state to be finished", func() bool {
 		st, _ := follower.Do("GET", "/databases/kill_state", nil, nil)
 		return st == 404
@@ -227,7 +227,7 @@ func TestLedgerSurvivesAKillAtEveryOtherKindOfWrite(t *testing.T) {
 	afterRestart(t, p, "state", map[string]bool{"chain": true})
 
 	// retired: the aggregate round that records in which leaf a closed chain was retired
-	killAt(t, leader, "retired", func() { follower.Do("DELETE", "/databases/kill_retired", nil, nil) })
+	killAt(t, leader, "retired", func() { follower.Do("DELETE", "/databases/kill_retired?confirm=kill_retired", nil, nil) })
 	until(t, 4*time.Minute, "the drop of kill_retired to be finished", func() bool {
 		st, _ := follower.Do("GET", "/databases/kill_retired", nil, nil)
 		return st == 404

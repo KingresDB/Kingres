@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -262,9 +263,9 @@ func (o *Ops) PrepareCreateDatabase(ctx context.Context, actor string, req api.D
 	if _, err := sqlx.NewIdent(p.Owner); err != nil {
 		errs = append(errs, field("/general/owner", "is not a valid role name", "pattern"))
 	}
-	for f, v := range map[string]string{"/general/encoding": p.Encoding, "/general/lcCollate": p.LcCollate, "/general/lcCtype": p.LcCtype} {
-		if v != "" && !localeRE.MatchString(v) {
-			errs = append(errs, field(f, "contains characters that are not allowed", "pattern"))
+	for _, l := range []struct{ f, v string }{{"/general/encoding", p.Encoding}, {"/general/lcCollate", p.LcCollate}, {"/general/lcCtype", p.LcCtype}} { // in this order: the answer is the same every time
+		if l.v != "" && !localeRE.MatchString(l.v) {
+			errs = append(errs, field(l.f, "contains characters that are not allowed", "pattern"))
 		}
 	}
 	if p.ConnectionLimit < -1 {
@@ -283,11 +284,12 @@ func (o *Ops) PrepareCreateDatabase(ctx context.Context, actor string, req api.D
 		}
 		p.ShardingMode = s.Mode
 		p.DistributeNew = s.DistributeNewSchemas != nil && *s.DistributeNewSchemas
-		if s.BucketCount != 0 {
-			if s.BucketCount < 1 || s.BucketCount > 4096 {
+		if s.BucketCount != nil {
+			if *s.BucketCount < 1 || *s.BucketCount > 4096 {
 				errs = append(errs, field("/sharding/bucketCount", "must be between 1 and 4096", "out_of_range"))
+			} else {
+				p.BucketCount = *s.BucketCount
 			}
-			p.BucketCount = s.BucketCount
 		}
 	}
 	if r := req.Replication; r != nil && r.Durability != "" {
@@ -307,44 +309,61 @@ func (o *Ops) PrepareCreateDatabase(ctx context.Context, actor string, req api.D
 		default:
 			errs = append(errs, field("/ledger/mode", "is not a ledger mode", "enum"))
 		}
-		if l.DigestIntervalSeconds != 0 {
-			if l.DigestIntervalSeconds < 60 || l.DigestIntervalSeconds > 86400 {
+		if l.DigestIntervalSeconds != nil {
+			if *l.DigestIntervalSeconds < 60 || *l.DigestIntervalSeconds > 86400 {
 				errs = append(errs, field("/ledger/digestIntervalSeconds", "must be between 60 and 86400", "out_of_range"))
+			} else {
+				p.DigestInterval = *l.DigestIntervalSeconds
 			}
-			p.DigestInterval = l.DigestIntervalSeconds
 		}
 	}
-	if len(errs) > 0 {
-		return nil, problem.Validation("The database request is invalid.", errs...)
+	// What the instance has to say (does the owner exist, are the locales known) is asked also when the request has a mistake already, so that one answer lists every mistake
+	// that can be found; a name that is taken is a 409 and only when nothing else is wrong.
+	bad := map[string]bool{}
+	for _, e := range errs {
+		bad[e.Field] = true
 	}
 	err := o.asService(ctx, "postgres", func(tx pgx.Tx) error {
 		if ok, err := dbExists(ctx, tx, p.Name); err != nil {
 			return err
-		} else if ok {
+		} else if ok && len(errs) == 0 {
 			return problem.New(problem.AlreadyExists, fmt.Sprintf("Database %q already exists.", p.Name))
 		}
-		if ok, err := roleExistsTx(ctx, tx, p.Owner); err != nil {
-			return err
-		} else if !ok {
-			return problem.Validation("The database request is invalid.", field("/general/owner", "role does not exist", "not_found"))
+		if !bad["/general/owner"] {
+			if ok, err := roleExistsTx(ctx, tx, p.Owner); err != nil {
+				return err
+			} else if !ok {
+				errs = append(errs, field("/general/owner", "role does not exist", "not_found"))
+			}
 		}
-		var lerrs []problem.FieldError
+		if !bad["/general/encoding"] {
+			if msg, err := probeEncoding(ctx, tx, p.Encoding); err != nil {
+				return err
+			} else if msg != "" {
+				errs = append(errs, field("/general/encoding", msg, "not_found"))
+			}
+		}
 		for _, l := range []struct{ pointer, value string }{{"/general/lcCollate", p.LcCollate}, {"/general/lcCtype", p.LcCtype}} {
-			if l.value == "" {
+			if l.value == "" || bad[l.pointer] {
 				continue
 			}
 			if msg, err := probeLibcLocale(ctx, tx, l.value); err != nil {
 				return err
 			} else if msg != "" {
-				lerrs = append(lerrs, field(l.pointer, msg, "not_found"))
+				errs = append(errs, field(l.pointer, msg, "not_found"))
 			}
 		}
-		if len(lerrs) > 0 {
-			return problem.Validation("The database request is invalid.", lerrs...)
+		if len(errs) > 0 {
+			return problem.Validation("The database request is invalid.", errs...)
 		}
 		return nil
 	})
 	if err != nil {
+		var pr *problem.Problem
+		if len(errs) > 0 && !(errors.As(err, &pr) && pr.Code == problem.ValidationFailed) {
+			// the instance could not be asked, and the request has mistakes of its own: those are the answer, as they were before the instance was asked at all
+			return nil, problem.Validation("The database request is invalid.", errs...)
+		}
 		return nil, wrap(err)
 	}
 	if err := o.ownerOnEveryServer(ctx, p.Owner, servers); err != nil {
@@ -372,6 +391,22 @@ func (o *Ops) ownerOnEveryServer(ctx context.Context, owner string, servers []Ot
 			"Make it known to the control plane with PATCH /api/v1/roles/%s (kingres-cli role update %s), which copies it to every server, and create the database again.", owner, s.ID, owner, owner))
 	}
 	return nil
+}
+
+// clientOnlyEncodings are the names that pg_char_to_encoding knows but a database cannot use (the list GET /database-create-options leaves out).
+var clientOnlyEncodings = []string{"BIG5", "GBK", "GB18030", "JOHAB", "SJIS", "SHIFT_JIS_2004", "UHC"}
+
+// probeEncoding asks the instance whether it knows the server encoding. A name it does not know, or one that only clients use, is refused here with the
+// text of the refusal; without the probe the request was accepted (202) and the task failed at CREATE DATABASE. It returns "" for a usable name.
+func probeEncoding(ctx context.Context, tx pgx.Tx, name string) (string, error) {
+	var id int
+	if err := tx.QueryRow(ctx, "SELECT pg_catalog.pg_char_to_encoding($1)", name).Scan(&id); err != nil {
+		return "", err
+	}
+	if id < 0 || slices.Contains(clientOnlyEncodings, strings.ToUpper(name)) {
+		return fmt.Sprintf("the encoding %q is not an encoding a database can have; GET /database-create-options lists them", name), nil
+	}
+	return "", nil
 }
 
 // probeLibcLocale asks the instance whether the operating system has the libc locale: CREATE COLLATION makes PostgreSQL call newlocale() on the name, and
@@ -773,7 +808,7 @@ func (o *Ops) UpdateDatabase(ctx context.Context, actor, name string, req api.Da
 		default:
 			return problem.New(problem.UnsupportedOp, "A database-wide ledger mode of "+l.Mode+" is not supported yet.")
 		}
-		if l.DigestIntervalSeconds != 0 && (l.DigestIntervalSeconds < 60 || l.DigestIntervalSeconds > 86400) {
+		if l.DigestIntervalSeconds != nil && (*l.DigestIntervalSeconds < 60 || *l.DigestIntervalSeconds > 86400) {
 			errs = append(errs, field("/ledger/digestIntervalSeconds", "must be between 60 and 86400", "out_of_range"))
 		}
 	}
@@ -865,8 +900,8 @@ func (o *Ops) UpdateDatabase(ctx context.Context, actor, name string, req api.Da
 					return err
 				}
 			}
-			if l.DigestIntervalSeconds != 0 {
-				if _, err := tx.Exec(ctx, "UPDATE kingres_cp.database_setting SET ledger_digest_interval = $2 WHERE database_name = $1", name, l.DigestIntervalSeconds); err != nil {
+			if l.DigestIntervalSeconds != nil {
+				if _, err := tx.Exec(ctx, "UPDATE kingres_cp.database_setting SET ledger_digest_interval = $2 WHERE database_name = $1", name, *l.DigestIntervalSeconds); err != nil {
 					return err
 				}
 			}

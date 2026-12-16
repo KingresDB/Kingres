@@ -233,7 +233,65 @@ type Inputs struct {
 	EngineMajor int
 	// Upgrade is the unfinished upgrade of the cluster (phase 19) that a cluster restore ends, or nil when none is unfinished (design 24, the exit of a failed upgrade).
 	Upgrade *UpgradeInfo
+	// Database is what the registry knows of the database of a table or a database restore; nil when it is not read or the database is not registered (the planner then
+	// decides as before, and the run refuses what it cannot do).
+	Database *DatabaseFacts
 }
+
+// DatabaseFacts is what the plan of a table or a database restore needs to know of the live database to refuse what the run cannot do.
+type DatabaseFacts struct {
+	// Sharded is the sharding_enabled of the database. A database that is not sharded lives on the map group (group 0) and nowhere else; a sharded one has its distributed data on every group.
+	Sharded bool
+	// Distributed lists every distributed table of the live database ("schema.table", a hash or a reference table), all of them: it is the one source of what the plan and the
+	// start refuse for a distributed table (service.Service.Distributed).
+	Distributed []string
+}
+
+// maxNamedTables is how many distributed tables a refusal names; the rest are counted.
+const maxNamedTables = 10
+
+// ShardedDatabaseRefusal is the one text that refuses the restore of a database that is sharded or has distributed tables: the plan and the early check of the start both use it.
+// It names at most ten of the distributed tables and counts the rest.
+func ShardedDatabaseRefusal(database string, distributed []string) string {
+	text := fmt.Sprintf("the database %s is sharded: its distributed tables hold rows on every group, and a restore of a database reads one group into a new database", database)
+	if n := len(distributed); n > 0 {
+		shown := distributed
+		if n > maxNamedTables {
+			shown = distributed[:maxNamedTables]
+		}
+		text += " (distributed tables: " + strings.Join(shown, ", ")
+		if n > len(shown) {
+			text += fmt.Sprintf(" and %d more", n-len(shown))
+		}
+		text += ")"
+	}
+	return text + ". A sharded database is brought back by a restore of the cluster"
+}
+
+// DistributedTableRefusal is the text that refuses the restore of a distributed table.
+func DistributedTableRefusal(table string) string {
+	return fmt.Sprintf("the table %s is a distributed table: its rows are on every group and a restore of a table reads one group. Only a table that is not distributed can be restored", table)
+}
+
+// IsDistributed says whether the table ("schema.table", the schema public when left out) is one of the distributed tables.
+func (d *DatabaseFacts) IsDistributed(table string) bool {
+	if d == nil {
+		return false
+	}
+	sch, tab, err := SplitName(table)
+	if err != nil {
+		return false
+	}
+	for _, n := range d.Distributed {
+		if n == sch+"."+tab {
+			return true
+		}
+	}
+	return false
+}
+
+// homeGroup is the group that holds the data of a database that is not sharded.
+const homeGroup = 0
 
 // UpgradeInfo names an unfinished upgrade of the cluster: the person types Name to confirm that the restore ends it.
 type UpgradeInfo struct {
@@ -394,6 +452,17 @@ func Build(ctx context.Context, in Inputs) (Plan, error) {
 			return plan, &Refusal{CodeTargetNotAllowed, "one instance is restored only to the end of its WAL: a group that goes back alone breaks the distributed transactions and the map of buckets"}
 		}
 	case KindDatabase, KindTable:
+		// a sharded database, or one that has distributed tables, is refused with the one text of ShardedDatabaseRefusal, whether or not it names tables
+		if db := in.Database; db != nil && (db.Sharded || len(db.Distributed) > 0) && req.Kind == KindDatabase {
+			return plan, &Refusal{CodeTargetNotAllowed, ShardedDatabaseRefusal(req.Database, db.Distributed)}
+		}
+		if db := in.Database; db != nil && req.Kind == KindTable && db.IsDistributed(req.Table) {
+			return plan, &Refusal{CodeTargetNotAllowed, DistributedTableRefusal(req.Table)}
+		}
+		if db := in.Database; db != nil && !db.Sharded {
+			// a database that is not sharded is wholly on the map group: a time or the end of the archive is one moment there
+			break
+		}
 		if req.Target.Type != TargetRestorePoint && len(in.Groups) > 1 {
 			return plan, &Refusal{CodeTargetNotAllowed, "the cluster has several groups: a time, or the end of the archive, is not one moment on all of them. Choose a restore point"}
 		}
@@ -425,6 +494,13 @@ func Build(ctx context.Context, in Inputs) (Plan, error) {
 	case KindInstance:
 		groupIDs = []int{*req.GroupID}
 	default:
+		if db := in.Database; db != nil && !db.Sharded {
+			if req.GroupID != nil && *req.GroupID != homeGroup {
+				return plan, &Refusal{CodeTargetNotAllowed, fmt.Sprintf("the database %s is not sharded: all of it is on group %d, and group %d does not hold it", req.Database, homeGroup, *req.GroupID)}
+			}
+			groupIDs = []int{homeGroup}
+			break
+		}
 		g, err := pickGroup(req, in.Groups, point)
 		if err != nil {
 			return plan, err

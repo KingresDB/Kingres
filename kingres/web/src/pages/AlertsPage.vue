@@ -28,6 +28,10 @@ type AlertFilter = '' | 'open' | 'acknowledged' | 'resolved'
 const state = useStoredRef<AlertFilter>('alerts.state', '', (v): v is AlertFilter =>
   ['', 'open', 'acknowledged', 'resolved'].includes(v),
 )
+type SeverityFilter = '' | 'info' | 'warning' | 'critical'
+const severity = useStoredRef<SeverityFilter>('alerts.severity', '', (v): v is SeverityFilter =>
+  ['', 'info', 'warning', 'critical'].includes(v),
+)
 const {
   query: alerts,
   items,
@@ -35,11 +39,23 @@ const {
   cursorReset,
   dismissCursorReset,
 } = usePagedQuery(
-  () => [...keys.alerts, 'page'],
-  (cursor) => endpoints.listAlerts({ cursor, limit: 100 }),
+  () => [...keys.alerts, 'page', state.value, severity.value],
+  // The server filters, so a state or a severity that is rare among many alerts is not hidden behind pages that are not loaded.
+  (cursor) =>
+    endpoints.listAlerts({
+      cursor,
+      limit: 100,
+      state: state.value || undefined,
+      severity: severity.value || undefined,
+    }),
   10_000,
 )
-const shown = () => items.value.filter((a) => !state.value || a.state === state.value)
+const shown = () =>
+  items.value.filter(
+    (a) =>
+      (!state.value || a.state === state.value) &&
+      (!severity.value || a.severity === severity.value),
+  )
 useCompletenessAnnouncement(completeness, 'list of alerts')
 /**
  * Alert ids are integers below 2^53 (0.5.0: the high bits name the server that holds the alert), which
@@ -60,14 +76,25 @@ const STATE_LABEL = { open: 'Open', acknowledged: 'Acknowledged', resolved: 'Res
 
 <template>
   <PageHeader title="Alerts" subtitle="Conditions that need attention." />
-  <div class="field" style="max-width: 14em; margin-bottom: var(--s-3)">
-    <label for="a-state">State</label>
-    <select id="a-state" v-model="state">
-      <option value="">All</option>
-      <option value="open">Open</option>
-      <option value="acknowledged">Acknowledged</option>
-      <option value="resolved">Resolved</option>
-    </select>
+  <div class="row" style="margin-bottom: var(--s-3)">
+    <div class="field" style="max-width: 14em">
+      <label for="a-state">State</label>
+      <select id="a-state" v-model="state">
+        <option value="">All</option>
+        <option value="open">Open</option>
+        <option value="acknowledged">Acknowledged</option>
+        <option value="resolved">Resolved</option>
+      </select>
+    </div>
+    <div class="field" style="max-width: 14em">
+      <label for="a-severity">Severity</label>
+      <select id="a-severity" v-model="severity">
+        <option value="">All</option>
+        <option value="critical">Critical</option>
+        <option value="warning">Warning</option>
+        <option value="info">Info</option>
+      </select>
+    </div>
   </div>
   <ProblemNotice v-if="ack.error.value" :error="ack.error.value" />
   <CursorResetNotice :shown="cursorReset" @dismiss="dismissCursorReset" />
@@ -84,7 +111,9 @@ const STATE_LABEL = { open: 'Open', acknowledged: 'Acknowledged', resolved: 'Res
     :empty-hint="
       completeness.partial
         ? 'This does not mean there are none: the servers named above did not answer, so their alerts are not shown.'
-        : 'Nothing matches this filter.'
+        : state || severity
+          ? 'Nothing matches this filter.'
+          : 'Nothing has been raised.'
     "
     @retry="alerts.refetch()"
   >

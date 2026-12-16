@@ -28,7 +28,7 @@ func (o *Ops) ResumeTask(ctx context.Context, id int64) (task.Task, error) {
 		return o.resumeWalMove(ctx, t)
 	}
 	if t.Kind != KindPreloadUpdate {
-		return task.Task{}, problem.New(problem.UnsupportedOp, "Only a paused change of the preload list or a paused move of the WAL can be resumed with this request.")
+		return task.Task{}, problem.New(problem.UnsupportedOp, resumeRefusal(t.Kind))
 	}
 	if t.State != task.Paused {
 		return task.Task{}, problem.New(problem.OperationInProgress, "The task is not paused.")
@@ -47,4 +47,15 @@ func (o *Ops) ResumeTask(ctx context.Context, id int64) (task.Task, error) {
 		}
 	}()
 	return eng.Get(ctx, id)
+}
+
+// resumeRefusal is the text of the 422 that resumeTask answers for a kind it does not resume. A server.add is not resumed because its failure is cleaned up by the task
+// itself (design D4: the other servers stop trusting the new one, it discards what it created, its certificate is revoked), so there is nothing to go on from: the same
+// request made again (addServer) starts a new task and rolls forward what a failure after the registration began left.
+func resumeRefusal(kind string) string {
+	switch kind {
+	case "server.add":
+		return "A server.add is not resumed: a failed one is cleaned up by the task itself (or, once the server is being registered, kept so that the next attempt finishes it). Make the request again (addServer, POST /servers); its steps are repeatable and it rolls forward."
+	}
+	return "Only a paused change of the preload list or a paused move of the WAL can be resumed with this request."
 }

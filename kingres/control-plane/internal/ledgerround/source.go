@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -110,7 +111,38 @@ func (s *ClusterSource) Groups(ctx context.Context, db string) ([]Group, error) 
 		}
 		out = append(out, g)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	// a group of the catalogue that has no active primary now is still a group of the database: it is listed with no server, its read fails and the digest names it as uncovered
+	// (it used to be left out, so a digest of a database whose other groups were not readable said complete)
+	arows, err := c.Query(ctx, `SELECT DISTINCT group_id FROM kingres.node ORDER BY group_id`)
+	if err != nil {
+		return nil, err
+	}
+	all, err := pgx.CollectRows(arows, pgx.RowTo[int32])
+	if err != nil {
+		return nil, err
+	}
+	return withUnservedGroups(out, all), nil
+}
+
+// withUnservedGroups adds, for each group of all that has no entry in served, an entry with no server, and keeps the order ascending by group id.
+func withUnservedGroups(served []Group, all []int32) []Group {
+	have := map[int32]bool{}
+	for _, g := range served {
+		have[g.ID] = true
+	}
+	out := append([]Group{}, served...)
+	for _, id := range all {
+		if !have[id] {
+			out = append(out, Group{ID: id})
+			have[id] = true
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
 }
 
 // Read implements Source.
@@ -121,6 +153,9 @@ func (s *ClusterSource) Read(ctx context.Context, g Group, req ReadRequest) (Rea
 	}
 	ctx, cancel := context.WithTimeout(ctx, to)
 	defer cancel()
+	if g.Server == "" {
+		return ReadResponse{}, &ReadError{Group: g.ID, Transport: true, Message: "the group has no active primary now"}
+	}
 	req.Group = g.ID
 	var out ReadResponse
 	var err error

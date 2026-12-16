@@ -186,3 +186,34 @@ func TestApplyArchiveTimeoutIgnoresAnAbsentValue(t *testing.T) {
 		}
 	}
 }
+
+// An instance whose group is not known is staged awaiting its group, with the block in its managed file, and CompleteGroup makes it active once; a changed system identifier
+// is refused.
+func TestProvisionAwaitsTheGroupAndCompleteGroupActivates(t *testing.T) {
+	cfg, lin := config(t)
+	ctx := context.Background()
+	m := newFake()
+	if _, err := enable.Enable(ctx, m, cfg, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	waiting := enable.Instance{ID: 8, Primary: true, GroupUnknown: true, Lineage: repo.Lineage{SystemIdentifier: lin.SystemIdentifier}}
+	if ok, err := enable.Provision(ctx, m, cfg.DataDir, waiting); !ok || err != nil {
+		t.Fatalf("%v %v", ok, err)
+	}
+	st, err := archive.ReadState(archive.StatePath(cfg.DataDir, false, 8))
+	if err != nil || st.State != archive.StateAwaitGroup || m.blocks[8] == nil || !m.access[8] {
+		t.Fatalf("%+v %v %+v", st, err, m.blocks[8])
+	}
+	if ok, err := enable.CompleteGroup(cfg.DataDir, enable.Instance{ID: 8, Lineage: repo.Lineage{GroupID: 3, SystemIdentifier: "999"}}); ok || err == nil {
+		t.Fatalf("another system identifier: %v %v", ok, err)
+	}
+	if ok, err := enable.CompleteGroup(cfg.DataDir, enable.Instance{ID: 8, Lineage: repo.Lineage{GroupID: 3, SystemIdentifier: lin.SystemIdentifier}}); !ok || err != nil {
+		t.Fatalf("%v %v", ok, err)
+	}
+	if st, err = archive.ReadState(archive.StatePath(cfg.DataDir, false, 8)); err != nil || st.State != archive.StateActive || st.Lineage.GroupID != 3 {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if ok, err := enable.CompleteGroup(cfg.DataDir, enable.Instance{ID: 8, Lineage: repo.Lineage{GroupID: 3, SystemIdentifier: lin.SystemIdentifier}}); ok || err != nil {
+		t.Fatalf("a second completion: %v %v", ok, err)
+	}
+}

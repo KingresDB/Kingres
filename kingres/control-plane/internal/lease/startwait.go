@@ -133,15 +133,28 @@ func readEnforced(dir string) enforcedRecord {
 // recordEnforced notes that group is (or is no longer) enforced; it writes only a
 // change. No record means not enforced.
 func (m *Manager) recordEnforced(group int32, enforced bool) {
+	// The file is read and written without m.mu (fmu orders the writers): a disk that stalls must not hold the lock of every round.
+	m.fmu.Lock()
+	defer m.fmu.Unlock()
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.enf == nil {
-		m.enf = map[int32]bool{}
+	loaded := m.enf != nil
+	m.mu.Unlock()
+	var fromFile map[int32]bool
+	if !loaded {
+		fromFile = map[int32]bool{}
 		for _, g := range readEnforced(m.c.Dir).Groups {
-			m.enf[g] = true
+			fromFile[g] = true
 		}
 	}
+	m.mu.Lock()
+	if m.enf == nil {
+		if fromFile == nil {
+			fromFile = map[int32]bool{}
+		}
+		m.enf = fromFile
+	}
 	if m.enf[group] == enforced {
+		m.mu.Unlock()
 		return
 	}
 	if enforced {
@@ -153,6 +166,7 @@ func (m *Manager) recordEnforced(group int32, enforced bool) {
 	for g := range m.enf {
 		rec.Groups = append(rec.Groups, g)
 	}
+	m.mu.Unlock()
 	slices.Sort(rec.Groups)
 	if rec.Groups == nil {
 		rec.Groups = []int32{}

@@ -527,7 +527,7 @@ func (o *Ops) preloadCheckLocal(ctx context.Context, p preloadOp) error {
 			return err
 		}
 		if !lf.Exists {
-			return extErr(problem.ServerRequirementMissing, "the library %s is not in the library directory of this server (SQLSTATE KE004, missing)", l)
+			return extErr(problem.ServerRequirementMissing, "the library %s is not in the library directory of this server (SQLSTATE KE004)", l)
 		}
 		// The digest of the registry: PostgreSQL loads the library from the package library directory, the registry lists the files of the extensions
 		// directory: BOTH files must have the digest (the file that is loaded and the verified copy that it links to). A library that the registry lists with no digest is accepted by the scratch start alone.
@@ -780,7 +780,7 @@ func (c *checkResults) err() error {
 	}
 	msgs := make([]string, len(c.failed))
 	for i, e := range c.failed {
-		msgs[i] = e.msg
+		msgs[i] = e.text()
 	}
 	return &extError{code: c.failed[0].code, msg: strings.Join(msgs, "; ")}
 }
@@ -1141,7 +1141,7 @@ func (o *Ops) PreparePreloadUpdate(ctx context.Context, actor string, req api.Pr
 			for _, l := range libs {
 				reasons = append(reasons, mkBlocker(blkDependents, "The library "+l+" is needed by an installed extension.", "Remove the extension first.", ke008, "catalogues", blocked[l]...))
 			}
-			pr := problem.New(problem.ExtensionHasDependents, "A library cannot be removed while an extension that needs it is installed (SQLSTATE KE008).")
+			pr := problem.New(problem.ExtensionHasDependents, "A library cannot be removed while an extension that needs it is installed.")
 			pr.Reasons = reasonsOf("preload", reasons)
 			return nil, pr
 		}

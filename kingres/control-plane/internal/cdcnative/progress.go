@@ -11,9 +11,17 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cce"
 )
 
+// ProgressLockSQL takes the advisory lock that orders the making and the dropping of kingres_mirror.progress in one database; it is released when the connection ends.
+const ProgressLockSQL = `SELECT pg_catalog.pg_advisory_lock(pg_catalog.hashtextextended('kingres_mirror.progress', 0))`
+
 // ProgressDDL is made in the target database by the task cdc.prepare (design section 14): the schema that only the service role may change, and the progress row table. A
 // local table on the map group's primary (phase 24's choice, E9), so the row and the changes of a cluster transaction commit together.
+//
+// The first statement takes ProgressLockSQL, a lock of the session that the connection of the router holds until it is closed, so the statements of one prepare (the table and
+// the row of its mirror) and the end of the last mirror of the database (its row, the check that the table is empty, the drop) never interleave: a drop that came between the
+// table and the row would take the table away from the prepare.
 var ProgressDDL = []string{
+	ProgressLockSQL,
 	`CREATE SCHEMA IF NOT EXISTS kingres_mirror`,
 	`CREATE TABLE IF NOT EXISTS kingres_mirror.progress (
 	mirror_id        bigint PRIMARY KEY,

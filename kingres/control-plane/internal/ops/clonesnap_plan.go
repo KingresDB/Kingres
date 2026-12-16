@@ -331,13 +331,9 @@ func (o *Ops) storageOfInstance(ctx, pctx context.Context, m *instance.Manager, 
 	in.RemoteApply = facts.RemoteApply
 
 	key := probeKey(fs.Device, dir)
-	r, _ := o.probes.Get(key, func() storageprobe.Result {
-		return storageprobe.Probe(pctx, dir, storageprobe.SampleBytes(storageprobe.MemoryBytes()))
+	r := o.probeWithin(ctx, pctx, key, func(bctx context.Context) storageprobe.Result {
+		return storageprobe.Probe(bctx, dir, storageprobe.SampleBytes(storageprobe.MemoryBytes()))
 	})
-	if pctx.Err() != nil {
-		// The budget ended during the probe: what it measured is not kept, so the next plan measures again.
-		o.probes.Forget(key)
-	}
 	in.BlocksShare, in.CopyBytesPerSecond = r.Share, r.CopyBytesPerSecond
 	if !r.At.IsZero() {
 		at := r.At
@@ -429,4 +425,41 @@ func liveLedgerRefusal(settingsDoc string) (clonesnap.Note, bool) {
 		return clonesnap.Note{}, false
 	}
 	return clonesnap.Note{Code: checkLedgerInUse, Detail: "the database has the ledger extension; a clone of it is refused"}, true
+}
+
+// probeDetachedLimit bounds a probe that runs past the budget of the plan that started it: the measurement itself stops after its own sample budget, this is the outer bound.
+const probeDetachedLimit = 60 * time.Second
+
+// probeWithin returns the probe of key, waiting for it only as long as pctx (the budget of the report) allows. A probe that the budget cuts off is not abandoned and not
+// forgotten: it goes on under its own limit, detached from the plan, and its result is kept for the next plan (a plan that is always asked inside the budget of a slow disk used to
+// measure, forget and measure again for ever, so the speed was never known). The answer of a plan that ran out of time is an unmeasured result.
+func (o *Ops) probeWithin(ctx, pctx context.Context, key string, run func(context.Context) storageprobe.Result) storageprobe.Result {
+	done := make(chan storageprobe.Result, 1)
+	bctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), probeDetachedLimit)
+	go func() {
+		defer cancel()
+		r, _ := o.probes.Get(key, func() storageprobe.Result {
+			res := run(bctx)
+			if bctx.Err() != nil {
+				// the outer bound passed: what it measured is not whole
+				res.CopyBytesPerSecond = 0
+			}
+			return res
+		})
+		if bctx.Err() != nil {
+			o.probes.Forget(key)
+		}
+		done <- r
+	}()
+	select {
+	case r := <-done:
+		return r
+	case <-pctx.Done():
+		select {
+		case r := <-done:
+			return r
+		default:
+			return storageprobe.Result{Share: clonesnap.ShareUnknown}
+		}
+	}
 }

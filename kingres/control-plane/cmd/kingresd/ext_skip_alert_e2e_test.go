@@ -69,7 +69,7 @@ func TestExtensionSkippedAlertIsRaisedAndCleared(t *testing.T) {
 	if got := open(); isNone(got) {
 		t.Fatal("the alert was not raised again")
 	}
-	e.mustTask(t, "DELETE", "/databases/dbskip", nil)
+	e.mustTask(t, "DELETE", "/databases/dbskip?confirm=dbskip", nil)
 	deadline := time.Now().Add(30 * time.Second)
 	for !isNone(open()) && time.Now().Before(deadline) {
 		time.Sleep(200 * time.Millisecond)

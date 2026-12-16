@@ -114,7 +114,7 @@ func (s *Server) splitArgs(w http.ResponseWriter, r *http.Request) (db string, c
 	pp := newParams(r)
 	db = pp.pathName("databaseName")
 	colocation = pp.pathInt32("colocationId")
-	bucket = pp.pathInt32("bucket")
+	bucket = pp.pathInt32Min("bucket", 0)
 	if p := pp.err(); p != nil {
 		return db, colocation, bucket, req, p
 	}

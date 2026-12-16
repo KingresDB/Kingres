@@ -59,8 +59,8 @@ func (o *Ops) ListPartitionPolicyRuns(ctx context.Context, db, schema, table, st
 		return page, nil // no extension, no runs
 	}
 	err := o.policyTx(ctx, db, func(tx pgx.Tx) error {
-		if err := requirePartitioned(ctx, tx, schema, table); err != nil {
-			return err
+		if ok, err := requirePartitionedForRead(ctx, tx, schema, table); err != nil || !ok {
+			return err // a table that is not partitioned has no runs: the empty list
 		}
 		rows, err := tx.Query(ctx, `SELECT `+runColumns+` FROM kingres.timepart_run r WHERE r.schema_name = $1 AND r.table_name = $2 AND r.run_id < $3
 			AND ($4 = '' OR r.state = $4) ORDER BY r.run_id DESC LIMIT $5`, schema, table, after, state, limit+1)
@@ -101,8 +101,10 @@ func (o *Ops) GetPartitionPolicyRun(ctx context.Context, db, schema, table strin
 		return run, problem.New(problem.NotFound, fmt.Sprintf("Table %s.%s has no run %d (the table has no partitioning policy).", schema, table, id))
 	}
 	err := o.policyTx(ctx, db, func(tx pgx.Tx) error {
-		if err := requirePartitioned(ctx, tx, schema, table); err != nil {
+		if ok, err := requirePartitionedForRead(ctx, tx, schema, table); err != nil {
 			return err
+		} else if !ok {
+			return problem.New(problem.NotFound, fmt.Sprintf("Table %s.%s has no run %d (the table is not partitioned).", schema, table, id))
 		}
 		r, err := scanRun(tx.QueryRow(ctx, `SELECT `+runColumns+` FROM kingres.timepart_run r WHERE r.schema_name = $1 AND r.table_name = $2 AND r.run_id = $3`, schema, table, id))
 		if errors.Is(err, pgx.ErrNoRows) {

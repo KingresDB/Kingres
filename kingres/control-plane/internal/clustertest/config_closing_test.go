@@ -135,7 +135,7 @@ func TestConfigDatabaseTimeZoneReachesTheStandbys(t *testing.T) {
 	zone := otherZone(t, show(t, leader, "postgres", "TimeZone")) // not the zone of the host, or the test proves nothing
 	mkDB(t, leader, "cfgtzs")
 	t.Cleanup(func() {
-		body := leader.Expect(202, "DELETE", "/databases/cfgtzs", nil)
+		body := leader.Expect(202, "DELETE", "/databases/cfgtzs?confirm=cfgtzs", nil)
 		leader.WaitTask(clustertest.TaskID(body), 3*time.Minute)
 	})
 	var standbys []standbyView

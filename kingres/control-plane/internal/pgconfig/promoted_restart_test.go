@@ -96,3 +96,29 @@ func index2(o []restartEntry, server string, inst int) int {
 	}
 	return -1
 }
+
+// Three servers, each with the primary of its own group as instance 1 (group 0, 1, 2 on s1, s2, s3) and the standbys of the other two groups: the restart goes one
+// group at a time with the standbys of a group before its primary. Instance 1 of s2 and s3 used to count as group 0, so their primaries came before the
+// standbys of their groups.
+func TestRestartOrderKnowsTheGroupOfInstanceOneOnEveryServer(t *testing.T) {
+	pairs := []standbyPair{
+		{Group: 0, Server: "s2", InstanceID: 100, PrimaryServer: "s1"},
+		{Group: 1, Server: "s1", InstanceID: 101, PrimaryServer: "s2"},
+		{Group: 2, Server: "s1", InstanceID: 102, PrimaryServer: "s3"},
+	}
+	sn := snap(pairs, map[string]map[string]string{}, "s1", "s2", "s3")
+	sn.primaries = map[int32]string{0: "s1", 1: "s2", 2: "s3"}
+	all := map[string]bool{"s1": true, "s2": true, "s3": true}
+	order, conflict := restartOrder(sn, all, nil)
+	if conflict != "" {
+		t.Fatal(conflict)
+	}
+	for _, c := range []struct {
+		standby, primary string
+		si, pi           int
+	}{{"s2", "s1", 100, 1}, {"s1", "s2", 101, 1}, {"s1", "s3", 102, 1}} {
+		if index(order, c.standby, c.si) > index(order, c.primary, c.pi) {
+			t.Errorf("the standby %s:%d must come before its primary %s:%d: %+v", c.standby, c.si, c.primary, c.pi, order)
+		}
+	}
+}

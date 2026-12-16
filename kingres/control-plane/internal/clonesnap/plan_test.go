@@ -97,7 +97,7 @@ func TestBuildPlanRefusals(t *testing.T) {
 		{"a server that could not be asked", func(p *clonesnap.PlanInput) { p.Unreachable = []string{"c"} }, clonesnap.CodeServerUnreachable},
 		{"a tablespace in use", func(p *clonesnap.PlanInput) { p.Reports[0].TablespaceInUse = true }, clonesnap.CodeTablespaceInUse},
 		{"over the closed time", func(p *clonesnap.PlanInput) { p.Settings.MaxClosedSeconds = 30 }, "closure_deadline"},
-		{"a standby that was not measured", func(p *clonesnap.PlanInput) { p.Reports[1].CopyBytesPerSecond = 0 }, "standby_replay_too_long"},
+		{"a standby that was not measured", func(p *clonesnap.PlanInput) { p.Reports[1].CopyBytesPerSecond = 0 }, "copy_speed_not_measured"},
 		{"a structure clone of a source over the template limit", func(p *clonesnap.PlanInput) {
 			p.Mode = clonesnap.ModeStructure
 			p.Settings.TemplateMaxBytes = 1 * gib

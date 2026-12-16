@@ -14,18 +14,42 @@ import EnableBackupDialog from './EnableBackupDialog.vue'
 import CreateRepositoryDialog from './CreateRepositoryDialog.vue'
 import ScheduleDialog from './ScheduleDialog.vue'
 import { endpoints } from '@/api/endpoints'
-import { keys, useBackupList, useBackupRepositories, useBackupSchedules } from '@/api/queries'
+import {
+  keys,
+  useBackupList,
+  useBackupRepositories,
+  useBackupRuns,
+  useBackupSchedules,
+} from '@/api/queries'
 import type { OperationId } from '@/api/roles'
 
 const props = defineProps<{ enabled: boolean }>()
 const repositories = useBackupRepositories(() => props.enabled)
 const schedules = useBackupSchedules(() => props.enabled)
 const backups = useBackupList(() => props.enabled)
+const runs = useBackupRuns(() => props.enabled)
 
 const hasRepository = computed(() => repositories.items.value.length > 0)
 const hasSchedule = computed(() => schedules.items.value.length > 0)
 const taken = computed(() =>
   backups.items.value.filter((b) => b.state === 'complete' || b.state === 'verified'),
+)
+// A full backup is one backup of every group, one after the other: the first group's backup is `complete` while the run still
+// goes on, and stays so when a later group fails. The step is done when a run has ended complete; a catalogue that lists
+// backups but no run at all (rebuilt from the repository) counts by the backups alone.
+const firstRunComplete = computed(
+  () =>
+    runs.items.value.some((r) => r.state === 'complete') ||
+    (runs.query.isSuccess.value && runs.items.value.length === 0),
+)
+// A list that has not answered yet is unknown, not empty: the guide shows nothing until the four lists have answered (an answer that is an error counts as an
+// answer: the step then reads "to do" and the tabs say what went wrong). While backup is off nothing is read and the first step is certain.
+const known = computed(
+  () =>
+    !props.enabled ||
+    [repositories.query, schedules.query, backups.query, runs.query].every(
+      (q) => !q.isPending.value,
+    ),
 )
 const verified = computed(() => taken.value.some((b) => b.state === 'verified'))
 // A step needs the ones before it, so a later step is "to do" until the earlier ones are done.
@@ -33,7 +57,7 @@ const done = computed<Record<string, boolean>>(() => ({
   enable: props.enabled,
   repository: props.enabled && hasRepository.value,
   schedule: props.enabled && hasRepository.value && hasSchedule.value,
-  backup: props.enabled && taken.value.length > 0,
+  backup: props.enabled && taken.value.length > 0 && firstRunComplete.value,
   check: props.enabled && verified.value,
 }))
 const TITLES: [string, string][] = [
@@ -84,7 +108,7 @@ const TEXT: Record<string, { title: string; text: string; button: string; op: Op
     op: 'verifyBackup',
   },
 }
-const current = computed(() => (currentId.value ? TEXT[currentId.value]! : null))
+const current = computed(() => (known.value && currentId.value ? TEXT[currentId.value]! : null))
 const open = ref<string | null>(null)
 const newest = computed(() => taken.value[0] ?? null)
 </script>

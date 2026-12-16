@@ -62,6 +62,8 @@ type APIError struct {
 	Status  int
 	Code    string
 	Message string
+	// SQLState is the state that the answer carries in its own field ("" from a server of 0.5.0, which wrote it at the end of the Message).
+	SQLState string
 }
 
 func (e *APIError) Error() string {
@@ -301,8 +303,12 @@ func (c *Client) do(ctx context.Context, serverID string, checkRevoked bool, met
 		if err == nil || !inStep || !errors.Is(err, ErrNotReady) {
 			return err
 		}
-		if time.Since(start) > NotReadyBound {
-			return fmt.Errorf("server %s was still waiting for its group lease after %s: %w", serverID, NotReadyBound, err)
+		bound := NotReadyBound
+		if b, ok := fence.NotReadyBoundFrom(ctx); ok && b < bound {
+			bound = b
+		}
+		if time.Since(start) > bound {
+			return fmt.Errorf("server %s was still waiting for its group lease after %s: %w", serverID, bound, err)
 		}
 		select {
 		case <-ctx.Done():
@@ -381,9 +387,12 @@ func (c *Client) doOnce(ctx context.Context, serverID string, checkRevoked bool,
 		return fmt.Errorf("%w: %s: %w", ErrUnreachable, serverID, err)
 	}
 	if resp.StatusCode/100 != 2 {
-		var pe struct{ Error, Message string }
+		var pe struct {
+			Error, Message string
+			SQLState       string `json:"sqlState"`
+		}
 		_ = json.Unmarshal(data, &pe)
-		return &APIError{Status: resp.StatusCode, Code: peerText(pe.Error, 64), Message: peerText(pe.Message, MaxPeerText)}
+		return &APIError{Status: resp.StatusCode, Code: peerText(pe.Error, 64), Message: peerText(pe.Message, MaxPeerText), SQLState: peerText(pe.SQLState, 5)}
 	}
 	if out != nil {
 		if err := json.Unmarshal(data, out); err != nil {

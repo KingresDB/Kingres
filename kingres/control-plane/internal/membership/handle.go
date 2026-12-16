@@ -199,7 +199,7 @@ func (r *Receiver) Handle(ctx context.Context, key, peer string, body []byte) (a
 		}
 		res, err := m.Ops.PreloadInstancesLocal(ctx)
 		if err != nil {
-			return nil, &internalapi.CallError{Status: http.StatusUnprocessableEntity, Code: "apply_failed", Message: err.Error()}
+			return nil, applyFailed(err)
 		}
 		return res, nil
 	case "POST /database/inspect":
@@ -212,7 +212,7 @@ func (r *Receiver) Handle(ctx context.Context, key, peer string, body []byte) (a
 		}
 		res, err := m.Ops.InspectDatabaseLocal(ctx, req)
 		if err != nil {
-			return nil, &internalapi.CallError{Status: http.StatusUnprocessableEntity, Code: "apply_failed", Message: err.Error()}
+			return nil, applyFailed(err)
 		}
 		return res, nil
 	case "POST /clone/step":
@@ -230,7 +230,7 @@ func (r *Receiver) Handle(ctx context.Context, key, peer string, body []byte) (a
 		case errors.Is(err, ops.ErrCloneStep):
 			return nil, &internalapi.CallError{Status: http.StatusBadRequest, Code: "bad_request", Message: err.Error()}
 		case err != nil:
-			return nil, &internalapi.CallError{Status: http.StatusUnprocessableEntity, Code: "apply_failed", Message: err.Error()}
+			return nil, applyFailed(err)
 		}
 		return res, nil
 	case "POST /storage/report":
@@ -243,7 +243,7 @@ func (r *Receiver) Handle(ctx context.Context, key, peer string, body []byte) (a
 		}
 		res, err := m.Ops.StorageReportLocal(ctx, req.Database)
 		if err != nil {
-			return nil, &internalapi.CallError{Status: http.StatusUnprocessableEntity, Code: "apply_failed", Message: err.Error()}
+			return nil, applyFailed(err)
 		}
 		return res, nil
 	case "POST /apply":
@@ -259,7 +259,7 @@ func (r *Receiver) Handle(ctx context.Context, key, peer string, body []byte) (a
 			if errors.As(err, &ce) {
 				return nil, err
 			}
-			return nil, &internalapi.CallError{Status: http.StatusUnprocessableEntity, Code: "apply_failed", Message: err.Error()}
+			return nil, applyFailed(err)
 		}
 		return wire.Empty{}, nil
 	}
@@ -360,7 +360,9 @@ func (r *Receiver) join(ctx context.Context, addr string, body []byte) (any, err
 	if len(req.Username) < 1 || len(req.Username) > 63 || len(req.Password) < 1 || len(req.Password) > 1024 {
 		return nil, bad("the credentials are not valid")
 	}
-	if ok, _ := r.limiter.Allow("join-user:" + req.Username); !ok {
+	// Only failed attempts count against the role (below). A join comes from the address of the server that is being added, which has never signed in
+	// as the role, so there is no known address to exempt: during a flood of wrong passwords for a role the join waits, which a console sign-in does not.
+	if blocked, _ := r.limiter.Blocked("join-user:" + req.Username); blocked {
 		return nil, &internalapi.CallError{Status: http.StatusTooManyRequests, Code: "rate_limited", Message: "Too many attempts; try again later."}
 	}
 	roles, err := r.Authn.Authenticate(ctx, req.Username, req.Password)
@@ -369,6 +371,7 @@ func (r *Receiver) join(ctx context.Context, addr string, body []byte) (any, err
 		return nil, &internalapi.CallError{Status: http.StatusForbidden, Code: "forbidden", Message: "Only a cluster administrator (kingres_admin) can add a server."}
 	case errors.Is(err, auth.ErrInvalidCredentials):
 		r.limiter.Record(addr)
+		r.limiter.Record("join-user:" + req.Username)
 		return nil, &internalapi.CallError{Status: http.StatusUnauthorized, Code: "invalid_credentials", Message: "The user name or password is wrong."}
 	case err != nil:
 		return nil, &internalapi.CallError{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "The credentials cannot be checked now."}
@@ -404,4 +407,10 @@ func answerMemberCheck(ctx context.Context, body []byte, isMember func(context.C
 		return nil, &internalapi.CallError{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "Whether the server is a member cannot be checked now."}
 	}
 	return MemberCheckAnswer{Member: ok}, nil
+}
+
+// applyFailed is the answer of a call whose change failed on this server. The text is the error as it is; the SQLSTATE that it names is also sent in its own field, which is
+// what the caller reads first (a server of 0.5.0 read it from the text, and still can).
+func applyFailed(err error) *internalapi.CallError {
+	return &internalapi.CallError{Status: http.StatusUnprocessableEntity, Code: "apply_failed", Message: err.Error(), SQLState: ops.SQLStateOf(err.Error())}
 }

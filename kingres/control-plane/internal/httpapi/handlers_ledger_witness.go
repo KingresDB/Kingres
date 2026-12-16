@@ -90,7 +90,7 @@ func (s *Server) updateLedgerWitness(c *call, w http.ResponseWriter, r *http.Req
 		return err
 	}
 	pp := newParams(r)
-	id := pp.pathInt64("witnessId")
+	id := pp.pathInt64Min("witnessId", 1)
 	if p := pp.err(); p != nil {
 		return p
 	}
@@ -113,7 +113,7 @@ func (s *Server) removeLedgerWitness(c *call, w http.ResponseWriter, r *http.Req
 		return err
 	}
 	pp := newParams(r)
-	id := pp.pathInt64("witnessId")
+	id := pp.pathInt64Min("witnessId", 1)
 	if p := pp.err(); p != nil {
 		return p
 	}

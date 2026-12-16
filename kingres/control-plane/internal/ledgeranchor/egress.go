@@ -86,41 +86,18 @@ func (e *Egress) DialContext(ctx context.Context, network, addr string) (net.Con
 	if !e.Allows(net.JoinHostPort(host, port)) {
 		return nil, refused("egress_refused", "a request to a host that the configuration of the target does not name was refused")
 	}
-	dial := e.Dial
-	if dial == nil {
-		d := &net.Dialer{Timeout: anchor.DefaultDialTimeout}
-		dial = d.DialContext
-	}
-	if ip, err := netip.ParseAddr(host); err == nil {
-		return dial(ctx, network, net.JoinHostPort(ip.String(), port))
-	}
-	resolve := e.Resolve
-	if resolve == nil {
-		resolve = func(ctx context.Context, h string) ([]netip.Addr, error) {
-			return net.DefaultResolver.LookupNetIP(ctx, "ip", h)
-		}
-	}
-	addrs, err := resolve(ctx, host)
-	if err != nil || len(addrs) == 0 {
-		return nil, anchor.Errorf(anchor.ClassRetryable, "egress", "dial", "resolve", "the host name of the target did not resolve")
-	}
-	for _, a := range addrs {
-		if badAddr(a) || (e.AlsoBad != nil && e.AlsoBad(a.Unmap())) {
-			return nil, refused("egress_address", "the host name of the target resolves to a loopback, link-local, unspecified or multicast address; if that is meant, configure the address itself")
-		}
-	}
-	var last error
-	for _, a := range addrs {
-		c, err := dial(ctx, network, net.JoinHostPort(a.Unmap().String(), port))
-		if err == nil {
-			return c, nil
-		}
-		last = err
-		if ctx.Err() != nil {
-			break
-		}
-	}
-	return nil, last
+	return anchor.DialChecked(ctx, network, host, port, anchor.DialOptions{
+		Check: func(a netip.Addr) error {
+			if badAddr(a) || (e.AlsoBad != nil && e.AlsoBad(a)) {
+				return refused("egress_address", "the host name of the target resolves to a loopback, link-local, unspecified or multicast address; if that is meant, configure the address itself")
+			}
+			return nil
+		},
+		ResolveFailed: func() error {
+			return anchor.Errorf(anchor.ClassRetryable, "egress", "dial", "resolve", "the host name of the target did not resolve")
+		},
+		Resolve: e.Resolve, Dial: e.Dial,
+	})
 }
 
 // Client builds the *http.Client of a target: no proxy, TLS 1.2 or later against the given roots, the timeouts of

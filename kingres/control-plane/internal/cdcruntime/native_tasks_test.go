@@ -60,7 +60,7 @@ func TestStopKeepGivesTablesToTheRequesterThenDropsProgressAndRoles(t *testing.T
 		t.Fatal(err)
 	}
 	all := strings.Join(n.routed, "\n")
-	for _, want := range []string{"ALTER TABLE", "OWNER TO", "alice", "DELETE FROM kingres_mirror.progress WHERE mirror_id = 4"} {
+	for _, want := range []string{"ALTER TABLE", "OWNER TO", "alice", "DELETE FROM kingres_mirror.progress WHERE mirror_id = 4", "DROP TABLE kingres_mirror.progress"} {
 		if !strings.Contains(all, want) {
 			t.Errorf("the router statements lack %q:\n%s", want, all)
 		}
@@ -158,5 +158,26 @@ func TestPrepareRecordsTheAcknowledgementsOfTheStart(t *testing.T) {
 	d.startCheck = func(context.Context, cdcstore.Mirror, TaskInput) error { return nil }
 	if err := d.prepareBegin(context.Background(), TaskInput{MirrorID: 4}); err != nil || rr.acks != nil {
 		t.Fatalf("nothing to record: %v %v", err, rr.acks)
+	}
+}
+
+// The end of the last mirror of a database and the prepare of another one order themselves with one advisory lock of the session of the router connection: the drop of
+// kingres_mirror.progress can no longer come between the CREATE TABLE and the INSERT of a prepare (the connection of the router runs the statements one by one).
+func TestTheDropOfTheProgressTableAndThePrepareShareOneLock(t *testing.T) {
+	if cdcnative.ProgressDDL[0] != cdcnative.ProgressLockSQL {
+		t.Fatalf("the statements that make the table must start with the lock: %q", cdcnative.ProgressDDL[0])
+	}
+	d, _, n := nativeDriver("stopping")
+	if err := d.stopTables(context.Background(), TaskInput{MirrorID: 4, Owner: "alice", Request: map[string]any{"tables": "keep"}}); err != nil {
+		t.Fatal(err)
+	}
+	at := -1
+	for i, s := range n.routed {
+		if s == cdcnative.ProgressLockSQL {
+			at = i
+		}
+	}
+	if at < 0 || at+2 >= len(n.routed) || !strings.HasPrefix(n.routed[at+1], "DELETE FROM kingres_mirror.progress") || n.routed[at+2] != DropEmptyProgressSQL {
+		t.Fatalf("the delete and the drop must follow the lock at once: %v", n.routed)
 	}
 }

@@ -168,6 +168,10 @@ func TestTableSnapshotsMatchTheContractAndTheRoles(t *testing.T) {
 	if w := e.do(req{method: "DELETE", path: base + "/7", bearer: admin}); w.Code != 400 {
 		t.Errorf("a delete without the confirmation: %d", w.Code)
 	}
+	// a confirmation is a label (at most 80 characters) or an id, so a longer one can match no snapshot and is refused as the contract's maxLength says
+	if w := e.do(req{method: "DELETE", path: base + "/7?confirm=" + strings.Repeat("a", clonesnap.SnapshotMaxLabel+1), bearer: admin}); w.Code != 400 {
+		t.Errorf("a confirmation of %d characters: %d", clonesnap.SnapshotMaxLabel+1, w.Code)
+	}
 	for _, id := range []string{"listTableSnapshots", "getTableSnapshotPlan", "createTableSnapshot", "getTableSnapshot", "updateTableSnapshot", "deleteTableSnapshot"} {
 		if !forwardsToLeader(operationOf(t, id)) {
 			t.Errorf("%s is not run by the leader", id)

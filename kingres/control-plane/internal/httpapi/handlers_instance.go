@@ -102,18 +102,42 @@ func (s *Server) localInstanceID(ctx context.Context) int32 {
 	return fallbackInstanceID
 }
 
-// instanceTarget validates the {instanceId} of the path and checks that it is
-// the instance of this server (404 otherwise).
-func (s *Server) instanceTarget(r *http.Request) (string, error) {
+// instanceRef is the instance a start, stop or restart acts on.
+type instanceRef struct {
+	// id is the catalog id, as a task subject.
+	id string
+	// other is true for an instance of this server that is not the first one and does not host the system database: the operation then acts on its directory alone
+	// (ops.RunOne), and dir is that directory.
+	other bool
+	dir   int
+}
+
+// instanceTarget validates the {instanceId} of the path and checks that it is an
+// instance of this server (404 otherwise). The first instance of the server is the
+// one the older operations act on (every primary of the server, and the state of
+// the system database); another instance of the server is addressed alone.
+func (s *Server) instanceTarget(r *http.Request) (instanceRef, error) {
 	pp := newParams(r)
 	id := pp.pathInt32("instanceId")
 	if p := pp.err(); p != nil {
-		return "", p
+		return instanceRef{}, p
 	}
-	if id != s.localInstanceID(r.Context()) {
-		return "", problem.New(problem.NotFound, "Instance "+r.PathValue("instanceId")+" does not run on this server.")
+	if id == s.localInstanceID(r.Context()) {
+		return instanceRef{id: ops.InstanceIDString(id)}, nil
 	}
-	return ops.InstanceIDString(id), nil
+	if o, err := s.needOps(); err == nil {
+		if items, lerr := s.localInstances(r); lerr == nil {
+			for _, in := range items {
+				if in.ID != id {
+					continue
+				}
+				if t, ok := o.LocalTargetOfPort(in.Port); ok && t.Alone {
+					return instanceRef{id: ops.InstanceIDString(id), other: true, dir: t.Dir}, nil
+				}
+			}
+		}
+	}
+	return instanceRef{}, problem.New(problem.NotFound, "Instance "+r.PathValue("instanceId")+" does not run on this server.")
 }
 
 // forceOf reads the optional body {force} of stop and restart.
@@ -162,13 +186,17 @@ func (s *Server) stopThisServerInstance(c *call, w http.ResponseWriter, r *http.
 	if err != nil {
 		return err
 	}
-	id, err := s.instanceTarget(r)
+	ref, err := s.instanceTarget(r)
 	if err != nil {
 		return err
 	}
+	id := ref.id
 	force, err := s.forceOf(w, r)
 	if err != nil {
 		return err
+	}
+	if ref.other {
+		return s.runOneInstance(c, w, r, o, ops.OtherStop, ref, force)
 	}
 	// The state conflicts come before the replica check: a stopped instance is
 	// stopped whatever its replicas are.
@@ -191,10 +219,14 @@ func (s *Server) startThisServerInstance(c *call, w http.ResponseWriter, r *http
 	if err != nil {
 		return err
 	}
-	id, err := s.instanceTarget(r)
+	ref, err := s.instanceTarget(r)
 	if err != nil {
 		return err
 	}
+	if ref.other {
+		return s.runOneInstance(c, w, r, o, ops.OtherStart, ref, false)
+	}
+	id := ref.id
 	t, err := o.StartInstance(r.Context(), id, c.session.Username)
 	if err != nil {
 		return s.taskProblem(r, err)
@@ -300,4 +332,22 @@ func (s *Server) sessionRoles(c *call, r *http.Request, sess auth.Session) ([]st
 			"The instance is stopped and this session has no recent successful role check; start the instance on the machine.")
 	}
 	return nil, perr
+}
+
+// runOneInstance is the stop, start or restart of an instance of this server that is not the first one: the replica check of a stop and a restart comes first (force
+// overrides it), the state conflicts and the task are the business of ops.RunOne.
+func (s *Server) runOneInstance(c *call, w http.ResponseWriter, r *http.Request, o *ops.Ops, op ops.OtherOp, ref instanceRef, force bool) error {
+	if op != ops.OtherStart {
+		if up, err := o.InstanceRunning(r.Context(), ref.dir); err == nil && up {
+			if err := s.checkReplicas(r, ref.id, force); err != nil {
+				return err
+			}
+		}
+	}
+	t, err := o.RunOne(r.Context(), op, ref.id, ref.dir, c.session.Username)
+	if err != nil {
+		return s.taskProblem(r, err)
+	}
+	s.accepted(w, r, t)
+	return nil
 }

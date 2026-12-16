@@ -75,7 +75,7 @@ const LEVEL_ICON: Record<LogLevel, string> = { debug: '·', info: 'ⓘ', warning
     </div>
     <div v-if="!local" class="field">
       <label for="lg-srv">Server id</label
-      ><input id="lg-srv" v-model="serverId" class="input" placeholder="10.0.0.11" />
+      ><input id="lg-srv" v-model="serverId" class="input" placeholder="as on the Servers page" />
     </div>
     <div class="field">
       <label for="lg-q">Contains text</label

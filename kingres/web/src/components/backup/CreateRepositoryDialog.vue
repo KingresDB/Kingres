@@ -78,7 +78,8 @@ const serverErrors = computed(() => {
   const fe = save.error.value ? describeProblem(save.error.value).fieldErrors : {}
   return Object.fromEntries(Object.entries(fe).map(([k, v]) => [k, plainDirectoryError(v)]))
 })
-const errorFor = (f: string): string | undefined => errors.value[f] ?? serverErrors.value[f]
+const errorFor = (f: string): string | undefined =>
+  errors.value[f] ?? serverErrors.value[`/${f}`] ?? serverErrors.value[f]
 const onDataDisk = computed(() => {
   const code = save.error.value ? describeProblem(save.error.value).code : ''
   return code === 'repository_on_data_disk'

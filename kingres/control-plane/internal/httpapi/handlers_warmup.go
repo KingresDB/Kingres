@@ -312,7 +312,7 @@ func (s *Server) getWarmupRun(_ *call, w http.ResponseWriter, r *http.Request) e
 		return err
 	}
 	pp := newParams(r)
-	id := pp.pathInt64("runId")
+	id := pp.pathInt64Min("runId", 1)
 	if p := pp.err(); p != nil {
 		return p
 	}
@@ -588,7 +588,7 @@ func (s *Server) pauseWarmupRun(c *call, w http.ResponseWriter, r *http.Request)
 	}
 	o, _ := s.needOps()
 	pp := newParams(r)
-	id := pp.pathInt64("runId")
+	id := pp.pathInt64Min("runId", 1)
 	if p := pp.err(); p != nil {
 		return p
 	}
@@ -607,7 +607,7 @@ func (s *Server) resumeWarmupRun(c *call, w http.ResponseWriter, r *http.Request
 	}
 	o, _ := s.needOps()
 	pp := newParams(r)
-	id := pp.pathInt64("runId")
+	id := pp.pathInt64Min("runId", 1)
 	if p := pp.err(); p != nil {
 		return p
 	}

@@ -56,7 +56,7 @@ describe('the approximate-aggregates card', () => {
   it('says off, with the text that explains it, and every server not installed', async () => {
     await renderApp(db)
     const card = within(await screen.findByTestId('aggregates-card'))
-    expect(await card.findByTestId('aggregates-facts')).toHaveTextContent(/state\s*○\s*off/i)
+    expect(await card.findByTestId('aggregates-facts')).toHaveTextContent(/state\s*off/i)
     expect(card.getByTestId('aggregates-mode')).toHaveTextContent(/^\s*exact\s*$/i)
     expect(card.getByText(/adds the sketch types hll, topn and tdigest/i)).toBeInTheDocument()
     expect(card.getByText(/the exact count\(DISTINCT\) is the default/i)).toBeInTheDocument()
@@ -115,10 +115,11 @@ describe('the approximate-aggregates card', () => {
     sw('analytics=old')
     await renderApp(db)
     const card = within(await screen.findByTestId('aggregates-card'))
+    // The notice names it twice (its title and the server's own words), so it is read as one notice.
     await waitFor(() =>
-      expect(
-        card.getByText(/not (yet )?available|not implemented|not supported/i),
-      ).toBeInTheDocument(),
+      expect(card.getByRole('status')).toHaveTextContent(
+        /not (yet )?available|not implemented|not supported/i,
+      ),
     )
     expect(card.getByRole('button', { name: /^configure/i })).toHaveAttribute(
       'aria-disabled',
@@ -271,7 +272,7 @@ describe('the Storage column of the tables list', () => {
     const list = within(await screen.findByRole('table', { name: /tables of the database/i }))
     await list.findByRole('link', { name: 'public.metrics' })
     const row = (name: string) => list.getByRole('link', { name }).closest('tr')!
-    expect(within(row('public.clicks')).getByTestId('storage-cell')).toHaveTextContent(/^○Row$/)
+    expect(within(row('public.clicks')).getByTestId('storage-cell')).toHaveTextContent(/^Row$/)
     expect(within(row('public.metrics')).getByTestId('storage-mixed')).toHaveTextContent(
       'Mixed (2 columnar of 10)',
     )
@@ -1158,6 +1159,7 @@ describe('the plan summary of the workbench', () => {
     expect(screen.getByTestId('mode')).toHaveTextContent(
       /explain analyze and\s+merge run the statement too/i,
     )
+    await user.type(screen.getByLabelText(/^sql/i), 'select * from orders')
     await user.click(screen.getByRole('button', { name: /^run$/i }))
     expect(await screen.findByRole('table', { name: /query result/i })).toBeInTheDocument()
     expect(screen.queryByTestId('plan')).not.toBeInTheDocument()

@@ -25,8 +25,9 @@ type BackupBlock struct {
 	TimeoutSeconds, KeepDays int
 	// Summarize is summarize_wal: true only for the instance whose role is primary (design 9.1a: a promoted standby must never wait for a summarizer).
 	Summarize bool
-	// Off marks a block that is kept only until the next restart of the instance after a switch-off (design 9.6: archive_mode is still always, so the helper must stay
-	// named): nothing of the feature is active and the replication rule is not written.
+	// Off marks a block that is kept only until the next restart of the instance after a switch-off (design 9.6: the running instance has archive_mode always, so the helper must
+	// stay named): nothing of the feature is active and the replication rule is not written. It renders archive_mode off, which PostgreSQL reports as waiting for a restart, and the
+	// restart of the instance removes the block.
 	Off bool
 }
 
@@ -61,7 +62,13 @@ func backupSettings(b *BackupBlock) ([]kv, error) {
 	if b.Summarize {
 		sum = "on"
 	}
-	return []kv{{"archive_mode", "always"}, {"archive_command", cmd}, {"archive_timeout", strconv.Itoa(b.TimeoutSeconds) + "s"},
+	mode := "always"
+	if b.Off {
+		// switched off: the running instance still archives (archive_mode is read at a start), so the command stays and the helper lets every segment go (the journal counts them);
+		// the file says off, so PostgreSQL reports archive_mode as waiting for a restart and the restart takes it out (Manager.restart drops the block)
+		mode = "off"
+	}
+	return []kv{{"archive_mode", mode}, {"archive_command", cmd}, {"archive_timeout", strconv.Itoa(b.TimeoutSeconds) + "s"},
 		{"wal_summary_keep_time", strconv.Itoa(b.KeepDays) + "d"}, {"summarize_wal", sum}}, nil
 }
 
@@ -113,4 +120,12 @@ func (m *Manager) SetBackupAccess(id int, on bool) error {
 		return fmt.Errorf("instance: reading the access rules: %w", err)
 	}
 	return writeRulesAt(data, withBackupAccessRule(string(b), on, m.IsCopy(id)))
+}
+
+// dropEndedBackupBlock removes the block of a switched-off backup (Off) from the managed settings, and leaves a live one alone.
+func dropEndedBackupBlock(s *ManagedSettings) error {
+	if s.Backup != nil && s.Backup.Off {
+		s.Backup = nil
+	}
+	return nil
 }

@@ -33,6 +33,7 @@ type fakeExt struct {
 	settings    map[string]string
 	unknown     map[string]bool // settings this server's kingres_shard does not know
 	installs    int
+	sketchUsage int    // GRANT USAGE ON SCHEMA kingres_sketch TO PUBLIC calls
 	failOnce    string // "install" or "settings": the next such call fails once
 }
 
@@ -103,6 +104,13 @@ func (f *fakeExt) SetDatabaseSettings(_ context.Context, _ string, s map[string]
 		}
 	}
 	return unknown, nil
+}
+
+func (f *fakeExt) GrantSketchUsage(context.Context, string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sketchUsage++
+	return nil
 }
 
 // fakeCluster is a set of servers: each has an Ops with its own fakeExt, and a Fanout that routes Apply to the other server's ApplyLocal (as the
@@ -248,6 +256,9 @@ func TestApproxEnableInstallsEverywhereAndAppliesTheSettings(t *testing.T) {
 				t.Errorf("server %s: %s = %q, want %q", id, n, fe.settings[n], v)
 			}
 		}
+		if fe.sketchUsage != 1 {
+			t.Errorf("server %s: USAGE on the schema of kingres_sketch was granted %d times, want 1 (a role that signs in cannot use the rewrite without it)", id, fe.sketchUsage)
+		}
 	}
 	if len(rec) != 1 || !rec[0].Enabled || rec[0].CountDistinct != "approximate" || rec[0].ErrorRate != 0.02 {
 		t.Errorf("recorded %+v", rec)
@@ -274,6 +285,9 @@ func TestApproxDisableNeverDropsTheExtension(t *testing.T) {
 		}
 		if v, ok := fe.settings["kingres_shard.count_distinct_error_rate"]; ok {
 			t.Errorf("server %s: the error rate is still set (%q)", id, v)
+		}
+		if fe.sketchUsage != 1 {
+			t.Errorf("server %s: %d grants after enable then disable, want the one of the enable only", id, fe.sketchUsage)
 		}
 		if fe.installs != 1 {
 			t.Errorf("server %s: %d installs (the second run must find the extension)", id, fe.installs)

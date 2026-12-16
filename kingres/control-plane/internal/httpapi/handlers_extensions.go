@@ -260,7 +260,7 @@ func (s *Server) setPreloadLibraries(c *call, w http.ResponseWriter, r *http.Req
 		return err
 	}
 	var req api.PreloadUpdateRequest
-	if err := s.body(w, r, &req); err != nil {
+	if err := s.bodyWith(w, r, &req, false, "libraries"); err != nil {
 		return err
 	}
 	in, err := o.PreparePreloadUpdate(r.Context(), c.session.Username, req)
@@ -282,7 +282,7 @@ func (s *Server) checkPreloadLibraries(c *call, w http.ResponseWriter, r *http.R
 		return err
 	}
 	var req api.PreloadCheckRequest
-	if err := s.body(w, r, &req); err != nil {
+	if err := s.bodyWith(w, r, &req, false, "libraries"); err != nil {
 		return err
 	}
 	in, err := o.PreparePreloadCheck(r.Context(), c.session.Username, req)
@@ -304,7 +304,7 @@ func (s *Server) planPreloadLibraries(_ *call, w http.ResponseWriter, r *http.Re
 		return err
 	}
 	var req api.PreloadCheckRequest
-	if err := s.body(w, r, &req); err != nil {
+	if err := s.bodyWith(w, r, &req, false, "libraries"); err != nil {
 		return err
 	}
 	out, err := o.PlanPreload(r.Context(), req)

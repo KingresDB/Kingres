@@ -208,7 +208,9 @@ export interface paths {
          *
          *     This is also the only endpoint the setup wizard polls. While or after `initCluster` or
          *     `joinCluster` has been accepted, `setupTask` summarizes that task (id, kind, state, progress
-         *     percent, error); it is null while no setup task exists. `setupTask` stays available after the task
+         *     percent, error); it is null while no setup task exists. Once the server is initialized the answer is reduced to what a caller
+         *     without a session needs: the state, the version, the ids of the cluster and the server and the (later reduced) `setupTask`; the
+         *     address, host name, source commit and PostgreSQL version are served only while the server is `uninitialized`. `setupTask` stays available after the task
          *     finished, and after the node left `uninitialized`, so the wizard needs neither the setup token (it is
          *     consumed on success) nor a session (`GET /tasks/{taskId}`) to learn the outcome. A failed setup task
          *     leaves the node `uninitialized` with the setup token still valid, so the wizard can retry.
@@ -345,7 +347,7 @@ export interface paths {
         };
         /**
          * List local PostgreSQL instances
-         * @description Instances running on this server with their roles (primary or standby of a shard group).
+         * @description Instances running on this server with their roles (primary or standby of a shard group). The `state` of an instance other than the first is read from its process, so an instance stopped with `stopThisServerInstance` is `stopped`.
          *
          *     While the system database of this server is stopped (`stopThisServerInstance`) this operation answers from
          *     the memory of this server, like `getSession`: the list of the last successful read, with `state` taken from
@@ -404,6 +406,11 @@ export interface paths {
          *     or restart of this instance is running; 409 `instance_already_stopped` when the instance is stopped
          *     (use `startThisServerInstance`). Restarting the instance that hosts the system database is allowed
          *     (the task step that writes to it retries for 30 seconds).
+         *
+         *     `instanceId` is the id of any instance that `listThisServerInstances` shows. The first instance of the server (the one that
+         *     hosts the system database on a server that runs the map group) is the one described below. Any other instance of the server
+         *     (a standby, a second primary) is addressed alone: only its own PostgreSQL process is stopped, started or restarted, the
+         *     state of the system database does not change, and the same 409 conflicts apply to it. A standby that was stopped stays stopped (the supervision of the standbys does not start it again) until `startThisServerInstance` or any other start of it (a restart, a failover, a promotion, a rebuild); a restart of the service of this server does not forget the stop (the mark is a file of the instance directory), and a stop that left the instance running is not kept. An id that is not listed is 404.
          */
         post: operations["restartThisServerInstance"];
         delete?: never;
@@ -431,6 +438,11 @@ export interface paths {
          *     `operation_in_progress` (another start, stop or restart of this instance is running),
          *     `no_replica_available` (the instance is the only up-to-date copy of a shard group and replicas exist
          *     that are not caught up; `force: true` overrides this and only this).
+         *
+         *     `instanceId` is the id of any instance that `listThisServerInstances` shows. The first instance of the server (the one that
+         *     hosts the system database on a server that runs the map group) is the one described below. Any other instance of the server
+         *     (a standby, a second primary) is addressed alone: only its own PostgreSQL process is stopped, started or restarted, the
+         *     state of the system database does not change, and the same 409 conflicts apply to it. A standby that was stopped stays stopped (the supervision of the standbys does not start it again) until `startThisServerInstance` or any other start of it (a restart, a failover, a promotion, a rebuild); a restart of the service of this server does not forget the stop (the mark is a file of the instance directory), and a stop that left the instance running is not kept. An id that is not listed is 404.
          *
          *     **The instance that hosts the system database** (the primary of the map group, on the server of the
          *     manager leader; it holds the tasks and answers the role checks of every request) **may be stopped
@@ -472,6 +484,11 @@ export interface paths {
          * @description Starts a stopped local PostgreSQL instance. Conflicts (409): `instance_already_running` (the
          *     instance is `running`, `starting` or `restarting`) and `operation_in_progress` (another start, stop
          *     or restart of this instance is running).
+         *
+         *     `instanceId` is the id of any instance that `listThisServerInstances` shows. The first instance of the server (the one that
+         *     hosts the system database on a server that runs the map group) is the one described below. Any other instance of the server
+         *     (a standby, a second primary) is addressed alone: only its own PostgreSQL process is stopped, started or restarted, the
+         *     state of the system database does not change, and the same 409 conflicts apply to it. A standby that was stopped stays stopped (the supervision of the standbys does not start it again) until `startThisServerInstance` or any other start of it (a restart, a failover, a promotion, a rebuild); a restart of the service of this server does not forget the stop (the mark is a file of the instance directory), and a stop that left the instance running is not kept. An id that is not listed is 404.
          *
          *     This operation **keeps working while the system database is stopped** (see
          *     `stopThisServerInstance`). For it (and, from 0.6.0, for `getSession` and `listThisServerInstances`) the session or bearer token is checked in memory and the
@@ -846,7 +863,11 @@ export interface paths {
          *     waits for an operator is `paused`; a repeat of this request for the same server resumes it. From the moment
          *     the task starts to stop the old primary of a group the task can only go forward (`Task.cancellable` is false:
          *     the group has no primary until a standby is promoted, so a rollback is not offered in this revision; a cancel
-         *     before it lifts the freezes). The report id is
+         *     before it lifts the freezes). Changed in 0.5.1: a `paused` hard failover of groups other than the map group that has
+         *     promoted nothing is cancellable (`Task.cancellable` is true) although it is past the stop: `POST /tasks/{taskId}/cancel`
+         *     ends it as `failed` with code `cancelled`, lifts the freezes and gives up the fence lease that the task holds, so the old
+         *     primaries can be started again by their servers. A running task, a switchover and a failover that includes the map group (`failover/map/abandon`) keep the rule
+         *     above. The report id is
          *     the task id (`getFailoverReport`). Needs `kingres_ops`.
          */
         post: operations["failoverServer"];
@@ -1090,7 +1111,7 @@ export interface paths {
         put?: never;
         /**
          * Switch backup and restore off
-         * @description Added in 0.49.0 (phase 22). Starts the task `backup.disable` (subject type `cluster`, id `backup-enable`). A backup task that is running is cancelled at its next safe point, the state file of every instance becomes `off` and counts as an abandon of the archive (the chain of every lineage is broken: switching on again needs a new full backup), the replication rule is taken out and the neutral values are reloaded at once. The block of archive parameters stays in the managed file until the next start of the instance, because `archive_mode` is still `always` and an empty command would keep every segment: the page says "archiving residue, removed at the next restart". No repository is touched and nothing in it is deleted. `confirm` must be `disable` and `acknowledgeChainBreak` true. 400 `validation_failed`; 409 `backup_disabled` while the feature is off; 409 `operation_in_progress`.
+         * @description Added in 0.49.0 (phase 22). Starts the task `backup.disable` (subject type `cluster`, id `backup-enable`). A backup task that is running is cancelled at its next safe point, the state file of every instance becomes `off` and counts as an abandon of the archive (the chain of every lineage is broken: switching on again needs a new full backup), the replication rule is taken out and the neutral values are reloaded at once. The running instance keeps archiving until it is restarted (`archive_mode` is read at a start), so the helper stays named as its `archive_command` and lets every segment go, counted in the journal (the alert `archiveAbandoned`); an empty command would keep every segment. The managed file now says `archive_mode = off`, so the instance reports `archive_mode` as waiting for a restart (`GET /config`, `serversPendingRestart`; the alerts of the archive and `backupRestartPending` close at the next pass of the monitor), and the next restart of each instance removes the block of archive parameters: until then one idle helper process starts for every WAL segment. No repository is touched and nothing in it is deleted. `confirm` must be `disable` and `acknowledgeChainBreak` true. 400 `validation_failed`; 409 `backup_disabled` while the feature is off; 409 `operation_in_progress`.
          */
         post: operations["disableBackup"];
         delete?: never;
@@ -1140,7 +1161,11 @@ export interface paths {
         get: operations["getBackupRepository"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Delete a repository of backups
+         * @description Removes the repository from the cluster: its row, its backup lineages, the rows of its expired or failed backups, its finished runs and its retention policy. The files in the directory or the bucket are not touched, and the keys of the repository are released from the credential store. A repository that is still needed is refused with 409 `repository_in_use`, and the detail names every reason: backup is switched on and this is the repository the archive goes to; a schedule names it; a backup run is writing into it; a restore is planned or running (a paused restore task counts: no repository is deleted while one is open, because the restore does not name the repository its plan chose); a restore point that was taken needs it; it holds a backup that retention still keeps (expire it first). 404 `not_found`. Works while the feature is off.
+         */
+        delete: operations["deleteBackupRepository"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1558,7 +1583,7 @@ export interface paths {
         put?: never;
         /**
          * Plan a restore
-         * @description Added in 0.49.0 (phase 22). A read: it asks the repository and the servers and changes nothing. `kind` is `table`, `database`, `instance` or `cluster`; `target` is a restore point (`restorePoint` with `restorePointId`), a `time` (RFC 3339 with a zone) or `latest` (the end of the archive). What a kind may use is decided here and not by the caller (R6): a cluster goes only to a restore point, one instance only to `latest`, and a table or a database to a restore point, or to a time or `latest` only when the cluster has one group. The plan names, for each group, the backups of the chain, the WAL range that the restore reads and the proof that every segment of it is in the archive, the disk, memory and time it needs (with the inputs of the estimate), what the restore loses, rewinds and re-issues, what it does not restore and what the administrator must confirm, and has a `digest`; a restore starts only with the digest of a plan, and a plan that went stale is refused (409 `plan_stale`). A `table` or `database` restore never overwrites: `newName` must be new. 400 `validation_failed`; 409 `credentials_missing` (the repository is encrypted to a public key: no server holds the private key, a known limit of this release); 409 `archive_gap` (a segment is missing, named in the text), 409 `topology_changed` (a group of the point has no server now), 409 `engine_major_mismatch` (a backup of the plan was made by another PostgreSQL major than the one the servers run: a backup is restored by the major that made it, and there is no move between majors), 409 `backup_disabled`; 422 `target_not_allowed` (the target is not one the kind allows, the restore point does not exist or is not usable, or no complete backup lies before the target).
+         * @description Added in 0.49.0 (phase 22). A read: it asks the repository and the servers and changes nothing. `kind` is `table`, `database`, `instance` or `cluster`; `target` is a restore point (`restorePoint` with `restorePointId`), a `time` (RFC 3339 with a zone) or `latest` (the end of the archive). What a kind may use is decided here and not by the caller (R6): a cluster goes only to a restore point, one instance only to `latest`, and a table or a database to a restore point, or to a time or `latest` only when the cluster has one group. The plan names, for each group, the backups of the chain, the WAL range that the restore reads and the proof that every segment of it is in the archive, the disk, memory and time it needs (with the inputs of the estimate), what the restore loses, rewinds and re-issues, what it does not restore and what the administrator must confirm, and has a `digest`; a restore starts only with the digest of a plan, and a plan that went stale is refused (409 `plan_stale`). A `table` or `database` restore never overwrites: `newName` must be new, and a name that the cluster has now (a database of that name, or a relation of that schema and name in the source database) is refused here with 409 `new_name_exists`, as at the start. 400 `validation_failed`; 409 `credentials_missing` (the repository is encrypted to a public key: no server holds the private key, a known limit of this release); 409 `archive_gap` (a segment is missing, named in the text), 409 `topology_changed` (a group of the point has no server now), 409 `engine_major_mismatch` (a backup of the plan was made by another PostgreSQL major than the one the servers run: a backup is restored by the major that made it, and there is no move between majors), 409 `backup_disabled`; 422 `target_not_allowed` (the target is not one the kind allows, the restore point does not exist or is not usable, no complete backup lies before the target, or a `table` or a `database` restore names a distributed table - the text lists the tables and says to restore the cluster to a restore point instead; this is judged by what the database has now, and a database that is gone is not refused here).
          */
         post: operations["planRestore"];
         delete?: never;
@@ -1582,7 +1607,7 @@ export interface paths {
         put?: never;
         /**
          * Start a restore
-         * @description Added in 0.49.0 (phase 22). Starts the task `backup.restore.table` or `backup.restore.database` (subject type `cluster`, id `backup-restore`: one restore at a time) from a plan: the body is the request of `planRestore` and the `planDigest` of its answer. The plan is made again and compared; a plan that is not what a plan made now says is 409 `plan_stale`. The object is restored from the backup into a scratch instance, read from there and loaded into the live cluster under `newName` with the right of the signed-in database role (the role of the person who asked; a role with the SUPERUSER, REPLICATION or BYPASSRLS attribute is refused). A person who is not `kingres_admin` may restore a table only when the role has the SELECT privilege on the live table, and a database only when the role owns the live database (a restore gives back old data, so it never gives more than the role may read now); otherwise the task fails with the code `forbidden` before the backup is read; nothing that exists is overwritten, nothing of the live cluster changes but the new object, and the scratch place is removed in every case. `kingres_ops` is the role of a table or database restore. The restore of an `instance` is `kingres_admin` and runs the task `backup.restore.instance` (the group lost every copy: its newest backup and all its WAL are restored beside the old data directory, replayed to the end of the archive, promoted, claimed in the catalogue; the data written after the last archived segment is lost and the plan names the time); it needs the typed `confirm` (the word, the group, the time) and `acknowledgeDataLoss`, refuses the map group (422 `target_not_allowed`: it is part of the restore of a cluster) and is the first act of the markers that hold the failover of that group back. The restore of a `cluster` is `kingres_admin` and runs the task `backup.restore.cluster`: every group goes back to the coordinated restore point together (the clients are held and the sequences read before anything is stopped, every instance is restored beside its old data directory and replayed to the LSN of the point, the other groups are promoted before the map group, the sequences are raised above what was issued, the system database is reconciled, and a restore point and a full backup are the last acts); it needs the typed `confirm` (the word, `clusterName`, `restorePoint`) and the five acknowledgements `acknowledgeDataLoss`, `acknowledgeDowntime`, `acknowledgeLedger`, `acknowledgeSequences` and `acknowledgeStandbys`. 400 `validation_failed`; 409 `plan_stale`, `restore_in_progress`, `operation_in_progress`, `new_name_exists`, `scratch_no_room` (the answer names the sizes), `backup_disabled`, `archive_gap`, `topology_changed`; 422 `target_not_allowed`.
+         * @description Added in 0.49.0 (phase 22). Starts the task `backup.restore.table` or `backup.restore.database` (subject type `cluster`, id `backup-restore`: one restore at a time) from a plan: the body is the request of `planRestore` and the `planDigest` of its answer. The plan is made again and compared; a plan that is not what a plan made now says is 409 `plan_stale`. The object is restored from the backup into a scratch instance, read from there and loaded into the live cluster under `newName` with the right of the signed-in database role (the role of the person who asked; a role with the SUPERUSER, REPLICATION or BYPASSRLS attribute is refused). A person who is not `kingres_admin` may restore a table only when the role has the SELECT privilege on the live table, and a database only when the role owns the live database (a restore gives back old data, so it never gives more than the role may read now); otherwise the task fails with the code `forbidden` before the backup is read; nothing that exists is overwritten, nothing of the live cluster changes but the new object, and the scratch place is removed in every case. `kingres_ops` is the role of a table or database restore. The restore of an `instance` is `kingres_admin` and runs the task `backup.restore.instance` (the group lost every copy: its newest backup and all its WAL are restored beside the old data directory, replayed to the end of the archive, promoted, claimed in the catalogue; the data written after the last archived segment is lost and the plan names the time); it needs the typed `confirm` (the word, the group, the time) and `acknowledgeDataLoss`, refuses the map group (422 `target_not_allowed`: it is part of the restore of a cluster) and is the first act of the markers that hold the failover of that group back. The restore of a `cluster` is `kingres_admin` and runs the task `backup.restore.cluster`: every group goes back to the coordinated restore point together (the clients are held and the sequences read before anything is stopped, every instance is restored beside its old data directory and replayed to the LSN of the point, the other groups are promoted before the map group, the sequences are raised above what was issued, the system database is reconciled, and a restore point and a full backup are the last acts); it needs the typed `confirm` (the word, `clusterName`, `restorePoint`) and the five acknowledgements `acknowledgeDataLoss`, `acknowledgeDowntime`, `acknowledgeLedger`, `acknowledgeSequences` and `acknowledgeStandbys`. 400 `validation_failed`; 409 `plan_stale`, `restore_in_progress`, `operation_in_progress`, `new_name_exists`, `scratch_no_room` (the answer names the sizes), `backup_disabled`, `archive_gap`, `topology_changed`; 422 `target_not_allowed` (also for a sharded database, a distributed table, and a group other than 0 named for a database that is not sharded: such a database is read from group 0 only); the plan refuses what the run cannot do.
          */
         post: operations["startRestore"];
         delete?: never;
@@ -1741,7 +1766,8 @@ export interface paths {
          *     and goes on. Without it the new leader raises the alert `certificateAuthorityUnavailable` until an operator
          *     restores `pki/ca.key` and `pki/revoked.json` by hand. The answer is the leader's (the request is forwarded).
          *     Needs `kingres_admin`. The key itself is never in an answer, in a task, in an audit event or in the
-         *     PostgreSQL instances.
+         *     PostgreSQL instances. 409 `internal_api_disabled` when the server was started without its internal API (it cannot
+         *     take part in a cluster, so it holds no escrow).
          */
         get: operations["getCaEscrow"];
         /**
@@ -2259,6 +2285,8 @@ export interface paths {
          *     bucket count and its allowed range, the default durability and the cluster's replica count (a
          *     cluster setting, shown for information; see `PATCH /settings/cluster`). Static for a given
          *     server version except `replicaCount` and `defaultDurability`, which follow the cluster settings.
+         *     A collation is listed only when the instance can use it as a database locale: the aliases that `pg_collation` holds without the encoding suffix
+         *     (`en_US` for `en_US.utf8`) are left out when the operating system has no locale of that name, so every name offered is accepted by `createDatabase`.
          */
         get: operations["getDatabaseCreateOptions"];
         put?: never;
@@ -2294,6 +2322,8 @@ export interface paths {
          *     at once with 422 `unprocessable` that names the server and the role and says how to make the role known (`PATCH /roles/{roleName}`, which copies it to every
          *     server). A server that cannot be reached is not judged here: the task waits for it. A step that a server refuses with an error that waiting does not change
          *     (a SQLSTATE of class 22, 23, 28, 2B, 42 or 0A) ends the task at once with that error; the detail of a step that is tried again shows the last error.
+         *     The encoding is checked at the request: a name PostgreSQL does not know, or one that only clients use (SJIS, GBK and the like), is refused at once with 400
+         *     `validation_failed` on `/general/encoding`; `GET /database-create-options` lists the encodings a database can have.
          *     Immutable after creation: `name`, `general.encoding`, `general.lcCollate`, `general.lcCtype`,
          *     `sharding.bucketCount`.
          */
@@ -2324,7 +2354,7 @@ export interface paths {
         /**
          * Drop a database
          * @description Drops the database on every shard group. Irreversible. The caller must repeat the database name in the
-         *     `confirm` query parameter (type-the-name confirmation), otherwise 422. Ledger tables do not
+         *     `confirm` query parameter (type-the-name confirmation), otherwise 400 `validation_failed` with the field `confirm`. Ledger tables do not
          *     protect a database from being dropped; the audit log keeps the record.
          */
         delete: operations["dropDatabase"];
@@ -2403,7 +2433,7 @@ export interface paths {
         };
         /**
          * Plan a clone of a database
-         * @description Added in 0.50.0 (phase 23). What a clone of the database would do, before anything is closed: for each server and each instance the share of the database, the file system and whether it can share blocks, the strategy (`fileCopy` with the method `clone` or `copy`, or `walLog`), the free space before and after the worst case, the estimated closed time and what that estimate rests on (`shared`, `measured` or `assumed`), the estimated replay time of each standby, what the clone carries and leaves out, the warnings and the refusals. A plan with a refusal cannot be started: the refusals use the codes of the problem list (`insufficient_disk`, `shared_blocks_required`, `server_unreachable`, `tablespace_in_use`, `standby_replay_too_long`, `closure_deadline`).
+         * @description Added in 0.50.0 (phase 23). What a clone of the database would do, before anything is closed: for each server and each instance the share of the database, the file system and whether it can share blocks, the strategy (`fileCopy` with the method `clone` or `copy`, or `walLog`), the free space before and after the worst case, the estimated closed time and what that estimate rests on (`shared`, `measured` or `assumed`), the estimated replay time of each standby, what the clone carries and leaves out, the warnings and the refusals. A plan with a refusal cannot be started: the refusals use the codes of the problem list (`insufficient_disk`, `shared_blocks_required`, `server_unreachable`, `tablespace_in_use`, `standby_replay_too_long`, `copy_speed_not_measured` (a standby whose copy speed is not measured yet; plan again in a minute), `closure_deadline`).
          *     **This `GET` has a side effect.** Each server writes two files of 8 MiB below the data directory of each of its instances, shares the blocks of one with the other to see whether the file system can, copies a sample to measure the speed of the disk, and removes them (design section 16.4). The result is kept ten minutes per instance in memory only, so a server is probed at most once in ten minutes. A plan of one database asked more than once in ten seconds is 429 `rate_limited`. Nothing in any database changes.
          *     `mode` is `data` (default) or `structure` (a copy that is then emptied, limited by `clone.templateMaxBytes`). `from` is the id of a snapshot of the database, for a clone that closes nothing; a snapshot that does not exist is 404 `not_found`. 403 `clone_snapshot_disabled` while `clone.enabled` is off. A server that cannot be asked is a refusal in the plan, never a skipped server.
          */
@@ -2488,7 +2518,7 @@ export interface paths {
          * Clone a database (with its data)
          * @description Added in 0.50.0 (phase 23). Makes a new database that is a copy of this one, by copying the files of the database on every group (`CREATE DATABASE ... TEMPLATE`). **The source is closed to every client on every server while the files are copied**: an ordinary role is refused with "too many connections" and the open sessions are ended. The closed time is shown by `getDatabaseClonePlan`; the request must confirm it with `acknowledgeClosure: true` and `expectedClosedSecondsMax` (the number of the plan). A plan that is now more than twice that number is refused with 409 `plan_changed`.
          *     Starts the task `database.clone` (subject type `database`, id the new name). The clone gets a new cluster secret, its policies of time partitioning are switched off, and what a clone carries and leaves out is listed by the plan. A database with the ledger extension is refused (409 `ledger_in_use`).
-         *     403 `clone_snapshot_disabled` while `clone.enabled` is off; 403 `forbidden` when the signed-in role could not make the copy itself (it must be a superuser, or be able to act as the owner of the source and have `CREATEDB`). 404 when the source does not exist. 409 `already_exists`, `operation_in_progress`, `source_busy`, `database_closed`, and the refusals of the plan (`insufficient_disk`, `servers_mixed_versions`, `shared_blocks_required`, `in_doubt_transactions`, `ledger_in_use`, `standby_replay_too_long`, `tablespace_in_use`). `mode: structure` makes a template: the copy is emptied before it is opened, and 409 `truncate_trigger_present` refuses a database that has a user table with an enabled `TRUNCATE` trigger (422 for a foreign table). Needs `kingres_admin`.
+         *     403 `clone_snapshot_disabled` while `clone.enabled` is off; 403 `forbidden` when the signed-in role could not make the copy itself (it must be a superuser, or have `CREATEDB` and be able to act as the owner of the source: be that role or a member of it with `INHERIT` or `SET`; the `ADMIN OPTION` that a `kingres_admin` has on a role that the API made is not enough, and the text of the refusal names the `GRANT <owner> TO <role> WITH INHERIT TRUE` that allows it). 404 when the source does not exist. 409 `already_exists`, `operation_in_progress`, `source_busy`, `database_closed`, and the refusals of the plan (`insufficient_disk`, `servers_mixed_versions`, `shared_blocks_required`, `in_doubt_transactions`, `ledger_in_use`, `standby_replay_too_long`, `copy_speed_not_measured` (a standby whose copy speed is not measured yet; plan again in a minute), `tablespace_in_use`). `mode: structure` makes a template: the copy is emptied before it is opened, and 409 `truncate_trigger_present` refuses a database that has a user table with an enabled `TRUNCATE` trigger (422 for a foreign table). Needs `kingres_admin`.
          */
         post: operations["cloneDatabase"];
         delete?: never;
@@ -2622,7 +2652,7 @@ export interface paths {
          * Go back to a snapshot of a database
          * @description Added in 0.50.0 (phase 23). **Replaces the live database under a closure**: the database that holds the name is renamed to a private name and kept as a snapshot of kind `beforeGoBack` (**it never expires by itself and stays on every server and standby until an administrator deletes it**), another database takes the name, its owner, grants, settings, comment and connection limit are those of the old one, and every write since the snapshot is gone from the database. `method` is **required, there is no default**: `swap` (the snapshot itself takes the name and is consumed), `copy` (a copy of the snapshot is made while the database is closed; the snapshot stays) or `copyOpen` (the copy is made while the database is open, then a closure of seconds; everything written until then is dropped as well). `confirm` must be the exact name of the database. `acknowledge` may carry `logicalSlotsLeft` when a logical slot or subscription ties the database. There is no flag that lets a ledger database through.
          *     Starts the task `database.snapshot.revert` (subject type `database`, id the database name). The task can be cancelled until the database opens; after the commit mark a failure only goes forward (the task pauses as committed and `Resume` finishes it). Going back to the snapshot before going back undoes it.
-         *     403 `clone_snapshot_disabled`, 403 `forbidden`. 400 `validation_failed` (a missing or unknown method, a confirmation that is not the name). 409 `snapshot_not_ready`, `topology_changed`, `settings_changed`, `ledger_in_use`, `logical_slots_present`, `database_closed`, `source_busy`, `operation_in_progress`, `servers_mixed_versions`, and for `copy` and `copyOpen` `snapshot_limit`, `insufficient_disk`, `standby_replay_too_long`, and for `copyOpen` `sync_apply_in_use`. Needs `kingres_admin`.
+         *     403 `clone_snapshot_disabled`, 403 `forbidden`. 400 `validation_failed` (a missing or unknown method, a confirmation that is not the name). 409 `snapshot_not_ready`, `topology_changed`, `settings_changed`, `ledger_in_use`, `logical_slots_present`, `database_closed`, `source_busy`, `operation_in_progress`, `servers_mixed_versions`, and for `copy` and `copyOpen` `snapshot_limit`, `insufficient_disk`, `standby_replay_too_long`, `copy_speed_not_measured` (a standby whose copy speed is not measured yet; plan again in a minute), and for `copyOpen` `sync_apply_in_use`. Needs `kingres_admin`.
          */
         post: operations["revertDatabaseToSnapshot"];
         delete?: never;
@@ -2650,7 +2680,7 @@ export interface paths {
          * @description Added in 0.50.0 (phase 23). Makes a new database from a snapshot: on every group `CREATE DATABASE <new> TEMPLATE <the snapshot>`. **The live database is not closed and not touched** and nothing is confirmed: the snapshot has no session by construction and the copy only reads it. This is the cheap way to get "the database as it was" where it can be used, and the way to make a structure-only clone of a database that is larger than `clone.templateMaxBytes` (take one snapshot, then clone from it as often as wanted: with `mode: structure` the limit is not applied to a clone from a snapshot).
          *     The body is the body of `cloneDatabase` without `acknowledgeClosure` and `expectedClosedSecondsMax`. The registry row of the new database (the sharding, the buckets, the durability, the ledger mode and the approximate aggregates) is the one recorded with the snapshot; the grants, the settings and the comment of the database, and the settings of level `database`, are the live database's now (the snapshot records no more than the registry row and the extensions). A snapshot of a database that no longer exists is refused (404 `not_found`: only a delete is allowed for it).
          *     Starts the task `database.clone` (subject type `database`, id the new name; the input field `snapshot` is the id of the snapshot, so a delete of the snapshot is refused while the clone runs). The cluster must be as it was when the snapshot was taken, because the catalog of the clone would otherwise name old primaries (409 `topology_changed`); a snapshot that is not ready is 409 `snapshot_not_ready`; a snapshot of a database with the ledger extension is refused (409 `ledger_in_use`).
-         *     403 `clone_snapshot_disabled` while `clone.enabled` is off; 403 `forbidden` when the signed-in role could not make the copy itself. 404 when the database or the snapshot does not exist. 409 `already_exists`, `operation_in_progress`, `snapshot_not_ready`, `topology_changed`, `ledger_in_use`, and the refusals of the plan (`insufficient_disk`, `servers_mixed_versions`, `shared_blocks_required`, `standby_replay_too_long`, `tablespace_in_use`, `server_unreachable`). Needs `kingres_admin`.
+         *     403 `clone_snapshot_disabled` while `clone.enabled` is off; 403 `forbidden` when the signed-in role could not make the copy itself. 404 when the database or the snapshot does not exist. 409 `already_exists`, `operation_in_progress`, `snapshot_not_ready`, `topology_changed`, `ledger_in_use`, and the refusals of the plan (`insufficient_disk`, `servers_mixed_versions`, `shared_blocks_required`, `standby_replay_too_long`, `copy_speed_not_measured` (a standby whose copy speed is not measured yet; plan again in a minute), `tablespace_in_use`, `server_unreachable`). Needs `kingres_admin`.
          */
         post: operations["cloneDatabaseFromSnapshot"];
         delete?: never;
@@ -3298,7 +3328,7 @@ export interface paths {
                 schemaName: components["parameters"]["SchemaName"];
                 /** @description Table name. */
                 tableName: components["parameters"]["TableName"];
-                /** @description Name of a user partition (added in 0.14.0). */
+                /** @description Name of an existing user partition (added in 0.14.0). Up to 63 bytes, the limit of a PostgreSQL name, in `dropTablePartition`, `detachTablePartition` and `setPartitionStorage`: a partition that was made with SQL may have a name of 58 to 63 bytes. The names that the API creates (`createTablePartition`, `attachTablePartition`) are limited to 57 bytes, because the leaf names of the buckets append `_bNNNN`. */
                 partitionName: components["parameters"]["PartitionName"];
             };
             cookie?: never;
@@ -3328,7 +3358,7 @@ export interface paths {
                 schemaName: components["parameters"]["SchemaName"];
                 /** @description Table name. */
                 tableName: components["parameters"]["TableName"];
-                /** @description Name of a user partition (added in 0.14.0). */
+                /** @description Name of an existing user partition (added in 0.14.0). Up to 63 bytes, the limit of a PostgreSQL name, in `dropTablePartition`, `detachTablePartition` and `setPartitionStorage`: a partition that was made with SQL may have a name of 58 to 63 bytes. The names that the API creates (`createTablePartition`, `attachTablePartition`) are limited to 57 bytes, because the leaf names of the buckets append `_bNNNN`. */
                 partitionName: components["parameters"]["PartitionName"];
             };
             cookie?: never;
@@ -3396,7 +3426,7 @@ export interface paths {
                 schemaName: components["parameters"]["SchemaName"];
                 /** @description Table name. */
                 tableName: components["parameters"]["TableName"];
-                /** @description Name of a user partition (added in 0.14.0). */
+                /** @description Name of an existing user partition (added in 0.14.0). Up to 63 bytes, the limit of a PostgreSQL name, in `dropTablePartition`, `detachTablePartition` and `setPartitionStorage`: a partition that was made with SQL may have a name of 58 to 63 bytes. The names that the API creates (`createTablePartition`, `attachTablePartition`) are limited to 57 bytes, because the leaf names of the buckets append `_bNNNN`. */
                 partitionName: components["parameters"]["PartitionName"];
             };
             cookie?: never;
@@ -3433,7 +3463,7 @@ export interface paths {
         };
         /**
          * Get the time-partitioning policy of a table
-         * @description Added in 0.17.0. The policy, when it runs next, the last run and the health of the partitions ahead. 404 `not_found` when the table has no policy, and the same code when the table does not exist
+         * @description Added in 0.17.0. The policy, when it runs next, the last run and the health of the partitions ahead. 404 `not_found` when the table has no policy (a table that is not partitioned has none), and the same code when the table does not exist
          *     or `kingres_timepart` is not installed in the database; the `detail` says which. The operation acts on the tables of the instance that the manager leader runs; a table that lives on another shard group's instance is answered with 404 `not_found` whose `detail` says so. A user-partitioned distributed table (hash on top, range partitions below) is a table of that instance, so its policy and its runs are kept on the map group primary, which the manager leader runs. From 0.25.0 a run creates its partitions ahead on every server that holds a bucket, converts the leaves of the old ones to columnar storage on the servers that hold them (`columnarAfter`), and drops or detaches the partitions older than the retention (a partition that is detached becomes a distributed table of the same colocation group). `partitionColumn` and `partitionColumnType` name the key of the partitions, not the distribution column. A read never installs an extension.
          */
         get: operations["getPartitionPolicy"];
@@ -3476,7 +3506,7 @@ export interface paths {
         };
         /**
          * List the runs of a time-partitioning policy
-         * @description Added in 0.17.0. The runs of the policy, newest first, with the trigger, the state and the error of each (the `actions` of a listed run are empty). Empty when `kingres_timepart` is not installed. The operation acts on the tables of the instance that the manager leader runs; a table that lives on another shard group's instance is answered with 404 `not_found` whose `detail` says so. A user-partitioned distributed table (hash on top, range partitions below) is a table of that instance, so its policy and its runs are kept on the map group primary, which the manager leader runs. From 0.25.0 a run creates its partitions ahead on every server that holds a bucket, converts the leaves of the old ones to columnar storage on the servers that hold them (`columnarAfter`), and drops or detaches the partitions older than the retention (a partition that is detached becomes a distributed table of the same colocation group). `partitionColumn` and `partitionColumnType` name the key of the partitions, not the distribution column.
+         * @description Added in 0.17.0. The runs of the policy, newest first, with the trigger, the state and the error of each (the `actions` of a listed run are empty). Empty when `kingres_timepart` is not installed and for a table that is not partitioned. The operation acts on the tables of the instance that the manager leader runs; a table that lives on another shard group's instance is answered with 404 `not_found` whose `detail` says so. A user-partitioned distributed table (hash on top, range partitions below) is a table of that instance, so its policy and its runs are kept on the map group primary, which the manager leader runs. From 0.25.0 a run creates its partitions ahead on every server that holds a bucket, converts the leaves of the old ones to columnar storage on the servers that hold them (`columnarAfter`), and drops or detaches the partitions older than the retention (a partition that is detached becomes a distributed table of the same colocation group). `partitionColumn` and `partitionColumnType` name the key of the partitions, not the distribution column.
          */
         get: operations["listPartitionPolicyRuns"];
         put?: never;
@@ -3512,7 +3542,7 @@ export interface paths {
         };
         /**
          * Get one run of a time-partitioning policy
-         * @description Added in 0.17.0. A run with its actions, in the order they were taken. 404 `not_found` for a run that does not exist. For a distributed table an action may end `failed` with a `detail` that starts with `lock_timeout` followed by `retry_later` when a bucket move, a table operation or another conversion holds the colocation group; the run is then `partial` and comes back within five minutes (the same rule as a lock timeout of an ordinary table). An action `convert` ends `skipped` with a `detail` that starts with `conversion_refused` when a leaf or a server cannot do it; the partition then stays `mixed` and the next run goes on. The action of a distributed partition (`convert`, `drop`, `detach`) has no `bytesBefore` and `bytesAfter` (null, because the leaves are on other servers). The operation acts on the tables of the instance that the manager leader runs; a table that lives on another shard group's instance is answered with 404 `not_found` whose `detail` says so. A user-partitioned distributed table (hash on top, range partitions below) is a table of that instance, so its policy and its runs are kept on the map group primary, which the manager leader runs. From 0.25.0 a run creates its partitions ahead on every server that holds a bucket, converts the leaves of the old ones to columnar storage on the servers that hold them (`columnarAfter`), and drops or detaches the partitions older than the retention (a partition that is detached becomes a distributed table of the same colocation group). `partitionColumn` and `partitionColumnType` name the key of the partitions, not the distribution column.
+         * @description Added in 0.17.0. A run with its actions, in the order they were taken. 404 `not_found` for a run that does not exist (and for any run of a table that is not partitioned). For a distributed table an action may end `failed` with a `detail` that starts with `lock_timeout` followed by `retry_later` when a bucket move, a table operation or another conversion holds the colocation group; the run is then `partial` and comes back within five minutes (the same rule as a lock timeout of an ordinary table). An action `convert` ends `skipped` with a `detail` that starts with `conversion_refused` when a leaf or a server cannot do it; the partition then stays `mixed` and the next run goes on. The action of a distributed partition (`convert`, `drop`, `detach`) has no `bytesBefore` and `bytesAfter` (null, because the leaves are on other servers). The operation acts on the tables of the instance that the manager leader runs; a table that lives on another shard group's instance is answered with 404 `not_found` whose `detail` says so. A user-partitioned distributed table (hash on top, range partitions below) is a table of that instance, so its policy and its runs are kept on the map group primary, which the manager leader runs. From 0.25.0 a run creates its partitions ahead on every server that holds a bucket, converts the leaves of the old ones to columnar storage on the servers that hold them (`columnarAfter`), and drops or detaches the partitions older than the retention (a partition that is detached becomes a distributed table of the same colocation group). `partitionColumn` and `partitionColumnType` name the key of the partitions, not the distribution column.
          */
         get: operations["getPartitionPolicyRun"];
         put?: never;
@@ -4225,7 +4255,7 @@ export interface paths {
         put?: never;
         /**
          * Resume a paused task
-         * @description Added in 0.37.0; `wal.move` since 0.41.0. Resumes a `paused` task of kind `preload.update` or `wal.move`: it runs again from the step where it paused (every step of it can be run again). A paused `wal.move` is entered again: the server goes on from the phase in its state file, so a cause that still holds (a shutdown that has not ended, a check that still fails) brings the same pause again and nothing is undone; the pauses `serverUnreachable` and `claimedByLoop` are also resumed by the leader by itself, the pauses `startedWithWarning` and `stopWaitExceeded` only by this request. A move whose server does not answer is refused with 503 `service_unavailable` and a `Retry-After`. That task pauses when a failover or an instance task is unfinished, when a standby that is being copied outlasts the wait of its last step (30 minutes), and when its last step meets an instance that an operator stopped on purpose or a server whose service is being stopped (it names the instance; start the instance, or leave it stopped and cancel the task). The audit event is `resumeTask`. Returns 409 `operation_in_progress` for a task that is not paused or whose exclusion is still held by another task, and 422 `unsupported_operation` for another kind (a drain or a rebalance has its own request, a database import goes on when its request is repeated). A paused task can also be ended with `cancelTask` and the same request made again.
+         * @description Added in 0.37.0; `wal.move` since 0.41.0. Resumes a `paused` task of kind `preload.update` or `wal.move`: it runs again from the step where it paused (every step of it can be run again). A paused `wal.move` is entered again: the server goes on from the phase in its state file, so a cause that still holds (a shutdown that has not ended, a check that still fails) brings the same pause again and nothing is undone; the pauses `serverUnreachable` and `claimedByLoop` are also resumed by the leader by itself, the pauses `startedWithWarning` and `stopWaitExceeded` only by this request. A move whose server does not answer is refused with 503 `service_unavailable` and a `Retry-After`. That task pauses when a failover or an instance task is unfinished, when a standby that is being copied outlasts the wait of its last step (30 minutes), and when its last step meets an instance that an operator stopped on purpose or a server whose service is being stopped (it names the instance; start the instance, or leave it stopped and cancel the task). The audit event is `resumeTask`. Returns 409 `operation_in_progress` for a task that is not paused or whose exclusion is still held by another task, and 422 `unsupported_operation` for another kind (a drain or a rebalance has its own request, a database import goes on when its request is repeated; a failed `server.add` is not resumed, because the task cleans up after its own failure: make the `addServer` request again, its steps are repeatable and it rolls forward). A paused task can also be ended with `cancelTask` and the same request made again.
          */
         post: operations["resumeTask"];
         delete?: never;
@@ -5589,7 +5619,7 @@ export interface paths {
          *     standby needs at least as high as its primary (`max_connections`, `max_worker_processes`, `max_wal_senders`,
          *     `max_prepared_transactions`, `max_locks_per_transaction`) a standby is restarted before its primary when
          *     a value goes up and after it when a value goes down. **Restarting a primary is downtime for its shard group**
-         *     (writes to its buckets fail until it is back; failover does not exist yet), so `acknowledgeDowntime` must be
+         *     (writes to its buckets fail until it is back; the restart does not move the primary to a standby), so `acknowledgeDowntime` must be
          *     true (400 `validation_failed` otherwise). 409 `nothing_pending` when no instance waits, 409
          *     `config_restart_order_conflict` when one pair has a setting going up and another going down, 409
          *     `operation_in_progress` while a configuration task runs.
@@ -6001,7 +6031,7 @@ export interface paths {
          * @description Starts `kingres.ledger_verify` as a task: recomputes block, Merkle and row hashes and compares
          *     them with a digest. The task's `subject` is the verification (`type` is `ledgerVerification`).
          *     The check `anchors` of `checks` is implemented since 0.36.0: its result is a report with evidence (`listLedgerCheckReports`, `taskId` of the task); a difference fails the task, a missing input is `incomplete`.
-         *     Returns 409 when a verification of this database is already running.
+         *     Returns 409 when a verification of this database is already running, and 409 `conflict` when the ledger has no block yet (there is nothing to verify and no record can be made; it is refused at the request, as the digest of an empty ledger is, and no task is started).
          */
         post: operations["startLedgerVerification"];
         delete?: never;
@@ -6915,7 +6945,7 @@ export interface paths {
         /**
          * Download a bundle
          * @description Added in 0.11.0 (ledger phase 7). Until the server version implements it, the answer is 422 `unsupported_operation`.
-         *     The archive, kept for 24 hours. 404 for an unknown bundle; 410 for one whose time has passed.
+         *     The archive, kept for 24 hours. 404 for an unknown bundle; 410 (`Gone`, code `not_found`) for one whose time has passed.
          */
         get: operations["getLedgerBundle"];
         put?: never;
@@ -6939,7 +6969,7 @@ export interface paths {
         /**
          * List the registered client keys of a database
          * @description Added in 0.11.0 (ledger phase 7). Until the server version implements it, the answer is 422 `unsupported_operation`.
-         *     The keys clients registered to sign ledger entries. 404 for an unknown database; 422 `unsupported_operation` when `kingres_ledger` is older than 0.3.
+         *     The keys clients registered to sign ledger entries. 404 for an unknown database; 409 `conflict` when the ledger is not enabled on the database (the extension is not installed there); 422 `unsupported_operation` when `kingres_ledger` is older than 0.3.
          */
         get: operations["listLedgerClientKeys"];
         put?: never;
@@ -8532,7 +8562,7 @@ export interface components {
          *
          *     422: `table_not_eligible` (added in 0.14.0: the table cannot take the requested change; `blockers` says why).
          *
-         *     Added in 0.50.0 (phase 23, clone and snapshot): 403 `clone_snapshot_disabled` (the part is switched off in the settings); 409 `source_busy`, `database_task_running`, `database_closed`, `closure_task_running`, `closure_deadline`, `plan_changed`, `shared_blocks_required`, `servers_mixed_versions`, `in_doubt_transactions`, `layout_changed`, `server_unreachable`, `sync_apply_in_use`, `ledger_in_use`, `extension_version_required`, `standby_replay_too_long`, `tablespace_in_use`, `truncate_trigger_present`, `snapshot_limit`, `snapshot_not_ready`, `topology_changed`, `settings_changed`, `logical_slots_present`, `table_is_ledger`, `table_not_supported`, `table_has_code`, `table_referenced`, `table_changed`, `table_has_snapshots`, `restore_violates_constraints` and `restore_count_mismatch` (the problem names the server, the instance, the table or the object that causes it; the codes of the operations that are added later in this revision are listed here so that a client can show them); `insufficient_disk` is now used (it names the server and the instance). A plan asked more than once in ten seconds is 429 `rate_limited`.
+         *     Added in 0.50.0 (phase 23, clone and snapshot): 403 `clone_snapshot_disabled` (the part is switched off in the settings); 409 `source_busy`, `database_task_running`, `database_closed`, `closure_task_running`, `closure_deadline`, `plan_changed`, `shared_blocks_required`, `servers_mixed_versions`, `in_doubt_transactions`, `layout_changed`, `server_unreachable`, `sync_apply_in_use`, `ledger_in_use`, `extension_version_required`, `standby_replay_too_long`, `copy_speed_not_measured` (a standby whose copy speed is not measured yet; plan again in a minute), `tablespace_in_use`, `truncate_trigger_present`, `snapshot_limit`, `snapshot_not_ready`, `topology_changed`, `settings_changed`, `logical_slots_present`, `table_is_ledger`, `table_not_supported`, `table_has_code`, `table_referenced`, `table_changed`, `table_has_snapshots`, `restore_violates_constraints` and `restore_count_mismatch` (the problem names the server, the instance, the table or the object that causes it; the codes of the operations that are added later in this revision are listed here so that a client can show them); `insufficient_disk` is now used (it names the server and the instance). A plan asked more than once in ten seconds is 429 `rate_limited`.
          *     Added in 0.52.0 (live transfer, phase 24): 403 `live_transfer_disabled` (the cluster setting `liveTransfer.enabled` is off); 409 `transfer_in_progress` (an active transfer of the database blocks the change, and the switch cannot go off while a transfer is active) `connection_in_use` (an active transfer uses the connection) `preflight_stale` (the facts changed since the digest of the preflight was read) and `target_unreachable` (a rotation of the replication password cannot reach the target; nothing was changed); 422 `credential_seal_unavailable` (a server that can lead does not answer or cannot open the key of the credential store, so a login of another server cannot be stored), `address_refused` (the address is a loopback, link-local, unspecified or multicast address, typed or resolved, or an address of this cluster), `preflight_failed` (the start of an outgoing push has a blocker or an open acknowledgement; `errors` names each item), and `transfer_connection_failed` (a test of a connection failed; `detail` names the first check that failed (the address, the connection, TLS, the login or the database) and is never a text of the other server).
          *     Added in 0.55.0 (the incoming direction of the live transfer): 409 `transfer_not_ready` (the state of the transfer does not allow the operation) and `cutover_not_level` (the stream has not reached the point of the cutover; the lag is in the detail); 422 `acknowledgement_missing` (the confirmation text of a cutover is not the one asked for, or a needed acknowledgement is missing).
          *
@@ -8583,7 +8613,7 @@ export interface components {
          *     system database was stopped on purpose; start it with `startThisServerInstance`).
          * @enum {string}
          */
-        ProblemCode: "bad_request" | "validation_failed" | "unauthenticated" | "invalid_credentials" | "session_expired" | "csrf_token_invalid" | "forbidden" | "setup_token_invalid" | "not_found" | "method_not_allowed" | "conflict" | "already_exists" | "immutable_field" | "rebalance_in_progress" | "operation_in_progress" | "task_not_cancellable" | "last_admin" | "role_in_use" | "optimistic_lock_failed" | "no_replica_available" | "instance_already_running" | "instance_already_stopped" | "server_owns_buckets" | "server_hosts_map_group" | "last_server" | "server_group_not_empty" | "ledger_entry_pending" | "quorum_unavailable" | "system_database_stopped" | "unprocessable" | "sql_error" | "unsupported_operation" | "node_state_invalid" | "node_uninitialized" | "map_group_unavailable" | "leader_unavailable" | "rate_limited" | "service_unavailable" | "internal_error" | "certificate_revoked" | "certificate_authority_unavailable" | "internal_api_disabled" | "workbench_busy" | "config_parameter_unknown" | "config_parameter_managed" | "config_parameter_refused" | "config_level_not_allowed" | "config_value_below_floor" | "config_change_superseded" | "config_restart_order_conflict" | "nothing_pending" | "nothing_to_rebalance" | "rebalance_not_running" | "cluster_inconsistent" | "version_mismatch" | "failover_in_progress" | "group_degraded" | "insufficient_disk" | "no_receiving_server" | "replicas_cannot_be_kept" | "sharding_mode_in_use" | "schema_not_distributable" | "schema_pinned" | "schema_move_in_progress" | "bucket_busy" | "split_unsupported" | "failover_needs_decision" | "lease_settings_differ" | "ledger_not_published" | "origin_prefix_locked" | "signing_key_missing" | "last_signing_key" | "chain_not_diverged" | "ledger_witness_policy_invalid" | "ledger_epoch_refused" | "table_not_eligible" | "extension_unavailable" | "extension_version_mismatch" | "sketch_hash_mismatch" | "extension_missing" | "conversion_refused" | "partition_policy_conflict" | "data_transfer_disabled" | "insecure_transport" | "transfer_quota_exceeded" | "upload_incomplete" | "upload_offset_mismatch" | "chunk_too_large" | "upload_checksum_mismatch" | "import_header_mismatch" | "import_ledger_policy" | "import_too_large" | "import_end_marker" | "export_untrusted_code" | "export_not_readable" | "large_objects_present" | "schema_unrecognised" | "archive_invalid" | "archive_incompatible" | "archive_statement_refused" | "ledger_restart_not_acknowledged" | "extension_not_listed" | "extension_refused" | "server_requirement_missing" | "extension_has_dependents" | "feature_locked" | "preload_rolled_back" | "clone_snapshot_disabled" | "source_busy" | "database_task_running" | "database_closed" | "closure_task_running" | "closure_deadline" | "plan_changed" | "shared_blocks_required" | "servers_mixed_versions" | "in_doubt_transactions" | "layout_changed" | "server_unreachable" | "sync_apply_in_use" | "ledger_in_use" | "extension_version_required" | "standby_replay_too_long" | "tablespace_in_use" | "truncate_trigger_present" | "snapshot_limit" | "snapshot_not_ready" | "topology_changed" | "settings_changed" | "logical_slots_present" | "table_is_ledger" | "table_not_supported" | "table_has_code" | "table_referenced" | "table_changed" | "table_has_snapshots" | "restore_violates_constraints" | "restore_count_mismatch" | "backup_disabled" | "backup_setting_conflict" | "repository_belongs_to_another_cluster" | "repository_unreachable" | "repository_on_data_disk" | "schedule_interval_too_short" | "wal_device_choice_required" | "wal_device_too_small" | "target_not_allowed" | "archive_gap" | "plan_stale" | "restore_in_progress" | "new_name_exists" | "scratch_no_room" | "restore_promoted" | "older_generation" | "credentials_missing" | "key_check_failed" | "key_sheet_unchecked" | "repository_full" | "engine_major_mismatch" | "av_objects_missing" | "av_node_unreachable" | "av_cluster_not_ready" | "av_settings_differ" | "av_window_action" | "av_overrun_recent" | "av_prepared_too_old" | "av_invalid_transition" | "av_ack_timeout" | "live_transfer_disabled" | "transfer_in_progress" | "credential_seal_unavailable" | "address_refused" | "connection_in_use" | "preflight_failed" | "preflight_stale" | "transfer_not_ready" | "cutover_not_level" | "acknowledgement_missing" | "target_unreachable" | "transfer_connection_failed" | "secret_generation_mismatch" | "secret_in_use" | "secret_servers_unavailable" | "cluster_upgrade_in_progress" | "upgrade_in_progress" | "upgrade_blocked" | "upgrade_check_unavailable" | "upgrade_fetch_unavailable" | "upgrade_not_consistent" | "key_withdrawn" | "statement_invalid" | "use_cancel_upgrade" | "upgrade_upload_order" | "warmup_disabled" | "warmup_setting_conflict" | "warm_budget_exceeded" | "table_not_warmable" | "newest_not_supported" | "policy_binding_ok" | "adopt_stale" | "table_not_found" | "revision_conflict" | "warmup_run_in_progress" | "warmup_run_finished" | "warmup_no_target" | "extension_untrusted" | "warmup_busy" | "advice_stale" | "advice_cannot_fit" | "memory_lowering_not_acknowledged" | "memory_override_present" | "memory_shares_present" | "memory_change_staged" | "nothing_staged" | "preload_worker_slots" | "wal_directory_unusable" | "wal_move_system_database" | "wal_move_switchover_required" | "wal_move_in_progress" | "warmup_database_off" | "memory_ceiling_exceeded" | "memory_overcommitted" | "autoprewarm_not_available" | "adoption_refused" | "no_cluster_role" | "cdc_disabled" | "mirror_active" | "source_in_use" | "cutover_not_ready" | "cutover_open" | "settings_not_applicable" | "cutover_not_level" | "verification_failed" | "fk_unresolved" | "owner_role_invalid" | "finish_committed" | "not_blocked_by_truncate" | "secret_rebind_required" | "resnapshot_required" | "durability_async" | "runner_memory_unavailable" | "ack_required" | "package_missing" | "driver_missing" | "driver_changed" | "runner_unavailable" | "runner_incompatible" | "source_not_ready" | "source_version_unsupported" | "type_refused" | "tables_without_key" | "name_collision" | "snapshot_too_long" | "position_lost" | "restore_unsafe" | "not_available_in_container";
+        ProblemCode: "bad_request" | "validation_failed" | "unauthenticated" | "invalid_credentials" | "session_expired" | "csrf_token_invalid" | "forbidden" | "setup_token_invalid" | "not_found" | "method_not_allowed" | "conflict" | "already_exists" | "immutable_field" | "rebalance_in_progress" | "operation_in_progress" | "task_not_cancellable" | "last_admin" | "role_in_use" | "optimistic_lock_failed" | "no_replica_available" | "instance_already_running" | "instance_already_stopped" | "server_owns_buckets" | "server_hosts_map_group" | "last_server" | "server_group_not_empty" | "ledger_entry_pending" | "quorum_unavailable" | "system_database_stopped" | "unprocessable" | "sql_error" | "unsupported_operation" | "node_state_invalid" | "node_uninitialized" | "map_group_unavailable" | "leader_unavailable" | "rate_limited" | "service_unavailable" | "internal_error" | "certificate_revoked" | "certificate_authority_unavailable" | "internal_api_disabled" | "workbench_busy" | "config_parameter_unknown" | "config_parameter_managed" | "config_parameter_refused" | "config_level_not_allowed" | "config_value_below_floor" | "config_change_superseded" | "config_restart_order_conflict" | "nothing_pending" | "nothing_to_rebalance" | "rebalance_not_running" | "cluster_inconsistent" | "version_mismatch" | "failover_in_progress" | "group_degraded" | "insufficient_disk" | "no_receiving_server" | "replicas_cannot_be_kept" | "sharding_mode_in_use" | "schema_not_distributable" | "schema_pinned" | "schema_move_in_progress" | "bucket_busy" | "split_unsupported" | "failover_needs_decision" | "lease_settings_differ" | "ledger_not_published" | "origin_prefix_locked" | "signing_key_missing" | "last_signing_key" | "chain_not_diverged" | "ledger_witness_policy_invalid" | "ledger_epoch_refused" | "table_not_eligible" | "extension_unavailable" | "extension_version_mismatch" | "sketch_hash_mismatch" | "extension_missing" | "conversion_refused" | "partition_policy_conflict" | "data_transfer_disabled" | "insecure_transport" | "transfer_quota_exceeded" | "upload_incomplete" | "upload_offset_mismatch" | "chunk_too_large" | "upload_checksum_mismatch" | "import_header_mismatch" | "import_ledger_policy" | "import_too_large" | "import_end_marker" | "export_untrusted_code" | "export_not_readable" | "large_objects_present" | "schema_unrecognised" | "archive_invalid" | "archive_incompatible" | "archive_statement_refused" | "ledger_restart_not_acknowledged" | "extension_not_listed" | "extension_refused" | "server_requirement_missing" | "extension_has_dependents" | "feature_locked" | "preload_rolled_back" | "clone_snapshot_disabled" | "source_busy" | "database_task_running" | "database_closed" | "closure_task_running" | "closure_deadline" | "plan_changed" | "shared_blocks_required" | "servers_mixed_versions" | "in_doubt_transactions" | "layout_changed" | "server_unreachable" | "sync_apply_in_use" | "ledger_in_use" | "extension_version_required" | "standby_replay_too_long" | "copy_speed_not_measured" | "tablespace_in_use" | "truncate_trigger_present" | "snapshot_limit" | "snapshot_not_ready" | "topology_changed" | "settings_changed" | "logical_slots_present" | "table_is_ledger" | "table_not_supported" | "table_has_code" | "table_referenced" | "table_changed" | "table_has_snapshots" | "restore_violates_constraints" | "restore_count_mismatch" | "backup_disabled" | "backup_setting_conflict" | "repository_belongs_to_another_cluster" | "repository_unreachable" | "repository_on_data_disk" | "schedule_interval_too_short" | "wal_device_choice_required" | "wal_device_too_small" | "target_not_allowed" | "archive_gap" | "plan_stale" | "restore_in_progress" | "new_name_exists" | "repository_in_use" | "scratch_no_room" | "restore_promoted" | "older_generation" | "credentials_missing" | "key_check_failed" | "key_sheet_unchecked" | "repository_full" | "engine_major_mismatch" | "av_objects_missing" | "av_node_unreachable" | "av_cluster_not_ready" | "av_settings_differ" | "av_window_action" | "av_overrun_recent" | "av_prepared_too_old" | "av_invalid_transition" | "av_ack_timeout" | "live_transfer_disabled" | "transfer_in_progress" | "credential_seal_unavailable" | "address_refused" | "connection_in_use" | "preflight_failed" | "preflight_stale" | "transfer_not_ready" | "cutover_not_level" | "acknowledgement_missing" | "target_unreachable" | "transfer_connection_failed" | "secret_generation_mismatch" | "secret_in_use" | "secret_servers_unavailable" | "cluster_upgrade_in_progress" | "upgrade_in_progress" | "upgrade_blocked" | "upgrade_check_unavailable" | "upgrade_fetch_unavailable" | "upgrade_not_consistent" | "key_withdrawn" | "statement_invalid" | "use_cancel_upgrade" | "upgrade_upload_order" | "warmup_disabled" | "warmup_setting_conflict" | "warm_budget_exceeded" | "table_not_warmable" | "newest_not_supported" | "policy_binding_ok" | "adopt_stale" | "table_not_found" | "revision_conflict" | "warmup_run_in_progress" | "warmup_run_finished" | "warmup_no_target" | "extension_untrusted" | "warmup_busy" | "advice_stale" | "advice_cannot_fit" | "memory_lowering_not_acknowledged" | "memory_override_present" | "memory_shares_present" | "memory_change_staged" | "nothing_staged" | "preload_worker_slots" | "wal_directory_unusable" | "wal_move_system_database" | "wal_move_switchover_required" | "wal_move_in_progress" | "warmup_database_off" | "memory_ceiling_exceeded" | "memory_overcommitted" | "autoprewarm_not_available" | "adoption_refused" | "no_cluster_role" | "cdc_disabled" | "mirror_active" | "source_in_use" | "cutover_not_ready" | "cutover_open" | "settings_not_applicable" | "cutover_not_level" | "verification_failed" | "fk_unresolved" | "owner_role_invalid" | "finish_committed" | "not_blocked_by_truncate" | "secret_rebind_required" | "resnapshot_required" | "durability_async" | "runner_memory_unavailable" | "ack_required" | "package_missing" | "driver_missing" | "driver_changed" | "runner_unavailable" | "runner_incompatible" | "source_not_ready" | "source_version_unsupported" | "type_refused" | "tables_without_key" | "name_collision" | "snapshot_too_long" | "position_lost" | "restore_unsafe" | "not_available_in_container";
         /** @description One invalid field of a request. */
         ValidationIssue: {
             /** @description JSON Pointer (RFC 6901) to the invalid property of the request body, or the name of the invalid query or path parameter. */
@@ -8614,7 +8644,7 @@ export interface components {
             code: components["schemas"]["ProblemCode"];
             /** @description Value of the `X-Request-Id` response header, for log correlation. */
             requestId?: string;
-            /** @description Field-level problems; present for `validation_failed`. */
+            /** @description Field-level problems; present for `validation_failed`, one entry for each mistake that was found (a request with several mistakes is answered with all of them), and for the refusal of a configuration change that had more than one problem (`config_parameter_unknown`, `config_parameter_managed`, `config_parameter_refused`, `config_level_not_allowed`, `config_value_below_floor`, `not_found`: the code and the detail are those of the first). */
             errors?: components["schemas"]["ValidationIssue"][];
             /** @description PostgreSQL SQLSTATE; present when `code` is `sql_error`. */
             sqlState?: string;
@@ -8759,7 +8789,7 @@ export interface components {
                  * @description State of the step.
                  * @enum {string}
                  */
-                state: "pending" | "running" | "done" | "failed";
+                state: "pending" | "running" | "done" | "failed" | "skipped";
             }[];
             /**
              * Format: date-time
@@ -8792,16 +8822,16 @@ export interface components {
         /** @description Setup state of a server. */
         NodeStateInfo: {
             state: components["schemas"]["NodeState"];
-            /** @description Address (host:port) of this server's panel and REST API. */
-            address: string;
-            /** @description Host name of the machine. */
-            hostname: string;
+            /** @description Address (host:port) of this server's panel and REST API. Optional; served only while the server is `uninitialized` (the wizard needs it); an initialized server leaves it out for a caller without a session (a signed-in role reads it from `getThisServer`). */
+            address?: string;
+            /** @description Host name of the machine. Optional; served only while the server is `uninitialized`, like `address`. */
+            hostname?: string;
             /** @description KingresDB version. */
             version: string;
             /** @description Added in 0.8.0 (optional; absent from a server of an older revision). The source commit this server was built from, as 7 to 64 lower-case hexadecimal characters; null when the build does not know it. The panel links the source of the running version to it (the licence, AGPL-3.0-only section 13, asks that users of a network service can get the source). A client must check the pattern before it builds a link. */
             commit?: string | null;
-            /** @description Version of the bundled PostgreSQL. */
-            postgresVersion: string;
+            /** @description Version of the bundled PostgreSQL. Optional; served only while the server is `uninitialized`; an initialized server leaves it out and does not look it up for a caller without a session (a signed-in role reads it from `getThisServer`). */
+            postgresVersion?: string;
             /** @description True while the node is uninitialized and `X-Setup-Token` is needed for setup calls. */
             setupTokenRequired: boolean;
             /** @description True while the panel listens only on localhost (until the setup token is used). */
@@ -8815,7 +8845,10 @@ export interface components {
             clusterId?: string | null;
             /**
              * @description Summary of the setup task. Null while no `initCluster` or `joinCluster` request was accepted; set
-             *     from acceptance on, and kept after the task finished and after the node left `uninitialized`.
+             *     from acceptance on, and kept after the task finished and after the node left `uninitialized`. For a caller
+             *     without a session, ten minutes after an initialized node's task ended only its summary line is served: `steps`
+             *     is empty and `error` and `detail` are null (id, kind, state, progress and the times stay, so a script that waits
+             *     for `done` still works).
              */
             setupTask: components["schemas"]["SetupTaskSummary"] | null;
             /**
@@ -8866,7 +8899,7 @@ export interface components {
          */
         MemoryQuota: {
             /**
-             * @description Total memory in MiB that KingresDB may use on this server. Every instance of the server derives its memory settings from the whole quota,
+             * @description Total memory in MiB that KingresDB may use on this server (at most 16777216, 16 TiB). Every instance of the server derives its memory settings from the whole quota,
              *     unless the advice of the Warm-up page gave the instances shares of it (`MemoryAdvice`). In an answer this is the quota in force.
              */
             totalMegabytes: number;
@@ -9928,8 +9961,9 @@ export interface components {
          */
         Durability: "async" | "sync" | "syncApply";
         /**
-         * @description `off` no ledger; `optIn` tables choose ledger individually; `appendOnly` or `updatable` make every
-         *     new table a ledger table of that type.
+         * @description `off` no ledger; `optIn` tables choose ledger individually (`enableTableLedger`). `appendOnly` and `updatable`
+         *     (every new table a ledger table of that type) are part of the contract but not built: `createDatabase`,
+         *     `updateDatabase` and `adoptDatabase` answer 422 `unsupported_operation` for them.
          * @enum {string}
          */
         LedgerMode: "off" | "optIn" | "appendOnly" | "updatable";
@@ -9998,13 +10032,13 @@ export interface components {
          * @enum {string}
          */
         ShardingMode: "row" | "schema" | "both";
-        /** @description Sharding settings of a create request. A group that is present must be complete. */
+        /** @description Sharding settings of a create request. A group that is present may leave out any member; a member that is left out takes the cluster default (`enabled` false). */
         ShardingCreateSettings: {
             /**
              * @description Whether tables of this database can be distributed. Can be turned on later, never off.
              * @default false
              */
-            enabled: boolean;
+            enabled?: boolean;
             /**
              * @description Number of hash buckets per colocation group, 1 to 4096, default 128. Fixed at creation (immutable). Optional since 0.15.0 (it was required) and ignored in mode `schema`.
              * @default 128
@@ -10028,9 +10062,9 @@ export interface components {
              */
             replicaCount: number;
         };
-        /** @description Replication settings of a create request. The replica count is a cluster setting and cannot be given here. */
+        /** @description Replication settings of a create request. The replica count is a cluster setting and cannot be given here. `durability` may be left out and then takes the default (`sync`). */
         ReplicationCreateSettings: {
-            durability: components["schemas"]["Durability"];
+            durability?: components["schemas"]["Durability"];
         };
         /** @description Ledger settings as read back (response only; the create request uses `LedgerCreateSettings`). */
         LedgerSettings: {
@@ -10039,14 +10073,14 @@ export interface components {
             /** @description How often a block is closed and a digest generated automatically; null when not available. */
             digestIntervalSeconds: number | null;
         };
-        /** @description Ledger settings of a create request. A group that is present must be complete. */
+        /** @description Ledger settings of a create request. A group that is present may leave out any member; a member that is left out takes the default (`mode` off, `digestIntervalSeconds` 3600). */
         LedgerCreateSettings: {
-            mode: components["schemas"]["LedgerMode"];
+            mode?: components["schemas"]["LedgerMode"];
             /**
              * @description How often a block is closed and a digest generated automatically.
              * @default 3600
              */
-            digestIntervalSeconds: number;
+            digestIntervalSeconds?: number;
         };
         /** @description Live statistics of a database. A statistic the backend cannot measure is null ("not available"), never 0. */
         DatabaseStats: {
@@ -10216,7 +10250,7 @@ export interface components {
             /** @description The databases. */
             items: components["schemas"]["Database"][];
         };
-        /** @description A new database. A settings group that is present must be complete; an omitted group takes cluster defaults. */
+        /** @description A new database. A settings group that is present may leave out any of its members, and an omitted group is left out as a whole; what is left out takes the cluster default (the command line sends only the members that its flags name). */
         DatabaseCreateRequest: {
             /** @description Database name; lower-case letters, digits and underscore. */
             name: string;
@@ -10249,7 +10283,7 @@ export interface components {
             replication?: {
                 durability: components["schemas"]["Durability"];
             };
-            /** @description Ledger changes. The mode can be raised from `off` and switched between `appendOnly` and `updatable` for new tables, but never set back to `off`. */
+            /** @description Ledger changes. The mode can be raised from `off` to `optIn`, never set back to `off`; `appendOnly` and `updatable` are refused with 422 `unsupported_operation` (not built). */
             ledger?: {
                 mode?: components["schemas"]["LedgerMode"];
                 /** @description New digest interval. */
@@ -11039,7 +11073,8 @@ export interface components {
          *     majority of the servers every two seconds, and stops its instance when it cannot (a group with a standby) or
          *     raises the alert `leaseLost` (a group without one). The state is **the answering server's knowledge**, not a
          *     cluster-wide agreement: `held`/`lost` for a group whose primary the answering server runs, `granted` for
-         *     a group it granted to another server.
+         *     a group it granted to another server. Changed in 0.5.1: a group that was failed over or switched over to another server, and whose old primary was rebuilt as a standby here,
+         *     is no longer reported as `held` or `lost` by this server once its catalog names another primary (it stayed `lost` for ever, and kept the alert `leaseLost` open).
          */
         GroupLease: {
             /** @description The server that holds the lease as far as the answering server knows; **null when `state` is `none`** (0.9.0; the property stays required, its value can now be null). */
@@ -11703,9 +11738,19 @@ export interface components {
              */
             deleteSnapshots?: boolean;
         };
-        /** @description Added in 0.17.0. The request of `setTableStorage`, plus a sort order. */
-        PartitionStorageRequest: components["schemas"]["TableStorageRequest"] & {
-            /** @description Columns that order the rows of a columnar partition. */
+        /** @description Added in 0.17.0. The request of `setTableStorage`, plus a sort order. It lists the members of TableStorageRequest again, because a schema that closes its members cannot be extended by allOf. */
+        PartitionStorageRequest: {
+            accessMethod: components["schemas"]["TableStorageAccessMethod"];
+            compression?: components["schemas"]["ColumnarCompression"];
+            compressionLevel?: number;
+            stripeRowCount?: number;
+            chunkRowCount?: number;
+            /**
+             * @description Added in 0.50.0. Delete the snapshots of the table first (phase 23): without it the request is refused with 409 `table_has_snapshots` while the table has a snapshot, because a snapshot is a copy with the structure the table has now.
+             * @default false
+             */
+            deleteSnapshots?: boolean;
+            /** @description Columns that order the rows of a columnar partition (at most 16, each a column name). */
             sortBy?: string[];
         };
         /** @description Added in 0.17.0. The answer of a storage request with `dryRun=true`. */
@@ -12557,9 +12602,32 @@ export interface components {
             /** @description `null` follows `keeper.warmStandbys`. */
             standbys: boolean | null;
         };
-        /** @description Added in 0.41.0 (phase 20). Creates or replaces the policy of a table. */
+        /** @description Added in 0.58.0. The options of a warm policy as `putWarmPolicy` and `previewWarmPolicy` read them (`WarmPolicyOptions` is what a policy carries when it is read). Every member is optional. A member that is left out keeps the STORED value when the policy of the table exists (a replace) and takes its default when it does not (a new policy), so `{"options":{"priority":200}}` changes only the priority and a paused table stays paused. A member that is sent, `null` included where the type allows it, is applied. */
+        WarmPolicyOptionsInput: {
+            /**
+             * @description false keeps the policy and warms nothing (a pause of one table).
+             * @default true
+             */
+            enabled?: boolean;
+            /** @default true */
+            indexes?: boolean;
+            /** @default false */
+            toast?: boolean;
+            /** @description Warm only the newest N partitions of a range-partitioned table; `null` is all. */
+            newestPartitions?: number | null;
+            /**
+             * @description A higher number is warmed first.
+             * @default 100
+             */
+            priority?: number;
+            /** @default 95 */
+            targetPercent?: number;
+            /** @description `null` follows `keeper.warmStandbys`. */
+            standbys?: boolean | null;
+        };
+        /** @description Added in 0.41.0 (phase 20). Creates or replaces the policy of a table. Since 0.58.0 the options are optional member by member (a member that is left out keeps the stored value of an existing policy and the default of a new one). */
         WarmPolicyRequest: {
-            options?: components["schemas"]["WarmPolicyOptions"];
+            options?: components["schemas"]["WarmPolicyOptionsInput"];
             /**
              * Format: int64
              * @description The revision the caller read
@@ -13718,7 +13786,7 @@ export interface components {
             name: string;
             /**
              * Format: password
-             * @description Initial password; required when `canLogin` is true, unless `externalAuth` is true (then it must be absent).
+             * @description Initial password. Optional: a role that can log in and is created without a password or a verifier is accepted, has no password verifier, and is read back with `externalAuth` true, so that only an external method or a certificate of the network access can authenticate it (this is how a certificate role is made). `externalAuth` true makes that explicit and then the password must be absent.
              */
             password?: string;
             /** @description Added in 0.56.0. A ready SCRAM-SHA-256 verifier, `SCRAM-SHA-256$<iterations>:<salt>$<StoredKey>:<ServerKey>`, as PostgreSQL stores it in pg_authid.rolpassword (for a role copied from another PostgreSQL with its password). It is stored as it is and the role signs in with the original password. Only this format is accepted: md5 and other formats are 400 validation_failed with a reason that does not repeat the value. It is a secret: write-only, never returned, never logged and never put in an audit record or task detail. It is copied to every server as the password verifier is. Not together with `password`; absent for a role with `externalAuth`. */
@@ -14114,15 +14182,18 @@ export interface components {
              */
             revision: number;
         };
-        /** @description The complete new rule set. */
+        /** @description The complete new rule set. A request that leaves out tlsRequired does not require TLS. `kingres-cli network set` does not leave it out: without `--tls-required` it reads the current setting and sends it back, so a change of the rules keeps the requirement of TLS. */
         NetworkAccessUpdateRequest: {
             /**
              * Format: int64
              * @description Revision the client based its change on.
              */
             revision: number;
-            /** @description Require TLS for client connections. */
-            tlsRequired: boolean;
+            /**
+             * @description Require TLS for client connections. Left out, it is false.
+             * @default false
+             */
+            tlsRequired?: boolean;
             /** @description The complete ordered rule list. */
             rules: components["schemas"]["NetworkAccessRule"][];
         };
@@ -14141,9 +14212,10 @@ export interface components {
          *     From 0.51.0 also `addLedgerWitness`, `updateLedgerWitness`, `removeLedgerWitness` and `updateLedgerWitnessSettings`. From 0.51.0 also `updateLedgerNotarySettings`.
          *     From 0.34.0 also `releaseMapGroupHold` (written by the local command `kingresd -release-map-hold`, which ends the hold of the primary of the map group on the server of the old leader when no server can: source `cli`, actor `system`, resource type `shardGroup`, resource id `0`; `details` name the lost server, the server the command ran on and the operating system user; `outcome` is `failure` when the command was refused after it began). From 0.40.0 also `language.untrusted.enable` and `language.untrusted.disable` (written in addition to `installDatabaseExtension` and `removeDatabaseExtension` when an untrusted language is switched on or off: the language, the database, the role, the reason and the servers) and `package.set.changed` (actor `system`: a package appeared on or disappeared from a server; the server and the names). From 0.35.0 also `installDatabaseExtension`, `updateDatabaseExtension`, `removeDatabaseExtension`, `planDatabaseExtensionSwitch`, `setPreloadLibraries` , `checkPreloadLibraries` and `planPreloadLibraries`; the entry names the extension, the versions and the libraries and never a statement.
          *     From 0.51.0 (phase 8, released in 0.4.0) also the operations `setAtomicVisibility`, `killAtomicVisibility` and `unkillAtomicVisibility`, and the events that the manager writes with actor `system` and source `system`: `atomicVisibilityNotReady` (a gap was entered for a database: the cluster was marked not ready; `details` give the reason and the catalog version), `atomicVisibilityReady` (the readiness was restored), `atomicVisibilityModeChanged` (a stage of a mode task finished; `details` give from, to, scope and the task), `atomicVisibilityKillApplied` (the kill switch was applied to the nodes; resource type `cluster`; `details` give the state and the servers that were pending) and `atomicVisibilityPromotion` (a group was promoted; `details` tell whether the failover proved completeness).
+         *     Events that the task engines write with actor `system` (or the actor of the task) and that the list above does not name: `addServerDone`, `joinClusterDone` and `removeServerDone` (the membership task of `addServer`, of `joinCluster` and of `removeServer` ended; resource type `server`), `cleanupMovedBucketsForced` (a removal forced the cleanup of moved buckets), `rebalance.started`, `rebalance.resumed`, `rebalance.completed`, `rebalance.stopped`, `rebalance.cancelled`, `rebalance.failed` and `rebalance.mapGroupHandover` (the rebalance, resource type `rebalance`, resource id the task id) and `upgrade.start` (the upgrade of the cluster was started; resource type `cluster`).
          * @enum {string}
          */
-        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "setAtomicVisibility" | "killAtomicVisibility" | "unkillAtomicVisibility" | "atomicVisibilityNotReady" | "atomicVisibilityReady" | "atomicVisibilityModeChanged" | "atomicVisibilityKillApplied" | "atomicVisibilityPromotion" | "autoFailover" | "createServerGroup" | "createTransferConnection" | "updateTransferConnection" | "deleteTransferConnection" | "testTransferConnection" | "startLiveTransfer" | "previewIncomingTransfer" | "startIncomingTransfer" | "cutoverIncomingTransfer" | "pauseLiveTransfer" | "resumeLiveTransfer" | "abandonLiveTransfer" | "rotateLiveTransferSecret" | "setLiveTransferSequences" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "adoptDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "addLedgerWitness" | "updateLedgerWitness" | "removeLedgerWitness" | "updateLedgerWitnessSettings" | "updateLedgerNotarySettings" | "startLedgerAggregateEpoch" | "abandonLedgerAggregateEpochStart" | "resendLedgerAggregateEpochClosing" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "updateBackupSettings" | "createBackupRepository" | "probeBackupRepository" | "expireBackups" | "startBackupRun" | "verifyBackup" | "createBackupSchedule" | "updateBackupSchedule" | "deleteBackupSchedule" | "createRestorePoint" | "rebuildBackupCatalog" | "enableBackup" | "disableBackup" | "planRestore" | "startRestore" | "resumeRestore" | "rollbackRestore" | "takeOverRestore" | "cleanupRestore" | "setBackupRepositoryCredentials" | "checkBackupKey" | "setBackupRetention" | "setServerBackupSettings" | "liveTransfer.slotDropped" | "liveTransfer.broken" | "liveTransfer.cleanup" | "createCdcSource" | "updateCdcSource" | "deleteCdcSource" | "testCdcSource" | "createCdcMirror" | "updateCdcMirror" | "deleteCdcMirror" | "updateCdcMirrorSettings" | "preflightCdcMirror" | "startCdcMirror" | "pauseCdcMirror" | "resumeCdcMirror" | "stopCdcMirror" | "resnapshotCdcMirror" | "retryCdcTable" | "excludeCdcTable" | "applyCdcTruncate" | "repairCdcMirrorGuard" | "resumeCdcMirrorAfterRestore" | "releaseCdcMirrorTables" | "confirmCdcDriver" | "planCdcCutover" | "cutoverCdcMirror" | "finishCdcMirror" | "cancelCdcCutover" | "cdc.broken" | "cdc.positionLost" | "cdc.tableBlocked" | "cdc.truncateApplied" | "cdc.guardBroken" | "cdc.cutoverLevel" | "cdc.cutoverVerified" | "cdc.finished" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "updateCloneSnapshotSettings" | "reopenDatabase" | "cloneDatabase" | "createDatabaseSnapshot" | "updateDatabaseSnapshot" | "deleteDatabaseSnapshot" | "revertDatabaseToSnapshot" | "cloneDatabaseFromSnapshot" | "createTableSnapshot" | "updateTableSnapshot" | "deleteTableSnapshot" | "revertTableToSnapshot" | "language.untrusted.enable" | "language.untrusted.disable" | "package.set.changed" | "setLdapBindSecret" | "activateLdapBindSecret" | "deleteLdapBindSecret" | "confirmLdapBindPasswordChanged" | "discardStagedSecret" | "confirmSecretRotated" | "rekeyServerStore" | "secret.stage" | "secret.activate" | "secret.discard" | "secret.delete" | "secret.rekey" | "secret.use" | "secret.unreadable" | "secret.bindingMismatch" | "secret.pushRefused" | "getUpgradePreflight" | "updateUpgradeSettings" | "checkUpgrade" | "fetchUpgradeRelease" | "startUpgrade" | "pauseUpgrade" | "resumeUpgrade" | "cancelUpgrade" | "declareUpgradeConsistent" | "restoreUpgradePrimaries" | "addUpgradeKey" | "retireUpgradeKey" | "createUpgradeUpload" | "deleteUpgradeUpload" | "updateWarmupSettings" | "setServerWarmupSettings" | "setWarmupDatabase" | "putWarmPolicy" | "deleteWarmPolicy" | "adoptWarmPolicy" | "startWarmupRun" | "pauseWarmupRun" | "resumeWarmupRun" | "applyMemoryAdvice" | "revertStagedMemory" | "pauseAllWarming" | "moveWalDirectory" | "refreshWarmupReport" | "refreshHostReport" | "stopAutoPrewarm" | "warmupKeeperPass" | "walMoveLocalRecovery" | "warmupExtensionInstalled" | "warmupExtensionRemoved";
+        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "setAtomicVisibility" | "killAtomicVisibility" | "unkillAtomicVisibility" | "atomicVisibilityNotReady" | "atomicVisibilityReady" | "atomicVisibilityModeChanged" | "atomicVisibilityKillApplied" | "atomicVisibilityPromotion" | "autoFailover" | "createServerGroup" | "createTransferConnection" | "updateTransferConnection" | "deleteTransferConnection" | "testTransferConnection" | "startLiveTransfer" | "previewIncomingTransfer" | "startIncomingTransfer" | "cutoverIncomingTransfer" | "pauseLiveTransfer" | "resumeLiveTransfer" | "abandonLiveTransfer" | "rotateLiveTransferSecret" | "setLiveTransferSequences" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "adoptDatabase" | "distributeTable" | "enableTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "addLedgerWitness" | "updateLedgerWitness" | "removeLedgerWitness" | "updateLedgerWitnessSettings" | "updateLedgerNotarySettings" | "startLedgerAggregateEpoch" | "abandonLedgerAggregateEpochStart" | "resendLedgerAggregateEpochClosing" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "updateBackupSettings" | "createBackupRepository" | "probeBackupRepository" | "expireBackups" | "startBackupRun" | "verifyBackup" | "createBackupSchedule" | "updateBackupSchedule" | "deleteBackupSchedule" | "deleteBackupRepository" | "createRestorePoint" | "rebuildBackupCatalog" | "enableBackup" | "disableBackup" | "planRestore" | "startRestore" | "resumeRestore" | "rollbackRestore" | "takeOverRestore" | "cleanupRestore" | "setBackupRepositoryCredentials" | "checkBackupKey" | "setBackupRetention" | "setServerBackupSettings" | "liveTransfer.slotDropped" | "liveTransfer.broken" | "liveTransfer.cleanup" | "createCdcSource" | "updateCdcSource" | "deleteCdcSource" | "testCdcSource" | "createCdcMirror" | "updateCdcMirror" | "deleteCdcMirror" | "updateCdcMirrorSettings" | "preflightCdcMirror" | "startCdcMirror" | "pauseCdcMirror" | "resumeCdcMirror" | "stopCdcMirror" | "resnapshotCdcMirror" | "retryCdcTable" | "excludeCdcTable" | "applyCdcTruncate" | "repairCdcMirrorGuard" | "resumeCdcMirrorAfterRestore" | "releaseCdcMirrorTables" | "confirmCdcDriver" | "planCdcCutover" | "cutoverCdcMirror" | "finishCdcMirror" | "cancelCdcCutover" | "cdc.broken" | "cdc.positionLost" | "cdc.tableBlocked" | "cdc.truncateApplied" | "cdc.guardBroken" | "cdc.cutoverLevel" | "cdc.cutoverVerified" | "cdc.finished" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "updateCloneSnapshotSettings" | "reopenDatabase" | "cloneDatabase" | "createDatabaseSnapshot" | "updateDatabaseSnapshot" | "deleteDatabaseSnapshot" | "revertDatabaseToSnapshot" | "cloneDatabaseFromSnapshot" | "createTableSnapshot" | "updateTableSnapshot" | "deleteTableSnapshot" | "revertTableToSnapshot" | "language.untrusted.enable" | "language.untrusted.disable" | "package.set.changed" | "setLdapBindSecret" | "activateLdapBindSecret" | "deleteLdapBindSecret" | "confirmLdapBindPasswordChanged" | "discardStagedSecret" | "confirmSecretRotated" | "rekeyServerStore" | "secret.stage" | "secret.activate" | "secret.discard" | "secret.delete" | "secret.rekey" | "secret.use" | "secret.unreadable" | "secret.bindingMismatch" | "secret.pushRefused" | "getUpgradePreflight" | "updateUpgradeSettings" | "checkUpgrade" | "fetchUpgradeRelease" | "startUpgrade" | "pauseUpgrade" | "resumeUpgrade" | "cancelUpgrade" | "declareUpgradeConsistent" | "restoreUpgradePrimaries" | "addUpgradeKey" | "retireUpgradeKey" | "createUpgradeUpload" | "deleteUpgradeUpload" | "updateWarmupSettings" | "setServerWarmupSettings" | "setWarmupDatabase" | "putWarmPolicy" | "deleteWarmPolicy" | "adoptWarmPolicy" | "startWarmupRun" | "pauseWarmupRun" | "resumeWarmupRun" | "applyMemoryAdvice" | "revertStagedMemory" | "pauseAllWarming" | "moveWalDirectory" | "refreshWarmupReport" | "refreshHostReport" | "stopAutoPrewarm" | "warmupKeeperPass" | "walMoveLocalRecovery" | "warmupExtensionInstalled" | "warmupExtensionRemoved" | "addServerDone" | "joinClusterDone" | "removeServerDone" | "cleanupMovedBucketsForced" | "rebalance.started" | "rebalance.resumed" | "rebalance.completed" | "rebalance.stopped" | "rebalance.cancelled" | "rebalance.failed" | "rebalance.mapGroupHandover" | "upgrade.start";
         /** @description The request of `cloneDatabase` (phase 23). Closed. */
         CloneDatabaseRequest: {
             /** @description The name of the new database. It must not start with `kingres_import_`, `kingres_clone_`, `kingres_snap_` or `kingres_transfer_`. */
@@ -14463,7 +14535,7 @@ export interface components {
             topology: components["schemas"]["DatabaseSnapshotTopology"];
             /** @description The extensions of the database with their versions as they were at the closure (`getDatabaseSnapshot` only). */
             extensions?: string[];
-            /** @description The checks that read the row and the topology; the plan of the going back makes the others. */
+            /** @description In a list: the checks that read the row and the topology; the plan of the going back makes the others. In the plan (`getDatabaseSnapshotGoBackPlan`): true when every check passed and at least one method is available, and `cannotGoBackBecause` is empty (it was false with no reason when the plan was fine, up to 0.5.0). */
             canGoBack: boolean;
             cannotGoBackBecause: ("snapshot_not_ready" | "topology_changed" | "settings_changed" | "ledger_in_use" | "logical_slots_present" | "database_closed" | "source_busy" | "server_unreachable" | "database_gone")[];
             /** Format: date-time */
@@ -15595,7 +15667,7 @@ export interface components {
         };
         /** @description Restart the instances that wait for a restart. */
         RestartPendingRequest: {
-            /** @description Must be true. A primary that restarts is downtime for its shard group, and failover does not exist yet. */
+            /** @description Must be true. A primary that restarts is downtime for its shard group, because the restart does not move the primary to a standby. */
             acknowledgeDowntime: boolean;
             /** @description Restart only the instances of these servers; default every server that waits. */
             serverIds?: components["schemas"]["ServerId"][];
@@ -16134,6 +16206,23 @@ export interface components {
             commandTag: string;
             /** @description Execution time. */
             durationMs: number;
+            /** @description The messages PostgreSQL sent while the statement ran and that are not an error - `RAISE NOTICE` and `RAISE WARNING` of a function or a DO block, "table does not exist, skipping", "there is already a transaction in progress" and the like - in the order they arrived. Empty (`[]`) when there were none. At most 100 are kept, each text cut at 4096 bytes; the number of the ones left out is in `noticesDropped`. A statement that fails answers with a problem, which carries its own error and no notices. */
+            notices: components["schemas"]["QueryNotice"][];
+            /** @description Notices that arrived after the 100th and are not in `notices`; 0 when none were left out. */
+            noticesDropped: number;
+        };
+        /** @description One message of PostgreSQL that is not an error, as the server worded it. */
+        QueryNotice: {
+            /** @description The severity PostgreSQL gave, in upper case, for example `NOTICE`, `WARNING`, `INFO`, `LOG` or `DEBUG1`. */
+            severity: string;
+            /** @description The primary text of the message. */
+            message: string;
+            /** @description The SQLSTATE of the message, for example `00000` for a plain `RAISE NOTICE` or `01000` for a warning. Absent when the server gave none. */
+            code?: string;
+            /** @description The detail text, when the server gave one. */
+            detail?: string;
+            /** @description The hint text, when the server gave one. */
+            hint?: string;
         };
         /**
          * @description Alert severity.
@@ -16969,7 +17058,7 @@ export interface components {
         /** @description Added in 0.11.0. A new anchor target. */
         LedgerAnchorTargetCreate: {
             kind: components["schemas"]["LedgerAnchorKind"];
-            /** @description A unique name. */
+            /** @description A unique name: letters, digits, space, dot, hyphen and underscore, starting with a letter or a digit. */
             name: string;
             /**
              * @description Whether the target is used.
@@ -16988,7 +17077,7 @@ export interface components {
         /** @description Added in 0.11.0. Changes to an anchor target; every member is optional. `kind` cannot change (409 `immutable_field`). */
         LedgerAnchorTargetUpdate: {
             kind?: components["schemas"]["LedgerAnchorKind"];
-            /** @description The new name. */
+            /** @description The new name; the same characters as at creation. */
             name?: string;
             /** @description Whether the target is used. */
             enabled?: boolean;
@@ -17265,7 +17354,7 @@ export interface components {
             confirm: string;
         };
         /**
-         * @description Alert type. Clients must tolerate kinds they do not know. Added in 0.52.0 (phase 24, the outgoing push): `liveTransferBehind` (the stream of a transfer lags by more than `liveTransfer.lagWarnSeconds`; `warning`, `critical` at ten times; aspect `transfer:<id>`, with `group:<n>` when one group lags), `liveTransferSlotBehind` (a slot of a transfer holds back more than half of `liveTransfer.maxRetainedWalBytes` of WAL; `warning`, `critical` at the whole, when the keeper drops the slot; aspect `transfer:<id>`, `group:<n>`), `liveTransferBroken` (the slot is lost or the stream cannot go on, the transfer is `broken`; `critical`; aspect `transfer:<id>`), `liveTransferWaiting` (the target did not connect within half of `liveTransfer.maxIdleSlotMinutes`; `warning`), `liveTransferCleanupLeft` (an object of a transfer is still `left` after three passes of the janitor; `warning`), `liveTransferExpiring` (the role of an outgoing transfer is past 80 percent of its life; `warning`, `critical` when the transfer has `expired`), `liveTransferUnusedLogin` (a `target` connection has not been used for 30 days; `info`; aspect `connection:<id>`) and `liveTransferSecretUnsealed` (a server that can lead does not answer or cannot open the key of the credential store, so a secret of the live transfer cannot be used there; `warning`; subject `serverId`; the store's own alerts name the secrets). Also added in 0.52.0: `clusterSlotMissing` (a slot that a standby, a running bucket move or another transfer needs is missing on a server for longer than `liveTransfer.slotGraceSeconds`; `critical`; subject `serverId` and `aspect` `slot:<name>`), `slotHeadroomLow` (the free replication slots or senders of a primary fall under what a standby build and a move need; `warning`; `serverId`), `foreignSlotRetainsWal` (a logical slot that is not the cluster's own holds more than `liveTransfer.maxRetainedWalBytes`; `warning`, never dropped; `serverId` and `aspect` `slot:<name>`), `transferSlotUntracked` (a slot looks like a tablesync slot of a transfer and no recorded subscription owns it; `critical`; `serverId` and `aspect` `slot:<name>`), `liveTransferStructureChanged` (the structure of a published table changed; `warning`; `aspect` `transfer:<id>` with `tableSchema` and `tableName`) and `liveTransferConnectionHint` (the instances of a group changed after the subscriptions were made; `info`; `aspect` `transfer:<id>`) and `liveTransferSequencesFailed` (the last setting of the sequences of the target failed, so the target could hand out a value that the cluster gave; `warning`; `aspect` `transfer:<id>`; cleared by the next setting that works). Added in 0.50.0 (phase 23): `cloneOverDeadline` (a closure of a database by a clone, a snapshot or a going back is past 80 percent of `clone.maxClosedSeconds` and the task is still running; subject `database:<name>`; `warning`; the manager leader scans every few minutes and clears it when the database is open; the engine cancels the copy and reopens the database at the limit), `snapshotIncomplete` (a snapshot of a database exists on some groups and could not be removed from the others; subject `databaseName`, `aspect` `snapshot:<id>`; `warning`; deleting the snapshot finishes it), `snapshotExpiring` (a snapshot that an administrator gave a date will be deleted within 14 days; subject `databaseName`, `aspect` `snapshot:<id>`; `info`), `snapshotSpaceHigh` (the snapshots of a shard group hold at least 80 percent of `databaseSnapshots.maxBytesPercent` of the data disk; subject `group:<n>`; `warning`), `snapshotKeptStateOld` (a state kept before a going back is older than 90 days and still holds a full copy; subject `databaseName`, `aspect` `snapshot:<id>`; `info`; nothing is deleted), `databaseClosedStale` (a database that a clone or a snapshot closed and that no task is putting back: a closure whose task ended, or a closure stamp with no record; subject `database:<name>`; `warning`; the manager leader scans at its start and raises or clears it; `reopenDatabase` puts the database back). Added in 0.42.0 (phase 22, the WAL archive of backup; subject `server` and `aspect` `instance:<n>`): `archiveBehind` (segments wait to be archived or the WAL file system fills with them; `warning`), `archiveBehindCritical` (the same past the critical levels; `critical`), `archiveFailing` (the last attempt of the archiver failed; `warning`, `critical` after three evaluations in a row), `archiveWalDiskLow` (the WAL file system is past the critical level and the waiting segments explain it; `critical`), `archiveStuck` (a helper process has run longer than its deadline, usually on a mount that does not answer; `warning`), `summarizerBehind` and `summarizerBehindCritical` (the WAL summarizer of a primary is behind, and WAL is not removed until it is summarized; `warning`, `critical`), `summarizerOnStandby` (an instance that is not a primary had the summarizer on and it was reloaded off, so that a promotion never waits for it; `warning`), `summarizerStopped` (the summaries of an instance were switched off by an exit, which breaks the incremental chain; `critical`) and `archiveAbandoned` (the archive of an instance was abandoned, the chain of its lineage is broken and a new full backup is required; `critical`). Also added in 0.42.0: `backupRestartPending` (archive_mode waits for a restart of the instance; `info`; nothing restarts by itself) and `restorePointFailing` (three restore points in a row could not be taken: a point that failed for a reason other than a busy cluster, that is a bucket move that stayed in its switch or a barrier gate that stayed busy, counts; the next point that succeeds clears it, and so does switching backup off; subject `cluster`; `warning`) and `keySheetUnchecked` (the recovery sheet of an encrypted repository was never checked, or not within `alerts.keySheetDays`; `checkBackupKey` clears it, as do retiring the repository and switching backup off; subject `aspect` `repository:<id>`; `warning`) and, from the state of the catalogue (subjects `aspect` `schedule:<id>`, `repository:<id>`, `group:<n>`, `task:<id>` and `cluster`; evaluated by the manager leader about once a minute, cleared when the cause is gone and when backup is switched off): `backupOverdue` (a schedule of full or incremental backups has no complete run within one and a half of its period; not evaluated while backups are paused; `warning`), `repositoryFull` (the room of a directory repository is under `repository.fullPercentFree`, so no new backup starts; the archive is not refused; `critical`), `noVerifiedBackup` (raised only when `alerts.noVerifiedBackupDays` is above 0: the newest verification of a lineage, or its first backup when it was never verified, is older than that; `warning`), `restoreNeedsAttention` (a committed restore of any kind stopped at a failed step and waits for `resumeRestore`, `rollbackRestore` or `takeOverRestore`; `critical`) and `restoreRunning` (a restore of a cluster or of an instance is under way, so backups are paused and failovers and server changes are held; `info`). Added in 0.49.0 (phase 22, the WAL archive of backup; subject `server` and `aspect` `instance:<n>`): `archiveBehind` (segments wait to be archived or the WAL file system fills with them; `warning`), `archiveBehindCritical` (the same past the critical levels; `critical`), `archiveFailing` (the last attempt of the archiver failed; `warning`, `critical` after three evaluations in a row), `archiveWalDiskLow` (the WAL file system is past the critical level and the waiting segments explain it; `critical`), `archiveStuck` (a helper process has run longer than its deadline, usually on a mount that does not answer; `warning`), `summarizerBehind` and `summarizerBehindCritical` (the WAL summarizer of a primary is behind, and WAL is not removed until it is summarized; `warning`, `critical`), `summarizerOnStandby` (an instance that is not a primary had the summarizer on and it was reloaded off, so that a promotion never waits for it; `warning`), `summarizerStopped` (the summaries of an instance were switched off by an exit, which breaks the incremental chain; `critical`) and `archiveAbandoned` (the archive of an instance was abandoned, the chain of its lineage is broken and a new full backup is required; `critical`). Also added in 0.49.0: `backupRestartPending` (archive_mode waits for a restart of the instance; `info`; nothing restarts by itself) and `restorePointFailing` (three restore points in a row could not be taken: a point that failed for a reason other than a busy cluster, that is a bucket move that stayed in its switch or a barrier gate that stayed busy, counts; the next point that succeeds clears it, and so does switching backup off; subject `cluster`; `warning`) and `keySheetUnchecked` (the recovery sheet of an encrypted repository was never checked, or not within `alerts.keySheetDays`; `checkBackupKey` clears it, as do retiring the repository and switching backup off; subject `aspect` `repository:<id>`; `warning`) and, from the state of the catalogue (subjects `aspect` `schedule:<id>`, `repository:<id>`, `group:<n>`, `task:<id>` and `cluster`; evaluated by the manager leader about once a minute, cleared when the cause is gone and when backup is switched off): `backupOverdue` (a schedule of full or incremental backups has no complete run within one and a half of its period; not evaluated while backups are paused; `warning`), `repositoryFull` (the room of a directory repository is under `repository.fullPercentFree`, so no new backup starts; the archive is not refused; `critical`), `noVerifiedBackup` (raised only when `alerts.noVerifiedBackupDays` is above 0: the newest verification of a lineage, or its first backup when it was never verified, is older than that; `warning`), `restoreNeedsAttention` (a committed restore of any kind stopped at a failed step and waits for `resumeRestore`, `rollbackRestore` or `takeOverRestore`; `critical`) and `restoreRunning` (a restore of a cluster or of an instance is under way, so backups are paused and failovers and server changes are held; `info`). Added in 0.44.0: `trustedOwnerMissing` (a role on the list of trusted table owners, `ClusterSettings.analytics.trustedOwners`, is no longer the role that was listed on some server: it was dropped, or dropped and made again under the same name; it is trusted nowhere there; `critical`; subject `aspect` `role:<name>`; cleared when the entry is removed or the role is the listed one again; a `warning` with the same subject says that a server group has no recorded identity for the role, so it is trusted nowhere there until an administrator adds the role again). Added in 0.50.0 (the shared credential store, subjects `server:<id>|secret:<id>` unless said otherwise): `secretMissing` (no server holds a secret that has a record, as after a restore of the cluster; subject `secret:<id>`; `warning`; enter it again at its owner), `secretBehind` (a server holds an older generation than the record; the leader pushes it again; `warning`), `secretUnreadable` (a server cannot open its file of a secret: the key is lost or the file is damaged; `warning`), `secretBindingMismatch` (a file does not carry the binding of its record, or a user refused to use a secret for a place other than its binding; `critical`), `secretReadableByDbRole` (a database role can read the files of the store because the instances run as the service user; subject `role:<name>`; `warning`), `secretRotationDue` (a server that held a secret was removed or left; subject `secret:<id>|server:<id>`; `warning`; it stays until `confirmSecretRotated`), `secretKeyLocationWarning` (the key lies beside the sealed files below a path that a file backup of the product carries; subject `server:<id>`; `warning`) and `secretSurroundingsUnsafe` (the store directory or a file is too wide, a symbolic link, or a temp file is stale; `warning`). Added in 0.40.0 (phase 16): `packageSetDiffers` (two servers of the cluster have different optional packages or versions; `warning`, `critical` when an installed extension needs a package that a server lacks, `info` when only the JIT package differs; subject `serverId`), `authMethodUnavailable` (a rule of the network access uses an authentication method that the build of a server lacks, so the rule is written there as `reject`; subject `serverId`; `critical`), `kerberosKeytabMissing` (a `gss` rule exists and a server has no usable keytab; subject `serverId`; `critical`), `ldapBindSecretStale` (a server's file of a stored LDAP bind password is missing, unreadable, of another tuple or older than the record, or only staged; the server renders the rule as `reject`; `critical`; subject `serverId`, `aspect` `secret:<id>`), `ldapBindPasswordChangeDue` (a stored bind password was deleted, or a server that held it was removed or left the cluster: the password of the service account in the directory must be changed; `warning`; `aspect` `secret:<id>|server:<id>`; it stays until `confirmLdapBindPasswordChanged`) and `ldapRoleNameUnsafe` (a login role has a name outside letters, digits and `. _ - @` while an `ldap` rule can match it; `critical` when the rule is a simple bind, `warning` for search and bind; `aspect` `role:<name>`) and `ldapTlsUnverified` (a rule requires TLS to the directory and the effective `ldap.conf`, the `LDAPTLS_REQCERT` of the service or the `.ldaprc` of the service user does not verify the certificate; subject `serverId`; `critical`) and `serverFactsUnreadable` (the facts of a server, its build options, packages, keytab file and LDAP TLS state, could not be read for ten minutes; the alerts that depend on them are neither raised nor cleared for it; `warning`; subject `serverId`; cleared when they can be read again). Added in 0.51.0 (phase 8, atomic visibility; not released; subject `cluster` with `database`, and `shardGroupId` and `serverId` where a group or node is named): `dtxMemberBacklog` (`dtx_member` holds half or all of `dtx_member_max_rows` on a node; `warning`, `critical`), `atomicVisibilityWaitHigh` (covered statements wait long for decided transactions; `warning`), `inDoubtDecidedTransaction` (a transaction that is committed on one group is still prepared on another after 10 s, `critical` after 60 s), `atomicVisibilityErrorsHigh` (statements fail with the protocol's errors; `warning`, `critical` from 10 percent), `atomicVisibilityGroupNotReady` (a group, the cluster, or the settings of a node block covered statements; the group and node are named; `critical` in `enforce`, `warning` in `observe`, `info` for a young group), `dtxWindowOverrun` (a prepare phase was longer than `dtx_window`; only counted in `record` and `observe`, the transaction was rolled back in `enforce`), `dtxIncident` (a distributed transaction lost its part after an asynchronous failover; `warning`) and `monotonicClockAnomaly` (a node's clock check diverges; `warning`, `critical` in `enforce`). Added in 0.51.0 (the notary): `ledgerNotaryStalled` (the notary node of this cluster has been unreachable, catching up or without a new block for five minutes while the switch is on; new checkpoints are not recorded, the ledger keeps building; subject `cluster`; `warning`), `ledgerNotaryEquivocation` (the notary and the aggregate log of the database disagree: the notary recorded two checkpoints of one size signed with the key of the log, holds another root for the same size, or holds a larger tree than this cluster; subject `databaseName`; `critical`) and `ledgerNotaryRefused` (the notary has not taken the checkpoints of the aggregate log of the database for ten minutes: it is not registered there, or the submission was refused; subject `databaseName`; `warning`). Added in 0.51.0 (ledger witnesses; subject `databaseName`, and `aspect` `witness:<label>` for the first): `ledgerWitnessRefused` (a witness refused the checkpoint of the aggregate log as not extending the one it cosigned: a fork, a restored backup or a rollback of the log; `critical`), `ledgerWitnessBelowThreshold` (the newest aggregate checkpoint, older than ten minutes, has fewer valid cosignatures than the threshold of the policy; `warning`) and `ledgerWitnessStale` (the newest cosignature is at 80 percent of the maximum age of the policy; `warning`) and `ledgerEpochStartFrozen` (a start of a new epoch froze the aggregate log of the database and has lasted more than five minutes without being completed or abandoned: nothing new is published for the database and the witnesses are not asked about it; repeat `startLedgerAggregateEpoch`, resend with `resendLedgerAggregateEpochClosing`, or give up with `abandonLedgerAggregateEpochStart`; subject `databaseName`; `warning`). Added in 0.35.0: `extensionDiffers` (an installed extension is not the same on every server: another version or schema, a server without it, or a bundled file that does not match the registry; subject `databaseName` and `aspect` the extension; `warning`), `extensionUnmanaged` (an extension that the registry does not list is installed in a database; same subject; `warning`) and `preloadDiffers` (the configured preload list of a server differs from the first server's; subject `serverId`; `warning`). The manager leader reads every server and raises or clears them; a server that cannot be read leaves them as they are. Added in 0.30.0: `extensionSkipped` (an extension of a database was not installed on a server because a role of the tenant made a schema of the extension its own, so its owner there differs from the owner on the leader; the operation that found it, adding a server among them, went on without that extension; `kingresd` raises it when it applies the database to the server, and clears it when a later apply of that extension on that server succeeds or when the database is dropped; the message names the extension, the schema and the two owners; one alert for each skipped extension; subject `server` and `database`, and `aspect` is `extension:<name>`; `warning`). Added in 0.24.0: `extensionSchemaUntrusted` (the schema of a KingresDB extension in a database is not owned by a superuser, or an object in it is not a member of an extension, or a role that is not a superuser can create objects in it, so the service role does not read or call anything in it; the monitor raises it for the database and the readings of that database that depend on the extension are not available; subject `server` and `database`; `critical`). Added in 0.19.0: `transferStagingLow` (the reservations of the staged files of the data transfer hold 90 percent of `dataTransfer.stagingQuotaBytes`, `critical` at 98 percent; subject `server`; raised by the server that holds the files, the manager leader). Added in 0.15.0: `rebalanceFailed` (the last automatic rebalance failed and the mode is suspended until an operator starts a rebalance; subject `cluster`; `warning`). Added in 0.13.0: `certificateAuthorityUnavailable` (the map group was failed over and the new manager leader holds no key of the certificate authority, so no certificate can be issued, renewed or revoked until the operator restores `pki/ca.key` and `pki/revoked.json` from the backup of the old leader; subject `cluster`; `critical`). Added in 0.36.0 (phase 18): `ledgerPublicationAltered` (the scheduled audit found that a published log is not what its checkpoint, its signature or the database's own chain says; `critical`) and `ledgerPublicationUnreadable` (the audit could not read the publication, the key set or a shard group; `warning`, `critical` after three audits in a row); `ledgerPublicationBehind` is raised by the same audit from 0.36.0 (subjects `database:<name>|group:<n>`, and `database:<name>` for the aggregate). Added in 0.11.0 (ledger phase 7; subjects at `AlertSubject`): `ledgerNotAnchored` (a database has ledger tables and no anchor target is enabled; `info`, `warning` when the setting `anchor.required` is on), `ledgerAnchorBehind` (`warning`, `critical`), `ledgerAnchorFailed` (an anchor record is `failed` or `expired`; `critical`), `ledgerAnchorConflict` (the store holds a different object under the name of an anchor; `critical`), `ledgerChainDiverged` (a chain no longer extends its published log; `critical`), `ledgerGroupUnread` (a shard group's chain could not be read; `warning`, `critical`), `ledgerPublicationBehind` (the newest signed checkpoint of a chain is older than five publication intervals while its head advanced; `warning`), `ledgerSignerUnavailable` (no checkpoint could be signed for two rounds, or the key set is damaged, or the key file is missing on the leader; `critical`) and `ledgerDigestOverdue` (no digest within twice `digestIntervalSeconds`; `warning`). Added in 0.8.0: `clockDifference` (a server's clock differs from the manager leader's by more than `ClusterSettings.clock.maxDifferenceMs`, less the uncertainty of the measurement; `warning`, `critical` at ten times the threshold; `kingresd` does not set the system clock, run NTP or chrony). Added in 0.7.0: `leaseLost` (the `kingresd` that
+         * @description Alert type. Clients must tolerate kinds they do not know. Added in 0.5.1: `systemMigrationPending` (the system database of a server could not be migrated for three minutes, so tables of the newer version are missing there and the features that use them fail; kingresd keeps trying and clears the alert when the migration works; subject `server`; `critical`). Added in 0.57.0 (an addition after the first build of the revision): `archiveAwaitingGroup` (an instance whose archive is in the state `awaitGroup`, because the catalog has not named its shard group yet, has WAL segments that wait and nothing is archived; they stay in `pg_wal` until the group is known, which the lease round does by itself; `warning`; subject `server` and `aspect` `instance:<n>`). Added in 0.52.0 (phase 24, the outgoing push): `liveTransferBehind` (the stream of a transfer lags by more than `liveTransfer.lagWarnSeconds`; `warning`, `critical` at ten times; aspect `transfer:<id>`, with `group:<n>` when one group lags), `liveTransferSlotBehind` (a slot of a transfer holds back more than half of `liveTransfer.maxRetainedWalBytes` of WAL; `warning`, `critical` at the whole, when the keeper drops the slot; aspect `transfer:<id>`, `group:<n>`), `liveTransferBroken` (the slot is lost or the stream cannot go on, the transfer is `broken`; `critical`; aspect `transfer:<id>`), `liveTransferWaiting` (the target did not connect within half of `liveTransfer.maxIdleSlotMinutes`; `warning`), `liveTransferCleanupLeft` (an object of a transfer is still `left` after three passes of the janitor; `warning`), `liveTransferExpiring` (the role of an outgoing transfer is past 80 percent of its life; `warning`, `critical` when the transfer has `expired`), `liveTransferUnusedLogin` (a `target` connection has not been used for 30 days; `info`; aspect `connection:<id>`) and `liveTransferSecretUnsealed` (a server that can lead does not answer or cannot open the key of the credential store, so a secret of the live transfer cannot be used there; `warning`; subject `serverId`; the store's own alerts name the secrets). Also added in 0.52.0: `clusterSlotMissing` (a slot that a standby, a running bucket move or another transfer needs is missing on a server for longer than `liveTransfer.slotGraceSeconds`; `critical`; subject `serverId` and `aspect` `slot:<name>`), `slotHeadroomLow` (the free replication slots or senders of a primary fall under what a standby build and a move need; `warning`; `serverId`), `foreignSlotRetainsWal` (a logical slot that is not the cluster's own holds more than `liveTransfer.maxRetainedWalBytes`; `warning`, never dropped; `serverId` and `aspect` `slot:<name>`), `transferSlotUntracked` (a slot looks like a tablesync slot of a transfer and no recorded subscription owns it; `critical`; `serverId` and `aspect` `slot:<name>`), `liveTransferStructureChanged` (the structure of a published table changed; `warning`; `aspect` `transfer:<id>` with `tableSchema` and `tableName`) and `liveTransferConnectionHint` (the instances of a group changed after the subscriptions were made; `info`; `aspect` `transfer:<id>`) and `liveTransferSequencesFailed` (the last setting of the sequences of the target failed, so the target could hand out a value that the cluster gave; `warning`; `aspect` `transfer:<id>`; cleared by the next setting that works). Added in 0.50.0 (phase 23): `cloneOverDeadline` (a closure of a database by a clone, a snapshot or a going back is past 80 percent of `clone.maxClosedSeconds` and the task is still running; subject `database:<name>`; `warning`; the manager leader scans every few minutes and clears it when the database is open; the engine cancels the copy and reopens the database at the limit), `snapshotIncomplete` (a snapshot of a database exists on some groups and could not be removed from the others; subject `databaseName`, `aspect` `snapshot:<id>`; `warning`; deleting the snapshot finishes it), `snapshotExpiring` (a snapshot that an administrator gave a date will be deleted within 14 days; subject `databaseName`, `aspect` `snapshot:<id>`; `info`), `snapshotSpaceHigh` (the snapshots of a shard group hold at least 80 percent of `databaseSnapshots.maxBytesPercent` of the data disk; subject `group:<n>`; `warning`), `snapshotKeptStateOld` (a state kept before a going back is older than 90 days and still holds a full copy; subject `databaseName`, `aspect` `snapshot:<id>`; `info`; nothing is deleted), `databaseClosedStale` (a database that a clone or a snapshot closed and that no task is putting back: a closure whose task ended, or a closure stamp with no record; subject `database:<name>`; `warning`; the manager leader scans at its start and raises or clears it; `reopenDatabase` puts the database back). Added in 0.42.0 (phase 22, the WAL archive of backup; subject `server` and `aspect` `instance:<n>`): `archiveBehind` (segments wait to be archived or the WAL file system fills with them; `warning`), `archiveBehindCritical` (the same past the critical levels; `critical`), `archiveFailing` (the last attempt of the archiver failed; `warning`, `critical` after three evaluations in a row), `archiveWalDiskLow` (the WAL file system is past the critical level and the waiting segments explain it; `critical`), `archiveStuck` (a helper process has run longer than its deadline, usually on a mount that does not answer; `warning`), `summarizerBehind` and `summarizerBehindCritical` (the WAL summarizer of a primary is behind, and WAL is not removed until it is summarized; `warning`, `critical`), `summarizerOnStandby` (an instance that is not a primary had the summarizer on and it was reloaded off, so that a promotion never waits for it; `warning`), `summarizerStopped` (the summaries of an instance were switched off by an exit, which breaks the incremental chain; `critical`) and `archiveAbandoned` (the archive of an instance was abandoned, the chain of its lineage is broken and a new full backup is required; `critical`). Also added in 0.42.0: `backupRestartPending` (archive_mode waits for a restart of the instance; `info`; nothing restarts by itself) and `restorePointFailing` (three restore points in a row could not be taken: a point that failed for a reason other than a busy cluster, that is a bucket move that stayed in its switch or a barrier gate that stayed busy, counts; the next point that succeeds clears it, and so does switching backup off; subject `cluster`; `warning`) and `keySheetUnchecked` (the recovery sheet of an encrypted repository was never checked, or not within `alerts.keySheetDays`; `checkBackupKey` clears it, as do retiring the repository and switching backup off; subject `aspect` `repository:<id>`; `warning`) and, from the state of the catalogue (subjects `aspect` `schedule:<id>`, `repository:<id>`, `group:<n>`, `task:<id>` and `cluster`; evaluated by the manager leader about once a minute, cleared when the cause is gone and when backup is switched off): `backupOverdue` (a schedule of full or incremental backups has no complete run within one and a half of its period; not evaluated while backups are paused; `warning`), `repositoryFull` (the room of a directory repository is under `repository.fullPercentFree`, so no new backup starts; the archive is not refused; `critical`), `noVerifiedBackup` (raised only when `alerts.noVerifiedBackupDays` is above 0: the newest verification of a lineage, or its first backup when it was never verified, is older than that; `warning`), `restoreNeedsAttention` (a committed restore of any kind stopped at a failed step and waits for `resumeRestore`, `rollbackRestore` or `takeOverRestore`; `critical`) and `restoreRunning` (a restore of a cluster or of an instance is under way, so backups are paused and failovers and server changes are held; `info`). Added in 0.49.0 (phase 22, the WAL archive of backup; subject `server` and `aspect` `instance:<n>`): `archiveBehind` (segments wait to be archived or the WAL file system fills with them; `warning`), `archiveBehindCritical` (the same past the critical levels; `critical`), `archiveFailing` (the last attempt of the archiver failed; `warning`, `critical` after three evaluations in a row), `archiveWalDiskLow` (the WAL file system is past the critical level and the waiting segments explain it; `critical`), `archiveStuck` (a helper process has run longer than its deadline, usually on a mount that does not answer; `warning`), `summarizerBehind` and `summarizerBehindCritical` (the WAL summarizer of a primary is behind, and WAL is not removed until it is summarized; `warning`, `critical`), `summarizerOnStandby` (an instance that is not a primary had the summarizer on and it was reloaded off, so that a promotion never waits for it; `warning`), `summarizerStopped` (the summaries of an instance were switched off by an exit, which breaks the incremental chain; `critical`) and `archiveAbandoned` (the archive of an instance was abandoned, the chain of its lineage is broken and a new full backup is required; `critical`). Also added in 0.49.0: `backupRestartPending` (archive_mode waits for a restart of the instance; `info`; nothing restarts by itself) and `restorePointFailing` (three restore points in a row could not be taken: a point that failed for a reason other than a busy cluster, that is a bucket move that stayed in its switch or a barrier gate that stayed busy, counts; the next point that succeeds clears it, and so does switching backup off; subject `cluster`; `warning`) and `keySheetUnchecked` (the recovery sheet of an encrypted repository was never checked, or not within `alerts.keySheetDays`; `checkBackupKey` clears it, as do retiring the repository and switching backup off; subject `aspect` `repository:<id>`; `warning`) and, from the state of the catalogue (subjects `aspect` `schedule:<id>`, `repository:<id>`, `group:<n>`, `task:<id>` and `cluster`; evaluated by the manager leader about once a minute, cleared when the cause is gone and when backup is switched off): `backupOverdue` (a schedule of full or incremental backups has no complete run within one and a half of its period; not evaluated while backups are paused; `warning`), `repositoryFull` (the room of a directory repository is under `repository.fullPercentFree`, so no new backup starts; the archive is not refused; `critical`), `noVerifiedBackup` (raised only when `alerts.noVerifiedBackupDays` is above 0: the newest verification of a lineage, or its first backup when it was never verified, is older than that; `warning`), `restoreNeedsAttention` (a committed restore of any kind stopped at a failed step and waits for `resumeRestore`, `rollbackRestore` or `takeOverRestore`; `critical`) and `restoreRunning` (a restore of a cluster or of an instance is under way, so backups are paused and failovers and server changes are held; `info`). Added in 0.44.0: `trustedOwnerMissing` (a role on the list of trusted table owners, `ClusterSettings.analytics.trustedOwners`, is no longer the role that was listed on some server: it was dropped, or dropped and made again under the same name; it is trusted nowhere there; `critical`; subject `aspect` `role:<name>`; cleared when the entry is removed or the role is the listed one again; a `warning` with the same subject says that a server group has no recorded identity for the role, so it is trusted nowhere there until an administrator adds the role again). Added in 0.50.0 (the shared credential store, subjects `server:<id>|secret:<id>` unless said otherwise): `secretMissing` (no server holds a secret that has a record, as after a restore of the cluster; subject `secret:<id>`; `warning`; enter it again at its owner), `secretBehind` (a server holds an older generation than the record; the leader pushes it again; `warning`), `secretUnreadable` (a server cannot open its file of a secret: the key is lost or the file is damaged; `warning`), `secretBindingMismatch` (a file does not carry the binding of its record, or a user refused to use a secret for a place other than its binding; `critical`), `secretReadableByDbRole` (a database role can read the files of the store because the instances run as the service user; subject `role:<name>`; `warning`), `secretRotationDue` (a server that held a secret was removed or left; subject `secret:<id>|server:<id>`; `warning`; it stays until `confirmSecretRotated`), `secretKeyLocationWarning` (the key lies beside the sealed files below a path that a file backup of the product carries; subject `server:<id>`; `warning`) and `secretSurroundingsUnsafe` (the store directory or a file is too wide, a symbolic link, or a temp file is stale; `warning`). Added in 0.40.0 (phase 16): `packageSetDiffers` (two servers of the cluster have different optional packages or versions; `warning`, `critical` when an installed extension needs a package that a server lacks, `info` when only the JIT package differs; subject `serverId`), `authMethodUnavailable` (a rule of the network access uses an authentication method that the build of a server lacks, so the rule is written there as `reject`; subject `serverId`; `critical`), `kerberosKeytabMissing` (a `gss` rule exists and a server has no usable keytab; subject `serverId`; `critical`), `ldapBindSecretStale` (a server's file of a stored LDAP bind password is missing, unreadable, of another tuple or older than the record, or only staged; the server renders the rule as `reject`; `critical`; subject `serverId`, `aspect` `secret:<id>`), `ldapBindPasswordChangeDue` (a stored bind password was deleted, or a server that held it was removed or left the cluster: the password of the service account in the directory must be changed; `warning`; `aspect` `secret:<id>|server:<id>`; it stays until `confirmLdapBindPasswordChanged`) and `ldapRoleNameUnsafe` (a login role has a name outside letters, digits and `. _ - @` while an `ldap` rule can match it; `critical` when the rule is a simple bind, `warning` for search and bind; `aspect` `role:<name>`) and `ldapTlsUnverified` (a rule requires TLS to the directory and the effective `ldap.conf`, the `LDAPTLS_REQCERT` of the service or the `.ldaprc` of the service user does not verify the certificate; subject `serverId`; `critical`) and `serverFactsUnreadable` (the facts of a server, its build options, packages, keytab file and LDAP TLS state, could not be read for ten minutes; the alerts that depend on them are neither raised nor cleared for it; `warning`; subject `serverId`; cleared when they can be read again). Added in 0.51.0 (phase 8, atomic visibility; not released; subject `cluster` with `database`, and `shardGroupId` and `serverId` where a group or node is named): `dtxMemberBacklog` (`dtx_member` holds half or all of `dtx_member_max_rows` on a node; `warning`, `critical`), `atomicVisibilityWaitHigh` (covered statements wait long for decided transactions; `warning`), `inDoubtDecidedTransaction` (a transaction that is committed on one group is still prepared on another after 10 s, `critical` after 60 s), `atomicVisibilityErrorsHigh` (statements fail with the protocol's errors; `warning`, `critical` from 10 percent), `atomicVisibilityGroupNotReady` (a group, the cluster, or the settings of a node block covered statements; the group and node are named; `critical` in `enforce`, `warning` in `observe`, `info` for a young group), `dtxWindowOverrun` (a prepare phase was longer than `dtx_window`; only counted in `record` and `observe`, the transaction was rolled back in `enforce`), `dtxIncident` (a distributed transaction lost its part after an asynchronous failover; `warning`) and `monotonicClockAnomaly` (a node's clock check diverges; `warning`, `critical` in `enforce`). Added in 0.51.0 (the notary): `ledgerNotaryStalled` (the notary node of this cluster has been unreachable, catching up or without a new block for five minutes while the switch is on; new checkpoints are not recorded, the ledger keeps building; subject `cluster`; `warning`), `ledgerNotaryEquivocation` (the notary and the aggregate log of the database disagree: the notary recorded two checkpoints of one size signed with the key of the log, holds another root for the same size, or holds a larger tree than this cluster; subject `databaseName`; `critical`) and `ledgerNotaryRefused` (the notary has not taken the checkpoints of the aggregate log of the database for ten minutes: it is not registered there, or the submission was refused; subject `databaseName`; `warning`). Added in 0.51.0 (ledger witnesses; subject `databaseName`, and `aspect` `witness:<label>` for the first): `ledgerWitnessRefused` (a witness refused the checkpoint of the aggregate log as not extending the one it cosigned: a fork, a restored backup or a rollback of the log; `critical`), `ledgerWitnessBelowThreshold` (the newest aggregate checkpoint, older than ten minutes, has fewer valid cosignatures than the threshold of the policy; `warning`) and `ledgerWitnessStale` (the newest cosignature is at 80 percent of the maximum age of the policy; `warning`) and `ledgerEpochStartFrozen` (a start of a new epoch froze the aggregate log of the database and has lasted more than five minutes without being completed or abandoned: nothing new is published for the database and the witnesses are not asked about it; repeat `startLedgerAggregateEpoch`, resend with `resendLedgerAggregateEpochClosing`, or give up with `abandonLedgerAggregateEpochStart`; subject `databaseName`; `warning`). Added in 0.35.0: `extensionDiffers` (an installed extension is not the same on every server: another version or schema, a server without it, or a bundled file that does not match the registry; subject `databaseName` and `aspect` the extension; `warning`), `extensionUnmanaged` (an extension that the registry does not list is installed in a database; same subject; `warning`) and `preloadDiffers` (the configured preload list of a server differs from the first server's; subject `serverId`; `warning`). The manager leader reads every server and raises or clears them; a server that cannot be read leaves them as they are. Added in 0.30.0: `extensionSkipped` (an extension of a database was not installed on a server because a role of the tenant made a schema of the extension its own, so its owner there differs from the owner on the leader; the operation that found it, adding a server among them, went on without that extension; `kingresd` raises it when it applies the database to the server, and clears it when a later apply of that extension on that server succeeds or when the database is dropped; the message names the extension, the schema and the two owners; one alert for each skipped extension; subject `server` and `database`, and `aspect` is `extension:<name>`; `warning`). Added in 0.24.0: `extensionSchemaUntrusted` (the schema of a KingresDB extension in a database is not owned by a superuser, or an object in it is not a member of an extension, or a role that is not a superuser can create objects in it, so the service role does not read or call anything in it; the monitor raises it for the database and the readings of that database that depend on the extension are not available; subject `server` and `database`; `critical`). Added in 0.19.0: `transferStagingLow` (the reservations of the staged files of the data transfer hold 90 percent of `dataTransfer.stagingQuotaBytes`, `critical` at 98 percent; subject `server`; raised by the server that holds the files, the manager leader). Added in 0.15.0: `rebalanceFailed` (the last automatic rebalance failed and the mode is suspended until an operator starts a rebalance; subject `cluster`; `warning`). Added in 0.13.0: `certificateAuthorityUnavailable` (the map group was failed over and the new manager leader holds no key of the certificate authority, so no certificate can be issued, renewed or revoked until the operator restores `pki/ca.key` and `pki/revoked.json` from the backup of the old leader; subject `cluster`; `critical`). Added in 0.36.0 (phase 18): `ledgerPublicationAltered` (the scheduled audit found that a published log is not what its checkpoint, its signature or the database's own chain says; `critical`) and `ledgerPublicationUnreadable` (the audit could not read the publication, the key set or a shard group; `warning`, `critical` after three audits in a row); `ledgerPublicationBehind` is raised by the same audit from 0.36.0 (subjects `database:<name>|group:<n>`, and `database:<name>` for the aggregate). Added in 0.11.0 (ledger phase 7; subjects at `AlertSubject`): `ledgerNotAnchored` (a database has ledger tables and no anchor target is enabled; `info`, `warning` when the setting `anchor.required` is on), `ledgerAnchorBehind` (`warning`, `critical`), `ledgerAnchorFailed` (an anchor record is `failed` or `expired`; `critical`), `ledgerAnchorConflict` (the store holds a different object under the name of an anchor; `critical`), `ledgerChainDiverged` (a chain no longer extends its published log; `critical`), `ledgerGroupUnread` (a shard group's chain could not be read; `warning`, `critical`), `ledgerPublicationBehind` (the newest signed checkpoint of a chain is older than five publication intervals while its head advanced; `warning`), `ledgerSignerUnavailable` (no checkpoint could be signed for two rounds, or the key set is damaged, or the key file is missing on the leader; `critical`) and `ledgerDigestOverdue` (no digest within twice `digestIntervalSeconds`; `warning`). Added in 0.8.0: `clockDifference` (a server's clock differs from the manager leader's by more than `ClusterSettings.clock.maxDifferenceMs`, less the uncertainty of the measurement; `warning`, `critical` at ten times the threshold; `kingresd` does not set the system clock, run NTP or chrony). Added in 0.7.0: `leaseLost` (the `kingresd` that
          *     runs the primary of a shard group could not renew the group's lease in time; for a group with a standby the
          *     instance was stopped (fenced), for a group without one it keeps running and this alert is the only effect;
          *     `critical`), `groupWithoutSynchronousStandby` (the group's standby has been unreachable for longer than the
@@ -17279,7 +17368,7 @@ export interface components {
          *     `server:<leader>|behind:<server>`, `warning` after a minute, `critical` after ten).
          * @enum {string}
          */
-        AlertKind: "serverDown" | "serverSuspect" | "underReplicatedBuckets" | "unavailableBuckets" | "replicationLagHigh" | "diskSpaceLow" | "memoryPressure" | "rebalanceNeeded" | "autoFailoverTriggered" | "autoFailoverLimitReached" | "mapGroupUnavailable" | "ledgerVerificationFailed" | "ledgerPendingTooOld" | "versionMismatch" | "certificateExpiring" | "certificateRenewalFailed" | "replicationPending" | "taskFailed" | "rebalanceFailed" | "leaseLost" | "groupWithoutSynchronousStandby" | "groupUnderReplicated" | "clockDifference" | "failoverNeedsDecision" | "failoverBlocked" | "failoverDataLoss" | "splitPromotion" | "oldPrimaryRunning" | "oldPrimaryNotStopped" | "oldPrimaryNotRebuilt" | "ledgerNotAnchored" | "ledgerAnchorBehind" | "ledgerAnchorFailed" | "ledgerAnchorConflict" | "ledgerChainDiverged" | "ledgerGroupUnread" | "ledgerPublicationBehind" | "ledgerSignerUnavailable" | "ledgerDigestOverdue" | "ledgerPublicationAltered" | "ledgerPublicationUnreadable" | "ledgerWitnessRefused" | "ledgerWitnessBelowThreshold" | "ledgerWitnessStale" | "ledgerNotaryStalled" | "ledgerNotaryEquivocation" | "ledgerNotaryRefused" | "ledgerEpochStartFrozen" | "certificateAuthorityUnavailable" | "partitionsAheadLow" | "partitionPolicyFailed" | "transferStagingLow" | "extensionSchemaUntrusted" | "extensionSkipped" | "extensionDiffers" | "extensionUnmanaged" | "preloadDiffers" | "databaseClosedStale" | "snapshotIncomplete" | "snapshotExpiring" | "snapshotSpaceHigh" | "snapshotKeptStateOld" | "cloneOverDeadline" | "archiveBehind" | "archiveBehindCritical" | "archiveFailing" | "archiveWalDiskLow" | "archiveStuck" | "summarizerBehind" | "summarizerBehindCritical" | "summarizerOnStandby" | "summarizerStopped" | "archiveAbandoned" | "backupRestartPending" | "restorePointFailing" | "keySheetUnchecked" | "backupOverdue" | "repositoryFull" | "restoreNeedsAttention" | "restoreRunning" | "noVerifiedBackup" | "dtxMemberBacklog" | "atomicVisibilityWaitHigh" | "inDoubtDecidedTransaction" | "atomicVisibilityErrorsHigh" | "atomicVisibilityGroupNotReady" | "dtxWindowOverrun" | "dtxIncident" | "monotonicClockAnomaly" | "packageSetDiffers" | "authMethodUnavailable" | "kerberosKeytabMissing" | "ldapBindSecretStale" | "ldapTlsUnverified" | "ldapBindPasswordChangeDue" | "ldapRoleNameUnsafe" | "secretMissing" | "secretBehind" | "secretUnreadable" | "secretBindingMismatch" | "secretReadableByDbRole" | "secretRotationDue" | "secretKeyLocationWarning" | "secretSurroundingsUnsafe" | "serverFactsUnreadable" | "upgradeAvailable" | "upgradeStopped" | "releaseKeyPending" | "upgradeHelperMissing" | "clusterMixed" | "warmTableBelowTarget" | "warmBudgetExceeded" | "warmupFailing" | "walMoveIncomplete" | "walDirectoryUnrecognised" | "liveTransferBehind" | "liveTransferSlotBehind" | "liveTransferBroken" | "liveTransferWaiting" | "liveTransferCleanupLeft" | "liveTransferExpiring" | "liveTransferUnusedLogin" | "liveTransferSecretUnsealed" | "clusterSlotMissing" | "slotHeadroomLow" | "foreignSlotRetainsWal" | "transferSlotUntracked" | "liveTransferStructureChanged" | "liveTransferConnectionHint" | "liveTransferSequencesFailed" | "trustedOwnerMissing" | "cdcBehind" | "cdcRetentionRisk" | "cdcRetentionLost" | "cdcBroken" | "cdcStructureChanged" | "cdcTableBlocked" | "cdcCutoverBlocked" | "mirrorGuardBroken" | "cdcRunnerFailing" | "cdcPackageMissing" | "cdcSlotBehind" | "cdcSecretUnsealed" | "cdcConnectionHint" | "cdcReferenceWritable" | "systemMigrationPending";
+        AlertKind: "serverDown" | "serverSuspect" | "underReplicatedBuckets" | "unavailableBuckets" | "replicationLagHigh" | "diskSpaceLow" | "memoryPressure" | "rebalanceNeeded" | "autoFailoverTriggered" | "autoFailoverLimitReached" | "mapGroupUnavailable" | "ledgerVerificationFailed" | "ledgerPendingTooOld" | "versionMismatch" | "certificateExpiring" | "certificateRenewalFailed" | "replicationPending" | "taskFailed" | "rebalanceFailed" | "leaseLost" | "groupWithoutSynchronousStandby" | "groupUnderReplicated" | "clockDifference" | "failoverNeedsDecision" | "failoverBlocked" | "failoverDataLoss" | "splitPromotion" | "oldPrimaryRunning" | "oldPrimaryNotStopped" | "oldPrimaryNotRebuilt" | "ledgerNotAnchored" | "ledgerAnchorBehind" | "ledgerAnchorFailed" | "ledgerAnchorConflict" | "ledgerChainDiverged" | "ledgerGroupUnread" | "ledgerPublicationBehind" | "ledgerSignerUnavailable" | "ledgerDigestOverdue" | "ledgerPublicationAltered" | "ledgerPublicationUnreadable" | "ledgerWitnessRefused" | "ledgerWitnessBelowThreshold" | "ledgerWitnessStale" | "ledgerNotaryStalled" | "ledgerNotaryEquivocation" | "ledgerNotaryRefused" | "ledgerEpochStartFrozen" | "certificateAuthorityUnavailable" | "partitionsAheadLow" | "partitionPolicyFailed" | "transferStagingLow" | "extensionSchemaUntrusted" | "extensionSkipped" | "extensionDiffers" | "extensionUnmanaged" | "preloadDiffers" | "databaseClosedStale" | "snapshotIncomplete" | "snapshotExpiring" | "snapshotSpaceHigh" | "snapshotKeptStateOld" | "cloneOverDeadline" | "archiveBehind" | "archiveBehindCritical" | "archiveFailing" | "archiveWalDiskLow" | "archiveStuck" | "archiveAwaitingGroup" | "summarizerBehind" | "summarizerBehindCritical" | "summarizerOnStandby" | "summarizerStopped" | "archiveAbandoned" | "backupRestartPending" | "restorePointFailing" | "keySheetUnchecked" | "backupOverdue" | "repositoryFull" | "restoreNeedsAttention" | "restoreRunning" | "noVerifiedBackup" | "dtxMemberBacklog" | "atomicVisibilityWaitHigh" | "inDoubtDecidedTransaction" | "atomicVisibilityErrorsHigh" | "atomicVisibilityGroupNotReady" | "dtxWindowOverrun" | "dtxIncident" | "monotonicClockAnomaly" | "packageSetDiffers" | "authMethodUnavailable" | "kerberosKeytabMissing" | "ldapBindSecretStale" | "ldapTlsUnverified" | "ldapBindPasswordChangeDue" | "ldapRoleNameUnsafe" | "secretMissing" | "secretBehind" | "secretUnreadable" | "secretBindingMismatch" | "secretReadableByDbRole" | "secretRotationDue" | "secretKeyLocationWarning" | "secretSurroundingsUnsafe" | "serverFactsUnreadable" | "upgradeAvailable" | "upgradeStopped" | "releaseKeyPending" | "upgradeHelperMissing" | "clusterMixed" | "warmTableBelowTarget" | "warmBudgetExceeded" | "warmupFailing" | "walMoveIncomplete" | "walDirectoryUnrecognised" | "liveTransferBehind" | "liveTransferSlotBehind" | "liveTransferBroken" | "liveTransferWaiting" | "liveTransferCleanupLeft" | "liveTransferExpiring" | "liveTransferUnusedLogin" | "liveTransferSecretUnsealed" | "clusterSlotMissing" | "slotHeadroomLow" | "foreignSlotRetainsWal" | "transferSlotUntracked" | "liveTransferStructureChanged" | "liveTransferConnectionHint" | "liveTransferSequencesFailed" | "trustedOwnerMissing" | "cdcBehind" | "cdcRetentionRisk" | "cdcRetentionLost" | "cdcBroken" | "cdcStructureChanged" | "cdcTableBlocked" | "cdcCutoverBlocked" | "mirrorGuardBroken" | "cdcRunnerFailing" | "cdcPackageMissing" | "cdcSlotBehind" | "cdcSecretUnsealed" | "cdcConnectionHint" | "cdcReferenceWritable" | "systemMigrationPending";
         /** @description An alert. */
         Alert: {
             /**
@@ -17521,7 +17610,7 @@ export interface components {
         };
         /** @description Added in 0.49.0. Where an S3 bucket is and how it is addressed. No secret. */
         BackupS3Config: {
-            /** @description URL of the S3 API, for example `https://s3.eu-west-1.amazonaws.com`. */
+            /** @description URL of the S3 API, for example `https://s3.eu-west-1.amazonaws.com`. An endpoint that is a link-local (169.254.0.0/16, fe80::/10), multicast or unspecified address is refused with 422 `validation_failed` (`/s3/endpoint`), and a host name that resolves to one is refused when the server connects to it; loopback and private addresses stay allowed (an on-premise MinIO). */
             endpoint: string;
             region: string;
             bucket: string;
@@ -19816,7 +19905,7 @@ export interface components {
             connectTimeoutSeconds: number;
             retentionDays: number;
         };
-        /** @description Added in 0.56.0 (phase 25). A partial update of `CdcSettings`; the nested groups are merged. A value outside its range is 422 `validation_failed` with the field. */
+        /** @description Added in 0.56.0 (phase 25). A partial update of `CdcSettings`; the nested groups are merged. A value outside its range is 400 `validation_failed` with the field. */
         CdcSettingsUpdate: {
             enabled?: boolean;
             paused?: boolean;
@@ -20183,7 +20272,7 @@ export interface components {
         SchemaName: string;
         /** @description Table name. */
         TableName: string;
-        /** @description Name of a user partition (added in 0.14.0). */
+        /** @description Name of an existing user partition (added in 0.14.0). Up to 63 bytes, the limit of a PostgreSQL name, in `dropTablePartition`, `detachTablePartition` and `setPartitionStorage`: a partition that was made with SQL may have a name of 58 to 63 bytes. The names that the API creates (`createTablePartition`, `attachTablePartition`) are limited to 57 bytes, because the leaf names of the buckets append `_bNNNN`. */
         PartitionName: string;
         /** @description Added in 0.50.0. Delete the snapshots of the table first (phase 23): without it the request is refused with 409 `table_has_snapshots` while the table has a snapshot. */
         DeleteSnapshots: boolean;
@@ -20296,6 +20385,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -20337,6 +20427,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -20392,6 +20483,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -20417,6 +20509,7 @@ export interface operations {
                     "application/json": components["schemas"]["Session"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -20512,6 +20605,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -20538,6 +20632,7 @@ export interface operations {
                     "application/json": components["schemas"]["LocalServerInfo"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -20563,6 +20658,7 @@ export interface operations {
                     "application/json": components["schemas"]["ServerResources"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -20588,6 +20684,7 @@ export interface operations {
                     "application/json": components["schemas"]["InstanceList"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -20616,6 +20713,7 @@ export interface operations {
                     "application/json": components["schemas"]["Instance"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -20691,6 +20789,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -20718,6 +20817,7 @@ export interface operations {
                     "application/json": components["schemas"]["LocalSettings"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -20838,6 +20938,7 @@ export interface operations {
                     "application/json": components["schemas"]["ClusterOverview"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -20863,6 +20964,7 @@ export interface operations {
                     "application/json": components["schemas"]["ClusterSummary"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -20945,6 +21047,7 @@ export interface operations {
                     "application/json": components["schemas"]["ServerDetail"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -20966,6 +21069,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -21094,6 +21198,7 @@ export interface operations {
                     "application/json": components["schemas"]["DrainPreview"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -21115,6 +21220,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -21137,6 +21243,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -21164,6 +21271,7 @@ export interface operations {
                     "application/json": components["schemas"]["BackupOverview"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -21189,6 +21297,7 @@ export interface operations {
                     "application/json": components["schemas"]["BackupSettings"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -21356,6 +21465,36 @@ export interface operations {
                     "application/json": components["schemas"]["BackupRepository"];
                 };
             };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    deleteBackupRepository: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of the repository. */
+                repositoryId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -21378,6 +21517,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -21505,6 +21645,7 @@ export interface operations {
                     "application/json": components["schemas"]["BackupRetention"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -21570,6 +21711,7 @@ export interface operations {
                     "application/json": components["schemas"]["BackupServerSettings"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -21630,6 +21772,7 @@ export interface operations {
                     "application/json": components["schemas"]["BackupArchiveState"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -21729,6 +21872,7 @@ export interface operations {
                     "application/json": components["schemas"]["Backup"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -21904,6 +22048,7 @@ export interface operations {
                     "application/json": components["schemas"]["BackupSchedule"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -21967,6 +22112,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -21997,6 +22143,7 @@ export interface operations {
                     "application/json": components["schemas"]["BackupRun"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -22082,6 +22229,7 @@ export interface operations {
                     "application/json": components["schemas"]["RestorePoint"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -22198,6 +22346,7 @@ export interface operations {
                     "application/json": components["schemas"]["Restore"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -22220,6 +22369,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -22351,9 +22501,11 @@ export interface operations {
                     "application/json": components["schemas"]["CaEscrowStatus"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];
         };
@@ -22384,6 +22536,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];
         };
@@ -22406,6 +22559,7 @@ export interface operations {
                     "application/json": components["schemas"]["CaEscrowStatus"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -22432,6 +22586,7 @@ export interface operations {
                     "application/json": components["schemas"]["ServerGroupList"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -22489,6 +22644,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -22516,6 +22672,7 @@ export interface operations {
                     "application/json": components["schemas"]["TransferConnectionList"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -22575,6 +22732,7 @@ export interface operations {
                     "application/json": components["schemas"]["TransferConnection"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -22636,6 +22794,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -22666,6 +22825,7 @@ export interface operations {
                     "application/json": components["schemas"]["ConnectionTest"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -22692,6 +22852,7 @@ export interface operations {
                     "application/json": components["schemas"]["LiveTransferList"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -22816,6 +22977,7 @@ export interface operations {
                     "application/json": components["schemas"]["LiveTransfer"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -22880,6 +23042,7 @@ export interface operations {
                     "application/json": components["schemas"]["LiveTransferIncomingReport"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -22944,6 +23107,7 @@ export interface operations {
                     "application/json": components["schemas"]["LiveTransfer"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -22974,6 +23138,7 @@ export interface operations {
                     "application/json": components["schemas"]["LiveTransfer"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -23063,6 +23228,7 @@ export interface operations {
                     "application/json": components["schemas"]["DatabaseCreateOptions"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -23088,6 +23254,7 @@ export interface operations {
                     "application/json": components["schemas"]["DatabaseList"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -23139,6 +23306,7 @@ export interface operations {
                     "application/json": components["schemas"]["Database"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -23227,6 +23395,7 @@ export interface operations {
                     "application/json": components["schemas"]["UnmanagedDatabaseList"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -23255,6 +23424,7 @@ export interface operations {
                     "application/json": components["schemas"]["DatabaseAdoptionPreflight"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -23317,6 +23487,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -23398,6 +23569,7 @@ export interface operations {
                     "application/json": components["schemas"]["OrphanSnapshotList"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -23426,6 +23598,7 @@ export interface operations {
                     "application/json": components["schemas"]["DatabaseSnapshotList"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -23484,6 +23657,7 @@ export interface operations {
                     "application/json": components["schemas"]["DatabaseSnapshot"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -23579,6 +23753,7 @@ export interface operations {
                     "application/json": components["schemas"]["GoBackPlan"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -23667,6 +23842,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApproximateAggregates"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -23723,6 +23899,7 @@ export interface operations {
                     "application/json": components["schemas"]["AtomicVisibility"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -23776,6 +23953,7 @@ export interface operations {
                     "application/json": components["schemas"]["AtomicVisibilityKill"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -23801,6 +23979,7 @@ export interface operations {
                     "application/json": components["schemas"]["AtomicVisibilityKill"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -23913,6 +24092,7 @@ export interface operations {
                     "application/json": components["schemas"]["SchemaDetail"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -24032,6 +24212,7 @@ export interface operations {
                     "application/json": components["schemas"]["TableDetail"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -24201,6 +24382,7 @@ export interface operations {
                     "application/json": components["schemas"]["TableSnapshotList"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -24265,6 +24447,7 @@ export interface operations {
                     "application/json": components["schemas"]["TableSnapshotPlan"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -24300,6 +24483,7 @@ export interface operations {
                     "application/json": components["schemas"]["TableSnapshot"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -24604,7 +24788,7 @@ export interface operations {
                 schemaName: components["parameters"]["SchemaName"];
                 /** @description Table name. */
                 tableName: components["parameters"]["TableName"];
-                /** @description Name of a user partition (added in 0.14.0). */
+                /** @description Name of an existing user partition (added in 0.14.0). Up to 63 bytes, the limit of a PostgreSQL name, in `dropTablePartition`, `detachTablePartition` and `setPartitionStorage`: a partition that was made with SQL may have a name of 58 to 63 bytes. The names that the API creates (`createTablePartition`, `attachTablePartition`) are limited to 57 bytes, because the leaf names of the buckets append `_bNNNN`. */
                 partitionName: components["parameters"]["PartitionName"];
             };
             cookie?: never;
@@ -24633,7 +24817,7 @@ export interface operations {
                 schemaName: components["parameters"]["SchemaName"];
                 /** @description Table name. */
                 tableName: components["parameters"]["TableName"];
-                /** @description Name of a user partition (added in 0.14.0). */
+                /** @description Name of an existing user partition (added in 0.14.0). Up to 63 bytes, the limit of a PostgreSQL name, in `dropTablePartition`, `detachTablePartition` and `setPartitionStorage`: a partition that was made with SQL may have a name of 58 to 63 bytes. The names that the API creates (`createTablePartition`, `attachTablePartition`) are limited to 57 bytes, because the leaf names of the buckets append `_bNNNN`. */
                 partitionName: components["parameters"]["PartitionName"];
             };
             cookie?: never;
@@ -24712,7 +24896,7 @@ export interface operations {
                 schemaName: components["parameters"]["SchemaName"];
                 /** @description Table name. */
                 tableName: components["parameters"]["TableName"];
-                /** @description Name of a user partition (added in 0.14.0). */
+                /** @description Name of an existing user partition (added in 0.14.0). Up to 63 bytes, the limit of a PostgreSQL name, in `dropTablePartition`, `detachTablePartition` and `setPartitionStorage`: a partition that was made with SQL may have a name of 58 to 63 bytes. The names that the API creates (`createTablePartition`, `attachTablePartition`) are limited to 57 bytes, because the leaf names of the buckets append `_bNNNN`. */
                 partitionName: components["parameters"]["PartitionName"];
             };
             cookie?: never;
@@ -24768,6 +24952,7 @@ export interface operations {
                     "application/json": components["schemas"]["PartitionPolicy"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -24838,6 +25023,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -24946,6 +25132,7 @@ export interface operations {
                     "application/json": components["schemas"]["PartitionRun"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -25290,6 +25477,7 @@ export interface operations {
                     "application/json": components["schemas"]["ReplicationTopology"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -25347,6 +25535,7 @@ export interface operations {
                     "application/json": components["schemas"]["FailoverStatus"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -25437,6 +25626,7 @@ export interface operations {
                     "application/json": components["schemas"]["FailoverReport"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -25463,6 +25653,7 @@ export interface operations {
                     "application/json": components["schemas"]["ClusterSettings"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -25488,6 +25679,7 @@ export interface operations {
                     "application/json": components["schemas"]["RebalanceStatus"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -25566,6 +25758,7 @@ export interface operations {
                     "application/json": components["schemas"]["RebalanceStatus"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -25626,6 +25819,7 @@ export interface operations {
                     "application/json": components["schemas"]["RebalanceReport"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -25690,6 +25884,7 @@ export interface operations {
                     "application/json": components["schemas"]["Task"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -25719,6 +25914,7 @@ export interface operations {
                     "application/json": components["schemas"]["Task"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -25749,6 +25945,7 @@ export interface operations {
                     "application/json": components["schemas"]["Task"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -25776,6 +25973,7 @@ export interface operations {
                     "application/json": components["schemas"]["WarmupOverview"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -25801,6 +25999,7 @@ export interface operations {
                     "application/json": components["schemas"]["WarmupSettings"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -25923,6 +26122,7 @@ export interface operations {
                     "application/json": components["schemas"]["WarmupReport"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -26092,6 +26292,7 @@ export interface operations {
                     "application/json": components["schemas"]["WarmPolicy"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -26163,6 +26364,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -26327,6 +26529,7 @@ export interface operations {
                     "application/json": components["schemas"]["WarmupRun"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -26356,6 +26559,7 @@ export interface operations {
                     "application/json": components["schemas"]["WarmupRun"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -26386,6 +26590,7 @@ export interface operations {
                     "application/json": components["schemas"]["WarmupRun"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -26521,6 +26726,7 @@ export interface operations {
                     "application/json": components["schemas"]["AutoPrewarmState"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -26578,6 +26784,7 @@ export interface operations {
                     "application/json": components["schemas"]["HostReport"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -26604,6 +26811,7 @@ export interface operations {
                     "application/json": components["schemas"]["HostReport"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -26633,6 +26841,7 @@ export interface operations {
                     "application/json": components["schemas"]["WalDirectoryState"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -26718,6 +26927,7 @@ export interface operations {
                     "application/json": components["schemas"]["ClusterRoleInfoList"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -26812,6 +27022,7 @@ export interface operations {
                     "application/json": components["schemas"]["Role"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -26839,6 +27050,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -27100,6 +27312,7 @@ export interface operations {
                     "application/json": components["schemas"]["CloneSnapshotSettings"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -27155,6 +27368,7 @@ export interface operations {
                     "application/json": components["schemas"]["NetworkAccess"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -27216,6 +27430,7 @@ export interface operations {
                     "application/json": components["schemas"]["StoredSecretList"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -27245,6 +27460,7 @@ export interface operations {
                     "application/json": components["schemas"]["StoredSecret"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -27335,6 +27551,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -27362,6 +27579,7 @@ export interface operations {
                     "application/json": components["schemas"]["LdapBindSecretList"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -27390,6 +27608,7 @@ export interface operations {
                     "application/json": components["schemas"]["LdapBindSecret"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -27437,6 +27656,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -27566,6 +27786,7 @@ export interface operations {
                     "application/json": components["schemas"]["ClusterSettings"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -27671,6 +27892,7 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigParameter"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -27811,6 +28033,7 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigServerList"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -27836,6 +28059,7 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigSummary"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -27861,6 +28085,7 @@ export interface operations {
                     "application/json": components["schemas"]["ClusterTime"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -27886,6 +28111,7 @@ export interface operations {
                     "application/json": components["schemas"]["TimeZoneList"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -27935,6 +28161,7 @@ export interface operations {
                     "application/json": components["schemas"]["ExtensionCatalog"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -27963,6 +28190,7 @@ export interface operations {
                     "application/json": components["schemas"]["ExtensionCatalogEntry"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -27989,6 +28217,7 @@ export interface operations {
                     "application/json": components["schemas"]["ExtensionPackages"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -28014,6 +28243,7 @@ export interface operations {
                     "application/json": components["schemas"]["ServerPackages"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -28042,6 +28272,7 @@ export interface operations {
                     "application/json": components["schemas"]["DatabaseExtensionList"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -28098,6 +28329,7 @@ export interface operations {
                     "application/json": components["schemas"]["DatabaseExtensionCatalogue"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -28231,6 +28463,7 @@ export interface operations {
                     "application/json": components["schemas"]["DatabaseFeatureSet"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -28257,6 +28490,7 @@ export interface operations {
                     "application/json": components["schemas"]["PreloadLibraries"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -28361,6 +28595,7 @@ export interface operations {
                     "application/json": components["schemas"]["LedgerStatusList"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -28389,6 +28624,7 @@ export interface operations {
                     "application/json": components["schemas"]["LedgerStatus"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -28492,6 +28728,7 @@ export interface operations {
                     "application/json": components["schemas"]["LedgerDigest"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -28586,6 +28823,7 @@ export interface operations {
                     "application/json": components["schemas"]["LedgerVerification"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -28681,6 +28919,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -28707,6 +28946,7 @@ export interface operations {
                     "application/json": components["schemas"]["LedgerSettingsCluster"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -28763,6 +29003,7 @@ export interface operations {
                     "application/json": components["schemas"]["LedgerSigning"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -28899,6 +29140,7 @@ export interface operations {
                     "application/json": components["schemas"]["LedgerPublication"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -28924,6 +29166,7 @@ export interface operations {
                     "application/json": components["schemas"]["LedgerPublicationAudit"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -29088,6 +29331,7 @@ export interface operations {
                     "application/json": components["schemas"]["LedgerCheckReport"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -29114,6 +29358,7 @@ export interface operations {
                     "application/json": components["schemas"]["LedgerAnchorTargetList"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -29173,6 +29418,7 @@ export interface operations {
                     "application/json": components["schemas"]["LedgerAnchorTarget"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -29200,6 +29446,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -29295,6 +29542,7 @@ export interface operations {
                     "application/json": components["schemas"]["LedgerWitnessList"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -29352,6 +29600,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -29443,6 +29692,7 @@ export interface operations {
                     "application/json": components["schemas"]["LedgerNotary"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -29498,6 +29748,7 @@ export interface operations {
                     "application/json": components["schemas"]["LedgerWitnessPolicy"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -29560,6 +29811,7 @@ export interface operations {
                     "application/json": components["schemas"]["LedgerAggregateEpoch"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -29625,6 +29877,7 @@ export interface operations {
                     "application/json": components["schemas"]["LedgerAggregateEpochResult"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -29903,10 +30156,12 @@ export interface operations {
                     "application/gzip": string;
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             405: components["responses"]["MethodNotAllowed"];
+            410: components["responses"]["Gone"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];
         };
@@ -29932,10 +30187,12 @@ export interface operations {
                     "application/json": components["schemas"]["LedgerClientKeyList"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];
         };
@@ -30163,6 +30420,7 @@ export interface operations {
                     "application/json": components["schemas"]["Alert"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -30337,6 +30595,7 @@ export interface operations {
                     "application/json": components["schemas"]["DataUpload"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["DataTransferForbidden"];
             404: components["responses"]["NotFound"];
@@ -30364,6 +30623,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["DataTransferForbidden"];
             404: components["responses"]["NotFound"];
@@ -30512,6 +30772,7 @@ export interface operations {
                     "application/json": components["schemas"]["DataExport"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["DataTransferForbidden"];
             404: components["responses"]["NotFound"];
@@ -30539,6 +30800,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["DataTransferForbidden"];
             404: components["responses"]["NotFound"];
@@ -30608,6 +30870,7 @@ export interface operations {
                     "application/gzip": string;
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["DataTransferForbidden"];
             404: components["responses"]["NotFound"];
@@ -30636,6 +30899,7 @@ export interface operations {
                     "application/json": components["schemas"]["UpgradeStatus"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -30661,6 +30925,7 @@ export interface operations {
                     "application/json": components["schemas"]["UpgradeSettings"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -30716,6 +30981,7 @@ export interface operations {
                     "application/json": components["schemas"]["UpgradeReleaseList"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -30742,6 +31008,7 @@ export interface operations {
                     "application/json": components["schemas"]["UpgradeReleaseList"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -30847,6 +31114,7 @@ export interface operations {
                     "application/json": components["schemas"]["Task"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -30877,6 +31145,7 @@ export interface operations {
                     "application/json": components["schemas"]["Task"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -30962,6 +31231,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -30988,6 +31258,7 @@ export interface operations {
                     "application/json": components["schemas"]["UpgradeKeyList"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -31113,6 +31384,7 @@ export interface operations {
                     "application/json": components["schemas"]["UpgradeUpload"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -31140,6 +31412,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -31206,6 +31479,7 @@ export interface operations {
                     "application/json": components["schemas"]["CdcSourceList"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -31265,6 +31539,7 @@ export interface operations {
                     "application/json": components["schemas"]["CdcSource"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -31327,6 +31602,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -31357,6 +31633,7 @@ export interface operations {
                     "application/json": components["schemas"]["CdcSourceTest"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -31383,6 +31660,7 @@ export interface operations {
                     "application/json": components["schemas"]["CdcMirrorList"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -31442,6 +31720,7 @@ export interface operations {
                     "application/json": components["schemas"]["CdcMirror"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -31498,6 +31777,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -31555,6 +31835,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -31612,6 +31893,7 @@ export interface operations {
                     "application/json": components["schemas"]["CdcMirror"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -31642,6 +31924,7 @@ export interface operations {
                     "application/json": components["schemas"]["CdcMirror"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -31726,6 +32009,7 @@ export interface operations {
                     "application/json": components["schemas"]["CdcMirrorTableList"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -31759,6 +32043,7 @@ export interface operations {
                     "application/json": components["schemas"]["CdcMirrorTable"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -31793,6 +32078,7 @@ export interface operations {
                     "application/json": components["schemas"]["CdcMirrorTable"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -31827,6 +32113,7 @@ export interface operations {
                     "application/json": components["schemas"]["CdcMirrorTable"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -31911,6 +32198,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -31961,6 +32249,7 @@ export interface operations {
                     "application/json": components["schemas"]["CdcServerList"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
@@ -32014,6 +32303,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -32044,6 +32334,7 @@ export interface operations {
                     "application/json": components["schemas"]["CdcCutover"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
@@ -32119,6 +32410,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             202: components["responses"]["AcceptedTask"];
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];

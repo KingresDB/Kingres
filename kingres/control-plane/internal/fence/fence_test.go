@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestTokenRoundTrip(t *testing.T) {
@@ -96,5 +97,15 @@ func TestNilRegistryAcceptsEverything(t *testing.T) {
 	var r *Registry
 	if err := r.Check(Token{1, 1}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestNotReadyBoundTravelsInTheContext(t *testing.T) {
+	if _, ok := NotReadyBoundFrom(context.Background()); ok {
+		t.Fatal("a bound without being set")
+	}
+	d, ok := NotReadyBoundFrom(WithNotReadyBound(context.Background(), 3*time.Second))
+	if !ok || d != 3*time.Second {
+		t.Fatalf("got %v %v", d, ok)
 	}
 }

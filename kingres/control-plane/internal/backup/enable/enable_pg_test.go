@@ -214,7 +214,7 @@ func TestEnableAndDisableOnARealInstance(t *testing.T) {
 		t.Fatalf("pg_basebackup over the socket: %v\n%s", err, b)
 	}
 
-	// switch-off (design 9.6): the state is off and abandoned, the neutral values are reloaded at once, the replication rule goes, and the block stays until a restart
+	// switch-off (design 9.6): the state is off and abandoned, the neutral values are reloaded at once, the replication rule goes, and the file says archive_mode off, so a restart is pending, and the block goes with that restart
 	if _, err := enable.Disable(ctx, m, r.cfg.DataDir, []enable.Instance{r.instance}); err != nil {
 		t.Fatal(err)
 	}
@@ -223,8 +223,8 @@ func TestEnableAndDisableOnARealInstance(t *testing.T) {
 		t.Fatalf("%+v %v", st, err)
 	}
 	conf = r.read(r.conf)
-	if !strings.Contains(conf, "archive_mode = 'always'") || !strings.Contains(conf, "archive_command") {
-		t.Fatalf("the block was removed at the switch-off, with archive_mode still always:\n%s", conf)
+	if !strings.Contains(conf, "archive_mode = 'off'") || strings.Contains(conf, "archive_mode = 'always'") || !strings.Contains(conf, "archive_command") {
+		t.Fatalf("the file after the switch-off must say archive_mode off (a restart is then pending) and still name the helper for the running instance:\n%s", conf)
 	}
 	if !strings.Contains(conf, "archive_timeout = '0s'") || !strings.Contains(conf, "summarize_wal = 'off'") {
 		t.Fatalf("the neutral values are not written:\n%s", conf)

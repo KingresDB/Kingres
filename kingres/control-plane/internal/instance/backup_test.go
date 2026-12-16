@@ -172,3 +172,28 @@ func TestTheReplicationRuleOfACopyIsPeerAndNotScram(t *testing.T) {
 		t.Fatal("a replication rule is left after the feature was switched off")
 	}
 }
+
+// After a switch-off the file says archive_mode off (PostgreSQL then reports it as waiting for a restart) while the helper stays named for the running instance; the restart
+// removes the block.
+func TestASwitchedOffBlockRendersArchiveModeOffAndTheRestartDropsIt(t *testing.T) {
+	s := backupBaseSettings()
+	b := *block()
+	b.Off, b.TimeoutSeconds, b.Summarize = true, 0, false
+	s.Backup = &b
+	txt, err := RenderManaged(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(txt, "archive_mode = 'off'") || strings.Contains(txt, "archive_mode = 'always'") || !strings.Contains(txt, "kingres-backup push") {
+		t.Errorf("a switched-off block:\n%s", txt)
+	}
+	if err := dropEndedBackupBlock(&s); err != nil || s.Backup != nil {
+		t.Errorf("the restart keeps the block of a switch-off: %+v", s.Backup)
+	}
+	live := backupBaseSettings()
+	live.Backup = block()
+	_ = dropEndedBackupBlock(&live)
+	if live.Backup == nil {
+		t.Error("the restart dropped a live block")
+	}
+}

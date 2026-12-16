@@ -48,7 +48,8 @@ const aggregates = useApproximateAggregates(
 const sketchesOn = computed(() => aggregates.data.value?.enabled === true)
 const SKETCH_FUNCTIONS =
   'hll_add_agg, hll_union_agg, hll_cardinality, approx_count_distinct, topn_add_agg, topn_union_agg, topn_list, tdigest_agg, tdigest_quantile'
-const sql = ref('select * from orders')
+// Empty on purpose: a statement that names a table of one particular database does not belong in a box that every database shares.
+const sql = ref('')
 const rowLimit = ref<number | string>(1000)
 /** Seconds; empty means the server default (30 s). */
 const timeoutSeconds = ref<number | string>(30)
@@ -121,6 +122,13 @@ const canRun = computed(
     !limitError.value &&
     !timeoutError.value,
 )
+/** Why Run does nothing right now, said on the button (title and the text a screen reader gets). */
+const runBlockedReason = computed(() => {
+  if (running.value) return ''
+  if (!database.value) return 'Choose a database first.'
+  if (sql.value.trim() === '') return 'Type a statement first.'
+  return limitError.value || timeoutError.value ? 'Fix the row limit or the timeout first.' : ''
+})
 
 async function runStatement(): Promise<void> {
   if (!canRun.value) return
@@ -286,6 +294,9 @@ const plan = computed(() => {
   const lines = r ? planLines(r.data) : null
   return lines ? { lines, summary: summarizePlan(lines) } : null
 })
+// Older answers (and some test doubles) carry no notices.
+const notices = computed(() => result.value?.data.notices ?? [])
+const noticesDropped = computed(() => result.value?.data.noticesDropped ?? 0)
 const hiddenRows = computed(() => (result.value?.data.rows.length ?? 0) - shownRows.value.length)
 </script>
 
@@ -348,9 +359,14 @@ const hiddenRows = computed(() => (result.value?.data.rows.length ?? 0) - shownR
         }}</span>
         <span v-else id="w-timeout-hint" class="hint">Empty uses the server default.</span>
       </div>
-      <GateButton op="executeQuery" variant="primary" :disabled="!canRun" @click="runStatement">{{
-        running ? 'Running...' : 'Run'
-      }}</GateButton>
+      <GateButton
+        op="executeQuery"
+        variant="primary"
+        :disabled="!canRun"
+        :blocked-reason="runBlockedReason"
+        @click="runStatement"
+        >{{ running ? 'Running...' : 'Run' }}</GateButton
+      >
       <GateButton
         v-if="running"
         op="cancelStatement"
@@ -378,6 +394,7 @@ const hiddenRows = computed(() => (result.value?.data.rows.length ?? 0) - shownR
         class="mono"
         rows="8"
         spellcheck="false"
+        placeholder="select 1"
         :readonly="running"
         @keydown="onKey"
       />
@@ -459,6 +476,30 @@ const hiddenRows = computed(() => (result.value?.data.rows.length ?? 0) - shownR
           result.
         </span>
       </p>
+      <div v-if="notices.length" class="stack" data-testid="notices" role="status">
+        <p
+          v-for="(n, i) in notices"
+          :key="i"
+          class="notice"
+          :class="n.severity === 'WARNING' ? 'tone-warn' : 'tone-info'"
+          data-testid="notice"
+        >
+          <span aria-hidden="true">{{ n.severity === 'WARNING' ? '&#9650;' : '&#9432;' }}</span>
+          <span>
+            <strong>{{ n.severity }}</strong>:
+            <SafeName :value="n.message" kind="text" :max="LONG" />
+            <template v-if="n.detail">
+              Detail: <SafeName :value="n.detail" kind="text" :max="LONG"
+            /></template>
+            <template v-if="n.hint">
+              Hint: <SafeName :value="n.hint" kind="text" :max="LONG"
+            /></template>
+          </span>
+        </p>
+        <p v-if="noticesDropped > 0" class="muted" data-testid="notices-dropped">
+          {{ formatNumber(noticesDropped) }} more notice(s) are not shown.
+        </p>
+      </div>
       <div v-if="plan" class="stack" data-testid="plan">
         <p v-if="plan.summary" class="notice tone-info" role="status" data-testid="plan-summary">
           <span aria-hidden="true">&#9432;</span>

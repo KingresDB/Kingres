@@ -18,23 +18,31 @@ Everything in the tree exists; `kingres-cli` is `control-plane/cmd/kingres-cli` 
     kingres_columnar/             Columnar table access method, C
     kingres_sketch/               Approximate aggregates, C
     kingres_timepart/             Time partitioning and retention, SQL and PL/pgSQL
+    kingres_ldap_password/        The stored LDAP bind password (search and bind), C
     ...                            Upstream contrib modules, untouched
   src/, doc/, config/, ...         Upstream PostgreSQL, changed only by registered core patches
   kingres/
     README.md                      Project entry point
     api/                           OpenAPI contract (openapi.yaml); the REST API is defined here first
-    control-plane/                 Go module: kingresd, kingres-watchdog and kingres-cli
+    control-plane/                 Go module: kingresd, kingres-watchdog, kingres-cli, kingres-backup, kingres-bench and kingres-ots-run
       cmd/                           One subdirectory per executable (main packages only)
         kingres-bench/                   Phase 17: benchmark and chaos harness tool (not packaged)
       internal/                      All other Go packages (agent, manager, router, task engine, REST handlers)
         bench/                          Phase 17: workload definitions, run descriptor, statistics, safety limits, run plan and report (no run needed; produces no figure by itself)
         chaos/                          Phase 17: fault catalogue, schedule generator, live budget class, scheduler, history and checker of the chaos harness (injects nothing itself)
-    bench/                         Phase 17 and 20: measurement scripts, workload runners and the documentation of the harness (harness.md)
+    bench/                         Phase 17 and 20: measurement scripts, workload runners, campaigns and the documentation of the harness (harness.md)
     web/                           Vue 3 and TypeScript panel
-    verifier/                      Standalone ledger verifier (does not trust the database)
-    packaging/                     deb, Docker image, systemd unit, release script for the kingres package
-    dev/                           Developer scripts
-    bench/                         Measurement scripts of phase 20 (Warm-up); phase 17 extends the folder (rig/, chaos/, workloads/, test/)
+    verifier/                      Standalone ledger verifier (does not trust the database) and kingres-upgrade-helper
+    witness/                       kingres-witness, a witness of the multi-node ledger (own Go module)
+    notary/                        kingres-notary, a validator of the checkpoint notary (own Go module)
+    operator/                      kingres-operator, the Kubernetes operator (own Go module)
+    deploy/                        The Helm charts (kingres-cluster, kingres-operator), build-charts.sh and the chart tests
+    extensions/                    The registry of the third-party extensions and their build recipes
+    cdc/                           The runner of change data capture (phase 25)
+    brand/                         Logo files
+    research/                      Spikes and models of phase 8
+    packaging/                     deb, rpm, Docker images, systemd unit, release script for the kingres package
+    dev/                           Developer scripts (build.sh, ext.sh, ext-majors.sh, setup-ubuntu.sh)
     docs/
       architecture.md              Design and decisions (source of truth)
       research/                    Research notes behind the architecture document
@@ -53,7 +61,7 @@ Everything in the tree exists; `kingres-cli` is `control-plane/cmd/kingres-cli` 
 
 Notes:
 
-- The architecture document's sketch also lists `deploy/` (Docker, Helm, Patroni templates) and `ci/`. They are not part of the current tree. When they are needed they go under `kingres/deploy/` and `kingres/ci/` so that the top level of the repository stays upstream's.
+- The architecture document's sketch also lists `deploy/` (Docker, Helm, Patroni templates) and `ci/`. `kingres/deploy/` exists now and holds the Helm charts; there are no Patroni templates (no Patroni, by design) and no `kingres/ci/` directory. A directory that is needed goes under `kingres/` so that the top level of the repository stays upstream's.
 - The sketch's `control-plane/agent`, `manager`, `api` and `cli` are roles, not separate directories: the architecture document says `kingres-agent` and `kingres-manager` are roles inside the single `kingresd` binary. They are Go packages under `kingres/control-plane/internal/`.
 - The sketch's `patches/` directory is replaced by the register in [core-patches.md](core-patches.md).
 

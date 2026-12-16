@@ -559,7 +559,7 @@ func TestLedgerPublicationEndsWhenADatabaseIsDroppedAndWhenItVanishes(t *testing
 	}
 
 	// dropDatabase: the final round, the events, the retired leaf; the old files stay served
-	task := follower.Expect(202, "DELETE", "/databases/drop_db", nil)
+	task := follower.Expect(202, "DELETE", "/databases/drop_db?confirm=drop_db", nil)
 	done := follower.WaitTaskDone(clustertest.TaskID(task), 4*time.Minute)
 	if done["state"] != "done" {
 		t.Fatalf("drop: %v", done)

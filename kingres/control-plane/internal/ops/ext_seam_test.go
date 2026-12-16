@@ -38,8 +38,8 @@ func TestKeProblemMapsTheSQLStatesOfTheShardingExtension(t *testing.T) {
 		if ee.code != c.want {
 			t.Errorf("%s: code %s, want %s", c.state, ee.code, c.want)
 		}
-		if !strings.Contains(ee.msg, "SQLSTATE "+c.state) || !strings.Contains(ee.msg, "public.t") {
-			t.Errorf("%s: message %q names neither the SQLSTATE nor the detail", c.state, ee.msg)
+		if ee.state != c.state || ee.callError().SQLState != c.state || !strings.Contains(ee.msg, "public.t") || strings.Contains(ee.msg, "SQLSTATE") {
+			t.Errorf("%s: the state %q is carried in its field and the message %q names the detail and not the state", c.state, ee.state, ee.msg)
 		}
 		if ee.TaskCode() != string(c.want) {
 			t.Errorf("%s: the task records %q", c.state, ee.TaskCode())
@@ -66,7 +66,7 @@ func TestKeProblemMapsTheSQLStatesOfTheShardingExtension(t *testing.T) {
 		if !errors.As(err, &ee) {
 			t.Fatalf("%s: %T %v", c.name, err, err)
 		}
-		if ee.code != c.want || ee.callError().Status != c.status || !strings.Contains(ee.msg, c.note) || !strings.Contains(ee.msg, "SQLSTATE "+pe.Code) {
+		if ee.code != c.want || ee.callError().Status != c.status || !strings.Contains(ee.msg, c.note) || ee.state != pe.Code || strings.Contains(ee.msg, "SQLSTATE") {
 			t.Errorf("%s: code %s status %d message %q", c.name, ee.code, ee.callError().Status, ee.msg)
 		}
 	}

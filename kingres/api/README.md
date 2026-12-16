@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.57.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.58.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). A running server serves the document of its own build at `GET /api/v1/openapi.yaml` and `/api/v1/openapi.json` (signed in, any role; the release page of a version carries the same file, and `kingres-cli openapi` fetches it). `go generate ./internal/contract` (in `kingres/control-plane`) also writes the compressed copy that `kingresd` embeds, so a change of this file is followed by that command. Lint it and run the mechanical rule check with:
 
 ```
@@ -451,6 +451,29 @@ Tag `Atomic visibility`: four operations for phase 8 (`kingres/docs/design/phase
 
 ## Changelog
 
+### 0.58.0
+
+Revision for the review of the REST server against its contract (the contract now says what the server answers, and the server refuses what the contract refuses). 1 operation added (398 operations, 312 paths), on top of the 397 of 0.57.0: `deleteBackupRepository` (tag `Backup`, `kingres_admin`; 409 `repository_in_use` while something still needs the repository). A client built for 0.57.0 keeps working for every request it sends that the contract allowed, but **this revision is not only additive**: the items under Breaking are changes that a script written against the loose server of 0.57.0 can hit.
+
+#### Breaking
+
+- `DELETE /databases/{databaseName}` needs the query parameter `confirm` equal to the database name; the contract always required it, the server did not check it. A drop without it is now 400 `validation_failed`.
+- `GET /setup/state` of an initialized server no longer carries `address`, `hostname` or `postgresVersion` for a caller without a session. `NodeStateInfo.required` shrank from `state`, `address`, `hostname`, `version`, `postgresVersion`, `setupTokenRequired`, `localhostOnly`, `setupTask` to `state`, `version`, `setupTokenRequired`, `localhostOnly`, `setupTask`. A client that treats the removed members as always present must read them as optional.
+- Stricter validation, each a 400 `validation_failed` (or `unknown_property`) where 0.57.0 read the request loosely: a required boolean or number that is left out, a member sent empty (`""`, `0` or `null`) where the contract forbids empty, a member whose key differs in case from the contract (`Mode` for `mode`), a value sent twice where `uniqueItems` holds, a path id below its minimum, a `GET /servers` with a `status` that is not in the enum, and the new limits (`additionalProperties: false` on the closed schemas, the maxima of `stripeRowCount`, `chunkRowCount`, the memory quota and `compressionLevel`, a partition name of at most 63 characters, an S3 endpoint that is link-local, multicast or unspecified, an automatic failover time under 30 seconds, a `sharding.bucketCount` or `ledger.digestIntervalSeconds` of 0, an empty `serverId` or `shardGroupIds`).
+- The path parameter `alertId` of `acknowledgeAlert` has `minimum: 1`; `PUT /alerts/0/acknowledgement` is 400, not 404.
+- **S3 endpoints in shared address space are refused.** A backup repository or anchor target whose S3 endpoint is, or resolves to, an address in `100.64.0.0/10` (shared address space: carrier-grade NAT, and the range that Tailscale uses) is now refused, like link-local, multicast, unspecified, broadcast and cloud metadata addresses; IPv4 addresses carried in IPv6 forms (`::ffff:a.b.c.d`, the compatible form `::a.b.c.d`, 6to4, Teredo, NAT64) are judged as the IPv4 address they carry. A MinIO or another S3 store that is reached through such an address stops working until it gets an address outside these ranges.
+
+#### Additive
+
+- Operation `deleteBackupRepository` (`DELETE /backup/repositories/{repositoryId}`).
+- Partial warm-policy options: `putWarmPolicy` and `previewWarmPolicy` accept a partial `options` object: the request schema is the new `WarmPolicyOptionsInput`, whose members are all optional (`WarmPolicyOptions`, what a policy carries when it is read, is unchanged). A member that is left out keeps the STORED value when the policy exists and takes its default when it is new, so `{"options":{"priority":200}}` leaves a paused table paused. This relaxes a request that 0.57.0 refused, so it is additive.
+- `AlertKind` has `archiveAwaitingGroup`; `ProblemCode` has `copy_speed_not_measured`; `executeQuery` answers `notices` (what PostgreSQL sent as notices); `GET /servers` applies its `status` and `serverGroup` filters. Clients must already tolerate alert kinds and problem codes they do not know.
+- Every authenticated operation lists the 400 response, which the guard and the path-parameter validators can answer.
+
+#### Documentation
+
+- The operations of the contract state what the server answers: the 409 and 410 answers of `listLedgerClientKeys`, `getLedgerBundle`, `getCaEscrow` and `setCaEscrow`, the limits of the cdc settings, storage, partition policy, memory quota and anchor target names, and the audit actions that the task engines write.
+
 ### 0.57.0
 
 Revision for the patch release 0.5.1: one new alert kind, one wider meaning of an existing state, and documentation. The example of `addServer` and the descriptions of `JoinClusterRequest.serverGroup` and `AddServerRequest.serverGroup` said that a server can be placed in a group when it joins or is added; the server has always refused it (422 `unsupported` on `/serverGroup`), so they now say that the member must be null or left out and that the group is set afterwards with `updateServer`. 0 operations added (397 operations, 312 paths), on top of the 397 of 0.56.0. **No change that is not additive:** no operation, schema member, enum value or problem code is added, removed or changes meaning, and a client built for 0.56.0 keeps working. The two new calls of the failover of the map group (`POST /failover/map/attempt` and `GET /failover/map/status`) are internal peer calls of the server-to-server API (`control-plane/internal-api.md`), not operations of this contract. The operation table of `kingres-cli` and the embedded copy of the document are regenerated; the console types need no change (`kingres-cli server add` loses its `--group` flag, which the server refused).
@@ -470,7 +493,7 @@ None.
 
 ### 0.56.0
 
-Revision for phase 25 (change data capture: a permanent read-only mirror of another database, and the cutover; not released). Built on top of 0.55.0 (the incoming direction of the live transfer). Summary for the panel:
+Revision for phase 25 (change data capture: a permanent read-only mirror of another database, and the cutover; released in 0.5.0). Built on top of 0.55.0 (the incoming direction of the live transfer). Summary for the panel:
 33 operations added (397 operations, 312 paths), on top of the 364 of 0.55.0: the tag `Cdc` with `listCdcSources`, `createCdcSource`, `getCdcSource`, `updateCdcSource`, `deleteCdcSource`, `testCdcSource`, `listCdcMirrors`, `createCdcMirror`, `getCdcMirror`, `updateCdcMirror`, `deleteCdcMirror`, `updateCdcMirrorSettings`, `preflightCdcMirror`, `startCdcMirror`, `pauseCdcMirror`, `resumeCdcMirror`, `stopCdcMirror`, `resnapshotCdcMirror`, `listCdcMirrorTables`, `retryCdcTable`, `excludeCdcTable`, `applyCdcTruncate`, `listCdcMirrorEvents`, `repairCdcMirrorGuard`, `resumeCdcMirrorAfterRestore`, `releaseCdcMirrorTables`, `listCdcServers`, `confirmCdcDriver`, `planCdcCutover`, `cutoverCdcMirror`, `getCdcCutover`, `finishCdcMirror` and `cancelCdcCutover`. **No change that is not additive.**
 
 #### Breaking

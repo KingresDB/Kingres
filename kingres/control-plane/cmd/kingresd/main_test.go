@@ -157,3 +157,39 @@ func TestRunFailsWhenAddressIsTaken(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+// TestStopInstancesReportsTheConfiguredPostgreSQLPrograms: "-stop-instances" (the ExecStop of the unit and the last step of the image entry point) does not verify the
+// PostgreSQL programs, but it must not say that none were found when pg-bin-dir names them. The warning belongs to a server that really has none.
+func TestStopInstancesReportsTheConfiguredPostgreSQLPrograms(t *testing.T) {
+	bin := t.TempDir()
+	for _, p := range []string{"postgres", "initdb", "pg_ctl"} {
+		if err := os.WriteFile(filepath.Join(bin, p), []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, c := range []struct {
+		name    string
+		binDir  string
+		warning bool
+	}{
+		{"programs configured", bin, false},
+		{"no programs", filepath.Join(t.TempDir(), "none"), true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// without pg-bin-dir the programs are looked for on PATH: a machine that has PostgreSQL there is not a server that has none
+			t.Setenv("PATH", t.TempDir())
+			var logs syncBuffer
+			args := []string{"-stop-instances", "-data-dir", testutil.TempDir(t), "-log-format", "text"}
+			if !c.warning {
+				args = append(args, "-pg-bin-dir", c.binDir)
+			}
+			if err := run(context.Background(), args, func(k string) (string, bool) { return "", false }, &logs, nil); err != nil {
+				t.Fatalf("run: %v\n%s", err, logs.String())
+			}
+			got := strings.Contains(logs.String(), "no PostgreSQL programs found")
+			if got != c.warning {
+				t.Fatalf("warning %v, want %v:\n%s", got, c.warning, logs.String())
+			}
+		})
+	}
+}

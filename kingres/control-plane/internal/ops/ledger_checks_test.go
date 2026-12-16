@@ -4,10 +4,14 @@
 package ops
 
 import (
+	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ledgerreport"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
 )
 
 func item(size int64, target int64, result string) api.LedgerAnchorCheckItem {
@@ -35,5 +39,24 @@ func TestTheSummaryOfATruncatedCheckSaysSo(t *testing.T) {
 	s := anchorsSummary(api.LedgerAnchorsCheck{Truncated: true, Items: []api.LedgerAnchorCheckItem{item(1, 1, api.CheckOK)}}, api.CheckIncomplete)
 	if !strings.Contains(s, "only the newest were checked") {
 		t.Error(s)
+	}
+}
+
+type noReports struct{ ledgerreport.Store }
+
+func (noReports) List(context.Context, ledgerreport.Filter) ([]api.LedgerCheckReport, error) {
+	return nil, nil
+}
+
+// A database with no stored report lists an empty array, not null.
+func TestAnEmptyListOfCheckReportsIsAnArrayNotNull(t *testing.T) {
+	o := &Ops{LedgerReports: noReports{}}
+	page, err := o.ListCheckReports(context.Background(), "shop", "", 0, store.Page{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(page)
+	if !strings.Contains(string(b), `"items":[]`) {
+		t.Fatalf("%s", b)
 	}
 }

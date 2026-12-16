@@ -92,6 +92,7 @@ type Manager struct {
 	log                 *slog.Logger
 	startTO             time.Duration
 	stopTO              time.Duration
+	held                holds
 	serviceStopping     atomic.Bool          // StopForShutdown was called: no start follows a wait for a shutdown
 	stopTOHook          func() time.Duration // tests only (SetStopTimeoutHook)
 	serviceStopCheck    func() bool          // SetServiceStopCheck
@@ -225,6 +226,7 @@ type Spec struct {
 // configuration and pg_hba.conf. It does not start the instance. A failure
 // removes what it created.
 func (m *Manager) Init(ctx context.Context, s Spec) (err error) {
+	m.HoldStopped(s.ID, false) // a new instance of this id has no operator stop behind it
 	dir, err := m.Dir(s.ID)
 	if err != nil {
 		return err
@@ -439,7 +441,17 @@ func (m *Manager) Start(ctx context.Context, id int) error {
 	return m.start(ctx, id)
 }
 
+// start brings the instance up. An instance that is up has no operator's stop to keep: every start path (the operator's, a failover, a promotion, a rebuild, a restart)
+// ends here, and a start that succeeded clears the mark of HoldStopped.
 func (m *Manager) start(ctx context.Context, id int) error {
+	err := m.startInstance(ctx, id)
+	if err == nil {
+		m.HoldStopped(id, false)
+	}
+	return err
+}
+
+func (m *Manager) startInstance(ctx context.Context, id int) error {
 	if _, err := m.Managed(id); err != nil {
 		return err
 	}
@@ -727,6 +739,12 @@ func (m *Manager) restart(ctx context.Context, id int, before func() (func(error
 		var cancel context.CancelFunc
 		startCtx, cancel = context.WithTimeout(context.WithoutCancel(ctx), m.startTO+30*time.Second)
 		defer cancel()
+	}
+	if stopErr == nil {
+		// a switch-off of the backup left its block until this restart: the instance is down, so the block goes now and it starts without an archive (archive_mode off)
+		if uerr := m.UpdateManaged(ctx, id, dropEndedBackupBlock); uerr != nil && !errors.Is(uerr, os.ErrNotExist) {
+			m.log.Warn("instance: the block of the switched-off backup could not be removed at the restart", "instance", id, "error", uerr)
+		}
 	}
 	var undo func(error) error
 	if before != nil && stopErr == nil {
