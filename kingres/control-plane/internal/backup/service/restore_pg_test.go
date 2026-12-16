@@ -220,6 +220,10 @@ func TestPlanAndStartOfATableRestoreOnTheSystemDatabase(t *testing.T) {
 		t.Fatalf("%+v %v", page, err)
 	}
 
+	// the restore has ended: a plan is refused while one is under way (before the archive is looked at)
+	if err := s.Sys(ctx, func(c *pgx.Conn) error { return catalog.FinishRestore(ctx, c, id, "failed", nil) }); err != nil {
+		t.Fatal(err)
+	}
 	// a hole in the archive after the plan was read: the plan is refused
 	drop(8)
 	if _, err := s.PlanRestore(ctx, tableRequest(pid)); !isRefusal(err, restoreplan.CodeArchiveGap) || !strings.Contains(err.Error(), repo.SegmentName(1, 8*restoreSeg, restoreSeg)) {
@@ -310,14 +314,14 @@ func TestStartOfAnInstanceRestoreNeedsTheTypedConfirmation(t *testing.T) {
 func TestTheMapGroupIsNotRestoredAlone(t *testing.T) {
 	s, rs, _, _, _ := restoreRig(t, 1<<30)
 	ctx := context.Background()
-	plan, err := s.PlanRestore(ctx, instanceRequest(0))
-	if err != nil {
-		t.Fatal(err)
+	// the plan refuses the map group (issue 70), so no digest of a plan of it exists: the start refuses whatever digest and words it is given, and starts no task
+	if _, err := s.PlanRestore(ctx, instanceRequest(0)); !isRefusal(err, restoreplan.CodeTargetNotAllowed) {
+		t.Fatalf("the plan of the map group: %v", err)
 	}
 	zero := 0
-	req := service.RestoreRequest{Request: instanceRequest(0), PlanDigest: plan.Digest, AcknowledgeDataLoss: true,
-		Confirm: &service.RestoreConfirm{Word: "restore", GroupID: &zero, LastArchivedTime: plan.Groups[0].LastArchivedAt.UTC().Format(time.RFC3339)}}
-	if _, _, err := s.StartRestore(ctx, req, "alice"); !isRefusal(err, restoreplan.CodeTargetNotAllowed) || rs.calls != 0 {
+	req := service.RestoreRequest{Request: instanceRequest(0), PlanDigest: "0000", AcknowledgeDataLoss: true,
+		Confirm: &service.RestoreConfirm{Word: "restore", GroupID: &zero, LastArchivedTime: time.Now().UTC().Format(time.RFC3339)}}
+	if _, _, err := s.StartRestore(ctx, req, "alice"); err == nil || rs.calls != 0 {
 		t.Fatalf("the map group: %v (%d tasks)", err, rs.calls)
 	}
 }

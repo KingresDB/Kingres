@@ -492,7 +492,7 @@ func TestAPublicKeyRepositoryRefusesTheOperationsThatReadItsBackups(t *testing.T
 	if _, _, err := s.ExpireBackups(ctx, id, false, "t"); !errors.Is(err, service.ErrCredentialsMissing) || len(rec.got) != before {
 		t.Errorf("an expiry: %v (tasks %d)", err, len(rec.got))
 	}
-	g := 0
+	g := 1 // the map group (0) is refused before the repository is read: its restore is a part of the restore of a cluster
 	if _, err := s.PlanRestore(ctx, restoreplan.Request{Kind: restoreplan.KindInstance, GroupID: &g, Target: restoreplan.Target{Type: restoreplan.TargetLatest}}); !errors.Is(err, service.ErrCredentialsMissing) {
 		t.Errorf("the plan of a restore: %v", err)
 	}
