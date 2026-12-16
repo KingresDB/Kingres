@@ -307,3 +307,51 @@ func TestAPartialReplaceKeepsTheStoredOptions(t *testing.T) {
 		t.Errorf("new policy: %v %+v", err, p.Options)
 	}
 }
+
+// racingInspect runs a second set of the same policy while the first one is between its read of the stored values and its write.
+type racingInspect struct {
+	fakeInspect
+	once  bool
+	other func()
+}
+
+func (r *racingInspect) Inspect(ctx context.Context, req wire.WarmInspectRequest) ([]warmup.ServerInspect, error) {
+	if !r.once {
+		r.once = true
+		r.other()
+	}
+	return r.fakeInspect.Inspect(ctx, req)
+}
+
+// Two partial sets that read the same revision never lose an update: the one that writes second finds the revision moved and gets revision_conflict
+// instead of writing its stale merge over the other (review of pull request #93).
+func TestTwoConcurrentPartialSetsDoNotLoseAnUpdate(t *testing.T) {
+	core, admin := pgCore(t)
+	ctx := context.Background()
+	exec(t, admin, `INSERT INTO kingres_cp.warm_database (database_name, enabled, state, changed_by) VALUES ('shop', true, 'on', 'admin')`)
+	plain := &fakeInspect{servers: twoServers(func(string, int) wire.WarmPolicyState { return okState(5, 7001, 1<<20) })}
+	def := warmup.PolicyOptions{Enabled: true, Indexes: true, Toast: true, Priority: 100, TargetPercent: 80}
+	if _, err := core.PutPolicy(ctx, plain, "alice", "shop", "public", "orders", warmup.PolicyRequest{Options: &def}); err != nil {
+		t.Fatal(err)
+	}
+	// B reads revision 1; while it works, A sets the priority (revision 2); then B writes its merge of the stale values.
+	setA, _ := warmup.ParsePolicyRequest([]byte(`{"options":{"priority":200}}`))
+	setB, _ := warmup.ParsePolicyRequest([]byte(`{"options":{"indexes":false}}`))
+	racing := &racingInspect{fakeInspect: *plain}
+	racing.other = func() {
+		if _, err := core.PutPolicy(ctx, plain, "alice", "shop", "public", "orders", setA); err != nil {
+			t.Error(err)
+		}
+	}
+	_, err := core.PutPolicy(ctx, racing, "bob", "shop", "public", "orders", setB)
+	if asProblem(t, err).Code != problem.RevisionConflict {
+		t.Fatalf("the second writer got %v, want revision_conflict", err)
+	}
+	p, err := core.Policy(ctx, "shop", "public", "orders")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Options.Priority != 200 || !p.Options.Indexes || p.Revision != 2 {
+		t.Errorf("the update of the first writer was lost or the loser wrote: %+v revision %d", p.Options, p.Revision)
+	}
+}

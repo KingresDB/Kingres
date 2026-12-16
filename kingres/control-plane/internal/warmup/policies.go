@@ -366,6 +366,7 @@ func (c *Core) PutPolicy(ctx context.Context, insp Inspector, actor, db, schema,
 		return Policy{}, budgetProblem(rows)
 	}
 	o := cd.opts
+	readRev := cd.rev
 	err = c.Run(ctx, func(tx pgx.Tx) error {
 		if cd.id == 0 {
 			return tx.QueryRow(ctx, `INSERT INTO kingres_cp.warm_policy (database_name, schema_name, table_name, enabled, warm_indexes, warm_toast, newest_partitions, priority, target_percent, warm_standbys,
@@ -374,8 +375,14 @@ func (c *Core) PutPolicy(ctx context.Context, insp Inspector, actor, db, schema,
 				db, schema, table, o.Enabled, o.Indexes, o.Toast, o.NewestPartitions, o.Priority, o.TargetPercent, o.Standbys,
 				int64(cd.anchor.DatabaseOID), int64(cd.anchor.RootOID), relkindOf(cd.anchor), cd.anchor.RootSignature, actor).Scan(&cd.id)
 		}
-		_, err := tx.Exec(ctx, `UPDATE kingres_cp.warm_policy SET enabled = $2, warm_indexes = $3, warm_toast = $4, newest_partitions = $5, priority = $6, target_percent = $7, warm_standbys = $8,
-				revision = revision + 1, updated_at = now(), updated_by = $9 WHERE id = $1`, cd.id, o.Enabled, o.Indexes, o.Toast, o.NewestPartitions, o.Priority, o.TargetPercent, o.Standbys, actor)
+		// A replace writes only over the revision that it read (and merged its partial body with): a policy that changed in the meantime is a conflict, so
+		// that two concurrent partial sets never lose an update (review of pull request #93).
+		tag, err := tx.Exec(ctx, `UPDATE kingres_cp.warm_policy SET enabled = $2, warm_indexes = $3, warm_toast = $4, newest_partitions = $5, priority = $6, target_percent = $7, warm_standbys = $8,
+				revision = revision + 1, updated_at = now(), updated_by = $9 WHERE id = $1 AND revision = $10`,
+			cd.id, o.Enabled, o.Indexes, o.Toast, o.NewestPartitions, o.Priority, o.TargetPercent, o.Standbys, actor, readRev)
+		if err == nil && tag.RowsAffected() == 0 {
+			return problem.New(problem.RevisionConflict, "The policy was changed after it was read; read it again.")
+		}
 		return err
 	})
 	if err != nil {
