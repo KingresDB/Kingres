@@ -26,9 +26,11 @@ import {
   blockerLabel,
   groupStateMeta,
   groupTitle,
+  isSwitchover,
   KIND_LABEL,
   mapGroupPauseHint,
   phaseLabel,
+  runName,
   runStateMeta,
   TRIGGER_LABEL,
 } from '@/lib/failover'
@@ -79,7 +81,7 @@ const title = computed(() => {
   const r = run.value
   if (!r) return ''
   if (r.kind === 'restorePreferredPrimaries') return 'Restoring the preferred primaries'
-  return r.serverId ? `Failover of server ${r.serverId}` : 'Failover'
+  return runName(r)
 })
 const phase = computed(() => phaseLabel(run.value?.phase))
 const mapMoving = computed(() => run.value?.phase === 'bootstrap')
@@ -212,9 +214,12 @@ watch(
         announce(`Shard group ${g.shardGroupId} has a new primary.`)
       }
     if (r.state === 'paused' && before.state !== 'paused')
-      announce('The failover needs your decision.', 'assertive')
+      announce(
+        `The ${isSwitchover(r) ? 'switchover' : 'failover'} needs your decision.`,
+        'assertive',
+      )
     if (r.state === 'failed' && before.state !== 'failed')
-      announce('The failover failed.', 'assertive')
+      announce(`The ${isSwitchover(r) ? 'switchover' : 'failover'} failed.`, 'assertive')
     if (r.state === 'idle' && (before.state === 'running' || before.state === 'paused')) {
       seen.clear()
       announce(`${title.value} has ended.`)
@@ -388,7 +393,7 @@ watch(
         data-testid="cancel-failover"
         @click="cancel.mutate()"
       >
-        Cancel the failover
+        Cancel the {{ isSwitchover(run) ? 'switchover' : 'failover' }}
       </GateButton>
       <span v-if="cancelBlocked" class="muted" data-testid="cancel-reason" aria-hidden="true">{{
         cancelBlocked
