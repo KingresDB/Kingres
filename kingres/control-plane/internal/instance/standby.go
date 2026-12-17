@@ -350,6 +350,20 @@ func (m *Manager) Rewind(ctx context.Context, id int, conninfo string) (string, 
 	return out, os.WriteFile(filepath.Join(data, "standby.signal"), nil, 0o600)
 }
 
+// StartAsStandby makes the stopped directory of a former primary a standby that needs no pg_rewind: it only writes standby.signal. The caller has
+// shown that nothing is to be rewound (pg_rewind --dry-run said so on a directory whose state is "shut down"): the shutdown checkpoint of the old
+// primary is where the history of the new primary parts from it, so the instance replays the new timeline from its own checkpoint.
+func (m *Manager) StartAsStandby(ctx context.Context, id int) error {
+	if err := m.moveGuard(ctx, id, opRebuild); err != nil {
+		return err
+	}
+	if err := m.rewindable(ctx, id); err != nil {
+		return err
+	}
+	data, _ := m.DataDir(id)
+	return os.WriteFile(filepath.Join(data, "standby.signal"), nil, 0o600)
+}
+
 // RewindDryRun runs pg_rewind --dry-run --progress against the same source and returns what it printed: where the
 // histories parted and how much would be copied. The target is not modified, except that pg_rewind finishes its crash
 // recovery first when it was not shut down cleanly (the shutdown checkpoint it leaves is the end of its WAL).
