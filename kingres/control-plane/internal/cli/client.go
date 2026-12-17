@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/contract"
 )
@@ -549,7 +550,7 @@ func readProblem(resp *http.Response) *APIError {
 	} else if len(raw) > 0 {
 		ae.Detail = sanitize(strings.TrimSpace(string(raw)))
 		if len(ae.Detail) > 300 {
-			ae.Detail = ae.Detail[:300] + "..."
+			ae.Detail = cutRunes(ae.Detail, 300) + "..."
 		}
 	}
 	if ae.Title == "" {
@@ -596,4 +597,15 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(k)
 	return k
+}
+
+// cutRunes cuts s to at most n bytes at a rune boundary, so a multi-byte character is never split.
+func cutRunes(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }

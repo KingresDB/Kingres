@@ -723,3 +723,19 @@ func TestAnUnknownOperationIdIsNotLogged(t *testing.T) {
 		t.Fatalf("log: %s", log.String())
 	}
 }
+
+func TestMethodsBeforeInitializeAreRefused(t *testing.T) {
+	c := start(t, Policy{}, &fakeBackend{})
+	if _, e := c.call("ping", map[string]any{}); e != nil {
+		t.Fatalf("ping before initialize: %v", e)
+	}
+	for _, m := range []string{"tools/list", "tools/call", "resources/list", "resources/read"} {
+		if _, e := c.call(m, map[string]any{"name": "x", "uri": "x"}); e == nil || e.Code != codeNotInitialized {
+			t.Fatalf("%s before initialize = %v", m, e)
+		}
+	}
+	c.initialize(nil)
+	if _, e := c.call("tools/list", map[string]any{}); e != nil {
+		t.Fatalf("tools/list after initialize: %v", e)
+	}
+}

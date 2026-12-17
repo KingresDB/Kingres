@@ -4,7 +4,6 @@
 package cluster
 
 import (
-	"errors"
 	"fmt"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/config"
@@ -74,8 +73,6 @@ func (s *Service) prepareWalRootWith(clusterID string, replicas int, allowanceBy
 func (s *Service) withWal(set instance.ManagedSettings, clusterID, device string) instance.ManagedSettings {
 	return set.WithWal(walcheck.Root, clusterID, s.cfg.ServerHost, device)
 }
-
-var errWalNoCluster = errors.New("the WAL root needs the id of the cluster")
 
 // maybeWal places the WAL of the settings below the root when wanted (a function that changes only the WAL fields).
 func (s *Service) maybeWal(set instance.ManagedSettings, want bool, clusterID string) instance.ManagedSettings {

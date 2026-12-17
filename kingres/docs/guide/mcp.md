@@ -81,6 +81,8 @@ A call needs a confirmation when the scope says so. With the default scope `dest
 
 A `DELETE` always needs one. The list is of the safe operations, not of the dangerous ones: an operation a later contract adds is confirmed until someone decides it is safe. It is `Destructive` in `internal/mcpserver/policy.go`; `kingres-cli mcp operations` prints it for a policy. (Until the review of 0.5 the list named the dangerous operations instead, and missed among others `setBackupRetention`, `disableBackup`, `createBackupRepository`, `setBackupRepositoryCredentials`, `setLdapBindSecret`, `addServer` and `startLiveTransfer`.)
 
+The client must send `initialize` first: until then the server answers `tools/list`, `tools/call` and the resource methods with the JSON-RPC error -32002 (`server not initialized`); only `ping` is answered before it.
+
 How the person confirms:
 
 - **The client can ask** (it announced MCP *elicitation*, protocol revision 2025-06-18): the MCP server sends the person, through the client, the operation, its method and path, its summary and the arguments (secrets as their `$secret` names only), and runs the call only when the person accepts. A declined or cancelled question ends the call without a request.

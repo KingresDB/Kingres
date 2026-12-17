@@ -44,14 +44,13 @@ var ErrLimit = errors.New("archive: the byte limit was reached")
 var ErrOrder = errors.New("archive: the entry is not the next one of the archive")
 
 type written struct {
-	name       string
-	offset     int64
-	crc        uint32
-	csize      uint64
-	usize      uint64
-	sha        string
-	zip64      bool
-	headerSize int64
+	name   string
+	offset int64
+	crc    uint32
+	csize  uint64
+	usize  uint64
+	sha    string
+	zip64  bool
 }
 
 // Writer writes an archive to a destination that is not seekable. Entries are written one after another in the fixed order (catalog.json, the three SQL

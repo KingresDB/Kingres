@@ -38,7 +38,8 @@ an argument**, so it is not in the process list or in the shell history. The ans
 - **Config file**: `kingres/cli.json` in the user config directory (`~/.config` on Linux, `%AppData%` on Windows),
   or the path in `--config` or `KINGRES_CONFIG`. It holds the token, never the password. It is written through a
   temporary file in the same folder, flushed to disk, and then renamed over the old file, so it is never half
-  written and never readable by others, not even for a moment. What protects it depends on the system:
+  written and never readable by others, not even for a moment. A config file that another user owns, or a symlink to such a
+  file, is refused when it is read. What protects it depends on the system:
   **Linux and macOS**: mode 0600, and a file with any group or other bit is refused when it is read.
   **Windows**: Windows has no modes, so the file gets an access list that lets in the current user alone and
   inherits nothing from the folder (`icacls FILE` shows one entry); when the file is read, an access list that
@@ -176,7 +177,7 @@ kingres-cli database extension install sales pg_trgm --wait
 kingres-cli preload plan --libraries auto_explain
 kingres-cli upgrade preflight 0.3.0
 kingres-cli upgrade start 0.3.0 --confirm 0.3.0 --confirm-backup --wait
-kingres-cli ledger proof sales --schema public --table acc --key id=1 --out proof.json
+kingres-cli ledger proof sales --schema public --table acc --key id=1 --out proof.json   # --out refuses a file that already exists
 kingres-cli openapi --out openapi.yaml && kingres-cli openapi --check
 kingres-cli --json task list --state failed | jq '.items[].id'
 ```

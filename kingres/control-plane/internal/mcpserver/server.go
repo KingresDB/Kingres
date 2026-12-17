@@ -43,6 +43,7 @@ const (
 	codeInvalidParams  = -32602
 	codeInternal       = -32603
 	codeServerBusy     = -32000
+	codeNotInitialized = -32002
 )
 
 // Options configure a server.
@@ -83,8 +84,9 @@ type Server struct {
 	inflight map[string]context.CancelFunc
 	nextID   atomic.Int64
 
-	canElicit atomic.Bool
-	logMu     sync.Mutex
+	canElicit   atomic.Bool
+	initialized atomic.Bool // set by a successful initialize; the other methods but ping wait for it
+	logMu       sync.Mutex
 	// elicitSlot lets one question to the person wait at a time.
 	elicitSlot chan struct{}
 	// queued counts the requests that run or wait for a place.
@@ -403,6 +405,11 @@ func (s *Server) handle(ctx context.Context, m *message) (any, error) {
 		return s.initialize(m.Params)
 	case "ping":
 		return map[string]any{}, nil
+	}
+	if !s.initialized.Load() {
+		return nil, &rpcError{Code: codeNotInitialized, Message: "server not initialized: send initialize first"}
+	}
+	switch m.Method {
 	case "tools/list":
 		return map[string]any{"tools": toolDefinitions()}, nil
 	case "tools/call":
@@ -456,6 +463,7 @@ func (s *Server) initialize(params json.RawMessage) (any, error) {
 	}
 	_, elicit := p.Capabilities["elicitation"]
 	s.canElicit.Store(elicit && version == "2025-06-18")
+	s.initialized.Store(true)
 	return map[string]any{
 		"protocolVersion": version,
 		"capabilities": map[string]any{
