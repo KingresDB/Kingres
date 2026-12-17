@@ -12,5 +12,5 @@ ingress:
   enabled: true
 image:
   digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
-  tag: 0.5.1
+  tag: 0.5.2
 nodeSelector: {disktype: ssd}

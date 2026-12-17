@@ -8,6 +8,10 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-17
+
+Released 2026-12-17, for PostgreSQL 18.7 and PostgreSQL 19.0, tagged `kingres-0.5.2-pg18` and `kingres-0.5.2-pg19`. It is the second patch release of the 0.5 line, made from the main branches `kingres-18` and `kingres-19`. It has no new GitHub issues to name: it is pull request #93 (the review of the REST server against its contract, the command line, the console, failover, backup, change data capture, security and tests) and pull request #94 (an MCP server for AI agents, the administration commands of `kingres-cli`, the console pages it lacked, a planned switchover without the long pause, the alerts of the failover and the write guard, the extensions of the system database after an image-only roll, and the log of a new node), each with the fixes of its reviews. **Unlike 0.5.1 this patch release has a Breaking list** (a stricter REST server and command line): read it before you upgrade. **REST contract:** 0.57.0 to 0.58.0, one operation added (`deleteBackupRepository`), not only additive. **System database:** no new migration (0050 to 0062, as in 0.5.1). **Extensions:** no SQL script of any extension changed, so no extension has a new version (`kingres_shard` 0.13, `kingres_timepart` 0.5, `kingres_ledger` 0.3, `kingres_columnar` 0.2, `kingres_sketch` 1.0); the C source of `kingres_shard` changed (the log of a new node), so its library is new in the package.
+
 ### Breaking
 
 These changes can stop a script or a setup that worked on 0.5.1; each says what to do.
@@ -56,6 +60,17 @@ These changes can stop a script or a setup that worked on 0.5.1; each says what 
 - **Packaging and documentation.** The Debian `postinst` finishes when `kingresd.env` was deleted; the image copies the licence files once. Every `kingresd` setting is documented with its default (a test keeps it so); the READMEs and the contract (the `Cdc` tag) no longer call phases 24 and 25 unreleased, and name only commands and operation ids that exist.
 - **Tests on Windows and after 0.5.1.** The console tests that open "Restore preferred primaries" make a group run away from its preferred server first (the button is blocked otherwise since 0.5.1); the count of alert kinds includes `systemMigrationPending`; two lint findings and one unformatted test file are fixed. The lease test of side-by-side fences checks that the stops overlap instead of a time bound that a loaded machine missed, and the 0.4.1 compatibility test of the upgrade no longer hangs for ten minutes when the `tar` on the PATH cannot unpack (the archive is read in Go).
 - **Tests.** Stale tests of the base that failed on PostgreSQL are brought in line with the code (backup service, sign-in code `no_cluster_role`, the reject rule written `+role`, the cdcrun lifecycle, the web tests of the workbench, the alert labels and the status badge), and three source files are formatted as `gofmt` wants.
+
+### Upgrade
+
+How a 0.5.1 installation moves to 0.5.2 is in [docs/guide/upgrade.md](docs/guide/upgrade.md), "From 0.5.1 to 0.5.2". In short:
+
+- Back up first; there is no rollback of a package.
+- Read the Breaking list above before you replace anything: S3 endpoints in shared address space, `GET /setup/state` without a session, `DELETE /databases/{databaseName}` with `confirm`, the stricter requests, the headers of `kingres-cli query`, `--acknowledge-*=false`, `kingres-cli logout`, the new destructive commands, and the nine commands that will need `--yes` from 0.6.0.
+- Replace the package (or the image) of the same major on every server, one at a time, the manager leader last. No migration and no extension update is needed. After an image-only roll the leader brings the extensions of the system database to the version of the package by itself (see "Extensions after an image-only roll" above).
+- A mirror started before 0.5.2 has no recorded driver: check the driver file before you resume it (see "CDC: a changed driver waits for an administrator" above).
+- On Kubernetes upgrade the operator chart first, then change `spec.version` and `spec.image.digest` and approve the staged revision; the operator does the image run.
+- Not verified for this release: a cluster of 0.5.1 and 0.5.2 servers over a long time. Finish the upgrade in one session.
 
 ## [0.5.1] - 2026-12-16
 

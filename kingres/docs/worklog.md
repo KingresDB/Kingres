@@ -6,6 +6,14 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 ---
+## 2026-12-17 (branch rel052-step): the release step of 0.5.2 (versions, date, texts, goldens, contract 0.58.0 released)
+
+- **What the release commit changes.** `kingres_version` 0.5.2 (`meson.build`); `version` and `appVersion` 0.5.2 of both Helm charts and the golden renderings of the chart tests (the version strings are replaced in the goldens; the chart tests are the check); the default image tags of the chart tests and the operator builder test; the CHANGELOG section `[0.5.2] - 2026-12-17` (the former `[Unreleased]`, with a lead and an Upgrade part added, and a new empty `[Unreleased]` above it); the READMEs, the guide (install, kubernetes, kubernetes-howto, limitations, quickstart, upgrade with "From 0.5.1 to 0.5.2"), `docs/dev/releases.md`, and the packaging READMEs.
+- **The contract stays revision 0.58.0.** It was set by pull request 93 and is not changed here; the entry of `api/README.md` and the comment of `contract-0-4.test.ts` now say that it is the revision of the patch release 0.5.2. The generated files (`openapi.yaml.gz`, `operations_gen.go`, the CLI table) were regenerated and did not change.
+- **Not changed on purpose.** No released migration, no extension version script, the upgrade manifest template and the release script.
+- Not done here: the signing, the push, the release pages and the registries (the coordinator).
+
+---
 ## 2026-12-15 (branch rel051-step): the release step of 0.5.1 (versions, date, texts, goldens, contract 0.57.0)
 
 - **What the release commit changes.** `kingres_version` 0.5.1 (`meson.build`); `version` and `appVersion` 0.5.1 of both Helm charts and the golden renderings of the chart tests (made again with `go test -update`, helm 3.22.1); the default image tags of the chart tests and the operator builder test; the CHANGELOG section `[0.5.1] - 2026-12-16` (lead, the issues 83 to 91, the contract, the system database and the extensions, Fixed, Upgrade, and a new empty `[Unreleased]` above it); the current release in the READMEs, the guide, the Kubernetes pages, the packaging READMEs and `releases.md`; "From 0.5.0 to 0.5.1" in the upgrade guide.
