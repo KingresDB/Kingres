@@ -34,7 +34,6 @@ import ProofResult from '@/components/ledger/ProofResult.vue'
 import { useSessionStore } from '@/stores/session'
 import {
   disposeBuiltApps,
-  putAPrimaryAwayFromHome,
   renderApp,
   renderComponent,
   settled,
