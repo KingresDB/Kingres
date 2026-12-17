@@ -60,12 +60,13 @@ func TestMetricsRefusedTokensAreLimited(t *testing.T) {
 }
 
 // A refused-token count must never lock out the scraper that holds the right token: the address may be shared (a NAT,
-// a proxy that is not in trusted-proxies, a bastion). The right scrape token is served from a blocked address, but
-// only after a delay, so that guessing from that address is slowed; a wrong token costs the cheap 429.
+// a proxy that is not in trusted-proxies, a bastion). While the address is blocked, every request with a scrape-shaped
+// token, the right one or a wrong one, waits the same fixed delay and then gets its answer (the right token is
+// served, a wrong one gets 429), so guessing is slow and the timing shows nothing. A valid session is served at once.
 // served: the test server has no sampler, so a served request is a 503 "no metrics"; refused is 401 or 429.
 func served(code int) bool { return code != http.StatusUnauthorized && code != http.StatusTooManyRequests }
 
-func TestMetricsGoodTokenIsServedAfterADelayWhileTheAddressIsBlocked(t *testing.T) {
+func TestMetricsEveryTokenWaitsTheSameDelayWhileTheAddressIsBlocked(t *testing.T) {
 	var slept []time.Duration
 	e := newEnv(t, func(d *Deps) {
 		d.MetricsToken = "the-scrape-token"
@@ -80,38 +81,62 @@ func TestMetricsGoodTokenIsServedAfterADelayWhileTheAddressIsBlocked(t *testing.
 	for i := 0; i < setupFailLimit+2; i++ {
 		e.do(req{method: "GET", path: "/metrics", bearer: "guess-" + strconv.Itoa(i)})
 	}
-	// The address is blocked: a bad token is refused with 429 and costs no delay ...
-	if w := e.do(req{method: "GET", path: "/metrics", bearer: "another-guess"}); w.Code != http.StatusTooManyRequests || len(slept) != 0 {
-		t.Fatalf("a bad token while blocked: %d, slept %v, want 429 at once", w.Code, slept)
+	slept = nil
+	// The address is blocked: a wrong token waits the delay and is then refused with 429 ...
+	if w := e.do(req{method: "GET", path: "/metrics", bearer: "another-guess"}); w.Code != http.StatusTooManyRequests || len(slept) != 1 || slept[0] != 2*time.Second {
+		t.Fatalf("a bad token while blocked: %d, slept %v, want 429 after one delay of 2s", w.Code, slept)
 	}
-	// ... the right scrape token is served after the fixed delay ...
+	// ... the right scrape token waits the same delay and is served ...
 	if w := e.do(req{method: "GET", path: "/metrics", bearer: "the-scrape-token"}); !served(w.Code) {
 		t.Fatalf("the scrape token while blocked: %d", w.Code)
 	}
-	if len(slept) != 1 || slept[0] != 2*time.Second {
-		t.Fatalf("delays %v, want one of 2s", slept)
+	if len(slept) != 2 || slept[1] != 2*time.Second {
+		t.Fatalf("delays %v, want two of 2s", slept)
 	}
 	// ... and a valid session is served at once.
-	if w := e.do(req{method: "GET", path: "/metrics", bearer: session}); !served(w.Code) || len(slept) != 1 {
+	if w := e.do(req{method: "GET", path: "/metrics", bearer: session}); !served(w.Code) || len(slept) != 2 {
 		t.Fatalf("a session while blocked: %d, slept %v", w.Code, slept)
 	}
 }
 
-// At most metricsMaxWaiters requests wait out the delay; the others are answered 429.
+// At most metricsMaxWaitersPerAddress requests of one address and metricsMaxWaiters in all wait out the delay; the
+// others are answered 429 at once, right token or wrong.
 func TestMetricsBlockedDelayHasBoundedWaiters(t *testing.T) {
+	armed := false
 	e := newEnv(t, func(d *Deps) {
 		d.MetricsToken = "the-scrape-token"
-		d.Sleep = func(context.Context, time.Duration) { t.Error("must not sleep when the slots are taken") }
+		d.Sleep = func(context.Context, time.Duration) {
+			if armed {
+				t.Error("must not sleep when the slots are taken")
+			}
+		}
 	})
 	e.initialize()
 	for i := 0; i < setupFailLimit+2; i++ {
-		e.do(req{method: "GET", path: "/metrics", bearer: "guess-" + strconv.Itoa(i)})
+		e.do(req{method: "GET", path: "/metrics", bearer: "guess-" + strconv.Itoa(i), remote: "192.0.2.9:1"})
 	}
+	armed = true
+	// The slots of the address are taken.
+	key := auth.AddressKey("192.0.2.9")
+	e.srv.metricsMu.Lock()
+	e.srv.metricsWaitBy[key] = metricsMaxWaitersPerAddress
+	e.srv.metricsMu.Unlock()
+	for _, tok := range []string{"the-scrape-token", "a-guess"} {
+		if w := e.do(req{method: "GET", path: "/metrics", bearer: tok, remote: "192.0.2.9:1"}); w.Code != http.StatusTooManyRequests {
+			t.Fatalf("address slots taken, %s: %d, want 429", tok, w.Code)
+		}
+	}
+	e.srv.metricsMu.Lock()
+	delete(e.srv.metricsWaitBy, key)
+	e.srv.metricsMu.Unlock()
+	// The slots of the server are taken.
 	for i := 0; i < metricsMaxWaiters; i++ {
 		e.srv.metricsWait <- struct{}{}
 	}
-	if w := e.do(req{method: "GET", path: "/metrics", bearer: "the-scrape-token"}); w.Code != http.StatusTooManyRequests {
-		t.Fatalf("all slots taken: %d, want 429", w.Code)
+	for _, tok := range []string{"the-scrape-token", "a-guess"} {
+		if w := e.do(req{method: "GET", path: "/metrics", bearer: tok, remote: "192.0.2.9:1"}); w.Code != http.StatusTooManyRequests {
+			t.Fatalf("all slots taken, %s: %d, want 429", tok, w.Code)
+		}
 	}
 }
 
