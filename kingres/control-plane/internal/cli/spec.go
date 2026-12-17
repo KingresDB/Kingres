@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"os"
 	"strconv"
@@ -51,9 +52,10 @@ type FlagSpec struct {
 	Name string
 	// Query is the query parameter the flag fills, or Body the dotted body member.
 	Query, Body string
-	// Kind is "string", "int", "float", "bool", "list" (comma separated or repeated),
+	// Kind is "string", "int", "float", "bool", "booltext" (a flag that takes true or false as its value, --changed true,
+	// checked and sent as true or false), "list" (comma separated or repeated),
 	// "intlist", "truncatemap" (repeated SCHEMA.TABLE=inherit|block|apply; the member is a list of objects), "json" (the value is a JSON document or @file), "text" (a string, or @file or @- to read it, spaces at both ends cut), "file" (the value is the path of a text file, or - for the standard input;
-	// the member is the text of the file) or "duration" (a Go duration such as 24h; the member is the whole seconds).
+	// the member is the text of the file), "jsonfile" (the value is the path of a JSON file, or - for the standard input, never the JSON itself: for credentials) or "duration" (a Go duration such as 24h; the member is the whole seconds).
 	Kind string
 	Help string
 	// Required flags must be given.
@@ -75,6 +77,11 @@ type Spec struct {
 	// Confirm, when set, is the phrase of the question before a destroying call
 	// ("drop the database %s", filled with the first argument).
 	Confirm string
+	// Soft is set on the commands that asked nothing before release 0.5.2: without a terminal and without --yes they
+	// go on and print a warning (from release 0.6.0 they refuse like the others).
+	Soft bool
+	// NeedBody refuses the command when neither a flag nor --data gives a member (the server would answer 400 or 415).
+	NeedBody bool
 	// Explain, when set, returns what is said before the question (with a terminal and without --yes): it may call the server (the plan of a going back, whose per-method
 	// loss text is printed before the operator confirms).
 	Explain func(c *Ctx, args []string, req Request) (string, error)
@@ -141,10 +148,11 @@ func (f *fval) Set(s string) error {
 			return fmt.Errorf("%q is not an integer", s)
 		}
 	case "float":
-		if _, err := strconv.ParseFloat(s, 64); err != nil {
+		// NaN and the infinities parse, but JSON has no way to write them
+		if v, err := strconv.ParseFloat(s, 64); err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 			return fmt.Errorf("%q is not a number", s)
 		}
-	case "bool":
+	case "bool", "booltext":
 		if _, err := strconv.ParseBool(s); err != nil {
 			return fmt.Errorf("%q is not true or false", s)
 		}
@@ -193,7 +201,7 @@ func (f *fval) value(stdin io.Reader) (any, error) {
 	case "float":
 		n, _ := strconv.ParseFloat(s, 64)
 		return n, nil
-	case "bool", "negbool":
+	case "bool", "negbool", "booltext":
 		b, _ := strconv.ParseBool(s)
 		return b, nil
 	case "list":
@@ -245,6 +253,17 @@ func (f *fval) value(stdin io.Reader) (any, error) {
 			return nil, err
 		}
 		return string(raw), nil
+	case "jsonfile":
+		raw, err := readTextFile(s, stdin)
+		if err != nil {
+			return nil, err
+		}
+		var v any
+		if err := json.Unmarshal(raw, &v); err != nil {
+			// never the decoder's message: it can name a character of a file that holds a secret
+			return nil, usagef("the file is not valid JSON")
+		}
+		return v, nil
 	case "json":
 		raw, err := readAtFile(s, stdin)
 		if err != nil {
@@ -273,6 +292,10 @@ func parseTruncateTable(s string) (schema, table, mode string, err error) {
 func (f *fval) queryString() string {
 	if f.kind == "list" || f.kind == "intlist" {
 		return strings.Join(f.raw, ",")
+	}
+	if f.kind == "booltext" {
+		b, _ := strconv.ParseBool(strings.Join(f.raw, ""))
+		return strconv.FormatBool(b)
 	}
 	return strings.Join(f.raw, "")
 }
@@ -396,7 +419,8 @@ func (s Spec) request(args []string, vals map[string]*fval, data string, stdin i
 		if err != nil {
 			return req, err
 		}
-		if err := json.Unmarshal(raw, &body); err != nil {
+		if err := json.Unmarshal(raw, &body); err != nil || body == nil {
+			// null decodes into a nil map, which the flags could not be written into
 			return req, usagef("--data is not a JSON object")
 		}
 	}
@@ -475,6 +499,9 @@ func (s Spec) request(args []string, vals map[string]*fval, data string, stdin i
 	}
 	for k, v := range s.Fixed {
 		setPath(body, k, v)
+	}
+	if s.NeedBody && len(body) == 0 {
+		return req, usagef("%s: give at least one flag, or the members to change with --data", s.Name)
 	}
 	if len(body) > 0 || s.SendBody {
 		req.Body = body

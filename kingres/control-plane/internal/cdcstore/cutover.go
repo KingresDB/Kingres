@@ -6,6 +6,7 @@ package cdcstore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -40,7 +41,7 @@ func (r Records) PutPlan(ctx context.Context, mirrorID int64, plan json.RawMessa
 		if err == nil {
 			return refuse("cutover_open", "a cutover is open (phase "+open+"): cancel it before a new plan")
 		}
-		if err != pgx.ErrNoRows {
+		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE kingres_cp.cdc_cutover SET phase = 'superseded' WHERE mirror_id = $1 AND phase = 'plan'`, mirrorID); err != nil {

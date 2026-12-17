@@ -482,10 +482,10 @@ func smallUint(c []byte, max int) (int, bool) {
 }
 
 type attrs struct {
-	contentType, messageDigest string
-	digest                     []byte
-	essRaw                     []byte
-	essV2                      bool
+	contentType string
+	digest      []byte
+	essRaw      []byte
+	essV2       bool
 }
 
 func parseSignedAttrs(raw []byte) (*attrs, *anchor.Error) {

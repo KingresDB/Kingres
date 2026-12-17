@@ -100,6 +100,17 @@ export const every =
         ? backedOff(ms, query.state.errorUpdateCount ?? 1)
         : ms
 
+/**
+ * `every` for an interval the data of the query decides: that interval, but stopped and backed off as `every` does when
+ * the server is unreachable, says it does not know the operation, or fails.
+ */
+export function gated(
+  query: { state: { error: unknown; status?: string; errorUpdateCount?: number } },
+  interval: number | false,
+): number | false {
+  return interval === false ? false : every(interval)(query)
+}
+
 /** A read of a dead server answers 409 server_unreachable after a few seconds; asking again does not change the answer, so polling stops (the person reloads when the server is back). */
 function isServerUnreachable(error: unknown): boolean {
   return error instanceof ApiError && error.status === 409 && error.code === 'server_unreachable'
@@ -160,6 +171,7 @@ export const keys = {
   rebalanceReports: ['rebalanceReports'] as const,
   failover: ['failover'] as const,
   failoverReport: (id: number) => ['failoverReport', id] as const,
+  failoverReports: ['failoverReports'] as const,
   tasks: ['tasks'] as const,
   backup: ['backup'] as const,
   task: (id: number) => ['task', id] as const,
@@ -262,7 +274,7 @@ export const useServers = (enabled: MaybeRefOrGetter<boolean> = true) =>
   useQuery({
     queryKey: keys.servers,
     queryFn: endpoints.listServers,
-    refetchInterval: POLL.fast,
+    refetchInterval: every(POLL.fast),
     enabled: computed(() => toValue(enabled)),
   })
 
@@ -290,7 +302,7 @@ export const useDatabaseSnapshots = (name: MaybeRefOrGetter<string>) =>
     queryKey: computed(() => keys.databaseSnapshots(toValue(name))),
     queryFn: () => endpoints.listDatabaseSnapshots(toValue(name)),
     // A snapshot is made and deleted by a task that the tab does not follow: the list is read again every few seconds while the tab is open.
-    refetchInterval: 3000,
+    refetchInterval: every(3000),
   })
 
 /** 0.50.0: the snapshots of a table, with the limits against what it holds. */
@@ -303,7 +315,7 @@ export const useTableSnapshots = (
     queryKey: computed(() => keys.tableSnapshots(toValue(db), toValue(schema), toValue(table))),
     queryFn: () => endpoints.listTableSnapshots(toValue(db), toValue(schema), toValue(table)),
     // A snapshot is made and deleted by a task that the panel does not follow: the list is read again every few seconds while the panel is open.
-    refetchInterval: 3000,
+    refetchInterval: every(3000),
   })
 
 /** 0.50.0: the snapshots of databases that no longer exist (they can only be deleted). */
@@ -311,7 +323,7 @@ export const useOrphanSnapshots = () =>
   useQuery({
     queryKey: keys.orphanSnapshots,
     queryFn: endpoints.listOrphanDatabaseSnapshots,
-    refetchInterval: 10_000,
+    refetchInterval: every(10_000),
   })
 
 /** True once the settings are read and mirroring is not off: the mirror pages ask the server for sources and servers only then (off answers 403 cdc_disabled). */
@@ -330,11 +342,14 @@ export const useDataExports = (enabled: MaybeRefOrGetter<boolean> = true) =>
     queryFn: () => fetchAllPages((cursor) => endpoints.listDataExports(cursor ? { cursor } : {})),
     enabled,
     refetchInterval: (query) =>
-      isUnsupported(query.state.error)
-        ? false
-        : query.state.data?.items.some((e) => e.state === 'building')
-          ? POLL.fast
-          : POLL.slow,
+      gated(
+        query,
+        isUnsupported(query.state.error)
+          ? false
+          : query.state.data?.items.some((e) => e.state === 'building')
+            ? POLL.fast
+            : POLL.slow,
+      ),
   })
 
 /** One export file, for the dialog that has just made it. */
@@ -600,7 +615,7 @@ export const useSchemas = (name: MaybeRefOrGetter<string>) =>
       } while (cursor)
       return out
     },
-    refetchInterval: 15_000,
+    refetchInterval: every(15_000),
   })
 
 export const useSchemaDetail = (name: MaybeRefOrGetter<string>, schema: MaybeRefOrGetter<string>) =>
@@ -670,7 +685,14 @@ export const useRebalanceStatus = () =>
     queryKey: keys.rebalance,
     queryFn: endpoints.getRebalanceStatus,
     refetchInterval: (q) =>
-      isUnsupported(q.state.error) ? false : q.state.data?.state === 'running' ? 1_500 : POLL.fast,
+      gated(
+        q,
+        isUnsupported(q.state.error)
+          ? false
+          : q.state.data?.state === 'running'
+            ? 1_500
+            : POLL.fast,
+      ),
   })
 
 export const useRebalanceReports = () =>
@@ -692,7 +714,34 @@ export const useFailoverStatus = (enabled: MaybeRefOrGetter<boolean> = true) =>
     queryFn: endpoints.getFailoverStatus,
     enabled: computed(() => toValue(enabled)),
     refetchInterval: (q) =>
-      isUnsupported(q.state.error) ? false : q.state.data?.state === 'running' ? 1_500 : POLL.fast,
+      gated(
+        q,
+        isUnsupported(q.state.error)
+          ? false
+          : q.state.data?.state === 'running'
+            ? 1_500
+            : POLL.fast,
+      ),
+  })
+
+/** The past failovers, newest first (the first 20; `moreNotShown` says the server has more). Read only when the role may call it. */
+export const useFailoverReports = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  useQuery({
+    queryKey: keys.failoverReports,
+    queryFn: async () => {
+      const page = await endpoints.listFailoverReports({ limit: 20 })
+      return { items: page.items, moreNotShown: !!page.nextCursor }
+    },
+    enabled: computed(() => toValue(enabled)),
+    refetchInterval: (q) => gated(q, isUnsupported(q.state.error) ? false : POLL.normal),
+  })
+
+/** The extensions installed in a database, as the servers report them (version, schema, state). */
+export const useDatabaseExtensions = (name: MaybeRefOrGetter<string>) =>
+  useQuery({
+    queryKey: computed(() => ['extensions', 'installed', toValue(name)] as const),
+    queryFn: () => endpoints.listDatabaseExtensions(toValue(name)),
+    refetchInterval: every(POLL.normal),
   })
 
 /** One failover report (a run that is paused or finished). */
@@ -1167,6 +1216,15 @@ export const useRestores = (enabled: MaybeRefOrGetter<boolean> = true) =>
     () => [...keys.backup, 'restores'],
     (cursor) => endpoints.listRestores({ limit: 20, cursor }),
     POLL.normal,
+    enabled,
+  )
+
+/** The lineages: one per shard group, system identifier and repository; an instance made again starts a new one. */
+export const useBackupLineages = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  usePagedQuery(
+    () => [...keys.backup, 'lineages'],
+    (cursor) => endpoints.listBackupLineages({ limit: 50, cursor }),
+    POLL.slow,
     enabled,
   )
 

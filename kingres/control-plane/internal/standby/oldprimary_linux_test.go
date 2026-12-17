@@ -33,6 +33,9 @@ type formerRig struct {
 	became []int32
 	holds  error
 	slots  int
+	// facts is what the new primary says of its timeline and settings (a.PrimaryFacts); factsErr makes it unreadable.
+	facts    PrimaryFacts
+	factsErr error
 }
 
 func newFormerRig(t *testing.T) *formerRig {
@@ -55,6 +58,11 @@ pg_ctl)
   esac
   exit 0 ;;
 pg_rewind)
+  for a in "$@"; do if [ "$a" = "--dry-run" ] && [ -f "$ROOT/no-rewind" ]; then
+    if [ -f "$ROOT/dryrun-german" ]; then echo "pg_rewind: Serverdivergenz bei WAL-Position 0/3100000 auf Zeitleiste 1"; echo "pg_rewind: keine Rücksetzung erforderlich"; exit 0; fi
+    if [ -f "$ROOT/dryrun-same-timeline" ]; then echo "pg_rewind: source and target cluster are on the same timeline"; echo "pg_rewind: no rewind required"; exit 0; fi
+    if [ -f "$ROOT/dryrun-no-divergence" ]; then echo "pg_rewind: no rewind required"; exit 0; fi
+    echo "pg_rewind: servers diverged at WAL location 0/3100000 on timeline 1"; echo "pg_rewind: no rewind required"; exit 0; fi; done
   for a in "$@"; do if [ "$a" = "--dry-run" ]; then if [ -f "$ROOT/dryrun-fail-once" ]; then rm "$ROOT/dryrun-fail-once"; echo "pg_rewind: error: target server must be shut down cleanly"; exit 1; fi; echo "pg_rewind: servers diverged at WAL location 0/3000060 on timeline 1"; echo "pg_rewind: need to copy 7 MB (total source directory size is 30 MB)"; exit 0; fi; done
   for a in "$@"; do case "$a" in --target-pgdata=*) T=${a#--target-pgdata=};; esac; done
   [ -f "$(dirname "$T")/kingres-copy-unfinished" ] && echo "mark present at rewind" >> "$ROOT/calls.log"
@@ -68,7 +76,11 @@ pg_basebackup)
   if [ -f "$ROOT/hold-basebackup" ]; then touch "$ROOT/in-basebackup"; while [ ! -f "$ROOT/go-on-bb" ]; do sleep 0.05; done; fi
   echo 18 > "$D/PG_VERSION"; exit 0 ;;
 pg_controldata)
-  echo "Latest checkpoint location:           0/3100000"; echo "Database cluster state:               shut down"; exit 0 ;;
+  echo "Latest checkpoint location:           0/3100000"; echo "Database cluster state:               $(cat "$ROOT/cluster-state" 2>/dev/null || echo "shut down")"
+  echo "Latest checkpoint's TimeLineID:       $(cat "$ROOT/old-tli" 2>/dev/null || echo 1)"
+  echo "max_connections setting:              $(cat "$ROOT/old-maxconn" 2>/dev/null || echo 100)"
+  echo "max_worker_processes setting:         8"; echo "max_wal_senders setting:              10"
+  echo "max_prepared_xacts setting:           100"; echo "max_locks_per_xact setting:           64"; exit 0 ;;
 esac
 exit 0
 `
@@ -91,6 +103,8 @@ exit 0
 		return "host=" + host + " port=" + itoa(port) + " application_name=" + app, nil
 	}
 	a.EnsureSlot = func(context.Context, Entry, string) error { r.mu.Lock(); r.slots++; r.mu.Unlock(); return nil }
+	r.facts = PrimaryFacts{Timeline: 2, Settings: map[string]int64{"max_connections": 100, "max_worker_processes": 8, "max_wal_senders": 10, "max_prepared_transactions": 100, "max_locks_per_transaction": 64}}
+	a.PrimaryFacts = func(context.Context, Entry) (PrimaryFacts, error) { return r.facts, r.factsErr }
 	a.FormerPrimary = func(int32) error { return r.holds }
 	a.BecameStandby = func(g int32, id int) { r.mu.Lock(); r.became = append(r.became, g); r.mu.Unlock() }
 	// directory 1: the former primary of group 1
@@ -460,5 +474,156 @@ func changeDuringTheCopy(t *testing.T, hold, in, goOn string, rewindFails bool, 
 	}
 	if s.Extra["shared_buffers"] != "16MB" {
 		t.Errorf("a setting of the old primary was dropped: %v", s.Extra)
+	}
+}
+
+// A planned switchover: the old primary was stopped cleanly and the new primary's history starts where its WAL ends, so pg_rewind --dry-run finds
+// nothing to rewind. The directory becomes a standby by a plain start: no pg_rewind that changes anything, no base backup, method "clean".
+func TestTheCleanlyStoppedFormerPrimaryFollowsWithoutARewind(t *testing.T) {
+	ctx := context.Background()
+	r := newFormerRig(t)
+	if err := os.WriteFile(filepath.Join(r.root, "no-rewind"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := r.a.rebuildWith(ctx, r.e, true, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := res.OldPrimary
+	if op == nil || op.Method != "clean" {
+		t.Fatalf("answer: %+v", op)
+	}
+	if op.DivergenceBytes == nil || *op.DivergenceBytes != 0 || op.RewindBytes == nil || *op.RewindBytes != 0 {
+		t.Errorf("nothing was written after the divergence and nothing was copied: %+v", op)
+	}
+	if op.DivergenceLsn != "0/3100000" || op.OldEndLsn != "0/3100000" {
+		t.Errorf("the dry run said where the histories parted: %+v", op)
+	}
+	c := r.calls()
+	if strings.Contains(c, "pg_rewind --progress --target-pgdata") || strings.Contains(c, "pg_basebackup") {
+		t.Errorf("a rewind or a base backup was run for a cleanly stopped old primary:\n%s", c)
+	}
+	data, _ := r.m.DataDir(1)
+	if _, err := os.Stat(filepath.Join(data, "standby.signal")); err != nil {
+		t.Errorf("the directory is not marked as a standby: %v", err)
+	}
+	conf, _ := os.ReadFile(filepath.Join(data, "kingres-managed.conf"))
+	if !strings.Contains(string(conf), "primary_conninfo") || strings.Contains(string(conf), "synchronous_standby_names") {
+		t.Errorf("the managed configuration is not a standby's:\n%s", conf)
+	}
+	if ro := r.role(t); ro.Role != instance.RoleStandby || ro.Term != 3 {
+		t.Errorf("role: %+v", ro)
+	}
+	if r.m.CopyUnfinished(1) {
+		t.Error("the mark of an unfinished copy is still there")
+	}
+	if up, _ := r.m.Running(ctx, 1); !up {
+		t.Error("the standby was not started")
+	}
+}
+
+// The state of the directory is read all the same: a dry run that says "no rewind required" for a directory that is not shut down is not enough for a
+// plain start, and the rewind goes the usual way.
+func TestAFormerPrimaryThatIsNotShutDownIsRewoundEvenWhenTheDryRunSaysNothingIsToDo(t *testing.T) {
+	ctx := context.Background()
+	r := newFormerRig(t)
+	for name, content := range map[string]string{"no-rewind": "", "cluster-state": "in production\n"} {
+		if err := os.WriteFile(filepath.Join(r.root, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := r.a.rebuildWith(ctx, r.e, true, 3, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.OldPrimary == nil || res.OldPrimary.Method != "pgRewind" {
+		t.Fatalf("answer: %+v", res.OldPrimary)
+	}
+	if !strings.Contains(r.calls(), "pg_rewind --progress --target-pgdata") {
+		t.Errorf("pg_rewind did not run:\n%s", r.calls())
+	}
+}
+
+func TestWhatPgRewindPrintsWhenNothingIsToBeRewound(t *testing.T) {
+	for out, want := range map[string]bool{
+		"pg_rewind: servers diverged at WAL location 0/3100000 on timeline 1\npg_rewind: no rewind required\n":                                                                true,
+		"pg_rewind: source and target cluster are on the same timeline\npg_rewind: no rewind required\n":                                                                      false,
+		"pg_rewind: servers diverged at WAL location 0/3100000 on timeline 1\npg_rewind: source and target cluster are on the same timeline\npg_rewind: no rewind required\n": false,
+		"pg_rewind: Serverdivergenz bei WAL-Position 0/3100000 auf Zeitleiste 1\npg_rewind: keine Rücksetzung erforderlich\n":                                                 false,
+		"pg_rewind: servers diverged at WAL location 0/3100000 on timeline 1\n":                                                                                               false,
+		"pg_rewind: no rewind required\n": false,
+		"pg_rewind: servers diverged at WAL location 0/3000060 on timeline 1\npg_rewind: need to copy 7 MB (total source...)\n": false,
+		"": false,
+	} {
+		if got := NoRewindNeeded(out); got != want {
+			t.Errorf("%q: %v, want %v", out, got, want)
+		}
+	}
+}
+
+// cleanOrRewound runs the rebuild of the former primary under the conditions that setup makes and says whether it was started as it is (method "clean"); anything
+// else must be a pg_rewind (method "pgRewind") and the dry run alone is not enough for a plain start.
+func cleanOrRewound(t *testing.T, planned bool, setup func(r *formerRig)) string {
+	t.Helper()
+	r := newFormerRig(t)
+	if err := os.WriteFile(filepath.Join(r.root, "no-rewind"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if setup != nil {
+		setup(r)
+	}
+	res, err := r.a.rebuildWith(context.Background(), r.e, true, 3, planned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.OldPrimary == nil {
+		t.Fatal("no report of the old primary")
+	}
+	if m := res.OldPrimary.Method; m != "clean" && !strings.Contains(r.calls(), "pg_rewind --progress --target-pgdata") {
+		t.Errorf("method %s without a pg_rewind:\n%s", m, r.calls())
+	}
+	return res.OldPrimary.Method
+}
+
+func writeRoot(t *testing.T, r *formerRig, name, content string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(r.root, name), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// M1: the old primary skips pg_rewind only after a planned switchover that proved the new primary to hold its shutdown checkpoint, with a dry run that found the
+// histories parted exactly where the WAL ends, a directory that is shut down on a lower timeline; every other case rewinds exactly as before.
+func TestTheOldPrimaryJoinsWithoutARewindOnlyWhenEveryConditionHolds(t *testing.T) {
+	cases := []struct {
+		name    string
+		planned bool
+		setup   func(r *formerRig)
+		want    string
+	}{
+		{"planned, every condition holds", true, nil, "clean"},
+		{"an unplanned failover with a perfect dry run", false, nil, "pgRewind"},
+		{"the dry run says the clusters are on the same timeline", true, func(r *formerRig) {
+			writeRoot(t, r, "dryrun-same-timeline", "")
+		}, "pgRewind"},
+		{"the dry run is not in English", true, func(r *formerRig) { writeRoot(t, r, "dryrun-german", "") }, "pgRewind"},
+		{"the dry run has no divergence line", true, func(r *formerRig) { writeRoot(t, r, "dryrun-no-divergence", "") }, "pgRewind"},
+		{"the directory is shut down in recovery", true, func(r *formerRig) { writeRoot(t, r, "cluster-state", "shut down in recovery\n") }, "pgRewind"},
+		{"the directory state is translated", true, func(r *formerRig) { writeRoot(t, r, "cluster-state", "heruntergefahren\n") }, "pgRewind"},
+		{"the timeline of the new primary is not higher", true, func(r *formerRig) { r.facts.Timeline = 1 }, "pgRewind"},
+		{"the timeline of the old primary is higher", true, func(r *formerRig) { writeRoot(t, r, "old-tli", "3\n") }, "pgRewind"},
+		{"the old timeline cannot be read", true, func(r *formerRig) { writeRoot(t, r, "old-tli", "unknown\n") }, "pgRewind"},
+		{"the facts of the new primary cannot be read", true, func(r *formerRig) { r.factsErr = errors.New("no connection") }, "pgRewind"},
+		// M2: a plain start would leave the old primary with a lower setting than its primary has: the rewind brings the files of the new primary.
+		{"max_connections is lower than the primary's", true, func(r *formerRig) { r.facts.Settings["max_connections"] = 200 }, "pgRewind"},
+		{"a setting of the new primary is unknown", true, func(r *formerRig) { delete(r.facts.Settings, "max_wal_senders") }, "pgRewind"},
+		{"the settings are higher than the primary's", true, func(r *formerRig) { r.facts.Settings["max_connections"] = 50 }, "clean"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := cleanOrRewound(t, tc.planned, tc.setup); got != tc.want {
+				t.Errorf("method %s, want %s", got, tc.want)
+			}
+		})
 	}
 }

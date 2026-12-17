@@ -3,16 +3,25 @@
 <script setup lang="ts">
 // The epoch of the aggregate log of one database (contract 0.51.0, design phase8-multinode-ledger.md 22): the origin and the origin of the
 // next epoch, and, when a start of a new epoch froze the log and did not finish, what to do: send the closing statement again, or give
-// the start up (only while no witness recorded it; the server decides and says why not). Starting an epoch is a call of the API.
+// the start up (only while no witness recorded it; the server decides and says why not). Starting an epoch (`startLedgerAggregateEpoch`) is
+// asked for here too: the answer is 200 with the witnesses that recorded the closing statement, not a task.
 import { computed, ref } from 'vue'
 import { useMutation, useQueryClient } from '@tanstack/vue-query'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
+import TypeToConfirm from '@/components/TypeToConfirm.vue'
 import GateButton from '@/components/GateButton.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
 import SafeName from '@/components/SafeName.vue'
 import { endpoints } from '@/api/endpoints'
-import { keys, useLedgerAggregateEpoch, useLedgerStatusList } from '@/api/queries'
+import AppDialog from '@/components/AppDialog.vue'
+import FormField from '@/components/FormField.vue'
+import {
+  keys,
+  useLedgerAggregateEpoch,
+  useLedgerStatusList,
+  useLedgerWitnesses,
+} from '@/api/queries'
 import { safeText } from '@/lib/safe-text'
 
 const props = defineProps<{ databaseName: string }>()
@@ -54,6 +63,67 @@ const abandon = useMutation({
     await refresh()
   },
 })
+
+// The start of a new epoch (`startLedgerAggregateEpoch`): the answer is 200, not a task, and names the witnesses that recorded the closing statement.
+const witnesses = useLedgerWitnesses()
+const starting = ref(false)
+const kind = ref<'restore' | 'other'>('restore')
+const startReason = ref('')
+const confirmName = ref('')
+const confirmHead = ref('')
+const HEAD_RE = /^[0-9]+:[0-9a-f]{64}$/
+/** Without a threshold the head must be confirmed by the operator; with one the witnesses decide and a head given must equal theirs. */
+const headRequired = computed(() => witnesses.data.value?.settings.threshold === 0)
+const headError = computed(() => {
+  const h = confirmHead.value.trim()
+  if (!h)
+    return headRequired.value ? 'The head is required while the policy has no threshold.' : null
+  return HEAD_RE.test(h) ? null : 'Write the head as size:root, the root in 64 hex digits.'
+})
+const startInvalid = computed(
+  () =>
+    startReason.value.trim() === '' ||
+    startReason.value.trim().length > 200 ||
+    confirmName.value !== props.databaseName ||
+    headError.value !== null,
+)
+const start = useMutation({
+  // Not kept: the request names a head the operator confirmed.
+  gcTime: 0,
+  mutationFn: () =>
+    endpoints.startLedgerAggregateEpoch(props.databaseName, {
+      kind: kind.value,
+      reason: startReason.value.trim(),
+      confirm: confirmName.value,
+      ...(confirmHead.value.trim() ? { confirmHead: confirmHead.value.trim() } : {}),
+    }),
+  onSuccess: async (r) => {
+    starting.value = false
+    notice.value = `The new epoch ${r.epoch} was started: ${r.accepted.length} witness(es) recorded the closing statement, ${r.behind.length} did not${
+      r.behind.length ? ` (${r.behind.join(', ')} stay on the old log)` : ''
+    }.`
+    await refresh()
+    await client.invalidateQueries({ queryKey: keys.ledgerStatus })
+  },
+})
+const tried = ref(false)
+function submitStart(): void {
+  tried.value = true
+  if (!startInvalid.value) start.mutate()
+}
+function openStart(): void {
+  tried.value = false
+  start.reset()
+  kind.value = 'restore'
+  startReason.value = ''
+  confirmName.value = ''
+  confirmHead.value = ''
+  starting.value = true
+}
+function closeStart(): void {
+  starting.value = false
+  start.reset()
+}
 function askResend(): void {
   resend.reset()
   resend.mutate()
@@ -122,6 +192,13 @@ function closeAbandon(): void {
             >Send the closing statement again</GateButton
           >
           <GateButton
+            op="startLedgerAggregateEpoch"
+            variant="danger"
+            data-testid="epoch-start"
+            @click="openStart"
+            >Start a new epoch</GateButton
+          >
+          <GateButton
             v-if="view.frozen"
             op="abandonLedgerAggregateEpochStart"
             variant="danger"
@@ -132,6 +209,81 @@ function closeAbandon(): void {
         <ProblemNotice v-if="resend.error.value" :error="resend.error.value" />
       </template>
     </QueryBoundary>
+    <AppDialog
+      v-if="starting"
+      title="Start a new epoch of the aggregate log?"
+      :persistent="start.isPending.value"
+      @close="closeStart"
+    >
+      <form id="epoch-start-form" class="stack" novalidate @submit.prevent="submitStart">
+        <p class="notice tone-warn" role="note">
+          <span aria-hidden="true">&#9650;</span>
+          <span
+            >The aggregate log of <strong>{{ safeText(databaseName, 63) }}</strong> is closed under
+            a statement that names the head the witnesses hold, and a new log begins under the
+            origin of the next epoch. The history above that head is declared lost. Declare the next
+            origin as a successor at every witness first, or they will refuse the statement.</span
+          >
+        </p>
+        <FormField v-slot="slot" label="What happened">
+          <select v-bind="slot" v-model="kind" class="input">
+            <option value="restore">The system database was restored</option>
+            <option value="other">Something else</option>
+          </select>
+        </FormField>
+        <FormField
+          v-slot="slot"
+          label="Reason"
+          :error="
+            tried && startReason.trim() === ''
+              ? 'The reason is required (up to 200 characters).'
+              : undefined
+          "
+          required
+        >
+          <input v-bind="slot" v-model="startReason" class="input" type="text" maxlength="200" />
+        </FormField>
+        <FormField
+          v-slot="slot"
+          label="Head to close (size:root)"
+          :hint="
+            headRequired
+              ? 'Required: the policy has no threshold, so every enabled witness must report this head.'
+              : 'Optional with a threshold; when given it must equal the head the witnesses hold.'
+          "
+          :error="(tried ? headError : null) ?? undefined"
+          :required="headRequired"
+        >
+          <input
+            v-bind="slot"
+            v-model="confirmHead"
+            class="input mono"
+            type="text"
+            spellcheck="false"
+            autocomplete="off"
+          />
+        </FormField>
+        <TypeToConfirm v-model="confirmName" :expected="databaseName" />
+        <span v-if="tried && confirmName !== databaseName" class="error" role="alert">
+          Type the name of the database.
+        </span>
+        <ProblemNotice v-if="start.error.value" :error="start.error.value" />
+      </form>
+      <template #footer>
+        <button type="button" class="btn" :disabled="start.isPending.value" @click="closeStart">
+          Cancel
+        </button>
+        <button
+          type="submit"
+          form="epoch-start-form"
+          class="btn btn-danger"
+          :disabled="start.isPending.value"
+          data-testid="epoch-start-ok"
+        >
+          Start the new epoch
+        </button>
+      </template>
+    </AppDialog>
     <ConfirmDialog
       v-if="abandoning"
       title="Give up this start of a new epoch?"

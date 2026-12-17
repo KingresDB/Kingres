@@ -7,8 +7,6 @@ package avharness
 
 import "errors"
 
-const signalsSupported = false
-
 var errNoSignals = errors.New("avharness: process signals are not available on Windows; the cluster tests run in WSL")
 
 func killProcess(int) error { return errNoSignals }

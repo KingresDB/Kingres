@@ -682,7 +682,10 @@ var grantServerWait = 2 * time.Minute
 // stepExtRecord: the record is kept by the sharding extension (kingres.extension_registry) in the same transaction as the change; this step names it.
 func (o *Ops) stepExtRecord(ctx context.Context, env *task.Env) error {
 	if o.RefreshExtensionAlerts != nil {
-		o.RefreshExtensionAlerts(context.WithoutCancel(ctx)) // the alert text names the servers: it must not stay as it was before the task
+		// the alert text names the servers: it must not stay as it was before the task; it reads every server, so it is bounded and never holds the end of the task
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		o.RefreshExtensionAlerts(rctx)
+		cancel()
 	}
 	_ = env.SetDetail(ctx, "recorded by the sharding extension in kingres.extension_registry")
 	return nil

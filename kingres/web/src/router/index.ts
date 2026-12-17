@@ -134,7 +134,9 @@ export const routes: RouteRecordRaw[] = [
         path: 'security',
         name: 'security',
         component: () => import('@/pages/SecurityPage.vue'),
-        meta: { title: 'Security', operation: 'listRoles', nav: 'cluster' },
+        // The page opens with the lowest role one of its sections needs (the stored secrets: kingres_ops); each section
+        // is shown only to a role that may call its operation.
+        meta: { title: 'Security', operation: 'listSecrets', nav: 'cluster' },
       },
       {
         path: 'ledger',

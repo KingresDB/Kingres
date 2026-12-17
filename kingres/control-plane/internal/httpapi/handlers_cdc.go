@@ -82,6 +82,9 @@ func (s *Server) cdcHandlers() map[string]handlerFunc {
 // ------------------------------------------------------------------ the records and the sources
 
 func (s *Server) cdcRecords() (cdcstore.Records, error) {
+	if s.deps.CdcRecords.Run != nil {
+		return s.deps.CdcRecords, nil
+	}
 	o, err := s.needOps()
 	if err != nil {
 		return cdcstore.Records{}, err
@@ -676,6 +679,10 @@ func (s *Server) cdcTransition(c *call, w http.ResponseWriter, r *http.Request, 
 		if _, err := cdcmirror.ResumeCheck(cdcmirror.OnBlocked(cur.OnBlockedTable), ts); err != nil {
 			return cdcsource.Problem(err)
 		}
+		// a resume restarts the runner: a driver whose digest changed waits for its acknowledgement (driver_changed, design section 12)
+		if err := s.checkCdcDriver(r.Context(), rec, cur); err != nil {
+			return err
+		}
 	}
 	m, err := rec.Transition(r.Context(), id, req, "")
 	if err != nil {
@@ -765,6 +772,9 @@ func (s *Server) startCdcMirror(c *call, w http.ResponseWriter, r *http.Request)
 		if err := s.deps.Cdc.CheckStart(r.Context(), id, in); err != nil {
 			return err
 		}
+	}
+	if err := s.checkCdcDriver(r.Context(), rec, cur); err != nil {
+		return err
 	}
 	return s.startCdcTask(c, w, r, "cdc.prepare", id, in, cdcmirror.ReqStart)
 }

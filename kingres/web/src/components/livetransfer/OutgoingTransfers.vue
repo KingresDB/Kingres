@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-// The outgoing transfers (contract 0.52.0, phase 24): list, start a push and abandon. A push pours a database of this cluster into
+// The outgoing transfers (contract 0.52.0, phase 24): list, start a push, set the sequences, rotate the secret and abandon. A push pours a database of this cluster into
 // another PostgreSQL server that an administrator saved as a connection of purpose target. The target's administrators hold the
 // replication login of the cluster and see the text of the subscriptions, so every start asks the administrator to confirm that the
 // target is trusted, in words, before the request is made.
@@ -19,10 +19,15 @@ import { safeText } from '@/lib/safe-text'
 import { endpoints } from '@/api/endpoints'
 import { keys } from '@/api/queries'
 import type { LiveTransfer } from '@/api/types'
+import type { components } from '@/api/schema'
 import { parseTargetAddresses } from '@/lib/targetAddresses'
+
+type S = components['schemas']
 
 /** The states that still hold slots, a role and rules on the cluster: only these can be abandoned. */
 const ENDED = ['finished', 'abandoned', 'failed', 'expired']
+/** The states in which subscriptions exist and stream: only then can the secret be rotated or the sequences be set. */
+const FLOWING = ['copying', 'streaming']
 
 const client = useQueryClient()
 const list = useQuery({ queryKey: keys.liveTransfers, queryFn: endpoints.listLiveTransfers })
@@ -118,6 +123,32 @@ function submit(): void {
     start.mutate()
 }
 
+// The confirmed setting of the sequences (logical replication does not carry them): after the application stopped, before the switch.
+const sequencing = ref<LiveTransfer | null>(null)
+const sequenceResult = ref<S['LiveTransferSequences'] | null>(null)
+const sequences = useMutation({
+  mutationFn: (t: LiveTransfer) => endpoints.setLiveTransferSequences(t.transferId),
+  onSuccess: (r) => {
+    sequencing.value = null
+    sequenceResult.value = r as S['LiveTransferSequences']
+  },
+  onSettled: refresh,
+})
+// A new replication role and password for the transfer; the password is never shown.
+const rotating = ref<LiveTransfer | null>(null)
+const rotated = ref<string | null>(null)
+const rotate = useMutation({
+  onMutate: () => {
+    rotated.value = null // the notice of an earlier rotation does not stay beside the result of this one
+  },
+  mutationFn: (t: LiveTransfer) => endpoints.rotateLiveTransferSecret(t.transferId),
+  onSuccess: (_r, t) => {
+    rotating.value = null
+    rotated.value = t.databaseName
+  },
+  onSettled: refresh,
+})
+
 const abandoning = ref<LiveTransfer | null>(null)
 const removeTables = ref(false)
 const abandon = useMutation({
@@ -178,7 +209,25 @@ const abandon = useMutation({
               </td>
               <td><SafeName :value="connectionName(t.connectionId)" :max="60" /></td>
               <td><SafeName :value="t.createdBy" :max="60" /></td>
-              <td>
+              <td class="row">
+                <GateButton
+                  op="setLiveTransferSequences"
+                  small
+                  :disabled="!FLOWING.includes(t.state)"
+                  :data-testid="`ot-sequences-${t.transferId}`"
+                  @click="sequencing = t"
+                >
+                  Set the sequences
+                </GateButton>
+                <GateButton
+                  op="rotateLiveTransferSecret"
+                  small
+                  :disabled="!FLOWING.includes(t.state)"
+                  :data-testid="`ot-rotate-${t.transferId}`"
+                  @click="rotating = t"
+                >
+                  New password
+                </GateButton>
                 <GateButton
                   op="abandonLiveTransfer"
                   small
@@ -195,6 +244,10 @@ const abandon = useMutation({
         </table>
       </TableWrap>
     </QueryBoundary>
+    <p v-if="rotated" class="notice tone-ok" role="status" data-testid="ot-rotated">
+      The transfer of <SafeName :value="rotated" :max="80" /> uses a new replication role and
+      password; the old role is shut and dropped.
+    </p>
   </section>
 
   <AppDialog
@@ -294,6 +347,83 @@ const abandon = useMutation({
       </button>
     </template>
   </AppDialog>
+
+  <ConfirmDialog
+    v-if="sequencing"
+    :title="`Set the sequences of ${sequencing.databaseName} on the target?`"
+    confirm-label="Set the sequences"
+    :busy="sequences.isPending.value"
+    @cancel="sequencing = null"
+    @confirm="sequences.mutate(sequencing)"
+  >
+    <p>
+      Logical replication does not carry the value of a sequence. Every sequence that the tables of
+      the transfer use is set on the target to the largest value any group handed out plus 1000, and
+      never lower than the target already is. Do this after the application is stopped and before it
+      is switched to the target; switch only when no sequence failed.
+    </p>
+    <ProblemNotice v-if="sequences.error.value" :error="sequences.error.value" />
+  </ConfirmDialog>
+
+  <AppDialog
+    v-if="sequenceResult"
+    title="The sequences on the target"
+    @close="sequenceResult = null"
+  >
+    <p
+      :class="sequenceResult.ok ? 'notice tone-ok' : 'notice tone-danger'"
+      role="status"
+      data-testid="ot-sequences-ok"
+    >
+      {{
+        sequenceResult.ok
+          ? 'Every sequence is set: the application can be switched to the target.'
+          : 'A sequence could not be set: do not switch yet. Fix it and set the sequences again.'
+      }}
+    </p>
+    <TableWrap>
+      <table class="table" data-testid="ot-sequences-result">
+        <caption class="sr-only">
+          The outcome of every sequence
+        </caption>
+        <thead>
+          <tr>
+            <th scope="col">Sequence</th>
+            <th scope="col">Outcome</th>
+            <th scope="col" class="num">Value</th>
+            <th scope="col">Detail</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="r in sequenceResult.results" :key="r.name">
+            <th scope="row"><SafeName :value="r.name" :max="120" /></th>
+            <td>{{ r.outcome }}</td>
+            <td class="num">{{ r.value ?? '' }}</td>
+            <td><SafeName :value="r.detail ?? ''" :max="200" /></td>
+          </tr>
+        </tbody>
+      </table>
+    </TableWrap>
+    <template #footer>
+      <button type="button" class="btn" @click="sequenceResult = null">Close</button>
+    </template>
+  </AppDialog>
+
+  <ConfirmDialog
+    v-if="rotating"
+    :title="`A new password for the transfer of ${rotating.databaseName}?`"
+    confirm-label="Rotate"
+    :busy="rotate.isPending.value"
+    @cancel="rotating = null"
+    @confirm="rotate.mutate(rotating)"
+  >
+    <p>
+      A new replication role with a new password is made on every group with the same rights, every
+      subscription on the target is moved to it, and only then is the old role shut and dropped. The
+      password is never shown. The target must answer; if it does not, nothing is changed.
+    </p>
+    <ProblemNotice v-if="rotate.error.value" :error="rotate.error.value" />
+  </ConfirmDialog>
 
   <ConfirmDialog
     v-if="abandoning"

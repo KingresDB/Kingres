@@ -8080,7 +8080,7 @@ export interface paths {
         /**
          * Start a mirror
          * @description Added in 0.56.0 (phase 25, change data capture). Starts the task `cdc.prepare`. Body: the digest of the preflight and the acknowledgement codes. The checks are
-         *     answered by the request itself, before any task starts: 409 `preflight_stale` (the facts changed since the digest was read); 422 `preflight_failed` carrying the
+         *     answered by the request itself, before any task starts: 409 `preflight_stale` (the facts changed since the digest was read); 409 `driver_changed` (a server holds a driver of the source kind whose digest is not the one the mirror was started with, until `confirmCdcDriver` acknowledges it; Debezium kinds only); 503 `service_unavailable` with `Retry-After` (the mirror has a recorded driver and the servers cannot be asked, or none reports a driver of the kind); 422 `preflight_failed` carrying the
          *     blockers and the acknowledgements that are still open (field errors on `/acknowledge`); 422 `ack_required` naming every open acknowledgement; 422 `package_missing`
          *     naming the servers without the kingres-cdc package (only for the Debezium kinds) and `driver_missing` naming the server; 422 `not_available_in_container`;
          *     422 `durability_async`. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
@@ -8131,7 +8131,7 @@ export interface paths {
         /**
          * Resume a mirror
          * @description Added in 0.56.0 (phase 25, change data capture). Resumes a paused mirror from the committed position. 409 `mirror_active` in a state that cannot be
-         *     resumed; Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
+         *     resumed; 409 `driver_changed` and 503 `service_unavailable` as for `startCdcMirror` (the driver check is made again, Debezium kinds only); needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
          */
         post: operations["resumeCdcMirror"];
         delete?: never;
@@ -12878,7 +12878,10 @@ export interface components {
                     [key: string]: unknown;
                 }[] | null;
             };
-            /** @default false */
+            /**
+             * @description Refreshes the report first, which opens sessions on the servers, so `true` needs `kingres_ops` (403 `forbidden` for a lower role) although the operation itself needs only `kingres_readonly`; it also needs the warm-up parts `enabled` and `manual` (409 `warmup_disabled`).
+             * @default false
+             */
             fresh?: boolean;
         };
         /** @description Added in 0.41.0 (phase 20). */

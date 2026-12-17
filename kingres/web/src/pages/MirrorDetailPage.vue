@@ -11,7 +11,9 @@ import QueryBoundary from '@/components/QueryBoundary.vue'
 import SafeName from '@/components/SafeName.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import MirrorActions from '@/components/cdc/MirrorActions.vue'
+import MirrorEdit from '@/components/cdc/MirrorEdit.vue'
 import MirrorJournal from '@/components/cdc/MirrorJournal.vue'
+import MirrorRecovery from '@/components/cdc/MirrorRecovery.vue'
 import MirrorTables from '@/components/cdc/MirrorTables.vue'
 import MirrorTruncatePanel from '@/components/cdc/MirrorTruncatePanel.vue'
 import ReferenceNote from '@/components/cdc/ReferenceNote.vue'
@@ -135,6 +137,15 @@ function copyOne(t: CdcMirrorTable): void {
       </section>
 
       <MirrorActions v-model:resnapshot="resnapshot" :mirror="m" :tables="rows" />
+
+      <MirrorEdit :mirror="m" />
+
+      <MirrorRecovery
+        :mirror="m"
+        :source="source"
+        :servers="servers.data.value?.items ?? []"
+        :servers-error="servers.error.value"
+      />
 
       <MirrorTables :mirror-id="m.mirrorId" :tables="rows" @resnapshot="copyOne" />
 

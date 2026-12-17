@@ -19,6 +19,7 @@ import StatusBadge from '@/components/StatusBadge.vue'
 import TableWrap from '@/components/TableWrap.vue'
 import AnchorRecordsPanel from '@/components/ledger/AnchorRecordsPanel.vue'
 import AnchorTargetDialog from '@/components/ledger/AnchorTargetDialog.vue'
+import AnchorTargetDetailDialog from '@/components/ledger/AnchorTargetDetailDialog.vue'
 import AnchorTestDialog from '@/components/ledger/AnchorTestDialog.vue'
 import { endpoints } from '@/api/endpoints'
 import { keys, useLedgerAnchorTargets, useLedgerSettings, useLedgerStatusList } from '@/api/queries'
@@ -65,6 +66,8 @@ const dialog = ref<
   | null
 >(null)
 const notice = ref<string | null>(null)
+/** The target whose detail is open (read-only). */
+const detail = ref<number | null>(null)
 
 async function refresh(): Promise<void> {
   await Promise.all([
@@ -199,6 +202,14 @@ function saved(t: LedgerAnchorTarget): void {
                 <td>
                   <div class="row">
                     <GateButton
+                      op="getLedgerAnchorTarget"
+                      small
+                      :aria-label="`Details of ${safeText(t.name, 63)}`"
+                      :data-testid="`target-detail-${t.id}`"
+                      @click="detail = t.id"
+                      >Details</GateButton
+                    >
+                    <GateButton
                       op="testLedgerAnchorTarget"
                       small
                       :aria-label="`Test ${safeText(t.name, 63)}`"
@@ -289,6 +300,7 @@ function saved(t: LedgerAnchorTarget): void {
       @saved="saved"
     />
     <AnchorTestDialog v-if="dialog?.kind === 'test'" :target="dialog.target" @close="closeDialog" />
+    <AnchorTargetDetailDialog v-if="detail !== null" :target-id="detail" @close="detail = null" />
     <ConfirmDialog
       v-if="dialog?.kind === 'delete'"
       title="Delete this anchor target?"

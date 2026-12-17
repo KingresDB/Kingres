@@ -295,7 +295,6 @@ type opener struct {
 	prefix  []byte
 	chunk   int
 	n       uint64
-	cur     []byte
 	pending []byte // the sealed chunk that was read ahead
 	have    bool
 	eof     bool

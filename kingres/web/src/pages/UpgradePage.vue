@@ -18,10 +18,12 @@ import AppDialog from '@/components/AppDialog.vue'
 import TaskActionDialog from '@/components/TaskActionDialog.vue'
 import TaskProgress from '@/components/TaskProgress.vue'
 import TypeToConfirm from '@/components/TypeToConfirm.vue'
+import UpgradeUploadCard from '@/components/upgrade/UpgradeUploadCard.vue'
 import { endpoints } from '@/api/endpoints'
 import {
   upgradeKeys,
   useServers,
+  useTopology,
   useUpgradeKeys,
   useUpgradeReleases,
   useUpgradeStatus,
@@ -202,6 +204,14 @@ async function cancelRun(): Promise<void> {
     cancelError.value = e
   }
 }
+// The groups that failed over during a run that was cancelled can go back to their preferred servers while the state is mixed.
+const restoringPrimaries = ref(false)
+// Read only while the dialog is open: which groups run their primary away from the preferred server (not known yet: the restore is not blocked).
+const topology = useTopology(restoringPrimaries)
+const nothingAway = computed(() => {
+  const groups = topology.data.value?.groups
+  return !!groups && groups.every((g) => !g.primary || g.primary.isOnPreferredServer)
+})
 const clearing = ref(false)
 const clearError = ref<unknown>(null)
 async function clearState(): Promise<void> {
@@ -287,6 +297,14 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
           @click="clearing = true"
         >
           Clear the state
+        </GateButton>
+        <GateButton
+          op="restoreUpgradePrimaries"
+          small
+          data-testid="upgrade-restore-primaries"
+          @click="restoringPrimaries = true"
+        >
+          Restore the preferred primaries
         </GateButton>
       </section>
 
@@ -376,6 +394,8 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
           </li>
         </ul>
       </section>
+
+      <UpgradeUploadCard v-if="!plainImageCluster" />
 
       <section
         v-if="imageCluster"
@@ -657,6 +677,29 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
       </button>
     </template>
   </AppDialog>
+  <TaskActionDialog
+    v-if="restoringPrimaries"
+    title="Restore the preferred primaries"
+    confirm-label="Restore"
+    :start="endpoints.restoreUpgradePrimaries"
+    :invalidate="[['upgrade'], ['servers']]"
+    :confirm-disabled="nothingAway"
+    @close="restoringPrimaries = false"
+    @done="refresh"
+  >
+    <p>
+      The groups whose primary moved during the run go back to their preferred servers, one
+      switchover at a time. Each switchover pauses the writes of its group for a short time.
+    </p>
+    <p
+      v-if="nothingAway"
+      class="notice tone-info"
+      role="status"
+      data-testid="upgrade-nothing-to-restore"
+    >
+      Every group already runs its primary on its preferred server: there is nothing to restore.
+    </p>
+  </TaskActionDialog>
   <AppDialog v-if="clearing" title="Clear the state" @close="clearing = false">
     <p>
       The state is cleared when every server runs the target version and the final check is clean.

@@ -287,3 +287,46 @@ func TestTLSTrustAndServerName(t *testing.T) {
 	e2 := &env{t: t, dir: dir, vars: map[string]string{"KINGRES_CONFIG": filepath.Join(dir, "c2.json"), "KINGRES_URL": srv.URL, "KINGRES_PASSWORD": "p"}}
 	_ = e2
 }
+
+func TestLogoutEndsOnlyTheTokenInUse(t *testing.T) {
+	f := loginFake(t)
+	e := newEnv(t, f)
+	delete(e.vars, "KINGRES_TOKEN")
+	e.vars["KINGRES_PASSWORD"] = "pw-1"
+	if code, out, errs := e.run("login", "--user", "root_admin"); code != 0 {
+		t.Fatalf("login %d\n%s%s", code, out, errs)
+	}
+	delete(e.vars, "KINGRES_PASSWORD")
+	e.vars["KINGRES_TOKEN"] = "env-token"
+	if code, out, errs := e.run("logout"); code != 0 {
+		t.Fatalf("logout %d\n%s%s", code, out, errs)
+	}
+	ended := map[string]bool{}
+	f.mu.Lock()
+	for _, r := range f.reqs {
+		if strings.HasSuffix(r.Path, "/logout") {
+			ended[r.Header.Get("Authorization")] = true
+		}
+	}
+	f.mu.Unlock()
+	if !ended["Bearer env-token"] || ended["Bearer bearer-abc"] {
+		t.Fatalf("sessions ended: %v (only the token in use ends)", ended)
+	}
+	delete(e.vars, "KINGRES_TOKEN")
+	if code, out, errs := e.run("whoami"); code == ExitUsage || strings.Contains(errs, "not signed in") {
+		t.Fatalf("the stored session was removed: %d %s%s", code, out, errs)
+	}
+}
+
+func TestSecretFilesWrittenByWindowsToolsAreRead(t *testing.T) {
+	for name, b := range map[string][]byte{
+		"plain":    []byte("pw-1\r\n"),
+		"utf8 BOM": append([]byte{0xef, 0xbb, 0xbf}, "pw-1\r\n"...),
+		"utf16 LE": {0xff, 0xfe, 'p', 0, 'w', 0, '-', 0, '1', 0, '\r', 0, '\n', 0},
+		"utf16 BE": {0xfe, 0xff, 0, 'p', 0, 'w', 0, '-', 0, '1', 0, '\r', 0, '\n'},
+	} {
+		if got := strings.TrimRight(secretText(b), "\r\n\x00"); got != "pw-1" {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}

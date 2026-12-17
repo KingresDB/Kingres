@@ -261,7 +261,7 @@ func (s *Server) checkSession(c *call, r *http.Request) *problem.Problem {
 		// Identity verified by the forwarding server and delivered through the
 		// internal API (mutual TLS); there is no cookie, token or CSRF here.
 		sess := forwardedSession(f)
-		cur, perr := s.currentRolesFor(r, sess.Username, c.op.ID)
+		cur, perr := s.currentRolesFor(r, sess.Username, c.op.ID, sess.ClusterRoles, c.op.Role)
 		if perr != nil {
 			return perr
 		}
@@ -458,7 +458,7 @@ func requireJSON(r *http.Request) *problem.Problem {
 // dropped, can no longer log in, has expired or lost its cluster roles loses
 // the session at once. A backend that cannot be asked fails closed.
 func (s *Server) currentRoles(r *http.Request, username string) ([]string, *problem.Problem) {
-	return s.currentRolesFor(r, username, "")
+	return s.currentRolesFor(r, username, "", nil, "")
 }
 
 // leaderLossOperations are the operations that must be answered while the manager leader is gone: the failover of the map group is run by the
@@ -469,12 +469,23 @@ func (s *Server) currentRoles(r *http.Request, username string) ([]string, *prob
 var leaderLossOperations = map[string]bool{"getFailoverStatus": true, "failoverServer": true, "abandonMapGroupBootstrap": true, "getTask": true}
 
 // currentRolesFor is currentRoles for the operation opID ("" for none): the operations of leaderLossOperations are not refused for the loss of the leader.
-func (s *Server) currentRolesFor(r *http.Request, username, opID string) ([]string, *problem.Problem) {
+// claimed are the roles the session holds as signed in and need the role the operation requires; they only decide that a session without the role is told
+// 403 and not map_group_unavailable (nil and "" for none).
+func (s *Server) currentRolesFor(r *http.Request, username, opID string, claimed []string, need string) ([]string, *problem.Problem) {
 	if opID == "getTask" && r.PathValue("taskId") != "0" {
 		// Only the pseudo task 0 of the map-group bootstrap is answered here without the leader; any other task is read from the leader.
 		opID = ""
 	}
 	if s.deps.LeaderTrusted != nil && !s.deps.LeaderTrusted() && !leaderLossOperations[opID] {
+		if p := s.mapGroupUnavailable(opID); p != nil {
+			// The role is checked first: a session whose roles (as signed in, or as claimed by the forwarding server) do not allow
+			// the operation is told so (403), and not that the map group fails over. The roles cannot be re-read without the leader,
+			// so only the claimed ones decide this refusal; every other answer still waits for the current roles.
+			if need != "" && !auth.Allows(claimed, need) {
+				return nil, problem.New(problem.Forbidden, "This operation requires the "+need+" cluster role.")
+			}
+			return nil, p
+		}
 		p := problem.New(problem.LeaderUnavailable, "This server has lost contact with the manager leader and cannot tell whether the roles of this session were changed; try again when the leader is reachable, or open another server.").WithRetryAfter(5)
 		p.ServerIDs = s.alternativeServers(r.Context())
 		return nil, p

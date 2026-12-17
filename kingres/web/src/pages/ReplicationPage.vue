@@ -15,6 +15,7 @@ import StatusBadge from '@/components/StatusBadge.vue'
 import GateButton from '@/components/GateButton.vue'
 import GroupLeaseInfo from '@/components/GroupLeaseInfo.vue'
 import ReplicaCountDialog from '@/components/ReplicaCountDialog.vue'
+import FailoverHistory from '@/components/FailoverHistory.vue'
 import FailoverProgress from '@/components/FailoverProgress.vue'
 import FailoverReadiness from '@/components/FailoverReadiness.vue'
 import FailoverReportDialog from '@/components/FailoverReportDialog.vue'
@@ -151,6 +152,8 @@ watch(
       </p>
     </section>
   </div>
+
+  <FailoverHistory />
 
   <section class="card stack" style="margin-bottom: var(--s-4)" aria-labelledby="rc-h">
     <h2 id="rc-h">Standbys per shard group</h2>

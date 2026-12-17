@@ -22,6 +22,7 @@ export const specPath = process.env.KINGRES_API_SPEC
 const outputs = {
   schema: resolve(here, '../src/api/schema.d.ts'),
   operations: resolve(here, '../src/api/operations.generated.ts'),
+  requests: resolve(here, '../src/mocks/request-schemas.generated.ts'),
 }
 
 const HEADER = `// SPDX-License-Identifier: AGPL-3.0-only
@@ -71,9 +72,101 @@ function generateOperations() {
   )
 }
 
+// The keywords of JSON Schema that the mock validator (src/mocks/validate.ts) understands; the rest
+// (descriptions, examples, formats, defaults, x- extensions) is dropped to keep the generated file small.
+const KEEP = [
+  'type',
+  'enum',
+  'const',
+  'additionalProperties',
+  'minLength',
+  'maxLength',
+  'minimum',
+  'maximum',
+  'exclusiveMinimum',
+  'exclusiveMaximum',
+  'minItems',
+  'maxItems',
+  'uniqueItems',
+  'minProperties',
+  'maxProperties',
+  'pattern',
+  'nullable',
+]
+
+/** The request bodies and query parameters of every operation, with the schemas they reach. */
+function generateRequestSchemas() {
+  const doc = parse(readFileSync(specPath, 'utf8'))
+  const defs = {}
+  const refName = (ref) => ref.replace(/^#\/components\/schemas\//, '')
+  const reach = (name) => {
+    if (name in defs) return
+    defs[name] = null
+    defs[name] = compact(doc.components.schemas[name])
+  }
+  function compact(node) {
+    if (node === true || node === false || node === null || typeof node !== 'object') return node
+    if (node.$ref) {
+      const name = refName(node.$ref)
+      reach(name)
+      return { $ref: name }
+    }
+    const out = {}
+    for (const k of KEEP) if (k in node) out[k] = node[k]
+    if (node.properties)
+      out.properties = Object.fromEntries(
+        Object.entries(node.properties).map(([k, v]) => [k, compact(v)]),
+      )
+    if (node.required) out.required = node.required
+    if (node.items) out.items = compact(node.items)
+    for (const k of ['oneOf', 'anyOf', 'allOf']) if (node[k]) out[k] = node[k].map(compact)
+    if (node.not) out.not = compact(node.not)
+    if (typeof out.additionalProperties === 'object')
+      out.additionalProperties = compact(out.additionalProperties)
+    return out
+  }
+  const resolveParam = (p) =>
+    p.$ref ? doc.components.parameters[p.$ref.replace(/^#\/components\/parameters\//, '')] : p
+  const ops = {}
+  for (const item of Object.values(doc.paths)) {
+    for (const method of ['get', 'put', 'post', 'delete', 'patch']) {
+      const op = item[method]
+      if (!op) continue
+      const entry = {}
+      const json = op.requestBody?.content?.['application/json']
+      if (json?.schema) {
+        entry.body = compact(json.schema)
+        if (op.requestBody.required) entry.bodyRequired = true
+      }
+      const query = [...(item.parameters ?? []), ...(op.parameters ?? [])]
+        .map(resolveParam)
+        .filter((p) => p.in === 'query')
+        .map((p) => ({
+          name: p.name,
+          ...(p.required ? { required: true } : {}),
+          schema: compact(p.schema ?? {}),
+        }))
+      if (query.length > 0) entry.query = query
+      if (Object.keys(entry).length > 0) ops[op.operationId] = entry
+    }
+  }
+  const sorted = (o) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => a.localeCompare(b)))
+  return (
+    HEADER +
+    `/** Request bodies and query parameters of every operation (compact JSON Schema), for the mock validator. */\n` +
+    `export const requestSchemas: Record<string, unknown> = ${JSON.stringify(sorted(ops))}\n\n` +
+    `/** The schemas of components/schemas that they reach. */\n` +
+    `export const schemaDefs: Record<string, unknown> = ${JSON.stringify(sorted(defs))}\n`
+  )
+}
+
 /** Returns { file: content } for every generated file. */
 export async function generateAll() {
-  return { [outputs.schema]: await generateSchema(), [outputs.operations]: generateOperations() }
+  return {
+    [outputs.schema]: await generateSchema(),
+    [outputs.operations]: generateOperations(),
+    [outputs.requests]: generateRequestSchemas(),
+  }
 }
 
 function committed(file) {

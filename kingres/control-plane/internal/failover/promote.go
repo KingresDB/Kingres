@@ -37,6 +37,10 @@ type PromoteOptions struct {
 	MaxCalls int
 	// Pause is the wait between two calls (default 2 s).
 	Pause time.Duration
+	// RepeatPause is the wait before the next call after an answer that was no refusal, is not final and names no blocking transaction (the
+	// extension has promoted the node and wants the call again to finish with the nodes that did not answer): default Pause. A planned
+	// switchover shortens it, because every second of it is a second of stopped writes.
+	RepeatPause time.Duration
 	// Budget is the time of the whole loop (default 15 minutes): the README bounds
 	// the count of calls and not their duration, and one call can last minutes.
 	Budget time.Duration
@@ -70,6 +74,9 @@ func (o PromoteOptions) defaults() PromoteOptions {
 	}
 	if o.Pause <= 0 {
 		o.Pause = 2 * time.Second
+	}
+	if o.RepeatPause <= 0 {
+		o.RepeatPause = o.Pause
 	}
 	if o.Budget <= 0 {
 		o.Budget = 15 * time.Minute
@@ -210,7 +217,11 @@ func RunPromoteNode(ctx context.Context, cat Catalog, o PromoteOptions) (Promote
 			return out, nil
 		}
 		o.Detail(fmt.Sprintf("promote_node answered %s (final %v); repeating", res.Status, res.Final))
-		if err := o.Sleep(ctx, o.Pause); err != nil {
+		pause := o.Pause
+		if len(res.Blocked) == 0 {
+			pause = o.RepeatPause
+		}
+		if err := o.Sleep(ctx, pause); err != nil {
 			return out, err
 		}
 	}

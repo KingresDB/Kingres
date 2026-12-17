@@ -14,6 +14,7 @@ import {
   created,
   noContent,
   ok,
+  paginate,
   problem,
   validationFailed,
   type Ctx,
@@ -813,7 +814,21 @@ export function backupHandlers(): Partial<Record<OperationId, Handler>> {
         ],
       } satisfies S['BackupArchiveState']),
     ),
-    listBackupLineages: needsOn(() => ok(page([]))),
+    // one lineage per lineage id of the backups: repository 1, the group of the id, an identifier of its own
+    listBackupLineages: needsOn((c) =>
+      ok(
+        paginate(
+          [...new Set(mock.backups.map((x) => x.lineageId))].map((id) => ({
+            id,
+            repositoryId: 1,
+            groupId: id - 1,
+            systemIdentifier: `74400000000000000${id}`,
+            state: 'archiving' as const,
+          })),
+          c.url,
+        ),
+      ),
+    ),
     listBackups: needsOn(() => ok(page(mock.backups))),
     getBackup: needsOn((c) => {
       const b = mock.backups.find((x) => x.id === idOf(c, 'backupId'))

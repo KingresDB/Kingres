@@ -171,9 +171,8 @@ func (p *Planner) rows() int {
 // Plan makes the statements of one cluster transaction from the source transactions it carries, in the order of the source.
 func (p *Planner) Plan(txns []*cce.Txn) ([]Stmt, error) {
 	type tstate struct {
-		t     *Table
-		net   *netTable
-		order int
+		t   *Table
+		net *netTable
 	}
 	states := map[int]*tstate{}
 	var out []Stmt

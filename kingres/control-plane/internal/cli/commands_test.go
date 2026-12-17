@@ -90,6 +90,9 @@ func TestEverySpecCallsItsOperation(t *testing.T) {
 			e.vars["KINGRES_LDAP_BIND_PASSWORD"] = "bind-secret-value"
 			words := strings.Fields(s.Name)
 			args := append(append(append([]string{}, words...), dummyArgs(s)...), requiredFlags(s)...)
+			if s.NeedBody {
+				args = append(args, `--data={"a":1}`)
+			}
 			args = append(args, "--yes")
 			code, out, errs := e.run(args...)
 			if code != ExitOK {
@@ -447,6 +450,12 @@ func TestUsageErrors(t *testing.T) {
 		{"config", "apply", "--set", "server:a=b"},
 		{"api", "call", "noSuchOperation"},
 		{"task", "show", "1", "--limit", "x"},
+		{"database", "create", "x", "--data", "null"},
+		{"rebalance", "plan", "--threshold", "NaN"},
+		{"rebalance", "plan", "--threshold", "+Inf"},
+		{"api", "call", "createDatabase", "--data", "null"},
+		{"database", "update", "sales"},
+		{"ledger", "settings-set"},
 	} {
 		code, out, errs := e.run(args...)
 		if code != ExitUsage {

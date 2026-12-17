@@ -94,6 +94,19 @@ func (b *bound) request(c *Ctx, args []string) (Request, error) {
 }
 
 // confirmText fills the first argument into the question when it has a place for it.
+// dryRun reports whether a request only checks: dryRun true in its query or at the top of its body.
+func dryRun(req Request) bool {
+	if req.Query.Get("dryRun") == "true" {
+		return true
+	}
+	if m, ok := req.Body.(map[string]any); ok {
+		if v, ok := m["dryRun"].(bool); ok && v {
+			return true
+		}
+	}
+	return false
+}
+
 func confirmText(format string, args []string) string {
 	if strings.Contains(format, "%s") {
 		return fmt.Sprintf(format, firstArg(args))
@@ -154,8 +167,8 @@ func (s Spec) Command() *Command {
 				return err
 			}
 		}
-		// a request that only checks (dryRun=true) changes nothing: there is nothing to confirm
-		if s.Confirm != "" && req.Query.Get("dryRun") != "true" {
+		// a request that only checks (dryRun=true, in the query or in the body) changes nothing: there is nothing to confirm
+		if s.Confirm != "" && !dryRun(req) {
 			if s.Explain != nil && !c.G.Yes && c.App.terminal() {
 				text, err := s.Explain(c, args, req)
 				if err != nil {
@@ -165,7 +178,11 @@ func (s Spec) Command() *Command {
 					fmt.Fprintln(c.App.Stderr, text)
 				}
 			}
-			if err := c.confirm(confirmText(s.Confirm, args)); err != nil {
+			ask := c.confirm
+			if s.Soft {
+				ask = c.confirmOrWarn
+			}
+			if err := ask(confirmText(s.Confirm, args)); err != nil {
 				return err
 			}
 		}

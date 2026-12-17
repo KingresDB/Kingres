@@ -6,7 +6,7 @@
 // debounced), then the task with a state per server and a Retry. The same dialog reverts a change (the earlier value is
 // put back, previewed like any change) and sets the time zone. Nothing is restarted by a change: a setting that needs a
 // restart is shown as pending, and the restart is a decision of its own.
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useQuery } from '@tanstack/vue-query'
 import AppDialog from '@/components/AppDialog.vue'
 import GateButton from '@/components/GateButton.vue'
@@ -295,6 +295,9 @@ watch(
   request,
   (req) => {
     clearTimeout(previewTimer)
+    // Every change of the request makes the answers of the earlier previews stale, also when no new preview is
+    // asked: a preview still on its way must not show the effects of a request that is no longer in the form.
+    const seq = ++previewSeq
     preview.value = null
     previewError.value = null
     if (!req || !canPreview.value || started.value) {
@@ -302,7 +305,6 @@ watch(
       return
     }
     previewing.value = true
-    const seq = ++previewSeq
     previewTimer = setTimeout(async () => {
       try {
         const result = await endpoints.previewConfigChange(req)
@@ -316,6 +318,10 @@ watch(
   },
   { deep: true, immediate: true },
 )
+onBeforeUnmount(() => {
+  clearTimeout(previewTimer)
+  previewSeq++
+})
 
 const changing = computed(
   () =>

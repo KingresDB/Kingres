@@ -48,6 +48,16 @@ func addPartitionJobs(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx conte
 		} else if n > 0 {
 			log.Debug("kingres_timepart is at the version of the package", "servers", n)
 		}
+		// the extensions of KingresDB in the system database: nothing else moves them after an image-only roll (a failover refuses to promote while the version is old)
+		su, serr := o.UpdateSystemExtensions(ctx)
+		switch {
+		case serr != nil:
+			log.Warn("updating the extensions of the system database failed", "error", serr)
+		case len(su.Updated) > 0:
+			log.Info("the extensions of the system database are at the version of the package", "updated", su.Updated)
+		case len(su.Waiting) > 0:
+			log.Debug("the extensions of the system database wait for the other servers", "waiting", su.Waiting)
+		}
 		return nil
 	}})
 }

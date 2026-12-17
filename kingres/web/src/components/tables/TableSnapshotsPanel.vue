@@ -15,6 +15,7 @@ import SafeName from '../SafeName.vue'
 import GateButton from '../GateButton.vue'
 import FormField from '../FormField.vue'
 import ConfirmDialog from '../ConfirmDialog.vue'
+import TableSnapshotDetailDialog from './TableSnapshotDetailDialog.vue'
 import { endpoints } from '@/api/endpoints'
 import { keys, useCloneSnapshotSettings, useTableSnapshots } from '@/api/queries'
 import { formatAgo, formatBytes, formatDateTime, formatNumber } from '@/lib/format'
@@ -81,6 +82,9 @@ const update = useMutation({
     await refresh()
   },
 })
+
+// The detail of one snapshot (read-only).
+const detail = ref<number | null>(null)
 
 const removing = ref<TableSnapshot | null>(null)
 const remove = useMutation({
@@ -219,6 +223,14 @@ const stateText = (s: string): string =>
             <td class="num">{{ s.bytes === null ? '' : formatBytes(s.bytes) }}</td>
             <td class="row">
               <GateButton
+                op="getTableSnapshot"
+                small
+                :aria-label="`Details of snapshot ${s.id}`"
+                :data-testid="`tsnap-detail-${s.id}`"
+                @click="detail = s.id"
+                >Details</GateButton
+              >
+              <GateButton
                 op="revertTableToSnapshot"
                 small
                 :disabled="!s.canGoBack"
@@ -249,6 +261,14 @@ const stateText = (s: string): string =>
         </tbody>
       </table>
     </TableWrap>
+    <TableSnapshotDetailDialog
+      v-if="detail !== null"
+      :database="database"
+      :schema="schema"
+      :table="table"
+      :snapshot-id="detail"
+      @close="detail = null"
+    />
     <div v-if="going" class="stack" data-testid="tsnap-goback">
       <h3>Go back to snapshot #{{ going.id }}</h3>
       <p class="notice tone-danger" role="note" data-testid="tsnap-goback-warning">

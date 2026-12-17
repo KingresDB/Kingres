@@ -222,15 +222,6 @@ func (d *Driver) dbzPrepareSource(ctx context.Context, m cdcstore.Mirror, s cdcs
 	return d.Run.PutObject(ctx, m.ID, "target", "progress_row", fmt.Sprint(m.ID), "created")
 }
 
-func sortedKeys(m map[string]cdcnative.TableShape) []string {
-	var k []string
-	for n := range m {
-		k = append(k, n)
-	}
-	sort.Strings(k)
-	return k
-}
-
 // ItemConnectorWritesOracle names the acknowledgement of the one connector that writes to its source by itself (design P25-10, C10): Oracle's creates a flush table in the
 // connector user's schema, so that LogMiner sees the redo. The runner refuses a start without it.
 const ItemConnectorWritesOracle = "connector_writes:oracle"

@@ -43,7 +43,20 @@ func (n *cdcNodes) groups(ctx context.Context) (map[string]int32, []string, erro
 }
 
 // Servers lists the server of every group primary.
+//
+// A group without a primary (its server is down and the failover has not promoted a standby yet) is a server that cannot be read, not a server that holds nothing: the
+// answer is an error, so that the audit of the guard is unknown for the pass. Without it the one server that holds a local table of a mirror is left out, the others
+// show the table as missing and the alert "the write guard is broken" is raised for a server that is only down.
 func (n *cdcNodes) Servers(ctx context.Context, _ string) ([]string, error) {
+	topo, err := n.topology(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, g := range topo.Groups {
+		if g.Primary == nil {
+			return nil, fmt.Errorf("the group %d has no primary now", g.ID)
+		}
+	}
 	_, order, err := n.groups(ctx)
 	return order, err
 }

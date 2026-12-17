@@ -38,14 +38,16 @@ an argument**, so it is not in the process list or in the shell history. The ans
 - **Config file**: `kingres/cli.json` in the user config directory (`~/.config` on Linux, `%AppData%` on Windows),
   or the path in `--config` or `KINGRES_CONFIG`. It holds the token, never the password. It is written through a
   temporary file in the same folder, flushed to disk, and then renamed over the old file, so it is never half
-  written and never readable by others, not even for a moment. What protects it depends on the system:
+  written and never readable by others, not even for a moment. A config file that another user owns, or a symlink to such a
+  file, is refused when it is read. What protects it depends on the system:
   **Linux and macOS**: mode 0600, and a file with any group or other bit is refused when it is read.
   **Windows**: Windows has no modes, so the file gets an access list that lets in the current user alone and
   inherits nothing from the folder (`icacls FILE` shows one entry); when the file is read, an access list that
   lets in anyone but you, SYSTEM and the administrators is refused, with the `icacls` command to repair it. The
   folder under `%AppData%` already has that form; for `--config` in a shared folder the file protects itself.
   Two logins at the same moment can overwrite each other's profile (there is no lock); the file is never corrupted.
-  `logout` ends the session on the server and removes the token. `--profile NAME` (or `KINGRES_PROFILE`) keeps
+  `logout` ends the session on the server and removes the stored token; when another token was in use (`KINGRES_TOKEN`,
+  `--token-file`), it ends only that session and leaves the one stored in the profile (and says so). `--profile NAME` (or `KINGRES_PROFILE`) keeps
   several clusters side by side; the last login becomes the current profile.
 - **A session belongs to the server that issued it.** The stored token is sent only to the address it was issued
   for. If that server is down, give `--url` of another server and sign in again.
@@ -117,8 +119,14 @@ then continues from where it was when you run the command again.
 Ctrl-C (or SIGTERM) ends a wait, a transfer or a question at a prompt, puts the terminal back as it was and exits with
 12; a second Ctrl-C ends the process at once.
 
-Commands that destroy data (`database drop`, `server remove`, `table undistribute`, `failover abandon`, ...) ask
-`[y/N]` on a terminal and refuse without one; `--yes` answers for you.
+Commands that destroy data (`database drop`, `server remove`, `table undistribute`, `failover abandon`, `grant revoke`,
+`table partition drop`, `ledger signing-key create`, `retire`, `revoke`, `ledger anchor-target delete`, `server certificates revoke`,
+`ca-escrow set`, `rotate`, ...) ask `[y/N]` on a terminal and refuse without one; `--yes` answers for you.
+Nine commands that asked nothing before release 0.5.2 (`backup expire`, `schema undistribute`, `export delete`, `upload delete`,
+`upgrade upload delete`, `server failover`, `server drain`, `failover restore-primaries`, `upgrade state restore-primaries`) and
+`api call` for an operation that may change the cluster (not a GET, not a dry run) ask on a terminal too, but without a terminal
+and without `--yes` they still run and print one warning line to standard error: from release 0.6.0 they will need `--yes`.
+`--dry-run` asks nothing; `task cancel` and `atomic-visibility kill` never ask.
 
 ## Commands
 
@@ -128,6 +136,7 @@ arguments and flags of one. A table is written `DATABASE/SCHEMA.TABLE`, a schema
 | Group | Commands |
 |---|---|
 | session | `login`, `logout`, `whoami`, `version` |
+| AI agents | `mcp serve` (the MCP server for AI agents, on the standard input and output, as the signed-in role), `mcp operations` (what a policy offers, without a server), `mcp config` (the entry of an MCP client); see [docs/guide/mcp.md](../../../docs/guide/mcp.md) |
 | cluster | `cluster status`, `cluster summary`, `cluster topology`, `cluster settings`, `settings trusted-owners list`, `add`, `remove`, `health live`, `health ready`, `node state` |
 | servers | `server list`, `show`, `add`, `update`, `drain-preview`, `drain`, `remove`, `failover` (graceful is the switchover), `packages`, `server-group list`, `create`, `delete` |
 | databases | `database list`, `show`, `create`, `drop`, `export`, `import`, `validate-archive`; adoption of a database that SQL made (issue 59): `database unmanaged`, `adopt-check` (exit status 7 when the database cannot be adopted) and `adopt` (`--confirm` the name again, `--ack CODE` for each warning, `--ledger-mode optIn`, `--durability`, `--owner`) |
@@ -152,13 +161,18 @@ arguments and flags of one. A table is written `DATABASE/SCHEMA.TABLE`, a schema
 | upgrade (phase 19, contract 0.39.0; the image run of 0.48.0, adds the variant and the awaited server to `upgrade status` and the refusal of `upgrade start` on a cluster that runs from the container image) | `upgrade status`, `check`, `settings show`, `settings set`, `release list`, `release fetch`, `preflight`, `start`, `show`, `pause`, `resume`, `cancel`, `state clear`, `state restore-primaries`, `key list`, `key add`, `key retire`, `upload add` (the chunked upload of the files of a release to the manager leader), `upload show`, `upload delete` (the local commands of the helper, run by root, are not part of this tool) |
 | extensions (phase 15) | `extension catalog`, `extension show` (with the description and the conflicts with other extensions), `extension packages`; `database extension list`, `install`, `update`, `remove`, `plan-switch`; `database extension-catalogue`, `database feature-set`; `preload show`, `servers`, `plan`, `check`, `set` |
 | backup and restore (phase 22) | `backup enable`, `disable`, `status [--local]`, `settings show`, `settings set`; `backup key generate` (the key pair of a public-key repository, made on this machine; nothing is sent); `backup repository list`, `show`, `create`, `create-s3`, `credentials`, `check-key`, `probe`; `backup retention show`, `set`; `backup server-settings show`, `set`; `backup archive status`, `archive abandon --local`, `summaries off --local`, `restore rollback-local`; `backup lineage list`, `backup list`, `show`, `run`, `expire`, `verify`; `backup run list`, `run show`; `backup schedule list`, `show`, `create`, `update`, `delete`; `backup restore-point list`, `show`, `create`; `backup catalog rebuild`; `backup restore plan`, `table`, `database`, `instance`, `cluster`, `resume`, `rollback`, `takeover`, `cleanup`, `list`, `show` |
+| grants | `grant create`, `grant revoke` (asks first), `grant apply-template` (`readOnly`, `readWrite` or `owner`): on every shard group, as the GrantRequest of the contract (`--grantee`, `--level database|schema|table`, `--database`, `--schema`, `--table`, `--privileges select,insert`) |
+| table administration | `table partition create` (`--bound` is the text after FOR VALUES, or `DEFAULT`), `partition attach` (`--from-schema`, `--from-table`), `partition detach`, `partition drop` (both ask first), `partition storage`; `table storage` (`heap` or `columnar`, `--dry-run` shows the preview); `table preview-change`; `table partition-policy show`, `set` (replaces the whole policy: a member left out goes back to its default; durations in ISO 8601: `--partition-every P1M --create-ahead P3M --retention P2Y`), `remove`, `plan`, `run`, `runs`, `run-show`; `table ledger enable` (asks first: a table cannot leave the ledger); `table signature-policy` (requires a client signature on every new row; asks first, it cannot be turned off) |
+| database settings | `database update DB --data JSON` (the DatabaseUpdateRequest; only the members given change), `database approximate-aggregates show`, `set` |
+| ledger administration | `ledger signing-key create`, `retire`, `revoke` (the fingerprint is sent again as the confirmation); `ledger client-key register`, `revoke`; `ledger anchor-target show`, `create`, `update`, `delete` (`--target-config` is the JSON of the kind; credentials come only from `--credentials-file`, never from the command line); `ledger bundle create [--include-anchors]` (the evidence of anchors is added only with the flag; the bundle itself is downloaded with `api call getLedgerBundle --out FILE`); `ledger aggregate`; `ledger settings-set`; `ledger upgrade-extension`; `ledger acknowledge-divergence DB SHARD-GROUP --kind restore|failoverLoss|other` (the database name is sent as the confirmation) |
+| certificates | `server certificates renew`, `server certificates revoke` (asks first); `ca-escrow show`, `set` (`--enabled` or `--enabled=false`), `rotate` |
 | any operation | `api list`, `api call OPERATION` |
 
 Examples:
 
 ```
 kingres-cli server drain-preview 10.0.0.3
-kingres-cli server drain 10.0.0.3 --remove-when-done --wait --wait-timeout 2h
+kingres-cli server drain 10.0.0.3 --remove-when-done --wait --wait-timeout 2h --yes
 kingres-cli server failover 10.0.0.2 --mode graceful --dry-run
 kingres-cli config apply --set cluster:max_connections=300 --set server@10.0.0.2:work_mem=64MB --wait
 kingres-cli table export sales/public.orders --out orders.csv
@@ -169,7 +183,7 @@ kingres-cli database extension install sales pg_trgm --wait
 kingres-cli preload plan --libraries auto_explain
 kingres-cli upgrade preflight 0.3.0
 kingres-cli upgrade start 0.3.0 --confirm 0.3.0 --confirm-backup --wait
-kingres-cli ledger proof sales --schema public --table acc --key id=1 --out proof.json
+kingres-cli ledger proof sales --schema public --table acc --key id=1 --out proof.json   # --out refuses a file that already exists
 kingres-cli openapi --out openapi.yaml && kingres-cli openapi --check
 kingres-cli --json task list --state failed | jq '.items[].id'
 ```
@@ -199,7 +213,9 @@ The cluster setting `dataTransfer.enabled` must be on.
 **Every other operation.** `kingres-cli api list [FILTER]` lists all operations of the contract this binary was
 built from, with the command that calls each. `kingres-cli api call OPERATION --path NAME=VALUE --query NAME=VALUE
 --data JSON|@file [--header NAME=VALUE] [--secret-header NAME=FILE] [--out FILE]` calls any of them (method, path and
-allowed query parameters come from the contract; `--wait` follows a task). The first-run setup operations are done
+allowed query parameters come from the contract; `--wait` follows a task). An operation that changes the cluster
+asks first, as the commands do (`--yes` in a script); the rule is the one of the MCP server: every change but the few
+that only check, preview, pause or add a copy. The first-run setup operations are done
 this way: `kingres-cli api call initCluster --data @init.json --secret-header X-Setup-Token=token.txt` (the setup token is read
 from a file or `-`; the sign-in token is never sent to an operation that does not take it). Text in an answer that
 is not JSON is printed without control characters; `--out FILE` saves the bytes as they are. Do not write a secret

@@ -128,9 +128,22 @@ func logoutCommand() *Command {
 			if err != nil {
 				return err
 			}
+			name := cf.ProfileName(c.G.Profile, c.App.env)
+			// Only the session in use is ended. When it comes from KINGRES_TOKEN or --token-file and the profile holds another
+			// one, the stored session is left alone (a script must not sign the operator out of the interactive profile).
+			tokens := []string{conn.Token}
+			keepStored := false
+			if p, ok := cf.Profiles[name]; ok && p.Token != "" && p.Token != conn.Token {
+				keepStored = true
+			}
 			var callErr error
-			if conn.Token != "" {
-				if cl, err := NewClient(conn); err == nil {
+			for _, tok := range tokens {
+				if tok == "" {
+					continue
+				}
+				one := conn
+				one.Token = tok
+				if cl, err := NewClient(one); err == nil {
 					if _, err := cl.Call(c.Ctx, "logout", Request{}); err != nil {
 						var ae *APIError
 						// A session that is gone already is what we wanted.
@@ -140,8 +153,7 @@ func logoutCommand() *Command {
 					}
 				}
 			}
-			name := cf.ProfileName(c.G.Profile, c.App.env)
-			if p, ok := cf.Profiles[name]; ok && p.Token != "" {
+			if p, ok := cf.Profiles[name]; ok && p.Token != "" && !keepStored {
 				p.Token, p.ExpiresAt = "", ""
 				cf.Profiles[name] = p
 				if err := cf.Save(path); err != nil {
@@ -149,10 +161,13 @@ func logoutCommand() *Command {
 				}
 			}
 			if callErr != nil {
-				return fmt.Errorf("the stored token was removed, but the server could not end the session: %w", callErr)
+				return fmt.Errorf("the token was removed, but the server could not end the session: %w", callErr)
 			}
 			if !c.G.JSON {
 				fmt.Fprintln(c.Out(), "signed out")
+				if keepStored {
+					fmt.Fprintln(c.App.Stderr, "the token in use (KINGRES_TOKEN or --token-file) was ended; the session stored in the profile was left as it is")
+				}
 			}
 			return nil
 		},

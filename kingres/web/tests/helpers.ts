@@ -94,6 +94,22 @@ export function calmClocks(): void {
   for (const clock of Object.values(getState().config.clocks)) clock.offsetMs = 0
 }
 
+/**
+ * Moves the primary of one group to a standby of it, as a failover would, so that the group runs away from its
+ * preferred server. Since 0.5.1 "Restore preferred primaries" is blocked while every group is on its preferred
+ * server, which is the state of the seed: a test that opens that dialog makes the state first.
+ */
+export function putAPrimaryAwayFromHome(): void {
+  const g = getState().groups.find(
+    (x) => x.primaryServerId !== null && x.standbyServerIds.length > 0,
+  )
+  const [other, ...rest] = g?.standbyServerIds ?? []
+  if (!g || g.primaryServerId === null || other === undefined)
+    throw new Error('the mock has no group with a standby')
+  g.standbyServerIds = [g.primaryServerId, ...rest]
+  g.primaryServerId = other
+}
+
 /** Opens the "..." menu of a table row. */
 export async function openRowMenu(
   user: ReturnType<typeof userEvent.setup>,
