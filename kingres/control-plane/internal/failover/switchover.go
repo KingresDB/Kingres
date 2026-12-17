@@ -98,7 +98,7 @@ func (r *Runner) chooseGraceful(ctx context.Context, env *task.Env, sc *stepCtx)
 	if len(ready) == 0 {
 		return fail(CodeNoCandidate, true, "shard group %d has no ready standby", sc.group)
 	}
-	reads := r.readPositions(ctx, sc.group, ready)
+	reads := r.readPositionsOnce(ctx, sc.group, ready)
 	cands := make([]Candidate, 0, len(reads))
 	for _, c := range reads {
 		cd := Candidate{StandbyID: c.rec.ID, Server: c.rec.Server, Readable: c.err == nil, Pos: c.pos,
@@ -676,4 +676,23 @@ func (sc *stepCtx) noteProofAnswer(ans DemoteAnswer) {
 	if !ans.ProofOnly {
 		sc.r.log().Warn("failover: the server of the old primary did not honour the request for the proof alone (it is of an older version): its repeated stop may have released the lease", "group", sc.group, "server", sc.old())
 	}
+}
+
+// What the plan of a planned switchover quotes. The numbers are those that the cluster tests measure (TestSwitchoverTimeAndCleanRejoin on two and on three
+// servers, PostgreSQL 18, a shutdown checkpoint of a small instance): the writes of the group are stopped for the stop of the sessions, the clean stop,
+// the wait for the lease, the promotion, the catalog of every database following it (two calls of kingres.promote_node each), the synchronous list of the
+// new primary and the last checks, and the whole task adds the choice of the standby before and the lifting of the freeze after. A large instance, many
+// sessions that end slowly or a slow shutdown checkpoint take longer: the plan is an estimate, and the report of the task has the real times.
+const (
+	switchoverPausedBase        = 8 // seconds: sessions, clean stop, lease, promotion, list of the new primary, last checks
+	switchoverPausedPerDatabase = 2 // seconds: the catalog of one database follows the promotion
+	switchoverOutsidePause      = 3 // seconds: the choice before the writes stop and the lifting of the freeze after they are back
+)
+
+// switchoverSeconds is the time the plan quotes for a planned switchover of one group in a cluster with the given number of catalogs (the system
+// database counts as one): how long the whole task takes, and how long the writes of the group are stopped.
+func switchoverSeconds(catalogs int) (total, paused int64) {
+	catalogs = max(catalogs, 1)
+	paused = switchoverPausedBase + int64(catalogs)*switchoverPausedPerDatabase
+	return paused + switchoverOutsidePause, paused
 }

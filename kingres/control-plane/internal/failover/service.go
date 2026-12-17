@@ -203,10 +203,14 @@ func (s *Service) Plan(ctx context.Context, in Input) (Plan, error) {
 			gp.ToServerID = &to
 			est := int64(30)
 			if in.graceful() {
-				// A switchover waits for the stop of the sessions, the clean stop and the proof: a minute is the order of magnitude, the writes
-				// are stopped for the part of it that is the stop, the proof and the promotion.
-				est = 60
-				pause := int64(10)
+				// A switchover stops the writes, stops the old primary cleanly, proves the standby, promotes it and moves the catalog of every database
+				// (switchoverSeconds): the writes are stopped for all of it but the choice before and the lifting of the freeze after.
+				catalogs := 1
+				if dbs, derr := r.Cat.Databases(ctx); derr == nil {
+					catalogs = len(dbs)
+				}
+				var pause int64
+				est, pause = switchoverSeconds(catalogs)
 				gp.WritesPausedSeconds = &pause
 			}
 			gp.EstimatedSeconds = &est
