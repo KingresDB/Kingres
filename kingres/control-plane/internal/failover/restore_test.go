@@ -286,9 +286,9 @@ func TestRestoreIncludesTheMapGroupAwayFromHome(t *testing.T) {
 
 // The plan of a switchover quotes the time that the cluster tests measure: the pause of the writes grows with the number of catalogs that follow the
 // promotion, the whole task adds the choice before and the lifting of the freeze after, and nothing is the "a minute" that the plan said before
-// (a switchover of 0.5.1 took 13 s on three servers and 134 s when the new primary waited for a standby that had been wrongly given up).
+// (a switchover of 0.5.1 took 13 s to 28 s on three servers and 134 s when the new primary waited for a standby that had been wrongly given up).
 func TestThePlanOfASwitchoverQuotesTheMeasuredTime(t *testing.T) {
-	for catalogs, want := range map[int][2]int64{0: {13, 10}, 1: {13, 10}, 2: {15, 12}, 5: {21, 18}} {
+	for catalogs, want := range map[int][2]int64{0: {16, 13}, 1: {16, 13}, 2: {18, 15}, 5: {24, 21}} {
 		if total, paused := switchoverSeconds(catalogs); total != want[0] || paused != want[1] {
 			t.Errorf("%d catalogs: %d s in all and %d s paused, want %v", catalogs, total, paused, want)
 		}
@@ -302,7 +302,7 @@ func TestThePlanOfASwitchoverQuotesTheMeasuredTime(t *testing.T) {
 		t.Fatalf("%+v %v", p, err)
 	}
 	g := p.Groups[0]
-	if g.EstimatedSeconds == nil || *g.EstimatedSeconds != 15 || g.WritesPausedSeconds == nil || *g.WritesPausedSeconds != 12 {
+	if g.EstimatedSeconds == nil || *g.EstimatedSeconds != 18 || g.WritesPausedSeconds == nil || *g.WritesPausedSeconds != 15 {
 		t.Errorf("the plan of a cluster with the system database and one more: %v s, %v s paused", deref(g.EstimatedSeconds), deref(g.WritesPausedSeconds))
 	}
 }

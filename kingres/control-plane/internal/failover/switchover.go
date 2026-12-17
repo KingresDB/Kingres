@@ -684,9 +684,9 @@ func (sc *stepCtx) noteProofAnswer(ans DemoteAnswer) {
 // new primary and the last checks, and the whole task adds the choice of the standby before and the lifting of the freeze after. A large instance, many
 // sessions that end slowly or a slow shutdown checkpoint take longer: the plan is an estimate, and the report of the task has the real times.
 const (
-	switchoverPausedBase        = 8 // seconds: sessions, clean stop, lease, promotion, list of the new primary, last checks
-	switchoverPausedPerDatabase = 2 // seconds: the catalog of one database follows the promotion
-	switchoverOutsidePause      = 3 // seconds: the choice before the writes stop and the lifting of the freeze after they are back
+	switchoverPausedBase        = 11 // seconds: sessions, clean stop, lease (and its hand-over to the new server), promotion, list of the new primary, last checks
+	switchoverPausedPerDatabase = 2  // seconds: the catalog of one database follows the promotion
+	switchoverOutsidePause      = 3  // seconds: the choice before the writes stop and the lifting of the freeze after they are back
 )
 
 // switchoverSeconds is the time the plan quotes for a planned switchover of one group in a cluster with the given number of catalogs (the system
