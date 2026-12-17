@@ -89,7 +89,10 @@ func TestSystemDatabaseExtensionsDoNotVisitEveryPrimary(t *testing.T) {
 }
 
 // twoPrimariesService runs two primaries: EachWritable calls f once for each (the extension backend of a test ignores the connection).
-type twoPrimariesService struct{ primaryOnlyService }
+type twoPrimariesService struct {
+	primaryOnlyService
+	skipCalls []string
+}
 
 func (s *twoPrimariesService) EachWritable(_ context.Context, db string, f func(*pgx.Conn) error) error {
 	s.each = append(s.each, db)
@@ -104,7 +107,7 @@ func (s *twoPrimariesService) EachWritable(_ context.Context, db string, f func(
 // Review of the fix of issue 90 (low): the update of an extension of KingresDB, by the extension job and by the update request, reaches every primary of the server, not
 // only the home instance (which can be a standby), as the install does.
 func TestExtensionUpdateReachesEveryPrimaryOfTheServer(t *testing.T) {
-	svc := &twoPrimariesService{primaryOnlyService{writable: true}}
+	svc := &twoPrimariesService{primaryOnlyService: primaryOnlyService{writable: true}}
 	fe := newFakeExt()
 	fe.installed[ExtTimepart] = "0.1"
 	cb := &countingExt{fakeExt: fe}
@@ -140,4 +143,38 @@ type countingExt struct {
 func (c *countingExt) Install(ctx context.Context, db, ext string) error {
 	c.calls++
 	return c.fakeExt.Install(ctx, db, ext)
+}
+
+// skippingService is twoPrimariesService whose third primary does not have the database.
+type skippingService struct{ twoPrimariesService }
+
+func (s *skippingService) EachWritableSkippingMissing(_ context.Context, db string, f func(*pgx.Conn) error) ([]int, error) {
+	s.skipCalls = append(s.skipCalls, db)
+	for i := 0; i < 2; i++ {
+		if err := f(nil); err != nil {
+			return nil, err
+		}
+	}
+	return []int{3}, nil
+}
+
+// Review of 0.5.2 (L3): the update of an installed extension goes on to the other primaries when one has no copy of the database; the install keeps failing there.
+func TestExtensionUpdateSkipsAPrimaryWithoutTheDatabaseButInstallDoesNot(t *testing.T) {
+	svc := &skippingService{twoPrimariesService{primaryOnlyService: primaryOnlyService{writable: true}}}
+	fe := newFakeExt()
+	fe.installed[ExtTimepart] = "0.1"
+	cb := &countingExt{fakeExt: fe}
+	o := &Ops{ServerHost: "s1", Log: slog.New(slog.DiscardHandler), Service: svc, extBackendOverride: cb}
+	if err := o.extUpgradeLocal(context.Background(), extensionOp{Database: "appdb", Extension: ExtTimepart}); err != nil {
+		t.Fatal(err)
+	}
+	if len(svc.skipCalls) != 1 || len(svc.each) != 0 || cb.calls != 2 {
+		t.Fatalf("skipping walks %v, strict walks %v, updates %d", svc.skipCalls, svc.each, cb.calls)
+	}
+	if err := o.extInstallLocal(context.Background(), extensionOp{Database: "appdb", Extension: ExtTimepart}); err != nil {
+		t.Fatal(err)
+	}
+	if len(svc.skipCalls) != 1 || len(svc.each) != 1 {
+		t.Fatalf("the install must use the strict walk: skipping %v, strict %v", svc.skipCalls, svc.each)
+	}
 }

@@ -42,7 +42,7 @@ func (o *Ops) extUpgradeLocal(ctx context.Context, p extensionOp) error {
 		return o.clientLocal(ctx, ledgerClientOp{Op: "upgrade", Database: p.Database})
 	}
 	// on every primary this server runs, as the install does (extInstallLocal)
-	return o.onPrimaryInstances(ctx, p.Database, func(ctx context.Context) error {
+	return o.onPrimaryInstancesSkipping(ctx, p.Database, true, func(ctx context.Context) error {
 		if have, err := o.ext().Installed(ctx, p.Database, p.Extension); err != nil || have == "" {
 			return err // a primary of another group that has no copy of the extension has nothing to update
 		}

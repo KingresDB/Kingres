@@ -5,6 +5,7 @@ package ops
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"testing"
@@ -87,5 +88,66 @@ func TestUpdateSystemExtensionsSkipsWhatIsNotThereAndReportsFailures(t *testing.
 	}
 	if res, err := o.UpdateSystemExtensions(context.Background()); err != nil || fe.installed[ExtShard] != "0.13" || len(res.Updated) != 1 {
 		t.Fatalf("the next pass repeats it: %+v %v", res, err)
+	}
+}
+
+// errListFanout cannot list the other servers.
+type errListFanout struct{ sysListFanout }
+
+func (errListFanout) Others(context.Context) ([]OtherServer, error) {
+	return nil, errors.New("the catalog cannot be read")
+}
+
+// Review of 0.5.2 (M3): a list of the other servers that cannot be read is "waiting", never "no other servers".
+func TestUpdateSystemExtensionsWaitsWhenTheServerListCannotBeRead(t *testing.T) {
+	o, fe, _ := systemUpdateOps(t, "0.12", map[string]string{"b": "0.13"})
+	o.Fanout = errListFanout{}
+	res, err := o.UpdateSystemExtensions(context.Background())
+	if err != nil || fe.installed[ExtShard] != "0.12" || fe.installs != 0 || len(res.Waiting) != 1 || !strings.Contains(res.Waiting[0], "cannot be listed") {
+		t.Fatalf("installed %q, installs %d, result %+v, error %v", fe.installed[ExtShard], fe.installs, res, err)
+	}
+	// without a Fanout at all (one server) there are no other servers
+	o.Fanout = nil
+	if res, err = o.UpdateSystemExtensions(context.Background()); err != nil || fe.installed[ExtShard] != "0.13" || len(res.Updated) != 1 {
+		t.Fatalf("a single server: %+v %v", res, err)
+	}
+}
+
+// applyFanout records the operations that were sent to other servers.
+type applyFanout struct {
+	sysListFanout
+	applied []string
+	fail    string
+}
+
+func (f *applyFanout) Apply(_ context.Context, server, kind string, _ any) error {
+	f.applied = append(f.applied, kind+" "+server)
+	if server == f.fail {
+		return errors.New("unreachable")
+	}
+	return nil
+}
+
+// Review of 0.5.2 (M2): when the system database of this server is not a writable primary (here: it cannot be used), the update is asked of the other servers, so that it does
+// not depend on the manager leader sitting on the server of the map primary; the server that holds the primary does it (ApplySystemExtensions).
+func TestUpdateSystemExtensionsAsksTheOtherServersWhenThisOneHoldsNoSystemPrimary(t *testing.T) {
+	svc := &systemOnlyService{primaryOnlyService: primaryOnlyService{writable: true}}
+	fe := newFakeExt()
+	af := &applyFanout{sysListFanout: sysListFanout{ids: []string{"b", "c"}}, fail: "c"}
+	o := &Ops{ServerHost: "a", Service: svc, extBackendOverride: fe, Fanout: af, Log: slog.New(slog.DiscardHandler)}
+	_, err := o.UpdateSystemExtensions(context.Background())
+	if len(af.applied) != 2 || af.applied[0] != ApplySystemExtensions+" b" || af.applied[1] != ApplySystemExtensions+" c" {
+		t.Fatalf("asked: %v", af.applied)
+	}
+	if err == nil || !strings.Contains(err.Error(), "server c") {
+		t.Fatalf("the failure of a server is reported: %v", err)
+	}
+	// the receiving server runs the local pass (a server with the primary updates; the fake backend stands for it)
+	o2, fe2, _ := systemUpdateOps(t, "0.12", nil)
+	if err := o2.ApplyLocal(context.Background(), ApplySystemExtensions, []byte(`{}`)); err != nil || fe2.installed[ExtShard] != "0.13" {
+		t.Fatalf("the local pass: %v, installed %q", err, fe2.installed[ExtShard])
+	}
+	if err := o2.ApplyLocal(context.Background(), ApplySystemExtensions, []byte(`{"x":1}`)); err == nil {
+		t.Fatal("unknown parameters were accepted")
 	}
 }
