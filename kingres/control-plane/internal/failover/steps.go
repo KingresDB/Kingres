@@ -1941,6 +1941,8 @@ func (r *Runner) OnFail(abandon func(ctx context.Context, taskID int64, outcome,
 			_ = r.Peers.Unfreeze(fence.With(ctx, fence.Token{Task: t.ID, Epoch: math.MaxInt64}), in.oldOf(g), g)
 			// The fence adoption is not renewed any more: it runs out at the grantors.
 			_, _ = r.Peers.Lease(ctx, r.Plan.Self(), LeaseRequest{Group: g, Role: LeaseRelease})
+			// A failed or cancelled run raised failoverBlocked at some step and nothing ends the alert any more (the steps end it only when they end well).
+			r.Plan.Alert(ctx, "failoverBlocked", "critical", subjectOf(g, in.oldOf(g)), "", false)
 		}
 		outcome, text := "failed", "The failover task failed."
 		if t.Error != nil {

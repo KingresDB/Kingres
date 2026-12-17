@@ -897,6 +897,8 @@ func (r *Runner) openGate(ctx context.Context, j journal.Journal) (bool, error) 
 	} else if err == nil {
 		r.P.Alert(ctx, AlertAuthority, "critical", "cluster", "", false)
 	}
+	// The bootstrap is over: a warning that it raised while it waited (no majority, a lease still held by the old leader) is not true any more.
+	r.P.Alert(ctx, "failoverBlocked", "warning", "group:0", "", false)
 	return false, r.Journal.Event(journal.StepGateOpen, "gateOpened", nil)
 }
 

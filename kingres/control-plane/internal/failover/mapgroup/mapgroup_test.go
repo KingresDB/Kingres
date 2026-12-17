@@ -51,6 +51,7 @@ type world struct {
 	taskID                    int64
 	recorded                  int
 	alerts                    []string
+	cleared                   []string // kind|subject of the alerts that were ended
 	facts                     failover.GroupFacts
 	nodes                     []failover.Node
 	noCA                      bool
@@ -231,7 +232,12 @@ func (p ports) Audit(_ context.Context, action string, group int32, _ map[string
 }
 func (p ports) MoveSystem(context.Context) error             { p.w.rec("move-system"); return nil }
 func (p ports) CheckAuthority(context.Context) (bool, error) { return !p.w.noCA, nil }
-func (p ports) Alert(_ context.Context, kind, _, _, _ string, raise bool) {
+func (p ports) Alert(_ context.Context, kind, _, subject, _ string, raise bool) {
+	if !raise {
+		p.w.mu.Lock()
+		p.w.cleared = append(p.w.cleared, kind+"|"+subject)
+		p.w.mu.Unlock()
+	}
 	if raise {
 		p.w.mu.Lock()
 		p.w.alerts = append(p.w.alerts, kind)
@@ -299,6 +305,22 @@ func TestTheMapGroupIsPromotedInTheOrderOfTheDesign(t *testing.T) {
 		if !js.IsDone(s) {
 			t.Errorf("step %q is not done", s)
 		}
+	}
+}
+
+// Retest of 0.5.1: a warning failoverBlocked that the bootstrap raised while it waited does not outlive the bootstrap that finished.
+func TestAFinishedBootstrapEndsItsFailoverBlockedWarning(t *testing.T) {
+	w := newWorld()
+	r, _ := w.runner(t)
+	if _, err := r.Run(context.Background(), req()); err != nil {
+		t.Fatalf("%v\n%s", err, strings.Join(w.log, "\n"))
+	}
+	found := false
+	for _, c := range w.cleared {
+		found = found || c == "failoverBlocked|group:0"
+	}
+	if !found {
+		t.Fatalf("failoverBlocked of group:0 was not ended: %v", w.cleared)
 	}
 }
 
