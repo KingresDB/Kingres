@@ -762,6 +762,16 @@ func (r *Runner) catalogFollows(ctx context.Context, j journal.Journal) (bool, e
 		if id == 0 {
 			return false, failover.Fail(failover.CodeBadPromoteTarget, false, "the catalog of database %s does not have the standby of the map group (%s:%d)", db, newN.Host, newN.Port)
 		}
+		if u, ok := cat.(catalogExtensionUpdater); ok {
+			// the version of the extension of the promoted instance must be the library's before promote_node; a failure is told and left to promote_node's own answer
+			from, to, uerr := u.EnsureExtensionCurrent(ctx, db)
+			switch {
+			case uerr != nil:
+				_ = r.Journal.Event(journal.StepCatalog, "extensionUpdateFailed", map[string]any{"database": db, "error": uerr.Error()})
+			case to != "":
+				_ = r.Journal.Event(journal.StepCatalog, "extensionUpdated", map[string]any{"database": db, "extension": "kingres_shard", "from": from, "to": to})
+			}
+		}
 		for {
 			o := r.PromoteNodeOp
 			o.NewNode, o.Group, o.DB = id, Group, db
@@ -939,3 +949,9 @@ func (r *Runner) waitProof(ctx context.Context) (checkpoint, state string, err e
 // HardInProgress says that a hard failover of the map group of oldServer, begun by the old leader's task, is in progress on this server: the request of
 // an operator that repeats it (a pause for a loss that was not accepted) is taken here.
 func (r *Runner) HardInProgress(oldServer string) bool { return r.hardInProgress(oldServer) }
+
+// catalogExtensionUpdater is what a catalog may offer besides failover.Catalog: it brings the sharding extension of a database on the promoted instance to the version
+// of the library (from and to are empty when it was current or absent). A catalog without it is used as before.
+type catalogExtensionUpdater interface {
+	EnsureExtensionCurrent(ctx context.Context, db string) (from, to string, err error)
+}
