@@ -9,6 +9,7 @@ import type { OperationId } from '@/api/operations.generated'
 import { accepted, ok, problem, validationFailed, type Ctx, type Handler } from './http'
 import { createTask, type MockState } from './state'
 import { cloneSnapshotOf } from './clonesnap'
+import { extensionsOf } from './extensions'
 
 type S = components['schemas']
 type Snapshot = S['DatabaseSnapshot']
@@ -437,7 +438,16 @@ export function snapshotHandlers(): Partial<Record<OperationId, Handler>> {
     cloneDatabaseFromSnapshot: (c) => cloneFromSnapshot(c),
     listDatabaseSnapshots: (c) => ok(list(c)),
     listOrphanDatabaseSnapshots: (c) => ok(orphans(c)),
-    getDatabaseSnapshot: (c) => ok(snapshotOr404(c)),
+    // the detail adds the extensions of the database as they were at the closure (contract: getDatabaseSnapshot only)
+    getDatabaseSnapshot: (c) => {
+      const snap = snapshotOr404(c)
+      const installed = extensionsOf(c.s).installed[snap.databaseName] ?? {}
+      return ok({
+        ...snap,
+        extensions:
+          snap.extensions ?? Object.entries(installed).map(([n, v]) => `${n} ${v.version}`),
+      })
+    },
     createDatabaseSnapshot: (c) => create(c),
     updateDatabaseSnapshot: (c) => ok(update(c)),
     deleteDatabaseSnapshot: (c) => remove(c),

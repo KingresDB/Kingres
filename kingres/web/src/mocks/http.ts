@@ -14,6 +14,7 @@ import { createMockState, mockConfig, tickTasks, tickHa, findTask, type MockStat
 import { resetTransferSwitches } from './transfer-data'
 import { resetBackupMock } from './backup'
 import { cdcSwitches, cdcTest } from './cdc-data'
+import { requestValidation, validateRequest } from './validate'
 
 let state: MockState = createMockState()
 
@@ -25,6 +26,7 @@ export function getState(): MockState {
 export function resetMockState(options: { uninitialized?: boolean } = {}): MockState {
   state = createMockState(options)
   mockConfig.unsupported.clear()
+  requestValidation.enabled = true
   mockConfig.commit = '0123456789abcdef0123456789abcdef01234567'
   mockConfig.partial = null
   mockConfig.rejectCursors = false
@@ -481,10 +483,30 @@ export function register(operationId: OperationId, handler: Handler): HttpHandle
         )
       }
       let body: unknown = undefined
+      let hasBody = false
       if (MUTATING.has(request.method) && request.headers.get('content-type')?.includes('json')) {
         body = await request.json().catch(() => {
           throw problem('bad_request', 'The request body is not valid JSON.')
         })
+        hasBody = true
+      }
+      // The request must conform to the contract (body and query), as the real server checks it:
+      // a console that sends what the server refuses fails here too.
+      if (requestValidation.enabled) {
+        const issues = validateRequest(operationId, body, hasBody, new URL(request.url))
+        if (issues.length > 0) {
+          // A handler has its own, finer rules (names the field and the reason as the server does): when it
+          // refuses the request itself, its answer stands. When it takes a request the contract refuses, the
+          // contract wins; this is the bug of the console that the validation exists to find.
+          await handler({
+            s,
+            params: Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)])),
+            url: new URL(request.url),
+            request,
+            body,
+          })
+          throw validationFailed(issues)
+        }
       }
       const flat: Record<string, string> = {}
       // MSW has already percent-decoded the path parameters; decoding them again would change

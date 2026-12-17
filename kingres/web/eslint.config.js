@@ -16,6 +16,7 @@ export default tseslint.config(
       'coverage',
       'src/api/schema.d.ts',
       'src/api/operations.generated.ts',
+      'src/mocks/request-schemas.generated.ts',
       'src/components/brand.generated.ts',
     ],
   },

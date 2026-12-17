@@ -20,6 +20,7 @@ import ExtensionChip from './ExtensionChip.vue'
 import ExtensionAbout from './ExtensionAbout.vue'
 import ExtensionInstalledConflicts from './ExtensionInstalledConflicts.vue'
 import ExtensionSwitch from './ExtensionSwitch.vue'
+import InstalledExtensions from './InstalledExtensions.vue'
 import BlockerList from './BlockerList.vue'
 import ExtensionSwitchDialog from './ExtensionSwitchDialog.vue'
 import PreloadChangeDialog from './PreloadChangeDialog.vue'
@@ -371,6 +372,8 @@ function reasonId(e: DatabaseExtensionCatalogueEntry): string {
         <ProblemNotice v-if="direct.error.value" :error="direct.error.value" />
       </div>
     </section>
+
+    <InstalledExtensions :name="name" />
   </div>
 
   <ExtensionSwitchDialog
