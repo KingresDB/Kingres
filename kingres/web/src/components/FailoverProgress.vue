@@ -222,7 +222,13 @@ watch(
       announce(`The ${isSwitchover(r) ? 'switchover' : 'failover'} failed.`, 'assertive')
     if (r.state === 'idle' && (before.state === 'running' || before.state === 'paused')) {
       seen.clear()
-      announce(`${title.value} has ended.`)
+      // The ended status may no longer carry the phases or the server: the run before it says what it was.
+      const was = r.serverId ? r : before
+      const name =
+        was.kind === 'restorePreferredPrimaries'
+          ? title.value
+          : runName(was, isSwitchover(r) || isSwitchover(before))
+      announce(`${name} has ended.`)
     }
   },
 )

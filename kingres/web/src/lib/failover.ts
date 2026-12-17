@@ -593,12 +593,13 @@ export interface FailoverBannerWords {
  * danger and says so; while the manager of the cluster moves, the banner says where it moves to.
  */
 /**
- * Whether a run is a planned switchover. The status has no member for the mode, so it is read from the phases that only a planned
- * (graceful) run goes through: pausing the writes, waiting for open transactions, stopping the old primary and verifying the new one.
- * Until the first of them is reached a run is named as a failover, and a run that the system started is always one.
+ * Whether a run is, by its phases right now, a planned switchover. The status has no member for the mode, so it is read from the
+ * phases that only a planned (graceful) run goes through: pausing the writes, waiting for open transactions, stopping the old
+ * primary and verifying the new one. A run that the system started and a restore of the preferred primaries are never one, and a
+ * hard failover never goes through these phases. The wording of a run must not change while it runs: use `isSwitchover`.
  */
 const SWITCHOVER_PHASES = ['quiescing', 'waitingForTransactions', 'stopping', 'verifying']
-export function isSwitchover(run: FailoverStatus | null | undefined): boolean {
+export function inSwitchoverPhase(run: FailoverStatus | null | undefined): boolean {
   if (!run || run.kind === 'restorePreferredPrimaries' || run.trigger === 'automatic') return false
   return (
     SWITCHOVER_PHASES.includes(run.phase ?? '') ||
@@ -606,9 +607,42 @@ export function isSwitchover(run: FailoverStatus | null | undefined): boolean {
   )
 }
 
+// The task ids of the runs that were seen in a switchover phase. Module state, so it survives a re-render and a move to another
+// page within the session; it is small (a run is rare) and the oldest entries go first.
+const latchedSwitchovers = new Set<number>()
+const LATCH_LIMIT = 50
+
+/**
+ * Whether a run is named a switchover: once a run of a task has been seen in a switchover phase it stays one for the rest of that
+ * task (the phases before the quiesce and after the verification, and the end, do not rename it). A run that is not seen in those
+ * phases before it ends keeps the name of a failover, and a hard failover is never a switchover.
+ */
+export function isSwitchover(run: FailoverStatus | null | undefined): boolean {
+  if (!run) return false
+  const id = run.taskId
+  if (inSwitchoverPhase(run)) {
+    if (typeof id === 'number') {
+      latchedSwitchovers.delete(id)
+      latchedSwitchovers.add(id)
+      if (latchedSwitchovers.size > LATCH_LIMIT) {
+        const oldest = latchedSwitchovers.values().next().value
+        if (oldest !== undefined) latchedSwitchovers.delete(oldest)
+      }
+    }
+    return true
+  }
+  if (run.kind === 'restorePreferredPrimaries' || run.trigger === 'automatic') return false
+  return typeof id === 'number' && latchedSwitchovers.has(id)
+}
+
+/** For tests: forget which tasks were seen as switchovers. */
+export function resetSwitchoverLatch(): void {
+  latchedSwitchovers.clear()
+}
+
 /** The name of a run: "Failover of server X", "Switchover of server X" (nothing for a run without a server). */
-export function runName(run: FailoverStatus): string {
-  const noun = isSwitchover(run) ? 'Switchover' : 'Failover'
+export function runName(run: FailoverStatus, asSwitchover: boolean = isSwitchover(run)): string {
+  const noun = asSwitchover ? 'Switchover' : 'Failover'
   return run.serverId ? `${noun} of server ${safeText(run.serverId, 60)}` : noun
 }
 
