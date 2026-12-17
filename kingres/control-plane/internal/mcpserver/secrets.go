@@ -203,8 +203,8 @@ type preparedBody struct {
 func prepareBody(body any, schema any, schemas map[string]any, p Policy) (preparedBody, error) {
 	v := schemaView{schemas: schemas}
 	var out preparedBody
-	var walk func(val any, sch []map[string]any, at string, secretHere bool) (any, error)
-	walk = func(val any, sch []map[string]any, at string, secretHere bool) (any, error) {
+	var walk func(val any, sch []map[string]any, at string, secretHere, container bool) (any, error)
+	walk = func(val any, sch []map[string]any, at string, secretHere, container bool) (any, error) {
 		if name, ok := secretRef(val); ok {
 			if !secretHere {
 				return nil, fmt.Errorf("%s is not a secret member: {\"$secret\": ...} is taken only where the schema asks for a password or a key", at)
@@ -248,10 +248,17 @@ func prepareBody(body any, schema any, schemas map[string]any, p Policy) (prepar
 					}
 				}
 				declaredSecret := len(ms) > 0 && secret
+				// A declared free-form object named credentials or secrets (the credentials of an anchor target) holds
+				// secrets only: every member inside it is one, though no schema names it. Elsewhere the agent's own keys
+				// stay refused.
+				if container {
+					secret, declaredSecret = true, true
+				}
+				inner := container || (len(ms) > 0 && secretContainerName(k) && freeFormObject(ms))
 				if secret && !p.AllowInlineSecrets && hasInlineText(t[k]) {
 					return nil, fmt.Errorf("%s/%s is a secret: do not write it in the arguments, put it in a file of the secret directory and send {\"$secret\": \"FILE\"} (or start the MCP server with --allow-inline-secrets)", at, k)
 				}
-				nv, err := walk(t[k], ms, at+"/"+k, declaredSecret)
+				nv, err := walk(t[k], ms, at+"/"+k, declaredSecret, inner)
 				if err != nil {
 					return nil, err
 				}
@@ -265,7 +272,7 @@ func prepareBody(body any, schema any, schemas map[string]any, p Policy) (prepar
 			}
 			res := make([]any, len(t))
 			for i, e := range t {
-				nv, err := walk(e, is, fmt.Sprintf("%s/%d", at, i), secretHere)
+				nv, err := walk(e, is, fmt.Sprintf("%s/%d", at, i), secretHere, container)
 				if err != nil {
 					return nil, err
 				}
@@ -279,9 +286,25 @@ func prepareBody(body any, schema any, schemas map[string]any, p Policy) (prepar
 	if m := v.deref(schema); m != nil {
 		root = []map[string]any{m}
 	}
-	b, err := walk(body, root, "body", false)
+	b, err := walk(body, root, "body", false, false)
 	out.body = b
 	return out, err
+}
+
+// secretContainerName reports whether a member is named as a container of secrets.
+func secretContainerName(k string) bool {
+	k = strings.ToLower(k)
+	return k == "credentials" || k == "secrets"
+}
+
+// freeFormObject reports whether one of the schemas is an object that takes any member (additionalProperties true).
+func freeFormObject(ms []map[string]any) bool {
+	for _, m := range ms {
+		if ap, ok := m["additionalProperties"].(bool); ok && ap && m["type"] == "object" {
+			return true
+		}
+	}
+	return false
 }
 
 // hasInlineText reports whether a value holds a non-empty string that is not a {"$secret": ...} reference: a string,

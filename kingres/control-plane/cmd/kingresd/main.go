@@ -216,6 +216,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	} else {
 		log.Warn("no PostgreSQL programs found (set pg-bin-dir): this server cannot create or manage a cluster")
 	}
+	if n := len(cfg.MetricsToken); n > 0 && n < 32 {
+		log.Warn("metrics-token is shorter than 32 characters: a short scrape token can be guessed from the network; use a long random one", "length", n)
+	}
 	internalPort := 0
 	if cfg.InternalListen == "" && binDir != "" && !stopOnly {
 		// A server that runs alone can ignore this. Servers that will run together need it on every one of them: it is how they find each other when one joins or is
