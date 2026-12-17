@@ -68,6 +68,9 @@ type Runner struct {
 	// Inject is the failure hook of the tests (nil in the product): at "<step name>:before" it answers "fail" (the step fails with
 	// a code that is not retried) or "pause" (the task pauses), or "" for nothing.
 	Inject func(point string) string
+	// NewerTask, when set, says whether a task of a failover or a restore for the same server as t, made after t, has not finished: the alert failoverBlocked of that server
+	// then belongs to the newer task (same subject), and the end of t leaves it alone.
+	NewerTask func(ctx context.Context, t task.Task) bool
 
 	// OnPromoted, when set, is called after a group was promoted and recorded (the step "promote"), with what the failover proved: nil in the product before phase 8
 	// is wired. It must not block for long and its error is only logged: a failover is never failed by it. Atomic visibility (internal/atomicvis) marks the promoted
@@ -1933,6 +1936,7 @@ func (r *Runner) OnFail(abandon func(ctx context.Context, taskID int64, outcome,
 		if err := json.Unmarshal(t.Input, &in); err != nil {
 			return
 		}
+		newer := r.NewerTask != nil && r.NewerTask(ctx, t)
 		if in.graceful() {
 			r.rollbackUnpromoted(ctx, t, in)
 		}
@@ -1942,7 +1946,10 @@ func (r *Runner) OnFail(abandon func(ctx context.Context, taskID int64, outcome,
 			// The fence adoption is not renewed any more: it runs out at the grantors.
 			_, _ = r.Peers.Lease(ctx, r.Plan.Self(), LeaseRequest{Group: g, Role: LeaseRelease})
 			// A failed or cancelled run raised failoverBlocked at some step and nothing ends the alert any more (the steps end it only when they end well).
-			r.Plan.Alert(ctx, "failoverBlocked", "critical", subjectOf(g, in.oldOf(g)), "", false)
+			// The alert has the subject of the server and group, so a newer task of the same server owns it when one is unfinished (an operator repeated the failover).
+			if !newer {
+				r.Plan.Alert(ctx, "failoverBlocked", "critical", subjectOf(g, in.oldOf(g)), "", false)
+			}
 		}
 		outcome, text := "failed", "The failover task failed."
 		if t.Error != nil {
