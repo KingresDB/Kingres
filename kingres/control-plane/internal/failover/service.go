@@ -966,7 +966,8 @@ func syncStateOf(listed []int64, listedOK bool, id int64, streaming bool) string
 // unfinished and no bootstrap of the map group is in progress on this server. The task that raised one ends it when it goes on after the decision; a
 // task that was cancelled, an abandoned bootstrap of the map group and a failover that ended another way left it open. An alert is left alone for a
 // minute after it was raised, so that the pause that raised it is recorded first, and the alert that says that a promoted map group has no row for the
-// task of the old leader (subject ending in MapRowMissingSubject) stays until that is repaired or 24 hours old. It returns the number of alerts ended.
+// task of the old leader (subject ending in MapRowMissingSubject) stays until that is repaired or 24 hours old. The warnings failoverBlocked of a failover or of a bootstrap of
+// the map group end the same way. It returns the number of alerts ended.
 func (s *Service) ClearStaleDecisionAlerts(ctx context.Context) (int64, error) {
 	var n int64
 	err := s.sys(ctx, func(c *pgx.Conn) error {
@@ -978,6 +979,18 @@ func (s *Service) ClearStaleDecisionAlerts(ctx context.Context) (int64, error) {
 			AND NOT EXISTS (SELECT 1 FROM kingres_cp.task WHERE kind IN ($2, $3) AND state IN ('pending', 'running', 'paused'))`,
 			MapRowMissingSubject, KindFailover, KindRestore)
 		n = tag.RowsAffected()
+		if err != nil {
+			return err
+		}
+		// The warnings failoverBlocked of a failover task or of a bootstrap of the map group (subjects "group:0" and "server:X|group:N") end the same way: a retest of 0.5.1
+		// found one left open after the failover was given up on another server. The subjects "group:N" (no standby) and "server:X|auto" belong to the loop of the automatic
+		// failover, which ends them itself.
+		tag, err = c.Exec(ctx, `UPDATE kingres_cp.alert SET cleared_at = now() WHERE kind = 'failoverBlocked' AND cleared_at IS NULL
+			AND raised_at < now() - interval '1 minute'
+			AND (subject = 'group:0' OR subject LIKE 'server:%|group:%')
+			AND NOT EXISTS (SELECT 1 FROM kingres_cp.task WHERE kind IN ($1, $2) AND state IN ('pending', 'running', 'paused'))`,
+			KindFailover, KindRestore)
+		n += tag.RowsAffected()
 		return err
 	})
 	return n, err
