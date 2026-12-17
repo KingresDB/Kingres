@@ -303,8 +303,12 @@ func (c *Client) do(ctx context.Context, serverID string, checkRevoked bool, met
 		if err == nil || !inStep || !errors.Is(err, ErrNotReady) {
 			return err
 		}
-		if time.Since(start) > NotReadyBound {
-			return fmt.Errorf("server %s was still waiting for its group lease after %s: %w", serverID, NotReadyBound, err)
+		bound := NotReadyBound
+		if b, ok := fence.NotReadyBoundFrom(ctx); ok && b < bound {
+			bound = b
+		}
+		if time.Since(start) > bound {
+			return fmt.Errorf("server %s was still waiting for its group lease after %s: %w", serverID, bound, err)
 		}
 		select {
 		case <-ctx.Done():

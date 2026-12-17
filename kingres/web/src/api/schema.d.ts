@@ -12602,9 +12602,32 @@ export interface components {
             /** @description `null` follows `keeper.warmStandbys`. */
             standbys: boolean | null;
         };
-        /** @description Added in 0.41.0 (phase 20). Creates or replaces the policy of a table. */
+        /** @description Added in 0.58.0. The options of a warm policy as `putWarmPolicy` and `previewWarmPolicy` read them (`WarmPolicyOptions` is what a policy carries when it is read). Every member is optional. A member that is left out keeps the STORED value when the policy of the table exists (a replace) and takes its default when it does not (a new policy), so `{"options":{"priority":200}}` changes only the priority and a paused table stays paused. A member that is sent, `null` included where the type allows it, is applied. */
+        WarmPolicyOptionsInput: {
+            /**
+             * @description false keeps the policy and warms nothing (a pause of one table).
+             * @default true
+             */
+            enabled?: boolean;
+            /** @default true */
+            indexes?: boolean;
+            /** @default false */
+            toast?: boolean;
+            /** @description Warm only the newest N partitions of a range-partitioned table; `null` is all. */
+            newestPartitions?: number | null;
+            /**
+             * @description A higher number is warmed first.
+             * @default 100
+             */
+            priority?: number;
+            /** @default 95 */
+            targetPercent?: number;
+            /** @description `null` follows `keeper.warmStandbys`. */
+            standbys?: boolean | null;
+        };
+        /** @description Added in 0.41.0 (phase 20). Creates or replaces the policy of a table. Since 0.58.0 the options are optional member by member (a member that is left out keeps the stored value of an existing policy and the default of a new one). */
         WarmPolicyRequest: {
-            options?: components["schemas"]["WarmPolicyOptions"];
+            options?: components["schemas"]["WarmPolicyOptionsInput"];
             /**
              * Format: int64
              * @description The revision the caller read

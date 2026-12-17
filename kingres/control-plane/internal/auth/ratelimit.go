@@ -162,3 +162,45 @@ func (l *Limiter) Release(key string) {
 	}
 	l.hits[key] = h[:len(h)-1]
 }
+
+// AllowSlot is Allow that also returns the event it recorded (slot), so that ReleaseSlot can refund that very event and no other one.
+func (l *Limiter) AllowSlot(key string) (slot time.Time, ok bool, retryAfter time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := l.now()
+	cutoff := now.Add(-l.window)
+	h := l.hits[key]
+	i := 0
+	for i < len(h) && !h[i].After(cutoff) {
+		i++
+	}
+	h = h[i:]
+	if len(h) >= l.limit {
+		l.hits[key] = h
+		return time.Time{}, false, h[0].Add(l.window).Sub(now)
+	}
+	if _, exists := l.hits[key]; !exists && len(l.hits) >= l.maxKeys {
+		l.evictLocked(cutoff)
+	}
+	l.hits[key] = append(h, now)
+	return now, true, 0
+}
+
+// ReleaseSlot gives back the event that AllowSlot recorded at slot. Events of other attempts, which came later or earlier, stay: a successful sign-in
+// that runs in parallel with failed ones does not refund one of theirs. It does nothing when the event has left the window (or was reset).
+func (l *Limiter) ReleaseSlot(key string, slot time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	h := l.hits[key]
+	for i := len(h) - 1; i >= 0; i-- {
+		if h[i].Equal(slot) {
+			h = append(h[:i:i], h[i+1:]...)
+			if len(h) == 0 {
+				delete(l.hits, key)
+			} else {
+				l.hits[key] = h
+			}
+			return
+		}
+	}
+}

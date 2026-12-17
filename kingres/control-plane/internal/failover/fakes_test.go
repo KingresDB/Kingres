@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fence"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
@@ -33,16 +34,18 @@ type world struct {
 	oldWritable   bool // its instance still runs
 	oldRefusesDem error
 	// standbys
-	standbys       []StandbyRec
-	pos            map[string]Position // by server
-	posErr         map[string]error
-	facts          GroupFacts
-	live           map[string]string
-	lease          map[string]bool // server holds the lease of group 1
-	leaseHeldByOld bool            // the grantors still renew the old holder
-	oldWaitsForUs  bool            // the old primary's server answers "not ready" to a task step for as long as this server holds the fence lease (the instance waits for its lease)
-	leaseErr       error           // the call that takes the fence lease fails with this error
-	frozen         bool
+	standbys         []StandbyRec
+	pos              map[string]Position // by server
+	posErr           map[string]error
+	facts            GroupFacts
+	live             map[string]string
+	lease            map[string]bool // server holds the lease of group 1
+	leaseHeldByOld   bool            // the grantors still renew the old holder
+	oldWaitsForUs    bool            // the old primary's server answers "not ready" to a task step for as long as this server holds the fence lease (the instance waits for its lease)
+	leaseEnforced    bool            // this server knows a standby of the group (State.LeaseEnforced)
+	oldLeaseEnforced *bool           // the old primary server's own answer for State.LeaseEnforced (nil: the same as leaseEnforced)
+	leaseErr         error           // the call that takes the fence lease fails with this error
+	frozen           bool
 	// From the first call that asks for the fence lease on, the renewal of the freeze fails with renewFreezeErr, and a
 	// state read says the group is not frozen when renewUnfrozen is set (an old primary that is stopped).
 	renewFreezeErr error
@@ -210,8 +213,13 @@ func (p fpeers) hang(ctx context.Context, op, server string) error {
 	return fmt.Errorf("%w: the dial to a host that drops packets ended", ErrUnreachable)
 }
 
-func (p fpeers) unreach(server string) error {
+func (p fpeers) unreach(ctx context.Context, server string) error {
 	if p.w.oldWaitsForUs && server == p.w.oldSrv && p.w.lease[p.w.self] {
+		if _, ok := fence.NotReadyBoundFrom(ctx); ok {
+			// A call with a short bound ends with the "not ready" answer itself.
+			p.w.rec("probed-held-back %s", server)
+			return &CallError{Status: 503, Code: "service_unavailable", Message: "not ready, its instance waits for its group lease"}
+		}
 		p.w.rec("asked-while-held-back %s", server)
 		return fmt.Errorf("%w: not ready, its instance waits for its group lease", ErrUnreachable)
 	}
@@ -224,7 +232,7 @@ func (p fpeers) unreach(server string) error {
 	return nil
 }
 
-func (p fpeers) Position(_ context.Context, server string, g int32) (Position, error) {
+func (p fpeers) Position(ctx context.Context, server string, g int32) (Position, error) {
 	p.w.rec("position %s", server)
 	if err := p.w.posErr[server]; err != nil {
 		return Position{}, err
@@ -240,7 +248,7 @@ func (p fpeers) State(ctx context.Context, server string, g int32) (State, error
 	if err := p.hang(ctx, "state", server); err != nil {
 		return State{}, err
 	}
-	if err := p.unreach(server); err != nil {
+	if err := p.unreach(ctx, server); err != nil {
 		return State{}, err
 	}
 	p.w.rec("state %s", server)
@@ -281,6 +289,11 @@ func (p fpeers) State(ctx context.Context, server string, g int32) (State, error
 	if p.w.lease[server] {
 		st.Adopted = "holder"
 	}
+	le := p.w.leaseEnforced
+	if server == p.w.oldSrv && p.w.oldLeaseEnforced != nil {
+		le = *p.w.oldLeaseEnforced
+	}
+	st.LeaseEnforced = &le
 	return st, nil
 }
 
@@ -291,7 +304,7 @@ func (p fpeers) LeaseSettings(ctx context.Context, server string) (LeaseSettings
 	if err := p.w.settingsErr[server]; err != nil {
 		return LeaseSettings{}, err
 	}
-	if err := p.unreach(server); err != nil {
+	if err := p.unreach(ctx, server); err != nil {
 		return LeaseSettings{}, err
 	}
 	return p.w.settings[server], nil
@@ -301,7 +314,7 @@ func (p fpeers) Freeze(ctx context.Context, server string, g int32, ttl time.Dur
 	if err := p.hang(ctx, "freeze", server); err != nil {
 		return err
 	}
-	if err := p.unreach(server); err != nil {
+	if err := p.unreach(ctx, server); err != nil {
 		return err
 	}
 	if p.w.renewFreezeErr != nil && p.w.count("lease-fence") > 0 {
@@ -313,8 +326,8 @@ func (p fpeers) Freeze(ctx context.Context, server string, g int32, ttl time.Dur
 	return nil
 }
 
-func (p fpeers) Unfreeze(_ context.Context, server string, g int32) error {
-	if err := p.unreach(server); err != nil {
+func (p fpeers) Unfreeze(ctx context.Context, server string, g int32) error {
+	if err := p.unreach(ctx, server); err != nil {
 		return err
 	}
 	p.w.rec("unfreeze %s", server)
@@ -322,7 +335,7 @@ func (p fpeers) Unfreeze(_ context.Context, server string, g int32) error {
 	return nil
 }
 
-func (p fpeers) StandbysGone(_ context.Context, server, gone string, ttl time.Duration) error {
+func (p fpeers) StandbysGone(ctx context.Context, server, gone string, ttl time.Duration) error {
 	p.w.rec("gone %s %s", server, gone)
 	return nil
 }
@@ -331,7 +344,7 @@ func (p fpeers) Demote(ctx context.Context, server string, r DemoteRequest) (Dem
 	if err := p.hang(ctx, "demote", server); err != nil {
 		return DemoteAnswer{}, err
 	}
-	if err := p.unreach(server); err != nil {
+	if err := p.unreach(ctx, server); err != nil {
 		return DemoteAnswer{}, err
 	}
 	if p.w.oldRefusesDem != nil {
@@ -410,7 +423,7 @@ func (p fpeers) Demote(ctx context.Context, server string, r DemoteRequest) (Dem
 	return DemoteAnswer{Stopped: true, Transferred: r.TransferTo != ""}, nil
 }
 
-func (p fpeers) Lease(_ context.Context, server string, r LeaseRequest) (LeaseAnswer, error) {
+func (p fpeers) Lease(ctx context.Context, server string, r LeaseRequest) (LeaseAnswer, error) {
 	switch {
 	case r.Role == LeaseRelease:
 		p.w.rec("lease-release %s", server)
@@ -435,7 +448,7 @@ func (p fpeers) Lease(_ context.Context, server string, r LeaseRequest) (LeaseAn
 	return LeaseAnswer{Held: true}, nil
 }
 
-func (p fpeers) Promote(_ context.Context, server string, r PromoteRequest) (PromoteAnswer, error) {
+func (p fpeers) Promote(ctx context.Context, server string, r PromoteRequest) (PromoteAnswer, error) {
 	p.w.mu.Lock()
 	p.w.promoteReqs = append(p.w.promoteReqs, r)
 	p.w.mu.Unlock()
@@ -475,12 +488,12 @@ func (p fpeers) Promote(_ context.Context, server string, r PromoteRequest) (Pro
 	return PromoteAnswer{Status: "promoted", Timeline: 2, Lsn: "0/5000100"}, nil
 }
 
-func (p fpeers) RecoverPrepared(_ context.Context, server string, g int32, db string) error {
+func (p fpeers) RecoverPrepared(ctx context.Context, server string, g int32, db string) error {
 	p.w.rec("recover-prepared-on %s", server)
 	return nil
 }
 
-func (p fpeers) Repoint(_ context.Context, server string, r RepointRequest) (RepointAnswer, error) {
+func (p fpeers) Repoint(ctx context.Context, server string, r RepointRequest) (RepointAnswer, error) {
 	p.w.rec("repoint %s to %s:%d", server, r.PrimaryHost, r.PrimaryPort)
 	return RepointAnswer{Streaming: true, State: "streaming"}, nil
 }
@@ -865,11 +878,11 @@ func (m *memRows) Warned(context.Context) (bool, error) {
 	return false, nil
 }
 
-func (p fpeers) Quiesce(_ context.Context, server string, r QuiesceRequest) (QuiesceAnswer, error) {
+func (p fpeers) Quiesce(ctx context.Context, server string, r QuiesceRequest) (QuiesceAnswer, error) {
 	p.w.mu.Lock()
 	p.w.undoTerms = append(p.w.undoTerms, r.ExpectedTerm)
 	p.w.mu.Unlock()
-	if err := p.unreach(server); err != nil {
+	if err := p.unreach(ctx, server); err != nil {
 		return QuiesceAnswer{}, err
 	}
 	p.w.mu.Lock()
@@ -886,7 +899,7 @@ func (p fpeers) Quiesce(_ context.Context, server string, r QuiesceRequest) (Qui
 	return QuiesceAnswer{Quiesced: true}, nil
 }
 
-func (p fpeers) Unquiesce(_ context.Context, server string, r QuiesceRequest) error {
+func (p fpeers) Unquiesce(ctx context.Context, server string, r QuiesceRequest) error {
 	p.w.mu.Lock()
 	p.w.undoTerms = append(p.w.undoTerms, r.ExpectedTerm)
 	stale := r.ExpectedTerm >= 0 && r.ExpectedTerm < p.w.term
@@ -894,7 +907,7 @@ func (p fpeers) Unquiesce(_ context.Context, server string, r QuiesceRequest) er
 		p.w.unquiesceStale++
 	}
 	p.w.mu.Unlock()
-	if err := p.unreach(server); err != nil {
+	if err := p.unreach(ctx, server); err != nil {
 		return err
 	}
 	if stale {
@@ -907,8 +920,8 @@ func (p fpeers) Unquiesce(_ context.Context, server string, r QuiesceRequest) er
 	return nil
 }
 
-func (p fpeers) Mark(_ context.Context, server string, r MarkRequest) (MarkAnswer, error) {
-	if err := p.unreach(server); err != nil {
+func (p fpeers) Mark(ctx context.Context, server string, r MarkRequest) (MarkAnswer, error) {
+	if err := p.unreach(ctx, server); err != nil {
 		return MarkAnswer{}, err
 	}
 	p.w.mu.Lock()
@@ -921,7 +934,7 @@ func (p fpeers) Mark(_ context.Context, server string, r MarkRequest) (MarkAnswe
 	return MarkAnswer{Mark: "0/6000000"}, nil
 }
 
-func (p fpeers) Verify(_ context.Context, server string, r VerifyRequest) (VerifyAnswer, error) {
+func (p fpeers) Verify(ctx context.Context, server string, r VerifyRequest) (VerifyAnswer, error) {
 	if r.Checkpoint == "" {
 		p.w.rec("replayed? %s", server)
 		return VerifyAnswer{Ok: p.w.markReplayed}, nil
@@ -951,7 +964,7 @@ func (p fpeers) Resume(ctx context.Context, server string, r ResumeRequest) erro
 	p.w.mu.Lock()
 	p.w.undoTerms = append(p.w.undoTerms, r.ExpectedTerm)
 	p.w.mu.Unlock()
-	if err := p.unreach(server); err != nil {
+	if err := p.unreach(ctx, server); err != nil {
 		return err
 	}
 	if p.w.onResume != nil {
@@ -965,11 +978,11 @@ func (p fpeers) Resume(ctx context.Context, server string, r ResumeRequest) erro
 }
 
 // The calls of the planned switchover of the map group (the fake keeps what it was asked).
-func (p fpeers) MapStart(_ context.Context, server string, r MapStartRequest) error {
+func (p fpeers) MapStart(ctx context.Context, server string, r MapStartRequest) error {
 	p.w.mu.Lock()
 	p.w.mapStarts = append(p.w.mapStarts, r)
 	p.w.mu.Unlock()
-	if err := p.unreach(server); err != nil {
+	if err := p.unreach(ctx, server); err != nil {
 		return err
 	}
 	p.w.rec("map-start %s", server)
@@ -979,7 +992,7 @@ func (p fpeers) MapStart(_ context.Context, server string, r MapStartRequest) er
 	return p.w.mapStartErr
 }
 
-func (p fpeers) MapProof(_ context.Context, server string, r MapProofRequest) error {
+func (p fpeers) MapProof(ctx context.Context, server string, r MapProofRequest) error {
 	p.w.mu.Lock()
 	p.w.mapProofs = append(p.w.mapProofs, r)
 	if p.w.mapRefusal == "" && !p.w.noPromoteOnProof {
@@ -1007,7 +1020,7 @@ func (w *world) group() int32 {
 	return 1
 }
 
-func (p fpeers) MapRefusal(_ context.Context, _ int64) (string, bool) {
+func (p fpeers) MapRefusal(ctx context.Context, _ int64) (string, bool) {
 	p.w.mu.Lock()
 	defer p.w.mu.Unlock()
 	return p.w.mapRefusal, p.w.mapRefusal != ""

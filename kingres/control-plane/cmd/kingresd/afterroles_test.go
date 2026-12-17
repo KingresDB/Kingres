@@ -47,3 +47,21 @@ func TestAfterRolesNeverHoldsTheLeaseRound(t *testing.T) {
 		t.Fatalf("the next round did not ask again: %d", calls.Load())
 	}
 }
+
+// The completion of the archives that wait for their group is asked for at the start of kingresd and then at an interval, not only by a lease round that may never
+// name the group (review of pull request #93).
+func TestAfterRolesIsRetriedAtStartAndPeriodically(t *testing.T) {
+	var wg sync.WaitGroup
+	var calls atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	retryAfterRoles(ctx, &wg, 10*time.Millisecond, func(context.Context) { calls.Add(1) })
+	deadline := time.Now().Add(5 * time.Second)
+	for calls.Load() < 3 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	cancel()
+	wg.Wait()
+	if calls.Load() < 3 {
+		t.Fatalf("the hook was called %d times", calls.Load())
+	}
+}

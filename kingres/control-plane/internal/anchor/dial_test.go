@@ -53,3 +53,13 @@ func TestDialCheckedChecksEveryResolvedAddressAndDialsTheCheckedOne(t *testing.T
 		t.Fatalf("a literal without CheckLiteral is connected to as written: %v", dialed)
 	}
 }
+
+// A lookup that answers with no address and no error is an error, not a nil connection with a nil error (review of pull request #93).
+func TestDialCheckedRefusesAnEmptyLookup(t *testing.T) {
+	c, err := DialChecked(context.Background(), "tcp", "example.invalid", "443", DialOptions{
+		Resolve: func(context.Context, string) ([]netip.Addr, error) { return nil, nil },
+	})
+	if c != nil || !errors.Is(err, ErrNoAddress) {
+		t.Fatalf("conn %v, err %v", c, err)
+	}
+}

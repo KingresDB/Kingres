@@ -24,6 +24,9 @@ import (
 // ErrOutsideBase means the path of a directory repository, with its symbolic links resolved, is not below the one place the service may write (design 8.3).
 var ErrOutsideBase = errors.New("the repository path is outside the allowed base")
 
+// ErrOverlapsHelper means the path of a directory repository, with its symbolic links resolved, overlaps the directory where the server keeps its own backup state.
+var ErrOverlapsHelper = errors.New("the repository path overlaps the helper directory")
+
 // DirOptions are the options of a directory store.
 type DirOptions struct {
 	// Base, when set, is the directory the repository must lie below once every symbolic link is resolved (/var/lib/kingres in the product): a repository cannot be
@@ -62,6 +65,11 @@ func NewDirStore(path string, o DirOptions) (*DirStore, error) {
 		rel, err := filepath.Rel(base, resolved)
 		if (err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))) && !UnderExtraBase(resolved) {
 			return nil, fmt.Errorf("%w: %s resolves to %s", ErrOutsideBase, path, resolved)
+		}
+		// The resolved root must not be, lie below or contain the directory of the server's own state (<base>/backup): the check of the request
+		// compares the path it was given, and a link made later (or one that the check could not see) leads here.
+		if OverlapsHelperDir(base, resolved) {
+			return nil, fmt.Errorf("%w: %s resolves to %s, which is, lies below or contains %s", ErrOverlapsHelper, path, resolved, filepath.Join(base, HelperDirName))
 		}
 	}
 	return &DirStore{root: resolved}, nil

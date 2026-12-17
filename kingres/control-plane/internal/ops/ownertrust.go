@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/partsched"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
@@ -321,13 +322,28 @@ type roleFact struct {
 	Attrs []string
 }
 
+// adminOnlyOfOthers is the condition on a row m of pg_auth_members (read with the alias m) that keeps it in the facts of a role, where granted names the alias of the pg_roles
+// row of the role that the membership grants: a membership that can act as the role (INHERIT or SET) always, and a membership with neither (ADMIN OPTION only) unless it
+// is one that the control plane makes itself when it makes a role (review of pull request #93). createRole makes two: the grant of the new role to kingres_admin and PostgreSQL's
+// own grant of it to the creating administrator, a member of kingres_admin. They are made on the server that took the request only (the grant is not replicated), so every role that the
+// API made would differ between its servers by them. They are matched by the member (kingres_admin, or a member of it) and by the granted role, which is an ordinary role that
+// the API can make: not predefined (an OID from 16384), not a superuser and not a cluster role. An ADMIN-only membership of any other granted role (pg_execute_server_program, a
+// superuser, kingres_ops) is not made by the control plane: it can grant the role to anyone, itself included, so a difference in it is a latent escalation path and is reported,
+// also when its member is an administrator. What cannot be told apart is an ADMIN-only grant of an ordinary role to an administrator that nobody made through the API.
+func adminOnlyOfOthers(granted string) string {
+	clusterRoles := make([]string, len(cluster.ClusterRoles))
+	for i, r := range cluster.ClusterRoles {
+		clusterRoles[i] = "'" + r + "'"
+	}
+	return `(m.inherit_option OR m.set_option OR NOT (` + granted + `.oid::pg_catalog.int8 >= 16384 AND NOT ` + granted + `.rolsuper AND ` + granted + `.rolname NOT IN (` + strings.Join(clusterRoles, ", ") + `)
+		AND EXISTS (SELECT 1 FROM pg_catalog.pg_roles ka WHERE ka.rolname = 'kingres_admin' AND (m.member = ka.oid OR pg_catalog.pg_has_role(m.member, ka.oid, 'MEMBER')))))`
+}
+
 // attrTokens is the SQL that makes the Attrs of a role of pg_roles aliased r: the flags, the roles it is a member of and the roles that are its members, each with the grantor.
-// Only the memberships with the INHERIT or the SET option are read: a membership with neither (the ADMIN OPTION that the control plane gives kingres_admin and the creating
-// administrator when it makes a role) cannot act as the role, and it is made on the server that took the request only (the grant is not replicated), so every role that the
-// API made would differ between its servers by it.
-const attrTokens = `concat_ws(';', 'login=' || r.rolcanlogin, 'superuser=' || r.rolsuper, 'createrole=' || r.rolcreaterole, 'createdb=' || r.rolcreatedb, 'replication=' || r.rolreplication, 'bypassrls=' || r.rolbypassrls,
-		'memberof=' || coalesce((SELECT string_agg(g.rolname || '/' || coalesce(gr.rolname, ''), ',' ORDER BY g.rolname, gr.rolname) FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles g ON g.oid = m.roleid LEFT JOIN pg_catalog.pg_roles gr ON gr.oid = m.grantor WHERE m.member = r.oid AND (m.inherit_option OR m.set_option)), ''),
-		'members=' || coalesce((SELECT string_agg(g.rolname || '/' || coalesce(gr.rolname, ''), ',' ORDER BY g.rolname, gr.rolname) FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles g ON g.oid = m.member LEFT JOIN pg_catalog.pg_roles gr ON gr.oid = m.grantor WHERE m.roleid = r.oid AND (m.inherit_option OR m.set_option)), ''))`
+// A membership with neither INHERIT nor SET is read unless it is one of the grants that createRole makes itself (see adminOnlyOfOthers).
+var attrTokens = `concat_ws(';', 'login=' || r.rolcanlogin, 'superuser=' || r.rolsuper, 'createrole=' || r.rolcreaterole, 'createdb=' || r.rolcreatedb, 'replication=' || r.rolreplication, 'bypassrls=' || r.rolbypassrls,
+		'memberof=' || coalesce((SELECT string_agg(g.rolname || '/' || coalesce(gr.rolname, ''), ',' ORDER BY g.rolname, gr.rolname) FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles g ON g.oid = m.roleid LEFT JOIN pg_catalog.pg_roles gr ON gr.oid = m.grantor WHERE m.member = r.oid AND ` + adminOnlyOfOthers("g") + `), ''),
+		'members=' || coalesce((SELECT string_agg(g.rolname || '/' || coalesce(gr.rolname, ''), ',' ORDER BY g.rolname, gr.rolname) FROM pg_catalog.pg_auth_members m JOIN pg_catalog.pg_roles g ON g.oid = m.member LEFT JOIN pg_catalog.pg_roles gr ON gr.oid = m.grantor WHERE m.roleid = r.oid AND ` + adminOnlyOfOthers("r") + `), ''))`
 
 // differingAttrs names the attributes on which two readings of a role disagree.
 func differingAttrs(a, b []string) []string {

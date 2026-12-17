@@ -29,8 +29,6 @@ var requiredScalars = map[string][]string{
 	"updateThisServerSettings":       {"memoryQuota/totalMegabytes"},
 	"moveSchema":                     {"targetShardGroupId"},
 	"pauseAllWarming":                {"minutes"},
-	"putWarmPolicy":                  {"options/enabled", "options/indexes", "options/toast", "options/priority", "options/targetPercent"},
-	"previewWarmPolicy":              {"options/enabled", "options/indexes", "options/toast", "options/priority", "options/targetPercent"},
 	"activateLdapBindSecret":         {"generation"},
 }
 

@@ -38,6 +38,9 @@ type Inspector interface {
 type PolicyRequest struct {
 	Options  *PolicyOptions `json:"options"`
 	Revision *int64         `json:"revision"`
+	// Given names the members of "options" that the body carried (nil: Options is complete as it stands, a request made in code). A member that is not
+	// given keeps the STORED value of an existing policy and the default of a new one (review of pull request #93).
+	Given map[string]bool `json:"-"`
 }
 
 // AdoptRequest is the body of adoptWarmPolicy: the identity of the table that the page showed.
@@ -221,15 +224,42 @@ func (c *Core) demands(ctx context.Context, policyID int64) (others, old map[Key
 	return others, old, err
 }
 
-func (c *Core) existing(ctx context.Context, db, schema, table string) (int64, int64, error) {
-	var id, rev int64
-	err := c.Run(ctx, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `SELECT id, revision FROM kingres_cp.warm_policy WHERE database_name = $1 AND schema_name = $2 AND table_name = $3`, db, schema, table).Scan(&id, &rev)
+func (c *Core) existing(ctx context.Context, db, schema, table string) (id, rev int64, opts PolicyOptions, err error) {
+	err = c.Run(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT id, revision, enabled, warm_indexes, warm_toast, newest_partitions, priority, target_percent, warm_standbys FROM kingres_cp.warm_policy
+			WHERE database_name = $1 AND schema_name = $2 AND table_name = $3`, db, schema, table).Scan(&id, &rev, &opts.Enabled, &opts.Indexes, &opts.Toast, &opts.NewestPartitions, &opts.Priority, &opts.TargetPercent, &opts.Standbys)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, 0, nil
+		return 0, 0, PolicyOptions{}, nil
 	}
-	return id, rev, err
+	return id, rev, opts, err
+}
+
+// mergeGiven is the options of a replace: the members that the body named come from the request, every other member keeps the stored value.
+func mergeGiven(stored, req PolicyOptions, given map[string]bool) PolicyOptions {
+	out := stored
+	if given["enabled"] {
+		out.Enabled = req.Enabled
+	}
+	if given["indexes"] {
+		out.Indexes = req.Indexes
+	}
+	if given["toast"] {
+		out.Toast = req.Toast
+	}
+	if given["newestPartitions"] {
+		out.NewestPartitions = req.NewestPartitions
+	}
+	if given["priority"] {
+		out.Priority = req.Priority
+	}
+	if given["targetPercent"] {
+		out.TargetPercent = req.TargetPercent
+	}
+	if given["standbys"] {
+		out.Standbys = req.Standbys
+	}
+	return out
 }
 
 func (c *Core) requireDatabaseOn(ctx context.Context, db string) error {
@@ -267,14 +297,19 @@ func (c *Core) prepare(ctx context.Context, insp Inspector, db, schema, table st
 	if req.Options != nil {
 		cd.opts = *req.Options
 	}
+	given := cd.opts
 	if errs := cd.opts.Validate(); len(errs) > 0 {
 		return nil, problem.Validation("The policy is invalid.", errs...)
 	}
 	if err := c.requireDatabaseOn(ctx, db); err != nil {
 		return nil, err
 	}
-	if cd.id, cd.rev, err = c.existing(ctx, db, schema, table); err != nil {
+	var stored PolicyOptions
+	if cd.id, cd.rev, stored, err = c.existing(ctx, db, schema, table); err != nil {
 		return nil, err
+	}
+	if cd.id != 0 && req.Given != nil {
+		cd.opts = mergeGiven(stored, given, req.Given)
 	}
 	newest := 0
 	if cd.opts.NewestPartitions != nil {
@@ -331,6 +366,7 @@ func (c *Core) PutPolicy(ctx context.Context, insp Inspector, actor, db, schema,
 		return Policy{}, budgetProblem(rows)
 	}
 	o := cd.opts
+	readRev := cd.rev
 	err = c.Run(ctx, func(tx pgx.Tx) error {
 		if cd.id == 0 {
 			return tx.QueryRow(ctx, `INSERT INTO kingres_cp.warm_policy (database_name, schema_name, table_name, enabled, warm_indexes, warm_toast, newest_partitions, priority, target_percent, warm_standbys,
@@ -339,8 +375,14 @@ func (c *Core) PutPolicy(ctx context.Context, insp Inspector, actor, db, schema,
 				db, schema, table, o.Enabled, o.Indexes, o.Toast, o.NewestPartitions, o.Priority, o.TargetPercent, o.Standbys,
 				int64(cd.anchor.DatabaseOID), int64(cd.anchor.RootOID), relkindOf(cd.anchor), cd.anchor.RootSignature, actor).Scan(&cd.id)
 		}
-		_, err := tx.Exec(ctx, `UPDATE kingres_cp.warm_policy SET enabled = $2, warm_indexes = $3, warm_toast = $4, newest_partitions = $5, priority = $6, target_percent = $7, warm_standbys = $8,
-				revision = revision + 1, updated_at = now(), updated_by = $9 WHERE id = $1`, cd.id, o.Enabled, o.Indexes, o.Toast, o.NewestPartitions, o.Priority, o.TargetPercent, o.Standbys, actor)
+		// A replace writes only over the revision that it read (and merged its partial body with): a policy that changed in the meantime is a conflict, so
+		// that two concurrent partial sets never lose an update (review of pull request #93).
+		tag, err := tx.Exec(ctx, `UPDATE kingres_cp.warm_policy SET enabled = $2, warm_indexes = $3, warm_toast = $4, newest_partitions = $5, priority = $6, target_percent = $7, warm_standbys = $8,
+				revision = revision + 1, updated_at = now(), updated_by = $9 WHERE id = $1 AND revision = $10`,
+			cd.id, o.Enabled, o.Indexes, o.Toast, o.NewestPartitions, o.Priority, o.TargetPercent, o.Standbys, actor, readRev)
+		if err == nil && tag.RowsAffected() == 0 {
+			return problem.New(problem.RevisionConflict, "The policy was changed after it was read; read it again.")
+		}
 		return err
 	})
 	if err != nil {
@@ -423,8 +465,8 @@ func (c *Core) AdoptPolicy(ctx context.Context, insp Inspector, actor, db, schem
 	return c.Policy(ctx, db, schema, table)
 }
 
-// ParsePolicyRequest reads the body of putWarmPolicy and previewWarmPolicy: the options that are absent keep the defaults of a new policy (a member of
-// the body that is not an option or the revision is refused).
+// ParsePolicyRequest reads the body of putWarmPolicy and previewWarmPolicy: the options that are absent keep the stored value of an existing policy and the defaults of
+// a new one (Given names the members that the body carried; a member of the body that is not an option or the revision is refused).
 func ParsePolicyRequest(raw []byte) (PolicyRequest, error) {
 	var in struct {
 		Options  json.RawMessage `json:"options"`
@@ -436,12 +478,18 @@ func ParsePolicyRequest(raw []byte) (PolicyRequest, error) {
 		return PolicyRequest{}, problem.Validation("The request is invalid.", problem.FieldError{Field: "/", Message: "is not a valid policy request", Code: "type"})
 	}
 	req := PolicyRequest{Revision: in.Revision}
+	req.Given = map[string]bool{}
 	if len(in.Options) > 0 && string(in.Options) != "null" {
 		o := defaultOptions()
 		d := json.NewDecoder(bytes.NewReader(in.Options))
 		d.DisallowUnknownFields()
 		if err := d.Decode(&o); err != nil {
 			return PolicyRequest{}, problem.Validation("The options are invalid.", problem.FieldError{Field: "/options", Message: "is not a valid set of options", Code: "type"})
+		}
+		var members map[string]json.RawMessage
+		_ = json.Unmarshal(in.Options, &members)
+		for k := range members {
+			req.Given[k] = true
 		}
 		req.Options = &o
 	}

@@ -203,6 +203,7 @@ type Server struct {
 	loginIP       *auth.Limiter     // login attempts per client address
 	loginUser     *auth.Limiter     // failed login attempts per user name
 	loginKnown    *auth.KnownAddrs  // addresses that signed in as a role within the session lifetime
+	loginKnownCap *auth.Limiter     // failed login attempts per user name from addresses that signed in as that role (a larger cap than loginUser)
 	setupLimiter  *auth.Limiter     // setup token attempts per client address
 	metricsFails  *auth.Limiter     // refused /metrics tokens per client address
 	inst          instanceState     // start and stop of the local instance
@@ -242,6 +243,7 @@ func build(d Deps, registry func(*Server) map[string]handlerFunc) (*Server, erro
 	s.loginIP = auth.NewLimiter(d.LoginRateLimit, d.LoginRateWindow, now)
 	s.loginUser = auth.NewLimiter(d.LoginRateLimit, d.LoginRateWindow, now)
 	s.loginKnown = auth.NewKnownAddrs(d.SessionTTL, now)
+	s.loginKnownCap = auth.NewLimiter(d.LoginRateLimit*knownAddrCapFactor, d.LoginRateWindow, now)
 	s.setupLimiter = auth.NewLimiter(setupFailLimit, time.Minute, now)
 	s.metricsFails = auth.NewLimiter(setupFailLimit, time.Minute, now)
 
@@ -327,3 +329,7 @@ func (s *Server) methodMux(byMethod map[string]http.Handler) http.Handler {
 func (s *Server) notFoundRoute(w http.ResponseWriter, r *http.Request) {
 	writeProblem(w, r, problem.New(problem.NotFound, "No such API route: "+r.URL.Path))
 }
+
+// knownAddrCapFactor is how many times the per-role cap of failed sign-ins an address that signed in as the role within the session lifetime has: it is held by a
+// bucket of its own and not exempt, so that people who share one address (a NAT, a proxy that is not trusted) with an attacker are not left without any per-role limit.
+const knownAddrCapFactor = 5

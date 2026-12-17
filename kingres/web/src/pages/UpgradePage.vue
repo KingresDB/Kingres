@@ -114,10 +114,18 @@ const newer = computed(() => {
 
 // --- the preflight and the start
 const version = ref('')
+// The release the page chose by itself. The field is free text, so a version that the operator typed is left alone, but the one the page chose is replaced when it is no longer
+// listed (the servers were upgraded to it), so that the checks never start with a release that the page does not offer.
+let chosen = ''
 watch(
   () => newer.value,
   (items) => {
-    if (!version.value && items?.length) version.value = items[0]!.version
+    if (version.value && version.value === chosen && !items?.some((r) => r.version === chosen))
+      version.value = ''
+    if (!version.value && items?.length) {
+      version.value = items[0]!.version
+      chosen = version.value
+    }
   },
   { immediate: true },
 )

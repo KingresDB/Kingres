@@ -120,9 +120,13 @@ type Monitor struct {
 	memo map[int]*memo
 }
 
+// AwaitGroupCriticalAfter is how long an archive may wait for its group (state awaitGroup) before its alert is critical.
+var AwaitGroupCriticalAfter = 15 * time.Minute
+
 type memo struct {
 	failStreak int
 	prevReady  int
+	awaitSince time.Time // since when the archive of the instance waits for its group (zero: it does not)
 	seen       bool
 }
 
@@ -252,6 +256,8 @@ func (mo *Monitor) instance(ctx context.Context, cfg settings.Settings, id int, 
 			fmt.Sprintf("Instance %d on server %s is not a primary and had the WAL summarizer on; it was reloaded off, so that a promotion never waits for the summarizer.", id, mo.Host)})
 	}
 	if !running {
+		// a stopped instance is not waiting for its group: the wait starts again when it runs (review of pull request #93)
+		mm.awaitSince = time.Time{}
 		return
 	}
 
@@ -279,14 +285,26 @@ func (mo *Monitor) instance(ctx context.Context, cfg settings.Settings, id int, 
 			rep.Restarts[n-1].LastSuccessUnix = rd.Archiver.LastArchivedTime.Unix()
 		}
 	}
-	if st.State == archive.StateAwaitGroup && ready > 0 {
-		// the state awaitGroup refuses every segment until the catalog names the group of the instance (archive.StateAwaitGroup): the WAL stays in pg_wal, which is why
-		// the archive does not move, and it ends by itself at the next lease round once the group is known
-		rep.Findings = append(rep.Findings, Finding{AlertAwaitingGroup, "warning", subj,
-			fmt.Sprintf("The archive of instance %d on server %s waits for its shard group (state awaitGroup): the catalog has not named the group yet, so %d WAL segments stay in pg_wal and nothing is archived. It goes on by itself when the group is known; if it does not, check that the instance is in the catalog (kingres.node) and that this server holds a lease round.", id, mo.Host, ready)})
-	}
 	used := mo.walPercent(dataDir, ready, rep, id)
 	a := cfg.Archive
+	if st.State == archive.StateAwaitGroup && ready > 0 {
+		// the state awaitGroup refuses every segment until the catalog names the group of the instance (archive.StateAwaitGroup): the WAL stays in pg_wal, which is why
+		// the archive does not move, and it ends by itself at the next lease round once the group is known. A group that is never named would fill pg_wal until PostgreSQL
+		// stops, so the alert becomes critical after AwaitGroupCriticalAfter or when the WAL file system passes the critical level of the archive.
+		if mm.awaitSince.IsZero() {
+			mm.awaitSince = now
+		}
+		sev, why := "warning", ""
+		if now.Sub(mm.awaitSince) >= AwaitGroupCriticalAfter {
+			sev, why = "critical", fmt.Sprintf(" It has waited for %s.", now.Sub(mm.awaitSince).Round(time.Minute))
+		} else if used >= a.BehindCritPercent {
+			sev, why = "critical", fmt.Sprintf(" The WAL file system is %d%% full.", used)
+		}
+		rep.Findings = append(rep.Findings, Finding{AlertAwaitingGroup, sev, subj,
+			fmt.Sprintf("The archive of instance %d on server %s waits for its shard group (state awaitGroup): the catalog has not named the group yet, so %d WAL segments stay in pg_wal and nothing is archived.%s It goes on by itself when the group is known; if it does not, check that the instance is in the catalog (kingres.node) and that this server holds a lease round (kingresd asks again every few minutes and at its start).", id, mo.Host, ready, why)})
+	} else {
+		mm.awaitSince = time.Time{}
+	}
 
 	switch {
 	case ready >= a.BehindCritSegments || (ready > 0 && used >= a.BehindCritPercent):

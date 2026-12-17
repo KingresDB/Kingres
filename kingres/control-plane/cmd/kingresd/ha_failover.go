@@ -243,6 +243,10 @@ type StateAnswer struct {
 	Watchdog *bool `json:"watchdog"`
 	// Enforced: the lease manager of this server stops a primary of the group whose lease lapsed (it knows of a standby).
 	Enforced *bool `json:"enforced"`
+	// LeaseEnforced: this server's registry knows a standby of the group, so the lease of the group is enforced where its primary runs
+	// (answered whether or not a primary runs here). A failover that repeats after a pause asks the OLD server for it and skips the freeze and the stop
+	// only if that answer is true and the server serves no writable primary of the group (oldBehindOurFence).
+	LeaseEnforced *bool `json:"leaseEnforced"`
 }
 
 func failoverState(ctx context.Context, d *haDeps, group int32) StateAnswer {
@@ -291,8 +295,10 @@ func failoverState(ctx context.Context, d *haDeps, group int32) StateAnswer {
 		w := d.Watchdogs.running(group)
 		out.Watchdog = &w
 	}
+	le := d.Fault.ForceEnforce() || d.Registry.Standbys().HasStandby(group)
+	out.LeaseEnforced = &le
 	if serving != nil && serving.Role.Writable() {
-		e := d.Fault.ForceEnforce() || d.Registry.Standbys().HasStandby(group)
+		e := le
 		out.Enforced = &e
 	}
 	if serving != nil {

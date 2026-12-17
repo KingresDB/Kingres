@@ -39,3 +39,26 @@ func afterRolesRunner(bg context.Context, wg *sync.WaitGroup, limit time.Duratio
 		}()
 	}
 }
+
+// completeGroupsRetryEvery is how often kingresd asks again, besides the lease round, for the archives that wait for their group. Without it a group
+// that no lease round names (a join that failed half way, a lease round that does not run) leaves the archive refusing WAL until pg_wal is full.
+const completeGroupsRetryEvery = 5 * time.Minute
+
+// retryAfterRoles calls hook once at the start of kingresd and then every interval until bg ends. The hook skips a call while one runs, so this never piles up work.
+func retryAfterRoles(bg context.Context, wg *sync.WaitGroup, interval time.Duration, hook func(context.Context)) {
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		hook(bg)
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-bg.Done():
+				return
+			case <-t.C:
+				hook(bg)
+			}
+		}
+	}()
+}

@@ -2150,17 +2150,42 @@ func errDeadServer(server string) error {
 	return fmt.Errorf("%w: %s: the liveness tracker calls the server dead", ErrUnreachable, server)
 }
 
+// heldBackProbeBound is how long the probe of oldBehindOurFence waits for a server that answers "not ready": long enough for a server that
+// has just been asked, short enough that the probe is not the five minutes of peerclient.NotReadyBound that it exists to avoid.
+const heldBackProbeBound = 5 * time.Second
+
 // oldBehindOurFence says that the server of the old primary is held back by the fence lease that this failover itself holds for the group (this server
-// holds it as an adopted lease): the server answers "not ready, its instance waits for its group lease" because of us, and a task step that asked it would
-// wait for the answer to change until peerclient.NotReadyBound ends, while the answer cannot change before the failover ends (a paused failover that was
-// repeated after the old server came back from a partition). Such a server is known not to serve the group, as a dead one is: the lease fences it.
+// holds it as an adopted lease), so that the task neither freezes nor stops it: a task step that asked it without a bound would wait for the answer "not ready, its instance waits
+// for its group lease" to change until peerclient.NotReadyBound ends, while the answer cannot change before the failover ends (a paused failover that was
+// repeated after the old server came back from a partition). Such a server is known not to serve the group, as a dead one is.
+//
+// The precondition is that this server holds the adopted fence and no instance of the group is out of recovery here. Then the old server is asked ONCE,
+// with a short bound (heldBackProbeBound), for its State of the group, and the answer decides (review of pull request #93):
+//   - it answers normally: the freeze and the stop are skipped only if its own answer says LeaseEnforced=true (not nil, not false) and it serves no writable
+//     primary of the group; otherwise the old primary is frozen and stopped as before;
+//   - it answers 503 service_unavailable ("not ready"): that is the answer of its SYSTEM instance. For the system group (0) the old server is held back and
+//     is skipped; for a data group it says nothing about the group's primary, so it is skipped only if THIS server's own state says LeaseEnforced=true (the
+//     leader publishes the Ready standby to the primary's server before a failover can use the record, so the old server knows the group is enforced);
+//   - no answer, or any other error: skipped only if THIS server's own state says LeaseEnforced=true; otherwise frozen and stopped.
 func (sc *stepCtx) oldBehindOurFence(ctx context.Context) bool {
 	self := sc.r.Plan.Self()
 	if sc.old() == self {
 		return false
 	}
 	st, err := sc.r.Peers.State(ctx, self, sc.group)
-	return err == nil && st.Holds && st.Adopted != "" && len(st.OutOfRecovery()) == 0
+	if err != nil || !st.Holds || st.Adopted == "" || len(st.OutOfRecovery()) != 0 {
+		return false
+	}
+	selfEnforced := st.LeaseEnforced != nil && *st.LeaseEnforced
+	old, err := sc.r.Peers.State(fence.WithNotReadyBound(ctx, heldBackProbeBound), sc.old(), sc.group)
+	switch {
+	case err == nil:
+		return old.LeaseEnforced != nil && *old.LeaseEnforced && len(old.OutOfRecovery()) == 0
+	case IsCode(err, "service_unavailable"):
+		return sc.group == 0 || selfEnforced
+	default:
+		return selfEnforced
+	}
 }
 
 // stateOfOldGroup is stateOfOld for the old primary of the step, which is not asked while our own fence holds it back.

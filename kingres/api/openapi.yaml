@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: KingresDB Management API
-  version: 0.57.0
+  version: 0.58.0
   summary: REST API of the KingresDB management panel, CLI and manager.
   description: |
     The single REST API served by `kingresd` on every KingresDB server. The web panel
@@ -10086,7 +10086,7 @@ paths:
         in: path
         required: true
         description: Alert identifier.
-        schema: { type: integer, format: int64 }
+        schema: { type: integer, format: int64, minimum: 1 }
     put:
       operationId: acknowledgeAlert
       summary: Acknowledge an alert
@@ -18279,12 +18279,27 @@ components:
         priority: { type: integer, minimum: 1, maximum: 1000, default: 100, description: A higher number is warmed first. }
         targetPercent: { type: integer, minimum: 50, maximum: 100, default: 95 }
         standbys: { type: [boolean, 'null'], description: '`null` follows `keeper.warmStandbys`.' }
-    WarmPolicyRequest:
+    WarmPolicyOptionsInput:
       type: object
-      description: Added in 0.41.0 (phase 20). Creates or replaces the policy of a table.
+      description: >-
+        Added in 0.58.0. The options of a warm policy as `putWarmPolicy` and `previewWarmPolicy` read them (`WarmPolicyOptions` is what a policy carries when it is read).
+        Every member is optional. A member that is left out keeps the STORED value when the policy of the table exists (a replace) and takes its default when it does not
+        (a new policy), so `{"options":{"priority":200}}` changes only the priority and a paused table stays paused. A member that is sent, `null` included where the type allows it, is applied.
       additionalProperties: false
       properties:
-        options: { $ref: '#/components/schemas/WarmPolicyOptions' }
+        enabled: { type: boolean, default: true, description: 'false keeps the policy and warms nothing (a pause of one table).' }
+        indexes: { type: boolean, default: true }
+        toast: { type: boolean, default: false }
+        newestPartitions: { type: [integer, 'null'], minimum: 1, maximum: 100000, description: 'Warm only the newest N partitions of a range-partitioned table; `null` is all.' }
+        priority: { type: integer, minimum: 1, maximum: 1000, default: 100, description: A higher number is warmed first. }
+        targetPercent: { type: integer, minimum: 50, maximum: 100, default: 95 }
+        standbys: { type: [boolean, 'null'], description: '`null` follows `keeper.warmStandbys`.' }
+    WarmPolicyRequest:
+      type: object
+      description: Added in 0.41.0 (phase 20). Creates or replaces the policy of a table. Since 0.58.0 the options are optional member by member (a member that is left out keeps the stored value of an existing policy and the default of a new one).
+      additionalProperties: false
+      properties:
+        options: { $ref: '#/components/schemas/WarmPolicyOptionsInput' }
         revision: { type: integer, format: int64, minimum: 1, description: The revision the caller read, for a replace; 409 `revision_conflict` when it is not the stored one. }
     AdoptWarmPolicyRequest:
       type: object

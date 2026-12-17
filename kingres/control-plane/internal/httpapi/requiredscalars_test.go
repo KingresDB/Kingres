@@ -50,8 +50,8 @@ func TestARequiredBooleanOrNumberLeftOutIsRefused(t *testing.T) {
 		{"moveSchema", `{}`, "/targetShardGroupId"},
 		{"moveSchema", `{"targetShardGroupId":0}`, ""},
 		{"pauseAllWarming", `{}`, "/minutes"},
-		{"putWarmPolicy", `{"options":{"enabled":true}}`, "/options/indexes,/options/toast,/options/priority,/options/targetPercent"},
-		{"previewWarmPolicy", `{"options":{}}`, "/options/enabled,/options/indexes,/options/toast,/options/priority,/options/targetPercent"},
+		{"putWarmPolicy", `{"options":{"priority":200,"toast":true}}`, ""},
+		{"previewWarmPolicy", `{"options":{"indexes":true}}`, ""},
 		{"activateLdapBindSecret", `{}`, "/generation"},
 		{"listServers", `{}`, ""},
 	} {
