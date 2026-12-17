@@ -8,6 +8,7 @@
 import { computed, ref } from 'vue'
 import { useMutation, useQueryClient } from '@tanstack/vue-query'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
+import TypeToConfirm from '@/components/TypeToConfirm.vue'
 import GateButton from '@/components/GateButton.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
@@ -262,16 +263,10 @@ function closeAbandon(): void {
             autocomplete="off"
           />
         </FormField>
-        <FormField
-          v-slot="slot"
-          label="Type the name of the database to confirm"
-          :error="
-            tried && confirmName !== databaseName ? 'Type the name of the database.' : undefined
-          "
-          required
-        >
-          <input v-bind="slot" v-model="confirmName" class="input" type="text" autocomplete="off" />
-        </FormField>
+        <TypeToConfirm v-model="confirmName" :expected="databaseName" />
+        <span v-if="tried && confirmName !== databaseName" class="error" role="alert">
+          Type the name of the database.
+        </span>
         <ProblemNotice v-if="start.error.value" :error="start.error.value" />
       </form>
       <template #footer>
