@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/netip"
 	"sort"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -210,6 +211,8 @@ type Server struct {
 	setupLimiter  *auth.Limiter     // setup token attempts per client address
 	metricsFails  *auth.Limiter     // refused /metrics tokens per client address
 	metricsWait   chan struct{}     // slots of the requests that wait out the delay of a blocked address
+	metricsMu     sync.Mutex        // guards metricsWaitBy
+	metricsWaitBy map[string]int    // the waiting requests per client address
 	inst          instanceState     // start and stop of the local instance
 	resCache      resourcesCache    // the resource figures of the servers (fillResources)
 }
@@ -251,6 +254,7 @@ func build(d Deps, registry func(*Server) map[string]handlerFunc) (*Server, erro
 	s.setupLimiter = auth.NewLimiter(setupFailLimit, time.Minute, now)
 	s.metricsFails = auth.NewLimiter(setupFailLimit, time.Minute, now)
 	s.metricsWait = make(chan struct{}, metricsMaxWaiters)
+	s.metricsWaitBy = map[string]int{}
 
 	mux := http.NewServeMux()
 	handlers := registry(s)
