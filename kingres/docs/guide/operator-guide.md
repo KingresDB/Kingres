@@ -104,7 +104,7 @@ The table page (`/databases/<name>/tables/<schema>/<table>`) has the dialogs tha
 kingres-cli login --url https://db1.example.com:8091 --ca-file /etc/kingres/ca.pem --user root_admin
 kingres-cli cluster status
 kingres-cli server drain-preview 10.0.0.3
-kingres-cli server drain 10.0.0.3 --remove-when-done --wait --wait-timeout 2h
+kingres-cli server drain 10.0.0.3 --remove-when-done --wait --wait-timeout 2h --yes
 ```
 
 - **Open alerts in `cluster status`.** The line "open alerts" shows `critical N, warning N, info N`, counted over all servers (the set that `alert list --state open` shows). When a server did not answer in time, or still runs a version before 0.4.0 during an upgrade, the line adds `(partial: no count from SERVER)`: the numbers may then be too low. `--json` has the same as `openAlerts.partial` and `openAlerts.missingServers`. Up to 0.3.1 the counts were always 0 (issue 66; [limitations.md](limitations.md)). A `kingres_stats` account sees the total count of open alerts (`GET /cluster/summary`) but not the alerts themselves, which need `kingres_readonly`.

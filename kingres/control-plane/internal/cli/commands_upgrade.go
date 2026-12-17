@@ -48,7 +48,7 @@ var upgradeSpecs = []Spec{
 		Flags: []FlagSpec{bf("force", "force", "bool", "clear the state although servers are left out; needs --confirm and --server"),
 			bf("confirm", "confirm", "string", "the target version, typed (with --force)"),
 			bf("server", "servers", "list", "a server that is left out, repeated or comma separated (with --force)")}},
-	{Name: "upgrade state restore-primaries", Short: "restore the preferred primaries after a stopped run (starts a task)", Op: "restoreUpgradePrimaries", Confirm: "hand the leadership back to the preferred primaries after the stopped upgrade", Async: true},
+	{Name: "upgrade state restore-primaries", Short: "restore the preferred primaries after a stopped run (starts a task)", Op: "restoreUpgradePrimaries", Soft: true, Confirm: "hand the leadership back to the preferred primaries after the stopped upgrade", Async: true},
 	{Name: "upgrade key list", Short: "the release keys that the servers trust, with their state on every server", Op: "listUpgradeKeys", Items: "items",
 		Cols: []Col{{Head: "fingerprint", Path: "fingerprint"}, {Head: "state", Path: "state"}, {Head: "endorsed", Path: "endorsed"}}},
 	{Name: "upgrade key add", Short: "add a release key; with an endorsement of the project every server trusts it, without one it stays pending until root adds it on each server", Op: "addUpgradeKey",
@@ -63,7 +63,7 @@ func init() { specs = append(specs, upgradeSpecs...) }
 func init() {
 	specs = append(specs,
 		Spec{Name: "upgrade upload show", Short: "one upload of a release file: its state and the offset at which the next chunk starts", Op: "getUpgradeUpload", Args: []ArgSpec{{Name: "UPLOAD-ID", Path: "uploadId"}}},
-		Spec{Name: "upgrade upload delete", Short: "delete an upload of a release file and free its reservation", Op: "deleteUpgradeUpload", Confirm: "delete the upload %s of a release file", Args: []ArgSpec{{Name: "UPLOAD-ID", Path: "uploadId"}}, Done: "the upload was deleted"},
+		Spec{Name: "upgrade upload delete", Short: "delete an upload of a release file and free its reservation", Op: "deleteUpgradeUpload", Soft: true, Confirm: "delete the upload %s of a release file", Args: []ArgSpec{{Name: "UPLOAD-ID", Path: "uploadId"}}, Done: "the upload was deleted"},
 	)
 }
 

@@ -183,7 +183,7 @@ func TestCLIEndToEnd(t *testing.T) {
 	})
 
 	t.Run("export and import", func(t *testing.T) {
-		r.ok("api", "call", "updateClusterSettings", "--data", `{"dataTransfer":{"enabled":true,"maxConcurrent":4}}`)
+		r.ok("api", "call", "updateClusterSettings", "--data", `{"dataTransfer":{"enabled":true,"maxConcurrent":4}}`, "--yes")
 		csv := filepath.Join(home, "orders.csv")
 		r.ok("table", "export", "clidb/public.orders", "--out", csv)
 		b, err := os.ReadFile(csv)
@@ -236,7 +236,7 @@ func TestCLIEndToEnd(t *testing.T) {
 		// The standbys of a new cluster may still be coming up: the drain is refused with 409 group_degraded until
 		// they are healthy (exit code 7), and the operator repeats it.
 		for end := time.Now().Add(5 * time.Minute); ; time.Sleep(3 * time.Second) {
-			code, out, errs := r.do("server", "drain", victim.Host, "--remove-when-done", "--acknowledge-local-data", "--wait", "--wait-timeout", "25m")
+			code, out, errs := r.do("server", "drain", victim.Host, "--remove-when-done", "--acknowledge-local-data", "--wait", "--wait-timeout", "25m", "--yes")
 			if code == 0 {
 				break
 			}
