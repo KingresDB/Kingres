@@ -122,12 +122,17 @@ func TestDestructive(t *testing.T) {
 	for id, want := range map[string]bool{
 		"dropDatabase": true, "deleteBackupRepository": true, "failoverServer": true, "startRestore": true, "executeQuery": true,
 		"setRoleClusterRoles": true, "addUpgradeKey": true, "revokeGrants": true, "abandonLiveTransfer": true,
-		"createDatabase": false, "listServers": false, "startBackupRun": false, "acknowledgeAlert": false, "getTask": false,
+		"createDatabase": false, "listServers": false, "startBackupRun": false, "acknowledgeAlert": true, "getTask": false,
 		// Found by the review: they change what is kept, where backups go, whom LDAP trusts or what joins the cluster.
 		"setBackupRetention": true, "disableBackup": true, "createBackupRepository": true, "setBackupRepositoryCredentials": true,
 		"setLdapBindSecret": true, "activateLdapBindSecret": true, "addServer": true, "fetchUpgradeRelease": true,
 		"createTransferConnection": true, "startLiveTransfer": true, "acknowledgeLedgerDivergence": true, "cancelTask": true,
-		"previewConfigChange": false, "verifyBackup": false, "pauseCdcMirror": false, "planRestore": false,
+		"previewConfigChange": false, "planPartitionPolicy": false,
+		// Found by the second review: they pause a run, silence an alert or make the cluster connect outward.
+		"verifyBackup": true, "pauseCdcMirror": true, "pauseLiveTransfer": true, "pauseUpgrade": true, "pauseAllWarming": true, "pauseWarmupRun": true,
+		"planRestore": true, "checkUpgrade": true, "testCdcSource": true, "previewIncomingTransfer": true, "testTransferConnection": true,
+		"testLedgerAnchorTarget": true, "probeBackupRepository": true, "checkBackupKey": true, "generateLedgerDigest": true,
+		"anchorLedgerNow": true, "preflightCdcMirror": true, "planCdcCutover": true,
 	} {
 		if got := Destructive(findOp(t, id)); got != want {
 			t.Errorf("Destructive(%s) = %v, want %v", id, got, want)
@@ -303,7 +308,10 @@ type client struct {
 	onRequest func(method string, params json.RawMessage) any
 }
 
-func start(t *testing.T, p Policy, b Backend) *client {
+func start(t *testing.T, p Policy, b Backend) *client { return startWith(t, p, b, nil) }
+
+// startWith is start with a change of the options (a clock, for example).
+func startWith(t *testing.T, p Policy, b Backend, tune func(*Options)) *client {
 	t.Helper()
 	if p.Access == "" {
 		p.Access = AccessAdmin
@@ -311,7 +319,11 @@ func start(t *testing.T, p Policy, b Backend) *client {
 	if p.Confirm == "" {
 		p.Confirm = ConfirmDestructive
 	}
-	s, err := New(Options{Policy: p, Backend: b, Version: "test", ServerURL: "https://k:8091", PollInterval: time.Millisecond})
+	opts := Options{Policy: p, Backend: b, Version: "test", ServerURL: "https://k:8091", PollInterval: time.Millisecond}
+	if tune != nil {
+		tune(&opts)
+	}
+	s, err := New(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -518,7 +530,9 @@ func TestConfirmationByToken(t *testing.T) {
 
 func TestConfirmationByThePerson(t *testing.T) {
 	b := &fakeBackend{roles: []string{"kingres_admin"}}
-	c := start(t, Policy{}, b)
+	now := time.Unix(2000000000, 0)
+	var nowMu sync.Mutex
+	c := startWith(t, Policy{}, b, func(o *Options) { o.Now = func() time.Time { nowMu.Lock(); defer nowMu.Unlock(); return now } })
 	c.initialize(map[string]any{"elicitation": map[string]any{}})
 	asked := 0
 	c.onRequest = func(method string, params json.RawMessage) any {
@@ -532,6 +546,13 @@ func TestConfirmationByThePerson(t *testing.T) {
 	if text, isErr := c.tool(toolCall, args); !isErr || !strings.Contains(text, "did not allow") || b.called("dropDatabase") != 0 {
 		t.Fatalf("declined: %s", text)
 	}
+	// Asking again at once is refused, and the person is not asked.
+	if text, isErr := c.tool(toolCall, args); !isErr || !strings.Contains(text, "not asked again") || asked != 1 {
+		t.Fatalf("cool-down: %s (asked %d)", text, asked)
+	}
+	nowMu.Lock()
+	now = now.Add(declineCooldown + time.Second)
+	nowMu.Unlock()
 	c.onRequest = func(string, json.RawMessage) any {
 		asked++
 		return map[string]any{"action": "accept", "content": map[string]any{"allow": true}}

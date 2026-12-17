@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/contract"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/mcpcatalog"
@@ -112,13 +111,37 @@ func (p Policy) Validate() error {
 	return nil
 }
 
+// matchAny reports whether the id matches a pattern of the list; the match ignores the case, so that --deny 'Delete*'
+// protects as much as --deny 'delete*'.
 func matchAny(list []string, id string) bool {
+	id = strings.ToLower(id)
 	for _, pat := range list {
-		if ok, _ := path.Match(pat, id); ok {
+		if ok, _ := path.Match(strings.ToLower(pat), id); ok {
 			return true
 		}
 	}
 	return false
+}
+
+// UnmatchedPatterns returns the patterns of --allow and --deny that match no operation of the contract: they protect
+// nothing (a misspelt --deny leaves the operation open), so the operator is told.
+func (p Policy) UnmatchedPatterns() []string {
+	var out []string
+	for _, l := range [][]string{p.Allow, p.Deny} {
+		for _, pat := range l {
+			hit := false
+			for _, op := range contract.Operations() {
+				if matchAny([]string{pat}, op.ID) {
+					hit = true
+					break
+				}
+			}
+			if !hit {
+				out = append(out, pat)
+			}
+		}
+	}
+	return out
 }
 
 // roleRank orders the cluster roles as internal/auth does (a test keeps the two equal).
@@ -161,26 +184,46 @@ func excluded(op contract.Operation, d *mcpcatalog.Operation) string {
 	return ""
 }
 
-// safeVerbs are the first words of the operation ids that only check, preview or plan, or that pause a run (resume
-// undoes it): a call of one of them changes nothing the person must agree to.
-var safeVerbs = []string{
-	"calculate", "check", "compute", "generate", "pause", "plan", "preflight", "preview", "probe", "refresh", "test",
-	"validate", "verify",
+// safeOps is the explicit list of the operations that change state (or are POST reads) and need no confirmation.
+// Nothing else is on it: an operation that is not named here, including any operation a later contract adds, is
+// confirmed until someone judges it safe and adds its id. Each one on the list
+//   - connects to nothing outside the cluster (no GitHub, no source or target of a mirror or a transfer, no backup
+//     repository, no anchor or publication target) and shows the address or the data of the cluster to no third party,
+//   - pauses nothing (a pause stops replication, a transfer, an upgrade or warming) and silences nothing (an alert),
+//   - destroys nothing and trusts nothing new: it plans, previews or checks inside the cluster, makes a proof, or adds a
+//     copy, a run or a record that can be taken away again.
+//
+// TestSafeListIsOnlyHarmless keeps this so, and refuses a name the contract does not have.
+var safeOps = map[string]bool{
+	// plans, previews and checks that read the cluster only
+	"calculateMemory": true, "checkPreloadLibraries": true, "computeMemoryAdvice": true, "getUpgradePreflight": true,
+	"planDatabaseExtensionSwitch": true, "planPartitionPolicy": true, "planPreloadLibraries": true,
+	"previewBucketSplit": true, "previewConfigChange": true, "previewRebalancePlan": true, "previewTableChange": true,
+	"previewWarmPolicy": true, "refreshHostReport": true, "refreshWarmupReport": true, "validateDatabaseArchive": true,
+	// the checks of the first-run setup: the MCP server never offers them (tag Setup), but the raw call of kingres-cli
+	// (api call) uses this rule too, and they read the token or the memory of this server only
+	"checkSetupMemory": true, "checkSetupToken": true,
+	// proofs, bundles, verification runs and warming runs that only read or add a record
+	"createInclusionProof": true, "createLedgerBundle": true, "startLedgerVerification": true, "startWarmupRun": true,
+	"resumeWarmupRun": true,
+	// a new copy or a new empty resource
+	"createDatabase": true, "createDatabaseSnapshot": true, "createRestorePoint": true, "createServerGroup": true,
+	"createTableSnapshot": true, "startBackupRun": true,
 }
 
-// safeOps are the other operations that change state but need no confirmation: they add a copy, a proof or a run
-// that destroys nothing and trusts nothing new.
-var safeOps = map[string]bool{
-	"acknowledgeAlert": true, "getUpgradePreflight": true, "createDatabase": true, "createServerGroup": true,
-	"createRestorePoint": true, "createDatabaseSnapshot": true, "createTableSnapshot": true, "startBackupRun": true,
-	"createInclusionProof": true, "createLedgerBundle": true, "anchorLedgerNow": true, "retryLedgerAnchor": true,
-	"startLedgerVerification": true, "runLedgerPublicationAudit": true, "startWarmupRun": true, "resumeWarmupRun": true,
-}
+// alwaysConfirm lists the operations that are confirmed under every scope, --confirm none included: executeQuery runs
+// any SQL the signed-in role may run (INSERT, UPDATE, DELETE, DDL, COPY ... PROGRAM for a superuser), so it is a change
+// whatever its statement looks like.
+var alwaysConfirm = map[string]bool{"executeQuery": true}
+
+// adminOnlyAtOperate lists the operations that --access operate does not offer although the cluster role they need is
+// below kingres_admin: executeQuery needs kingres_readonly, but what it can do is what PostgreSQL lets the role do.
+var adminOnlyAtOperate = map[string]bool{"executeQuery": true}
 
 // Destructive reports whether a call needs the agreement of the person under --confirm destructive: every call that
-// changes state, except the few that only check, preview, pause or add a copy (safeVerbs, safeOps). The list is of
-// the safe ones and not of the dangerous ones, so that an operation a later contract adds is confirmed until someone
-// decides it is safe.
+// changes state (every method but GET and HEAD), except the operations named in safeOps. The list is of the safe ones
+// and not of the dangerous ones, so that an operation a later contract adds is confirmed until someone decides it is
+// safe.
 func Destructive(op contract.Operation) bool {
 	if !op.Mutating() {
 		return false
@@ -188,26 +231,14 @@ func Destructive(op contract.Operation) bool {
 	if op.Method == "DELETE" {
 		return true
 	}
-	return !safeOps[op.ID] && !hasVerb(op.ID, safeVerbs)
-}
-
-// hasVerb reports whether the first word of a camelCase id is one of the verbs.
-func hasVerb(id string, verbs []string) bool {
-	end := strings.IndexFunc(id, unicode.IsUpper)
-	if end < 0 {
-		end = len(id)
-	}
-	first := id[:end]
-	for _, v := range verbs {
-		if first == v {
-			return true
-		}
-	}
-	return false
+	return !safeOps[op.ID]
 }
 
 // needsConfirmation reports whether a call of the operation needs a confirmation under the scope.
 func needsConfirmation(scope ConfirmScope, op contract.Operation) bool {
+	if alwaysConfirm[op.ID] && op.Mutating() {
+		return true
+	}
 	switch scope {
 	case ConfirmWrites:
 		return op.Mutating()
@@ -225,6 +256,9 @@ func accessAllows(a Access, op contract.Operation) (bool, string) {
 	case AccessOperate:
 		if op.Mutating() && roleRank[op.Role] > roleRank["kingres_ops"] {
 			return false, "changes state and needs kingres_admin; the MCP server was started with --access operate"
+		}
+		if adminOnlyAtOperate[op.ID] {
+			return false, "runs any SQL the signed-in role may run, writes and DDL included; the MCP server was started with --access operate, which offers it only with --access admin"
 		}
 		return true, ""
 	default:
