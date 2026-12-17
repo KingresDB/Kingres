@@ -475,6 +475,9 @@ func (s *Server) currentRolesFor(r *http.Request, username, opID string) ([]stri
 		opID = ""
 	}
 	if s.deps.LeaderTrusted != nil && !s.deps.LeaderTrusted() && !leaderLossOperations[opID] {
+		if p := s.mapGroupUnavailable(opID); p != nil {
+			return nil, p
+		}
 		p := problem.New(problem.LeaderUnavailable, "This server has lost contact with the manager leader and cannot tell whether the roles of this session were changed; try again when the leader is reachable, or open another server.").WithRetryAfter(5)
 		p.ServerIDs = s.alternativeServers(r.Context())
 		return nil, p

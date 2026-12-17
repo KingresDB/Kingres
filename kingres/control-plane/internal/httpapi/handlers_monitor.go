@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
@@ -63,7 +64,16 @@ func (s *Server) metricsEndpoint(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	// /metrics is outside the guard of the operations: the refused tokens are counted here, per client address, so
+	// that a weak scrape token cannot be guessed at the speed of the network.
+	key := auth.AddressKey(s.clientIP(r))
+	if blocked, wait := s.metricsFails.Blocked(key); blocked {
+		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+		http.Error(w, "too many refused tokens; try again later", http.StatusTooManyRequests)
+		return
+	}
 	unauth := func() {
+		s.metricsFails.Record(key)
 		w.Header().Set("WWW-Authenticate", `Bearer realm="kingresd-metrics"`)
 		http.Error(w, "authentication required", http.StatusUnauthorized)
 	}
