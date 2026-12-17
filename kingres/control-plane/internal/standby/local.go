@@ -124,6 +124,18 @@ func (l *localState) markDropped(e Entry) error {
 	return l.saveLocked()
 }
 
+// clearDropped takes back the mark of a lost slot of the standby (of this generation or an older one): the slot exists again and the standby streams
+// through it, so nothing has to be rebuilt.
+func (l *localState) clearDropped(e Entry) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if g, ok := l.st.Dropped[e.ID]; !ok || g > e.Generation {
+		return nil
+	}
+	delete(l.st.Dropped, e.ID)
+	return l.saveLocked()
+}
+
 // entriesOfGroup returns the standbys of a group.
 func (s state) entriesOfGroup(g int32) []Entry {
 	var out []Entry

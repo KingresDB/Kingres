@@ -150,6 +150,17 @@ func (a *Agent) maintainPrimary(ctx context.Context, lp localPrimary) error {
 		name := SlotName(e.ID)
 		s, have := slots[name]
 		if dg, dropped := st.Dropped[e.ID]; dropped && dg >= e.Generation {
+			// A primary that was a standby a moment ago has none of the slots of the group until the repoint of the failover makes them, so its first
+			// round finds every slot missing and marks the standbys as having lost theirs. A standby whose slot exists now, is not lost, and streams through it
+			// has not lost anything: the mark is taken back (it would otherwise keep the standby out of the synchronous list, and make the leader rebuild it
+			// from a base backup the moment the failover is over).
+			if s, have := slots[SlotName(e.ID)]; have && !s.lost && s.active && StreamingUnder(streaming, AppName(e.ID)) && e.Ready {
+				if err := a.local.clearDropped(e); err == nil {
+					st.Dropped = a.local.snapshot().Dropped
+				}
+			}
+		}
+		if dg, dropped := st.Dropped[e.ID]; dropped && dg >= e.Generation {
 			needs[e.ID] = true
 			continue
 		}
