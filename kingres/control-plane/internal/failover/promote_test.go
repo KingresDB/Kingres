@@ -162,3 +162,34 @@ func TestPromoteLoopBudget(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// The wait after an answer that is no refusal and names no blocking transaction is RepeatPause (a planned switchover shortens it), the wait after an
+// answer with blocking transactions and after an error stays Pause, and RepeatPause is Pause when nothing sets it.
+func TestPromoteLoopRepeatPause(t *testing.T) {
+	blocked := PromoteResult{Status: "promoted", Term: 8, Blocked: []Blocked{{Gid: "mine", Node: 2, Class: "cluster"}}}
+	run := func(o PromoteOptions, answers ...any) []time.Duration {
+		var slept []time.Duration
+		o.NewNode = 7
+		o.Sleep = func(ctx context.Context, d time.Duration) error { slept = append(slept, d); return ctx.Err() }
+		if _, err := RunPromoteNode(context.Background(), &scripted{answers: answers}, o); err != nil {
+			t.Fatalf("the loop failed: %v", err)
+		}
+		return slept
+	}
+	same := func(got []time.Duration, want ...time.Duration) {
+		t.Helper()
+		if len(got) != len(want) {
+			t.Fatalf("waits %v, want %v", got, want)
+		}
+		for i := range got {
+			if got[i] != want[i] {
+				t.Fatalf("waits %v, want %v", got, want)
+			}
+		}
+	}
+	notFinal := PromoteResult{Status: "promoted", Term: 8}
+	same(run(PromoteOptions{Pause: 2 * time.Second, RepeatPause: 100 * time.Millisecond}, notFinal, already), 100*time.Millisecond)
+	same(run(PromoteOptions{Pause: 2 * time.Second}, notFinal, already), 2*time.Second)
+	same(run(PromoteOptions{Pause: 2 * time.Second, RepeatPause: 100 * time.Millisecond}, blocked, already), 2*time.Second)
+	same(run(PromoteOptions{Pause: 2 * time.Second, RepeatPause: 100 * time.Millisecond}, errors.New("broken connection"), already), 2*time.Second)
+}

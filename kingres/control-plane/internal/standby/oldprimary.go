@@ -37,7 +37,7 @@ var ErrNotFormerPrimary = fmt.Errorf("%w: the instance is a primary that is not 
 
 // OldPrimaryInfo is what the rebuild of an old primary found out and did; the leader keeps it for the report.
 type OldPrimaryInfo struct {
-	// Method is "pgRewind" or "baseBackup".
+	// Method is "clean" (a plain start as a standby: nothing to rewind), "pgRewind" or "baseBackup".
 	Method string `json:"method"`
 	// DivergenceLsn is where the histories parted (pg_rewind --dry-run), OldEndLsn the end of the old primary's WAL
 	// (its last checkpoint after crash recovery).
@@ -48,6 +48,10 @@ type OldPrimaryInfo struct {
 	DivergenceBytes *int64 `json:"divergenceBytes,omitempty"`
 	RewindBytes     *int64 `json:"rewindBytes,omitempty"`
 	Message         string `json:"message,omitempty"`
+
+	// noRewind says that the dry run found nothing to rewind: the directory was shut down cleanly and the history of the new primary parts from it
+	// exactly where its WAL ends (a planned switchover). Not part of the report.
+	noRewind bool
 }
 
 var (
@@ -66,6 +70,26 @@ func ParseRewind(out string) (lsn string, mb *int64) {
 		}
 	}
 	return lsn, mb
+}
+
+// NoRewindNeeded tells whether pg_rewind --dry-run found nothing to rewind: its own test is that the target's last checkpoint record ends exactly where the
+// histories parted (the target is a direct ancestor of the source), as it is after a clean stop that the standby received whole.
+func NoRewindNeeded(out string) bool { return strings.Contains(out, "no rewind required") }
+
+// cleanJoin says whether the old primary can follow the new one as it is, without pg_rewind: the dry run found nothing to rewind and the directory
+// is shut down (pg_rewind says so only for a target that finished its own shutdown, but the state is read all the same: nothing less than the proof of
+// pg_controldata lets a directory skip the rewind). It fills the numbers of the report: nothing was written after the divergence and nothing is copied.
+func (a *Agent) cleanJoin(ctx context.Context, id int, info *OldPrimaryInfo) bool {
+	if !info.noRewind {
+		return false
+	}
+	cd, err := a.mgr().ControlData(ctx, id)
+	if err != nil || cd["Database cluster state"] != "shut down" {
+		return false
+	}
+	zero := int64(0)
+	info.DivergenceBytes, info.RewindBytes = &zero, &zero
+	return true
 }
 
 // lsnValue turns "X/Y" into the byte position.
@@ -220,29 +244,39 @@ func (a *Agent) rebuildFormerLocked(ctx context.Context, id int, e Entry, term i
 	default:
 		// Measure what is about to be discarded, while the directory is still the old primary's.
 		info = a.measureDivergence(ctx, id, rewindConninfo)
-		_ = mgr.SetCopyStep(id, instance.CopyRewinding)
-		lastCheckpoint, shutDown := "", false
-		if info.OldEndLsn == "" {
-			if cd, cerr := mgr.ControlData(ctx, id); cerr == nil {
-				// A directory whose state is "shut down" has finished its crash recovery (the dry run does it before it refuses): its shutdown checkpoint is the end of
-				// the old primary's WAL and not only a checkpoint that it had before.
-				lastCheckpoint, shutDown = endOfOldWal(cd)
+		if a.cleanJoin(ctx, id, &info) {
+			// A planned switchover: the old primary was stopped cleanly and the new primary's history starts where its WAL ends. Nothing is rewound and
+			// nothing is copied; the directory only becomes a standby (the role file and the mark came first) and replays the new timeline.
+			if cerr := mgr.StartAsStandby(ctx, id); cerr != nil {
+				return CreateResponse{}, fmt.Errorf("standby: making the cleanly stopped old primary a standby: %w", cerr)
 			}
-		}
-		rerr := error(nil)
-		rout := ""
-		if a.FailRewind != nil && a.FailRewind() {
-			rerr = errors.New("fault injection: pg_rewind is made to fail")
-		} else {
-			rout, rerr = mgr.Rewind(ctx, id, rewindConninfo)
-		}
-		if rerr != nil {
-			a.Log.Info("standby: pg_rewind of the old primary was not possible, taking a base backup", "group", e.Group, "error", rerr)
-			info.Message = "pg_rewind was not possible: " + clipErr(rerr)
-			method = "baseBackup"
-		} else {
 			_ = mgr.SetCopyStep(id, instance.CopyRewound)
-			completeFromRewind(&info, rout, lastCheckpoint, shutDown)
+			method = "clean"
+		} else {
+			_ = mgr.SetCopyStep(id, instance.CopyRewinding)
+			lastCheckpoint, shutDown := "", false
+			if info.OldEndLsn == "" {
+				if cd, cerr := mgr.ControlData(ctx, id); cerr == nil {
+					// A directory whose state is "shut down" has finished its crash recovery (the dry run does it before it refuses): its shutdown checkpoint is the end of
+					// the old primary's WAL and not only a checkpoint that it had before.
+					lastCheckpoint, shutDown = endOfOldWal(cd)
+				}
+			}
+			rerr := error(nil)
+			rout := ""
+			if a.FailRewind != nil && a.FailRewind() {
+				rerr = errors.New("fault injection: pg_rewind is made to fail")
+			} else {
+				rout, rerr = mgr.Rewind(ctx, id, rewindConninfo)
+			}
+			if rerr != nil {
+				a.Log.Info("standby: pg_rewind of the old primary was not possible, taking a base backup", "group", e.Group, "error", rerr)
+				info.Message = "pg_rewind was not possible: " + clipErr(rerr)
+				method = "baseBackup"
+			} else {
+				_ = mgr.SetCopyStep(id, instance.CopyRewound)
+				completeFromRewind(&info, rout, lastCheckpoint, shutDown)
+			}
 		}
 	}
 	if method == "baseBackup" {
@@ -290,7 +324,11 @@ func (a *Agent) rebuildFormerLocked(ctx context.Context, id int, e Entry, term i
 	if info.Message != "" {
 		info.Message += " "
 	}
-	info.Message += "The old primary was rebuilt as a standby by " + map[string]string{"pgRewind": "pg_rewind", "baseBackup": "a new base backup"}[method] + "."
+	if method == "clean" {
+		info.Message += "The old primary was stopped cleanly and the history of the new primary starts where its WAL ends: it was started as a standby without a rebuild."
+	} else {
+		info.Message += "The old primary was rebuilt as a standby by " + map[string]string{"pgRewind": "pg_rewind", "baseBackup": "a new base backup"}[method] + "."
+	}
 	a.audit(ctx, "oldPrimaryRebuilt", strconv.FormatInt(e.ID, 10), audit.OutcomeSuccess, map[string]any{"group": e.Group, "server": a.Self, "method": info.Method})
 	res, err := a.startExisting(ctx, id, e)
 	if err != nil {
@@ -343,6 +381,7 @@ func (a *Agent) measureDivergence(ctx context.Context, id int, rewindConninfo st
 		info.Message = "The divergence could not be measured: " + clipErr(err) + "."
 		return info
 	}
+	info.noRewind = NoRewindNeeded(out)
 	lsn, mb := ParseRewind(out)
 	info.DivergenceLsn = lsn
 	if mb != nil {

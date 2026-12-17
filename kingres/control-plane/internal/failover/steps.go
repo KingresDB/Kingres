@@ -945,23 +945,7 @@ type candidateRead struct {
 // receive positions stop moving (WAL in flight when the old primary stopped has
 // arrived) or the bound ends; the last values are used then.
 func (r *Runner) readPositions(ctx context.Context, group int32, recs []StandbyRec) []candidateRead {
-	read := func() []candidateRead {
-		out := make([]candidateRead, len(recs))
-		var wg sync.WaitGroup
-		for i, rec := range recs {
-			i, rec := i, rec
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				cctx, cancel := context.WithTimeout(ctx, orDur(r.PositionTimeout, 5*time.Second))
-				defer cancel()
-				p, err := r.Peers.Position(cctx, rec.Server, group)
-				out[i] = candidateRead{rec: rec, pos: p, err: err}
-			}()
-		}
-		wg.Wait()
-		return out
-	}
+	read := func() []candidateRead { return r.readPositionsOnce(ctx, group, recs) }
 	deadline := r.now().Add(orDur(r.ReadBound, 15*time.Second))
 	prev := read()
 	for {
@@ -982,6 +966,27 @@ func (r *Runner) readPositions(ctx context.Context, group int32, recs []StandbyR
 		}
 		prev = cur
 	}
+}
+
+// readPositionsOnce reads the position of every standby once, all at the same time. A planned switchover uses it: the old primary is still
+// running and writing then, so the positions never stop moving and waiting for them to settle (readPositions) would cost the whole bound;
+// what the standby holds is proven later, against the shutdown checkpoint of the old primary (Verify), not by this reading.
+func (r *Runner) readPositionsOnce(ctx context.Context, group int32, recs []StandbyRec) []candidateRead {
+	out := make([]candidateRead, len(recs))
+	var wg sync.WaitGroup
+	for i, rec := range recs {
+		i, rec := i, rec
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cctx, cancel := context.WithTimeout(ctx, orDur(r.PositionTimeout, 5*time.Second))
+			defer cancel()
+			p, err := r.Peers.Position(cctx, rec.Server, group)
+			out[i] = candidateRead{rec: rec, pos: p, err: err}
+		}()
+	}
+	wg.Wait()
+	return out
 }
 
 func (r *Runner) choose(ctx context.Context, env *task.Env, sc *stepCtx) error {
@@ -1364,6 +1369,9 @@ func (r *Runner) promoteOptions(ctx context.Context, sc *stepCtx, gr GroupRow, n
 	o := r.PromoteNode
 	o.NewNode = gr.NewNode
 	o.Group = sc.group
+	if sc.in.graceful() && o.RepeatPause <= 0 {
+		o.RepeatPause = GracefulRepeatPause
+	}
 	if o.Sleep == nil {
 		o.Sleep = r.Sleep
 	}
@@ -1393,6 +1401,10 @@ func (r *Runner) promoteOptions(ctx context.Context, sc *stepCtx, gr GroupRow, n
 	}
 	return o
 }
+
+// GracefulRepeatPause is the wait between the calls of kingres.promote_node in a planned switchover after an answer that was not final (the writes of the
+// group are stopped meanwhile, so the two seconds of a failover that has no such cost are too long).
+const GracefulRepeatPause = 500 * time.Millisecond
 
 // dbTarget is the promotion in the catalog of one database: every sharded database has a catalog of its own, with
 // its own node ids, so the new and the old node are found there by host and port.

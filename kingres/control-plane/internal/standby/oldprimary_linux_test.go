@@ -55,6 +55,7 @@ pg_ctl)
   esac
   exit 0 ;;
 pg_rewind)
+  for a in "$@"; do if [ "$a" = "--dry-run" ] && [ -f "$ROOT/no-rewind" ]; then echo "pg_rewind: servers diverged at WAL location 0/3100000 on timeline 1"; echo "pg_rewind: no rewind required"; exit 0; fi; done
   for a in "$@"; do if [ "$a" = "--dry-run" ]; then if [ -f "$ROOT/dryrun-fail-once" ]; then rm "$ROOT/dryrun-fail-once"; echo "pg_rewind: error: target server must be shut down cleanly"; exit 1; fi; echo "pg_rewind: servers diverged at WAL location 0/3000060 on timeline 1"; echo "pg_rewind: need to copy 7 MB (total source directory size is 30 MB)"; exit 0; fi; done
   for a in "$@"; do case "$a" in --target-pgdata=*) T=${a#--target-pgdata=};; esac; done
   [ -f "$(dirname "$T")/kingres-copy-unfinished" ] && echo "mark present at rewind" >> "$ROOT/calls.log"
@@ -68,7 +69,7 @@ pg_basebackup)
   if [ -f "$ROOT/hold-basebackup" ]; then touch "$ROOT/in-basebackup"; while [ ! -f "$ROOT/go-on-bb" ]; do sleep 0.05; done; fi
   echo 18 > "$D/PG_VERSION"; exit 0 ;;
 pg_controldata)
-  echo "Latest checkpoint location:           0/3100000"; echo "Database cluster state:               shut down"; exit 0 ;;
+  echo "Latest checkpoint location:           0/3100000"; echo "Database cluster state:               $(cat "$ROOT/cluster-state" 2>/dev/null || echo "shut down")"; exit 0 ;;
 esac
 exit 0
 `
@@ -460,5 +461,85 @@ func changeDuringTheCopy(t *testing.T, hold, in, goOn string, rewindFails bool, 
 	}
 	if s.Extra["shared_buffers"] != "16MB" {
 		t.Errorf("a setting of the old primary was dropped: %v", s.Extra)
+	}
+}
+
+// A planned switchover: the old primary was stopped cleanly and the new primary's history starts where its WAL ends, so pg_rewind --dry-run finds
+// nothing to rewind. The directory becomes a standby by a plain start: no pg_rewind that changes anything, no base backup, method "clean".
+func TestTheCleanlyStoppedFormerPrimaryFollowsWithoutARewind(t *testing.T) {
+	ctx := context.Background()
+	r := newFormerRig(t)
+	if err := os.WriteFile(filepath.Join(r.root, "no-rewind"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := r.a.rebuild(ctx, r.e, true, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op := res.OldPrimary
+	if op == nil || op.Method != "clean" {
+		t.Fatalf("answer: %+v", op)
+	}
+	if op.DivergenceBytes == nil || *op.DivergenceBytes != 0 || op.RewindBytes == nil || *op.RewindBytes != 0 {
+		t.Errorf("nothing was written after the divergence and nothing was copied: %+v", op)
+	}
+	if op.DivergenceLsn != "0/3100000" || op.OldEndLsn != "0/3100000" {
+		t.Errorf("the dry run said where the histories parted: %+v", op)
+	}
+	c := r.calls()
+	if strings.Contains(c, "pg_rewind --progress --target-pgdata") || strings.Contains(c, "pg_basebackup") {
+		t.Errorf("a rewind or a base backup was run for a cleanly stopped old primary:\n%s", c)
+	}
+	data, _ := r.m.DataDir(1)
+	if _, err := os.Stat(filepath.Join(data, "standby.signal")); err != nil {
+		t.Errorf("the directory is not marked as a standby: %v", err)
+	}
+	conf, _ := os.ReadFile(filepath.Join(data, "kingres-managed.conf"))
+	if !strings.Contains(string(conf), "primary_conninfo") || strings.Contains(string(conf), "synchronous_standby_names") {
+		t.Errorf("the managed configuration is not a standby's:\n%s", conf)
+	}
+	if ro := r.role(t); ro.Role != instance.RoleStandby || ro.Term != 3 {
+		t.Errorf("role: %+v", ro)
+	}
+	if r.m.CopyUnfinished(1) {
+		t.Error("the mark of an unfinished copy is still there")
+	}
+	if up, _ := r.m.Running(ctx, 1); !up {
+		t.Error("the standby was not started")
+	}
+}
+
+// The state of the directory is read all the same: a dry run that says "no rewind required" for a directory that is not shut down is not enough for a
+// plain start, and the rewind goes the usual way.
+func TestAFormerPrimaryThatIsNotShutDownIsRewoundEvenWhenTheDryRunSaysNothingIsToDo(t *testing.T) {
+	ctx := context.Background()
+	r := newFormerRig(t)
+	for name, content := range map[string]string{"no-rewind": "", "cluster-state": "in production\n"} {
+		if err := os.WriteFile(filepath.Join(r.root, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := r.a.rebuild(ctx, r.e, true, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.OldPrimary == nil || res.OldPrimary.Method != "pgRewind" {
+		t.Fatalf("answer: %+v", res.OldPrimary)
+	}
+	if !strings.Contains(r.calls(), "pg_rewind --progress --target-pgdata") {
+		t.Errorf("pg_rewind did not run:\n%s", r.calls())
+	}
+}
+
+func TestWhatPgRewindPrintsWhenNothingIsToBeRewound(t *testing.T) {
+	for out, want := range map[string]bool{
+		"pg_rewind: servers diverged at WAL location 0/3100000 on timeline 1\npg_rewind: no rewind required\n":                  true,
+		"pg_rewind: source and target cluster are on the same timeline\npg_rewind: no rewind required\n":                        true,
+		"pg_rewind: servers diverged at WAL location 0/3000060 on timeline 1\npg_rewind: need to copy 7 MB (total source...)\n": false,
+		"": false,
+	} {
+		if got := NoRewindNeeded(out); got != want {
+			t.Errorf("%q: %v, want %v", out, got, want)
+		}
 	}
 }

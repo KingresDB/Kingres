@@ -1304,3 +1304,54 @@ func TestSwitchoverRollsBackWhenTheRepeatedProofFindsTheOldPrimaryRunning(t *tes
 		t.Errorf("\n%s", strings.Join(w.log, "\n"))
 	}
 }
+
+// The positions of the standbys are read once in a planned switchover: the old primary still writes, so they never stop moving, and waiting for them
+// to settle (what a failover does after its old primary has stopped) would cost the whole bound before the writes are even stopped. What a standby
+// holds is proven later, against the shutdown checkpoint.
+func TestSwitchoverReadsThePositionsOnceAndDoesNotWaitForThemToSettle(t *testing.T) {
+	w := gracefulWorld()
+	r := w.runner()
+	w.fakeClock(r)
+	slept := time.Duration(0)
+	inner := r.Sleep
+	r.Sleep = func(ctx context.Context, d time.Duration) error { slept += d; return inner(ctx, d) }
+	if name, err := runAll(t, r, gracefulInput()); err != nil {
+		t.Fatalf("%s: %v\n%s", name, err, strings.Join(w.log, "\n"))
+	}
+	before, started := 0, false // the reads of the choice: after the start of the group, before the writes stop
+	for _, l := range w.log {
+		if strings.HasPrefix(l, "quiesce ") {
+			break
+		}
+		started = started || strings.HasPrefix(l, "audit failoverGroupStarted")
+		if started && strings.HasPrefix(l, "position ") {
+			before++
+		}
+	}
+	if before != 2 {
+		t.Errorf("%d position reads before the writes were stopped, want one per standby (2):\n%s", before, strings.Join(w.log, "\n"))
+	}
+	if slept >= 15*time.Second {
+		t.Errorf("the switchover waited %v on the fake clock", slept)
+	}
+}
+
+// A failover of a dead primary still reads the positions until they stop moving.
+func TestFailoverStillWaitsForThePositionsToSettle(t *testing.T) {
+	w := newWorld()
+	r := w.runner()
+	w.fakeClock(r)
+	reads := r.readPositions(context.Background(), 1, []StandbyRec{{ID: 10, Server: "s2"}})
+	if len(reads) != 1 {
+		t.Fatalf("reads %v", reads)
+	}
+	n := 0
+	for _, l := range w.log {
+		if strings.HasPrefix(l, "position ") {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Errorf("%d reads, want two (the second confirms that the first did not move)", n)
+	}
+}
