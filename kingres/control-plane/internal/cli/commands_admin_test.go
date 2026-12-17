@@ -87,3 +87,33 @@ func TestAdministrationCommandsSendTheContractShape(t *testing.T) {
 		t.Errorf("no message")
 	}
 }
+
+// A command whose help tells the user to give a member with --data accepts --data (database update once did not).
+func TestCommandsThatNameDataTakeData(t *testing.T) {
+	for _, s := range specs {
+		if (strings.Contains(s.Short, "--data") || strings.Contains(s.Long, "--data")) && !s.hasBody() {
+			t.Errorf("%s: the help names --data but the command has no body", s.Name)
+		}
+	}
+	f := newFake(t, nil)
+	e := newEnv(t, f)
+	// nothing to send: a usage error and no request, not an empty request that the server answers with 400 or 415
+	for _, args := range [][]string{{"database", "update", "shop"}, {"ledger", "settings-set"}} {
+		n := f.count()
+		if code, _, errs := e.run(args...); code != ExitUsage || !strings.Contains(errs, "at least one flag") || f.count() != n {
+			t.Errorf("%v: exit %d %q", args, code, errs)
+		}
+	}
+	// a file that is not JSON is refused without the decoder's words, which can name a character of a secret
+	bad := filepath.Join(t.TempDir(), "c.json")
+	if err := os.WriteFile(bad, []byte("xs3cr3t"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errs := e.run("ledger", "anchor-target", "create", "--kind", "worm", "--name", "v", "--target-config", "{}", "--credentials-file", bad)
+	if code != ExitUsage || strings.Contains(errs, "'x'") || strings.Contains(errs, "invalid character") {
+		t.Errorf("exit %d %q", code, errs)
+	}
+	if code, _, _ := e.run("api", "call", "createDatabase", "--data", "null", "--yes"); code != ExitUsage {
+		t.Errorf("api call --data null: exit %d", code)
+	}
+}

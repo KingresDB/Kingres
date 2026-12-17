@@ -86,11 +86,11 @@ var specs = []Spec{
 	{Name: "server update", Short: "change the server group, the weight or the bucket placement of a server", Op: "updateServer", Args: []ArgSpec{serverArg},
 		Flags: []FlagSpec{bf("group", "serverGroup", "string", "server group name"), bf("weight", "weight", "float", "placement weight"), bf("should-have-shards", "shouldHaveShards", "bool", "false excludes the server from the next rebalance")}},
 	{Name: "server drain-preview", Short: "what draining a server would move, and what stops it", Op: "previewServerDrain", Args: []ArgSpec{serverArg}, Cols: nil},
-	{Name: "server drain", Short: "move everything off a server (optionally remove it afterwards)", Op: "drainServer", Confirm: "move everything off the server %s (with --remove-when-done it then leaves the cluster)", Async: true, SendBody: true, Args: []ArgSpec{serverArg},
+	{Name: "server drain", Short: "move everything off a server (optionally remove it afterwards)", Op: "drainServer", Soft: true, Confirm: "move everything off the server %s (with --remove-when-done it then leaves the cluster)", Async: true, SendBody: true, Args: []ArgSpec{serverArg},
 		Flags: []FlagSpec{bf("remove-when-done", "removeWhenDone", "bool", "remove the server from the cluster when it is empty"), bf("accept-fewer-replicas", "acceptFewerReplicas", "bool", "go on although a group keeps fewer replicas"),
 			bf("acknowledge-local-data", "acknowledgeLocalData", "bool", "accept that data that is only local on the server is lost"), bf("max-concurrent-moves", "maxConcurrentMoves", "int", "moves at the same time")}},
 	{Name: "server remove", Short: "remove an empty server from the cluster", Op: "removeServer", Async: true, Args: []ArgSpec{serverArg}, Confirm: "remove the server %s from the cluster"},
-	{Name: "server failover", Short: "fail over the groups a server leads: graceful is a switchover, hard is for a dead server", Op: "failoverServer", Confirm: "fail over the groups the server %s leads (a hard failover can lose the last commits)", Async: true, Args: []ArgSpec{serverArg},
+	{Name: "server failover", Short: "fail over the groups a server leads: graceful is a switchover, hard is for a dead server", Op: "failoverServer", Soft: true, Confirm: "fail over the groups the server %s leads (a hard failover can lose the last commits)", Async: true, Args: []ArgSpec{serverArg},
 		Long: "--mode graceful hands the leadership to a standby with no loss (a switchover); --mode hard promotes a standby of a server\n" +
 			"that is down and may lose the last commits that no standby has: it is refused unless you accept that with --allow-data-loss. --dry-run shows the plan and changes nothing.",
 		Flags: []FlagSpec{{Name: "mode", Body: "mode", Kind: "string", Help: "graceful or hard", Required: true}, bf("dry-run", "dryRun", "bool", "only show the plan"),
@@ -109,7 +109,7 @@ var specs = []Spec{
 		Long: "The stages are off, record, observe and enforce. Going up is one stage at a time; going down may skip. A refusal lists every reason.\n" +
 			"--scope statements (the read-only part of explicit transactions too) is for enforce only.",
 		Flags: []FlagSpec{{Name: "mode", Body: "mode", Kind: "string", Help: "off, record, observe or enforce", Required: true}, bf("scope", "scope", "string", "autocommit (default) or statements")}},
-	{Name: "atomic-visibility kill", Short: "switch atomic visibility off on every node at once; recording goes on", Op: "killAtomicVisibility", Confirm: "switch atomic visibility off on every node at once"},
+	{Name: "atomic-visibility kill", Short: "switch atomic visibility off on every node at once; recording goes on", Op: "killAtomicVisibility"},
 	{Name: "atomic-visibility unkill", Short: "take the kill switch of atomic visibility off", Op: "unkillAtomicVisibility"},
 	{Name: "database show", Short: "one database with its settings, health and statistics", Op: "getDatabase", Args: []ArgSpec{dbArg}},
 	{Name: "database clone plan", Short: "what a clone of a database would do: strategy, space, closed time, refusals (the probe writes and removes a few files on every server)", Op: "getDatabaseClonePlan", Args: []ArgSpec{dbArg},
@@ -158,7 +158,7 @@ var specs = []Spec{
 	{Name: "schema show", Short: "one schema", Op: "getSchema", Args: []ArgSpec{schemaArg}},
 	{Name: "schema distribute", Short: "make a schema live in one shard group, spread over the cluster by schema", Op: "distributeSchema", Async: true, SendBody: true, Args: []ArgSpec{schemaArg},
 		Flags: []FlagSpec{bf("shard-group", "shardGroupId", "int", "shard group to place it in"), bf("set-replica-identity-full", "setReplicaIdentityFull", "bool", "set REPLICA IDENTITY FULL on the tables that have no key, so that the schema can be moved later")}},
-	{Name: "schema undistribute", Short: "make a distributed schema local again", Op: "undistributeSchema", Confirm: "undistribute the schema %s", Async: true, Args: []ArgSpec{schemaArg}, Flags: []FlagSpec{qi("shard-group", "shardGroupId", "shard group to bring it back to")}},
+	{Name: "schema undistribute", Short: "make a distributed schema local again", Op: "undistributeSchema", Soft: true, Confirm: "undistribute the schema %s", Async: true, Args: []ArgSpec{schemaArg}, Flags: []FlagSpec{qi("shard-group", "shardGroupId", "shard group to bring it back to")}},
 	{Name: "schema move", Short: "move a distributed schema to another shard group", Op: "moveSchema", Async: true, Args: []ArgSpec{schemaArg},
 		Flags: []FlagSpec{{Name: "to-group", Body: "targetShardGroupId", Kind: "int", Help: "target shard group", Required: true}, bf("replica-identity-full", "setReplicaIdentityFull", "bool", "set REPLICA IDENTITY FULL on tables without a key")}},
 	{Name: "table list", Short: "tables of a database with their distribution", Op: "listTables", Args: []ArgSpec{dbArg}, Paged: true,
@@ -220,7 +220,7 @@ var specs = []Spec{
 	{Name: "failover status", Short: "a running or paused failover and the last report", Op: "getFailoverStatus"},
 	{Name: "failover reports", Short: "reports of earlier failovers and switchovers", Op: "listFailoverReports", Paged: true},
 	{Name: "failover report", Short: "one failover report", Op: "getFailoverReport", Args: []ArgSpec{{Name: "REPORT-ID", Path: "reportId"}}},
-	{Name: "failover restore-primaries", Short: "hand the leadership back to the preferred primaries (a switchover per group)", Op: "restorePreferredPrimaries", Confirm: "hand the leadership back to the preferred primaries (a switchover per group)", Async: true, SendBody: true,
+	{Name: "failover restore-primaries", Short: "hand the leadership back to the preferred primaries (a switchover per group)", Op: "restorePreferredPrimaries", Soft: true, Confirm: "hand the leadership back to the preferred primaries (a switchover per group)", Async: true, SendBody: true,
 		Flags: []FlagSpec{bf("dry-run", "dryRun", "bool", "only show what would move"), bf("groups", "shardGroupIds", "intlist", "only these shard groups")}},
 	{Name: "failover abandon", Short: "give up a failover of the map group that cannot finish (the reason goes to the audit log)", Op: "abandonMapGroupBootstrap",
 		Flags: []FlagSpec{{Name: "reason", Body: "reason", Kind: "string", Help: "why the bootstrap is given up", Required: true}, bf("lost-server", "lostServerId", "string", "the server that is lost for good")}, Confirm: "abandon the failover of the map group"},
@@ -230,7 +230,7 @@ var specs = []Spec{
 	{Name: "task list", Short: "tasks, newest first", Op: "listTasks", Paged: true, Cols: taskListCols,
 		Flags: []FlagSpec{qs("state", "state", "pending, running, paused, failed or done"), qs("kind", "kind", "task kind, for example database.create")}},
 	{Name: "task show", Short: "one task with its progress and error", Op: "getTask", Args: []ArgSpec{taskArg}, Cols: taskCols},
-	{Name: "task cancel", Short: "ask a task to stop", Op: "cancelTask", Confirm: "ask the task %s to stop", Args: []ArgSpec{taskArg}, Cols: taskCols},
+	{Name: "task cancel", Short: "ask a task to stop", Op: "cancelTask", Args: []ArgSpec{taskArg}, Cols: taskCols},
 	{Name: "task resume", Short: "resume a paused change of the preload list or a paused move of the WAL (it goes on from the step where it paused)", Op: "resumeTask", Args: []ArgSpec{taskArg}, Cols: taskCols, Long: "A move of the WAL that paused with startedWithWarning is past its point of no return. Resuming accepts the warning and removes the old WAL directory of the instance. Cancelling does not keep it either: nothing is rolled back, the instance stays on the new directory, and the server removes the old directory after walMove.orphanMinutes (10 by default) or when kingresd starts again. Check the cause first."},
 
 	// Alerts and audit.
@@ -360,9 +360,9 @@ var specs = []Spec{
 	{Name: "export list", Short: "export files kept on the server", Op: "listDataExports", Paged: true,
 		Cols: []Col{{Head: "id", Path: "exportId"}, {Head: "kind", Path: "kind"}, {Head: "state", Path: "state"}, {Head: "database", Path: "database"}, {Head: "table", Path: "table"}, {Head: "size", Path: "sizeBytes", Fmt: "bytes"}, {Head: "expires", Path: "expiresAt"}}},
 	{Name: "export show", Short: "one export file", Op: "getDataExport", Args: []ArgSpec{{Name: "EXPORT-ID", Path: "exportId"}}},
-	{Name: "export delete", Short: "delete an export file from the server", Op: "deleteDataExport", Confirm: "delete the export %s from the server", Args: []ArgSpec{{Name: "EXPORT-ID", Path: "exportId"}}},
+	{Name: "export delete", Short: "delete an export file from the server", Op: "deleteDataExport", Soft: true, Confirm: "delete the export %s from the server", Args: []ArgSpec{{Name: "EXPORT-ID", Path: "exportId"}}},
 	{Name: "upload show", Short: "an upload and, for an archive, its validation report", Op: "getDataUpload", Args: []ArgSpec{{Name: "UPLOAD-ID", Path: "uploadId"}}},
-	{Name: "upload delete", Short: "delete an upload from the server", Op: "deleteDataUpload", Confirm: "delete the upload %s from the server", Args: []ArgSpec{{Name: "UPLOAD-ID", Path: "uploadId"}}},
+	{Name: "upload delete", Short: "delete an upload from the server", Op: "deleteDataUpload", Soft: true, Confirm: "delete the upload %s from the server", Args: []ArgSpec{{Name: "UPLOAD-ID", Path: "uploadId"}}},
 
 	// Users and roles.
 	{Name: "role list", Short: "PostgreSQL roles with their cluster roles", Op: "listRoles", Paged: true,

@@ -77,6 +77,11 @@ type Spec struct {
 	// Confirm, when set, is the phrase of the question before a destroying call
 	// ("drop the database %s", filled with the first argument).
 	Confirm string
+	// Soft is set on the commands that asked nothing before release 0.5.2: without a terminal and without --yes they
+	// go on and print a warning (from release 0.6.0 they refuse like the others).
+	Soft bool
+	// NeedBody refuses the command when neither a flag nor --data gives a member (the server would answer 400 or 415).
+	NeedBody bool
 	// Explain, when set, returns what is said before the question (with a terminal and without --yes): it may call the server (the plan of a going back, whose per-method
 	// loss text is printed before the operator confirms).
 	Explain func(c *Ctx, args []string, req Request) (string, error)
@@ -255,7 +260,8 @@ func (f *fval) value(stdin io.Reader) (any, error) {
 		}
 		var v any
 		if err := json.Unmarshal(raw, &v); err != nil {
-			return nil, usagef("the file is not valid JSON: %v", err)
+			// never the decoder's message: it can name a character of a file that holds a secret
+			return nil, usagef("the file is not valid JSON")
 		}
 		return v, nil
 	case "json":
@@ -493,6 +499,9 @@ func (s Spec) request(args []string, vals map[string]*fval, data string, stdin i
 	}
 	for k, v := range s.Fixed {
 		setPath(body, k, v)
+	}
+	if s.NeedBody && len(body) == 0 {
+		return req, usagef("%s: give at least one flag, or the members to change with --data", s.Name)
 	}
 	if len(body) > 0 || s.SendBody {
 		req.Body = body

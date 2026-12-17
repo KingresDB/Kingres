@@ -224,6 +224,17 @@ func (c *Ctx) confirm(what string) error {
 	return exitf(ExitCanceled, "not confirmed")
 }
 
+// confirmOrWarn is confirm for the commands that asked nothing before release 0.5.2: with a terminal it asks, and
+// without a terminal and without --yes it goes on and prints one warning line, because a script that ran them
+// must not break in a patch release. From release 0.6.0 it will refuse like confirm.
+func (c *Ctx) confirmOrWarn(what string) error {
+	if c.G.Yes || c.App.terminal() {
+		return c.confirm(what)
+	}
+	fmt.Fprintf(c.App.Stderr, "warning: this will %s; it runs without a question because it is not run in a terminal, but from release 0.6.0 it will need --yes\n", what)
+	return nil
+}
+
 // readLine reads one line of the standard input; an interrupt (Ctrl-C) ends the wait for it.
 func (c *Ctx) readLine() (string, error) {
 	type res struct {

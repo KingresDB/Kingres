@@ -288,7 +288,7 @@ func TestTLSTrustAndServerName(t *testing.T) {
 	_ = e2
 }
 
-func TestLogoutEndsTheStoredSessionAlsoWhenAnotherTokenIsInUse(t *testing.T) {
+func TestLogoutEndsOnlyTheTokenInUse(t *testing.T) {
 	f := loginFake(t)
 	e := newEnv(t, f)
 	delete(e.vars, "KINGRES_TOKEN")
@@ -309,8 +309,12 @@ func TestLogoutEndsTheStoredSessionAlsoWhenAnotherTokenIsInUse(t *testing.T) {
 		}
 	}
 	f.mu.Unlock()
-	if !ended["Bearer env-token"] || !ended["Bearer bearer-abc"] {
-		t.Fatalf("sessions ended: %v", ended)
+	if !ended["Bearer env-token"] || ended["Bearer bearer-abc"] {
+		t.Fatalf("sessions ended: %v (only the token in use ends)", ended)
+	}
+	delete(e.vars, "KINGRES_TOKEN")
+	if code, out, errs := e.run("whoami"); code == ExitUsage || strings.Contains(errs, "not signed in") {
+		t.Fatalf("the stored session was removed: %d %s%s", code, out, errs)
 	}
 }
 
