@@ -131,6 +131,7 @@ type Runner struct {
 	PromoteWait    time.Duration // the promoted instance is waited for this long, default 3 min
 	CatalogWait    time.Duration // promote_node of the map group, repeated this long while the majority rule refuses, default 10 min
 	CatalogPause   time.Duration // default 5 s
+	ExtensionWait  time.Duration // the update of the extension of the promoted instance before promote_node, bounded by this long per database, default 90 s
 	LeaderWait     time.Duration // the other servers' answers show the new term within this, default 60 s
 	AlertAfter     time.Duration // failoverBlocked is raised after this, default 60 s
 	PromoteNodeOp  failover.PromoteOptions
@@ -762,6 +763,19 @@ func (r *Runner) catalogFollows(ctx context.Context, j journal.Journal) (bool, e
 		if id == 0 {
 			return false, failover.Fail(failover.CodeBadPromoteTarget, false, "the catalog of database %s does not have the standby of the map group (%s:%d)", db, newN.Host, newN.Port)
 		}
+		if u, ok := cat.(catalogExtensionUpdater); ok {
+			// the version of the extension of the promoted instance must be the library's before promote_node; a failure (a time-out included: the update must not hold the
+			// failover while a session of the new primary holds a lock that promote_node itself would release) is told and left to promote_node's own answer
+			uctx, ucancel := context.WithTimeout(ctx, dur(r.ExtensionWait, 90*time.Second))
+			from, to, uerr := u.EnsureExtensionCurrent(uctx, db)
+			ucancel()
+			switch {
+			case uerr != nil:
+				_ = r.Journal.Event(journal.StepCatalog, "extensionUpdateFailed", map[string]any{"database": db, "error": uerr.Error()})
+			case to != "":
+				_ = r.Journal.Event(journal.StepCatalog, "extensionUpdated", map[string]any{"database": db, "extension": "kingres_shard", "from": from, "to": to})
+			}
+		}
 		for {
 			o := r.PromoteNodeOp
 			o.NewNode, o.Group, o.DB = id, Group, db
@@ -897,6 +911,8 @@ func (r *Runner) openGate(ctx context.Context, j journal.Journal) (bool, error) 
 	} else if err == nil {
 		r.P.Alert(ctx, AlertAuthority, "critical", "cluster", "", false)
 	}
+	// The bootstrap is over: a warning that it raised while it waited (no majority, a lease still held by the old leader) is not true any more.
+	r.P.Alert(ctx, "failoverBlocked", "warning", "group:0", "", false)
 	return false, r.Journal.Event(journal.StepGateOpen, "gateOpened", nil)
 }
 
@@ -939,3 +955,9 @@ func (r *Runner) waitProof(ctx context.Context) (checkpoint, state string, err e
 // HardInProgress says that a hard failover of the map group of oldServer, begun by the old leader's task, is in progress on this server: the request of
 // an operator that repeats it (a pause for a loss that was not accepted) is taken here.
 func (r *Runner) HardInProgress(oldServer string) bool { return r.hardInProgress(oldServer) }
+
+// catalogExtensionUpdater is what a catalog may offer besides failover.Catalog: it brings the sharding extension of a database on the promoted instance to the version
+// of the library (from and to are empty when it was current or absent). A catalog without it is used as before.
+type catalogExtensionUpdater interface {
+	EnsureExtensionCurrent(ctx context.Context, db string) (from, to string, err error)
+}

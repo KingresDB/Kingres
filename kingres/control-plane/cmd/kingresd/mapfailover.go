@@ -135,8 +135,7 @@ func newMapFailover(dataDir string, svc *cluster.Service, self string, log *slog
 		if m.pl != nil {
 			cctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			m.pl.Alert(cctx, "failoverNeedsDecision", "critical", "group:0", "", false)
-			m.pl.Alert(cctx, "failoverNeedsDecision", "critical", "server:"+j.OldServer+"|group:0", "", false)
+			endBootstrapAlerts(cctx, m.pl.Alert, j.OldServer)
 		}
 	}
 	m.releaseFence = m.releaseOwnLease
@@ -160,6 +159,17 @@ func newMapFailover(dataDir string, svc *cluster.Service, self string, log *slog
 	m.runner = &mapgroup.Runner{P: &mapPorts{m: m}, Journal: js, Fault: faultErr,
 		Log: func(f string, a ...any) { log.Info(fmt.Sprintf(f, a...)) }}
 	return m, nil
+}
+
+// endBootstrapAlerts ends the alerts that a bootstrap of the map group raised, when it is given up: the decision it waited for (issue 86) and the warnings
+// failoverBlocked (no majority, the lease still held by the old leader, the catalog that cannot be moved), whenever they were raised in it. The leader's loop
+// ends a decision alert that is left in another copy.
+func endBootstrapAlerts(ctx context.Context, alert func(ctx context.Context, kind, severity, subject, message string, raise bool), oldServer string) {
+	for _, kind := range []string{"failoverNeedsDecision", "failoverBlocked"} {
+		for _, subject := range []string{"group:0", "server:" + oldServer + "|group:0"} {
+			alert(ctx, kind, "critical", subject, "", false)
+		}
+	}
 }
 
 // sysConn is the connection to the system database of this server's own instance of the map group: the primary once it is

@@ -572,6 +572,26 @@ func TestAPausedHardFailoverIsCancellableUntilItPromotes(t *testing.T) {
 	}
 }
 
+// A failover that was cancelled or failed ends the alert failoverBlocked that one of its steps raised (the retest of 0.5.1: the alert stayed open after the abandon).
+func TestAFailedOrCancelledFailoverEndsItsFailoverBlockedAlert(t *testing.T) {
+	for _, code := range []string{task.CodeCanceled, "other"} {
+		w := newWorld()
+		w.oldAlive = true
+		r := w.runner()
+		in := hardInput()
+		subject := "failoverBlocked|" + subjectOf(in.Groups[0], in.oldOf(in.Groups[0]))
+		r.Plan.Alert(context.Background(), "failoverBlocked", "warning", subjectOf(in.Groups[0], in.oldOf(in.Groups[0])), "A majority of the servers still hear the holder", true)
+		if !w.alertOn[subject] {
+			t.Fatalf("the alert was not raised: %v", w.alertOn)
+		}
+		raw, _ := json.Marshal(in)
+		r.OnFail(nil)(context.Background(), task.Task{ID: 1, Input: raw, State: task.Failed, Error: &task.Error{Code: code, Message: "x"}})
+		if w.alertOn[subject] {
+			t.Errorf("code %s: the alert failoverBlocked is still raised after the task ended: %v", code, w.alertOn)
+		}
+	}
+}
+
 // The cancel of such a task ends it as the engine ends a cancelled task: the freeze of the old primary is lifted and the fence lease is given up, so the old
 // primary's server can start its primary again.
 func TestTheCancelOfAPausedHardFailoverGivesTheFenceUp(t *testing.T) {
@@ -582,5 +602,24 @@ func TestTheCancelOfAPausedHardFailoverGivesTheFenceUp(t *testing.T) {
 	r.OnFail(nil)(context.Background(), task.Task{ID: 1, Input: raw, State: task.Failed, Error: &task.Error{Code: task.CodeCanceled, Message: "The task was canceled while it was paused."}})
 	if w.index("unfreeze s1") < 0 || w.index("lease-release s2") < 0 {
 		t.Fatalf("the freeze was not lifted or the fence not given up:\n%s", strings.Join(w.log, "\n"))
+	}
+}
+
+// Review of 0.5.2 (L5): the end of a failed task leaves the alert failoverBlocked alone when a newer task of the same server has not finished (the operator repeated the
+// failover; the alert has the same subject and belongs to the newer task).
+func TestAFailedFailoverLeavesTheAlertOfANewerTask(t *testing.T) {
+	for _, newer := range []bool{true, false} {
+		w := newWorld()
+		w.oldAlive = true
+		r := w.runner()
+		r.NewerTask = func(context.Context, task.Task) bool { return newer }
+		in := hardInput()
+		sub := subjectOf(in.Groups[0], in.oldOf(in.Groups[0]))
+		r.Plan.Alert(context.Background(), "failoverBlocked", "warning", sub, "x", true)
+		raw, _ := json.Marshal(in)
+		r.OnFail(nil)(context.Background(), task.Task{ID: 1, Input: raw, State: task.Failed, Error: &task.Error{Code: "other", Message: "x"}})
+		if got := w.alertOn["failoverBlocked|"+sub]; got != newer {
+			t.Errorf("newer task %v: the alert is raised %v after the end of the old task", newer, got)
+		}
 	}
 }

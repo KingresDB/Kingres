@@ -170,3 +170,65 @@ func TestTheReportOfTheOldPrimaryIsStoredInTheNewestRunOfTheGroup(t *testing.T) 
 		t.Errorf("older %v newer %v: the report must go to the newest run only", older, newer)
 	}
 }
+
+// The proof of a planned switchover is written on the newest failover row of the group that names the server, read by the leader for the rebuild, and used once: the
+// report that the rebuild stores replaces it. An older run's proof, another server or another group never counts.
+func TestTheProofOfASwitchoverIsOfTheNewestRunAndIsUsedOnce(t *testing.T) {
+	ctx := context.Background()
+	c, l := systemDB(t)
+	for _, task := range []int{10, 11} {
+		if _, err := c.Exec(ctx, `INSERT INTO kingres_cp.task (id, kind, state, subject_type, subject_id, created_by) OVERRIDING SYSTEM VALUE
+			VALUES ($1, 'server.failover', 'done', 'server', $2, 'x')`, task, fmt.Sprintf("s%d", task)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Exec(ctx, `INSERT INTO kingres_cp.failover_run (task_id, kind, trigger) VALUES ($1, 'failover', 'manual')`, task); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Exec(ctx, `INSERT INTO kingres_cp.failover_group (task_id, group_id, seq, old_server) VALUES ($1, 1, 0, 's-old')`, task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if l.st.switchoverProved(ctx, 1, "s-old") {
+		t.Fatal("proved before anything was written")
+	}
+	tx, err := c.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := MarkSwitchoverProved(ctx, tx, 1, "s-old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !l.st.switchoverProved(ctx, 1, "s-old") {
+		t.Error("the proof of the newest run was not read")
+	}
+	if l.st.switchoverProved(ctx, 1, "s-other") || l.st.switchoverProved(ctx, 2, "s-old") {
+		t.Error("the proof counts for another server or another group")
+	}
+	// a later failover of the same server that left no proof: the newest row decides
+	if _, err := c.Exec(ctx, `INSERT INTO kingres_cp.task (id, kind, state, subject_type, subject_id, created_by) OVERRIDING SYSTEM VALUE VALUES (12, 'server.failover', 'done', 'server', 's12', 'x')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Exec(ctx, `INSERT INTO kingres_cp.failover_run (task_id, kind, trigger) VALUES (12, 'failover', 'manual')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Exec(ctx, `INSERT INTO kingres_cp.failover_group (task_id, group_id, seq, old_server) VALUES (12, 1, 0, 's-old')`); err != nil {
+		t.Fatal(err)
+	}
+	if l.st.switchoverProved(ctx, 1, "s-old") {
+		t.Error("the proof of an older run counts for a newer failover")
+	}
+	// used once: the report of the rebuild replaces the proof on the newest row (task 12 here; the proof of task 11 stays an older row's)
+	if err := l.st.recordOldPrimary(ctx, 1, "s-old", []byte(`{"method":"clean"}`)); err != nil {
+		t.Fatal(err)
+	}
+	var proof *string
+	if err := c.QueryRow(ctx, `SELECT old_primary_report->>'switchoverProof' FROM kingres_cp.failover_group WHERE task_id = 11`).Scan(&proof); err != nil {
+		t.Fatal(err)
+	}
+	if proof == nil {
+		t.Error("the proof of the older run was removed")
+	}
+}

@@ -87,7 +87,7 @@ A pod gets 180 s to stop (the stop of `kingresd` and of its instances takes abou
 
 The operator exists for these three; with the chart alone they are procedures you do:
 
-- **Scale down.** A StatefulSet removes its highest pod without draining the server. First `kingres-cli server drain <id> --remove-when-done`, wait for the task, then lower `servers` by exactly one.
+- **Scale down.** A StatefulSet removes its highest pod without draining the server. First `kingres-cli server drain <id> --remove-when-done --yes`, wait for the task, then lower `servers` by exactly one.
 - **Upgrade.** A new `appVersion` changes the template and restarts nothing (`OnDelete`). Delete the pods one at a time, the manager leader's server last, each only when the previous server is healthy and its standbys are in sync, then update the extensions as in [docs/guide/upgrade.md](../../../docs/guide/upgrade.md).
 - **A change of the memory limit** is restarted the same way, one server at a time.
 

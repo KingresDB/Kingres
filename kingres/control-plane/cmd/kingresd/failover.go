@@ -670,6 +670,13 @@ func (p *foPlanner) AfterPromotion(ctx context.Context, group int32, promoted fa
 			if _, err := tx.Exec(ctx, `UPDATE kingres_cp.standby SET slot_name = $2 WHERE standby_id = $1`, id, standby.SlotName(id)); err != nil {
 				return err
 			}
+			if old.SwitchoverProved {
+				// The proof of a planned switchover is written in the same transaction, on the row of this run: the leader reads it when it rebuilds the old primary, and
+				// the report that the rebuild writes later replaces it (standby.MarkSwitchoverProved).
+				if err := standby.MarkSwitchoverProved(ctx, tx, group, old.Server); err != nil {
+					return err
+				}
+			}
 		}
 		return tx.Commit(ctx)
 	})
@@ -1439,4 +1446,17 @@ type failingAttacher struct{}
 
 func (failingAttacher) Attach(int32) error {
 	return errors.New("lease: the lease is not held (injected by a test)")
+}
+
+// EnsureExtensionCurrent brings kingres_shard of database db on the promoted instance of this server to the version of the library before kingres.promote_node asks
+// for it: the promoted standby has the extension as its old primary had it, and after an image-only roll that is the version of the release before (promote_node
+// refuses a node whose extension has another version than the library). The instance is the primary by now, so it can be updated; the update runs under the advisory
+// lock and the schema check of the extension steps. It returns the version it moved the extension from and to ("" and "" when nothing was to be done).
+func (c *foCatalog) EnsureExtensionCurrent(ctx context.Context, db string) (from, to string, err error) {
+	conn, err := c.svc.ServiceConn(ctx, db)
+	if err != nil {
+		return "", "", err
+	}
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	return ops.UpdateExtensionOnConn(ctx, conn, ops.ExtShard)
 }

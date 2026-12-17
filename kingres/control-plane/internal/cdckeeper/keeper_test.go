@@ -94,11 +94,18 @@ type nodes struct {
 	servers []string
 	broken  bool
 	fail    string
-	execs   map[string][]string
-	routed  []string
+	// serversErr is the answer of Servers: a group without a primary is an error, not a shorter list
+	serversErr error
+	execs      map[string][]string
+	routed     []string
 }
 
-func (n *nodes) Servers(context.Context, string) ([]string, error) { return n.servers, nil }
+func (n *nodes) Servers(context.Context, string) ([]string, error) {
+	if n.serversErr != nil {
+		return nil, n.serversErr
+	}
+	return n.servers, nil
+}
 func (n *nodes) Observe(_ context.Context, _, server string, id int64, tables []cdcguard.Table) (cdcguard.Obs, error) {
 	if server == n.fail {
 		return cdcguard.Obs{}, context.DeadlineExceeded
@@ -290,5 +297,21 @@ func TestPassRaisesBehindFromTheSummaryCutoverBlockedAndPackageMissing(t *testin
 	k.Packages = func(context.Context) []string { return nil }
 	if _, err := k.Pass(ctx); err != nil || sk.open["cdcPackageMissing|server:s2"] {
 		t.Errorf("after the package: %v %v", err, sk.open)
+	}
+}
+
+// 0.5.1 walkthrough F4: while the servers cannot be listed (a group has no primary), the pass reads nothing, repairs nothing and keeps the alerts as they were:
+// it neither raises "the write guard is broken" nor ends one.
+func TestAPassWhileAGroupHasNoPrimaryIsUnknownNotBroken(t *testing.T) {
+	m := cdcstore.Mirror{ID: 7, Name: "m7", Database: "d", State: "streaming", CreatedBy: "alice"}
+	r := recs{m: []cdcstore.Mirror{m}, tabs: map[int64][]cdcstore.TableRecord{7: {{TargetSchema: "sales", TargetTable: "clients", Kind: "local", State: "mirrored"}}}}
+	n := &nodes{servers: []string{"s1"}, serversErr: errors.New("the group 2 has no primary now")}
+	sk := &sink{open: map[string]bool{}}
+	repairs := 0
+	k := &Keeper{Records: r, Nodes: n, Sink: sk, ServiceRole: "kingres_service",
+		Repair: func(context.Context, int64) error { repairs++; return nil }, AutoRepair: func(context.Context) bool { return true }}
+	res, err := k.Pass(context.Background())
+	if err != nil || len(res.Unread) != 1 || repairs != 0 || len(sk.open) != 0 || sk.raised != 0 {
+		t.Fatalf("pass: %+v %v repairs %d open %v raised %d", res, err, repairs, sk.open, sk.raised)
 	}
 }

@@ -15,7 +15,6 @@ import (
 	"strings"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/contract"
-	"github.com/KingresDB/Kingres/kingres/control-plane/internal/mcpserver"
 )
 
 // kvFlag collects repeated NAME=VALUE flags.
@@ -146,12 +145,16 @@ func apiCallCommand() *Command {
 				if err := json.Unmarshal(raw, &body); err != nil {
 					return usagef("--data is not JSON: %v", err)
 				}
+				if body == nil {
+					return usagef("--data is not a JSON document (null is not one)")
+				}
 				req.Body = body
 			}
-			// The commands ask before a change that destroys or changes trust; the raw call asks the same, by the
-			// rule the MCP server uses, so that it is not the way around the question.
-			if mcpserver.Destructive(op) {
-				if err := c.confirm("call " + op.ID + " (" + op.Method + " " + op.Path + "), which changes the cluster"); err != nil {
+			// The commands ask before a change that destroys or changes trust; the raw call asks when the operation
+			// may change the cluster (not a GET or HEAD, not a dry run), so that it is not the way around the question.
+			// It is one of the commands that asked nothing before release 0.5.2, so without a terminal it warns.
+			if apiCallMayChange(op.Method) && !dryRun(req) {
+				if err := c.confirmOrWarn("call " + op.ID + " (" + op.Method + " " + op.Path + "), which may change the cluster"); err != nil {
 					return err
 				}
 			}
@@ -233,4 +236,13 @@ func taskWaitCommand() *Command {
 			return c.waitAndShow(args[0])
 		},
 	}
+}
+
+// apiCallMayChange reports whether a call by this method may change the cluster: every method but GET and HEAD.
+func apiCallMayChange(method string) bool {
+	switch strings.ToUpper(method) {
+	case "GET", "HEAD", "":
+		return false
+	}
+	return true
 }

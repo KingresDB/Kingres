@@ -4,7 +4,7 @@ Copyright (c) 2026, RooyeKhat Media Co
 */ -}}
 KingresDB {{ .Chart.AppVersion }} on PostgreSQL {{ include "kingres.major" . }}: {{ .Values.servers }} server(s) in the namespace {{ .Release.Namespace }}.
 
-BEFORE YOU LOWER servers: drain and remove the server first (kingres-cli server drain <id> --remove-when-done); this chart does not drain.
+BEFORE YOU LOWER servers: drain and remove the server first (kingres-cli server drain <id> --remove-when-done --yes); this chart does not drain.
 
 THE CLUSTER IS FORMED BY THE JOB {{ include "kingres.name" . }}-formation, which runs after this install:
   kubectl -n {{ .Release.Namespace }} get job,pods -l app.kubernetes.io/instance={{ .Release.Name }}
@@ -34,7 +34,7 @@ WARNING: {{ $path }} has {{ . }}, a network with host bits set: the chart used t
 
 WHAT THIS CHART ALONE CANNOT DO SAFELY (the operator does it):
   - Scale down. A StatefulSet removes its highest pod without draining the server.
-    First drain and remove the server:  kingres-cli server drain <id> --remove-when-done
+    First drain and remove the server:  kingres-cli server drain <id> --remove-when-done --yes
     wait for the task, then lower "servers" by exactly one with helm upgrade.
   - Upgrade. A change of the image restarts nothing (updateStrategy OnDelete). Delete the
     pods one at a time, the manager leader's server last, each only when the previous server

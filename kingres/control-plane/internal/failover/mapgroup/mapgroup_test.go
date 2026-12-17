@@ -51,6 +51,7 @@ type world struct {
 	taskID                    int64
 	recorded                  int
 	alerts                    []string
+	cleared                   []string // kind|subject of the alerts that were ended
 	facts                     failover.GroupFacts
 	nodes                     []failover.Node
 	noCA                      bool
@@ -231,7 +232,12 @@ func (p ports) Audit(_ context.Context, action string, group int32, _ map[string
 }
 func (p ports) MoveSystem(context.Context) error             { p.w.rec("move-system"); return nil }
 func (p ports) CheckAuthority(context.Context) (bool, error) { return !p.w.noCA, nil }
-func (p ports) Alert(_ context.Context, kind, _, _, _ string, raise bool) {
+func (p ports) Alert(_ context.Context, kind, _, subject, _ string, raise bool) {
+	if !raise {
+		p.w.mu.Lock()
+		p.w.cleared = append(p.w.cleared, kind+"|"+subject)
+		p.w.mu.Unlock()
+	}
 	if raise {
 		p.w.mu.Lock()
 		p.w.alerts = append(p.w.alerts, kind)
@@ -299,6 +305,22 @@ func TestTheMapGroupIsPromotedInTheOrderOfTheDesign(t *testing.T) {
 		if !js.IsDone(s) {
 			t.Errorf("step %q is not done", s)
 		}
+	}
+}
+
+// Retest of 0.5.1: a warning failoverBlocked that the bootstrap raised while it waited does not outlive the bootstrap that finished.
+func TestAFinishedBootstrapEndsItsFailoverBlockedWarning(t *testing.T) {
+	w := newWorld()
+	r, _ := w.runner(t)
+	if _, err := r.Run(context.Background(), req()); err != nil {
+		t.Fatalf("%v\n%s", err, strings.Join(w.log, "\n"))
+	}
+	found := false
+	for _, c := range w.cleared {
+		found = found || c == "failoverBlocked|group:0"
+	}
+	if !found {
+		t.Fatalf("failoverBlocked of group:0 was not ended: %v", w.cleared)
 	}
 }
 
@@ -1085,5 +1107,82 @@ func TestTheReleaseOfAGivenUpBootstrapIsRetriedAfterTheCallWasCancelled(t *testi
 	var fe *failover.Error
 	if !errors.As(err, &fe) || !strings.Contains(fe.Error(), "was let go of") || tries != 3 {
 		t.Fatalf("tries %d, error %v\n%s", tries, err, strings.Join(w.log, "\n"))
+	}
+}
+
+// A catalog that can update the sharding extension of the promoted instance has it updated before kingres.promote_node of every database; a failure of the update does not
+// stop the promotion (promote_node answers for itself) and is told in the journal.
+type fcatExt struct {
+	fcat
+	fail  bool
+	block bool // the update waits until its context ends (a lock that is never given)
+}
+
+func (c fcatExt) EnsureExtensionCurrent(ctx context.Context, db string) (string, string, error) {
+	c.w.rec("ensure-extension %s", db)
+	if c.block {
+		<-ctx.Done()
+		return "", "", ctx.Err()
+	}
+	if c.fail {
+		return "", "", errors.New("the update failed")
+	}
+	return "0.12", "0.13", nil
+}
+
+type portsExt struct {
+	ports
+	fail  bool
+	block bool
+}
+
+func (p portsExt) Catalog() failover.Catalog { return fcatExt{fcat{p.w}, p.fail, p.block} }
+
+func TestTheExtensionOfThePromotedInstanceIsUpdatedBeforePromoteNode(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		w := newWorld()
+		r, js := w.runner(t)
+		r.P = portsExt{ports{w}, fail, false}
+		if _, err := r.Run(context.Background(), req()); err != nil {
+			t.Fatalf("fail=%v: %v\n%s", fail, err, strings.Join(w.log, "\n"))
+		}
+		a, b := w.index("ensure-extension kingres_system"), w.index("promote_node kingres_system")
+		if a < 0 || b < 0 || a > b {
+			t.Fatalf("fail=%v: the update must come before promote_node (%d, %d):\n%s", fail, a, b, strings.Join(w.log, "\n"))
+		}
+		if !js.Gate() {
+			t.Errorf("fail=%v: the promotion did not finish", fail)
+		}
+	}
+}
+
+// Review of 0.5.2 (M4): an update of the extension that is stuck (a lock that nothing gives) ends after the bound, is told in the journal, and kingres.promote_node goes on.
+func TestAStuckExtensionUpdateIsBoundedAndPromoteNodeGoesOn(t *testing.T) {
+	w := newWorld()
+	r, js := w.runner(t)
+	r.P = portsExt{ports{w}, false, true}
+	r.ExtensionWait = 20 * time.Millisecond
+	done := make(chan error, 1)
+	go func() { _, err := r.Run(context.Background(), req()); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("%v\n%s", err, strings.Join(w.log, "\n"))
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the stuck update held the failover")
+	}
+	if w.index("promote_node kingres_system") < 0 || !js.Gate() {
+		t.Fatalf("promote_node did not run:\n%s", strings.Join(w.log, "\n"))
+	}
+	j, _ := js.Current()
+	told := false
+	for _, e := range j.Events {
+		if e.Kind == "extensionUpdateFailed" {
+			told = true
+		}
+	}
+	if !told {
+		t.Error("the failed update is not in the journal")
 	}
 }

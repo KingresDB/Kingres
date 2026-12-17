@@ -576,7 +576,7 @@ export function failoverRefusal(error: unknown, ctx: RefusalContext): FailoverRe
 
 /** The words of an old-primary or readiness text for a screen reader are the same as for the eye. */
 export function groupTitle(id: number, isMapGroup: boolean): string {
-  return isMapGroup ? `Map group (group ${id})` : `Group ${id}`
+  return isMapGroup ? `Map group (group ${id})` : `Shard group ${id}`
 }
 
 export interface FailoverBannerWords {
@@ -592,6 +592,60 @@ export interface FailoverBannerWords {
  * shown for an idle or a failed run (the progress card and the alerts say that); a run that waits for a person is
  * danger and says so; while the manager of the cluster moves, the banner says where it moves to.
  */
+/**
+ * Whether a run is, by its phases right now, a planned switchover. The status has no member for the mode, so it is read from the
+ * phases that only a planned (graceful) run goes through: pausing the writes, waiting for open transactions, stopping the old
+ * primary and verifying the new one. A run that the system started and a restore of the preferred primaries are never one, and a
+ * hard failover never goes through these phases. The wording of a run must not change while it runs: use `isSwitchover`.
+ */
+const SWITCHOVER_PHASES = ['quiescing', 'waitingForTransactions', 'stopping', 'verifying']
+export function inSwitchoverPhase(run: FailoverStatus | null | undefined): boolean {
+  if (!run || run.kind === 'restorePreferredPrimaries' || run.trigger === 'automatic') return false
+  return (
+    SWITCHOVER_PHASES.includes(run.phase ?? '') ||
+    run.groups.some((g) => SWITCHOVER_PHASES.includes(g.phase ?? ''))
+  )
+}
+
+// The task ids of the runs that were seen in a switchover phase. Module state, so it survives a re-render and a move to another
+// page within the session; it is small (a run is rare) and the oldest entries go first.
+const latchedSwitchovers = new Set<number>()
+const LATCH_LIMIT = 50
+
+/**
+ * Whether a run is named a switchover: once a run of a task has been seen in a switchover phase it stays one for the rest of that
+ * task (the phases before the quiesce and after the verification, and the end, do not rename it). A run that is not seen in those
+ * phases before it ends keeps the name of a failover, and a hard failover is never a switchover.
+ */
+export function isSwitchover(run: FailoverStatus | null | undefined): boolean {
+  if (!run) return false
+  const id = run.taskId
+  if (inSwitchoverPhase(run)) {
+    if (typeof id === 'number') {
+      latchedSwitchovers.delete(id)
+      latchedSwitchovers.add(id)
+      if (latchedSwitchovers.size > LATCH_LIMIT) {
+        const oldest = latchedSwitchovers.values().next().value
+        if (oldest !== undefined) latchedSwitchovers.delete(oldest)
+      }
+    }
+    return true
+  }
+  if (run.kind === 'restorePreferredPrimaries' || run.trigger === 'automatic') return false
+  return typeof id === 'number' && latchedSwitchovers.has(id)
+}
+
+/** For tests: forget which tasks were seen as switchovers. */
+export function resetSwitchoverLatch(): void {
+  latchedSwitchovers.clear()
+}
+
+/** The name of a run: "Failover of server X", "Switchover of server X" (nothing for a run without a server). */
+export function runName(run: FailoverStatus, asSwitchover: boolean = isSwitchover(run)): string {
+  const noun = asSwitchover ? 'Switchover' : 'Failover'
+  return run.serverId ? `${noun} of server ${safeText(run.serverId, 60)}` : noun
+}
+
 export function failoverBanner(run: FailoverStatus | null | undefined): FailoverBannerWords | null {
   if (!run || (run.state !== 'running' && run.state !== 'paused')) return null
   const what =
@@ -599,9 +653,7 @@ export function failoverBanner(run: FailoverStatus | null | undefined): Failover
       ? 'Restoring the preferred primaries'
       : run.trigger === 'automatic'
         ? `Automatic failover of server ${safeText(run.serverId ?? 'unknown', 60)}`
-        : run.serverId
-          ? `Failover of server ${safeText(run.serverId, 60)}`
-          : 'Failover'
+        : runName(run)
   if (run.state === 'paused') {
     const n = run.needsDecision.length
     return {

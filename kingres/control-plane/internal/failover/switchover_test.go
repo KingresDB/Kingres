@@ -1304,3 +1304,96 @@ func TestSwitchoverRollsBackWhenTheRepeatedProofFindsTheOldPrimaryRunning(t *tes
 		t.Errorf("\n%s", strings.Join(w.log, "\n"))
 	}
 }
+
+// The positions of the standbys are read once in a planned switchover: the old primary still writes, so they never stop moving, and waiting for them
+// to settle (what a failover does after its old primary has stopped) would cost the whole bound before the writes are even stopped. What a standby
+// holds is proven later, against the shutdown checkpoint.
+func TestSwitchoverReadsThePositionsOnceAndDoesNotWaitForThemToSettle(t *testing.T) {
+	w := gracefulWorld()
+	r := w.runner()
+	w.fakeClock(r)
+	slept := time.Duration(0)
+	inner := r.Sleep
+	r.Sleep = func(ctx context.Context, d time.Duration) error { slept += d; return inner(ctx, d) }
+	if name, err := runAll(t, r, gracefulInput()); err != nil {
+		t.Fatalf("%s: %v\n%s", name, err, strings.Join(w.log, "\n"))
+	}
+	before, started := 0, false // the reads of the choice: after the start of the group, before the writes stop
+	for _, l := range w.log {
+		if strings.HasPrefix(l, "quiesce ") {
+			break
+		}
+		started = started || strings.HasPrefix(l, "audit failoverGroupStarted")
+		if started && strings.HasPrefix(l, "position ") {
+			before++
+		}
+	}
+	if before != 2 {
+		t.Errorf("%d position reads before the writes were stopped, want one per standby (2):\n%s", before, strings.Join(w.log, "\n"))
+	}
+	if slept >= 15*time.Second {
+		t.Errorf("the switchover waited %v on the fake clock", slept)
+	}
+}
+
+// A failover of a dead primary still reads the positions until they stop moving.
+func TestFailoverStillWaitsForThePositionsToSettle(t *testing.T) {
+	w := newWorld()
+	r := w.runner()
+	w.fakeClock(r)
+	reads := r.readPositions(context.Background(), 1, []StandbyRec{{ID: 10, Server: "s2"}})
+	if len(reads) != 1 {
+		t.Fatalf("reads %v", reads)
+	}
+	n := 0
+	for _, l := range w.log {
+		if strings.HasPrefix(l, "position ") {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Errorf("%d reads, want two (the second confirms that the first did not move)", n)
+	}
+}
+
+// Only a planned switchover that proved the new primary to hold the shutdown checkpoint of the old one tells the rebuild of the old primary that it may skip
+// pg_rewind; a hard failover never does.
+func TestOnlyASwitchoverTellsTheRecordOfTheOldPrimaryThatItWasProved(t *testing.T) {
+	w := gracefulWorld()
+	r := w.runner()
+	w.fakeClock(r)
+	if name, err := runAll(t, r, gracefulInput()); err != nil {
+		t.Fatalf("%s: %v\n%s", name, err, strings.Join(w.log, "\n"))
+	}
+	if len(w.oldProved) != 1 || !w.oldProved[0] {
+		t.Errorf("a planned switchover: %v", w.oldProved)
+	}
+	h := newWorld()
+	hr := h.runner()
+	h.fakeClock(hr)
+	if name, err := runAll(t, hr, hardInput()); err != nil {
+		t.Fatalf("%s: %v\n%s", name, err, strings.Join(h.log, "\n"))
+	}
+	if len(h.oldProved) != 1 || h.oldProved[0] {
+		t.Errorf("a hard failover: %v", h.oldProved)
+	}
+}
+
+// The map group is taken over by the candidate's bootstrap and this run skips its own proof step, so its old primary is never told that it was proved:
+// it is rewound as after a failover, whatever pg_rewind's dry run says.
+func TestTheOldPrimaryOfTheMapGroupIsNeverToldThatItWasProved(t *testing.T) {
+	w := mapWorld()
+	r := w.runner()
+	w.fakeClock(r)
+	if name, err := runAll(t, r, mapGracefulInput()); err != nil {
+		t.Fatalf("%s: %v\n%s", name, err, strings.Join(w.log, "\n"))
+	}
+	if len(w.oldProved) == 0 {
+		t.Fatalf("the run recorded no old primary:\n%s", strings.Join(w.log, "\n"))
+	}
+	for i, p := range w.oldProved {
+		if p {
+			t.Fatalf("record %d of the old primary of the map group says proved: %v", i, w.oldProved)
+		}
+	}
+}

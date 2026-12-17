@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/contract"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/mcpcatalog"
@@ -176,22 +177,71 @@ const (
 	dataEnd   = "<<<END OF KINGRES DATA>>>"
 )
 
-// asData frames a text of the cluster, without the control characters and the marks of writing direction that
-// could hide a part of it, and without a copy of the framing lines themselves.
-func asData(text string) string {
+// invisible reports whether a rune is one a person cannot see or that changes how text reads: the C0 and C1 controls,
+// the marks of writing direction, the zero-width characters, the byte order mark and the Unicode tag block (the usual
+// carrier of hidden instructions to a model). The zero-width non-joiner and joiner (U+200C, U+200D) stay: Persian and
+// other scripts need them to spell words; that is a limit of the framing, and the guide says so.
+func invisible(r rune) bool {
+	switch {
+	case r == '\n' || r == '\t':
+		return false
+	case r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0):
+		return true
+	case r == 0x200e || r == 0x200f || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069):
+		return true
+	case r == 0x200b || r == 0x2060 || r == 0xfeff || r == 0x00ad || r == 0x061c || r == 0x180e:
+		return true
+	case r >= 0xe0000 && r <= 0xe007f:
+		return true
+	}
+	return false
+}
+
+// cleanData removes the invisible runes of a text of the cluster and breaks a copy of the framing lines.
+func cleanData(text string) string {
 	clean := strings.Map(func(r rune) rune {
-		switch {
-		case r == '\n' || r == '\t':
-			return r
-		case r < 0x20 || r == 0x7f || (r >= 0x80 && r < 0xa0):
-			return -1
-		case r == 0x200e || r == 0x200f || (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069):
+		if invisible(r) {
 			return -1
 		}
 		return r
 	}, text)
-	clean = strings.ReplaceAll(clean, "<<<", "<< <")
-	return dataBegin + "\n" + clean + "\n" + dataEnd
+	return strings.ReplaceAll(clean, "<<<", "<< <")
+}
+
+// data frames a text of the cluster: the invisible runes are removed, the text is cut to the answer limit INSIDE the
+// frame (so that the end line is never the part that is lost), and the note of the cut stands outside it, where a value
+// of the cluster cannot imitate it.
+func (s *Server) data(text string) string {
+	clean := cleanData(text)
+	max := s.o.Policy.maxAnswer() - 400
+	if max < 256 {
+		max = 256
+	}
+	note := ""
+	if len(clean) > max {
+		n := len(clean)
+		cut := max
+		for cut > 0 && !utf8.RuneStart(clean[cut]) {
+			cut--
+		}
+		clean = clean[:cut]
+		note = fmt.Sprintf("\n[cut: the data has %d bytes and the limit is %d; ask for less with the paging or filter parameters]", n, s.o.Policy.maxAnswer())
+	}
+	return dataBegin + "\n" + clean + "\n" + dataEnd + note
+}
+
+// shownText makes the invisible runes of a text visible (as \u{XXXX}), for what the person is asked to confirm: they
+// must see that a name holds such a character, and not have it hidden from them.
+func shownText(text string) string {
+	var sb strings.Builder
+	for _, r := range text {
+		if invisible(r) {
+			fmt.Fprintf(&sb, "\\u{%04X}", r)
+			continue
+		}
+		sb.WriteRune(r)
+	}
+	return sb.String()
 }
 
 // callTool runs one tool and writes the line of the log.
@@ -259,6 +309,11 @@ func (s *Server) currentSession(ctx context.Context) (*sessionInfo, error) {
 	if err := json.Unmarshal(ans.Body, &si); err != nil {
 		return nil, fmt.Errorf("the session answer is not JSON: %w", err)
 	}
+	// No roles in the answer means no roles (an empty list), not "do not check": the role check below treats nil as
+	// "the session is not known".
+	if si.ClusterRoles == nil {
+		si.ClusterRoles = []string{}
+	}
 	s.smu.Lock()
 	s.session, s.sessionAt = &si, s.o.Now()
 	s.smu.Unlock()
@@ -320,6 +375,7 @@ func (s *Server) toolSession(ctx context.Context) *toolResult {
 			"callsPerMinute":        p.callsPerMinute(),
 			"maxAnswerBytes":        p.maxAnswer(),
 		},
+		"warnings":            s.warnings(),
 		"operationsAvailable": n,
 		"operationsTotal":     len(s.ops),
 	})
@@ -526,6 +582,7 @@ func (s *Server) toolCall(ctx context.Context, args json.RawMessage, rec *auditR
 	}
 	var rawBody any
 	var prep preparedBody
+	hide := func(t string) string { return hideSecrets(t, prep.values, prep.used) }
 	if req.Body != nil {
 		rawBody = req.Body
 		var schema any
@@ -547,7 +604,7 @@ func (s *Server) toolCall(ctx context.Context, args json.RawMessage, rec *auditR
 			rec.Outcome = "rate-limited"
 			return errorResult("%v", &rateLimited{wait: wait, n: s.o.Policy.callsPerMinute()})
 		}
-		res, proceed := s.confirm(ctx, op, d, a, rawBody, rec)
+		res, proceed := s.confirm(ctx, op, d, a, rawBody, prep.values, rec)
 		if !proceed {
 			return res
 		}
@@ -575,13 +632,13 @@ func (s *Server) toolCall(ctx context.Context, args json.RawMessage, rec *auditR
 			if ce.Status == 401 {
 				s.forgetSession()
 			}
-			return textResult(true, s.cut(hideSecrets(problemText(op, ce), prep.values, prep.used)))
+			return textResult(true, s.problemText(op, ce, hide))
 		}
 		rec.Outcome = "failed"
-		return errorResult("%s: %v", op.ID, hideSecrets(err.Error(), prep.values, prep.used))
+		return textResult(true, op.ID+" could not be completed:\n"+s.data(hide(err.Error())))
 	}
 	rec.Status, rec.Outcome = ans.Status, "ok"
-	return textResult(false, s.cut(hideSecrets(answerText(op, ans), prep.values, prep.used)))
+	return textResult(false, s.answerText(op, ans, hide))
 }
 
 // truncate shortens a text the agent sent before it is shown again.
@@ -671,23 +728,31 @@ func scalar(v any) (string, error) {
 	return "", fmt.Errorf("a value must be a string, a number or a boolean")
 }
 
-func answerText(op contract.Operation, ans *Answer) string {
+// answerText is the text of an answer: the status and the task, which the MCP server wrote, then what the cluster
+// said (its body and its Location header) as data. hide takes the secrets the call sent out of the raw answer before it
+// is indented and cleaned.
+func (s *Server) answerText(op contract.Operation, ans *Answer, hide func(string) string) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "HTTP %d", ans.Status)
-	if ans.Location != "" {
-		fmt.Fprintf(&sb, "; Location: %s", ans.Location)
-	}
 	if ans.Status == 202 {
 		if id := taskIDOf(ans.Body); id != "" {
 			fmt.Fprintf(&sb, "; a task was started (id %s): follow it with %s", id, toolWait)
 		}
 	}
 	sb.WriteString("\n")
+	var inner string
+	if ans.Location != "" {
+		inner = "Location: " + hide(ans.Location) + "\n"
+	}
 	if len(bytes.TrimSpace(ans.Body)) == 0 {
-		sb.WriteString("(no body: done)")
+		if inner == "" {
+			sb.WriteString("(no body: done)")
+			return sb.String()
+		}
+		sb.WriteString(s.data(strings.TrimSuffix(inner, "\n")))
 		return sb.String()
 	}
-	sb.WriteString(asData(prettyJSON(ans.Body)))
+	sb.WriteString(s.data(inner + prettyJSON([]byte(hide(string(ans.Body))))))
 	return sb.String()
 }
 
@@ -704,7 +769,7 @@ func taskIDOf(body []byte) string {
 	return ""
 }
 
-func problemText(op contract.Operation, ce *CallError) string {
+func (s *Server) problemText(op contract.Operation, ce *CallError, hide func(string) string) string {
 	var sb strings.Builder
 	fmt.Fprintf(&sb, "%s failed with HTTP %d", op.ID, ce.Status)
 	switch ce.Status {
@@ -717,9 +782,9 @@ func problemText(op contract.Operation, ce *CallError) string {
 	}
 	sb.WriteString("\n")
 	if len(ce.Problem) > 0 {
-		sb.WriteString(asData(prettyJSON(ce.Problem)))
+		sb.WriteString(s.data(prettyJSON([]byte(hide(string(ce.Problem))))))
 	} else {
-		sb.WriteString(asData(ce.Message))
+		sb.WriteString(s.data(hide(ce.Message)))
 	}
 	return sb.String()
 }
@@ -811,22 +876,157 @@ func (c *confirmStore) redeem(tok, op, digest string) error {
 	return nil
 }
 
-// callDigest identifies a call by its operation and arguments (the secrets by their names, never their content).
-func callDigest(op string, a callArgs, body any) string {
-	b, _ := json.Marshal(map[string]any{"op": op, "path": a.PathParams, "query": a.Query, "body": body})
+// callDigest identifies a call by its operation and arguments. The secrets are in it by their names and by a hash of
+// their content, never their content: a file changed between the question and the call is another call.
+func callDigest(op string, a callArgs, body any, secrets []string) string {
+	h := sha256.New()
+	for _, v := range secrets {
+		sum := sha256.Sum256([]byte(v))
+		h.Write(sum[:])
+	}
+	b, _ := json.Marshal(map[string]any{"op": op, "path": a.PathParams, "query": a.Query, "body": body, "secrets": hex.EncodeToString(h.Sum(nil))})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
 
+// What the person is shown of the arguments of a call they are asked to allow. The arguments are the decisive part
+// and the agent writes them, so they are bounded: up to maxShownArgs bytes are shown in full; above that, a summary
+// of the start of every value with a loud line first; above maxConfirmArgs, or when even the path, the query or the
+// member names do not fit, the call is refused (the person is not asked about what they cannot see).
+const (
+	maxShownArgs    = 4096
+	maxShownValue   = 120
+	maxShownMembers = 40
+	maxShownHeader  = 1024
+	maxConfirmArgs  = 64 << 10
+)
+
+// shownArguments returns the arguments as they are shown to the person, and whether they are cut.
+func shownArguments(a callArgs, body any) (text string, cut bool, err error) {
+	full, _ := json.MarshalIndent(map[string]any{"pathParams": a.PathParams, "query": a.Query, "body": body}, "", "  ")
+	if len(full) <= maxShownArgs {
+		return shownText(string(full)), false, nil
+	}
+	if len(full) > maxConfirmArgs {
+		return "", true, fmt.Errorf("its arguments are %d bytes: too long to show to the person (the limit is %d)", len(full), maxConfirmArgs)
+	}
+	head, _ := json.MarshalIndent(map[string]any{"pathParams": a.PathParams, "query": a.Query}, "", "  ")
+	if len(head) > maxShownHeader {
+		return "", true, fmt.Errorf("its path and query parameters are %d bytes: too long to show to the person (the limit is %d)", len(head), maxShownHeader)
+	}
+	var sb strings.Builder
+	sb.WriteString(shownText(string(head)))
+	sb.WriteString("\nbody (summary, every value cut after the first ")
+	fmt.Fprintf(&sb, "%d bytes):\n", maxShownValue)
+	m, ok := body.(map[string]any)
+	if !ok || len(m) > maxShownMembers {
+		return "", true, fmt.Errorf("its body is %d bytes and cannot be summarised for the person (not an object of at most %d members)", len(full), maxShownMembers)
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if len(k) > 100 {
+			return "", true, fmt.Errorf("a member name of its body is %d bytes: too long to show to the person", len(k))
+		}
+		v, _ := json.Marshal(m[k])
+		s := shownText(string(v))
+		if len(s) > maxShownValue {
+			cut := maxShownValue
+			for cut > 0 && !utf8.RuneStart(s[cut]) {
+				cut--
+			}
+			s = fmt.Sprintf("%s ... [%d more bytes NOT SHOWN]", s[:cut], len(s)-cut)
+		}
+		fmt.Fprintf(&sb, "  %s: %s\n", shownText(k), s)
+	}
+	return sb.String(), true, nil
+}
+
+// Cool-down after a person declined: an agent cannot make the same question again and again, or many questions in a
+// row, until the person says yes out of weariness.
+const (
+	declineCooldown = 5 * time.Minute  // no new question about the same operation
+	anyCooldown     = 15 * time.Second // no question at all after any decline
+	burstDeclines   = 3                // this many declines within burstWindow ...
+	burstWindow     = 10 * time.Minute
+	burstCooldown   = 5 * time.Minute // ... stop every question for this long
+)
+
+type declineTracker struct {
+	mu     sync.Mutex
+	now    func() time.Time
+	byOp   map[string]time.Time
+	all    time.Time
+	recent []time.Time
+}
+
+func newDeclineTracker(now func() time.Time) *declineTracker {
+	return &declineTracker{now: now, byOp: map[string]time.Time{}}
+}
+
+// wait returns how long the agent must wait before the person is asked about the operation, 0 when it may be asked.
+func (d *declineTracker) wait(op string) time.Duration {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	now := d.now()
+	var w time.Duration
+	if until := d.byOp[op]; until.After(now) {
+		w = until.Sub(now)
+	}
+	if d.all.After(now) && d.all.Sub(now) > w {
+		w = d.all.Sub(now)
+	}
+	return w
+}
+
+// declined records that the person did not allow a call of the operation.
+func (d *declineTracker) declined(op string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	now := d.now()
+	d.byOp[op] = now.Add(declineCooldown)
+	keep := d.recent[:0]
+	for _, t := range d.recent {
+		if now.Sub(t) < burstWindow {
+			keep = append(keep, t)
+		}
+	}
+	d.recent = append(keep, now)
+	d.all = now.Add(anyCooldown)
+	if len(d.recent) >= burstDeclines {
+		d.all = now.Add(burstCooldown)
+	}
+	for k, t := range d.byOp {
+		if !t.After(now) {
+			delete(d.byOp, k)
+		}
+	}
+}
+
 // confirm asks for the confirmation of a call. It returns proceed true when the call may go on; otherwise the result to answer.
-func (s *Server) confirm(ctx context.Context, op contract.Operation, d *mcpcatalog.Operation, a callArgs, body any, rec *auditRecord) (*toolResult, bool) {
+func (s *Server) confirm(ctx context.Context, op contract.Operation, d *mcpcatalog.Operation, a callArgs, body any, secrets []string, rec *auditRecord) (*toolResult, bool) {
 	summary := ""
 	if d != nil {
 		summary = d.Summary
 	}
-	shown, _ := json.MarshalIndent(map[string]any{"pathParams": a.PathParams, "query": a.Query, "body": body}, "", "  ")
+	shown, cut, err := shownArguments(a, body)
+	if err != nil {
+		rec.Outcome = "refused"
+		return errorResult("%s was not called: %v; make the call smaller, or use the console or kingres-cli for it", op.ID, err), false
+	}
+	warn := ""
+	if cut {
+		warn = "ARGUMENTS CUT: this call carries more than " + strconv.Itoa(maxShownArgs) + " bytes of arguments, and only the start of each value is shown. What is not shown is part of what you allow.\n\n"
+	}
 	what := fmt.Sprintf("%s (%s %s%s): %s", op.ID, op.Method, contract.BasePath, op.Path, summary)
 	if s.canElicit.Load() {
+		if w := s.declines.wait(op.ID); w > 0 {
+			rec.Outcome = "cooling-down"
+			return errorResult("the person declined a call lately: they are not asked again for %d seconds; do not ask again until they tell you to", int(w.Seconds())+1), false
+		}
 		ectx, cancel := context.WithTimeout(ctx, s.o.ElicitTimeout)
 		defer cancel()
 		// One question to the person at a time: an agent that calls many destructive operations at once does not
@@ -839,7 +1039,7 @@ func (s *Server) confirm(ctx context.Context, op contract.Operation, d *mcpcatal
 			return errorResult("the person could not be asked to confirm %s: another question waits for them", op.ID), false
 		}
 		res, err := s.request(ectx, "elicitation/create", map[string]any{
-			"message": "An AI agent asks to run this KingresDB call as you:\n\n" + what + "\n\nArguments:\n" + string(shown) + "\n\nIt changes the cluster and may not be undone. Allow it?",
+			"message": warn + "An AI agent asks to run this KingresDB call as you:\n\n" + what + "\n\nArguments:\n" + shown + "\n\nIt changes the cluster and may not be undone. Allow it?",
 			"requestedSchema": map[string]any{
 				"type":       "object",
 				"properties": map[string]any{"allow": map[string]any{"type": "boolean", "title": "Allow this call", "description": "Run " + op.ID + " now"}},
@@ -847,6 +1047,7 @@ func (s *Server) confirm(ctx context.Context, op contract.Operation, d *mcpcatal
 			},
 		})
 		if err != nil {
+			// A timeout or a transport error is not a decline by the person: it starts no cool-down.
 			rec.Outcome = "not-confirmed"
 			return errorResult("the person could not be asked to confirm %s: %v", op.ID, err), false
 		}
@@ -856,9 +1057,14 @@ func (s *Server) confirm(ctx context.Context, op contract.Operation, d *mcpcatal
 				Allow bool `json:"allow"`
 			} `json:"content"`
 		}
-		if json.Unmarshal(res, &ans) != nil || ans.Action != "accept" || !ans.Content.Allow {
+		if json.Unmarshal(res, &ans) != nil {
+			rec.Outcome = "not-confirmed"
+			return errorResult("the answer of the person to %s could not be read; it was not called", op.ID), false
+		}
+		if ans.Action != "accept" || !ans.Content.Allow {
 			rec.Outcome = "declined"
-			return errorResult("the person did not allow %s; it was not called", op.ID), false
+			s.declines.declined(op.ID)
+			return errorResult("the person did not allow %s; it was not called, and the person is not asked about it again for a while", op.ID), false
 		}
 		rec.Confirmed = "person"
 		return nil, true
@@ -867,14 +1073,14 @@ func (s *Server) confirm(ctx context.Context, op contract.Operation, d *mcpcatal
 		rec.Outcome = "refused"
 		return errorResult("%s needs the confirmation of the person, and this client cannot ask for one (no MCP elicitation); the MCP server was started with --require-human, so it is refused. Use the console or kingres-cli for it.", op.ID), false
 	}
-	digest := callDigest(op.ID, a, body)
+	digest := callDigest(op.ID, a, body, secrets)
 	if a.ConfirmationToken == "" {
 		tok, exp := s.confirms.issue(op.ID, digest)
 		rec.Outcome = "confirmation-asked"
 		return s.jsonResult(map[string]any{
 			"confirmationRequired": true,
 			"operation":            what,
-			"arguments":            json.RawMessage(shown),
+			"arguments":            warn + shown,
 			"why":                  "this call changes the cluster: its data, who may do what, what it trusts or what it runs",
 			"confirmationToken":    tok,
 			"expiresAt":            exp.UTC().Format(time.RFC3339),
@@ -930,7 +1136,7 @@ func (s *Server) toolWait(ctx context.Context, args json.RawMessage, progress js
 				return errorResult("%v; the task goes on", err)
 			}
 			if errors.As(err, &ce) {
-				return textResult(true, s.cut(problemText(s.ops["getTask"], ce)))
+				return textResult(true, s.problemText(s.ops["getTask"], ce, func(t string) string { return t }))
 			}
 			return errorResult("reading task %s: %v", id, err)
 		}
@@ -945,11 +1151,11 @@ func (s *Server) toolWait(ctx context.Context, args json.RawMessage, progress js
 		switch t.State {
 		case "done", "failed", "paused":
 			rec.Outcome = t.State
-			return textResult(t.State == "failed", s.cut("The task is "+t.State+".\n"+asData(prettyJSON(ans.Body))))
+			return textResult(t.State == "failed", "The task is "+t.State+".\n"+s.data(prettyJSON(ans.Body)))
 		}
 		if !s.o.Now().Before(deadline) {
 			rec.Outcome = "timeout"
-			return textResult(false, s.cut(fmt.Sprintf("The task is still %s after %d seconds; it goes on. Wait again with %s.\n%s", t.State, a.TimeoutSeconds, toolWait, asData(prettyJSON(ans.Body)))))
+			return textResult(false, fmt.Sprintf("The task is still %s after %d seconds; it goes on. Wait again with %s.\n%s", taskState(t.State), a.TimeoutSeconds, toolWait, s.data(prettyJSON(ans.Body))))
 		}
 		timer := time.NewTimer(s.o.PollInterval)
 		select {
@@ -964,7 +1170,7 @@ func (s *Server) toolWait(ctx context.Context, args json.RawMessage, progress js
 // progress sends a progress notification. The progress must grow from one notification to the next (MCP): the
 // percent of the task when it has one and it grew, else the number of polls.
 func (s *Server) progress(token json.RawMessage, p map[string]any, state string, polls int) {
-	params := map[string]any{"progressToken": token, "message": "task " + state}
+	params := map[string]any{"progressToken": token, "message": "task " + taskState(state)}
 	s.pgmu.Lock()
 	defer s.pgmu.Unlock()
 	next := float64(polls)
@@ -1013,7 +1219,7 @@ func (s *Server) toolOverview(ctx context.Context) *toolResult {
 	if err != nil {
 		return errorResult("%v", err)
 	}
-	return textResult(false, s.cut(asData(string(b))))
+	return textResult(false, s.data(string(b)))
 }
 
 // ---- resources ----
@@ -1083,4 +1289,27 @@ func (s *Server) audit(r *auditRecord) error {
 	defer s.logMu.Unlock()
 	_, err = s.o.Log.Write(append(b, '\n'))
 	return err
+}
+
+// taskState returns the state of a task for a text of the MCP server itself, when it is a plain word: the state comes
+// from the cluster, and what the cluster says stands inside the data frame only.
+func taskState(s string) string {
+	if len(s) == 0 || len(s) > 20 {
+		return "in an unknown state"
+	}
+	for _, r := range s {
+		if (r < 'a' || r > 'z') && r != '_' {
+			return "in an unknown state"
+		}
+	}
+	return s
+}
+
+// warnings are the things the operator should know about the rules they gave.
+func (s *Server) warnings() []string {
+	out := []string{}
+	for _, pat := range s.o.Policy.UnmatchedPatterns() {
+		out = append(out, fmt.Sprintf("the pattern %q of --allow or --deny matches no operation: it protects nothing (ids are like deleteBackupRepository, revokeGrants, killAtomicVisibility; the match ignores the case)", pat))
+	}
+	return out
 }

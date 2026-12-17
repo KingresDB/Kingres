@@ -73,7 +73,7 @@ func init() {
 
 		// The change of a database, approximate aggregates.
 		Spec{Name: "database update", Short: "change the settings of a database (general, sharding, ledger, replication); the body is the JSON of DatabaseUpdateRequest", Op: "updateDatabase",
-			Args: []ArgSpec{dbArg}, Async: true,
+			Args: []ArgSpec{dbArg}, Async: true, SendBody: true, NeedBody: true,
 			Long: "Give the members to change with --data, for example --data '{\"general\":{\"connectionLimit\":200}}'. Only the members given change."},
 		Spec{Name: "database approximate-aggregates show", Short: "the approximate-aggregates setting of a database and the extension on every server", Op: "getApproximateAggregates", Args: []ArgSpec{dbArg}},
 		Spec{Name: "database approximate-aggregates set", Short: "turn approximate aggregates on or off for a database", Op: "configureApproximateAggregates", Args: []ArgSpec{dbArg}, Async: true,
@@ -103,7 +103,8 @@ func init() {
 			Args: []ArgSpec{tableArg}, Flags: []FlagSpec{{Name: "kind", Body: "kind", Kind: "string", Help: "distribute, undistribute, alter, createPartition, attachPartition, detachPartition or dropPartition", Required: true}},
 			Long: "The member of the kind (distribute, alter, partition ...) is given with --data."},
 		Spec{Name: "table partition-policy show", Short: "the time-partitioning policy of a table", Op: "getPartitionPolicy", Args: []ArgSpec{tableArg}},
-		Spec{Name: "table partition-policy set", Short: "set the time-partitioning policy of a table", Op: "putPartitionPolicy", Args: []ArgSpec{tableArg}, Flags: partitionPolicyFlags(true)},
+		Spec{Name: "table partition-policy set", Short: "set the time-partitioning policy of a table", Op: "putPartitionPolicy", Args: []ArgSpec{tableArg}, Flags: partitionPolicyFlags(true),
+			Long: "This replaces the whole policy (PUT): a member you leave out goes back to its default (create-ahead P7D, run-every PT1H, timezone UTC, enabled true) and an optional member that has no default (retention, columnar-after, columnar-sort-by, compression, compression-level) is cleared.\nUse \"table partition-policy show\" first and give every member you want to keep."},
 		Spec{Name: "table partition-policy remove", Short: "remove the time-partitioning policy of a table (the partitions stay)", Op: "deletePartitionPolicy", Args: []ArgSpec{tableArg},
 			Confirm: "remove the time-partitioning policy of the table %s"},
 		Spec{Name: "table partition-policy plan", Short: "what the policy would do now (or at --as-of), without doing it", Op: "planPartitionPolicy", Args: []ArgSpec{tableArg}, SendBody: true,
@@ -126,7 +127,8 @@ func init() {
 		Spec{Name: "ledger signing-key create", Short: "create the first signing key of the ledger, or rotate to a new one", Op: "createLedgerSigningKey", SendBody: true, Async: true,
 			Flags: []FlagSpec{bf("public-key", "publicKey", "text", "the public key of an external signer (text, @file or @-), instead of a key made by the cluster"),
 				bf("overlap-days", "overlapDays", "int", "how long the old key stays valid next to the new one, 1 to 365 days"),
-				bf("backup-made", "backupMade", "bool", "the backup of the old key is made (required for a rotation)")}},
+				bf("backup-made", "backupMade", "bool", "the backup of the old key is made (required for a rotation)")},
+			Confirm: "create a ledger signing key: the first one, or a rotation after which the new key signs every new digest"},
 		Spec{Name: "ledger signing-key retire", Short: "retire a signing key now (it no longer signs; it still verifies)", Op: "retireLedgerSigningKey", Args: []ArgSpec{fingerprint}, SendBody: true, Async: true,
 			Confirm: "retire the signing key %s"},
 		Spec{Name: "ledger signing-key revoke", Short: "revoke a signing key that was compromised", Op: "revokeLedgerSigningKey", Args: []ArgSpec{{Name: "FINGERPRINT", Path: "fingerprint", AlsoBody: "confirm"}}, Async: true,
@@ -151,14 +153,23 @@ func init() {
 			Flags: []FlagSpec{bf("name", "name", "string", "the name"), bf("target-config", "config", "json", "the configuration, as JSON or @file"),
 				bf("credentials-file", "credentials", "jsonfile", "a JSON file with the new credentials (- is the standard input)"), bf("enabled", "enabled", "bool", "whether the target is used")}},
 		Spec{Name: "ledger anchor-target delete", Short: "delete an anchor target", Op: "deleteLedgerAnchorTarget", Args: []ArgSpec{targetArg}, Confirm: "delete the anchor target %s"},
-		Spec{Name: "ledger bundle create", Short: "make a bundle of a database for offline verification", Op: "createLedgerBundle", Args: []ArgSpec{dbArg}, Async: true,
-			Flags: []FlagSpec{{Name: "include-anchors", Body: "includeAnchors", Kind: "bool", Help: "add the anchor evidence", Required: true},
+		Spec{Name: "ledger bundle create", Short: "make a bundle of a database for offline verification", Op: "createLedgerBundle", Args: []ArgSpec{dbArg}, Async: true, SendBody: true,
+			Prepare: func(_ *Ctx, _ []string, req *Request) error {
+				// the contract requires the member: say no when the flag is not given
+				if m, ok := req.Body.(map[string]any); ok {
+					if _, has := m["includeAnchors"]; !has {
+						m["includeAnchors"] = false
+					}
+				}
+				return nil
+			},
+			Flags: []FlagSpec{bf("include-anchors", "includeAnchors", "bool", "add the anchor evidence (default: not added)"),
 				bf("logs", "logs", "list", "the logs to include"), bf("proofs", "proofs", "json", "the inclusion proofs to include, a JSON array or @file"),
 				bf("since-size", "sinceSize", "int", "only what was added after this size of the log")}},
 		Spec{Name: "ledger aggregate", Short: "an aggregate checkpoint of a database (the newest, or the one of --size)", Op: "getLedgerAggregate", Args: []ArgSpec{dbArg},
 			Flags: []FlagSpec{qi("size", "size", "the size of the aggregate log")}},
 		Spec{Name: "ledger settings-set", Short: "change the cluster settings of ledger publication and anchoring; the body is the JSON of LedgerSettingsUpdate", Op: "updateLedgerSettings",
-			Flags: []FlagSpec{bf("publication", "publication", "json", "the publication settings, as JSON or @file"), bf("anchor", "anchor", "json", "the anchoring settings, as JSON or @file")}},
+			Flags: []FlagSpec{bf("publication", "publication", "json", "the publication settings, as JSON or @file"), bf("anchor", "anchor", "json", "the anchoring settings, as JSON or @file")}, NeedBody: true},
 		Spec{Name: "ledger upgrade-extension", Short: "upgrade the kingres_ledger extension of a database to the version of the package", Op: "upgradeLedgerExtension", Args: []ArgSpec{dbArg}, SendBody: true, Async: true,
 			Confirm: "upgrade the ledger extension of the database %s"},
 		Spec{Name: "ledger acknowledge-divergence", Short: "acknowledge a diverged chain of a shard group and start a new epoch", Op: "acknowledgeLedgerDivergence", Async: true,

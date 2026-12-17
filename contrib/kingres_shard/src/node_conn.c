@@ -3025,6 +3025,18 @@ prepare_one(KsConn *kc)
 				 "PREPARE TRANSACTION '%s'; "
 				 "SELECT true",
 				 kc->gid, avsql, kc->gid);
+	/*
+	 * The node that add_node is making part of the cluster is not asked at all (the answer would be "nothing to confirm", see below): its extension is made in this very
+	 * transaction, so the schema or the function is not there to be called yet, and asking would put an error ("schema kingres does not exist", "function ... does not
+	 * exist") into the log of that node for every database that is registered, although the client takes the answer as the expected one.
+	 */
+	else if (kc->new_node)
+		snprintf(sql, sizeof(sql),
+				 "SELECT " KINGRES_SHARD_SCHEMA ".internal_dtx_applied('%s'); %s"
+				 "SELECT set_config('synchronous_commit', CASE WHEN current_setting('synchronous_commit') = 'remote_apply' THEN 'remote_apply' ELSE 'on' END, false); "
+				 "PREPARE TRANSACTION '%s'; "
+				 "SELECT true",
+				 kc->gid, avsql, kc->gid);
 	else
 		snprintf(sql, sizeof(sql),
 				 "SELECT " KINGRES_SHARD_SCHEMA ".internal_dtx_applied('%s'); %s"

@@ -160,14 +160,27 @@ const editForm = ref({
   userName: '',
   sslmode: 'verify-full' as 'verify-full' | 'verify-ca',
   password: '',
+  clientCertificate: '',
+  clientKey: '',
   rootCertificate: '',
 })
 watch(editing, (c) => {
   if (!c) {
     editForm.value.password = ''
+    editForm.value.clientCertificate = ''
+    editForm.value.clientKey = ''
     editForm.value.rootCertificate = ''
   }
 })
+// A connection that logs in with a client certificate (and holds no password) is given the certificate and its key again, not a password.
+const certLogin = computed(
+  () => !!editing.value?.hasClientCertificate && !editing.value.hasPassword,
+)
+const secretGiven = computed(() =>
+  certLogin.value
+    ? !!editForm.value.clientCertificate.trim() && !!editForm.value.clientKey.trim()
+    : !!editForm.value.password,
+)
 const secretMoved = computed(() => {
   const c = editing.value
   const f = editForm.value
@@ -185,6 +198,8 @@ const editChanged = computed(() => {
       f.databaseName !== c.databaseName ||
       f.sslmode !== c.sslmode ||
       !!f.password ||
+      !!f.clientCertificate.trim() ||
+      !!f.clientKey.trim() ||
       !!f.rootCertificate.trim())
   )
 })
@@ -198,7 +213,8 @@ const editHasLocalError = computed(
     !!requiredError(editForm.value.host, 'The host') ||
     !!requiredError(editForm.value.databaseName, 'The database') ||
     !!requiredError(editForm.value.userName, 'The user') ||
-    (secretMoved.value && !editForm.value.password) ||
+    (secretMoved.value && !secretGiven.value) ||
+    !!editForm.value.clientCertificate.trim() !== !!editForm.value.clientKey.trim() ||
     (rootRequired.value && !editForm.value.rootCertificate.trim()),
 )
 const update = useMutation({
@@ -214,12 +230,15 @@ const update = useMutation({
     if (f.userName !== c.userName) body.userName = f.userName
     if (f.sslmode !== c.sslmode) body.sslmode = f.sslmode
     if (f.password) body.password = f.password
+    if (f.clientCertificate.trim()) body.clientCertificate = f.clientCertificate
+    if (f.clientKey.trim()) body.clientKey = f.clientKey
     if (f.rootCertificate.trim()) body.rootCertificate = f.rootCertificate
     return endpoints.updateTransferConnection(c.connectionId, body)
   },
   onSuccess: () => {
     editing.value = null
     editForm.value.password = '' // the password is not kept in the page once it has gone
+    editForm.value.clientKey = ''
   },
   onSettled: refresh,
 })
@@ -236,6 +255,8 @@ function openEdit(c: TransferConnection): void {
     userName: c.userName,
     sslmode: c.sslmode as 'verify-full' | 'verify-ca',
     password: '',
+    clientCertificate: '',
+    clientKey: '',
     rootCertificate: '',
   }
   editing.value = c
@@ -573,7 +594,55 @@ const lastCode = (c: TransferConnection): string | null =>
       >
         <input v-bind="slot" v-model="editForm.userName" class="input" />
       </FormField>
+      <template v-if="certLogin">
+        <FormField
+          v-slot="slot"
+          label="Client certificate (PEM)"
+          :hint="
+            secretMoved
+              ? undefined
+              : 'Leave empty to keep the stored certificate; give the certificate and its key to replace them.'
+          "
+          :error="
+            (editSubmitted && secretMoved && !editForm.clientCertificate.trim()
+              ? 'The client certificate and its key are given again when the host, the port or the user changes.'
+              : undefined) ?? updateErrors['clientCertificate']
+          "
+          :required="secretMoved"
+        >
+          <textarea
+            v-bind="slot"
+            v-model="editForm.clientCertificate"
+            class="input"
+            rows="4"
+            spellcheck="false"
+            autocomplete="off"
+            data-testid="tc-edit-client-certificate"
+          ></textarea>
+        </FormField>
+        <FormField
+          v-slot="slot"
+          label="Client key (PEM)"
+          :error="
+            (editSubmitted && !!editForm.clientCertificate.trim() && !editForm.clientKey.trim()
+              ? 'The key goes with the certificate.'
+              : undefined) ?? updateErrors['clientKey']
+          "
+          :required="secretMoved || !!editForm.clientCertificate.trim()"
+        >
+          <textarea
+            v-bind="slot"
+            v-model="editForm.clientKey"
+            class="input"
+            rows="4"
+            spellcheck="false"
+            autocomplete="off"
+            data-testid="tc-edit-client-key"
+          ></textarea>
+        </FormField>
+      </template>
       <FormField
+        v-if="!certLogin"
         v-slot="slot"
         label="Password"
         :hint="

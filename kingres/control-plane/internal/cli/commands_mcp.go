@@ -161,7 +161,7 @@ func mcpCommands() []*Command {
 		Long: "The Model Context Protocol server: an MCP client (an AI agent) starts it and talks to it on the standard input and output; it opens no port. " +
 			"The agent works through the REST API with the sign-in of this profile (kingres-cli login, --token-file or KINGRES_TOKEN) and never holds the token. " +
 			"kingresd checks the role of the sign-in on every call and audits it; --access, --allow and --deny narrow what the agent is offered further. " +
-			"A call that changes the cluster (all but the few that only check, preview, pause or add a copy) needs a confirmation of the person through the MCP client (MCP elicitation); " +
+			"A call that changes the cluster (all but the few that only plan, preview or check inside the cluster, or add a copy) needs a confirmation of the person through the MCP client (MCP elicitation); " +
 			"a client that cannot ask is refused such calls, unless --require-human=false, which accepts a one-time token the agent sends back. " +
 			"Passwords and keys are not written by the agent: it names a file of --secret-dir. See docs/guide/mcp.md.",
 		Flags: func(fs *flag.FlagSet) { serveF.register(fs, true) },
@@ -196,6 +196,9 @@ func mcpCommands() []*Command {
 			s, err := mcpserver.New(mcpserver.Options{Policy: p, Backend: mcpBackend{cl: cl}, Version: Version, ServerURL: c.conn.URL, Log: log})
 			if err != nil {
 				return exitf(ExitFailure, "%v", err)
+			}
+			for _, pat := range p.UnmatchedPatterns() {
+				c.Infof("warning: the pattern %q of --allow or --deny matches no operation, so it protects nothing", pat)
 			}
 			c.Infof("kingres MCP server: %s as the profile's sign-in, access %s, confirm %s; reading MCP on the standard input", c.conn.URL, p.Access, p.Confirm)
 			if err := s.Serve(c.Ctx, c.App.Stdin, c.App.Stdout); err != nil {

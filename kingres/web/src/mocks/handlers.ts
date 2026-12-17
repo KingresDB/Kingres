@@ -2177,6 +2177,7 @@ paths: {}
         ...(b.userName !== undefined ? { userName: b.userName } : {}),
         ...(b.sslmode !== undefined ? { sslmode: b.sslmode } : {}),
         ...(b.password ? { hasPassword: true } : {}),
+        ...(b.clientCertificate && b.clientKey ? { hasClientCertificate: true } : {}),
         ...(b.rootCertificate ? { rootCertificateDigest: 'cd'.repeat(32) } : {}),
         lastTest: null,
       })

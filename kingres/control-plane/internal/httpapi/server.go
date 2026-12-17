@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/netip"
 	"sort"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -26,6 +27,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsource"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/contract"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/localsettings"
@@ -158,6 +160,8 @@ type Deps struct {
 	LiveOut livetransfer.OutService
 	// Cdc is the runtime of the tasks and the keeper of the mirrors (phase 25); nil: this build answers 503 runner_unavailable to every operation that starts a task.
 	Cdc CdcRuntime
+	// CdcRecords, when it has a Run, replaces the records of the mirrors that are read from Ops.SystemTx (a test over a database of its own).
+	CdcRecords cdcstore.Records
 	// CdcSources lets a process or a test replace parts of the service of the sources (the credential store); nil: the service is built from Ops.
 	CdcSources func(*cdcsource.Service) *cdcsource.Service
 	// LiveIn is the service of the incoming transfers (contract 0.55.0); nil: this build cannot preview or start one.
@@ -177,6 +181,9 @@ type Deps struct {
 	SessionTTL time.Duration
 	// Now is the clock; time.Now when nil.
 	Now func() time.Time
+	// Sleep waits for the delay of /metrics for a blocked address; nil waits for real (until the request ends).
+	// Tests set it so that they do not sleep.
+	Sleep func(ctx context.Context, d time.Duration)
 }
 
 // publicRateLimit is the number of requests per minute and client address on
@@ -206,6 +213,9 @@ type Server struct {
 	loginKnownCap *auth.Limiter     // failed login attempts per user name from addresses that signed in as that role (a larger cap than loginUser)
 	setupLimiter  *auth.Limiter     // setup token attempts per client address
 	metricsFails  *auth.Limiter     // refused /metrics tokens per client address
+	metricsWait   chan struct{}     // slots of the requests that wait out the delay of a blocked address
+	metricsMu     sync.Mutex        // guards metricsWaitBy
+	metricsWaitBy map[string]int    // the waiting requests per client address
 	inst          instanceState     // start and stop of the local instance
 	resCache      resourcesCache    // the resource figures of the servers (fillResources)
 }
@@ -246,6 +256,8 @@ func build(d Deps, registry func(*Server) map[string]handlerFunc) (*Server, erro
 	s.loginKnownCap = auth.NewLimiter(d.LoginRateLimit*knownAddrCapFactor, d.LoginRateWindow, now)
 	s.setupLimiter = auth.NewLimiter(setupFailLimit, time.Minute, now)
 	s.metricsFails = auth.NewLimiter(setupFailLimit, time.Minute, now)
+	s.metricsWait = make(chan struct{}, metricsMaxWaiters)
+	s.metricsWaitBy = map[string]int{}
 
 	mux := http.NewServeMux()
 	handlers := registry(s)

@@ -4,6 +4,8 @@
 package mcpserver
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -11,6 +13,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf16"
 )
 
 // secretNameRe is the name of a file of the secret directory: no path, no leading dot.
@@ -62,7 +65,7 @@ func readSecret(dir, name string) (string, error) {
 	if !st.Mode().IsRegular() {
 		return "", fmt.Errorf("the secret %q is not a regular file (a link or a directory is not read)", name)
 	}
-	if err := checkSecretMode(st); err != nil {
+	if err := checkSecretMode(dir, st); err != nil {
 		return "", fmt.Errorf("the secret %q: %w", name, err)
 	}
 	f, err := os.Open(p) //nolint:gosec // the name is checked above and the directory is the operator's
@@ -74,6 +77,9 @@ func readSecret(dir, name string) (string, error) {
 	if fst, err := f.Stat(); err != nil || !os.SameFile(st, fst) {
 		return "", fmt.Errorf("the secret %q changed while it was read; it is not used", name)
 	}
+	if err := checkSecretLinks(f); err != nil {
+		return "", fmt.Errorf("the secret %q: %w", name, err)
+	}
 	b, err := io.ReadAll(io.LimitReader(f, maxSecretFile+1))
 	if err != nil {
 		return "", fmt.Errorf("the secret %q cannot be read", name)
@@ -81,11 +87,32 @@ func readSecret(dir, name string) (string, error) {
 	if len(b) > maxSecretFile {
 		return "", fmt.Errorf("the secret %q is larger than %d KiB", name, maxSecretFile>>10)
 	}
-	s := strings.TrimRight(string(b), "\r\n")
+	s := strings.TrimRight(fileText(b), "\r\n")
 	if s == "" {
 		return "", fmt.Errorf("the secret %q is empty", name)
 	}
 	return s, nil
+}
+
+// fileText reads the bytes of a secret file as text: a UTF-8 byte order mark is dropped, and a file in UTF-16 (what
+// Windows PowerShell 5.1 writes with Out-File) is decoded, as kingres-cli does for a token file.
+func fileText(b []byte) string {
+	switch {
+	case len(b) >= 3 && b[0] == 0xef && b[1] == 0xbb && b[2] == 0xbf:
+		return string(b[3:])
+	case len(b) >= 2 && ((b[0] == 0xff && b[1] == 0xfe) || (b[0] == 0xfe && b[1] == 0xff)):
+		le := b[0] == 0xff
+		u := make([]uint16, 0, len(b)/2)
+		for i := 2; i+1 < len(b); i += 2 {
+			if le {
+				u = append(u, uint16(b[i])|uint16(b[i+1])<<8)
+			} else {
+				u = append(u, uint16(b[i+1])|uint16(b[i])<<8)
+			}
+		}
+		return string(utf16.Decode(u))
+	}
+	return string(b)
 }
 
 // schemaView finds the schemas of the members of an object schema, following $ref, allOf, oneOf and anyOf.
@@ -169,14 +196,15 @@ type preparedBody struct {
 }
 
 // prepareBody replaces every {"$secret": "NAME"} with the content of the file, and refuses a secret member written
-// in clear unless the policy allows it. A reference is taken only in the place of a member that holds a secret
-// (writeOnly or format password in the schema, or a name such as password or clientKey): elsewhere, a description
-// or a name the server shows again, it would hand the content of the file to the agent.
+// in clear unless the policy allows it. A reference is taken only in the place of a member the schema of the
+// operation DECLARES and that holds a secret (writeOnly or format password in the schema, or a name such as password
+// or clientKey). A key the agent invented in a free-form object, a description or a name the server shows again would
+// hand the content of the file to the agent, so there it is refused.
 func prepareBody(body any, schema any, schemas map[string]any, p Policy) (preparedBody, error) {
 	v := schemaView{schemas: schemas}
 	var out preparedBody
-	var walk func(val any, sch []map[string]any, at string, secretHere bool) (any, error)
-	walk = func(val any, sch []map[string]any, at string, secretHere bool) (any, error) {
+	var walk func(val any, sch []map[string]any, at string, secretHere, container bool) (any, error)
+	walk = func(val any, sch []map[string]any, at string, secretHere, container bool) (any, error) {
 		if name, ok := secretRef(val); ok {
 			if !secretHere {
 				return nil, fmt.Errorf("%s is not a secret member: {\"$secret\": ...} is taken only where the schema asks for a password or a key", at)
@@ -202,14 +230,35 @@ func prepareBody(body any, schema any, schemas map[string]any, p Policy) (prepar
 				for _, s := range sch {
 					ms = append(ms, v.member(s, k, 0)...)
 				}
+				// A member is a secret by its name (password, token, ...) or by its schema (writeOnly, format password).
 				secret := secretName(k)
+				// A reference {"$secret": ...} is taken only where the schema DECLARES the member (ms is not empty)
+				// and it holds a secret. A key the agent chose in a free-form object (additionalProperties, a map of
+				// notes) is declared by nothing: the server may show it again, and the name alone does not make it a
+				// secret.
 				for _, s := range ms {
-					secret = secret || isSecretSchema(s)
+					if isSecretSchema(s) {
+						secret = true
+					}
+					// A list whose items are secrets (a list of keys) is a secret member.
+					for _, it := range v.items(s, 0) {
+						if isSecretSchema(it) {
+							secret = true
+						}
+					}
 				}
-				if s, ok := t[k].(string); ok && secret && s != "" && !p.AllowInlineSecrets {
+				declaredSecret := len(ms) > 0 && secret
+				// A declared free-form object named credentials or secrets (the credentials of an anchor target) holds
+				// secrets only: every member inside it is one, though no schema names it. Elsewhere the agent's own keys
+				// stay refused.
+				if container {
+					secret, declaredSecret = true, true
+				}
+				inner := container || (len(ms) > 0 && secretContainerName(k) && freeFormObject(ms))
+				if secret && !p.AllowInlineSecrets && hasInlineText(t[k]) {
 					return nil, fmt.Errorf("%s/%s is a secret: do not write it in the arguments, put it in a file of the secret directory and send {\"$secret\": \"FILE\"} (or start the MCP server with --allow-inline-secrets)", at, k)
 				}
-				nv, err := walk(t[k], ms, at+"/"+k, secret)
+				nv, err := walk(t[k], ms, at+"/"+k, declaredSecret, inner)
 				if err != nil {
 					return nil, err
 				}
@@ -223,7 +272,7 @@ func prepareBody(body any, schema any, schemas map[string]any, p Policy) (prepar
 			}
 			res := make([]any, len(t))
 			for i, e := range t {
-				nv, err := walk(e, is, fmt.Sprintf("%s/%d", at, i), secretHere)
+				nv, err := walk(e, is, fmt.Sprintf("%s/%d", at, i), secretHere, container)
 				if err != nil {
 					return nil, err
 				}
@@ -237,16 +286,88 @@ func prepareBody(body any, schema any, schemas map[string]any, p Policy) (prepar
 	if m := v.deref(schema); m != nil {
 		root = []map[string]any{m}
 	}
-	b, err := walk(body, root, "body", false)
+	b, err := walk(body, root, "body", false, false)
 	out.body = b
 	return out, err
 }
 
-// hideSecrets replaces in a text every secret the call sent, should the server have repeated one.
+// secretContainerName reports whether a member is named as a container of secrets.
+func secretContainerName(k string) bool {
+	k = strings.ToLower(k)
+	return k == "credentials" || k == "secrets"
+}
+
+// freeFormObject reports whether one of the schemas is an object that takes any member (additionalProperties true).
+func freeFormObject(ms []map[string]any) bool {
+	for _, m := range ms {
+		if ap, ok := m["additionalProperties"].(bool); ok && ap && m["type"] == "object" {
+			return true
+		}
+	}
+	return false
+}
+
+// hasInlineText reports whether a value holds a non-empty string that is not a {"$secret": ...} reference: a string,
+// or an array or an object with one inside. A number or a flag is no text (hasPassword is a flag).
+func hasInlineText(v any) bool {
+	if _, ok := secretRef(v); ok {
+		return false
+	}
+	switch t := v.(type) {
+	case string:
+		return t != ""
+	case []any:
+		for _, e := range t {
+			if hasInlineText(e) {
+				return true
+			}
+		}
+	case map[string]any:
+		for _, e := range t {
+			if hasInlineText(e) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// secretForms are the ways a secret can be written in a JSON text: as it is, and escaped as a JSON string (with and
+// without the HTML escapes of encoding/json), so that a secret with a quote, a backslash, a line end (a PEM key),
+// '&', '<', '>' or a non-ASCII letter is found in an answer that repeats it.
+func secretForms(v string) []string {
+	forms := []string{v}
+	for _, html := range []bool{true, false} {
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(html)
+		if enc.Encode(v) != nil {
+			continue
+		}
+		q := strings.TrimSuffix(buf.String(), "\n")
+		if len(q) >= 2 {
+			if in := q[1 : len(q)-1]; in != v {
+				forms = append(forms, in)
+			}
+		}
+	}
+	// A line end of a file is a CRLF on Windows; the answer may hold the text with either.
+	if strings.Contains(v, "\n") {
+		forms = append(forms, strings.ReplaceAll(v, "\n", "\r\n"))
+	}
+	return forms
+}
+
+// hideSecrets replaces in a text every secret the call sent, should the server have repeated one. It is applied to
+// the raw answer, before the answer is indented and cleaned, and again to the text that is returned. A secret of fewer
+// than 4 bytes is not hidden: it would match words that are not the secret (the guide says so).
 func hideSecrets(text string, values []string, names []string) string {
 	for i, v := range values {
-		if len(v) >= 4 {
-			text = strings.ReplaceAll(text, v, "[secret "+names[i]+"]")
+		if len(v) < 4 {
+			continue
+		}
+		for _, f := range secretForms(v) {
+			text = strings.ReplaceAll(text, f, "[secret "+names[i]+"]")
 		}
 	}
 	return text

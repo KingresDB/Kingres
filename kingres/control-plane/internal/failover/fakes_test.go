@@ -74,6 +74,7 @@ type world struct {
 	settings       map[string]LeaseSettings
 	settingsErr    map[string]error
 	records        int
+	oldProved      []bool // OldPrimaryRec.SwitchoverProved of every after-promotion call
 	flagged        []int64
 	alerts         []string
 	rows           *memRows
@@ -628,6 +629,7 @@ func (p fplan) Ring(from, to string) int                            { return 0 }
 func (p fplan) AfterPromotion(_ context.Context, g int32, s StandbyRec, srv string, port int, old OldPrimaryRec) error {
 	p.w.rec("after-promotion %d %s:%d", s.ID, srv, port)
 	p.w.records++
+	p.w.oldProved = append(p.w.oldProved, old.SwitchoverProved)
 	var keep []StandbyRec
 	for _, x := range p.w.standbys {
 		if x.ID != s.ID {

@@ -65,6 +65,8 @@ type Agent struct {
 	// the cluster service and the primary's own database).
 	Conninfo   func(host string, port int, app, db string) (string, error)
 	EnsureSlot func(ctx context.Context, e Entry, slot string) error
+	// PrimaryFacts reads the timeline and the settings of the new primary for the decision to skip pg_rewind (nil: ask its database); a test replaces it.
+	PrimaryFacts func(ctx context.Context, e Entry) (PrimaryFacts, error)
 	// AskRecovery asks the running instance of directory id whether it is in recovery (nil: ask the database);
 	// a test replaces it.
 	AskRecovery func(ctx context.Context, id int) (bool, error)

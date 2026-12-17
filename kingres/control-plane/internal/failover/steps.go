@@ -68,6 +68,9 @@ type Runner struct {
 	// Inject is the failure hook of the tests (nil in the product): at "<step name>:before" it answers "fail" (the step fails with
 	// a code that is not retried) or "pause" (the task pauses), or "" for nothing.
 	Inject func(point string) string
+	// NewerTask, when set, says whether a task of a failover or a restore for the same server as t, made after t, has not finished: the alert failoverBlocked of that server
+	// then belongs to the newer task (same subject), and the end of t leaves it alone.
+	NewerTask func(ctx context.Context, t task.Task) bool
 
 	// OnPromoted, when set, is called after a group was promoted and recorded (the step "promote"), with what the failover proved: nil in the product before phase 8
 	// is wired. It must not block for long and its error is only logged: a failover is never failed by it. Atomic visibility (internal/atomicvis) marks the promoted
@@ -942,23 +945,7 @@ type candidateRead struct {
 // receive positions stop moving (WAL in flight when the old primary stopped has
 // arrived) or the bound ends; the last values are used then.
 func (r *Runner) readPositions(ctx context.Context, group int32, recs []StandbyRec) []candidateRead {
-	read := func() []candidateRead {
-		out := make([]candidateRead, len(recs))
-		var wg sync.WaitGroup
-		for i, rec := range recs {
-			i, rec := i, rec
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				cctx, cancel := context.WithTimeout(ctx, orDur(r.PositionTimeout, 5*time.Second))
-				defer cancel()
-				p, err := r.Peers.Position(cctx, rec.Server, group)
-				out[i] = candidateRead{rec: rec, pos: p, err: err}
-			}()
-		}
-		wg.Wait()
-		return out
-	}
+	read := func() []candidateRead { return r.readPositionsOnce(ctx, group, recs) }
 	deadline := r.now().Add(orDur(r.ReadBound, 15*time.Second))
 	prev := read()
 	for {
@@ -979,6 +966,27 @@ func (r *Runner) readPositions(ctx context.Context, group int32, recs []StandbyR
 		}
 		prev = cur
 	}
+}
+
+// readPositionsOnce reads the position of every standby once, all at the same time. A planned switchover uses it: the old primary is still
+// running and writing then, so the positions never stop moving and waiting for them to settle (readPositions) would cost the whole bound;
+// what the standby holds is proven later, against the shutdown checkpoint of the old primary (Verify), not by this reading.
+func (r *Runner) readPositionsOnce(ctx context.Context, group int32, recs []StandbyRec) []candidateRead {
+	out := make([]candidateRead, len(recs))
+	var wg sync.WaitGroup
+	for i, rec := range recs {
+		i, rec := i, rec
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cctx, cancel := context.WithTimeout(ctx, orDur(r.PositionTimeout, 5*time.Second))
+			defer cancel()
+			p, err := r.Peers.Position(cctx, rec.Server, group)
+			out[i] = candidateRead{rec: rec, pos: p, err: err}
+		}()
+	}
+	wg.Wait()
+	return out
 }
 
 func (r *Runner) choose(ctx context.Context, env *task.Env, sc *stepCtx) error {
@@ -1361,6 +1369,9 @@ func (r *Runner) promoteOptions(ctx context.Context, sc *stepCtx, gr GroupRow, n
 	o := r.PromoteNode
 	o.NewNode = gr.NewNode
 	o.Group = sc.group
+	if sc.in.graceful() && o.RepeatPause <= 0 {
+		o.RepeatPause = GracefulRepeatPause
+	}
 	if o.Sleep == nil {
 		o.Sleep = r.Sleep
 	}
@@ -1390,6 +1401,10 @@ func (r *Runner) promoteOptions(ctx context.Context, sc *stepCtx, gr GroupRow, n
 	}
 	return o
 }
+
+// GracefulRepeatPause is the wait between the calls of kingres.promote_node in a planned switchover after an answer that was not final (the writes of the
+// group are stopped meanwhile, so the two seconds of a failover that has no such cost are too long).
+const GracefulRepeatPause = 500 * time.Millisecond
 
 // dbTarget is the promotion in the catalog of one database: every sharded database has a catalog of its own, with
 // its own node ids, so the new and the old node are found there by host and port.
@@ -1732,7 +1747,10 @@ func (r *Runner) recordsRun(ctx context.Context, env *task.Env, sc *stepCtx) err
 			port = n.Port
 		}
 	}
-	old := OldPrimaryRec{Server: sc.old(), Node: gr.OldNode}
+	// A switchover reaches the promotion only through the step that proved the new primary to hold the shutdown checkpoint of the old one (or rolled back).
+	// The map group is the exception: when the candidate's bootstrap took it over, this run skipped its own proof step, so its old primary is never
+	// told that it was proved and is rewound as after a failover.
+	old := OldPrimaryRec{Server: sc.old(), Node: gr.OldNode, SwitchoverProved: sc.in.Mode == ModeGraceful && !sc.mapHandedOverByTheCandidate()}
 	for _, n := range nodes {
 		if n.ID == gr.OldNode {
 			old.Port = n.Port
@@ -1933,6 +1951,7 @@ func (r *Runner) OnFail(abandon func(ctx context.Context, taskID int64, outcome,
 		if err := json.Unmarshal(t.Input, &in); err != nil {
 			return
 		}
+		newer := r.NewerTask != nil && r.NewerTask(ctx, t)
 		if in.graceful() {
 			r.rollbackUnpromoted(ctx, t, in)
 		}
@@ -1941,6 +1960,11 @@ func (r *Runner) OnFail(abandon func(ctx context.Context, taskID int64, outcome,
 			_ = r.Peers.Unfreeze(fence.With(ctx, fence.Token{Task: t.ID, Epoch: math.MaxInt64}), in.oldOf(g), g)
 			// The fence adoption is not renewed any more: it runs out at the grantors.
 			_, _ = r.Peers.Lease(ctx, r.Plan.Self(), LeaseRequest{Group: g, Role: LeaseRelease})
+			// A failed or cancelled run raised failoverBlocked at some step and nothing ends the alert any more (the steps end it only when they end well).
+			// The alert has the subject of the server and group, so a newer task of the same server owns it when one is unfinished (an operator repeated the failover).
+			if !newer {
+				r.Plan.Alert(ctx, "failoverBlocked", "critical", subjectOf(g, in.oldOf(g)), "", false)
+			}
 		}
 		outcome, text := "failed", "The failover task failed."
 		if t.Error != nil {

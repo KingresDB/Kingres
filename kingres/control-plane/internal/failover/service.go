@@ -49,6 +49,9 @@ func (s *Service) log() *slog.Logger {
 
 // Definitions returns the task definition.
 func (s *Service) Definitions() []task.Definition {
+	if s.Runner.NewerTask == nil {
+		s.Runner.NewerTask = s.hasNewerTask
+	}
 	onFail := s.Runner.OnFail(func(ctx context.Context, id int64, outcome, text string) {
 		rows := &PGRows{Conns: s.Conns, TaskID: id}
 		if err := rows.Abandon(ctx, outcome, text); err != nil {
@@ -203,10 +206,14 @@ func (s *Service) Plan(ctx context.Context, in Input) (Plan, error) {
 			gp.ToServerID = &to
 			est := int64(30)
 			if in.graceful() {
-				// A switchover waits for the stop of the sessions, the clean stop and the proof: a minute is the order of magnitude, the writes
-				// are stopped for the part of it that is the stop, the proof and the promotion.
-				est = 60
-				pause := int64(10)
+				// A switchover stops the writes, stops the old primary cleanly, proves the standby, promotes it and moves the catalog of every database
+				// (switchoverSeconds): the writes are stopped for all of it but the choice before and the lifting of the freeze after.
+				catalogs := 1
+				if dbs, derr := r.Cat.Databases(ctx); derr == nil {
+					catalogs = len(dbs)
+				}
+				var pause int64
+				est, pause = switchoverSeconds(catalogs)
 				gp.WritesPausedSeconds = &pause
 			}
 			gp.EstimatedSeconds = &est
@@ -966,7 +973,8 @@ func syncStateOf(listed []int64, listedOK bool, id int64, streaming bool) string
 // unfinished and no bootstrap of the map group is in progress on this server. The task that raised one ends it when it goes on after the decision; a
 // task that was cancelled, an abandoned bootstrap of the map group and a failover that ended another way left it open. An alert is left alone for a
 // minute after it was raised, so that the pause that raised it is recorded first, and the alert that says that a promoted map group has no row for the
-// task of the old leader (subject ending in MapRowMissingSubject) stays until that is repaired or 24 hours old. It returns the number of alerts ended.
+// task of the old leader (subject ending in MapRowMissingSubject) stays until that is repaired or 24 hours old. The warnings failoverBlocked of a failover end
+// the same way, those of a bootstrap of the map group (subject "group:0") never. It returns the number of alerts ended.
 func (s *Service) ClearStaleDecisionAlerts(ctx context.Context) (int64, error) {
 	var n int64
 	err := s.sys(ctx, func(c *pgx.Conn) error {
@@ -978,6 +986,19 @@ func (s *Service) ClearStaleDecisionAlerts(ctx context.Context) (int64, error) {
 			AND NOT EXISTS (SELECT 1 FROM kingres_cp.task WHERE kind IN ($2, $3) AND state IN ('pending', 'running', 'paused'))`,
 			MapRowMissingSubject, KindFailover, KindRestore)
 		n = tag.RowsAffected()
+		if err != nil {
+			return err
+		}
+		// The warnings failoverBlocked of a failover task (subject "server:X|group:N") end the same way: a retest of 0.5.1 found one left open after the failover was given up on
+		// another server. The subject "group:0" of a bootstrap of the map group is NOT swept: its journal is a file on the server that runs it, which this server cannot read, and
+		// the alert is raised once, so the end of the sweep would hide a bootstrap that is still blocked (the abandon and the finish of that bootstrap end it on its own server).
+		// The subjects "group:N" (no standby) and "server:X|auto" belong to the loop of the automatic failover, which ends them itself.
+		tag, err = c.Exec(ctx, `UPDATE kingres_cp.alert SET cleared_at = now() WHERE kind = 'failoverBlocked' AND cleared_at IS NULL
+			AND raised_at < now() - interval '1 minute'
+			AND subject LIKE 'server:%|group:%'
+			AND NOT EXISTS (SELECT 1 FROM kingres_cp.task WHERE kind IN ($1, $2) AND state IN ('pending', 'running', 'paused'))`,
+			KindFailover, KindRestore)
+		n += tag.RowsAffected()
 		return err
 	})
 	return n, err
@@ -985,3 +1006,14 @@ func (s *Service) ClearStaleDecisionAlerts(ctx context.Context) (int64, error) {
 
 // MapRowMissingSubject ends the subject of the alert of a promoted map group whose task row is missing.
 const MapRowMissingSubject = "|taskRow"
+
+// hasNewerTask says whether a failover or restore task of the same server as t, made after t, has not finished (pending, running or paused). It answers false when the
+// system database cannot be read: the alert is then ended, as before, and the next pause of the newer task raises it again.
+func (s *Service) hasNewerTask(ctx context.Context, t task.Task) bool {
+	var found bool
+	err := s.sys(ctx, func(c *pgx.Conn) error {
+		return c.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM kingres_cp.task WHERE kind IN ($1, $2) AND subject_type = $3 AND subject_id = $4 AND id > $5
+			AND state IN ('pending', 'running', 'paused'))`, KindFailover, KindRestore, t.SubjectType, t.SubjectID, t.ID).Scan(&found)
+	})
+	return err == nil && found
+}

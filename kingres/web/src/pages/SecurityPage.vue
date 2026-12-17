@@ -64,7 +64,7 @@ const tab = computed({
     what="The other sections (roles, access, network access, the certificate authority and the audit log)"
   />
   <TabBar v-model="tab" :tabs="tabs" label="Security sections" />
-  <div :id="`panel-${tab}`" role="tabpanel" :aria-labelledby="`tab-${tab}`">
+  <div v-if="tab" :id="`panel-${tab}`" role="tabpanel" :aria-labelledby="`tab-${tab}`">
     <RolesPanel v-if="tab === 'roles'" />
     <GrantsPanel v-else-if="tab === 'access'" />
     <template v-else-if="tab === 'network'">
