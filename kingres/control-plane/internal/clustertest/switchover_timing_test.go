@@ -4,6 +4,7 @@
 package clustertest_test
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -50,12 +51,18 @@ func switchoverTimeAndCleanRejoin(t *testing.T, replicas int) {
 		case "syncNamesPending":
 			t.Errorf("the new primary did not name its standbys within the bound of the step: %v", ev)
 		case "writesResumed":
-			if d, _ := ev["detail"].(map[string]any); d != nil {
-				pauseMs, _ = d["pauseMs"].(float64)
+			var d struct {
+				PauseMs float64 `json:"pauseMs"`
+			}
+			if msg, _ := ev["message"].(string); json.Unmarshal([]byte(msg), &d) == nil {
+				pauseMs = d.PauseMs
 			}
 		}
 	}
 	t.Logf("TIMING the writes of the group were stopped for %.1f s", pauseMs/1000)
+	if pauseMs < 0 {
+		t.Errorf("the report has no event writesResumed with the pause of the writes")
+	}
 	until(t, 8*time.Minute, "the old primary to be a ready standby of the group", func() bool {
 		for _, s := range topology(t, leader)[g] {
 			if s.server == old.Host && s.state != "" && s.state != "rebuilding" {
