@@ -261,6 +261,12 @@ func (a *Agent) Rebuild(ctx context.Context, e Entry, diverged bool) (CreateResp
 // rebuild is Rebuild with the catalog term the leader asks under: the old primary of a group is rebuilt only when the
 // term is newer than the one its role file was written under (oldprimary.go).
 func (a *Agent) rebuild(ctx context.Context, e Entry, diverged bool, term int64) (CreateResponse, error) {
+	return a.rebuildWith(ctx, e, diverged, term, false)
+}
+
+// rebuildWith is rebuild with the fact that the leader read from the failover: the rebuild belongs to a planned switchover that proved the new primary to hold the shutdown
+// checkpoint of the old one (switchoverProved). It is false for every other rebuild, and then the old primary is never started without pg_rewind.
+func (a *Agent) rebuildWith(ctx context.Context, e Entry, diverged bool, term int64, switchoverProved bool) (CreateResponse, error) {
 	if err := validEntry(e); err != nil {
 		return CreateResponse{}, err
 	}
@@ -282,7 +288,7 @@ func (a *Agent) rebuild(ctx context.Context, e Entry, diverged bool, term int64)
 			return CreateResponse{}, err
 		}
 		if former {
-			return a.rebuildFormerLocked(ctx, id, e, term)
+			return a.rebuildFormerLocked(ctx, id, e, term, switchoverProved)
 		}
 		if err := a.provedStandby(ctx, id, a.mgr().CopyUnfinished(id)); err != nil {
 			return CreateResponse{}, err
@@ -291,7 +297,7 @@ func (a *Agent) rebuild(ctx context.Context, e Entry, diverged bool, term int64)
 	if diverged && a.mgr().Exists(id) {
 		// A standby that is ahead of its new primary or on another timeline: the same steps as the old primary, with
 		// the proof of a standby (the role file and the recovery or standby.signal).
-		return a.rebuildFormerLocked(ctx, id, e, term)
+		return a.rebuildFormerLocked(ctx, id, e, term, false)
 	}
 	if err := a.removeLocked(ctx, e); err != nil {
 		return CreateResponse{}, err

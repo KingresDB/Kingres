@@ -241,3 +241,28 @@ func (s store) recordOldPrimary(ctx context.Context, group int32, server string,
 		return err
 	}))
 }
+
+// switchoverProofKey is the key of the report of the old primary (kingres_cp.failover_group.old_primary_report) under which a planned switchover that proved the new
+// primary to hold the shutdown checkpoint of the old one leaves its proof; the report that the rebuild writes afterwards replaces the whole object, so the proof is
+// used once. The report of the run ignores the key.
+const switchoverProofKey = "switchoverProof"
+
+// MarkSwitchoverProved records, on the newest row of the failover that names server as its old server, that the failover was a planned switchover that proved the
+// new primary to hold the shutdown checkpoint of the old one. The failover calls it in the transaction that records the new primary.
+func MarkSwitchoverProved(ctx context.Context, tx pgx.Tx, group int32, server string) error {
+	_, err := tx.Exec(ctx, `UPDATE kingres_cp.failover_group SET old_primary_report = jsonb_build_object('`+switchoverProofKey+`', true)
+		WHERE (task_id, group_id) = (SELECT task_id, group_id FROM kingres_cp.failover_group
+			WHERE group_id = $1 AND old_server = $2 ORDER BY task_id DESC LIMIT 1)`, group, server)
+	return err
+}
+
+// switchoverProved reads what MarkSwitchoverProved wrote for the newest failover of the group that names server as its old server: true only when that very failover
+// left the proof and no report has replaced it. Anything else, an error included, is false.
+func (s store) switchoverProved(ctx context.Context, group int32, server string) bool {
+	proved := false
+	err := s.sys(ctx, func(c *pgx.Conn) error {
+		return c.QueryRow(ctx, `SELECT coalesce((old_primary_report->>'`+switchoverProofKey+`')::boolean, false) FROM kingres_cp.failover_group
+			WHERE group_id = $1 AND old_server = $2 ORDER BY task_id DESC LIMIT 1`, group, server).Scan(&proved)
+	})
+	return err == nil && proved
+}

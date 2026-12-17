@@ -91,6 +91,9 @@ type RebuildRequest struct {
 	// Term is the catalog term the leader asks under: the old primary of a group is rebuilt only when it is newer than
 	// the one the role file of its directory was written under.
 	Term int64 `json:"term,omitempty"`
+	// SwitchoverProved is set by the leader when the failover that made this server the old primary was a planned switchover that proved the new primary
+	// to hold the shutdown checkpoint of the old one. Only then may the old primary join without pg_rewind (oldprimary.go, cleanJoin); it is false for every other rebuild.
+	SwitchoverProved bool `json:"switchoverProved,omitempty"`
 }
 
 // LocalStatus is what a server knows of one standby instance it runs.

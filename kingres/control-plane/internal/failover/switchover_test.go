@@ -1355,3 +1355,26 @@ func TestFailoverStillWaitsForThePositionsToSettle(t *testing.T) {
 		t.Errorf("%d reads, want two (the second confirms that the first did not move)", n)
 	}
 }
+
+// Only a planned switchover that proved the new primary to hold the shutdown checkpoint of the old one tells the rebuild of the old primary that it may skip
+// pg_rewind; a hard failover never does.
+func TestOnlyASwitchoverTellsTheRecordOfTheOldPrimaryThatItWasProved(t *testing.T) {
+	w := gracefulWorld()
+	r := w.runner()
+	w.fakeClock(r)
+	if name, err := runAll(t, r, gracefulInput()); err != nil {
+		t.Fatalf("%s: %v\n%s", name, err, strings.Join(w.log, "\n"))
+	}
+	if len(w.oldProved) != 1 || !w.oldProved[0] {
+		t.Errorf("a planned switchover: %v", w.oldProved)
+	}
+	h := newWorld()
+	hr := h.runner()
+	h.fakeClock(hr)
+	if name, err := runAll(t, hr, hardInput()); err != nil {
+		t.Fatalf("%s: %v\n%s", name, err, strings.Join(h.log, "\n"))
+	}
+	if len(h.oldProved) != 1 || h.oldProved[0] {
+		t.Errorf("a hard failover: %v", h.oldProved)
+	}
+}

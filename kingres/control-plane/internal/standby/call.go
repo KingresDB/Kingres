@@ -66,7 +66,7 @@ func (a *Agent) HandleCall(ctx context.Context, key string, body []byte) (res an
 		if err := json.Unmarshal(body, &r); err != nil {
 			return nil, bad(errors.New("the body is not a rebuild request"))
 		}
-		res, err := a.rebuild(ctx, r.Entry, r.Diverged, r.Term)
+		res, err := a.rebuildWith(ctx, r.Entry, r.Diverged, r.Term, r.SwitchoverProved)
 		return res, mapErr(err)
 	case CallStatus:
 		return a.Status(ctx), nil

@@ -155,7 +155,9 @@ func (a *Agent) maintainPrimary(ctx context.Context, lp localPrimary) error {
 			// has not lost anything: the mark is taken back (it would otherwise keep the standby out of the synchronous list, and make the leader rebuild it
 			// from a base backup the moment the failover is over).
 			if s, have := slots[SlotName(e.ID)]; have && !s.lost && s.active && StreamingUnder(streaming, AppName(e.ID)) && e.Ready {
-				if err := a.local.clearDropped(e); err == nil {
+				if err := a.local.clearDropped(e); err != nil {
+					a.Log.Warn("standby: the mark of a lost slot could not be taken back, the standby stays out of the synchronous list", "group", g, "standby", e.ID, "error", err)
+				} else {
 					st.Dropped = a.local.snapshot().Dropped
 				}
 			}

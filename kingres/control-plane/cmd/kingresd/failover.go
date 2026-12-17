@@ -670,6 +670,13 @@ func (p *foPlanner) AfterPromotion(ctx context.Context, group int32, promoted fa
 			if _, err := tx.Exec(ctx, `UPDATE kingres_cp.standby SET slot_name = $2 WHERE standby_id = $1`, id, standby.SlotName(id)); err != nil {
 				return err
 			}
+			if old.SwitchoverProved {
+				// The proof of a planned switchover is written in the same transaction, on the row of this run: the leader reads it when it rebuilds the old primary, and
+				// the report that the rebuild writes later replaces it (standby.MarkSwitchoverProved).
+				if err := standby.MarkSwitchoverProved(ctx, tx, group, old.Server); err != nil {
+					return err
+				}
+			}
 		}
 		return tx.Commit(ctx)
 	})
