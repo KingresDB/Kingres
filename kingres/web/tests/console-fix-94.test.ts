@@ -4,10 +4,18 @@
 // Fixes of the review of pull request 94 (console): the lineages of the backups beyond the first page, the edit of a connection that logs in with a
 // client certificate, the first tab of the Security page once the role is known, the restore of the preferred primaries, and the small ones.
 import { describe, expect, it } from 'vitest'
-import { screen, within } from '@testing-library/vue'
+import { screen, waitFor, within } from '@testing-library/vue'
 import userEvent from '@testing-library/user-event'
 import { backupMockState, setBackupOn } from '@/mocks/backup'
+import { getState } from '@/mocks/http'
+import { mockServer } from '@/mocks/server'
 import { renderApp } from './helpers'
+
+const puts: Record<string, unknown>[] = []
+mockServer.events.on('request:start', async ({ request }) => {
+  if (request.method === 'PUT' && /transfer-connections\/7$/.test(new URL(request.url).pathname))
+    puts.push(JSON.parse(await request.clone().text()) as Record<string, unknown>)
+})
 
 describe('the lineages of the backups', () => {
   it('loads the lineages after the first 50 with Load more', async () => {
@@ -23,5 +31,49 @@ describe('the lineages of the backups', () => {
     await user.click(lineages.getByTestId('lineages-more'))
     expect(await lineages.findByTestId('lineage-62')).toBeInTheDocument()
     expect(lineages.queryByTestId('lineages-more')).toBeNull()
+  })
+})
+
+describe('a connection that logs in with a client certificate', () => {
+  it('is moved with the certificate and its key, not a password', async () => {
+    const s = getState()
+    s.settings.liveTransfer!.enabled = true
+    s.liveConnections.push({
+      connectionId: 7,
+      name: 'cert-1',
+      purpose: 'target',
+      singleUse: false,
+      host: 'db.example.org',
+      port: 5432,
+      databaseName: 'app',
+      userName: 'kingres_push',
+      sslmode: 'verify-full',
+      hasPassword: false,
+      hasClientCertificate: true,
+      rootCertificateDigest: null,
+      createdBy: 'alice',
+      createdAt: '2026-12-03T09:00:00Z',
+      lastTest: null,
+    })
+    s.nextLiveConnection = 8
+    const user = userEvent.setup()
+    await renderApp('/settings')
+    await user.click(await screen.findByTestId('tc-edit-cert-1'))
+    const d = within(await screen.findByRole('dialog'))
+    expect(d.queryByLabelText(/^password/i)).toBeNull()
+    await user.clear(d.getByLabelText(/^host/i))
+    await user.type(d.getByLabelText(/^host/i), 'db2.example.org')
+    await user.click(d.getByTestId('tc-edit-save'))
+    expect(await d.findByText(/certificate and its key are given again/i)).toBeInTheDocument()
+    expect(puts).toHaveLength(0)
+    await user.type(d.getByTestId('tc-edit-client-certificate'), 'CERT')
+    await user.type(d.getByTestId('tc-edit-client-key'), 'KEY')
+    await user.click(d.getByTestId('tc-edit-save'))
+    await waitFor(() => expect(puts).toHaveLength(1))
+    expect(puts[0]).toEqual({
+      host: 'db2.example.org',
+      clientCertificate: 'CERT',
+      clientKey: 'KEY',
+    })
   })
 })
