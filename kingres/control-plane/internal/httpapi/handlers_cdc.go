@@ -82,6 +82,9 @@ func (s *Server) cdcHandlers() map[string]handlerFunc {
 // ------------------------------------------------------------------ the records and the sources
 
 func (s *Server) cdcRecords() (cdcstore.Records, error) {
+	if s.deps.CdcRecords.Run != nil {
+		return s.deps.CdcRecords, nil
+	}
 	o, err := s.needOps()
 	if err != nil {
 		return cdcstore.Records{}, err

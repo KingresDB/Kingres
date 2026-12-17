@@ -27,6 +27,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsource"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/contract"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/livetransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/localsettings"
@@ -159,6 +160,8 @@ type Deps struct {
 	LiveOut livetransfer.OutService
 	// Cdc is the runtime of the tasks and the keeper of the mirrors (phase 25); nil: this build answers 503 runner_unavailable to every operation that starts a task.
 	Cdc CdcRuntime
+	// CdcRecords, when it has a Run, replaces the records of the mirrors that are read from Ops.SystemTx (a test over a database of its own).
+	CdcRecords cdcstore.Records
 	// CdcSources lets a process or a test replace parts of the service of the sources (the credential store); nil: the service is built from Ops.
 	CdcSources func(*cdcsource.Service) *cdcsource.Service
 	// LiveIn is the service of the incoming transfers (contract 0.55.0); nil: this build cannot preview or start one.
