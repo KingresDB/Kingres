@@ -126,6 +126,7 @@ const CANNOT: Record<string, string> = {
           <GateButton
             op="refreshWarmupReport"
             small
+            :disabled="refreshing.isPending.value"
             data-testid="report-refresh"
             @click="refreshing.mutate()"
           >
@@ -142,7 +143,7 @@ const CANNOT: Record<string, string> = {
           <GateButton
             op="computeMemoryAdvice"
             small
-            :disabled="!advicePart"
+            :disabled="!advicePart || compute.isPending.value"
             :blocked-reason="advicePart ? '' : 'The part Memory advice is off.'"
             data-testid="advise"
             @click="compute.mutate()"

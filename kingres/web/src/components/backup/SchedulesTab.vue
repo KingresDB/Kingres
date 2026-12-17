@@ -14,6 +14,7 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
 import TaskActionDialog from '@/components/TaskActionDialog.vue'
 import ScheduleDialog from './ScheduleDialog.vue'
+import { useResumeDialog } from '@/composables/useResumeDialog'
 import { endpoints } from '@/api/endpoints'
 import { keys, useBackupSchedules, useRestorePoints } from '@/api/queries'
 import type { components } from '@/api/schema'
@@ -25,6 +26,13 @@ const schedules = useBackupSchedules()
 const client = useQueryClient()
 const taking = ref(false)
 const editing = ref<Schedule | 'new' | null>(null)
+// The way back from a step the dialog sent the person to opens it again, with what they had typed.
+useResumeDialog(
+  () => ['schedule:new', ...schedules.items.value.map((s) => `schedule:${s.id}`)],
+  (key) => {
+    editing.value = schedules.items.value.find((s) => `schedule:${s.id}` === key) ?? 'new'
+  },
+)
 const removing = ref<Schedule | null>(null)
 const remove = useMutation({
   mutationFn: (s: Schedule) => endpoints.deleteBackupSchedule(s.id),

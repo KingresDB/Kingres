@@ -6,6 +6,7 @@ import { computed, ref, watch } from 'vue'
 import TableWrap from '@/components/TableWrap.vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import TabBar from '@/components/TabBar.vue'
+import { keepReturn } from '@/lib/return-to'
 import DatabaseExtensionsTab from '@/components/extensions/DatabaseExtensionsTab.vue'
 import CloneTab from '@/components/clone/CloneTab.vue'
 import SnapshotsTab from '@/components/clone/SnapshotsTab.vue'
@@ -35,6 +36,7 @@ import { matchesStorage, storageKind, type StorageFilter } from '@/lib/analytics
 import TransfersPanel from '@/components/transfers/TransfersPanel.vue'
 import DatabaseTransferActions from '@/components/transfers/DatabaseTransferActions.vue'
 import TableTransferActions from '@/components/transfers/TableTransferActions.vue'
+import { useResumeDialog } from '@/composables/useResumeDialog'
 import { endpoints } from '@/api/endpoints'
 import { keys, useDatabase, useTables } from '@/api/queries'
 import { DATABASE_STATUS, DURABILITY_LABEL, LEDGER_MODE_LABEL, LEDGER_STATE } from '@/lib/status'
@@ -61,7 +63,7 @@ const tab = computed({
       ? route.query.tab
       : 'overview',
   set: (id: string) => {
-    void router.replace({ query: id === 'overview' ? {} : { tab: id } })
+    void router.replace({ query: keepReturn(route.query, id === 'overview' ? {} : { tab: id }) })
   },
 })
 const database = useDatabase(() => props.name)
@@ -75,6 +77,11 @@ const shownRows = computed(() =>
 )
 
 const dialog = ref<'edit' | 'drop' | null>(null)
+// The way back from a step the edit dialog sent the person to opens it again, with what they had changed.
+useResumeDialog(
+  () => (db.value ? `edit-database:${db.value.name}` : null),
+  () => (dialog.value = 'edit'),
+)
 const distributing = ref<Table | null>(null)
 const ledgerFor = ref<Table | null>(null)
 const converting = ref<Table | null>(null)

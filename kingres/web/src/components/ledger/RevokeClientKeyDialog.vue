@@ -34,6 +34,8 @@ const revoke = useMutation({
   },
 })
 function submit(): void {
+  // Enter in a field comes here as well as the button: a save that is on its way is not sent twice.
+  if (revoke.isPending.value) return
   revoke.reset()
   const r = reason.value.trim()
   error.value = r.length < 1 || r.length > 200 ? 'Give a reason of 1 to 200 characters.' : ''

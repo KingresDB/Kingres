@@ -60,6 +60,9 @@ const giveBack = useMutation({
   mutationFn: (id: string) => endpoints.updateServer(id, { shouldHaveShards: true }),
   onSettled: () => {
     void client.invalidateQueries({ queryKey: keys.servers })
+    void client.invalidateQueries({ queryKey: ['server'] })
+    void client.invalidateQueries({ queryKey: keys.cluster })
+    void client.invalidateQueries({ queryKey: keys.topology })
     void client.invalidateQueries({ queryKey: keys.rebalance })
   },
 })
@@ -74,7 +77,10 @@ watch(
     if (route.hash !== '#server-groups' || !drawn || scrolledFor === path) return
     scrolledFor = path
     await nextTick()
-    document.getElementById('server-groups')?.scrollIntoView({ block: 'start' })
+    const el = document.getElementById('server-groups')
+    el?.scrollIntoView?.({ block: 'start' })
+    // the keyboard and the screen reader land there too, not only the eyes
+    el?.focus({ preventScroll: true })
   },
   { immediate: true },
 )
@@ -289,13 +295,13 @@ function choose(id: string, s: Server): void {
     </p>
   </QueryBoundary>
 
-  <div id="server-groups" class="section-gap"><ServerGroupsPanel /></div>
+  <div id="server-groups" class="section-gap" tabindex="-1"><ServerGroupsPanel /></div>
   <div class="section-gap"><ServerPackagesCard /></div>
 
   <FailoverDialog
     v-if="dialog?.kind === 'failover' && dialog.server"
     :server="dialog.server"
-    :invalidate="[keys.servers, keys.topology]"
+    :invalidate="[keys.servers, keys.topology, keys.cluster, keys.tasks, ['server']]"
     @close="dialog = null"
   />
   <DrainServerDialog
@@ -314,7 +320,14 @@ function choose(id: string, s: Server): void {
     "
     :kind="dialog.kind"
     :server="dialog.server"
-    :invalidate="[keys.servers, keys.topology]"
+    :invalidate="[
+      keys.servers,
+      keys.topology,
+      keys.cluster,
+      keys.rebalance,
+      keys.tasks,
+      ['server'],
+    ]"
     @close="dialog = null"
     @drain="swapTo('drain')"
     @failover="swapTo('failover')"

@@ -20,6 +20,7 @@ import OrphanSnapshots from '@/components/clone/OrphanSnapshots.vue'
 import ImportDatabaseDialog from '@/components/transfers/ImportDatabaseDialog.vue'
 import AdoptDatabaseDialog from '@/components/AdoptDatabaseDialog.vue'
 import { useSessionStore } from '@/stores/session'
+import { useResumeDialog } from '@/composables/useResumeDialog'
 import {
   useClusterSettings,
   useDatabaseCreateOptions,
@@ -44,6 +45,11 @@ if (route?.query.new !== undefined) {
   delete rest.new
   void router.replace({ query: rest })
 }
+// The way back from a step the dialog sent the person to opens it again, with what they had typed.
+useResumeDialog(
+  () => (useSessionStore().can('createDatabase') ? 'create-database' : null),
+  () => (creating.value = true),
+)
 const importing = ref(false)
 // Databases that SQL made and the control plane does not manage (issue 59): an administrator can adopt them.
 const session = useSessionStore()

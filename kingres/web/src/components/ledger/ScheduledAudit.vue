@@ -105,6 +105,7 @@ const ackOf = ref<string | null>(null)
           <GateButton
             op="updateLedgerPublicationAudit"
             small
+            :disabled="update.isPending.value"
             data-testid="audit-toggle"
             @click="update.mutate({ enabled: !a.enabled })"
             >{{ a.enabled ? 'Switch the audit off' : 'Switch the audit on' }}</GateButton

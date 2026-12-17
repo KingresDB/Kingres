@@ -7,7 +7,8 @@
 import { computed, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import SafeName from '@/components/SafeName.vue'
-import { RETURN_KEY, returnLabel, safeReturnPath, withoutReturn } from '@/lib/return-to'
+import { draftKeys, draftOnPath } from '@/lib/dialog-drafts'
+import { RESUME_KEY, RETURN_KEY, returnLabel, safeReturnPath, withoutReturn } from '@/lib/return-to'
 
 const route = useRoute()
 const router = useRouter()
@@ -39,14 +40,31 @@ watch(
   { immediate: true },
 )
 const label = computed(() => (back.value ? returnLabel(router, back.value.path) : ''))
+// A dialog that was left for this step (lib/dialog-drafts.ts): the way back reopens it with what was typed.
+const draft = computed(() => {
+  void draftKeys.value
+  return back.value ? draftOnPath(back.value.path) : null
+})
+const target = computed(() => {
+  if (!back.value) return '/'
+  if (!draft.value) return back.value.path
+  const at = back.value.path.indexOf('#')
+  const path = at >= 0 ? back.value.path.slice(0, at) : back.value.path
+  const hash = at >= 0 ? back.value.path.slice(at) : ''
+  return `${path}${path.includes('?') ? '&' : '?'}${RESUME_KEY}=${encodeURIComponent(draft.value.key)}${hash}`
+})
 </script>
 
 <template>
   <nav v-if="back" class="return-bar" aria-label="Way back" data-testid="return-bar">
-    <RouterLink :to="back.path" data-testid="return-link"
+    <RouterLink :to="target" data-testid="return-link"
       >&larr; Back to <SafeName :value="label" :max="80"
     /></RouterLink>
-    <span class="muted">Go back there when this step is done, to carry on.</span>
+    <span v-if="draft" class="muted" data-testid="return-draft"
+      >Go back there when this step is done: <SafeName :value="draft.title" :max="80" /> opens again
+      with what you typed.</span
+    >
+    <span v-else class="muted">Go back there when this step is done, to carry on.</span>
     <button
       type="button"
       class="btn btn-small return-close"

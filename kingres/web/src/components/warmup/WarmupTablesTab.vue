@@ -6,6 +6,7 @@
 import WarmupPartOff from './WarmupPartOff.vue'
 import { computed, ref } from 'vue'
 import { useMutation } from '@tanstack/vue-query'
+import { RouterLink } from 'vue-router'
 import AppDialog from '../AppDialog.vue'
 import ConfirmDialog from '../ConfirmDialog.vue'
 import FormField from '../FormField.vue'
@@ -120,6 +121,8 @@ const save = useMutation({
 
 // --- pause, warm now, remove
 const removing = ref<Policy | null>(null)
+/** The table a run was just started for: the run is listed on the Runs tab, and the person is told so. */
+const warmedNow = ref<string | null>(null)
 const act = useMutation({
   mutationFn: async (a: { kind: 'pause' | 'run' | 'remove'; p: Policy }) => {
     const { p } = a
@@ -130,14 +133,16 @@ const act = useMutation({
       revision: p.revision,
     })
   },
-  onSuccess: () => {
+  onSuccess: (_result, a) => {
     error.value = null
     removing.value = null
+    warmedNow.value = a.kind === 'run' ? `${a.p.schema}.${a.p.table}` : null
     void refresh()
   },
   onError: (e) => {
     error.value = e
     removing.value = null
+    warmedNow.value = null
   },
 })
 </script>
@@ -152,6 +157,15 @@ const act = useMutation({
     />
     <template v-else>
       <ProblemNotice v-if="error" :error="error" />
+      <p v-if="warmedNow" class="notice tone-ok" role="status" data-testid="wt-warmed">
+        <span aria-hidden="true">&#10003;</span>
+        <span>
+          A run was started for {{ warmedNow }}.
+          <RouterLink :to="{ name: 'warmup', query: { tab: 'runs' } }"
+            >See it on the Runs tab</RouterLink
+          >.
+        </span>
+      </p>
       <WarmupPartOff
         v-if="!manual"
         part="manual"
@@ -217,13 +231,18 @@ const act = useMutation({
                     <GateButton
                       op="startWarmupRun"
                       small
-                      :disabled="!manual"
+                      :disabled="!manual || act.isPending.value"
                       :blocked-reason="manual ? '' : 'The part Manual warm-up is off.'"
                       @click="act.mutate({ kind: 'run', p })"
                     >
                       Warm now
                     </GateButton>
-                    <GateButton op="putWarmPolicy" small @click="act.mutate({ kind: 'pause', p })">
+                    <GateButton
+                      op="putWarmPolicy"
+                      small
+                      :disabled="act.isPending.value"
+                      @click="act.mutate({ kind: 'pause', p })"
+                    >
                       {{ p.options.enabled ? 'Pause' : 'Resume' }}
                     </GateButton>
                     <GateButton op="deleteWarmPolicy" small variant="danger" @click="removing = p"

@@ -99,6 +99,9 @@ describe('the page of the stored secrets', () => {
     const { user, page } = await openPage()
     const row = within(await page.findByTestId('stored-secret-s-1f2e3d'))
     await user.click(row.getByRole('button', { name: /Discard the staged generation/ }))
+    await user.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: /^discard$/i }),
+    )
     await waitFor(() => expect(storedSecrets(getState())[0]?.stagedGeneration).toBe(0))
     await waitFor(() =>
       expect(

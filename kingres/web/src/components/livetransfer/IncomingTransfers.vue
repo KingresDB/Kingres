@@ -231,6 +231,16 @@ const abandon = useMutation({
       the new database gets its final name only at the finish. The source needs
       <code>wal_level = logical</code> and a login with <code>REPLICATION</code>.
     </p>
+    <ProblemNotice
+      v-if="pause.error.value"
+      :error="pause.error.value"
+      data-testid="it-pause-error"
+    />
+    <ProblemNotice
+      v-if="resume.error.value"
+      :error="resume.error.value"
+      data-testid="it-resume-error"
+    />
     <QueryBoundary
       :loading="list.isPending.value"
       :error="list.error.value"
@@ -284,6 +294,7 @@ const abandon = useMutation({
                   v-if="t.stateDetail?.startsWith('paused_by_admin:')"
                   op="resumeLiveTransfer"
                   small
+                  :disabled="resume.isPending.value"
                   :data-testid="`it-resume-${t.transferId}`"
                   @click="resume.mutate(t)"
                 >
@@ -293,7 +304,7 @@ const abandon = useMutation({
                   v-else
                   op="pauseLiveTransfer"
                   small
-                  :disabled="!PAUSABLE.includes(t.state)"
+                  :disabled="!PAUSABLE.includes(t.state) || pause.isPending.value"
                   :data-testid="`it-pause-${t.transferId}`"
                   @click="pause.mutate(t)"
                 >

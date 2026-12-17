@@ -100,7 +100,9 @@ watch(
     const el = document.getElementById(hash.slice(1))
     if (!el) return
     scrolledFor = path
-    el.scrollIntoView({ block: 'start' })
+    el.scrollIntoView?.({ block: 'start' })
+    // the keyboard and the screen reader land there too, not only the eyes
+    el.focus({ preventScroll: true })
   },
   { immediate: true },
 )
@@ -226,6 +228,7 @@ watch(
         v-for="g in groups"
         :id="`g-${g.id}`"
         :key="g.id"
+        tabindex="-1"
         class="card stack"
         :aria-labelledby="`g-${g.id}-h`"
         :data-testid="`group-${g.id}`"

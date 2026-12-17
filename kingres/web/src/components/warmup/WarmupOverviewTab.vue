@@ -121,7 +121,7 @@ const pause = useMutation({
           <GateButton
             op="updateWarmupSettings"
             small
-            :disabled="!o.enabled"
+            :disabled="!o.enabled || update.isPending.value"
             :blocked-reason="o.enabled ? '' : 'Switch Warm-up on first.'"
             :data-testid="`warmup-part-${p.id}`"
             @click="setPart(p.id, !o.parts[p.id])"
@@ -152,10 +152,20 @@ const pause = useMutation({
             :aria-describedby="f.ariaDescribedby"
           />
         </FormField>
-        <GateButton op="pauseAllWarming" data-testid="warmup-pause" @click="pause.mutate(minutes)">
+        <GateButton
+          op="pauseAllWarming"
+          :disabled="pause.isPending.value"
+          data-testid="warmup-pause"
+          @click="pause.mutate(minutes)"
+        >
           Pause
         </GateButton>
-        <GateButton op="pauseAllWarming" data-testid="warmup-resume-all" @click="pause.mutate(0)">
+        <GateButton
+          op="pauseAllWarming"
+          :disabled="pause.isPending.value"
+          data-testid="warmup-resume-all"
+          @click="pause.mutate(0)"
+        >
           Resume now
         </GateButton>
       </div>

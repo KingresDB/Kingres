@@ -237,6 +237,8 @@ const action = useTaskAction<'first' | 'retry'>(
       keys.configSummary,
       keys.configTime,
       keys.servers,
+      keys.alerts,
+      keys.tasks,
     ],
     label: () => props.title ?? `Change ${props.name}`,
   },

@@ -54,8 +54,12 @@ const others = computed(() => all.value.length - shown.value.length)
 /** The uploads this tab started and has not finished with (the tab's own memory; the server lists none). */
 const uploads = computed<StoredUpload[]>(() => listStoredUploads(session.username ?? ''))
 const uploadError = ref<unknown>(null)
+/** The upload whose delete is on its way: its button waits, so one upload is not deleted twice. */
+const deletingUpload = ref<string | null>(null)
 async function deleteUpload(u: StoredUpload): Promise<void> {
+  if (deletingUpload.value !== null) return
   uploadError.value = null
+  deletingUpload.value = u.uploadId
   try {
     await endpoints.deleteDataUpload(u.uploadId)
   } catch (error) {
@@ -66,6 +70,8 @@ async function deleteUpload(u: StoredUpload): Promise<void> {
       if (isSessionLost(error)) reportSessionLost()
       return
     }
+  } finally {
+    deletingUpload.value = null
   }
   forgetUpload(u.uploadId)
 }
@@ -233,6 +239,7 @@ function levels(e: DataExport): string {
             op="deleteDataUpload"
             small
             variant="danger"
+            :disabled="deletingUpload !== null"
             :aria-label="`Delete upload of ${u.fileName}`"
             @click="deleteUpload(u)"
           >

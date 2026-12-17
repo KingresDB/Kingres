@@ -64,6 +64,7 @@ const act = useMutation({
         <GateButton
           op="startWarmupRun"
           variant="primary"
+          :disabled="act.isPending.value"
           data-testid="start-run"
           @click="act.mutate({ kind: 'start' })"
         >
@@ -113,6 +114,7 @@ const act = useMutation({
                     v-if="r.state === 'running' && !r.paused"
                     op="pauseWarmupRun"
                     small
+                    :disabled="act.isPending.value"
                     @click="act.mutate({ kind: 'pause', id: r.id })"
                   >
                     Pause
@@ -121,6 +123,7 @@ const act = useMutation({
                     v-if="r.paused"
                     op="resumeWarmupRun"
                     small
+                    :disabled="act.isPending.value"
                     @click="act.mutate({ kind: 'resume', id: r.id })"
                   >
                     Resume

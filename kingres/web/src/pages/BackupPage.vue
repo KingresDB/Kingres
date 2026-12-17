@@ -12,6 +12,7 @@ import EnableBackupFlow from '@/components/backup/EnableBackupFlow.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
 import RoleNote from '@/components/RoleNote.vue'
 import TabBar from '@/components/TabBar.vue'
+import { keepReturn } from '@/lib/return-to'
 import BackupSetupGuide from '@/components/backup/BackupSetupGuide.vue'
 import OverviewTab from '@/components/backup/OverviewTab.vue'
 import RepositoriesTab from '@/components/backup/RepositoriesTab.vue'
@@ -43,7 +44,7 @@ const tab = computed({
     return TABS.some((x) => x.id === t) ? (t as string) : 'overview'
   },
   set: (id: string) => {
-    void router.replace({ query: id === 'overview' ? {} : { tab: id } })
+    void router.replace({ query: keepReturn(route.query, id === 'overview' ? {} : { tab: id }) })
   },
 })
 </script>

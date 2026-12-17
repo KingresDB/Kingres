@@ -8,6 +8,7 @@ import { useRoute, useRouter } from 'vue-router'
 import PageHeader from '@/components/PageHeader.vue'
 import RoleNote from '@/components/RoleNote.vue'
 import TabBar from '@/components/TabBar.vue'
+import { keepReturn } from '@/lib/return-to'
 import RolesPanel from '@/components/security/RolesPanel.vue'
 import GrantsPanel from '@/components/security/GrantsPanel.vue'
 import NetworkPanel from '@/components/security/NetworkPanel.vue'
@@ -48,7 +49,7 @@ const tab = computed({
     return tabs.value.some((x) => x.id === t) ? (t as string) : first.value
   },
   set: (id: string) => {
-    void router.replace({ query: id === first.value ? {} : { tab: id } })
+    void router.replace({ query: keepReturn(route.query, id === first.value ? {} : { tab: id }) })
   },
 })
 </script>

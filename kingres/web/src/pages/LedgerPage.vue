@@ -11,6 +11,7 @@ import { useRoute, useRouter } from 'vue-router'
 import PageHeader from '@/components/PageHeader.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
 import TabBar from '@/components/TabBar.vue'
+import { keepReturn } from '@/lib/return-to'
 import RemedyLink from '@/components/RemedyLink.vue'
 import { ledgerDatabaseRemedy } from '@/lib/remedies/data'
 import SafeName from '@/components/SafeName.vue'
@@ -52,7 +53,10 @@ const tab = computed({
 })
 /** The query of the address: the database and the tab, each only when it is not the default. */
 function queryOf(db: string, id: string): Record<string, string> {
-  return { ...(db ? { db } : {}), ...(id === 'overview' ? {} : { tab: id }) }
+  return keepReturn(route.query, {
+    ...(db ? { db } : {}),
+    ...(id === 'overview' ? {} : { tab: id }),
+  })
 }
 
 watch(

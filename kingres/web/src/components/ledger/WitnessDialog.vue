@@ -89,6 +89,8 @@ const notice = computed(() => {
 })
 
 function submit(): void {
+  // Enter in a field comes here as well as the button: a save that is on its way is not sent twice.
+  if (save.isPending.value) return
   unchanged.value = false
   save.reset()
   errors.value = validateWitnessForm(form, editing.value)

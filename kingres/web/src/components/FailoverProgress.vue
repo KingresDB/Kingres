@@ -113,14 +113,18 @@ const assessments = computed(() =>
     }),
 )
 
+// Cancelling stops a failover that may be half done: the person confirms it first.
+const cancelAsked = ref(false)
 const cancel = useMutation({
   mutationFn: () => endpoints.cancelTask(taskId.value as number),
-  onSettled: () =>
-    Promise.all([
+  onSettled: () => {
+    cancelAsked.value = false
+    return Promise.all([
       client.invalidateQueries({ queryKey: keys.failover }),
       client.invalidateQueries({ queryKey: keys.tasks }),
       client.invalidateQueries({ queryKey: keys.topology }),
-    ]),
+    ])
+  },
 })
 
 // Giving up the bootstrap of the map group (contract 0.18.0). The candidate lets go of its lease, and for a planned switchover the old leader rolls back; a
@@ -378,7 +382,7 @@ watch(
           op="cancelTask"
           :blocked-reason="cancelBlocked"
           data-testid="cancel-failover"
-          @click="cancel.mutate()"
+          @click="cancelAsked = true"
         >
           Cancel
         </GateButton>
@@ -389,7 +393,7 @@ watch(
         op="cancelTask"
         :blocked-reason="cancelBlocked"
         data-testid="cancel-failover"
-        @click="cancel.mutate()"
+        @click="cancelAsked = true"
       >
         Cancel the failover
       </GateButton>
@@ -417,6 +421,20 @@ watch(
     </div>
   </section>
 
+  <ConfirmDialog
+    v-if="cancelAsked"
+    title="Cancel the failover"
+    confirm-label="Cancel the failover"
+    danger
+    :busy="cancel.isPending.value"
+    @confirm="cancel.mutate()"
+    @cancel="cancelAsked = false"
+  >
+    <p>
+      The failover stops at the end of the step that runs. Steps that are done stay done and are not
+      undone. The run is recorded as cancelled, and the report says what was done.
+    </p>
+  </ConfirmDialog>
   <ConfirmDialog
     v-if="deciding"
     title="Continue and accept data loss"

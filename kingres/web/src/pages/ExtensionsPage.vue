@@ -9,6 +9,7 @@ import { useRoute, useRouter } from 'vue-router'
 import PageHeader from '@/components/PageHeader.vue'
 import RoleNote from '@/components/RoleNote.vue'
 import TabBar from '@/components/TabBar.vue'
+import { keepReturn } from '@/lib/return-to'
 import ClusterCatalogueTab from '@/components/extensions/ClusterCatalogueTab.vue'
 import PreloadTab from '@/components/extensions/PreloadTab.vue'
 import ExtensionHistoryTab from '@/components/extensions/ExtensionHistoryTab.vue'
@@ -26,7 +27,7 @@ const tab = computed({
     return TABS.some((x) => x.id === t) ? (t as string) : 'catalogue'
   },
   set: (id: string) => {
-    void router.replace({ query: id === 'catalogue' ? {} : { tab: id } })
+    void router.replace({ query: keepReturn(route.query, id === 'catalogue' ? {} : { tab: id }) })
   },
 })
 </script>

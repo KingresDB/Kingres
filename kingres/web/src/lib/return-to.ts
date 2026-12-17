@@ -15,6 +15,9 @@ import type {
 /** The name of the query member that carries the page to return to. */
 export const RETURN_KEY = 'from'
 
+/** The name of the query member that asks a page to reopen the dialog (by key) that was left (lib/dialog-drafts.ts). */
+export const RESUME_KEY = 'resume'
+
 /** A path of this console: it starts with one slash and is not a link to another site or a protocol. */
 export function safeReturnPath(v: unknown): string | null {
   if (typeof v !== 'string' || v.length === 0 || v.length > 2000) return null
@@ -68,6 +71,15 @@ export function returnLabel(router: Router, path: string): string {
   } catch {
     return 'the previous page'
   }
+}
+
+/** `query` of a move inside a page (another tab) with the way back of the current address kept, so a reload still has it. */
+export function keepReturn(
+  current: LocationQuery,
+  query: Record<string, string>,
+): Record<string, string> {
+  const from = safeReturnPath(current[RETURN_KEY])
+  return from ? { ...query, [RETURN_KEY]: from } : query
 }
 
 /** A path without the `from` member of its query. */

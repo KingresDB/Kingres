@@ -167,6 +167,7 @@ const STATE_LABEL = { open: 'Open', acknowledged: 'Acknowledged', resolved: 'Res
                   v-if="idIsExact(a.id)"
                   op="acknowledgeAlert"
                   small
+                  :disabled="ack.isPending.value"
                   :aria-label="`Acknowledge alert ${safeText(alertTitle(a), 80)}`"
                   @click="ack.mutate(a.id)"
                   >Acknowledge</GateButton

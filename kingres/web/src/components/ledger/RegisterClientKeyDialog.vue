@@ -33,6 +33,8 @@ const serverErrors = computed(() =>
 const errorFor = (f: string): string | undefined => errors.value[f] ?? serverErrors.value[f]
 
 function submit(): void {
+  // Enter in a field comes here as well as the button: a save that is on its way is not sent twice.
+  if (save.isPending.value) return
   save.reset()
   errors.value = validateRegister(form)
   if (Object.keys(errors.value).length === 0) save.mutate()

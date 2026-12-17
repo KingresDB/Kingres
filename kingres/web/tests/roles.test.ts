@@ -73,7 +73,9 @@ describe('role-based UI', () => {
   it('keeps a role out of a page that needs a higher one', async () => {
     const { router } = await renderApp('/logs', { user: 'viewer' })
     await waitFor(() => expect(router.currentRoute.value.name).toBe('forbidden'))
-    expect(await screen.findByText(/your account cannot open this page/i)).toBeInTheDocument()
+    // the page is named, with the role that opens it
+    expect(await screen.findByText(/your account cannot open logs/i)).toBeInTheDocument()
+    expect(screen.getByTestId('forbidden-role')).toHaveTextContent('kingres_ops')
   })
 
   it('redirects a signed-out visitor to the sign-in page', async () => {

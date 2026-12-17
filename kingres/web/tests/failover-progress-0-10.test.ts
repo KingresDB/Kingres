@@ -86,6 +86,12 @@ describe('a run in progress', () => {
     await startByHand(user)
     const card = await screen.findByTestId('failover-progress')
     await user.click(within(card).getByTestId('cancel-failover'))
+    await user.click(
+      within(await screen.findByRole('dialog', { name: /cancel the failover/i })).getByRole(
+        'button',
+        { name: /^cancel the failover$/i },
+      ),
+    )
     await waitFor(() => expect(screen.queryByTestId('failover-progress')).not.toBeInTheDocument(), {
       timeout: 30_000,
     })
@@ -218,6 +224,12 @@ describe('a run that waits for a decision', () => {
     const user = userEvent.setup()
     const panel = await pause(user)
     await user.click(within(panel).getByTestId('cancel-failover'))
+    await user.click(
+      within(await screen.findByRole('dialog', { name: /cancel the failover/i })).getByRole(
+        'button',
+        { name: /^cancel the failover$/i },
+      ),
+    )
     await waitFor(() => expect(runTask()?.task.state).toBe('failed'))
     expect(runTask()?.task.error?.code).toBe('cancelled')
     expect(getState().groups.find((g) => g.id === 2)?.primaryServerId).toBe('10.0.0.12')

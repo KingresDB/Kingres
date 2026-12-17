@@ -5,8 +5,9 @@
 // `table.alter` and `table.partition`, contract 0.14.0): the one that runs, with its steps, and Cancel while the task can be
 // cancelled; the last one that failed, in words, with the step and the code; and the last one that finished. A cancelled task
 // says what the control plane reports about undoing it (never that the table is as it was). The change buttons of the page are off while one runs.
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { useMutation, useQueryClient } from '@tanstack/vue-query'
+import ConfirmDialog from '../ConfirmDialog.vue'
 import GateButton from '../GateButton.vue'
 import ProblemNotice from '../ProblemNotice.vue'
 import SafeName from '../SafeName.vue'
@@ -41,8 +42,13 @@ const failureShown = computed(() => {
   return d && Date.parse(d.updatedAt) > Date.parse(f.updatedAt) ? null : f
 })
 
+// Cancelling ends a change that may be half done: the person confirms it first.
+const confirmCancel = ref<Task | null>(null)
 const cancel = useMutation({
   mutationFn: (id: number) => endpoints.cancelTask(id),
+  onSuccess: () => {
+    confirmCancel.value = null
+  },
   onSettled: () =>
     Promise.all([
       client.invalidateQueries({ queryKey: keys.tasks }),
@@ -76,7 +82,7 @@ const cancelled = (t: Task): boolean => t.error?.code === 'cancelled'
           data-testid="table-task-cancel"
           :blocked-reason="cancelBlocked(running)"
           :disabled="cancel.isPending.value"
-          @click="cancel.mutate(running.id)"
+          @click="((confirmCancel = running), cancel.reset())"
         >
           Cancel the task
         </GateButton>
@@ -84,7 +90,7 @@ const cancelled = (t: Task): boolean => t.error?.code === 'cancelled'
           cancelBlocked(running)
         }}</span>
       </div>
-      <ProblemNotice v-if="cancel.error.value" :error="cancel.error.value" />
+      <ProblemNotice v-if="cancel.error.value && !confirmCancel" :error="cancel.error.value" />
     </div>
     <div
       v-if="failureShown"
@@ -133,4 +139,20 @@ const cancelled = (t: Task): boolean => t.error?.code === 'cancelled'
       {{ formatDateTime(lastDone.updatedAt) }} (task {{ lastDone.id }}).
     </p>
   </section>
+
+  <ConfirmDialog
+    v-if="confirmCancel"
+    :title="`Cancel the task: ${kindLabel(confirmCancel)}`"
+    confirm-label="Cancel the task"
+    danger
+    :busy="cancel.isPending.value"
+    @confirm="cancel.mutate(confirmCancel.id)"
+    @cancel="confirmCancel = null"
+  >
+    <p>
+      The task stops at the end of the step that runs. Steps that are done stay done and are not
+      undone; the control plane then undoes what it can.
+    </p>
+    <ProblemNotice v-if="cancel.error.value" :error="cancel.error.value" />
+  </ConfirmDialog>
 </template>

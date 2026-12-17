@@ -109,7 +109,7 @@ const deleteWaits = computed(() => !canDelete.value && canStop.value)
     <div class="row">
       <GateButton
         op="pauseCdcMirror"
-        :disabled="!canPause"
+        :disabled="!canPause || direct.isPending.value"
         data-testid="ma-pause"
         @click="direct.mutate('pause')"
       >
@@ -117,7 +117,7 @@ const deleteWaits = computed(() => !canDelete.value && canStop.value)
       </GateButton>
       <GateButton
         op="resumeCdcMirror"
-        :disabled="state !== 'paused'"
+        :disabled="state !== 'paused' || direct.isPending.value"
         :blocked-reason="
           state === 'paused' && blocked
             ? 'The mirror is paused because a table is blocked. Decide the table first.'

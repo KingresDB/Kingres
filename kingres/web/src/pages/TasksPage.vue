@@ -171,6 +171,7 @@ const hasReport = (t: { kind: string; state: string }): boolean =>
                   "
                   op="resumeTask"
                   small
+                  :disabled="resume.isPending.value"
                   data-testid="resume-task"
                   @click="resume.mutate(t.id)"
                   >Resume</GateButton

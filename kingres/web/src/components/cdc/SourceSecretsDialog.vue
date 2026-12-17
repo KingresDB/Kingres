@@ -47,6 +47,8 @@ const save = useMutation({
   },
 })
 function submit(): void {
+  // Enter in a field comes here as well as the button: a save that is on its way is not sent twice.
+  if (save.isPending.value) return
   submitted.value = true
   if (empty.value || pairError.value) return
   save.mutate()

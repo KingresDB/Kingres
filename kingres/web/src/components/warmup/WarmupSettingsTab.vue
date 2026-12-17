@@ -139,7 +139,7 @@ const save = useMutation({
       <GateButton
         op="updateWarmupSettings"
         variant="primary"
-        :disabled="changed.length === 0"
+        :disabled="changed.length === 0 || save.isPending.value"
         data-testid="settings-save"
         @click="save.mutate()"
       >

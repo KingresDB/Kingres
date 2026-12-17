@@ -19,6 +19,7 @@ import ProblemNotice from '@/components/ProblemNotice.vue'
 import RemedyLink from '@/components/RemedyLink.vue'
 import RoleNote from '@/components/RoleNote.vue'
 import TaskActionDialog from '@/components/TaskActionDialog.vue'
+import RestoreEnds from './RestoreEnds.vue'
 import { endpoints } from '@/api/endpoints'
 import { keys, useRestorePoints, useRestores, useTopology } from '@/api/queries'
 import { groupTitle } from '@/lib/failover'
@@ -562,36 +563,7 @@ const duration = (s: number): string =>
               <td><SafeName :value="r.requestedBy" :max="40" /></td>
               <td>{{ r.finishedAt ?? '-' }}</td>
               <td>
-                <template v-if="r.kind === 'instance' || r.kind === 'cluster'">
-                  <GateButton
-                    v-if="r.state === 'running'"
-                    op="resumeRestore"
-                    :data-testid="`restore-resume-${r.id}`"
-                    @click="endAction = { id: r.id, what: 'resume' }"
-                    >Resume</GateButton
-                  >
-                  <GateButton
-                    v-if="r.state === 'running'"
-                    op="rollbackRestore"
-                    :data-testid="`restore-rollback-${r.id}`"
-                    @click="endAction = { id: r.id, what: 'rollback' }"
-                    >Roll back</GateButton
-                  >
-                  <GateButton
-                    v-if="r.state === 'running'"
-                    op="takeOverRestore"
-                    :data-testid="`restore-takeover-${r.id}`"
-                    @click="endAction = { id: r.id, what: 'takeover' }"
-                    >Take over</GateButton
-                  >
-                  <GateButton
-                    v-if="r.state === 'completed'"
-                    op="cleanupRestore"
-                    :data-testid="`restore-cleanup-${r.id}`"
-                    @click="endAction = { id: r.id, what: 'cleanup' }"
-                    >Remove the old data directories</GateButton
-                  >
-                </template>
+                <RestoreEnds :restore="r" @act="(what) => (endAction = { id: r.id, what })" />
               </td>
             </tr>
           </tbody>
@@ -619,8 +591,8 @@ const duration = (s: number): string =>
       <p v-else-if="endAction.what === 'takeover'">
         Use this only when the server that runs this restore is lost for good. This server reads its
         copy of the journal of the restore, checks that no server that answers holds a newer one,
-        becomes the one that runs it and goes on from the journal. It is refused while the restore
-        is not paused.
+        becomes the one that runs it and goes on from the journal. It is refused (restore in
+        progress) when another server holds a newer journal.
       </p>
       <p v-else>The restore goes on from the step that failed. Every step can be repeated.</p>
     </TaskActionDialog>

@@ -10,6 +10,7 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import PageHeader from '@/components/PageHeader.vue'
 import RoleNote from '@/components/RoleNote.vue'
 import TabBar from '@/components/TabBar.vue'
+import { keepReturn } from '@/lib/return-to'
 import GateButton from '@/components/GateButton.vue'
 import SafeName from '@/components/SafeName.vue'
 import ParametersPanel from '@/components/config/ParametersPanel.vue'
@@ -37,7 +38,7 @@ const tab = computed({
     return TABS.some((x) => x.id === t) ? (t as string) : 'parameters'
   },
   set: (id: string) => {
-    void router.replace({ query: id === 'parameters' ? {} : { tab: id } })
+    void router.replace({ query: keepReturn(route.query, id === 'parameters' ? {} : { tab: id }) })
   },
 })
 

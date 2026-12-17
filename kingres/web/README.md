@@ -638,6 +638,13 @@ is in). The step is offered only to a role that may take it; a lower role is tol
 - **Tests:** `tests/ux-prereq-{cluster,data,operations,platform}.test.ts`, `tests/return-to.test.ts`; `hrefOf()` in `tests/helpers.ts`
   reads a link's address without its way back.
 
+- **Drafts of dialogs** (`lib/dialog-drafts.ts`, `composables/useDialogDraft.ts`, `composables/useResumeDialog.ts`, `DraftNotice.vue`): a
+  dialog of creation or edit that closes because a link in it was followed keeps what was typed, in memory only and without any field
+  whose name looks like a secret; the way back carries `?resume=<key>` and the page reopens the dialog. Call `useDialogDraft` right after
+  the form is made and wrap the send in `guard()`; a page that hosts the dialog calls `useResumeDialog` with the keys it may reopen.
+- **After a step**, the mutation that takes it invalidates every query the waiting page reads to decide the block, so going back shows the
+  action at once (`tests/ux-deep-freshness.test.ts`).
+
 ## What the panel does for contract 0.30.0 (database import, phase 14c)
 
 _Import database_ sits in the header of the Databases page, next to _Create database_. It is for administrators; others see it disabled with the reason, and so does everyone while `dataTransfer` is off. The dialog (`ImportDatabaseDialog.vue`) goes in three steps:

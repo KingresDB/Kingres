@@ -9,6 +9,8 @@ import TaskActionDialog from './TaskActionDialog.vue'
 import QueryBoundary from './QueryBoundary.vue'
 import NullableValue from './NullableValue.vue'
 import RemedyLink from './RemedyLink.vue'
+import DraftNotice from './DraftNotice.vue'
+import { useDialogDraft } from '@/composables/useDialogDraft'
 import { remedyFor } from '@/lib/remedies'
 import { lowerReplicaCount } from '@/lib/remedies/cluster'
 import { endpoints } from '@/api/endpoints'
@@ -31,6 +33,12 @@ const form = reactive({
   acceptFewerReplicas: false,
   acknowledgeLocalData: false,
 })
+// The links to what stands in the way leave the page: the choices are kept for the way back.
+const draft = useDialogDraft(
+  `drain-server:${props.server.id}`,
+  `Drain server ${props.server.id}`,
+  form,
+)
 
 // The button waits for what the preview says must be acknowledged.
 const needsFewer = computed(() => p.value !== undefined && !p.value.canKeepReplicas)
@@ -46,12 +54,13 @@ const blockedReason = computed(() => {
   return ''
 })
 
-const start = () =>
+const start = draft.guard(() =>
   endpoints.drainServer(props.server.id, {
     removeWhenDone: form.removeWhenDone,
     acceptFewerReplicas: form.acceptFewerReplicas,
     acknowledgeLocalData: form.acknowledgeLocalData,
-  })
+  }),
+)
 </script>
 
 <template>
@@ -83,6 +92,7 @@ const start = () =>
         }"
       />
     </template>
+    <DraftNotice :show="draft.restored.value" @discard="draft.discard()" />
     <p>
       The server stops receiving new buckets, then every bucket and every distributed schema it owns
       moves to the other servers while the cluster stays in service. A server with no bucket can be

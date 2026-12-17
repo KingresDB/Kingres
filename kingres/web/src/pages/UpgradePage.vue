@@ -190,10 +190,13 @@ watch(
   { immediate: true },
 )
 const runError = ref<unknown>(null)
+// One request of this page at a time: a second click while one is on its way is not sent.
+const acting = ref(false)
 async function runAction(what: 'pause' | 'resume'): Promise<void> {
   const t = run.task.value
-  if (!t) return
+  if (!t || acting.value) return
   runError.value = null
+  acting.value = true
   try {
     if (what === 'pause') await endpoints.pauseUpgrade(t.id)
     else await endpoints.resumeUpgrade(t.id)
@@ -201,6 +204,8 @@ async function runAction(what: 'pause' | 'resume'): Promise<void> {
     refresh()
   } catch (e) {
     runError.value = e
+  } finally {
+    acting.value = false
   }
 }
 const cancelling = ref(false)
@@ -208,8 +213,9 @@ const cancelTyped = ref('')
 const cancelError = ref<unknown>(null)
 async function cancelRun(): Promise<void> {
   const t = run.task.value
-  if (!t || !status.data.value?.targetVersion) return
+  if (!t || !status.data.value?.targetVersion || acting.value) return
   cancelError.value = null
+  acting.value = true
   try {
     await endpoints.cancelUpgrade(t.id, cancelTyped.value)
     cancelling.value = false
@@ -218,6 +224,8 @@ async function cancelRun(): Promise<void> {
     refresh()
   } catch (e) {
     cancelError.value = e
+  } finally {
+    acting.value = false
   }
 }
 // The groups that failed over during a run that was cancelled can go back to their preferred servers while the state is mixed.
@@ -225,13 +233,17 @@ const restoringPrimaries = ref(false)
 const clearing = ref(false)
 const clearError = ref<unknown>(null)
 async function clearState(): Promise<void> {
+  if (acting.value) return
   clearError.value = null
+  acting.value = true
   try {
     await endpoints.declareUpgradeConsistent({})
     clearing.value = false
     refresh()
   } catch (e) {
     clearError.value = e
+  } finally {
+    acting.value = false
   }
 }
 
@@ -240,7 +252,9 @@ const keyString = ref('')
 const endorsement = ref('')
 const keyError = ref<unknown>(null)
 async function addKey(): Promise<void> {
+  if (acting.value) return
   keyError.value = null
+  acting.value = true
   try {
     await endpoints.addUpgradeKey({
       key: keyString.value.trim(),
@@ -251,6 +265,8 @@ async function addKey(): Promise<void> {
     void client.invalidateQueries({ queryKey: upgradeKeys.keys })
   } catch (e) {
     keyError.value = e
+  } finally {
+    acting.value = false
   }
 }
 const statusTone = (s: string): string =>
@@ -587,6 +603,7 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
             v-if="run.task.value.state === 'running' || run.task.value.state === 'pending'"
             op="pauseUpgrade"
             small
+            :disabled="acting"
             data-testid="upgrade-pause"
             @click="runAction('pause')"
           >
@@ -596,6 +613,7 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
             v-if="run.task.value.state === 'paused'"
             op="resumeUpgrade"
             small
+            :disabled="acting"
             data-testid="upgrade-resume"
             @click="runAction('resume')"
           >
@@ -670,7 +688,7 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
         <GateButton
           op="addUpgradeKey"
           small
-          :disabled="keyString.trim() === ''"
+          :disabled="keyString.trim() === '' || acting"
           data-testid="upgrade-addkey"
           @click="addKey"
         >
@@ -721,7 +739,7 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
       <button
         type="button"
         class="btn btn-danger"
-        :disabled="cancelTyped !== (status.data.value?.targetVersion ?? '')"
+        :disabled="acting || cancelTyped !== (status.data.value?.targetVersion ?? '')"
         data-testid="upgrade-cancel-confirm"
         @click="cancelRun"
       >
@@ -754,6 +772,7 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
       <button
         type="button"
         class="btn btn-primary"
+        :disabled="acting"
         data-testid="upgrade-clear-confirm"
         @click="clearState"
       >

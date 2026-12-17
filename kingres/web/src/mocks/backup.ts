@@ -1042,6 +1042,10 @@ export function backupHandlers(): Partial<Record<OperationId, Handler>> {
     takeOverRestore: needsOn((c) => {
       const r = restoreOf(c)
       if (r.state !== 'running') throw problem('restore_in_progress', 'The restore is not paused.')
+      // the contract: only a paused restore can be taken over (its task is paused; the restore itself stays running)
+      const rec = r.taskId == null ? undefined : c.s.tasks.find((x) => x.task.id === r.taskId)
+      if (rec && rec.task.state !== 'paused')
+        throw problem('restore_in_progress', 'The restore is not paused.')
       return startTask(c, 'backup.restore.instance', 'cluster', 'backup-restore', ['Continue'])
     }),
     cleanupRestore: needsOn((c) => {

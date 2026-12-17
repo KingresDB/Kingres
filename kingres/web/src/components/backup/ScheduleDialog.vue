@@ -9,6 +9,8 @@ import { useMutation, useQueryClient } from '@tanstack/vue-query'
 import AppDialog from '@/components/AppDialog.vue'
 import FormField from '@/components/FormField.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
+import DraftNotice from '@/components/DraftNotice.vue'
+import { useDialogDraft } from '@/composables/useDialogDraft'
 import { endpoints } from '@/api/endpoints'
 import { describeProblem } from '@/api/problem'
 import { keys } from '@/api/queries'
@@ -26,6 +28,12 @@ const form = reactive({
   timezone: props.schedule?.timezone ?? 'UTC',
   enabled: props.schedule?.enabled ?? true,
 })
+// A link in a refusal (switch backup on first) leaves the page: what was typed is kept for the way back.
+const draft = useDialogDraft(
+  `schedule:${props.schedule?.id ?? 'new'}`,
+  props.schedule ? 'Change the schedule' : 'Add a schedule',
+  form,
+)
 const errors = ref<Record<string, string>>({})
 const KINDS: { id: Kind; text: string }[] = [
   { id: 'full', text: 'Full backup' },
@@ -59,6 +67,8 @@ const errorFor = (f: string): string | undefined =>
   errors.value[f] ?? serverErrors.value[`/${f}`] ?? serverErrors.value[f]
 
 function submit(): void {
+  // Enter in a field comes here as well as the button: a save that is on its way is not sent twice.
+  if (save.isPending.value) return
   save.reset()
   errors.value = {}
   if (form.name.trim() === '') errors.value.name = 'Give the schedule a name.'
@@ -82,6 +92,7 @@ function submit(): void {
       data-testid="schedule-form"
       @submit.prevent="submit"
     >
+      <DraftNotice :show="draft.restored.value" @discard="draft.discard()" />
       <FormField v-slot="slot" label="Name" :error="errorFor('name')" required>
         <input v-bind="slot" v-model="form.name" class="input" autocomplete="off" maxlength="63" />
       </FormField>

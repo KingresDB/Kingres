@@ -119,7 +119,7 @@ function dirty(id: string): boolean {
               <GateButton
                 op="setServerWarmupSettings"
                 small
-                :disabled="!dirty(id)"
+                :disabled="!dirty(id) || save.isPending.value"
                 :data-testid="`override-save-${id}`"
                 @click="save.mutate(id)"
               >
