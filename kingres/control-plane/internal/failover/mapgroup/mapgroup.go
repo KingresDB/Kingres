@@ -131,6 +131,7 @@ type Runner struct {
 	PromoteWait    time.Duration // the promoted instance is waited for this long, default 3 min
 	CatalogWait    time.Duration // promote_node of the map group, repeated this long while the majority rule refuses, default 10 min
 	CatalogPause   time.Duration // default 5 s
+	ExtensionWait  time.Duration // the update of the extension of the promoted instance before promote_node, bounded by this long per database, default 90 s
 	LeaderWait     time.Duration // the other servers' answers show the new term within this, default 60 s
 	AlertAfter     time.Duration // failoverBlocked is raised after this, default 60 s
 	PromoteNodeOp  failover.PromoteOptions
@@ -763,8 +764,11 @@ func (r *Runner) catalogFollows(ctx context.Context, j journal.Journal) (bool, e
 			return false, failover.Fail(failover.CodeBadPromoteTarget, false, "the catalog of database %s does not have the standby of the map group (%s:%d)", db, newN.Host, newN.Port)
 		}
 		if u, ok := cat.(catalogExtensionUpdater); ok {
-			// the version of the extension of the promoted instance must be the library's before promote_node; a failure is told and left to promote_node's own answer
-			from, to, uerr := u.EnsureExtensionCurrent(ctx, db)
+			// the version of the extension of the promoted instance must be the library's before promote_node; a failure (a time-out included: the update must not hold the
+			// failover while a session of the new primary holds a lock that promote_node itself would release) is told and left to promote_node's own answer
+			uctx, ucancel := context.WithTimeout(ctx, dur(r.ExtensionWait, 90*time.Second))
+			from, to, uerr := u.EnsureExtensionCurrent(uctx, db)
+			ucancel()
 			switch {
 			case uerr != nil:
 				_ = r.Journal.Event(journal.StepCatalog, "extensionUpdateFailed", map[string]any{"database": db, "error": uerr.Error()})

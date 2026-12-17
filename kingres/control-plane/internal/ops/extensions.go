@@ -50,6 +50,9 @@ const (
 	ApplyExtensionUpgrade = "extension.upgrade"
 	// ApplyExtensionVerify: the installed version equals Version and, for kingres_sketch, self_test() equals Hash.
 	ApplyExtensionVerify = "extension.verify"
+	// ApplySystemExtensions: the update of the extensions of KingresDB in the system database, on the server that holds the primary of the map group (a server whose system
+	// database is a standby does nothing). The manager leader asks the other servers for it when its own system database is a standby.
+	ApplySystemExtensions = "extension.system"
 	// ApplyDatabaseSettings: ALTER DATABASE ... SET (or RESET, for an empty value) of the settings of the closed list.
 	ApplyDatabaseSettings = "database.settings"
 )
@@ -206,6 +209,17 @@ func (p pgExt) conn(ctx context.Context, db string) (*pgx.Conn, func(), error) {
 // the extensions by replication: f is not called. A connector that does not know the instances (a test double, a server without instance
 // management) gets one call on the connection that ServiceConn opens, as before 0.5.1.
 func (o *Ops) onPrimaryInstances(ctx context.Context, db string, f func(ctx context.Context) error) error {
+	return o.onPrimaryInstancesSkipping(ctx, db, false, f)
+}
+
+// skippingConnector is what cluster.Service adds for a step that acts only where something exists (see onPrimaryInstancesSkipping).
+type skippingConnector interface {
+	EachWritableSkippingMissing(ctx context.Context, db string, f func(c *pgx.Conn) error) ([]int, error)
+}
+
+// onPrimaryInstancesSkipping is onPrimaryInstances; with skipMissing a primary that does not have the database is skipped (and logged) and the walk goes on to the other
+// primaries, for the update of an extension that is installed only where it is (an install keeps failing on a missing database: a database exists on every primary).
+func (o *Ops) onPrimaryInstancesSkipping(ctx context.Context, db string, skipMissing bool, f func(ctx context.Context) error) error {
 	w, ok := o.Service.(writableConnector)
 	if e, has := o.Service.(interface{ Enabled() bool }); ok && has && !e.Enabled() {
 		ok = false
@@ -223,9 +237,17 @@ func (o *Ops) onPrimaryInstances(ctx context.Context, db string, f func(ctx cont
 	if !w.HasWritable() {
 		return nil
 	}
-	return w.EachWritable(ctx, db, func(c *pgx.Conn) error {
+	each := func(c *pgx.Conn) error {
 		return f(context.WithValue(ctx, extConnKey{}, extConnVal{db: db, c: c}))
-	})
+	}
+	if sk, has := o.Service.(skippingConnector); has && skipMissing {
+		skipped, err := sk.EachWritableSkippingMissing(ctx, db, each)
+		if len(skipped) > 0 {
+			o.Log.Warn("a primary of this server does not have the database, so its extension was not updated", "database", db, "instances", skipped)
+		}
+		return err
+	}
+	return w.EachWritable(ctx, db, each)
 }
 
 // systemConnector opens the connection to this server's own system database (cluster.Service.SystemConn).
@@ -263,12 +285,23 @@ func isDuplicateKey(err error) bool {
 // inExtTx runs f in a transaction that holds the advisory lock of extension ext (released at the end). A duplicate key (a run that was not serialized: another
 // process, an older control plane) is "already installed" when the extension is there after all; the check is made outside the failed transaction.
 func inExtTx(ctx context.Context, c *pgx.Conn, ext string, f func(tx pgx.Tx) error) error {
+	return inExtTxBounded(ctx, c, ext, false, f)
+}
+
+// inExtTxBounded is inExtTx; with bounded the transaction first sets lock_timeout and statement_timeout (SET LOCAL), so that neither the advisory lock nor a lock that a script of
+// the extension needs on a table can be waited for longer than a short time (the update before kingres.promote_node of a failover).
+func inExtTxBounded(ctx context.Context, c *pgx.Conn, ext string, bounded bool, f func(tx pgx.Tx) error) error {
 	tx, err := c.Begin(ctx)
 	if err != nil {
 		return connectProblem(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	err = func() error {
+		if bounded {
+			if _, err := tx.Exec(ctx, "SET LOCAL lock_timeout = '10s'; SET LOCAL statement_timeout = '60s'"); err != nil {
+				return err
+			}
+		}
 		if _, err := tx.Exec(ctx, extLockSQL, ext); err != nil {
 			return err
 		}
@@ -648,6 +681,13 @@ func (o *Ops) applyExtensionKind(ctx context.Context, kind string, raw []byte) (
 		if errors.As(err, &ee) {
 			return true, ee.callError()
 		}
+		return true, err
+	case ApplySystemExtensions:
+		var p struct{}
+		if err := strictJSON(raw, &p); err != nil {
+			return true, err
+		}
+		_, _, err := o.updateSystemExtensionsLocal(ctx)
 		return true, err
 	case ApplyDatabaseSettings:
 		var p settingsOp

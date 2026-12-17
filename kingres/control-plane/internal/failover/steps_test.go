@@ -604,3 +604,22 @@ func TestTheCancelOfAPausedHardFailoverGivesTheFenceUp(t *testing.T) {
 		t.Fatalf("the freeze was not lifted or the fence not given up:\n%s", strings.Join(w.log, "\n"))
 	}
 }
+
+// Review of 0.5.2 (L5): the end of a failed task leaves the alert failoverBlocked alone when a newer task of the same server has not finished (the operator repeated the
+// failover; the alert has the same subject and belongs to the newer task).
+func TestAFailedFailoverLeavesTheAlertOfANewerTask(t *testing.T) {
+	for _, newer := range []bool{true, false} {
+		w := newWorld()
+		w.oldAlive = true
+		r := w.runner()
+		r.NewerTask = func(context.Context, task.Task) bool { return newer }
+		in := hardInput()
+		sub := subjectOf(in.Groups[0], in.oldOf(in.Groups[0]))
+		r.Plan.Alert(context.Background(), "failoverBlocked", "warning", sub, "x", true)
+		raw, _ := json.Marshal(in)
+		r.OnFail(nil)(context.Background(), task.Task{ID: 1, Input: raw, State: task.Failed, Error: &task.Error{Code: "other", Message: "x"}})
+		if got := w.alertOn["failoverBlocked|"+sub]; got != newer {
+			t.Errorf("newer task %v: the alert is raised %v after the end of the old task", newer, got)
+		}
+	}
+}
