@@ -196,7 +196,7 @@ func excluded(op contract.Operation, d *mcpcatalog.Operation) string {
 // TestSafeListIsOnlyHarmless keeps this so, and refuses a name the contract does not have.
 var safeOps = map[string]bool{
 	// plans, previews and checks that read the cluster only
-	"calculateMemory": true, "checkPreloadLibraries": true, "computeMemoryAdvice": true, "getUpgradePreflight": true,
+	"checkPreloadLibraries": true, "computeMemoryAdvice": true, "getUpgradePreflight": true,
 	"planDatabaseExtensionSwitch": true, "planPartitionPolicy": true, "planPreloadLibraries": true,
 	"previewBucketSplit": true, "previewConfigChange": true, "previewRebalancePlan": true, "previewTableChange": true,
 	"previewWarmPolicy": true, "refreshHostReport": true, "refreshWarmupReport": true, "validateDatabaseArchive": true,
