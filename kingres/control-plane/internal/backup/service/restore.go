@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"sort"
 	"time"
@@ -261,7 +262,20 @@ func readRate(raw json.RawMessage) float64 {
 			best = s.ReadBytesPerSec
 		}
 	}
-	return best / 1e6
+	return roundRate(best / 1e6)
+}
+
+// roundRate gives a rate in megabytes a second in whole tenths (three decimals below 1, so a slow repository does not become 0). A probe of a
+// small file on a local disk reads from the page cache and gave 1432.4482491828492, a number nobody can read; a rate that is not finite or
+// not above 0 counts as not measured.
+func roundRate(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return 0
+	}
+	if v < 1 {
+		return math.Max(math.Round(v*1000)/1000, 0.001)
+	}
+	return math.Round(v*10) / 10
 }
 
 // PlanRestore answers planRestore: a read, it changes nothing.
