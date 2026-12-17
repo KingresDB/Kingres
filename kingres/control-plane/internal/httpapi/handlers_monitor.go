@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
@@ -53,6 +54,14 @@ func init() {
 	}
 }
 
+// A request with the right scrape token from an address that is blocked is served after this delay, so that guessing
+// the token from that address is slowed to one guess per delay and connection slot; at most metricsMaxWaiters wait at
+// once, the others are answered 429.
+const (
+	metricsBlockedDelay = 2 * time.Second
+	metricsMaxWaiters   = 16
+)
+
 var errUnavailable = errors.New("backing store unavailable")
 
 // metricsEndpoint serves the Prometheus text format at /metrics (outside the
@@ -65,11 +74,13 @@ func (s *Server) metricsEndpoint(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	// /metrics is outside the guard of the operations: the refused tokens are counted here, per client address, so
-	// that a weak scrape token cannot be guessed at the speed of the network. Only a token that is neither the
-	// configured scrape token nor a valid session is counted and, while the address is blocked, refused: the scrape
-	// token and a valid session are always served, so that someone who shares the address (a NAT, a proxy that is not
-	// listed in trusted-proxies, a bastion) cannot lock Prometheus out by sending refused tokens.
+	// /metrics is outside the guard of the operations: the refused tokens are counted here, per client address. Only a
+	// token that is neither the configured scrape token nor a valid session is counted; while the address is blocked a
+	// wrong token is answered 429 at once (it is not compared again). The right scrape token is still served, so that
+	// someone who shares the address (a NAT, a proxy that is not listed in trusted-proxies, a bastion) cannot lock
+	// Prometheus out, but only after metricsBlockedDelay: a guesser from that address learns of a right guess only after
+	// the delay, and a scraper (one request per 15 s) does not notice it. The attacker is the guesser; the protection of
+	// the scrape token is its length (kingresd warns at start when it is shorter than 32 characters).
 	key := auth.AddressKey(s.clientIP(r))
 	unauth := func(count bool) {
 		if count {
@@ -86,6 +97,13 @@ func (s *Server) metricsEndpoint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	allowed := s.deps.MetricsToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(s.deps.MetricsToken)) == 1
+	if allowed {
+		if blocked, _ := s.metricsFails.Blocked(key); blocked && !s.metricsDelay(r) {
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, "too many requests from this address; try again later", http.StatusTooManyRequests)
+			return
+		}
+	}
 	if !allowed {
 		if sess, err := s.deps.Sessions.Lookup(token); err == nil && sess.Kind == auth.KindToken {
 			// A valid session: the roles are the current ones, not those of the sign-in (CP-02).
@@ -128,4 +146,26 @@ func (s *Server) metricsEndpoint(w http.ResponseWriter, r *http.Request) {
 	if s.deps.ExtraMetrics != nil {
 		s.deps.ExtraMetrics(w)
 	}
+}
+
+// metricsDelay waits metricsBlockedDelay for a request that holds the right scrape token from a blocked address. It
+// reports false when too many requests already wait or the request ended during the wait.
+func (s *Server) metricsDelay(r *http.Request) bool {
+	select {
+	case s.metricsWait <- struct{}{}:
+		defer func() { <-s.metricsWait }()
+	default:
+		return false
+	}
+	if s.deps.Sleep != nil {
+		s.deps.Sleep(r.Context(), metricsBlockedDelay)
+	} else {
+		t := time.NewTimer(metricsBlockedDelay)
+		defer t.Stop()
+		select {
+		case <-t.C:
+		case <-r.Context().Done():
+		}
+	}
+	return r.Context().Err() == nil
 }
