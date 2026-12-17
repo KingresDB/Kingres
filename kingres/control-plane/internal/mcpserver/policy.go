@@ -200,15 +200,11 @@ var safeOps = map[string]bool{
 	"planDatabaseExtensionSwitch": true, "planPartitionPolicy": true, "planPreloadLibraries": true,
 	"previewBucketSplit": true, "previewConfigChange": true, "previewRebalancePlan": true, "previewTableChange": true,
 	"previewWarmPolicy": true, "refreshHostReport": true, "refreshWarmupReport": true, "validateDatabaseArchive": true,
-	// the checks of the first-run setup: the MCP server never offers them (tag Setup), but the raw call of kingres-cli
-	// (api call) uses this rule too, and they read the token or the memory of this server only
-	"checkSetupMemory": true, "checkSetupToken": true,
-	// proofs, bundles, verification runs and warming runs that only read or add a record
-	"createInclusionProof": true, "createLedgerBundle": true, "startLedgerVerification": true, "startWarmupRun": true,
-	"resumeWarmupRun": true,
+	// proofs and warming runs that only read or add a record inside the cluster
+	"createInclusionProof": true, "startWarmupRun": true, "resumeWarmupRun": true,
 	// a new copy or a new empty resource
 	"createDatabase": true, "createDatabaseSnapshot": true, "createRestorePoint": true, "createServerGroup": true,
-	"createTableSnapshot": true, "startBackupRun": true,
+	"createTableSnapshot": true,
 }
 
 // alwaysConfirm lists the operations that are confirmed under every scope, --confirm none included: executeQuery runs

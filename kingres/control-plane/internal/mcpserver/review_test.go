@@ -29,7 +29,7 @@ func TestSafeListIsOnlyHarmless(t *testing.T) {
 		"acknowledgeAlert", "checkUpgrade", "testCdcSource", "testTransferConnection", "testLedgerAnchorTarget",
 		"previewIncomingTransfer", "probeBackupRepository", "checkBackupKey", "verifyBackup", "planRestore",
 		"preflightCdcMirror", "planCdcCutover", "generateLedgerDigest", "anchorLedgerNow", "retryLedgerAnchor",
-		"runLedgerPublicationAudit", "executeQuery", "fetchUpgradeRelease",
+		"runLedgerPublicationAudit", "executeQuery", "fetchUpgradeRelease", "startBackupRun", "startLedgerVerification", "createLedgerBundle",
 	}
 	for _, id := range never {
 		if safeOps[id] {
@@ -370,5 +370,48 @@ func TestConfirmationTokenIsBoundToTheSecretContent(t *testing.T) {
 	}
 	if strings.Contains(one, "value") {
 		t.Error("the digest holds no secret")
+	}
+}
+
+// The credentials of an anchor target are a declared free-form object: a reference is taken for any member inside it
+// and a typed value is refused, while an object the agent invents elsewhere stays refused.
+func TestSecretReferenceInAFreeFormCredentialsObject(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "pw"), []byte("s3cret-value\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	schemas := map[string]any{"Req": map[string]any{"type": "object", "properties": map[string]any{
+		"name":        map[string]any{"type": "string"},
+		"credentials": map[string]any{"type": "object", "additionalProperties": true},
+		"options":     map[string]any{"type": "object", "additionalProperties": true},
+	}}}
+	schema := map[string]any{"$ref": "#/components/schemas/Req"}
+	p := Policy{SecretDir: dir}
+	ref := map[string]any{"$secret": "pw"}
+	for _, body := range []map[string]any{
+		{"credentials": map[string]any{"accessKey": ref}},
+		{"credentials": map[string]any{"secretKey": ref, "nested": map[string]any{"x": ref}}},
+	} {
+		pb, err := prepareBody(body, schema, schemas, p)
+		if err != nil || len(pb.values) == 0 {
+			t.Errorf("%v must be accepted: %v", body, err)
+		}
+	}
+	for _, body := range []map[string]any{
+		{"credentials": map[string]any{"accessKey": "AKIA..."}},
+		{"credentials": map[string]any{"nested": map[string]any{"x": "typed"}}},
+	} {
+		if _, err := prepareBody(body, schema, schemas, p); err == nil || !strings.Contains(err.Error(), "is a secret") {
+			t.Errorf("a typed credential in %v must be refused, got %v", body, err)
+		}
+	}
+	for _, body := range []map[string]any{
+		{"options": map[string]any{"accessKey": ref}},
+		{"invented": map[string]any{"credentials": map[string]any{"k": ref}}},
+		{"name": ref},
+	} {
+		if _, err := prepareBody(body, schema, schemas, p); err == nil || !strings.Contains(err.Error(), "not a secret member") {
+			t.Errorf("a reference in %v must be refused, got %v", body, err)
+		}
 	}
 }

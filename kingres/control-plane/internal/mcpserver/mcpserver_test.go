@@ -122,7 +122,7 @@ func TestDestructive(t *testing.T) {
 	for id, want := range map[string]bool{
 		"dropDatabase": true, "deleteBackupRepository": true, "failoverServer": true, "startRestore": true, "executeQuery": true,
 		"setRoleClusterRoles": true, "addUpgradeKey": true, "revokeGrants": true, "abandonLiveTransfer": true,
-		"createDatabase": false, "listServers": false, "startBackupRun": false, "acknowledgeAlert": true, "getTask": false,
+		"createDatabase": false, "listServers": false, "startBackupRun": true, "startLedgerVerification": true, "createLedgerBundle": true, "acknowledgeAlert": true, "getTask": false,
 		// Found by the review: they change what is kept, where backups go, whom LDAP trusts or what joins the cluster.
 		"setBackupRetention": true, "disableBackup": true, "createBackupRepository": true, "setBackupRepositoryCredentials": true,
 		"setLdapBindSecret": true, "activateLdapBindSecret": true, "addServer": true, "fetchUpgradeRelease": true,
@@ -742,5 +742,21 @@ func TestAnUnknownOperationIdIsNotLogged(t *testing.T) {
 	s.callTool(context.Background(), toolCall, json.RawMessage(`{"operationId":"`+strings.Repeat("A", 1000)+`"}`), nil)
 	if strings.Contains(log.String(), "AAAA") {
 		t.Fatalf("log: %s", log.String())
+	}
+}
+
+// An answer that is not an answer (a client fault, as a timeout or a transport error would be) is not a decline by
+// the person and starts no cool-down.
+func TestAFailedQuestionIsNotADecline(t *testing.T) {
+	b := &fakeBackend{roles: []string{"kingres_admin"}}
+	c := startWith(t, Policy{}, b, nil)
+	c.initialize(map[string]any{"elicitation": map[string]any{}})
+	asked := 0
+	c.onRequest = func(string, json.RawMessage) any { asked++; return "not an object" }
+	args := map[string]any{"operationId": "dropDatabase", "pathParams": map[string]any{"databaseName": "shop"}, "query": map[string]any{"confirm": "shop"}}
+	for i := 1; i <= 2; i++ {
+		if text, isErr := c.tool(toolCall, args); !isErr || strings.Contains(text, "not asked again") || asked != i || b.called("dropDatabase") != 0 {
+			t.Fatalf("round %d: %s (asked %d)", i, text, asked)
+		}
 	}
 }

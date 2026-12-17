@@ -1047,8 +1047,8 @@ func (s *Server) confirm(ctx context.Context, op contract.Operation, d *mcpcatal
 			},
 		})
 		if err != nil {
+			// A timeout or a transport error is not a decline by the person: it starts no cool-down.
 			rec.Outcome = "not-confirmed"
-			s.declines.declined(op.ID)
 			return errorResult("the person could not be asked to confirm %s: %v", op.ID, err), false
 		}
 		var ans struct {
@@ -1057,7 +1057,11 @@ func (s *Server) confirm(ctx context.Context, op contract.Operation, d *mcpcatal
 				Allow bool `json:"allow"`
 			} `json:"content"`
 		}
-		if json.Unmarshal(res, &ans) != nil || ans.Action != "accept" || !ans.Content.Allow {
+		if json.Unmarshal(res, &ans) != nil {
+			rec.Outcome = "not-confirmed"
+			return errorResult("the answer of the person to %s could not be read; it was not called", op.ID), false
+		}
+		if ans.Action != "accept" || !ans.Content.Allow {
 			rec.Outcome = "declined"
 			s.declines.declined(op.ID)
 			return errorResult("the person did not allow %s; it was not called, and the person is not asked about it again for a while", op.ID), false
