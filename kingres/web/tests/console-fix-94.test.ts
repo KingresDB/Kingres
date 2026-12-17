@@ -11,6 +11,7 @@ import { getState } from '@/mocks/http'
 import { mockServer } from '@/mocks/server'
 import SecurityPage from '@/pages/SecurityPage.vue'
 import { useSessionStore } from '@/stores/session'
+import { upgradeOf } from '@/mocks/upgrade'
 import { renderApp, renderComponent } from './helpers'
 
 const puts: Record<string, unknown>[] = []
@@ -98,5 +99,20 @@ describe('the Security page', () => {
       'aria-selected',
       'true',
     )
+  })
+})
+
+describe('the restore of the preferred primaries after an upgrade', () => {
+  it('says there is nothing to restore when every group is on its preferred server', async () => {
+    const u = upgradeOf(getState())
+    u.state = 'mixed'
+    u.target = '0.3.0'
+    const user = userEvent.setup()
+    await renderApp('/settings/upgrade')
+    const banner = await screen.findByTestId('upgrade-mixed')
+    await user.click(within(banner).getByTestId('upgrade-restore-primaries'))
+    const dialog = within(await screen.findByRole('dialog'))
+    expect(await dialog.findByTestId('upgrade-nothing-to-restore')).toBeInTheDocument()
+    expect(dialog.getByRole('button', { name: /^restore$/i })).toBeDisabled()
   })
 })
