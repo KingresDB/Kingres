@@ -716,6 +716,9 @@ type OldPrimaryRec struct {
 	Node       int32
 	Port       int
 	InstanceID int
+	// SwitchoverProved is true when the old primary was stopped by a planned switchover that proved the new primary to hold its shutdown checkpoint (the verify step
+	// passed before the promotion). Only then may the rebuild of the old primary skip pg_rewind; a failover of any other kind leaves it false.
+	SwitchoverProved bool
 }
 
 // WarningKinds are the events that make a finished run "completedWithWarnings" (F3-15): a step that never fails but

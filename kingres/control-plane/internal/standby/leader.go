@@ -909,6 +909,7 @@ func (l *Leader) rebuildStandby(ctx context.Context, env *task.Env, e Entry) err
 	var res CreateResponse
 	req := RebuildRequest{Entry: entry, Diverged: rec.Diverged}
 	if rec.Diverged {
+		req.SwitchoverProved = l.st.switchoverProved(ctx, rec.Group, rec.Server)
 		term, terr := l.catalogTerm(ctx)
 		if terr != nil {
 			return terr

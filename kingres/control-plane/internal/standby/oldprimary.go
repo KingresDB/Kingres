@@ -72,20 +72,105 @@ func ParseRewind(out string) (lsn string, mb *int64) {
 	return lsn, mb
 }
 
-// NoRewindNeeded tells whether pg_rewind --dry-run found nothing to rewind: its own test is that the target's last checkpoint record ends exactly where the
-// histories parted (the target is a direct ancestor of the source), as it is after a clean stop that the standby received whole.
-func NoRewindNeeded(out string) bool { return strings.Contains(out, "no rewind required") }
+// NoRewindNeeded tells whether pg_rewind --dry-run found nothing to rewind because the histories parted exactly where the target's WAL ends (the target is a direct
+// ancestor of the source), as it is after a clean stop that the standby received whole. pg_rewind prints "no rewind required" for another case as well: when both
+// clusters are on the same timeline it says so and stops without looking at how far the target's WAL reaches (a freshly promoted source whose end-of-recovery
+// checkpoint is not done yet still shows the old timeline), so that output proves nothing. Only the English text of pg_rewind counts: a translated or missing line
+// is "not proved", and the rewind goes the usual way.
+func NoRewindNeeded(out string) bool {
+	return reDiverged.MatchString(out) && strings.Contains(out, "no rewind required") && !strings.Contains(out, "on the same timeline")
+}
 
-// cleanJoin says whether the old primary can follow the new one as it is, without pg_rewind: the dry run found nothing to rewind and the directory
-// is shut down (pg_rewind says so only for a target that finished its own shutdown, but the state is read all the same: nothing less than the proof of
-// pg_controldata lets a directory skip the rewind). It fills the numbers of the report: nothing was written after the divergence and nothing is copied.
-func (a *Agent) cleanJoin(ctx context.Context, id int, info *OldPrimaryInfo) bool {
-	if !info.noRewind {
+// PrimaryFacts is what the decision to skip pg_rewind reads from the new primary: the timeline it writes to now and the settings that a standby must not have
+// lower than its primary (the keys of standbyFloorSettings).
+type PrimaryFacts struct {
+	Timeline int64
+	Settings map[string]int64
+}
+
+// standbyFloorSettings are the settings that a hot standby must have at least as high as its primary: a standby that replays the parameter change of a primary with
+// higher values stops. The key is the name of the setting, the value the label that pg_controldata prints for the value the old primary last ran with.
+var standbyFloorSettings = map[string]string{
+	"max_connections":           "max_connections setting",
+	"max_worker_processes":      "max_worker_processes setting",
+	"max_wal_senders":           "max_wal_senders setting",
+	"max_prepared_transactions": "max_prepared_xacts setting",
+	"max_locks_per_transaction": "max_locks_per_xact setting",
+}
+
+// primaryFacts reads the facts of the new primary (a test replaces it): the timeline that its WAL is written to now (the first eight hexadecimal digits of the
+// name of the current WAL file; the checkpoint timeline of pg_control_checkpoint would still be the old one until the end-of-recovery checkpoint is done) and the
+// current values of the settings.
+func (a *Agent) primaryFacts(ctx context.Context, e Entry) (PrimaryFacts, error) {
+	if a.PrimaryFacts != nil {
+		return a.PrimaryFacts(ctx, e)
+	}
+	c, err := a.Svc.RemoteConn(ctx, e.PrimaryServer, e.PrimaryPort, "postgres")
+	if err != nil {
+		return PrimaryFacts{}, errors.New("the new primary cannot be reached")
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	var f PrimaryFacts
+	if err := c.QueryRow(ctx, `SELECT ('x' || substr(pg_walfile_name(pg_current_wal_insert_lsn()), 1, 8))::bit(32)::bigint`).Scan(&f.Timeline); err != nil {
+		return PrimaryFacts{}, fmt.Errorf("reading the timeline of the new primary: %w", err)
+	}
+	names := make([]string, 0, len(standbyFloorSettings))
+	for n := range standbyFloorSettings {
+		names = append(names, n)
+	}
+	rows, err := c.Query(ctx, `SELECT name, setting::bigint FROM pg_settings WHERE name = ANY($1)`, names)
+	if err != nil {
+		return PrimaryFacts{}, fmt.Errorf("reading the settings of the new primary: %w", err)
+	}
+	defer rows.Close()
+	f.Settings = map[string]int64{}
+	for rows.Next() {
+		var n string
+		var v int64
+		if err := rows.Scan(&n, &v); err != nil {
+			return PrimaryFacts{}, err
+		}
+		f.Settings[n] = v
+	}
+	return f, rows.Err()
+}
+
+// cleanJoin says whether the old primary can follow the new one as it is, without pg_rewind. It does only when every one of these holds, and any doubt (an unparseable
+// or translated line, an unreadable fact) means "no" and the rewind or the base backup as before:
+//   - the rebuild belongs to a planned switchover that proved the new primary to hold the shutdown checkpoint of the old one (planned: told by the leader, from the
+//     failover, never inferred here);
+//   - the dry run printed where the histories parted and "no rewind required" and did not say that both clusters are on the same timeline (info.noRewind);
+//   - pg_controldata says "shut down" (not "shut down in recovery") and the timeline of the latest checkpoint is lower than the timeline the new primary writes to now;
+//   - none of the settings that a standby needs at least as high as its primary is lower on the old primary than on the new one (the rewind brings the override file of
+//     the new primary; a plain start would not).
+//
+// It fills the numbers of the report: nothing was written after the divergence and nothing is copied.
+func (a *Agent) cleanJoin(ctx context.Context, id int, e Entry, info *OldPrimaryInfo, planned bool) bool {
+	if !planned || !info.noRewind {
 		return false
 	}
 	cd, err := a.mgr().ControlData(ctx, id)
 	if err != nil || cd["Database cluster state"] != "shut down" {
 		return false
+	}
+	oldTLI, err := strconv.ParseInt(cd["Latest checkpoint's TimeLineID"], 10, 64)
+	if err != nil || oldTLI <= 0 {
+		return false
+	}
+	f, err := a.primaryFacts(ctx, e)
+	if err != nil {
+		a.Log.Info("standby: the facts of the new primary could not be read, so the old primary is rewound", "group", e.Group, "error", err)
+		return false
+	}
+	if f.Timeline <= oldTLI {
+		return false
+	}
+	for name, label := range standbyFloorSettings {
+		mine, perr := strconv.ParseInt(cd[label], 10, 64)
+		theirs, ok := f.Settings[name]
+		if perr != nil || !ok || mine < theirs {
+			return false
+		}
 	}
 	zero := int64(0)
 	info.DivergenceBytes, info.RewindBytes = &zero, &zero
@@ -196,7 +281,7 @@ func (a *Agent) enterFormer(ctx context.Context, id int, e Entry, term int64) (b
 
 // rebuildFormerLocked turns the directory of the former primary of e.Group into the standby e. The caller holds opMu and
 // has proved the directory (enterFormer).
-func (a *Agent) rebuildFormerLocked(ctx context.Context, id int, e Entry, term int64) (CreateResponse, error) {
+func (a *Agent) rebuildFormerLocked(ctx context.Context, id int, e Entry, term int64, switchoverProved bool) (CreateResponse, error) {
 	mgr := a.mgr()
 	mk, err := mgr.Managed(id)
 	if err != nil {
@@ -244,7 +329,7 @@ func (a *Agent) rebuildFormerLocked(ctx context.Context, id int, e Entry, term i
 	default:
 		// Measure what is about to be discarded, while the directory is still the old primary's.
 		info = a.measureDivergence(ctx, id, rewindConninfo)
-		if a.cleanJoin(ctx, id, &info) {
+		if a.cleanJoin(ctx, id, e, &info, switchoverProved) {
 			// A planned switchover: the old primary was stopped cleanly and the new primary's history starts where its WAL ends. Nothing is rewound and
 			// nothing is copied; the directory only becomes a standby (the role file and the mark came first) and replays the new timeline.
 			if cerr := mgr.StartAsStandby(ctx, id); cerr != nil {

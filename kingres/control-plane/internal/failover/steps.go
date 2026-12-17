@@ -1747,7 +1747,8 @@ func (r *Runner) recordsRun(ctx context.Context, env *task.Env, sc *stepCtx) err
 			port = n.Port
 		}
 	}
-	old := OldPrimaryRec{Server: sc.old(), Node: gr.OldNode}
+	// A switchover reaches the promotion only through the step that proved the new primary to hold the shutdown checkpoint of the old one (or rolled back).
+	old := OldPrimaryRec{Server: sc.old(), Node: gr.OldNode, SwitchoverProved: sc.in.Mode == ModeGraceful}
 	for _, n := range nodes {
 		if n.ID == gr.OldNode {
 			old.Port = n.Port
