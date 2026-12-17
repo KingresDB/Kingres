@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/setup"
 )
 
@@ -65,35 +66,56 @@ func (s *Server) metricsEndpoint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// /metrics is outside the guard of the operations: the refused tokens are counted here, per client address, so
-	// that a weak scrape token cannot be guessed at the speed of the network.
+	// that a weak scrape token cannot be guessed at the speed of the network. Only a token that is neither the
+	// configured scrape token nor a valid session is counted and, while the address is blocked, refused: the scrape
+	// token and a valid session are always served, so that someone who shares the address (a NAT, a proxy that is not
+	// listed in trusted-proxies, a bastion) cannot lock Prometheus out by sending refused tokens.
 	key := auth.AddressKey(s.clientIP(r))
-	if blocked, wait := s.metricsFails.Blocked(key); blocked {
-		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
-		http.Error(w, "too many refused tokens; try again later", http.StatusTooManyRequests)
-		return
-	}
-	unauth := func() {
-		s.metricsFails.Record(key)
+	unauth := func(count bool) {
+		if count {
+			s.metricsFails.Record(key)
+		}
 		w.Header().Set("WWW-Authenticate", `Bearer realm="kingresd-metrics"`)
 		http.Error(w, "authentication required", http.StatusUnauthorized)
 	}
 	scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
 	token = strings.TrimSpace(token)
 	if !ok || !strings.EqualFold(scheme, "Bearer") || token == "" {
-		unauth()
+		// No token was tried: nothing is guessed, so nothing is counted.
+		unauth(false)
 		return
 	}
 	allowed := s.deps.MetricsToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(s.deps.MetricsToken)) == 1
 	if !allowed {
 		if sess, err := s.deps.Sessions.Lookup(token); err == nil && sess.Kind == auth.KindToken {
-			// The roles are the current ones, not those of the sign-in (CP-02).
-			if cur, perr := s.currentRoles(r, sess.Username); perr == nil && auth.Allows(cur, auth.RoleStats) {
+			// A valid session: the roles are the current ones, not those of the sign-in (CP-02).
+			cur, perr := s.currentRoles(r, sess.Username)
+			switch {
+			case perr != nil && perr.Status == http.StatusUnauthorized:
+				// The role may no longer sign in or has no cluster role: a valid token that is not allowed, not a guess.
+				unauth(false)
+				return
+			case perr != nil:
+				// The leader or the role store cannot be reached: the same answer as the guard gives, and not counted
+				// as a refused token (a leader outage must not lock out a scraper that signed in).
+				problem.Write(w, r.URL.Path, stateOf(r).id, perr)
+				return
+			case auth.Allows(cur, auth.RoleStats):
 				allowed = true
+			default:
+				unauth(false)
+				return
 			}
 		}
 	}
 	if !allowed {
-		unauth()
+		// A token that is neither: counted, and refused with 429 while the address is blocked.
+		if blocked, wait := s.metricsFails.Blocked(key); blocked {
+			w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+			http.Error(w, "too many refused tokens; try again later", http.StatusTooManyRequests)
+			return
+		}
+		unauth(true)
 		return
 	}
 	if s.deps.Setup.State() == setup.Uninitialized || s.deps.Metrics == nil {

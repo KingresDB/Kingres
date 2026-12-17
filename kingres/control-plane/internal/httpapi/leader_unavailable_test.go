@@ -108,3 +108,22 @@ func TestRebalanceIsMapGroupUnavailableDuringItsFailover(t *testing.T) {
 		wantProblem(t, e.do(req{method: "POST", path: "/api/v1/rebalance", bearer: tok, body: map[string]any{}}), 503, "map_group_unavailable")
 	}
 }
+
+// The role is checked before the answer map_group_unavailable: a user who may not start a rebalance is told 403 and
+// not that the map group fails over (and so learns nothing about it), with the leader trusted or not.
+func TestRebalanceRoleIsCheckedBeforeMapGroupUnavailable(t *testing.T) {
+	for _, trusted := range []bool{false, true} {
+		e := newEnv(t, func(d *Deps) {
+			d.LeaderTrusted = func() bool { return trusted }
+			d.Forwarder = &direct{leader: "dead-leader"}
+			d.MapFailover = &fakeMapFailover{}
+		})
+		e.initialize()
+		for _, role := range []string{auth.RoleStats, auth.RoleReadonly} {
+			if w := e.do(req{method: "POST", path: "/api/v1/rebalance", bearer: e.token(role), body: map[string]any{}}); w.Code != http.StatusForbidden {
+				t.Errorf("trusted=%v, %s: %d, want 403", trusted, role, w.Code)
+			}
+		}
+		wantProblem(t, e.do(req{method: "POST", path: "/api/v1/rebalance", bearer: e.token(auth.RoleAdmin), body: map[string]any{}}), 503, "map_group_unavailable")
+	}
+}
