@@ -26,8 +26,9 @@ const ProtocolVersion = "2025-06-18"
 // supportedVersions are the revisions it answers in; a client that asks for another gets the newest.
 var supportedVersions = []string{"2025-06-18", "2025-03-26", "2024-11-05"}
 
-// maxMessage is the largest JSON-RPC message that is read.
-const maxMessage = 8 << 20
+// maxMessage is the largest JSON-RPC message that is read: 1 MiB, far above any call of the REST API that is JSON (up to
+// maxQueued messages wait in memory at once, so the bound is also a bound of the memory).
+const maxMessage = 1 << 20
 
 // maxConcurrent bounds the requests handled at once.
 const maxConcurrent = 8
@@ -70,6 +71,7 @@ type Server struct {
 	ops      map[string]contract.Operation
 	limiter  *rateLimiter
 	confirms *confirmStore
+	declines *declineTracker
 
 	smu       sync.Mutex
 	session   *sessionInfo
@@ -123,6 +125,7 @@ func New(o Options) (*Server, error) {
 		o: o, cat: cat, ops: ops,
 		limiter:    &rateLimiter{n: o.Policy.callsPerMinute(), now: o.Now},
 		confirms:   newConfirmStore(o.Now),
+		declines:   newDeclineTracker(o.Now),
 		pending:    map[string]chan *message{},
 		inflight:   map[string]context.CancelFunc{},
 		elicitSlot: make(chan struct{}, 1),
