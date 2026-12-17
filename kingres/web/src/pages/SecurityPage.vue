@@ -31,7 +31,16 @@ const tabs = computed(() =>
     .filter((t) => session.can(t.op as OperationId))
     .map(({ id, label }) => ({ id, label })),
 )
-const tab = ref(tabs.value[0]?.id ?? 'secrets')
+// The first tab the role may open, chosen again whenever the tabs change (the role may be known only after the page is made); a tab the person
+// picked stays while it is still offered.
+const picked = ref('')
+const tab = computed({
+  get: () =>
+    tabs.value.some((t) => t.id === picked.value) ? picked.value : (tabs.value[0]?.id ?? ''),
+  set: (id: string) => {
+    picked.value = id
+  },
+})
 </script>
 
 <template>
@@ -40,7 +49,7 @@ const tab = ref(tabs.value[0]?.id ?? 'secrets')
     subtitle="Accounts, access to data, allowed networks and the audit trail."
   />
   <TabBar v-model="tab" :tabs="tabs" label="Security sections" />
-  <div :id="`panel-${tab}`" role="tabpanel" :aria-labelledby="`tab-${tab}`">
+  <div v-if="tab" :id="`panel-${tab}`" role="tabpanel" :aria-labelledby="`tab-${tab}`">
     <RolesPanel v-if="tab === 'roles'" />
     <GrantsPanel v-else-if="tab === 'access'" />
     <template v-else-if="tab === 'network'">

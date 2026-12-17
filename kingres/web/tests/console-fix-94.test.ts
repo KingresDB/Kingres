@@ -9,7 +9,9 @@ import userEvent from '@testing-library/user-event'
 import { backupMockState, setBackupOn } from '@/mocks/backup'
 import { getState } from '@/mocks/http'
 import { mockServer } from '@/mocks/server'
-import { renderApp } from './helpers'
+import SecurityPage from '@/pages/SecurityPage.vue'
+import { useSessionStore } from '@/stores/session'
+import { renderApp, renderComponent } from './helpers'
 
 const puts: Record<string, unknown>[] = []
 mockServer.events.on('request:start', async ({ request }) => {
@@ -75,5 +77,26 @@ describe('a connection that logs in with a client certificate', () => {
       clientCertificate: 'CERT',
       clientKey: 'KEY',
     })
+  })
+})
+
+describe('the Security page', () => {
+  it('picks its first tab again when the role becomes known after the page was made', async () => {
+    const { pinia } = await renderComponent(SecurityPage, {}, { user: 'ops' })
+    expect(await screen.findByRole('tab', { name: /stored secrets/i })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+    const store = useSessionStore(pinia)
+    // The role was not known when the page was made: no section, nothing rendered; then it arrives.
+    const known = store.session!
+    store.session = { ...known, clusterRoles: [] }
+    await waitFor(() => expect(screen.queryByRole('tab')).toBeNull())
+    expect(screen.queryByRole('tabpanel')).toBeNull()
+    store.session = { ...known, clusterRoles: ['kingres_admin'] }
+    expect(await screen.findByRole('tab', { name: /^roles$/i })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
   })
 })
