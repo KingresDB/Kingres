@@ -7,8 +7,9 @@
 import type { components } from '@/api/schema'
 import type { OperationId } from '@/api/operations.generated'
 import type { Task } from '@/api/types'
-import { accepted, ok, problem, validationFailed, type Ctx, type Handler } from './http'
+import { accepted, ok, problem, validationFailed, type Ctx, type Handler, type Reply } from './http'
 import { createTask, nowIso, type MockState } from './state'
+import { sha256Hex } from './sha256'
 
 type S = components['schemas']
 
@@ -19,6 +20,15 @@ export interface UpgradeState {
   target?: string
   keys: S['UpgradeKey'][]
   uploads: S['UpgradeUpload'][]
+  /** The bytes each upload holds, by upload id (the offset is their length). */
+  received: Record<string, Uint8Array[]>
+  /** The SHA-256 the signed sums list for a file name; a file that differs is refused when its last byte is in (422, the upload is deleted). */
+  expected: Record<string, string>
+  /** The largest chunk the server accepts (default 64 MiB; a test lowers it to get several chunks from a small file). */
+  chunkBytesMax: number
+  /** The next N chunk requests are dropped before they are stored, as a connection that breaks does. */
+  dropChunks: number
+  nextUploadId: number
   // A cluster whose servers run from the container image under the Kubernetes operator (contract 0.48.0); awaiting is the server an image run waits for.
   image?: boolean
   /** The servers run from the image with no orchestrator (plain Docker): `orchestrator: none`. */
@@ -39,6 +49,11 @@ export function upgradeOf(s: MockState): UpgradeState {
       state: 'none',
       keys: [{ fingerprint: 'a'.repeat(64), state: 'trusted', endorsed: true }],
       uploads: [],
+      received: {},
+      expected: {},
+      chunkBytesMax: 67108864,
+      dropChunks: 0,
+      nextUploadId: 1,
     }
     states.set(s, u)
   }
@@ -228,16 +243,17 @@ export function upgradeHandlers(): Partial<Record<OperationId, Handler>> {
       )
         throw problem('upgrade_upload_order')
       const up: S['UpgradeUpload'] = {
-        uploadId: String(u.uploads.length + 1),
+        uploadId: String(u.nextUploadId++),
         state: 'receiving',
         fileName: b.fileName,
         sizeBytes: b.sizeBytes,
         offset: 0,
-        chunkBytesMax: 67108864,
+        chunkBytesMax: u.chunkBytesMax,
         chunkAlign: 65536,
         sha256: null,
       }
       u.uploads.push(up)
+      u.received[up.uploadId] = []
       return { status: 201, body: up }
     },
     getUpgradeUpload: (c) => {
@@ -245,11 +261,65 @@ export function upgradeHandlers(): Partial<Record<OperationId, Handler>> {
       if (!up) throw problem('not_found', 'No such upload.')
       return ok(up)
     },
-    uploadUpgradeChunk: (c) => {
-      const up = upgradeOf(c.s).uploads.find((x) => x.uploadId === c.params.uploadId)
+    uploadUpgradeChunk: async (c): Promise<Reply> => {
+      const u = upgradeOf(c.s)
+      const up = u.uploads.find((x) => x.uploadId === c.params.uploadId)
       if (!up) throw problem('not_found', 'No such upload.')
-      up.offset = up.sizeBytes
-      up.state = 'complete'
+      const asked = c.request.headers.get('Upload-Offset')
+      if (asked === null || !/^\d{1,15}$/.test(asked))
+        throw validationFailed([
+          { field: 'Upload-Offset', message: 'Send the offset as a number.' },
+        ])
+      const bytes = new Uint8Array(await c.request.arrayBuffer())
+      if (up.state !== 'receiving') throw problem('not_found', 'The upload does not exist.')
+      if (u.dropChunks > 0) {
+        u.dropChunks -= 1
+        return { status: 0, networkError: true }
+      }
+      if (Number(asked) !== up.offset)
+        return {
+          status: 409,
+          headers: {
+            'Upload-Offset': String(up.offset),
+            'Content-Type': 'application/problem+json',
+          },
+          body: {
+            type: 'https://kingresdb.example/problems/upload-offset-mismatch',
+            title: 'upload offset mismatch',
+            status: 409,
+            code: 'upload_offset_mismatch',
+            detail: `The upload is at offset ${up.offset}.`,
+          },
+        }
+      if (bytes.length > up.chunkBytesMax || up.offset + bytes.length > up.sizeBytes)
+        throw problem('chunk_too_large', 'The chunk is larger than the server accepts.')
+      const last = up.offset + bytes.length === up.sizeBytes
+      if (bytes.length % up.chunkAlign !== 0 && !last)
+        throw validationFailed([
+          {
+            field: 'Content-Length',
+            message: 'A chunk is a multiple of 65536 bytes unless it is the last.',
+          },
+        ])
+      u.received[up.uploadId]!.push(bytes)
+      up.offset += bytes.length
+      if (up.offset === up.sizeBytes) {
+        const all = new Uint8Array(up.sizeBytes)
+        let at = 0
+        for (const p of u.received[up.uploadId]!) {
+          all.set(p, at)
+          at += p.length
+        }
+        const sum = sha256Hex(all)
+        const want = u.expected[up.fileName]
+        if (want !== undefined && want !== sum) {
+          u.uploads = u.uploads.filter((x) => x !== up)
+          delete u.received[up.uploadId]
+          throw problem('upload_checksum_mismatch', 'The file differs from the signed sums.')
+        }
+        up.state = 'complete'
+        up.sha256 = sum
+      }
       return { status: 204, headers: { 'Upload-Offset': String(up.offset) } }
     },
     deleteUpgradeUpload: (c) => {
@@ -257,6 +327,7 @@ export function upgradeHandlers(): Partial<Record<OperationId, Handler>> {
       if (!u.uploads.some((x) => x.uploadId === c.params.uploadId))
         throw problem('not_found', 'No such upload.')
       u.uploads = u.uploads.filter((x) => x.uploadId !== c.params.uploadId)
+      delete u.received[c.params.uploadId as string]
       return { status: 204 }
     },
     listUpgradeKeys: (c) => ok({ items: upgradeOf(c.s).keys }),

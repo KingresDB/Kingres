@@ -13,7 +13,7 @@ import { cdcOf, seedMirror } from '@/mocks/cdc'
 import { setBackupOn } from '@/mocks/backup'
 import { mockServer } from '@/mocks/server'
 import { orderReleaseFiles, releaseFileNameOk, releaseFileRank } from '@/lib/upgrade-upload'
-import { renderApp } from './helpers'
+import { putAPrimaryAwayFromHome, renderApp } from './helpers'
 
 const posted: string[] = []
 mockServer.events.on('request:start', ({ request }) => {
@@ -48,6 +48,7 @@ describe('the Upgrade page', () => {
     const u = upgradeOf(getState())
     u.state = 'mixed'
     u.target = '0.3.0'
+    putAPrimaryAwayFromHome()
     const user = userEvent.setup()
     await renderApp('/settings/upgrade')
     const banner = await screen.findByTestId('upgrade-mixed')

@@ -138,6 +138,9 @@ const sequences = useMutation({
 const rotating = ref<LiveTransfer | null>(null)
 const rotated = ref<string | null>(null)
 const rotate = useMutation({
+  onMutate: () => {
+    rotated.value = null // the notice of an earlier rotation does not stay beside the result of this one
+  },
   mutationFn: (t: LiveTransfer) => endpoints.rotateLiveTransferSecret(t.transferId),
   onSuccess: (_r, t) => {
     rotating.value = null
