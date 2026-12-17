@@ -415,3 +415,19 @@ func TestSecretReferenceInAFreeFormCredentialsObject(t *testing.T) {
 		}
 	}
 }
+
+// calculateMemory with fresh:true opens a session on every server and stores a report: it is confirmed, not on the safe list.
+func TestCalculateMemoryIsNotOnTheSafeList(t *testing.T) {
+	if safeOps["calculateMemory"] {
+		t.Fatal("calculateMemory is on the safe list; its member fresh opens sessions on the servers")
+	}
+	found := false
+	for _, op := range contract.Operations() {
+		if op.ID == "calculateMemory" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("the contract has no calculateMemory: the test names a gone operation")
+	}
+}

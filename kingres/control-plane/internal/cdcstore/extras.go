@@ -172,9 +172,13 @@ func (r Records) DriverRecord(ctx context.Context, mirrorID int64, kind string) 
 	return digest, acked, err
 }
 
-// RecordDriver writes the digest of the driver a mirror is started with. A change of a recorded digest (one that confirmCdcDriver acknowledged) is journaled as driver_changed.
-func (r Records) RecordDriver(ctx context.Context, mirrorID int64, kind, digest string) error {
-	return r.Run(ctx, func(tx pgx.Tx) error {
+// RecordDriver writes the digest of the driver a mirror is started with, when the digest recorded now is still expect (empty: none). It is a compare-and-set under the lock of the
+// mirror, so two requests cannot both write, and the journal entry driver_changed (written when a recorded digest is replaced, one that confirmCdcDriver acknowledged) names the
+// digest that was really replaced. It returns false when the record is no longer expect: the caller reads it again.
+func (r Records) RecordDriver(ctx context.Context, mirrorID int64, kind, expect, digest string) (bool, error) {
+	done := false
+	err := r.Run(ctx, func(tx pgx.Tx) error {
+		done = false
 		if _, err := lock(ctx, tx, mirrorID); err != nil {
 			return err
 		}
@@ -182,17 +186,26 @@ func (r Records) RecordDriver(ctx context.Context, mirrorID int64, kind, digest 
 		if err := tx.QueryRow(ctx, `SELECT driver_digest FROM kingres_cp.cdc_mirror WHERE mirror_id = $1`, mirrorID).Scan(&old); err != nil {
 			return err
 		}
-		if old != nil && *old == digest {
+		cur := ""
+		if old != nil {
+			cur = *old
+		}
+		if cur != expect {
+			return nil
+		}
+		done = true
+		if cur == digest {
 			return nil
 		}
 		if _, err := tx.Exec(ctx, `UPDATE kingres_cp.cdc_mirror SET driver_digest = $2, updated_at = now() WHERE mirror_id = $1`, mirrorID, digest); err != nil {
 			return err
 		}
-		if old == nil || *old == "" {
+		if cur == "" {
 			return nil
 		}
-		return journal(ctx, tx, mirrorID, "driver_changed", "", map[string]string{"kind": kind, "from": *old, "to": digest})
+		return journal(ctx, tx, mirrorID, "driver_changed", "", map[string]string{"kind": kind, "from": cur, "to": digest})
 	})
+	return done && err == nil, err
 }
 
 // LastSettingsChange reads who changed the truncate settings last and when (the journal entry settings_changed).

@@ -6,9 +6,11 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -143,23 +145,25 @@ func parseKey(s string) (string, any, error) {
 func ledgerProofCommand() *Command {
 	var (
 		schema, table, out, op string
+		force                  bool
 		txID                   int
 		keys                   setList
 	)
 	return &Command{
 		Name:  "ledger proof",
 		Short: "export an inclusion proof of a row, as the JSON document that kingres-verify checks",
-		Usage: "DATABASE --schema S --table T --key COLUMN=VALUE [--key ...] [--out FILE]",
+		Usage: "DATABASE --schema S --table T --key COLUMN=VALUE [--key ...] [--out FILE [--force]]",
 		Ops:   []string{"createInclusionProof"},
-		Long:  "The proof goes to the standard output or to --out (a file that must not exist yet). Check it with kingres-verify.",
+		Long:  "The proof goes to the standard output or to --out (a file that must not exist yet unless you give --force, which replaces it). Check it with kingres-verify.",
 		Flags: func(fs *flag.FlagSet) {
-			schema, table, out, op, txID, keys = "", "", "", "", 0, nil
+			schema, table, out, op, txID, keys, force = "", "", "", "", 0, nil, false
 			fs.StringVar(&schema, "schema", "", "schema of the table (required)")
 			fs.StringVar(&table, "table", "", "table (required)")
 			fs.Var(&keys, "key", "a column of the primary key, COLUMN=VALUE (repeat)")
 			fs.StringVar(&op, "op", "", "I (the insert, default) or D (the delete)")
 			fs.IntVar(&txID, "ledger-tx-id", 0, "the ledger transaction of the version of the row")
 			fs.StringVar(&out, "out", "", "write the proof to this file")
+			fs.BoolVar(&force, "force", false, "with --out: replace the file if it exists")
 		},
 		Run: func(c *Ctx, args []string) error {
 			if len(args) != 1 || schema == "" || table == "" || len(keys) == 0 {
@@ -186,7 +190,7 @@ func ledgerProofCommand() *Command {
 			}
 			if out != "" {
 				b := bytes.TrimSpace(resp.Body)
-				if err := writeNewFile(out, append(b, '\n')); err != nil {
+				if err := writeNewFile(out, append(b, '\n'), force); err != nil {
 					return err
 				}
 				c.Infof("proof written to %s", out)
@@ -304,10 +308,18 @@ func readStatement(c *Ctx, file string) (string, error) {
 }
 
 // writeNewFile writes data to a file that must not exist yet (O_EXCL, so an existing file or a
-// symlink in its place is never overwritten or followed).
-func writeNewFile(path string, data []byte) error {
+// symlink in its place is never overwritten or followed). With force an existing file is replaced:
+// the data is written to a new file next to it and renamed over it, so a symlink in its place is
+// replaced and not followed, and a failed write leaves the old file as it was.
+func writeNewFile(path string, data []byte, force bool) error {
+	if force {
+		return replaceFile(path, data)
+	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644) //nolint:gosec // a proof is public
 	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return exitf(ExitFailure, "%s exists: choose another file or use --force to replace it", path)
+		}
 		return exitf(ExitFailure, "%v", err)
 	}
 	if _, err := f.Write(data); err != nil {
@@ -318,6 +330,32 @@ func writeNewFile(path string, data []byte) error {
 	if err := f.Close(); err != nil {
 		_ = os.Remove(path)
 		return exitf(ExitFailure, "writing %s: %v", path, err)
+	}
+	return nil
+}
+
+func replaceFile(path string, data []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".kingres-proof-*")
+	if err != nil {
+		return exitf(ExitFailure, "%v", err)
+	}
+	name := tmp.Name()
+	fail := func(err error) error {
+		_ = os.Remove(name)
+		return exitf(ExitFailure, "writing %s: %v", path, err)
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return fail(err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fail(err)
+	}
+	if err := os.Chmod(name, 0o644); err != nil { //nolint:gosec // a proof is public
+		return fail(err)
+	}
+	if err := os.Rename(name, path); err != nil {
+		return fail(err)
 	}
 	return nil
 }
