@@ -544,7 +544,11 @@ func (o *Ops) extInstallLocal(ctx context.Context, p extensionOp) error {
 	if !analyticsExtensions[p.Extension] {
 		return errors.New("this extension cannot be handled")
 	}
-	return o.ext().Install(ctx, p.Database, p.Extension)
+	// on every primary this server runs (the home instance can be a standby, which refuses with 25006, and the primary of another group has its own copy of the
+	// database); a server without a primary has the change by replication
+	return o.onPrimaryInstances(ctx, p.Database, func(ctx context.Context) error {
+		return o.ext().Install(ctx, p.Database, p.Extension)
+	})
 }
 
 // extVerifyLocal is ApplyExtensionVerify on this server.

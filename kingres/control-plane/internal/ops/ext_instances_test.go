@@ -87,3 +87,57 @@ func TestSystemDatabaseExtensionsDoNotVisitEveryPrimary(t *testing.T) {
 		t.Fatalf("err %v, each %v, system %d", err, svc.each, svc.system)
 	}
 }
+
+// twoPrimariesService runs two primaries: EachWritable calls f once for each (the extension backend of a test ignores the connection).
+type twoPrimariesService struct{ primaryOnlyService }
+
+func (s *twoPrimariesService) EachWritable(_ context.Context, db string, f func(*pgx.Conn) error) error {
+	s.each = append(s.each, db)
+	for i := 0; i < 2; i++ {
+		if err := f(nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Review of the fix of issue 90 (low): the update of an extension of KingresDB, by the extension job and by the update request, reaches every primary of the server, not
+// only the home instance (which can be a standby), as the install does.
+func TestExtensionUpdateReachesEveryPrimaryOfTheServer(t *testing.T) {
+	svc := &twoPrimariesService{primaryOnlyService{writable: true}}
+	fe := newFakeExt()
+	fe.installed[ExtTimepart] = "0.1"
+	cb := &countingExt{fakeExt: fe}
+	o := &Ops{ServerHost: "s1", Log: slog.New(slog.DiscardHandler), Service: svc, extBackendOverride: cb}
+	if err := o.extUpgradeLocal(context.Background(), extensionOp{Database: "appdb", Extension: ExtTimepart}); err != nil {
+		t.Fatal(err)
+	}
+	if len(svc.home) != 0 || len(svc.each) != 1 || cb.calls != 2 {
+		t.Fatalf("home %v, primaries %v, installs %d", svc.home, svc.each, cb.calls)
+	}
+	fe.installed[ExtSketch] = "0.1"
+	cb.calls = 0
+	if err := o.extInstallLocal(context.Background(), extensionOp{Database: "appdb", Extension: ExtSketch}); err != nil {
+		t.Fatal(err)
+	}
+	if cb.calls != 2 {
+		t.Fatalf("installs %d", cb.calls)
+	}
+	// a server without a primary changes nothing (replication brings it)
+	o.Service = &primaryOnlyService{}
+	cb.calls = 0
+	if err := o.extInstallLocal(context.Background(), extensionOp{Database: "appdb", Extension: ExtSketch}); err != nil || cb.calls != 0 {
+		t.Fatalf("a server without a primary: %v, installs %d", err, cb.calls)
+	}
+}
+
+// countingExt counts the calls of Install.
+type countingExt struct {
+	*fakeExt
+	calls int
+}
+
+func (c *countingExt) Install(ctx context.Context, db, ext string) error {
+	c.calls++
+	return c.fakeExt.Install(ctx, db, ext)
+}

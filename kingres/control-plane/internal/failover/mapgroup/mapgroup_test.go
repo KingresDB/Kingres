@@ -1109,3 +1109,43 @@ func TestTheReleaseOfAGivenUpBootstrapIsRetriedAfterTheCallWasCancelled(t *testi
 		t.Fatalf("tries %d, error %v\n%s", tries, err, strings.Join(w.log, "\n"))
 	}
 }
+
+// A catalog that can update the sharding extension of the promoted instance has it updated before kingres.promote_node of every database; a failure of the update does not
+// stop the promotion (promote_node answers for itself) and is told in the journal.
+type fcatExt struct {
+	fcat
+	fail bool
+}
+
+func (c fcatExt) EnsureExtensionCurrent(_ context.Context, db string) (string, string, error) {
+	c.w.rec("ensure-extension %s", db)
+	if c.fail {
+		return "", "", errors.New("the update failed")
+	}
+	return "0.12", "0.13", nil
+}
+
+type portsExt struct {
+	ports
+	fail bool
+}
+
+func (p portsExt) Catalog() failover.Catalog { return fcatExt{fcat{p.w}, p.fail} }
+
+func TestTheExtensionOfThePromotedInstanceIsUpdatedBeforePromoteNode(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		w := newWorld()
+		r, js := w.runner(t)
+		r.P = portsExt{ports{w}, fail}
+		if _, err := r.Run(context.Background(), req()); err != nil {
+			t.Fatalf("fail=%v: %v\n%s", fail, err, strings.Join(w.log, "\n"))
+		}
+		a, b := w.index("ensure-extension kingres_system"), w.index("promote_node kingres_system")
+		if a < 0 || b < 0 || a > b {
+			t.Fatalf("fail=%v: the update must come before promote_node (%d, %d):\n%s", fail, a, b, strings.Join(w.log, "\n"))
+		}
+		if !js.Gate() {
+			t.Errorf("fail=%v: the promotion did not finish", fail)
+		}
+	}
+}
