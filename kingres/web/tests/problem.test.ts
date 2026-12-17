@@ -118,3 +118,17 @@ describe('shouldRetry', () => {
     expect(shouldRetry(0, new Error('x'))).toBe(false)
   })
 })
+
+describe('a changed driver', () => {
+  it('says what happened and names the button, without the name of an operation', () => {
+    const view = describeProblem(
+      problem('driver_changed', {
+        status: 409,
+        detail: 'acknowledges its digest with confirmCdcDriver (kind "oracle")',
+      }),
+    )
+    expect(view.message).toContain('Acknowledge this driver')
+    expect(view.message).toContain('was not started')
+    expect(`${view.heading} ${view.message}`).not.toMatch(/confirmCdcDriver|Cdc/)
+  })
+})

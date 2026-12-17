@@ -32,7 +32,13 @@ import TypeToConfirm from '@/components/TypeToConfirm.vue'
 import ForbiddenPage from '@/pages/ForbiddenPage.vue'
 import ProofResult from '@/components/ledger/ProofResult.vue'
 import { useSessionStore } from '@/stores/session'
-import { disposeBuiltApps, renderApp, renderComponent, settled } from './helpers'
+import {
+  disposeBuiltApps,
+  putAPrimaryAwayFromHome,
+  renderApp,
+  renderComponent,
+  settled,
+} from './helpers'
 
 type User = ReturnType<typeof userEvent.setup>
 
@@ -667,9 +673,7 @@ describe('W-13 the confirmations that are not typed still state their consequenc
     const user = userEvent.setup()
     const seen = track()
     // The button waits for a group that is away from its preferred primary: put one away.
-    const away = getState().groups.find((x) => !x.isMapGroup)
-    if (!away) throw new Error('no group')
-    away.preferredPrimaryServerId = '10.0.0.99'
+    putAPrimaryAwayFromHome()
     await renderApp('/servers')
     await user.click(await screen.findByRole('button', { name: /restore preferred primaries/i }))
     const dialog = await screen.findByRole('dialog', { name: /restore preferred primaries/i })

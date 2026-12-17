@@ -477,7 +477,7 @@ The operator picks the highest server, asks `kingresd` to drain it (the buckets 
 
 ```sh
 kingres-cli server drain-preview kdb-3.kingres-hl.db.svc
-kingres-cli server drain kdb-3.kingres-hl.db.svc --remove-when-done --wait --wait-timeout 2h
+kingres-cli server drain kdb-3.kingres-hl.db.svc --remove-when-done --wait --wait-timeout 2h --yes
 helm upgrade kdb kingres/deploy/helm/kingres-cluster -n db -f values.yaml --set servers=3
 ```
 

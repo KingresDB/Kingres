@@ -4,7 +4,7 @@
 // The scalar settings of a mirror that is not running (`updateCdcMirror`, contract 0.56.0): the case of the names on the target, what a blocked
 // table does, and how the first copy is made. Allowed in `draft`, `ready` and `paused`; the server answers 409 `mirror_active` in any other state.
 // The tables and the options are not edited here: `options` would replace the whole object, and the tables are chosen when the mirror is made.
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { useMutation, useQueryClient } from '@tanstack/vue-query'
 import AppDialog from '@/components/AppDialog.vue'
 import FormField from '@/components/FormField.vue'
@@ -22,6 +22,9 @@ const EDIT_STATES = ['draft', 'ready', 'paused']
 const client = useQueryClient()
 const editing = ref(false)
 const saved = ref(false)
+// The "saved" badge goes away after a while, so that it is not read as the state of a later edit.
+let savedTimer: ReturnType<typeof setTimeout> | undefined
+onBeforeUnmount(() => clearTimeout(savedTimer))
 const nameCase = ref<S['CdcMirror']['nameCase']>('lower')
 const onBlockedTable = ref<S['CdcMirror']['onBlockedTable']>('pause')
 const snapshotMode = ref<S['CdcMirror']['snapshotMode']>('auto')
@@ -51,6 +54,8 @@ const save = useMutation({
   onSuccess: async () => {
     editing.value = false
     saved.value = true
+    clearTimeout(savedTimer)
+    savedTimer = setTimeout(() => (saved.value = false), 8000)
     await client.invalidateQueries({ queryKey: keys.cdcMirror(props.mirror.mirrorId) })
     await client.invalidateQueries({ queryKey: keys.cdcMirrors })
   },

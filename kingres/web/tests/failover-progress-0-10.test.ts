@@ -319,7 +319,9 @@ describe('the report of a finished run', () => {
     expect(within(group).getByTestId('report-old-primary')).toHaveTextContent(
       /rebuilding.*pg_rewind.*12\.0 MiB rewound/i,
     )
-    expect(within(group).getByRole('table', { name: /candidates of group 2/i })).toBeInTheDocument()
+    expect(
+      within(group).getByRole('table', { name: /candidates of shard group 2/i }),
+    ).toBeInTheDocument()
     expect(within(dialog).getByTestId('report-events')).toHaveTextContent(
       /is now served by 10\.0\.0\.13/i,
     )

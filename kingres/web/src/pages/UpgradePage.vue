@@ -27,6 +27,7 @@ import { endpoints } from '@/api/endpoints'
 import {
   upgradeKeys,
   useServers,
+  useTopology,
   useUpgradeKeys,
   useUpgradeReleases,
   useUpgradeStatus,
@@ -222,6 +223,12 @@ async function cancelRun(): Promise<void> {
 }
 // The groups that failed over during a run that was cancelled can go back to their preferred servers while the state is mixed.
 const restoringPrimaries = ref(false)
+// Read only while the dialog is open: which groups run their primary away from the preferred server (not known yet: the restore is not blocked).
+const topology = useTopology(restoringPrimaries)
+const nothingAway = computed(() => {
+  const groups = topology.data.value?.groups
+  return !!groups && groups.every((g) => !g.primary || g.primary.isOnPreferredServer)
+})
 const clearing = ref(false)
 const clearError = ref<unknown>(null)
 async function clearState(): Promise<void> {
@@ -735,12 +742,21 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
     confirm-label="Restore"
     :start="endpoints.restoreUpgradePrimaries"
     :invalidate="[['upgrade'], ['servers']]"
+    :confirm-disabled="nothingAway"
     @close="restoringPrimaries = false"
     @done="refresh"
   >
     <p>
       The groups whose primary moved during the run go back to their preferred servers, one
       switchover at a time. Each switchover pauses the writes of its group for a short time.
+    </p>
+    <p
+      v-if="nothingAway"
+      class="notice tone-info"
+      role="status"
+      data-testid="upgrade-nothing-to-restore"
+    >
+      Every group already runs its primary on its preferred server: there is nothing to restore.
     </p>
   </TaskActionDialog>
   <RetireKeyDialog v-if="retiring" :fingerprint="retiring" @close="retiring = null" />

@@ -10,6 +10,7 @@ import (
 	"sort"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
@@ -469,4 +470,26 @@ func routeMapGroup(lis []LocalInstance, hasPrimary bool) (mapGroupRoute, LocalIn
 		return routeHome, LocalInstance{}
 	}
 	return routeNone, LocalInstance{}
+}
+
+// EachWritableSkippingMissing is EachWritable for a step that only acts where something exists: a primary that does not have database db (3D000) is skipped, and the
+// instances that were skipped are returned, so that the caller can tell the operator. Any other error stops the walk.
+func (s *Service) EachWritableSkippingMissing(ctx context.Context, db string, f func(c *pgx.Conn) error) (skipped []int, err error) {
+	for _, id := range s.WritableIDs() {
+		c, cerr := s.InstanceConn(ctx, id, db)
+		if cerr != nil {
+			var pe *pgconn.PgError
+			if errors.As(cerr, &pe) && pe.Code == "3D000" {
+				skipped = append(skipped, id)
+				continue
+			}
+			return skipped, cerr
+		}
+		err = f(c)
+		_ = c.Close(context.WithoutCancel(ctx))
+		if err != nil {
+			return skipped, err
+		}
+	}
+	return skipped, nil
 }

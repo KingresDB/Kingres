@@ -79,7 +79,7 @@ describe('the choice', () => {
     await renderApp('/servers')
     const dialog = await openDialog(user, '10.0.0.12')
     await user.click(hard(dialog))
-    const select = await within(dialog).findByLabelText(/standby to promote in group 2/i)
+    const select = await within(dialog).findByLabelText(/standby to promote in shard group 2/i)
     await user.selectOptions(select, '10.0.0.13')
     await showPlan(user, dialog)
     const group = within(dialog).getByTestId('plan-group-2')
@@ -116,7 +116,7 @@ describe('the plan', () => {
     )
     // A position is text, and the chosen one is said in words, not by colour.
     const table = within(group).getByRole('table', {
-      name: /standbys of group 2 that could be promoted/i,
+      name: /standbys of shard group 2 that could be promoted/i,
     })
     expect(within(table).getByText('0/5000000')).toBeInTheDocument()
     expect(within(table).getByText('Chosen')).toBeInTheDocument()
