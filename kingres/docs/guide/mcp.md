@@ -86,6 +86,8 @@ The list is of the safe operations, not of the dangerous ones, and it is an expl
 
 The question shows the operation, its method and path, its summary and the arguments. The arguments are what the agent chose, so they are bounded: up to 4 KiB are shown in full; above that the question starts with the line `ARGUMENTS CUT` and shows the path and query parameters in full and the start of every member of the body (each value cut after 120 bytes, with the number of bytes not shown); above 64 KiB, or when the path and query parameters, the member names (more than 40, or longer than 100 bytes) or a body that is not an object cannot be shown, the call is refused and the person is not asked. A character that cannot be seen (a mark of writing direction, a zero-width character) is shown as `\u{XXXX}`.
 
+The client must send `initialize` first: until then the server answers `tools/list`, `tools/call` and the resource methods with the JSON-RPC error -32002 (`server not initialized`); only `ping` is answered before it.
+
 How the person confirms:
 
 - **The client can ask** (it announced MCP *elicitation*, protocol revision 2025-06-18): the MCP server sends the person, through the client, the operation, its method and path, its summary and the arguments (secrets as their `$secret` names only), and runs the call only when the person accepts. A declined or cancelled question ends the call without a request, and starts a cool-down: the same operation is not asked about again for 5 minutes, and no operation for 15 seconds (5 minutes after three declines in 10 minutes), so that an agent cannot ask until the person says yes out of weariness.

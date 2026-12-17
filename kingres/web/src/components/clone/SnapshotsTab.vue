@@ -15,6 +15,7 @@ import GateButton from '../GateButton.vue'
 import FormField from '../FormField.vue'
 import QueryBoundary from '../QueryBoundary.vue'
 import ConfirmDialog from '../ConfirmDialog.vue'
+import SnapshotDetailDialog from './SnapshotDetailDialog.vue'
 import { endpoints } from '@/api/endpoints'
 import { keys, useCloneSnapshotSettings, useDatabaseSnapshots } from '@/api/queries'
 import { useTaskAction } from '@/composables/useTask'
@@ -87,6 +88,9 @@ const update = useMutation({
     await refresh()
   },
 })
+
+// The detail of one snapshot (read-only, with the extensions at the closure).
+const detail = ref<number | null>(null)
 
 const removing = ref<DatabaseSnapshot | null>(null)
 const remove = useMutation({
@@ -238,6 +242,14 @@ const spacePercent = computed(() =>
               <td class="num">{{ formatBytes(s.totalBytes) }}</td>
               <td class="row">
                 <GateButton
+                  op="getDatabaseSnapshot"
+                  small
+                  :aria-label="`Details of snapshot ${s.id}`"
+                  :data-testid="`snapshot-detail-${s.id}`"
+                  @click="detail = s.id"
+                  >Details</GateButton
+                >
+                <GateButton
                   v-if="s.state === 'ready'"
                   op="revertDatabaseToSnapshot"
                   small
@@ -273,6 +285,12 @@ const spacePercent = computed(() =>
           </tbody>
         </table>
       </TableWrap>
+      <SnapshotDetailDialog
+        v-if="detail !== null"
+        :database="name"
+        :snapshot-id="detail"
+        @close="detail = null"
+      />
       <section v-if="goingBack" class="stack" data-testid="goback" aria-labelledby="goback-h">
         <h3 id="goback-h">Go back to snapshot #{{ goingBack.id }}</h3>
         <p v-if="goPlan.isPending.value" class="muted" role="status">Asking the servers</p>

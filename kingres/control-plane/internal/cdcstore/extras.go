@@ -143,6 +143,58 @@ func (r Records) ConfirmDriver(ctx context.Context, mirrorID int64, kind, digest
 	})
 }
 
+// DriverRecord reads the digest of the driver the mirror was started with (cdc_mirror.driver_digest, section 12; empty: none recorded yet) and the digests of the kind that an
+// administrator has acknowledged for the mirror (confirmCdcDriver).
+func (r Records) DriverRecord(ctx context.Context, mirrorID int64, kind string) (digest string, acked map[string]bool, err error) {
+	acked = map[string]bool{}
+	err = r.Run(ctx, func(tx pgx.Tx) error {
+		var d *string
+		if err := tx.QueryRow(ctx, `SELECT driver_digest FROM kingres_cp.cdc_mirror WHERE mirror_id = $1`, mirrorID).Scan(&d); err != nil {
+			return notFound(err, "there is no such mirror")
+		}
+		if d != nil {
+			digest = *d
+		}
+		rows, err := tx.Query(ctx, `SELECT digest FROM kingres_cp.cdc_driver_ack WHERE mirror_id = $1 AND kind = $2`, mirrorID, kind)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var a string
+			if err := rows.Scan(&a); err != nil {
+				return err
+			}
+			acked[a] = true
+		}
+		return rows.Err()
+	})
+	return digest, acked, err
+}
+
+// RecordDriver writes the digest of the driver a mirror is started with. A change of a recorded digest (one that confirmCdcDriver acknowledged) is journaled as driver_changed.
+func (r Records) RecordDriver(ctx context.Context, mirrorID int64, kind, digest string) error {
+	return r.Run(ctx, func(tx pgx.Tx) error {
+		if _, err := lock(ctx, tx, mirrorID); err != nil {
+			return err
+		}
+		var old *string
+		if err := tx.QueryRow(ctx, `SELECT driver_digest FROM kingres_cp.cdc_mirror WHERE mirror_id = $1`, mirrorID).Scan(&old); err != nil {
+			return err
+		}
+		if old != nil && *old == digest {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `UPDATE kingres_cp.cdc_mirror SET driver_digest = $2, updated_at = now() WHERE mirror_id = $1`, mirrorID, digest); err != nil {
+			return err
+		}
+		if old == nil || *old == "" {
+			return nil
+		}
+		return journal(ctx, tx, mirrorID, "driver_changed", "", map[string]string{"kind": kind, "from": *old, "to": digest})
+	})
+}
+
 // LastSettingsChange reads who changed the truncate settings last and when (the journal entry settings_changed).
 func (r Records) LastSettingsChange(ctx context.Context, mirrorID int64) (by string, at *time.Time, err error) {
 	err = r.Run(ctx, func(tx pgx.Tx) error {

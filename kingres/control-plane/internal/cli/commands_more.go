@@ -186,8 +186,8 @@ func ledgerProofCommand() *Command {
 			}
 			if out != "" {
 				b := bytes.TrimSpace(resp.Body)
-				if err := os.WriteFile(out, append(b, '\n'), 0o644); err != nil { //nolint:gosec // a proof is public
-					return exitf(ExitFailure, "%v", err)
+				if err := writeNewFile(out, append(b, '\n')); err != nil {
+					return err
 				}
 				c.Infof("proof written to %s", out)
 				return nil
@@ -301,4 +301,23 @@ func readStatement(c *Ctx, file string) (string, error) {
 		return "", exitf(ExitFailure, "%v", err)
 	}
 	return strings.TrimSpace(string(b)), nil
+}
+
+// writeNewFile writes data to a file that must not exist yet (O_EXCL, so an existing file or a
+// symlink in its place is never overwritten or followed).
+func writeNewFile(path string, data []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644) //nolint:gosec // a proof is public
+	if err != nil {
+		return exitf(ExitFailure, "%v", err)
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return exitf(ExitFailure, "writing %s: %v", path, err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return exitf(ExitFailure, "writing %s: %v", path, err)
+	}
+	return nil
 }

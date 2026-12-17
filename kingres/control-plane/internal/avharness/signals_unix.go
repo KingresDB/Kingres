@@ -12,8 +12,6 @@ import (
 	"syscall"
 )
 
-const signalsSupported = true
-
 func killProcess(pid int) error { return syscall.Kill(pid, syscall.SIGKILL) }
 func stopProcess(pid int) error { return syscall.Kill(pid, syscall.SIGSTOP) }
 func contProcess(pid int) error { return syscall.Kill(pid, syscall.SIGCONT) }

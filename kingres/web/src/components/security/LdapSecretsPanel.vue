@@ -13,6 +13,7 @@ import SafeName from '../SafeName.vue'
 import ProblemNotice from '../ProblemNotice.vue'
 import { endpoints } from '@/api/endpoints'
 import { keys } from '@/api/queries'
+import type { LdapBindSecret } from '@/api/types'
 import { vBlockEnterSubmit } from '@/lib/forms'
 import {
   CLEAR_PASSWORD_TEXT,
@@ -99,6 +100,14 @@ const remove = useMutation({
   mutationFn: (id: string) => endpoints.deleteLdapBindSecret(id),
   onSuccess: () => client.invalidateQueries({ queryKey: keys.ldapSecrets }),
 })
+// The status of one reference, read from every server now (the list above is the state as the manager last knew it). The answer is shown under the row.
+const status = ref<Record<string, LdapBindSecret>>({})
+const checkStatus = useMutation({
+  mutationFn: (id: string) => endpoints.getLdapBindSecretStatus(id),
+  onSuccess: (s, id) => {
+    status.value = { ...status.value, [id]: s }
+  },
+})
 const confirmChanged = useMutation({
   mutationFn: (id: string) => endpoints.confirmLdapBindPasswordChanged(id),
   onSuccess: () => client.invalidateQueries({ queryKey: keys.ldapSecrets }),
@@ -176,6 +185,16 @@ const confirmChanged = useMutation({
                     </GateButton>
                   </template>
                   <GateButton
+                    op="getLdapBindSecretStatus"
+                    small
+                    :disabled="checkStatus.isPending.value"
+                    :aria-label="`Check the servers for ${r.secretId}`"
+                    :data-testid="`secret-check-${r.secretId}`"
+                    @click="checkStatus.mutate(r.secretId)"
+                  >
+                    Check the servers
+                  </GateButton>
+                  <GateButton
                     op="deleteLdapBindSecret"
                     small
                     variant="danger"
@@ -193,11 +212,34 @@ const confirmChanged = useMutation({
                   </GateButton>
                 </td>
               </tr>
+              <tr
+                v-for="r in list.data.value.items.filter((x) => status[x.secretId])"
+                :key="`status-${r.secretId}`"
+                :data-testid="`secret-status-${r.secretId}`"
+              >
+                <td colspan="6">
+                  <strong>Read from the servers just now:</strong>
+                  active {{ status[r.secretId]!.activeGeneration || 'none' }}, staged
+                  {{ status[r.secretId]!.stagedGeneration || 'none' }}.
+                  <ul class="plain">
+                    <li v-for="s in status[r.secretId]!.servers" :key="s.serverId">
+                      <SafeName :value="s.serverId" kind="text" :max="60" />:
+                      {{ describeSecretState(s.state) }} (active generation
+                      {{ s.activeGeneration }}, staged {{ s.stagedGeneration }})
+                    </li>
+                  </ul>
+                </td>
+              </tr>
             </tbody>
           </table>
         </TableWrap>
         <p v-else class="muted">No bind password is stored.</p>
       </QueryBoundary>
+      <ProblemNotice
+        v-if="checkStatus.error.value"
+        :error="checkStatus.error.value"
+        data-testid="secret-check-error"
+      />
       <ProblemNotice v-if="activate.error.value" :error="activate.error.value" />
       <ProblemNotice v-if="remove.error.value" :error="remove.error.value" />
 

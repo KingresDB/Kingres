@@ -171,6 +171,7 @@ export const keys = {
   rebalanceReports: ['rebalanceReports'] as const,
   failover: ['failover'] as const,
   failoverReport: (id: number) => ['failoverReport', id] as const,
+  failoverReports: ['failoverReports'] as const,
   tasks: ['tasks'] as const,
   backup: ['backup'] as const,
   task: (id: number) => ['task', id] as const,
@@ -721,6 +722,26 @@ export const useFailoverStatus = (enabled: MaybeRefOrGetter<boolean> = true) =>
             ? 1_500
             : POLL.fast,
       ),
+  })
+
+/** The past failovers, newest first (the first 20; `moreNotShown` says the server has more). Read only when the role may call it. */
+export const useFailoverReports = (enabled: MaybeRefOrGetter<boolean> = true) =>
+  useQuery({
+    queryKey: keys.failoverReports,
+    queryFn: async () => {
+      const page = await endpoints.listFailoverReports({ limit: 20 })
+      return { items: page.items, moreNotShown: !!page.nextCursor }
+    },
+    enabled: computed(() => toValue(enabled)),
+    refetchInterval: (q) => gated(q, isUnsupported(q.state.error) ? false : POLL.normal),
+  })
+
+/** The extensions installed in a database, as the servers report them (version, schema, state). */
+export const useDatabaseExtensions = (name: MaybeRefOrGetter<string>) =>
+  useQuery({
+    queryKey: computed(() => ['extensions', 'installed', toValue(name)] as const),
+    queryFn: () => endpoints.listDatabaseExtensions(toValue(name)),
+    refetchInterval: every(POLL.normal),
   })
 
 /** One failover report (a run that is paused or finished). */

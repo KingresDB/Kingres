@@ -12878,7 +12878,10 @@ export interface components {
                     [key: string]: unknown;
                 }[] | null;
             };
-            /** @default false */
+            /**
+             * @description Refreshes the report first, which opens sessions on the servers, so `true` needs `kingres_ops` (403 `forbidden` for a lower role) although the operation itself needs only `kingres_readonly`; it also needs the warm-up parts `enabled` and `manual` (409 `warmup_disabled`).
+             * @default false
+             */
             fresh?: boolean;
         };
         /** @description Added in 0.41.0 (phase 20). */

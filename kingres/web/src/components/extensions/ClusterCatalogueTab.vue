@@ -12,6 +12,7 @@ import PartialNotice from '../PartialNotice.vue'
 import SafeName from '../SafeName.vue'
 import ExtensionChip from './ExtensionChip.vue'
 import ExtensionAbout from './ExtensionAbout.vue'
+import ExtensionEntryDialog from './ExtensionEntryDialog.vue'
 import { useExtensionCatalog, useExtensionPackages } from '@/api/queries'
 import {
   OVERLAP_LABEL,
@@ -29,6 +30,8 @@ const packages = useExtensionPackages()
 const completeness = computed(() => completenessOf(packages.data.value))
 useCompletenessAnnouncement(completeness, 'extension files')
 
+/** The extension whose entry is open (read-only). */
+const detail = ref<string | null>(null)
 const search = ref('')
 const status = ref<'' | ExtensionCatalogEntry['status']>('')
 const shown = computed(() =>
@@ -131,6 +134,15 @@ function filesOf(name: string): DigestState {
                   :description="e.description"
                   :conflicts="e.extensionConflicts"
                 />
+                <button
+                  type="button"
+                  class="btn-link"
+                  :aria-label="`Details of ${e.name}`"
+                  :data-testid="`reg-detail-${e.name}`"
+                  @click="detail = e.name"
+                >
+                  Details
+                </button>
               </th>
               <td>
                 <span class="badge" :class="`tone-${STATUS[e.status].tone}`">
@@ -176,6 +188,7 @@ function filesOf(name: string): DigestState {
         </table>
       </TableWrap>
     </QueryBoundary>
+    <ExtensionEntryDialog v-if="detail !== null" :name="detail" @close="detail = null" />
   </div>
 </template>
 

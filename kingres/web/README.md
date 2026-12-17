@@ -123,6 +123,14 @@ The proxy target is in `vite.config.ts` (`KINGRES_API_TARGET` overrides it). `np
 is imported only when `import.meta.env.DEV` is true, so it is not in the production build (checked: no `msw`
 string in `dist/`).
 
+The mock checks every request against the contract before the handler runs (`src/mocks/validate.ts`): the JSON body
+(required members, types, enums, bounds, `additionalProperties: false`) and the query parameters. A request that the real
+server would refuse is answered 400 `validation_failed` with an `errors` list (`field` is a JSON Pointer, or the query
+parameter name; `code` is `required`, `type`, `unknown_field`, `unknown_value`, `out_of_range`, ...), so such a console bug
+fails the tests. The schemas come from `kingres/api/openapi.yaml` through `npm run api:generate`
+(`src/mocks/request-schemas.generated.ts`, checked by `npm run api:check`). A test that needs a refused request sets
+`requestValidation.enabled = false` (`resetMockState` turns it back on). See `tests/mock-validation.test.ts`.
+
 ## Scripts
 
 | Script                        | What it does                                                                                                                                                                                                    |
@@ -1314,3 +1322,17 @@ What the contract (revision 0.6.0) does not let the panel do, and what the panel
   uses the same address.
 - **Opaque to the panel:** the manager leader's CA key. `certificate_authority_unavailable` is explained, not predicted: the panel
   cannot tell beforehand whether a revoke will be refused.
+
+### Console gaps, third part: the operations that had a function and no caller
+
+Eight read operations of the contract had an endpoint function and no place in the console. Each one now has a place, read-only except where it says so.
+
+- **Failover history** (components/FailoverHistory.vue, on the Replication page under the last failover; listFailoverReports, kingres_readonly, polled every 10 seconds through useFailoverReports). One row for each run, newest first: start, trigger and requester, kind, server, groups done of total, duration, outcome and whether data may have been lost. The summary of the contract has no group and no old or new primary; those are in the report, which the row opens (FailoverReportDialog). Loading, empty ("No failover has run yet.") and error (ProblemNotice with retry) are three states of their own; only the newest 20 are read and the card says when older ones exist.
+- **Fresh status of a bind password** (LdapSecretsPanel.vue, getLdapBindSecretStatus, kingres_admin): "Check the servers" on a row reads the reference from every server now and shows the state, active and staged generation of each server under the row. A failed read is a ProblemNotice; the list stays.
+- **Installed extensions and the plan of a removal** (components/extensions/InstalledExtensions.vue, at the end of the Extensions tab of a database; listDatabaseExtensions, kingres_readonly): version, schema, whether the registry manages it, a newer tested version. "Plan removal" calls the dry run of the removal (planDatabaseExtensionRemoval, that is
+  emoveDatabaseExtension with dryRun, so kingres_admin) and lists the dependents. It removes nothing; the removal stays the switch above.
+- **Snapshot detail** (clone/SnapshotDetailDialog.vue, ables/TableSnapshotDetailDialog.vue; getDatabaseSnapshot, getTableSnapshot): the "Details" button of every row of the snapshot lists. The database snapshot shows the sizes on every instance, the topology and the extensions at the closure (only this answer has them); the table snapshot shows the table that holds the rows and why a going back is not possible.
+- **Anchor target detail and registry entry** (ledger/AnchorTargetDetailDialog.vue from the Anchoring tab, extensions/ExtensionEntryDialog.vue from the Catalogue; getLedgerAnchorTarget, getExtensionCatalogEntry): the whole target (its configuration, only whether credentials are stored, the checks of the last test) and the whole entry (versions, preload library, requirements, locks, limits, notes).
+- **Switch-on of backup that fails.** EnableBackupDialog goes through TaskActionDialog: a refused or lost request shows a ProblemNotice in the dialog, the dialog stays open with its choices, and both buttons are enabled again.
+
+Tests: `tests/console-gaps-0-5-c.test.ts`. The mock answers `getDatabaseSnapshot` with the extensions of the database (contract shape).

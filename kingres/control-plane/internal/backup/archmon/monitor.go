@@ -137,13 +137,6 @@ func (mo *Monitor) now() time.Time {
 	return time.Now()
 }
 
-func (mo *Monitor) log() *slog.Logger {
-	if mo.Log != nil {
-		return mo.Log
-	}
-	return slog.Default()
-}
-
 func (mo *Monitor) subject(id int) string {
 	return SubjectOf(mo.Host, id)
 }

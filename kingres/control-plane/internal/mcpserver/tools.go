@@ -683,7 +683,7 @@ func buildRequest(op contract.Operation, d *mcpcatalog.Operation, a callArgs) (R
 			for _, e := range list {
 				sv, err := scalar(e)
 				if err != nil {
-					return req, fmt.Errorf("the query parameter %s: %v", k, err)
+					return req, fmt.Errorf("the query parameter %s: %w", k, err)
 				}
 				req.Query.Add(k, sv)
 			}
@@ -691,7 +691,7 @@ func buildRequest(op contract.Operation, d *mcpcatalog.Operation, a callArgs) (R
 		}
 		sv, err := scalar(v)
 		if err != nil {
-			return req, fmt.Errorf("the query parameter %s: %v", k, err)
+			return req, fmt.Errorf("the query parameter %s: %w", k, err)
 		}
 		req.Query.Set(k, sv)
 	}
@@ -707,7 +707,7 @@ func buildRequest(op contract.Operation, d *mcpcatalog.Operation, a callArgs) (R
 		dec.UseNumber()
 		var b any
 		if err := dec.Decode(&b); err != nil {
-			return req, fmt.Errorf("the body is not JSON: %v", err)
+			return req, fmt.Errorf("the body is not JSON: %w", err)
 		}
 		req.Body = b
 	}

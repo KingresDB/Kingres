@@ -109,7 +109,6 @@ type Proxy struct {
 
 	mu    sync.Mutex
 	conns map[*conn]struct{}
-	ln    net.Listener
 	wg    sync.WaitGroup
 }
 
