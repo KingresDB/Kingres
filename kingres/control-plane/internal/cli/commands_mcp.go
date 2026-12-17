@@ -52,7 +52,7 @@ func (f *mcpPolicyFlags) register(fs *flag.FlagSet, serve bool) {
 	*f = mcpPolicyFlags{}
 	fs.StringVar(&f.access, "access", "read", "the most the agent may do, below the role of the sign-in: read (only reads), operate (also the changes that need at most kingres_ops) or admin (everything the role may)")
 	fs.StringVar(&f.confirm, "confirm", "destructive", "which calls need a confirmation: destructive (data, access, trust), writes (every change) or none")
-	fs.BoolVar(&f.requireHuman, "require-human", false, "refuse a call that needs a confirmation when the MCP client cannot ask the person (no MCP elicitation), instead of the one-time token")
+	fs.BoolVar(&f.requireHuman, "require-human", true, "refuse a call that needs a confirmation when the MCP client cannot ask the person (no MCP elicitation); --require-human=false accepts instead a one-time token the agent sends back, which the agent can do without asking anyone")
 	fs.Var(&f.allow, "allow", "offer only these operations (ids or patterns such as 'list*'; repeat or separate with commas)")
 	fs.Var(&f.deny, "deny", "never offer these operations (ids or patterns); wins over --allow")
 	fs.StringVar(&f.secretDir, "secret-dir", "", "the directory whose files the agent may name as {\"$secret\": \"FILE\"} for a password or a key (files 0600)")
@@ -104,8 +104,8 @@ func (f *mcpPolicyFlags) policy() (mcpserver.Policy, error) {
 // args returns the flags again, for the entry of an MCP client.
 func (f *mcpPolicyFlags) args() []string {
 	out := []string{"--access", f.access, "--confirm", f.confirm}
-	if f.requireHuman {
-		out = append(out, "--require-human")
+	if !f.requireHuman {
+		out = append(out, "--require-human=false")
 	}
 	for _, a := range f.allow {
 		out = append(out, "--allow", a)
@@ -157,11 +157,12 @@ func mcpCommands() []*Command {
 	serve := &Command{
 		Name:  "mcp serve",
 		Short: "run the MCP server for AI agents on the standard input and output, as the signed-in role",
-		Usage: "[--access read|operate|admin] [--confirm destructive|writes|none] [--require-human] [--allow OPS] [--deny OPS] [--secret-dir DIR] [--log FILE]",
+		Usage: "[--access read|operate|admin] [--confirm destructive|writes|none] [--require-human=false] [--allow OPS] [--deny OPS] [--secret-dir DIR] [--log FILE]",
 		Long: "The Model Context Protocol server: an MCP client (an AI agent) starts it and talks to it on the standard input and output; it opens no port. " +
 			"The agent works through the REST API with the sign-in of this profile (kingres-cli login, --token-file or KINGRES_TOKEN) and never holds the token. " +
 			"kingresd checks the role of the sign-in on every call and audits it; --access, --allow and --deny narrow what the agent is offered further. " +
-			"A call that destroys data or changes access needs a confirmation of the person: through the MCP client when it can ask, else a one-time token the agent must send back. " +
+			"A call that changes the cluster (all but the few that only check, preview, pause or add a copy) needs a confirmation of the person through the MCP client (MCP elicitation); " +
+			"a client that cannot ask is refused such calls, unless --require-human=false, which accepts a one-time token the agent sends back. " +
 			"Passwords and keys are not written by the agent: it names a file of --secret-dir. See docs/guide/mcp.md.",
 		Flags: func(fs *flag.FlagSet) { serveF.register(fs, true) },
 		Run: func(c *Ctx, args []string) error {
@@ -186,6 +187,10 @@ func mcpCommands() []*Command {
 					return exitf(ExitFailure, "--log: %v", err)
 				}
 				defer f.Close()
+				// A log that was there already is made the owner's alone too (it names the operations and the secret files).
+				if err := protectConfigFile(f); err != nil {
+					return exitf(ExitFailure, "--log: %v", err)
+				}
 				log = f
 			}
 			s, err := mcpserver.New(mcpserver.Options{Policy: p, Backend: mcpBackend{cl: cl}, Version: Version, ServerURL: c.conn.URL, Log: log})
@@ -262,6 +267,10 @@ func mcpCommands() []*Command {
 				exe = "kingres-cli"
 			}
 			var a []string
+			if c.G.Config != "" {
+				abs, _ := filepath.Abs(c.G.Config)
+				a = append(a, "--config", abs)
+			}
 			if c.G.Profile != "" {
 				a = append(a, "--profile", c.G.Profile)
 			}

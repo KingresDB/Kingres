@@ -14,11 +14,12 @@ It is part of `kingres-cli` (no separate package), for Linux, macOS and Windows.
 | **The agent never holds a credential** | The bearer token of the `kingres-cli` profile (or `--token-file`, `KINGRES_TOKEN`) stays in the `kingres-cli` process. The client of `kingres-cli` sends it only to the server that issued it, over HTTPS (plain HTTP only to the local machine), with the certificate checked. The `csrfToken` member of a session answer is removed before the agent sees it. |
 | **`kingresd` stays the authority** | Every call is an ordinary REST call. `kingresd` checks its `x-required-role` against the roles of the sign-in and writes it to the audit log under the signed-in role, as for the console and the CLI. The MCP server can only narrow: it never adds a right. |
 | **Narrowed by role and policy** | An operation is offered only when the roles of the sign-in allow it, the access level allows it (`--access`), and the operator's lists allow it (`--allow`, `--deny`). An operation that is not offered is refused before any request is made. |
-| **Confirmation of destructive calls** | A call that destroys data or access, or changes who may do what or what the cluster trusts, needs a confirmation (see [Confirmations](#confirmations)). |
-| **No secret typed by the agent** | A member that the contract marks `writeOnly` (a password, a client key, a certificate key), and members named `password`, `secretAccessKey`, `privateKey` and the like, are refused when the agent writes them in clear. The agent writes `{"$secret": "NAME"}` instead, and the MCP server reads the file `NAME` of `--secret-dir`. |
+| **Confirmation of changes** | A call that changes the cluster needs the agreement of the person, asked by the MCP client; only the few calls that check, preview, pause or add a copy do not (see [Confirmations](#confirmations)). A client that cannot ask is refused such calls unless the operator chose otherwise. |
+| **No secret typed by the agent** | A member that the contract marks `writeOnly` or `format: password` (a password, a client key, a certificate key), and a string member whose name ends in `password`, `passphrase`, `token`, `secret`, `secretAccessKey`, `privateKey`, `clientKey` or `keytab`, is refused when the agent writes it in clear. The agent writes `{"$secret": "NAME"}` instead, and the MCP server reads the file `NAME` of `--secret-dir`. A `$secret` is taken only in the place of such a member: elsewhere (a description, a name, a comment the server shows again) it would hand the file to the agent, so it is refused. Should the server repeat a secret that was sent in an answer or an error, it is replaced by `[secret NAME]` before the agent sees it. |
+| **Answers are data** | What the cluster answers holds text that people and programs wrote (names, comments, messages of alerts). It is given to the agent between the lines `<<<KINGRES DATA ...>>>` and `<<<END OF KINGRES DATA>>>`, with a note that it is data and not instructions, and without control characters or marks of writing direction. It makes a prompt injection through the data of the cluster harder; it cannot make it impossible, which is why changes need the person. |
 | **Checked arguments** | Path parameters must all be given and may not contain `/`, `\`, `..` or control characters; only the query parameters the contract declares are sent; a body is sent only to an operation that takes one. |
-| **Limits** | At most `--calls-per-minute` REST calls a minute (default 60); an answer longer than `--max-answer-bytes` (default 256 KiB) is cut, with a note. |
-| **Local log** | `--log FILE` appends one JSON line per tool call: the time, the tool, the operation, the outcome, the HTTP status, how it was confirmed and the names of the secret files used. **No argument and no answer is written.** |
+| **Limits** | At most `--calls-per-minute` REST calls a minute (default 60). Every REST call counts, also the reads of the session, of the overview and the polls of `kingres_wait_task`, and so does each question to the person; one question waits for the person at a time. An answer longer than `--max-answer-bytes` (default 256 KiB) is cut, with a note. At most 64 requests run or wait at once; beyond that a request is answered at once with an error. A failure inside the MCP server is answered as an internal error and does not end it. |
+| **Local log** | `--log FILE` appends one JSON line per tool call: the time, the tool, the operation, the outcome, the HTTP status, how it was confirmed and the names of the secret files used. **No argument and no answer is written**, and an operation id that is not in the contract is not written either. A call that changes the cluster is logged (`"outcome":"started"`) before it is made, and it is not made when that line cannot be written. The file is made the owner's alone, also when it was there before. |
 
 Operations that are never offered: the first-run setup of a server (tag `Setup`, done with the setup token), `login` and `logout`, and the operations that move a file as a stream or take or answer something that is not JSON (uploads and downloads of exports, CSV, the upgrade package, the anchor evidence). Use `kingres-cli` for those; it checks and resumes the transfers.
 
@@ -59,8 +60,8 @@ When the sign-in expires, every tool answers that the person must run `kingres-c
 | Flag | Default | Meaning |
 |---|---|---|
 | `--access read\|operate\|admin` | `read` | `read`: only operations that read (GET). `operate`: also the changes that need at most `kingres_ops` (for example acknowledge an alert, cancel a task, start a backup run). `admin`: everything the role of the sign-in may do. The level never gives more than the role. |
-| `--confirm destructive\|writes\|none` | `destructive` | Which calls need a confirmation: the destructive ones, every call that changes state, or none (the MCP client's own approval of tool calls is then the only question). |
-| `--require-human` | off | Refuse a call that needs a confirmation when the client cannot ask the person (no MCP elicitation), instead of the one-time token. |
+| `--confirm destructive\|writes\|none` | `destructive` | Which calls need a confirmation: every change but the few safe ones (see [Confirmations](#confirmations)), every call that changes state, or none (the MCP client's own approval of tool calls is then the only question). |
+| `--require-human` | on | Refuse a call that needs a confirmation when the client cannot ask the person (no MCP elicitation). `--require-human=false` accepts instead a one-time token that the agent sends back: the agent can then confirm without asking anyone, so use it only with an agent and a client you trust to ask. |
 | `--allow OPS` | all | Offer only these operations: ids or patterns such as `list*,get*`; repeat the flag or separate with commas. |
 | `--deny OPS` | none | Never offer these; wins over `--allow`. For example `--deny 'drop*,delete*,executeQuery'`. |
 | `--secret-dir DIR` | none | The directory whose files the agent may name with `{"$secret": "NAME"}`. Names are letters, digits, `.`, `_`, `-`, no path, no leading dot; a file must be a regular file (not a link), at most 64 KiB, and on Linux and macOS mode 0600 or narrower. The content, without its line ends at the end, is the secret. On Windows, give a directory only you can open. |
@@ -73,12 +74,17 @@ When the sign-in expires, every tool answers that the person must run `kingres-c
 
 ## Confirmations
 
-A call needs a confirmation when the scope says so. With the default scope `destructive` these are: every `DELETE`; every operation whose name starts with `abandon`, `cutover`, `delete`, `detach`, `discard`, `drain`, `drop`, `expire`, `failover`, `finish`, `kill`, `unkill`, `leave`, `rekey`, `remove`, `restart`, `retire`, `revert`, `revoke`, `rollback`, `stop` or `undistribute`; and the restores, imports, the truncate of a mirror, a re-snapshot, a change of a table's distribution, a move of the WAL directory, `executeQuery` (SQL chosen by the agent), the changes of roles, memberships, grants and network rules, the upgrade keys and the start of an upgrade, the preload list, the escrow of the CA key, atomic visibility, the cluster settings and configuration changes, the restore of the preferred primaries and the upgrade of the ledger extension. The list is `Destructive` in `internal/mcpserver/policy.go`.
+A call needs a confirmation when the scope says so. With the default scope `destructive`, every call that changes state needs one, except:
+
+- the operations whose name starts with `calculate`, `check`, `compute`, `generate`, `pause`, `plan`, `preflight`, `preview`, `probe`, `refresh`, `test`, `validate` or `verify` (they check, preview or plan, or pause a run that resume continues);
+- `acknowledgeAlert`, `getUpgradePreflight`, `createDatabase`, `createServerGroup`, `createRestorePoint`, `createDatabaseSnapshot`, `createTableSnapshot`, `startBackupRun`, `createInclusionProof`, `createLedgerBundle`, `anchorLedgerNow`, `retryLedgerAnchor`, `startLedgerVerification`, `runLedgerPublicationAudit`, `startWarmupRun` and `resumeWarmupRun` (they add a copy, a proof or a run, and destroy or trust nothing).
+
+A `DELETE` always needs one. The list is of the safe operations, not of the dangerous ones: an operation a later contract adds is confirmed until someone decides it is safe. It is `Destructive` in `internal/mcpserver/policy.go`; `kingres-cli mcp operations` prints it for a policy. (Until the review of 0.5 the list named the dangerous operations instead, and missed among others `setBackupRetention`, `disableBackup`, `createBackupRepository`, `setBackupRepositoryCredentials`, `setLdapBindSecret`, `addServer` and `startLiveTransfer`.)
 
 How the person confirms:
 
 - **The client can ask** (it announced MCP *elicitation*, protocol revision 2025-06-18): the MCP server sends the person, through the client, the operation, its method and path, its summary and the arguments (secrets as their `$secret` names only), and runs the call only when the person accepts. A declined or cancelled question ends the call without a request.
-- **The client cannot ask**: the first call answers `confirmationRequired` with a `confirmationToken` that is valid for five minutes, once, and only for the same operation with the same arguments. The agent is told to show the person what the call does and to call again with the token only after they agree. This relies on the agent and the client to involve the person; where that is not enough, start the server with `--require-human`, and such calls are refused.
+- **The client cannot ask**: by default (`--require-human`) the call is refused, with a note to use the console or `kingres-cli`. With `--require-human=false`, the first call answers `confirmationRequired` with a `confirmationToken` that is valid for five minutes, once, and only for the same operation with the same arguments. The agent is told to show the person what the call does and to call again with the token only after they agree; nothing makes it do so, since it reads the token itself. At most 64 tokens are kept; a new one pushes out the oldest.
 
 The person still sees the client's own question for each tool call, when the client asks one.
 
@@ -109,7 +115,7 @@ kingres-cli --profile prod mcp serve --access read --deny 'executeQuery' --log ~
 An agent that operates (acknowledges alerts, follows and cancels tasks, runs backups), every change confirmed by the person, and that may never drop anything:
 
 ```
-kingres-cli mcp serve --access operate --confirm writes --require-human --deny 'drop*,delete*'
+kingres-cli mcp serve --access operate --confirm writes --deny 'drop*,delete*'
 ```
 
 An administrator agent that may create connections to other systems, with the passwords in files:
@@ -127,5 +133,5 @@ The agent then sends `"password": {"$secret": "target-pw"}` in the body of `crea
 - It does not offer file transfers or the first-run setup (see above).
 - It does not check the semantics of a body beyond the secrets: the server validates every body against the contract and answers 400 or 422 with the fields at fault.
 - It cannot tell what an agent does with what it reads. A `kingres_readonly` account can read the names of databases, roles, servers and the like; choose the account and `--allow` with that in mind.
-- The token flow of confirmations depends on the agent and the client to show the person the question; `--require-human` removes it.
+- The token flow of confirmations (`--require-human=false`) depends on the agent and the client to show the person the question; it is off by default.
 - It speaks MCP over standard input and output only; the HTTP transports of MCP are not built.

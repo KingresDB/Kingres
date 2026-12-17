@@ -32,6 +32,9 @@ const maxMessage = 8 << 20
 // maxConcurrent bounds the requests handled at once.
 const maxConcurrent = 8
 
+// maxQueued bounds the requests that run or wait for a place; a request beyond it is answered at once with an error.
+const maxQueued = 64
+
 // JSON-RPC error codes.
 const (
 	codeParse          = -32700
@@ -39,6 +42,7 @@ const (
 	codeMethodNotFound = -32601
 	codeInvalidParams  = -32602
 	codeInternal       = -32603
+	codeServerBusy     = -32000
 )
 
 // Options configure a server.
@@ -81,6 +85,13 @@ type Server struct {
 
 	canElicit atomic.Bool
 	logMu     sync.Mutex
+	// elicitSlot lets one question to the person wait at a time.
+	elicitSlot chan struct{}
+	// queued counts the requests that run or wait for a place.
+	queued atomic.Int64
+
+	pgmu         sync.Mutex
+	lastProgress float64
 }
 
 // New prepares a server.
@@ -110,10 +121,11 @@ func New(o Options) (*Server, error) {
 	}
 	return &Server{
 		o: o, cat: cat, ops: ops,
-		limiter:  &rateLimiter{n: o.Policy.callsPerMinute(), now: o.Now},
-		confirms: newConfirmStore(o.Now),
-		pending:  map[string]chan *message{},
-		inflight: map[string]context.CancelFunc{},
+		limiter:    &rateLimiter{n: o.Policy.callsPerMinute(), now: o.Now},
+		confirms:   newConfirmStore(o.Now),
+		pending:    map[string]chan *message{},
+		inflight:   map[string]context.CancelFunc{},
+		elicitSlot: make(chan struct{}, 1),
 	}, nil
 }
 
@@ -169,12 +181,16 @@ func (s *Server) Serve(ctx context.Context, in io.Reader, out io.Writer) error {
 // readLine reads one line of at most maxMessage bytes; a longer one is read to its end and reported.
 func readLine(r *bufio.Reader) ([]byte, error) {
 	var buf []byte
+	tooLong := false
 	for {
 		chunk, isPrefix, err := r.ReadLine()
-		if len(buf)+len(chunk) <= maxMessage {
+		switch {
+		case tooLong:
+			// the rest of a line already too long is read and dropped
+		case len(buf)+len(chunk) <= maxMessage:
 			buf = append(buf, chunk...)
-		} else {
-			buf = []byte("\x00too-long")
+		default:
+			tooLong, buf = true, []byte("\x00too-long")
 		}
 		if err != nil || !isPrefix {
 			return buf, err
@@ -198,25 +214,49 @@ func (s *Server) receive(ctx context.Context, line []byte, sem chan struct{}, wg
 		return
 	}
 	if m.JSONRPC != "2.0" {
-		if len(m.ID) > 0 {
-			s.send(&message{JSONRPC: "2.0", ID: m.ID, Error: &rpcError{Code: codeInvalidRequest, Message: "jsonrpc must be \"2.0\""}})
+		id := m.ID
+		if len(id) == 0 {
+			id = json.RawMessage("null")
 		}
+		s.send(&message{JSONRPC: "2.0", ID: id, Error: &rpcError{Code: codeInvalidRequest, Message: "jsonrpc must be \"2.0\""}})
+		return
+	}
+	if string(m.ID) == "null" {
+		s.send(&message{JSONRPC: "2.0", ID: m.ID, Error: &rpcError{Code: codeInvalidRequest, Message: "the id of a request must be a string or a number, not null"}})
 		return
 	}
 	switch {
+	case m.Method == "" && len(m.ID) == 0:
+		s.send(&message{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &rpcError{Code: codeInvalidRequest, Message: "a message needs a method or an id"}})
+	case m.Method == "ping" || m.Method == "initialize":
+		// Answered at once, without a place: they must work while long calls run.
+		s.answer(&m, func() (any, error) { return s.handle(ctx, &m) })
 	case m.Method == "" && len(m.ID) > 0:
 		s.deliver(&m) // the answer of the client to a request of this server
 	case m.Method != "" && len(m.ID) == 0:
 		s.notification(&m)
 	case m.Method != "":
+		key := string(m.ID)
+		s.pmu.Lock()
+		_, dup := s.inflight[key]
+		s.pmu.Unlock()
+		if dup {
+			s.send(&message{JSONRPC: "2.0", ID: m.ID, Error: &rpcError{Code: codeInvalidRequest, Message: "a request with this id is still running"}})
+			return
+		}
+		if s.queued.Load() >= maxQueued {
+			s.send(&message{JSONRPC: "2.0", ID: m.ID, Error: &rpcError{Code: codeServerBusy, Message: fmt.Sprintf("too many requests at once (%d); wait for answers before sending more", maxQueued)}})
+			return
+		}
+		s.queued.Add(1)
 		wg.Add(1)
 		rctx, rcancel := context.WithCancel(ctx)
-		key := string(m.ID)
 		s.pmu.Lock()
 		s.inflight[key] = rcancel
 		s.pmu.Unlock()
 		go func() {
 			defer wg.Done()
+			defer s.queued.Add(-1)
 			// The slot is taken here and not in the read loop: a call that waits for the person's answer
 			// (elicitation) needs the read loop to go on, or eight such calls would stop it for good.
 			defer func() {
@@ -231,28 +271,50 @@ func (s *Server) receive(ctx context.Context, line []byte, sem chan struct{}, wg
 				return // cancelled before it ran: no answer is owed
 			}
 			defer func() { <-sem }()
-			res, err := s.handle(rctx, &m)
-			if rctx.Err() != nil && ctx.Err() == nil {
-				return // cancelled by the client: no answer is sent
-			}
-			ans := &message{JSONRPC: "2.0", ID: m.ID}
-			if err != nil {
-				var re *rpcError
-				if !errors.As(err, &re) {
-					re = &rpcError{Code: codeInternal, Message: err.Error()}
+			s.answer(&m, func() (any, error) {
+				res, err := s.handle(rctx, &m)
+				if rctx.Err() != nil && ctx.Err() == nil {
+					return nil, errCancelled
 				}
-				ans.Error = re
-			} else {
-				b, merr := json.Marshal(res)
-				if merr != nil {
-					ans.Error = &rpcError{Code: codeInternal, Message: merr.Error()}
-				} else {
-					ans.Result = b
-				}
-			}
-			s.send(ans)
+				return res, err
+			})
 		}()
 	}
+}
+
+// errCancelled marks a request the client cancelled: no answer is sent for it.
+var errCancelled = errors.New("cancelled by the client")
+
+// answer runs a request and sends its answer. A panic in it is answered as an internal error and does not end
+// the server.
+func (s *Server) answer(m *message, run func() (any, error)) {
+	ans := &message{JSONRPC: "2.0", ID: m.ID}
+	res, err := func() (res any, err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				res, err = nil, &rpcError{Code: codeInternal, Message: "internal error of the MCP server"}
+			}
+		}()
+		return run()
+	}()
+	if errors.Is(err, errCancelled) {
+		return
+	}
+	if err != nil {
+		var re *rpcError
+		if !errors.As(err, &re) {
+			re = &rpcError{Code: codeInternal, Message: err.Error()}
+		}
+		ans.Error = re
+	} else {
+		b, merr := json.Marshal(res)
+		if merr != nil {
+			ans.Error = &rpcError{Code: codeInternal, Message: merr.Error()}
+		} else {
+			ans.Result = b
+		}
+	}
+	s.send(ans)
 }
 
 func (s *Server) send(m *message) {
@@ -353,6 +415,9 @@ func (s *Server) handle(ctx context.Context, m *message) (any, error) {
 		}
 		if err := json.Unmarshal(m.Params, &p); err != nil || p.Name == "" {
 			return nil, &rpcError{Code: codeInvalidParams, Message: "tools/call needs a name"}
+		}
+		if !knownTool(p.Name) {
+			return nil, &rpcError{Code: codeInvalidParams, Message: "unknown tool " + truncate(p.Name, 80)}
 		}
 		return s.callTool(ctx, p.Name, p.Arguments, p.Meta.ProgressToken), nil
 	case "resources/list":

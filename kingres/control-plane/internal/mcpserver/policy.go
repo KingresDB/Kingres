@@ -42,7 +42,7 @@ type ConfirmScope string
 
 // The confirmation scopes.
 const (
-	// ConfirmDestructive: the calls that destroy data or access, or that change who may do what (Destructive).
+	// ConfirmDestructive: every call that changes state, but the few that only check, preview, pause or add a copy (Destructive).
 	ConfirmDestructive ConfirmScope = "destructive"
 	// ConfirmWrites: every call that changes state.
 	ConfirmWrites ConfirmScope = "writes"
@@ -161,38 +161,34 @@ func excluded(op contract.Operation, d *mcpcatalog.Operation) string {
 	return ""
 }
 
-// destructiveVerbs are the first words of the operation ids that destroy data, end access or end a run.
-var destructiveVerbs = []string{
-	"abandon", "delete", "detach", "discard", "drain", "drop", "expire", "failover", "finish", "cutover",
-	"kill", "unkill", "leave", "rekey", "remove", "restart", "retire", "revert", "revoke", "rollback", "stop", "undistribute",
+// safeVerbs are the first words of the operation ids that only check, preview or plan, or that pause a run (resume
+// undoes it): a call of one of them changes nothing the person must agree to.
+var safeVerbs = []string{
+	"calculate", "check", "compute", "generate", "pause", "plan", "preflight", "preview", "probe", "refresh", "test",
+	"validate", "verify",
 }
 
-// destructiveOps are the other operations that destroy data, change who may do what, or change what the cluster trusts or runs.
-var destructiveOps = map[string]bool{
-	// Data is replaced or rewritten.
-	"startRestore": true, "takeOverRestore": true, "cleanupRestore": true, "importDatabase": true, "importTable": true,
-	"applyCdcTruncate": true, "resnapshotCdcMirror": true, "alterTableDistribution": true, "moveWalDirectory": true,
-	"executeQuery": true, // SQL of the agent's choice, run as the signed-in role
-	// Who may do what.
-	"setRoleClusterRoles": true, "setRoleMemberships": true, "createGrant": true, "applyGrantTemplate": true,
-	"updateRole": true, "createRole": true, "replaceNetworkAccess": true,
-	// What the cluster trusts or runs.
-	"addUpgradeKey": true, "startUpgrade": true, "declareUpgradeConsistent": true, "setPreloadLibraries": true,
-	"setCaEscrow": true, "rotateCaEscrow": true, "setAtomicVisibility": true, "updateClusterSettings": true,
-	"applyConfigChange": true, "restorePreferredPrimaries": true, "restoreUpgradePrimaries": true,
-	"releaseCdcMirrorTables": true, "upgradeLedgerExtension": true,
+// safeOps are the other operations that change state but need no confirmation: they add a copy, a proof or a run
+// that destroys nothing and trusts nothing new.
+var safeOps = map[string]bool{
+	"acknowledgeAlert": true, "getUpgradePreflight": true, "createDatabase": true, "createServerGroup": true,
+	"createRestorePoint": true, "createDatabaseSnapshot": true, "createTableSnapshot": true, "startBackupRun": true,
+	"createInclusionProof": true, "createLedgerBundle": true, "anchorLedgerNow": true, "retryLedgerAnchor": true,
+	"startLedgerVerification": true, "runLedgerPublicationAudit": true, "startWarmupRun": true, "resumeWarmupRun": true,
 }
 
-// Destructive reports whether an operation destroys data or access, or changes who may do what or what the
-// cluster trusts: such a call needs a confirmation unless the scope is none.
+// Destructive reports whether a call needs the agreement of the person under --confirm destructive: every call that
+// changes state, except the few that only check, preview, pause or add a copy (safeVerbs, safeOps). The list is of
+// the safe ones and not of the dangerous ones, so that an operation a later contract adds is confirmed until someone
+// decides it is safe.
 func Destructive(op contract.Operation) bool {
 	if !op.Mutating() {
 		return false
 	}
-	if op.Method == "DELETE" || destructiveOps[op.ID] {
+	if op.Method == "DELETE" {
 		return true
 	}
-	return hasVerb(op.ID, destructiveVerbs)
+	return !safeOps[op.ID] && !hasVerb(op.ID, safeVerbs)
 }
 
 // hasVerb reports whether the first word of a camelCase id is one of the verbs.

@@ -21,7 +21,8 @@ KingresDB provides an MCP server as `kingres-cli mcp serve`:
 - It speaks MCP over standard input and output only, started by the MCP client; it opens no port.
 - It calls the REST API with the client and the sign-in of `kingres-cli`. The agent never sees the token. `kingresd` remains the only authority over what a role may do; the MCP server only narrows what is offered: by the roles of the sign-in, by an access level (`read`, the default; `operate`; `admin`) and by the operator's allow and deny lists.
 - It offers seven generic tools (session, search, describe, schema, call, wait for a task, overview) over every operation of the contract, not one tool per operation, so that an agent finds what it needs without 398 tool definitions in its context.
-- Calls that destroy data or access, or change who may do what or what the cluster trusts, need a confirmation of the person: by MCP elicitation when the client supports it, otherwise by a one-time token bound to the operation and its arguments; `--require-human` refuses the token path.
+- Calls that change the cluster need a confirmation of the person, by MCP elicitation. The rule lists the few safe operations (those that check, preview, pause or add a copy), not the dangerous ones, so that an operation a later contract adds is confirmed until it is judged safe. A client that cannot ask is refused such calls (`--require-human`, the default); `--require-human=false` accepts a one-time token bound to the operation and its arguments instead.
+- A `{"$secret": NAME}` reference is taken only where the schema or the member name says a secret goes, and a secret the server repeats is hidden from the agent. Answers of the cluster are framed as data.
 - A secret member (`writeOnly` in the contract, or a known secret name) written in clear is refused; the agent names a file of an operator-chosen directory instead.
 - The descriptions and schemas come from a catalog generated from the contract at build time and embedded (`go generate ./internal/mcpserver`), checked by a test, so the binary still links no YAML parser and needs no new module.
 
@@ -29,7 +30,9 @@ KingresDB provides an MCP server as `kingres-cli mcp serve`:
 
 - Every operation of the API is reachable by an agent, with no change to `kingresd`, its contract or its audit; the audit log shows the calls under the signed-in role and the `User-Agent` of `kingres-cli`.
 - The risk of an agent is bounded by the account it signs in with; the guide asks for the least privileged account. The default access level is `read`.
-- The token path of confirmations depends on the agent and its client to show the question to the person. It is documented, and `--require-human` removes it.
+- The token path of confirmations depends on the agent and its client to show the question to the person, since the agent reads the token itself. It is off by default and documented as such.
+
+Revised in the review of 0.5 (branch kingres-19-0.5-mcp), before this record was accepted: the first version confirmed a named list of dangerous operations and took the token path by default. A review showed that the list missed operations such as `setBackupRetention`, `createBackupRepository` and `setLdapBindSecret`, that the agent could confirm alone through the token, and that a secret reference in any member let the agent read the secret back.
 - `kingres-cli` grows by the embedded catalog (about 270 KB compressed) and the package `internal/mcpserver`; the catalog is regenerated with the contract.
 - File transfers and the first-run setup are not offered; agents point the person to `kingres-cli` for them.
 - The answers are cut at a size limit and the calls are rate limited per process; neither replaces the limits of `kingresd`.
