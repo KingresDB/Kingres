@@ -6,6 +6,7 @@ package lease
 import (
 	"context"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -82,19 +83,36 @@ func TestTheLeasesOfSeveralGroupsAreRenewedSideBySideWithSlowGrantors(t *testing
 	}
 }
 
-// delayedStop is an instance whose immediate stop takes a while.
+// delayedStop is an instance whose immediate stop takes a while. When inStop is set, the stop counts itself in it
+// while it runs, and records in overlap whether it saw another stop running at the same time.
 type delayedStop struct {
 	*fakeInstance
-	d time.Duration
+	d       time.Duration
+	inStop  *atomic.Int32
+	overlap *atomic.Bool
 }
 
 func (s delayedStop) StopImmediate(ctx context.Context) error {
+	if s.inStop != nil {
+		s.inStop.Add(1)
+		defer s.inStop.Add(-1)
+		// Look for the other stop while this one sleeps: two stops that run side by side are both inside.
+		end := time.Now().Add(s.d)
+		for time.Now().Before(end) {
+			if s.inStop.Load() > 1 {
+				s.overlap.Store(true)
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+		return s.fakeInstance.StopImmediate(ctx)
+	}
 	time.Sleep(s.d)
 	return s.fakeInstance.StopImmediate(ctx)
 }
 
 // Phase 5 review L3: the leases of two groups run out together and the stop of each hangs for 600 ms; the fences run side by side, so Check
-// ends after about one stop and not after two.
+// ends after about one stop and not after two. The test checks that the two stops overlap, not the time Check took: on a loaded machine
+// (the whole suite running) two stops that did run side by side took 1.67 s now and then, above the bound of 1 s that the test had.
 func TestTheFencesOfSeveralGroupsRunSideBySide(t *testing.T) {
 	ctx := context.Background()
 	r := newRig(t, []string{"a", "b", "c"}, true)
@@ -102,20 +120,21 @@ func TestTheFencesOfSeveralGroupsRunSideBySide(t *testing.T) {
 	r.m.c.Audit = func(context.Context, string, int32, string) {} // the rig's recorder is not safe for fences that run side by side
 	i1 := &fakeInstance{running: true}
 	i2 := &fakeInstance{running: true}
+	var inStop atomic.Int32
+	var overlap atomic.Bool
 	r.m.c.InstanceFor = func(g int32) (Instance, bool) {
 		if g == 1 {
-			return delayedStop{i1, 600 * time.Millisecond}, true
+			return delayedStop{i1, 600 * time.Millisecond, &inStop, &overlap}, true
 		}
-		return delayedStop{i2, 600 * time.Millisecond}, true
+		return delayedStop{i2, 600 * time.Millisecond, &inStop, &overlap}, true
 	}
 	r.m.Renew(ctx)
 	r.voter.down["b"], r.voter.down["c"] = true, true
 	r.clk.Advance(dur)
 	r.m.Renew(ctx)
-	start := time.Now()
 	r.m.Check(ctx)
-	if took := time.Since(start); took > 1000*time.Millisecond {
-		t.Fatalf("the fences took %v: they ran one after the other", took)
+	if !overlap.Load() {
+		t.Fatal("the two stops never ran at the same time: the fences ran one after the other")
 	}
 	for g, in := range map[int32]*fakeInstance{1: i1, 2: i2} {
 		if up, _, _ := in.state(); up {

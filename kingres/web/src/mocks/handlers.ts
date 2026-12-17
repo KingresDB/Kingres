@@ -2160,6 +2160,14 @@ paths: {}
             code: 'reenter_secret',
           },
         ])
+      if (moved && conn.rootCertificateDigest && !b.rootCertificate)
+        throw validationFailed([
+          {
+            field: 'rootCertificate',
+            message: 'The host, the port or the user changed: give the root certificate again.',
+            code: 'reenter_secret',
+          },
+        ])
       if (b.host !== undefined && addressRefused(b.host))
         throw problem('address_refused', 'The cluster does not connect to this address.')
       Object.assign(conn, {
@@ -2169,6 +2177,7 @@ paths: {}
         ...(b.userName !== undefined ? { userName: b.userName } : {}),
         ...(b.sslmode !== undefined ? { sslmode: b.sslmode } : {}),
         ...(b.password ? { hasPassword: true } : {}),
+        ...(b.rootCertificate ? { rootCertificateDigest: 'cd'.repeat(32) } : {}),
         lastTest: null,
       })
       return ok(conn)
@@ -2431,7 +2440,15 @@ paths: {}
       if (!t) throw problem('not_found', 'There is no such transfer.')
       if (t.state !== 'copying' && t.state !== 'streaming')
         throw problem('conflict', 'The transfer is not copying or streaming.')
-      return ok({ ok: true, setAt: new Date().toISOString(), results: [] })
+      return ok({
+        transferId: t.transferId,
+        ok: true,
+        setAt: new Date().toISOString(),
+        results: [
+          { name: 'public.orders_id_seq', outcome: 'set', value: 2201 },
+          { name: 'public.audit_id_seq', outcome: 'unchanged' },
+        ],
+      })
     },
 
     getServerPackages: (c) =>

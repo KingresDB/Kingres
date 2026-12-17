@@ -22,7 +22,7 @@ embedding, TLS) is the standard library.
 
 ## Linked into the `kingres-cli` binary only
 
-`kingres-cli` links the standard library, the operation table of the contract (`internal/contract`) and these two modules; it does not link pgx or any other module of the table above.
+`kingres-cli` links the standard library, the operation table of the contract (`internal/contract`), the MCP server (`internal/mcpserver` with its catalog `internal/mcpcatalog`, own code on the standard library; the catalog of the contract is generated at build time and embedded, as the operation table is) and these two modules; it does not link pgx or any other module of the table above.
 
 | Module | Version | License | Why the standard library is not enough |
 |---|---|---|---|

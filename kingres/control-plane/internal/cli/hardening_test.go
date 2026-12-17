@@ -748,7 +748,9 @@ func TestCommandsCallTheOperationsTheyClaim(t *testing.T) {
 		// the pair of keys of a public-key repository is made on this machine and calls no operation
 		"backup key generate": true,
 		// stop-all lists the mirrors and stops each active one with stopCdcMirror
-		"cdc mirror stop-all": true}
+		"cdc mirror stop-all": true,
+		// the MCP server calls any operation the agent asks for, through the same client (commands_mcp_test.go); operations and config call none
+		"mcp serve": true, "mcp operations": true, "mcp config": true}
 	specNames := map[string]bool{}
 	for _, s := range specs {
 		specNames[s.Name] = true

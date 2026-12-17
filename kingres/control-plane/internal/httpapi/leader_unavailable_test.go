@@ -93,3 +93,18 @@ func TestMapGroupFailoverCallsAreAnsweredWithoutTheLeader(t *testing.T) {
 		t.Errorf("a read-only session asked for a failover: %d", w.Code)
 	}
 }
+
+// The contract of startRebalance says 503 map_group_unavailable while the map group fails over: it is what is
+// answered, with or without the leader, and not leader_unavailable or service_unavailable.
+func TestRebalanceIsMapGroupUnavailableDuringItsFailover(t *testing.T) {
+	for _, trusted := range []bool{false, true} {
+		e := newEnv(t, func(d *Deps) {
+			d.LeaderTrusted = func() bool { return trusted }
+			d.Forwarder = &direct{leader: "dead-leader"}
+			d.MapFailover = &fakeMapFailover{}
+		})
+		e.initialize()
+		tok := e.token(auth.RoleAdmin)
+		wantProblem(t, e.do(req{method: "POST", path: "/api/v1/rebalance", bearer: tok, body: map[string]any{}}), 503, "map_group_unavailable")
+	}
+}

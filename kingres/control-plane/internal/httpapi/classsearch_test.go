@@ -5,6 +5,7 @@ package httpapi
 
 import (
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
@@ -35,5 +36,23 @@ func TestMetricsScrapeFollowsTheCurrentStateOfTheRole(t *testing.T) {
 				t.Fatalf("after the change the scrape still works: %d", w.Code)
 			}
 		})
+	}
+}
+
+// /metrics is outside the guard of the operations: refused tokens are counted per client address, so that a weak
+// scrape token cannot be guessed at the speed of the network.
+func TestMetricsRefusedTokensAreLimited(t *testing.T) {
+	e := newEnv(t, func(d *Deps) { d.MetricsToken = "the-scrape-token" })
+	e.initialize()
+	last := 0
+	for i := 0; i < setupFailLimit+2; i++ {
+		last = e.do(req{method: "GET", path: "/metrics", bearer: "guess-" + strconv.Itoa(i)}).Code
+	}
+	if last != http.StatusTooManyRequests {
+		t.Fatalf("after %d refused tokens: %d, want 429", setupFailLimit+2, last)
+	}
+	e.clock.Advance(2 * time.Minute)
+	if w := e.do(req{method: "GET", path: "/metrics", bearer: "the-scrape-token"}); w.Code == http.StatusUnauthorized || w.Code == http.StatusTooManyRequests {
+		t.Fatalf("the right token after the window: %d", w.Code)
 	}
 }

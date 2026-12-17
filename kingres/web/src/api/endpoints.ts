@@ -86,6 +86,24 @@ function parseOffset(value: string | null): number | null {
   return Number(value.trim())
 }
 
+/**
+ * The answer to one chunk of an upload (a data upload or a release file). A 409 says where the server is. So does a 400 that
+ * carries `Upload-Offset`: the body was cut and the server kept what it had read (whole segments). Both are answers about the
+ * offset, not refusals of the upload; any other refusal is thrown.
+ */
+async function chunkAnswer(result: {
+  response: Response
+  error?: unknown
+  data?: unknown
+}): Promise<{ offset: number; conflict: boolean }> {
+  const held = parseOffset(result.response.headers.get('Upload-Offset'))
+  const status = result.response.status
+  if ((status === 409 || status === 400) && held !== null) return { offset: held, conflict: true }
+  await j(Promise.resolve(result as never), { keepSession: true })
+  if (held === null) throw new Error('The server did not say where the upload is.')
+  return { offset: held, conflict: false }
+}
+
 export interface Page {
   limit?: number
   cursor?: string
@@ -185,6 +203,11 @@ export const endpoints = {
   listTransferConnections: () => j(api.GET('/transfer-connections')),
   createTransferConnection: (body: S['TransferConnectionCreate']) =>
     j(api.POST('/transfer-connections', { body })),
+  /** A change of the host, the port or the user needs the password (or the client certificate) again: 422 `reenter_secret`. */
+  updateTransferConnection: (connectionId: number, body: S['TransferConnectionUpdate']) =>
+    j(
+      api.PUT('/transfer-connections/{connectionId}', { params: { path: { connectionId } }, body }),
+    ),
   deleteTransferConnection: (connectionId: number) =>
     j(api.DELETE('/transfer-connections/{connectionId}', { params: { path: { connectionId } } })),
   testTransferConnection: (connectionId: number) =>
@@ -210,6 +233,20 @@ export const endpoints = {
   resumeLiveTransfer: (transferId: number) =>
     j(api.POST('/live-transfers/{transferId}/resume', { params: { path: { transferId } } })),
   startLiveTransfer: (body: S['LiveTransferStart']) => j(api.POST('/live-transfers', { body })),
+  /** Moves the transfer to a new replication role and password (200 with the transfer; the password is never returned). */
+  rotateLiveTransferSecret: (transferId: number) =>
+    j(
+      api.POST('/live-transfers/{transferId}/secret-rotations', {
+        params: { path: { transferId } },
+      }),
+    ),
+  /** Sets the sequences of the target above what any group handed out: after the application stops, before the switch. */
+  setLiveTransferSequences: (transferId: number) =>
+    j(
+      api.POST('/live-transfers/{transferId}/sequence-settings', {
+        params: { path: { transferId } },
+      }),
+    ),
   abandonLiveTransfer: (transferId: number, body: S['LiveTransferAbandon']) =>
     j(
       api.POST('/live-transfers/{transferId}/abandon', {
@@ -231,6 +268,9 @@ export const endpoints = {
   getCdcMirror: (mirrorId: number) =>
     j(api.GET('/cdc/mirrors/{mirrorId}', { params: { path: { mirrorId } } })),
   createCdcMirror: (body: S['CdcMirrorCreate']) => j(api.POST('/cdc/mirrors', { body })),
+  /** Changes a draft, ready or paused mirror (409 `mirror_active` otherwise). `options` replaces the whole object. */
+  updateCdcMirror: (mirrorId: number, body: S['CdcMirrorUpdate']) =>
+    j(api.PUT('/cdc/mirrors/{mirrorId}', { params: { path: { mirrorId } }, body })),
   deleteCdcMirror: (mirrorId: number) =>
     j(api.DELETE('/cdc/mirrors/{mirrorId}', { params: { path: { mirrorId } } })),
   updateCdcMirrorSettings: (mirrorId: number, body: S['CdcMirrorSettingsUpdate']) =>
@@ -243,6 +283,16 @@ export const endpoints = {
     j(api.POST('/cdc/mirrors/{mirrorId}/pause', { params: { path: { mirrorId } } })),
   resumeCdcMirror: (mirrorId: number) =>
     j(api.POST('/cdc/mirrors/{mirrorId}/resume', { params: { path: { mirrorId } } })),
+  /** 202 + task `cdc.resumeAfterRestore`: continues from the restored position (not for PostgreSQL, 409 `restore_unsafe`). */
+  resumeCdcMirrorAfterRestore: async (mirrorId: number): Promise<Task> =>
+    (await j(
+      api.POST('/cdc/mirrors/{mirrorId}/resume-after-restore', { params: { path: { mirrorId } } }),
+    )) as Task,
+  /** Records the acknowledgement of a driver whose digest changed (`driver_changed`). */
+  confirmCdcDriver: (mirrorId: number, body: S['CdcDriverConfirm']) =>
+    j(
+      api.POST('/cdc/mirrors/{mirrorId}/drivers/confirm', { params: { path: { mirrorId } }, body }),
+    ),
   stopCdcMirror: (mirrorId: number, body: S['CdcMirrorStop']) =>
     j(api.POST('/cdc/mirrors/{mirrorId}/stop', { params: { path: { mirrorId } }, body })),
   resnapshotCdcMirror: (mirrorId: number, body: S['CdcMirrorResnapshot']) =>
@@ -1217,6 +1267,14 @@ export const endpoints = {
         params: { path: { databaseName } },
       }),
     ),
+  /** 0.51.0: ends the aggregate log and begins the next epoch (200 with the epoch and the witnesses that recorded the closing statement; not a task). */
+  startLedgerAggregateEpoch: (databaseName: string, body: S['LedgerAggregateEpochRequest']) =>
+    j(
+      api.POST('/databases/{databaseName}/ledger/aggregate-epoch', {
+        params: { path: { databaseName } },
+        body,
+      }),
+    ),
   abandonLedgerAggregateEpochStart: (
     databaseName: string,
     body: S['LedgerAggregateEpochAbandonRequest'],
@@ -1684,14 +1742,7 @@ export const endpoints = {
       headers: { 'Content-Type': 'application/octet-stream' },
       signal,
     })
-    const held = parseOffset(result.response.headers.get('Upload-Offset'))
-    // A 409 says where the server is. So does a 400 that carries the header: the body was cut and the server kept what it
-    // had read (whole segments). Both are answers about the offset, not refusals of the upload.
-    const status = result.response.status
-    if ((status === 409 || status === 400) && held !== null) return { offset: held, conflict: true }
-    await j(Promise.resolve(result), { keepSession: true })
-    if (held === null) throw new Error('The server did not say where the upload is.')
-    return { offset: held, conflict: false }
+    return chunkAnswer(result)
   },
   /** Asks whether the session is alive without sending the person away when it is not (the uploader asks between chunks). */
   refreshSession: () => j(api.GET('/auth/session'), { keepSession: true }),
@@ -1759,6 +1810,36 @@ export const endpoints = {
     ),
   declareUpgradeConsistent: (body: S['DeclareUpgradeConsistentRequest'] = {}) =>
     j(api.POST('/upgrade/state/clear', { body })),
+  /** 202 + task `replication.restorePreferredPrimaries`, allowed while the state is `mixed` (the groups that failed over during a cancelled run). */
+  restoreUpgradePrimaries: async (): Promise<Task> =>
+    (await j(api.POST('/upgrade/state/restore-primaries'))) as Task,
+  // The upload of the files of a release for a cluster that cannot reach GitHub: the shape and the rules of the data uploads.
+  createUpgradeUpload: (body: S['CreateUpgradeUploadRequest']) =>
+    j(api.POST('/upgrade/uploads', { body }), { keepSession: true }),
+  getUpgradeUpload: (uploadId: string) =>
+    j(api.GET('/upgrade/uploads/{uploadId}', { params: { path: { uploadId } } }), {
+      keepSession: true,
+    }),
+  /** One chunk of a release file at `offset`; the answer is read as for `uploadDataChunk`. */
+  uploadUpgradeChunk: async (
+    uploadId: string,
+    offset: number,
+    chunk: Blob,
+    signal?: AbortSignal,
+  ): Promise<{ offset: number; conflict: boolean }> => {
+    const result = await api.PATCH('/upgrade/uploads/{uploadId}', {
+      params: { path: { uploadId }, header: { 'Upload-Offset': offset } },
+      body: chunk as unknown as string,
+      bodySerializer: (body: unknown) => body as BodyInit,
+      headers: { 'Content-Type': 'application/octet-stream' },
+      signal,
+    })
+    return chunkAnswer(result)
+  },
+  deleteUpgradeUpload: (uploadId: string) =>
+    j(api.DELETE('/upgrade/uploads/{uploadId}', { params: { path: { uploadId } } }), {
+      keepSession: true,
+    }),
   listUpgradeKeys: () => j(api.GET('/upgrade/keys')),
   addUpgradeKey: (body: S['AddUpgradeKeyRequest']) => j(api.POST('/upgrade/keys', { body })),
   retireUpgradeKey: (fingerprint: string, statement: string) =>
@@ -1872,6 +1953,7 @@ export const endpoints = {
       }),
     )) as Task,
   getBackupArchive: () => j(api.GET('/backup/archive')),
+  listBackupLineages: (q: Page = {}) => j(api.GET('/backup/lineages', { params: { query: q } })),
   listBackups: (
     q: Page & { lineageId?: number; kind?: S['BackupKind']; state?: S['BackupState'] } = {},
   ) => j(api.GET('/backup/backups', { params: { query: q } })),

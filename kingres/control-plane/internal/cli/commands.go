@@ -18,6 +18,16 @@ func qs(name, query, help string) FlagSpec {
 	return FlagSpec{Name: name, Query: query, Kind: "string", Help: help}
 }
 
+// qb is a query flag whose value is true or false (written --name true).
+func qb(name, query, help string) FlagSpec {
+	return FlagSpec{Name: name, Query: query, Kind: "booltext", Help: help}
+}
+
+// qi is a query flag whose value is an integer.
+func qi(name, query, help string) FlagSpec {
+	return FlagSpec{Name: name, Query: query, Kind: "int", Help: help}
+}
+
 func bf(name, body, kind, help string) FlagSpec {
 	return FlagSpec{Name: name, Body: body, Kind: kind, Help: help}
 }
@@ -76,11 +86,11 @@ var specs = []Spec{
 	{Name: "server update", Short: "change the server group, the weight or the bucket placement of a server", Op: "updateServer", Args: []ArgSpec{serverArg},
 		Flags: []FlagSpec{bf("group", "serverGroup", "string", "server group name"), bf("weight", "weight", "float", "placement weight"), bf("should-have-shards", "shouldHaveShards", "bool", "false excludes the server from the next rebalance")}},
 	{Name: "server drain-preview", Short: "what draining a server would move, and what stops it", Op: "previewServerDrain", Args: []ArgSpec{serverArg}, Cols: nil},
-	{Name: "server drain", Short: "move everything off a server (optionally remove it afterwards)", Op: "drainServer", Async: true, SendBody: true, Args: []ArgSpec{serverArg},
+	{Name: "server drain", Short: "move everything off a server (optionally remove it afterwards)", Op: "drainServer", Confirm: "move everything off the server %s (with --remove-when-done it then leaves the cluster)", Async: true, SendBody: true, Args: []ArgSpec{serverArg},
 		Flags: []FlagSpec{bf("remove-when-done", "removeWhenDone", "bool", "remove the server from the cluster when it is empty"), bf("accept-fewer-replicas", "acceptFewerReplicas", "bool", "go on although a group keeps fewer replicas"),
 			bf("acknowledge-local-data", "acknowledgeLocalData", "bool", "accept that data that is only local on the server is lost"), bf("max-concurrent-moves", "maxConcurrentMoves", "int", "moves at the same time")}},
 	{Name: "server remove", Short: "remove an empty server from the cluster", Op: "removeServer", Async: true, Args: []ArgSpec{serverArg}, Confirm: "remove the server %s from the cluster"},
-	{Name: "server failover", Short: "fail over the groups a server leads: graceful is a switchover, hard is for a dead server", Op: "failoverServer", Async: true, Args: []ArgSpec{serverArg},
+	{Name: "server failover", Short: "fail over the groups a server leads: graceful is a switchover, hard is for a dead server", Op: "failoverServer", Confirm: "fail over the groups the server %s leads (a hard failover can lose the last commits)", Async: true, Args: []ArgSpec{serverArg},
 		Long: "--mode graceful hands the leadership to a standby with no loss (a switchover); --mode hard promotes a standby of a server\n" +
 			"that is down and may lose the last commits that no standby has: it is refused unless you accept that with --allow-data-loss. --dry-run shows the plan and changes nothing.",
 		Flags: []FlagSpec{{Name: "mode", Body: "mode", Kind: "string", Help: "graceful or hard", Required: true}, bf("dry-run", "dryRun", "bool", "only show the plan"),
@@ -99,7 +109,7 @@ var specs = []Spec{
 		Long: "The stages are off, record, observe and enforce. Going up is one stage at a time; going down may skip. A refusal lists every reason.\n" +
 			"--scope statements (the read-only part of explicit transactions too) is for enforce only.",
 		Flags: []FlagSpec{{Name: "mode", Body: "mode", Kind: "string", Help: "off, record, observe or enforce", Required: true}, bf("scope", "scope", "string", "autocommit (default) or statements")}},
-	{Name: "atomic-visibility kill", Short: "switch atomic visibility off on every node at once; recording goes on", Op: "killAtomicVisibility"},
+	{Name: "atomic-visibility kill", Short: "switch atomic visibility off on every node at once; recording goes on", Op: "killAtomicVisibility", Confirm: "switch atomic visibility off on every node at once"},
 	{Name: "atomic-visibility unkill", Short: "take the kill switch of atomic visibility off", Op: "unkillAtomicVisibility"},
 	{Name: "database show", Short: "one database with its settings, health and statistics", Op: "getDatabase", Args: []ArgSpec{dbArg}},
 	{Name: "database clone plan", Short: "what a clone of a database would do: strategy, space, closed time, refusals (the probe writes and removes a few files on every server)", Op: "getDatabaseClonePlan", Args: []ArgSpec{dbArg},
@@ -144,11 +154,11 @@ var specs = []Spec{
 	{Name: "database drop", Short: "drop a database and all its data", Op: "dropDatabase", Async: true, Args: []ArgSpec{{Name: "DATABASE", Kind: ArgDatabase, AlsoQuery: "confirm"}}, Confirm: "DROP the database %s and all its data",
 		Flags: nil},
 	{Name: "schema list", Short: "schemas of a database and whether they are distributed", Op: "listSchemas", Args: []ArgSpec{dbArg}, Paged: true,
-		Flags: []FlagSpec{qs("distributed", "distributed", "true or false"), qs("shard-group", "shardGroupId", "only schemas that live in this shard group"), qs("state", "state", "only distributed schemas in this state: active or moving")}},
+		Flags: []FlagSpec{qb("distributed", "distributed", "true or false"), qi("shard-group", "shardGroupId", "only schemas that live in this shard group"), qs("state", "state", "only distributed schemas in this state: active or moving")}},
 	{Name: "schema show", Short: "one schema", Op: "getSchema", Args: []ArgSpec{schemaArg}},
 	{Name: "schema distribute", Short: "make a schema live in one shard group, spread over the cluster by schema", Op: "distributeSchema", Async: true, SendBody: true, Args: []ArgSpec{schemaArg},
 		Flags: []FlagSpec{bf("shard-group", "shardGroupId", "int", "shard group to place it in"), bf("set-replica-identity-full", "setReplicaIdentityFull", "bool", "set REPLICA IDENTITY FULL on the tables that have no key, so that the schema can be moved later")}},
-	{Name: "schema undistribute", Short: "make a distributed schema local again", Op: "undistributeSchema", Async: true, Args: []ArgSpec{schemaArg}, Flags: []FlagSpec{qs("shard-group", "shardGroupId", "shard group to bring it back to")}},
+	{Name: "schema undistribute", Short: "make a distributed schema local again", Op: "undistributeSchema", Confirm: "undistribute the schema %s", Async: true, Args: []ArgSpec{schemaArg}, Flags: []FlagSpec{qi("shard-group", "shardGroupId", "shard group to bring it back to")}},
 	{Name: "schema move", Short: "move a distributed schema to another shard group", Op: "moveSchema", Async: true, Args: []ArgSpec{schemaArg},
 		Flags: []FlagSpec{{Name: "to-group", Body: "targetShardGroupId", Kind: "int", Help: "target shard group", Required: true}, bf("replica-identity-full", "setReplicaIdentityFull", "bool", "set REPLICA IDENTITY FULL on tables without a key")}},
 	{Name: "table list", Short: "tables of a database with their distribution", Op: "listTables", Args: []ArgSpec{dbArg}, Paged: true,
@@ -183,7 +193,7 @@ var specs = []Spec{
 	{Name: "table reference", Short: "make a table a reference table (a full copy on every server)", Op: "distributeTable", Async: true, Args: []ArgSpec{tableArg}, Fixed: map[string]any{"method": "reference"},
 		Flags: []FlagSpec{bf("mode", "mode", "string", "auto, online or blocking"), bf("dependent-views", "dependentViews", "string", "refuse or recreate"), bf("delete-snapshots", "deleteSnapshots", "bool", "delete the snapshots of the table first (without it a table with snapshots is refused)")}},
 	{Name: "table undistribute", Short: "make a distributed or reference table a plain table again", Op: "undistributeTable", Async: true, Args: []ArgSpec{tableArg}, Confirm: "undistribute the table %s",
-		Flags: []FlagSpec{qs("mode", "mode", "auto, online or blocking"), qs("dependent-views", "dependentViews", "refuse or recreate"), qs("cascade-foreign-keys", "cascadeViaForeignKeys", "true: also the tables linked by foreign keys"), qs("delete-snapshots", "deleteSnapshots", "true: delete the snapshots of the table first (without it a table with snapshots is refused)"), qs("target-group-id", "targetGroupId", "shard group whose primary receives the table (default 0, the map group)")}},
+		Flags: []FlagSpec{qs("mode", "mode", "auto, online or blocking"), qs("dependent-views", "dependentViews", "refuse or recreate"), qb("cascade-foreign-keys", "cascadeViaForeignKeys", "true: also the tables linked by foreign keys"), qb("delete-snapshots", "deleteSnapshots", "true: delete the snapshots of the table first (without it a table with snapshots is refused)"), qi("target-group-id", "targetGroupId", "shard group whose primary receives the table (default 0, the map group)")}},
 
 	// Rebalance and buckets.
 	{Name: "rebalance status", Short: "whether a rebalance is needed or running", Op: "getRebalanceStatus",
@@ -203,16 +213,16 @@ var specs = []Spec{
 	{Name: "rebalance report", Short: "one rebalance report", Op: "getRebalanceReport", Args: []ArgSpec{{Name: "REPORT-ID", Path: "reportId"}}},
 	{Name: "bucket list", Short: "buckets of a colocation group and where they live", Op: "listBuckets", Paged: true,
 		Args:  []ArgSpec{dbArg, {Name: "COLOCATION-ID", Path: "colocationId"}},
-		Flags: []FlagSpec{qs("server", "serverId", "only buckets on this server"), qs("shard-group", "shardGroupId", "only buckets of this shard group"), qs("state", "state", "only buckets in this state")}},
-	{Name: "bucket distribution", Short: "how many buckets each server holds", Op: "getBucketDistribution", Args: []ArgSpec{dbArg}, Flags: []FlagSpec{qs("colocation", "colocationId", "only this colocation group")}},
+		Flags: []FlagSpec{qs("server", "serverId", "only buckets on this server"), qi("shard-group", "shardGroupId", "only buckets of this shard group"), qs("state", "state", "only buckets in this state")}},
+	{Name: "bucket distribution", Short: "how many buckets each server holds", Op: "getBucketDistribution", Args: []ArgSpec{dbArg}, Flags: []FlagSpec{qi("colocation", "colocationId", "only this colocation group")}},
 
 	// Standbys, failover, switchover.
 	{Name: "failover status", Short: "a running or paused failover and the last report", Op: "getFailoverStatus"},
 	{Name: "failover reports", Short: "reports of earlier failovers and switchovers", Op: "listFailoverReports", Paged: true},
 	{Name: "failover report", Short: "one failover report", Op: "getFailoverReport", Args: []ArgSpec{{Name: "REPORT-ID", Path: "reportId"}}},
-	{Name: "failover restore-primaries", Short: "hand the leadership back to the preferred primaries (a switchover per group)", Op: "restorePreferredPrimaries", Async: true, SendBody: true,
+	{Name: "failover restore-primaries", Short: "hand the leadership back to the preferred primaries (a switchover per group)", Op: "restorePreferredPrimaries", Confirm: "hand the leadership back to the preferred primaries (a switchover per group)", Async: true, SendBody: true,
 		Flags: []FlagSpec{bf("dry-run", "dryRun", "bool", "only show what would move"), bf("groups", "shardGroupIds", "intlist", "only these shard groups")}},
-	{Name: "failover abandon", Short: "give up a failover of the map group that cannot finish (the reason goes to the audit log)", Op: "abandonMapGroupBootstrap", Async: true,
+	{Name: "failover abandon", Short: "give up a failover of the map group that cannot finish (the reason goes to the audit log)", Op: "abandonMapGroupBootstrap",
 		Flags: []FlagSpec{{Name: "reason", Body: "reason", Kind: "string", Help: "why the bootstrap is given up", Required: true}, bf("lost-server", "lostServerId", "string", "the server that is lost for good")}, Confirm: "abandon the failover of the map group"},
 	{Name: "failover reset-counter", Short: "reset the counter that limits automatic failovers", Op: "resetAutoFailoverCounter"},
 
@@ -220,7 +230,7 @@ var specs = []Spec{
 	{Name: "task list", Short: "tasks, newest first", Op: "listTasks", Paged: true, Cols: taskListCols,
 		Flags: []FlagSpec{qs("state", "state", "pending, running, paused, failed or done"), qs("kind", "kind", "task kind, for example database.create")}},
 	{Name: "task show", Short: "one task with its progress and error", Op: "getTask", Args: []ArgSpec{taskArg}, Cols: taskCols},
-	{Name: "task cancel", Short: "ask a task to stop", Op: "cancelTask", Args: []ArgSpec{taskArg}, Cols: taskCols},
+	{Name: "task cancel", Short: "ask a task to stop", Op: "cancelTask", Confirm: "ask the task %s to stop", Args: []ArgSpec{taskArg}, Cols: taskCols},
 	{Name: "task resume", Short: "resume a paused change of the preload list or a paused move of the WAL (it goes on from the step where it paused)", Op: "resumeTask", Args: []ArgSpec{taskArg}, Cols: taskCols, Long: "A move of the WAL that paused with startedWithWarning is past its point of no return. Resuming accepts the warning and removes the old WAL directory of the instance. Cancelling does not keep it either: nothing is rolled back, the instance stays on the new directory, and the server removes the old directory after walMove.orphanMinutes (10 by default) or when kingresd starts again. Check the cause first."},
 
 	// Alerts and audit.
@@ -236,8 +246,8 @@ var specs = []Spec{
 	{Name: "config summary", Short: "settings that differ or wait for a restart", Op: "getConfigSummary"},
 	{Name: "config params", Short: "PostgreSQL parameters with their values per level", Op: "listConfigParameters", Paged: true,
 		Cols: []Col{{Head: "name", Path: "name"}, {Head: "category", Path: "category"}, {Head: "type", Path: "type"}, {Head: "default", Path: "defaultValue"}, {Head: "restart", Path: "restartRequired"}, {Head: "differs", Path: "differs"}},
-		Flags: []FlagSpec{qs("q", "q", "search text"), qs("category", "category", "only this category"), qs("changed", "changed", "true: only parameters that were changed"), qs("pending-restart", "pendingRestart", "true: only parameters that wait for a restart"),
-			qs("differing", "differing", "true: only parameters whose effective value differs between servers"), qs("kind", "kind", "only this kind: settable, managed or refused"),
+		Flags: []FlagSpec{qs("q", "q", "search text"), qs("category", "category", "only this category"), qb("changed", "changed", "true: only parameters that were changed"), qb("pending-restart", "pendingRestart", "true: only parameters that wait for a restart"),
+			qb("differing", "differing", "true: only parameters whose effective value differs between servers"), qs("kind", "kind", "only this kind: settable, managed or refused"),
 			qs("state", "state", "only parameters in this state on at least one server: applied, pendingRestart, failed, waiting or unknown")}},
 	{Name: "config param", Short: "one parameter with its values on every server", Op: "getConfigParameter", Args: []ArgSpec{{Name: "NAME", Path: "name"}}},
 	{Name: "config changes", Short: "the history of configuration changes", Op: "listConfigChanges", Paged: true,
@@ -255,13 +265,13 @@ var specs = []Spec{
 		Cols: []Col{{Head: "id", Path: "id"}, {Head: "generated", Path: "generatedAt"}, {Head: "by", Path: "generatedBy"}, {Head: "aggregate size", Path: "aggregateSize"}, {Head: "aggregate hash", Path: "aggregateHash"}, {Head: "complete", Path: "complete"}}},
 	{Name: "ledger digest", Short: "make a new digest now", Op: "generateLedgerDigest", Args: []ArgSpec{dbArg}},
 	{Name: "ledger checkpoints", Short: "the aggregate checkpoints of the ledger of a database", Op: "listLedgerAggregates", Args: []ArgSpec{dbArg}, Paged: true},
-	{Name: "ledger blocks", Short: "ledger blocks", Op: "listLedgerBlocks", Args: []ArgSpec{dbArg}, Paged: true, Flags: []FlagSpec{qs("shard-group", "shardGroupId", "only this shard group")}},
+	{Name: "ledger blocks", Short: "ledger blocks", Op: "listLedgerBlocks", Args: []ArgSpec{dbArg}, Paged: true, Flags: []FlagSpec{qi("shard-group", "shardGroupId", "only this shard group")}},
 	{Name: "ledger verify", Short: "start a verification of the ledger", Op: "startLedgerVerification", Async: true, Args: []ArgSpec{dbArg}, SendBody: true,
 		Flags: []FlagSpec{bf("scope", "scope", "string", "full or sinceLastVerified"), bf("digest-id", "digestId", "int", "also check the chain against this recorded digest (an id from ledger digests); a digest kept outside the database is checked with kingres-verify"),
 			bf("checks", "checks", "list", "checks to run, comma separated: chain, publication, anchors (anchors verifies the anchors on the server and stores a report)")}},
 	{Name: "ledger check-reports", Short: "stored results of the ledger checks (anchors, publication audit)", Op: "listLedgerCheckReports", Args: []ArgSpec{dbArg}, Paged: true,
 		Cols:  []Col{{Head: "id", Path: "id"}, {Head: "kind", Path: "kind"}, {Head: "source", Path: "source"}, {Head: "result", Path: "result"}, {Head: "task", Path: "taskId"}, {Head: "finished", Path: "finishedAt"}, {Head: "summary", Path: "summary"}},
-		Flags: []FlagSpec{qs("kind", "kind", "only this check: anchors or publication"), qs("task", "taskId", "only the report of this verification task")}},
+		Flags: []FlagSpec{qs("kind", "kind", "only this check: anchors or publication"), qi("task", "taskId", "only the report of this verification task")}},
 	{Name: "ledger check-report", Short: "one ledger check report with its evidence", Op: "getLedgerCheckReport", Args: []ArgSpec{dbArg, {Name: "REPORT-ID", Path: "reportId"}}},
 	{Name: "ledger audit", Short: "the scheduled audit of the ledger publication: settings and state of every database", Op: "getLedgerPublicationAudit"},
 	{Name: "ledger audit-set", Short: "change the settings of the scheduled audit of the publication", Op: "updateLedgerPublicationAudit", SendBody: true,
@@ -308,7 +318,7 @@ var specs = []Spec{
 	{Name: "ledger verifications", Short: "earlier verifications", Op: "listLedgerVerifications", Args: []ArgSpec{dbArg}, Paged: true},
 	{Name: "ledger anchors", Short: "anchoring status: where digests were published", Op: "listLedgerAnchors", Args: []ArgSpec{dbArg}, Paged: true,
 		Cols:  []Col{{Head: "id", Path: "id"}, {Head: "target", Path: "targetName"}, {Head: "kind", Path: "kind"}, {Head: "state", Path: "state"}, {Head: "size", Path: "aggregateSize"}, {Head: "anchored", Path: "anchoredAt"}, {Head: "attempts", Path: "attempts"}, {Head: "error", Path: "lastError"}},
-		Flags: []FlagSpec{qs("state", "state", "only anchors in this state"), qs("target", "targetId", "only this anchor target")}},
+		Flags: []FlagSpec{qs("state", "state", "only anchors in this state"), qi("target", "targetId", "only this anchor target")}},
 	{Name: "ledger anchor-now", Short: "anchor the newest digest now", Op: "anchorLedgerNow", Args: []ArgSpec{dbArg}, SendBody: true},
 	{Name: "ledger anchor-targets", Short: "where digests are anchored", Op: "listLedgerAnchorTargets",
 		Cols: []Col{{Head: "id", Path: "id"}, {Head: "name", Path: "name"}, {Head: "kind", Path: "kind"}, {Head: "enabled", Path: "enabled"}, {Head: "state", Path: "state"}, {Head: "newest anchored", Path: "newestAnchoredAt"}}},
@@ -350,14 +360,14 @@ var specs = []Spec{
 	{Name: "export list", Short: "export files kept on the server", Op: "listDataExports", Paged: true,
 		Cols: []Col{{Head: "id", Path: "exportId"}, {Head: "kind", Path: "kind"}, {Head: "state", Path: "state"}, {Head: "database", Path: "database"}, {Head: "table", Path: "table"}, {Head: "size", Path: "sizeBytes", Fmt: "bytes"}, {Head: "expires", Path: "expiresAt"}}},
 	{Name: "export show", Short: "one export file", Op: "getDataExport", Args: []ArgSpec{{Name: "EXPORT-ID", Path: "exportId"}}},
-	{Name: "export delete", Short: "delete an export file from the server", Op: "deleteDataExport", Args: []ArgSpec{{Name: "EXPORT-ID", Path: "exportId"}}},
+	{Name: "export delete", Short: "delete an export file from the server", Op: "deleteDataExport", Confirm: "delete the export %s from the server", Args: []ArgSpec{{Name: "EXPORT-ID", Path: "exportId"}}},
 	{Name: "upload show", Short: "an upload and, for an archive, its validation report", Op: "getDataUpload", Args: []ArgSpec{{Name: "UPLOAD-ID", Path: "uploadId"}}},
-	{Name: "upload delete", Short: "delete an upload from the server", Op: "deleteDataUpload", Args: []ArgSpec{{Name: "UPLOAD-ID", Path: "uploadId"}}},
+	{Name: "upload delete", Short: "delete an upload from the server", Op: "deleteDataUpload", Confirm: "delete the upload %s from the server", Args: []ArgSpec{{Name: "UPLOAD-ID", Path: "uploadId"}}},
 
 	// Users and roles.
 	{Name: "role list", Short: "PostgreSQL roles with their cluster roles", Op: "listRoles", Paged: true,
 		Cols:  []Col{{Head: "name", Path: "name"}, {Head: "login", Path: "canLogin"}, {Head: "superuser", Path: "isSuperuser"}, {Head: "createdb", Path: "canCreateDatabase"}, {Head: "createrole", Path: "canCreateRole"}, {Head: "external", Path: "externalAuth"}, {Head: "cluster roles", Path: "clusterRoles"}, {Head: "member of", Path: "memberOf"}},
-		Flags: []FlagSpec{qs("search", "search", "part of the name"), qs("can-login", "canLogin", "true or false")}},
+		Flags: []FlagSpec{qs("search", "search", "part of the name"), qb("can-login", "canLogin", "true or false")}},
 	{Name: "role show", Short: "one role", Op: "getRole", Args: []ArgSpec{{Name: "NAME", Path: "roleName"}}},
 	{Name: "role create", Short: "create a role (a password comes from --password-file or KINGRES_ROLE_PASSWORD, never from an argument; a ready SCRAM-SHA-256 verifier from --password-verifier-file)", Op: "createRole", Args: []ArgSpec{{Name: "NAME", Body: "name"}},
 		Secret: &SecretSpec{Flag: "password-file", Env: "KINGRES_ROLE_PASSWORD", Body: "password", What: "password of the new role", Optional: true,
@@ -377,7 +387,7 @@ var specs = []Spec{
 	{Name: "network show", Short: "the client network rules (pg_hba style) of the cluster", Op: "getNetworkAccess"},
 	{Name: "network set", Short: "replace the client network rules: --rules is the complete list as JSON or @file (the methods scram-sha-256, cert, reject, gss, ldap and pam; the options of gss and ldap are in 'options' of a rule); --revision is the revision that 'network show' answered",
 		Op: "replaceNetworkAccess", Async: true,
-		Flags: []FlagSpec{qs("dry-run", "dryRun", "true: only check the request, change nothing"), {Name: "revision", Body: "revision", Kind: "int", Help: "the revision the change is based on", Required: true}, bf("tls-required", "tlsRequired", "bool", "accept only hostssl, hostgssenc and cert rules; left out, the setting that the cluster has now is kept (--tls-required=false turns it off)"),
+		Flags: []FlagSpec{qb("dry-run", "dryRun", "true: only check the request, change nothing"), {Name: "revision", Body: "revision", Kind: "int", Help: "the revision the change is based on", Required: true}, bf("tls-required", "tlsRequired", "bool", "accept only hostssl, hostgssenc and cert rules; left out, the setting that the cluster has now is kept (--tls-required=false turns it off)"),
 			{Name: "rules", Body: "rules", Kind: "json", Help: "the complete ordered list of rules, as a JSON document or @file", Required: true}}, Confirm: "replace the network access rules of the cluster", Prepare: keepTLSRequired},
 	// Held out of 0.3.0 (owner decision of 2026-12-04, ADR 0062) and available from 0.3.1 (a reference in pg_hba.conf and the library kingres_ldap_password).
 	// The stored LDAP bind password of search and bind (phase 16, increment 9b). The password is read from a file ('-' is the standard input; a file must have the mode
@@ -430,6 +440,7 @@ func Commands() []*Command {
 	out = append(out, configCommands()...)
 	out = append(out, ledgerProofCommand(), queryCommand(), openapiCommand())
 	out = append(out, backupLocalCommands()...)
+	out = append(out, mcpCommands()...)
 	withLocalStatus(out)
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out

@@ -281,12 +281,12 @@ Phase 19, in release 0.3.0 and later; it does not take a cluster of 0.2.x to 0.3
 | Ask GitHub for a newer release now (shows the address of the cluster to GitHub) | `kingres-cli upgrade check` |
 | Settings of the check (all three are given) | `kingres-cli upgrade settings show`, `upgrade settings set --check-enabled --check-interval 24h --fetch-enabled=false` |
 | Fetch a release and have every server verify its files (installs nothing) | `kingres-cli upgrade release fetch VERSION`; `upgrade release list` |
-| Or upload the files (a cluster with no way to GitHub) | `kingres-cli upgrade upload add FILE...` (also `upgrade upload show`, `upgrade upload delete`) |
+| Or upload the files (a cluster with no way to GitHub) | `kingres-cli upgrade upload add FILE...` (also `upgrade upload show`, `upgrade upload delete`); in the console, "Upload the files of a release" on the Upgrade page (the files of one release are chosen together and sent the sums first, each in resumable chunks; a name that is not a release file name or a file above 1 GiB is refused before a byte is sent) |
 | The checks, P1 to P14, with the expected pause of every group | `kingres-cli upgrade preflight VERSION` |
 | Start | `kingres-cli upgrade start VERSION --confirm VERSION --confirm-backup [--accept-outage GROUPS]` |
 | Follow, pause, resume, cancel | `upgrade show TASK`, `upgrade pause TASK`, `upgrade resume TASK`, `upgrade cancel TASK --confirm VERSION` |
 | Keys | `upgrade key list`, `upgrade key add --key-string KEY [--endorsement-file FILE]`, `upgrade key retire FINGERPRINT --statement-file FILE` |
-| After a stop | `upgrade state clear [--force ...]`, `upgrade state restore-primaries` |
+| After a stop | `upgrade state clear [--force ...]`, `upgrade state restore-primaries` (in the console, the banner of a mixed cluster has "Clear the state" and "Restore the preferred primaries") |
 
 **What the run does, in order.** The preflight again; every server receives and verifies its files; a restore point (a WAL marker, not a backup); the routing settings that refuse bulk writes are switched off; then, one server at a time with the manager leader last, the install and a wait until the server is back (instances running, standbys in sync, leases held, its kingresd at the new version); the migration of the system database; the extensions in every database; the routing settings back; the preferred primaries; the final check; the clean-up. The state of the cluster is `mixed` from the first install until the final check clears it. While it is `mixed`, rebalance, table operations, export and import, adding or removing servers, preload and extension changes and a configuration change that needs a restart are refused with `cluster_upgrade_in_progress`; an automatic or manual failover is not.
 

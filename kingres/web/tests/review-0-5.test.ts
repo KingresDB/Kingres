@@ -32,7 +32,13 @@ import TypeToConfirm from '@/components/TypeToConfirm.vue'
 import ForbiddenPage from '@/pages/ForbiddenPage.vue'
 import ProofResult from '@/components/ledger/ProofResult.vue'
 import { useSessionStore } from '@/stores/session'
-import { disposeBuiltApps, renderApp, renderComponent, settled } from './helpers'
+import {
+  disposeBuiltApps,
+  putAPrimaryAwayFromHome,
+  renderApp,
+  renderComponent,
+  settled,
+} from './helpers'
 
 type User = ReturnType<typeof userEvent.setup>
 

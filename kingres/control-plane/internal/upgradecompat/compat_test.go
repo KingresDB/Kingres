@@ -8,6 +8,10 @@
 package upgradecompat
 
 import (
+	"archive/tar"
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -103,6 +107,10 @@ func TestTheCodeOf041AcceptsThePageOf050(t *testing.T) {
 }
 
 // extractTag copies the files of the tag that the test needs out of git into a temporary folder.
+//
+// The archive is written to a file by git and read by archive/tar, with no external tar and no pipe: a tar that stops early (the
+// GNU tar of Git for Windows cannot open a folder given as C:\...) left git blocked on a full pipe whose reading end this process
+// still held, and the test hung until the timeout of go test instead of failing.
 func extractTag(t *testing.T) string {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
@@ -116,22 +124,57 @@ func extractTag(t *testing.T) string {
 	if err := exec.Command("git", "-C", repo, "rev-parse", "--verify", "--quiet", tag+"^{commit}").Run(); err != nil {
 		t.Skipf("the tag %s is not in this checkout", tag)
 	}
-	if _, err := exec.LookPath("tar"); err != nil {
-		t.Skip("tar is not on the PATH")
+	archive := filepath.Join(t.TempDir(), "tag.tar")
+	out, err := exec.Command("git", "-C", repo, "archive", "--format=tar", "-o", archive, tag, "kingres/control-plane/go.mod", "kingres/control-plane/go.sum",
+		"kingres/control-plane/internal/githubrel", "kingres/control-plane/internal/upgradestore").CombinedOutput()
+	if err != nil {
+		t.Fatalf("git archive: %v\n%s", err, out)
 	}
 	tree := t.TempDir()
-	arch := exec.Command("git", "-C", repo, "archive", "--format=tar", tag, "kingres/control-plane/go.mod", "kingres/control-plane/go.sum", "kingres/control-plane/internal/githubrel", "kingres/control-plane/internal/upgradestore")
-	untar := exec.Command("tar", "-x", "-C", tree)
-	pipe, _ := arch.StdoutPipe()
-	untar.Stdin = pipe
-	if err := untar.Start(); err != nil {
-		t.Fatal(err)
-	}
-	if err := arch.Run(); err != nil {
-		t.Fatal(err)
-	}
-	if err := untar.Wait(); err != nil {
+	if err := untar(archive, tree); err != nil {
 		t.Fatal(err)
 	}
 	return tree
+}
+
+// untar unpacks the regular files and folders of a tar file below dir; a name that would leave dir is refused.
+func untar(archive, dir string) error {
+	f, err := os.Open(archive)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	tr := tar.NewReader(f)
+	for {
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("reading %s: %w", archive, err)
+		}
+		name := filepath.FromSlash(h.Name)
+		if !filepath.IsLocal(name) {
+			return fmt.Errorf("the archive names %q, outside the folder", h.Name)
+		}
+		p := filepath.Join(dir, name)
+		switch h.Typeflag {
+		case tar.TypeDir:
+			if err := os.MkdirAll(p, 0o755); err != nil {
+				return err
+			}
+		case tar.TypeReg:
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				return err
+			}
+			w, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644) //nolint:gosec // a copy of source files for the test
+			if err != nil {
+				return err
+			}
+			_, cerr := io.Copy(w, tr) //nolint:gosec // the archive is made by git from this repository
+			if err := errors.Join(cerr, w.Close()); err != nil {
+				return err
+			}
+		}
+	}
 }

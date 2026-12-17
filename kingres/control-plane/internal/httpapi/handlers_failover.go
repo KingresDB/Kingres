@@ -181,11 +181,28 @@ type MapFailoverer interface {
 	Abandon(ctx context.Context, actor string, id internalapi.ForwardIdentity, reason, lostServer string) (failover.MapAbandonResult, error)
 }
 
+// mapGroupUnavailableOperations move data between the groups by the map of the cluster, which the map group holds:
+// while that group fails over they are answered 503 map_group_unavailable, as their contract entries say.
+var mapGroupUnavailableOperations = map[string]bool{"startRebalance": true}
+
+// mapGroupUnavailable is the problem of an operation of mapGroupUnavailableOperations while the failover of the map
+// group runs on this server, or nil.
+func (s *Server) mapGroupUnavailable(opID string) *problem.Problem {
+	mf := s.deps.MapFailover
+	if mf == nil || !mapGroupUnavailableOperations[opID] || !mf.Active() {
+		return nil
+	}
+	return problem.New(problem.MapGroupUnavailable, "The map group is failing over; a rebalance can start when the failover has ended.").WithRetryAfter(30)
+}
+
 // mapFailoverIntercept answers the operations of the bootstrap of the map group on this server. It returns true when it answered.
 func (s *Server) mapFailoverIntercept(c *call, w http.ResponseWriter, r *http.Request) (bool, error) {
 	mf := s.deps.MapFailover
 	if mf == nil {
 		return false, nil
+	}
+	if p := s.mapGroupUnavailable(c.op.ID); p != nil {
+		return true, p
 	}
 	switch c.op.ID {
 	case "failoverServer":

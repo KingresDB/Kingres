@@ -393,7 +393,9 @@ export function cdcHandlers(): Partial<Record<OperationId, Handler>> {
       if (b.nameCase) rec.m.nameCase = b.nameCase
       if (b.onBlockedTable) rec.m.onBlockedTable = b.onBlockedTable
       if (b.snapshotMode) rec.m.snapshotMode = b.snapshotMode
-      if (b.options) rec.m.options = { ...rec.m.options, ...b.options }
+      // `options` replaces the whole object (contract 0.56.0); `truncateReported` is the mock's own mark of the connector.
+      if (b.options)
+        rec.m.options = { ...b.options, truncateReported: rec.m.options.truncateReported }
       if (b.tables)
         rec.tables = b.tables.map((t) => ({
           sourceSchema: t.sourceSchema,

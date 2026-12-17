@@ -2,7 +2,8 @@
 // Copyright (c) 2026, RooyeKhat Media Co
 //
 // W-16: a dialog makes the rest of the page inert, and the progress of a task is announced through
-// a live region that exists before its text does.
+// a live region that exists before its text does. The dialog used is "Restore preferred primaries", which is
+// offered only while a group runs away from its preferred server (0.5.1): every test makes that state first.
 import { describe, expect, it } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/vue'
 import userEvent from '@testing-library/user-event'

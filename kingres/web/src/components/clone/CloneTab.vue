@@ -15,7 +15,8 @@ import GateButton from '../GateButton.vue'
 import FormField from '../FormField.vue'
 import QueryBoundary from '../QueryBoundary.vue'
 import { endpoints } from '@/api/endpoints'
-import { useCloneSnapshotSettings } from '@/api/queries'
+import { keys, useCloneSnapshotSettings } from '@/api/queries'
+import { useTaskAction } from '@/composables/useTask'
 import { formatBytes, formatNumber } from '@/lib/format'
 import type { ClonePlan } from '@/api/types'
 
@@ -38,16 +39,25 @@ const shareText = (s: string): string =>
   s === 'yes' ? 'shares blocks' : s === 'no' ? 'does not share blocks' : 'not known'
 const newName = ref('')
 const acknowledged = ref(false)
-const clone = useMutation({
-  mutationFn: () =>
+// Both start a task: it is followed, and the databases are read again when it ends (the clone is a new database;
+// a reopened database changes its state), here and in the notice that outlives the tab.
+const clone = useTaskAction(
+  () =>
     endpoints.cloneDatabase(props.name, {
       name: newName.value,
       mode: mode.value,
       acknowledgeClosure: acknowledged.value,
       expectedClosedSecondsMax: Math.ceil(result.value?.closure.estimatedSeconds ?? 0),
     }),
+  {
+    invalidate: () => [keys.databases, keys.database(props.name)],
+    label: () => `Clone of ${props.name}`,
+  },
+)
+const reopen = useTaskAction(() => endpoints.reopenDatabase(props.name), {
+  invalidate: () => [keys.databases, keys.database(props.name)],
+  label: () => `Reopen ${props.name}`,
 })
-const reopen = useMutation({ mutationFn: () => endpoints.reopenDatabase(props.name) })
 const minutes = (s: number): string =>
   s < 90 ? `${formatNumber(s)} seconds` : `${formatNumber(Math.ceil(s / 60))} minutes`
 </script>
@@ -170,7 +180,7 @@ const minutes = (s: number): string =>
             class="stack"
             novalidate
             data-testid="clone-start"
-            @submit.prevent="clone.mutate()"
+            @submit.prevent="clone.run()"
           >
             <FormField v-slot="slot" label="Name of the new database">
               <input
@@ -194,7 +204,7 @@ const minutes = (s: number): string =>
                 op="cloneDatabase"
                 type="submit"
                 variant="primary"
-                :disabled="clone.isPending.value || !acknowledged || !newName"
+                :disabled="clone.isBusy.value || !acknowledged || !newName"
                 data-testid="clone-start-button"
               >
                 Close the database on every server and clone
@@ -202,12 +212,13 @@ const minutes = (s: number): string =>
             </div>
             <ProblemNotice v-if="clone.error.value" :error="clone.error.value" />
             <p
-              v-else-if="clone.data.value"
+              v-else-if="clone.task.value"
               class="notice tone-ok"
               role="status"
               data-testid="clone-started"
             >
-              Task {{ clone.data.value.id }} clones the database.
+              Task {{ clone.task.value.id }}
+              {{ clone.task.value.state === 'done' ? 'cloned' : 'clones' }} the database.
             </p>
           </form>
           <h3>The clone has</h3>
@@ -232,21 +243,22 @@ const minutes = (s: number): string =>
       <div>
         <GateButton
           op="reopenDatabase"
-          :disabled="reopen.isPending.value"
+          :disabled="reopen.isBusy.value"
           data-testid="reopen-button"
-          @click="reopen.mutate()"
+          @click="reopen.run()"
         >
           Reopen the database
         </GateButton>
       </div>
       <ProblemNotice v-if="reopen.error.value" :error="reopen.error.value" />
       <p
-        v-else-if="reopen.data.value"
+        v-else-if="reopen.task.value"
         class="notice tone-ok"
         role="status"
         data-testid="reopen-started"
       >
-        Task {{ reopen.data.value.id }} reopens the database.
+        Task {{ reopen.task.value.id }}
+        {{ reopen.task.value.state === 'done' ? 'reopened' : 'reopens' }} the database.
       </p>
     </section>
   </section>

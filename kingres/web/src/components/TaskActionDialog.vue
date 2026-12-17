@@ -77,7 +77,11 @@ const wasCancelled = computed(
  */
 const afterCancel = shallowRef<Task | null>(null)
 let afterCancelTimer: ReturnType<typeof setTimeout> | undefined
+// false once the dialog is gone: a read that was on its way then arms no new timer.
+let alive = true
 watch(wasCancelled, (cancelled) => {
+  if (afterCancelTimer !== undefined) clearTimeout(afterCancelTimer)
+  afterCancelTimer = undefined
   if (!cancelled || action.task.value === null) return
   const id = action.task.value.id
   const stopAt = Date.now() + 120_000
@@ -87,11 +91,12 @@ watch(wasCancelled, (cancelled) => {
     } catch {
       // The dialog keeps what it has; the page lists the task as well.
     }
-    if (Date.now() < stopAt) afterCancelTimer = setTimeout(read, 2000)
+    if (alive && Date.now() < stopAt) afterCancelTimer = setTimeout(read, 2000)
   }
   afterCancelTimer = setTimeout(read, 500)
 })
 onBeforeUnmount(() => {
+  alive = false
   if (afterCancelTimer !== undefined) clearTimeout(afterCancelTimer)
 })
 const shownTask = computed(

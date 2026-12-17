@@ -18,7 +18,10 @@ import SafeName from '@/components/SafeName.vue'
 import { endpoints } from '@/api/endpoints'
 import { describeProblem } from '@/api/problem'
 import { keys } from '@/api/queries'
+import type { components } from '@/api/schema'
 import type { ConnectionTest, TransferConnection } from '@/api/types'
+
+type S = components['schemas']
 
 const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,62}$/
 
@@ -132,6 +135,103 @@ function openCreate(): void {
   creating.value = true
 }
 
+// The change of a connection (`updateTransferConnection`): the name, the purpose and the single-use mark cannot change. When the host, the port or
+// the user changes, the login is bound to the old place and goes nowhere else: the password is given again in the same request (422 `reenter_secret`
+// otherwise), and so is the root certificate when one was pinned.
+const editing = ref<TransferConnection | null>(null)
+const editSubmitted = ref(false)
+const editForm = ref({
+  host: '',
+  port: 5432 as number | string,
+  databaseName: '',
+  userName: '',
+  sslmode: 'verify-full' as 'verify-full' | 'verify-ca',
+  password: '',
+  rootCertificate: '',
+})
+watch(editing, (c) => {
+  if (!c) {
+    editForm.value.password = ''
+    editForm.value.rootCertificate = ''
+  }
+})
+const secretMoved = computed(() => {
+  const c = editing.value
+  const f = editForm.value
+  return !!c && (f.host.trim() !== c.host || Number(f.port) !== c.port || f.userName !== c.userName)
+})
+const rootRequired = computed(
+  () => secretMoved.value && editing.value?.rootCertificateDigest != null,
+)
+const editChanged = computed(() => {
+  const c = editing.value
+  const f = editForm.value
+  return (
+    !!c &&
+    (secretMoved.value ||
+      f.databaseName !== c.databaseName ||
+      f.sslmode !== c.sslmode ||
+      !!f.password ||
+      !!f.rootCertificate.trim())
+  )
+})
+const editPortError = computed(() => {
+  const p = Number(editForm.value.port)
+  return Number.isInteger(p) && p >= 1 && p <= 65535 ? undefined : 'The port is 1 to 65535.'
+})
+const editHasLocalError = computed(
+  () =>
+    !!editPortError.value ||
+    !!requiredError(editForm.value.host, 'The host') ||
+    !!requiredError(editForm.value.databaseName, 'The database') ||
+    !!requiredError(editForm.value.userName, 'The user') ||
+    (secretMoved.value && !editForm.value.password) ||
+    (rootRequired.value && !editForm.value.rootCertificate.trim()),
+)
+const update = useMutation({
+  // The request holds a secret: nothing of it stays in the mutation cache.
+  gcTime: 0,
+  mutationFn: (c: TransferConnection) => {
+    const f = editForm.value
+    // Only what changed is sent; the secret goes with it when it is given.
+    const body: S['TransferConnectionUpdate'] = {}
+    if (f.host.trim() !== c.host) body.host = f.host.trim()
+    if (Number(f.port) !== c.port) body.port = Number(f.port)
+    if (f.databaseName !== c.databaseName) body.databaseName = f.databaseName
+    if (f.userName !== c.userName) body.userName = f.userName
+    if (f.sslmode !== c.sslmode) body.sslmode = f.sslmode
+    if (f.password) body.password = f.password
+    if (f.rootCertificate.trim()) body.rootCertificate = f.rootCertificate
+    return endpoints.updateTransferConnection(c.connectionId, body)
+  },
+  onSuccess: () => {
+    editing.value = null
+    editForm.value.password = '' // the password is not kept in the page once it has gone
+  },
+  onSettled: refresh,
+})
+const updateErrors = computed(() =>
+  update.error.value ? describeProblem(update.error.value).fieldErrors : {},
+)
+function openEdit(c: TransferConnection): void {
+  update.reset()
+  editSubmitted.value = false
+  editForm.value = {
+    host: c.host,
+    port: c.port,
+    databaseName: c.databaseName,
+    userName: c.userName,
+    sslmode: c.sslmode as 'verify-full' | 'verify-ca',
+    password: '',
+    rootCertificate: '',
+  }
+  editing.value = c
+}
+function submitEdit(): void {
+  editSubmitted.value = true
+  if (editing.value && !editHasLocalError.value && editChanged.value) update.mutate(editing.value)
+}
+
 const deleting = ref<TransferConnection | null>(null)
 const remove = useMutation({
   mutationFn: (c: TransferConnection) => endpoints.deleteTransferConnection(c.connectionId),
@@ -228,6 +328,14 @@ const lastCode = (c: TransferConnection): string | null =>
                   @click="test.mutate(c)"
                 >
                   Test
+                </GateButton>
+                <GateButton
+                  op="updateTransferConnection"
+                  small
+                  :data-testid="`tc-edit-${c.name}`"
+                  @click="openEdit(c)"
+                >
+                  Edit
                 </GateButton>
                 <GateButton
                   op="deleteTransferConnection"
@@ -380,6 +488,147 @@ const lastCode = (c: TransferConnection): string | null =>
         data-testid="tc-save"
       >
         Save connection
+      </button>
+    </template>
+  </AppDialog>
+
+  <AppDialog
+    v-if="editing"
+    :title="`Change connection ${editing.name}`"
+    :persistent="update.isPending.value"
+    @close="editing = null"
+  >
+    <form
+      id="tc-edit-form"
+      class="stack"
+      novalidate
+      autocomplete="off"
+      @submit.prevent="submitEdit"
+    >
+      <ProblemNotice v-if="update.error.value" :error="update.error.value" />
+      <p class="muted">
+        The name and the purpose cannot change: make another connection. A change forgets the result
+        of the last test.
+      </p>
+      <p v-if="secretMoved" class="notice tone-warn" role="status" data-testid="tc-edit-reenter">
+        <span aria-hidden="true">&#9650;</span>
+        <span
+          >The host, the port or the user changed. The stored login belongs to the old place and
+          goes nowhere else: give the password again{{
+            rootRequired ? ', and the root certificate that was pinned' : ''
+          }}.</span
+        >
+      </p>
+      <FormField
+        v-slot="slot"
+        label="Host"
+        :error="
+          (editSubmitted ? requiredError(editForm.host, 'The host') : undefined) ??
+          updateErrors['host']
+        "
+        required
+      >
+        <input v-bind="slot" v-model="editForm.host" class="input" data-autofocus />
+      </FormField>
+      <FormField
+        v-slot="slot"
+        label="Port"
+        :error="(editSubmitted ? editPortError : undefined) ?? updateErrors['port']"
+        required
+      >
+        <input v-bind="slot" v-model="editForm.port" class="input num" inputmode="numeric" />
+      </FormField>
+      <FormField
+        v-slot="slot"
+        label="Database"
+        :error="
+          (editSubmitted ? requiredError(editForm.databaseName, 'The database') : undefined) ??
+          updateErrors['databaseName']
+        "
+        required
+      >
+        <input v-bind="slot" v-model="editForm.databaseName" class="input" />
+      </FormField>
+      <FormField
+        v-slot="slot"
+        label="User"
+        :error="
+          (editSubmitted ? requiredError(editForm.userName, 'The user') : undefined) ??
+          updateErrors['userName']
+        "
+        required
+      >
+        <input v-bind="slot" v-model="editForm.userName" class="input" />
+      </FormField>
+      <FormField
+        v-slot="slot"
+        label="Password"
+        :hint="
+          secretMoved
+            ? undefined
+            : 'Leave empty to keep the stored password; type one to replace it.'
+        "
+        :error="
+          (editSubmitted && secretMoved && !editForm.password
+            ? 'The password is required when the host, the port or the user changes.'
+            : undefined) ?? updateErrors['password']
+        "
+        :required="secretMoved"
+      >
+        <input
+          v-bind="slot"
+          v-model="editForm.password"
+          class="input"
+          type="password"
+          autocomplete="new-password"
+        />
+      </FormField>
+      <FormField
+        v-slot="slot"
+        label="Check the certificate"
+        hint="verify-full checks the chain and the name; verify-ca checks the chain only."
+      >
+        <select v-bind="slot" v-model="editForm.sslmode" class="input">
+          <option value="verify-full">verify-full</option>
+          <option value="verify-ca">verify-ca</option>
+        </select>
+      </FormField>
+      <FormField
+        v-slot="slot"
+        :label="rootRequired ? 'Root certificate (PEM)' : 'Root certificate (PEM, optional)'"
+        :hint="
+          editing.rootCertificateDigest
+            ? 'A root certificate is pinned. Leave empty to keep it unless the host, the port or the user changes.'
+            : undefined
+        "
+        :error="
+          (editSubmitted && rootRequired && !editForm.rootCertificate.trim()
+            ? 'The pinned root certificate is given again when the host, the port or the user changes.'
+            : undefined) ?? updateErrors['rootCertificate']
+        "
+        :required="rootRequired"
+      >
+        <textarea
+          v-bind="slot"
+          v-model="editForm.rootCertificate"
+          class="input"
+          rows="4"
+          spellcheck="false"
+        ></textarea>
+      </FormField>
+    </form>
+    <template #footer>
+      <button type="button" class="btn" :disabled="update.isPending.value" @click="editing = null">
+        Cancel
+      </button>
+      <button
+        type="submit"
+        form="tc-edit-form"
+        class="btn btn-primary"
+        :disabled="update.isPending.value"
+        data-testid="tc-edit-save"
+      >
+        Save changes
       </button>
     </template>
   </AppDialog>

@@ -17,6 +17,7 @@ import QueryBoundary from '../QueryBoundary.vue'
 import ConfirmDialog from '../ConfirmDialog.vue'
 import { endpoints } from '@/api/endpoints'
 import { keys, useCloneSnapshotSettings, useDatabaseSnapshots } from '@/api/queries'
+import { useTaskAction } from '@/composables/useTask'
 import { formatAgo, formatBytes, formatDateTime, formatNumber } from '@/lib/format'
 import type { ClonePlan, DatabaseSnapshot, GoBackMethodPlan } from '@/api/types'
 
@@ -148,13 +149,18 @@ const cloning = ref<DatabaseSnapshot | null>(null)
 const cloneName = ref('')
 const cloneMode = ref<'data' | 'structure'>('data')
 const cloneEnabled = computed(() => settings.data.value?.clone.enabled === true)
-const cloneRun = useMutation({
-  mutationFn: () =>
+// The clone is a task: it is followed, and the databases are read again when it ends.
+const cloneRun = useTaskAction(
+  () =>
     endpoints.cloneDatabaseFromSnapshot(props.name, cloning.value!.id, {
       name: cloneName.value,
       mode: cloneMode.value,
     }),
-})
+  {
+    invalidate: () => [keys.databases, keys.database(props.name)],
+    label: () => `Clone of ${props.name} from a snapshot`,
+  },
+)
 function startClone(s: DatabaseSnapshot): void {
   cloning.value = s
   cloneName.value = ''
@@ -360,7 +366,7 @@ const spacePercent = computed(() =>
           Clone is turned off. Switch it on in
           <RouterLink :to="{ name: 'settings' }">Settings, Clone and snapshots</RouterLink>.
         </p>
-        <form v-else class="stack" novalidate @submit.prevent="cloneRun.mutate()">
+        <form v-else class="stack" novalidate @submit.prevent="cloneRun.run()">
           <p class="muted">
             The new database is the database as it was when the snapshot was taken. Nothing is
             closed and <SafeName :value="name" kind="name" /> is not touched. The cluster must be as
@@ -386,7 +392,7 @@ const spacePercent = computed(() =>
               op="cloneDatabaseFromSnapshot"
               type="submit"
               variant="primary"
-              :disabled="cloneRun.isPending.value || !cloneName"
+              :disabled="cloneRun.isBusy.value || !cloneName"
               data-testid="sclone-start"
               >Clone from the snapshot</GateButton
             >
@@ -394,12 +400,14 @@ const spacePercent = computed(() =>
           </div>
           <ProblemNotice v-if="cloneRun.error.value" :error="cloneRun.error.value" />
           <p
-            v-else-if="cloneRun.data.value"
+            v-else-if="cloneRun.task.value"
             class="notice tone-ok"
             role="status"
             data-testid="sclone-started"
           >
-            Task {{ cloneRun.data.value.id }} clones the database from the snapshot.
+            Task {{ cloneRun.task.value.id }}
+            {{ cloneRun.task.value.state === 'done' ? 'cloned' : 'clones' }} the database from the
+            snapshot.
           </p>
         </form>
       </section>

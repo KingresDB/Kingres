@@ -205,6 +205,7 @@ type Server struct {
 	loginKnown    *auth.KnownAddrs  // addresses that signed in as a role within the session lifetime
 	loginKnownCap *auth.Limiter     // failed login attempts per user name from addresses that signed in as that role (a larger cap than loginUser)
 	setupLimiter  *auth.Limiter     // setup token attempts per client address
+	metricsFails  *auth.Limiter     // refused /metrics tokens per client address
 	inst          instanceState     // start and stop of the local instance
 	resCache      resourcesCache    // the resource figures of the servers (fillResources)
 }
@@ -244,6 +245,7 @@ func build(d Deps, registry func(*Server) map[string]handlerFunc) (*Server, erro
 	s.loginKnown = auth.NewKnownAddrs(d.SessionTTL, now)
 	s.loginKnownCap = auth.NewLimiter(d.LoginRateLimit*knownAddrCapFactor, d.LoginRateWindow, now)
 	s.setupLimiter = auth.NewLimiter(setupFailLimit, time.Minute, now)
+	s.metricsFails = auth.NewLimiter(setupFailLimit, time.Minute, now)
 
 	mux := http.NewServeMux()
 	handlers := registry(s)
