@@ -31,8 +31,9 @@ export function orderReleaseFiles<T extends { name: string }>(files: readonly T[
     .map((x) => x.f)
 }
 
-/** A plain name of a release file, as the server accepts it (letters, digits, dot, dash, underscore, plus). */
-export const releaseFileNameOk = (name: string): boolean => /^[A-Za-z0-9._+-]{1,255}$/.test(name)
+/** A plain name of a release file, as the contract has it (`CreateUpgradeUploadRequest.fileName`: it starts with a letter, a digit, underscore or plus, so `.` and `..` are out). */
+export const releaseFileNameOk = (name: string): boolean =>
+  name.length <= 255 && /^[A-Za-z0-9_+][A-Za-z0-9._+-]*$/.test(name)
 
 /** The uploader's calls, on the upgrade uploads. The answers have the fields of a data upload that the uploader reads. */
 export const upgradeUploaderApi: UploaderApi = {

@@ -14,7 +14,7 @@ import { getState } from '@/mocks/http'
 import { upgradeOf } from '@/mocks/upgrade'
 import { sha256Hex } from '@/mocks/sha256'
 import { Uploader, type UploaderApi } from '@/lib/uploader'
-import { upgradeUploaderApi } from '@/lib/upgrade-upload'
+import { releaseFileNameOk, upgradeUploaderApi } from '@/lib/upgrade-upload'
 import { bytesOf, SEGMENT } from './transfer-helpers'
 import { renderApp, signInAs } from './helpers'
 
@@ -45,6 +45,15 @@ function withSumsUploaded(): void {
     sha256: null,
   })
 }
+
+describe('the name of a release file', () => {
+  it('follows the pattern of the contract', () => {
+    for (const bad of ['.', '..', '.hidden', '-x', '', 'a'.repeat(256)])
+      expect(releaseFileNameOk(bad)).toBe(false)
+    for (const good of ['kingres-SHA256SUMS', '_x.deb', '+a', 'kingres_0.5.2_amd64.deb'])
+      expect(releaseFileNameOk(good)).toBe(true)
+  })
+})
 
 describe('the upload of a release file, at the library level', () => {
   beforeEach(async () => {
