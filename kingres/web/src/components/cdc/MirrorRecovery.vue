@@ -2,9 +2,9 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
 // The two ways back of a mirror of a source that is not PostgreSQL (contract 0.56.0): the acknowledgement of a driver whose digest changed
-// (`confirmCdcDriver`: a mirror records the digest it was started with and its runner refuses another one, `driver_digest_mismatch`, until an
-// administrator confirms it) and the resume after a restore of the target (`resumeCdcMirrorAfterRestore`: only for a mirror that is broken with
-// `restore_epoch_changed` or `progress_behind_record`; a PostgreSQL mirror must copy the tables again instead, 409 `restore_unsafe`).
+// (`confirmCdcDriver`: a mirror records the digest it was started with and its runner refuses another one until an administrator confirms it) and
+// the resume after a restore of the target (`resumeCdcMirrorAfterRestore`; a PostgreSQL mirror must copy the tables again instead, 409 `restore_unsafe`).
+// The console does not match the values of `stateDetail` (the contract does not list them): it shows the detail as the server gives it.
 import { computed, ref } from 'vue'
 import { useQueryClient } from '@tanstack/vue-query'
 import GateButton from '@/components/GateButton.vue'
@@ -21,18 +21,16 @@ const props = defineProps<{
   mirror: S['CdcMirror']
   source: S['CdcSource'] | undefined
   servers: S['CdcServerList']['items']
+  /** The error of the read of the servers, when it failed: an empty list then does not mean that no server has a driver. */
+  serversError?: unknown
 }>()
 
 const client = useQueryClient()
 const kind = computed(() => props.source?.kind)
 const detail = computed(() => props.mirror.stateDetail ?? '')
-const driverMismatch = computed(() => detail.value.includes('driver_digest_mismatch'))
-const restoreBroken = computed(
-  () =>
-    props.mirror.state === 'broken' &&
-    (detail.value.includes('restore_epoch_changed') ||
-      detail.value.includes('progress_behind_record')),
-)
+// The state detail is a code that the console shows as it is and does not interpret: the contract does not list its values. A mirror that is broken
+// may be one that a restore of the target stopped; the server decides (409 restore_unsafe for PostgreSQL, a failed task when the source lost the position).
+const broken = computed(() => props.mirror.state === 'broken')
 
 /** The digests of the driver of this kind, with the servers that have each: one digest is the normal case. */
 const digests = computed(() => {
@@ -81,17 +79,17 @@ const resuming = ref(false)
     <h2 id="mrc-h">Driver and restore</h2>
 
     <h3>The driver of the connector</h3>
-    <p
-      v-if="driverMismatch"
-      class="notice tone-warn"
-      role="status"
-      data-testid="mirror-driver-mismatch"
-    >
-      <span aria-hidden="true">&#9650;</span> The runner refused a driver whose digest is not the
-      one this mirror was started with. A changed driver changes what the connector does: check the
-      new driver, then acknowledge its digest below.
+    <p class="muted" data-testid="mirror-driver-hint">
+      A mirror records the digest of the driver it was started with, and its runner refuses another
+      one until an administrator acknowledges it. A changed driver changes what the connector does:
+      check it, then acknowledge its digest below. Nothing needs acknowledging while the mirror runs
+      with the driver it was started with.
     </p>
-    <p v-if="digests.length === 0" class="muted" data-testid="mirror-driver-none">
+    <p v-if="detail" class="muted" data-testid="mirror-state-detail">
+      The reason the mirror gives for its state: <code class="mono">{{ detail }}</code>.
+    </p>
+    <ProblemNotice v-if="serversError" :error="serversError" data-testid="mirror-servers-error" />
+    <p v-else-if="digests.length === 0" class="muted" data-testid="mirror-driver-none">
       No server reports a driver for {{ kindLabel(kind) }}.
     </p>
     <ul v-else class="stack" data-testid="mirror-drivers">
@@ -117,10 +115,12 @@ const resuming = ref(false)
     </p>
 
     <h3>After a restore of the target</h3>
-    <p v-if="restoreBroken" class="notice tone-warn" role="status" data-testid="mirror-restored">
-      <span aria-hidden="true">&#9650;</span> The target was restored, so the mirror stopped (
-      {{ detail }}). The source still keeps its log: the mirror can go on from the restored position
-      if the source still has it.
+    <p v-if="broken" class="notice tone-warn" role="status" data-testid="mirror-restored">
+      <span aria-hidden="true">&#9650;</span> The mirror is broken (<code class="mono">{{
+        detail
+      }}</code
+      >). If the cause was a restore of the target, the mirror can go on from the restored position
+      when the source still keeps its log.
     </p>
     <p class="muted">
       Going on checks that the source still has the restored position and applies again what the
@@ -131,7 +131,7 @@ const resuming = ref(false)
       op="resumeCdcMirrorAfterRestore"
       small
       :blocked-reason="
-        restoreBroken ? '' : 'Only a mirror that stopped because the target was restored.'
+        broken ? '' : 'Only a mirror that is broken, for instance after the target was restored.'
       "
       data-testid="mirror-resume-after-restore"
       @click="resuming = true"

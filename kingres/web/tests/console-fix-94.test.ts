@@ -12,6 +12,8 @@ import { mockServer } from '@/mocks/server'
 import SecurityPage from '@/pages/SecurityPage.vue'
 import { useSessionStore } from '@/stores/session'
 import { upgradeOf } from '@/mocks/upgrade'
+import { http, HttpResponse } from 'msw'
+import { cdcOf, seedMirror } from '@/mocks/cdc'
 import { renderApp, renderComponent } from './helpers'
 
 const puts: Record<string, unknown>[] = []
@@ -114,5 +116,24 @@ describe('the restore of the preferred primaries after an upgrade', () => {
     const dialog = within(await screen.findByRole('dialog'))
     expect(await dialog.findByTestId('upgrade-nothing-to-restore')).toBeInTheDocument()
     expect(dialog.getByRole('button', { name: /^restore$/i })).toBeDisabled()
+  })
+})
+
+describe('the recovery panel of a mirror', () => {
+  it('does not take a failed read of the servers for "no driver"', async () => {
+    const { mirrorId } = seedMirror(getState(), { kind: 'mysql' })
+    expect(cdcOf(getState()).mirrors.length).toBeGreaterThan(0)
+    mockServer.use(
+      http.get('*/api/v1/cdc/servers', () =>
+        HttpResponse.json(
+          { type: 'about:blank', title: 'unavailable', status: 503, code: 'service_unavailable' },
+          { status: 503, headers: { 'Content-Type': 'application/problem+json' } },
+        ),
+      ),
+    )
+    await renderApp(`/mirrors/${mirrorId}`)
+    const panel = within(await screen.findByTestId('mirror-recovery'))
+    expect(await panel.findByTestId('mirror-servers-error')).toBeInTheDocument()
+    expect(panel.queryByTestId('mirror-driver-none')).toBeNull()
   })
 })

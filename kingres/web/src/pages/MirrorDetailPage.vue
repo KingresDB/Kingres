@@ -140,7 +140,12 @@ function copyOne(t: CdcMirrorTable): void {
 
       <MirrorEdit :mirror="m" />
 
-      <MirrorRecovery :mirror="m" :source="source" :servers="servers.data.value?.items ?? []" />
+      <MirrorRecovery
+        :mirror="m"
+        :source="source"
+        :servers="servers.data.value?.items ?? []"
+        :servers-error="servers.error.value"
+      />
 
       <MirrorTables :mirror-id="m.mirrorId" :tables="rows" @resnapshot="copyOne" />
 
