@@ -438,7 +438,8 @@ describe('feature locks across the console', () => {
         'true',
       ),
     )
-    expect(led).not.toHaveAttribute('aria-disabled')
+    // The ledger of this database is off, so the button waits for that (a prerequisite with its own link), never for the extension.
+    expect(led).toHaveAttribute('title', 'Turn on the ledger for this database first.')
   })
 
   it('the lock text tells the person to switch the extension off in the Extensions tab', async () => {
@@ -625,7 +626,10 @@ describe('unknown features and checks that were not made', () => {
     await userEvent.setup().click(dist)
     expect(screen.queryByRole('dialog')).toBeNull()
     // The features that are known stay as they were.
-    expect(screen.getByTestId('ledger-monthly_totals')).not.toHaveAttribute('aria-disabled')
+    expect(screen.getByTestId('ledger-monthly_totals')).toHaveAttribute(
+      'title',
+      'Turn on the ledger for this database first.',
+    )
   })
 
   it('the tab says which features could not be checked, and does not say that nothing is locked', async () => {

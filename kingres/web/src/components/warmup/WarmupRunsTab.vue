@@ -3,6 +3,7 @@
 <script setup lang="ts">
 // The manual runs (design section 18, the Runs tab): the list, the items of a run, pause and resume, and the start of a run of all warm
 // tables. A run reads at the read limit, gives way to what the design lists, and never restarts anything.
+import WarmupPartOff from './WarmupPartOff.vue'
 import { ref } from 'vue'
 import { useMutation } from '@tanstack/vue-query'
 import GateButton from '../GateButton.vue'
@@ -50,9 +51,12 @@ const act = useMutation({
 
 <template>
   <div class="stack-lg" data-testid="warmup-runs">
-    <p v-if="!on" class="notice tone-info" role="status" data-testid="runs-off">
-      The part "Manual warm-up" is off. Switch it on in Overview to start a run.
-    </p>
+    <WarmupPartOff
+      v-if="!on"
+      part="manual"
+      data-testid="runs-off"
+      text='The part "Manual warm-up" is off. Switch it on to start a run.'
+    />
     <template v-else>
       <ProblemNotice v-if="error" :error="error" />
       <div class="row-between">

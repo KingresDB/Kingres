@@ -7,6 +7,7 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import PageHeader from '@/components/PageHeader.vue'
+import RoleNote from '@/components/RoleNote.vue'
 import TabBar from '@/components/TabBar.vue'
 import ClusterCatalogueTab from '@/components/extensions/ClusterCatalogueTab.vue'
 import PreloadTab from '@/components/extensions/PreloadTab.vue'
@@ -35,6 +36,7 @@ const tab = computed({
     title="Extensions"
     subtitle="The registry of extensions, the preload libraries and their history."
   />
+  <RoleNote op="setPreloadLibraries" what="Changing the preload list" />
   <TabBar v-model="tab" :tabs="TABS" label="Extensions" />
   <div :id="`panel-${tab}`" role="tabpanel" :aria-labelledby="`tab-${tab}`">
     <ClusterCatalogueTab v-if="tab === 'catalogue'" />

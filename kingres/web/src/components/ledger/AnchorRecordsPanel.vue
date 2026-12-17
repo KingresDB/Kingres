@@ -41,6 +41,7 @@ const props = withDefaults(
   defineProps<{ databaseName: string; targets: LedgerAnchorTarget[]; targetsKnown?: boolean }>(),
   { targetsKnown: true },
 )
+const emit = defineEmits<{ addTarget: [] }>()
 const client = useQueryClient()
 const db = computed(() => props.databaseName)
 
@@ -126,6 +127,8 @@ const noEnabled = computed(() => props.targetsKnown && enabledTargets.value.leng
 const anchorNowBlocked = computed(() =>
   noEnabled.value ? 'No anchor target is enabled. Add and enable one first.' : '',
 )
+/** Some target exists, and none is on: it is turned on in the list above; with none at all, the first one is added here. */
+const someTarget = computed(() => props.targets.length > 0)
 </script>
 
 <template>
@@ -140,6 +143,22 @@ const anchorNowBlocked = computed(() =>
         >Anchor now</GateButton
       >
     </div>
+    <p v-if="noEnabled" class="notice tone-warn" role="status" data-testid="anchor-no-target">
+      <span aria-hidden="true">&#9650;</span>
+      <span>
+        No anchor target is turned on, so nothing is anchored.
+        <template v-if="someTarget">Turn one on in the list of targets above.</template>
+        <template v-else>
+          <GateButton
+            op="createLedgerAnchorTarget"
+            small
+            data-testid="anchor-add-target"
+            @click="emit('addTarget')"
+            >Add the first target</GateButton
+          >
+        </template>
+      </span>
+    </p>
     <p class="muted">
       A record is made for each enabled target and each aggregate checkpoint. The newest checkpoint
       covers every earlier one, so only the newest waits to be anchored; an older one that was not

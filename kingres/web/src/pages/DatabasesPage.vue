@@ -3,13 +3,15 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import TableWrap from '@/components/TableWrap.vue'
-import { RouterLink, useRoute } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import PageHeader from '@/components/PageHeader.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import GateButton from '@/components/GateButton.vue'
 import NullableValue from '@/components/NullableValue.vue'
 import NotAvailable from '@/components/NotAvailable.vue'
+import RemedyLink from '@/components/RemedyLink.vue'
+import { dataTransferRemedy } from '@/lib/remedies/data'
 import SafeName from '@/components/SafeName.vue'
 import { isAddressableSegment } from '@/lib/path-segment'
 import CreateDatabaseDialog from '@/components/CreateDatabaseDialog.vue'
@@ -34,6 +36,14 @@ const rows = computed(() => databases.data.value?.items ?? [])
 // "Create database" on the dashboard comes here with ?new=1 and finds the dialog open.
 const route = useRoute()
 const creating = ref(route?.query.new === '1' && useSessionStore().can('createDatabase'))
+// ?new=1 opens the dialog once: it leaves the address, so the way back to this page (or a reload) does not
+// open an empty dialog again after it was closed.
+const router = useRouter()
+if (route?.query.new !== undefined) {
+  const rest = { ...route.query }
+  delete rest.new
+  void router.replace({ query: rest })
+}
 const importing = ref(false)
 // Databases that SQL made and the control plane does not manage (issue 59): an administrator can adopt them.
 const session = useSessionStore()
@@ -66,6 +76,12 @@ const importBlocked = computed(() =>
       >
     </template>
   </PageHeader>
+  <RemedyLink
+    v-if="importBlocked"
+    :remedy="dataTransferRemedy"
+    reason="Import database waits: data transfer is turned off for this cluster."
+    data-testid="import-remedy"
+  />
 
   <section
     v-if="unmanagedRows.length > 0"
@@ -106,6 +122,15 @@ const importBlocked = computed(() =>
     empty-hint="Create a database to choose its sharding, replication and ledger settings."
     @retry="databases.refetch()"
   >
+    <template #empty-action>
+      <GateButton
+        op="createDatabase"
+        variant="primary"
+        data-testid="empty-create-database"
+        @click="creating = true"
+        >Create database</GateButton
+      >
+    </template>
     <TableWrap>
       <table class="table table-cards">
         <caption class="sr-only">

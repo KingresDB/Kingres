@@ -1,18 +1,21 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
+import type { EnableBackupDraft } from './enable-backup-draft'
 // Switches backup on (contract 0.49.0, enableBackup). Switching on is two acts and this dialog is the first: it stages the archive parameters on every server and reloads every
 // instance; PostgreSQL reads archive_mode only at a restart, so archiving works after the restart that the overview then offers, and nothing restarts by itself. The dialog asks
 // which restore points the site wants and has no pre-filled answer (R-P22-1), and, for a server whose WAL is on the shared WAL device, an exit level or an acknowledgement (R-P22-3).
 import { computed, reactive, ref } from 'vue'
 import FormField from '@/components/FormField.vue'
+import GateButton from '@/components/GateButton.vue'
 import TaskActionDialog from '@/components/TaskActionDialog.vue'
 import { endpoints } from '@/api/endpoints'
 import { keys, useBackupRepositories, useBackupSettings, useServers } from '@/api/queries'
 import type { components } from '@/api/schema'
 
 type Policy = components['schemas']['BackupWalDevicePolicy']
-const emit = defineEmits<{ close: [] }>()
+const props = defineProps<{ draft?: EnableBackupDraft }>()
+const emit = defineEmits<{ close: []; 'add-repository': [] }>()
 const repositories = useBackupRepositories()
 const servers = useServers()
 const backupSettings = useBackupSettings()
@@ -33,14 +36,18 @@ const INTERVALS = [
   { minutes: 360, text: 'every 6 hours' },
   { minutes: 1440, text: 'every day' },
 ]
-const form = reactive({
-  repositoryId: null as number | null,
-  mode: '' as '' | 'aroundBackupsOnly' | 'interval',
-  everyMinutes: 30,
-  acknowledgeReload: false,
-})
+const form =
+  props.draft?.form ??
+  reactive({
+    repositoryId: null as number | null,
+    mode: '' as '' | 'aroundBackupsOnly' | 'interval',
+    everyMinutes: 30,
+    acknowledgeReload: false,
+  })
 // one row per server: '' (the WAL is not on the shared device), 'level' or 'acknowledge'
-const wal = reactive<Record<string, { choice: '' | 'level' | 'acknowledge'; percent: number }>>({})
+const wal =
+  props.draft?.wal ??
+  reactive<Record<string, { choice: '' | 'level' | 'acknowledge'; percent: number }>>({})
 const errors = ref<Record<string, string>>({})
 const serverIds = computed(() => (servers.data.value?.items ?? []).map((s) => s.id))
 const repoItems = computed(() => repositories.items.value)
@@ -132,8 +139,16 @@ function body() {
           </select>
         </FormField>
         <p v-if="!repoItems.length" class="tone-warning notice" data-testid="enable-no-repository">
-          <span aria-hidden="true">&#9650;</span> There is no repository. Add one in the
-          Repositories tab first; it is probed from every server when backup is switched on.
+          <span aria-hidden="true">&#9650;</span> There is no repository. A repository must exist
+          before backup is switched on; it is probed from every server then.
+          <GateButton
+            op="createBackupRepository"
+            small
+            variant="primary"
+            data-testid="enable-add-repository"
+            @click="emit('add-repository')"
+            >Add a repository</GateButton
+          >
         </p>
         <fieldset class="stack" data-testid="enable-restore-points">
           <legend>Which restore points does the site want?</legend>

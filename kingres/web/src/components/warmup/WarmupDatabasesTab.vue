@@ -8,6 +8,7 @@ import { ref } from 'vue'
 import { useMutation } from '@tanstack/vue-query'
 import GateButton from '../GateButton.vue'
 import ProblemNotice from '../ProblemNotice.vue'
+import WarmupPartOff from './WarmupPartOff.vue'
 import QueryBoundary from '../QueryBoundary.vue'
 import TableWrap from '../TableWrap.vue'
 import ConfirmDialog from '../ConfirmDialog.vue'
@@ -41,9 +42,11 @@ const set = useMutation({
 
 <template>
   <div class="stack-lg" data-testid="warmup-databases">
-    <p v-if="!on" class="notice tone-info" role="status" data-testid="databases-off">
-      Warm-up is off. Switch it on in Overview.
-    </p>
+    <WarmupPartOff
+      v-if="!on"
+      data-testid="databases-off"
+      text="Warm-up is off. Switch it on to choose the databases."
+    />
     <template v-else>
       <ProblemNotice v-if="error" :error="error" />
       <h2>Databases</h2>

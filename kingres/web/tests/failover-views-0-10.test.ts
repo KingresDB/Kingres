@@ -29,6 +29,13 @@ import { applySwitches } from '@/mocks/switches'
 import { mockConfig } from '@/mocks/state'
 import { seedAutomaticFailover } from '@/mocks/failover'
 import { createPinia } from 'pinia'
+import { createMemoryHistory, createRouter } from 'vue-router'
+import { routes } from '@/router'
+
+/** The plugins of a component that is drawn alone: the remedy under a refusal reads the session and builds links. */
+const appGlobal = () => ({
+  plugins: [createPinia(), createRouter({ history: createMemoryHistory(), routes })],
+})
 import { openRowMenu, renderApp, renderComponent, signInAs } from './helpers'
 
 const loss = (over: Partial<DataLossAssessment> = {}): DataLossAssessment => ({
@@ -116,7 +123,10 @@ describe('the verdict about lost data, in words, for every verdict', () => {
 
 describe('the readiness line of a group', () => {
   const view = (r: FailoverReadiness | undefined) => {
-    const { container } = render(FailoverReadiness_, { props: { readiness: r } })
+    const { container } = render(FailoverReadiness_, {
+      global: appGlobal(),
+      props: { readiness: r },
+    })
     return container.querySelector('[data-testid="failover-readiness"]') as HTMLElement
   }
   const base: FailoverReadiness = {
@@ -222,6 +232,7 @@ describe('each refusal has words of its own', () => {
         detail: 'Detail from the server.',
       })
       const { container } = render(FailoverRefusal, {
+        global: appGlobal(),
         props: { error, context: { mode: 'hard', includesMapGroup: false } },
       })
       const notice = container.querySelector('[data-testid="failover-refusal"]') as HTMLElement
@@ -237,6 +248,7 @@ describe('each refusal has words of its own', () => {
     const headings = new Set<string>()
     for (const [code, status] of codes) {
       const { container } = render(FailoverRefusal, {
+        global: appGlobal(),
         props: {
           error: new ApiError({ type: 'about:blank', title: code, status, code }),
           context: { mode: 'graceful', includesMapGroup: true },
@@ -249,6 +261,7 @@ describe('each refusal has words of its own', () => {
 
   it('a code without words of its own falls back to the general notice', () => {
     const { container } = render(FailoverRefusal, {
+      global: appGlobal(),
       props: {
         error: new ApiError({ type: 'about:blank', title: 'x', status: 403, code: 'forbidden' }),
         context: { mode: 'hard', includesMapGroup: false },
@@ -266,8 +279,10 @@ describe('each refusal has words of its own', () => {
       code: 'unsupported_operation',
     })
     const only = (mode: 'hard' | 'graceful', includesMapGroup: boolean) =>
-      render(FailoverRefusal, { props: { error, context: { mode, includesMapGroup } } }).container
-        .textContent ?? ''
+      render(FailoverRefusal, {
+        global: appGlobal(),
+        props: { error, context: { mode, includesMapGroup } },
+      }).container.textContent ?? ''
     expect(only('graceful', false)).toMatch(/planned switchover/i)
     expect(only('graceful', false)).not.toMatch(/map group/i)
     expect(only('hard', true)).toMatch(/map group/i)

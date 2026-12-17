@@ -13,7 +13,7 @@ import type { Alert } from '@/api/types'
 import { alertFix } from '@/lib/alert-links'
 import { ICONS, GLYPH_ICON } from '@/lib/icons'
 import { useToastStore } from '@/stores/toasts'
-import { renderApp } from './helpers'
+import { renderApp, hrefOf } from './helpers'
 
 const alert = (id: number, kind: string): Alert =>
   ({
@@ -95,7 +95,7 @@ describe('the top bar', () => {
     await screen.findByRole('heading', { level: 1, name: 'Servers' })
     const mark = await screen.findByTestId('shell-health')
     expect(mark).toHaveTextContent(/Cluster (healthy|degraded|critical)/)
-    expect(mark).toHaveAttribute('href', '/dashboard')
+    expect(hrefOf(mark)).toBe('/dashboard')
   })
 })
 
@@ -116,7 +116,10 @@ describe('toasts', () => {
 describe('the link from an alert to its page', () => {
   it('maps an alert kind to the page that deals with it', () => {
     expect(alertFix({ kind: 'ledgerChainDiverged' })?.to).toEqual({ name: 'ledger' })
-    expect(alertFix({ kind: 'archiveFailing' })?.to).toEqual({ name: 'backup' })
+    expect(alertFix({ kind: 'archiveFailing' })?.to).toEqual({
+      name: 'backup',
+      query: { tab: 'archive' },
+    })
     expect(alertFix({ kind: 'failoverNeedsDecision' })?.to).toEqual({ name: 'replication' })
     // An alert that names its server links it in its subject line already.
     expect(alertFix({ kind: 'serverDown', serverId: 'a' })).toBeNull()
@@ -129,7 +132,7 @@ describe('the link from an alert to its page', () => {
     await renderApp('/alerts')
     const cell = (await screen.findAllByText('Alert 901')).find((el) => el.closest('tr'))
     const link = within(cell!.closest('tr') as HTMLElement).getByTestId('alert-fix')
-    expect(link).toHaveAttribute('href', '/ledger')
+    expect(hrefOf(link)).toBe('/ledger')
     expect(link).toHaveTextContent('Open Ledger')
   })
 })
@@ -170,7 +173,7 @@ describe('the steps for a new cluster', () => {
     await renderApp('/dashboard')
     const card = await screen.findByTestId('next-steps')
     const create = within(card).getByText('Create a database').closest('li') as HTMLElement
-    expect(within(create).getByRole('link', { name: 'Open' })).toHaveAttribute('href', '/databases')
+    expect(hrefOf(within(create).getByRole('link', { name: 'Open' }))).toBe('/databases')
     expect(within(card).queryByText('Add a second server')).toBeNull()
   })
 })

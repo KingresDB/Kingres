@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-import { RouterLink } from 'vue-router'
+import PrereqLink from '@/components/PrereqLink.vue'
 import { useStoredRef } from '@/composables/useStoredRef'
 import { alertFix } from '@/lib/alert-links'
 import TableWrap from '@/components/TableWrap.vue'
@@ -146,12 +146,12 @@ const STATE_LABEL = { open: 'Open', acknowledged: 'Acknowledged', resolved: 'Res
                 {{ alertKindHint(a.kind) }}
               </div>
               <AlertSubject :alert="a" />
-              <RouterLink
+              <PrereqLink
                 v-if="alertFix(a)"
                 :to="alertFix(a)!.to"
                 class="alert-fix"
                 data-testid="alert-fix"
-                >{{ alertFix(a)!.label }}</RouterLink
+                >{{ alertFix(a)!.label }}</PrereqLink
               >
             </td>
             <td>

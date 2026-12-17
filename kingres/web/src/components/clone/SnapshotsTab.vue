@@ -5,9 +5,9 @@
 // against the two limits, "Take a snapshot" (the same plan and the same confirmation of the closure as a clone), a change of the label, the note and the expiry (empty
 // by default: nothing expires unless an administrator gives a date) and the delete. A snapshot is kept on the same servers: it is not a backup, and the tab says so.
 // Going back to a snapshot (design 13): the plan shows the three methods side by side, none is preselected, and the typed name of the database confirms it.
+import CloneSettingsLink from './CloneSettingsLink.vue'
 import { computed, ref } from 'vue'
 import { useMutation, useQueryClient } from '@tanstack/vue-query'
-import { RouterLink } from 'vue-router'
 import TableWrap from '../TableWrap.vue'
 import ProblemNotice from '../ProblemNotice.vue'
 import SafeName from '../SafeName.vue'
@@ -195,9 +195,8 @@ const spacePercent = computed(() =>
       <p v-if="!enabled" class="notice tone-info" role="status" data-testid="snapshots-off">
         <span aria-hidden="true">&#9432;</span>
         Snapshots are turned off. Switch them on in
-        <RouterLink :to="{ name: 'settings' }">Settings, Clone and snapshots</RouterLink>; nothing
-        is asked of the servers until then. The snapshots that exist can still be listed, changed
-        and deleted.
+        <CloneSettingsLink />; nothing is asked of the servers until then. The snapshots that exist
+        can still be listed, changed and deleted.
       </p>
       <p v-if="limits" class="muted" data-testid="snapshots-meter">
         {{ limits.count }} of {{ limits.maxPerDatabase }} snapshots ({{ spacePercent }} percent),
@@ -382,7 +381,7 @@ const spacePercent = computed(() =>
         <h3 id="sclone-h">Clone from snapshot #{{ cloning.id }}</h3>
         <p v-if="!cloneEnabled" class="notice tone-info" role="status" data-testid="sclone-off">
           Clone is turned off. Switch it on in
-          <RouterLink :to="{ name: 'settings' }">Settings, Clone and snapshots</RouterLink>.
+          <CloneSettingsLink />.
         </p>
         <form v-else class="stack" novalidate @submit.prevent="cloneRun.run()">
           <p class="muted">

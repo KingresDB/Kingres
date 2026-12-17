@@ -16,6 +16,8 @@ import QueryBoundary from '@/components/QueryBoundary.vue'
 import GateButton from '@/components/GateButton.vue'
 import FormField from '@/components/FormField.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
+import RemedyLink from '@/components/RemedyLink.vue'
+import RoleNote from '@/components/RoleNote.vue'
 import TaskActionDialog from '@/components/TaskActionDialog.vue'
 import { endpoints } from '@/api/endpoints'
 import { keys, useRestorePoints, useRestores, useTopology } from '@/api/queries'
@@ -181,11 +183,14 @@ const stateWords: Record<string, string> = {
   rolledBack: 'rolled back',
 }
 const stateWord = (s: string): string => stateWords[s] ?? s
-const endAction = ref<{ id: number; what: 'resume' | 'rollback' | 'cleanup' } | null>(null)
+const endAction = ref<{ id: number; what: 'resume' | 'rollback' | 'cleanup' | 'takeover' } | null>(
+  null,
+)
 const endTitle: Record<string, string> = {
   resume: 'Resume the restore',
   rollback: 'Roll the restore back',
   cleanup: 'Remove the old data directories',
+  takeover: 'Take the restore over on this server',
 }
 function endStart(): Promise<Task> {
   const a = endAction.value!
@@ -193,7 +198,9 @@ function endStart(): Promise<Task> {
     ? endpoints.resumeRestore(a.id)
     : a.what === 'rollback'
       ? endpoints.rollbackRestore(a.id)
-      : endpoints.cleanupRestore(a.id)
+      : a.what === 'takeover'
+        ? endpoints.takeOverRestore(a.id)
+        : endpoints.cleanupRestore(a.id)
 }
 const tone = (s: string): string =>
   s === 'completed'
@@ -380,7 +387,26 @@ const duration = (s: number): string =>
             rows in several groups, so read the plan to see what is brought back.
           </p>
         </FormField>
+        <RemedyLink
+          v-if="
+            (isCluster || (!isInstance && form.targetType === 'restorePoint')) &&
+            usablePoints.length === 0 &&
+            points.query.isSuccess.value
+          "
+          :remedy="{
+            label: 'Take a restore point',
+            to: { name: 'backup', query: { tab: 'schedules' } },
+            op: 'createRestorePoint',
+          }"
+          reason="There is no restore point yet, and a cluster is restored only to one."
+          data-testid="restore-no-point"
+        />
         <ProblemNotice v-if="planning.error.value" :error="planning.error.value" />
+        <RoleNote
+          v-if="isInstance || isCluster"
+          op="resumeRestore"
+          what="Starting the restore of an instance or of the cluster (the plan can be read without it)"
+        />
         <div class="row">
           <GateButton
             op="planRestore"
@@ -552,6 +578,13 @@ const duration = (s: number): string =>
                     >Roll back</GateButton
                   >
                   <GateButton
+                    v-if="r.state === 'running'"
+                    op="takeOverRestore"
+                    :data-testid="`restore-takeover-${r.id}`"
+                    @click="endAction = { id: r.id, what: 'takeover' }"
+                    >Take over</GateButton
+                  >
+                  <GateButton
                     v-if="r.state === 'completed'"
                     op="cleanupRestore"
                     :data-testid="`restore-cleanup-${r.id}`"
@@ -582,6 +615,12 @@ const duration = (s: number): string =>
       <p v-else-if="endAction.what === 'cleanup'">
         The old data directories that the restore kept beside the new ones are removed on every
         server. This cannot be undone.
+      </p>
+      <p v-else-if="endAction.what === 'takeover'">
+        Use this only when the server that runs this restore is lost for good. This server reads its
+        copy of the journal of the restore, checks that no server that answers holds a newer one,
+        becomes the one that runs it and goes on from the journal. It is refused while the restore
+        is not paused.
       </p>
       <p v-else>The restore goes on from the step that failed. Every step can be repeated.</p>
     </TaskActionDialog>

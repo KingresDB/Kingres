@@ -4,6 +4,7 @@
 // Edit the mutable settings of a database. Fixed settings (name, encoding, collation, bucket
 // count) are listed read-only with the reason. PATCH answers 200 for instant changes and 202 + Task
 // when background work is needed (turning on sharding or the ledger).
+import PrereqLink from '@/components/PrereqLink.vue'
 import { computed, reactive, ref, watch } from 'vue'
 import SafeName from './SafeName.vue'
 import TaskActionDialog from './TaskActionDialog.vue'
@@ -243,7 +244,12 @@ async function start(): Promise<Task> {
           </dd>
         </dl>
         <p class="hint muted">
-          The replica count is a cluster setting and is changed in cluster settings.
+          The replica count is a cluster setting: change it in
+          <PrereqLink
+            :to="{ name: 'settings', hash: '#settings-replication' }"
+            op="updateClusterSettings"
+            >Settings, Replication</PrereqLink
+          >.
         </p>
       </fieldset>
     </template>

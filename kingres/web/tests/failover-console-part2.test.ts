@@ -284,10 +284,12 @@ describe('the dashboard, the alerts and the counter in the mock', () => {
     expect(within(card).getByTestId('kpi-auto-failover-limit')).toHaveTextContent(
       /the limit is reached/i,
     )
-    expect(within(card).getByRole('link', { name: /settings/i })).toHaveAttribute(
-      'href',
-      '/settings',
-    )
+    // The link carries the way back (`from`) that every remedy adds.
+    expect(
+      within(card)
+        .getByRole('link', { name: /settings/i })
+        .getAttribute('href'),
+    ).toMatch(/^\/settings(\?|$)/)
   })
 
   it('the alert of the limit links to the counter on Settings', async () => {
@@ -295,7 +297,9 @@ describe('the dashboard, the alerts and the counter in the mock', () => {
     calmClocks()
     await renderApp('/alerts')
     const links = await screen.findAllByTestId('alert-auto-failover-settings')
-    expect(links[0]?.querySelector('a')).toHaveAttribute('href', '/settings')
+    expect(links[0]?.querySelector('a')?.getAttribute('href')).toMatch(
+      /^\/settings(\?[^#]*)?#settings-auto-failover$/,
+    )
   })
 
   it('failover=count:n:m, failover=off and failover=limit reach their states', async () => {

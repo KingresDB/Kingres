@@ -18,6 +18,7 @@ import SafeName from '@/components/SafeName.vue'
 import { safeText } from '@/lib/safe-text'
 import { endpoints } from '@/api/endpoints'
 import { keys } from '@/api/queries'
+import { connectionRequest } from '@/lib/connection-request'
 import type {
   LiveTransfer,
   LiveTransferIncomingChoice,
@@ -92,6 +93,10 @@ const start = useMutation({
   },
   onSettled: refresh,
 })
+function addSource(): void {
+  starting.value = false
+  connectionRequest.value = 'source'
+}
 function openStart(): void {
   read.reset()
   start.reset()
@@ -330,6 +335,22 @@ const abandon = useMutation({
       >
         <input v-bind="slot" v-model="form.databaseName" class="input" data-autofocus />
       </FormField>
+      <p
+        v-if="connections.isSuccess.value && sources.length === 0"
+        class="notice tone-info"
+        role="status"
+        data-testid="it-no-source"
+      >
+        <span>No connection of purpose source is saved yet. An incoming transfer needs one.</span>
+        <GateButton
+          op="createTransferConnection"
+          small
+          data-testid="it-add-source"
+          @click="addSource"
+        >
+          Add a source connection
+        </GateButton>
+      </p>
       <FormField
         v-slot="slot"
         label="Source"

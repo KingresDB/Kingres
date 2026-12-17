@@ -5,9 +5,9 @@
 // General, Sharding, Replication and Ledger. Every group says which of its settings can still be
 // changed later and which are fixed at creation. Choices, defaults and ranges come from
 // GET /database-create-options, so the server (not the panel) decides what is offered.
+import PrereqLink from '@/components/PrereqLink.vue'
 import { computed, reactive, ref, watch } from 'vue'
 import { safeText } from '@/lib/safe-text'
-import { RouterLink } from 'vue-router'
 import TaskActionDialog from './TaskActionDialog.vue'
 import FormField from './FormField.vue'
 import QueryBoundary from './QueryBoundary.vue'
@@ -17,6 +17,8 @@ import type { DatabaseCreateRequest, Durability, LedgerMode } from '@/api/types'
 import { DURABILITY_LABEL, LEDGER_MODE_LABEL } from '@/lib/status'
 import { compact, firstError, identifier, integerBetween } from '@/lib/validators'
 
+/** A name to start with: the guide of a mirror opens this dialog for the target it was given. */
+const props = withDefaults(defineProps<{ initialName?: string }>(), { initialName: '' })
 const emit = defineEmits<{ close: []; done: [name: string] }>()
 
 const options = useDatabaseCreateOptions()
@@ -27,7 +29,7 @@ const shardingAvailable = computed(() => settings.data.value?.features.sharding 
 const ledgerAvailable = computed(() => settings.data.value?.features.ledger ?? true)
 
 const form = reactive({
-  name: '',
+  name: props.initialName,
   owner: '',
   encoding: '',
   collation: '',
@@ -235,7 +237,10 @@ const errorFor = (field: string, server: Record<string, string>): string | undef
           </label>
           <p v-if="!shardingAvailable" class="hint muted">
             Sharding is not enabled for this cluster. Enable it in
-            <RouterLink :to="{ name: 'settings' }">cluster settings</RouterLink> first.
+            <PrereqLink :to="{ name: 'settings', hash: '#settings-features' }"
+              >cluster settings</PrereqLink
+            >
+            first.
           </p>
           <p v-else class="hint muted">Sharding can be turned on later, but never off again.</p>
           <fieldset v-if="form.sharding" data-testid="sharding-mode">
@@ -302,8 +307,9 @@ const errorFor = (field: string, server: Record<string, string>): string | undef
           </p>
           <p class="hint muted">
             The replica count is a cluster setting. Change it in
-            <RouterLink :to="{ name: 'settings' }">cluster settings</RouterLink>; a rebalance
-            follows.
+            <PrereqLink :to="{ name: 'settings', hash: '#settings-replication' }"
+              >cluster settings</PrereqLink
+            >; a rebalance follows.
           </p>
         </fieldset>
 
@@ -322,7 +328,10 @@ const errorFor = (field: string, server: Record<string, string>): string | undef
           </FormField>
           <p v-if="!ledgerAvailable" class="hint muted">
             The ledger is not enabled for this cluster. Enable it in
-            <RouterLink :to="{ name: 'settings' }">cluster settings</RouterLink> first.
+            <PrereqLink :to="{ name: 'settings', hash: '#settings-features' }"
+              >cluster settings</PrereqLink
+            >
+            first.
           </p>
           <FormField
             v-slot="slot"

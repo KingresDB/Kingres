@@ -122,6 +122,9 @@ function openCreate(): void {
                 <GateButton op="deleteServerGroup" small variant="danger" @click="deleting = g">
                   Delete
                 </GateButton>
+                <span v-if="g.serverIds.length" class="muted" data-testid="group-not-empty">
+                  Still has servers: open each one and choose another group.
+                </span>
               </td>
             </tr>
           </tbody>

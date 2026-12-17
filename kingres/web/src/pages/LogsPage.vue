@@ -2,7 +2,8 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
 // Cluster logs, or (with `local`) the logs of this server only.
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
+import { RouterLink } from 'vue-router'
 import SafeName from '@/components/SafeName.vue'
 import TableWrap from '@/components/TableWrap.vue'
 import PageHeader from '@/components/PageHeader.vue'
@@ -11,7 +12,7 @@ import PartialNotice from '@/components/PartialNotice.vue'
 import CursorResetNotice from '@/components/CursorResetNotice.vue'
 import { useCompletenessAnnouncement } from '@/composables/useCompletenessAnnouncement'
 import { endpoints } from '@/api/endpoints'
-import { keys, usePagedQuery } from '@/api/queries'
+import { keys, usePagedQuery, useServers } from '@/api/queries'
 import { formatDateTime } from '@/lib/format'
 import type { LogComponent, LogLevel } from '@/api/types'
 
@@ -21,6 +22,12 @@ const level = ref<'' | LogLevel>('')
 const component = ref<'' | LogComponent>('')
 const q = ref('')
 const serverId = ref('')
+// The servers of the cluster, offered in the field (a server that left can still be typed: its old lines stay).
+const servers = useServers()
+const serverIds = computed(() => (servers.data.value?.items ?? []).map((s) => s.id))
+const filtered = computed(
+  () => level.value !== '' || component.value !== '' || q.value !== '' || serverId.value !== '',
+)
 
 const { query, items, completeness, cursorReset, dismissCursorReset } = usePagedQuery(
   () => [...keys.logs, props.local, level.value, component.value, q.value, serverId.value],
@@ -75,7 +82,15 @@ const LEVEL_ICON: Record<LogLevel, string> = { debug: '·', info: 'ⓘ', warning
     </div>
     <div v-if="!local" class="field">
       <label for="lg-srv">Server id</label
-      ><input id="lg-srv" v-model="serverId" class="input" placeholder="as on the Servers page" />
+      ><input
+        id="lg-srv"
+        v-model="serverId"
+        class="input"
+        list="lg-servers"
+        placeholder="as on the Servers page"
+      /><datalist id="lg-servers">
+        <option v-for="id in serverIds" :key="id" :value="id" />
+      </datalist>
     </div>
     <div class="field">
       <label for="lg-q">Contains text</label
@@ -97,7 +112,9 @@ const LEVEL_ICON: Record<LogLevel, string> = { debug: '·', info: 'ⓘ', warning
     :empty-hint="
       completeness.partial
         ? 'This does not mean there are none: the servers named above did not answer, so their lines are not shown.'
-        : 'Nothing matches these filters.'
+        : filtered
+          ? 'Nothing matches these filters.'
+          : 'No log line has been recorded yet.'
     "
     @retry="query.refetch()"
   >
@@ -133,7 +150,12 @@ const LEVEL_ICON: Record<LogLevel, string> = { debug: '·', info: 'ⓘ', warning
             </td>
             <td>{{ l.component }}</td>
             <td>
-              <SafeName v-if="l.serverId" :value="l.serverId" kind="text" :max="60" />
+              <RouterLink
+                v-if="l.serverId && serverIds.includes(l.serverId)"
+                :to="{ name: 'server', params: { id: l.serverId } }"
+                ><SafeName :value="l.serverId" kind="text" :max="60"
+              /></RouterLink>
+              <SafeName v-else-if="l.serverId" :value="l.serverId" kind="text" :max="60" />
               <template v-else>-</template>
             </td>
             <td class="mono"><SafeName :value="l.message" kind="text" :max="400" multiline /></td>

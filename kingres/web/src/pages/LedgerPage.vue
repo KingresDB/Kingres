@@ -11,6 +11,8 @@ import { useRoute, useRouter } from 'vue-router'
 import PageHeader from '@/components/PageHeader.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
 import TabBar from '@/components/TabBar.vue'
+import RemedyLink from '@/components/RemedyLink.vue'
+import { ledgerDatabaseRemedy } from '@/lib/remedies/data'
 import SafeName from '@/components/SafeName.vue'
 import { safeText } from '@/lib/safe-text'
 import { describeProblem } from '@/api/problem'
@@ -115,6 +117,9 @@ const aboutDatabase = computed(() => tab.value === 'overview' || tab.value === '
       empty-hint="Turn on the ledger for a database to see its chains here."
       @retry="statusList.refetch()"
     >
+      <template #empty-action>
+        <RemedyLink :remedy="ledgerDatabaseRemedy" />
+      </template>
       <div class="stack-lg">
         <div class="field" style="max-width: 20em">
           <label for="l-db">Database</label>

@@ -16,7 +16,7 @@ import { getState } from '@/mocks/http'
 import { applySwitches } from '@/mocks/switches'
 import { mockConfig } from '@/mocks/state'
 import { seedHostile } from '@/mocks/hostile'
-import { calmClocks, renderApp } from './helpers'
+import { calmClocks, renderApp, hrefOf } from './helpers'
 
 type User = ReturnType<typeof userEvent.setup>
 
@@ -864,7 +864,7 @@ describe('the settings of anchoring', () => {
     expect(await screen.findByTestId('anchor-settings-text')).toHaveTextContent(
       /every\s+3600 seconds.*at least\s+1\s+target has anchored it.*not required/s,
     )
-    expect(screen.getByTestId('anchor-settings-link')).toHaveAttribute('href', '/settings')
+    expect(hrefOf(screen.getByTestId('anchor-settings-link'))).toBe('/settings#settings-anchor')
   })
   it('kingres_ops reads them and has no link to change them', async () => {
     await open('ops')

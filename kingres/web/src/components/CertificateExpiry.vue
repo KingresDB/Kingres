@@ -5,10 +5,12 @@
 // icon and words (never colour alone); an unknown value is shown as "not available".
 import { computed } from 'vue'
 import NotAvailable from './NotAvailable.vue'
+import RemedyLink from './RemedyLink.vue'
 import { certificateState, CERTIFICATE_WARN_DAYS } from '@/lib/fingerprint'
 import { formatDate, formatDateTime } from '@/lib/format'
 
-const props = defineProps<{ expiresAt: string | null; compact?: boolean }>()
+/** `serverId`: an expired or expiring certificate then links to the page of that server, where it is renewed. */
+const props = defineProps<{ expiresAt: string | null; compact?: boolean; serverId?: string }>()
 const state = computed(() => certificateState(props.expiresAt))
 </script>
 
@@ -25,6 +27,15 @@ const state = computed(() => certificateState(props.expiresAt))
     <span v-else-if="state === 'expiring'" class="badge flag tone-warn" data-testid="cert-flag"
       ><span aria-hidden="true">&#9650;</span> Expires within {{ CERTIFICATE_WARN_DAYS }} days</span
     >
+    <RemedyLink
+      v-if="serverId && (state === 'expired' || state === 'expiring')"
+      data-testid="cert-renew"
+      :remedy="{
+        label: 'Renew the certificates',
+        to: { name: 'server', params: { id: serverId } },
+        op: 'renewServerCertificates',
+      }"
+    />
   </span>
 </template>
 

@@ -3,6 +3,7 @@
 <script setup lang="ts">
 // What the next pass of the keeper would do (design section 18, the tab "Next pass"): for each warm table on each instance, in words, from what the
 // keeper last saw. It reads the list of the warm tables and nothing else, so it needs the part "warm tables" and works from stored figures.
+import WarmupPartOff from './WarmupPartOff.vue'
 import { computed } from 'vue'
 import QueryBoundary from '../QueryBoundary.vue'
 import TableWrap from '../TableWrap.vue'
@@ -56,9 +57,12 @@ const rows = computed(() =>
 
 <template>
   <div class="stack-lg" data-testid="warmup-nextpass">
-    <p v-if="!on" class="notice tone-info" role="status" data-testid="nextpass-off">
-      The part "Warm tables" is off. Switch it on in Overview.
-    </p>
+    <WarmupPartOff
+      v-if="!on"
+      part="keeper"
+      data-testid="nextpass-off"
+      text='The part "Warm tables" is off. Switch it on to see the next pass.'
+    />
     <QueryBoundary
       v-else
       :loading="list.isPending.value"

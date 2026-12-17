@@ -8,6 +8,7 @@ import { computed, ref } from 'vue'
 import GateButton from '@/components/GateButton.vue'
 import ExportDatabaseDialog from './ExportDatabaseDialog.vue'
 import ValidateArchiveDialog from './ValidateArchiveDialog.vue'
+import TransferOffNote from './TransferOffNote.vue'
 import { useClusterSettings, useTasks } from '@/api/queries'
 import { consoleIsSecure, INSECURE_TRANSFER_REASON } from '@/lib/transport'
 
@@ -57,6 +58,7 @@ const open = ref<'export' | 'validate' | null>(null)
   >
     Validate an archive
   </GateButton>
+  <TransferOffNote v-if="off" />
   <ExportDatabaseDialog
     v-if="open === 'export'"
     :database-name="databaseName"

@@ -18,6 +18,7 @@ import SafeName from '@/components/SafeName.vue'
 import { endpoints } from '@/api/endpoints'
 import { describeProblem } from '@/api/problem'
 import { keys } from '@/api/queries'
+import { connectionRequest } from '@/lib/connection-request'
 import type { components } from '@/api/schema'
 import type { ConnectionTest, TransferConnection } from '@/api/types'
 
@@ -122,6 +123,18 @@ function submit(): void {
   submitted.value = true
   if (!hasLocalError.value) create.mutate()
 }
+// A start dialog that has no connection of its purpose sends the person here (see lib/connection-request).
+watch(
+  connectionRequest,
+  (purpose) => {
+    if (!purpose) return
+    connectionRequest.value = null
+    openCreate()
+    form.value.purpose = purpose
+    document.getElementById('tc-h')?.scrollIntoView?.()
+  },
+  { immediate: true },
+)
 function openCreate(): void {
   create.reset()
   form.value = {

@@ -3,6 +3,7 @@
 <script setup lang="ts">
 // The warm tables (design section 18, the Tables tab): the list with the state of each table on every instance, the add dialog with the
 // preview before it saves (the budget of every instance), pause, warm now and remove. The part "warm tables" must be on.
+import WarmupPartOff from './WarmupPartOff.vue'
 import { computed, ref } from 'vue'
 import { useMutation } from '@tanstack/vue-query'
 import AppDialog from '../AppDialog.vue'
@@ -143,11 +144,20 @@ const act = useMutation({
 
 <template>
   <div class="stack-lg" data-testid="warmup-tables">
-    <p v-if="!on" class="notice tone-info" role="status" data-testid="tables-off">
-      The part "Warm tables" is off. Switch it on in Overview to keep tables warm.
-    </p>
+    <WarmupPartOff
+      v-if="!on"
+      part="keeper"
+      data-testid="tables-off"
+      text='The part "Warm tables" is off. Switch it on to keep tables warm.'
+    />
     <template v-else>
       <ProblemNotice v-if="error" :error="error" />
+      <WarmupPartOff
+        v-if="!manual"
+        part="manual"
+        data-testid="tables-manual-off"
+        text='The part "Manual warm-up" is off, so "Warm now" waits. The tables are still kept warm after a start.'
+      />
       <div class="row-between">
         <h2>Warm tables</h2>
         <GateButton

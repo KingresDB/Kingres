@@ -6,6 +6,8 @@
 // are listed as they are. There is never an option to cascade.
 import { RouterLink } from 'vue-router'
 import SafeName from '../SafeName.vue'
+import RemedyLink from '../RemedyLink.vue'
+import { blockerRemedy } from '@/lib/remedies/platform'
 import { blockerLines, blockerTarget, isNotChecked } from '@/lib/extensions'
 import type { SwitchBlocker } from '@/api/types'
 
@@ -31,6 +33,7 @@ function tableLink(database: string, object: string) {
       </span>
       <strong><SafeName :value="b.reason" kind="text" :max="400" multiline /></strong>
       {{ ' ' }}<span><SafeName :value="b.remedy" kind="text" :max="400" multiline /></span>
+      <RemedyLink :remedy="blockerRemedy(b.code)" />
       <details v-if="b.objects.length > 0 || b.sqlState" class="more" data-testid="blocker-details">
         <summary>
           {{ b.objects.length > 0 ? objectsSummary(b) : 'Details' }}

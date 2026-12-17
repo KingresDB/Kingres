@@ -1,9 +1,10 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
+import { useRoute } from 'vue-router'
 // Modal dialog: traps Tab focus, closes on Escape, and returns focus to the element that opened it.
 // Mount it with v-if; it is open for as long as it exists.
-import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import SafeName from './SafeName.vue'
 import LiveRegions from './LiveRegions.vue'
 import { createAnnouncer } from '@/composables/useAnnounce'
@@ -18,6 +19,16 @@ const props = withDefaults(
   { persistent: false, wide: false },
 )
 const emit = defineEmits<{ close: [] }>()
+
+// A link in the dialog that goes somewhere (a step that must come first, even on this same page: another tab,
+// a section) closes it: the dialog makes the page behind it inert, so a link that left it open would seem to
+// do nothing. A persistent dialog closes too, since the person chose to leave it.
+// (a dialog mounted alone, without a router, has no route to watch)
+const route = useRoute() as ReturnType<typeof useRoute> | undefined
+watch(
+  () => [route?.path, route?.hash, route?.query.tab] as const,
+  () => emit('close'),
+)
 
 const panel = ref<HTMLElement | null>(null)
 const backdrop = ref<HTMLElement | null>(null)

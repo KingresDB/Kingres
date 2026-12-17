@@ -9,6 +9,8 @@ import SafeName from './SafeName.vue'
 import DataLossText from './DataLossText.vue'
 import FailoverCandidates from './FailoverCandidates.vue'
 import StatusBadge from './StatusBadge.vue'
+import RemedyLink from './RemedyLink.vue'
+import { remedyFor } from '@/lib/remedies'
 import { blockerLabel } from '@/lib/failover'
 import { groupTitle } from '@/lib/failover'
 import { formatDuration } from '@/lib/format'
@@ -41,6 +43,7 @@ const none = computed(() => props.plan.groups.length === 0)
           <li v-for="(b, i) in plan.blockers" :key="`${i}-${b.code}-${b.shardGroupId}`">
             <strong>{{ blockerLabel(b) }}.</strong>{{ ' ' }}
             <SafeName :value="b.message" kind="text" :max="300" />
+            <RemedyLink v-if="remedyFor(b.code)" :remedy="remedyFor(b.code)" />
           </li>
         </ul>
       </div>

@@ -3,6 +3,7 @@
 <script setup lang="ts">
 // The numeric and yes-or-no settings of Warm-up (design section 18, the Settings tab). The switches are in Overview. A change of a limit takes
 // effect at the next slice; the server checks every range, and a value outside its tested range comes back as a warning.
+import WarmupPartOff from './WarmupPartOff.vue'
 import { computed, ref, watch } from 'vue'
 import { useMutation } from '@tanstack/vue-query'
 import GateButton from '../GateButton.vue'
@@ -90,9 +91,11 @@ const save = useMutation({
 
 <template>
   <div class="stack-lg" data-testid="warmup-settings">
-    <p v-if="!on" class="notice tone-info" role="status" data-testid="settings-off">
-      Warm-up is off. Switch it on in Overview.
-    </p>
+    <WarmupPartOff
+      v-if="!on"
+      data-testid="settings-off"
+      text="Warm-up is off. Switch it on to change its settings."
+    />
     <QueryBoundary
       v-else
       :loading="settings.isPending.value"

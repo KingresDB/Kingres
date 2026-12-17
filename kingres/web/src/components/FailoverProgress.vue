@@ -8,6 +8,7 @@
 // waits for an operator says what it needs and offers "Accept data loss and continue" (a repeat of the request with
 // `allowDataLoss`, built from the options the run was started with) and "Cancel". Cancel is disabled with the reason once
 // a standby has been promoted. Nothing here is drawn from a server string without SafeName.
+import PrereqLink from '@/components/PrereqLink.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import SafeName from './SafeName.vue'
@@ -351,7 +352,9 @@ watch(
         />
       </div>
       <p v-if="!canResume" class="muted">
-        This run cannot be continued from here: start it again from the Servers page, or cancel it.
+        This run cannot be continued from here: start it again from the
+        <PrereqLink :to="{ name: 'servers' }" op="failoverServer">Servers page</PrereqLink>, or
+        cancel it.
       </p>
       <FailoverRefusal
         v-if="resumeError && !deciding"

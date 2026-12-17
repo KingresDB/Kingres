@@ -35,6 +35,10 @@ const canDistribute = (): boolean => props.mode === 'schema' || props.mode === '
       empty-hint="A database without sharding lists its schemas here, all local."
       @retry="schemas.refetch()"
     >
+      <p v-if="!canDistribute()" class="muted" data-testid="schemas-not-distributable">
+        The sharding mode of this database does not allow distributed schemas. To distribute a
+        schema, choose the sharding mode schema or both under Edit settings at the top of this page.
+      </p>
       <TableWrap>
         <table class="table">
           <caption class="sr-only">

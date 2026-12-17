@@ -106,6 +106,9 @@ const pause = useMutation({
           {{ o.enabled ? 'Switch off' : 'Switch on' }}
         </GateButton>
       </div>
+      <p v-if="!o.enabled" class="muted" data-testid="warmup-parts-wait">
+        The parts wait for the master switch above: switch Warm-up on first.
+      </p>
       <ul class="plain" data-testid="warmup-parts">
         <li v-for="p in PARTS" :key="p.id" class="row-between">
           <div>

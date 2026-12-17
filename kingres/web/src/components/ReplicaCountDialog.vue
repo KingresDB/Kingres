@@ -11,6 +11,8 @@ import { useQueryClient } from '@tanstack/vue-query'
 import AppDialog from './AppDialog.vue'
 import FormField from './FormField.vue'
 import ProblemNotice from './ProblemNotice.vue'
+import RemedyLink from './RemedyLink.vue'
+import { addServerRemedy } from '@/lib/remedies/cluster'
 import TaskProgress from './TaskProgress.vue'
 import { endpoints } from '@/api/endpoints'
 import { describeProblem } from '@/api/problem'
@@ -133,14 +135,15 @@ async function confirm(): Promise<void> {
           longer stopped when it loses its lease.
         </span>
       </p>
-      <p v-else-if="wanted > current" class="muted" data-testid="replica-raising">
+      <div v-else-if="wanted > current" class="muted" data-testid="replica-raising">
         Creating a standby copies the whole shard group with a base backup, which takes time and
         load. A new standby does not hold up commits until it streams.
         <template v-if="possible < wanted"
           >With {{ serverCount }} server(s) only {{ possible }} can be created, so groups stay under
-          replicated and the alert "Shard group has too few standbys" is raised.</template
-        >
-      </p>
+          replicated and the alert "Shard group has too few standbys" is raised.
+          <RemedyLink :remedy="addServerRemedy"
+        /></template>
+      </div>
       <ProblemNotice v-if="error" :error="error" />
     </template>
     <template v-else>

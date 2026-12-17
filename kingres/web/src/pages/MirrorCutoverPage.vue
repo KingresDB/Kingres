@@ -189,6 +189,17 @@ const canCancel = computed(() => m.value?.state === 'cutover')
         role="status"
       >
         A cutover needs a mirror that is streaming. This one is "{{ m.state }}".
+        <RouterLink
+          :to="{ name: 'mirror', params: { id: mirrorId } }"
+          data-testid="cutover-open-mirror"
+          >{{
+            ['paused', 'draft', 'ready'].includes(m.state)
+              ? m.state === 'paused'
+                ? 'Resume it on the mirror page.'
+                : 'Check and start it on the mirror page.'
+              : 'Open the mirror to see why.'
+          }}</RouterLink
+        >
       </p>
 
       <!-- 1 -->

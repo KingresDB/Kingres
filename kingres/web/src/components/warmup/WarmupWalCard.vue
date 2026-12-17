@@ -12,13 +12,14 @@ import QueryBoundary from '../QueryBoundary.vue'
 import SafeName from '../SafeName.vue'
 import TableWrap from '../TableWrap.vue'
 import TaskActionDialog from '../TaskActionDialog.vue'
+import WarmupPartOff from './WarmupPartOff.vue'
 import { endpoints } from '@/api/endpoints'
 import { POLL, every } from '@/api/queries'
 import { formatBytes } from '@/lib/format'
 import { useWarmupParts, warmupKeys } from '@/composables/useWarmup'
 
 const props = defineProps<{ serverId: string }>()
-const { part } = useWarmupParts()
+const { part, overview } = useWarmupParts()
 const walMove = part('walMove')
 const wal = useQuery({
   queryKey: computed(() => [...warmupKeys.all, 'wal', props.serverId]),
@@ -107,6 +108,13 @@ function close(): void {
           Resume or cancel it from the task.
         </p>
         <ProblemNotice v-if="error" :error="error" />
+        <WarmupPartOff
+          v-if="overview.data.value && !walMove"
+          part="walMove"
+          data-testid="wal-part-off"
+          text='A move of the WAL needs Warm-up and its part "Moving the WAL" on. Switching them on moves nothing.'
+        />
+        <p v-if="walMove && blocked" class="muted" data-testid="wal-blocked">{{ blocked }}</p>
         <GateButton
           op="moveWalDirectory"
           :disabled="blocked !== ''"

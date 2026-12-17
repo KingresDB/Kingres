@@ -1,10 +1,11 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
+import ProblemNotice from '@/components/ProblemNotice.vue'
 import SafeName from '@/components/SafeName.vue'
 import TableWrap from '@/components/TableWrap.vue'
-import { RouterLink } from 'vue-router'
+import { RouterLink, useRoute } from 'vue-router'
 import PageHeader from '@/components/PageHeader.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
@@ -37,6 +38,7 @@ import {
 import type { Server } from '@/api/types'
 
 const servers = useServers()
+const route = useRoute()
 // The restore button waits for a group that is away from its preferred primary (the same rule as the dialog and the Replication page).
 const topology = useTopology()
 const nothingToRestore = computed(
@@ -61,6 +63,26 @@ const giveBack = useMutation({
     void client.invalidateQueries({ queryKey: keys.rebalance })
   },
 })
+
+// A link from a refusal (`/servers#server-groups`) lands on the server groups once they are drawn.
+// It scrolls once for each arrival with that hash (when the list is first drawn), never again on a poll of the
+// servers, which would pull the person back while they read the table.
+let scrolledFor = ''
+watch(
+  [() => route.fullPath, () => servers.data.value !== undefined],
+  async ([path, drawn]) => {
+    if (route.hash !== '#server-groups' || !drawn || scrolledFor === path) return
+    scrolledFor = path
+    await nextTick()
+    document.getElementById('server-groups')?.scrollIntoView({ block: 'start' })
+  },
+  { immediate: true },
+)
+
+/** The dialog of the same server that the person was in, swapped for the step that has to come first. */
+function swapTo(kind: 'drain' | 'failover'): void {
+  if (dialog.value?.server) dialog.value = { kind, server: dialog.value.server }
+}
 
 /** Used of total as a percentage, or null when either number is not known. */
 function ratio(used: number | null, total: number | null): number | null {
@@ -117,6 +139,8 @@ function choose(id: string, s: Server): void {
   </PageHeader>
 
   <FailoverProgress />
+
+  <ProblemNotice v-if="giveBack.error.value" :error="giveBack.error.value" />
 
   <QueryBoundary
     :loading="servers.isPending.value"
@@ -225,7 +249,11 @@ function choose(id: string, s: Server): void {
               </div>
             </td>
             <td data-label="Certificate until">
-              <CertificateExpiry :expires-at="s.certificateExpiresAt" compact />
+              <CertificateExpiry
+                :expires-at="s.certificateExpiresAt"
+                :server-id="s.certificateRevokedAt ? undefined : s.id"
+                compact
+              />
               <div v-if="s.certificateRevokedAt" class="muted">
                 Revoked {{ formatDateTime(s.certificateRevokedAt) }}
               </div>
@@ -261,7 +289,7 @@ function choose(id: string, s: Server): void {
     </p>
   </QueryBoundary>
 
-  <div class="section-gap"><ServerGroupsPanel /></div>
+  <div id="server-groups" class="section-gap"><ServerGroupsPanel /></div>
   <div class="section-gap"><ServerPackagesCard /></div>
 
   <FailoverDialog
@@ -288,6 +316,8 @@ function choose(id: string, s: Server): void {
     :server="dialog.server"
     :invalidate="[keys.servers, keys.topology]"
     @close="dialog = null"
+    @drain="swapTo('drain')"
+    @failover="swapTo('failover')"
   />
 </template>
 

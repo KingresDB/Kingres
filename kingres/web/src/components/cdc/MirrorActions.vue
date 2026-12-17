@@ -10,6 +10,8 @@ import GateButton from '@/components/GateButton.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
 import TaskActionDialog from '@/components/TaskActionDialog.vue'
 import FormField from '@/components/FormField.vue'
+import RoleNote from '@/components/RoleNote.vue'
+import MirrorSetup from './MirrorSetup.vue'
 import { endpoints } from '@/api/endpoints'
 import { keys } from '@/api/queries'
 import { CDC_CONFIRM } from '@/lib/cdc'
@@ -45,7 +47,7 @@ const direct = useMutation({
   },
 })
 
-type Dialog = 'stop' | 'repair' | 'release' | 'delete' | null
+type Dialog = 'stop' | 'repair' | 'release' | 'delete' | 'start' | null
 const dialog = ref<Dialog>(null)
 const router = useRouter()
 /** The mirror is gone: its page would only say "Not found", so the console goes back to the list. */
@@ -79,12 +81,31 @@ const canStop = computed(() =>
   ['snapshotting', 'streaming', 'degraded', 'paused', 'cutover'].includes(state.value),
 )
 const canDelete = computed(() => ['draft', 'ready', 'failed', 'stopped'].includes(state.value))
+/** A mirror that was saved and never started: its check and its start are offered here, as the set-up guide had them. */
+const notStarted = computed(() => ['draft', 'ready'].includes(state.value))
+/** Why Delete waits, said in words: a mirror that runs is stopped first. */
+const deleteWaits = computed(() => !canDelete.value && canStop.value)
 </script>
 
 <template>
   <section class="card stack" aria-labelledby="ma-h" data-testid="mirror-actions">
     <h2 id="ma-h">Actions</h2>
     <ProblemNotice v-if="error" :error="error" />
+    <RoleNote op="pauseCdcMirror" what="Changing a mirror" />
+    <p v-if="notStarted" class="notice tone-info" role="status" data-testid="ma-not-started">
+      <span>
+        This mirror was saved and has not started. Check it against the source, then start it.
+      </span>
+      <GateButton
+        op="startCdcMirror"
+        variant="primary"
+        small
+        data-testid="ma-start"
+        @click="open('start')"
+      >
+        Check and start
+      </GateButton>
+    </p>
     <div class="row">
       <GateButton
         op="pauseCdcMirror"
@@ -153,6 +174,10 @@ const canDelete = computed(() => ['draft', 'ready', 'failed', 'stopped'].include
         {{ state === 'streaming' ? 'Cut over' : 'Open the cutover' }}
       </RouterLink>
     </div>
+    <p v-if="deleteWaits" class="muted" data-testid="ma-delete-waits">
+      Delete waits: stop the mirror first. Only a mirror that was never started, that failed or that
+      was stopped can be deleted.
+    </p>
     <p class="muted">
       A paused mirror keeps its place and the source keeps the log it needs. Stopping asks what
       happens to the tables; copying again empties each table and then fills it, so readers see it
@@ -160,6 +185,8 @@ const canDelete = computed(() => ['draft', 'ready', 'failed', 'stopped'].include
       own applier; "release tables" removes the guard of tables whose mirror no longer exists.
     </p>
   </section>
+
+  <MirrorSetup v-if="dialog === 'start'" :resume="mirror" @close="dialog = null" />
 
   <TaskActionDialog
     v-if="dialog === 'stop'"

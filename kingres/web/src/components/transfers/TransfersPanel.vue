@@ -4,8 +4,8 @@
 // The Transfers panel: the staged export files of the signed-in role (size, SHA-256, consistency, expiry), with Download
 // and Delete. The panel says why it shows nothing when data transfer is turned off or the role is too low, and never asks
 // the server for what it would refuse. A file of another role is never listed (the server answers only for the caller).
+import PrereqLink from '@/components/PrereqLink.vue'
 import { computed, ref } from 'vue'
-import { RouterLink } from 'vue-router'
 import { useMutation, useQueryClient } from '@tanstack/vue-query'
 import TableWrap from '@/components/TableWrap.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
@@ -111,7 +111,11 @@ function levels(e: DataExport): string {
       <span
         >Data transfer is turned off for this cluster, so tables cannot be exported or imported. An
         administrator can turn it on under
-        <RouterLink :to="{ name: 'settings' }">Settings, Data transfer</RouterLink>.</span
+        <PrereqLink
+          :to="{ name: 'settings', hash: '#settings-data-transfer' }"
+          op="updateClusterSettings"
+          >Settings, Data transfer</PrereqLink
+        >.</span
       >
     </p>
     <p v-else-if="insecure" class="notice tone-info" role="status" data-testid="transfers-insecure">

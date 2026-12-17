@@ -21,6 +21,7 @@ import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import { useSessionStore } from '@/stores/session'
 import { useThemeStore } from '@/stores/theme'
 import GlobalBanners from '@/components/GlobalBanners.vue'
+import ReturnBar from '@/components/ReturnBar.vue'
 import TaskNotices from '@/components/TaskNotices.vue'
 import LiveRegions from '@/components/LiveRegions.vue'
 import SafeName from '@/components/SafeName.vue'
@@ -277,7 +278,10 @@ onBeforeUnmount(() => {
       </nav>
       <main id="main" tabindex="-1" class="content">
         <SystemDatabaseStopped v-if="availability.systemDatabaseStopped" />
-        <RouterView v-else />
+        <template v-else>
+          <ReturnBar />
+          <RouterView />
+        </template>
       </main>
     </div>
     <AppFooter api-description />

@@ -15,6 +15,8 @@ import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import RebalanceReportDialog from '@/components/RebalanceReportDialog.vue'
 import NullableValue from '@/components/NullableValue.vue'
 import RebalanceAutomaticCard from '@/components/RebalanceAutomaticCard.vue'
+import RemedyLink from '@/components/RemedyLink.vue'
+import { addServerRemedy } from '@/lib/remedies/cluster'
 import { endpoints } from '@/api/endpoints'
 import {
   keys,
@@ -23,6 +25,7 @@ import {
   useDatabases,
   useRebalanceReports,
   useRebalanceStatus,
+  useServers,
 } from '@/api/queries'
 import { useTaskAction } from '@/composables/useTask'
 import { REBALANCE_REASON_LABEL, tolerant, type StatusMeta } from '@/lib/status'
@@ -47,6 +50,13 @@ const shardedDbs = computed(() =>
   ),
 )
 const settings = useClusterSettings()
+const servers = useServers()
+/** A rebalance spreads buckets over servers: with one server there is nowhere to move them. */
+const oneServer = computed(() => (servers.data.value?.items.length ?? 2) < 2)
+/** The list of databases is read and none is sharded: the rebalance has no bucket to move. */
+const noShardedDb = computed(
+  () => databases.data.value !== undefined && shardedDbs.value.length === 0,
+)
 
 const st = computed(() => status.data.value)
 const running = computed(() => st.value?.state === 'running' || st.value?.state === 'stopping')
@@ -222,6 +232,22 @@ const stoppedByText = computed(() =>
           {{ st.reasons.map((r) => REBALANCE_REASON_LABEL[r]).join('; ') || 'buckets are uneven' }}.
         </p>
         <p v-else-if="!running" class="muted">No rebalance is needed.</p>
+        <RemedyLink
+          v-if="oneServer && !running"
+          :remedy="addServerRemedy"
+          reason="The cluster has one server, so there is nowhere to move buckets."
+          data-testid="one-server"
+        />
+        <RemedyLink
+          v-else-if="noShardedDb && !running"
+          :remedy="{
+            label: 'Create a database with sharding',
+            to: { name: 'databases', query: { new: '1' } },
+            op: 'createDatabase',
+          }"
+          reason="No database is sharded, so there are no buckets."
+          data-testid="no-sharded"
+        />
         <p
           v-if="st.state === 'stopped'"
           class="notice tone-warn"

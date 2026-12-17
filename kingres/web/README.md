@@ -606,6 +606,38 @@ The second review also fixed bugs (`tests/console-review-0-5.test.ts`; the three
 - A clone, a clone from a snapshot and a reopen started a task that nothing followed: the new database appeared at the next poll. They are followed now (`useTaskAction`), and the databases are read again when the task ends.
 - The preview of a configuration change could show the effects of a request that was no longer in the form, and the reads of a cancelled task could go on for two minutes after its dialog closed.
 
+## Prerequisites and the way back (branch `kingres-19-0.5-mcp`, a review of every page and action)
+
+Every action that waits for another step says why on the page, not only in the tooltip of its button, and offers the step where the
+action is: a link to the page, tab or section where it is done, or the step itself in place (a toggle, a dialog over the one the person
+is in). The step is offered only to a role that may take it; a lower role is told which role takes it.
+
+- **`lib/remedies/`** maps a problem code of the contract to its step `{ label, to, op }`, one file per area (`cluster`, `data`,
+  `operations`, `platform`); `remedyFor(code)` merges them. `ProblemNotice` shows the step under every refusal with that code.
+- **`RemedyLink.vue`** shows a step (`reason` + `remedy`) next to the action it blocks; **`RoleNote.vue`** says in words which role a
+  page's changes need; **`PrereqLink.vue`** is a `RouterLink` to a step, which gives a role that may not open the page of the step the
+  words without a link (never a trip to "forbidden"); with `op`, the operation that takes the step, a role that may open the page but
+  not take the step also gets the words, and the role that takes it.
+- **The way back** (`lib/return-to.ts`, `ReturnBar.vue`): a link to a step carries the page it came from in `?from=`; the page of the step
+  shows "Back to <page>" while the person stays on it (its tabs and sections included) and drops it when they go back, go to another
+  page or another object, or close it. Only a path of this console is followed (`safeReturnPath`: one leading slash, no `//`, no
+  backslash, no control character, at most 2000 characters), a return address never nests, and a link to another tab of the same page
+  carries it too. A dialog closes when a link in it goes somewhere, even to a section of the same page.
+- **Sections a link can open:** Settings `#settings-replication`, `#settings-auto-failover`, `#settings-rebalance`, `#settings-features`,
+  `#settings-trusted-owners`, `#settings-analytics`, `#settings-data-transfer`, `#settings-anchor`, `#settings-clone-snapshot`,
+  `#settings-live-transfer`, `#settings-cdc` (`composables/useHashScroll.ts`); Security `?tab=roles|access|network|ca|secrets|audit`;
+  Upgrade `#up-set-h`, `#up-rel-h`, `#up-upload-h`, `#up-pre-h`, `#up-run-h`, `#up-keys-h`; Servers `#server-groups`; Replication
+  `#rc-h`; the `?tab=` of Backup, Ledger, Warm-up, Extensions, Configuration and the database page; the workbench `?db=`.
+- **Steps taken in place** (a few): switching backup on adds the first repository and comes back with every choice kept and the new
+  repository chosen; the guide of a mirror creates its missing target database over itself; Warm-up turns its switch and a part on in
+  one request; "Remove server" offers the drain or the failover of that server; a configuration change that waits for a restart offers
+  the restart; a database page turns sharding and the ledger on.
+- **Operations the console now calls:** `updateUpgradeSettings`, `retireUpgradeKey`, `updateCdcSource` (the secrets of a source),
+  `takeOverRestore`, `rebuildBackupCatalog`, `listFailoverReports`, `getLdapBindSecretStatus`, `listDatabaseExtensions` and the removal
+  plan, and the detail reads of snapshots, anchor targets and registry entries.
+- **Tests:** `tests/ux-prereq-{cluster,data,operations,platform}.test.ts`, `tests/return-to.test.ts`; `hrefOf()` in `tests/helpers.ts`
+  reads a link's address without its way back.
+
 ## What the panel does for contract 0.30.0 (database import, phase 14c)
 
 _Import database_ sits in the header of the Databases page, next to _Create database_. It is for administrators; others see it disabled with the reason, and so does everyone while `dataTransfer` is off. The dialog (`ImportDatabaseDialog.vue`) goes in three steps:

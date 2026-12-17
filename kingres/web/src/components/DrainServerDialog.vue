@@ -8,6 +8,9 @@ import SafeName from './SafeName.vue'
 import TaskActionDialog from './TaskActionDialog.vue'
 import QueryBoundary from './QueryBoundary.vue'
 import NullableValue from './NullableValue.vue'
+import RemedyLink from './RemedyLink.vue'
+import { remedyFor } from '@/lib/remedies'
+import { lowerReplicaCount } from '@/lib/remedies/cluster'
 import { endpoints } from '@/api/endpoints'
 import { keys, useDrainPreview } from '@/api/queries'
 import { formatBytes, formatNumber } from '@/lib/format'
@@ -58,9 +61,28 @@ const start = () =>
     wide
     :start="start"
     :confirm-disabled="blockedReason !== ''"
-    :invalidate="[keys.servers, keys.topology, keys.rebalance, keys.tasks]"
+    :invalidate="[
+      keys.servers,
+      ['server'],
+      keys.cluster,
+      keys.topology,
+      keys.rebalance,
+      keys.tasks,
+    ]"
     @close="emit('close')"
   >
+    <template #result>
+      <RemedyLink
+        v-if="!form.removeWhenDone"
+        data-testid="drain-next"
+        reason="The server owns no bucket now."
+        :remedy="{
+          label: 'Open the server to remove it',
+          to: { name: 'server', params: { id: server.id } },
+          op: 'removeServer',
+        }"
+      />
+    </template>
     <p>
       The server stops receiving new buckets, then every bucket and every distributed schema it owns
       moves to the other servers while the cluster stays in service. A server with no bucket can be
@@ -79,7 +101,10 @@ const start = () =>
         <ul v-if="p.blockers.length" class="plain" data-testid="drain-blockers">
           <li v-for="b in p.blockers" :key="`${b.code}-${b.detail}`" class="notice tone-warn">
             <span aria-hidden="true">&#9650;</span>
-            <span><SafeName :value="b.detail" kind="text" :max="300" /></span>
+            <span class="stack" style="gap: var(--s-1)"
+              ><span><SafeName :value="b.detail" kind="text" :max="300" /></span>
+              <RemedyLink v-if="remedyFor(b.code)" :remedy="remedyFor(b.code)"
+            /></span>
           </li>
         </ul>
         <p v-if="hostsMapGroup" class="notice tone-info" data-testid="drain-mapgroup">
@@ -92,11 +117,12 @@ const start = () =>
             server stays draining.</span
           >
         </p>
-        <p v-if="p.standbyShardGroupIds.length" class="muted" data-testid="drain-standbys">
+        <div v-if="p.standbyShardGroupIds.length" class="muted" data-testid="drain-standbys">
           The server hosts a standby of the shard groups {{ p.standbyShardGroupIds.join(', ') }}.
           They are moved to the other servers first. If the servers that remain cannot hold them,
           lower the replica count first or accept fewer copies.
-        </p>
+          <RemedyLink v-if="needsFewer" :remedy="lowerReplicaCount" />
+        </div>
         <div v-if="p.localData.length" data-testid="drain-local">
           <p class="notice tone-warn">
             <span aria-hidden="true">&#9650;</span>
