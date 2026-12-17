@@ -576,7 +576,7 @@ export function failoverRefusal(error: unknown, ctx: RefusalContext): FailoverRe
 
 /** The words of an old-primary or readiness text for a screen reader are the same as for the eye. */
 export function groupTitle(id: number, isMapGroup: boolean): string {
-  return isMapGroup ? `Map group (group ${id})` : `Group ${id}`
+  return isMapGroup ? `Map group (group ${id})` : `Shard group ${id}`
 }
 
 export interface FailoverBannerWords {
@@ -592,6 +592,26 @@ export interface FailoverBannerWords {
  * shown for an idle or a failed run (the progress card and the alerts say that); a run that waits for a person is
  * danger and says so; while the manager of the cluster moves, the banner says where it moves to.
  */
+/**
+ * Whether a run is a planned switchover. The status has no member for the mode, so it is read from the phases that only a planned
+ * (graceful) run goes through: pausing the writes, waiting for open transactions, stopping the old primary and verifying the new one.
+ * Until the first of them is reached a run is named as a failover, and a run that the system started is always one.
+ */
+const SWITCHOVER_PHASES = ['quiescing', 'waitingForTransactions', 'stopping', 'verifying']
+export function isSwitchover(run: FailoverStatus | null | undefined): boolean {
+  if (!run || run.kind === 'restorePreferredPrimaries' || run.trigger === 'automatic') return false
+  return (
+    SWITCHOVER_PHASES.includes(run.phase ?? '') ||
+    run.groups.some((g) => SWITCHOVER_PHASES.includes(g.phase ?? ''))
+  )
+}
+
+/** The name of a run: "Failover of server X", "Switchover of server X" (nothing for a run without a server). */
+export function runName(run: FailoverStatus): string {
+  const noun = isSwitchover(run) ? 'Switchover' : 'Failover'
+  return run.serverId ? `${noun} of server ${safeText(run.serverId, 60)}` : noun
+}
+
 export function failoverBanner(run: FailoverStatus | null | undefined): FailoverBannerWords | null {
   if (!run || (run.state !== 'running' && run.state !== 'paused')) return null
   const what =
@@ -599,9 +619,7 @@ export function failoverBanner(run: FailoverStatus | null | undefined): Failover
       ? 'Restoring the preferred primaries'
       : run.trigger === 'automatic'
         ? `Automatic failover of server ${safeText(run.serverId ?? 'unknown', 60)}`
-        : run.serverId
-          ? `Failover of server ${safeText(run.serverId, 60)}`
-          : 'Failover'
+        : runName(run)
   if (run.state === 'paused') {
     const n = run.needsDecision.length
     return {
