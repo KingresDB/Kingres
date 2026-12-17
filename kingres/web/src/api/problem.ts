@@ -1377,9 +1377,10 @@ const entries: Record<ProblemCode, Entry> = {
   },
   driver_changed: {
     tone: 'warning',
-    heading: 'A driver changed',
-    message: 'The driver of a server changed since it was confirmed. Confirm it again.',
-    withDetail: true,
+    heading: 'The driver of the source is not the one this mirror was started with',
+    message:
+      'A server holds another driver file than the one the mirror was started with, so the mirror was not started. Open the mirror, check the driver under "Driver and restore", and press "Acknowledge this driver" if you trust it. Then try again.',
+    withDetail: false,
   },
   position_lost: {
     tone: 'danger',

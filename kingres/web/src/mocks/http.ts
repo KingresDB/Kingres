@@ -498,6 +498,9 @@ export function register(operationId: OperationId, handler: Handler): HttpHandle
           // A handler has its own, finer rules (names the field and the reason as the server does): when it
           // refuses the request itself, its answer stands. When it takes a request the contract refuses, the
           // contract wins; this is the bug of the console that the validation exists to find.
+          // Known limit: a handler that takes such a request has changed the mock state (the mock keeps parts of it beside
+          // the state by its identity, so the handler cannot run on a copy), and the refusals of the handlers carry the
+          // field names of the server that tests assert, so the contract cannot simply refuse first.
           await handler({
             s,
             params: Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)])),

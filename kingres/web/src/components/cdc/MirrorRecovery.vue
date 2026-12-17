@@ -80,10 +80,10 @@ const resuming = ref(false)
 
     <h3>The driver of the connector</h3>
     <p class="muted" data-testid="mirror-driver-hint">
-      A mirror records the digest of the driver it was started with, and its runner refuses another
-      one until an administrator acknowledges it. A changed driver changes what the connector does:
-      check it, then acknowledge its digest below. Nothing needs acknowledging while the mirror runs
-      with the driver it was started with.
+      A mirror records the digest of the driver it was started with. Starting or resuming it while a
+      server holds another one is refused until an administrator acknowledges that digest. A changed
+      driver changes what the connector does: check it, then acknowledge its digest below. Nothing
+      needs acknowledging while the mirror runs with the driver it was started with.
     </p>
     <p v-if="detail" class="muted" data-testid="mirror-state-detail">
       The reason the mirror gives for its state: <code class="mono">{{ detail }}</code>.
