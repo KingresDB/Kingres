@@ -1748,7 +1748,9 @@ func (r *Runner) recordsRun(ctx context.Context, env *task.Env, sc *stepCtx) err
 		}
 	}
 	// A switchover reaches the promotion only through the step that proved the new primary to hold the shutdown checkpoint of the old one (or rolled back).
-	old := OldPrimaryRec{Server: sc.old(), Node: gr.OldNode, SwitchoverProved: sc.in.Mode == ModeGraceful}
+	// The map group is the exception: when the candidate's bootstrap took it over, this run skipped its own proof step, so its old primary is never
+	// told that it was proved and is rewound as after a failover.
+	old := OldPrimaryRec{Server: sc.old(), Node: gr.OldNode, SwitchoverProved: sc.in.Mode == ModeGraceful && !sc.mapHandedOverByTheCandidate()}
 	for _, n := range nodes {
 		if n.ID == gr.OldNode {
 			old.Port = n.Port

@@ -1378,3 +1378,22 @@ func TestOnlyASwitchoverTellsTheRecordOfTheOldPrimaryThatItWasProved(t *testing.
 		t.Errorf("a hard failover: %v", h.oldProved)
 	}
 }
+
+// The map group is taken over by the candidate's bootstrap and this run skips its own proof step, so its old primary is never told that it was proved:
+// it is rewound as after a failover, whatever pg_rewind's dry run says.
+func TestTheOldPrimaryOfTheMapGroupIsNeverToldThatItWasProved(t *testing.T) {
+	w := mapWorld()
+	r := w.runner()
+	w.fakeClock(r)
+	if name, err := runAll(t, r, mapGracefulInput()); err != nil {
+		t.Fatalf("%s: %v\n%s", name, err, strings.Join(w.log, "\n"))
+	}
+	if len(w.oldProved) == 0 {
+		t.Fatalf("the run recorded no old primary:\n%s", strings.Join(w.log, "\n"))
+	}
+	for i, p := range w.oldProved {
+		if p {
+			t.Fatalf("record %d of the old primary of the map group says proved: %v", i, w.oldProved)
+		}
+	}
+}
