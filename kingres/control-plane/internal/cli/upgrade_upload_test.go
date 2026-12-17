@@ -109,6 +109,10 @@ func TestUpgradeUploadSendsTheSignedPartsFirst(t *testing.T) {
 		case r.Method == "PATCH":
 			w.Header().Set("Upload-Offset", "10")
 			w.WriteHeader(204)
+		case r.Method == "GET" && strings.HasPrefix(p, "/upgrade/uploads/"):
+			// a chunk that failed in transport on a loaded machine makes the command ask where the upload is: it starts again at 0
+			id := strings.TrimPrefix(p, "/upgrade/uploads/")
+			writeJSONBody(w, 200, fmt.Sprintf(`{"uploadId":%q,"state":"receiving","fileName":"f","sizeBytes":10,"offset":0,"chunkBytesMax":131072,"chunkAlign":65536,"sha256":null}`, id))
 		default:
 			w.WriteHeader(500)
 		}
