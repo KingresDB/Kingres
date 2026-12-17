@@ -453,7 +453,7 @@ Tag `Atomic visibility`: four operations for phase 8 (`kingres/docs/design/phase
 
 ### 0.58.0
 
-Revision for the review of the REST server against its contract (the contract now says what the server answers, and the server refuses what the contract refuses). 1 operation added (398 operations, 312 paths), on top of the 397 of 0.57.0: `deleteBackupRepository` (tag `Backup`, `kingres_admin`; 409 `repository_in_use` while something still needs the repository). A client built for 0.57.0 keeps working for every request it sends that the contract allowed, but **this revision is not only additive**: the items under Breaking are changes that a script written against the loose server of 0.57.0 can hit.
+Revision for the patch release 0.5.2: the review of the REST server against its contract (the contract now says what the server answers, and the server refuses what the contract refuses). 1 operation added (398 operations, 312 paths), on top of the 397 of 0.57.0: `deleteBackupRepository` (tag `Backup`, `kingres_admin`; 409 `repository_in_use` while something still needs the repository). A client built for 0.57.0 keeps working for every request it sends that the contract allowed, but **this revision is not only additive**: the items under Breaking are changes that a script written against the loose server of 0.57.0 can hit.
 
 #### Breaking
 

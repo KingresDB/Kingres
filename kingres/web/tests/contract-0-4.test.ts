@@ -85,7 +85,7 @@ describe('contract 0.4.0', () => {
       '0.55.0', // the incoming direction of the live transfer: read another PostgreSQL into a new database, with pause and resume (phase 24)
       '0.56.0', // phase 25: change data capture (mirrors)
       '0.57.0', // the patch release 0.5.1: texts only (a server joins with no group)
-      '0.58.0', // the review of the REST server against its contract (not only additive: see the changelog of api/README.md)
+      '0.58.0', // the patch release 0.5.2: the review of the REST server against its contract (not only additive: see the changelog of api/README.md)
     ]).toContain(spec.info.version)
     // 0.8.0 added the eleven operations of the Configuration tag: 100. 0.10.0 added four (getFailoverStatus,
     // listFailoverReports, getFailoverReport, resetAutoFailoverCounter): 104. 0.11.0 added the 28 operations of the ledger of
