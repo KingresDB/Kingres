@@ -45,7 +45,8 @@ an argument**, so it is not in the process list or in the shell history. The ans
   lets in anyone but you, SYSTEM and the administrators is refused, with the `icacls` command to repair it. The
   folder under `%AppData%` already has that form; for `--config` in a shared folder the file protects itself.
   Two logins at the same moment can overwrite each other's profile (there is no lock); the file is never corrupted.
-  `logout` ends the session on the server and removes the token. `--profile NAME` (or `KINGRES_PROFILE`) keeps
+  `logout` ends the session on the server and removes the token; when another token was in use (`KINGRES_TOKEN`,
+  `--token-file`), it ends that session and the one stored in the profile. `--profile NAME` (or `KINGRES_PROFILE`) keeps
   several clusters side by side; the last login becomes the current profile.
 - **A session belongs to the server that issued it.** The stored token is sent only to the address it was issued
   for. If that server is down, give `--url` of another server and sign in again.
@@ -205,7 +206,9 @@ The cluster setting `dataTransfer.enabled` must be on.
 **Every other operation.** `kingres-cli api list [FILTER]` lists all operations of the contract this binary was
 built from, with the command that calls each. `kingres-cli api call OPERATION --path NAME=VALUE --query NAME=VALUE
 --data JSON|@file [--header NAME=VALUE] [--secret-header NAME=FILE] [--out FILE]` calls any of them (method, path and
-allowed query parameters come from the contract; `--wait` follows a task). The first-run setup operations are done
+allowed query parameters come from the contract; `--wait` follows a task). An operation that changes the cluster
+asks first, as the commands do (`--yes` in a script); the rule is the one of the MCP server: every change but the few
+that only check, preview, pause or add a copy. The first-run setup operations are done
 this way: `kingres-cli api call initCluster --data @init.json --secret-header X-Setup-Token=token.txt` (the setup token is read
 from a file or `-`; the sign-in token is never sent to an operation that does not take it). Text in an answer that
 is not JSON is printed without control characters; `--out FILE` saves the bytes as they are. Do not write a secret

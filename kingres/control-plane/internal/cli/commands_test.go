@@ -126,7 +126,7 @@ func TestBodiesAndQueries(t *testing.T) {
 			"/api/v1/databases", `{"name":"sales","sharding":{"enabled":true,"bucketCount":256},"replication":{"durability":"syncApply"},"ledger":{"mode":"appendOnly"},"general":{"owner":"app"}}`, ""},
 		{"atomic-visibility set", []string{"atomic-visibility", "set", "sales", "--mode", "enforce", "--scope", "statements"}, "/api/v1/databases/sales/atomic-visibility", `{"mode":"enforce","scope":"statements"}`, ""},
 		{"atomic-visibility status", []string{"atomic-visibility", "status", "sales"}, "/api/v1/databases/sales/atomic-visibility", "", ""},
-		{"atomic-visibility kill", []string{"atomic-visibility", "kill"}, "/api/v1/atomic-visibility/kill", "", ""},
+		{"atomic-visibility kill", []string{"atomic-visibility", "kill", "--yes"}, "/api/v1/atomic-visibility/kill", "", ""},
 		{"atomic-visibility unkill", []string{"atomic-visibility", "unkill"}, "/api/v1/atomic-visibility/kill", "", ""},
 		{"database drop", []string{"database", "drop", "sales", "--yes"}, "/api/v1/databases/sales?confirm=sales", "", ""},
 		{"database unmanaged", []string{"database", "unmanaged"}, "/api/v1/unmanaged-databases", "", ""},
@@ -146,7 +146,7 @@ func TestBodiesAndQueries(t *testing.T) {
 			"/api/v1/databases/sales/schemas/public/tables/orders/distribution?deleteSnapshots=true", "", ""},
 		{"rebalance plan options", []string{"rebalance", "plan", "--drain-only", "--move-limit", "5", "--exclude-servers", "s1,s2", "--max-concurrent-moves", "2"}, "/api/v1/rebalance/plan", `{"drainOnly":true,"moveLimit":5,"excludeServerIds":["s1","s2"],"maxConcurrentMoves":2}`, ""},
 		{"schema distribute replica identity", []string{"schema", "distribute", "sales/audit", "--set-replica-identity-full"}, "/api/v1/databases/sales/schemas/audit/distribution", `{"setReplicaIdentityFull":true}`, ""},
-		{"server failover targets", []string{"server", "failover", "s1", "--mode", "graceful", "--targets", `[{"shardGroupId":1,"serverId":"s2"}]`}, "/api/v1/servers/s1/failover", `{"mode":"graceful","targets":[{"shardGroupId":1,"serverId":"s2"}]}`, ""},
+		{"server failover targets", []string{"server", "failover", "s1", "--mode", "graceful", "--targets", `[{"shardGroupId":1,"serverId":"s2"}]`, "--yes"}, "/api/v1/servers/s1/failover", `{"mode":"graceful","targets":[{"shardGroupId":1,"serverId":"s2"}]}`, ""},
 		{"bucket split parts", []string{"bucket", "split", "sales", "3", "5", "--parts", "4", "--verify", "none"}, "/api/v1/databases/sales/colocation-groups/3/buckets/5/split", `{"parts":4,"verify":"none"}`, ""},
 		{"bucket split-preview parts", []string{"bucket", "split-preview", "sales", "3", "5", "--parts", "8"}, "/api/v1/databases/sales/colocation-groups/3/buckets/5/split-preview", `{"parts":8}`, ""},
 		{"table distribute related", []string{"table", "distribute", "sales/public.orders", "--column", "id", "--related-tables", `[{"schema":"public","table":"items","distributionColumn":"order_id"}]`},
@@ -161,7 +161,7 @@ func TestBodiesAndQueries(t *testing.T) {
 		{"table undistribute", []string{"table", "undistribute", "sales/public.orders", "--yes", "--mode", "blocking"},
 			"/api/v1/databases/sales/schemas/public/tables/orders/distribution?mode=blocking", "", ""},
 		{"schema move", []string{"schema", "move", "sales/audit", "--to-group", "3"}, "/api/v1/databases/sales/schemas/audit/moves", `{"targetShardGroupId":3}`, ""},
-		{"server drain", []string{"server", "drain", "10.0.0.2", "--remove-when-done", "--max-concurrent-moves", "2"}, "/api/v1/servers/10.0.0.2/drain", `{"removeWhenDone":true,"maxConcurrentMoves":2}`, ""},
+		{"server drain", []string{"server", "drain", "10.0.0.2", "--remove-when-done", "--max-concurrent-moves", "2", "--yes"}, "/api/v1/servers/10.0.0.2/drain", `{"removeWhenDone":true,"maxConcurrentMoves":2}`, ""},
 		{"server failover switchover", []string{"server", "failover", "10.0.0.2", "--mode", "graceful", "--dry-run", "--groups", "1,2"}, "/api/v1/servers/10.0.0.2/failover", `{"mode":"graceful","dryRun":true,"shardGroupIds":[1,2]}`, ""},
 		{"server add", []string{"server", "add", "10.0.0.9:8091", "--fingerprint", "ab:cd", "--setup-token-file", "-"}, "/api/v1/servers", `{"address":"10.0.0.9:8091","expectedFingerprint":"ab:cd","setupToken":"tok-new"}`, "tok-new\n"},
 		{"server update", []string{"server", "update", "s1", "--weight", "1.5", "--should-have-shards=false"}, "/api/v1/servers/s1", `{"weight":1.5,"shouldHaveShards":false}`, ""},
@@ -347,7 +347,7 @@ func TestBodiesAndQueries(t *testing.T) {
 		{"upgrade cancel needs the typed version", []string{"upgrade", "cancel", "41"}, "", "", ""},
 		{"upgrade state clear", []string{"upgrade", "state", "clear"}, "/api/v1/upgrade/state/clear", `{}`, ""},
 		{"upgrade state clear forced", []string{"upgrade", "state", "clear", "--force", "--confirm", "0.3.0", "--server", "s3,s4"}, "/api/v1/upgrade/state/clear", `{"force":true,"confirm":"0.3.0","servers":["s3","s4"]}`, ""},
-		{"upgrade state restore-primaries", []string{"upgrade", "state", "restore-primaries"}, "/api/v1/upgrade/state/restore-primaries", "", ""},
+		{"upgrade state restore-primaries", []string{"upgrade", "state", "restore-primaries", "--yes"}, "/api/v1/upgrade/state/restore-primaries", "", ""},
 		{"upgrade key list", []string{"upgrade", "key", "list"}, "/api/v1/upgrade/keys", "", ""},
 		{"upgrade key add without endorsement", []string{"upgrade", "key", "add", "--key-string", "kingres-release-key:AAAA"}, "/api/v1/upgrade/keys", `{"key":"kingres-release-key:AAAA"}`, ""},
 		{"upgrade key add with endorsement", []string{"upgrade", "key", "add", "--key-string", "kingres-release-key:AAAA", "--endorsement-file", "-"}, "/api/v1/upgrade/keys", `{"key":"kingres-release-key:AAAA","endorsement":"statement text\n"}`, "statement text\n"},
@@ -447,6 +447,11 @@ func TestUsageErrors(t *testing.T) {
 		{"config", "apply", "--set", "server:a=b"},
 		{"api", "call", "noSuchOperation"},
 		{"task", "show", "1", "--limit", "x"},
+		{"database", "create", "x", "--data", "null"},
+		{"rebalance", "plan", "--threshold", "NaN"},
+		{"rebalance", "plan", "--threshold", "+Inf"},
+		{"api", "call", "deleteDataExport", "--path", "exportId=7"},
+		{"api", "call", "dropDatabase", "--path", "databaseName=sales", "--query", "confirm=sales"},
 	} {
 		code, out, errs := e.run(args...)
 		if code != ExitUsage {
@@ -488,6 +493,40 @@ func TestConfirmationNeedsYes(t *testing.T) {
 	code, _, _ = e.run("database", "drop", "sales")
 	if code != ExitOK || f.count() != 1 {
 		t.Fatalf("confirmed: exit %d requests %d", code, f.count())
+	}
+}
+
+func TestDestroyingCommandsAskAndADryRunDoesNot(t *testing.T) {
+	f := newFake(t, nil)
+	e := newEnv(t, f)
+	for _, args := range [][]string{
+		{"backup", "expire", "main"},
+		{"schema", "undistribute", "sales/app"},
+		{"export", "delete", "7"},
+		{"upload", "delete", "7"},
+		{"upgrade", "upload", "delete", "7"},
+		{"server", "failover", "s1", "--mode", "hard"},
+		{"server", "drain", "s1"},
+		{"task", "cancel", "7"},
+		{"atomic-visibility", "kill"},
+		{"failover", "restore-primaries"},
+		{"upgrade", "state", "restore-primaries"},
+	} {
+		if code, _, errs := e.run(args...); code != ExitUsage || !strings.Contains(errs, "--yes") {
+			t.Errorf("%v: exit %d %q, want a question", args, code, errs)
+		}
+	}
+	if f.count() != 0 {
+		t.Fatalf("a call was made without confirmation (%d)", f.count())
+	}
+	// dryRun only checks, in the query as in the body: nothing to confirm.
+	for _, args := range [][]string{
+		{"backup", "expire", "main", "--dry-run"},
+		{"failover", "restore-primaries", "--dry-run"},
+	} {
+		if code, out, errs := e.run(args...); code != ExitOK {
+			t.Errorf("%v: exit %d\n%s%s", args, code, out, errs)
+		}
 	}
 }
 

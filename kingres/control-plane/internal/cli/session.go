@@ -13,6 +13,7 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode/utf16"
 )
 
 // loadConfig reads the config file once.
@@ -76,11 +77,19 @@ func (c *Ctx) connection(needToken bool) (Conn, error) {
 	}
 	switch {
 	case c.G.TokenFile != "":
-		b, err := os.ReadFile(c.G.TokenFile)
+		f, err := os.Open(c.G.TokenFile)
 		if err != nil {
 			return Conn{}, exitf(ExitFailure, "token file: %v", err)
 		}
-		conn.Token = strings.TrimSpace(string(b))
+		b, err := io.ReadAll(io.LimitReader(f, 64<<10+1))
+		_ = f.Close()
+		if err != nil {
+			return Conn{}, exitf(ExitFailure, "token file: %v", err)
+		}
+		if len(b) > 64<<10 {
+			return Conn{}, exitf(ExitFailure, "token file: %s is larger than 64 KiB, it is not a token", c.G.TokenFile)
+		}
+		conn.Token = strings.TrimSpace(secretText(b))
 	case c.App.env("KINGRES_TOKEN") != "":
 		conn.Token = strings.TrimSpace(c.App.env("KINGRES_TOKEN"))
 	case p.Token != "" && sameServer(p.URL, conn.URL):
@@ -173,7 +182,7 @@ func (c *Ctx) readSecretMode(file, envName, prompt string, strict bool) (string,
 		if err != nil && err != io.EOF {
 			return "", exitf(ExitFailure, "reading the secret: %v", err)
 		}
-		line = strings.TrimRight(line, "\r\n")
+		line = strings.TrimRight(secretText([]byte(line)), "\r\n")
 		if line == "" {
 			return "", usagef("the secret in %s is empty", file)
 		}
@@ -251,3 +260,30 @@ func isLoopback(u string) bool {
 }
 
 var _ = context.Background
+
+// secretText is the text of a secret file without the byte order mark that Windows editors and PowerShell 5.1 write
+// at its start (it would be taken for a part of the password). A file in UTF-16 (PowerShell 5.1 '>' writes it) is
+// read as its text too.
+func secretText(b []byte) string {
+	switch {
+	case len(b) >= 3 && b[0] == 0xef && b[1] == 0xbb && b[2] == 0xbf:
+		return string(b[3:])
+	case len(b) >= 2 && b[0] == 0xff && b[1] == 0xfe:
+		return utf16Text(b[2:], false)
+	case len(b) >= 2 && b[0] == 0xfe && b[1] == 0xff:
+		return utf16Text(b[2:], true)
+	}
+	return string(b)
+}
+
+func utf16Text(b []byte, bigEndian bool) string {
+	u := make([]uint16, 0, len(b)/2)
+	for i := 0; i+1 < len(b); i += 2 {
+		if bigEndian {
+			u = append(u, uint16(b[i])<<8|uint16(b[i+1]))
+		} else {
+			u = append(u, uint16(b[i+1])<<8|uint16(b[i]))
+		}
+	}
+	return string(utf16.Decode(u))
+}

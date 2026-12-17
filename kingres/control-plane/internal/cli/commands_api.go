@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/contract"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/mcpserver"
 )
 
 // kvFlag collects repeated NAME=VALUE flags.
@@ -109,7 +110,8 @@ func apiCallCommand() *Command {
 			if err != nil {
 				return err
 			}
-			if _, err := cl.Operation(args[0]); err != nil {
+			op, err := cl.Operation(args[0])
+			if err != nil {
 				return usagef("%v", err)
 			}
 			req := Request{Path: path, Header: map[string]string{}}
@@ -146,6 +148,13 @@ func apiCallCommand() *Command {
 				}
 				req.Body = body
 			}
+			// The commands ask before a change that destroys or changes trust; the raw call asks the same, by the
+			// rule the MCP server uses, so that it is not the way around the question.
+			if mcpserver.Destructive(op) {
+				if err := c.confirm("call " + op.ID + " (" + op.Method + " " + op.Path + "), which changes the cluster"); err != nil {
+					return err
+				}
+			}
 			resp, err := cl.Do(c.Ctx, args[0], req)
 			if err != nil {
 				return c.problem(err)
@@ -154,9 +163,12 @@ func apiCallCommand() *Command {
 			if out != "" {
 				return copyOut(c, resp.Body, out)
 			}
-			b, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+			b, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 			if err != nil {
 				return exitf(ExitConnect, "reading the answer: %v", err)
+			}
+			if len(b) > maxBody {
+				return exitf(ExitFailure, "the answer is larger than %d MiB; write it to a file with --out", maxBody>>20)
 			}
 			r := &Response{Status: resp.StatusCode, Header: resp.Header, Body: b}
 			if r.Status == 202 {

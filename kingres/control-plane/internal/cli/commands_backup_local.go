@@ -274,6 +274,12 @@ func backupKeyCommand() *Command {
 				if err != nil {
 					return exitf(ExitFailure, "%v", err)
 				}
+				// 0600 means nothing on Windows: the file gets the owner-only access list there, as the config does.
+				if err := protectConfigFile(f); err != nil {
+					_ = f.Close()
+					_ = os.Remove(privFile)
+					return exitf(ExitFailure, "protecting %s: %v", privFile, err)
+				}
 				if _, err := fmt.Fprintln(f, priv); err != nil {
 					_ = f.Close()
 					return exitf(ExitFailure, "%v", err)
