@@ -203,6 +203,11 @@ export const endpoints = {
   listTransferConnections: () => j(api.GET('/transfer-connections')),
   createTransferConnection: (body: S['TransferConnectionCreate']) =>
     j(api.POST('/transfer-connections', { body })),
+  /** A change of the host, the port or the user needs the password (or the client certificate) again: 422 `reenter_secret`. */
+  updateTransferConnection: (connectionId: number, body: S['TransferConnectionUpdate']) =>
+    j(
+      api.PUT('/transfer-connections/{connectionId}', { params: { path: { connectionId } }, body }),
+    ),
   deleteTransferConnection: (connectionId: number) =>
     j(api.DELETE('/transfer-connections/{connectionId}', { params: { path: { connectionId } } })),
   testTransferConnection: (connectionId: number) =>
@@ -263,6 +268,9 @@ export const endpoints = {
   getCdcMirror: (mirrorId: number) =>
     j(api.GET('/cdc/mirrors/{mirrorId}', { params: { path: { mirrorId } } })),
   createCdcMirror: (body: S['CdcMirrorCreate']) => j(api.POST('/cdc/mirrors', { body })),
+  /** Changes a draft, ready or paused mirror (409 `mirror_active` otherwise). `options` replaces the whole object. */
+  updateCdcMirror: (mirrorId: number, body: S['CdcMirrorUpdate']) =>
+    j(api.PUT('/cdc/mirrors/{mirrorId}', { params: { path: { mirrorId } }, body })),
   deleteCdcMirror: (mirrorId: number) =>
     j(api.DELETE('/cdc/mirrors/{mirrorId}', { params: { path: { mirrorId } } })),
   updateCdcMirrorSettings: (mirrorId: number, body: S['CdcMirrorSettingsUpdate']) =>
@@ -1257,6 +1265,14 @@ export const endpoints = {
     j(
       api.GET('/databases/{databaseName}/ledger/aggregate-epoch', {
         params: { path: { databaseName } },
+      }),
+    ),
+  /** 0.51.0: ends the aggregate log and begins the next epoch (200 with the epoch and the witnesses that recorded the closing statement; not a task). */
+  startLedgerAggregateEpoch: (databaseName: string, body: S['LedgerAggregateEpochRequest']) =>
+    j(
+      api.POST('/databases/{databaseName}/ledger/aggregate-epoch', {
+        params: { path: { databaseName } },
+        body,
       }),
     ),
   abandonLedgerAggregateEpochStart: (

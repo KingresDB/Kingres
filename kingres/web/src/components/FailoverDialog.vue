@@ -18,6 +18,7 @@ import FormField from './FormField.vue'
 import SafeName from './SafeName.vue'
 import FailoverPlanTable from './FailoverPlanTable.vue'
 import FailoverRefusal from './FailoverRefusal.vue'
+import ProblemNotice from './ProblemNotice.vue'
 import StatusBadge from './StatusBadge.vue'
 import { endpoints } from '@/api/endpoints'
 import { ApiError } from '@/api/problem'
@@ -267,6 +268,17 @@ function standbyText(g: ShardGroup, serverId: string): string {
         </p>
 
         <p v-if="topology.isPending.value" role="status">Reading the shard groups ...</p>
+        <div
+          v-else-if="topology.isError.value && !topology.data.value"
+          class="stack"
+          data-testid="topology-error"
+        >
+          <p>
+            The shard groups could not be read, so it is not known which groups this concerns.
+            Nothing can be chosen until they are read.
+          </p>
+          <ProblemNotice :error="topology.error.value" @retry="topology.refetch()" />
+        </div>
         <p
           v-else-if="owned.length === 0"
           class="notice tone-info"

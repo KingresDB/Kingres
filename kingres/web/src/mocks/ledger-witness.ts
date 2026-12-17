@@ -15,6 +15,8 @@ interface WitnessState {
   items: S['LedgerWitness'][]
   settings: S['LedgerWitnessSettings']
   next: number
+  /** How many times a start of a new epoch succeeded, per database. */
+  epochs: Record<string, number>
 }
 
 // The state is kept per mock state: `resetMockState` replaces the mock state, so a new one starts empty.
@@ -33,6 +35,7 @@ function stateOf(c: Ctx): WitnessState {
         assumedColluding: 0,
       },
       next: 1,
+      epochs: {},
     }
     states.set(key, w)
   }
@@ -149,6 +152,7 @@ export function witnessHandlers(): Partial<Record<OperationId, Handler>> {
         epochView(
           db,
           w.items.some((x) => x.enabled),
+          w.epochs[db] ?? 0,
         ),
       )
     },
@@ -164,10 +168,20 @@ export function witnessHandlers(): Partial<Record<OperationId, Handler>> {
           'ledger_epoch_refused',
           'no enabled witness is configured. Nothing was changed.',
         )
-      const view = epochView(db, true)
+      if (b.kind !== 'restore' && b.kind !== 'other')
+        throw problem('validation_failed', 'kind must be restore or other.')
+      if (!b.reason || b.reason.length > 200)
+        throw problem('validation_failed', 'reason is 1 to 200 characters.')
+      if (w.settings.threshold === 0 && !b.confirmHead)
+        throw problem(
+          'ledger_epoch_refused',
+          'the policy has no threshold and the head is not confirmed (confirmHead). Nothing was changed.',
+        )
+      w.epochs[db] = (w.epochs[db] ?? 0) + 1
+      const view = epochView(db, true, w.epochs[db])
       return ok({
         ...view,
-        epoch: view.nextEpoch,
+        epoch: view.epoch,
         closingSize: 7,
         closingRoot: 'ab'.repeat(32),
         accepted: enabled.map((x) => x.name),
@@ -240,12 +254,12 @@ export function aggregateWitnesses(
   }
 }
 
-function epochView(db: string, witnessed: boolean): S['LedgerAggregateEpoch'] {
+function epochView(db: string, witnessed: boolean, started = 0): S['LedgerAggregateEpoch'] {
   return {
     database: db,
-    epoch: 1,
+    epoch: 1 + started,
     origin: `ledger.example.test/kingres/a/${'ab'.repeat(32)}`,
-    nextEpoch: 2,
+    nextEpoch: 2 + started,
     nextOrigin: `ledger.example.test/kingres/a/${'cd'.repeat(32)}`,
     witnessed,
     waiting: false,

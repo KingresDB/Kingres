@@ -129,7 +129,7 @@ describe('where the logo appears', () => {
   })
 
   it('the not-allowed page shows the mark', async () => {
-    const { container } = await renderApp('/security', { user: 'ops' })
+    const { container } = await renderApp('/logs', { user: 'viewer' })
     await screen.findByRole('heading', { level: 1, name: 'Not allowed' })
     await waitFor(() =>
       expect(container.querySelector('main svg[data-variant="mark"]')).not.toBeNull(),

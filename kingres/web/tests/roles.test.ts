@@ -68,8 +68,10 @@ describe('role-based UI', () => {
     expect(await screen.findByRole('dialog', { name: /add server/i })).toBeInTheDocument()
   })
 
-  it('keeps an operator out of admin-only pages', async () => {
-    const { router } = await renderApp('/security', { user: 'ops' })
+  // Since the second review of 0.5 no page is for kingres_admin alone (Security opens for kingres_ops, who may read
+  // the stored secrets): the rule is shown with the logs, which need kingres_ops, and a read-only role.
+  it('keeps a role out of a page that needs a higher one', async () => {
+    const { router } = await renderApp('/logs', { user: 'viewer' })
     await waitFor(() => expect(router.currentRoute.value.name).toBe('forbidden'))
     expect(await screen.findByText(/your account cannot open this page/i)).toBeInTheDocument()
   })
