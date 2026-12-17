@@ -60,6 +60,16 @@ const tone = (s: string): string =>
           </tbody>
         </table>
       </TableWrap>
+      <button
+        v-if="lineages.query.hasNextPage.value"
+        type="button"
+        class="btn"
+        :disabled="lineages.query.isFetchingNextPage.value"
+        data-testid="lineages-more"
+        @click="lineages.query.fetchNextPage()"
+      >
+        Load more
+      </button>
     </QueryBoundary>
   </section>
 </template>
