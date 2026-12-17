@@ -5,7 +5,7 @@
 // chooses the files of one release (the signed sums and their notes, the manifest and the package files); they are sent one after the other in
 // the order the server needs, each in chunks that survive a broken connection. The server checks every file against the signed sums when its
 // last byte is in and refuses a file they do not list; nothing is installed by an upload. Needs kingres_admin (the button says so).
-import { computed, ref, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef } from 'vue'
 import { useQueryClient } from '@tanstack/vue-query'
 import GateButton from '@/components/GateButton.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
@@ -15,11 +15,13 @@ import {
   MAX_RELEASE_FILE_BYTES,
   orderReleaseFiles,
   releaseFileNameOk,
+  releaseFileRank,
   upgradeUploaderApi,
 } from '@/lib/upgrade-upload'
 import { formatBytes } from '@/lib/format'
 
 interface Row {
+  key: string
   file: File
   snapshot: UploadSnapshot | null
 }
@@ -28,7 +30,14 @@ const client = useQueryClient()
 const rows = shallowRef<Row[]>([])
 const running = ref(false)
 const stopped = ref<string | null>(null)
+const cancelling = ref(false)
+// One uploader per file, kept for the life of the card: it holds the id of the staged upload, so a pause, a break or the end of the session goes
+// on from the offset the server holds and never starts a second upload of the same file.
+const uploaders = new Map<string, Uploader>()
 let current: Uploader | null = null
+let gone = false
+
+const keyOf = (f: File): string => `${f.name}:${f.size}:${f.lastModified}`
 
 const badNames = computed(() =>
   rows.value.filter((r) => !releaseFileNameOk(r.file.name)).map((r) => r.file.name),
@@ -37,8 +46,7 @@ const tooLarge = computed(() =>
   rows.value.filter((r) => r.file.size > MAX_RELEASE_FILE_BYTES).map((r) => r.file.name),
 )
 const noSums = computed(
-  () =>
-    rows.value.length > 0 && !rows.value.some((r) => r.file.name.startsWith('kingres-SHA256SUMS')),
+  () => rows.value.length > 0 && !rows.value.some((r) => releaseFileRank(r.file.name) === 0),
 )
 const blocked = computed(() => {
   if (rows.value.length === 0) return 'Choose the files of the release first.'
@@ -49,37 +57,63 @@ const blocked = computed(() => {
 const done = computed(
   () => rows.value.length > 0 && rows.value.every((r) => r.snapshot?.phase === 'complete'),
 )
+// Rows whose staged upload exists on the server and is not complete: they can be continued, and cancelled (deleted).
+const partial = computed(() =>
+  rows.value.filter((r) => r.snapshot?.uploadId != null && r.snapshot.phase !== 'complete'),
+)
+const canContinue = computed(() => partial.value.length > 0)
+const pendingDelete = computed(() => rows.value.filter((r) => r.snapshot?.deletePending))
 
 function choose(e: Event): void {
   const input = e.target as HTMLInputElement
-  const files = Array.from(input.files ?? [])
-  rows.value = orderReleaseFiles(files).map((file) => ({ file, snapshot: null }))
+  const files = orderReleaseFiles(Array.from(input.files ?? []))
+  const keep = new Set(files.map(keyOf))
+  // A staged upload of a file that is no longer chosen would stay on the server with its room reserved: it is deleted.
+  for (const [k, u] of uploaders) {
+    if (!keep.has(k)) {
+      if (u.snapshot.phase !== 'complete') void u.cancel()
+      uploaders.delete(k)
+    }
+  }
+  const before = new Map(rows.value.map((r) => [r.key, r.snapshot]))
+  rows.value = files.map((file) => ({
+    key: keyOf(file),
+    file,
+    snapshot: before.get(keyOf(file)) ?? null,
+  }))
   stopped.value = null
 }
 
-function update(i: number, s: UploadSnapshot): void {
-  const next = rows.value.slice()
-  next[i] = { ...next[i]!, snapshot: s }
-  rows.value = next
+function update(key: string, s: UploadSnapshot): void {
+  if (gone) return
+  rows.value = rows.value.map((r) => (r.key === key ? { ...r, snapshot: s } : r))
 }
 
 async function send(): Promise<void> {
   running.value = true
   stopped.value = null
+  window.addEventListener('beforeunload', leaving)
   try {
-    for (let i = 0; i < rows.value.length; i++) {
-      const row = rows.value[i]!
+    for (const row of rows.value.slice()) {
+      if (gone) return
       if (row.snapshot?.phase === 'complete') continue
-      current = new Uploader({
-        file: row.file,
-        api: upgradeUploaderApi,
-        purpose: 'databaseArchive', // not capped by the size of one import; the cap of a release file is checked above
-        maxFileBytes: MAX_RELEASE_FILE_BYTES,
-        onChange: (s) => update(i, s),
-      })
-      await current.start()
-      const s = current.snapshot
-      if (s.phase !== 'complete') {
+      let up = uploaders.get(row.key)
+      const again = up !== undefined && up.snapshot.uploadId !== null
+      if (!up) {
+        up = new Uploader({
+          file: row.file,
+          api: upgradeUploaderApi,
+          purpose: 'databaseArchive', // not capped by the size of one import; the cap of a release file is checked above
+          maxFileBytes: MAX_RELEASE_FILE_BYTES,
+          onChange: (s) => update(row.key, s),
+        })
+        uploaders.set(row.key, up)
+      }
+      current = up
+      if (again) await up.resume()
+      else await up.start()
+      if (gone || cancelling.value || up.snapshot.phase === 'cancelled') return
+      if (up.snapshot.phase !== 'complete') {
         stopped.value = row.file.name
         return
       }
@@ -88,6 +122,7 @@ async function send(): Promise<void> {
   } finally {
     current = null
     running.value = false
+    window.removeEventListener('beforeunload', leaving)
   }
 }
 
@@ -95,6 +130,35 @@ function pause(): void {
   current?.pause()
 }
 
+// Stops what runs and deletes every staged upload that is not complete (contract: deleteUpgradeUpload). Files that are complete stay in the store.
+async function cancelAll(): Promise<void> {
+  cancelling.value = true
+  try {
+    for (const row of rows.value.slice()) {
+      const up = uploaders.get(row.key)
+      if (!up || up.snapshot.phase === 'complete') continue
+      await up.cancel()
+      if (!up.snapshot.deletePending) {
+        uploaders.delete(row.key)
+        rows.value = rows.value.map((r) => (r.key === row.key ? { ...r, snapshot: null } : r))
+      }
+    }
+    stopped.value = null
+  } finally {
+    cancelling.value = false
+  }
+}
+
+function leaving(e: BeforeUnloadEvent): void {
+  e.preventDefault()
+}
+
+onBeforeUnmount(() => {
+  gone = true
+  window.removeEventListener('beforeunload', leaving)
+  // Stops the request in flight and the loop; the staged upload stays on the server (it expires), nothing more is sent.
+  for (const u of uploaders.values()) u.detach()
+})
 const percent = (s: UploadSnapshot | null): number =>
   s && s.size > 0 ? Math.floor((s.offset / s.size) * 100) : 0
 const phaseText = (s: UploadSnapshot | null): string => {
@@ -108,9 +172,11 @@ const phaseText = (s: UploadSnapshot | null): string => {
     case 'paused':
       return `paused at ${percent(s)} %`
     case 'password':
-      return 'your session ended: sign in again in another tab, then send again'
+      return 'your session ended: sign in again in another tab, then press Continue'
     case 'cancelled':
-      return 'cancelled'
+      return s.deletePending
+        ? 'cancelled, but the staged file could not be deleted yet'
+        : 'cancelled'
     case 'failed':
       return s.failure === 'checksum'
         ? 'refused: the file differs from the signed sums'
@@ -119,6 +185,18 @@ const phaseText = (s: UploadSnapshot | null): string => {
       return 'waiting'
   }
 }
+// Read aloud when a file changes phase (not on every percent).
+const liveText = computed(() => {
+  const r =
+    rows.value.find(
+      (x) => x.snapshot && x.snapshot.phase !== 'complete' && x.snapshot.phase !== 'idle',
+    ) ?? null
+  if (!r || !r.snapshot) return done.value ? 'Every file is in the store.' : ''
+  const p = r.snapshot.phase
+  return p === 'sending' || p === 'starting'
+    ? `Sending ${r.file.name}`
+    : `: ${phaseText(r.snapshot)}`
+})
 const lastProblem = computed(() => rows.value.find((r) => r.snapshot?.problem)?.snapshot?.problem)
 </script>
 
@@ -154,15 +232,24 @@ const lastProblem = computed(() => rows.value.find((r) => r.snapshot?.problem)?.
       Larger than 1 GiB: <SafeName :value="tooLarge.join(', ')" :max="200" />.
     </p>
     <ol v-if="rows.length" class="stack" data-testid="upgrade-upload-list">
-      <li v-for="r in rows" :key="r.file.name">
+      <li v-for="r in rows" :key="r.key">
         <SafeName :value="r.file.name" :max="120" />
         <span class="muted"> {{ formatBytes(r.file.size) }}, {{ phaseText(r.snapshot) }}</span>
+        <progress
+          v-if="r.snapshot && r.snapshot.phase !== 'idle'"
+          :value="r.snapshot.offset"
+          :max="r.snapshot.size"
+          :aria-label="`Progress of ${r.file.name}`"
+        ></progress>
       </li>
     </ol>
+    <p class="sr-only" role="status" aria-live="polite" data-testid="upgrade-upload-live">
+      {{ liveText }}
+    </p>
     <ProblemNotice v-if="stopped && lastProblem" :error="lastProblem" />
     <p v-if="stopped" class="notice tone-warn" role="status" data-testid="upgrade-upload-stopped">
       The upload stopped at <SafeName :value="stopped" :max="120" />. The files before it are in the
-      store; send again to go on.
+      store; press Continue to go on, or Cancel to delete what was sent of the file.
     </p>
     <p v-if="done" class="notice tone-ok" role="status" data-testid="upgrade-upload-done">
       Every file is in the store. The release is listed above when its manifest and sums are
@@ -177,7 +264,7 @@ const lastProblem = computed(() => rows.value.find((r) => r.snapshot?.problem)?.
         data-testid="upgrade-upload-send"
         @click="send"
       >
-        Send the files
+        {{ canContinue ? 'Continue' : 'Send the files' }}
       </GateButton>
       <button
         v-if="running"
@@ -187,6 +274,16 @@ const lastProblem = computed(() => rows.value.find((r) => r.snapshot?.problem)?.
         @click="pause"
       >
         Pause
+      </button>
+      <button
+        v-if="running || canContinue || pendingDelete.length"
+        type="button"
+        class="btn btn-small"
+        :disabled="cancelling"
+        data-testid="upgrade-upload-cancel"
+        @click="cancelAll"
+      >
+        Cancel the upload
       </button>
     </div>
   </section>
