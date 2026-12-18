@@ -18,12 +18,14 @@ use KingresShardTest qw(make_node run_sql);
 my $n1 = make_node('cf1', extra => "kingres_shard.node_timeout = 3\n");
 my $n2 = make_node('cf2', replication => 1);
 my $n3 = make_node('cf3', replication => 1, extra => "track_functions = 'all'\n");
+my $n4 = make_node('cf4');
 $n1->safe_psql('postgres', 'CREATE EXTENSION kingres_shard');
 $n1->safe_psql('postgres', sprintf("SELECT kingres.init_cluster('%s', %d)", $n1->host, $n1->port));
 
 # new nodes that have the extension already
 $n2->safe_psql('postgres', 'CREATE EXTENSION kingres_shard');
 $n3->safe_psql('postgres', 'CREATE EXTENSION kingres_shard');
+$n4->safe_psql('postgres', 'CREATE EXTENSION kingres_shard');
 
 # n2 has a synchronous standby that nobody serves: its PREPARE waits, the wait is cancelled after node_timeout, and the answer of
 # internal_sync_confirm is "no"
@@ -44,7 +46,17 @@ for (1 .. 30)
 	last if $calls > 0;
 	sleep 1;
 }
+is($n3->safe_psql('postgres', 'SELECT count(*) FROM pg_prepared_xacts'), '0', '... and nothing stays prepared on it');
 cmp_ok($calls, '>', 0, '... and the new node was asked internal_sync_confirm');
 unlike(PostgreSQL::Test::Utils::slurp_file($n3->logfile), qr/ERROR:/, '... with no error in the log of the new node');
+
+# n4 has a function that raises undefined_function from inside: that is a failed confirmation, not "nothing to confirm"
+$n4->safe_psql('postgres', q{ALTER EXTENSION kingres_shard DROP FUNCTION kingres.internal_sync_confirm(integer); DROP FUNCTION kingres.internal_sync_confirm(integer);
+  CREATE FUNCTION kingres.internal_sync_confirm(integer) RETURNS boolean LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION USING ERRCODE = '42883', MESSAGE = 'function raised from inside'; END $$});
+($rc, undef, $err) = run_sql($n1, sprintf("SELECT kingres.add_node('%s', %d)", $n4->host, $n4->port));
+isnt($rc, 0, 'add_node refuses a new node whose confirmation raises undefined_function from inside') or diag($err);
+like($err, qr/could not confirm the prepared transaction/, '... with the message of the confirmation');
+is($n1->safe_psql('postgres', 'SELECT count(*) FROM kingres.node'), '2', 'the cluster did not get that node');
+is($n4->safe_psql('postgres', 'SELECT count(*) FROM pg_prepared_xacts'), '0', '... and nothing stays prepared on it');
 
 done_testing();

@@ -3082,10 +3082,11 @@ prepare_one(KsConn *kc)
 	 * to confirm".  The schema "kingres" is shared with kingres_columnar and kingres_ledger: a node that has one of them
 	 * has the schema and not the function, which is the same case (undefined_function) -- but only for the node that add_node is
 	 * making part of the cluster (new_node): a participant of a cluster that lacks the function must fail, not skip the confirmation.
+	 * The batch of the new node looks the function up itself (to_regprocedure) and cannot meet a missing schema or function, so an error there (also 3F000 or 42883 raised
+	 * from inside the function) is a failed confirmation, never "nothing to confirm": the exemption is not applied to it.
 	 */
-	schema_missing = (prepared && res != NULL && PQresultStatus(res) == PGRES_FATAL_ERROR &&
-					  (kingres_shard_result_sqlstate(res) == ERRCODE_INVALID_SCHEMA_NAME ||
-					   (kc->new_node && kingres_shard_result_sqlstate(res) == ERRCODE_UNDEFINED_FUNCTION)));
+	schema_missing = (prepared && !kc->new_node && res != NULL && PQresultStatus(res) == PGRES_FATAL_ERROR &&
+					  kingres_shard_result_sqlstate(res) == ERRCODE_INVALID_SCHEMA_NAME);
 	if (!schema_missing &&
 		(res == NULL || PQresultStatus(res) != PGRES_TUPLES_OK || confirmed != 1))
 	{
