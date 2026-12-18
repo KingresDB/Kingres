@@ -108,6 +108,29 @@ describe('the guided set-up of a mirror', () => {
     expect(setup.getByTestId('ms-next-4')).toHaveAttribute('aria-disabled', 'true')
   })
 
+  it('creates a missing target database over the guide, which keeps its answers and takes the new database', async () => {
+    const user = userEvent.setup()
+    const setup = await toStep(user, 'postgres')
+    await user.clear(setup.getByTestId('ms-target'))
+    await user.type(setup.getByTestId('ms-target'), 'mirrored')
+    await user.click(setup.getByTestId('ms-next-2'))
+    await user.click(await setup.findByTestId('ms-create-database-open'))
+    const dialog = await screen.findByRole('dialog', { name: /create database/i })
+    expect(within(dialog).getByLabelText(/^name/i)).toHaveValue('mirrored')
+    await user.click(within(dialog).getByRole('button', { name: /^create database$/i }))
+    await waitFor(
+      () => expect(screen.queryByRole('dialog', { name: /create database/i })).toBeNull(),
+      {
+        timeout: 20_000,
+      },
+    )
+    // still the guide, at the same step, with every answer
+    expect(screen.getByTestId('mirror-setup')).toBeInTheDocument()
+    expect(setup.getByTestId('ms-target')).toHaveValue('mirrored')
+    expect(setup.getByTestId('ms-table-0')).toHaveValue('orders')
+    await waitFor(() => expect(setup.queryByTestId('ms-create-database')).toBeNull())
+  })
+
   it('asks for the acknowledgement truncate_not_seen for a connector that reports no truncates', async () => {
     const user = userEvent.setup()
     const setup = await toStep(user, 'sqlserver')

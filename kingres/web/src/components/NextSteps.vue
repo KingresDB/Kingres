@@ -6,6 +6,7 @@
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import AppIcon from './AppIcon.vue'
+import { requiredRoleFor, type OperationId } from '@/api/roles'
 import { useSessionStore } from '@/stores/session'
 
 const props = defineProps<{ servers: number; databases: number }>()
@@ -17,35 +18,39 @@ interface Step {
   why: string
   to: { name: string }
   done: boolean
+  /** The operation that does the step: a role below it is told who can instead of being shown nothing. */
+  op: OperationId
+  allowed: boolean
 }
-const steps = computed<Step[]>(() =>
-  [
-    {
-      key: 'servers',
-      title: 'Add a second server',
-      why: 'With one server a shard group has no standby to take over when it fails.',
-      to: { name: 'servers' },
-      done: props.servers >= 2,
-      allowed: session.can('addServer'),
-    },
-    {
-      key: 'database',
-      title: 'Create a database',
-      why: 'Your tables live in databases; a table can be spread over all servers later.',
-      to: { name: 'databases' },
-      done: props.databases >= 1,
-      allowed: session.can('createDatabase'),
-    },
-    {
-      key: 'backup',
-      title: 'Switch on backup',
-      why: 'Add a repository and a schedule, so that the data can be restored.',
-      to: { name: 'backup' },
-      done: false,
-      allowed: session.can('getBackupOverview'),
-    },
-  ].filter((s) => s.allowed),
-)
+const steps = computed<Step[]>(() => [
+  {
+    key: 'servers',
+    title: 'Add a second server',
+    why: 'With one server a shard group has no standby to take over when it fails.',
+    to: { name: 'servers' },
+    done: props.servers >= 2,
+    op: 'addServer',
+    allowed: session.can('addServer'),
+  },
+  {
+    key: 'database',
+    title: 'Create a database',
+    why: 'Your tables live in databases; a table can be spread over all servers later.',
+    to: { name: 'databases' },
+    done: props.databases >= 1,
+    op: 'createDatabase',
+    allowed: session.can('createDatabase'),
+  },
+  {
+    key: 'backup',
+    title: 'Switch on backup',
+    why: 'Add a repository and a schedule, so that the data can be restored.',
+    to: { name: 'backup' },
+    done: false,
+    op: 'enableBackup',
+    allowed: session.can('enableBackup'),
+  },
+])
 const open = computed(() => steps.value.filter((s) => !s.done))
 const show = computed(() => props.servers < 2 || props.databases < 1)
 </script>
@@ -65,7 +70,10 @@ const show = computed(() => props.servers < 2 || props.databases < 1)
           <strong>{{ s.title }}</strong>
           <span class="muted">{{ s.why }}</span>
         </span>
-        <RouterLink :to="s.to" class="btn btn-small">Open</RouterLink>
+        <RouterLink v-if="s.allowed" :to="s.to" class="btn btn-small">Open</RouterLink>
+        <span v-else class="muted" :data-testid="`next-role-${s.key}`"
+          >Needs the {{ requiredRoleFor(s.op) }} cluster role</span
+        >
       </li>
     </ol>
   </section>

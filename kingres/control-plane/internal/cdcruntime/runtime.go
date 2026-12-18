@@ -334,6 +334,8 @@ type Runtime struct {
 	Capability func(ctx context.Context) ([]string, error)
 	// CheckStartFn is the check of the start made in the request (Driver.CheckStart).
 	CheckStartFn func(ctx context.Context, mirrorID int64, req map[string]any) error
+	// Container says that the cluster was formed by the Kubernetes chart or operator (orchestrator: kubernetes), where a mirror cannot run in this release (design section 22).
+	Container bool
 }
 
 var supported = map[string]bool{KindGuardRepair: true, KindPreflight: true, KindRelease: true, KindAbandon: true, KindPrepare: true, KindSnapshotTable: true, KindStop: true, KindCutoverPlan: true, KindCutover: true, KindCutoverCancel: true, KindFinish: true}
@@ -447,4 +449,13 @@ func (r *Runtime) CheckStart(ctx context.Context, mirrorID int64, req map[string
 		return nil
 	}
 	return r.CheckStartFn(ctx, mirrorID, req)
+}
+
+// RequireHost refuses (422 not_available_in_container) the start of a mirror and the test of a source on a cluster formed by the Kubernetes chart or operator: a mirror is
+// not available there in this release (design section 22; the guide says so). The same problem shape as the outgoing live transfer's refusal.
+func (r *Runtime) RequireHost() error {
+	if r.Container {
+		return problem.New(problem.NotAvailableInContainer, "Change data capture is not available on a cluster formed by the Kubernetes chart or operator.")
+	}
+	return nil
 }

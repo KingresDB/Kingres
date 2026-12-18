@@ -6,11 +6,15 @@
 // request asks for the task with `Prefer: respond-async` and the answer is 202 with it, which the dialog follows with
 // the usual progress view (before, it guessed the task by listing). When the standbys already match, no task starts,
 // the answer is 200 with the settings, and the dialog says so.
-import { computed, getCurrentScope, onScopeDispose, ref } from 'vue'
+import { computed, getCurrentScope, onScopeDispose, reactive, ref, toRef } from 'vue'
+import DraftNotice from './DraftNotice.vue'
+import { useDialogDraft } from '@/composables/useDialogDraft'
 import { useQueryClient } from '@tanstack/vue-query'
 import AppDialog from './AppDialog.vue'
 import FormField from './FormField.vue'
 import ProblemNotice from './ProblemNotice.vue'
+import RemedyLink from './RemedyLink.vue'
+import { addServerRemedy } from '@/lib/remedies/cluster'
 import TaskProgress from './TaskProgress.vue'
 import { endpoints } from '@/api/endpoints'
 import { describeProblem } from '@/api/problem'
@@ -32,7 +36,10 @@ const client = useQueryClient()
 const announce = useAnnounce()
 const notices = useTaskNoticeStore()
 
-const count = ref<number | string>(props.current)
+const form = reactive<{ count: number | string }>({ count: props.current })
+// The link to add a server leaves the page: the number typed is kept for the way back.
+const draft = useDialogDraft('replica-count', 'Change the replica count', form)
+const count = toRef(form, 'count')
 const phase = ref<'form' | 'sending' | 'following' | 'none'>('form')
 const error = ref<unknown>(null)
 const submitted = ref(false)
@@ -54,7 +61,14 @@ const possible = computed(() => Math.max(0, Math.min(wanted.value, props.serverC
 const lowering = computed(() => wanted.value < props.current)
 
 function refresh(): void {
-  for (const key of [keys.topology, keys.clusterSettings, keys.cluster, keys.tasks, keys.alerts])
+  for (const key of [
+    keys.topology,
+    keys.clusterSettings,
+    keys.createOptions,
+    keys.cluster,
+    keys.tasks,
+    keys.alerts,
+  ])
     void client.invalidateQueries({ queryKey: key })
 }
 const tracker = useTask({ onSettled: () => refresh() })
@@ -69,6 +83,8 @@ if (getCurrentScope()) {
 }
 
 async function confirm(): Promise<void> {
+  // Enter in the field and the button both come here: a request that is on its way is not sent twice.
+  if (phase.value === 'sending') return
   submitted.value = true
   error.value = null
   if (validation.value) return
@@ -76,7 +92,9 @@ async function confirm(): Promise<void> {
   try {
     // Since 0.9.0 the answer names the task the change started (202 with Prefer: respond-async); no task
     // starts when the standbys already match.
-    const answer = await endpoints.updateClusterSettingsAsync({ defaultReplicaCount: wanted.value })
+    const answer = await draft.guard(() =>
+      endpoints.updateClusterSettingsAsync({ defaultReplicaCount: wanted.value }),
+    )()
     refresh()
     announce('Replica count saved.')
     if (disposed) return
@@ -100,6 +118,7 @@ async function confirm(): Promise<void> {
     @close="emit('close')"
   >
     <template v-if="phase === 'form' || phase === 'sending'">
+      <DraftNotice :show="draft.restored.value" @discard="draft.discard()" />
       <p>
         Every shard group gets this many standbys, as far as the servers allow: a group never has
         two instances on one server, so {{ serverCount }}
@@ -133,14 +152,15 @@ async function confirm(): Promise<void> {
           longer stopped when it loses its lease.
         </span>
       </p>
-      <p v-else-if="wanted > current" class="muted" data-testid="replica-raising">
+      <div v-else-if="wanted > current" class="muted" data-testid="replica-raising">
         Creating a standby copies the whole shard group with a base backup, which takes time and
         load. A new standby does not hold up commits until it streams.
         <template v-if="possible < wanted"
           >With {{ serverCount }} server(s) only {{ possible }} can be created, so groups stay under
-          replicated and the alert "Shard group has too few standbys" is raised.</template
-        >
-      </p>
+          replicated and the alert "Shard group has too few standbys" is raised.
+          <RemedyLink :remedy="addServerRemedy"
+        /></template>
+      </div>
       <ProblemNotice v-if="error" :error="error" />
     </template>
     <template v-else>

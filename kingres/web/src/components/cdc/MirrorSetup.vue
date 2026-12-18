@@ -11,6 +11,8 @@ import { RouterLink } from 'vue-router'
 import FormField from '@/components/FormField.vue'
 import GateButton from '@/components/GateButton.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
+import RemedyLink from '@/components/RemedyLink.vue'
+import CreateDatabaseDialog from '@/components/CreateDatabaseDialog.vue'
 import SafeName from '@/components/SafeName.vue'
 import { safeText } from '@/lib/safe-text'
 import TableWrap from '@/components/TableWrap.vue'
@@ -33,6 +35,10 @@ import {
 import type { CdcMirror, CdcSource } from '@/api/types'
 import type { components } from '@/api/schema'
 
+const props = defineProps<{
+  /** A mirror that was saved and not started (a draft, or ready): the guide goes on from its check, with the same steps 4 and 5. */
+  resume?: CdcMirror
+}>()
 const emit = defineEmits<{ close: [] }>()
 const client = useQueryClient()
 
@@ -87,6 +93,12 @@ const hasReference = computed(() => filled.value.some((r) => r.kind === 'referen
 const databases = useDatabases()
 const name = ref('')
 const target = ref('')
+/** The dialog that creates the missing target database without leaving the guide. */
+const creatingDb = ref(false)
+function databaseCreated(name: string): void {
+  creatingDb.value = false
+  target.value = name
+}
 // A database that SQL made is a valid target too (the service role connects to any database by name): the check knows those names when the person may list them;
 // otherwise it cannot tell and leaves the answer to the preflight of the server.
 const session = useSessionStore()
@@ -145,6 +157,23 @@ const checking = useTaskAction<void>(() => endpoints.preflightCdcMirror(mirror.v
   invalidate: () => [keys.cdcMirrors, ['cdcSetupMirror']],
 })
 const acked = ref<string[]>([])
+/** The tables of a mirror that is taken up again (the review lists them). */
+const resumedTables = ref<string[]>([])
+if (props.resume) {
+  const r = props.resume
+  sourceId.value = r.sourceId
+  name.value = r.name
+  target.value = r.databaseName
+  mirror.value = r
+  step.value = 4
+  void checking.run()
+  endpoints
+    .listCdcMirrorTables(r.mirrorId)
+    .then((t) => {
+      resumedTables.value = t.items.map((x) => `${x.sourceSchema}.${x.sourceTable}`)
+    })
+    .catch(() => undefined)
+}
 
 async function createDraft(): Promise<void> {
   creating.value = true
@@ -212,7 +241,7 @@ const step2Errors = computed(() => {
   if (!target.value.trim()) e.push('Choose the target database of this cluster.')
   else if (databases.data.value && !targetKnown.value)
     e.push(
-      `The database ${target.value.trim()} does not exist in this cluster. Create it on the Databases page first: the mirror does not create it, and a mirror whose target is missing fails when it starts.`,
+      `The database ${target.value.trim()} does not exist in this cluster. Create it first (the button below opens the form here): the mirror does not create it, and a mirror whose target is missing fails when it starts.`,
     )
   if (filled.value.length === 0) e.push('Name at least one table.')
   return e
@@ -407,6 +436,29 @@ function next2(): void {
       <ul v-if="submitted2 && step2Errors.length" class="field-error" role="alert">
         <li v-for="e in step2Errors" :key="e">{{ e }}</li>
       </ul>
+      <p
+        v-if="submitted2 && databases.data.value && !targetKnown"
+        class="muted"
+        data-testid="ms-create-database"
+      >
+        <!-- the step is taken here, in a dialog over the guide: the guide keeps every answer and the new
+             database becomes its target -->
+        <GateButton
+          op="createDatabase"
+          small
+          data-testid="ms-create-database-open"
+          @click="creatingDb = true"
+          >Create the database {{ target.trim() }}</GateButton
+        >
+        <RemedyLink
+          v-if="!session.can('createDatabase')"
+          :remedy="{
+            label: 'Creating a database',
+            to: { name: 'databases' },
+            op: 'createDatabase',
+          }"
+        />
+      </p>
       <div class="row">
         <button type="button" class="btn" @click="step = 1">Back</button>
         <button type="button" class="btn btn-primary" data-testid="ms-next-2" @click="next2">
@@ -614,6 +666,9 @@ function next2(): void {
             ><template v-if="n > 0">, </template
             ><SafeName :value="`${r.schema}.${r.table}`" :max="80"
           /></template>
+          <template v-for="(t, n) in filled.length === 0 ? resumedTables : []" :key="t"
+            ><template v-if="n > 0">, </template><SafeName :value="t" :max="80"
+          /></template>
         </dd>
         <dt>On a truncate</dt>
         <dd>
@@ -659,6 +714,9 @@ function next2(): void {
         <button type="button" class="btn" :disabled="starting.isBusy.value" @click="step = 4">
           Back
         </button>
+        <span v-if="!allAcked" class="muted" data-testid="ms-start-wait">
+          Acknowledge every item of the check first (Back).
+        </span>
         <GateButton
           op="startCdcMirror"
           variant="primary"
@@ -671,5 +729,11 @@ function next2(): void {
         </GateButton>
       </div>
     </div>
+    <CreateDatabaseDialog
+      v-if="creatingDb"
+      :initial-name="target.trim()"
+      @close="creatingDb = false"
+      @done="databaseCreated"
+    />
   </section>
 </template>

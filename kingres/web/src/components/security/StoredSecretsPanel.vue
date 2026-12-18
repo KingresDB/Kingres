@@ -4,7 +4,9 @@
 // The shared credential store (contract 0.43.0; ADR 0067). The page shows the STATE of the secrets that KingresDB keeps for other systems:
 // the kind, the owner, the generations and what every server holds. It has no field that takes a secret and none that shows one: a secret is written where its owner
 // is made (a backup repository, a transfer connection), and no operation of the store returns it.
+import { ref } from 'vue'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
+import ConfirmDialog from '../ConfirmDialog.vue'
 import QueryBoundary from '../QueryBoundary.vue'
 import GateButton from '../GateButton.vue'
 import TableWrap from '../TableWrap.vue'
@@ -22,10 +24,15 @@ const client = useQueryClient()
 const list = useQuery({ queryKey: keys.storedSecrets, queryFn: endpoints.listSecrets })
 const refresh = () => client.invalidateQueries({ queryKey: keys.storedSecrets })
 
+// A staged generation that is discarded is gone: the person confirms it first.
+const discarding = ref<{ id: string; generation: number } | null>(null)
 const discard = useMutation({
   mutationFn: (v: { id: string; generation: number }) =>
     endpoints.discardStagedSecret(v.id, v.generation),
-  onSuccess: refresh,
+  onSuccess: async () => {
+    discarding.value = null
+    await refresh()
+  },
 })
 const confirm = useMutation({
   mutationFn: (id: string) => endpoints.confirmSecretRotated(id),
@@ -90,7 +97,10 @@ const confirm = useMutation({
                   v-if="r.stagedGeneration > 0"
                   op="discardStagedSecret"
                   small
-                  @click="discard.mutate({ id: r.secretId, generation: r.stagedGeneration })"
+                  @click="
+                    (discard.reset(),
+                    (discarding = { id: r.secretId, generation: r.stagedGeneration }))
+                  "
                 >
                   Discard the staged generation
                 </GateButton>
@@ -98,6 +108,7 @@ const confirm = useMutation({
                   v-if="r.pendingReminders && r.pendingReminders.length > 0"
                   op="confirmSecretRotated"
                   small
+                  :disabled="confirm.isPending.value"
                   @click="confirm.mutate(r.secretId)"
                 >
                   It was changed at the external system
@@ -109,7 +120,22 @@ const confirm = useMutation({
       </TableWrap>
       <p v-else class="muted">No secret is stored.</p>
     </QueryBoundary>
-    <ProblemNotice v-if="discard.error.value" :error="discard.error.value" />
     <ProblemNotice v-if="confirm.error.value" :error="confirm.error.value" />
   </section>
+
+  <ConfirmDialog
+    v-if="discarding"
+    title="Discard the staged generation"
+    confirm-label="Discard"
+    danger
+    :busy="discard.isPending.value"
+    @confirm="discard.mutate(discarding)"
+    @cancel="discarding = null"
+  >
+    <p>
+      Generation {{ discarding.generation }} of this secret is removed from every server. The active
+      generation stays as it is. A discarded generation cannot be brought back.
+    </p>
+    <ProblemNotice v-if="discard.error.value" :error="discard.error.value" />
+  </ConfirmDialog>
 </template>

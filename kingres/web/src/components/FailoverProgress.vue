@@ -8,6 +8,7 @@
 // waits for an operator says what it needs and offers "Accept data loss and continue" (a repeat of the request with
 // `allowDataLoss`, built from the options the run was started with) and "Cancel". Cancel is disabled with the reason once
 // a standby has been promoted. Nothing here is drawn from a server string without SafeName.
+import PrereqLink from '@/components/PrereqLink.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import SafeName from './SafeName.vue'
@@ -114,14 +115,18 @@ const assessments = computed(() =>
     }),
 )
 
+// Cancelling stops a failover that may be half done: the person confirms it first.
+const cancelAsked = ref(false)
 const cancel = useMutation({
   mutationFn: () => endpoints.cancelTask(taskId.value as number),
-  onSettled: () =>
-    Promise.all([
+  onSettled: () => {
+    cancelAsked.value = false
+    return Promise.all([
       client.invalidateQueries({ queryKey: keys.failover }),
       client.invalidateQueries({ queryKey: keys.tasks }),
       client.invalidateQueries({ queryKey: keys.topology }),
-    ]),
+    ])
+  },
 })
 
 // Giving up the bootstrap of the map group (contract 0.18.0). The candidate lets go of its lease, and for a planned switchover the old leader rolls back; a
@@ -362,7 +367,9 @@ watch(
         />
       </div>
       <p v-if="!canResume" class="muted">
-        This run cannot be continued from here: start it again from the Servers page, or cancel it.
+        This run cannot be continued from here: start it again from the
+        <PrereqLink :to="{ name: 'servers' }" op="failoverServer">Servers page</PrereqLink>, or
+        cancel it.
       </p>
       <FailoverRefusal
         v-if="resumeError && !deciding"
@@ -386,7 +393,7 @@ watch(
           op="cancelTask"
           :blocked-reason="cancelBlocked"
           data-testid="cancel-failover"
-          @click="cancel.mutate()"
+          @click="cancelAsked = true"
         >
           Cancel
         </GateButton>
@@ -397,7 +404,7 @@ watch(
         op="cancelTask"
         :blocked-reason="cancelBlocked"
         data-testid="cancel-failover"
-        @click="cancel.mutate()"
+        @click="cancelAsked = true"
       >
         Cancel the {{ isSwitchover(run) ? 'switchover' : 'failover' }}
       </GateButton>
@@ -425,6 +432,20 @@ watch(
     </div>
   </section>
 
+  <ConfirmDialog
+    v-if="cancelAsked"
+    title="Cancel the failover"
+    confirm-label="Cancel the failover"
+    danger
+    :busy="cancel.isPending.value"
+    @confirm="cancel.mutate()"
+    @cancel="cancelAsked = false"
+  >
+    <p>
+      The failover stops at the end of the step that runs. Steps that are done stay done and are not
+      undone. The run is recorded as cancelled, and the report says what was done.
+    </p>
+  </ConfirmDialog>
   <ConfirmDialog
     v-if="deciding"
     title="Continue and accept data loss"

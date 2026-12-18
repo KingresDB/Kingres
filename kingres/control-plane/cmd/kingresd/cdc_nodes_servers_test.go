@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
@@ -23,5 +24,15 @@ func TestAGroupWithoutAPrimaryMakesTheServersOfTheGuardAuditUnknown(t *testing.T
 	topo.Groups[1].Primary = nil
 	if got, err := n.Servers(context.Background(), "d"); err == nil {
 		t.Fatalf("a group without a primary must make the answer unknown, got %v", got)
+	}
+}
+
+// The refusal says what to do: the operator repeats after the failover, or removes a group that will not come back (review of 0.5.2, L4).
+func TestTheAnswerForAGroupWithoutAPrimaryNamesTheGroupAndTheWayOut(t *testing.T) {
+	topo := api.ReplicationTopology{Groups: []api.ShardGroup{{ID: 7}}}
+	n := &cdcNodes{topology: func(context.Context) (api.ReplicationTopology, error) { return topo, nil }}
+	_, err := n.Servers(context.Background(), "d")
+	if err == nil || !strings.Contains(err.Error(), "group 7") || !strings.Contains(err.Error(), "repeat") || !strings.Contains(err.Error(), "remove the group") {
+		t.Fatalf("the message must name the group and the way out: %v", err)
 	}
 }

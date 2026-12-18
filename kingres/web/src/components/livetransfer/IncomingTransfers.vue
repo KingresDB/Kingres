@@ -18,6 +18,7 @@ import SafeName from '@/components/SafeName.vue'
 import { safeText } from '@/lib/safe-text'
 import { endpoints } from '@/api/endpoints'
 import { keys } from '@/api/queries'
+import { connectionRequest } from '@/lib/connection-request'
 import type {
   LiveTransfer,
   LiveTransferIncomingChoice,
@@ -92,6 +93,10 @@ const start = useMutation({
   },
   onSettled: refresh,
 })
+function addSource(): void {
+  starting.value = false
+  connectionRequest.value = 'source'
+}
 function openStart(): void {
   read.reset()
   start.reset()
@@ -226,6 +231,16 @@ const abandon = useMutation({
       the new database gets its final name only at the finish. The source needs
       <code>wal_level = logical</code> and a login with <code>REPLICATION</code>.
     </p>
+    <ProblemNotice
+      v-if="pause.error.value"
+      :error="pause.error.value"
+      data-testid="it-pause-error"
+    />
+    <ProblemNotice
+      v-if="resume.error.value"
+      :error="resume.error.value"
+      data-testid="it-resume-error"
+    />
     <QueryBoundary
       :loading="list.isPending.value"
       :error="list.error.value"
@@ -279,6 +294,7 @@ const abandon = useMutation({
                   v-if="t.stateDetail?.startsWith('paused_by_admin:')"
                   op="resumeLiveTransfer"
                   small
+                  :disabled="resume.isPending.value"
                   :data-testid="`it-resume-${t.transferId}`"
                   @click="resume.mutate(t)"
                 >
@@ -288,7 +304,7 @@ const abandon = useMutation({
                   v-else
                   op="pauseLiveTransfer"
                   small
-                  :disabled="!PAUSABLE.includes(t.state)"
+                  :disabled="!PAUSABLE.includes(t.state) || pause.isPending.value"
                   :data-testid="`it-pause-${t.transferId}`"
                   @click="pause.mutate(t)"
                 >
@@ -330,6 +346,22 @@ const abandon = useMutation({
       >
         <input v-bind="slot" v-model="form.databaseName" class="input" data-autofocus />
       </FormField>
+      <p
+        v-if="connections.isSuccess.value && sources.length === 0"
+        class="notice tone-info"
+        role="status"
+        data-testid="it-no-source"
+      >
+        <span>No connection of purpose source is saved yet. An incoming transfer needs one.</span>
+        <GateButton
+          op="createTransferConnection"
+          small
+          data-testid="it-add-source"
+          @click="addSource"
+        >
+          Add a source connection
+        </GateButton>
+      </p>
       <FormField
         v-slot="slot"
         label="Source"

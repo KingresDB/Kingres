@@ -10,6 +10,8 @@ import { useMutation, useQueryClient } from '@tanstack/vue-query'
 import AppDialog from '@/components/AppDialog.vue'
 import FormField from '@/components/FormField.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
+import DraftNotice from '@/components/DraftNotice.vue'
+import { useDialogDraft } from '@/composables/useDialogDraft'
 import KeyCheck from './KeyCheck.vue'
 import { endpoints } from '@/api/endpoints'
 import { describeProblem } from '@/api/problem'
@@ -35,6 +37,9 @@ const form = reactive({
   ackPrivateKey: false,
   ackNoEncryption: false,
 })
+// A link in a refusal leaves the page: what was typed is kept for the way back. Never kept (lib/dialog-drafts.ts): passwords,
+// keys, and every acknowledgement (ackPrivateKey, ackNoEncryption, acknowledgePlainDirectory): they are asked again.
+const draft = useDialogDraft('create-repository', 'Add a repository', form)
 const errors = ref<Record<string, string>>({})
 /** The repository that was made, while its recovery sheet is shown. */
 const made = ref<Created | null>(null)
@@ -62,7 +67,8 @@ const save = useMutation({
       }
     }
     if (form.encryption === 'public-key') body.publicKey = form.publicKey.trim()
-    return endpoints.createBackupRepository(body)
+    // once it was sent, leaving the dialog keeps nothing
+    return draft.guard(() => endpoints.createBackupRepository(body))()
   },
   onSuccess: async (repository) => {
     await client.invalidateQueries({ queryKey: keys.backup })
@@ -86,6 +92,8 @@ const onDataDisk = computed(() => {
 })
 
 function submit(): void {
+  // Enter in a field comes here as well as the button: a save that is on its way is not sent twice.
+  if (save.isPending.value) return
   save.reset()
   errors.value = {}
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/.test(form.name.trim()))
@@ -162,6 +170,12 @@ function finish(): void {
       data-testid="repository-form"
       @submit.prevent="submit"
     >
+      <DraftNotice
+        :show="draft.restored.value"
+        secrets
+        acknowledgements
+        @discard="draft.discard()"
+      />
       <p>
         A repository holds the backups and the archived WAL of the cluster, in a directory that
         every server mounts at the same path or in an S3-compatible bucket. It is probed from every

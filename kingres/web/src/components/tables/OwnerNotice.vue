@@ -6,8 +6,8 @@
 // owner of a table (an index expression, a check, a default) runs as the service role during a conversion or a run, and a policy
 // is repeated by the scheduler with nobody watching. The notice names the owner, says who trusts it (nobody), and for an administrator
 // offers to trust the owner: the button opens the dialog with the name filled in and asks for it to be typed; it never trusts in one click.
+import PrereqLink from '@/components/PrereqLink.vue'
 import { ref } from 'vue'
-import { RouterLink } from 'vue-router'
 import SafeName from '../SafeName.vue'
 import TrustOwnerDialog from '../settings/TrustOwnerDialog.vue'
 import { useSessionStore } from '@/stores/session'
@@ -38,10 +38,10 @@ const trusting = ref(false)
       </span>
       <span>
         If you trust this owner, add it to the list of trusted table owners in the
-        <RouterLink v-if="session.can('getClusterSettings')" :to="{ name: 'settings' }"
-          >cluster settings</RouterLink
-        ><template v-else
-          >cluster settings (a kingres_admin or kingres_ops role reads them)</template
+        <PrereqLink
+          :to="{ name: 'settings', hash: '#settings-trusted-owners' }"
+          op="updateClusterSettings"
+          >cluster settings</PrereqLink
         >.
       </span>
       <span v-if="owner && session.can('updateClusterSettings')">

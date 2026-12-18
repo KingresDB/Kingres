@@ -5,9 +5,9 @@
 // GET with a side effect (every server probes its file system), so nothing here asks for it by itself: it is asked for with a button, and a
 // second plan of one database within ten seconds is refused by the server (429) and said so. A plan with a refusal cannot be started; the
 // refusals are in red with their reasons. The part is off until an administrator turns it on, and then the tab only says where.
+import CloneSettingsLink from './CloneSettingsLink.vue'
 import { computed, ref } from 'vue'
 import { useMutation } from '@tanstack/vue-query'
-import { RouterLink } from 'vue-router'
 import TableWrap from '../TableWrap.vue'
 import ProblemNotice from '../ProblemNotice.vue'
 import SafeName from '../SafeName.vue'
@@ -73,8 +73,7 @@ const minutes = (s: number): string =>
       <p v-if="!enabled" class="notice tone-info" role="status" data-testid="clone-off">
         <span aria-hidden="true">&#9432;</span>
         Clone is turned off. Switch it on in
-        <RouterLink :to="{ name: 'settings' }">Settings, Clone and snapshots</RouterLink>; nothing
-        is asked of the servers until then.
+        <CloneSettingsLink />; nothing is asked of the servers until then.
       </p>
       <div v-else class="stack">
         <p class="muted">

@@ -8,9 +8,10 @@
 import { computed, ref } from 'vue'
 import AppIcon from '@/components/AppIcon.vue'
 import GateButton from '@/components/GateButton.vue'
+import PrereqLink from '@/components/PrereqLink.vue'
 import Stepper, { type StepItem } from '@/components/Stepper.vue'
 import TaskActionDialog from '@/components/TaskActionDialog.vue'
-import EnableBackupDialog from './EnableBackupDialog.vue'
+import EnableBackupFlow from './EnableBackupFlow.vue'
 import CreateRepositoryDialog from './CreateRepositoryDialog.vue'
 import ScheduleDialog from './ScheduleDialog.vue'
 import { endpoints } from '@/api/endpoints'
@@ -147,7 +148,7 @@ const newest = computed(() => taken.value[0] ?? null)
         {{ current.button }} <AppIcon name="arrowRight" :size="14" />
       </GateButton>
     </div>
-    <EnableBackupDialog v-if="open === 'enable'" @close="open = null" />
+    <EnableBackupFlow v-if="open === 'enable'" @close="open = null" />
     <CreateRepositoryDialog v-else-if="open === 'repository'" @close="open = null" />
     <ScheduleDialog v-else-if="open === 'schedule'" @close="open = null" />
     <TaskActionDialog
@@ -161,7 +162,7 @@ const newest = computed(() => taken.value[0] ?? null)
     >
       <p>
         One full backup of every group, one after the other. It runs as a task; you can close this
-        window and follow it on the Tasks page.
+        window and follow it on the <PrereqLink :to="{ name: 'tasks' }">Tasks page</PrereqLink>.
       </p>
     </TaskActionDialog>
     <TaskActionDialog

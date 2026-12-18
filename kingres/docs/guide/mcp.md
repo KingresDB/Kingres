@@ -4,7 +4,7 @@
 
 `kingres-cli mcp serve` is a [Model Context Protocol](https://modelcontextprotocol.io) server. An AI agent that speaks MCP (Claude Code, Claude Desktop, or any other MCP client) can then work with a KingresDB cluster through the REST API: read the state, find and describe operations, call them and follow their tasks. It always acts **as the person who signed in with `kingres-cli`**, and never with more than that sign-in may do. The design decision is [ADR 0084](../adr/0084-ai-agents-work-through-an-mcp-server-of-kingres-cli-with-the-sign-in-of-the-person.md).
 
-It is part of `kingres-cli` (no separate package), for Linux, macOS and Windows. It needs no change to `kingresd`: it works with any server of the same contract revision (0.58.0, the revision this build was made from).
+It is part of `kingres-cli` (no separate package), for Linux, macOS and Windows. It needs no change to `kingresd`: it works with any server of the same contract revision (0.59.0, the revision this build was made from).
 
 ## How it is secured
 

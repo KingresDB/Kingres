@@ -10,6 +10,7 @@ import TableWrap from '@/components/TableWrap.vue'
 import { RouterLink } from 'vue-router'
 import { useQuery } from '@tanstack/vue-query'
 import PageHeader from '@/components/PageHeader.vue'
+import RoleNote from '@/components/RoleNote.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import GateButton from '@/components/GateButton.vue'
@@ -65,6 +66,8 @@ const percentText = (v: number) => percent(v)
     </template>
   </PageHeader>
 
+  <RoleNote op="restartThisServerInstance" what="Starting, stopping or restarting an instance" />
+  <RoleNote op="leaveCluster" what="Leaving the cluster and changing the settings of this server" />
   <QueryBoundary :loading="info.isPending.value" :error="info.error.value" @retry="info.refetch()">
     <div v-if="info.data.value" class="stack-lg">
       <section class="grid-cards" aria-label="Summary">

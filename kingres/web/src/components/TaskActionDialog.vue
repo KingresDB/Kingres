@@ -4,7 +4,8 @@
 // A dialog for an operation that answers 202 + Task: it first states the consequence (default
 // slot) and asks for confirmation, then follows the task and shows its progress.
 // Field errors returned by the server are passed to the slot so forms can show them inline.
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, getCurrentInstance, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 import type { QueryKey } from '@tanstack/vue-query'
 import AppDialog from './AppDialog.vue'
 import TypeToConfirm from './TypeToConfirm.vue'
@@ -49,6 +50,8 @@ const props = withDefaults(
 )
 const emit = defineEmits<{ close: []; done: [task: Task] }>()
 
+// The link to the task needs the router; a dialog mounted without one (a unit test) simply has no link.
+const hasRouter = Boolean(getCurrentInstance()?.appContext.config.globalProperties.$router)
 const typed = ref('')
 const action = useTaskAction<void>(() => props.start(), {
   invalidate: () => props.invalidate,
@@ -140,8 +143,36 @@ const typedOk = computed(
 )
 
 async function confirm(): Promise<void> {
+  // The button, Enter in a field and a repeated key all come here: a request that is on its way is not sent twice.
+  if (action.isStarting.value || started.value) return
   if (props.validate && !props.validate()) return
   await action.run()
+}
+
+/** The fields that submit the form with Enter: one line of text or a number (not a text area, a list or a button). */
+const ENTER_TYPES = new Set([
+  'text',
+  'number',
+  'search',
+  'email',
+  'url',
+  'tel',
+  'password',
+  'date',
+  'time',
+])
+/**
+ * Enter in a field does what the confirm button does, when that button would work. A dialog that is dangerous and has nothing to
+ * type for it ("type the name to confirm") never starts with a stray Enter.
+ */
+function onEnter(event: KeyboardEvent): void {
+  const el = event.target
+  if (event.defaultPrevented || event.isComposing) return
+  if (!(el instanceof HTMLInputElement) || !ENTER_TYPES.has(el.type)) return
+  if (props.danger && props.typeToConfirm === undefined) return
+  if (!typedOk.value || props.confirmDisabled || action.isStarting.value) return
+  event.preventDefault()
+  void confirm()
 }
 </script>
 
@@ -152,7 +183,9 @@ async function confirm(): Promise<void> {
     :persistent="action.isStarting.value"
     @close="emit('close')"
   >
-    <template v-if="!started">
+    <!-- Enter in a field of the form confirms (onEnter); the wrapper adds no box of its own. -->
+    <!-- eslint-disable-next-line vuejs-accessibility/no-static-element-interactions -->
+    <div v-if="!started" style="display: contents" @keydown.enter="onEnter">
       <slot :field-errors="fieldErrors" :error="action.error.value" />
       <TypeToConfirm v-if="typeToConfirm !== undefined" v-model="typed" :expected="typeToConfirm" />
       <template v-if="action.error.value">
@@ -161,9 +194,15 @@ async function confirm(): Promise<void> {
           <ProblemNotice :error="action.error.value" />
         </slot>
       </template>
-    </template>
+    </div>
     <template v-else>
       <TaskProgress :task="shownTask" :poll-error="action.pollError.value" />
+      <p v-if="hasRouter && action.task.value" class="muted" data-testid="task-link">
+        This is task {{ action.task.value.id }}.
+        <RouterLink :to="{ name: 'tasks', query: { task: String(action.task.value.id) } }">
+          Follow it on the Tasks page</RouterLink
+        >.
+      </p>
       <p v-if="action.state.value === 'done'" class="tone-ok notice" role="status">
         <span aria-hidden="true">&#10003;</span> Finished.
       </p>

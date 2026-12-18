@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/vue'
 import userEvent from '@testing-library/user-event'
 import { getState } from '@/mocks/http'
-import { renderApp, settled } from './helpers'
+import { renderApp, settled, hrefOf } from './helpers'
 
 async function openAdopt(name: string) {
   const user = userEvent.setup()
@@ -111,7 +111,7 @@ describe('Adopt database', () => {
     const note = await screen.findByTestId('db-not-managed')
     expect(note).toHaveTextContent(/not managed by the control plane/i)
     expect(
-      within(note).getByRole('link', { name: /adopt it from the databases page/i }),
-    ).toHaveAttribute('href', '/databases')
+      hrefOf(within(note).getByRole('link', { name: /adopt it from the databases page/i })),
+    ).toBe('/databases')
   })
 })

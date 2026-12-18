@@ -216,6 +216,14 @@ function rank(a: string, b: string): number {
                   >
                     Add (restart needed)
                   </GateButton>
+                  <p
+                    v-if="c.missingOn.length > 0"
+                    class="muted"
+                    :data-testid="`missing-${c.library}`"
+                  >
+                    Missing on server <SafeName :value="c.missingOn.join(', ')" :max="200" />:
+                    install the extension's package there first.
+                  </p>
                 </td>
               </tr>
             </tbody>

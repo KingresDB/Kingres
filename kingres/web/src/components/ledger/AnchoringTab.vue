@@ -7,8 +7,10 @@
 // while no target is enabled; the advice that one kind of target is one point of failure; the settings of anchoring; and,
 // for the database chosen, its anchor records. An operation that the server does not build yet is shown as what it is
 // (`?phase7=today`): the calm "not available yet" notice in the place of that part, and the rest of the tab goes on.
+import PrereqLink from '@/components/PrereqLink.vue'
 import { computed, ref } from 'vue'
-import { RouterLink } from 'vue-router'
+import RemedyLink from '@/components/RemedyLink.vue'
+import { ledgerDatabaseRemedy } from '@/lib/remedies/data'
 import { useMutation, useQueryClient } from '@tanstack/vue-query'
 import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import GateButton from '@/components/GateButton.vue'
@@ -263,8 +265,11 @@ function saved(t: LedgerAnchorTarget): void {
             : 'Anchoring is not required: the absence of an anchor raises a notice.'
         }}
         Nothing is blocked either way.
-        <RouterLink v-if="canSettings" :to="{ name: 'settings' }" data-testid="anchor-settings-link"
-          >Change these on the Settings page</RouterLink
+        <PrereqLink
+          v-if="canSettings"
+          :to="{ name: 'settings', hash: '#settings-anchor' }"
+          data-testid="anchor-settings-link"
+          >Change these on the Settings page</PrereqLink
         >
       </p>
       <p v-else class="muted" role="status">Loading.</p>
@@ -272,9 +277,10 @@ function saved(t: LedgerAnchorTarget): void {
 
     <section class="stack" aria-labelledby="anchor-db-h">
       <h2 id="anchor-db-h">Records of a database</h2>
-      <p v-if="databases.length === 0" class="muted" data-testid="no-ledger-database">
-        No database uses the ledger, so there are no anchor records.
-      </p>
+      <div v-if="databases.length === 0" class="stack" data-testid="no-ledger-database">
+        <p class="muted">No database uses the ledger, so there are no anchor records.</p>
+        <RemedyLink :remedy="ledgerDatabaseRemedy" />
+      </div>
       <template v-else>
         <div class="field" style="max-width: 20em">
           <label for="an-db">Database</label>
@@ -288,6 +294,7 @@ function saved(t: LedgerAnchorTarget): void {
           :database-name="props.databaseName"
           :targets="list"
           :targets-known="targets.data.value !== undefined"
+          @add-target="dialog = { kind: 'edit', target: null }"
         />
       </template>
     </section>

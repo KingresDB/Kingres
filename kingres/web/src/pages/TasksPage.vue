@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
+import PrereqLink from '@/components/PrereqLink.vue'
 import { computed, ref } from 'vue'
 import SafeName from '@/components/SafeName.vue'
 import TableWrap from '@/components/TableWrap.vue'
@@ -12,6 +13,8 @@ import StatusBadge from '@/components/StatusBadge.vue'
 import GateButton from '@/components/GateButton.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
 import AppDialog from '@/components/AppDialog.vue'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
+import RemedyLink from '@/components/RemedyLink.vue'
 import TaskProgress from '@/components/TaskProgress.vue'
 import { endpoints } from '@/api/endpoints'
 import { keys, usePagedQuery } from '@/api/queries'
@@ -20,8 +23,10 @@ import FailoverReportDialog from '@/components/FailoverReportDialog.vue'
 import { isFailoverTaskKind } from '@/lib/failover'
 import { taskKindLabel, taskSubjectText, TASK_STATE } from '@/lib/status'
 import { formatAgo } from '@/lib/format'
+import { taskFix } from '@/lib/alert-links'
+import { remedyFor } from '@/lib/remedies'
 import { WAL_MOVE_WARNING_RESUME, isWalMoveWarningPause } from '@/lib/walmove'
-import type { TaskState } from '@/api/types'
+import type { Task, TaskState } from '@/api/types'
 
 const client = useQueryClient()
 // The filter is remembered in this browser.
@@ -41,6 +46,13 @@ const cancel = useMutation({
   mutationFn: (id: number) => endpoints.cancelTask(id),
   onSettled: () => client.invalidateQueries({ queryKey: keys.tasks }),
 })
+// Cancelling a task ends an operation that may be half done: the person confirms it first.
+const cancelling = ref<Task | null>(null)
+function confirmCancel(): void {
+  const t = cancelling.value
+  cancelling.value = null
+  if (t) cancel.mutate(t.id)
+}
 // A link from another page (`/tasks?task=12`) opens that task, also when it is not on the first page.
 const route = useRoute()
 const linked = Number(route.query.task)
@@ -122,6 +134,11 @@ const hasReport = (t: { kind: string; state: string }): boolean =>
               <div v-if="t.error" class="muted">
                 <SafeName :value="t.error.message" kind="text" :max="300" />
               </div>
+              <RemedyLink
+                v-if="t.error && remedyFor(t.error.code)"
+                :remedy="remedyFor(t.error.code)"
+                data-testid="task-remedy"
+              />
               <div v-if="t.detail" class="muted">
                 <SafeName :value="t.detail" kind="text" :max="200" />
               </div>
@@ -154,12 +171,20 @@ const hasReport = (t: { kind: string; state: string }): boolean =>
                   "
                   op="resumeTask"
                   small
+                  :disabled="resume.isPending.value"
                   data-testid="resume-task"
                   @click="resume.mutate(t.id)"
                   >Resume</GateButton
                 >
-                <GateButton v-if="t.cancellable" op="cancelTask" small @click="cancel.mutate(t.id)"
+                <GateButton v-if="t.cancellable" op="cancelTask" small @click="cancelling = t"
                   >Cancel</GateButton
+                >
+                <PrereqLink
+                  v-if="taskFix(t.kind)"
+                  class="btn btn-small"
+                  :to="taskFix(t.kind)!.to"
+                  data-testid="task-fix"
+                  >{{ taskFix(t.kind)!.label }}</PrereqLink
                 >
               </div>
             </td>
@@ -181,6 +206,19 @@ const hasReport = (t: { kind: string; state: string }): boolean =>
     <TaskProgress v-if="open" :task="open" />
     <ProblemNotice v-else-if="fetched.error.value" :error="fetched.error.value" />
     <p v-else role="status">Loading the task ...</p>
+    <RemedyLink
+      v-if="open?.error && remedyFor(open.error.code)"
+      :remedy="remedyFor(open.error.code)"
+      data-testid="detail-remedy"
+    />
+    <p v-if="open && taskFix(open.kind)">
+      <PrereqLink
+        class="btn btn-small"
+        :to="taskFix(open.kind)!.to"
+        data-testid="detail-task-fix"
+        >{{ taskFix(open.kind)!.label }}</PrereqLink
+      >
+    </p>
     <p v-if="open && hasReport(open)">
       <button
         type="button"
@@ -192,6 +230,19 @@ const hasReport = (t: { kind: string; state: string }): boolean =>
       </button>
     </p>
   </AppDialog>
+  <ConfirmDialog
+    v-if="cancelling"
+    :title="`Cancel task ${cancelling.id}?`"
+    confirm-label="Cancel the task"
+    danger
+    @confirm="confirmCancel"
+    @cancel="cancelling = null"
+  >
+    <p>
+      {{ taskKindLabel(cancelling.kind) }} stops at the end of the step that runs. Steps that are
+      done stay done and are not undone. A paused task can be started again with the same request.
+    </p>
+  </ConfirmDialog>
   <FailoverReportDialog v-if="reportId !== null" :report-id="reportId" @close="reportId = null" />
 </template>
 

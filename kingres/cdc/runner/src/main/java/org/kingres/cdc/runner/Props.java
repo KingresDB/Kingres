@@ -199,7 +199,8 @@ final class Props {
         for (JsonNode t : spec.get("tables")) {
             tables.add(t.asText());
         }
-        if (tables.isEmpty()) {
+        // an observer session (writes is false) may name no table: the test of a source asks for the retention and the head, which read no table
+        if (tables.isEmpty() && writes) {
             throw new Rejected("no tables");
         }
         StringBuilder inc = new StringBuilder();
@@ -214,7 +215,9 @@ final class Props {
             // the heartbeat table of a Db2 source (decision P25-19): captured, so that the row the connector writes closes the open transaction of the capture; its events never leave the runner
             inc.append(",").append(quote(hb));
         }
-        p.put("table.include.list", inc.toString());
+        if (inc.length() > 0) {
+            p.put("table.include.list", inc.toString());
+        }
         if (spec.has("columnsExcluded")) {
             StringBuilder ex = new StringBuilder();
             for (JsonNode c : spec.get("columnsExcluded")) {

@@ -4,7 +4,7 @@
 # KingresDB web panel
 
 The management console of KingresDB: a single-page application (Vue 3, TypeScript, Vite) that is a client
-of the REST API in `kingres/api/openapi.yaml` (contract 0.58.0, 398 operations; the generated files follow the same
+of the REST API in `kingres/api/openapi.yaml` (contract 0.59.0, 398 operations; the generated files follow the same
 revision) and nothing else. The information architecture follows the
 "Management panel" chapter of `docs/architecture.md`: a first-run wizard, a **Cluster** scope and a
 **This server** scope. The guide for operators is in [../docs/guide/README.md](../docs/guide/README.md).
@@ -605,6 +605,49 @@ The second review also fixed bugs (`tests/console-review-0-5.test.ts`; the three
 - The servers, the snapshot lists, the orphan snapshots and the schemas polled at a fixed rate through an outage or a 403; the exports, the rebalance and the failover status stopped only for "not supported". They go through `every` or `gated` now, which stop for an unreachable server and back off after failures.
 - A clone, a clone from a snapshot and a reopen started a task that nothing followed: the new database appeared at the next poll. They are followed now (`useTaskAction`), and the databases are read again when the task ends.
 - The preview of a configuration change could show the effects of a request that was no longer in the form, and the reads of a cancelled task could go on for two minutes after its dialog closed.
+
+## Prerequisites and the way back (branch `kingres-19-0.5-mcp`, a review of every page and action)
+
+Every action that waits for another step says why on the page, not only in the tooltip of its button, and offers the step where the
+action is: a link to the page, tab or section where it is done, or the step itself in place (a toggle, a dialog over the one the person
+is in). The step is offered only to a role that may take it; a lower role is told which role takes it.
+
+- **`lib/remedies/`** maps a problem code of the contract to its step `{ label, to, op }`, one file per area (`cluster`, `data`,
+  `operations`, `platform`); `remedyFor(code)` merges them. `ProblemNotice` shows the step under every refusal with that code.
+- **`RemedyLink.vue`** shows a step (`reason` + `remedy`) next to the action it blocks; **`RoleNote.vue`** says in words which role a
+  page's changes need; **`PrereqLink.vue`** is a `RouterLink` to a step, which gives a role that may not open the page of the step the
+  words without a link (never a trip to "forbidden"); with `op`, the operation that takes the step, a role that may open the page but
+  not take the step also gets the words, and the role that takes it.
+- **The way back** (`lib/return-to.ts`, `ReturnBar.vue`): a link to a step carries the page it came from in `?from=`; the page of the step
+  shows "Back to <page>" while the person stays on it (its tabs and sections included) and drops it when they go back, go to another
+  page or another object, or close it. Only a path of this console is followed (`safeReturnPath`: one leading slash, no `//`, no
+  backslash, no control character, at most 2000 characters), a return address never nests, and a link to another tab of the same page
+  carries it too. A dialog closes when a link in it goes somewhere, even to a section of the same page.
+- **Sections a link can open:** Settings `#settings-replication`, `#settings-auto-failover`, `#settings-rebalance`, `#settings-features`,
+  `#settings-trusted-owners`, `#settings-analytics`, `#settings-data-transfer`, `#settings-anchor`, `#settings-clone-snapshot`,
+  `#settings-live-transfer`, `#settings-cdc` (`composables/useHashScroll.ts`); Security `?tab=roles|access|network|ca|secrets|audit`;
+  Upgrade `#up-set-h`, `#up-rel-h`, `#up-upload-h`, `#up-pre-h`, `#up-run-h`, `#up-keys-h`; Servers `#server-groups`; Replication
+  `#rc-h`; the `?tab=` of Backup, Ledger, Warm-up, Extensions, Configuration and the database page; the workbench `?db=`.
+- **Steps taken in place** (a few): switching backup on adds the first repository and comes back with every choice kept and the new
+  repository chosen; the guide of a mirror creates its missing target database over itself; Warm-up turns its switch and a part on in
+  one request; "Remove server" offers the drain or the failover of that server; a configuration change that waits for a restart offers
+  the restart; a database page turns sharding and the ledger on.
+- **Operations the console now calls:** `updateUpgradeSettings`, `retireUpgradeKey`, `updateCdcSource` (the secrets of a source),
+  `takeOverRestore`, `rebuildBackupCatalog`, `listFailoverReports`, `getLdapBindSecretStatus`, `listDatabaseExtensions` and the removal
+  plan, and the detail reads of snapshots, anchor targets and registry entries.
+- **Tests:** `tests/ux-prereq-{cluster,data,operations,platform}.test.ts`, `tests/return-to.test.ts`; `hrefOf()` in `tests/helpers.ts`
+  reads a link's address without its way back.
+
+- **Drafts of dialogs** (`lib/dialog-drafts.ts`, `composables/useDialogDraft.ts`, `composables/useResumeDialog.ts`, `DraftNotice.vue`): a
+  dialog of creation or edit that closes because a link in it was followed keeps what was typed, in memory only, for 30 minutes at most,
+  without any field whose name looks like a secret or an acknowledgement or consent (`ack*`, `acknowledge*`, `accept*`, `confirm*`,
+  `agree*`, `consent*`, and the list `removeWhenDone`, `allowDataLoss` in `neverKept()`: they are asked again); the way back carries
+  `?resume=<key>` and the page reopens the dialog. A draft belongs to a path and, when it had one, a `?tab=`. Drafts are dropped at
+  sign-out, and a dialog that unmounts after an explicit sign-out leaves none. Call `useDialogDraft` right after the form is made and wrap the
+  send in `guard()`; a page that hosts the dialog calls `useResumeDialog` with the keys it may reopen (a dialog that no page can reopen
+  uses `noDialogDraft()`, as the create-database dialog of the mirror guide does).
+- **After a step**, the mutation that takes it invalidates every query the waiting page reads to decide the block, so going back shows the
+  action at once (`tests/ux-deep-freshness.test.ts`).
 
 ## What the panel does for contract 0.30.0 (database import, phase 14c)
 

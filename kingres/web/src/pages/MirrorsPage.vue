@@ -12,6 +12,7 @@ import GateButton from '@/components/GateButton.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
+import RoleNote from '@/components/RoleNote.vue'
 import SafeName from '@/components/SafeName.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import TableWrap from '@/components/TableWrap.vue'
@@ -113,6 +114,7 @@ const turnOn = useMutation({
       reason, when a server lacks one of them.
     </p>
     <ProblemNotice v-if="turnOn.error.value" :error="turnOn.error.value" />
+    <RoleNote op="updateClusterSettings" what="Turning on mirroring" />
     <div class="row">
       <GateButton
         op="updateClusterSettings"
@@ -147,6 +149,11 @@ const turnOn = useMutation({
 
   <div v-else class="stack-lg">
     <MirrorSetup v-if="setup" @close="setup = false" />
+    <RoleNote
+      v-if="settings.isSuccess.value"
+      op="createCdcMirror"
+      what="Setting up or changing a mirror, a source or a setting"
+    />
 
     <section class="card stack" aria-labelledby="ml-h" data-testid="mirrors-list">
       <h2 id="ml-h">Mirrors</h2>
@@ -159,6 +166,16 @@ const turnOn = useMutation({
       >
         <template #empty-action>
           <div class="stack" data-testid="mirrors-empty">
+            <div class="row">
+              <GateButton
+                op="createCdcMirror"
+                variant="primary"
+                data-testid="mirrors-setup-empty"
+                @click="setup = true"
+              >
+                Set up the first mirror
+              </GateButton>
+            </div>
             <p class="muted">The kinds of source, and the versions that are supported:</p>
             <ul data-testid="mirrors-kinds">
               <li v-for="k in SOURCE_KINDS" :key="k.kind">{{ k.label }}: {{ k.versions }}</li>

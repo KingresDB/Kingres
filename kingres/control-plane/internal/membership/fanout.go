@@ -112,3 +112,13 @@ func (m *Manager) PreloadInstances(ctx context.Context, server string) ([]ops.Pr
 	}
 	return res.Instances, nil
 }
+
+// Manager reads the change data capture report of another server (the internal call POST /host/cdc).
+var _ ops.CdcHostReader = (*Manager)(nil)
+
+// CdcHost asks a server for its report of what it can run for change data capture.
+func (m *Manager) CdcHost(ctx context.Context, server string) (api.CdcServer, error) {
+	var res api.CdcServer
+	err := m.do(ctx, server, "POST", "/host/cdc", wire.Empty{}, &res)
+	return res, err
+}

@@ -5,6 +5,8 @@
 // "Not available on this server version yet" is shown as calm information, not as a failure.
 import { computed, onBeforeUnmount, watch } from 'vue'
 import SafeName from './SafeName.vue'
+import RemedyLink from './RemedyLink.vue'
+import { remedyFor } from '@/lib/remedies'
 import { safeText } from '@/lib/safe-text'
 import { ApiError, describeProblem } from '@/api/problem'
 import { claimOnce, releaseOnce, isFirstOfOnce } from '@/lib/notice-once'
@@ -13,6 +15,8 @@ const props = defineProps<{ error: unknown }>()
 const emit = defineEmits<{ retry: [] }>()
 
 const view = computed(() => describeProblem(props.error))
+/** The step the refusal needs first, when its code names one (lib/remedies). */
+const remedy = computed(() => remedyFor(view.value.code))
 /** `Problem.reasons` (contract 0.35.0): one entry for each object that the refusal names, at most 50. */
 const reasons = computed(() =>
   props.error instanceof ApiError ? (props.error.problem.reasons ?? []).slice(0, 50) : [],
@@ -71,6 +75,7 @@ const toneClass = computed(() => `tone-${view.value.tone === 'warning' ? 'warn' 
           <SafeName :value="msg" kind="text" :max="300" />
         </li>
       </ul>
+      <RemedyLink v-if="remedy" :remedy="remedy" />
       <span v-if="view.requestId" class="muted"
         >Request id: <code><SafeName :value="view.requestId" kind="text" :max="80" /></code
       ></span>

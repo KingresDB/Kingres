@@ -5,10 +5,13 @@
 // really runs (there is no read-only mode in the API), a result belongs to the database and the
 // statement that produced it, and a large result is shown in parts.
 import { computed, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import PageHeader from '@/components/PageHeader.vue'
 import GateButton from '@/components/GateButton.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
 import SafeName from '@/components/SafeName.vue'
+import RemedyLink from '@/components/RemedyLink.vue'
+import { createDatabaseRemedy } from '@/lib/remedies/data'
 import TableWrap from '@/components/TableWrap.vue'
 import { endpoints } from '@/api/endpoints'
 import { ApiError, isSessionLost } from '@/api/problem'
@@ -30,6 +33,9 @@ const LONG = 300
 const session = useSessionStore()
 const announce = useAnnounce()
 const databases = useDatabases()
+// "Open the query workbench for this database" on a database page comes here with ?db=name.
+const route = useRoute()
+const asked = typeof route?.query.db === 'string' ? route.query.db : ''
 const database = ref('')
 /** The databases to choose from: the ones the product made for its own work (a transfer's private copy) are left out. */
 const pickable = computed(() =>
@@ -87,7 +93,10 @@ watch(
     // The first database that the control plane manages, else the first one (the Workbench runs SQL on any database).
     if (!database.value) {
       const items = (d?.items ?? []).filter((x) => !isInternalDatabase(x.name))
-      database.value = (items.find((x) => x.managed) ?? items[0])?.name ?? ''
+      database.value =
+        items.find((x) => x.name === asked)?.name ??
+        (items.find((x) => x.managed) ?? items[0])?.name ??
+        ''
     }
   },
   { immediate: true },
@@ -316,6 +325,22 @@ const hiddenRows = computed(() => (result.value?.data.rows.length ?? 0) - shownR
       run the statement too.
     </span>
   </p>
+  <ProblemNotice
+    v-if="databases.error.value"
+    :error="databases.error.value"
+    @retry="databases.refetch()"
+  />
+  <div
+    v-else-if="databases.data.value && pickable.length === 0"
+    class="stack"
+    data-testid="no-database"
+  >
+    <p class="notice tone-info" role="status">
+      <span aria-hidden="true">&#9432;</span>
+      <span>There is no database to run a statement on yet.</span>
+    </p>
+    <RemedyLink :remedy="createDatabaseRemedy" />
+  </div>
   <form v-block-enter-submit class="stack" @submit.prevent>
     <div class="form-row">
       <div class="field">

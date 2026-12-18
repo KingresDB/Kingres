@@ -5,9 +5,11 @@
 // General, Sharding, Replication and Ledger. Every group says which of its settings can still be
 // changed later and which are fixed at creation. Choices, defaults and ranges come from
 // GET /database-create-options, so the server (not the panel) decides what is offered.
-import { computed, reactive, ref, watch } from 'vue'
+import PrereqLink from '@/components/PrereqLink.vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
+import DraftNotice from './DraftNotice.vue'
+import { noDialogDraft, useDialogDraft } from '@/composables/useDialogDraft'
 import { safeText } from '@/lib/safe-text'
-import { RouterLink } from 'vue-router'
 import TaskActionDialog from './TaskActionDialog.vue'
 import FormField from './FormField.vue'
 import QueryBoundary from './QueryBoundary.vue'
@@ -17,6 +19,8 @@ import type { DatabaseCreateRequest, Durability, LedgerMode } from '@/api/types'
 import { DURABILITY_LABEL, LEDGER_MODE_LABEL } from '@/lib/status'
 import { compact, firstError, identifier, integerBetween } from '@/lib/validators'
 
+/** A name to start with: the guide of a mirror opens this dialog for the target it was given. */
+const props = withDefaults(defineProps<{ initialName?: string }>(), { initialName: '' })
 const emit = defineEmits<{ close: []; done: [name: string] }>()
 
 const options = useDatabaseCreateOptions()
@@ -27,7 +31,7 @@ const shardingAvailable = computed(() => settings.data.value?.features.sharding 
 const ledgerAvailable = computed(() => settings.data.value?.features.ledger ?? true)
 
 const form = reactive({
-  name: '',
+  name: props.initialName,
   owner: '',
   encoding: '',
   collation: '',
@@ -41,6 +45,12 @@ const form = reactive({
   digestInterval: 3600,
 })
 const submitted = ref(false)
+// A link in this dialog (cluster settings) leaves the page: what was typed is kept for the way back (composables/useDialogDraft.ts),
+// and the Databases page reopens it. Opened from the guide of a mirror (with a name to start with) nothing is kept: the guide
+// itself starts again on the way back, so no page could reopen this dialog.
+const draft = props.initialName
+  ? noDialogDraft()
+  : useDialogDraft('create-database', 'Create database', form)
 
 // Choosing a mode sets the default of "Distribute new schemas automatically": checked for Schemas, unchecked for Rows and Both
 // (design shard-phase11.md, 10 and 14.1: a database that mixes kinds must not distribute a schema that was meant to be local).
@@ -52,17 +62,29 @@ watch(
 )
 
 // Take the defaults from the server once they are known.
+function applyDefaults(): void {
+  const opts = o.value
+  if (!opts) return
+  form.encoding = opts.encodings.find((e) => e.isDefault)?.name ?? opts.encodings[0]?.name ?? ''
+  form.bucketCount = opts.bucketCount.default
+  form.durability = opts.defaultDurability
+  form.digestInterval = opts.ledgerDigestIntervalSeconds.default
+  // what the server's defaults filled in is the start, not something the person typed
+  void nextTick(() => draft.rebase())
+}
+// A restored form keeps what the person chose; only a form that was left before the choices were known takes them.
 watch(
   o,
-  (opts) => {
-    if (!opts) return
-    form.encoding = opts.encodings.find((e) => e.isDefault)?.name ?? opts.encodings[0]?.name ?? ''
-    form.bucketCount = opts.bucketCount.default
-    form.durability = opts.defaultDurability
-    form.digestInterval = opts.ledgerDigestIntervalSeconds.default
+  () => {
+    if (!draft.restored.value || form.encoding === '') applyDefaults()
   },
   { immediate: true },
 )
+function startOver(): void {
+  draft.discard()
+  applyDefaults()
+}
+if (!draft.restored.value) void nextTick(() => draft.rebase())
 
 /** Collations that go with the chosen encoding (`encodings: null` means every encoding). */
 const collations = computed(() =>
@@ -142,7 +164,7 @@ function payload(): DatabaseCreateRequest {
   }
 }
 
-const start = () => endpoints.createDatabase(payload())
+const start = draft.guard(() => endpoints.createDatabase(payload()))
 const errorFor = (field: string, server: Record<string, string>): string | undefined =>
   errors.value[field] ?? server[field]
 </script>
@@ -154,11 +176,12 @@ const errorFor = (field: string, server: Record<string, string>): string | undef
     wide
     :start="start"
     :validate="validate"
-    :invalidate="[keys.databases]"
+    :invalidate="[keys.databases, keys.ledgerStatus, keys.tasks]"
     @close="emit('close')"
     @done="emit('done', form.name)"
   >
     <template #default="{ fieldErrors }">
+      <DraftNotice :show="draft.restored.value" @discard="startOver" />
       <QueryBoundary
         :loading="options.isPending.value"
         :error="options.error.value"
@@ -235,7 +258,10 @@ const errorFor = (field: string, server: Record<string, string>): string | undef
           </label>
           <p v-if="!shardingAvailable" class="hint muted">
             Sharding is not enabled for this cluster. Enable it in
-            <RouterLink :to="{ name: 'settings' }">cluster settings</RouterLink> first.
+            <PrereqLink :to="{ name: 'settings', hash: '#settings-features' }"
+              >cluster settings</PrereqLink
+            >
+            first.
           </p>
           <p v-else class="hint muted">Sharding can be turned on later, but never off again.</p>
           <fieldset v-if="form.sharding" data-testid="sharding-mode">
@@ -302,8 +328,9 @@ const errorFor = (field: string, server: Record<string, string>): string | undef
           </p>
           <p class="hint muted">
             The replica count is a cluster setting. Change it in
-            <RouterLink :to="{ name: 'settings' }">cluster settings</RouterLink>; a rebalance
-            follows.
+            <PrereqLink :to="{ name: 'settings', hash: '#settings-replication' }"
+              >cluster settings</PrereqLink
+            >; a rebalance follows.
           </p>
         </fieldset>
 
@@ -322,7 +349,10 @@ const errorFor = (field: string, server: Record<string, string>): string | undef
           </FormField>
           <p v-if="!ledgerAvailable" class="hint muted">
             The ledger is not enabled for this cluster. Enable it in
-            <RouterLink :to="{ name: 'settings' }">cluster settings</RouterLink> first.
+            <PrereqLink :to="{ name: 'settings', hash: '#settings-features' }"
+              >cluster settings</PrereqLink
+            >
+            first.
           </p>
           <FormField
             v-slot="slot"

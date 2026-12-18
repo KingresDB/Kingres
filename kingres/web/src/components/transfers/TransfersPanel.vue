@@ -4,8 +4,8 @@
 // The Transfers panel: the staged export files of the signed-in role (size, SHA-256, consistency, expiry), with Download
 // and Delete. The panel says why it shows nothing when data transfer is turned off or the role is too low, and never asks
 // the server for what it would refuse. A file of another role is never listed (the server answers only for the caller).
+import PrereqLink from '@/components/PrereqLink.vue'
 import { computed, ref } from 'vue'
-import { RouterLink } from 'vue-router'
 import { useMutation, useQueryClient } from '@tanstack/vue-query'
 import TableWrap from '@/components/TableWrap.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
@@ -54,8 +54,12 @@ const others = computed(() => all.value.length - shown.value.length)
 /** The uploads this tab started and has not finished with (the tab's own memory; the server lists none). */
 const uploads = computed<StoredUpload[]>(() => listStoredUploads(session.username ?? ''))
 const uploadError = ref<unknown>(null)
+/** The upload whose delete is on its way: its button waits, so one upload is not deleted twice. */
+const deletingUpload = ref<string | null>(null)
 async function deleteUpload(u: StoredUpload): Promise<void> {
+  if (deletingUpload.value !== null) return
   uploadError.value = null
+  deletingUpload.value = u.uploadId
   try {
     await endpoints.deleteDataUpload(u.uploadId)
   } catch (error) {
@@ -66,6 +70,8 @@ async function deleteUpload(u: StoredUpload): Promise<void> {
       if (isSessionLost(error)) reportSessionLost()
       return
     }
+  } finally {
+    deletingUpload.value = null
   }
   forgetUpload(u.uploadId)
 }
@@ -111,7 +117,11 @@ function levels(e: DataExport): string {
       <span
         >Data transfer is turned off for this cluster, so tables cannot be exported or imported. An
         administrator can turn it on under
-        <RouterLink :to="{ name: 'settings' }">Settings, Data transfer</RouterLink>.</span
+        <PrereqLink
+          :to="{ name: 'settings', hash: '#settings-data-transfer' }"
+          op="updateClusterSettings"
+          >Settings, Data transfer</PrereqLink
+        >.</span
       >
     </p>
     <p v-else-if="insecure" class="notice tone-info" role="status" data-testid="transfers-insecure">
@@ -229,6 +239,7 @@ function levels(e: DataExport): string {
             op="deleteDataUpload"
             small
             variant="danger"
+            :disabled="deletingUpload !== null"
             :aria-label="`Delete upload of ${u.fileName}`"
             @click="deleteUpload(u)"
           >

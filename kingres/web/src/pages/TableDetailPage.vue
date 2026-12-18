@@ -13,6 +13,9 @@ import QueryBoundary from '@/components/QueryBoundary.vue'
 import GateButton from '@/components/GateButton.vue'
 import NullableValue from '@/components/NullableValue.vue'
 import SafeName from '@/components/SafeName.vue'
+import RemedyLink from '@/components/RemedyLink.vue'
+import EditDatabaseDialog from '@/components/EditDatabaseDialog.vue'
+import { adoptRemedy, extensionsRemedy, tasksRemedy } from '@/lib/remedies/data'
 import TableWrap from '@/components/TableWrap.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import DistributeTableDialog from '@/components/DistributeTableDialog.vue'
@@ -167,8 +170,18 @@ const dialog = ref<
   | 'drop'
   | 'storage'
   | 'convert'
+  | 'edit'
   | null
 >(null)
+/** Sharding is turned on in the settings of the database; a database the control plane does not manage has none to change. */
+const shardingBlocked = computed(() =>
+  database.data.value?.managed === false
+    ? 'This database is not managed by the control plane: adopt it first.'
+    : '',
+)
+/** The extensions that lock an action of this page (contract 0.35.0), each named once. */
+const lockedBy = computed(() => [...new Set(featureLocks.locks.value.map((l) => l.extension))])
+const showSharding = computed(() => isPlain.value && database.data.value && !shardingOn.value)
 const picked = ref<TablePartition | null>(null)
 function openPartition(kind: 'detach' | 'drop' | 'convert', p: TablePartition): void {
   picked.value = p
@@ -235,6 +248,33 @@ const title = computed(() => `Table ${props.schema}.${props.table}`)
       >&larr; Database <SafeName :value="name" kind="name" :max="80"
     /></RouterLink>
   </p>
+
+  <!-- What an action of the header waits for, with the way to it (a button's reason is only a tooltip). -->
+  <div v-if="showSharding" class="notice tone-info stack" data-testid="table-sharding-off">
+    <span>
+      Sharding is off for this database, so this table cannot be distributed.
+      <GateButton
+        op="updateDatabase"
+        small
+        data-testid="table-turn-on-sharding"
+        :blocked-reason="shardingBlocked"
+        @click="dialog = 'edit'"
+        >Turn on sharding</GateButton
+      >
+    </span>
+    <RemedyLink v-if="shardingBlocked" :remedy="adoptRemedy" />
+  </div>
+  <RemedyLink
+    v-if="heldReason"
+    :remedy="tasksRemedy"
+    :reason="heldReason"
+    data-testid="table-held"
+  />
+  <RemedyLink
+    v-if="lockedBy.length > 0"
+    :remedy="extensionsRemedy(name)"
+    :reason="`Some actions here are locked by ${lockedBy.join(', ')}.`"
+  />
 
   <QueryBoundary
     :loading="detail.isPending.value"
@@ -523,6 +563,11 @@ const title = computed(() => `Table ${props.schema}.${props.table}`)
     </div>
   </QueryBoundary>
 
+  <EditDatabaseDialog
+    v-if="dialog === 'edit' && database.data.value"
+    :database="database.data.value"
+    @close="closeDialog"
+  />
   <DistributeTableDialog
     v-if="dialog === 'distribute' && t"
     :database-name="name"

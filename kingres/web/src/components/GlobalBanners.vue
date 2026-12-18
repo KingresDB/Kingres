@@ -7,6 +7,8 @@ import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useQueryClient } from '@tanstack/vue-query'
 import SafeName from './SafeName.vue'
+import RemedyLink from './RemedyLink.vue'
+import { seeGroups } from '@/lib/remedies/cluster'
 import { ApiError } from '@/api/problem'
 import {
   keys,
@@ -102,6 +104,7 @@ const failover = computed(() =>
       <span>
         <strong>Map group unavailable.</strong> Topology changes, rebalance and distributed DDL are
         paused until it recovers.
+        <RemedyLink :remedy="seeGroups" data-testid="banner-map-remedy" />
       </span>
     </div>
     <div

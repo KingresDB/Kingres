@@ -41,6 +41,10 @@ type FileInfo struct {
 
 // Reader reads the facts of one server. The zero value of every field takes the default of the installed layout; tests set them.
 type Reader struct {
+	// CdcDir is the directory of the record of the change data capture package (kingres-cdc.json); empty takes DefaultCdcDir.
+	CdcDir string
+	// CdcRoot, CdcSocket and Meminfo are the tree of the change data capture package, its runner socket and /proc/meminfo (empty: the defaults; tests set them).
+	CdcRoot, CdcSocket, Meminfo string
 	// BinDir is the binary directory of the installation (its parent holds share).
 	BinDir string
 	// Keytab and Pam are the paths of the two files.
@@ -61,6 +65,9 @@ type Reader struct {
 	// value means the group cannot be told, and the group of the keytab is not judged.
 	ServiceGID func() int
 }
+
+// DefaultCdcDir is where the package of change data capture installs (its files are under /opt/kingres-cdc, not in the prefix of the installation).
+const DefaultCdcDir = "/opt/kingres-cdc/share/packages"
 
 // DefaultLdapConfs are the files of the Debian and of the RPM families.
 var DefaultLdapConfs = []string{"/etc/ldap/ldap.conf", "/etc/openldap/ldap.conf"}
@@ -101,20 +108,31 @@ func (r Reader) Read() api.ServerPackageState {
 var packageNames = map[string]bool{api.PackagePLPython: true, api.PackagePLPerl: true, api.PackageJIT: true}
 
 // Packages lists the optional packages that are installed: the files share/packages/<name>.json that the packages ship (name, version, the files with
-// their digests). Only the names of the release count; a file that cannot be read or whose name differs from its file name is ignored.
+// their digests), and the record of the change data capture package, which lives with its files under /opt/kingres-cdc. Only the names of the release count; a file that
+// cannot be read or whose name differs from its file name is ignored.
 func (r Reader) Packages() []api.InstalledPackage {
 	out := []api.InstalledPackage{}
-	if r.BinDir == "" {
-		return out
+	if r.BinDir != "" {
+		out = append(out, readPackageDir(filepath.Join(filepath.Dir(filepath.Clean(r.BinDir)), "share", "packages"), packageNames)...)
 	}
-	dir := filepath.Join(filepath.Dir(filepath.Clean(r.BinDir)), "share", "packages")
+	cdc := r.CdcDir
+	if cdc == "" {
+		cdc = DefaultCdcDir
+	}
+	out = append(out, readPackageDir(cdc, map[string]bool{api.PackageCDC: true})...)
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func readPackageDir(dir string, names map[string]bool) []api.InstalledPackage {
+	var out []api.InstalledPackage
 	ents, err := os.ReadDir(dir)
 	if err != nil {
 		return out
 	}
 	for _, e := range ents {
 		name := strings.TrimSuffix(e.Name(), ".json")
-		if e.IsDir() || name == e.Name() || !packageNames[name] {
+		if e.IsDir() || name == e.Name() || !names[name] {
 			continue
 		}
 		b, err := readSmall(filepath.Join(dir, e.Name()))
@@ -130,7 +148,6 @@ func (r Reader) Packages() []api.InstalledPackage {
 		}
 		out = append(out, api.InstalledPackage{Name: name, Version: p.Version})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
 }
 

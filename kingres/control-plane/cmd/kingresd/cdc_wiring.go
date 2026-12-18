@@ -24,6 +24,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsource"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/credsvc"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/hostfacts"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/scheduler"
@@ -75,7 +76,7 @@ const cdcKeeperEvery = 10 * time.Second
 // wireCdc connects the mirrors (phase 25) to the manager leader: the driver of the task kinds, the runtime that the handlers call, the keeper job (guard audit and repair,
 // the alerts, the audit events, the metrics), the sweep of the pending secrets, and the hook that makes the guard on the target of a bucket move before the move starts.
 // Parts that need the runner (the source, the snapshot, the stream) are not wired here: their task kinds answer runner_unavailable.
-func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, pg *pgstore.Store, records cdcstore.Records, stateDir string, log *slog.Logger) (*cdcruntime.Runtime, error) {
+func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, pg *pgstore.Store, records cdcstore.Records, stateDir string, container bool, log *slog.Logger) (*cdcruntime.Runtime, error) {
 	nodes := &cdcNodes{topology: cachedTopology(pg.ReplicationTopology, 5*time.Second), dial: pg.ConnectGroupPrimary,
 		service: func(ctx context.Context, db string) (*pgx.Conn, error) { return o.Service.ServiceConn(ctx, db) }}
 	auditFn := func(ctx context.Context, action string, details map[string]any) {
@@ -107,7 +108,7 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 	}
 	var supervisor *cdcrun.Supervisor
 	runMetrics := &cdcrun.Metrics{}
-	runtime := &cdcruntime.Runtime{Records: records, StartFn: o.StartTask}
+	runtime := &cdcruntime.Runtime{Records: records, StartFn: o.StartTask, Container: container}
 	runtime.CheckStartFn = driver.CheckStart
 	runtime.Capability = func(ctx context.Context) ([]string, error) { no, _, err := o.CdcCapability(ctx); return no, err }
 	if o.Creds != nil {
@@ -150,10 +151,27 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 			}
 			return 0
 		}
+		runtime.TestSourceFn = cdcruntime.DebeziumTest{
+			Address: func(ctx context.Context, host string) error { _, err := guard.Check(ctx, host); return err },
+			Servers: o.CdcServers,
+			Probe:   dialers.probeSource,
+		}.Test
 		runtime.PGTestFn = func(ctx context.Context, src cdcstore.Source) (api.CdcSourceTest, error) {
 			return cdcruntime.TestPGSource(ctx, guard.Probe, sources.Use, src)
 		}
 	}
+
+	// The report of this server for listCdcServers and the internal call POST /host/cdc (design section 17): the package, the runtime, the drivers, the socket, the memory, and the
+	// runners that this server runs now.
+	hostReader := hostfacts.Reader{}
+	o.CdcHost = func() api.CdcServer {
+		st := hostReader.CdcHost()
+		if supervisor != nil {
+			st.Runners = supervisor.Running()
+		}
+		return st
+	}
+	runtime.ServersFn = o.CdcServers
 
 	keeper := &cdckeeper.Keeper{
 		Records: records, Nodes: nodes, Sink: cdcAlerts{sysAlerts{sys: sys}}, ServiceRole: instance.ServiceRole,

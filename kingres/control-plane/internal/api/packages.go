@@ -11,6 +11,8 @@ const (
 	PackagePLPython = "plpython"
 	PackagePLPerl   = "plperl"
 	PackageJIT      = "jit"
+	// PackageCDC is the optional package of change data capture (phase 25). It installs under /opt/kingres-cdc, so its record is there and not in the share directory of the installation.
+	PackageCDC = "kingres-cdc"
 )
 
 // The states of ServerFileState.

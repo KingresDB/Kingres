@@ -6,6 +6,7 @@
 // can lock everybody out, so it is only ever done from a confirmation that shows what changes.
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useQuery } from '@tanstack/vue-query'
+import { RouterLink } from 'vue-router'
 import QueryBoundary from '../QueryBoundary.vue'
 import GateButton from '../GateButton.vue'
 import TableWrap from '../TableWrap.vue'
@@ -391,7 +392,12 @@ const start = () => {
         cannot sign in to this console, which signs in with a password. The password of
         <code>ldap</code> and <code>pam</code> reaches the server in clear text, so their rules need
         <code>hostssl</code>. A server that was built without a method refuses the users of its
-        rules.
+        rules. A search-and-bind <code>ldap</code> rule names the stored password of its service
+        account:
+        <RouterLink
+          :to="{ name: 'security', query: { tab: 'network' }, hash: '#ldap-secrets-title' }"
+          >store the bind password first</RouterLink
+        >.
       </p>
       <div class="row">
         <button type="button" class="btn" @click="addRule">Add rule</button>

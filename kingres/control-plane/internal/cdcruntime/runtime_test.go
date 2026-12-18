@@ -211,3 +211,14 @@ func TestRequireCapabilityOnlyForDebeziumKinds(t *testing.T) {
 		t.Fatalf("every server has the package: %v", err)
 	}
 }
+
+func TestRequireHostRefusesAKubernetesCluster(t *testing.T) {
+	if err := (&Runtime{}).RequireHost(); err != nil {
+		t.Fatalf("a plain cluster: %v", err)
+	}
+	err := (&Runtime{Container: true}).RequireHost()
+	var p *problem.Problem
+	if !errors.As(err, &p) || p.Code != problem.NotAvailableInContainer {
+		t.Fatalf("a cluster of the chart: %v", err)
+	}
+}

@@ -9,6 +9,7 @@ import SafeName from './SafeName.vue'
 import type { QueryKey } from '@tanstack/vue-query'
 import TaskActionDialog from './TaskActionDialog.vue'
 import FormField from './FormField.vue'
+import GateButton from './GateButton.vue'
 import { endpoints } from '@/api/endpoints'
 import { useServers } from '@/api/queries'
 import { RouterLink } from 'vue-router'
@@ -23,7 +24,8 @@ const props = defineProps<{
   server?: Server
   invalidate?: QueryKey[]
 }>()
-const emit = defineEmits<{ close: [] }>()
+// `drain` and `failover`: the step that a removal needs first, offered in the dialog itself (the page swaps the dialog).
+const emit = defineEmits<{ close: []; drain: []; failover: [] }>()
 
 const form = reactive({ address: '', setupToken: '', expectedFingerprint: '' })
 const unpinned = ref(false)
@@ -203,12 +205,45 @@ const config = computed(() => {
         </p>
         <p>
           <strong>The server must not hold any bucket copy.</strong> Removing does not move data. To
-          empty a server: turn off <em>Should hold buckets</em> for it on its page, start a
-          <RouterLink :to="{ name: 'rebalance' }">rebalance</RouterLink> and wait until it ends,
-          then remove the server. This server holds
-          <strong>{{ server?.buckets.primary }}</strong> primary and
+          empty a server, drain it (below): it stops taking buckets and a
+          <RouterLink :to="{ name: 'rebalance' }">rebalance</RouterLink> moves its buckets away.
+          This server holds <strong>{{ server?.buckets.primary }}</strong> primary and
           <strong>{{ server?.buckets.replica }}</strong> replica buckets now.
         </p>
+        <div
+          v-if="server && server.buckets.primary + server.buckets.replica > 0"
+          class="notice tone-warn"
+          data-testid="remove-drain"
+        >
+          <span aria-hidden="true">&#9650;</span>
+          <span class="stack" style="gap: var(--s-1)">
+            <span
+              >This server holds {{ server.buckets.primary + server.buckets.replica }} bucket
+              copies, so it is refused now. Drain it first: its buckets move to the other servers,
+              and it can be removed when it is empty (or by the drain itself).</span
+            >
+            <span>
+              <GateButton op="drainServer" small @click="emit('drain')"
+                >Drain this server...</GateButton
+              >
+            </span>
+          </span>
+        </div>
+        <div
+          v-if="server?.status === 'dead'"
+          class="notice tone-warn"
+          data-testid="remove-failover"
+        >
+          <span aria-hidden="true">&#9650;</span>
+          <span class="stack" style="gap: var(--s-1)">
+            <span>This server is dead: it is refused until it has been failed over.</span>
+            <span>
+              <GateButton op="failoverServer" small @click="emit('failover')"
+                >Fail over this server...</GateButton
+              >
+            </span>
+          </span>
+        </div>
         <p class="muted">
           The server is refused while it hosts the cluster metadata (shard group 0) or is the
           manager leader, while it is the only server, while a rebalance runs, and when it is dead
@@ -271,8 +306,8 @@ const config = computed(() => {
         <p>
           Remove the server and join it again with a new setup token. Removing works
           <strong>only for a server that holds no bucket copy</strong>. A server that holds bucket
-          copies can be removed only after a rebalance has emptied it, which the current server
-          version cannot do yet, so for a server that holds data revocation is a one-way door.
+          copies can be removed only after it has been drained (its buckets moved to the other
+          servers), so until then, for a server that holds data, revocation is a one-way door.
           <template v-if="server">
             Server <SafeName :value="server.id" kind="text" :max="80" /> holds
             <strong>{{ server.buckets.primary }}</strong> primary and

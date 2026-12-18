@@ -18,9 +18,11 @@ import { useMediaQuery } from '@/composables/useMediaQuery'
 import { useSingleKeyShortcuts } from '@/composables/useSingleKeyShortcuts'
 import { GO_KEYS, useNavItems } from '@/composables/useNavItems'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
+import { isWithin } from '@/lib/route-parents'
 import { useSessionStore } from '@/stores/session'
 import { useThemeStore } from '@/stores/theme'
 import GlobalBanners from '@/components/GlobalBanners.vue'
+import ReturnBar from '@/components/ReturnBar.vue'
 import TaskNotices from '@/components/TaskNotices.vue'
 import LiveRegions from '@/components/LiveRegions.vue'
 import SafeName from '@/components/SafeName.vue'
@@ -60,6 +62,16 @@ const signOutReason =
 const narrow = useMediaQuery('(max-width: 860px)')
 
 const { clusterItems, serverItems } = useNavItems()
+
+/**
+ * A page that is not in the menu (a database, a table, a server, a mirror) keeps the item of its list marked, so the
+ * person sees where they are; the page itself is not a link, so no `aria-current="page"` and no click target.
+ */
+function below(name: string): Record<string, string> {
+  return !route.meta.nav && isWithin(route.name, name)
+    ? { class: 'router-link-active', 'aria-current': 'true' }
+    : {}
+}
 
 const themeLabel = computed(
   () => ({ system: 'System theme', light: 'Light theme', dark: 'Dark theme' })[theme.mode],
@@ -240,7 +252,7 @@ onBeforeUnmount(() => {
                 data-testid="nav-disabled"
                 >{{ item.title }}</span
               >
-              <RouterLink v-else :to="{ name: item.name }">
+              <RouterLink v-else :to="{ name: item.name }" v-bind="below(item.name)">
                 <AppIcon :name="item.icon" :size="16" />
                 <span>{{ item.title }}</span>
               </RouterLink>
@@ -258,7 +270,7 @@ onBeforeUnmount(() => {
                 data-testid="nav-disabled"
                 >{{ item.title }}</span
               >
-              <RouterLink v-else :to="{ name: item.name }">
+              <RouterLink v-else :to="{ name: item.name }" v-bind="below(item.name)">
                 <AppIcon :name="item.icon" :size="16" />
                 <span>{{ item.title }}</span>
               </RouterLink>
@@ -277,7 +289,10 @@ onBeforeUnmount(() => {
       </nav>
       <main id="main" tabindex="-1" class="content">
         <SystemDatabaseStopped v-if="availability.systemDatabaseStopped" />
-        <RouterView v-else />
+        <template v-else>
+          <ReturnBar />
+          <RouterView />
+        </template>
       </main>
     </div>
     <AppFooter api-description />

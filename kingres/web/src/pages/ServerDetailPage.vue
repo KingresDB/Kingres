@@ -12,6 +12,10 @@ import QueryBoundary from '@/components/QueryBoundary.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import GateButton from '@/components/GateButton.vue'
 import ServerActions from '@/components/ServerActions.vue'
+import DrainServerDialog from '@/components/DrainServerDialog.vue'
+import ServerWeightDialog from '@/components/ServerWeightDialog.vue'
+import RemedyLink from '@/components/RemedyLink.vue'
+import { startRebalanceRemedy } from '@/lib/remedies/cluster'
 import FailoverDialog from '@/components/FailoverDialog.vue'
 import NullableValue from '@/components/NullableValue.vue'
 import CertificateExpiry from '@/components/CertificateExpiry.vue'
@@ -34,6 +38,8 @@ import {
   percent,
 } from '@/lib/format'
 import { useSessionStore } from '@/stores/session'
+import { draftKeys } from '@/lib/dialog-drafts'
+import { useResumeDialog } from '@/composables/useResumeDialog'
 
 const props = defineProps<{ id: string }>()
 const client = useQueryClient()
@@ -47,7 +53,22 @@ const leaseGroups = computed(() =>
 const silent = computed(() => (server.data.value ? heartbeatAge(server.data.value) : null))
 const groups = useServerGroups()
 const s = computed(() => server.data.value)
-const dialog = ref<'failover' | 'remove' | 'renew' | 'revoke' | null>(null)
+const dialog = ref<'failover' | 'remove' | 'renew' | 'revoke' | 'drain' | 'weight' | null>(null)
+// The way back from a step the drain dialog sent the person to opens it again, with the choices that are kept.
+useResumeDialog(
+  // only when Drain is offered (the server should still hold buckets) and a draft of this dialog exists
+  () =>
+    session.can('drainServer') &&
+    s.value?.shouldHaveShards !== false &&
+    draftKeys.value.includes(`drain-server:${props.id}`)
+      ? `drain-server:${props.id}`
+      : null,
+  () => (dialog.value = 'drain'),
+)
+/** No server group exists yet: the list of the select is empty, and the group is made on the Servers page. */
+const noGroups = computed(
+  () => !groups.isPending.value && (groups.data.value?.items.length ?? 0) === 0,
+)
 
 /** Why "Renew now" cannot work for this server, or an empty text. */
 const renewBlocked = computed(() =>
@@ -140,6 +161,13 @@ function saveGroup(): void {
         :variant="s?.status === 'dead' ? 'primary' : 'default'"
         @click="dialog = 'failover'"
         >Fail over</GateButton
+      >
+      <GateButton
+        v-if="s?.shouldHaveShards !== false"
+        op="drainServer"
+        data-testid="drain-server"
+        @click="dialog = 'drain'"
+        >Drain</GateButton
       >
       <GateButton op="removeServer" variant="danger" @click="dialog = 'remove'">Remove</GateButton>
     </template>
@@ -246,6 +274,16 @@ function saveGroup(): void {
             Save group
           </GateButton>
         </form>
+        <div v-if="noGroups" data-testid="no-server-groups">
+          <RemedyLink
+            reason="No server group exists yet."
+            :remedy="{
+              label: 'Create a server group',
+              to: { name: 'servers', hash: '#server-groups' },
+              op: 'createServerGroup',
+            }"
+          />
+        </div>
         <p class="hint muted">
           Changing the group can make the current placement invalid; a rebalance is then suggested.
         </p>
@@ -267,16 +305,31 @@ function saveGroup(): void {
             start a <RouterLink :to="{ name: 'rebalance' }">rebalance</RouterLink>; a server that is
             the primary of no bucket can then be removed; the standbys it hosts are removed with it.
           </p>
-          <div>
+          <div class="row">
             <GateButton op="updateServer" type="submit" :disabled="placement.isPending.value">
               Save placement
             </GateButton>
+            <GateButton op="updateServer" data-testid="weight-edit" @click="dialog = 'weight'"
+              >Weight: {{ s.weight ?? 1 }}</GateButton
+            >
           </div>
         </form>
         <ProblemNotice v-if="placement.error.value" :error="placement.error.value" />
-        <p v-if="holdSaved" class="notice tone-ok" role="status">
-          <span aria-hidden="true">&#10003;</span> Placement saved.
-        </p>
+        <div v-if="holdSaved" class="stack" style="gap: var(--s-1)">
+          <p class="notice tone-ok" role="status">
+            <span aria-hidden="true">&#10003;</span> Placement saved.
+          </p>
+          <div v-if="!shouldHold && holdsBuckets" data-testid="placement-next">
+            <p class="muted">
+              The server still holds buckets. Drain it to move them away; the drain does what a
+              rebalance would do for this server.
+            </p>
+            <GateButton op="drainServer" small @click="dialog = 'drain'"
+              >Drain this server...</GateButton
+            >
+          </div>
+          <RemedyLink v-else :remedy="startRebalanceRemedy" reason="Nothing moves by itself." />
+        </div>
       </section>
 
       <section class="card stack" aria-labelledby="cert-h">
@@ -474,12 +527,16 @@ function saveGroup(): void {
     :invalidate="[keys.servers, keys.server(id), keys.topology, keys.cluster, keys.tasks]"
     @close="dialog = null"
   />
+  <DrainServerDialog v-else-if="dialog === 'drain' && s" :server="s" @close="dialog = null" />
+  <ServerWeightDialog v-else-if="dialog === 'weight' && s" :server="s" @close="dialog = null" />
   <ServerActions
-    v-else-if="dialog && dialog !== 'failover' && s"
+    v-else-if="dialog && dialog !== 'failover' && dialog !== 'drain' && dialog !== 'weight' && s"
     :kind="dialog"
     :server="s"
     :invalidate="[keys.servers, keys.server(id), keys.topology, keys.cluster, keys.tasks]"
     @close="dialog = null"
+    @drain="dialog = 'drain'"
+    @failover="dialog = 'failover'"
   />
 </template>
 

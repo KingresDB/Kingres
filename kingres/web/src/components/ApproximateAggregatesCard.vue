@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
+import RemedyLink from '@/components/RemedyLink.vue'
 // The card "Approximate aggregates" of a database (contract 0.18.0, `getApproximateAggregates`): whether the sketch types are on, the
 // version of the extension, the mode of count(DISTINCT) and its error rate, and the state of the extension on every server.
 // "Configure" is for kingres_admin; the other roles see the card and a disabled button with the reason. A server that does not
@@ -43,6 +44,13 @@ const lockedReason = () =>
         Configure
       </GateButton>
     </div>
+    <!-- a lock is said in words with the step that lifts it, not only in the button's tooltip -->
+    <RemedyLink
+      v-if="lockedReason()"
+      :reason="lockedReason()"
+      :remedy="featureLocks.remedy('configureApproximateAggregates')"
+      data-testid="aggregates-lock"
+    />
     <p class="muted">
       Adds the sketch types hll, topn and tdigest to this database on every server. Approximate
       results are estimates with a stated error. The exact count(DISTINCT) is the default and

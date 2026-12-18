@@ -185,4 +185,4 @@ A source transaction is delivered to the cluster whole, in fragments of at most 
 
 ## What is not done
 
-Tables without a key; Oracle LOBs; a structure change without a re-snapshot; managed cloud services (untested); Kubernetes; a mirror as a backup. Nothing of phase 25 ships before all six sources pass their trials.
+Tables without a key; Oracle LOBs; a structure change without a re-snapshot; managed cloud services (untested); Kubernetes (a cluster formed by the chart or the operator refuses `startCdcMirror` and the test of a source with 422 `not_available_in_container`); a mirror as a backup. The problem code `runner_memory_unavailable` is in the contract but nothing raises it yet: a runner that has too little memory is stopped by the JVM (`ExitOnOutOfMemoryError`) and restarted, and `GET /cdc/servers` shows the free memory of each server. Nothing of phase 25 ships before all six sources pass their trials.

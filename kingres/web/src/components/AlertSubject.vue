@@ -5,6 +5,7 @@
 // the database and a qualifier, each as a link to its page where the signed-in role may open that page. The members
 // are typed; the message of the alert is never parsed. A server of an older revision sends no subject: then the
 // members `serverId` and `databaseName` of the alert itself are used, as before.
+import PrereqLink from '@/components/PrereqLink.vue'
 import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import SafeName from './SafeName.vue'
@@ -178,8 +179,8 @@ const any = computed(
       >
     </li>
     <li v-if="isLimitAlert && canSettings" data-testid="alert-auto-failover-settings">
-      <RouterLink :to="{ name: 'settings' }"
-        >Automatic failover settings and the counter</RouterLink
+      <PrereqLink :to="{ name: 'settings', hash: '#settings-auto-failover' }"
+        >Automatic failover settings and the counter</PrereqLink
       >
     </li>
     <li v-if="isLedgerAlert && canLedger" data-testid="alert-ledger">

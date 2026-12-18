@@ -17,6 +17,7 @@ import CreateRepositoryDialog from './CreateRepositoryDialog.vue'
 import RepositoryKeysDialog from './RepositoryKeysDialog.vue'
 import CheckKeyDialog from './CheckKeyDialog.vue'
 import RetentionDialog from './RetentionDialog.vue'
+import { useResumeDialog } from '@/composables/useResumeDialog'
 import { endpoints } from '@/api/endpoints'
 import { keys, useBackupRepositories } from '@/api/queries'
 import type { components } from '@/api/schema'
@@ -27,6 +28,11 @@ type Repo = components['schemas']['BackupRepository']
 type Plan = components['schemas']['BackupExpirePlan']
 const repos = useBackupRepositories()
 const adding = ref(false)
+// The way back from a step the dialog sent the person to opens it again, with what they had typed.
+useResumeDialog(
+  () => 'create-repository',
+  () => (adding.value = true),
+)
 const settingKeys = ref<Repo | null>(null)
 const checkingKey = ref<Repo | null>(null)
 const probing = ref<Repo | null>(null)

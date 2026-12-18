@@ -7,11 +7,19 @@
 import { computed } from 'vue'
 import StatusBadge from './StatusBadge.vue'
 import SafeName from './SafeName.vue'
+import RemedyLink from './RemedyLink.vue'
+import { remedyFor } from '@/lib/remedies'
+import { seeGroups } from '@/lib/remedies/cluster'
 import { blockerLabel, readinessWords } from '@/lib/failover'
 import { formatAgo } from '@/lib/format'
 import type { FailoverReadiness } from '@/api/types'
 
 const props = defineProps<{ readiness: FailoverReadiness | undefined }>()
+/** The step that lifts a blocker; the card is on the Replication page already, so the link to it is left out. */
+const remedyOf = (code: string) => {
+  const r = remedyFor(code)
+  return r === seeGroups ? null : r
+}
 const words = computed(() => (props.readiness ? readinessWords(props.readiness) : null))
 </script>
 
@@ -37,6 +45,7 @@ const words = computed(() => (props.readiness ? readinessWords(props.readiness) 
         <li v-for="(b, i) in readiness.blockers" :key="`${i}-${b.code}`">
           <strong>{{ blockerLabel(b) }}.</strong>{{ ' ' }}
           <SafeName :value="b.message" kind="text" :max="300" />
+          <RemedyLink v-if="remedyOf(b.code)" :remedy="remedyOf(b.code)" />
         </li>
       </ul>
       <p v-else-if="!readiness.possible" class="muted">The server did not say why.</p>

@@ -10,6 +10,7 @@
 import { computed, ref } from 'vue'
 import GateButton from '@/components/GateButton.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
+import RemedyLink from '@/components/RemedyLink.vue'
 import SafeName from '@/components/SafeName.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import TableWrap from '@/components/TableWrap.vue'
@@ -199,6 +200,16 @@ const notice = ref<string | null>(null)
           empty-hint="Only a ledger table has a signature policy."
           @retry="tables.refetch()"
         >
+          <template #empty-action>
+            <RemedyLink
+              v-if="databaseName"
+              :remedy="{
+                label: 'Enable the ledger of a table on the page of the database',
+                to: { name: 'database', params: { name: databaseName } },
+                op: 'enableTableLedger',
+              }"
+            />
+          </template>
           <TableWrap>
             <table class="table">
               <caption class="sr-only">

@@ -27,6 +27,7 @@ const mutation = useMutation({
   mutationFn: () => endpoints.updateServer(props.server.id, { weight: weight.value as number }),
   onSuccess: () => {
     void client.invalidateQueries({ queryKey: keys.servers })
+    void client.invalidateQueries({ queryKey: ['server'] })
     void client.invalidateQueries({ queryKey: keys.rebalance })
     emit('close')
   },

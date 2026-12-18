@@ -143,3 +143,13 @@ export async function clickMenuItem(
   await openRowMenu(user, rows[index]!)
   await user.click(await screen.findByTestId(testid))
 }
+
+/** The address of a link without its way back (`from`, lib/return-to.ts): what the link opens. */
+export function hrefOf(el: Element | null | undefined): string | null {
+  const href = el?.getAttribute('href') ?? null
+  if (href === null) return null
+  const [rest, hash] = href.split('#') as [string, string | undefined]
+  const [path, query] = rest.split('?') as [string, string | undefined]
+  const kept = (query ?? '').split('&').filter((p) => p !== '' && p.split('=')[0] !== 'from')
+  return path + (kept.length ? `?${kept.join('&')}` : '') + (hash !== undefined ? `#${hash}` : '')
+}

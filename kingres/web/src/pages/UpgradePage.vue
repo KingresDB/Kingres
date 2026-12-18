@@ -8,6 +8,7 @@
 import { computed, ref, watch } from 'vue'
 import { useQueryClient } from '@tanstack/vue-query'
 import PageHeader from '@/components/PageHeader.vue'
+import RoleNote from '@/components/RoleNote.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
 import TableWrap from '@/components/TableWrap.vue'
 import ReleaseNotes from '@/components/ReleaseNotes.vue'
@@ -19,6 +20,9 @@ import TaskActionDialog from '@/components/TaskActionDialog.vue'
 import TaskProgress from '@/components/TaskProgress.vue'
 import TypeToConfirm from '@/components/TypeToConfirm.vue'
 import UpgradeUploadCard from '@/components/upgrade/UpgradeUploadCard.vue'
+import UpgradeSettingsCard from '@/components/upgrade/UpgradeSettingsCard.vue'
+import RetireKeyDialog from '@/components/upgrade/RetireKeyDialog.vue'
+import { useHashScroll } from '@/composables/useHashScroll'
 import { endpoints } from '@/api/endpoints'
 import {
   upgradeKeys,
@@ -33,6 +37,8 @@ import type { components } from '@/api/schema'
 import { isNewerForSomeServer } from '@/lib/release-version'
 
 type S = components['schemas']
+// A link of another page opens one section by its hash (#up-rel-h, #up-pre-h, #up-run-h, #up-keys-h, #up-set-h).
+useHashScroll()
 const client = useQueryClient()
 const status = useUpgradeStatus()
 const releases = useUpgradeReleases()
@@ -153,6 +159,17 @@ const startBlocked = computed(() => {
   if (preflight.value.startable === false) return 'A check is blocked.'
   return ''
 })
+/** The one reason that the start waits, said in the page (the button's own reason is a tip and a screen reader text). */
+const startReason = computed(
+  () => startBlocked.value || (confirmBackup.value ? '' : 'Confirm the backup.'),
+)
+/** Why "Run the checks" waits: a version of the form 1.2.3 is needed. */
+const versionOk = computed(() => /^[0-9]+\.[0-9]+\.[0-9]+$/.test(version.value))
+/** The release that the person typed, when the check found it and its files are not in the store: the checks cannot pass without them. */
+const unfetched = computed(() =>
+  (releases.data.value?.items ?? []).find((r) => r.version === version.value && !r.stored),
+)
+const retiring = ref<string | null>(null)
 const startUpgrade = () =>
   endpoints.startUpgrade({
     version: version.value,
@@ -174,10 +191,13 @@ watch(
   { immediate: true },
 )
 const runError = ref<unknown>(null)
+// One request of this page at a time: a second click while one is on its way is not sent.
+const acting = ref(false)
 async function runAction(what: 'pause' | 'resume'): Promise<void> {
   const t = run.task.value
-  if (!t) return
+  if (!t || acting.value) return
   runError.value = null
+  acting.value = true
   try {
     if (what === 'pause') await endpoints.pauseUpgrade(t.id)
     else await endpoints.resumeUpgrade(t.id)
@@ -185,6 +205,8 @@ async function runAction(what: 'pause' | 'resume'): Promise<void> {
     refresh()
   } catch (e) {
     runError.value = e
+  } finally {
+    acting.value = false
   }
 }
 const cancelling = ref(false)
@@ -192,8 +214,9 @@ const cancelTyped = ref('')
 const cancelError = ref<unknown>(null)
 async function cancelRun(): Promise<void> {
   const t = run.task.value
-  if (!t || !status.data.value?.targetVersion) return
+  if (!t || !status.data.value?.targetVersion || acting.value) return
   cancelError.value = null
+  acting.value = true
   try {
     await endpoints.cancelUpgrade(t.id, cancelTyped.value)
     cancelling.value = false
@@ -202,6 +225,8 @@ async function cancelRun(): Promise<void> {
     refresh()
   } catch (e) {
     cancelError.value = e
+  } finally {
+    acting.value = false
   }
 }
 // The groups that failed over during a run that was cancelled can go back to their preferred servers while the state is mixed.
@@ -215,13 +240,17 @@ const nothingAway = computed(() => {
 const clearing = ref(false)
 const clearError = ref<unknown>(null)
 async function clearState(): Promise<void> {
+  if (acting.value) return
   clearError.value = null
+  acting.value = true
   try {
     await endpoints.declareUpgradeConsistent({})
     clearing.value = false
     refresh()
   } catch (e) {
     clearError.value = e
+  } finally {
+    acting.value = false
   }
 }
 
@@ -230,7 +259,9 @@ const keyString = ref('')
 const endorsement = ref('')
 const keyError = ref<unknown>(null)
 async function addKey(): Promise<void> {
+  if (acting.value) return
   keyError.value = null
+  acting.value = true
   try {
     await endpoints.addUpgradeKey({
       key: keyString.value.trim(),
@@ -241,6 +272,8 @@ async function addKey(): Promise<void> {
     void client.invalidateQueries({ queryKey: upgradeKeys.keys })
   } catch (e) {
     keyError.value = e
+  } finally {
+    acting.value = false
   }
 }
 const statusTone = (s: string): string =>
@@ -252,6 +285,10 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
   <PageHeader
     title="Upgrade"
     subtitle="Upgrade the servers of the cluster one at a time, from the releases of the project."
+  />
+  <RoleNote
+    op="startUpgrade"
+    what="Checking for a release, starting or stopping an upgrade and the release keys"
   />
   <QueryBoundary
     :loading="status.isPending.value"
@@ -350,6 +387,7 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
         </TableWrap>
       </section>
 
+      <UpgradeSettingsCard />
       <section aria-labelledby="up-rel-h" class="stack">
         <div class="row-between">
           <h2 id="up-rel-h">Releases</h2>
@@ -483,13 +521,35 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
           <GateButton
             op="getUpgradePreflight"
             small
-            :disabled="!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(version) || preflighting"
+            :disabled="!versionOk || preflighting"
             data-testid="upgrade-preflight"
             @click="runPreflight"
           >
             Run the checks
           </GateButton>
         </div>
+        <p v-if="!versionOk" class="muted" data-testid="upgrade-version-hint">
+          Type the version as three numbers, for example 0.3.0.
+        </p>
+        <p
+          v-if="unfetched && !plainImageCluster"
+          class="notice tone-info"
+          role="status"
+          data-testid="upgrade-unfetched"
+        >
+          <span aria-hidden="true">&#9432;</span>
+          <span
+            >The files of {{ unfetched.version }} are not in the store yet, so the checks cannot
+            pass. Fetch them here, or upload them above.
+            <GateButton
+              op="fetchUpgradeRelease"
+              small
+              data-testid="upgrade-unfetched-fetch"
+              @click="fetching = unfetched.version"
+              >Fetch the files</GateButton
+            ></span
+          >
+        </p>
         <ProblemNotice v-if="preflightError" :error="preflightError" />
         <div v-if="preflight" class="stack" data-testid="upgrade-checks">
           <ul class="stack">
@@ -530,12 +590,15 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
         </div>
         <GateButton
           op="startUpgrade"
-          :blocked-reason="startBlocked || (confirmBackup ? '' : 'Confirm the backup.')"
+          :blocked-reason="startReason"
           data-testid="upgrade-start"
           @click="starting = true"
         >
           Start the upgrade
         </GateButton>
+        <p v-if="startReason" class="muted" data-testid="upgrade-start-reason">
+          The start waits: {{ startReason }}
+        </p>
       </section>
 
       <section v-if="run.task.value" aria-labelledby="up-run-h" class="stack">
@@ -547,6 +610,7 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
             v-if="run.task.value.state === 'running' || run.task.value.state === 'pending'"
             op="pauseUpgrade"
             small
+            :disabled="acting"
             data-testid="upgrade-pause"
             @click="runAction('pause')"
           >
@@ -556,6 +620,7 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
             v-if="run.task.value.state === 'paused'"
             op="resumeUpgrade"
             small
+            :disabled="acting"
             data-testid="upgrade-resume"
             @click="runAction('resume')"
           >
@@ -590,6 +655,7 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
                   <th scope="col">Fingerprint</th>
                   <th scope="col">State</th>
                   <th scope="col">Endorsed</th>
+                  <th scope="col"><span class="sr-only">Actions</span></th>
                 </tr>
               </thead>
               <tbody>
@@ -599,6 +665,17 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
                   </td>
                   <td>{{ k.state }}</td>
                   <td>{{ k.endorsed ? 'yes' : 'no' }}</td>
+                  <td>
+                    <GateButton
+                      v-if="k.state !== 'retired'"
+                      op="retireUpgradeKey"
+                      small
+                      :data-testid="`upgrade-retire-${k.fingerprint.slice(0, 8)}`"
+                      @click="retiring = k.fingerprint"
+                    >
+                      Retire
+                    </GateButton>
+                  </td>
                 </tr>
               </tbody>
             </table>
@@ -618,7 +695,7 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
         <GateButton
           op="addUpgradeKey"
           small
-          :disabled="keyString.trim() === ''"
+          :disabled="keyString.trim() === '' || acting"
           data-testid="upgrade-addkey"
           @click="addKey"
         >
@@ -669,7 +746,7 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
       <button
         type="button"
         class="btn btn-danger"
-        :disabled="cancelTyped !== (status.data.value?.targetVersion ?? '')"
+        :disabled="acting || cancelTyped !== (status.data.value?.targetVersion ?? '')"
         data-testid="upgrade-cancel-confirm"
         @click="cancelRun"
       >
@@ -700,6 +777,7 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
       Every group already runs its primary on its preferred server: there is nothing to restore.
     </p>
   </TaskActionDialog>
+  <RetireKeyDialog v-if="retiring" :fingerprint="retiring" @close="retiring = null" />
   <AppDialog v-if="clearing" title="Clear the state" @close="clearing = false">
     <p>
       The state is cleared when every server runs the target version and the final check is clean.
@@ -710,6 +788,7 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
       <button
         type="button"
         class="btn btn-primary"
+        :disabled="acting"
         data-testid="upgrade-clear-confirm"
         @click="clearState"
       >
