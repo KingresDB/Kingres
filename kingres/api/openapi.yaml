@@ -19233,7 +19233,7 @@ components:
       description: Added in 0.40.0. An optional package that is installed on a server.
       required: [name, version]
       properties:
-        name: { type: string, enum: [plpython, plperl, jit], description: The package. }
+        name: { type: string, enum: [plpython, plperl, jit, kingres-cdc], description: The package (kingres-cdc is the optional package of change data capture, listed from 0.5.3; before that it was not reported). }
         version: { type: string, description: 'The version of the package (<version>+pg<major>-<revision>).' }
     ServerFileState:
       type: object

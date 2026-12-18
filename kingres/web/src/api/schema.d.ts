@@ -13320,10 +13320,10 @@ export interface components {
         /** @description Added in 0.40.0. An optional package that is installed on a server. */
         InstalledPackage: {
             /**
-             * @description The package.
+             * @description The package (kingres-cdc is the optional package of change data capture, listed from 0.5.3; before that it was not reported).
              * @enum {string}
              */
-            name: "plpython" | "plperl" | "jit";
+            name: "plpython" | "plperl" | "jit" | "kingres-cdc";
             /** @description The version of the package (<version>+pg<major>-<revision>). */
             version: string;
         };

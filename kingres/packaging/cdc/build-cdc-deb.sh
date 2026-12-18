@@ -60,6 +60,21 @@ install -m 0644 "${here}/copyright" "${here}/NOTICE" "${d}/"
 cp "${o}/jre/NOTICE" "${d}/NOTICE.temurin"
 cp -r "${o}/jre/legal" "${d}/legal-temurin"
 install -m 0644 "${here}/lintian-overrides" "${root}/usr/share/lintian/overrides/kingres-cdc"
+# The record of the package that kingresd reads (hostfacts: /opt/kingres-cdc/share/packages/kingres-cdc.json): name, version and every file of /opt/kingres-cdc with its SHA-256,
+# the same shape as the records of the other optional packages. Without it the capability gate of change data capture cannot see the package (package_missing everywhere).
+install -d -m 0755 "${o}/share/packages"
+{
+    printf '{"name":"kingres-cdc","version":"%s","files":[' "${full}"
+    first=1
+    while IFS= read -r rel; do
+        case "${rel}" in *\"* | *\\*) die "a path that cannot be written to the record: ${rel}" ;; esac
+        [ "${first}" -eq 1 ] || printf ','
+        first=0
+        printf '{"path":"%s","sha256":"%s"}' "${rel}" "$(sha256sum "${root}/${rel}" | cut -d' ' -f1)"
+    done < <(cd "${root}" && find opt/kingres-cdc -type f -print | LC_ALL=C sort)
+    printf ']}\n'
+} >"${work}/kingres-cdc.json" # outside the tree, so that the list does not meet it
+install -m 0644 "${work}/kingres-cdc.json" "${o}/share/packages/kingres-cdc.json"
 find "${root}" -type d -exec chmod 0755 {} +
 find "${d}" -type f -exec chmod 0644 {} +
 if [ -n "${rootonly}" ]; then # the package root only, for build-cdc-rpm.sh (the RPM carries the same files)
