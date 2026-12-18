@@ -22,9 +22,15 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 )
 
+// textEnv is the environment of a PostgreSQL program whose output is matched (pg_controldata, pg_waldump): the
+// environment of the server with LC_ALL=C last, so that a locale set for the server cannot translate the texts.
+// exec uses the last value of a key that appears twice.
+func textEnv() []string { return append(os.Environ(), "LC_ALL=C", "LC_MESSAGES=C") }
+
 // run runs a PostgreSQL program of the major of the backup and returns its combined output on failure.
 func run(ctx context.Context, bin, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, filepath.Join(bin, name), args...) //nolint:gosec // the programs of the PostgreSQL install the server runs
+	cmd.Env = textEnv()
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()
@@ -131,6 +137,7 @@ func (e *Engine) LastCompleteRecord(ctx context.Context, lin engine.Lineage, bin
 	}
 	// pg_waldump ends with an error at the record that is not complete: what it printed before is what counts
 	cmd := exec.CommandContext(ctx, filepath.Join(bin, "pg_waldump"), "-p", tmp, last.Last) //nolint:gosec // the programs of the PostgreSQL install
+	cmd.Env = textEnv()
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	_ = cmd.Run()

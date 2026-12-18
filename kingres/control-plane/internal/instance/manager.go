@@ -1069,13 +1069,7 @@ func (m *Manager) run(ctx context.Context, prog string, args ...string) (string,
 		return m.runner(ctx, prog, args...)
 	}
 	cmd := exec.CommandContext(ctx, filepath.Join(m.bin, prog), args...) //nolint:gosec // fixed program names; arguments are built from validated values
-	cmd.Env = []string{"PATH=" + m.bin + string(os.PathListSeparator) + os.Getenv("PATH"), "LC_MESSAGES=C"}
-	cmd.Env = append(cmd.Env, testEnvList()...)
-	for _, k := range []string{"LANG", "LC_ALL", "HOME", "LD_LIBRARY_PATH"} {
-		if v, ok := os.LookupEnv(k); ok {
-			cmd.Env = append(cmd.Env, k+"="+v)
-		}
-	}
+	cmd.Env = append(programEnv(prog, m.bin, os.LookupEnv), testEnvList()...)
 	var buf bytes.Buffer
 	cmd.Stdout = &limitWriter{w: &buf, n: 8 << 10}
 	cmd.Stderr = cmd.Stdout

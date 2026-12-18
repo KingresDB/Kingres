@@ -195,8 +195,12 @@ func TestTheProofOfASwitchoverIsOfTheNewestRunAndIsUsedOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := MarkSwitchoverProved(ctx, tx, 1, "s-old"); err != nil {
-		t.Fatal(err)
+	marked, err := MarkSwitchoverProved(ctx, tx, 1, "s-old")
+	if err != nil || !marked {
+		t.Fatalf("marked %v: %v", marked, err)
+	}
+	if none, err := MarkSwitchoverProved(ctx, tx, 1, "s-nobody"); err != nil || none {
+		t.Fatalf("a server without a row must report false: %v %v", none, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)

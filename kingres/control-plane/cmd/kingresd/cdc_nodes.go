@@ -54,7 +54,7 @@ func (n *cdcNodes) Servers(ctx context.Context, _ string) ([]string, error) {
 	}
 	for _, g := range topo.Groups {
 		if g.Primary == nil {
-			return nil, fmt.Errorf("the group %d has no primary now", g.ID)
+			return nil, fmt.Errorf("the group %d has no primary now; repeat after its failover has promoted a standby, or remove the group if its servers are gone for good", g.ID)
 		}
 	}
 	_, order, err := n.groups(ctx)
