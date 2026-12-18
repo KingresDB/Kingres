@@ -776,3 +776,32 @@ func TestMethodsBeforeInitializeAreRefused(t *testing.T) {
 		t.Fatalf("tools/list after initialize: %v", e)
 	}
 }
+
+// A client that sends tools/list right behind initialize, without waiting for the answer, still gets the list: initialize runs in the read loop, so it has
+// finished before the next line is read (review of the later commits of pull request 94, L1).
+func TestAPipelinedToolsListRightAfterInitializeIsAnswered(t *testing.T) {
+	c := start(t, Policy{}, &fakeBackend{})
+	go func() {
+		c.write(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{"protocolVersion": "2025-06-18", "capabilities": map[string]any{}, "clientInfo": map[string]any{"name": "t", "version": "1"}}})
+		c.write(map[string]any{"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": map[string]any{}})
+	}()
+	seen := map[string]*rpcError{}
+	for len(seen) < 2 {
+		line, err := c.out.ReadBytes('\n')
+		if err != nil {
+			t.Fatalf("reading: %v", err)
+		}
+		var m message
+		if err := json.Unmarshal(line, &m); err != nil {
+			t.Fatalf("not JSON: %s", line)
+		}
+		if m.Method == "" {
+			seen[string(m.ID)] = m.Error
+		}
+	}
+	for id, e := range seen {
+		if e != nil {
+			t.Fatalf("request %s was refused: %v", id, e)
+		}
+	}
+}
