@@ -639,9 +639,13 @@ is in). The step is offered only to a role that may take it; a lower role is tol
   reads a link's address without its way back.
 
 - **Drafts of dialogs** (`lib/dialog-drafts.ts`, `composables/useDialogDraft.ts`, `composables/useResumeDialog.ts`, `DraftNotice.vue`): a
-  dialog of creation or edit that closes because a link in it was followed keeps what was typed, in memory only and without any field
-  whose name looks like a secret; the way back carries `?resume=<key>` and the page reopens the dialog. Call `useDialogDraft` right after
-  the form is made and wrap the send in `guard()`; a page that hosts the dialog calls `useResumeDialog` with the keys it may reopen.
+  dialog of creation or edit that closes because a link in it was followed keeps what was typed, in memory only, for 30 minutes at most,
+  without any field whose name looks like a secret or an acknowledgement or consent (`ack*`, `acknowledge*`, `accept*`, `confirm*`,
+  `agree*`, `consent*`, and the list `removeWhenDone`, `allowDataLoss` in `neverKept()`: they are asked again); the way back carries
+  `?resume=<key>` and the page reopens the dialog. A draft belongs to a path and, when it had one, a `?tab=`. Drafts are dropped at
+  sign-out, and a dialog that unmounts after an explicit sign-out leaves none. Call `useDialogDraft` right after the form is made and wrap the
+  send in `guard()`; a page that hosts the dialog calls `useResumeDialog` with the keys it may reopen (a dialog that no page can reopen
+  uses `noDialogDraft()`, as the create-database dialog of the mirror guide does).
 - **After a step**, the mutation that takes it invalidates every query the waiting page reads to decide the block, so going back shows the
   action at once (`tests/ux-deep-freshness.test.ts`).
 

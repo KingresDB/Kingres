@@ -13,6 +13,9 @@ import GateButton from '@/components/GateButton.vue'
 import MiniMeter from '@/components/MiniMeter.vue'
 import RowMenu, { type RowMenuItem } from '@/components/RowMenu.vue'
 import ServerActions from '@/components/ServerActions.vue'
+import { draftKeys } from '@/lib/dialog-drafts'
+import { useResumeDialog } from '@/composables/useResumeDialog'
+import { useSessionStore } from '@/stores/session'
 import DrainServerDialog from '@/components/DrainServerDialog.vue'
 import ServerWeightDialog from '@/components/ServerWeightDialog.vue'
 import { useMutation, useQueryClient } from '@tanstack/vue-query'
@@ -53,6 +56,22 @@ const dialog = ref<{
   kind: 'add' | 'restore' | 'failover' | 'remove' | 'drain' | 'weight'
   server?: Server
 } | null>(null)
+
+// The way back from a step the drain dialog sent the person to (lower the replica count, return a server to service)
+// opens it again for the same server, with the choices that are kept (never the acknowledgements: lib/dialog-drafts.ts).
+const sessionForResume = useSessionStore()
+useResumeDialog(
+  () =>
+    sessionForResume.can('drainServer')
+      ? rows.value
+          .filter((s) => s.shouldHaveShards && draftKeys.value.includes(`drain-server:${s.id}`))
+          .map((s) => `drain-server:${s.id}`)
+      : null,
+  (key) => {
+    const server = rows.value.find((s) => `drain-server:${s.id}` === key)
+    if (server) dialog.value = { kind: 'drain', server }
+  },
+)
 
 // Return to service: a drained server takes buckets again at the next rebalance.
 const client = useQueryClient()

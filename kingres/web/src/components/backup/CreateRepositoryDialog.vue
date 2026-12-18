@@ -37,8 +37,8 @@ const form = reactive({
   ackPrivateKey: false,
   ackNoEncryption: false,
 })
-// A link in a refusal leaves the page: what was typed is kept for the way back (the acknowledgements, which are
-// named like a private key, are asked again).
+// A link in a refusal leaves the page: what was typed is kept for the way back. Never kept (lib/dialog-drafts.ts): passwords,
+// keys, and every acknowledgement (ackPrivateKey, ackNoEncryption, acknowledgePlainDirectory): they are asked again.
 const draft = useDialogDraft('create-repository', 'Add a repository', form)
 const errors = ref<Record<string, string>>({})
 /** The repository that was made, while its recovery sheet is shown. */
@@ -170,7 +170,12 @@ function finish(): void {
       data-testid="repository-form"
       @submit.prevent="submit"
     >
-      <DraftNotice :show="draft.restored.value" secrets @discard="draft.discard()" />
+      <DraftNotice
+        :show="draft.restored.value"
+        secrets
+        acknowledgements
+        @discard="draft.discard()"
+      />
       <p>
         A repository holds the backups and the archived WAL of the cluster, in a directory that
         every server mounts at the same path or in an S3-compatible bucket. It is probed from every

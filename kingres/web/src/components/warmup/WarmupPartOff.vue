@@ -37,7 +37,8 @@ const turnOn = useMutation({
     // one request for the switch and the part: it is applied whole or not at all, never the switch on and the
     // part still off
     await endpoints.updateWarmupSettings({
-      ...(masterOff.value ? { enabled: true } : {}),
+      // before the overview is read the switch is not known: send it with the part, it is applied whole or not at all
+      ...(masterOff.value || overview.data.value === undefined ? { enabled: true } : {}),
       ...(props.part ? { [props.part]: { enabled: true } } : {}),
     })
   },

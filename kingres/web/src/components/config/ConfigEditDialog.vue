@@ -793,7 +793,7 @@ const valueId = 'cfg-value'
           >A restart is a decision of its own; the next dialog says what it costs.</span
         >
       </div>
-      <p v-else-if="task?.state === 'failed' && task.error" class="notice tone-danger" role="alert">
+      <p v-if="task?.state === 'failed' && task.error" class="notice tone-danger" role="alert">
         <span aria-hidden="true">&#10006;</span>
         <span><SafeName :value="task.error.message" kind="text" :max="600" multiline /></span>
       </p>

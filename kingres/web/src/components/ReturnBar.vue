@@ -4,7 +4,7 @@
 // "Back to <page>": shown on the page of a step that another page sent the person to (lib/return-to.ts).
 // It stays while they move between the tabs and sections of that page and goes when they go back, go
 // elsewhere, or close it, so the trip to a prerequisite and back never loses the action they started with.
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import SafeName from '@/components/SafeName.vue'
 import { draftKeys, draftOnPath } from '@/lib/dialog-drafts'
@@ -41,8 +41,13 @@ watch(
 )
 const label = computed(() => (back.value ? returnLabel(router, back.value.path) : ''))
 // A dialog that was left for this step (lib/dialog-drafts.ts): the way back reopens it with what was typed.
+// the clock moves on: a draft that has expired is not promised (looked at again every minute)
+const minute = ref(0)
+const timer = setInterval(() => (minute.value += 1), 60_000)
+onBeforeUnmount(() => clearInterval(timer))
 const draft = computed(() => {
   void draftKeys.value
+  void minute.value
   return back.value ? draftOnPath(back.value.path) : null
 })
 const target = computed(() => {
@@ -62,7 +67,7 @@ const target = computed(() => {
     /></RouterLink>
     <span v-if="draft" class="muted" data-testid="return-draft"
       >Go back there when this step is done: <SafeName :value="draft.title" :max="80" /> opens again
-      with what you typed.</span
+      with what you typed (acknowledgements and secrets are asked again).</span
     >
     <span v-else class="muted">Go back there when this step is done, to carry on.</span>
     <button

@@ -33,7 +33,8 @@ const form = reactive({
   acceptFewerReplicas: false,
   acknowledgeLocalData: false,
 })
-// The links to what stands in the way leave the page: the choices are kept for the way back.
+// The links to what stands in the way leave the page: the choices are kept for the way back, except the acknowledgements and
+// "remove when done" (lib/dialog-drafts.ts): they answer the preview of the moment, which the step may change, so they are asked again.
 const draft = useDialogDraft(
   `drain-server:${props.server.id}`,
   `Drain server ${props.server.id}`,
@@ -92,7 +93,7 @@ const start = draft.guard(() =>
         }"
       />
     </template>
-    <DraftNotice :show="draft.restored.value" @discard="draft.discard()" />
+    <DraftNotice :show="draft.restored.value" acknowledgements @discard="draft.discard()" />
     <p>
       The server stops receiving new buckets, then every bucket and every distributed schema it owns
       moves to the other servers while the cluster stays in service. A server with no bucket can be

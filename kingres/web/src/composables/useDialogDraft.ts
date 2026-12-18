@@ -6,7 +6,14 @@
 // that reacts to the form: the draft is applied at once, so those watchers see the restored values as the start.
 import { onBeforeUnmount, ref, type Ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { dropDraft, saveDraft, takeDraft, withoutSecrets } from '@/lib/dialog-drafts'
+import {
+  dropDraft,
+  isSecretName,
+  neverKept,
+  saveDraft,
+  takeDraft,
+  withoutSecrets,
+} from '@/lib/dialog-drafts'
 import { withoutReturn } from '@/lib/return-to'
 
 export interface DialogDraftHandle {
@@ -20,12 +27,25 @@ export interface DialogDraftHandle {
   guard: <A extends unknown[], R>(run: (...args: A) => Promise<R>) => (...args: A) => Promise<R>
 }
 
+/**
+ * A handle that keeps nothing: for a dialog that no page can reopen on the way back (the create-database dialog of the
+ * guide of a mirror, whose own state is lost with the page), so it never leaves a draft that would be restored later.
+ */
+export function noDialogDraft(): DialogDraftHandle {
+  return {
+    restored: ref(false),
+    discard: () => undefined,
+    rebase: () => undefined,
+    guard: (run) => run,
+  }
+}
+
 const copy = <T>(v: T): T => JSON.parse(JSON.stringify(v ?? null)) as T
 
 /**
  * @param key   the dialog and the object it is about, such as `edit-database:orders`
  * @param title the words of the dialog
- * @param form  the reactive form; fields in `skip` (and any field named like a secret) are never kept
+ * @param form  the reactive form; fields in `skip`, any field named like a secret and any acknowledgement or consent (lib/dialog-drafts.ts, neverKept) are never kept
  */
 export function useDialogDraft<T extends object>(
   key: string,
@@ -39,6 +59,15 @@ export function useDialogDraft<T extends object>(
     for (const k of skip) delete all[k]
     return withoutSecrets(copy(all))
   }
+  // What counts as "the person changed something": every field except a secret. An acknowledgement that was ticked counts
+  // (the dialog is reopened on the way back) although it is never kept (the box is asked again).
+  const touched = (): string => {
+    const all = { ...(form as Record<string, unknown>) }
+    for (const k of skip) delete all[k]
+    for (const k of Object.keys(all)) if (isSecretName(k)) delete all[k]
+    return JSON.stringify(copy(all))
+  }
+  let initialTouched = touched()
   let initial = plain()
   const restored = ref(false)
   let sent = false
@@ -48,7 +77,7 @@ export function useDialogDraft<T extends object>(
   if (found) {
     const target = form as Record<string, unknown>
     for (const [k, v] of Object.entries(found.values)) {
-      if (k in initial) target[k] = copy(v)
+      if (k in initial && !neverKept(k)) target[k] = copy(v)
     }
     restored.value = true
   }
@@ -72,8 +101,14 @@ export function useDialogDraft<T extends object>(
     if (route.path === opened.path && route.hash === opened.hash && route.query.tab === opened.tab)
       return
     const now = plain()
-    if (JSON.stringify(now) === JSON.stringify(initial)) return
-    saveDraft({ key, title, path: leftPath, values: now })
+    if (touched() === initialTouched) return
+    saveDraft({
+      key,
+      title,
+      path: leftPath,
+      tab: typeof opened.tab === 'string' ? opened.tab : 'default',
+      values: now,
+    })
   })
 
   return {
@@ -81,6 +116,7 @@ export function useDialogDraft<T extends object>(
     discard,
     rebase: () => {
       initial = plain()
+      initialTouched = touched()
     },
     guard:
       (run) =>

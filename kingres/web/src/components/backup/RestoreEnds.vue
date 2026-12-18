@@ -51,6 +51,22 @@ const why = computed(() =>
     <p v-if="reading" class="muted" role="status" :data-testid="`restore-reading-${id}`">
       Reading the task of the restore.
     </p>
+    <p
+      v-if="task.isError.value"
+      class="muted"
+      role="status"
+      :data-testid="`restore-task-error-${id}`"
+    >
+      The task of this restore could not be read.
+      <button
+        type="button"
+        class="btn btn-small"
+        :data-testid="`restore-task-retry-${id}`"
+        @click="task.refetch()"
+      >
+        Read the task again
+      </button>
+    </p>
     <div class="row" style="gap: var(--s-2); flex-wrap: wrap">
       <GateButton
         v-if="offers.resume.offered"
