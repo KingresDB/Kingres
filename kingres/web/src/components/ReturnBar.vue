@@ -62,7 +62,7 @@ const target = computed(() => {
     /></RouterLink>
     <span v-if="draft" class="muted" data-testid="return-draft"
       >Go back there when this step is done: <SafeName :value="draft.title" :max="80" /> opens again
-      with what you typed.</span
+      with what you typed (acknowledgements and secrets are asked again).</span
     >
     <span v-else class="muted">Go back there when this step is done, to carry on.</span>
     <button

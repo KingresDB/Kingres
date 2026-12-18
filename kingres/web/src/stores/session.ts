@@ -10,7 +10,7 @@ import { canCall, highestRole, type OperationId } from '@/api/roles'
 import type { Session } from '@/api/types'
 import { ApiError } from '@/api/problem'
 import { resetServerState } from '@/api/server-state'
-import { clearDialogDrafts } from '@/lib/dialog-drafts'
+import { clearDialogDrafts, startDrafts, stopDrafts } from '@/lib/dialog-drafts'
 import {
   availability,
   clearSystemDatabaseStoppedSeen,
@@ -61,7 +61,10 @@ export const useSessionStore = defineStore('session', () => {
     if ((session.value?.username ?? null) !== (next?.username ?? null)) resetServerState()
     // What one person typed in a dialog and left for a step never reaches the next person who signs in.
     if (next && lastUser !== null && next.username !== lastUser) clearDialogDrafts()
-    if (next) lastUser = next.username
+    if (next) {
+      lastUser = next.username
+      startDrafts()
+    }
     session.value = next
     setCsrfToken(next?.csrfToken ?? null)
     if (next === null) forgetSystemInstance()
@@ -136,6 +139,8 @@ export const useSessionStore = defineStore('session', () => {
     } finally {
       adopt(null)
       clearDialogDrafts()
+      // a dialog still open unmounts after this: it must not leave a draft for the next person
+      stopDrafts()
       lastUser = null
     }
   }

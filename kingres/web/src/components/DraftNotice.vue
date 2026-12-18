@@ -2,8 +2,9 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
 // Shown at the top of a dialog that was opened again after the person left it for a step that must come first
-// (composables/useDialogDraft.ts): what they typed is back, and "Start over" clears it.
-defineProps<{ show: boolean; secrets?: boolean }>()
+// (composables/useDialogDraft.ts): what they typed is back, and "Start over" clears it. Secrets and acknowledgements (lib/dialog-drafts.ts) are
+// never kept, so a dialog that has them says so with `secrets` and `acknowledgements`.
+defineProps<{ show: boolean; secrets?: boolean; acknowledgements?: boolean }>()
 const emit = defineEmits<{ discard: [] }>()
 </script>
 
@@ -13,6 +14,9 @@ const emit = defineEmits<{ discard: [] }>()
     <span
       >What you typed before you left is back.<template v-if="secrets">
         Passwords and keys are never kept: type them again.</template
+      ><template v-if="acknowledgements">
+        Acknowledgements are never kept either: tick them again after you have read what the dialog
+        says now.</template
       >
       <button
         type="button"
