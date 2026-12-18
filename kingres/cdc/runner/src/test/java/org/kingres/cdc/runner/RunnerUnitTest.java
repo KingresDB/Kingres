@@ -52,6 +52,16 @@ class RunnerUnitTest {
     }
 
     @Test
+    void anObserverSessionMayNameNoTableButAStartMayNot() throws Exception {
+        String noTables = BASE.replace("\"tables\":[\"src.t1\"]", "\"tables\":[]") + "}";
+        assertThrows(Props.Rejected.class, () -> Props.build("mysql", "m1", spec(noTables), "/s"), "a start needs a table");
+        assertThrows(Props.Rejected.class, () -> Props.build("mysql", "m1", spec(noTables), "/s", true));
+        Properties p = Props.build("mysql", "source-test", spec(noTables), "/s", false);
+        assertFalse(p.stringPropertyNames().contains("table.include.list"), "an observer session reads no table");
+        assertEquals("initial", p.getProperty("snapshot.mode"));
+    }
+
+    @Test
     void refusesWhatIsNotInTheList() throws Exception {
         assertThrows(Props.Rejected.class, () -> Props.build("mysql", "m1", spec(BASE + ",\"heartbeat.action.query\":\"x\"}"), "/s"));
         assertThrows(Props.Rejected.class, () -> Props.build("mysql", "m1", spec(BASE + ",\"snapshotMode\":\"when_needed\"}"), "/s"));

@@ -44,7 +44,7 @@ func TestCdcServersReportsEveryServer(t *testing.T) {
 	if got[1].ServerID != "s2" || got[1].Runners == nil {
 		t.Fatalf("the report of a server carries the id it was asked as, and no null runner list: %+v", got[1])
 	}
-	if got[2].ServerID != "s3" || got[2].PackageVersion != nil || got[2].Runtime != nil || got[2].Runners == nil || len(got[2].Runners) != 0 {
+	if got[2].ServerID != "s3" || !got[2].Unreported || got[1].Unreported || got[2].PackageVersion != nil || got[2].Runtime != nil || got[2].Runners == nil || len(got[2].Runners) != 0 {
 		t.Fatalf("an unreachable server is all null: %+v", got[2])
 	}
 	// a server without a report function answers an empty report, not a failure

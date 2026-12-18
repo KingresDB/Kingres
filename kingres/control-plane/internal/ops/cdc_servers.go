@@ -45,14 +45,14 @@ func (o *Ops) CdcServers(ctx context.Context) ([]api.CdcServer, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			out[i] = api.CdcServer{ServerID: s, Runners: []int64{}}
+			out[i] = api.CdcServer{ServerID: s, Runners: []int64{}, Unreported: i != 0}
 			if i == 0 {
 				out[i] = o.CdcHostLocal(ctx)
 				return
 			}
 			if r, ok := o.Fanout.(CdcHostReader); ok && r != nil {
 				if st, err := r.CdcHost(ctx, s); err == nil {
-					st.ServerID = s
+					st.ServerID, st.Unreported = s, false
 					if st.Runners == nil {
 						st.Runners = []int64{}
 					}

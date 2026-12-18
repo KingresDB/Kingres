@@ -101,3 +101,23 @@ func TestDebeziumSourceTest(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+// A server that could not be asked fails the test under a name of its own (it may well have the package); the others are still judged.
+func TestDebeziumSourceTestNamesAServerThatCouldNotBeAsked(t *testing.T) {
+	down := api.CdcServer{ServerID: "s2", Unreported: true, Runners: []int64{}}
+	d := DebeziumTest{
+		Servers: func(context.Context) ([]api.CdcServer, error) {
+			return []api.CdcServer{dbzServer("s1", true, true), down}, nil
+		},
+		Probe: func(context.Context, cdcstore.Source) error { t.Fatal("the source was touched"); return nil },
+	}
+	got, err := d.Test(context.Background(), cdcstore.Source{Kind: "sqlserver"})
+	if err != nil || got.Code != "server_unreachable" {
+		t.Fatalf("%+v %v", got, err)
+	}
+	for _, c := range got.Checks {
+		if c.ServerID != nil && *c.ServerID == "s2" && c.Name != "server_unreachable" {
+			t.Fatalf("an unreachable server also got the check %s", c.Name)
+		}
+	}
+}

@@ -137,11 +137,11 @@ func (o *Ops) requiredPackages(ctx context.Context) (pkgs []string, unread bool)
 	return pkgs, unread
 }
 
-// packageSig is the optional packages of a server as one text, for the comparison; withJIT says whether the JIT package is part of it.
+// packageSig is the optional packages of a server as one text, for the comparison; withJIT says whether the JIT package and the change data capture package, which change no result of a query, are part of it.
 func packageSig(st api.ServerPackageState, withJIT bool) string {
 	var parts []string
 	for _, p := range st.Packages {
-		if p.Name == api.PackageJIT && !withJIT {
+		if (p.Name == api.PackageJIT || p.Name == api.PackageCDC) && !withJIT {
 			continue
 		}
 		parts = append(parts, p.Name+"="+p.Version)
@@ -220,7 +220,7 @@ func packageFindings(states []api.ServerPackageState, required []string, rules [
 		case i > 0 && packageSig(s, false) != packageSig(states[0], false):
 			out = append(out, packageFinding{AlertPackageSetDiffers, "warning", sub, fmt.Sprintf("Server %s has other optional packages or versions than server %s (%s against %s). Every server of a cluster must have the same set.", s.ServerID, states[0].ServerID, orNone(packageSig(s, false)), orNone(packageSig(states[0], false)))})
 		case i > 0 && packageSig(s, true) != packageSig(states[0], true):
-			out = append(out, packageFinding{AlertPackageSetDiffers, "info", sub, fmt.Sprintf("Server %s differs from server %s in the JIT package only; the results of queries do not depend on it.", s.ServerID, states[0].ServerID)})
+			out = append(out, packageFinding{AlertPackageSetDiffers, "info", sub, fmt.Sprintf("Server %s differs from server %s in the JIT package or the change data capture package only; the results of queries do not depend on them, and a server without the change data capture package only keeps a Debezium mirror from running there.", s.ServerID, states[0].ServerID)})
 		}
 		if lost := lostMethods(s, methods); len(lost) > 0 {
 			out = append(out, packageFinding{AlertAuthMethodUnavailable, "critical", sub, fmt.Sprintf("Server %s was built without the authentication method %s that a rule of the network access uses: those rules are written there as reject, so the users of the rules are refused on this server. Install a package that has the method, or change the rules.", s.ServerID, strings.Join(lost, ", "))})

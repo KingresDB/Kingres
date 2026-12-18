@@ -55,6 +55,16 @@ func (t DebeziumTest) Test(ctx context.Context, src cdcstore.Source) (api.CdcSou
 		return api.CdcSourceTest{}, problem.New(problem.ServiceUnavailable, "The servers cannot be asked what they can run right now.").WithRetryAfter(5)
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].ServerID < list[j].ServerID })
+	// a server that could not be asked (down, or a release that does not know the call yet) is named as that, not as a server without the package; it fails the test all the same
+	var asked []api.CdcServer
+	for _, sv := range list {
+		if sv.Unreported {
+			add("server_unreachable", false, sv.ServerID)
+			continue
+		}
+		asked = append(asked, sv)
+	}
+	list = asked
 	for _, sv := range list {
 		add("package", sv.PackageVersion != nil, sv.ServerID)
 	}
