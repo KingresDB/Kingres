@@ -8,6 +8,12 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
+### Fixed
+
+- **A locale set for the server no longer makes a former primary rewind for nothing.** `pg_rewind` and `pg_controldata`, whose English output the join of a former primary matches, now run with `LC_ALL=C`; before, an `LC_ALL` in the environment of `kingresd` overrode `LC_MESSAGES=C` on a build with translated messages, so the clean join was never recognised and the old primary was always rewound (a safe fallback, but slower). Other programs, `initdb` included, still get the locale of the server.
+- **A group without a primary says what to do.** The refusal of a mirror release, drop, cutover or guard repair while a group has no primary now says to repeat after the failover of that group, or to remove the group if its servers are gone for good.
+- **The proof of a planned switchover that finds no row is logged.** The failover logs a warning when it could not mark the row of the old primary; the rebuild then rewinds as before.
+
 ## [0.5.2] - 2026-12-17
 
 Released 2026-12-17, for PostgreSQL 18.7 and PostgreSQL 19.0, tagged `kingres-0.5.2-pg18` and `kingres-0.5.2-pg19`. It is the second patch release of the 0.5 line, made from the main branches `kingres-18` and `kingres-19`. It has no new GitHub issues to name: it is pull request #93 (the review of the REST server against its contract, the command line, the console, failover, backup, change data capture, security and tests) and pull request #94 (an MCP server for AI agents, the administration commands of `kingres-cli`, the console pages it lacked, a planned switchover without the long pause, the alerts of the failover and the write guard, the extensions of the system database after an image-only roll, and the log of a new node), each with the fixes of its reviews. **Unlike 0.5.1 this patch release has a Breaking list** (a stricter REST server and command line): read it before you upgrade. **REST contract:** 0.57.0 to 0.58.0, one operation added (`deleteBackupRepository`), not only additive. **System database:** no new migration (0050 to 0062, as in 0.5.1). **Extensions:** no SQL script of any extension changed, so no extension has a new version (`kingres_shard` 0.13, `kingres_timepart` 0.5, `kingres_ledger` 0.3, `kingres_columnar` 0.2, `kingres_sketch` 1.0); the C source of `kingres_shard` changed (the log of a new node), so its library is new in the package.
