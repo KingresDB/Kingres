@@ -10,7 +10,7 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ### Fixed
 
-- **A locale set for the server no longer makes a former primary rewind for nothing.** `pg_rewind` and `pg_controldata`, whose English output the join of a former primary matches, now run with `LC_ALL=C`; before, an `LC_ALL` in the environment of `kingresd` overrode `LC_MESSAGES=C` on a build with translated messages, so the clean join was never recognised and the old primary was always rewound (a safe fallback, but slower). Other programs, `initdb` included, still get the locale of the server.
+- **A locale set for the server no longer makes a former primary rewind for nothing.** `pg_rewind` and `pg_controldata`, whose English output the join of a former primary matches, now run with `LC_ALL=C`; before, an `LC_ALL` in the environment of `kingresd` overrode `LC_MESSAGES=C` on a build with translated messages, so the clean join was never recognised and the old primary was always rewound. The check of a restored backup (`pg_controldata` and `pg_waldump` of the scratch restore) runs with `LC_ALL=C` too (a safe fallback, but slower). Other programs, `initdb` included, still get the locale of the server.
 - **A group without a primary says what to do.** The refusal of a mirror release, drop, cutover or guard repair while a group has no primary now says to repeat after the failover of that group, or to remove the group if its servers are gone for good.
 - **The proof of a planned switchover that finds no row is logged.** The failover logs a warning when it could not mark the row of the old primary; the rebuild then rewinds as before.
 
