@@ -2989,7 +2989,7 @@ prepare_collect(KsConn *kc, bool *prepared, int *confirmed, bool *timed_out)
 static void
 prepare_one(KsConn *kc)
 {
-	char		sql[3 * KS_GID_LEN + 700];
+	char		sql[3 * KS_GID_LEN + 1400];
 	char		avsql[2 * KS_GID_LEN];
 	PGresult   *res;
 	bool		prepared;
@@ -3026,17 +3026,26 @@ prepare_one(KsConn *kc)
 				 "SELECT true",
 				 kc->gid, avsql, kc->gid);
 	/*
-	 * The node that add_node is making part of the cluster is not asked at all (the answer would be "nothing to confirm", see below): its extension is made in this very
-	 * transaction, so the schema or the function is not there to be called yet, and asking would put an error ("schema kingres does not exist", "function ... does not
-	 * exist") into the log of that node for every database that is registered, although the client takes the answer as the expected one.
+	 * The node that add_node is making part of the cluster is asked only if it has the function.  Its extension is usually made in this very transaction, so after the
+	 * PREPARE the schema or the function is not there to be called, and a plain call would put an error ("schema kingres does not exist", "function ... does not exist")
+	 * into the log of that node for every database that is registered, although the client takes the answer as the expected one ("nothing to confirm").  But a new node
+	 * can have the extension already (the precheck allows the same version with empty tables) and a synchronous standby of its own: then the confirmation is what tells
+	 * a cancelled or timed-out wait of the PREPARE from a durable record, and dropping it would let add_node go on with a prepared record that a failover of the new
+	 * node loses.  So the same batch looks the function up with to_regprocedure (no error, no extra round trip) and calls it dynamically (a plain call is resolved when
+	 * the statement is parsed, which fails for a missing function whatever the branch).  The answer goes through a session setting, so that the batch still ends with
+	 * one boolean result, which prepare_collect reads like the answer of the other participants.
 	 */
 	else if (kc->new_node)
 		snprintf(sql, sizeof(sql),
 				 "SELECT " KINGRES_SHARD_SCHEMA ".internal_dtx_applied('%s'); %s"
 				 "SELECT set_config('synchronous_commit', CASE WHEN current_setting('synchronous_commit') = 'remote_apply' THEN 'remote_apply' ELSE 'on' END, false); "
 				 "PREPARE TRANSACTION '%s'; "
-				 "SELECT true",
-				 kc->gid, avsql, kc->gid);
+				 "DO $kingres_confirm$ DECLARE ok boolean := true; BEGIN "
+				 "IF pg_catalog.to_regprocedure('" KINGRES_SHARD_SCHEMA ".internal_sync_confirm(integer)') IS NOT NULL THEN "
+				 "EXECUTE 'SELECT " KINGRES_SHARD_SCHEMA ".internal_sync_confirm($1)' INTO ok USING %d; END IF; "
+				 "PERFORM pg_catalog.set_config('kingres_prepare.confirmed', ok::text, false); END $kingres_confirm$; "
+				 "SELECT pg_catalog.current_setting('kingres_prepare.confirmed')::boolean",
+				 kc->gid, avsql, kc->gid, Min(kingres_shard_node_timeout, 5) * 1000);
 	else
 		snprintf(sql, sizeof(sql),
 				 "SELECT " KINGRES_SHARD_SCHEMA ".internal_dtx_applied('%s'); %s"
