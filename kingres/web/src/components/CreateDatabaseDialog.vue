@@ -8,7 +8,7 @@
 import PrereqLink from '@/components/PrereqLink.vue'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import DraftNotice from './DraftNotice.vue'
-import { useDialogDraft } from '@/composables/useDialogDraft'
+import { noDialogDraft, useDialogDraft } from '@/composables/useDialogDraft'
 import { safeText } from '@/lib/safe-text'
 import TaskActionDialog from './TaskActionDialog.vue'
 import FormField from './FormField.vue'
@@ -45,12 +45,12 @@ const form = reactive({
   digestInterval: 3600,
 })
 const submitted = ref(false)
-// A link in this dialog (cluster settings) leaves the page: what was typed is kept for the way back (composables/useDialogDraft.ts).
-const draft = useDialogDraft(
-  props.initialName ? `create-database:${props.initialName}` : 'create-database',
-  'Create database',
-  form,
-)
+// A link in this dialog (cluster settings) leaves the page: what was typed is kept for the way back (composables/useDialogDraft.ts),
+// and the Databases page reopens it. Opened from the guide of a mirror (with a name to start with) nothing is kept: the guide
+// itself starts again on the way back, so no page could reopen this dialog.
+const draft = props.initialName
+  ? noDialogDraft()
+  : useDialogDraft('create-database', 'Create database', form)
 
 // Choosing a mode sets the default of "Distribute new schemas automatically": checked for Schemas, unchecked for Rows and Both
 // (design shard-phase11.md, 10 and 14.1: a database that mixes kinds must not distribute a schema that was meant to be local).

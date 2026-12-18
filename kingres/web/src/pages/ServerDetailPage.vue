@@ -38,6 +38,7 @@ import {
   percent,
 } from '@/lib/format'
 import { useSessionStore } from '@/stores/session'
+import { useResumeDialog } from '@/composables/useResumeDialog'
 
 const props = defineProps<{ id: string }>()
 const client = useQueryClient()
@@ -52,6 +53,11 @@ const silent = computed(() => (server.data.value ? heartbeatAge(server.data.valu
 const groups = useServerGroups()
 const s = computed(() => server.data.value)
 const dialog = ref<'failover' | 'remove' | 'renew' | 'revoke' | 'drain' | 'weight' | null>(null)
+// The way back from a step the drain dialog sent the person to opens it again, with the choices that are kept.
+useResumeDialog(
+  () => (session.can('drainServer') ? `drain-server:${props.id}` : null),
+  () => (dialog.value = 'drain'),
+)
 /** No server group exists yet: the list of the select is empty, and the group is made on the Servers page. */
 const noGroups = computed(
   () => !groups.isPending.value && (groups.data.value?.items.length ?? 0) === 0,
