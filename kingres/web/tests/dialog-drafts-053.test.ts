@@ -23,7 +23,6 @@ import {
   neverKept,
   saveDraft,
   startDrafts,
-  stopDrafts,
   takeDraft,
   withoutSecrets,
 } from '@/lib/dialog-drafts'
@@ -57,6 +56,7 @@ describe('what a draft never holds: secrets and acknowledgements', () => {
       userConsent: true,
       removeWhenDone: true,
       allowDataLoss: true,
+      enableSharding: true,
       nested: { acceptGap: true, visible: 1 },
     })
     expect(kept).toEqual({ name: 'a', nested: { visible: 1 } })
@@ -88,7 +88,11 @@ describe('a draft is matched by its tab, expires and is not saved after a sign-o
     })
     expect(draftOnPath('/backup?tab=schedules')?.key).toBe('schedule:new')
     expect(draftOnPath('/backup?tab=repositories')?.key).toBe('create-repository')
-    expect(draftOnPath('/backup')?.key).toBe('schedule:new')
+    // no tab is the tab 'default': neither draft belongs to it
+    expect(draftOnPath('/backup')).toBeNull()
+    saveDraft({ key: 'x', title: 'X', path: '/backup', tab: 'default', values: { a: 1 } })
+    expect(draftOnPath('/backup')?.key).toBe('x')
+    expect(draftOnPath('/backup?tab=schedules')?.key).toBe('schedule:new')
     expect(draftOnPath('/databases')).toBeNull()
   })
 
@@ -113,10 +117,72 @@ describe('a draft is matched by its tab, expires and is not saved after a sign-o
     expect(hasDraft('k')).toBe(false)
     saveDraft({ key: 'late', title: 'T', path: '/p', values: { a: 1 } })
     expect(hasDraft('late')).toBe(false)
-    stopDrafts()
-    startDrafts()
+    // the next sign-in goes through adopt(), which must accept drafts again
+    await session.signIn('admin', 'demo-password')
     saveDraft({ key: 'next', title: 'T', path: '/p', values: { a: 1 } })
     expect(hasDraft('next')).toBe(true)
+  })
+})
+
+describe('a different person after the session ended', () => {
+  it('does not find the drafts of the one before (end(), then another user signs in)', async () => {
+    await renderApp('/databases')
+    const session = useSessionStore()
+    saveDraft({ key: 'k', title: 'T', path: '/p', values: { a: 1 } })
+    session.end()
+    expect(hasDraft('k')).toBe(true) // an expired session of the same person keeps it
+    await session.signIn('ops', 'demo-password')
+    expect(hasDraft('k')).toBe(false)
+  })
+})
+
+describe('Edit database: an irreversible switch is not restored', () => {
+  it('"Turn on sharding" is unticked after the trip', async () => {
+    getState().databases.find((x) => x.info.name === 'shop')!.info.sharding.enabled = false
+    const user = userEvent.setup()
+    const { router } = await renderApp('/databases/shop')
+    await user.click(await screen.findByRole('button', { name: 'Edit settings' }))
+    const dlg = within(await screen.findByRole('dialog', { name: /edit shop/i }))
+    const box = await dlg.findByRole('checkbox', { name: /turn on sharding/i })
+    await user.click(box)
+    expect(box).toBeChecked()
+    await router.push({ path: '/settings', query: { from: '/databases/shop' } })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(takeDraft('edit-database:shop')?.values).not.toHaveProperty('enableSharding')
+  })
+})
+
+describe('the way back opens a dialog only when its action is offered and a draft exists', () => {
+  it('does not open Drain for a crafted link without a draft', async () => {
+    const { router } = await renderApp('/servers/10.0.0.13?resume=drain-server:10.0.0.13')
+    await screen.findByTestId('drain-server')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(router.currentRoute.value.path).toBe('/servers/10.0.0.13')
+  })
+
+  it('does not open Drain for a server that no longer offers it, on either page', async () => {
+    const srv = getState().servers.find((x) => x.id === '10.0.0.13')!
+    srv.shouldHaveShards = false
+    saveDraft({ key: 'drain-server:10.0.0.13', title: 'Drain', path: '/servers', values: {} })
+    await renderApp('/servers?resume=drain-server:10.0.0.13')
+    await screen.findByTestId('server-row-10.0.0.13')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    clearDialogDrafts()
+    saveDraft({
+      key: 'drain-server:10.0.0.13',
+      title: 'Drain',
+      path: '/servers/10.0.0.13',
+      values: {},
+    })
+    await renderApp('/servers/10.0.0.13?resume=drain-server:10.0.0.13')
+    await screen.findAllByText(/10\.0\.0\.13/)
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('does not open the replica count for a link without a draft', async () => {
+    await renderApp('/replication?resume=replica-count')
+    await screen.findByRole('button', { name: /change the replica count|replica count/i })
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 })
 

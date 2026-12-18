@@ -106,7 +106,7 @@ export function useDialogDraft<T extends object>(
       key,
       title,
       path: leftPath,
-      ...(typeof opened.tab === 'string' ? { tab: opened.tab } : {}),
+      tab: typeof opened.tab === 'string' ? opened.tab : 'default',
       values: now,
     })
   })

@@ -18,7 +18,7 @@ export interface DialogDraft {
   title: string
   /** the page (path only) the dialog was on, so the way back can reopen it */
   path: string
-  /** the tab (`?tab=`) of the page the dialog was on, when it had one: two dialogs of one path on different tabs stay apart */
+  /** the tab (`?tab=`) of the page the dialog was on, or 'default': two dialogs of one path on different tabs stay apart */
   tab?: string
   /** when it was saved (milliseconds); set by saveDraft */
   savedAt?: number
@@ -58,8 +58,8 @@ const SECRET_NAME =
 const ACK_NAME =
   /^(ack|acknowledge|accept|confirm|agree|consent)|[a-z0-9_](Ack|Acknowledge|Accept|Confirm|Agree|Consent)/
 
-/** Fields that are a consent or a destructive choice without being named like one. */
-const NEVER_KEPT = new Set(['removeWhenDone', 'allowDataLoss'])
+/** Fields that are a consent, a destructive choice or a one-way switch (sharding cannot be turned off again) without being named like one. */
+const NEVER_KEPT = new Set(['removeWhenDone', 'allowDataLoss', 'enableSharding'])
 
 /** True for a field named like a secret. */
 export function isSecretName(name: string): boolean {
@@ -132,7 +132,7 @@ export function dropDraft(key: string): void {
  */
 export function draftOnPath(path: string): DialogDraft | null {
   const [pathPart = '', query = ''] = (path.split('#')[0] ?? '').split('?', 2)
-  const tab = new URLSearchParams(query).get('tab') ?? undefined
+  const tab = new URLSearchParams(query).get('tab') ?? 'default'
   let found: DialogDraft | null = null
   for (const [k, d] of Array.from(drafts)) {
     if (!fresh(d)) {
@@ -141,7 +141,8 @@ export function draftOnPath(path: string): DialogDraft | null {
       continue
     }
     if (d.path !== pathPart) continue
-    if (d.tab !== undefined && tab !== undefined && d.tab !== tab) continue
+    // a dialog on the default tab (no `?tab=`) is on tab 'default'; a draft made by hand without a tab matches any
+    if (d.tab !== undefined && d.tab !== tab) continue
     found = d
   }
   return found

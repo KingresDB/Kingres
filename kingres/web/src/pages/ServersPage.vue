@@ -13,6 +13,7 @@ import GateButton from '@/components/GateButton.vue'
 import MiniMeter from '@/components/MiniMeter.vue'
 import RowMenu, { type RowMenuItem } from '@/components/RowMenu.vue'
 import ServerActions from '@/components/ServerActions.vue'
+import { draftKeys } from '@/lib/dialog-drafts'
 import { useResumeDialog } from '@/composables/useResumeDialog'
 import { useSessionStore } from '@/stores/session'
 import DrainServerDialog from '@/components/DrainServerDialog.vue'
@@ -61,7 +62,11 @@ const dialog = ref<{
 const sessionForResume = useSessionStore()
 useResumeDialog(
   () =>
-    sessionForResume.can('drainServer') ? rows.value.map((s) => `drain-server:${s.id}`) : null,
+    sessionForResume.can('drainServer')
+      ? rows.value
+          .filter((s) => s.shouldHaveShards && draftKeys.value.includes(`drain-server:${s.id}`))
+          .map((s) => `drain-server:${s.id}`)
+      : null,
   (key) => {
     const server = rows.value.find((s) => `drain-server:${s.id}` === key)
     if (server) dialog.value = { kind: 'drain', server }

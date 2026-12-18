@@ -18,6 +18,7 @@ import RemedyLink from '@/components/RemedyLink.vue'
 import { addServerRemedy } from '@/lib/remedies/cluster'
 import GroupLeaseInfo from '@/components/GroupLeaseInfo.vue'
 import ReplicaCountDialog from '@/components/ReplicaCountDialog.vue'
+import { draftKeys } from '@/lib/dialog-drafts'
 import { useResumeDialog } from '@/composables/useResumeDialog'
 import FailoverHistory from '@/components/FailoverHistory.vue'
 import FailoverProgress from '@/components/FailoverProgress.vue'
@@ -75,7 +76,10 @@ function switchBlocked(g: ShardGroup): string {
 const changingCount = ref(false)
 // The way back from a step the replica-count dialog sent the person to (add a server) opens it again with the number typed.
 useResumeDialog(
-  () => (session.can('updateClusterSettings') ? 'replica-count' : null),
+  () =>
+    session.can('updateClusterSettings') && draftKeys.value.includes('replica-count')
+      ? 'replica-count'
+      : null,
   () => (changingCount.value = true),
 )
 
