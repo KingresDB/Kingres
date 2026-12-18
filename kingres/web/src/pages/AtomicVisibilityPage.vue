@@ -11,6 +11,8 @@ import QueryBoundary from '@/components/QueryBoundary.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import GateButton from '@/components/GateButton.vue'
 import SafeName from '@/components/SafeName.vue'
+import RemedyLink from '@/components/RemedyLink.vue'
+import { tasksRemedy } from '@/lib/remedies/data'
 import TableWrap from '@/components/TableWrap.vue'
 import AtomicVisibilityDialog from '@/components/AtomicVisibilityDialog.vue'
 import KillSwitchDialog from '@/components/KillSwitchDialog.vue'
@@ -87,6 +89,14 @@ const setBlocked = computed(() => {
   <p>
     <RouterLink :to="{ name: 'database', params: { name } }">&larr; Database {{ name }}</RouterLink>
   </p>
+
+  <!-- Why the stage cannot be changed now: a button's reason is only a tooltip. -->
+  <RemedyLink
+    v-if="av && setBlocked"
+    :remedy="av.taskId !== null ? tasksRemedy : null"
+    :reason="`The stage cannot be changed now. ${setBlocked}`"
+    data-testid="av-blocked"
+  />
 
   <QueryBoundary
     :loading="query.isPending.value"

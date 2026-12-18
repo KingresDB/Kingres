@@ -10,6 +10,8 @@ import TaskActionDialog from './TaskActionDialog.vue'
 import QueryBoundary from './QueryBoundary.vue'
 import NullableValue from './NullableValue.vue'
 import FormField from './FormField.vue'
+import RemedyLink from './RemedyLink.vue'
+import { startRebalanceRemedy } from '@/lib/remedies/cluster'
 import { endpoints } from '@/api/endpoints'
 import { keys } from '@/api/queries'
 import { formatBytes } from '@/lib/format'
@@ -52,6 +54,13 @@ const start = () =>
     ]"
     @close="emit('close')"
   >
+    <template #result>
+      <RemedyLink
+        :remedy="startRebalanceRemedy"
+        reason="The new buckets are on the same shard group as the old one."
+        data-testid="split-next"
+      />
+    </template>
     <p>
       The bucket is replaced by smaller buckets on the same shard group. Writers of the group's
       tables wait for the switch only. <strong>A split cannot be undone</strong>; move the new

@@ -13,6 +13,8 @@ import QueryBoundary from '@/components/QueryBoundary.vue'
 import BucketGrid from '@/components/BucketGrid.vue'
 import NullableValue from '@/components/NullableValue.vue'
 import GateButton from '@/components/GateButton.vue'
+import RemedyLink from '@/components/RemedyLink.vue'
+import type { Remedy } from '@/lib/remedies'
 import BucketSplitDialog from '@/components/BucketSplitDialog.vue'
 import {
   useAllBuckets,
@@ -138,6 +140,33 @@ function dimmed(b: Bucket): boolean {
 
 const unusual = computed(() => items.value.filter((b) => b.state !== 'active'))
 
+/** Why the selected bucket cannot be split now, in words that stay on the screen. */
+const splitReason = computed(() =>
+  !selected.value
+    ? ''
+    : selected.value.state === 'active'
+      ? featureLocks.reason('splitBucket')
+      : 'Only an active bucket can be split.',
+)
+/** No sharded database yet: a database is created with its sharding (or the existing ones are on the Databases page). */
+const createShardedRemedy: Remedy = {
+  label: 'Create a database with sharding',
+  to: { name: 'databases', query: { new: '1' } },
+  op: 'createDatabase',
+}
+/** A group with no bucket gets its first ones when a table is distributed. */
+const distributeRemedy = computed<Remedy>(() => ({
+  label: 'Distribute a table of this database',
+  to: { name: 'database', params: { name: dbName.value } },
+  op: 'distributeTable',
+}))
+/** Buckets on their way move in a rebalance (or a drain, a failover, a split). */
+const rebalanceRemedy: Remedy = {
+  label: 'Follow it on the Rebalance page',
+  to: { name: 'rebalance' },
+  op: 'getRebalanceStatus',
+}
+
 function findBucket(): void {
   const n = Number(lookup.value)
   selected.value = items.value.find((b) => b.bucket === n) ?? null
@@ -158,6 +187,9 @@ function findBucket(): void {
     empty-hint="Turn on sharding for a database to see its bucket map."
     @retry="databases.refetch()"
   >
+    <template #empty-action>
+      <RemedyLink :remedy="createShardedRemedy" data-testid="no-sharded-remedy" />
+    </template>
     <div class="stack-lg">
       <form class="form-row" aria-label="Filters" @submit.prevent="findBucket">
         <div class="field">
@@ -216,6 +248,9 @@ function findBucket(): void {
         empty-hint="This colocation group has no buckets yet."
         @retry="buckets.refetch()"
       >
+        <template #empty-action>
+          <RemedyLink :remedy="distributeRemedy" data-testid="no-buckets-remedy" />
+        </template>
         <section class="card stack" aria-labelledby="map-h">
           <h2 id="map-h">Bucket map</h2>
           <p v-if="buckets.data.value?.moreNotShown" class="notice tone-warn" role="status">
@@ -257,15 +292,14 @@ function findBucket(): void {
                 <GateButton
                   op="splitBucket"
                   small
-                  :blocked-reason="
-                    selected.state === 'active'
-                      ? featureLocks.reason('splitBucket')
-                      : 'Only an active bucket can be split.'
-                  "
+                  :blocked-reason="splitReason"
                   data-testid="split-bucket"
                   @click="splitting = selected.bucket"
                   >Split bucket</GateButton
                 >
+                <p v-if="splitReason" class="muted" data-testid="split-reason">
+                  {{ splitReason }}
+                </p>
               </div>
             </div>
           </div>
@@ -274,6 +308,7 @@ function findBucket(): void {
 
         <section v-if="unusual.length" class="card" aria-labelledby="odd-h">
           <h2 id="odd-h">Moving and orphan buckets</h2>
+          <RemedyLink :remedy="rebalanceRemedy" data-testid="moving-remedy" />
           <TableWrap>
             <table class="table">
               <caption class="sr-only">

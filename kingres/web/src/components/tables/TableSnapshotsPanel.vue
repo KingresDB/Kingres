@@ -6,9 +6,9 @@
 // the delete, and going back (design 15): the table is emptied and filled again from the snapshot in one transaction, under a lock that every reader and writer waits for; the plan
 // says how long, what is lost and what refuses it, and the name of the table is typed to confirm. A snapshot is a copy of the rows in the same database: it is not a backup, and the
 // panel says so.
+import CloneSettingsLink from '@/components/clone/CloneSettingsLink.vue'
 import { computed, ref } from 'vue'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
-import { RouterLink } from 'vue-router'
 import TableWrap from '../TableWrap.vue'
 import ProblemNotice from '../ProblemNotice.vue'
 import SafeName from '../SafeName.vue'
@@ -186,8 +186,7 @@ const stateText = (s: string): string =>
     <p v-if="!enabled" class="notice tone-info" role="status" data-testid="tsnap-off">
       <span aria-hidden="true">&#9432;</span>
       Snapshots of tables are turned off. Switch them on in
-      <RouterLink :to="{ name: 'settings' }">Settings, Clone and snapshots</RouterLink>. The
-      snapshots that exist can still be listed, changed and deleted.
+      <CloneSettingsLink />. The snapshots that exist can still be listed, changed and deleted.
     </p>
     <p v-if="limits" class="muted" data-testid="tsnap-meter">
       {{ limits.count }} of {{ limits.maxPerTable }} snapshots,

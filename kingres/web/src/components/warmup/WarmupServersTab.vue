@@ -3,6 +3,8 @@
 <script setup lang="ts">
 // The memory of the servers (design section 18, the Servers tab): the stored size report, the memory advice with its apply (which STAGES: nothing
 // changes in a running instance and nothing restarts) and the revert of a staged change, which works while Warm-up is off.
+import PrereqLink from '@/components/PrereqLink.vue'
+import WarmupPartOff from './WarmupPartOff.vue'
 import { computed, ref } from 'vue'
 import { useMutation } from '@tanstack/vue-query'
 import GateButton from '../GateButton.vue'
@@ -95,23 +97,36 @@ const CANNOT: Record<string, string> = {
       <h2 id="sv-staged-h">Staged memory</h2>
       <p>
         The memory of {{ staged.length }} instance(s) is staged. Nothing changed in a running
-        instance; the values are used by the next restart you start from the Configuration page.
+        instance; the values are used by the next restart you start from the
+        <PrereqLink :to="{ name: 'configuration' }" op="restartPendingInstances"
+          >Configuration page</PrereqLink
+        >.
       </p>
       <GateButton op="revertStagedMemory" data-testid="revert-staged" @click="reverting = true">
         Revert the staged change
       </GateButton>
     </section>
 
-    <p v-if="!manual" class="notice tone-info" role="status" data-testid="servers-off">
-      The part "Manual warm-up" is off. Switch it on in Overview to read the memory of the servers.
-    </p>
+    <WarmupPartOff
+      v-if="!manual"
+      part="manual"
+      data-testid="servers-off"
+      text='The part "Manual warm-up" is off. Switch it on to read the memory of the servers.'
+    />
     <template v-else>
+      <WarmupPartOff
+        v-if="!advicePart"
+        part="advice"
+        data-testid="servers-advice-off"
+        text='The part "Memory advice" is off, so "Advise" waits.'
+      />
       <div class="row-between">
         <h2>Servers</h2>
         <div class="row">
           <GateButton
             op="refreshWarmupReport"
             small
+            :disabled="refreshing.isPending.value"
             data-testid="report-refresh"
             @click="refreshing.mutate()"
           >
@@ -128,7 +143,7 @@ const CANNOT: Record<string, string> = {
           <GateButton
             op="computeMemoryAdvice"
             small
-            :disabled="!advicePart"
+            :disabled="!advicePart || compute.isPending.value"
             :blocked-reason="advicePart ? '' : 'The part Memory advice is off.'"
             data-testid="advise"
             @click="compute.mutate()"

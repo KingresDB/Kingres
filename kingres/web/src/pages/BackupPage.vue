@@ -8,9 +8,11 @@ import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import PageHeader from '@/components/PageHeader.vue'
 import GateButton from '@/components/GateButton.vue'
-import EnableBackupDialog from '@/components/backup/EnableBackupDialog.vue'
+import EnableBackupFlow from '@/components/backup/EnableBackupFlow.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
+import RoleNote from '@/components/RoleNote.vue'
 import TabBar from '@/components/TabBar.vue'
+import { keepReturn } from '@/lib/return-to'
 import BackupSetupGuide from '@/components/backup/BackupSetupGuide.vue'
 import OverviewTab from '@/components/backup/OverviewTab.vue'
 import RepositoriesTab from '@/components/backup/RepositoriesTab.vue'
@@ -42,7 +44,7 @@ const tab = computed({
     return TABS.some((x) => x.id === t) ? (t as string) : 'overview'
   },
   set: (id: string) => {
-    void router.replace({ query: id === 'overview' ? {} : { tab: id } })
+    void router.replace({ query: keepReturn(route.query, id === 'overview' ? {} : { tab: id }) })
   },
 })
 </script>
@@ -70,8 +72,10 @@ const tab = computed({
           </p>
           <p class="muted">
             Switching it on writes the archive parameters of every instance and reloads them. It
-            offers the restart that archiving needs and never takes it by itself.
+            offers the restart that archiving needs and never takes it by itself. It needs a
+            repository first; the dialog lets you add one.
           </p>
+          <RoleNote op="enableBackup" what="Switching backup on" />
           <div class="row">
             <GateButton
               op="enableBackup"
@@ -82,7 +86,7 @@ const tab = computed({
             >
           </div>
         </section>
-        <EnableBackupDialog v-if="switching" @close="switching = false" />
+        <EnableBackupFlow v-if="switching" @close="switching = false" />
         <template v-else-if="overview.data.value">
           <OverviewTab v-if="tab === 'overview'" :overview="overview.data.value" />
           <RepositoriesTab v-else-if="tab === 'repositories'" />

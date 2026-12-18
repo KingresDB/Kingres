@@ -52,6 +52,8 @@ const errorFor = (key: string): string | undefined => errors.value[key] ?? serve
 const recommended = computed(() => recommendedThreshold(props.enabled))
 
 function submit(): void {
+  // Enter in a field comes here as well as the button: a save that is on its way is not sent twice.
+  if (save.isPending.value) return
   save.reset()
   errors.value = validateSettingsForm(form, props.enabled)
   if (Object.keys(errors.value).length > 0) return

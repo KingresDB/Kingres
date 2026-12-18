@@ -5,6 +5,7 @@ import { computed } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import CopyButton from './CopyButton.vue'
 import SafeName from './SafeName.vue'
+import { PARENT_ROUTE } from '@/lib/route-parents'
 
 // One head for every page: the path above the title (where the page sits, with a link to each level up),
 // the title, one line of purpose, and the primary actions at the right (slot `actions`; the main one last).
@@ -21,16 +22,7 @@ const props = defineProps<{
   crumbs?: Crumb[]
 }>()
 
-/** The page one level up, for the pages that are not in the menu. */
-const PARENT: Record<string, string> = {
-  server: 'servers',
-  database: 'databases',
-  atomicVisibility: 'database',
-  table: 'database',
-  mirror: 'mirrors',
-  'mirror-cutover': 'mirror',
-  'this-server-logs': 'this-server',
-}
+const PARENT = PARENT_ROUTE
 const route = useRoute() as ReturnType<typeof useRoute> | undefined
 const router = useRouter() as ReturnType<typeof useRouter> | undefined
 

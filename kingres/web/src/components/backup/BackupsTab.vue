@@ -3,16 +3,19 @@
 <script setup lang="ts">
 // The backups (contract 0.49.0): each one with its chain (an incremental backup names its parent), its state and its size, a run dialog, and "verify now", which is the
 // only way a verification starts (decision B-i: the product never starts a test restore itself). A backup counts as good only after one.
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import SafeName from '@/components/SafeName.vue'
 import TableWrap from '@/components/TableWrap.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
 import GateButton from '@/components/GateButton.vue'
 import FormField from '@/components/FormField.vue'
+import RemedyLink from '@/components/RemedyLink.vue'
+import RoleNote from '@/components/RoleNote.vue'
+import type { Remedy } from '@/lib/remedies'
 import TaskActionDialog from '@/components/TaskActionDialog.vue'
 import BackupLineages from '@/components/backup/BackupLineages.vue'
 import { endpoints } from '@/api/endpoints'
-import { keys, useBackupList, useBackupRuns } from '@/api/queries'
+import { keys, useBackupList, useBackupRepositories, useBackupRuns } from '@/api/queries'
 import type { components } from '@/api/schema'
 import { formatBytes } from '@/lib/format'
 
@@ -20,6 +23,32 @@ type B = components['schemas']['Backup']
 type Level = components['schemas']['BackupVerifyRequest']['level']
 const backups = useBackupList()
 const runs = useBackupRuns()
+const repos = useBackupRepositories()
+/** What a backup needs first: a repository that is ready. Said next to the button, with the step that gets it. */
+const needs = computed<{ reason: string; remedy: Remedy } | null>(() => {
+  if (!repos.query.isSuccess.value) return null
+  const items = repos.items.value
+  if (items.length === 0)
+    return {
+      reason: 'There is no repository to keep a backup in.',
+      remedy: {
+        label: 'Add a repository',
+        to: { name: 'backup', query: { tab: 'repositories' } },
+        op: 'createBackupRepository',
+      },
+    }
+  if (!items.some((r) => r.state === 'ready'))
+    return {
+      reason: 'No repository is ready: a repository is ready only after a probe from every server.',
+      remedy: {
+        label: 'Probe the repository',
+        to: { name: 'backup', query: { tab: 'repositories' } },
+        op: 'probeBackupRepository',
+      },
+    }
+  return null
+})
+const rebuilding = ref(false)
 /** The state of the run that took a backup: a backup of one group can be complete in a run that was partial. */
 const runStateOf = (b: B): string | null =>
   b.runId == null ? null : (runs.items.value.find((r) => r.id === b.runId)?.state ?? null)
@@ -55,10 +84,26 @@ const tone = (s: string): string =>
 <template>
   <div class="stack" data-testid="backup-backups">
     <div class="row">
-      <GateButton op="startBackupRun" variant="primary" data-testid="run-backup" @click="openRun"
+      <GateButton
+        op="startBackupRun"
+        variant="primary"
+        data-testid="run-backup"
+        :blocked-reason="needs?.reason ?? ''"
+        @click="openRun"
         >Take a backup</GateButton
       >
+      <GateButton op="rebuildBackupCatalog" data-testid="rebuild-catalog" @click="rebuilding = true"
+        >Read the catalogue again</GateButton
+      >
     </div>
+    <RemedyLink
+      v-if="needs"
+      :remedy="needs.remedy"
+      :reason="needs.reason"
+      data-testid="backup-needs"
+    />
+    <RoleNote op="startBackupRun" what="Taking a backup" />
+    <RoleNote op="rebuildBackupCatalog" what="Reading the catalogue again" />
     <QueryBoundary
       :loading="backups.query.isPending.value"
       :error="backups.query.error.value"
@@ -160,6 +205,21 @@ const tone = (s: string): string =>
           <span>When an incremental backup fails, take a full one instead.</span>
         </label>
       </div>
+    </TaskActionDialog>
+    <TaskActionDialog
+      v-if="rebuilding"
+      title="Read the catalogue again"
+      confirm-label="Read it again"
+      :start="() => endpoints.rebuildBackupCatalog()"
+      :invalidate="[keys.backup]"
+      @close="rebuilding = false"
+    >
+      <p>
+        The lineages, the backups and the restore points are read again from the repository, which
+        is the truth; the rows of the console are only a copy of it. A backup or a restore point
+        that the rows have and the repository no longer has is marked expired. No instance is
+        stopped or changed. Use it when the list above does not show what the repository holds.
+      </p>
     </TaskActionDialog>
     <TaskActionDialog
       v-if="verifying"

@@ -6,6 +6,7 @@
 // autocomplete="new-password", is cleared after the request, is never put in the URL or in the browser storage and is never shown again.
 import { computed, ref } from 'vue'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
+import TaskActionDialog from '../TaskActionDialog.vue'
 import QueryBoundary from '../QueryBoundary.vue'
 import GateButton from '../GateButton.vue'
 import TableWrap from '../TableWrap.vue'
@@ -91,15 +92,10 @@ function submit(): void {
 }
 
 const activateGeneration = ref<Record<string, string>>({})
-const activate = useMutation({
-  mutationFn: (id: string) =>
-    endpoints.activateLdapBindSecret(id, Number(activateGeneration.value[id])),
-  onSuccess: () => client.invalidateQueries({ queryKey: keys.ldapSecrets }),
-})
-const remove = useMutation({
-  mutationFn: (id: string) => endpoints.deleteLdapBindSecret(id),
-  onSuccess: () => client.invalidateQueries({ queryKey: keys.ldapSecrets }),
-})
+// Activating changes the password every login of a rule uses, and deleting removes it. Both start a task: each is confirmed in a
+// dialog that follows the task, and a refusal (a rule still names the password, a server is down) is told there.
+const activating = ref<{ id: string; generation: number } | null>(null)
+const deleting = ref<string | null>(null)
 // The status of one reference, read from every server now (the list above is the state as the manager last knew it). The answer is shown under the row.
 const status = ref<Record<string, LdapBindSecret>>({})
 const checkStatus = useMutation({
@@ -179,7 +175,12 @@ const confirmChanged = useMutation({
                       op="activateLdapBindSecret"
                       small
                       :disabled="!activateGeneration[r.secretId]"
-                      @click="activate.mutate(r.secretId)"
+                      @click="
+                        activating = {
+                          id: r.secretId,
+                          generation: Number(activateGeneration[r.secretId]),
+                        }
+                      "
                     >
                       Activate
                     </GateButton>
@@ -198,7 +199,7 @@ const confirmChanged = useMutation({
                     op="deleteLdapBindSecret"
                     small
                     variant="danger"
-                    @click="remove.mutate(r.secretId)"
+                    @click="deleting = r.secretId"
                   >
                     Delete
                   </GateButton>
@@ -206,6 +207,7 @@ const confirmChanged = useMutation({
                     v-if="r.pendingReminders && r.pendingReminders.length > 0"
                     op="confirmLdapBindPasswordChanged"
                     small
+                    :disabled="confirmChanged.isPending.value"
                     @click="confirmChanged.mutate(r.secretId)"
                   >
                     The directory password was changed
@@ -240,8 +242,7 @@ const confirmChanged = useMutation({
         :error="checkStatus.error.value"
         data-testid="secret-check-error"
       />
-      <ProblemNotice v-if="activate.error.value" :error="activate.error.value" />
-      <ProblemNotice v-if="remove.error.value" :error="remove.error.value" />
+      <ProblemNotice v-if="confirmChanged.error.value" :error="confirmChanged.error.value" />
 
       <form
         v-block-enter-submit
@@ -318,4 +319,35 @@ const confirmChanged = useMutation({
       </form>
     </template>
   </section>
+
+  <TaskActionDialog
+    v-if="activating"
+    title="Activate the staged password"
+    confirm-label="Activate"
+    :start="() => endpoints.activateLdapBindSecret(activating!.id, activating!.generation)"
+    :invalidate="[keys.ldapSecrets]"
+    @close="activating = null"
+  >
+    <p>
+      Generation {{ activating.generation }} of {{ activating.id }} becomes the password that the
+      logins of every rule that names it use. Change the password in the directory first, or those
+      logins fail. The servers reload at slightly different moments, so for some seconds a server
+      can still use the old password.
+    </p>
+  </TaskActionDialog>
+  <TaskActionDialog
+    v-if="deleting"
+    title="Delete the stored password"
+    confirm-label="Delete"
+    danger
+    :start="() => endpoints.deleteLdapBindSecret(deleting!)"
+    :invalidate="[keys.ldapSecrets]"
+    @close="deleting = null"
+  >
+    <p>
+      The stored password {{ deleting }} is removed from every server and cannot be brought back. It
+      is refused while a network rule names it. Afterwards the password of the directory account
+      must be changed: old copies of the files may still hold it.
+    </p>
+  </TaskActionDialog>
 </template>

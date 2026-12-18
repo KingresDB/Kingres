@@ -62,6 +62,7 @@ const STATUS: Record<string, string> = {
       <GateButton
         op="refreshHostReport"
         small
+        :disabled="refreshing.isPending.value"
         data-testid="hosts-refresh"
         @click="refreshing.mutate()"
       >

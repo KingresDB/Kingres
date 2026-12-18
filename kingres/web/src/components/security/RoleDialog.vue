@@ -98,6 +98,8 @@ const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((
 const otherRoles = computed(() => roles.data.value?.items.filter((x) => x.name !== form.name) ?? [])
 
 async function save(): Promise<void> {
+  // Enter in a field comes here as well as the button: a save that is on its way is not sent twice.
+  if (busy.value) return
   submitted.value = true
   if (Object.keys(errors.value).length) return
   busy.value = true

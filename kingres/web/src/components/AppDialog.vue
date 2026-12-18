@@ -1,9 +1,10 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
+import { useRoute } from 'vue-router'
 // Modal dialog: traps Tab focus, closes on Escape, and returns focus to the element that opened it.
 // Mount it with v-if; it is open for as long as it exists.
-import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, useSlots, watch } from 'vue'
 import SafeName from './SafeName.vue'
 import LiveRegions from './LiveRegions.vue'
 import { createAnnouncer } from '@/composables/useAnnounce'
@@ -18,6 +19,17 @@ const props = withDefaults(
   { persistent: false, wide: false },
 )
 const emit = defineEmits<{ close: [] }>()
+
+// A link in the dialog that goes somewhere (a step that must come first, even on this same page: another tab,
+// a section) closes it: the dialog makes the page behind it inert, so a link that left it open would seem to
+// do nothing. A persistent dialog closes too, since the person chose to leave it.
+// (a dialog mounted alone, without a router, has no route to watch)
+const route = useRoute() as ReturnType<typeof useRoute> | undefined
+watch(
+  // one string, so that a change of another member of the query (the way back, a request to reopen) does not count
+  () => `${route?.path}\n${route?.hash}\n${String(route?.query.tab)}`,
+  () => emit('close'),
+)
 
 const panel = ref<HTMLElement | null>(null)
 const backdrop = ref<HTMLElement | null>(null)
@@ -39,6 +51,24 @@ function focusables(): HTMLElement[] {
 
 function requestClose(): void {
   if (!props.persistent) emit('close')
+}
+
+// A click beside the dialog is easy to make by accident: when something was typed in a form with buttons (a footer), it does
+// not close the dialog and lose it. Escape, the close button and Cancel are deliberate and still close it.
+const slots = useSlots()
+const typedIn = ref(false)
+function onEdited(event: Event): void {
+  const el = event.target
+  if (
+    (el instanceof HTMLInputElement &&
+      !['checkbox', 'radio', 'button', 'search'].includes(el.type)) ||
+    el instanceof HTMLTextAreaElement
+  )
+    typedIn.value = el.value !== ''
+}
+function onBackdrop(): void {
+  if (typedIn.value && slots.footer) return
+  requestClose()
 }
 
 function onKeydown(event: KeyboardEvent): void {
@@ -96,7 +126,7 @@ onBeforeUnmount(() => {
   <Teleport to="body">
     <!-- A click on the dimmed area closes the dialog; keyboard users have Escape and the close button. -->
     <!-- eslint-disable-next-line vuejs-accessibility/no-static-element-interactions -->
-    <div ref="backdrop" class="dlg-backdrop" @mousedown.self="requestClose">
+    <div ref="backdrop" class="dlg-backdrop" @mousedown.self="onBackdrop">
       <!-- Focus is trapped inside the dialog, so Tab/Escape are handled on its root. -->
       <!-- eslint-disable-next-line vuejs-accessibility/no-static-element-interactions -->
       <div
@@ -108,6 +138,7 @@ onBeforeUnmount(() => {
         :aria-labelledby="titleId"
         tabindex="-1"
         @keydown="onKeydown"
+        @input="onEdited"
       >
         <div class="dlg-head">
           <!-- eslint-disable-next-line vuejs-accessibility/heading-has-content -->

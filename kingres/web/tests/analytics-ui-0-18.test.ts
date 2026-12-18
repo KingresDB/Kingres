@@ -15,7 +15,7 @@ import { mockConfig } from '@/mocks/state'
 import { applySwitches } from '@/mocks/switches'
 import { mockServer } from '@/mocks/server'
 import { createPinia } from 'pinia'
-import { renderApp, signInAs } from './helpers'
+import { renderApp, signInAs, hrefOf } from './helpers'
 
 const sw = (q: string) => applySwitches(new URLSearchParams(q), getState())
 type User = ReturnType<typeof userEvent.setup>
@@ -1217,9 +1217,8 @@ describe('the owners of the tables in the console (contract 0.18.0)', () => {
     const dialog = await dialogOf(/^convert storage of table clicks/i)
     const notice = await dialog.findByTestId('owner-not-trusted')
     expect(notice).toHaveTextContent(/owned by analyst, who is not a superuser/i)
-    expect(within(notice).getByRole('link', { name: /cluster settings/i })).toHaveAttribute(
-      'href',
-      '/settings',
+    expect(hrefOf(within(notice).getByRole('link', { name: /cluster settings/i }))).toBe(
+      '/settings#settings-trusted-owners',
     )
     expect(dialog.getByTestId('table-blockers')).toHaveTextContent(
       /the owner of the table is not trusted/i,

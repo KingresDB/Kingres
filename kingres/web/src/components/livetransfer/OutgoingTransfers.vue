@@ -21,6 +21,7 @@ import { keys } from '@/api/queries'
 import type { LiveTransfer } from '@/api/types'
 import type { components } from '@/api/schema'
 import { parseTargetAddresses } from '@/lib/targetAddresses'
+import { connectionRequest } from '@/lib/connection-request'
 
 type S = components['schemas']
 
@@ -96,6 +97,10 @@ const start = useMutation({
   },
   onSettled: refresh,
 })
+function addTarget(): void {
+  starting.value = false
+  connectionRequest.value = 'target'
+}
 function openStart(): void {
   start.reset()
   submitted.value = false
@@ -266,6 +271,22 @@ const abandon = useMutation({
       >
         <input v-bind="slot" v-model="form.databaseName" class="input" data-autofocus />
       </FormField>
+      <p
+        v-if="connections.isSuccess.value && targets.length === 0"
+        class="notice tone-info"
+        role="status"
+        data-testid="ot-no-target"
+      >
+        <span>No connection of purpose target is saved yet. A push needs one.</span>
+        <GateButton
+          op="createTransferConnection"
+          small
+          data-testid="ot-add-target"
+          @click="addTarget"
+        >
+          Add a target connection
+        </GateButton>
+      </p>
       <FormField
         v-slot="slot"
         label="Target"

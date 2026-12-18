@@ -4,8 +4,11 @@
 // Edit the mutable settings of a database. Fixed settings (name, encoding, collation, bucket
 // count) are listed read-only with the reason. PATCH answers 200 for instant changes and 202 + Task
 // when background work is needed (turning on sharding or the ledger).
+import PrereqLink from '@/components/PrereqLink.vue'
 import { computed, reactive, ref, watch } from 'vue'
 import SafeName from './SafeName.vue'
+import DraftNotice from './DraftNotice.vue'
+import { useDialogDraft } from '@/composables/useDialogDraft'
 import TaskActionDialog from './TaskActionDialog.vue'
 import FormField from './FormField.vue'
 import NullableValue from './NullableValue.vue'
@@ -40,6 +43,8 @@ const form = reactive({
   mode: (d.sharding.mode ?? 'row') as 'row' | 'schema' | 'both',
   distributeNew: d.sharding.distributeNewSchemas ?? false,
 })
+// The link to the replica count (cluster settings) leaves the page: what was changed is kept for the way back.
+const draft = useDialogDraft(`edit-database:${d.name}`, `Edit database ${d.name}`, form)
 const session = useSessionStore()
 const canChangeMode = computed(() => session.can('updateDatabase'))
 // The mode Rows has no schemas to distribute: the setting goes off with it (the server refuses true with Rows), and a mode that
@@ -96,7 +101,9 @@ function validate(): boolean {
 }
 
 /** Instant changes answer with the Database; present them as an already finished task. */
-async function start(): Promise<Task> {
+const start = (): Promise<Task> => sendUpdate()
+const sendUpdate = draft.guard(send)
+async function send(): Promise<Task> {
   const result = await endpoints.updateDatabase(d.name, body.value)
   if ('progress' in result) return result
   const now = new Date().toISOString()
@@ -127,10 +134,18 @@ async function start(): Promise<Task> {
     wide
     :start="start"
     :validate="validate"
-    :invalidate="[keys.databases, keys.database(d.name)]"
+    :invalidate="[
+      keys.databases,
+      keys.database(d.name),
+      keys.tables(d.name),
+      keys.featureSet(d.name),
+      keys.ledgerStatus,
+      keys.tasks,
+    ]"
     @close="emit('close')"
   >
     <template #default="{ fieldErrors }">
+      <DraftNotice :show="draft.restored.value" @discard="draft.discard()" />
       <p v-if="submitted && errors.changes" class="error" role="alert">{{ errors.changes }}</p>
       <fieldset>
         <legend>Can be changed</legend>
@@ -243,7 +258,12 @@ async function start(): Promise<Task> {
           </dd>
         </dl>
         <p class="hint muted">
-          The replica count is a cluster setting and is changed in cluster settings.
+          The replica count is a cluster setting: change it in
+          <PrereqLink
+            :to="{ name: 'settings', hash: '#settings-replication' }"
+            op="updateClusterSettings"
+            >Settings, Replication</PrereqLink
+          >.
         </p>
       </fieldset>
     </template>

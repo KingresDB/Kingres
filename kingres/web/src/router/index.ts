@@ -12,6 +12,7 @@ import { endpoints } from '@/api/endpoints'
 import { keys } from '@/api/queries'
 import { useSessionStore } from '@/stores/session'
 import { isAddressableSegment } from '@/lib/path-segment'
+import { pageTitle } from '@/lib/route-parents'
 
 declare module 'vue-router' {
   interface RouteMeta {
@@ -295,12 +296,17 @@ export function createAppRouter(
     if (!session.isSignedIn) {
       return { name: 'login', query: to.fullPath === '/' ? {} : { redirect: to.fullPath } }
     }
-    if (to.meta.operation && !session.can(to.meta.operation)) return { name: 'forbidden' }
+    // The name of the page (never its path) goes along, so the "not allowed" page can say which role opens it.
+    if (to.meta.operation && !session.can(to.meta.operation))
+      return { name: 'forbidden', query: typeof to.name === 'string' ? { page: to.name } : {} }
     return true
   })
 
   router.afterEach((to) => {
-    document.title = to.meta.title ? `${to.meta.title} - KingresDB` : 'KingresDB'
+    // A page about one thing names it (`Database sales`), so the tab, the history and a screen reader say where.
+    document.title = to.meta.title
+      ? `${pageTitle(to.meta.title, to.params)} - KingresDB`
+      : 'KingresDB'
     forgetRouterScrollStore()
   })
 

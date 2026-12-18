@@ -7,6 +7,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/vue'
 import userEvent from '@testing-library/user-event'
 import { getState } from '@/mocks/http'
+import { createTask } from '@/mocks/state'
 import { backupMockState } from '@/mocks/backup'
 import { applySwitches } from '@/mocks/switches'
 import { renderApp } from './helpers'
@@ -85,8 +86,16 @@ describe('the restore of a cluster', () => {
 
   it('a restore of a cluster that is paused can be resumed or rolled back, and a finished one cleaned up, as the restore of an instance can', async () => {
     const user = userEvent.setup()
+    // the restore stays `running`; it is its task that is paused (resume and rollback are for that one only)
+    const paused = createTask(getState(), {
+      kind: 'backup.restore.cluster',
+      subject: { type: 'cluster', id: 'backup-restore' },
+      steps: ['Promote the groups'],
+      apply: () => {},
+    })
+    getState().tasks.find((x) => x.task.id === paused.id)!.task.state = 'paused'
     const base = {
-      taskId: null,
+      taskId: null as number | null,
       target: {},
       plan: {},
       startedAt: null,
@@ -96,7 +105,7 @@ describe('the restore of a cluster', () => {
       requestedBy: 'admin',
     }
     backupMockState().restores.unshift(
-      { ...base, id: 71, kind: 'cluster', state: 'running' },
+      { ...base, id: 71, taskId: paused.id, kind: 'cluster', state: 'running' },
       { ...base, id: 72, kind: 'cluster', state: 'completed' },
       { ...base, id: 73, kind: 'table', state: 'completed' },
     )

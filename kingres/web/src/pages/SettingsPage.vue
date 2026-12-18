@@ -5,7 +5,9 @@
 // feature flags (which can be turned on, never off).
 import { computed, reactive, ref, watch } from 'vue'
 import { useMutation, useQueryClient } from '@tanstack/vue-query'
+import { RouterLink } from 'vue-router'
 import PageHeader from '@/components/PageHeader.vue'
+import RoleNote from '@/components/RoleNote.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
 import GateButton from '@/components/GateButton.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
@@ -20,6 +22,7 @@ import OutgoingTransfers from '@/components/livetransfer/OutgoingTransfers.vue'
 import IncomingTransfers from '@/components/livetransfer/IncomingTransfers.vue'
 import TrustedOwnersCard from '@/components/settings/TrustedOwnersCard.vue'
 import CloneSnapshotSettings from '@/components/clone/CloneSnapshotSettings.vue'
+import { useHashScroll } from '@/composables/useHashScroll'
 import { AUTO_FAILOVER_REQUIREMENTS } from '@/lib/failover'
 import { vBlockEnterSubmit } from '@/lib/forms'
 import { endpoints } from '@/api/endpoints'
@@ -31,6 +34,8 @@ import { formatBytes } from '@/lib/format'
 import { compact, firstError, integerBetween } from '@/lib/validators'
 import type { ClusterSettingsUpdateRequest, Durability } from '@/api/types'
 
+// A link of another page opens one section of this page by its hash (#settings-cdc, #settings-data-transfer, ...).
+useHashScroll()
 const client = useQueryClient()
 const settings = useClusterSettings()
 const s = computed(() => settings.data.value)
@@ -190,6 +195,8 @@ const save = useMutation({
     await Promise.all([
       client.invalidateQueries({ queryKey: keys.clusterSettings }),
       client.invalidateQueries({ queryKey: keys.cluster }),
+      // the defaults of a new database (replica count, sharding, ledger) follow these settings
+      client.invalidateQueries({ queryKey: keys.createOptions }),
     ])
   },
 })
@@ -228,6 +235,7 @@ function submit(): void {
     title="Settings"
     subtitle="Cluster-wide settings. Changes apply to the whole cluster."
   />
+  <RoleNote op="updateClusterSettings" what="Changing a cluster setting" />
   <QueryBoundary
     :loading="settings.isPending.value"
     :error="settings.error.value"
@@ -246,11 +254,15 @@ function submit(): void {
       <p v-if="s.restart.required" class="notice tone-warn" role="status">
         <span aria-hidden="true">&#9650;</span>
         <span
-          >A restart is required on server(s) {{ s.restart.serverIds.join(', ') }} before a newly
-          enabled feature is loaded.</span
+          >A restart is required on server(s)
+          <template v-for="(id, i) in s.restart.serverIds" :key="id"
+            ><RouterLink :to="{ name: 'server', params: { id } }">{{ id }}</RouterLink
+            ><template v-if="i < s.restart.serverIds.length - 1">, </template></template
+          >
+          before a newly enabled feature is loaded. Restart a server on its page.</span
         >
       </p>
-      <fieldset>
+      <fieldset id="settings-replication">
         <legend>Replication</legend>
         <FormField
           v-slot="slot"
@@ -275,7 +287,7 @@ function submit(): void {
           </select>
         </FormField>
       </fieldset>
-      <fieldset>
+      <fieldset id="settings-auto-failover">
         <legend>Auto-failover</legend>
         <label class="check"
           ><input v-model="form.afEnabled" type="checkbox" /> Fail over automatically when a server
@@ -319,7 +331,7 @@ function submit(): void {
           </ul>
         </div>
       </fieldset>
-      <fieldset>
+      <fieldset id="settings-rebalance">
         <legend>Rebalance</legend>
         <FormField
           v-slot="slot"
@@ -337,7 +349,7 @@ function submit(): void {
           />
         </FormField>
       </fieldset>
-      <fieldset>
+      <fieldset id="settings-features">
         <legend>Features</legend>
         <label class="check"
           ><input v-model="form.sharding" type="checkbox" :disabled="s.features.sharding" />
@@ -350,8 +362,8 @@ function submit(): void {
         >
         <p class="hint muted">The first time a feature is enabled, every server needs a restart.</p>
       </fieldset>
-      <TrustedOwnersCard />
-      <fieldset data-testid="analytics-settings">
+      <div id="settings-trusted-owners"><TrustedOwnersCard /></div>
+      <fieldset id="settings-analytics" data-testid="analytics-settings">
         <legend>Analytics: global switch (deprecated)</legend>
         <p class="hint muted" data-testid="allow-non-superuser-owners-deprecated">
           Deprecated: trusts every role. Prefer the list of trusted table owners above. The switch
@@ -375,7 +387,11 @@ function submit(): void {
           is refused then raises one alert.
         </p>
       </fieldset>
-      <fieldset v-if="s.dataTransfer" data-testid="data-transfer-settings">
+      <fieldset
+        v-if="s.dataTransfer"
+        id="settings-data-transfer"
+        data-testid="data-transfer-settings"
+      >
         <legend>Data transfer</legend>
         <label class="check"
           ><input v-model="form.dtEnabled" type="checkbox" /> Allow table export and import (CSV
@@ -474,16 +490,16 @@ function submit(): void {
       </div>
     </form>
   </QueryBoundary>
-  <div style="max-width: 720px; margin-top: var(--s-5)">
+  <div id="settings-anchor" style="max-width: 720px; margin-top: var(--s-5)">
     <AnchorSettings />
   </div>
-  <div style="max-width: 720px; margin-top: var(--s-5)">
+  <div id="settings-clone-snapshot" style="max-width: 720px; margin-top: var(--s-5)">
     <CloneSnapshotSettings />
   </div>
-  <div style="max-width: 720px; margin-top: var(--s-5)">
+  <div id="settings-live-transfer" style="max-width: 720px; margin-top: var(--s-5)">
     <LiveTransferSettings />
   </div>
-  <div style="max-width: 720px; margin-top: var(--s-5)">
+  <div id="settings-cdc" style="max-width: 720px; margin-top: var(--s-5)">
     <CdcSettings />
   </div>
   <div v-if="s?.liveTransfer?.enabled" style="max-width: 720px; margin-top: var(--s-5)">

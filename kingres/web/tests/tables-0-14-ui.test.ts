@@ -533,6 +533,9 @@ describe('the changes of a table that run, and have run', () => {
     await waitFor(() => expect(alter).toHaveAttribute('aria-disabled', 'true'))
     expect(alter).toHaveTextContent(new RegExp(`running \\(task ${task.id}\\)`))
     await user.click(within(running).getByTestId('table-task-cancel'))
+    await user.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: /^cancel the task$/i }),
+    )
     const failed = await screen.findByTestId('table-task-failed')
     expect(failed).toHaveTextContent(/cancelled/i)
     expect(failed).not.toHaveTextContent(/as it was/i)

@@ -16,6 +16,7 @@ import StatusBadge from '@/components/StatusBadge.vue'
 import TableWrap from '@/components/TableWrap.vue'
 import TaskProgress from '@/components/TaskProgress.vue'
 import ConfigValue from './ConfigValue.vue'
+import RestartPendingDialog from './RestartPendingDialog.vue'
 import { endpoints } from '@/api/endpoints'
 import {
   keys,
@@ -64,6 +65,8 @@ const props = defineProps<{
   title?: string
 }>()
 const emit = defineEmits<{ close: [] }>()
+/** The restart that a change waits for, offered where the change was made (the dialog of the restart says what it costs). */
+const restarting = ref(false)
 
 const session = useSessionStore()
 const LEVELS: ConfigLevel[] = ['cluster', 'serverGroup', 'server', 'database']
@@ -234,6 +237,8 @@ const action = useTaskAction<'first' | 'retry'>(
       keys.configSummary,
       keys.configTime,
       keys.servers,
+      keys.alerts,
+      keys.tasks,
     ],
     label: () => props.title ?? `Change ${props.name}`,
   },
@@ -776,6 +781,18 @@ const valueId = 'cfg-value'
         <span aria-hidden="true">&#9650;</span> Applied. Some servers wait for a restart; nothing
         was restarted.
       </p>
+      <div v-if="task?.state === 'done' && pendingNames.length > 0" class="row">
+        <GateButton
+          op="restartPendingInstances"
+          small
+          data-testid="restart-from-edit"
+          @click="restarting = true"
+          >Restart pending instances</GateButton
+        >
+        <span class="muted"
+          >A restart is a decision of its own; the next dialog says what it costs.</span
+        >
+      </div>
       <p v-else-if="task?.state === 'failed' && task.error" class="notice tone-danger" role="alert">
         <span aria-hidden="true">&#10006;</span>
         <span><SafeName :value="task.error.message" kind="text" :max="600" multiline /></span>
@@ -818,6 +835,7 @@ const valueId = 'cfg-value'
       </button>
     </template>
   </AppDialog>
+  <RestartPendingDialog v-if="restarting" @close="restarting = false" />
 </template>
 
 <style scoped>

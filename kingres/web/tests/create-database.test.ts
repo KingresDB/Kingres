@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/vue'
 import userEvent from '@testing-library/user-event'
 import { getState } from '@/mocks/http'
-import { renderApp, settled } from './helpers'
+import { renderApp, settled, hrefOf } from './helpers'
 
 async function openDialog() {
   const user = userEvent.setup()
@@ -38,7 +38,7 @@ describe('Create database dialog', () => {
     await waitFor(() => expect(within(dialog).getByTestId('replica-count')).toHaveTextContent('1'))
     expect(within(dialog).queryByLabelText(/replica count/i)).not.toBeInTheDocument()
     const links = within(dialog).getAllByRole('link', { name: /cluster settings/i })
-    expect(links[0]).toHaveAttribute('href', '/settings')
+    expect(hrefOf(links[0])).toBe('/settings#settings-replication')
   })
 
   it('validates against the contract constraints before sending anything', async () => {

@@ -34,6 +34,9 @@ import { formatAgo, formatNumber } from '@/lib/format'
 import { meanPoints, toChartSeries } from '@/lib/metrics'
 import { isUnsupported } from '@/api/problem'
 import ProblemNotice from '@/components/ProblemNotice.vue'
+import RemedyLink from '@/components/RemedyLink.vue'
+import { seeGroups, startRebalanceRemedy } from '@/lib/remedies/cluster'
+import type { Remedy } from '@/lib/remedies'
 import { useSessionStore } from '@/stores/session'
 
 const session = useSessionStore()
@@ -63,6 +66,20 @@ const healthyBuckets = computed(() =>
       )
     : 0,
 )
+/** What a server that is not live needs first: for a dead one, the failover (its page has the button). */
+function failoverRemedy(id: string): Remedy {
+  return {
+    label: 'Open the server to fail it over',
+    to: { name: 'server', params: { id } },
+    op: 'failoverServer',
+  }
+}
+/** Resetting the counter of the automatic failovers is done in Settings, by an administrator. */
+const resetCounterRemedy: Remedy = {
+  label: 'Reset the counter in Settings',
+  to: { name: 'settings', hash: '#settings-auto-failover' },
+  op: 'resetAutoFailoverCounter',
+}
 const tpsPoints = computed(() => meanPoints(tps.data.value))
 const cpuPoints = computed(() => meanPoints(cpu.data.value))
 const allTasks = computed(() => tasks.data.value?.items ?? [])
@@ -209,8 +226,14 @@ const metricsUnsupported = computed(() =>
               <template v-if="x.lastHeartbeatAt"
                 >last heartbeat {{ formatAgo(x.lastHeartbeatAt) }}</template
               ><template v-else>no heartbeat on record</template>
+              <RemedyLink v-if="x.status === 'dead'" :remedy="failoverRemedy(x.id)" />
             </li>
           </ul>
+          <RemedyLink
+            v-if="c.servers.pendingRebalance > 0"
+            :remedy="startRebalanceRemedy"
+            :reason="`${c.servers.pendingRebalance} ${c.servers.pendingRebalance === 1 ? 'server holds' : 'servers hold'} no data yet.`"
+          />
           <div v-if="cpuPoints.length > 1" class="hero-spark">
             <Sparkline :points="cpuPoints" />
             <span class="muted">Mean CPU, last hour</span>
@@ -296,6 +319,11 @@ const metricsUnsupported = computed(() =>
           </span>
           <span v-if="c.buckets.total === 0" class="muted">No buckets exist yet</span>
           <span v-else class="muted">of {{ formatNumber(c.buckets.total) }} buckets</span>
+          <RemedyLink
+            v-if="c.buckets.underReplicated > 0"
+            :remedy="seeGroups"
+            reason="A group is short of standbys."
+          />
         </div>
         <div class="card kpi" data-testid="kpi-unavailable">
           <span class="label">Unavailable buckets</span>
@@ -307,6 +335,11 @@ const metricsUnsupported = computed(() =>
             />
           </span>
           <span class="muted">{{ c.buckets.moving }} moving, {{ c.buckets.orphan }} orphan</span>
+          <RemedyLink
+            v-if="c.buckets.unavailable > 0"
+            :remedy="seeGroups"
+            reason="Some data is unreachable."
+          />
         </div>
         <div class="card kpi">
           <span class="label">Manager leader</span>
@@ -342,10 +375,8 @@ const metricsUnsupported = computed(() =>
             <span aria-hidden="true">&#9650;</span>
             <span
               >The limit is reached: further failures need an operator.
-              <RouterLink v-if="session.can('getClusterSettings')" :to="{ name: 'settings' }"
-                >Settings</RouterLink
-              ></span
-            >
+              <RemedyLink :remedy="resetCounterRemedy"
+            /></span>
           </span>
         </div>
       </section>

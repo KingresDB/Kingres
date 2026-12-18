@@ -9,6 +9,9 @@ import GateButton from './GateButton.vue'
 import FormField from './FormField.vue'
 import ProblemNotice from './ProblemNotice.vue'
 import SafeName from './SafeName.vue'
+import RemedyLink from './RemedyLink.vue'
+import { followFailover, seeGroups } from '@/lib/remedies/cluster'
+import type { Remedy } from '@/lib/remedies'
 import { endpoints } from '@/api/endpoints'
 import { keys, useClusterSettings } from '@/api/queries'
 import { formatDateTime } from '@/lib/format'
@@ -83,6 +86,13 @@ const RULE: Record<string, string> = {
   operatorStopped: 'an operator stopped the run',
   running: 'a run is under way',
 }
+/** What lifts the rule that held the automatic run back, where a rule has a place to be lifted. */
+const RULE_REMEDY: Record<string, Remedy> = {
+  failover: followFailover,
+  groupDegraded: seeGroups,
+  groupUnavailable: seeGroups,
+  servers: { label: 'See the servers', to: { name: 'servers' }, op: 'listServers' },
+}
 </script>
 
 <template>
@@ -114,6 +124,9 @@ const RULE: Record<string, string> = {
           Next look {{ formatDateTime(automatic.nextCheckAt) }}.</template
         >
       </p>
+      <template v-for="r in automatic.lastEvaluation?.blockedBy ?? []" :key="r">
+        <RemedyLink v-if="RULE_REMEDY[r]" :remedy="RULE_REMEDY[r]" :data-rule="r" />
+      </template>
     </template>
     <dl v-if="cur" class="kv">
       <dt>Strategy</dt>
@@ -148,6 +161,7 @@ const RULE: Record<string, string> = {
         {{ cur?.enabled ? 'Turn off' : 'Turn on' }}
       </GateButton>
     </div>
+    <ProblemNotice v-if="save.error.value && !editing" :error="save.error.value" />
     <form
       v-if="editing"
       class="stack"

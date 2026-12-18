@@ -6,6 +6,7 @@
 // stop mirroring the table. The note of decision P25-16 is shown when a reference table is among them.
 import { computed, ref } from 'vue'
 import { useMutation, useQueryClient } from '@tanstack/vue-query'
+import ConfirmDialog from '@/components/ConfirmDialog.vue'
 import GateButton from '@/components/GateButton.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
 import SafeName from '@/components/SafeName.vue'
@@ -27,8 +28,11 @@ const refresh = async (): Promise<void> => {
   await client.invalidateQueries({ queryKey: keys.cdcMirror(props.mirrorId) })
   await client.invalidateQueries({ queryKey: keys.cdcMirrors })
 }
+type Act = { op: 'retry' | 'exclude' | 'apply'; t: CdcMirrorTable }
+// Leaving a table out and applying a truncate change the copy for good: the person confirms them first. A retry is sent at once.
+const confirming = ref<Act | null>(null)
 const act = useMutation({
-  mutationFn: (a: { op: 'retry' | 'exclude' | 'apply'; t: CdcMirrorTable }) => {
+  mutationFn: (a: Act) => {
     const { op, t } = a
     if (op === 'retry')
       return endpoints.retryCdcTable(props.mirrorId, t.sourceSchema, t.sourceTable)
@@ -38,9 +42,11 @@ const act = useMutation({
   },
   onSuccess: () => {
     error.value = null
+    confirming.value = null
   },
   onError: (e) => {
     error.value = e
+    confirming.value = null
   },
   onSettled: refresh,
 })
@@ -92,7 +98,11 @@ const truncated = (t: CdcMirrorTable): boolean =>
                   <GateButton
                     op="retryCdcTable"
                     small
-                    :disabled="!['blocked', 'failed'].includes(t.state) || truncated(t)"
+                    :disabled="
+                      !['blocked', 'failed'].includes(t.state) ||
+                      truncated(t) ||
+                      act.isPending.value
+                    "
                     :data-testid="`mt-retry-${id(t)}`"
                     @click="act.mutate({ op: 'retry', t })"
                   >
@@ -112,7 +122,7 @@ const truncated = (t: CdcMirrorTable): boolean =>
                     small
                     :disabled="['excluded', 'released'].includes(t.state) || truncated(t)"
                     :data-testid="`mt-exclude-${id(t)}`"
-                    @click="act.mutate({ op: 'exclude', t })"
+                    @click="confirming = { op: 'exclude', t }"
                   >
                     Leave out
                   </GateButton>
@@ -133,7 +143,7 @@ const truncated = (t: CdcMirrorTable): boolean =>
                       small
                       variant="primary"
                       :data-testid="`mt-apply-${id(t)}`"
-                      @click="act.mutate({ op: 'apply', t })"
+                      @click="confirming = { op: 'apply', t }"
                     >
                       Apply the truncate now
                     </GateButton>
@@ -150,7 +160,7 @@ const truncated = (t: CdcMirrorTable): boolean =>
                       small
                       variant="danger"
                       :data-testid="`mt-blocked-exclude-${id(t)}`"
-                      @click="act.mutate({ op: 'exclude', t })"
+                      @click="confirming = { op: 'exclude', t }"
                     >
                       Stop mirroring the table
                     </GateButton>
@@ -168,4 +178,23 @@ const truncated = (t: CdcMirrorTable): boolean =>
       </table>
     </TableWrap>
   </section>
+
+  <ConfirmDialog
+    v-if="confirming"
+    :title="confirming.op === 'apply' ? 'Apply the truncate' : 'Leave the table out'"
+    :confirm-label="confirming.op === 'apply' ? 'Apply the truncate' : 'Leave it out'"
+    danger
+    :busy="act.isPending.value"
+    @confirm="act.mutate(confirming)"
+    @cancel="confirming = null"
+  >
+    <p v-if="confirming.op === 'apply'">
+      The copy of {{ id(confirming.t) }} is emptied as the source emptied its own table, and the
+      mirror goes on.
+    </p>
+    <p v-else>
+      {{ id(confirming.t) }} leaves the mirror. Its rows stay as they are and stop following the
+      source.
+    </p>
+  </ConfirmDialog>
 </template>

@@ -13,6 +13,7 @@ import QueryBoundary from '@/components/QueryBoundary.vue'
 import SafeName from '@/components/SafeName.vue'
 import TableWrap from '@/components/TableWrap.vue'
 import SourceForm from './SourceForm.vue'
+import SourceSecretsDialog from './SourceSecretsDialog.vue'
 import { endpoints } from '@/api/endpoints'
 import { keys, useCdcAsk } from '@/api/queries'
 import { formatDateTime } from '@/lib/format'
@@ -38,6 +39,7 @@ const test = useMutation({
   },
   onSettled: refresh,
 })
+const changing = ref<CdcSource | null>(null)
 const removing = ref<CdcSource | null>(null)
 const remove = useMutation({
   mutationFn: (s: CdcSource) => endpoints.deleteCdcSource(s.sourceId),
@@ -112,6 +114,14 @@ const remove = useMutation({
                       Test
                     </GateButton>
                     <GateButton
+                      op="updateCdcSource"
+                      small
+                      :data-testid="`cs-secrets-${s.sourceId}`"
+                      @click="changing = s"
+                    >
+                      Change the secrets
+                    </GateButton>
+                    <GateButton
                       op="deleteCdcSource"
                       small
                       variant="danger"
@@ -149,6 +159,8 @@ const remove = useMutation({
       </TableWrap>
     </QueryBoundary>
   </section>
+
+  <SourceSecretsDialog v-if="changing" :source="changing" @close="changing = null" />
 
   <AppDialog v-if="adding" title="Add a source" @close="adding = false">
     <SourceForm @cancel="adding = false" @saved="adding = false" />

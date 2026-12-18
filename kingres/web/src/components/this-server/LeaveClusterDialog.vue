@@ -11,6 +11,7 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AppDialog from '@/components/AppDialog.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
+import RemedyLink from '@/components/RemedyLink.vue'
 import TaskProgress from '@/components/TaskProgress.vue'
 import TypeToConfirm from '@/components/TypeToConfirm.vue'
 import { ApiError } from '@/api/problem'
@@ -18,6 +19,7 @@ import { availability, leavePolling, setResetting } from '@/api/availability'
 import { endpoints } from '@/api/endpoints'
 import { useSessionStore } from '@/stores/session'
 import { isSettled } from '@/composables/taskPoller'
+import { remedyFor, type Remedy } from '@/lib/remedies'
 import type { Task } from '@/api/types'
 
 const props = defineProps<{ serverName: string }>()
@@ -62,6 +64,29 @@ const TO_DO_FIRST: Record<string, string> = {
     'Another operation of this server (for example an earlier leave) is still running. Wait for it to finish on the Tasks page, then try again.',
 }
 const toDoFirst = computed(() => (code.value ? (TO_DO_FIRST[code.value] ?? null) : null))
+/** Where the step is done, for a role that may take it (the others are told which role does). */
+const FIRST_STEP: Record<string, Remedy> = {
+  server_owns_buckets: {
+    label: 'Open the Servers page',
+    to: { name: 'servers' },
+    op: 'updateServer',
+  },
+  server_hosts_map_group: {
+    label: 'Open the Servers page',
+    to: { name: 'servers' },
+    op: 'listServers',
+  },
+  rebalance_in_progress: {
+    label: 'Open the Rebalance page',
+    to: { name: 'rebalance' },
+    op: 'stopRebalance',
+  },
+  operation_in_progress: { label: 'Open the Tasks page', to: { name: 'tasks' }, op: 'listTasks' },
+}
+// A code that has a step of its own is shown under the refusal by ProblemNotice: the dialog adds none beside it.
+const firstStep = computed(() =>
+  code.value && !remedyFor(code.value) ? (FIRST_STEP[code.value] ?? null) : null,
+)
 
 async function leave(): Promise<void> {
   error.value = null
@@ -170,6 +195,7 @@ onBeforeUnmount(() => {
         <span aria-hidden="true">&#9432;</span>
         <span><strong>What to do first.</strong> {{ toDoFirst }}</span>
       </p>
+      <RemedyLink v-if="toDoFirst" :remedy="firstStep" />
       <p v-if="noAnswer" class="notice tone-info" role="status" data-testid="leave-no-answer">
         <span aria-hidden="true">&#9432;</span>
         <span

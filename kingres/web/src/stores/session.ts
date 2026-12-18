@@ -10,6 +10,7 @@ import { canCall, highestRole, type OperationId } from '@/api/roles'
 import type { Session } from '@/api/types'
 import { ApiError } from '@/api/problem'
 import { resetServerState } from '@/api/server-state'
+import { clearDialogDrafts } from '@/lib/dialog-drafts'
 import {
   availability,
   clearSystemDatabaseStoppedSeen,
@@ -41,6 +42,8 @@ export const useSessionStore = defineStore('session', () => {
 
   /** Counts session changes, so that a slow restore cannot overwrite a newer sign-in. */
   let epoch = 0
+  /** The last person who was signed in, also after the session ended (for the drafts of dialogs). */
+  let lastUser: string | null = null
   /** True while sign-in checks that the browser kept the cookie; a 401 then is not an expiry. */
   const probing = ref(false)
   /** Who was signed in when the session expired; the next sign-in as someone else ignores the old page. */
@@ -56,6 +59,9 @@ export const useSessionStore = defineStore('session', () => {
   function adopt(next: Session | null): void {
     epoch += 1
     if ((session.value?.username ?? null) !== (next?.username ?? null)) resetServerState()
+    // What one person typed in a dialog and left for a step never reaches the next person who signs in.
+    if (next && lastUser !== null && next.username !== lastUser) clearDialogDrafts()
+    if (next) lastUser = next.username
     session.value = next
     setCsrfToken(next?.csrfToken ?? null)
     if (next === null) forgetSystemInstance()
@@ -129,6 +135,8 @@ export const useSessionStore = defineStore('session', () => {
       await endpoints.logout()
     } finally {
       adopt(null)
+      clearDialogDrafts()
+      lastUser = null
     }
   }
 

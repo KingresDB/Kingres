@@ -45,6 +45,8 @@ const action = useTaskAction<void>(
       keys.configSummary,
       keys.servers,
       keys.topology,
+      keys.alerts,
+      keys.tasks,
     ],
     label: () => 'Restart the instances that wait for a restart',
   },

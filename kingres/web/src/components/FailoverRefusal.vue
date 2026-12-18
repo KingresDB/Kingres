@@ -7,6 +7,8 @@
 import { computed } from 'vue'
 import ProblemNotice from './ProblemNotice.vue'
 import SafeName from './SafeName.vue'
+import RemedyLink from './RemedyLink.vue'
+import { remedyFor } from '@/lib/remedies'
 import { ApiError } from '@/api/problem'
 import { failoverRefusal, type RefusalContext } from '@/lib/failover'
 
@@ -17,6 +19,7 @@ const detail = computed(() =>
     ? (props.error.problem.detail ?? '')
     : '',
 )
+const remedy = computed(() => remedyFor(view.value?.code))
 const icon = computed(() =>
   view.value?.tone === 'info' ? 'ⓘ' : view.value?.tone === 'warning' ? '▲' : '✖',
 )
@@ -41,6 +44,7 @@ const toneClass = computed(() =>
       <span v-if="detail" class="muted" data-testid="refusal-detail">
         The server says: <SafeName :value="detail" kind="text" :max="600" multiline />
       </span>
+      <RemedyLink v-if="remedy" :remedy="remedy" />
     </div>
   </div>
   <ProblemNotice v-else :error="error" />

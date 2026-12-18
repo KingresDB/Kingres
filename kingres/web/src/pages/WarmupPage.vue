@@ -7,6 +7,7 @@ import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import PageHeader from '@/components/PageHeader.vue'
 import TabBar from '@/components/TabBar.vue'
+import { keepReturn } from '@/lib/return-to'
 import QueryBoundary from '@/components/QueryBoundary.vue'
 import WarmupOverviewTab from '@/components/warmup/WarmupOverviewTab.vue'
 import WarmupTablesTab from '@/components/warmup/WarmupTablesTab.vue'
@@ -38,7 +39,7 @@ const tab = computed({
     return TABS.some((x) => x.id === t) ? (t as string) : 'overview'
   },
   set: (id: string) => {
-    void router.replace({ query: id === 'overview' ? {} : { tab: id } })
+    void router.replace({ query: keepReturn(route.query, id === 'overview' ? {} : { tab: id }) })
   },
 })
 const o = computed(() => overview.data.value)

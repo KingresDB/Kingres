@@ -13,6 +13,9 @@ import PageHeader from '@/components/PageHeader.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import GateButton from '@/components/GateButton.vue'
+import ProblemNotice from '@/components/ProblemNotice.vue'
+import RemedyLink from '@/components/RemedyLink.vue'
+import { addServerRemedy } from '@/lib/remedies/cluster'
 import GroupLeaseInfo from '@/components/GroupLeaseInfo.vue'
 import ReplicaCountDialog from '@/components/ReplicaCountDialog.vue'
 import FailoverHistory from '@/components/FailoverHistory.vue'
@@ -85,14 +88,21 @@ function membersOf(g: (typeof groups.value)[number]) {
 const rule = (g: (typeof groups.value)[number]) =>
   commitRule(g, canAlerts.value ? (alerts.data.value?.items ?? null) : null)
 
-// A link from an alert (`/replication#g-2`) lands on its group once the groups are drawn.
+// A link from an alert (`/replication#g-2`) lands on its group once the groups are drawn: once per arrival,
+// so a refresh of the groups does not pull the page back while the person reads further down.
+let scrolledFor = ''
 watch(
-  [() => route.hash, groups],
-  async ([hash]) => {
-    if (!hash || groups.value.length === 0) return
+  [() => route.fullPath, groups],
+  async ([path]) => {
+    const hash = route.hash
+    if (!hash || groups.value.length === 0 || scrolledFor === path) return
     await nextTick()
     const el = document.getElementById(hash.slice(1))
-    if (el) el.scrollIntoView({ block: 'start' })
+    if (!el) return
+    scrolledFor = path
+    el.scrollIntoView?.({ block: 'start' })
+    // the keyboard and the screen reader land there too, not only the eyes
+    el.focus({ preventScroll: true })
   },
   { immediate: true },
 )
@@ -174,6 +184,11 @@ watch(
         Change replica count
       </GateButton>
     </div>
+    <ProblemNotice
+      v-if="settings.error.value && replicaCount === null"
+      :error="settings.error.value"
+      @retry="settings.refetch()"
+    />
     <p class="muted">
       Every shard group gets this many standbys, as far as the servers allow. The manager leader
       adds or removes standbys in the task "Add or remove standbys", one group at a time, and checks
@@ -213,6 +228,7 @@ watch(
         v-for="g in groups"
         :id="`g-${g.id}`"
         :key="g.id"
+        tabindex="-1"
         class="card stack"
         :aria-labelledby="`g-${g.id}-h`"
         :data-testid="`group-${g.id}`"
@@ -326,9 +342,28 @@ watch(
                 </td>
               </tr>
               <tr v-if="g.primary && g.standbys.length === 0">
-                <td colspan="7">
+                <td colspan="7" data-testid="no-standby">
                   <StatusBadge :meta="{ tone: 'neutral', icon: '○', label: 'No standby' }" /> This
                   group has no standby.
+                  <template v-if="replicaCount === 0"
+                    >The replica count is 0, so none is created, and a switchover has nothing to
+                    hand over to.
+                    <GateButton
+                      op="updateClusterSettings"
+                      small
+                      data-testid="no-standby-count"
+                      @click="changingCount = true"
+                      >Change replica count</GateButton
+                    ></template
+                  >
+                  <template v-else-if="serverCount < 2"
+                    >The cluster has one server, and a standby needs a server of its own.
+                    <RemedyLink :remedy="addServerRemedy"
+                  /></template>
+                  <template v-else
+                    >The manager leader adds it in a task (see above); a switchover waits for
+                    it.</template
+                  >
                 </td>
               </tr>
             </tbody>

@@ -170,6 +170,11 @@ describe('a table blocked by a truncate', () => {
     const user = userEvent.setup()
     const id = await blocked()
     await user.click(await screen.findByTestId('mt-apply-public.orders'))
+    await user.click(
+      within(await screen.findByRole('dialog')).getByRole('button', {
+        name: /^apply the truncate$/i,
+      }),
+    )
     await waitFor(() => expect(rec(id).tables[0]!.state).toBe('mirrored'))
     expect(requests.at(-1)!.path).toMatch(/\/tables\/public\/orders\/apply-truncate$/)
     await waitFor(() => expect(rec(id).m.state).toBe('streaming'))
@@ -180,6 +185,9 @@ describe('a table blocked by a truncate', () => {
     const user = userEvent.setup()
     const id = await blocked()
     await user.click(await screen.findByTestId('mt-blocked-exclude-public.orders'))
+    await user.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: /^leave it out$/i }),
+    )
     await waitFor(() => expect(rec(id).tables[0]!.state).toBe('excluded'))
     expect(requests.at(-1)!.path).toMatch(/\/exclude$/)
     await waitFor(() => expect(rec(id).m.state).toBe('streaming'))

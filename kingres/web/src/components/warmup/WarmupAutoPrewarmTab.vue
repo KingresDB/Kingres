@@ -9,6 +9,7 @@ import { useMutation } from '@tanstack/vue-query'
 import AppDialog from '../AppDialog.vue'
 import GateButton from '../GateButton.vue'
 import ProblemNotice from '../ProblemNotice.vue'
+import WarmupPartOff from './WarmupPartOff.vue'
 import QueryBoundary from '../QueryBoundary.vue'
 import TableWrap from '../TableWrap.vue'
 import FormField from '../FormField.vue'
@@ -69,9 +70,12 @@ function close(): void {
 
 <template>
   <div class="stack-lg" data-testid="warmup-autoprewarm">
-    <p v-if="!on" class="notice tone-info" role="status" data-testid="autoprewarm-off">
-      The part "Automatic prewarm" is off. Switch it on in Overview to see the state of the load.
-    </p>
+    <WarmupPartOff
+      v-if="!on"
+      part="autoPrewarm"
+      data-testid="autoprewarm-off"
+      text='The part "Automatic prewarm" is off. Switch it on to see the state of the load.'
+    />
     <QueryBoundary
       v-else
       :loading="state.isPending.value"

@@ -1,10 +1,12 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
+import PrereqLink from '@/components/PrereqLink.vue'
 import { computed, ref, watch } from 'vue'
 import TableWrap from '@/components/TableWrap.vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import TabBar from '@/components/TabBar.vue'
+import { keepReturn } from '@/lib/return-to'
 import DatabaseExtensionsTab from '@/components/extensions/DatabaseExtensionsTab.vue'
 import CloneTab from '@/components/clone/CloneTab.vue'
 import SnapshotsTab from '@/components/clone/SnapshotsTab.vue'
@@ -16,6 +18,9 @@ import GateButton from '@/components/GateButton.vue'
 import NullableValue from '@/components/NullableValue.vue'
 import NotAvailable from '@/components/NotAvailable.vue'
 import SafeName from '@/components/SafeName.vue'
+import RemedyLink from '@/components/RemedyLink.vue'
+import { adoptRemedy, extensionsRemedy, workbenchRemedy } from '@/lib/remedies/data'
+import type { Remedy } from '@/lib/remedies'
 import { safeText } from '@/lib/safe-text'
 import TaskActionDialog from '@/components/TaskActionDialog.vue'
 import EditDatabaseDialog from '@/components/EditDatabaseDialog.vue'
@@ -31,6 +36,7 @@ import { matchesStorage, storageKind, type StorageFilter } from '@/lib/analytics
 import TransfersPanel from '@/components/transfers/TransfersPanel.vue'
 import DatabaseTransferActions from '@/components/transfers/DatabaseTransferActions.vue'
 import TableTransferActions from '@/components/transfers/TableTransferActions.vue'
+import { useResumeDialog } from '@/composables/useResumeDialog'
 import { endpoints } from '@/api/endpoints'
 import { keys, useDatabase, useTables } from '@/api/queries'
 import { DATABASE_STATUS, DURABILITY_LABEL, LEDGER_MODE_LABEL, LEDGER_STATE } from '@/lib/status'
@@ -57,7 +63,7 @@ const tab = computed({
       ? route.query.tab
       : 'overview',
   set: (id: string) => {
-    void router.replace({ query: id === 'overview' ? {} : { tab: id } })
+    void router.replace({ query: keepReturn(route.query, id === 'overview' ? {} : { tab: id }) })
   },
 })
 const database = useDatabase(() => props.name)
@@ -71,6 +77,11 @@ const shownRows = computed(() =>
 )
 
 const dialog = ref<'edit' | 'drop' | null>(null)
+// The way back from a step the edit dialog sent the person to opens it again, with what they had changed.
+useResumeDialog(
+  () => (db.value ? `edit-database:${db.value.name}` : null),
+  () => (dialog.value = 'edit'),
+)
 const distributing = ref<Table | null>(null)
 const ledgerFor = ref<Table | null>(null)
 const converting = ref<Table | null>(null)
@@ -109,6 +120,19 @@ const createdText = computed(() => {
     : `Created by ${by} on ${formatDateTime(d.createdAt)}`
 })
 const shardingOn = computed(() => db.value?.sharding.enabled === true)
+/** The ledger of the database is off: a table cannot get a ledger until the database has one (the server answers 409 conflict). */
+const ledgerOff = computed(() => db.value?.ledger.mode === 'off')
+const NOT_MANAGED = 'This database is not managed by the control plane: adopt it first.'
+/** Why the settings dialog (where sharding and the ledger are turned on) cannot be opened for this database; empty when it can. */
+const editBlocked = computed(() => (db.value?.managed === false ? NOT_MANAGED : ''))
+/** The extensions that lock an action of this page (contract 0.35.0), each named once. */
+const lockedBy = computed(() => [...new Set(featureLocks.locks.value.map((l) => l.extension))])
+/** After a closure, the way to reopen the database is the Clone tab. */
+const reopenRemedy = computed<Remedy>(() => ({
+  label: 'Reopen it on the Clone tab',
+  to: { name: 'database', params: { name: props.name }, query: { tab: 'clone' } },
+  op: 'reopenDatabase',
+}))
 /** Why a table cannot be converted from this list (the dialog says the rest); empty when it can. */
 function storageBlocked(t: Table): string {
   if (t.operation) return operationReason(t.operation)
@@ -139,11 +163,13 @@ function storageBlocked(t: Table): string {
     </template>
   </PageHeader>
   <p><RouterLink :to="{ name: 'databases' }">&larr; All databases</RouterLink></p>
-  <p v-if="db && !db.managed" class="notice tone-info" data-testid="db-not-managed">
-    This database is not managed by the control plane, so its settings, the approximate aggregates
-    and the table ledger cannot be changed here.
-    <RouterLink :to="{ name: 'databases' }">Adopt it from the Databases page.</RouterLink>
-  </p>
+  <div v-if="db && !db.managed" class="notice tone-info stack" data-testid="db-not-managed">
+    <span>
+      This database is not managed by the control plane, so its settings, the approximate aggregates
+      and the table ledger cannot be changed here.
+    </span>
+    <RemedyLink :remedy="adoptRemedy" />
+  </div>
 
   <QueryBoundary
     :loading="database.isPending.value"
@@ -186,8 +212,13 @@ function storageBlocked(t: Table): string {
           Closed for a {{ db.closure.reason }} (task {{ db.closure.taskId }}) since
           {{ formatDateTime(db.closure.closedAt) }}, until
           {{ formatDateTime(db.closure.deadlineAt) }} at most. Every ordinary role is refused until
-          the task ends.
+          the task ends. <RouterLink :to="{ name: 'tasks' }">See the task</RouterLink>.
         </p>
+        <RemedyLink
+          v-if="db.closure"
+          :remedy="reopenRemedy"
+          reason="If the task has ended and the database stayed closed:"
+        />
         <TableSetupGuide
           v-if="shardingOn && tables.data.value"
           :database-name="name"
@@ -249,7 +280,11 @@ function storageBlocked(t: Table): string {
               <dt>Replica count</dt>
               <dd>
                 {{ db.replication.replicaCount }}
-                <RouterLink :to="{ name: 'settings' }">cluster setting</RouterLink>
+                <PrereqLink
+                  :to="{ name: 'settings', hash: '#settings-replication' }"
+                  op="updateClusterSettings"
+                  >cluster setting</PrereqLink
+                >
               </dd>
               <dt>Health</dt>
               <dd>
@@ -262,6 +297,19 @@ function storageBlocked(t: Table): string {
             <RouterLink v-if="shardingOn" :to="{ name: 'shards', query: { db: db.name } }"
               >Show bucket map</RouterLink
             >
+            <div v-else class="stack" data-testid="sharding-off">
+              <span class="muted">Sharding is off, so tables cannot be distributed.</span>
+              <div>
+                <GateButton
+                  op="updateDatabase"
+                  small
+                  data-testid="turn-on-sharding"
+                  :blocked-reason="editBlocked"
+                  @click="dialog = 'edit'"
+                  >Turn on sharding</GateButton
+                >
+              </div>
+            </div>
           </div>
           <div class="card stack">
             <h2>Ledger</h2>
@@ -288,6 +336,21 @@ function storageBlocked(t: Table): string {
               :to="{ name: 'ledger', query: { db: db.name } }"
               >Open ledger</RouterLink
             >
+            <div v-else-if="ledgerOff" class="stack" data-testid="ledger-off">
+              <span class="muted"
+                >The ledger is off. Turn it on to keep a tamper-evident history of the tables.</span
+              >
+              <div>
+                <GateButton
+                  op="updateDatabase"
+                  small
+                  data-testid="turn-on-ledger"
+                  :blocked-reason="editBlocked"
+                  @click="dialog = 'edit'"
+                  >Turn on the ledger</GateButton
+                >
+              </div>
+            </div>
           </div>
           <!-- The setting exists only for a database the control plane manages (the server answers 404 for another one). -->
           <ApproximateAggregatesCard v-if="db.managed" :database-name="name" />
@@ -319,6 +382,14 @@ function storageBlocked(t: Table): string {
             "
             @retry="tables.refetch()"
           >
+            <template #empty-action>
+              <RemedyLink v-if="tableRows.length === 0" :remedy="workbenchRemedy(name)" />
+            </template>
+            <RemedyLink
+              v-if="lockedBy.length > 0"
+              :remedy="extensionsRemedy(name)"
+              :reason="`Some actions below are locked by ${lockedBy.join(', ')}.`"
+            />
             <TableWrap>
               <table class="table">
                 <caption class="sr-only">
@@ -389,7 +460,10 @@ function storageBlocked(t: Table): string {
                           op="enableTableLedger"
                           small
                           :blocked-reason="
-                            operationReason(t.operation) || featureLocks.reason('enableTableLedger')
+                            operationReason(t.operation) ||
+                            (ledgerOff
+                              ? 'Turn on the ledger for this database first.'
+                              : featureLocks.reason('enableTableLedger'))
                           "
                           :data-testid="`ledger-${t.name}`"
                           @click="ledgerFor = t"
@@ -433,8 +507,21 @@ function storageBlocked(t: Table): string {
               <span aria-hidden="true">&#9650;</span>
               <span>More tables exist than are shown here.</span>
             </p>
-            <p v-if="!shardingOn" class="muted">
-              Sharding is off, so tables cannot be distributed. Turn it on in the settings.
+            <p v-if="!shardingOn || ledgerOff" class="muted" data-testid="tables-prereq">
+              <template v-if="!shardingOn"
+                >Sharding is off, so tables cannot be distributed.
+              </template>
+              <template v-if="ledgerOff"
+                >The ledger is off, so a table cannot get a ledger.
+              </template>
+              <GateButton
+                op="updateDatabase"
+                small
+                data-testid="tables-open-settings"
+                :blocked-reason="editBlocked"
+                @click="dialog = 'edit'"
+                >Open the settings of the database</GateButton
+              >
             </p>
           </QueryBoundary>
         </section>

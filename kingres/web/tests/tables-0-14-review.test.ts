@@ -72,6 +72,9 @@ describe('C97R-002 and C97R-003: cancelled, paused and failed tasks say what is 
     const cancel = within(running).getByTestId('table-task-cancel')
     expect(cancel).not.toHaveAttribute('aria-disabled', 'true')
     await user.click(cancel)
+    await user.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: /^cancel the task$/i }),
+    )
     const failed = await screen.findByTestId('table-task-failed', {}, LONG)
     expect(failed).toHaveTextContent(/cancelled/i)
     expect(failed).not.toHaveTextContent(/as it was/i)
@@ -86,6 +89,9 @@ describe('C97R-002 and C97R-003: cancelled, paused and failed tasks say what is 
     await endpoints.undistributeTable('shop', 'public', 'events')
     const running = await screen.findByTestId('table-task-running', {}, LONG)
     await user.click(within(running).getByTestId('table-task-cancel'))
+    await user.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: /^cancel the task$/i }),
+    )
     const failed = await screen.findByTestId('table-task-failed', {}, LONG)
     await waitFor(
       () => expect(failed).toHaveTextContent(/10\.0\.0\.13.*cleaned up when that server returns/i),

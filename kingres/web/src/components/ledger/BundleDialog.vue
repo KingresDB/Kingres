@@ -8,6 +8,7 @@
 import { computed, reactive, ref } from 'vue'
 import TaskActionDialog from '@/components/TaskActionDialog.vue'
 import FormField from '@/components/FormField.vue'
+import PrereqLink from '@/components/PrereqLink.vue'
 import SafeName from '@/components/SafeName.vue'
 import LedgerRefusal from '@/components/ledger/LedgerRefusal.vue'
 import { endpoints } from '@/api/endpoints'
@@ -174,7 +175,8 @@ async function download(task: Task): Promise<void> {
           Download the bundle
         </button>
         <span v-else class="muted"
-          >The server did not say which bundle it made; find it on the Tasks page.</span
+          >The server did not say which bundle it made; find it on the
+          <PrereqLink :to="{ name: 'tasks' }">Tasks page</PrereqLink>.</span
         >
       </div>
       <LedgerRefusal v-if="downloadError" :error="downloadError" ops="download" />

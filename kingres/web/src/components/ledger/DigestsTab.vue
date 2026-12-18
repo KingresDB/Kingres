@@ -8,6 +8,8 @@ import TableWrap from '@/components/TableWrap.vue'
 import { useMutation, useQueryClient } from '@tanstack/vue-query'
 import QueryBoundary from '@/components/QueryBoundary.vue'
 import GateButton from '@/components/GateButton.vue'
+import RemedyLink from '@/components/RemedyLink.vue'
+import { ledgerTabRemedy } from '@/lib/remedies/data'
 import BundleDialog from '@/components/ledger/BundleDialog.vue'
 import NullableValue from '@/components/NullableValue.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
@@ -374,6 +376,28 @@ function downloadDigest(d: RawDigest, c: DigestChain): void {
         empty-hint="They exist once the publication is on and a signing key is active."
         @retry="aggregates.query.refetch()"
       >
+        <template #empty-action>
+          <RemedyLink
+            :remedy="
+              ledgerTabRemedy(
+                'publication',
+                'updateLedgerSettings',
+                'Turn the publication on',
+                databaseName,
+              )
+            "
+          />
+          <RemedyLink
+            :remedy="
+              ledgerTabRemedy(
+                'signing',
+                'createLedgerSigningKey',
+                'Create a signing key',
+                databaseName,
+              )
+            "
+          />
+        </template>
         <TableWrap>
           <table class="table">
             <caption class="sr-only">
