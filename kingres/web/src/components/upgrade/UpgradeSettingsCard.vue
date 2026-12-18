@@ -22,6 +22,16 @@ const dirty = ref(false)
 const saved = ref(false)
 
 const DAY = 86400
+/** The interval in words: hours below two days, else days, rounded (3600 seconds is "1 hour", never 0.0416666 days). */
+function intervalText(seconds: number): string {
+  const round = (n: number): number => Math.round(n * 100) / 100
+  if (seconds < 2 * DAY) {
+    const h = round(seconds / 3600)
+    return `${h} ${h === 1 ? 'hour' : 'hours'}`
+  }
+  const d = round(seconds / DAY)
+  return `${d} days`
+}
 function load(): void {
   const s = settings.data.value
   if (!s) return
@@ -88,8 +98,7 @@ const serverError = computed(() =>
         <p class="muted" data-testid="upgrade-settings-state">
           <template v-if="settings.data.value.checkEnabled"
             >On. The manager leader asks GitHub for a newer release about every
-            {{ settings.data.value.checkIntervalSeconds / DAY }}
-            {{ settings.data.value.checkIntervalSeconds / DAY === 1 ? 'day' : 'days' }}.</template
+            {{ intervalText(settings.data.value.checkIntervalSeconds) }}.</template
           >
           <template v-else
             >Off. Nothing asks GitHub by itself: use "Check for a newer release" below, or upload

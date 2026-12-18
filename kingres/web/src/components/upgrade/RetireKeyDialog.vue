@@ -17,11 +17,15 @@ const emit = defineEmits<{ close: [] }>()
 const client = useQueryClient()
 const statement = ref('')
 const tooLong = computed(() => statement.value.length > 8192)
+/** The state the servers report for the key after the request, when it is not "retired" (the dialog then stays open and says so). */
+const stillState = ref<string | null>(null)
 const retire = useMutation({
   mutationFn: () => endpoints.retireUpgradeKey(props.fingerprint, statement.value.trim()),
-  onSuccess: async () => {
+  onSuccess: async (key) => {
     await client.invalidateQueries({ queryKey: upgradeKeys.keys })
-    emit('close')
+    const state = (key as { state?: string } | undefined)?.state
+    if (state === undefined || state === 'retired') emit('close')
+    else stillState.value = state
   },
 })
 </script>
@@ -46,6 +50,10 @@ const retire = useMutation({
       data-testid="retire-statement"
     />
     <p v-if="tooLong" class="error" role="alert">The statement is at most 8192 characters.</p>
+    <p v-if="stillState" class="notice tone-warn" role="status" data-testid="retire-still">
+      <span aria-hidden="true">&#9650;</span> The request was accepted, but the key is
+      <strong>{{ stillState }}</strong> now, not retired.
+    </p>
     <ProblemNotice v-if="retire.error.value" :error="retire.error.value" />
     <template #footer>
       <button type="button" class="btn" :disabled="retire.isPending.value" @click="emit('close')">
