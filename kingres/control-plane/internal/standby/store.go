@@ -248,12 +248,16 @@ func (s store) recordOldPrimary(ctx context.Context, group int32, server string,
 const switchoverProofKey = "switchoverProof"
 
 // MarkSwitchoverProved records, on the newest row of the failover that names server as its old server, that the failover was a planned switchover that proved the
-// new primary to hold the shutdown checkpoint of the old one. The failover calls it in the transaction that records the new primary.
-func MarkSwitchoverProved(ctx context.Context, tx pgx.Tx, group int32, server string) error {
-	_, err := tx.Exec(ctx, `UPDATE kingres_cp.failover_group SET old_primary_report = jsonb_build_object('`+switchoverProofKey+`', true)
+// new primary to hold the shutdown checkpoint of the old one. The failover calls it in the transaction that records the new primary. It says whether a row was
+// marked: false means that no row of that server was found, the rebuild then gets no proof and rewinds as before (the safe direction), and the caller logs it.
+func MarkSwitchoverProved(ctx context.Context, tx pgx.Tx, group int32, server string) (bool, error) {
+	tag, err := tx.Exec(ctx, `UPDATE kingres_cp.failover_group SET old_primary_report = jsonb_build_object('`+switchoverProofKey+`', true)
 		WHERE (task_id, group_id) = (SELECT task_id, group_id FROM kingres_cp.failover_group
 			WHERE group_id = $1 AND old_server = $2 ORDER BY task_id DESC LIMIT 1)`, group, server)
-	return err
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // switchoverProved reads what MarkSwitchoverProved wrote for the newest failover of the group that names server as its old server: true only when that very failover
