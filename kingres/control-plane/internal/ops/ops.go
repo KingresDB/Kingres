@@ -249,7 +249,9 @@ type Ops struct {
 	preloadBackendOverride  preloadBackend
 	// HostFacts reads the package state of this server: the build options, the optional packages, the keytab, the PAM service file and the LDAP TLS setting
 	// (phase 16; nil: an empty state, as for an installation without the files). SystemAudit writes an event of the system actor (nil: none).
-	HostFacts   func() api.ServerPackageState
+	HostFacts func() api.ServerPackageState
+	// CdcHost is this server's report for change data capture (the answer of POST /host/cdc; nil: a server that reports nothing).
+	CdcHost     func() api.CdcServer
 	SystemAudit func(ctx context.Context, action string, details map[string]any)
 	// ActorAudit writes an audit event for the role that made a request (the events of an untrusted language, phase 16; nil: none); revokeOverride replaces the
 	// revoke of USAGE from PUBLIC (tests).

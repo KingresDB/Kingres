@@ -43,6 +43,8 @@ type FileInfo struct {
 type Reader struct {
 	// CdcDir is the directory of the record of the change data capture package (kingres-cdc.json); empty takes DefaultCdcDir.
 	CdcDir string
+	// CdcRoot, CdcSocket and Meminfo are the tree of the change data capture package, its runner socket and /proc/meminfo (empty: the defaults; tests set them).
+	CdcRoot, CdcSocket, Meminfo string
 	// BinDir is the binary directory of the installation (its parent holds share).
 	BinDir string
 	// Keytab and Pam are the paths of the two files.

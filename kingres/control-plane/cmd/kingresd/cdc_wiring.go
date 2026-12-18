@@ -24,6 +24,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsource"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/credsvc"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/hostfacts"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/scheduler"
@@ -154,6 +155,18 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 			return cdcruntime.TestPGSource(ctx, guard.Probe, sources.Use, src)
 		}
 	}
+
+	// The report of this server for listCdcServers and the internal call POST /host/cdc (design section 17): the package, the runtime, the drivers, the socket, the memory, and the
+	// runners that this server runs now.
+	hostReader := hostfacts.Reader{}
+	o.CdcHost = func() api.CdcServer {
+		st := hostReader.CdcHost()
+		if supervisor != nil {
+			st.Runners = supervisor.Running()
+		}
+		return st
+	}
+	runtime.ServersFn = o.CdcServers
 
 	keeper := &cdckeeper.Keeper{
 		Records: records, Nodes: nodes, Sink: cdcAlerts{sysAlerts{sys: sys}}, ServiceRole: instance.ServiceRole,
