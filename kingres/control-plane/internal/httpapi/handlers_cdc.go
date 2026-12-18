@@ -39,6 +39,8 @@ type CdcRuntime interface {
 	TestSource(ctx context.Context, src cdcstore.Source) (api.CdcSourceTest, error)
 	// RequireCapability refuses a source kind that needs the package of change data capture while a server lacks it (422 package_missing); a postgres source needs none.
 	RequireCapability(ctx context.Context, sourceKind string) error
+	// RequireHost refuses (422 not_available_in_container) where a mirror cannot run: a cluster formed by the Kubernetes chart or operator. Asked where a mirror is started and a source is tested.
+	RequireHost() error
 	// CheckStart makes the check of the start in the request: 409 preflight_stale, 422 preflight_failed (with the blockers) or ack_required (with every open acknowledgement).
 	CheckStart(ctx context.Context, mirrorID int64, req map[string]any) error
 }
@@ -313,6 +315,9 @@ func (s *Server) testCdcSource(c *call, w http.ResponseWriter, r *http.Request) 
 	}
 	var res api.CdcSourceTest
 	if s.deps.Cdc != nil {
+		if err := s.deps.Cdc.RequireHost(); err != nil {
+			return err
+		}
 		res, err = s.deps.Cdc.TestSource(r.Context(), src)
 		if err != nil {
 			return err
@@ -756,6 +761,11 @@ func (s *Server) startCdcMirror(c *call, w http.ResponseWriter, r *http.Request)
 	cur, err := rec.GetMirror(r.Context(), id)
 	if err != nil {
 		return cdcsource.Problem(err)
+	}
+	if s.deps.Cdc != nil {
+		if err := s.deps.Cdc.RequireHost(); err != nil { // before the package: a cluster of the chart cannot be helped by installing it
+			return err
+		}
 	}
 	if err := s.requireCdcCapability(r.Context(), rec, cur.SourceID); err != nil {
 		return err

@@ -17,6 +17,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgtest"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
@@ -26,6 +27,7 @@ type fakeCdc struct {
 	servers    []api.CdcServer
 	serversErr error
 	started    int
+	host       error
 }
 
 func (f *fakeCdc) Start(context.Context, string, int64, cdcstore.Actor, map[string]any) (task.Task, error) {
@@ -37,6 +39,7 @@ func (f *fakeCdc) TestSource(context.Context, cdcstore.Source) (api.CdcSourceTes
 	return api.CdcSourceTest{}, nil
 }
 func (f *fakeCdc) RequireCapability(context.Context, string) error         { return nil }
+func (f *fakeCdc) RequireHost() error                                      { return f.host }
 func (f *fakeCdc) CheckStart(context.Context, int64, map[string]any) error { return nil }
 
 // reports sets the report of the servers: one server per digest given for a driver of kind mysql ("" : the server reports no driver).
@@ -206,5 +209,23 @@ func TestAMirrorWithNoRecordedDriverIsNotHeldByAnUnreadableReport(t *testing.T) 
 	}
 	if e.recorded() != "" {
 		t.Errorf("recorded %q", e.recorded())
+	}
+}
+
+// The guide and the contract say a mirror is refused on a cluster formed by the Kubernetes chart (422 not_available_in_container); only the outgoing live transfer did so. The start
+// is refused before the package and the driver are asked, no task is made, and the test of a source is refused too.
+func TestStartOfAMirrorAndTestOfASourceAreRefusedInAContainerCluster(t *testing.T) {
+	e := newDriverEnv(t, "ready")
+	e.cdc.host = problem.New(problem.NotAvailableInContainer, "Change data capture is not available on a cluster formed by the Kubernetes chart or operator.")
+	st, b := e.post("start", `{"preflightDigest":"x"}`)
+	if st != 422 || !strings.Contains(b, `"code":"not_available_in_container"`) {
+		t.Fatalf("start: %d %s", st, b)
+	}
+	if e.cdc.started != 0 {
+		t.Errorf("a refused start made %d tasks", e.cdc.started)
+	}
+	w := e.do(req{method: "POST", path: "/api/v1/cdc/sources/1/test", bearer: e.admin, tls: true})
+	if w.Code != 422 || !strings.Contains(w.Body.String(), `"code":"not_available_in_container"`) {
+		t.Fatalf("source test: %d %s", w.Code, w.Body.String())
 	}
 }
