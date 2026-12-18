@@ -270,7 +270,8 @@ const (
 	SnapshotTooLong          Code = "snapshot_too_long"
 	NotAvailableInContainer  Code = "not_available_in_container"
 	RunnerUnavailable        Code = "runner_unavailable"
-	RunnerMemoryUnavailable  Code = "runner_memory_unavailable"
+	// RunnerMemoryUnavailable is declared in the contract (phase 25) and is not raised yet: the design names no place where free memory is judged; the free memory of each server is in GET /cdc/servers.
+	RunnerMemoryUnavailable Code = "runner_memory_unavailable"
 	// Contract 0.55.0 (the incoming direction of the live transfer).
 	TransferNotReady       Code = "transfer_not_ready"
 	AcknowledgementMissing Code = "acknowledgement_missing"

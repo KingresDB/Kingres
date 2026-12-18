@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sort"
 	"sync"
 	"time"
 
@@ -303,3 +304,15 @@ func (s *Supervisor) maxMirrors(ctx context.Context) int {
 
 // ErrNoSlot is returned by ObserveSlot for a mirror whose source has no slot (the kinds of the runner process): its observer ends instead of asking again every period.
 var ErrNoSlot = errors.New("cdcrun: the source of the mirror has no slot")
+
+// Running lists the mirrors whose runner this supervisor runs now, in order (the report of listCdcServers).
+func (s *Supervisor) Running() []int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]int64, 0, len(s.runs))
+	for id := range s.runs {
+		out = append(out, id)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}

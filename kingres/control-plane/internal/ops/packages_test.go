@@ -410,3 +410,20 @@ func TestAStaleFirstSightingOfAnUnreadableServerDoesNotRaise(t *testing.T) {
 		t.Fatalf("%q", al.keys())
 	}
 }
+
+// The change data capture package is installed on some servers only (and, in a rolling upgrade from a release that does not report it, on the upgraded ones first): that is
+// information, like the JIT package, not a warning that the set differs; a version difference of it too.
+func TestACdcPackageDifferenceIsInformation(t *testing.T) {
+	a, b := goodState("a", "kingres-cdc"), goodState("b")
+	c := packageRig(t, map[string]*api.ServerPackageState{"a": &a, "b": &b}, "a", "b")
+	al := newSevAlerts()
+	if err := c.leader().CheckPackageAlerts(context.Background(), al); err != nil {
+		t.Fatal(err)
+	}
+	if al.keys() != "packageSetDiffers server:b info" {
+		t.Fatalf("%q", al.keys())
+	}
+	if !strings.Contains(packageSig(a, true), "kingres-cdc") || strings.Contains(packageSig(a, false), "kingres-cdc") {
+		t.Fatalf("%q %q", packageSig(a, true), packageSig(a, false))
+	}
+}

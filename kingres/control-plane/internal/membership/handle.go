@@ -187,6 +187,11 @@ func (r *Receiver) Handle(ctx context.Context, key, peer string, body []byte) (a
 			return nil, &internalapi.CallError{Status: http.StatusNotImplemented, Code: "not_available", Message: "this server cannot run operations"}
 		}
 		return m.Ops.HostFactsLocal(ctx), nil
+	case "POST /host/cdc":
+		if m.Ops == nil {
+			return nil, &internalapi.CallError{Status: http.StatusNotImplemented, Code: "not_available", Message: "this server cannot run operations"}
+		}
+		return m.Ops.CdcHostLocal(ctx), nil
 	case "POST /member/check":
 		return answerMemberCheck(ctx, body, m.IsMember)
 	case "POST /secret/state", "POST /secret/fetch", "POST /secret/install", "POST /secret/promote", "POST /secret/delete":

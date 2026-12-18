@@ -251,3 +251,34 @@ func TestLdapTLSUnreadableFile(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+// The package of change data capture installs under /opt/kingres-cdc and ships its record there; the capability gate of phase 25 (ops.hasCdcPackage) can only see it
+// when the reader lists it. A record whose name differs from its file name, or a file of another name in that directory, is ignored like in the share directory.
+func TestPackagesListsTheCdcPackage(t *testing.T) {
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cdc := filepath.Join(t.TempDir(), "share", "packages")
+	r := Reader{BinDir: bin, CdcDir: cdc}
+	if got := r.Packages(); len(got) != 0 {
+		t.Fatalf("no record, no package: %+v", got)
+	}
+	write(t, filepath.Join(root, "share", "packages", "jit.json"), `{"name":"jit","version":"0.5.3+pg18-1"}`)
+	write(t, filepath.Join(cdc, "kingres-cdc.json"), `{"name":"kingres-cdc","version":"0.5.3+pg18-1","files":[]}`)
+	write(t, filepath.Join(cdc, "plpython.json"), `{"name":"plpython","version":"1"}`) // only the cdc package is read from this directory
+	got := r.Packages()
+	if len(got) != 2 || got[0].Name != "jit" || got[1].Name != api.PackageCDC || got[1].Version != "0.5.3+pg18-1" {
+		t.Fatalf("%+v", got)
+	}
+	write(t, filepath.Join(cdc, "kingres-cdc.json"), `{"name":"other","version":"1"}`)
+	if got := r.Packages(); len(got) != 1 || got[0].Name != "jit" {
+		t.Fatalf("a record of another name counted: %+v", got)
+	}
+	// without a binary directory the cdc package is still found (a server whose installation cannot be located)
+	write(t, filepath.Join(cdc, "kingres-cdc.json"), `{"name":"kingres-cdc","version":"2"}`)
+	if got := (Reader{CdcDir: cdc}).Packages(); len(got) != 1 || got[0].Name != api.PackageCDC {
+		t.Fatalf("%+v", got)
+	}
+}

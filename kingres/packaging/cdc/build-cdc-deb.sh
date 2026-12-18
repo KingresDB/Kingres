@@ -60,6 +60,27 @@ install -m 0644 "${here}/copyright" "${here}/NOTICE" "${d}/"
 cp "${o}/jre/NOTICE" "${d}/NOTICE.temurin"
 cp -r "${o}/jre/legal" "${d}/legal-temurin"
 install -m 0644 "${here}/lintian-overrides" "${root}/usr/share/lintian/overrides/kingres-cdc"
+# The record of the package that kingresd reads (hostfacts: /opt/kingres-cdc/share/packages/kingres-cdc.json): name, version and every file of /opt/kingres-cdc with its SHA-256,
+# the same shape as the records of the other optional packages. Without it the capability gate of change data capture cannot see the package (package_missing everywhere).
+install -d -m 0755 "${o}/share/packages"
+# The list is made first, so that a failure of find or sort stops the build (set -e does not see one inside a process substitution), and a path with a control character
+# (a tab or a newline would break the record) is refused.
+( cd "${root}" && find opt/kingres-cdc -type f -print | LC_ALL=C sort ) >"${work}/cdc-files.txt"
+[ -s "${work}/cdc-files.txt" ] || die "no file under /opt/kingres-cdc to list in the record"
+if grep -q '[[:cntrl:]]' "${work}/cdc-files.txt"; then die "a path with a control character cannot be written to the record"; fi
+{
+    printf '{"name":"kingres-cdc","version":"%s","files":[' "${full}"
+    first=1
+    while IFS= read -r rel; do
+        case "${rel}" in *\"* | *\\*) die "a path that cannot be written to the record: ${rel}" ;; esac
+        sum="$(sha256sum "${root}/${rel}")" || die "cannot read ${rel}"
+        [ "${first}" -eq 1 ] || printf ','
+        first=0
+        printf '{"path":"%s","sha256":"%s"}' "${rel}" "${sum%% *}"
+    done <"${work}/cdc-files.txt"
+    printf ']}\n'
+} >"${work}/kingres-cdc.json" # outside the tree, so that the list does not meet it
+install -m 0644 "${work}/kingres-cdc.json" "${o}/share/packages/kingres-cdc.json"
 find "${root}" -type d -exec chmod 0755 {} +
 find "${d}" -type f -exec chmod 0644 {} +
 if [ -n "${rootonly}" ]; then # the package root only, for build-cdc-rpm.sh (the RPM carries the same files)
