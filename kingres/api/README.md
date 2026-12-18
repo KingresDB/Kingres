@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.58.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.59.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). A running server serves the document of its own build at `GET /api/v1/openapi.yaml` and `/api/v1/openapi.json` (signed in, any role; the release page of a version carries the same file, and `kingres-cli openapi` fetches it). `go generate ./internal/contract` (in `kingres/control-plane`) also writes the compressed copy that `kingresd` embeds, so a change of this file is followed by that command. Lint it and run the mechanical rule check with:
 
 ```
@@ -450,6 +450,22 @@ Tag `Atomic visibility`: four operations for phase 8 (`kingres/docs/design/phase
   `dtx_member_retention >= 2 * Wt`). They are changed with the configuration operations of 0.8.0, not here.
 
 ## Changelog
+
+### 0.59.0
+
+Revision for the patch release 0.5.3 (released with 0.5.3): one new value in an enum (additive), and documentation. 0 operations added (398 operations, 312 paths), as in 0.58.0. A client built for 0.58.0 keeps working.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- `InstalledPackage.name` (the optional packages in `ServerPackageState.packages`, the package state of a server) has the value `kingres-cdc`, the optional package of change data capture. Before 0.5.3 the server never reported it, although the package could be installed. Clients must already tolerate enum values they do not know.
+
+#### Documentation
+
+- The description of `InstalledPackage.name` says that `kingres-cdc` is listed from release 0.5.3.
 
 ### 0.58.0
 

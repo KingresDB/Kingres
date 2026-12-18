@@ -6,6 +6,14 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 ---
+## 2026-12-19 (branch int053): the release step of 0.5.3 (versions, date, texts, goldens, contract 0.59.0 released)
+
+- **What the release commit changes.** `kingres_version` 0.5.3 (`meson.build`); `version` and `appVersion` 0.5.3 of both Helm charts and the golden renderings of the chart tests (the version strings are replaced in the goldens; the chart tests are the check); the default image tags of the chart tests and the operator builder test; the CHANGELOG section `[0.5.3] - 2026-12-19` (the former `[Unreleased]`, with a lead and an Upgrade part added, every entry with a bold lead sentence, and a new empty `[Unreleased]` above it); the READMEs, the guide (install, kubernetes, kubernetes-howto, limitations, quickstart, operator-guide, upgrade with "From 0.5.2 to 0.5.3"), `docs/dev/releases.md`, and the packaging READMEs.
+- **The contract is revision 0.59.0.** It adds the value `kingres-cdc` to `InstalledPackage.name`, which had been edited in place under 0.58.0 (released with 0.5.2, which must not change meaning). `info.version`, the entry of `api/README.md` (revision 0.59.0, released with 0.5.3), the rules of `check-contract.mjs`, `contract-0-4.test.ts`, the READMEs of the control plane and the console, and `ContractRevision` of the database export were set to it; `openapi.yaml.gz`, `operations_gen.go`, the MCP catalog of `kingres-cli` and `schema.d.ts` were generated again.
+- **Not changed on purpose.** No released migration, no extension version script, the upgrade manifest template and the release script.
+- Not done here: the signing, the push, the release pages and the registries (the coordinator).
+
+---
 ## 2026-12-17 (branch rel052-step): the release step of 0.5.2 (versions, date, texts, goldens, contract 0.58.0 released)
 
 - **What the release commit changes.** `kingres_version` 0.5.2 (`meson.build`); `version` and `appVersion` 0.5.2 of both Helm charts and the golden renderings of the chart tests (the version strings are replaced in the goldens; the chart tests are the check); the default image tags of the chart tests and the operator builder test; the CHANGELOG section `[0.5.2] - 2026-12-17` (the former `[Unreleased]`, with a lead and an Upgrade part added, and a new empty `[Unreleased]` above it); the READMEs, the guide (install, kubernetes, kubernetes-howto, limitations, quickstart, upgrade with "From 0.5.1 to 0.5.2"), `docs/dev/releases.md`, and the packaging READMEs.
