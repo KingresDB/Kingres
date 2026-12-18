@@ -151,6 +151,11 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 			}
 			return 0
 		}
+		runtime.TestSourceFn = cdcruntime.DebeziumTest{
+			Address: func(ctx context.Context, host string) error { _, err := guard.Check(ctx, host); return err },
+			Servers: o.CdcServers,
+			Probe:   dialers.probeSource,
+		}.Test
 		runtime.PGTestFn = func(ctx context.Context, src cdcstore.Source) (api.CdcSourceTest, error) {
 			return cdcruntime.TestPGSource(ctx, guard.Probe, sources.Use, src)
 		}

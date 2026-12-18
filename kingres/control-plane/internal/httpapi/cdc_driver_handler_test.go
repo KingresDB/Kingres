@@ -15,6 +15,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcruntime"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgtest"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
@@ -227,5 +228,25 @@ func TestStartOfAMirrorAndTestOfASourceAreRefusedInAContainerCluster(t *testing.
 	w := e.do(req{method: "POST", path: "/api/v1/cdc/sources/1/test", bearer: e.admin, tls: true})
 	if w.Code != 422 || !strings.Contains(w.Body.String(), `"code":"not_available_in_container"`) {
 		t.Fatalf("source test: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// The test of a source of a Debezium kind answered 503 runner_unavailable on every build (nothing set TestSourceFn). With the runtime of kingresd's wiring the answer is the list of
+// checks, one per server for the package, the driver and the runner, and it is recorded on the source. The session against the source needs a live runner and is a stub here.
+func TestTestOfADebeziumSourceAnswersTheChecks(t *testing.T) {
+	e := newDriverEnv(t, "ready")
+	probed := false
+	rt := &cdcruntime.Runtime{TestSourceFn: cdcruntime.DebeziumTest{
+		Servers: func(context.Context) ([]api.CdcServer, error) {
+			v, s := "0.5.3+pg18-1", "/run/kingres-cdc/runner.sock"
+			return []api.CdcServer{{ServerID: "s1", PackageVersion: &v, Socket: &s, Drivers: nil}}, nil
+		},
+		Probe: func(context.Context, cdcstore.Source) error { probed = true; return nil },
+	}.Test}
+	e.srv.deps.Cdc = rt
+	w := e.do(req{method: "POST", path: "/api/v1/cdc/sources/1/test", bearer: e.admin, tls: true})
+	// the source is a mysql one and the server reports no mysql driver: the answer is 200 with the failing check named, and the source was not touched
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"code":"driver"`) || !strings.Contains(w.Body.String(), `"serverId":"s1"`) || probed {
+		t.Fatalf("%d %s probed %v", w.Code, w.Body.String(), probed)
 	}
 }

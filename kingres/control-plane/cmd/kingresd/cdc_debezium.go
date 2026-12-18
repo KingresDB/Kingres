@@ -180,3 +180,22 @@ func clampInt(v, lo, hi int64) int64 {
 	}
 	return v
 }
+
+// probeSource is the session of the test of a source of a Debezium kind (cdcruntime.DebeziumTest.Probe): an observer session of the local runner that asks for the retention and
+// the head of the source's log with the stored login. It reads, never writes; the runner id "source-test" names no mirror, and the replica id is the base of the range (a mirror has
+// base + its id, so no mirror's reader is disconnected by it).
+func (d *cdcDialers) probeSource(ctx context.Context, src cdcstore.Source) error {
+	src, props, err := d.cdcSpec(ctx, cdcstore.Mirror{SourceID: src.ID}, []string{}, "initial", 10, nil)
+	if err != nil {
+		return err
+	}
+	conn, err := dialCdcRunner(ctx)
+	if err != nil {
+		return fmt.Errorf("the runner of the change data capture package cannot be reached: %w", err)
+	}
+	f := cdcframe.NewObserveSession(1, cce.Kind(src.Kind), "source-test", props, []string{cdcframe.ObserveRetention, cdcframe.ObserveHead}, []string{})
+	octx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	_, err = cdcframe.RunObserver(octx, conn, cdcframe.Options{Observe: &f})
+	return err
+}
