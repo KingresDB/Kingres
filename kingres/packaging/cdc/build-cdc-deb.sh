@@ -61,7 +61,8 @@ cp "${o}/jre/NOTICE" "${d}/NOTICE.temurin"
 cp -r "${o}/jre/legal" "${d}/legal-temurin"
 install -m 0644 "${here}/lintian-overrides" "${root}/usr/share/lintian/overrides/kingres-cdc"
 # The record of the package that kingresd reads (hostfacts: /opt/kingres-cdc/share/packages/kingres-cdc.json): name, version and every file of /opt/kingres-cdc with its SHA-256,
-# the same shape as the records of the other optional packages. Without it the capability gate of change data capture cannot see the package (package_missing everywhere).
+# the same shape as the records of the other optional packages, and the same version form (<version>+pg<major>, without the revision and the Debian suffix), so that the
+# deb, the RPM (which takes this root) and the -cdc image report the same version. Without it the capability gate of change data capture cannot see the package (package_missing everywhere).
 install -d -m 0755 "${o}/share/packages"
 # The list is made first, so that a failure of find or sort stops the build (set -e does not see one inside a process substitution), and a path with a control character
 # (a tab or a newline would break the record) is refused.
@@ -69,7 +70,7 @@ install -d -m 0755 "${o}/share/packages"
 [ -s "${work}/cdc-files.txt" ] || die "no file under /opt/kingres-cdc to list in the record"
 if grep -q '[[:cntrl:]]' "${work}/cdc-files.txt"; then die "a path with a control character cannot be written to the record"; fi
 {
-    printf '{"name":"kingres-cdc","version":"%s","files":[' "${full}"
+    printf '{"name":"kingres-cdc","version":"%s","files":[' "${version}+pg${pgmajor}"
     first=1
     while IFS= read -r rel; do
         case "${rel}" in *\"* | *\\*) die "a path that cannot be written to the record: ${rel}" ;; esac
