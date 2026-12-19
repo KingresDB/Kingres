@@ -99,7 +99,6 @@ const trail = computed<Crumb[]>(() => {
         <p v-if="subtitle" class="muted"><SafeName :value="subtitle" kind="text" :max="300" /></p>
       </div>
       <div class="row head-actions">
-        <slot name="actions" />
         <button
           v-if="hasHelp(route?.name)"
           id="page-help-button"
@@ -114,6 +113,7 @@ const trail = computed<Crumb[]>(() => {
         >
           <span class="help-mark" aria-hidden="true">?</span> Help
         </button>
+        <slot name="actions" />
       </div>
     </div>
   </header>
@@ -188,6 +188,10 @@ const trail = computed<Crumb[]>(() => {
   color: var(--c-info-fg);
 }
 @media (max-width: 640px) {
+  .help-toggle {
+    padding-inline: var(--s-2);
+    min-width: 0;
+  }
   .head-actions {
     justify-content: flex-start;
   }
