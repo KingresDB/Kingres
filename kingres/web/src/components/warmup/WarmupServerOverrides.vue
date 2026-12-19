@@ -22,8 +22,10 @@ const servers = useServers()
 const ids = computed(() => (servers.data.value?.items ?? []).map((s) => s.id))
 const draft = ref<Record<string, Row>>({})
 const original = ref<Record<string, Row>>({})
+// The list of servers is polled and its content changes with every poll (lag, state), which makes a new `ids` array each time: the
+// rows are made again only when the servers or the overrides themselves differ, or what was typed would vanish while it is typed.
 watch(
-  [ids, () => props.overrides],
+  () => JSON.stringify([ids.value, props.overrides]),
   () => {
     const m: Record<string, Row> = {}
     for (const id of ids.value) {

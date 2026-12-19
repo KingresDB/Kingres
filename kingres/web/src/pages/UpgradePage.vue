@@ -35,6 +35,7 @@ import {
 import { useTask } from '@/composables/useTask'
 import type { components } from '@/api/schema'
 import { isNewerForSomeServer } from '@/lib/release-version'
+import { formatDateTime } from '@/lib/format'
 
 type S = components['schemas']
 // A link of another page opens one section by its hash (#up-rel-h, #up-pre-h, #up-run-h, #up-keys-h, #up-set-h).
@@ -139,12 +140,26 @@ watch(
 const preflight = ref<S['UpgradePreflight'] | null>(null)
 const preflightError = ref<unknown>(null)
 const preflighting = ref(false)
+// The checks belong to the version they were run for: another version in the field has no checks, so the start waits for them.
+let preflightFor = ''
+watch(version, (v) => {
+  if (preflight.value && preflightFor !== v) {
+    preflight.value = null
+    preflightError.value = null
+  }
+})
 async function runPreflight(): Promise<void> {
   preflight.value = null
   preflightError.value = null
   preflighting.value = true
+  const asked = version.value
   try {
-    preflight.value = (await endpoints.getUpgradePreflight(version.value)) as S['UpgradePreflight']
+    const result = (await endpoints.getUpgradePreflight(asked)) as S['UpgradePreflight']
+    // The field may have changed while the checks ran: they are not shown for another version.
+    if (version.value === asked) {
+      preflight.value = result
+      preflightFor = asked
+    }
   } catch (e) {
     preflightError.value = e
   } finally {
@@ -408,6 +423,11 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
           check or a fetch.
         </p>
         <ProblemNotice v-if="checkError" :error="checkError" />
+        <p class="muted" data-testid="upgrade-checked">
+          <template v-if="releases.data.value?.checkedAt"
+            >Last checked {{ formatDateTime(releases.data.value.checkedAt) }}.</template
+          ><template v-else-if="releases.data.value">No check has run yet.</template>
+        </p>
         <p v-if="!newer.length" class="muted" data-testid="upgrade-none">
           No newer release is known.
         </p>
@@ -606,6 +626,18 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
       <section v-if="run.task.value" aria-labelledby="up-run-h" class="stack">
         <h2 id="up-run-h">The run</h2>
         <TaskProgress :task="run.task.value" :poll-error="run.pollError.value" />
+        <p
+          v-if="status.data.value?.pointOfNoReturn"
+          class="notice tone-warn"
+          role="status"
+          data-testid="upgrade-point-of-no-return"
+        >
+          <span aria-hidden="true">&#9650;</span>
+          <span
+            >The run has passed the first extension update. Cancelling now only records a note: the
+            servers that were installed stay at the new version.</span
+          >
+        </p>
         <ProblemNotice v-if="runError" :error="runError" />
         <div class="row">
           <GateButton
@@ -657,6 +689,7 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
                   <th scope="col">Fingerprint</th>
                   <th scope="col">State</th>
                   <th scope="col">Endorsed</th>
+                  <th scope="col">On the servers</th>
                   <th scope="col"><span class="sr-only">Actions</span></th>
                 </tr>
               </thead>
@@ -667,6 +700,14 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
                   </td>
                   <td>{{ k.state }}</td>
                   <td>{{ k.endorsed ? 'yes' : 'no' }}</td>
+                  <td :data-testid="`upgrade-key-servers-${k.fingerprint.slice(0, 8)}`">
+                    <template v-if="k.servers?.length">
+                      <span v-for="s in k.servers" :key="s.serverId" class="chip"
+                        ><SafeName :value="s.serverId" kind="text" :max="40" />: {{ s.state }}</span
+                      >
+                    </template>
+                    <template v-else>-</template>
+                  </td>
                   <td>
                     <GateButton
                       v-if="k.state !== 'retired'"

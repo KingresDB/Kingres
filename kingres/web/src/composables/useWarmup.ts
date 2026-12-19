@@ -3,7 +3,7 @@
 //
 // The queries of the Warm-up page (contract 0.41.0, phase 20). Rule 1 of the design: the page calls `getWarmup` first and,
 // while the feature is off, nothing else; every other query of the page is enabled by what `getWarmup` says, so a part that is off is never asked.
-import { computed, type MaybeRefOrGetter, toValue } from 'vue'
+import { computed, type ComputedRef, type MaybeRefOrGetter, toValue } from 'vue'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { endpoints } from '@/api/endpoints'
 import { POLL, every } from '@/api/queries'
@@ -40,7 +40,7 @@ export function useWarmupParts() {
 
 /** A query that is made only while `enabled` says its part is on. */
 export function useWarmupQuery<T>(
-  key: readonly unknown[],
+  key: readonly unknown[] | ComputedRef<readonly unknown[]>,
   fn: () => Promise<T>,
   enabled: MaybeRefOrGetter<boolean>,
   poll: number = POLL.normal,

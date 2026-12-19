@@ -4,7 +4,7 @@
 // The manual runs (design section 18, the Runs tab): the list, the items of a run, pause and resume, and the start of a run of all warm
 // tables. A run reads at the read limit, gives way to what the design lists, and never restarts anything.
 import WarmupPartOff from './WarmupPartOff.vue'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useMutation } from '@tanstack/vue-query'
 import GateButton from '../GateButton.vue'
 import ProblemNotice from '../ProblemNotice.vue'
@@ -22,12 +22,19 @@ import { POLL } from '@/api/queries'
 
 const { part } = useWarmupParts()
 const on = part('manual')
-const runs = useWarmupQuery(warmupKeys.runs, () => endpoints.listWarmupRuns({}), on, POLL.fast)
+// The newest 50 runs (the list is newest first and polled fast, so it is not read to its end); the page says when there are older ones.
+const runs = useWarmupQuery(
+  warmupKeys.runs,
+  () => endpoints.listWarmupRuns({ limit: 50 }),
+  on,
+  POLL.fast,
+)
 const refresh = useRefreshWarmup()
 const error = ref<unknown>(null)
 const shown = ref<number | null>(null)
+// The key names the run: one key for every run showed the run that was open before until the next poll.
 const detail = useWarmupQuery(
-  [...warmupKeys.runs, 'detail'],
+  computed(() => [...warmupKeys.runs, 'detail', shown.value]),
   () => endpoints.getWarmupRun(shown.value ?? 0),
   () => on.value && shown.value !== null,
   POLL.fast,
@@ -75,6 +82,9 @@ const act = useMutation({
         A run reads the tables at the read limit of Settings, gives way to user traffic, to an
         unfinished rebalance or table operation and to a standby that lags, and never restarts
         anything. Pausing a run keeps its place.
+      </p>
+      <p v-if="runs.data.value?.nextCursor" class="muted" data-testid="runs-more">
+        The newest 50 runs are shown; older runs are not listed here.
       </p>
       <QueryBoundary
         :loading="runs.isPending.value"

@@ -22,8 +22,14 @@ import (
 // The helper is a process of its own: it opens the keys of an encrypted repository from the store below the data directory, with the binding of the repository, and a server
 // that has none is a credentials-missing error.
 func TestTheHelperOpensTheKeyOfARepositoryFromTheStoreOfItsDataDirectory(t *testing.T) {
-	data, repoDir := t.TempDir(), t.TempDir()
-	st := State{State: StateActive, Repository: RepoRef{Kind: "directory", Path: repoDir, Base: repoDir, RepositoryID: 7, Encryption: "shared-key", Refs: repocreds.Refs{Key: "s-k7"}}}
+	// the repository lies below the base of the repositories, which is not the repository itself: the helper directory is <base>/backup, and a repository that
+	// is the base contains it (the overlap check refuses that, on every platform)
+	data, base := t.TempDir(), t.TempDir()
+	repoDir := filepath.Join(base, "repository")
+	if err := os.Mkdir(repoDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	st := State{State: StateActive, Repository: RepoRef{Kind: "directory", Path: repoDir, Base: base, RepositoryID: 7, Encryption: "shared-key", Refs: repocreds.Refs{Key: "s-k7"}}}
 	if _, _, err := st.OpenIn(data); !errors.Is(err, repocreds.ErrMissing) {
 		t.Fatalf("no key on this server: %v", err)
 	}

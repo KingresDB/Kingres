@@ -4,7 +4,7 @@
 // The shared credential store (contract 0.43.0; ADR 0067). The page shows the STATE of the secrets that KingresDB keeps for other systems:
 // the kind, the owner, the generations and what every server holds. It has no field that takes a secret and none that shows one: a secret is written where its owner
 // is made (a backup repository, a transfer connection), and no operation of the store returns it.
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import ConfirmDialog from '../ConfirmDialog.vue'
 import QueryBoundary from '../QueryBoundary.vue'
@@ -12,6 +12,7 @@ import GateButton from '../GateButton.vue'
 import TableWrap from '../TableWrap.vue'
 import SafeName from '../SafeName.vue'
 import ProblemNotice from '../ProblemNotice.vue'
+import TaskActionDialog from '../TaskActionDialog.vue'
 import { endpoints } from '@/api/endpoints'
 import { keys } from '@/api/queries'
 import {
@@ -23,6 +24,12 @@ import {
 const client = useQueryClient()
 const list = useQuery({ queryKey: keys.storedSecrets, queryFn: endpoints.listSecrets })
 const refresh = () => client.invalidateQueries({ queryKey: keys.storedSecrets })
+
+// The servers that hold a secret: the root key is the server's, so it is moved per server.
+const serverIds = computed(() => [
+  ...new Set((list.data.value?.items ?? []).flatMap((r) => r.servers.map((s) => s.serverId))),
+])
+const rekeying = ref<string | null>(null)
 
 // A staged generation that is discarded is gone: the person confirms it first.
 const discarding = ref<{ id: string; generation: number } | null>(null)
@@ -121,7 +128,50 @@ const confirm = useMutation({
       <p v-else class="muted">No secret is stored.</p>
     </QueryBoundary>
     <ProblemNotice v-if="confirm.error.value" :error="confirm.error.value" />
+
+    <section
+      v-if="serverIds.length > 0"
+      class="stack"
+      aria-labelledby="stored-secrets-rekey-h"
+      data-testid="stored-secrets-rekey"
+    >
+      <h3 id="stored-secrets-rekey-h">Root key of a server</h3>
+      <p class="muted">
+        Each server seals its secrets under a root key of its own. A new root key is made and every
+        sealed file of that server is sealed again under it; no secret travels to another server. A
+        crash in the middle leaves both keys, and the next call finishes the work.
+      </p>
+      <ul class="plain">
+        <li v-for="id in serverIds" :key="id" class="row">
+          <SafeName :value="id" kind="text" :max="60" />
+          <GateButton
+            op="rekeyServerStore"
+            small
+            :data-testid="`rekey-${id}`"
+            @click="rekeying = id"
+          >
+            Move to a new root key
+          </GateButton>
+        </li>
+      </ul>
+    </section>
   </section>
+
+  <TaskActionDialog
+    v-if="rekeying"
+    title="Move the secrets to a new root key"
+    confirm-label="Make the new key"
+    :start="() => endpoints.rekeyServerStore(rekeying!)"
+    :invalidate="[keys.storedSecrets]"
+    @close="rekeying = null"
+  >
+    <p>
+      The secrets of server <SafeName :value="rekeying" kind="text" :max="60" /> are sealed again
+      under a new root key, and the old key is removed once every file carries the new one. A server
+      whose key comes from a key file that you provide is not rekeyed by itself: you supply a key
+      file that holds both keys, and the task says when the old key can be dropped from the file.
+    </p>
+  </TaskActionDialog>
 
   <ConfirmDialog
     v-if="discarding"

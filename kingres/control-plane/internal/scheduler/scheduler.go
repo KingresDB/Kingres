@@ -133,6 +133,9 @@ type Scheduler struct {
 	jcancel context.CancelFunc
 	wg      *sync.WaitGroup
 	running map[string]context.CancelFunc
+	// ended is, by job name, the channel that the last loop of the job closes when it has ended (its pass included): a loop that is started again after a
+	// gate went off and on waits for it, so that two passes of one job never overlap.
+	ended map[string]chan struct{}
 }
 
 // New builds a scheduler.
@@ -239,6 +242,7 @@ func (s *Scheduler) lead1(ctx context.Context) {
 	s.mu.Lock()
 	s.jctx, s.jcancel, s.wg = jctx, cancel, &wg
 	s.running = map[string]context.CancelFunc{}
+	s.ended = map[string]chan struct{}{}
 	s.mu.Unlock()
 	s.set(term, true)
 	// The gates are evaluated before any loop is started, so that a server that becomes the leader later starts a
@@ -256,7 +260,7 @@ func (s *Scheduler) lead1(ctx context.Context) {
 	cancel()
 	wg.Wait()
 	s.mu.Lock()
-	s.jctx, s.jcancel, s.wg, s.running = nil, nil, nil, nil
+	s.jctx, s.jcancel, s.wg, s.running, s.ended = nil, nil, nil, nil, nil
 	s.mu.Unlock()
 }
 
@@ -295,10 +299,20 @@ func (s *Scheduler) Reconcile(ctx context.Context) {
 		case !isRunning && on && s.jctx == jctx:
 			jc, jcancel := context.WithCancel(jctx)
 			s.running[j.Name] = jcancel
+			prev, done := s.ended[j.Name], make(chan struct{})
+			s.ended[j.Name] = done
 			wg.Add(1)
 			s.mu.Unlock()
 			go func() {
 				defer wg.Done()
+				defer close(done)
+				if prev != nil {
+					select {
+					case <-prev:
+					case <-jc.Done():
+						return
+					}
+				}
 				if s.loop(jc, j, term) {
 					s.mu.Lock()
 					c := s.jcancel

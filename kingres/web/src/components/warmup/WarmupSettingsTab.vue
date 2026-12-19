@@ -57,7 +57,14 @@ const outside = computed(() => {
   return m
 })
 const keys = computed(() => Object.keys(draft.value).sort())
-const changed = computed(() => keys.value.filter((k) => draft.value[k] !== original.value[k]))
+// An emptied number field holds '' (`v-model.number`): it is no value, so it is not sent as a change.
+const changed = computed(() =>
+  keys.value.filter(
+    (k) =>
+      draft.value[k] !== original.value[k] &&
+      (typeof draft.value[k] === 'boolean' || typeof draft.value[k] === 'number'),
+  ),
+)
 
 function patch(): Record<string, unknown> {
   const out: Record<string, unknown> = {}

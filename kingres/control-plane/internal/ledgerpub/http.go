@@ -299,8 +299,12 @@ func (l *Listener) Stop() {
 // holds a whole /64, so an address each is no new client).
 func rateKey(host string) string {
 	a, err := netip.ParseAddr(host)
-	if err != nil || a.Is4() || a.Is4In6() {
+	if err != nil {
 		return host
+	}
+	if a.Is4() || a.Is4In6() {
+		// one client, one bucket: ::ffff:192.0.2.1 is 192.0.2.1
+		return a.Unmap().String()
 	}
 	p, err := a.Prefix(64)
 	if err != nil {

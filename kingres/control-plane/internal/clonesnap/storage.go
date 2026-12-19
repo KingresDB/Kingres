@@ -150,17 +150,20 @@ const StandbyReserveFactor = 2
 func SpaceCheck(in []InstanceStorage, choices []Choice, s Clone) ([]SpaceLine, []Refusal) {
 	type devNeed struct{ data, wal int64 }
 	byDev := map[string]*devNeed{}
+	// A device id is the st_dev of the file system on its own server, so two servers can report the same one: the key names the server too, or the copies of
+	// different servers would be summed against each other (a refusal for space that is there).
+	devKey := func(i InstanceStorage, dev string) string { return i.ServerID + "\x00" + dev }
 	walDev := func(i InstanceStorage) string {
 		if i.WalDeviceID == "" {
-			return i.DeviceID
+			return devKey(i, i.DeviceID)
 		}
-		return i.WalDeviceID
+		return devKey(i, i.WalDeviceID)
 	}
 	for k, i := range in {
-		d := byDev[i.DeviceID]
+		d := byDev[devKey(i, i.DeviceID)]
 		if d == nil {
 			d = &devNeed{}
-			byDev[i.DeviceID] = d
+			byDev[devKey(i, i.DeviceID)] = d
 		}
 		w := byDev[walDev(i)]
 		if w == nil {
@@ -184,15 +187,15 @@ func SpaceCheck(in []InstanceStorage, choices []Choice, s Clone) ([]SpaceLine, [
 	lines := make([]SpaceLine, len(in))
 	var refusals []Refusal
 	for k, i := range in {
-		d, w := byDev[i.DeviceID], byDev[walDev(i)]
+		d, w := byDev[devKey(i, i.DeviceID)], byDev[walDev(i)]
 		need := d.data
 		// the WAL counts on the data device when pg_wal is on it
-		if walDev(i) == i.DeviceID {
+		if walDev(i) == devKey(i, i.DeviceID) {
 			need += w.wal
 		}
 		after := i.DataDirFreeBytes - need
 		walAfter := i.WalDirFreeBytes
-		if walDev(i) != i.DeviceID {
+		if walDev(i) != devKey(i, i.DeviceID) {
 			walAfter -= w.wal
 		}
 		lines[k] = SpaceLine{FreeBytesBefore: i.DataDirFreeBytes, FreeBytesAfterWorstCase: after, WalFreeBytesAfterWorstCase: walAfter}
@@ -204,7 +207,7 @@ func SpaceCheck(in []InstanceStorage, choices []Choice, s Clone) ([]SpaceLine, [
 		if after < reserve {
 			refusals = append(refusals, Refusal{Code: "insufficient_disk", ServerID: i.ServerID, Instance: i.InstanceID,
 				Detail: fmt.Sprintf("server %s, instance %d (%s): %d bytes would be free after the copy, and %d%% of the disk (%d bytes) must remain", i.ServerID, i.InstanceID, i.Role, after, pct, reserve)})
-		} else if walDev(i) != i.DeviceID && walAfter < i.DataDirTotalBytes/100*pct {
+		} else if walDev(i) != devKey(i, i.DeviceID) && walAfter < i.DataDirTotalBytes/100*pct {
 			refusals = append(refusals, Refusal{Code: "insufficient_disk", ServerID: i.ServerID, Instance: i.InstanceID,
 				Detail: fmt.Sprintf("server %s, instance %d: the device of pg_wal would have %d bytes free after the WAL of the copy", i.ServerID, i.InstanceID, walAfter)})
 		}

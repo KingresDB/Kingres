@@ -513,7 +513,7 @@ func policyOf(rows []Row, set Settings) (witness.Policy, error) {
 	return p, nil
 }
 
-// refusedWait is how long to leave a witness alone after it refused a checkpoint: a minute, then ten minutes, then an hour. The count is in
+// refusedWait is how long to leave a witness alone after it refused a checkpoint: a minute, then five minutes, then fifteen. The count is in
 // memory and is cleared by an acceptance (succeeded); a restart or a change of leader begins again at a minute.
 func (s *Service) refusedWait(r Row) time.Duration {
 	s.mu.Lock()

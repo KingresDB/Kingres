@@ -71,7 +71,15 @@ function setPart(part: WarmupPart, enabled: boolean): void {
   update.mutate({ [part]: { enabled } })
 }
 
-const minutes = ref(30)
+const minutes = ref<number | string>(30)
+/** The field is `v-model.number`: an emptied field holds '' and a typed 2.5 is not a whole number of minutes. */
+const minutesOk = computed(
+  () =>
+    typeof minutes.value === 'number' &&
+    Number.isInteger(minutes.value) &&
+    minutes.value >= 1 &&
+    minutes.value <= 1440,
+)
 const pause = useMutation({
   mutationFn: (m: number) => endpoints.pauseAllWarming({ minutes: m }),
   onSuccess: () => {
@@ -154,9 +162,10 @@ const pause = useMutation({
         </FormField>
         <GateButton
           op="pauseAllWarming"
-          :disabled="pause.isPending.value"
+          :disabled="pause.isPending.value || !minutesOk"
+          :blocked-reason="minutesOk ? '' : 'Type a whole number of minutes from 1 to 1440.'"
           data-testid="warmup-pause"
-          @click="pause.mutate(minutes)"
+          @click="pause.mutate(Number(minutes))"
         >
           Pause
         </GateButton>
