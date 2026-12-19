@@ -194,7 +194,11 @@ function closeDialog(): void {
 // The page is reused when the address changes to another table: a dialog of the old one must not act on the new one.
 watch(
   () => [props.name, props.schema, props.table],
-  () => closeDialog(),
+  () => {
+    closeDialog()
+    // the format chosen for the partitions of one table is not a filter of the next
+    formatFilter.value = 'all'
+  },
 )
 const title = computed(() => `Table ${props.schema}.${props.table}`)
 </script>

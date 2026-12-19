@@ -64,7 +64,9 @@ func TestMetricsRefusedTokensAreLimited(t *testing.T) {
 // token, the right one or a wrong one, waits the same fixed delay and then gets its answer (the right token is
 // served, a wrong one gets 429), so guessing is slow and the timing shows nothing. A valid session is served at once.
 // served: the test server has no sampler, so a served request is a 503 "no metrics"; refused is 401 or 429.
-func served(code int) bool { return code != http.StatusUnauthorized && code != http.StatusTooManyRequests }
+func served(code int) bool {
+	return code != http.StatusUnauthorized && code != http.StatusTooManyRequests
+}
 
 func TestMetricsEveryTokenWaitsTheSameDelayWhileTheAddressIsBlocked(t *testing.T) {
 	var slept []time.Duration

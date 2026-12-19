@@ -83,6 +83,15 @@ function validate(): boolean {
   errors.value = {}
   if (chosenRepo.value === null) errors.value.repository = 'Choose the repository.'
   if (form.mode === '') errors.value.mode = 'Choose the restore points the site wants.'
+  // An emptied level field holds '' (`v-model.number`): the contract takes a whole percent from 50 to 95.
+  for (const id of serverIds.value) {
+    const r = rowOf(id)
+    if (
+      r.choice === 'level' &&
+      !(Number.isInteger(r.percent) && r.percent >= 50 && r.percent <= 95)
+    )
+      errors.value[`level:${id}`] = `The level for ${id} is a whole percent from 50 to 95.`
+  }
   if (!form.acknowledgeReload) errors.value.reload = 'Confirm that every instance is reloaded.'
   return Object.keys(errors.value).length === 0
 }
@@ -209,6 +218,14 @@ function body() {
             />
           </div>
         </fieldset>
+        <p
+          v-for="id in serverIds.filter((x) => errors[`level:${x}`])"
+          :key="id"
+          class="field-error"
+          role="alert"
+        >
+          {{ errors[`level:${id}`] }}
+        </p>
         <label class="check">
           <input v-model="form.acknowledgeReload" type="checkbox" />
           <span>Every instance is reloaded now; none is restarted by this.</span>

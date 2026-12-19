@@ -255,11 +255,7 @@ describe('Warm-up forms', () => {
     switchOn([])
     const user = userEvent.setup()
     await renderApp('/warmup?tab=settings')
-    const field = await screen.findByLabelText(
-      'limits.readLimitMegabytesPerSecond',
-      {},
-      { timeout: 30_000 },
-    )
+    const field = await screen.findByLabelText('Read rate of one instance', {}, { timeout: 30_000 })
     const save = screen.getByTestId('settings-save')
     expect(save).toHaveAttribute('aria-disabled', 'true')
     await user.clear(field)

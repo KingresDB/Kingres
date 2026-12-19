@@ -50,13 +50,14 @@ const confirmDisabled = computed(() => {
       form.target === '' ||
       (keyless.value.length > 0 && !form.identityFull)
     )
-  return pinned.value !== null
+  return pinned.value !== null || (form.moveFirst && form.target === '')
 })
 const why = computed(() => {
   if (props.kind === 'distribute' && blockers.value.length > 0)
     return 'Remove or replace the objects above first.'
   if (props.kind !== 'distribute' && pinned.value) return 'The schema is pinned.'
-  if (props.kind === 'move' && form.target === '') return 'Choose the target shard group.'
+  if ((props.kind === 'move' || (props.kind === 'local' && form.moveFirst)) && form.target === '')
+    return 'Choose the target shard group.'
   if (props.kind === 'move' && keyless.value.length > 0 && !form.identityFull)
     return 'Allow REPLICA IDENTITY FULL on the tables listed above.'
   return ''

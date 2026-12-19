@@ -33,6 +33,7 @@ const mutation = useMutation({
   },
 })
 function save(): void {
+  if (mutation.isPending.value) return
   submitted.value = true
   if (
     error.value === undefined &&
