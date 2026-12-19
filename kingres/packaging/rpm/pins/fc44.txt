@@ -1,5 +1,5 @@
 # The pinned packages of the RPM builder of fc44: every package of the finished builder, name-epoch:version-release.arch.
-# Made by rpm/pin-builder.sh (builder-packages.sh --record) on 2026-12-14 in a fresh container of the base image of rpm/targets.txt.
+# Made by rpm/pin-builder.sh (builder-packages.sh --record) on 2026-12-19 in a fresh container of the base image of rpm/targets.txt.
 R-srpm-macros-0:1.3.7-2.fc44.noarch
 abattis-cantarell-vf-fonts-0:0.301-17.fc44.noarch
 add-determinism-0:0.7.3-2.fc44.x86_64
@@ -54,7 +54,7 @@ elfutils-libs-0:0.197-1.fc44.x86_64
 emacs-filesystem-1:30.2-2.fc44.x86_64
 enchant2-0:2.8.21-1.fc44.x86_64
 erlang-srpm-macros-0:0.4.2-1.fc44.noarch
-expat-0:2.9.0-1.fc44.x86_64
+expat-0:2.11.0-1.fc44.x86_64
 fedora-gpg-keys-0:44-2.noarch
 fedora-release-common-0:44-18.noarch
 fedora-release-container-0:44-18.noarch
@@ -88,11 +88,11 @@ git-0:2.56.1-1.fc44.x86_64
 git-core-0:2.56.1-1.fc44.x86_64
 git-core-doc-0:2.56.1-1.fc44.noarch
 glib2-0:2.88.4-1.fc44.x86_64
-glibc-0:2.43-9.fc44.x86_64
-glibc-common-0:2.43-9.fc44.x86_64
-glibc-devel-0:2.43-9.fc44.x86_64
-glibc-gconv-extra-0:2.43-9.fc44.x86_64
-glibc-minimal-langpack-0:2.43-9.fc44.x86_64
+glibc-0:2.43-10.fc44.x86_64
+glibc-common-0:2.43-10.fc44.x86_64
+glibc-devel-0:2.43-10.fc44.x86_64
+glibc-gconv-extra-0:2.43-10.fc44.x86_64
+glibc-minimal-langpack-0:2.43-10.fc44.x86_64
 glycin-libs-0:2.1.5-1.fc44.x86_64
 glycin-loaders-0:2.1.5-1.fc44.x86_64
 gmp-1:6.3.0-5.fc44.x86_64
@@ -322,7 +322,7 @@ perl-Encode-devel-4:3.21-521.fc44.x86_64
 perl-English-0:1.11-525.fc44.noarch
 perl-Env-0:1.06-521.fc44.noarch
 perl-Errno-0:1.38-525.fc44.x86_64
-perl-Error-1:0.17030-3.fc44.noarch
+perl-Error-1:0.17032-1.fc44.noarch
 perl-Exporter-0:5.79-521.fc44.noarch
 perl-ExtUtils-CBuilder-1:0.280242-521.fc44.noarch
 perl-ExtUtils-Command-2:7.76-522.fc44.noarch
@@ -371,7 +371,7 @@ perl-IPC-Cmd-2:1.04-522.fc44.noarch
 perl-IPC-Open3-0:1.24-525.fc44.noarch
 perl-IPC-SysV-0:2.09-522.fc44.x86_64
 perl-IPC-System-Simple-0:1.30-17.fc44.noarch
-perl-JSON-PP-1:4.16-523.fc44.noarch
+perl-JSON-PP-1:4.19-1.fc44.noarch
 perl-Locale-Maketext-0:1.33-522.fc44.noarch
 perl-Locale-Maketext-Simple-1:0.21-525.fc44.noarch
 perl-MIME-Base32-0:1.303-25.fc44.noarch
@@ -513,12 +513,12 @@ pyproject-srpm-macros-0:1.24.0-1.fc44.noarch
 python-pip-wheel-0:26.0.1-3.fc44.noarch
 python-rpm-macros-0:3.14-12.fc44.noarch
 python-srpm-macros-0:3.14-12.fc44.noarch
-python3-0:3.14.10-2.fc44.x86_64
+python3-0:3.14.11-1.fc44.x86_64
 python3-construct-0:2.10.70-12.fc44.noarch
-python3-devel-0:3.14.10-2.fc44.x86_64
+python3-devel-0:3.14.11-1.fc44.x86_64
 python3-enchant-0:3.3.0-2.fc44.noarch
 python3-file-magic-0:5.48-2.fc44.noarch
-python3-libs-0:3.14.10-2.fc44.x86_64
+python3-libs-0:3.14.11-1.fc44.x86_64
 python3-packaging-0:25.0-8.fc44.noarch
 python3-pybeam-0:0.8.1-2.fc44.noarch
 python3-pyparsing-0:3.1.2-15.fc44.noarch
@@ -572,7 +572,7 @@ util-linux-core-0:2.41.6-1.fc44.x86_64
 vim-data-2:9.2.1202-1.fc44.noarch
 vim-filesystem-2:9.2.1514-1.fc44.noarch
 vim-minimal-2:9.2.1202-1.fc44.x86_64
-which-0:2.25-1.fc44.x86_64
+which-0:2.26-1.fc44.x86_64
 xml-common-0:0.6.3-68.fc44.noarch
 xxhash-libs-0:0.8.4-2.fc44.x86_64
 xz-1:5.8.2-2.fc44.x86_64
