@@ -305,6 +305,25 @@ func Parse(stored []byte) (Settings, error) {
 	return Merge(Defaults(), stored)
 }
 
+// ParseUnvalidated reads a stored document as strictly as Parse (a missing field takes its default; an unknown name, a value of the wrong type or a second JSON value
+// is an error) but does not validate the values. It is the start of the repair of a document that Parse refused only because a value is out of its range or two values
+// disagree: every value of the document is read, none is dropped or replaced by a default on the way, and the caller validates the result after the patch.
+func ParseUnvalidated(stored []byte) (Settings, error) {
+	out := Defaults()
+	if len(bytes.TrimSpace(stored)) == 0 {
+		return out, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(stored))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&out); err != nil {
+		return Defaults(), fmt.Errorf("stored settings: %w", err)
+	}
+	if dec.More() {
+		return Defaults(), errors.New("stored settings: more than one JSON value")
+	}
+	return out, nil
+}
+
 // ServerOverride is the per-server override of the settings that have the level "server" (section 7); a nil field means "the cluster value". The document of a
 // server is stored by the catalogue, and a null in a PUT removes the override.
 type ServerOverride struct {

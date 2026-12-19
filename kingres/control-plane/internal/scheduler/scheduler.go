@@ -307,9 +307,10 @@ func (s *Scheduler) Reconcile(ctx context.Context) {
 				defer wg.Done()
 				defer close(done)
 				if prev != nil {
-					select {
-					case <-prev:
-					case <-jc.Done():
+					// always wait for the loop before, also when this one is cancelled meanwhile: done closes only after prev has ended, so a third
+					// loop that waits on done is still behind the first one (a gate that flips off, on, off, on during one long pass)
+					<-prev
+					if jc.Err() != nil {
 						return
 					}
 				}

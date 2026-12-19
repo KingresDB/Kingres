@@ -225,7 +225,7 @@ func (s *Service) UpdateSettings(ctx context.Context, patch []byte) (settings.Se
 			return err
 		}
 		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-		st, err = catalog.PatchSettings(ctx, tx, patch)
+		st, err = catalog.RepairSettings(ctx, tx, patch)
 		if err != nil {
 			return err
 		}

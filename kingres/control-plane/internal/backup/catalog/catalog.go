@@ -117,11 +117,35 @@ func LoadSettings(ctx context.Context, db DB) (settings.Settings, error) {
 }
 
 // PatchSettings merges a patch into the stored document, validates the result and stores it, in one transaction that locks the row; it returns the new document.
+// A stored document that no longer validates is an error (ErrStoredSettingsInvalid): a step of the service that changes one setting does not repair the document
+// on the way. Only the request of an operator does, through RepairSettings.
 func PatchSettings(ctx context.Context, tx pgx.Tx, patch []byte) (settings.Settings, error) {
+	return patchSettings(ctx, tx, patch, false)
+}
+
+// RepairSettings is PatchSettings for the PATCH of an operator (PATCH /backup/settings): when the stored document no longer validates only because a value is out of
+// its range or two values disagree, the patch is laid over the whole document and the result is validated, so the operator can repair it (the contract's 422
+// backup_setting_conflict says to). A stored document with a name this version does not know or a value of the wrong type stays an error: reading it would drop that
+// value, and the next write would replace it by the default without anyone choosing that.
+func RepairSettings(ctx context.Context, tx pgx.Tx, patch []byte) (settings.Settings, error) {
+	return patchSettings(ctx, tx, patch, true)
+}
+
+func patchSettings(ctx context.Context, tx pgx.Tx, patch []byte, repair bool) (settings.Settings, error) {
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('kingres_cp.backup.settings')::bigint)`); err != nil {
 		return settings.Settings{}, err
 	}
 	cur, err := LoadSettings(ctx, tx)
+	if repair && errors.Is(err, ErrStoredSettingsInvalid) {
+		var raw []byte
+		if qerr := tx.QueryRow(ctx, `SELECT value FROM kingres_cp.cluster_setting WHERE key = $1`, KeySettings).Scan(&raw); qerr != nil {
+			return settings.Settings{}, qerr
+		}
+		if whole, perr := settings.ParseUnvalidated(raw); perr == nil {
+			cur, err = whole, nil
+		}
+		// else: err stays ErrStoredSettingsInvalid (422), and nothing is written
+	}
 	if err != nil {
 		return settings.Settings{}, err
 	}
