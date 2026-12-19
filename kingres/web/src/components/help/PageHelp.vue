@@ -5,7 +5,8 @@
 // next to the page, which stays usable (not a modal: focus is not trapped); on a narrow screen it is a sheet over the
 // page and a modal dialog (focus is trapped, the page behind is not reachable). The text is static per page and tab
 // (src/lib/help); the tab that is open on the page is shown first.
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowReactive, watch } from 'vue'
+import { useSingleKeyShortcuts } from '@/composables/useSingleKeyShortcuts'
 import { RouterLink, useRoute } from 'vue-router'
 import { useHelpPanel } from '@/composables/useHelpPanel'
 import { docUrl, hasHelp, loadHelp } from '@/lib/help'
@@ -16,24 +17,27 @@ const panel = useHelpPanel()
 const root = ref<HTMLElement | null>(null)
 const heading = ref<HTMLElement | null>(null)
 const body = ref<HTMLElement | null>(null)
-const content = shallowRef<Help | undefined>()
+const cache = shallowReactive(new Map<string, Help>())
 const failed = ref(false)
-const loadedFor = ref('')
+const retried = ref(false)
+const singleKeys = useSingleKeyShortcuts()
 
 const name = computed(() => (typeof route.name === 'string' ? route.name : ''))
 const visible = computed(() => panel.isOpen() && hasHelp(name.value))
+// The text of the page that is shown now; the text of a page already read stays, so a round trip never waits again.
+const content = computed<Help | undefined>(() => cache.get(name.value))
 const title = computed(() => String(route.meta.title ?? 'This page'))
 const headingId = 'page-help-title'
 
 async function load(): Promise<void> {
   const wanted = name.value
-  if (!hasHelp(wanted) || loadedFor.value === wanted) return
+  if (!hasHelp(wanted) || cache.has(wanted)) return
+  if (failed.value) retried.value = true
   failed.value = false
   try {
     const found = await loadHelp(wanted)
     if (wanted !== name.value) return
-    content.value = found
-    loadedFor.value = wanted
+    if (found) cache.set(wanted, found)
     failed.value = found === undefined
   } catch {
     // The chunk could not be fetched (offline, a new release behind a stale tab); the panel says so and offers a retry.
@@ -47,9 +51,9 @@ watch(
   },
   { immediate: true },
 )
-// A page of another area: the old text must not show under the new title while the new one loads.
 watch(name, () => {
-  if (loadedFor.value !== name.value) content.value = undefined
+  failed.value = false
+  retried.value = false
   void nextTick(() => body.value?.scrollTo?.({ top: 0 }))
 })
 
@@ -70,21 +74,37 @@ const otherTabs = computed<HelpTab[]>(() =>
     .map(([, tab]) => tab),
 )
 
-// Focus: opening it moves focus to the heading (so a screen reader says what opened); closing it gives focus back to the Help
-// button when focus was inside. Restoring an open panel at page load does not take focus.
+// Focus: opening it moves focus to the heading (so a screen reader says what opened). When it closes (by its own button, Escape, the
+// key h or the sheet leaving on navigation) and focus was inside it or had fallen to the page body, focus goes to the Help button
+// if the page has one, else to the main heading, as a dialog does. Restoring an open panel at page load does not take focus.
 let mounted = false
 watch(visible, (now, before) => {
   if (!mounted) return
-  if (now && !before) void nextTick(() => heading.value?.focus())
+  if (now && !before) {
+    void nextTick(() => heading.value?.focus())
+    return
+  }
+  if (!now && before) {
+    const active = document.activeElement
+    const lost =
+      active === null || active === document.body || (root.value?.contains(active) ?? false)
+    // the panel is gone after the next tick; judge by what held focus before it
+    if (lost || !document.contains(active)) {
+      void nextTick(() => {
+        const button = document.getElementById('page-help-button')
+        if (button) button.focus()
+        else
+          (
+            document.querySelector<HTMLElement>('#main h1') ?? document.getElementById('main')
+          )?.focus()
+      })
+    }
+  }
 })
 void nextTick(() => (mounted = true))
 
 function close(): void {
-  const inside = root.value?.contains(document.activeElement) ?? false
   panel.close()
-  if (inside || panel.narrow.value) {
-    void nextTick(() => document.getElementById('page-help-button')?.focus())
-  }
 }
 
 // A link in the sheet leaves it: on a phone the sheet would otherwise hide the page the link opened.
@@ -108,7 +128,27 @@ function onKeydown(event: KeyboardEvent): void {
     close()
     return
   }
+  if (
+    event.key === 'h' &&
+    panel.narrow.value &&
+    singleKeys.value === 'on' &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey
+  ) {
+    // The shell ignores keys while a dialog exists; the sheet is one, so it takes the key itself.
+    event.preventDefault()
+    close()
+    return
+  }
   if (event.key !== 'Tab' || !panel.narrow.value || !root.value) return
+  // The sheet is modal: when focus is not inside it (it fell to the page after a click on text), Tab comes back to it
+  // instead of walking into the page behind.
+  if (!root.value.contains(document.activeElement)) {
+    event.preventDefault()
+    heading.value?.focus()
+    return
+  }
   const items = Array.from(root.value.querySelectorAll<HTMLElement>(FOCUSABLE))
   const first = items[0]
   const last = items[items.length - 1]
@@ -128,6 +168,10 @@ function onKeydown(event: KeyboardEvent): void {
 }
 onMounted(() => window.addEventListener('keydown', onKeydown))
 onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
+
+function reload(): void {
+  window.location.reload()
+}
 
 function taskKey(t: HelpTask, i: number): string {
   return `${i}-${t.title}`
@@ -157,7 +201,12 @@ function taskKey(t: HelpTask, i: number): string {
       <div ref="body" class="help-body">
         <p v-if="failed" class="muted" role="status">
           The help for this page could not be loaded.
-          <button type="button" class="btn btn-small" @click="load">Try again</button>
+          <button v-if="!retried" type="button" class="btn btn-small" @click="load">
+            Try again
+          </button>
+          <button v-else type="button" class="btn btn-small" @click="reload">
+            Reload the page
+          </button>
         </p>
         <p v-else-if="!content" class="muted" role="status">Loading the help…</p>
         <template v-else>
