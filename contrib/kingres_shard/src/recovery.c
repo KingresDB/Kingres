@@ -1467,6 +1467,12 @@ launch_workers(const char *mode)
 				CHECK_FOR_INTERRUPTS();
 			}
 		}
+		/*
+		 * RegisterDynamicBackgroundWorker() made the handle in the memory context that was current,
+		 * which is not cxt and lives as long as the launcher: one handle per database and pass would
+		 * add up (every second while a database is in the mode enforce).
+		 */
+		pfree(handle);
 	}
 	MemoryContextDelete(cxt);
 }

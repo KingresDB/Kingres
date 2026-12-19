@@ -1596,7 +1596,7 @@ paths:
       operationId: createBackupRepository
       summary: Add a repository of backups
       description: |
-        Added in 0.49.0 (phase 22). Creates a repository of the kind `directory` (a path below the data directory that the administrator has mounted before) or `s3` (an S3-compatible bucket: endpoint, region, bucket, optional prefix; the access keys are set afterwards with `setBackupRepositoryCredentials`, and the endpoint must be `https`: the access keys of a bucket are kept only for an https endpoint, so a plain one is refused with 422 `validation_failed` on `/s3/endpoint`). `encryption` is `none`, `shared-key` (the default of the console: the cluster makes the key, keeps it sealed on every server, and the 201 answer carries the recovery sheet **once**, which the administrator must keep and check with `checkBackupKey`) or `public-key` (the administrator gives the public key in `publicKey` and keeps the private key; no server can read its own repository). The mode cannot be changed afterwards. The repository is made in the state `new` and is `ready` only after a probe. 409 `repository_belongs_to_another_cluster` when the path holds the identity of another cluster, 409 `repository_on_data_disk` when it is on the disk of the instances and `acknowledgePlainDirectory` is not true. Works while the feature is off: the repository must exist before `enableBackup`, which probes it.
+        Added in 0.49.0 (phase 22). Creates a repository of the kind `directory` (a path below the data directory that the administrator has mounted before) or `s3` (an S3-compatible bucket: endpoint, region, bucket, optional prefix; the access keys are set afterwards with `setBackupRepositoryCredentials`, and the endpoint must be `https`: the access keys of a bucket are kept only for an https endpoint, so a plain one is refused with 400 `validation_failed` on `/s3/endpoint`). `encryption` is `none`, `shared-key` (the default of the console: the cluster makes the key, keeps it sealed on every server, and the 201 answer carries the recovery sheet **once**, which the administrator must keep and check with `checkBackupKey`) or `public-key` (the administrator gives the public key in `publicKey` and keeps the private key; no server can read its own repository). The mode cannot be changed afterwards. The repository is made in the state `new` and is `ready` only after a probe. 409 `repository_belongs_to_another_cluster` when the path holds the identity of another cluster, 409 `repository_on_data_disk` when it is on the disk of the instances and `acknowledgePlainDirectory` is not true. Works while the feature is off: the repository must exist before `enableBackup`, which probes it.
       tags: [Backup]
       x-required-role: kingres_admin
       requestBody:
@@ -1697,7 +1697,7 @@ paths:
       operationId: setBackupRepositoryCredentials
       summary: Set the access keys of a repository in a bucket
       description: |
-        Added in 0.49.0 (phase 22). Write-only: the body holds the access key id, the secret access key and an optional session token of an S3 repository, and no answer, task, audit entry, log or error ever shows them again. The keys are tried against the bucket first, then kept in the shared credential store (kind `backup.s3`, sealed on every server, bound to the endpoint, region and bucket that the repository names, so that they are only ever sent there; only an `https` endpoint can hold keys, 422 `validation_failed` for another) and the task `backup.repository.credentials` (subject type `repository-credentials`) is started: it is done only when every server reports the keys. A server that holds none is shown as `missing` in `credentials.servers` and the repository has `credentialsMissing` true until the task has sent it. Only a repository of the kind `s3` has access keys (422 `validation_failed` for another). Works while the feature is off. 404 `not_found`; 409 `older_generation`, `operation_in_progress`.
+        Added in 0.49.0 (phase 22). Write-only: the body holds the access key id, the secret access key and an optional session token of an S3 repository, and no answer, task, audit entry, log or error ever shows them again. The keys are tried against the bucket first, then kept in the shared credential store (kind `backup.s3`, sealed on every server, bound to the endpoint, region and bucket that the repository names, so that they are only ever sent there; only an `https` endpoint can hold keys, 400 `validation_failed` for another) and the task `backup.repository.credentials` (subject type `repository-credentials`) is started: it is done only when every server reports the keys. A server that holds none is shown as `missing` in `credentials.servers` and the repository has `credentialsMissing` true until the task has sent it. Only a repository of the kind `s3` has access keys (400 `validation_failed` for another). Works while the feature is off. 404 `not_found`; 409 `older_generation`, `operation_in_progress`.
       tags: [Backup]
       x-required-role: kingres_admin
       requestBody:
@@ -1726,7 +1726,7 @@ paths:
       operationId: checkBackupKey
       summary: Check the key of a repository against the recovery sheet
       description: |
-        Added in 0.49.0 (phase 22). The administrator types the key as it is written on the recovery sheet (the key of a `shared-key` repository, or the private key of a `public-key` repository). The service opens the key canary of the repository and one object of its archive with that key and answers 200 when both open; it stores nothing of the key and the body is write-only. A key that does not open them is 422 `key_check_failed`; a key that is not written in the format of the sheet is 400 `validation_failed`. A key that opens them sets `keySheetCheckedAt` of the repository. A repository that is not encrypted has no key: 422 `validation_failed`. 404 `not_found`.
+        Added in 0.49.0 (phase 22). The administrator types the key as it is written on the recovery sheet (the key of a `shared-key` repository, or the private key of a `public-key` repository). The service opens the key canary of the repository and one object of its archive with that key and answers 200 when both open; it stores nothing of the key and the body is write-only. A key that does not open them is 422 `key_check_failed`; a key that is not written in the format of the sheet is 400 `validation_failed`. A key that opens them sets `keySheetCheckedAt` of the repository. A repository that is not encrypted has no key: 400 `validation_failed`. 404 `not_found`.
       tags: [Backup]
       x-required-role: kingres_ops
       requestBody:
@@ -2049,7 +2049,7 @@ paths:
       operationId: verifyBackup
       summary: Verify a backup by a test restore
       description: |
-        Added in 0.49.0 (phase 22). Starts the task `backup.verify` (subject type `backup`, id the backup): a backup counts as good only after a test restore (decision B-i), and a verification starts only here, never by itself. `level` is `repository` (the chain, every stored object against its digest, the WAL the backup needs, no gap), `restore` (and a restore of the chain into a scratch place, recovery to the end of the backup and a query in every database) or `full` (and `pg_verifybackup` of the combined directory). The scratch place is removed in every case. The backup becomes `verified` or `verify_failed`; the answer of the task says in words what the result proves. 404 `not_found`; 409 `backup_disabled` while the feature is off, 409 `operation_in_progress` while an expiry or a restore runs, 422 `validation_failed` for a backup that is running, failed or expired.
+        Added in 0.49.0 (phase 22). Starts the task `backup.verify` (subject type `backup`, id the backup): a backup counts as good only after a test restore (decision B-i), and a verification starts only here, never by itself. `level` is `repository` (the chain, every stored object against its digest, the WAL the backup needs, no gap), `restore` (and a restore of the chain into a scratch place, recovery to the end of the backup and a query in every database) or `full` (and `pg_verifybackup` of the combined directory). The scratch place is removed in every case. The backup becomes `verified` or `verify_failed`; the answer of the task says in words what the result proves. 404 `not_found`; 409 `backup_disabled` while the feature is off, 409 `operation_in_progress` while an expiry or a restore runs, 400 `validation_failed` for a backup that is running, failed or expired.
       tags: [Backup]
       x-required-role: kingres_ops
       requestBody:
@@ -2775,7 +2775,7 @@ paths:
       description: |
         Added in 0.52.0. Changes the members that are given. The name and the purpose cannot change: make another connection. **When the host, the port or the user
         changes, the password (or the client certificate with its key) is given again in the same request, and so is the root certificate if one was pinned; the old
-        login goes nowhere else (422 `validation_failed`, code `reenter_secret`).** A new host is checked like a new address (422 `address_refused`). A change forgets the
+        login goes nowhere else (400 `validation_failed`, code `reenter_secret`).** A new host is checked like a new address (422 `address_refused`). A change forgets the
         result of the last test. Needs `liveTransfer.enabled` and a request over TLS. The body is not logged.
       tags: [LiveTransfer]
       x-required-role: kingres_admin
@@ -2870,7 +2870,7 @@ paths:
       description: |
         Added in 0.52.0. Runs the preflight and, when it has no blocker and every acknowledgement it asks for is named, records the transfer and answers 201 with it; the
         keeper then prepares the role, the publications and the slots on the groups and the subscriptions on the target. Only the outgoing direction in `push` mode is
-        offered (`pull` is 422 `validation_failed` with the field code `mode_not_available`). `acknowledge` always has to name `trusted_target`: the target's administrators hold the replication login of the
+        offered (`pull` is 400 `validation_failed` with the field code `mode_not_available`). `acknowledge` always has to name `trusted_target`: the target's administrators hold the replication login of the
         cluster and see the subscription text. When the login of the connection is not a superuser of the target it also has to name `target_may_log_password`, at every
         start: such a login cannot keep the replication password out of the target's log and statistics (a failed `CREATE SUBSCRIPTION` writes the statement to the log
         whatever the settings look like), so nothing is silent and nothing is refused. The password is made by the cluster, kept in the credential store as a secret of the
@@ -2946,7 +2946,7 @@ paths:
         Added in 0.55.0. Runs the preflight again and, when it has no blocker and every acknowledgement it asks for is named in
         `acknowledge`, records the transfer and answers 201 with it (state `ready`, then `preparing`); the keeper then makes the slot and the private database, copies
         the tables and follows the source until the cutover. 422 `preflight_failed` carries the blockers and the open acknowledgements; 409 `preflight_stale`: the facts
-        changed since `preflightDigest` was read; 409 `transfer_in_progress`: the database name has an active transfer; 422 `validation_failed` on `/connectionId` when
+        changed since `preflightDigest` was read; 409 `transfer_in_progress`: the database name has an active transfer; 400 `validation_failed` on `/connectionId` when
         there is no such connection of purpose `source`. Needs `liveTransfer.enabled` and a request over TLS.
       tags: [LiveTransfer]
       x-required-role: kingres_admin
@@ -3533,7 +3533,7 @@ paths:
         database came under control (`kingres_cp.database_adoption`, shown as `Database.adoption`); it moves, copies, rewrites and drops no data and **creates no database on any server** (a database that
         is missing on some server stays missing; the check `missing_on`). Only on request does it install `kingres_ledger` (the chain starts then, with a new identity; a ledger that is there keeps its
         chain and needs `ledger.mode: optIn`), change the owner or set the durability. It never enables sharding and never installs the analytics extensions. `confirm` must be the name of the database
-        (422 `validation_failed` otherwise); every warning of the preflight must be listed in `acknowledge` (422, field `/acknowledge`, code `not_acknowledged`). 409 `adoption_refused` with
+        (400 `validation_failed` otherwise); every warning of the preflight must be listed in `acknowledge` (400 `validation_failed`, field `/acknowledge`, code `not_acknowledged`). 409 `adoption_refused` with
         `checks` when a check refuses (the database is unchanged); 409 `operation_in_progress` while a failover, a change of the servers, a restore, a rebalance, an upgrade or another task of the same database is
         unfinished (the adoption gives way; a failover is never refused for an adoption, and a failover or a move of the primary of a group that holds the database while the task runs fails the task at its next step, so that it can be started again). There is no way back in 0.4.0: the row is removed only by dropping the database through the control plane.
         Audited as `adoptDatabase`, also when refused.
@@ -7642,7 +7642,7 @@ paths:
         not send the header gets 200 and the settings, as in 0.8.0, and finds the task in `GET /tasks`; the panel sends
         the header. The header is ignored for an update that starts no task.
 
-        **Live transfer (0.52.0).** The member `liveTransfer` changes the settings of the live transfer of a database. Switching `liveTransfer.enabled` on needs every server that can lead to answer and to be able to open the key of the credential store, because the logins of other servers are kept there (422 `credential_seal_unavailable`); switching it off is refused while a transfer is in an active state (409 `transfer_in_progress`). The other members are checked against their ranges (422 `validation_failed`, `out_of_range`).
+        **Live transfer (0.52.0).** The member `liveTransfer` changes the settings of the live transfer of a database. Switching `liveTransfer.enabled` on needs every server that can lead to answer and to be able to open the key of the credential store, because the logins of other servers are kept there (422 `credential_seal_unavailable`); switching it off is refused while a transfer is in an active state (409 `transfer_in_progress`). The other members are checked against their ranges (400 `validation_failed`, `out_of_range`).
       tags: [Settings]
       x-required-role: kingres_admin
       requestBody:
@@ -10460,7 +10460,7 @@ paths:
         The text of a statement of the archive is never shown: the report names the kind, the position and a fingerprint (the length and a hash prefix).
 
         Needs `kingres_admin`, `dataTransfer.enabled` and a request over TLS. 404: the upload does not exist or is another role's. 409 `upload_incomplete`: bytes are missing; 409 `operation_in_progress`: a task uses the upload or the
-        transfer limit is reached. 422 `validation_failed`: the purpose of the upload is not `databaseArchive`.
+        transfer limit is reached. 400 `validation_failed`: the purpose of the upload is not `databaseArchive`.
         Steps: *Check the upload*, *Read the archive*, *Check the plan*, *Store the report*. The task cannot change the archive, so it is always safe to repeat.
       tags: [Data transfer]
       x-required-role: kingres_admin
@@ -11397,7 +11397,7 @@ paths:
       description: |
         Added in 0.56.0 (phase 25, change data capture). Records a mirror in the state `draft`: the source, the target database, the tables and their targets,
         `nameCase`, `onTruncate` (default `block`, with a per-table override), `onBlockedTable` (default `pause`) and `snapshotMode`. Nothing is connected or
-        made. 409 `already_exists`: the name is taken. 422 `validation_failed`. A Db2 mirror names its heartbeat table in `options` (`heartbeatTable`, `heartbeatTableSeconds`, see `CdcMirrorOptions`); the members are checked here (422 on the member `/options/heartbeatTable`, a table for a source that is not Db2 included) and the table is checked at the source by the preflight. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over
+        made. 409 `already_exists`: the name is taken. 400 `validation_failed`. A Db2 mirror names its heartbeat table in `options` (`heartbeatTable`, `heartbeatTableSeconds`, see `CdcMirrorOptions`); the members are checked here (400 on the member `/options/heartbeatTable`, a table for a source that is not Db2 included) and the table is checked at the source by the preflight. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over
         TLS.
       tags: [Cdc]
       x-required-role: kingres_admin
@@ -13116,7 +13116,6 @@ components:
         - cutover_not_ready
         - cutover_open
         - settings_not_applicable
-        - cutover_not_level
         - verification_failed
         - fk_unresolved
         - owner_role_invalid
@@ -24595,7 +24594,7 @@ components:
       required: [endpoint, region, bucket]
       additionalProperties: false
       properties:
-        endpoint: { type: string, description: 'URL of the S3 API, for example `https://s3.eu-west-1.amazonaws.com`. An endpoint that is a link-local (169.254.0.0/16, fe80::/10), multicast or unspecified address is refused with 422 `validation_failed` (`/s3/endpoint`), and a host name that resolves to one is refused when the server connects to it; loopback and private addresses stay allowed (an on-premise MinIO).' }
+        endpoint: { type: string, description: 'URL of the S3 API, for example `https://s3.eu-west-1.amazonaws.com`. An endpoint that is a link-local (169.254.0.0/16, fe80::/10), multicast or unspecified address is refused with 400 `validation_failed` (`/s3/endpoint`), and a host name that resolves to one is refused when the server connects to it; loopback and private addresses stay allowed (an on-premise MinIO).' }
         region: { type: string }
         bucket: { type: string }
         prefix: { type: string, description: 'Optional key prefix inside the bucket.' }

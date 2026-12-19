@@ -168,9 +168,11 @@ func (s *Store) reserve(size int64) (int64, *reservation, error) {
 			freeFn = FreeBytes
 		}
 		if vol, ok := freeFn(s.volumePath()); ok {
+			// a write of unknown size (a package that streams from GitHub) may take up to the largest file: the volume must have the room for that and the reserve,
+			// or one write can leave the volume 1 GiB below its reserve
 			need := size
 			if need < 0 {
-				need = 0
+				need = MaxFile
 			}
 			if vol-s.reserved-need < s.Reserve {
 				return 0, nil, ErrQuota

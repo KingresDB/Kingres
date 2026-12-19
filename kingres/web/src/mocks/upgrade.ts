@@ -34,6 +34,8 @@ export interface UpgradeState {
   /** The servers run from the image with no orchestrator (plain Docker): `orchestrator: none`. */
   plainDocker?: boolean
   awaiting?: string
+  /** The run passed the first extension update (a test sets it). */
+  pointOfNoReturn?: boolean
   /** The version that a server runs, by server id (the default is 0.2.0). */
   versions?: Record<string, string>
 }
@@ -106,7 +108,7 @@ function status(s: MockState): S['UpgradeStatus'] {
     })),
     ...(u.checked ? { available: release() } : {}),
     ...(run ? { taskId: run.task.id } : {}),
-    pointOfNoReturn: false,
+    pointOfNoReturn: u.pointOfNoReturn === true,
     imageRun: u.image === true,
     ...(u.image && run ? { variant: 'image' as const } : {}),
     ...(u.image && u.awaiting

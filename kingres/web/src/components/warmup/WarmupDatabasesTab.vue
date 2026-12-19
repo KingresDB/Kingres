@@ -13,6 +13,7 @@ import QueryBoundary from '../QueryBoundary.vue'
 import TableWrap from '../TableWrap.vue'
 import ConfirmDialog from '../ConfirmDialog.vue'
 import { endpoints } from '@/api/endpoints'
+import { fetchAllPages } from '@/api/queries'
 import {
   useRefreshWarmup,
   useWarmupParts,
@@ -21,7 +22,12 @@ import {
 } from '@/composables/useWarmup'
 
 const { on } = useWarmupParts()
-const list = useWarmupQuery(warmupKeys.databases, () => endpoints.listWarmupDatabases({}), on)
+// Every page: a list of 50 is the default of the contract, and a cluster can have more databases than that.
+const list = useWarmupQuery(
+  warmupKeys.databases,
+  () => fetchAllPages((cursor) => endpoints.listWarmupDatabases({ limit: 200, cursor })),
+  on,
+)
 const refresh = useRefreshWarmup()
 const error = ref<unknown>(null)
 const asking = ref<{ database: string; enabled: boolean } | null>(null)
@@ -50,6 +56,18 @@ const set = useMutation({
     <template v-else>
       <ProblemNotice v-if="error" :error="error" />
       <h2>Databases</h2>
+      <p
+        v-if="list.data.value?.moreNotShown"
+        class="notice tone-warn"
+        role="status"
+        data-testid="databases-more"
+      >
+        <span aria-hidden="true">&#9650;</span>
+        <span
+          >The list is longer than this page reads; the databases after the first ones are not
+          shown.</span
+        >
+      </p>
       <QueryBoundary
         :loading="list.isPending.value"
         :error="list.error.value"

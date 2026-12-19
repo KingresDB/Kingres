@@ -227,11 +227,17 @@ func TestFetchStagesNothingWhenSomethingDoesNotVerify(t *testing.T) {
 		edit func(r *release)
 		want string
 	}{
-		"a key that did not sign":    {keys: func(*release) []upgradestore.Key { return []upgradestore.Key{other} }, want: "do not verify"},
-		"no key":                     {keys: func(*release) []upgradestore.Key { return nil }, want: "do not verify"},
-		"a package with other bytes": {edit: func(r *release) { r.g.files["kingres_0.3.0+pg18-1_amd64.deb"] = []byte("tampered") }, want: "SHA-256"},
-		"a missing package":          {edit: func(r *release) { delete(r.rel.Assets, "kingres-jit_0.3.0+pg18-1_amd64.deb") }, want: "not a file of the release"},
-		"no manifest":                {edit: func(r *release) { delete(r.rel.Assets, "kingres-upgrade-0.3.0.json") }, want: "cannot be evaluated"},
+		"a key that did not sign": {keys: func(*release) []upgradestore.Key { return []upgradestore.Key{other} }, want: "do not verify"},
+		"no key":                  {keys: func(*release) []upgradestore.Key { return nil }, want: "do not verify"},
+		// the same length, other bytes: only the signed hash can tell
+		"a package with other bytes": {edit: func(r *release) {
+			f := r.g.files["kingres_0.3.0+pg18-1_amd64.deb"]
+			r.g.files["kingres_0.3.0+pg18-1_amd64.deb"] = bytes.Repeat([]byte("x"), len(f))
+		}, want: "SHA-256"},
+		// another length than GitHub announced: refused while it arrives
+		"a package of another length": {edit: func(r *release) { r.g.files["kingres_0.3.0+pg18-1_amd64.deb"] = []byte("tampered") }, want: "were announced"},
+		"a missing package":           {edit: func(r *release) { delete(r.rel.Assets, "kingres-jit_0.3.0+pg18-1_amd64.deb") }, want: "not a file of the release"},
+		"no manifest":                 {edit: func(r *release) { delete(r.rel.Assets, "kingres-upgrade-0.3.0.json") }, want: "cannot be evaluated"},
 		"a manifest with other bytes": {edit: func(r *release) {
 			r.g.files["kingres-upgrade-0.3.0.json"] = append(r.g.files["kingres-upgrade-0.3.0.json"], ' ')
 		}, want: "not the file"},

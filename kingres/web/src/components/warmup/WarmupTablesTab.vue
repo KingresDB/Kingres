@@ -4,7 +4,7 @@
 // The warm tables (design section 18, the Tables tab): the list with the state of each table on every instance, the add dialog with the
 // preview before it saves (the budget of every instance), pause, warm now and remove. The part "warm tables" must be on.
 import WarmupPartOff from './WarmupPartOff.vue'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useMutation } from '@tanstack/vue-query'
 import { RouterLink } from 'vue-router'
 import AppDialog from '../AppDialog.vue'
@@ -15,6 +15,7 @@ import ProblemNotice from '../ProblemNotice.vue'
 import QueryBoundary from '../QueryBoundary.vue'
 import TableWrap from '../TableWrap.vue'
 import { endpoints } from '@/api/endpoints'
+import { fetchAllPages } from '@/api/queries'
 import { formatBytes, formatDateTime } from '@/lib/format'
 import {
   useRefreshWarmup,
@@ -30,7 +31,11 @@ type Options = components['schemas']['WarmPolicyOptions']
 const { part } = useWarmupParts()
 const on = part('keeper')
 const manual = part('manual')
-const list = useWarmupQuery(warmupKeys.tables, () => endpoints.listWarmTables({}), on)
+const list = useWarmupQuery(
+  warmupKeys.tables,
+  () => fetchAllPages((cursor) => endpoints.listWarmTables({ limit: 200, cursor })),
+  on,
+)
 const refresh = useRefreshWarmup()
 const error = ref<unknown>(null)
 const open = ref<string | null>(null)
@@ -84,14 +89,32 @@ function startAdd(p?: Policy): void {
     }
   }
 }
+// A preview belongs to the options and the table it was made for: when either changes, "Save" waits for a new one.
+watch(
+  [opts, form],
+  () => {
+    preview.value = null
+  },
+  { deep: true },
+)
 const formReady = computed(
   () => form.value.database !== '' && form.value.schema !== '' && form.value.table !== '',
 )
 
+/**
+ * The options as the contract takes them. An emptied number field of the form (`v-model.number`) holds '', not null: the
+ * field "Newest partitions" says that empty is all, which the contract writes as null.
+ */
+function optionsToSend(): Options {
+  const o = opts.value
+  const blank = (v: unknown): boolean => v === '' || v === undefined
+  return { ...o, newestPartitions: blank(o.newestPartitions) ? null : o.newestPartitions }
+}
+
 const doPreview = useMutation({
   mutationFn: () =>
     endpoints.previewWarmPolicy(form.value.database, form.value.schema, form.value.table, {
-      options: opts.value,
+      options: optionsToSend(),
     }),
   onSuccess: (r) => {
     preview.value = r
@@ -106,7 +129,7 @@ const save = useMutation({
   mutationFn: () => {
     const edit = adding.value !== 'new' && adding.value !== null ? adding.value : null
     return endpoints.putWarmPolicy(form.value.database, form.value.schema, form.value.table, {
-      options: opts.value,
+      options: optionsToSend(),
       ...(edit ? { revision: edit.revision } : {}),
     })
   },
@@ -183,6 +206,18 @@ const act = useMutation({
           Add a table
         </GateButton>
       </div>
+      <p
+        v-if="list.data.value?.moreNotShown"
+        class="notice tone-warn"
+        role="status"
+        data-testid="tables-more"
+      >
+        <span aria-hidden="true">&#9650;</span>
+        <span
+          >The list is longer than this page reads; the tables after the first ones are not
+          shown.</span
+        >
+      </p>
       <QueryBoundary
         :loading="list.isPending.value"
         :error="list.error.value"
@@ -254,8 +289,9 @@ const act = useMutation({
                   <td colspan="5">
                     <p v-if="p.binding.state === 'tableChanged'" role="status">
                       The table was replaced: the policy was made for table
-                      {{ p.binding.boundOid }}, the name now means {{ p.binding.nowOid }}. Adopt it
-                      or remove the policy.
+                      {{ p.binding.boundOid }}, the name now means {{ p.binding.nowOid }}. Nothing
+                      is warmed for it. Remove the policy and add the table again to keep the new
+                      table warm; the console cannot re-bind a policy to it.
                     </p>
                     <p v-else-if="p.binding.state === 'tableMissing'" role="status">
                       The table {{ p.schema }}.{{ p.table }} is not in the database any more.
