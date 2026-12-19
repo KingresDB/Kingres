@@ -2,7 +2,7 @@
 // Copyright (c) 2026, RooyeKhat Media Co
 module github.com/KingresDB/Kingres/kingres/operator
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/google/cel-go v0.29.2
