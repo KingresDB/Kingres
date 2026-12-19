@@ -427,6 +427,9 @@ tests += {
       't/379_av_node_added.pl',
       't/380_av_subxact.pl',
       't/381_commit_prepared_busy.pl',
+      't/382_add_node_quiet_log.pl',
+      't/383_add_node_confirms_when_it_can.pl',
+      't/384_cleanup_waits_for_prepared.pl',
     ],
   },
 }

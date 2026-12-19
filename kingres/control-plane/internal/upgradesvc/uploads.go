@@ -351,11 +351,8 @@ func (u *Uploads) chunkCheck(id string, offset, length int64) (m uploadMeta, pat
 
 // finish checks a file that has all its bytes: its SHA-256 (against the declared one and against the signed sums), then hands it to the sink.
 func (u *Uploads) finish(m uploadMeta, path string, sum [sha256.Size]byte, herr error) (err error) {
-	if herr != nil {
-		return herr
-	}
-	// a failure that is not a verdict on the file (the sink or the record could not be written) leaves the upload empty, not stuck
-	// full: a full file refuses every further chunk, so the client could never retry
+	// a failure that is not a verdict on the file (the file could not be read for its hash, or the sink or the record could not be
+	// written) leaves the upload empty, not stuck full: a full file refuses every further chunk, so the client could never retry
 	defer func() {
 		if err == nil {
 			return
@@ -366,6 +363,9 @@ func (u *Uploads) finish(m uploadMeta, path string, sum [sha256.Size]byte, herr 
 		}
 		_ = os.Truncate(path, 0)
 	}()
+	if herr != nil {
+		return herr
+	}
 	m.Sum = hex.EncodeToString(sum[:])
 	refuse := func(msg string) error {
 		_ = os.RemoveAll(u.dir(m.ID))
