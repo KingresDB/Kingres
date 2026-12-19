@@ -170,3 +170,45 @@ func TestAJobStartedAgainWaitsForItsRunningPass(t *testing.T) {
 	}
 	f.stop(t)
 }
+
+// Two flips of the gate during one long pass (off, on, off, on) leave a third loop that is still behind the first pass, not only behind the second loop, which was
+// cancelled without ever running.
+func TestAJobStartedTwiceWaitsForTheFirstPass(t *testing.T) {
+	f := newFixture(t, 0)
+	var g gate
+	var inPass, overlap, runs atomic.Int64
+	release := make(chan struct{})
+	if err := f.s.Add(scheduler.Job{Name: "slow2", Every: 5 * time.Millisecond, Gate: g.fn,
+		Run: func(context.Context, scheduler.Term) error {
+			if inPass.Add(1) > 1 {
+				overlap.Add(1)
+			}
+			runs.Add(1)
+			defer inPass.Add(-1)
+			<-release
+			return nil
+		}}); err != nil {
+		t.Fatal(err)
+	}
+	f.v.set("a")
+	f.start()
+	eventually(t, "the term starts", func() bool { _, ok := f.s.Term(); return ok })
+	g.v.Store(1)
+	f.s.Reconcile(context.Background())
+	eventually(t, "a pass is running", func() bool { return inPass.Load() == 1 })
+	for _, v := range []int32{0, 1, 0, 1} {
+		g.v.Store(v)
+		f.s.Reconcile(context.Background())
+		time.Sleep(20 * time.Millisecond)
+	}
+	time.Sleep(60 * time.Millisecond)
+	if overlap.Load() != 0 || runs.Load() != 1 {
+		t.Errorf("a second pass began beside the first: overlap %d, passes %d", overlap.Load(), runs.Load())
+	}
+	close(release)
+	eventually(t, "the job runs again after the old pass ended", func() bool { return runs.Load() > 1 })
+	if overlap.Load() != 0 {
+		t.Errorf("overlap %d", overlap.Load())
+	}
+	f.stop(t)
+}
