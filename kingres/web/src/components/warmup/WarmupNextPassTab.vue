@@ -8,6 +8,7 @@ import { computed } from 'vue'
 import QueryBoundary from '../QueryBoundary.vue'
 import TableWrap from '../TableWrap.vue'
 import { endpoints } from '@/api/endpoints'
+import { fetchAllPages } from '@/api/queries'
 import { formatDateTime } from '@/lib/format'
 import { useWarmupParts, useWarmupQuery, warmupKeys } from '@/composables/useWarmup'
 import type { components } from '@/api/schema'
@@ -16,7 +17,11 @@ type State = components['schemas']['WarmInstanceState']
 
 const { part } = useWarmupParts()
 const on = part('keeper')
-const list = useWarmupQuery(warmupKeys.tables, () => endpoints.listWarmTables({}), on)
+const list = useWarmupQuery(
+  warmupKeys.tables,
+  () => fetchAllPages((cursor) => endpoints.listWarmTables({ limit: 200, cursor })),
+  on,
+)
 
 /** The sentence for one instance: what the next pass does and why, from the state the keeper last saw. */
 function plan(s: State): string {
@@ -39,7 +44,7 @@ function plan(s: State): string {
     case 'tableMissing':
       return 'Nothing: the table is not found. Remove the policy or restore the table.'
     case 'tableChanged':
-      return 'Nothing: the table is another table than the one that was bound. Adopt the policy again.'
+      return 'Nothing: the table is another table than the one that was bound. Remove the policy and add the table again.'
     case 'off':
       return 'Nothing: the policy is paused.'
     case 'absent':
@@ -73,6 +78,18 @@ const rows = computed(() =>
       @retry="list.refetch()"
     >
       <h2>What the next pass would do</h2>
+      <p
+        v-if="list.data.value?.moreNotShown"
+        class="notice tone-warn"
+        role="status"
+        data-testid="nextpass-more"
+      >
+        <span aria-hidden="true">&#9650;</span>
+        <span
+          >The list is longer than this page reads; the tables after the first ones are not
+          shown.</span
+        >
+      </p>
       <p class="muted">
         From what the keeper last saw. A reading older than the interval of the keeper is marked
         stale.

@@ -114,7 +114,7 @@ var lookup = func(k string) string { return os.Getenv(k) }
 var specialRanges = func() []netip.Prefix {
 	var out []netip.Prefix
 	for _, s := range []string{"0.0.0.0/8", "100.64.0.0/10", "192.0.0.0/24", "192.0.2.0/24", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "240.0.0.0/4", "255.255.255.255/32",
-		"64:ff9b::/96", "2002::/16", "2001::/32", "2001:db8::/32", "100::/64"} {
+		"64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "2001::/32", "2001:db8::/32", "100::/64"} {
 		out = append(out, netip.MustParsePrefix(s))
 	}
 	return out
@@ -529,7 +529,13 @@ func (c *Client) stage(ctx context.Context, st *upgradestore.Store, rel Release,
 		pw.CloseWithError(err)
 		errc <- err
 	}()
-	_, perr := st.PutChecked(rel.Version, rel.Major, a.Name, pr, -1, want)
+	// the size GitHub announces lets the store reserve what the file needs (an unknown size reserves the largest file) and is checked against the bytes
+	// that arrive; the signed hash stays the proof of the file
+	size := int64(-1)
+	if a.Size > 0 && a.Size <= upgradestore.MaxFile {
+		size = a.Size
+	}
+	_, perr := st.PutChecked(rel.Version, rel.Major, a.Name, pr, size, want)
 	pr.CloseWithError(perr)
 	derr := <-errc
 	switch {

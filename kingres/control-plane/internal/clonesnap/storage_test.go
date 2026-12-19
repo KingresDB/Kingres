@@ -173,3 +173,22 @@ func TestEstimates(t *testing.T) {
 		t.Errorf("a primary has no replay: %d %+v", sec, r)
 	}
 }
+
+// A device id is the st_dev of a file system on its own server, so two servers report the same one: their copies are not summed against each other.
+func TestSpaceCheckSameDeviceIDOnTwoServers(t *testing.T) {
+	s := clonesnap.Default().Clone
+	a := inst("a", 1, "primary", 300*gib, clonesnap.ShareNo)
+	b := inst("b", 2, "primary", 300*gib, clonesnap.ShareNo)
+	a.DeviceID, a.WalDeviceID, b.DeviceID, b.WalDeviceID = "801", "801", "801", "801"
+	in := []clonesnap.InstanceStorage{a, b}
+	lines, ref := clonesnap.SpaceCheck(in, choicesFor(in, s), s)
+	if len(ref) != 0 || lines[0].FreeBytesAfterWorstCase != 500*gib || lines[1].FreeBytesAfterWorstCase != 500*gib {
+		t.Errorf("two servers, one device number: %+v %+v", lines, ref)
+	}
+	// the same server on the same device number is still one file system
+	b.ServerID = "a"
+	in = []clonesnap.InstanceStorage{a, b}
+	if lines, _ := clonesnap.SpaceCheck(in, choicesFor(in, s), s); lines[0].FreeBytesAfterWorstCase != 200*gib {
+		t.Errorf("one server, one device: %+v", lines)
+	}
+}
