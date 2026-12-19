@@ -30,6 +30,6 @@ defineProps<{ title: string }>()
   border: 1px solid var(--c-border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow);
-  background-image: linear-gradient(180deg, var(--c-accent-soft), transparent 140px);
+  background-image: linear-gradient(180deg, var(--c-accent-soft), transparent 160px);
 }
 </style>

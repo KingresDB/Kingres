@@ -42,9 +42,9 @@ h4 {
   font-weight: 600;
 }
 h1 {
-  font-size: var(--fs-2xl);
-  font-weight: 700;
-  letter-spacing: -0.025em;
+  font-size: 1.875rem;
+  font-weight: 750;
+  letter-spacing: -0.03em;
 }
 h2 {
   font-size: var(--fs-xl);
@@ -154,7 +154,7 @@ pre,
   border: 1px solid var(--c-border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-sm);
-  padding: var(--s-4) var(--s-5);
+  padding: var(--s-5);
   transition:
     box-shadow var(--dur) var(--ease),
     border-color var(--dur) var(--ease);
@@ -192,8 +192,8 @@ pre,
   font: inherit;
   font-weight: 500;
   color: var(--c-text);
-  background: var(--c-surface);
-  border: 1px solid var(--c-border-strong);
+  background: var(--c-surface-2);
+  border: 1px solid var(--c-border);
   border-radius: var(--radius-sm);
   box-shadow: var(--shadow-sm);
   cursor: pointer;
@@ -205,8 +205,9 @@ pre,
     transform var(--dur) var(--ease);
 }
 .btn:hover:not(:disabled) {
-  background: var(--c-surface-2);
-  box-shadow: var(--shadow);
+  background: var(--c-accent-soft);
+  border-color: var(--c-accent);
+  box-shadow: var(--shadow-sm);
 }
 .btn:active:not(:disabled) {
   transform: translateY(1px);
@@ -218,12 +219,20 @@ pre,
 }
 .btn-primary {
   background: var(--grad-accent);
-  border-color: var(--c-accent);
+  border-color: transparent;
   color: var(--c-accent-text);
   font-weight: 600;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 25%),
+    0 4px 14px -2px var(--c-accent-glow);
 }
 .btn-primary:hover:not(:disabled) {
-  background: var(--c-accent-hover);
+  background: var(--grad-accent);
+  border-color: transparent;
+  filter: brightness(1.08);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 25%),
+    0 6px 18px -2px var(--c-accent-glow);
 }
 .btn-danger {
   background: var(--c-danger-solid);
@@ -361,6 +370,7 @@ legend {
   overflow-x: auto;
   border: 1px solid var(--c-border);
   border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
   /* A shadow at the edge that has more to scroll to (0.4.1, C25): the two local gradients cover the shadows at the ends. */
   background:
     linear-gradient(to right, var(--c-surface) 30%, transparent) left center / 2rem 100% no-repeat
@@ -385,22 +395,25 @@ table.table {
 }
 .table th,
 .table td {
-  padding: var(--s-3) var(--s-3);
+  padding: 0.8rem var(--s-4);
   text-align: left;
   border-bottom: 1px solid var(--c-border);
   vertical-align: top;
 }
 .table th {
-  font-size: var(--fs-xs);
+  text-transform: uppercase;
+  font-size: 0.6875rem;
   font-weight: 600;
   letter-spacing: 0.04em;
   color: var(--c-text-muted);
   background: var(--c-surface-2);
   white-space: nowrap;
-  border-bottom: 1px solid var(--c-border-strong);
+  border-bottom: 1px solid var(--c-border);
 }
 /* Row headers (first column) read as content, not as column headers. */
 .table tbody th {
+  text-transform: none;
+  letter-spacing: normal;
   background: transparent;
   color: var(--c-text);
   font-size: inherit;
@@ -442,7 +455,8 @@ table.table {
   letter-spacing: 0.01em;
   padding-inline: 0.6rem;
   white-space: nowrap;
-  border: 1px solid transparent;
+  border: 1px solid color-mix(in srgb, currentcolor 22%, transparent);
+  line-height: 1.5;
 }
 .tone-ok {
   color: var(--c-ok-fg);
@@ -470,6 +484,55 @@ table.table {
   gap: var(--s-3);
   padding: var(--s-2) var(--s-4);
   border-bottom: 1px solid var(--c-border);
+}
+/* The cluster banners are soft rounded notices under the top bar, with the sign in a round chip. */
+.banners {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-2);
+}
+.banners:has(.banner) {
+  padding: var(--s-3) var(--s-6) 0;
+}
+.banners .banner {
+  border: 1px solid color-mix(in srgb, currentcolor 20%, transparent);
+  border-radius: var(--radius);
+  padding: var(--s-2) var(--s-4) var(--s-2) var(--s-3);
+  color: var(--c-text);
+  box-shadow: var(--shadow-sm);
+}
+.banners .banner > span:first-child {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  font-size: 0.8rem;
+  border-radius: 50%;
+  background: color-mix(in srgb, currentcolor 16%, transparent);
+}
+.banners .banner.tone-warn,
+.banners .banner.tone-warning {
+  color: var(--c-warn-fg);
+}
+.banners .banner.tone-danger {
+  color: var(--c-danger-fg);
+}
+.banners .banner.tone-info {
+  color: var(--c-info-fg);
+}
+.banners .banner > span:last-child {
+  color: var(--c-text);
+}
+.banners .banner > span:last-child a {
+  color: inherit;
+  font-weight: 600;
+}
+@media (max-width: 860px) {
+  .banners:has(.banner) {
+    padding: var(--s-2) var(--s-3) 0;
+  }
 }
 .notice {
   display: flex;

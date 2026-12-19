@@ -253,7 +253,7 @@ onBeforeUnmount(() => {
                 >{{ item.title }}</span
               >
               <RouterLink v-else :to="{ name: item.name }" v-bind="below(item.name)">
-                <AppIcon :name="item.icon" :size="16" />
+                <AppIcon :name="item.icon" :size="18" />
                 <span>{{ item.title }}</span>
               </RouterLink>
             </li>
@@ -271,7 +271,7 @@ onBeforeUnmount(() => {
                 >{{ item.title }}</span
               >
               <RouterLink v-else :to="{ name: item.name }" v-bind="below(item.name)">
-                <AppIcon :name="item.icon" :size="16" />
+                <AppIcon :name="item.icon" :size="18" />
                 <span>{{ item.title }}</span>
               </RouterLink>
             </li>
@@ -458,7 +458,7 @@ onBeforeUnmount(() => {
   overflow-y: auto;
   flex: none;
   padding: var(--s-2) var(--s-3) var(--s-5);
-  background: var(--c-surface);
+  background: var(--c-side);
   border-right: 1px solid var(--c-border);
   scrollbar-width: thin;
 }
@@ -468,7 +468,7 @@ onBeforeUnmount(() => {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
 }
 .group {
   font-size: 0.6875rem;
@@ -476,14 +476,20 @@ onBeforeUnmount(() => {
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--c-text-muted);
-  padding: var(--s-4) var(--s-3) var(--s-1);
+  padding: var(--s-4) var(--s-3) var(--s-2);
+  margin-top: var(--s-2);
+  border-top: 1px solid var(--c-border);
+}
+.side h2.group:first-child {
+  margin-top: 0;
+  border-top: 0;
 }
 .side a {
   position: relative;
   display: flex;
   align-items: center;
   gap: var(--s-3);
-  padding: 7px var(--s-3);
+  padding: 8px var(--s-3);
   border-radius: var(--radius-sm);
   color: var(--c-text);
   text-decoration: none;
@@ -504,12 +510,21 @@ onBeforeUnmount(() => {
 }
 .side a:hover {
   background: var(--c-hover);
+  color: var(--c-accent-soft-fg);
+}
+.side a:hover svg {
+  color: var(--c-accent);
 }
 .side a.router-link-active {
   background: var(--c-accent-soft);
   color: var(--c-accent-soft-fg);
-  font-weight: 600;
-  box-shadow: inset 0 0 0 1px rgb(47 85 216 / 12%);
+  font-weight: 650;
+  box-shadow:
+    inset 0 0 0 1px rgb(47 85 216 / 18%),
+    var(--shadow-sm);
+}
+.side a.router-link-active svg {
+  color: var(--c-accent);
 }
 /* The one use of the brand gold in the navigation: a mark at the edge of the page you are on. */
 .side a.router-link-active::before {
@@ -547,7 +562,7 @@ onBeforeUnmount(() => {
 .content {
   flex: 1;
   min-width: 0;
-  padding: var(--s-5) var(--s-6);
+  padding: var(--s-6) var(--s-6);
   max-width: 1600px;
 }
 .content:focus {

@@ -73,6 +73,10 @@ const PAIRS: [string, string][] = [
   ['c-info-fg', 'c-surface'],
   ['c-accent-soft-fg', 'c-accent-soft'],
   ['c-text', 'c-accent-soft'],
+  ['c-text', 'c-side'],
+  ['c-text-muted', 'c-side'],
+  ['c-accent-soft-fg', 'c-side'],
+  ['c-accent', 'c-accent-soft'],
 ]
 
 describe.each([
