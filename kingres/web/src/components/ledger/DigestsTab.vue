@@ -110,7 +110,9 @@ const proofMutation = useMutation({
     keyError.value = ''
     let ledgerTxId: number | undefined
     if (proofForm.value.op === 'D') {
-      ledgerTxId = Number(proofForm.value.ledgerTxId)
+      // an empty field is not transaction 0 (Number('') is 0), and 1e3 or 0x10 are not what the person means
+      const typedTx = String(proofForm.value.ledgerTxId ?? '').trim()
+      ledgerTxId = /^\d+$/.test(typedTx) ? Number(typedTx) : Number.NaN
       if (!Number.isSafeInteger(ledgerTxId) || ledgerTxId < 0) {
         keyError.value = 'A removed version is named by its transaction id: enter a whole number.'
         return Promise.reject(new Error(keyError.value))
@@ -146,9 +148,8 @@ const proofHint = computed(() => {
   return ''
 })
 /** The row is not in a block yet: close the block with a digest, then ask again. */
-async function generateAndAskAgain(): Promise<void> {
-  await generate.mutateAsync()
-  proofMutation.mutate()
+function generateAndAskAgain(): void {
+  generate.mutate(undefined, { onSuccess: () => proofMutation.mutate() })
 }
 /** The proof on screen, when there is one that is still valid (no error after it). */
 const shownProof = computed(() =>

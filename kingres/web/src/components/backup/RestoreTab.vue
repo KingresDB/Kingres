@@ -516,7 +516,7 @@ const duration = (s: number): string =>
       <p v-for="n in plan.notes" :key="n" class="muted">{{ n }}</p>
       <div class="row">
         <GateButton
-          op="startRestore"
+          :op="isInstance || isCluster ? 'resumeRestore' : 'startRestore'"
           variant="primary"
           :blocked-reason="blockingRefusals.length ? blockingRefusals[0]?.text : ''"
           data-testid="restore-start"
@@ -569,6 +569,16 @@ const duration = (s: number): string =>
           </tbody>
         </table>
       </TableWrap>
+      <button
+        v-if="restores.query.hasNextPage.value"
+        type="button"
+        class="btn"
+        data-testid="restore-more"
+        :disabled="restores.query.isFetchingNextPage.value"
+        @click="restores.query.fetchNextPage()"
+      >
+        Load more restores
+      </button>
     </QueryBoundary>
 
     <TaskActionDialog

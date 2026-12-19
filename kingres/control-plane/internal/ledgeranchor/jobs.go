@@ -205,6 +205,12 @@ func (s *Service) takeFatal(term scheduler.Term) error {
 func (s *Service) workTarget(ctx context.Context, term scheduler.Term, id int64, list []Row) error {
 	trow, err := s.cfg.Store.Target(ctx, id)
 	if err != nil {
+		if isDeposed(err) {
+			return err
+		}
+		if ctx.Err() == nil {
+			s.log.Warn("an anchor target could not be read", "target", id, "error", errText(err))
+		}
 		return nil
 	}
 	// a server that became the leader after a rotation it missed does not anchor with the old credentials (P7F-01)

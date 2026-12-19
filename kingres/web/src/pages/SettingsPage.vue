@@ -205,7 +205,25 @@ const serverErrors = computed(() =>
 )
 const err = (f: string) => (submitted.value ? errors.value[f] : undefined) ?? serverErrors.value[f]
 
+function resetForm(): void {
+  save.reset()
+  saved.value = false
+  unchanged.value = false
+  load()
+}
+
+/** A save that also trusts owners who are not superusers goes on to that question: the confirmation of the features does not answer it. */
+function afterFeatures(): void {
+  if (changes().analytics?.allowNonSuperuserOwners === true) {
+    confirmingFeatures.value = null
+    confirmingOwners.value = true
+    return
+  }
+  save.mutate()
+}
+
 function submit(): void {
+  save.reset()
   submitted.value = true
   saved.value = false
   unchanged.value = false
@@ -486,7 +504,7 @@ function submit(): void {
           :disabled="save.isPending.value"
           >Save settings</GateButton
         >
-        <button type="button" class="btn" @click="load">Reset</button>
+        <button type="button" class="btn" @click="resetForm">Reset</button>
       </div>
     </form>
   </QueryBoundary>
@@ -538,7 +556,7 @@ function submit(): void {
     danger
     :busy="save.isPending.value"
     @cancel="confirmingFeatures = null"
-    @confirm="save.mutate()"
+    @confirm="afterFeatures"
   >
     <p>
       This cannot be turned off again. The first time a feature is enabled, every server needs a

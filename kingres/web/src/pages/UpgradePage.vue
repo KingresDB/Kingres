@@ -256,12 +256,44 @@ const nothingAway = computed(() => {
 })
 const clearing = ref(false)
 const clearError = ref<unknown>(null)
+// The forced form of the contract (`force`, the target version typed, the servers left out) is the way out for servers that never return. It stays behind an
+// explicit opt-in: a clear that is not forced is the check that every server runs the target.
+const forceClear = ref(false)
+const forceTyped = ref('')
+const forceLeft = ref<string[]>([])
+const forceExtra = ref('')
+const forceNames = computed(() => [
+  ...new Set([
+    ...forceLeft.value,
+    ...forceExtra.value
+      .split(/[\s,]+/)
+      .map((x) => x.trim())
+      .filter((x) => x !== ''),
+  ]),
+])
+const forceReady = computed(
+  () =>
+    !forceClear.value ||
+    (forceNames.value.length > 0 &&
+      forceTyped.value === (status.data.value?.targetVersion ?? '') &&
+      forceTyped.value !== ''),
+)
+function openClear(): void {
+  clearError.value = null
+  forceClear.value = false
+  forceTyped.value = ''
+  forceLeft.value = []
+  forceExtra.value = ''
+  clearing.value = true
+}
 async function clearState(): Promise<void> {
-  if (acting.value) return
+  if (acting.value || !forceReady.value) return
   clearError.value = null
   acting.value = true
   try {
-    await endpoints.declareUpgradeConsistent({})
+    await endpoints.declareUpgradeConsistent(
+      forceClear.value ? { force: true, confirm: forceTyped.value, servers: forceNames.value } : {},
+    )
     clearing.value = false
     refresh()
   } catch (e) {
@@ -348,7 +380,7 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
           op="declareUpgradeConsistent"
           small
           data-testid="upgrade-clear"
-          @click="clearing = true"
+          @click="openClear"
         >
           Clear the state
         </GateButton>
@@ -832,13 +864,49 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
     <p>
       The state is cleared when every server runs the target version and the final check is clean.
     </p>
+    <div class="field">
+      <label class="check">
+        <input v-model="forceClear" type="checkbox" data-testid="upgrade-force" />
+        Some servers never return: clear the state without them
+      </label>
+      <p class="hint muted">
+        Only for a server that is unreachable or no longer a member. Every other server must run the
+        target version and be healthy. The action is written to the audit log.
+      </p>
+    </div>
+    <fieldset v-if="forceClear" class="field" data-testid="upgrade-force-box">
+      <legend>Servers that are left out</legend>
+      <label v-for="sv in status.data.value?.servers ?? []" :key="sv.serverId" class="check">
+        <input
+          v-model="forceLeft"
+          type="checkbox"
+          :value="sv.serverId"
+          :data-testid="`upgrade-force-${sv.serverId}`"
+        />
+        <SafeName :value="sv.serverId" kind="name" :max="60" />
+        <span class="muted">(runs {{ sv.version || 'nothing that answers' }})</span>
+      </label>
+      <label for="up-force-extra"
+        >Servers that are no longer members (ids, separated by commas)</label
+      >
+      <input
+        id="up-force-extra"
+        v-model="forceExtra"
+        class="input mono"
+        autocomplete="off"
+        data-testid="upgrade-force-extra"
+      />
+      <form @submit.prevent="clearState">
+        <TypeToConfirm v-model="forceTyped" :expected="status.data.value?.targetVersion ?? ''" />
+      </form>
+    </fieldset>
     <ProblemNotice v-if="clearError" :error="clearError" />
     <template #footer>
       <button type="button" class="btn" @click="clearing = false">Close</button>
       <button
         type="button"
         class="btn btn-primary"
-        :disabled="acting"
+        :disabled="acting || !forceReady"
         data-testid="upgrade-clear-confirm"
         @click="clearState"
       >

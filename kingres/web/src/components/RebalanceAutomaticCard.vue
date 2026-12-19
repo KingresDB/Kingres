@@ -48,18 +48,47 @@ watch(
   { immediate: true },
 )
 
+// An emptied number field holds '' (`v-model.number`), which the contract refuses: it is told here and not sent.
+const submitted = ref(false)
+const wholeIn = (v: unknown, min: number, max: number): boolean =>
+  typeof v === 'number' && Number.isInteger(v) && v >= min && v <= max
+const fieldErrors = computed<Record<string, string | undefined>>(() => ({
+  threshold:
+    typeof form.threshold === 'number' && form.threshold > 0 && form.threshold <= 1
+      ? undefined
+      : 'Enter a number above 0 and at most 1.',
+  settleSeconds: wholeIn(form.settleSeconds, 0, 86400)
+    ? undefined
+    : 'Enter a whole number of seconds from 0 to 86400.',
+  minIntervalSeconds: wholeIn(form.minIntervalSeconds, 0, 604800)
+    ? undefined
+    : 'Enter a whole number of seconds from 0 to 604800.',
+}))
+const formValid = computed(() => Object.values(fieldErrors.value).every((e) => e === undefined))
+const err = (f: string): string | undefined => (submitted.value ? fieldErrors.value[f] : undefined)
+function submit(): void {
+  submitted.value = true
+  if (formValid.value) save.mutate(undefined)
+}
+
 const save = useMutation({
   mutationFn: (enabled: boolean | undefined) =>
     endpoints.updateClusterSettings({
       rebalance: {
-        automatic: {
-          ...(enabled === undefined ? {} : { enabled }),
-          strategy: form.strategy as 'byBucketCount' | 'byDiskSize',
-          threshold: form.threshold,
-          settleSeconds: form.settleSeconds,
-          minIntervalSeconds: form.minIntervalSeconds,
-          window: form.windowOn ? { from: form.from, to: form.to, timeZone: form.timeZone } : null,
-        },
+        // The switch alone is sent while the form holds a value the contract refuses: the switch is not a way to save a draft.
+        automatic:
+          !formValid.value && enabled !== undefined
+            ? { enabled }
+            : {
+                ...(enabled === undefined ? {} : { enabled }),
+                strategy: form.strategy as 'byBucketCount' | 'byDiskSize',
+                threshold: form.threshold,
+                settleSeconds: form.settleSeconds,
+                minIntervalSeconds: form.minIntervalSeconds,
+                window: form.windowOn
+                  ? { from: form.from, to: form.to, timeZone: form.timeZone }
+                  : null,
+              },
       },
     }),
   onSuccess: () => {
@@ -162,19 +191,19 @@ const RULE_REMEDY: Record<string, Remedy> = {
       </GateButton>
     </div>
     <ProblemNotice v-if="save.error.value && !editing" :error="save.error.value" />
-    <form
-      v-if="editing"
-      class="stack"
-      data-testid="auto-form"
-      @submit.prevent="save.mutate(undefined)"
-    >
+    <form v-if="editing" class="stack" data-testid="auto-form" novalidate @submit.prevent="submit">
       <FormField v-slot="slot" label="Strategy">
         <select v-bind="slot" v-model="form.strategy">
           <option value="byBucketCount">By bucket count</option>
           <option value="byDiskSize">By disk size</option>
         </select>
       </FormField>
-      <FormField v-slot="slot" label="Threshold" hint="0.15 is 15 percent; above 0, at most 1.">
+      <FormField
+        v-slot="slot"
+        label="Threshold"
+        hint="0.15 is 15 percent; above 0, at most 1."
+        :error="err('threshold')"
+      >
         <input
           v-bind="slot"
           v-model.number="form.threshold"
@@ -185,7 +214,7 @@ const RULE_REMEDY: Record<string, Remedy> = {
           step="0.01"
         />
       </FormField>
-      <FormField v-slot="slot" label="Settle time (seconds)">
+      <FormField v-slot="slot" label="Settle time (seconds)" :error="err('settleSeconds')">
         <input
           v-bind="slot"
           v-model.number="form.settleSeconds"
@@ -194,7 +223,11 @@ const RULE_REMEDY: Record<string, Remedy> = {
           min="0"
         />
       </FormField>
-      <FormField v-slot="slot" label="Least time between runs (seconds)">
+      <FormField
+        v-slot="slot"
+        label="Least time between runs (seconds)"
+        :error="err('minIntervalSeconds')"
+      >
         <input
           v-bind="slot"
           v-model.number="form.minIntervalSeconds"
