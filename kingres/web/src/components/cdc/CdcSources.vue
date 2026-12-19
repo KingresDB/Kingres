@@ -39,8 +39,16 @@ const test = useMutation({
   },
   onSettled: refresh,
 })
+/** The source whose test is on its way: its button says so, the others wait. */
+const testing = (s: CdcSource): boolean =>
+  test.isPending.value && test.variables.value?.sourceId === s.sourceId
 const changing = ref<CdcSource | null>(null)
 const removing = ref<CdcSource | null>(null)
+// A refusal of an earlier try for another source is not shown under this one.
+function askRemove(s: CdcSource): void {
+  remove.reset()
+  removing.value = s
+}
 const remove = useMutation({
   mutationFn: (s: CdcSource) => endpoints.deleteCdcSource(s.sourceId),
   onSuccess: () => {
@@ -62,6 +70,9 @@ const remove = useMutation({
       A source is a database of another kind of server that a mirror reads. Its password is kept
       sealed and is never shown again; the product runs nothing on the source except the reads and
       the log reader that its own preflight lists.
+    </p>
+    <p v-if="test.error.value && test.variables.value" class="muted" data-testid="cs-test-failed">
+      The test of <SafeName :value="test.variables.value.name" :max="60" /> could not be made.
     </p>
     <ProblemNotice v-if="test.error.value" :error="test.error.value" />
     <QueryBoundary
@@ -111,7 +122,7 @@ const remove = useMutation({
                       :data-testid="`cs-test-${s.sourceId}`"
                       @click="test.mutate(s)"
                     >
-                      Test
+                      {{ testing(s) ? 'Testing…' : 'Test' }}
                     </GateButton>
                     <GateButton
                       op="updateCdcSource"
@@ -126,7 +137,7 @@ const remove = useMutation({
                       small
                       variant="danger"
                       :data-testid="`cs-delete-${s.sourceId}`"
-                      @click="removing = s"
+                      @click="askRemove(s)"
                     >
                       Delete
                     </GateButton>
@@ -136,7 +147,12 @@ const remove = useMutation({
               <tr v-if="results[s.sourceId]">
                 <td colspan="7">
                   <p role="status" :data-testid="`cs-result-${s.sourceId}`">
-                    Test result: <strong>{{ results[s.sourceId]!.code }}</strong>
+                    <template v-if="results[s.sourceId]!.code === 'ok'"
+                      >Test result: <strong>every check passed</strong></template
+                    ><template v-else
+                      >Test result: <strong>stopped at a failed check</strong> (code
+                      <code>{{ results[s.sourceId]!.code }}</code>)</template
+                    >
                     <span v-if="results[s.sourceId]!.serverVersion">
                       (version {{ results[s.sourceId]!.serverVersion }})</span
                     >

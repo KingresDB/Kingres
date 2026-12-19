@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
@@ -100,12 +101,12 @@ func (s *Server) setupAudience(c *call, r *http.Request) bool {
 	if tok == "" {
 		return false
 	}
-	if blocked, _ := s.setupLimiter.Blocked(c.ip); blocked {
+	if blocked, _ := s.setupLimiter.Blocked(auth.AddressKey(c.ip)); blocked {
 		return false
 	}
 	ok, err := s.deps.Setup.VerifyToken(tok)
 	if err == nil && !ok {
-		s.setupLimiter.Record(c.ip)
+		s.setupLimiter.Record(auth.AddressKey(c.ip))
 	}
 	return err == nil && ok
 }

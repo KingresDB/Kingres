@@ -273,9 +273,22 @@ func mcpCommands() []*Command {
 			if c.G.Config != "" {
 				abs, _ := filepath.Abs(c.G.Config)
 				a = append(a, "--config", abs)
+			} else if env := c.App.env("KINGRES_CONFIG"); env != "" {
+				// the client that starts the server does not have this environment
+				abs, _ := filepath.Abs(env)
+				a = append(a, "--config", abs)
 			}
 			if c.G.Profile != "" {
 				a = append(a, "--profile", c.G.Profile)
+			} else if c.G.URL == "" {
+				// The profile in use now is written into the entry: without it the MCP server would take whichever profile is
+				// current when the client starts it, and a later 'kingres-cli login' of another cluster or role would make
+				// the agent act there.
+				if cf, _, err := c.loadConfig(); err == nil {
+					if name := cf.ProfileName("", c.App.env); cf.Profiles[name].URL != "" {
+						a = append(a, "--profile", name)
+					}
+				}
 			}
 			if c.G.URL != "" {
 				a = append(a, "--url", c.G.URL)

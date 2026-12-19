@@ -11,6 +11,8 @@ import { useMutation, useQueryClient } from '@tanstack/vue-query'
 import AppDialog from '@/components/AppDialog.vue'
 import FormField from '@/components/FormField.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
+import DraftNotice from '@/components/DraftNotice.vue'
+import { useDialogDraft } from '@/composables/useDialogDraft'
 import SafeName from '@/components/SafeName.vue'
 import TypeToConfirm from '@/components/TypeToConfirm.vue'
 import { endpoints } from '@/api/endpoints'
@@ -61,6 +63,40 @@ const opened = JSON.stringify(values)
 const credentials = reactive<FormValues>({})
 const typed = ref('')
 const removeCreds = ref(false)
+// A link in a refusal leaves the page: what was typed is kept for the way back. The kind, the name, the switch and the fields
+// of the configuration are kept; the credentials and the typed word of the lock are never kept (asked again).
+const draftForm = reactive({
+  get kind(): AnchorKind {
+    return kind.value
+  },
+  set kind(v: AnchorKind) {
+    kind.value = v
+  },
+  get name(): string {
+    return name.value
+  },
+  set name(v: string) {
+    name.value = v
+  },
+  get enabled(): boolean {
+    return enabled.value
+  },
+  set enabled(v: boolean) {
+    enabled.value = v
+  },
+  get values(): FormValues {
+    return values
+  },
+  set values(v: FormValues) {
+    for (const key of Object.keys(values)) delete values[key]
+    Object.assign(values, v)
+  },
+})
+const draft = useDialogDraft(
+  `anchor-target:${props.target?.id ?? 'new'}`,
+  props.target ? 'Edit the anchor target' : 'Add an anchor target',
+  draftForm,
+)
 const errors = ref<Record<string, string>>({})
 const extra = computed(() => (props.target ? extraMembers(kind.value, props.target.config) : {}))
 
@@ -178,6 +214,7 @@ const retentionOk = computed(
       data-testid="anchor-target-form"
       @submit.prevent="submit"
     >
+      <DraftNotice :show="draft.restored.value" secrets @discard="draft.discard()" />
       <fieldset v-if="!editing" class="stack">
         <legend>Kind of target</legend>
         <label v-for="k in ANCHOR_KINDS" :key="k" class="check kind-choice">

@@ -484,6 +484,8 @@ func TestArgumentsAreCheckedAgainstTheContract(t *testing.T) {
 		{map[string]any{"operationId": "listServers", "query": map[string]any{"nope": 1}}, "no query parameter"},
 		{map[string]any{"operationId": "listServers", "body": map[string]any{"a": 1}}, "takes no body"},
 		{map[string]any{"operationId": "createDatabase"}, "needs a JSON body"},
+		{map[string]any{"operationId": "queryMetrics", "query": map[string]any{"metric": "cpu", "from": "2026-01-01T00:00:00Z"}}, "needs the query parameter"},
+		{map[string]any{"operationId": "dropDatabase", "pathParams": map[string]any{"databaseName": "d"}}, "needs the query parameter confirm"},
 		{map[string]any{"operationId": "noSuchThing"}, "no operation"},
 		{map[string]any{"operationId": "login"}, "never signs in"},
 		{map[string]any{"operationId": "listServers", "extra": true}, "do not fit"},
@@ -493,7 +495,7 @@ func TestArgumentsAreCheckedAgainstTheContract(t *testing.T) {
 			t.Errorf("%v: got %q, want %q", tc.args, text, tc.want)
 		}
 	}
-	if b.called("getServer")+b.called("listServers")+b.called("createDatabase") != 0 {
+	if b.called("getServer")+b.called("listServers")+b.called("createDatabase")+b.called("queryMetrics")+b.called("dropDatabase") != 0 {
 		t.Fatal("no refused call may reach the server")
 	}
 }

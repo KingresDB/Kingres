@@ -7,7 +7,7 @@
 import { computed } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
 import { requiredRoleFor } from '@/api/roles'
-import type { Remedy } from '@/lib/remedies'
+import { remedyForPage, type Remedy } from '@/lib/remedies'
 import { withReturn } from '@/lib/return-to'
 import { useSessionStore } from '@/stores/session'
 
@@ -18,7 +18,9 @@ const session = useSessionStore()
 const allowed = computed(() => (props.remedy ? session.can(props.remedy.op) : false))
 const route = useRoute()
 /** The step's page, with this page as the way back (lib/return-to.ts). */
-const target = computed(() => (props.remedy ? withReturn(props.remedy.to, route) : '/'))
+const target = computed(() =>
+  props.remedy ? withReturn(remedyForPage(props.remedy, route).to, route) : '/',
+)
 const role = computed(() => (props.remedy ? requiredRoleFor(props.remedy.op) : ''))
 </script>
 

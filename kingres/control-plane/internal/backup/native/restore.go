@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/user"
@@ -140,17 +141,43 @@ func (e *Engine) LastCompleteRecord(ctx context.Context, lin engine.Lineage, bin
 	cmd.Env = textEnv()
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
-	_ = cmd.Run()
+	runErr := cmd.Run()
+	if err := ctx.Err(); err != nil {
+		return "", err // a program that was stopped has printed only the start of the segment: its last record is not the last one
+	}
+	lsn, err := lastRecordLSN(&stdout, runErr)
+	if err != nil {
+		return "", fmt.Errorf("pg_waldump of %s: %w", last.Last, err)
+	}
+	if lsn == "" {
+		return "", fmt.Errorf("pg_waldump found no complete record in %s", last.Last)
+	}
+	return lsn, nil
+}
+
+// lastRecordLSN reads the start of the last record that pg_waldump printed. The program ends with status 1 at the record that is not complete, which is the normal end here;
+// but a program that could not run, or was killed by a signal, or whose output has a line too long to read, has printed only a part of the segment, and the last record of
+// that part would make a restore "to the latest point" stop short without a word.
+func lastRecordLSN(out io.Reader, runErr error) (string, error) {
+	if runErr != nil {
+		var ee *exec.ExitError
+		if !errors.As(runErr, &ee) {
+			return "", runErr
+		}
+		if ee.ExitCode() < 0 {
+			return "", fmt.Errorf("the program did not end by itself: %w", runErr)
+		}
+	}
 	var lsn string
-	sc := bufio.NewScanner(&stdout)
+	sc := bufio.NewScanner(out)
 	sc.Buffer(make([]byte, 0, 1<<20), 16<<20)
 	for sc.Scan() {
 		if m := recordLSN.FindStringSubmatch(sc.Text()); m != nil {
 			lsn = m[1]
 		}
 	}
-	if lsn == "" {
-		return "", fmt.Errorf("pg_waldump found no complete record in %s", last.Last)
+	if err := sc.Err(); err != nil {
+		return "", err
 	}
 	return lsn, nil
 }
@@ -296,7 +323,16 @@ func (e *Engine) writeRecoveryConf(dir string, lines []string, scratch bool, bin
 	if err := os.WriteFile(filepath.Join(dir, "pg_hba.conf"), []byte(hba), 0o600); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, "pg_ident.conf"), []byte("scratch "+u.Username+" kingresd\n"), 0o600)
+	return os.WriteFile(filepath.Join(dir, "pg_ident.conf"), []byte("scratch "+identToken(u.Username)+" kingresd\n"), 0o600)
+}
+
+// identToken writes an operating system user name as one token of pg_ident.conf: a name with a space, a quote, a hash or a comma would be read as two tokens, or as a
+// comment, and the scratch instance would refuse the one user that starts it.
+func identToken(name string) string {
+	if strings.ContainsAny(name, " \t\"#,@\\") {
+		return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+	}
+	return name
 }
 
 // controlValues reads the settings that a hot standby needs at least as high as the primary's (P12) from the control file of the restored directory.

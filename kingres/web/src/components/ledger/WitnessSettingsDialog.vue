@@ -9,6 +9,8 @@ import { useMutation, useQueryClient } from '@tanstack/vue-query'
 import AppDialog from '@/components/AppDialog.vue'
 import FormField from '@/components/FormField.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
+import DraftNotice from '@/components/DraftNotice.vue'
+import { useDialogDraft } from '@/composables/useDialogDraft'
 import { endpoints } from '@/api/endpoints'
 import { describeProblem } from '@/api/problem'
 import { keys } from '@/api/queries'
@@ -25,6 +27,8 @@ const emit = defineEmits<{ close: []; saved: [] }>()
 const client = useQueryClient()
 
 const form = reactive(settingsToForm(props.settings))
+// A link in a refusal leaves the page: what was typed is kept for the way back.
+const draft = useDialogDraft('witness-settings', 'Settings of the witness policy', form)
 const errors = ref<Record<string, string>>({})
 const save = useMutation({
   mutationFn: () =>
@@ -74,6 +78,7 @@ function submit(): void {
       data-testid="witness-settings-form"
       @submit.prevent="submit"
     >
+      <DraftNotice :show="draft.restored.value" @discard="draft.discard()" />
       <p class="muted">
         {{ enabled }} {{ enabled === 1 ? 'witness is' : 'witnesses are' }} asked now. The
         recommended threshold for {{ enabled }} is {{ recommended }}.

@@ -10,8 +10,10 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
@@ -189,6 +191,9 @@ func (s *Server) guard(c *call, r *http.Request) *problem.Problem {
 	if p := s.checkQuery(op, r); p != nil {
 		return p
 	}
+	if p := checkInputText(op, r); p != nil {
+		return p
+	}
 	return nil
 }
 
@@ -357,6 +362,32 @@ func (s *Server) checkQuery(op contract.Operation, r *http.Request) *problem.Pro
 		return nil
 	}
 	return problem.Validation("The request has unknown query parameters.", errs...)
+}
+
+// checkInputText refuses a path parameter or a query value that cannot be text of PostgreSQL: one with a NUL byte or bytes that are not UTF-8. Such a value reaches the
+// system database as a parameter, which answers an error that is not the caller's answer (500), and no object has such a name. It runs after authentication, so it
+// tells an anonymous caller nothing.
+func checkInputText(op contract.Operation, r *http.Request) *problem.Problem {
+	var errs []problem.FieldError
+	bad := func(v string) bool { return strings.IndexByte(v, 0) >= 0 || !utf8.ValidString(v) }
+	for _, name := range op.PathParams {
+		if bad(r.PathValue(name)) {
+			errs = append(errs, problem.FieldError{Field: name, Message: "must be text without a NUL byte", Code: "pattern"})
+		}
+	}
+	for k, vs := range r.URL.Query() {
+		for _, v := range vs {
+			if bad(v) {
+				errs = append(errs, problem.FieldError{Field: k, Message: "must be text without a NUL byte", Code: "pattern"})
+				break
+			}
+		}
+	}
+	if len(errs) == 0 {
+		return nil
+	}
+	sort.Slice(errs, func(i, j int) bool { return errs[i].Field < errs[j].Field })
+	return problem.Validation("The request has a parameter that is not valid text.", errs...)
 }
 
 // notImplemented is the handler of every operation this server version does

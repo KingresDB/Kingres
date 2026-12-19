@@ -146,6 +146,8 @@ func backupProblem(err error) error {
 		return nil
 	case errors.As(err, &iu):
 		return problem.New(problem.RepositoryInUse, "The repository is still in use: "+strings.Join(iu.Reasons, "; ")+".")
+	case errors.Is(err, catalog.ErrStoredSettingsInvalid):
+		return problem.New(problem.BackupSettingConflict, "The stored backup settings no longer validate: "+err.Error()+". The request was not at fault; nothing was changed.")
 	case errors.Is(err, service.ErrDisabled):
 		return problem.New(problem.BackupDisabled, "Backup and restore is not switched on for this cluster.")
 	case errors.Is(err, service.ErrNotFound):

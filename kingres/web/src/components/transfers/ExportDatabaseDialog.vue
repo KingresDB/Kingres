@@ -5,10 +5,12 @@
 // confirms, what the archive holds and does not hold, how the tables will be read (one snapshot or per group, and that
 // there is no global snapshot), that the role needs to read every table, and that an import checks the foreign keys at its end.
 // It follows the export as a task, by table, and then shows the archive with its SHA-256 and a download that resumes.
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, toRef, watch } from 'vue'
 import TaskActionDialog from '@/components/TaskActionDialog.vue'
 import FormField from '@/components/FormField.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
+import DraftNotice from '@/components/DraftNotice.vue'
+import { useDialogDraft } from '@/composables/useDialogDraft'
 import QueryBoundary from '@/components/QueryBoundary.vue'
 import SafeName from '@/components/SafeName.vue'
 import ExportDatabaseResult from './ExportDatabaseResult.vue'
@@ -40,8 +42,9 @@ const form = reactive({
   dataMode: 'all' as 'all' | 'none',
   retentionHours: settings.data.value?.dataTransfer?.retentionHours ?? 24,
   acknowledgeLargeObjectsLost: false,
+  excluded: [] as string[],
 })
-const excluded = ref<string[]>([])
+const excluded = toRef(form, 'excluded')
 const submitted = ref(false)
 const retentionEdited = ref(false)
 watch(
@@ -70,11 +73,20 @@ const validate = (): boolean => {
   submitted.value = true
   return Object.keys(errors.value).length === 0
 }
-const start = () =>
+// A link in a refusal leaves the page: what was typed is kept for the way back; once the export started nothing is kept.
+// The acknowledgement about large objects is asked again.
+const draft = useDialogDraft(
+  `export-database:${props.databaseName}`,
+  `Export database ${props.databaseName}`,
+  form,
+)
+if (draft.restored.value) retentionEdited.value = true
+const start = draft.guard(() =>
   endpoints.exportDatabase(
     props.databaseName,
     exportDatabaseRequest({ ...form, excluded: excluded.value }),
-  )
+  ),
+)
 
 const codeOf = (error: unknown): string => describeProblem(error).code ?? ''
 const objectsOf = (error: unknown): string[] =>
@@ -99,6 +111,7 @@ const objectsOf = (error: unknown): string[] =>
         <span aria-hidden="true">&#9432;</span>
         <span>Data transfer is turned off for this cluster (Settings, Data transfer).</span>
       </p>
+      <DraftNotice :show="draft.restored.value" acknowledgements @discard="draft.discard()" />
       <p>
         The archive is one zip file with the structure of the database, how its tables are
         distributed, and the data of every table. It is made as you, so you need USAGE on every

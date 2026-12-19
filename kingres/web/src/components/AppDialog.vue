@@ -8,6 +8,7 @@ import { nextTick, onBeforeUnmount, onMounted, ref, useSlots, watch } from 'vue'
 import SafeName from './SafeName.vue'
 import LiveRegions from './LiveRegions.vue'
 import { createAnnouncer } from '@/composables/useAnnounce'
+import { canRefocus, focusMainHeading } from '@/lib/focus-fallback'
 
 const props = withDefaults(
   defineProps<{
@@ -118,7 +119,10 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   for (const el of madeInert) el.removeAttribute('inert')
   madeInert.length = 0
-  opener?.focus()
+  // The element that opened the dialog may be gone (a row that was removed, a button of a page that was left, a dialog opened by
+  // the way back): then the focus goes to the main heading and not to the body.
+  if (canRefocus(opener)) opener.focus()
+  else focusMainHeading()
 })
 </script>
 

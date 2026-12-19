@@ -4,10 +4,11 @@
 // "Back to <page>": shown on the page of a step that another page sent the person to (lib/return-to.ts).
 // It stays while they move between the tabs and sections of that page and goes when they go back, go
 // elsewhere, or close it, so the trip to a prerequisite and back never loses the action they started with.
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import SafeName from '@/components/SafeName.vue'
 import { draftKeys, draftOnPath } from '@/lib/dialog-drafts'
+import { focusMainHeading } from '@/lib/focus-fallback'
 import { RESUME_KEY, RETURN_KEY, returnLabel, safeReturnPath, withoutReturn } from '@/lib/return-to'
 
 const route = useRoute()
@@ -39,6 +40,12 @@ watch(
   },
   { immediate: true },
 )
+// The button that closes the bar is gone with it: the focus goes to the main heading of the page, not to the body.
+async function close(): Promise<void> {
+  back.value = null
+  await nextTick()
+  focusMainHeading()
+}
 const label = computed(() => (back.value ? returnLabel(router, back.value.path) : ''))
 // A dialog that was left for this step (lib/dialog-drafts.ts): the way back reopens it with what was typed.
 // the clock moves on: a draft that has expired is not promised (looked at again every minute)
@@ -74,7 +81,7 @@ const target = computed(() => {
       type="button"
       class="btn btn-small return-close"
       aria-label="Close the way back"
-      @click="back = null"
+      @click="close"
     >
       &times;
     </button>

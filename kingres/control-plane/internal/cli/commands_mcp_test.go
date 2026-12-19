@@ -180,7 +180,7 @@ func TestMCPOperationsAndConfig(t *testing.T) {
 		t.Fatalf("%v: %s", err, out)
 	}
 	got := strings.Join(cfg.MCPServers["kingres"].Args, " ")
-	if got != "--profile prod mcp serve --access operate --confirm destructive --deny dropDatabase" {
+	if want := "--config " + e.vars["KINGRES_CONFIG"] + " --profile prod mcp serve --access operate --confirm destructive --deny dropDatabase"; got != want {
 		t.Fatalf("args: %s", got)
 	}
 	if strings.Contains(out, "tok-123") {

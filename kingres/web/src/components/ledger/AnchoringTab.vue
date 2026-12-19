@@ -19,6 +19,7 @@ import QueryBoundary from '@/components/QueryBoundary.vue'
 import SafeName from '@/components/SafeName.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import TableWrap from '@/components/TableWrap.vue'
+import { useResumeDialog } from '@/composables/useResumeDialog'
 import AnchorRecordsPanel from '@/components/ledger/AnchorRecordsPanel.vue'
 import AnchorTargetDialog from '@/components/ledger/AnchorTargetDialog.vue'
 import AnchorTargetDetailDialog from '@/components/ledger/AnchorTargetDetailDialog.vue'
@@ -68,6 +69,16 @@ const dialog = ref<
   | null
 >(null)
 const notice = ref<string | null>(null)
+// The way back from a step the dialog sent the person to opens it again, with what they had typed.
+useResumeDialog(
+  () => ['anchor-target:new', ...list.value.map((t) => `anchor-target:${t.id}`)],
+  (key) => {
+    dialog.value = {
+      kind: 'edit',
+      target: list.value.find((t) => `anchor-target:${t.id}` === key) ?? null,
+    }
+  },
+)
 /** The target whose detail is open (read-only). */
 const detail = ref<number | null>(null)
 

@@ -168,23 +168,26 @@ func TestDialConnectsToTheCheckedAddressOnly(t *testing.T) {
 func TestIPv6FormsThatCarryIPv4(t *testing.T) {
 	g := testGuard(nil, "10.1.1.1")
 	for lit, want := range map[string]string{
-		"64:ff9b::a9fe:a9fe": ReasonMetadata,  // NAT64 of 169.254.169.254
-		"64:ff9b::7f00:1":    ReasonLoopback,  // NAT64 of 127.0.0.1
-		"64:ff9b::a01:101":   ReasonCluster,   // NAT64 of a cluster address, 10.1.1.1
-		"2002:a9fe:a9fe::1":  ReasonMetadata,  // 6to4 of 169.254.169.254
-		"2002:7f00:1::1":     ReasonLoopback,  // 6to4 of 127.0.0.1
-		"2002:a01:101::5":    ReasonCluster,   // 6to4 of 10.1.1.1
-		"::a9fe:a9fe":        ReasonMetadata,  // IPv4-compatible
-		"::7f00:1":           ReasonLoopback,  // IPv4-compatible 127.0.0.1
-		"::ffff:a9fe:a9fe":   ReasonMetadata,  // mapped
-		"fec0::1":            ReasonSiteLocal, // site-local fec0::/10
-		"feff::1":            ReasonSiteLocal, // the end of fec0::/10
-		"fd00:ec2::254":      ReasonMetadata,  // the IPv6 metadata address of a cloud
-		"100.100.100.200":    ReasonMetadata,  // another cloud's
-		"168.63.129.16":      ReasonMetadata,  // the virtual public address of Azure (the wire server)
-		"64:ff9b::a83f:8110": ReasonMetadata,  // NAT64 of it
-		"169.254.169.254":    ReasonMetadata,  // the first, now named
-		"64:ff9b::ffff:ffff": ReasonMulticast, // NAT64 of the broadcast address
+		"64:ff9b::a9fe:a9fe":                   ReasonMetadata,  // NAT64 of 169.254.169.254
+		"64:ff9b::7f00:1":                      ReasonLoopback,  // NAT64 of 127.0.0.1
+		"64:ff9b::a01:101":                     ReasonCluster,   // NAT64 of a cluster address, 10.1.1.1
+		"2002:a9fe:a9fe::1":                    ReasonMetadata,  // 6to4 of 169.254.169.254
+		"2002:7f00:1::1":                       ReasonLoopback,  // 6to4 of 127.0.0.1
+		"2002:a01:101::5":                      ReasonCluster,   // 6to4 of 10.1.1.1
+		"::a9fe:a9fe":                          ReasonMetadata,  // IPv4-compatible
+		"::7f00:1":                             ReasonLoopback,  // IPv4-compatible 127.0.0.1
+		"::ffff:a9fe:a9fe":                     ReasonMetadata,  // mapped
+		"fec0::1":                              ReasonSiteLocal, // site-local fec0::/10
+		"feff::1":                              ReasonSiteLocal, // the end of fec0::/10
+		"fd00:ec2::254":                        ReasonMetadata,  // the IPv6 metadata address of a cloud
+		"100.100.100.200":                      ReasonMetadata,  // another cloud's
+		"168.63.129.16":                        ReasonMetadata,  // the virtual public address of Azure (the wire server)
+		"64:ff9b::a83f:8110":                   ReasonMetadata,  // NAT64 of it
+		"169.254.169.254":                      ReasonMetadata,  // the first, now named
+		"64:ff9b::ffff:ffff":                   ReasonMulticast, // NAT64 of the broadcast address
+		"64:ff9b:1:a9fe:a9:fe00::":             ReasonMetadata,  // local-use NAT64 (RFC 8215) of 169.254.169.254
+		"64:ff9b:1:7f00:0:100::":               ReasonLoopback,  // local-use NAT64 of 127.0.0.1
+		"2001:0:4136:e378:8000:63bf:5601:5601": ReasonMetadata,  // Teredo of 169.254.169.254
 	} {
 		_, err := g.Check(context.Background(), lit)
 		if got := reasonOf(t, err); got != want {
