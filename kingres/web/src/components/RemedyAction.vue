@@ -57,13 +57,14 @@ const run = useMutation({
 })
 
 /** Reads the affected queries again, and every query that is showing a refusal (it is retried: the step it waited for is taken). */
-async function done(invalidate: readonly (readonly unknown[])[]): Promise<void> {
-  open.value = false
+async function done(invalidate: readonly (readonly unknown[])[], close = true): Promise<void> {
+  if (close) open.value = false
+  // said first: the refetch below can unmount whatever showed this button
+  emit('fixed')
   await Promise.all([
     ...invalidate.map((queryKey) => client.invalidateQueries({ queryKey: [...queryKey] })),
     client.invalidateQueries({ predicate: (q) => q.state.status === 'error' }),
   ])
-  emit('fixed')
 }
 function start(): void {
   run.reset()
@@ -71,7 +72,8 @@ function start(): void {
   open.value = true
 }
 async function backupDone(): Promise<void> {
-  await done([[...keys.backup]])
+  // the dialog stays open: it shows the result of the task and is closed by the person
+  await done([[...keys.backup]], false)
 }
 const canConfirm = computed(() => !needsChoice.value || chosen.value !== null)
 </script>
@@ -81,14 +83,19 @@ const canConfirm = computed(() => !needsChoice.value || chosen.value !== null)
     <GateButton :op="op" variant="primary" :small="small" data-testid="remedy-fix" @click="start">{{
       label
     }}</GateButton>
-    <EnableBackupFlow v-if="open && fix.kind === 'dialog'" @close="backupDone" />
+    <EnableBackupFlow
+      v-if="open && fix.kind === 'dialog'"
+      @close="open = false"
+      @done="backupDone"
+    />
     <ConfirmDialog
       v-else-if="open && plan"
       :title="plan.title"
       :confirm-label="plan.button.replace(/ now$/, '')"
       :busy="run.isPending.value"
+      :confirm-disabled="!canConfirm"
       @cancel="open = false"
-      @confirm="canConfirm && run.mutate()"
+      @confirm="run.mutate()"
     >
       <div class="stack" data-testid="remedy-fix-dialog">
         <fieldset v-if="needsChoice" class="stack" data-testid="remedy-fix-choice">

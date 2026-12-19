@@ -81,6 +81,7 @@ export function settingPlan(fix: SettingFix): FixPlan {
           'Allows the live transfer of a database into or out of this cluster for the whole cluster.',
         effects: [
           'No transfer starts by itself: the switch only allows one to be started.',
+          'It also starts the background jobs of the live transfer on the manager leader (the ones that watch the transfers); they stop again when the switch is turned off.',
           'It is refused, with the reason, when a server that can lead cannot open the key of the credential store.',
         ],
         run: () => endpoints.updateClusterSettings({ liveTransfer: { enabled: true } }),
@@ -92,7 +93,9 @@ export function settingPlan(fix: SettingFix): FixPlan {
         button: 'Switch Warm-up on now',
         op: 'updateWarmupSettings',
         changes: 'Switches the master switch of Warm-up on. Its parts stay as they are.',
-        effects: ['Nothing is read into memory or started by the switch.'],
+        effects: [
+          'This stores the switch and nothing else. Every part still has its own switch, nothing restarts, and nothing is read until a part is switched on and you ask for it.',
+        ],
         run: () => endpoints.updateWarmupSettings({ enabled: true }),
         invalidate: [warmupKeys.all],
       }
