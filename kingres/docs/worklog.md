@@ -6,6 +6,13 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 ---
+## 2026-12-19 (branch rel054-19): the release step of 0.5.4 (versions, date, texts, goldens; contract stays 0.59.0)
+
+- **What the release commit changes.** `kingres_version` 0.5.4 (`meson.build`); `version` and `appVersion` 0.5.4 of both Helm charts and the golden renderings of the chart tests (the version strings are replaced in the goldens; the chart tests are the check); the default image tags of the chart tests, the operator builder test and the scripts of the upgrade test; the CHANGELOG section `[0.5.4] - 2026-12-19` (the former `[Unreleased]`, with a lead, a short Breaking list and an Upgrade part added, its entries written with the changes, and a new empty `[Unreleased]` above it); the READMEs, the guide (install, kubernetes, kubernetes-howto, limitations, quickstart, upgrade with "From 0.5.3 to 0.5.4"), `docs/dev/releases.md`, and the packaging READMEs.
+- **The contract stays 0.59.0.** Pull requests 95 and 96 changed only descriptions of `api/openapi.yaml` (twelve places that said 422 `validation_failed` where the server answers 400, and a duplicate entry); no operation, member, schema or problem code changed, so `info.version` stays 0.59.0.
+- **Not changed on purpose.** No released migration, no extension version script, the upgrade manifest template and the release script.
+- Not done here: the signing, the push, the release pages and the registries (the coordinator).
+
 ## 2026-12-19 (branch int053): the release step of 0.5.3 (versions, date, texts, goldens, contract 0.59.0 released)
 
 - **What the release commit changes.** `kingres_version` 0.5.3 (`meson.build`); `version` and `appVersion` 0.5.3 of both Helm charts and the golden renderings of the chart tests (the version strings are replaced in the goldens; the chart tests are the check); the default image tags of the chart tests and the operator builder test; the CHANGELOG section `[0.5.3] - 2026-12-19` (the former `[Unreleased]`, with a lead and an Upgrade part added, every entry with a bold lead sentence, and a new empty `[Unreleased]` above it); the READMEs, the guide (install, kubernetes, kubernetes-howto, limitations, quickstart, operator-guide, upgrade with "From 0.5.2 to 0.5.3"), `docs/dev/releases.md`, and the packaging READMEs.

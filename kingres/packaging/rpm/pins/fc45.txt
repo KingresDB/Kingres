@@ -1,5 +1,5 @@
 # The pinned packages of the RPM builder of fc45: every package of the finished builder, name-epoch:version-release.arch.
-# Made by rpm/pin-builder.sh (builder-packages.sh --record) on 2026-12-14 in a fresh container of the base image of rpm/targets.txt.
+# Made by rpm/pin-builder.sh (builder-packages.sh --record) on 2026-12-19 in a fresh container of the base image of rpm/targets.txt.
 R-srpm-macros-0:1.3.7-3.fc45.noarch
 abattis-cantarell-vf-fonts-0:0.301-18.fc45.noarch
 add-determinism-0:0.7.3-3.fc45.x86_64
@@ -51,7 +51,7 @@ elfutils-debuginfod-client-0:0.197-1.fc45.x86_64
 elfutils-libelf-0:0.197-1.fc45.x86_64
 elfutils-libs-0:0.197-1.fc45.x86_64
 emacs-filesystem-1:30.2-3.fc45.x86_64
-enchant2-0:2.8.21-1.fc45.x86_64
+enchant2-0:2.8.22-1.fc45.x86_64
 erlang-srpm-macros-0:0.4.2-1.fc45.noarch
 expat-0:2.11.0-1.fc45.x86_64
 fedora-gpg-keys-0:45-1.noarch
@@ -88,11 +88,11 @@ git-0:2.56.1-1.fc45.x86_64
 git-core-0:2.56.1-1.fc45.x86_64
 git-core-doc-0:2.56.1-1.fc45.noarch
 glib2-0:2.90.1-1.fc45.x86_64
-glibc-0:2.44-2.fc45.x86_64
-glibc-common-0:2.44-2.fc45.x86_64
-glibc-devel-0:2.44-2.fc45.x86_64
-glibc-gconv-extra-0:2.44-2.fc45.x86_64
-glibc-minimal-langpack-0:2.44-2.fc45.x86_64
+glibc-0:2.44-3.fc45.x86_64
+glibc-common-0:2.44-3.fc45.x86_64
+glibc-devel-0:2.44-3.fc45.x86_64
+glibc-gconv-extra-0:2.44-3.fc45.x86_64
+glibc-minimal-langpack-0:2.44-3.fc45.x86_64
 glycin-libs-0:2.2.6-1.fc45.x86_64
 glycin-loaders-0:2.2.6-1.fc45.x86_64
 gmp-1:6.3.0-6.fc45.x86_64
@@ -210,8 +210,8 @@ libthai-0:0.1.30-3.fc45.x86_64
 libtirpc-0:1.3.8-0.fc45.x86_64
 libtool-ltdl-0:2.5.4-11.fc45.x86_64
 libunistring-0:1.1-12.fc45.x86_64
-liburing-0:2.13-3.fc45.x86_64
-liburing-devel-0:2.13-3.fc45.x86_64
+liburing-0:2.15-1.fc45.x86_64
+liburing-devel-0:2.15-1.fc45.x86_64
 libusb1-0:1.0.30-2.fc45.x86_64
 libuuid-0:2.42.4-1.fc45.x86_64
 libuuid-devel-0:2.42.4-1.fc45.x86_64
@@ -322,7 +322,7 @@ perl-Encode-devel-4:3.24-527.fc45.x86_64
 perl-English-0:1.12-527.fc45.noarch
 perl-Env-0:1.06-527.fc45.noarch
 perl-Errno-0:1.39-527.fc45.x86_64
-perl-Error-1:0.17030-4.fc45.noarch
+perl-Error-1:0.17032-1.fc45.noarch
 perl-Exporter-0:5.79-527.fc45.noarch
 perl-ExtUtils-CBuilder-1:0.280243-527.fc45.noarch
 perl-ExtUtils-Command-2:7.78-527.fc45.noarch
@@ -342,7 +342,7 @@ perl-File-DosGlob-0:1.12-527.fc45.x86_64
 perl-File-Fetch-0:1.08-527.fc45.noarch
 perl-File-Find-0:1.44-527.fc45.noarch
 perl-File-HomeDir-0:1.006-17.fc45.noarch
-perl-File-Path-0:2.18-527.fc45.noarch
+perl-File-Path-0:2.23-1.fc45.noarch
 perl-File-Temp-1:0.231.200-527.fc45.noarch
 perl-File-Which-0:1.27-16.fc45.noarch
 perl-File-stat-0:1.15-527.fc45.noarch
@@ -391,7 +391,7 @@ perl-Module-Signature-0:0.96-2.fc45.noarch
 perl-NDBM_File-0:1.18-527.fc45.x86_64
 perl-NEXT-0:0.69-527.fc45.noarch
 perl-Net-0:1.04-527.fc45.noarch
-perl-Net-Ping-0:2.77-527.fc45.noarch
+perl-Net-Ping-0:2.78-1.fc45.noarch
 perl-Net-SSLeay-0:1.96-5.fc45.x86_64
 perl-ODBM_File-0:1.20-527.fc45.x86_64
 perl-Opcode-0:1.71-527.fc45.x86_64
@@ -475,7 +475,7 @@ perl-inc-latest-2:0.500-33.fc45.noarch
 perl-interpreter-4:5.44.0-527.fc45.x86_64
 perl-less-0:0.03-527.fc45.noarch
 perl-lib-0:0.65-527.fc45.x86_64
-perl-libnet-0:3.17-1.fc45.noarch
+perl-libnet-0:3.18-1.fc45.noarch
 perl-libnetcfg-4:5.44.0-527.fc45.noarch
 perl-libs-4:5.44.0-527.fc45.x86_64
 perl-local-lib-0:2.000029-12.fc45.noarch
@@ -510,24 +510,24 @@ publicsuffix-list-dafsa-0:20260624-2.fc45.noarch
 pyproject-rpm-macros-0:1.24.2-1.fc45.noarch
 pyproject-srpm-macros-0:1.24.2-1.fc45.noarch
 python-pip-wheel-0:26.1.2-5.fc45.noarch
-python-rpm-macros-0:3.15-2.fc45.noarch
-python-srpm-macros-0:3.15-2.fc45.noarch
-python3-0:3.15.2-1.fc45.x86_64
+python-rpm-macros-0:3.15-3.fc45.noarch
+python-srpm-macros-0:3.15-3.fc45.noarch
+python3-0:3.15.3-1.fc45.x86_64
 python3-construct-0:2.10.70-14.fc45.noarch
-python3-devel-0:3.15.2-1.fc45.x86_64
+python3-devel-0:3.15.3-1.fc45.x86_64
 python3-enchant-0:3.3.0-4.fc45.noarch
 python3-file-magic-0:5.48-3.fc45.noarch
-python3-libs-0:3.15.2-1.fc45.x86_64
+python3-libs-0:3.15.3-1.fc45.x86_64
 python3-packaging-0:26.2-4.fc45.noarch
 python3-pybeam-0:0.8.1-4.fc45.noarch
 python3-pyparsing-0:3.1.2-18.fc45.noarch
 python3-pyxdg-0:0.28-4.fc45.noarch
 python3-rpm-0:6.1.0-1.fc45.x86_64
 python3-rpm-generators-0:14-35.fc45.noarch
-python3-rpm-macros-0:3.15-2.fc45.noarch
+python3-rpm-macros-0:3.15-3.fc45.noarch
 python3-six-0:1.17.0-10.fc45.noarch
 python3-tomli-w-0:1.2.0-12.fc45.noarch
-python3-zstandard-0:0.25.0-5.fc45.x86_64
+python3-zstandard-0:0.26.0-1.fc45.x86_64
 qt5-srpm-macros-0:5.15.18-3.fc45.noarch
 qt6-srpm-macros-0:6.12.1-1.fc45.noarch
 rav1e-libs-0:0.8.1-4.fc45.x86_64
@@ -549,8 +549,8 @@ rpmlint-fedora-license-data-0:1.76-1.fc45.noarch
 rust-srpm-macros-0:28.5-2.fc45.noarch
 sdbus-cpp-0:2.3.1-3.fc45.x86_64
 sed-0:4.10-2.fc45.x86_64
-selinux-policy-0:45.28-1.fc45.noarch
-selinux-policy-targeted-0:45.28-1.fc45.noarch
+selinux-policy-0:45.33-1.fc45.noarch
+selinux-policy-targeted-0:45.33-1.fc45.noarch
 setup-0:2.15.1-2.fc45.noarch
 shadow-utils-2:4.20.0-2.fc45.x86_64
 shared-mime-info-0:2.5.1-3.fc45.x86_64
@@ -573,7 +573,7 @@ util-linux-core-0:2.42.4-1.fc45.x86_64
 vim-data-2:9.2.1202-1.fc45.noarch
 vim-filesystem-2:9.2.1514-1.fc45.noarch
 vim-minimal-2:9.2.1202-1.fc45.x86_64
-which-0:2.25-2.fc45.x86_64
+which-0:2.26-1.fc45.x86_64
 xml-common-0:0.6.3-70.fc45.noarch
 xxhash-libs-0:0.8.4-2.fc45.x86_64
 xz-1:5.8.3-2.fc45.x86_64
