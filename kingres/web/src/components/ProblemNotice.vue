@@ -12,7 +12,9 @@ import { ApiError, describeProblem } from '@/api/problem'
 import { claimOnce, releaseOnce, isFirstOfOnce } from '@/lib/notice-once'
 
 const props = defineProps<{ error: unknown }>()
-const emit = defineEmits<{ retry: [] }>()
+// `fixed` is only a notice that the step the refusal needed was taken (the failed queries were already read again); it never means retry: a page
+// whose retry handler repeats a mutation must not repeat it because of a fix. A page that wants to go on binds `fixed` itself.
+const emit = defineEmits<{ retry: []; fixed: [] }>()
 
 const view = computed(() => describeProblem(props.error))
 /** The step the refusal needs first, when its code names one (lib/remedies). */
@@ -75,7 +77,7 @@ const toneClass = computed(() => `tone-${view.value.tone === 'warning' ? 'warn' 
           <SafeName :value="msg" kind="text" :max="300" />
         </li>
       </ul>
-      <RemedyLink v-if="remedy" :remedy="remedy" @fixed="emit('retry')" />
+      <RemedyLink v-if="remedy" :remedy="remedy" @fixed="emit('fixed')" />
       <span v-if="view.requestId" class="muted"
         >Request id: <code><SafeName :value="view.requestId" kind="text" :max="80" /></code
       ></span>

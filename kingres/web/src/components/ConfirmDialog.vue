@@ -14,8 +14,10 @@ const props = withDefaults(
     danger?: boolean
     typeToConfirm?: string
     busy?: boolean
+    /** The confirm button is disabled for a reason of the page (a choice that is not made yet). */
+    confirmDisabled?: boolean
   }>(),
-  { danger: false, typeToConfirm: undefined, busy: false },
+  { danger: false, typeToConfirm: undefined, busy: false, confirmDisabled: false },
 )
 const emit = defineEmits<{ confirm: []; cancel: [] }>()
 
@@ -35,7 +37,7 @@ const ready = computed(
         type="button"
         class="btn"
         :class="danger ? 'btn-danger' : 'btn-primary'"
-        :disabled="!ready || busy"
+        :disabled="!ready || busy || confirmDisabled"
         @click="emit('confirm')"
       >
         {{ confirmLabel }}

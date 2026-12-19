@@ -172,7 +172,7 @@ describe('a refusal shows the step and retries when it was taken', () => {
   const refusal = (code: string) =>
     new ApiError({ type: 'about:blank', title: 'Refused', status: 409, code } as never)
 
-  it('turns mirroring on from the refusal and asks the page to retry', async () => {
+  it('turns mirroring on from the refusal and tells the page it was fixed, never to retry', async () => {
     getState().settings.cdc = { ...getState().settings.cdc!, enabled: false }
     const user = userEvent.setup()
     const { emitted } = (await renderComponent(ProblemNotice, {
@@ -183,7 +183,9 @@ describe('a refusal shows the step and retries when it was taken', () => {
     expect(dialog.getByText(/only the switch/i)).toBeInTheDocument()
     await user.click(dialog.getByRole('button', { name: /^turn on mirroring$/i }))
     await waitFor(() => expect(getState().settings.cdc!.enabled).toBe(true))
-    await waitFor(() => expect(emitted().retry).toBeTruthy())
+    await waitFor(() => expect(emitted().fixed).toBeTruthy())
+    // a fix is not a retry: a page whose retry repeats a mutation must not repeat it
+    expect(emitted().retry).toBeUndefined()
   })
 
   it('opens the switch-on dialog of backup over the page', async () => {
@@ -202,5 +204,99 @@ describe('a refusal shows the step and retries when it was taken', () => {
     await user.click(dialog.getByRole('radio', { name: /snapshots of a table/i }))
     expect(dialog.queryByTestId('remedy-fix-choose')).toBeNull()
     expect(dialog.getByTestId('remedy-fix-changes')).toHaveTextContent(/snapshots of a table/i)
+  })
+})
+
+describe('every fix sends exactly its switch, and the state follows', () => {
+  const refuse = (code: string) =>
+    new ApiError({ type: 'about:blank', title: 'Refused', status: 409, code } as never)
+
+  /** Captures the body of the first request that matches and lets the mock answer it. */
+  function capture(method: 'patch' | 'put', url: string): { body: unknown; count: number } {
+    const seen = { body: null as unknown, count: 0 }
+    mockServer.use(
+      http[method](url, async ({ request }) => {
+        seen.count += 1
+        seen.body ??= await request.clone().json()
+        return undefined
+      }),
+    )
+    return seen
+  }
+
+  it('mirroring: {cdc:{enabled:true}}', async () => {
+    getState().settings.cdc = { ...getState().settings.cdc!, enabled: false }
+    const seen = capture('patch', '*/api/v1/settings/cluster')
+    const user = userEvent.setup()
+    await renderComponent(ProblemNotice, { error: refuse('cdc_disabled') })
+    await user.click(await screen.findByTestId('remedy-fix'))
+    const d = within(await screen.findByRole('dialog', { name: /turn on mirroring/i }))
+    await user.click(d.getByRole('button', { name: /^turn on mirroring$/i }))
+    await waitFor(() => expect(getState().settings.cdc!.enabled).toBe(true))
+    expect(seen.body).toEqual({ cdc: { enabled: true } })
+  })
+
+  it('live transfer: {liveTransfer:{enabled:true}}, and the dialog names the jobs that start', async () => {
+    getState().settings.liveTransfer = { ...getState().settings.liveTransfer!, enabled: false }
+    const seen = capture('patch', '*/api/v1/settings/cluster')
+    const user = userEvent.setup()
+    await renderComponent(ProblemNotice, { error: refuse('live_transfer_disabled') })
+    await user.click(await screen.findByTestId('remedy-fix'))
+    const d = within(await screen.findByRole('dialog', { name: /allow the live transfer/i }))
+    expect(d.getByText(/background jobs of the live transfer/i)).toBeInTheDocument()
+    await user.click(d.getByRole('button', { name: /^allow the live transfer$/i }))
+    await waitFor(() => expect(getState().settings.liveTransfer!.enabled).toBe(true))
+    expect(seen.body).toEqual({ liveTransfer: { enabled: true } })
+  })
+
+  it('warm-up: {enabled:true}', async () => {
+    const seen = capture('patch', '*/api/v1/warmup/settings')
+    const user = userEvent.setup()
+    await renderComponent(ProblemNotice, { error: refuse('warmup_disabled') })
+    await user.click(await screen.findByTestId('remedy-fix'))
+    const d = within(await screen.findByRole('dialog', { name: /switch warm-up on/i }))
+    expect(d.getByText(/stores the switch and nothing else/i)).toBeInTheDocument()
+    await user.click(d.getByRole('button', { name: /^switch warm-up on$/i }))
+    await waitFor(() => expect(seen.body).toEqual({ enabled: true }))
+  })
+
+  it.each([
+    ['clone', /clone of a database/i, 'Turn on clone of a database'],
+    ['databaseSnapshots', /snapshots of a database/i, 'Turn on snapshots of a database'],
+    ['tableSnapshots', /snapshots of a table/i, 'Turn on snapshots of a table'],
+  ])('clone and snapshots, part %s: only that part', async (part, radio, button) => {
+    const seen = capture('put', '*/api/v1/settings/clone-snapshot')
+    const user = userEvent.setup()
+    await renderComponent(ProblemNotice, { error: refuse('clone_snapshot_disabled') })
+    await user.click(await screen.findByTestId('remedy-fix'))
+    const d = within(await screen.findByRole('dialog', { name: /clone and snapshots/i }))
+    // nothing chosen yet: the confirm button is disabled, and a click sends nothing
+    const confirm = d.getByRole('button', { name: /^turn on clone and snapshots$/i })
+    expect(confirm).toBeDisabled()
+    await user.click(d.getByRole('radio', { name: radio }))
+    await user.click(d.getByRole('button', { name: new RegExp(`^${button}$`, 'i') }))
+    await waitFor(() => expect(seen.body).toEqual({ [part]: { enabled: true } }))
+    expect(seen.count).toBe(1)
+  })
+
+  it('sends one request when the confirmation is clicked twice', async () => {
+    getState().settings.cdc = { ...getState().settings.cdc!, enabled: false }
+    let count = 0
+    mockServer.use(
+      http.patch('*/api/v1/settings/cluster', async () => {
+        count += 1
+        await new Promise((r) => setTimeout(r, 300))
+        return undefined
+      }),
+    )
+    const user = userEvent.setup()
+    await renderComponent(ProblemNotice, { error: refuse('cdc_disabled') })
+    await user.click(await screen.findByTestId('remedy-fix'))
+    const d = within(await screen.findByRole('dialog', { name: /turn on mirroring/i }))
+    const confirm = d.getByRole('button', { name: /^turn on mirroring$/i })
+    await user.click(confirm)
+    await user.click(confirm)
+    await waitFor(() => expect(getState().settings.cdc!.enabled).toBe(true))
+    expect(count).toBe(1)
   })
 })

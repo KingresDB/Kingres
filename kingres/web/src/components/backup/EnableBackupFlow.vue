@@ -8,7 +8,7 @@ import CreateRepositoryDialog from './CreateRepositoryDialog.vue'
 import EnableBackupDialog from './EnableBackupDialog.vue'
 import { newEnableBackupDraft } from './enable-backup-draft'
 
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; done: [] }>()
 const adding = ref(false)
 // The choices live here, not in the dialog that is unmounted while "Add a repository" is shown: coming back
 // (after adding one, or after cancelling) finds them as they were, and a repository just added is chosen.
@@ -25,6 +25,7 @@ function created(repository: { repositoryId?: number; id?: number }): void {
     v-else
     :draft="draft"
     @close="emit('close')"
+    @done="emit('done')"
     @add-repository="adding = true"
   />
 </template>
