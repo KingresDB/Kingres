@@ -305,6 +305,14 @@ func Parse(stored []byte) (Settings, error) {
 	return Merge(Defaults(), stored)
 }
 
+// ParseLenient reads a stored document that Parse refused, so that a patch can repair it: the values that can be read are kept, a name that is unknown or a value of the wrong
+// type is dropped (the default stays), and nothing is validated. The caller validates the result after the patch, so a document that is still wrong is refused then.
+func ParseLenient(stored []byte) Settings {
+	out := Defaults()
+	_ = json.Unmarshal(stored, &out) // a partial result is what is wanted: the fields before the one that failed are kept
+	return out
+}
+
 // ServerOverride is the per-server override of the settings that have the level "server" (section 7); a nil field means "the cluster value". The document of a
 // server is stored by the catalogue, and a null in a PUT removes the override.
 type ServerOverride struct {

@@ -122,6 +122,15 @@ func PatchSettings(ctx context.Context, tx pgx.Tx, patch []byte) (settings.Setti
 		return settings.Settings{}, err
 	}
 	cur, err := LoadSettings(ctx, tx)
+	if errors.Is(err, ErrStoredSettingsInvalid) {
+		// A stored document that no longer validates must be repairable by a patch (the contract's 422 backup_setting_conflict says to fix it): lay the patch over what can be
+		// read of it, and let the validation of the result decide.
+		var raw []byte
+		if qerr := tx.QueryRow(ctx, `SELECT value FROM kingres_cp.cluster_setting WHERE key = $1`, KeySettings).Scan(&raw); qerr != nil {
+			return settings.Settings{}, qerr
+		}
+		cur, err = settings.ParseLenient(raw), nil
+	}
 	if err != nil {
 		return settings.Settings{}, err
 	}
