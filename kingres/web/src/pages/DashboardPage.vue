@@ -504,12 +504,26 @@ const metricsUnsupported = computed(() =>
   flex-direction: column;
   gap: var(--s-3);
   padding: var(--s-4) var(--s-5) var(--s-4);
+  box-shadow: var(--shadow-sm);
+}
+.hero-card:hover {
+  box-shadow: var(--shadow);
+  border-color: var(--c-border-strong);
 }
 .hero-head {
   display: flex;
   align-items: center;
-  gap: var(--s-2);
+  gap: var(--s-3);
   color: var(--c-text-muted);
+}
+/* The icon of a card sits in a soft rounded tile. */
+.hero-head > :first-child {
+  box-sizing: content-box;
+  flex: none;
+  padding: 7px;
+  color: var(--c-accent-soft-fg);
+  background: var(--c-accent-soft);
+  border-radius: var(--radius-sm);
 }
 .hero-card .hero-title {
   margin: 0;
@@ -523,9 +537,9 @@ const metricsUnsupported = computed(() =>
   align-items: center;
   flex-wrap: wrap;
   gap: var(--s-2);
-  font-size: 1.75rem;
-  line-height: 1.15;
-  font-weight: 650;
+  font-size: 2rem;
+  line-height: 1.1;
+  font-weight: 700;
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
 }

@@ -58,7 +58,8 @@ const ICON: Record<string, IconName> = { ok: 'check', info: 'info', warn: 'warn'
   padding: var(--s-3) var(--s-3) var(--s-3) var(--s-4);
   border-radius: var(--radius);
   border: 1px solid currentcolor;
-  box-shadow: var(--shadow);
+  border-left-width: 4px;
+  box-shadow: var(--shadow-lg);
   animation: toast-in 180ms var(--ease);
 }
 .toast-text {

@@ -332,8 +332,10 @@ onBeforeUnmount(() => {
   min-height: var(--topbar-h);
   padding: 3px var(--s-4) 0;
   background: var(--topbar-bg);
+  background-image: linear-gradient(180deg, var(--topbar-bg-top), transparent);
   color: var(--topbar-fg);
   border-bottom: 1px solid var(--topbar-border);
+  box-shadow: 0 1px 12px rgb(0 0 0 / 25%);
   /* The logo on black takes the colouring made for dark backgrounds, whatever the theme. */
   --logo-crown: var(--brand-cream);
   --logo-db: var(--brand-gold-light);
@@ -365,7 +367,12 @@ onBeforeUnmount(() => {
   border: 1px solid var(--topbar-border);
   border-radius: var(--radius-sm);
   cursor: pointer;
-  transition: background var(--dur) var(--ease);
+  transition:
+    background var(--dur) var(--ease),
+    border-color var(--dur) var(--ease);
+}
+.top-btn:hover:not([aria-disabled='true']) {
+  border-color: var(--topbar-muted);
 }
 .top-btn:hover:not([aria-disabled='true']) {
   background: var(--topbar-hover);
@@ -450,9 +457,10 @@ onBeforeUnmount(() => {
   max-height: calc(100vh - var(--topbar-h));
   overflow-y: auto;
   flex: none;
-  padding: var(--s-3) var(--s-3) var(--s-5);
+  padding: var(--s-2) var(--s-3) var(--s-5);
   background: var(--c-surface);
   border-right: 1px solid var(--c-border);
+  scrollbar-width: thin;
 }
 .side ul {
   list-style: none;
@@ -463,11 +471,12 @@ onBeforeUnmount(() => {
   gap: 2px;
 }
 .group {
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  letter-spacing: 0.02em;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
   color: var(--c-text-muted);
-  padding: var(--s-3) var(--s-3) var(--s-1);
+  padding: var(--s-4) var(--s-3) var(--s-1);
 }
 .side a {
   position: relative;
@@ -478,7 +487,9 @@ onBeforeUnmount(() => {
   border-radius: var(--radius-sm);
   color: var(--c-text);
   text-decoration: none;
-  transition: background var(--dur) var(--ease);
+  transition:
+    background var(--dur) var(--ease),
+    color var(--dur) var(--ease);
 }
 .nav-off {
   display: block;
@@ -495,9 +506,10 @@ onBeforeUnmount(() => {
   background: var(--c-hover);
 }
 .side a.router-link-active {
-  background: var(--c-info-bg);
-  color: var(--c-info-fg);
+  background: var(--c-accent-soft);
+  color: var(--c-accent-soft-fg);
   font-weight: 600;
+  box-shadow: inset 0 0 0 1px rgb(47 85 216 / 12%);
 }
 /* The one use of the brand gold in the navigation: a mark at the edge of the page you are on. */
 .side a.router-link-active::before {
@@ -508,7 +520,7 @@ onBeforeUnmount(() => {
   bottom: 6px;
   width: 3px;
   border-radius: 0 3px 3px 0;
-  background: var(--brand-gold-deep);
+  background: linear-gradient(180deg, var(--brand-gold-light), var(--brand-gold-deep));
 }
 .help-btn {
   display: flex;

@@ -176,16 +176,16 @@ onBeforeUnmount(() => {
   justify-content: center;
   padding: var(--s-6) var(--s-4);
   background: var(--c-overlay);
-  backdrop-filter: blur(2px);
+  backdrop-filter: blur(4px);
   overflow-y: auto;
 }
 .dlg {
   width: min(540px, 100%);
   background: var(--c-surface);
   color: var(--c-text);
-  border: 1px solid var(--c-border-strong);
+  border: 1px solid var(--c-border);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow);
+  box-shadow: var(--shadow-lg);
   animation: dlg-in 160ms var(--ease);
 }
 @keyframes dlg-in {

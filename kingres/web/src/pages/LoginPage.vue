@@ -130,6 +130,7 @@ async function submit(): Promise<void> {
   display: grid;
   place-items: center;
   padding: var(--s-4);
+  background: radial-gradient(900px 420px at 50% 0, var(--c-accent-soft), transparent 70%);
 }
 .login-logo {
   max-width: 100%;
@@ -147,6 +148,8 @@ async function submit(): Promise<void> {
   position: relative;
   overflow: hidden;
   width: 100%;
+  box-shadow: var(--shadow-lg);
+  padding: var(--s-5) var(--s-5) var(--s-5);
 }
 .login .card::before {
   content: '';
