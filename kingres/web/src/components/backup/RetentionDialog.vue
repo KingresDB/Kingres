@@ -10,6 +10,8 @@ import AppDialog from '@/components/AppDialog.vue'
 import FormField from '@/components/FormField.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
 import SafeName from '@/components/SafeName.vue'
+import DraftNotice from '@/components/DraftNotice.vue'
+import { useDialogDraft } from '@/composables/useDialogDraft'
 import { endpoints } from '@/api/endpoints'
 import { describeProblem } from '@/api/problem'
 import { keys } from '@/api/queries'
@@ -31,19 +33,34 @@ const form = reactive({
   archiveDays: '',
   keepRestorePoints: '',
 })
+// A link in a refusal leaves the page: what was typed is kept for the way back. The form is empty until the policy is read, so
+// the policy read becomes the start (rebase) unless the draft was put back: then what the person typed stays.
+const draft = useDialogDraft(
+  `retention:${props.repository.id}`,
+  `Retention policy of ${props.repository.name}`,
+  form,
+)
 const errors = ref<Record<string, string>>({})
+function fill(d: components['schemas']['BackupRetention']): void {
+  form.fullCount = String(d.fullCount)
+  form.fullDays = String(d.fullDays)
+  form.incrementalPerFull = String(d.incrementalPerFull)
+  form.archiveDays = String(d.archiveDays)
+  form.keepRestorePoints = String(d.keepRestorePoints)
+  draft.rebase()
+}
 watch(
   () => current.data.value,
   (d) => {
-    if (!d) return
-    form.fullCount = String(d.fullCount)
-    form.fullDays = String(d.fullDays)
-    form.incrementalPerFull = String(d.incrementalPerFull)
-    form.archiveDays = String(d.archiveDays)
-    form.keepRestorePoints = String(d.keepRestorePoints)
+    if (d && !draft.restored.value) fill(d)
   },
   { immediate: true },
 )
+// "Start over" gives the policy that the server holds, not the empty form that the dialog started as.
+function startOver(): void {
+  draft.discard()
+  if (current.data.value) fill(current.data.value)
+}
 
 const FIELDS = [
   {
@@ -136,6 +153,7 @@ function submit(): void {
       data-testid="retention-form"
       @submit.prevent="submit"
     >
+      <DraftNotice :show="draft.restored.value" @discard="startOver" />
       <p>
         The policy of <SafeName :value="repository.name" :max="60" />
         <template v-if="current.data.value?.default">

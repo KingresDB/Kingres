@@ -21,6 +21,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsettings"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsource"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/transferconn"
 )
 
 // The runner of the Debezium kinds is a process of the optional package kingres-cdc: kingresd starts one by connecting to its socket (systemd's socket unit, or the launcher of
@@ -52,10 +53,27 @@ func cdcMirrorRunnerID(id int64) string { return fmt.Sprint(id) }
 // takes base + its id.
 const cdcServerIDBase = 4_000_000_000
 
+// checkSourceHost applies the address rule of the live transfer to the host of a source of a Debezium kind each time a runner is given the stored login, not only when the
+// source was made or its address changed: the runner resolves the name itself, so a name that pointed to a public address then and now points to the metadata service of
+// the cloud host, the loopback or a server of this cluster is refused here (a name that changes between this check and the runner's own lookup is the remaining window; the
+// rule cannot be applied inside the runner, which connects by name for the certificate check).
+func (d *cdcDialers) checkSourceHost(ctx context.Context, host string) error {
+	if _, err := d.guard.Check(ctx, host); err != nil {
+		if r, ok := transferconn.IsRefused(err); ok {
+			return fmt.Errorf("the cluster does not connect to the address of this source (%s)", r.Reason)
+		}
+		return err
+	}
+	return nil
+}
+
 // cdcSpec builds the properties of the closed list (design section 8) for a mirror's source. The password is in them and goes to the runner's memory only.
 func (d *cdcDialers) cdcSpec(ctx context.Context, m cdcstore.Mirror, tables []string, snapshotMode string, heartbeat int, acks []string) (cdcstore.Source, map[string]any, error) {
 	src, sec, err := d.sources.Use(ctx, m.SourceID)
 	if err != nil {
+		return src, nil, err
+	}
+	if err := d.checkSourceHost(ctx, src.Host); err != nil {
 		return src, nil, err
 	}
 	p := map[string]any{

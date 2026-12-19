@@ -105,8 +105,14 @@ func embeddedV4(a netip.Addr) (netip.Addr, bool) {
 	switch {
 	case b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b && allZero(b[4:12]):
 		return netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}), true
+	case b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b && b[4] == 0x00 && b[5] == 0x01:
+		// the local-use NAT64 prefix 64:ff9b:1::/48 (RFC 8215, RFC 6052 with a prefix of 48 bits: the address is in bytes 6, 7, 9 and 10)
+		return netip.AddrFrom4([4]byte{b[6], b[7], b[9], b[10]}), true
 	case b[0] == 0x20 && b[1] == 0x02:
 		return netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]}), true
+	case b[0] == 0x20 && b[1] == 0x01 && b[2] == 0 && b[3] == 0:
+		// Teredo (2001::/32): the client address is the last 32 bits, each bit inverted
+		return netip.AddrFrom4([4]byte{^b[12], ^b[13], ^b[14], ^b[15]}), true
 	case allZero(b[0:12]):
 		return netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}), true
 	}

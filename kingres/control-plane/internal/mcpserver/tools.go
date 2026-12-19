@@ -695,6 +695,15 @@ func buildRequest(op contract.Operation, d *mcpcatalog.Operation, a callArgs) (R
 		}
 		req.Query.Set(k, sv)
 	}
+	if d != nil {
+		for _, p := range d.Parameters {
+			if p.In == "query" && p.Required {
+				if _, ok := a.Query[p.Name]; !ok {
+					return req, fmt.Errorf("%s needs the query parameter %s", op.ID, p.Name)
+				}
+			}
+		}
+	}
 	hasBody := len(bytes.TrimSpace(a.Body)) > 0 && string(bytes.TrimSpace(a.Body)) != "null"
 	takesBody := d != nil && d.RequestBody != nil
 	switch {

@@ -214,7 +214,9 @@ const cancelTyped = ref('')
 const cancelError = ref<unknown>(null)
 async function cancelRun(): Promise<void> {
   const t = run.task.value
+  // The button, and Enter in the field of the version, come here: nothing is sent before the version is typed, or twice.
   if (!t || !status.data.value?.targetVersion || acting.value) return
+  if (cancelTyped.value !== status.data.value.targetVersion) return
   cancelError.value = null
   acting.value = true
   try {
@@ -734,12 +736,19 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
       Nothing is installed.
     </p>
   </TaskActionDialog>
-  <AppDialog v-if="cancelling" title="Cancel the upgrade" @close="cancelling = false">
+  <AppDialog
+    v-if="cancelling"
+    title="Cancel the upgrade"
+    :persistent="acting"
+    @close="cancelling = false"
+  >
     <p>
       Servers that were installed stay at the new version and the state stays mixed. After the first
       extension update this only records a note. Type the target version to confirm.
     </p>
-    <TypeToConfirm v-model="cancelTyped" :expected="status.data.value?.targetVersion ?? ''" />
+    <form @submit.prevent="cancelRun">
+      <TypeToConfirm v-model="cancelTyped" :expected="status.data.value?.targetVersion ?? ''" />
+    </form>
     <ProblemNotice v-if="cancelError" :error="cancelError" />
     <template #footer>
       <button type="button" class="btn" @click="cancelling = false">Keep going</button>
@@ -778,7 +787,7 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
     </p>
   </TaskActionDialog>
   <RetireKeyDialog v-if="retiring" :fingerprint="retiring" @close="retiring = null" />
-  <AppDialog v-if="clearing" title="Clear the state" @close="clearing = false">
+  <AppDialog v-if="clearing" title="Clear the state" :persistent="acting" @close="clearing = false">
     <p>
       The state is cleared when every server runs the target version and the final check is clean.
     </p>

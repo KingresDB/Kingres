@@ -15,6 +15,7 @@ import SafeName from '@/components/SafeName.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import TableWrap from '@/components/TableWrap.vue'
 import EpochCard from '@/components/ledger/EpochCard.vue'
+import { useResumeDialog } from '@/composables/useResumeDialog'
 import WitnessDialog from '@/components/ledger/WitnessDialog.vue'
 import WitnessPolicyDialog from '@/components/ledger/WitnessPolicyDialog.vue'
 import WitnessSettingsDialog from '@/components/ledger/WitnessSettingsDialog.vue'
@@ -47,6 +48,18 @@ const dialog = ref<
   | null
 >(null)
 const notice = ref<string | null>(null)
+// The way back from a step the dialog sent the person to opens it again, with what they had typed.
+useResumeDialog(
+  () => ['witness:new', 'witness-settings', ...list.value.map((w) => `witness:${w.id}`)],
+  (key) => {
+    if (key === 'witness-settings') dialog.value = { kind: 'settings' }
+    else
+      dialog.value = {
+        kind: 'edit',
+        witness: list.value.find((w) => `witness:${w.id}` === key) ?? null,
+      }
+  },
+)
 
 const toggle = useMutation({
   mutationFn: (v: { w: LedgerWitness; enabled: boolean }) =>

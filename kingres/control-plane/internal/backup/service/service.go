@@ -240,6 +240,9 @@ func (s *Service) UpdateSettings(ctx context.Context, patch []byte) (settings.Se
 // settingsValidation turns what the settings say about a refused document into the ValidationError of the request: every refused value is a mistake of its own, named by
 // its setting; an unknown name is one mistake. Any other error is returned as it is.
 func settingsValidation(err error) error {
+	if errors.Is(err, catalog.ErrStoredSettingsInvalid) {
+		return err // the stored document is wrong, not the request: the handler answers 422 backup_setting_conflict
+	}
 	var ve *settings.ValidationError
 	if errors.As(err, &ve) {
 		items := make([]*ValidationError, 0, len(ve.Problems))

@@ -11,6 +11,8 @@ import { useQuery } from '@tanstack/vue-query'
 import AppDialog from '@/components/AppDialog.vue'
 import GateButton from '@/components/GateButton.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
+import DraftNotice from '@/components/DraftNotice.vue'
+import { noDialogDraft, useDialogDraft } from '@/composables/useDialogDraft'
 import SafeName from '@/components/SafeName.vue'
 import StatusBadge from '@/components/StatusBadge.vue'
 import TableWrap from '@/components/TableWrap.vue'
@@ -90,6 +92,12 @@ const form = reactive({
   value: props.preset?.value ?? '',
   remove: props.revert ? props.revert.oldValue === null : props.preset?.value === null,
 })
+// A link in a refusal leaves the page: what was typed is kept for the way back. Only the plain edit of a parameter (opened from the
+// list) is reopened by the page; a revert and the time zone dialogs start from a given value and keep nothing.
+const draft =
+  props.revert || props.preset
+    ? noDialogDraft()
+    : useDialogDraft(`config-edit:${props.name}`, `Change ${props.name}`, form)
 const locked = computed(() => props.revert !== undefined && props.revert !== null)
 const levelLocked = computed(() => locked.value || props.preset?.lockLevel === true)
 let primed = false
@@ -102,7 +110,10 @@ watch(
       form.value = props.revert.oldValue ?? ''
       return
     }
-    if (props.preset?.value === undefined || props.preset?.value === '') {
+    if (
+      !draft.restored.value &&
+      (props.preset?.value === undefined || props.preset?.value === '')
+    ) {
       // Read from the parameter itself: this runs at once when the parameter is already cached, before the
       // computed values below exist.
       const here = param.overrides.find(
@@ -226,10 +237,10 @@ const verdict = computed<{ ok: boolean; message: string; normalized: string }>((
 
 let sent: ConfigChangeRequest | null = null
 const action = useTaskAction<'first' | 'retry'>(
-  (how) => {
+  draft.guard(async (how) => {
     if (how === 'first' && props.revert) return endpoints.revertConfigChange(props.revert.changeId)
     return endpoints.applyConfigChange((sent ?? request.value) as ConfigChangeRequest)
-  },
+  }),
   {
     invalidate: () => [
       keys.config,
@@ -246,6 +257,8 @@ const action = useTaskAction<'first' | 'retry'>(
 const started = computed(() => action.task.value !== null)
 const configServers = useConfigServers(started)
 async function apply(how: 'first' | 'retry'): Promise<void> {
+  // a first apply that is on its way, or that already made its task, is not sent again
+  if (how === 'first' && (action.isStarting.value || started.value)) return
   if (how === 'first') sent = request.value
   await action.run(how)
 }
@@ -413,6 +426,7 @@ const valueId = 'cfg-value'
       @retry="parameter.refetch()"
     />
     <template v-else-if="p && !started">
+      <DraftNotice :show="draft.restored.value" @discard="draft.discard()" />
       <p class="muted">
         <SafeName :value="p.description" kind="text" :max="300" />
         <template v-if="p.restartRequired"> A change takes effect after a restart.</template>

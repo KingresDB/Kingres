@@ -37,6 +37,12 @@ const settingKeys = ref<Repo | null>(null)
 const checkingKey = ref<Repo | null>(null)
 const probing = ref<Repo | null>(null)
 const editingRetention = ref<Repo | null>(null)
+useResumeDialog(
+  () => repos.items.value.map((r) => `retention:${r.id}`),
+  (key) => {
+    editingRetention.value = repos.items.value.find((r) => `retention:${r.id}` === key) ?? null
+  },
+)
 const expiring = ref<Repo | null>(null)
 const deleting = ref<Repo | null>(null)
 const client = useQueryClient()

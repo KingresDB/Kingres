@@ -10,6 +10,7 @@ import ExportDatabaseDialog from './ExportDatabaseDialog.vue'
 import ValidateArchiveDialog from './ValidateArchiveDialog.vue'
 import TransferOffNote from './TransferOffNote.vue'
 import { useClusterSettings, useTasks } from '@/api/queries'
+import { useResumeDialog } from '@/composables/useResumeDialog'
 import { consoleIsSecure, INSECURE_TRANSFER_REASON } from '@/lib/transport'
 
 const props = defineProps<{ databaseName: string }>()
@@ -39,6 +40,11 @@ const validateReason = computed(() =>
       : INSECURE_TRANSFER_REASON,
 )
 const open = ref<'export' | 'validate' | null>(null)
+// The way back from a step the export dialog sent the person to opens it again, with what they had typed.
+useResumeDialog(
+  () => `export-database:${props.databaseName}`,
+  () => (open.value = 'export'),
+)
 </script>
 
 <template>

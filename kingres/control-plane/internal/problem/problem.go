@@ -538,7 +538,7 @@ var specs = map[Code]struct {
 
 	// backup and restore (contract 0.49.0)
 	BackupDisabled:                    {409, "Backup is switched off", "backup-disabled"},
-	BackupSettingConflict:             {409, "The stored backup settings are not valid", "backup-setting-conflict"},
+	BackupSettingConflict:             {422, "The stored backup settings are not valid", "backup-setting-conflict"},
 	RepositoryBelongsToAnotherCluster: {409, "The repository belongs to another cluster", "repository-belongs-to-another-cluster"},
 	RepositoryUnreachable:             {409, "The repository cannot be reached", "repository-unreachable"},
 	RepositoryOnDataDisk:              {409, "The repository is on the disk of the instances", "repository-on-data-disk"},

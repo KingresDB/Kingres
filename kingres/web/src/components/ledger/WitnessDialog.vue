@@ -9,6 +9,8 @@ import { useMutation, useQueryClient } from '@tanstack/vue-query'
 import AppDialog from '@/components/AppDialog.vue'
 import FormField from '@/components/FormField.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
+import DraftNotice from '@/components/DraftNotice.vue'
+import { useDialogDraft } from '@/composables/useDialogDraft'
 import { endpoints } from '@/api/endpoints'
 import { ApiError, describeProblem } from '@/api/problem'
 import { keys } from '@/api/queries'
@@ -34,6 +36,14 @@ const form = reactive<WitnessForm>({
   independent: props.witness?.independentOfLogOperator ?? false,
   enabled: props.witness?.enabled ?? false,
 })
+// A link in a refusal leaves the page: what was typed is kept for the way back. The statement of independence is a claim
+// the person makes about the witness: it is asked again, like an acknowledgement.
+const draft = useDialogDraft(
+  `witness:${props.witness?.id ?? 'new'}`,
+  props.witness ? 'Edit the witness' : 'Add a witness',
+  form,
+  ['independent'],
+)
 const errors = ref<Record<string, string>>({})
 const unchanged = ref(false)
 
@@ -113,6 +123,7 @@ function submit(): void {
       data-testid="witness-form"
       @submit.prevent="submit"
     >
+      <DraftNotice :show="draft.restored.value" acknowledgements @discard="draft.discard()" />
       <FormField
         v-slot="slot"
         label="Name"

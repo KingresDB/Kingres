@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"path/filepath"
 	"strings"
 )
 
@@ -90,7 +91,15 @@ func loginCommand() *Command {
 					return err
 				}
 				pname := cf.ProfileName(c.G.Profile, c.App.env)
-				cf.Profiles[pname] = Profile{URL: conn.URL, CAFile: conn.CAFile, ServerName: conn.ServerName, Username: name, Token: token, ExpiresAt: expires}
+				// A relative path would name another file (or none) when a later command runs in another directory, as the
+				// MCP client does with 'mcp serve': the profile keeps the absolute path.
+				caFile := conn.CAFile
+				if caFile != "" {
+					if abs, err := filepath.Abs(caFile); err == nil {
+						caFile = abs
+					}
+				}
+				cf.Profiles[pname] = Profile{URL: conn.URL, CAFile: caFile, ServerName: conn.ServerName, Username: name, Token: token, ExpiresAt: expires}
 				cf.Current = pname
 				if err := cf.Save(path); err != nil {
 					return err

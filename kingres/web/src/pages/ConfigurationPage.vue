@@ -11,6 +11,8 @@ import PageHeader from '@/components/PageHeader.vue'
 import RoleNote from '@/components/RoleNote.vue'
 import TabBar from '@/components/TabBar.vue'
 import { keepReturn } from '@/lib/return-to'
+import { hasDraft } from '@/lib/dialog-drafts'
+import { useResumeDialog } from '@/composables/useResumeDialog'
 import GateButton from '@/components/GateButton.vue'
 import SafeName from '@/components/SafeName.vue'
 import ParametersPanel from '@/components/config/ParametersPanel.vue'
@@ -51,6 +53,16 @@ const unsupported = computed(() => isUnsupported(servers.error.value))
 
 const editing = ref<string | null>(null)
 const reverting = ref<ConfigChange | null>(null)
+// The way back from a step the dialog sent the person to opens it again, with what they had typed.
+// The page cannot list the parameters that have a draft: it accepts the key that a draft of this kind exists for.
+const PREFIX = 'config-edit:'
+useResumeDialog(
+  () => {
+    const asked = route.query.resume
+    return typeof asked === 'string' && asked.startsWith(PREFIX) && hasDraft(asked) ? asked : null
+  },
+  (key) => (editing.value = key.slice(PREFIX.length)),
+)
 const restarting = ref(false)
 </script>
 

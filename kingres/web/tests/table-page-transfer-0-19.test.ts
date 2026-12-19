@@ -60,7 +60,9 @@ describe('the table page header', () => {
       kind: 'table.alter',
       subject: { type: 'table', id: 'shop/public.notes' },
       steps: ['a', 'b'],
-      durationMs: 600,
+      // longer than a poll of the page: a task that ended before the page read it again was never seen, and the
+      // test failed on a busy machine
+      durationMs: 6000,
       apply: () => undefined,
     })
     await waitFor(() => expect(button).toHaveAttribute('aria-disabled', 'true'), { timeout: 15000 })

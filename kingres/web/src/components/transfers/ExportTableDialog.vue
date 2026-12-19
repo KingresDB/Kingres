@@ -8,6 +8,8 @@ import { computed, reactive, ref, watch } from 'vue'
 import TaskActionDialog from '@/components/TaskActionDialog.vue'
 import FormField from '@/components/FormField.vue'
 import ProblemNotice from '@/components/ProblemNotice.vue'
+import DraftNotice from '@/components/DraftNotice.vue'
+import { useDialogDraft } from '@/composables/useDialogDraft'
 import QueryBoundary from '@/components/QueryBoundary.vue'
 import SafeName from '@/components/SafeName.vue'
 import ExportResult from './ExportResult.vue'
@@ -70,13 +72,21 @@ const validate = (): boolean => {
   return Object.keys(errors.value).length === 0
 }
 
-const start = () => {
+// A link in a refusal leaves the page: what was typed is kept for the way back; once the export started nothing is kept.
+// The acknowledgement about code of other roles is asked again.
+const draft = useDialogDraft(
+  `export-table:${props.databaseName}.${props.table.schema}.${props.table.name}`,
+  `Export ${props.table.schema}.${props.table.name} as CSV`,
+  form,
+)
+if (draft.restored.value) retentionEdited.value = true
+const start = draft.guard(async () => {
   const request = exportRequest({
     ...form,
     columns: chooseColumns.value ? allColumns.value.filter((c) => picked.value.includes(c)) : null,
   })
   return endpoints.exportTable(props.databaseName, props.table.schema, props.table.name, request)
-}
+})
 
 /** After a refusal for code of another role the person can accept the risk and confirm again. */
 const untrusted = (error: unknown): boolean =>
@@ -95,6 +105,7 @@ const untrusted = (error: unknown): boolean =>
     @close="emit('close')"
   >
     <template #default="{ fieldErrors }">
+      <DraftNotice :show="draft.restored.value" acknowledgements @discard="draft.discard()" />
       <p v-if="off" class="notice tone-info" role="status" data-testid="export-off">
         <span aria-hidden="true">&#9432;</span>
         <span>Data transfer is turned off for this cluster (Settings, Data transfer).</span>

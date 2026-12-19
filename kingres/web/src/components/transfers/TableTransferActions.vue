@@ -11,6 +11,7 @@ import ImportTableDialog from './ImportTableDialog.vue'
 import TransferOffNote from './TransferOffNote.vue'
 import { useClusterSettings } from '@/api/queries'
 import { useTransferGate } from '@/composables/useTransferGate'
+import { useResumeDialog } from '@/composables/useResumeDialog'
 import type { Table } from '@/api/types'
 
 const props = withDefaults(
@@ -30,6 +31,11 @@ const gate = useTransferGate(
 const settings = useClusterSettings()
 const off = computed(() => settings.data.value?.dataTransfer?.enabled === false)
 const open = ref<'export' | 'import' | null>(null)
+// The way back from a step the export dialog sent the person to opens it again, with what they had typed.
+useResumeDialog(
+  () => `export-table:${props.databaseName}.${props.table.schema}.${props.table.name}`,
+  () => (open.value = 'export'),
+)
 </script>
 
 <template>

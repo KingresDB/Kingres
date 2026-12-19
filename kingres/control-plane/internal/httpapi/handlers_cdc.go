@@ -870,6 +870,9 @@ func (s *Server) releaseCdcMirrorTables(c *call, w http.ResponseWriter, r *http.
 	if req.Confirm != "release the tables" {
 		return problem.Validation("The request is not valid.", problem.FieldError{Field: "/confirm", Message: `must be the text "release the tables"`, Code: "confirmation"})
 	}
+	if p := releaseRequestProblem(req); p != nil {
+		return p
+	}
 	if s.deps.Cdc == nil {
 		return problem.New(problem.RunnerUnavailable, "This build cannot run the tasks of a mirror.").WithRetryAfter(30)
 	}
@@ -885,6 +888,28 @@ func (s *Server) releaseCdcMirrorTables(c *call, w http.ResponseWriter, r *http.
 	c.addDetails(map[string]any{"databaseName": req.DatabaseName, "tables": req.Tables, "taskId": t.ID})
 	s.accepted(w, r, t)
 	return nil
+}
+
+// releaseRequestProblem checks the members of CdcRelease that the contract limits (databaseName 1 to 63 bytes, tables 1 or more of at most 130 bytes), so that a request
+// that cannot name a table is a 400 and not a task that fails after it was made.
+func releaseRequestProblem(req api.CdcRelease) *problem.Problem {
+	var errs []problem.FieldError
+	if n := len(req.DatabaseName); n < 1 || n > 63 {
+		errs = append(errs, problem.FieldError{Field: "/databaseName", Message: "must be between 1 and 63 bytes", Code: "out_of_range"})
+	}
+	if len(req.Tables) == 0 {
+		errs = append(errs, problem.FieldError{Field: "/tables", Message: "name at least one table", Code: "required"})
+	}
+	for i, t := range req.Tables {
+		if len(t) < 3 || len(t) > 130 || !strings.Contains(t, ".") {
+			errs = append(errs, problem.FieldError{Field: "/tables/" + strconv.Itoa(i), Message: "must be a table as schema.table of at most 130 bytes", Code: "pattern"})
+			break
+		}
+	}
+	if len(errs) == 0 {
+		return nil
+	}
+	return problem.Validation("The request is not valid.", errs...)
 }
 
 func (s *Server) cutoverCdcMirror(c *call, w http.ResponseWriter, r *http.Request) error {

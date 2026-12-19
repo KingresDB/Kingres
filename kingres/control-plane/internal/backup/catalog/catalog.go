@@ -40,6 +40,9 @@ type DB interface {
 // ErrNotFound is returned when a row is not there.
 var ErrNotFound = errors.New("not found")
 
+// ErrStoredSettingsInvalid wraps the error of LoadSettings when the stored document backup.settings does not validate.
+var ErrStoredSettingsInvalid = errors.New("the stored backup settings are not valid")
+
 func readBool(ctx context.Context, db DB, key string) (bool, error) {
 	var raw []byte
 	err := db.QueryRow(ctx, `SELECT value FROM kingres_cp.cluster_setting WHERE key = $1`, key).Scan(&raw)
@@ -105,7 +108,12 @@ func LoadSettings(ctx context.Context, db DB) (settings.Settings, error) {
 	if err != nil {
 		return settings.Settings{}, fmt.Errorf("reading %s: %w", KeySettings, err)
 	}
-	return settings.Parse(raw)
+	st, err := settings.Parse(raw)
+	if err != nil {
+		// The document that is stored no longer validates (contract: 422 backup_setting_conflict). It is not the fault of the request that read it.
+		return settings.Settings{}, fmt.Errorf("%w: %w", ErrStoredSettingsInvalid, err)
+	}
+	return st, nil
 }
 
 // PatchSettings merges a patch into the stored document, validates the result and stores it, in one transaction that locks the row; it returns the new document.
