@@ -305,14 +305,23 @@ func Parse(stored []byte) (Settings, error) {
 	return Merge(Defaults(), stored)
 }
 
-// ParseLenient reads a stored document that Parse refused, so that a patch can repair it. It starts from the defaults and unmarshals the document over them: encoding/json
-// does not stop at a value of the wrong type but skips that field (the default stays) and goes on with the rest, and it ignores a name that is unknown; a syntax error
-// leaves the defaults. Nothing is validated here; the caller validates the result after the patch, so a document that is still wrong is
-// refused then.
-func ParseLenient(stored []byte) Settings {
+// ParseUnvalidated reads a stored document as strictly as Parse (a missing field takes its default; an unknown name, a value of the wrong type or a second JSON value
+// is an error) but does not validate the values. It is the start of the repair of a document that Parse refused only because a value is out of its range or two values
+// disagree: every value of the document is read, none is dropped or replaced by a default on the way, and the caller validates the result after the patch.
+func ParseUnvalidated(stored []byte) (Settings, error) {
 	out := Defaults()
-	_ = json.Unmarshal(stored, &out) // the error is ignored on purpose: a type error skips only that field, and a syntax error leaves the defaults (encoding/json checks the syntax before it fills anything)
-	return out
+	if len(bytes.TrimSpace(stored)) == 0 {
+		return out, nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(stored))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&out); err != nil {
+		return Defaults(), fmt.Errorf("stored settings: %w", err)
+	}
+	if dec.More() {
+		return Defaults(), errors.New("stored settings: more than one JSON value")
+	}
+	return out, nil
 }
 
 // ServerOverride is the per-server override of the settings that have the level "server" (section 7); a nil field means "the cluster value". The document of a

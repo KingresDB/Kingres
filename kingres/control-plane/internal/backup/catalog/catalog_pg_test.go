@@ -199,7 +199,7 @@ func TestAPatchRepairsAStoredSettingsDocumentThatNoLongerValidates(t *testing.T)
 		if err != nil {
 			t.Fatal(err)
 		}
-		s, err := catalog.PatchSettings(ctx, tx, []byte(p))
+		s, err := catalog.RepairSettings(ctx, tx, []byte(p))
 		if err != nil {
 			_ = tx.Rollback(ctx)
 			return s, err
@@ -226,6 +226,22 @@ func TestAPatchRepairsAStoredSettingsDocumentThatNoLongerValidates(t *testing.T)
 		t.Fatalf("LoadSettings after the refused patch: %v", err)
 	}
 
+	// (d) a step of the service (PatchSettings, not the repair of an operator) does not repair the document on the way: it fails, and the row is unchanged
+	{
+		tx, err := e.sys.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = catalog.PatchSettings(ctx, tx, []byte(`{"archive":{"timeoutSeconds":600}}`))
+		_ = tx.Rollback(ctx)
+		if !errors.Is(err, catalog.ErrStoredSettingsInvalid) {
+			t.Fatalf("PatchSettings of a broken document: %v", err)
+		}
+		if got := rawRow(); got != before {
+			t.Fatalf("the row changed after PatchSettings: %s", got)
+		}
+	}
+
 	// (a) a patch that fixes it is stored, and the values that were valid are kept
 	got, err := patch(`{"archive":{"timeoutSeconds":600}}`)
 	if err != nil || got.Archive.TimeoutSeconds != 600 {
@@ -240,6 +256,24 @@ func TestAPatchRepairsAStoredSettingsDocumentThatNoLongerValidates(t *testing.T)
 	}
 	if again.Probe != settings.Defaults().Probe {
 		t.Fatalf("a setting that was not stored changed: %+v", again.Probe)
+	}
+
+	// (e) a stored document with a name this version does not know, or a value of the wrong type, is not repaired: the patch would drop that value without anyone
+	// choosing it. The answer stays ErrStoredSettingsInvalid (422) and the row is unchanged.
+	for _, doc := range []string{
+		`{"archive":{"timeoutSeconds":600},"nosuchsetting":1,"summaries":{"keepDays":30}}`,
+		`{"archive":{"timeoutSeconds":600},"summaries":{"keepDays":"30"}}`,
+	} {
+		if _, err := e.sys.Exec(ctx, `UPDATE kingres_cp.cluster_setting SET value = $2::jsonb WHERE key = $1`, catalog.KeySettings, doc); err != nil {
+			t.Fatal(err)
+		}
+		was := rawRow()
+		if _, err := patch(`{"probe":{"megabytes":128}}`); !errors.Is(err, catalog.ErrStoredSettingsInvalid) {
+			t.Fatalf("a repair of %s: %v", doc, err)
+		}
+		if got := rawRow(); got != was {
+			t.Fatalf("the row of %s changed: %s", doc, got)
+		}
 	}
 }
 
