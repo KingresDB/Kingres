@@ -21,10 +21,16 @@ body {
   font-feature-settings:
     'tnum' 0,
     'cv11' 1;
-  background: var(--c-bg);
+  background:
+    var(--page-glow) no-repeat,
+    var(--c-bg);
   color: var(--c-text);
   font-size: var(--fs-md);
   line-height: var(--lh);
+}
+::selection {
+  background: var(--c-accent-soft);
+  color: var(--c-accent-soft-fg);
 }
 
 h1,
@@ -37,8 +43,8 @@ h4 {
 }
 h1 {
   font-size: var(--fs-2xl);
-  font-weight: 650;
-  letter-spacing: -0.02em;
+  font-weight: 700;
+  letter-spacing: -0.025em;
 }
 h2 {
   font-size: var(--fs-xl);
@@ -54,6 +60,11 @@ p {
 }
 a {
   color: var(--c-accent);
+  text-underline-offset: 0.18em;
+  text-decoration-thickness: 1px;
+}
+a:hover {
+  text-decoration-thickness: 2px;
 }
 code,
 pre,
@@ -144,6 +155,9 @@ pre,
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-sm);
   padding: var(--s-4) var(--s-5);
+  transition:
+    box-shadow var(--dur) var(--ease),
+    border-color var(--dur) var(--ease);
 }
 .card > h2,
 .card > h3,
@@ -163,7 +177,8 @@ pre,
 }
 .kpi .value {
   font-size: var(--fs-2xl);
-  font-weight: 600;
+  font-weight: 700;
+  letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
 }
 
@@ -186,10 +201,12 @@ pre,
   transition:
     background var(--dur) var(--ease),
     border-color var(--dur) var(--ease),
-    box-shadow var(--dur) var(--ease);
+    box-shadow var(--dur) var(--ease),
+    transform var(--dur) var(--ease);
 }
 .btn:hover:not(:disabled) {
   background: var(--c-surface-2);
+  box-shadow: var(--shadow);
 }
 .btn:active:not(:disabled) {
   transform: translateY(1px);
@@ -200,9 +217,10 @@ pre,
   cursor: not-allowed;
 }
 .btn-primary {
-  background: var(--c-accent);
+  background: var(--grad-accent);
   border-color: var(--c-accent);
   color: var(--c-accent-text);
+  font-weight: 600;
 }
 .btn-primary:hover:not(:disabled) {
   background: var(--c-accent-hover);
@@ -297,6 +315,7 @@ textarea:focus-visible {
   outline: 2px solid var(--c-focus);
   outline-offset: 0;
   border-color: var(--c-focus);
+  box-shadow: var(--ring);
 }
 textarea {
   width: 100%;
@@ -374,7 +393,7 @@ table.table {
 .table th {
   font-size: var(--fs-xs);
   font-weight: 600;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.04em;
   color: var(--c-text-muted);
   background: var(--c-surface-2);
   white-space: nowrap;
@@ -420,7 +439,8 @@ table.table {
   border-radius: 999px;
   font-size: var(--fs-xs);
   font-weight: 600;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.01em;
+  padding-inline: 0.6rem;
   white-space: nowrap;
   border: 1px solid transparent;
 }
@@ -469,7 +489,8 @@ table.table {
 .progress > span {
   display: block;
   height: 100%;
-  background: var(--c-accent);
+  border-radius: 999px;
+  background: var(--grad-accent);
   transition: width 0.3s ease;
 }
 
@@ -655,7 +676,7 @@ kbd {
   gap: var(--s-2);
   padding: var(--s-6) var(--s-4);
   text-align: center;
-  background: var(--c-surface);
+  background: linear-gradient(180deg, var(--c-surface-2), var(--c-surface) 60%);
   border: 1px dashed var(--c-border-strong);
   border-radius: var(--radius-lg);
 }
@@ -706,6 +727,13 @@ a.card-link {
 a.card-link:hover {
   border-color: var(--c-border-strong);
   box-shadow: var(--shadow);
+}
+.card:is(a, button):hover {
+  box-shadow: var(--shadow);
+}
+.card-lift:hover {
+  box-shadow: var(--shadow);
+  border-color: var(--c-border-strong);
 }
 
 @media (max-width: 860px) {
@@ -778,5 +806,17 @@ a.card-link:hover {
   }
   .table-cards .actions {
     justify-content: flex-start;
+  }
+}
+
+/* Less motion on request: transitions and animations end at once, nothing slides or pulses. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
