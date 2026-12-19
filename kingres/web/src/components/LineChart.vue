@@ -3,10 +3,12 @@
 <script setup lang="ts">
 // A small dependency-free SVG line chart for the metrics endpoint. Multiple series share axes.
 // Lines differ by colour and by dash pattern, and the legend names every series.
-import { computed } from 'vue'
+import { computed, useId } from 'vue'
 import SafeName from './SafeName.vue'
 import { formatBytes, formatNumber } from '@/lib/format'
 import { safeText } from '@/lib/safe-text'
+
+const uid = useId()
 
 export interface ChartSeries {
   label: string
@@ -136,7 +138,7 @@ const description = computed(() =>
     >
       <defs>
         <linearGradient
-          id="kd-fade-grad"
+          :id="`${uid}-grad`"
           gradientUnits="userSpaceOnUse"
           x1="0"
           y1="0"
@@ -146,8 +148,15 @@ const description = computed(() =>
           <stop offset="0" stop-color="#fff" />
           <stop offset="1" stop-color="#000" />
         </linearGradient>
-        <mask id="kd-fade" maskUnits="userSpaceOnUse" x="0" y="0" :width="W" :height="height">
-          <rect x="0" y="0" :width="W" :height="height" fill="url(#kd-fade-grad)" />
+        <mask
+          :id="`${uid}-fade`"
+          maskUnits="userSpaceOnUse"
+          x="0"
+          y="0"
+          :width="W"
+          :height="height"
+        >
+          <rect x="0" y="0" :width="W" :height="height" :fill="`url(#${uid}-grad)`" />
         </mask>
       </defs>
       <g class="grid">
@@ -166,7 +175,7 @@ const description = computed(() =>
           :d="p.area"
           :class="['area', p.cls]"
           stroke="none"
-          mask="url(#kd-fade)"
+          :mask="`url(#${uid}-fade)`"
         />
       </template>
       <path

@@ -103,16 +103,30 @@ describe.each([
   })
 })
 
+describe.each([
+  ['light', light],
+  ['dark', dark],
+])('non-text contrast in the %s theme', (_n, vars) => {
+  it.each(['c-bg', 'c-surface', 'c-surface-2', 'c-side'])(
+    'the control border is at least 3:1 on %s (WCAG 1.4.11)',
+    (bg) => {
+      expect(ratio(vars['c-border-strong'] as string, vars[bg] as string)).toBeGreaterThanOrEqual(3)
+    },
+  )
+})
+
 describe('primary button gradient', () => {
   it.each([
-    ['light', ':root {'],
-    ['dark', ":root[data-theme='dark']"],
-  ])('both ends of the %s gradient keep 4.5:1 with the button text', (_n, sel) => {
+    ['light', ':root {', 'grad-accent'],
+    ['dark', ":root[data-theme='dark']", 'grad-accent'],
+    ['light hover', ':root {', 'grad-accent-hover'],
+    ['dark hover', ":root[data-theme='dark']", 'grad-accent-hover'],
+  ])('both ends of the %s gradient keep 4.5:1 with the button text', (_n, sel, name) => {
     const open = css.indexOf('{', css.indexOf(sel))
-    const m =
-      /--grad-accent:\s*linear-gradient\(180deg,\s*(#[0-9a-f]{6}),\s*(#[0-9a-f]{6})\)/i.exec(
-        css.slice(open),
-      )
+    const m = new RegExp(
+      `--${name}:\\s*linear-gradient\\(180deg,\\s*(#[0-9a-f]{6}),\\s*(#[0-9a-f]{6})\\)`,
+      'i',
+    ).exec(css.slice(open))
     const vars = block(sel)
     for (const end of [m?.[1], m?.[2]]) {
       expect(ratio(vars['c-accent-text'] as string, end as string)).toBeGreaterThanOrEqual(4.5)

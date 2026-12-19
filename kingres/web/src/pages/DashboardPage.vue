@@ -501,7 +501,6 @@ const metricsUnsupported = computed(() =>
 }
 .hero-card {
   position: relative;
-  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: var(--s-3);
@@ -513,8 +512,9 @@ const metricsUnsupported = computed(() =>
 .hero-card::before {
   content: '';
   position: absolute;
-  inset: 0 0 auto 0;
+  inset: -1px -1px auto -1px;
   height: 4px;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
   background: var(--strip);
 }
 .hero-card:has(.tone-ok, .seg-ok),
@@ -581,9 +581,7 @@ const metricsUnsupported = computed(() =>
   font-size: var(--fs-sm);
   font-weight: 500;
 }
-.hero-spark + .hero-link {
-  margin-top: 0;
-}
+
 .stat-strip {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--s-4);
