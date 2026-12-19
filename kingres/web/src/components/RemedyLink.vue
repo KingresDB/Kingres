@@ -6,6 +6,7 @@
 // why the action waits (a GateButton's blockedReason is only read by a screen reader and a tooltip).
 import { computed } from 'vue'
 import { RouterLink, useRoute } from 'vue-router'
+import RemedyAction from './RemedyAction.vue'
 import { requiredRoleFor } from '@/api/roles'
 import { remedyForPage, type Remedy } from '@/lib/remedies'
 import { withReturn } from '@/lib/return-to'
@@ -14,6 +15,7 @@ import { useSessionStore } from '@/stores/session'
 const props = withDefaults(defineProps<{ remedy: Remedy | null; reason?: string }>(), {
   reason: '',
 })
+const emit = defineEmits<{ fixed: [] }>()
 const session = useSessionStore()
 const allowed = computed(() => (props.remedy ? session.can(props.remedy.op) : false))
 const route = useRoute()
@@ -28,9 +30,11 @@ const role = computed(() => (props.remedy ? requiredRoleFor(props.remedy.op) : '
   <p v-if="remedy || reason" class="remedy muted" data-testid="remedy">
     <span v-if="reason">{{ reason }} </span>
     <template v-if="remedy">
-      <RouterLink v-if="allowed" :to="target" data-testid="remedy-link">{{
-        remedy.label
-      }}</RouterLink>
+      <template v-if="allowed">
+        <RemedyAction v-if="remedy.fix" :fix="remedy.fix" @fixed="emit('fixed')" />
+        <template v-if="remedy.fix"> or </template>
+        <RouterLink :to="target" data-testid="remedy-link">{{ remedy.label }}</RouterLink>
+      </template>
       <span v-else data-testid="remedy-role"
         >{{ remedy.label }} needs the {{ role }} cluster role: ask someone who has it.</span
       >

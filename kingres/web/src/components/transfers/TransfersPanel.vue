@@ -116,10 +116,11 @@ function levels(e: DataExport): string {
       <span aria-hidden="true">&#9432;</span>
       <span
         >Data transfer is turned off for this cluster, so tables cannot be exported or imported. An
-        administrator can turn it on under
+        administrator can turn it on:
         <PrereqLink
           :to="{ name: 'settings', hash: '#settings-data-transfer' }"
           op="updateClusterSettings"
+          :fix="{ kind: 'setting', id: 'dataTransfer' }"
           >Settings, Data transfer</PrereqLink
         >.</span
       >

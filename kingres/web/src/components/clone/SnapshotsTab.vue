@@ -194,9 +194,9 @@ const spacePercent = computed(() =>
     >
       <p v-if="!enabled" class="notice tone-info" role="status" data-testid="snapshots-off">
         <span aria-hidden="true">&#9432;</span>
-        Snapshots are turned off. Switch them on in
-        <CloneSettingsLink />; nothing is asked of the servers until then. The snapshots that exist
-        can still be listed, changed and deleted.
+        Snapshots are turned off.
+        <CloneSettingsLink part="databaseSnapshots" />; nothing is asked of the servers until then.
+        The snapshots that exist can still be listed, changed and deleted.
       </p>
       <p v-if="limits" class="muted" data-testid="snapshots-meter">
         {{ limits.count }} of {{ limits.maxPerDatabase }} snapshots ({{ spacePercent }} percent),
@@ -380,8 +380,8 @@ const spacePercent = computed(() =>
       <section v-if="cloning" class="stack" data-testid="snapshot-clone" aria-labelledby="sclone-h">
         <h3 id="sclone-h">Clone from snapshot #{{ cloning.id }}</h3>
         <p v-if="!cloneEnabled" class="notice tone-info" role="status" data-testid="sclone-off">
-          Clone is turned off. Switch it on in
-          <CloneSettingsLink />.
+          Clone is turned off.
+          <CloneSettingsLink part="clone" />.
         </p>
         <form v-else class="stack" novalidate @submit.prevent="cloneRun.run()">
           <p class="muted">

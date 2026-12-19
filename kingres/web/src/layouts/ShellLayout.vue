@@ -12,7 +12,10 @@ import AppIcon from '@/components/AppIcon.vue'
 import BrandLogo from '@/components/BrandLogo.vue'
 import CommandPalette from '@/components/CommandPalette.vue'
 import ShellStatus from '@/components/ShellStatus.vue'
+import PageHelp from '@/components/help/PageHelp.vue'
 import ShortcutHelp from '@/components/ShortcutHelp.vue'
+import { useHelpPanel } from '@/composables/useHelpPanel'
+import { hasHelp } from '@/lib/help'
 import ToastHost from '@/components/ToastHost.vue'
 import { useMediaQuery } from '@/composables/useMediaQuery'
 import { useSingleKeyShortcuts } from '@/composables/useSingleKeyShortcuts'
@@ -41,6 +44,7 @@ const navOpen = ref(false)
 const paletteOpen = ref(false)
 const helpOpen = ref(false)
 const singleKeys = useSingleKeyShortcuts()
+const helpPanel = useHelpPanel()
 // While the server can still answer, learn which instance hosts the system database: when it is stopped
 // the list can no longer be read, and "Start instance" needs the id.
 const instances = useThisServerInstances(() => session.can('listThisServerInstances'))
@@ -141,6 +145,9 @@ function onKey(event: KeyboardEvent): void {
   } else if (event.key === '?') {
     event.preventDefault()
     helpOpen.value = true
+  } else if (event.key === 'h' && hasHelp(route.name)) {
+    event.preventDefault()
+    helpPanel.toggle()
   }
 }
 onMounted(() => window.addEventListener('keydown', onKey))
@@ -253,7 +260,7 @@ onBeforeUnmount(() => {
                 >{{ item.title }}</span
               >
               <RouterLink v-else :to="{ name: item.name }" v-bind="below(item.name)">
-                <AppIcon :name="item.icon" :size="16" />
+                <AppIcon :name="item.icon" :size="18" />
                 <span>{{ item.title }}</span>
               </RouterLink>
             </li>
@@ -271,7 +278,7 @@ onBeforeUnmount(() => {
                 >{{ item.title }}</span
               >
               <RouterLink v-else :to="{ name: item.name }" v-bind="below(item.name)">
-                <AppIcon :name="item.icon" :size="16" />
+                <AppIcon :name="item.icon" :size="18" />
                 <span>{{ item.title }}</span>
               </RouterLink>
             </li>
@@ -294,6 +301,7 @@ onBeforeUnmount(() => {
           <RouterView />
         </template>
       </main>
+      <PageHelp />
     </div>
     <AppFooter api-description />
     <ToastHost />
@@ -332,8 +340,10 @@ onBeforeUnmount(() => {
   min-height: var(--topbar-h);
   padding: 3px var(--s-4) 0;
   background: var(--topbar-bg);
+  background-image: linear-gradient(180deg, var(--topbar-bg-top), transparent);
   color: var(--topbar-fg);
   border-bottom: 1px solid var(--topbar-border);
+  box-shadow: 0 1px 12px rgb(0 0 0 / 25%);
   /* The logo on black takes the colouring made for dark backgrounds, whatever the theme. */
   --logo-crown: var(--brand-cream);
   --logo-db: var(--brand-gold-light);
@@ -365,7 +375,12 @@ onBeforeUnmount(() => {
   border: 1px solid var(--topbar-border);
   border-radius: var(--radius-sm);
   cursor: pointer;
-  transition: background var(--dur) var(--ease);
+  transition:
+    background var(--dur) var(--ease),
+    border-color var(--dur) var(--ease);
+}
+.top-btn:hover:not([aria-disabled='true']) {
+  border-color: var(--topbar-muted);
 }
 .top-btn:hover:not([aria-disabled='true']) {
   background: var(--topbar-hover);
@@ -450,9 +465,10 @@ onBeforeUnmount(() => {
   max-height: calc(100vh - var(--topbar-h));
   overflow-y: auto;
   flex: none;
-  padding: var(--s-3) var(--s-3) var(--s-5);
-  background: var(--c-surface);
+  padding: var(--s-2) var(--s-3) var(--s-5);
+  background: var(--c-side);
   border-right: 1px solid var(--c-border);
+  scrollbar-width: thin;
 }
 .side ul {
   list-style: none;
@@ -460,25 +476,34 @@ onBeforeUnmount(() => {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
 }
 .group {
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  letter-spacing: 0.02em;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
   color: var(--c-text-muted);
-  padding: var(--s-3) var(--s-3) var(--s-1);
+  padding: var(--s-4) var(--s-3) var(--s-2);
+  margin-top: var(--s-2);
+  border-top: 1px solid var(--c-border);
+}
+.side h2.group:first-child {
+  margin-top: 0;
+  border-top: 0;
 }
 .side a {
   position: relative;
   display: flex;
   align-items: center;
   gap: var(--s-3);
-  padding: 7px var(--s-3);
+  padding: 8px var(--s-3);
   border-radius: var(--radius-sm);
   color: var(--c-text);
   text-decoration: none;
-  transition: background var(--dur) var(--ease);
+  transition:
+    background var(--dur) var(--ease),
+    color var(--dur) var(--ease);
 }
 .nav-off {
   display: block;
@@ -493,11 +518,21 @@ onBeforeUnmount(() => {
 }
 .side a:hover {
   background: var(--c-hover);
+  color: var(--c-accent-soft-fg);
+}
+.side a:hover svg {
+  color: var(--c-accent);
 }
 .side a.router-link-active {
-  background: var(--c-info-bg);
-  color: var(--c-info-fg);
-  font-weight: 600;
+  background: var(--c-accent-soft);
+  color: var(--c-accent-soft-fg);
+  font-weight: 650;
+  box-shadow:
+    inset 0 0 0 1px rgb(47 85 216 / 18%),
+    var(--shadow-sm);
+}
+.side a.router-link-active svg {
+  color: var(--c-accent);
 }
 /* The one use of the brand gold in the navigation: a mark at the edge of the page you are on. */
 .side a.router-link-active::before {
@@ -508,7 +543,7 @@ onBeforeUnmount(() => {
   bottom: 6px;
   width: 3px;
   border-radius: 0 3px 3px 0;
-  background: var(--brand-gold-deep);
+  background: linear-gradient(180deg, var(--brand-gold-light), var(--brand-gold-deep));
 }
 .help-btn {
   display: flex;
@@ -535,7 +570,7 @@ onBeforeUnmount(() => {
 .content {
   flex: 1;
   min-width: 0;
-  padding: var(--s-5) var(--s-6);
+  padding: var(--s-6) var(--s-6);
   max-width: 1600px;
 }
 .content:focus {

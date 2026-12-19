@@ -18,5 +18,11 @@ import BrandLogo from './BrandLogo.vue'
   min-height: 100vh;
   display: grid;
   place-items: center;
+  animation: splash-pulse 1.8s var(--ease) infinite alternate;
+}
+@keyframes splash-pulse {
+  from {
+    opacity: 0.55;
+  }
 }
 </style>

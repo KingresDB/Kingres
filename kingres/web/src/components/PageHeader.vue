@@ -6,6 +6,8 @@ import { RouterLink, useRoute, useRouter } from 'vue-router'
 import CopyButton from './CopyButton.vue'
 import SafeName from './SafeName.vue'
 import { PARENT_ROUTE } from '@/lib/route-parents'
+import { hasHelp } from '@/lib/help'
+import { useHelpPanel } from '@/composables/useHelpPanel'
 
 // One head for every page: the path above the title (where the page sits, with a link to each level up),
 // the title, one line of purpose, and the primary actions at the right (slot `actions`; the main one last).
@@ -23,6 +25,7 @@ const props = defineProps<{
 }>()
 
 const PARENT = PARENT_ROUTE
+const help = useHelpPanel()
 const route = useRoute() as ReturnType<typeof useRoute> | undefined
 const router = useRouter() as ReturnType<typeof useRouter> | undefined
 
@@ -95,7 +98,23 @@ const trail = computed<Crumb[]>(() => {
         </div>
         <p v-if="subtitle" class="muted"><SafeName :value="subtitle" kind="text" :max="300" /></p>
       </div>
-      <div class="row head-actions"><slot name="actions" /></div>
+      <div class="row head-actions">
+        <button
+          v-if="hasHelp(route?.name)"
+          id="page-help-button"
+          type="button"
+          class="btn help-toggle"
+          aria-controls="page-help"
+          aria-keyshortcuts="h"
+          :aria-expanded="help.isOpen()"
+          title="Show or hide the help for this page (h)"
+          data-testid="page-help-button"
+          @click="help.toggle()"
+        >
+          <span class="help-mark" aria-hidden="true">?</span> Help
+        </button>
+        <slot name="actions" />
+      </div>
     </div>
   </header>
 </template>
@@ -152,7 +171,27 @@ const trail = computed<Crumb[]>(() => {
   color: var(--c-text);
   font-weight: 500;
 }
+.help-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 1.25em;
+  height: 1.25em;
+  margin-right: 0.25em;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  font-size: 0.85em;
+  font-weight: 600;
+  line-height: 1;
+}
+.help-toggle[aria-expanded='true'] {
+  background: var(--c-info-bg);
+  color: var(--c-info-fg);
+}
 @media (max-width: 640px) {
+  .help-toggle {
+    padding-inline: var(--s-2);
+    min-width: 0;
+  }
   .head-actions {
     justify-content: flex-start;
   }

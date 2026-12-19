@@ -500,16 +500,54 @@ const metricsUnsupported = computed(() =>
   grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 .hero-card {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--s-3);
-  padding: var(--s-4) var(--s-5) var(--s-4);
+  padding: var(--s-5);
+  box-shadow: var(--shadow-sm);
+  --strip: var(--c-accent);
+}
+/* A thin strip in the colour of the card's state: it repeats what the badge and the bar say. */
+.hero-card::before {
+  content: '';
+  position: absolute;
+  inset: -1px -1px auto -1px;
+  height: 4px;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  background: var(--strip);
+}
+.hero-card:has(.tone-ok, .seg-ok),
+.hero-card[data-testid='hero-servers'] {
+  --strip: var(--c-ok-fg);
+}
+.hero-card:has(.tone-warn, .seg-warn) {
+  --strip: var(--c-warn-fg);
+}
+.hero-card:has(.tone-danger, .seg-danger) {
+  --strip: var(--c-danger-solid);
+}
+.hero-card[data-testid='kpi-open-alerts']:not(:has(.tone-warn, .tone-danger)) {
+  --strip: var(--c-ok-fg);
+}
+.hero-card:hover {
+  box-shadow: var(--shadow);
+  border-color: var(--c-border-strong);
 }
 .hero-head {
   display: flex;
   align-items: center;
-  gap: var(--s-2);
+  gap: var(--s-3);
   color: var(--c-text-muted);
+}
+/* The icon of a card sits in a soft rounded tile. */
+.hero-head > :first-child {
+  box-sizing: content-box;
+  flex: none;
+  padding: 7px;
+  color: var(--c-accent-soft-fg);
+  background: var(--c-accent-soft);
+  border-radius: var(--radius-sm);
 }
 .hero-card .hero-title {
   margin: 0;
@@ -523,9 +561,9 @@ const metricsUnsupported = computed(() =>
   align-items: center;
   flex-wrap: wrap;
   gap: var(--s-2);
-  font-size: 1.75rem;
-  line-height: 1.15;
-  font-weight: 650;
+  font-size: 2rem;
+  line-height: 1.1;
+  font-weight: 700;
   letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
 }
@@ -536,7 +574,6 @@ const metricsUnsupported = computed(() =>
   display: flex;
   flex-direction: column;
   gap: 2px;
-  margin-top: auto;
   font-size: var(--fs-xs);
 }
 .hero-link {
@@ -544,15 +581,31 @@ const metricsUnsupported = computed(() =>
   font-size: var(--fs-sm);
   font-weight: 500;
 }
-.hero-spark + .hero-link {
-  margin-top: 0;
-}
+
 .stat-strip {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--s-4);
 }
+.stat-strip {
+  gap: var(--s-3);
+}
+.stat-strip .card {
+  padding: var(--s-3) var(--s-4);
+  background: var(--c-surface);
+  border-left: 3px solid var(--c-accent);
+}
+.stat-strip .kpi {
+  gap: 0;
+}
+.stat-strip .kpi .label {
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
 .stat-strip .kpi .value {
   font-size: var(--fs-xl);
+  font-weight: 700;
 }
 /* The four charts are two rows of two, or one row of four on a very wide screen. */
 .charts {

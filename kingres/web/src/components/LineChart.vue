@@ -3,10 +3,12 @@
 <script setup lang="ts">
 // A small dependency-free SVG line chart for the metrics endpoint. Multiple series share axes.
 // Lines differ by colour and by dash pattern, and the legend names every series.
-import { computed } from 'vue'
+import { computed, useId } from 'vue'
 import SafeName from './SafeName.vue'
 import { formatBytes, formatNumber } from '@/lib/format'
 import { safeText } from '@/lib/safe-text'
+
+const uid = useId()
 
 export interface ChartSeries {
   label: string
@@ -134,6 +136,29 @@ const description = computed(() =>
       :aria-label="`${title}. Latest: ${description}`"
       preserveAspectRatio="none"
     >
+      <defs>
+        <linearGradient
+          :id="`${uid}-grad`"
+          gradientUnits="userSpaceOnUse"
+          x1="0"
+          y1="0"
+          x2="0"
+          :y2="height"
+        >
+          <stop offset="0" stop-color="#fff" />
+          <stop offset="1" stop-color="#000" />
+        </linearGradient>
+        <mask
+          :id="`${uid}-fade`"
+          maskUnits="userSpaceOnUse"
+          x="0"
+          y="0"
+          :width="W"
+          :height="height"
+        >
+          <rect x="0" y="0" :width="W" :height="height" :fill="`url(#${uid}-grad)`" />
+        </mask>
+      </defs>
       <g class="grid">
         <template v-for="t in ticks" :key="t.v">
           <line :x1="PAD.l" :x2="W - PAD.r" :y1="t.y" :y2="t.y" />
@@ -145,7 +170,13 @@ const description = computed(() =>
         <text :x="W - PAD.r" :y="height - 4" text-anchor="end">{{ timeLabels.to }} UTC</text>
       </g>
       <template v-for="p in paths" :key="`area-${p.label}`">
-        <path v-if="p.area" :d="p.area" :class="['area', p.cls]" stroke="none" />
+        <path
+          v-if="p.area"
+          :d="p.area"
+          :class="['area', p.cls]"
+          stroke="none"
+          :mask="`url(#${uid}-fade)`"
+        />
       </template>
       <path
         v-for="p in paths"
@@ -154,7 +185,9 @@ const description = computed(() =>
         :class="p.cls"
         :stroke-dasharray="p.dash"
         fill="none"
-        stroke-width="1.8"
+        stroke-width="2"
+        stroke-linejoin="round"
+        stroke-linecap="round"
         vector-effect="non-scaling-stroke"
       />
     </svg>
@@ -191,7 +224,22 @@ figcaption {
 /* The soft fill takes the colour of its line (the line classes set the stroke; the fill follows). */
 .area {
   fill: var(--g-1);
-  opacity: 0.1;
+  opacity: 0.32;
+}
+.area.s2 {
+  fill: var(--g-2);
+}
+.area.s3 {
+  fill: var(--g-3);
+}
+.area.s4 {
+  fill: var(--g-4);
+}
+.area.s5 {
+  fill: var(--g-5);
+}
+.area.s6 {
+  fill: var(--g-6);
 }
 /* Only the plot fills the width. The same rule on every svg stretched the legend's line samples
    over the whole row and left the names and values a few characters of width each. */
@@ -202,6 +250,8 @@ figure > svg {
 .grid line {
   stroke: var(--c-border);
   stroke-width: 1;
+  stroke-dasharray: 2 4;
+  opacity: 0.8;
 }
 .grid text {
   fill: var(--c-text-muted);

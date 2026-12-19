@@ -15,7 +15,7 @@ import type { components } from '@/api/schema'
 
 type Policy = components['schemas']['BackupWalDevicePolicy']
 const props = defineProps<{ draft?: EnableBackupDraft }>()
-const emit = defineEmits<{ close: []; 'add-repository': [] }>()
+const emit = defineEmits<{ close: []; done: []; 'add-repository': [] }>()
 const repositories = useBackupRepositories()
 const servers = useServers()
 const backupSettings = useBackupSettings()
@@ -109,6 +109,7 @@ function body() {
     :start="() => endpoints.enableBackup(body())"
     :invalidate="[keys.backup]"
     @close="emit('close')"
+    @done="emit('done')"
   >
     <template #default="{ fieldErrors }">
       <div class="stack" data-testid="enable-backup-form">

@@ -14,6 +14,7 @@ function choose(event: Event): void {
 const GENERAL: [string, string][] = [
   ['Ctrl K or /', 'Open the search: pages, databases, servers'],
   ['?', 'Show this list'],
+  ['h', 'Show or hide the help for the page you are on'],
   ['Esc', 'Close a dialog or the search'],
 ]
 </script>
@@ -27,7 +28,7 @@ const GENERAL: [string, string][] = [
         data-testid="single-key-shortcuts"
         @change="choose($event)"
       />
-      Use the shortcuts of one key (<kbd>g</kbd>, <kbd>/</kbd> and <kbd>?</kbd>)
+      Use the shortcuts of one key (<kbd>g</kbd>, <kbd>/</kbd>, <kbd>h</kbd> and <kbd>?</kbd>)
     </label>
     <p class="muted">
       Switch them off if a single key triggers something by accident (for example with speech
