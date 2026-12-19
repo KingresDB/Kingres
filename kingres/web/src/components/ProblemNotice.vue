@@ -75,7 +75,7 @@ const toneClass = computed(() => `tone-${view.value.tone === 'warning' ? 'warn' 
           <SafeName :value="msg" kind="text" :max="300" />
         </li>
       </ul>
-      <RemedyLink v-if="remedy" :remedy="remedy" />
+      <RemedyLink v-if="remedy" :remedy="remedy" @fixed="emit('retry')" />
       <span v-if="view.requestId" class="muted"
         >Request id: <code><SafeName :value="view.requestId" kind="text" :max="80" /></code
       ></span>

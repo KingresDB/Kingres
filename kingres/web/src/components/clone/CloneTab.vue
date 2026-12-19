@@ -72,8 +72,8 @@ const minutes = (s: number): string =>
     >
       <p v-if="!enabled" class="notice tone-info" role="status" data-testid="clone-off">
         <span aria-hidden="true">&#9432;</span>
-        Clone is turned off. Switch it on in
-        <CloneSettingsLink />; nothing is asked of the servers until then.
+        Clone is turned off.
+        <CloneSettingsLink part="clone" />; nothing is asked of the servers until then.
       </p>
       <div v-else class="stack">
         <p class="muted">

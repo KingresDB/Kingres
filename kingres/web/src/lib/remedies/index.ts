@@ -9,7 +9,7 @@ import { dataRemedies } from './data'
 import { operationsRemedies } from './operations'
 import { platformRemedies } from './platform'
 
-export type { Remedy, RemedyMap } from './types'
+export type { Remedy, RemedyFix, RemedyMap } from './types'
 
 const all: RemedyMap = {
   ...clusterRemedies,

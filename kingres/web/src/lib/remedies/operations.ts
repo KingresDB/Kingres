@@ -9,7 +9,12 @@ const backup = (tab?: string) => ({ name: 'backup', ...(tab ? { query: { tab } }
 
 export const operationsRemedies: RemedyMap = {
   // Backup: the feature, then a repository that is ready and holds its keys, then the backups.
-  backup_disabled: { label: 'Switch backup on', to: backup(), op: 'enableBackup' },
+  backup_disabled: {
+    label: 'Switch backup on',
+    to: backup(),
+    op: 'enableBackup',
+    fix: { kind: 'dialog', id: 'enableBackup' },
+  },
   repository_unreachable: {
     label: 'Probe the repository',
     to: backup('repositories'),
@@ -47,6 +52,7 @@ export const operationsRemedies: RemedyMap = {
     label: 'Switch Warm-up on',
     to: { name: 'warmup' },
     op: 'updateWarmupSettings',
+    fix: { kind: 'setting', id: 'warmup' },
   },
   warmup_database_off: {
     label: 'Switch Warm-up on for the database',
@@ -58,6 +64,7 @@ export const operationsRemedies: RemedyMap = {
     label: 'Turn on mirroring',
     to: { name: 'mirrors' },
     op: 'updateClusterSettings',
+    fix: { kind: 'setting', id: 'cdc' },
   },
   package_missing: {
     label: 'See which servers lack the package',
@@ -74,5 +81,6 @@ export const operationsRemedies: RemedyMap = {
     label: 'Allow the live transfer',
     to: { name: 'settings', hash: '#settings-live-transfer' },
     op: 'updateClusterSettings',
+    fix: { kind: 'setting', id: 'liveTransfer' },
   },
 }

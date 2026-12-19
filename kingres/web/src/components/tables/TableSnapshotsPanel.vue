@@ -185,8 +185,9 @@ const stateText = (s: string): string =>
     </p>
     <p v-if="!enabled" class="notice tone-info" role="status" data-testid="tsnap-off">
       <span aria-hidden="true">&#9432;</span>
-      Snapshots of tables are turned off. Switch them on in
-      <CloneSettingsLink />. The snapshots that exist can still be listed, changed and deleted.
+      Snapshots of tables are turned off.
+      <CloneSettingsLink part="tableSnapshots" />. The snapshots that exist can still be listed,
+      changed and deleted.
     </p>
     <p v-if="limits" class="muted" data-testid="tsnap-meter">
       {{ limits.count }} of {{ limits.maxPerTable }} snapshots,
