@@ -305,11 +305,13 @@ func Parse(stored []byte) (Settings, error) {
 	return Merge(Defaults(), stored)
 }
 
-// ParseLenient reads a stored document that Parse refused, so that a patch can repair it: the values that can be read are kept, a name that is unknown or a value of the wrong
-// type is dropped (the default stays), and nothing is validated. The caller validates the result after the patch, so a document that is still wrong is refused then.
+// ParseLenient reads a stored document that Parse refused, so that a patch can repair it. It starts from the defaults and unmarshals the document over them: encoding/json
+// does not stop at a value of the wrong type but skips that field (the default stays) and goes on with the rest, and it ignores a name that is unknown; a syntax error
+// leaves the defaults. Nothing is validated here; the caller validates the result after the patch, so a document that is still wrong is
+// refused then.
 func ParseLenient(stored []byte) Settings {
 	out := Defaults()
-	_ = json.Unmarshal(stored, &out) // a partial result is what is wanted: the fields before the one that failed are kept
+	_ = json.Unmarshal(stored, &out) // the error is ignored on purpose: a type error skips only that field, and a syntax error leaves the defaults (encoding/json checks the syntax before it fills anything)
 	return out
 }
 
