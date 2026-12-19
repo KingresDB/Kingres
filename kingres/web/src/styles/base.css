@@ -631,6 +631,12 @@ textarea {
   overflow-wrap: anywhere;
   word-break: break-word;
 }
+/* In a table cell a long host or address keeps together while there is room (the column grows, the wrap scrolls) and breaks only when it must. */
+.table .safe,
+.table-cards .safe {
+  overflow-wrap: break-word;
+  word-break: normal;
+}
 .safe.multiline {
   white-space: pre-wrap;
 }
