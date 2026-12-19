@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Limits on what is read from the notary.
@@ -148,6 +149,10 @@ func apiError(code int, b []byte) error {
 
 func clip(s string, n int) string {
 	if len(s) > n {
+		// cut on a rune boundary: the limit stays in bytes, a character is not split
+		for n > 0 && !utf8.RuneStart(s[n]) {
+			n--
+		}
 		return s[:n] + "..."
 	}
 	return s

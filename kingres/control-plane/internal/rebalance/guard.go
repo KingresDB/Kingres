@@ -94,7 +94,12 @@ func (g *startGuard) alive(ctx context.Context) error {
 	return nil
 }
 
-func (g *startGuard) close() { _ = g.conn.Close(context.Background()) }
+// The close is bounded: a session that does not answer must not hold the caller for ever.
+func (g *startGuard) close() {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_ = g.conn.Close(ctx)
+}
 
 // release closes the session, which releases the lock.
 func (g *startGuard) release() {

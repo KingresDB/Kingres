@@ -92,7 +92,10 @@ const options = computed(() => ({
   ...(selectedDbs.value.length ? { databases: selectedDbs.value } : {}),
   ...(maxMoves.value ? { maxConcurrentMoves: maxMoves.value } : {}),
   ...(strategy.value ? { strategy: strategy.value } : {}),
-  ...(threshold.value !== null && threshold.value >= 0 ? { threshold: threshold.value } : {}),
+  // An emptied field holds '' (`v-model.number`): it means the default of the strategy, and '' is not sent.
+  ...(typeof threshold.value === 'number' && threshold.value >= 0
+    ? { threshold: threshold.value }
+    : {}),
   ...(drainOnly.value ? { drainOnly: true } : {}),
   ...(perServer.value ? { maxMovesPerServer: perServer.value } : {}),
 }))

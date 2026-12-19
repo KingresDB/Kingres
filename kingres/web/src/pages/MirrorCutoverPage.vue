@@ -123,7 +123,8 @@ const cutting = useTaskAction<void>(
       planDigest: cut.value!.planDigest,
       verification: level.value,
       owner: owner.value.trim(),
-      ...(margin.value !== null ? { sequenceMargin: margin.value } : {}),
+      // An emptied field holds '' (`v-model.number`): the margin of the plan applies, and '' is not sent.
+      ...(typeof margin.value === 'number' ? { sequenceMargin: margin.value } : {}),
       acknowledge: acked.value.filter((a) => required.value.includes(a)),
     }),
   {
@@ -325,7 +326,11 @@ const canCancel = computed(() => m.value?.state === 'cutover')
               >
                 <input v-bind="slot" v-model="owner" class="input" data-testid="cutover-owner" />
               </FormField>
-              <FormField v-slot="slot" label="Margin added to each sequence">
+              <FormField
+                v-slot="slot"
+                label="Margin added to each sequence"
+                hint="Empty uses the margin of the plan."
+              >
                 <input
                   v-bind="slot"
                   v-model.number="margin"

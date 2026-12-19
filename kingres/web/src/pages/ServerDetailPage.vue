@@ -143,6 +143,23 @@ function savePlacement(): void {
   placement.mutate()
 }
 
+// The route component is not made again when the id changes (one server to the next through a link): what was chosen, saved or opened for the first
+// server must not carry over to the second.
+watch(
+  () => props.id,
+  () => {
+    groupTouched.value = false
+    groupSaved.value = false
+    holdTouched.value = false
+    holdSaved.value = false
+    dialog.value = null
+    assign.reset()
+    placement.reset()
+    group.value = s.value?.serverGroup ?? ''
+    if (s.value?.shouldHaveShards !== undefined) shouldHold.value = s.value.shouldHaveShards
+  },
+)
+
 function saveGroup(): void {
   groupSaved.value = false
   assign.mutate()

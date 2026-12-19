@@ -35,19 +35,22 @@ const saved = ref(false)
 const unchanged = ref(false)
 const submitted = ref(false)
 
+function fill(c: NonNullable<typeof cdc.value>): void {
+  Object.assign(form, {
+    enabled: c.enabled,
+    paused: c.paused,
+    maxMirrors: c.maxMirrors,
+    applyMaxTps: c.applyMaxTps,
+    lagWarn: c.lagWarnSeconds,
+    cutoverWait: c.cutoverWaitMinutes,
+    retentionDays: c.retentionDays,
+  })
+}
 watch(
   cdc,
   (c) => {
     if (!c || dirty.value) return
-    Object.assign(form, {
-      enabled: c.enabled,
-      paused: c.paused,
-      maxMirrors: c.maxMirrors,
-      applyMaxTps: c.applyMaxTps,
-      lagWarn: c.lagWarnSeconds,
-      cutoverWait: c.cutoverWaitMinutes,
-      retentionDays: c.retentionDays,
-    })
+    fill(c)
   },
   { immediate: true },
 )
@@ -115,8 +118,12 @@ function submit(): void {
 }
 function reset(): void {
   dirty.value = false
-  const c = cdc.value
-  if (c) form.enabled = c.enabled
+  saved.value = false
+  unchanged.value = false
+  submitted.value = false
+  save.reset()
+  // every field goes back, not only the switch: a refetch that finds nothing new does not fire the watch
+  if (cdc.value) fill(cdc.value)
   settings.refetch()
 }
 </script>

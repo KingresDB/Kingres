@@ -39,23 +39,26 @@ const saved = ref(false)
 const unchanged = ref(false)
 const submitted = ref(false)
 
+function fill(l: NonNullable<typeof live.value>): void {
+  Object.assign(form, {
+    enabled: l.enabled,
+    paused: l.paused,
+    maxActive: l.maxActive,
+    copyWorkers: l.copyWorkers,
+    copyMaxMBps: l.copyMaxMBps,
+    applyMaxTps: l.applyMaxTps,
+    walGiB: toGib(l.maxRetainedWalBytes),
+    idleMinutes: l.maxIdleSlotMinutes,
+    lagWarn: l.lagWarnSeconds,
+    maxOutDays: l.maxOutDays,
+    retentionDays: l.retentionDays,
+  })
+}
 watch(
   live,
   (l) => {
     if (!l || dirty.value) return
-    Object.assign(form, {
-      enabled: l.enabled,
-      paused: l.paused,
-      maxActive: l.maxActive,
-      copyWorkers: l.copyWorkers,
-      copyMaxMBps: l.copyMaxMBps,
-      applyMaxTps: l.applyMaxTps,
-      walGiB: toGib(l.maxRetainedWalBytes),
-      idleMinutes: l.maxIdleSlotMinutes,
-      lagWarn: l.lagWarnSeconds,
-      maxOutDays: l.maxOutDays,
-      retentionDays: l.retentionDays,
-    })
+    fill(l)
   },
   { immediate: true },
 )
@@ -142,8 +145,12 @@ function submit(): void {
 
 function reset(): void {
   dirty.value = false
-  const l = live.value
-  if (l) form.enabled = l.enabled
+  saved.value = false
+  unchanged.value = false
+  submitted.value = false
+  save.reset()
+  // every field goes back, not only the switch: a refetch that finds nothing new does not fire the watch
+  if (live.value) fill(live.value)
   settings.refetch()
 }
 </script>

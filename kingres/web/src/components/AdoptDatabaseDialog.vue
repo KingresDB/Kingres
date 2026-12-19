@@ -71,8 +71,21 @@ const blocked = computed(() => {
   if (customDurability.value && form.durability === '')
     return 'Choose a durability: synchronous_commit of the database is none of the three levels.'
   if (unacknowledged.value.length > 0) return 'Acknowledge each warning to go on.'
+  if (digestError.value) return digestError.value
   return ''
 })
+// An emptied field holds '' (`v-model.number`): it is not a digest interval, and the contract takes 60 to 86400.
+const digestError = computed(() =>
+  form.ledger === 'optIn' &&
+  !(
+    typeof form.digestInterval === 'number' &&
+    Number.isInteger(form.digestInterval) &&
+    form.digestInterval >= 60 &&
+    form.digestInterval <= 86400
+  )
+    ? 'The digest interval is a whole number of seconds from 60 to 86400.'
+    : '',
+)
 
 function payload(): AdoptDatabaseRequest {
   return {
@@ -173,6 +186,7 @@ const where = (c: AdoptionCheck): string =>
           v-slot="slot"
           label="Digest interval (seconds)"
           hint="60 to 86400."
+          :error="digestError || undefined"
         >
           <input
             v-bind="slot"

@@ -37,15 +37,28 @@ function validate(): boolean {
   const e: Record<string, string> = {}
   if (form.since.trim() !== '' && !/^\d+$/.test(form.since.trim()))
     e.since = 'Give a whole number of entries, or leave it empty.'
+  else if (form.since.trim() !== '' && !Number.isSafeInteger(Number(form.since.trim())))
+    e.since = 'That number is too large to be sent exactly.'
   if (!form.all && !logs.value.some((l) => form.chosen[l.origin]))
     e.logs = 'Choose at least one log, or take all of them.'
   if (form.proof) {
+    if (form.schema.trim() === '') e.schema = 'Name the schema.'
     if (form.table.trim() === '') e.table = 'Name the table.'
     try {
       const k: unknown = JSON.parse(form.key)
-      if (typeof k !== 'object' || k === null || Array.isArray(k)) throw new Error('x')
+      if (typeof k !== 'object' || k === null || Array.isArray(k) || Object.keys(k).length === 0)
+        throw new Error('x')
+      // a number above 2^53 is rounded by JSON.parse: the bundle would prove another row
+      if (
+        Object.values(k).some(
+          (v) => typeof v === 'number' && !Number.isSafeInteger(v) && Number.isInteger(v),
+        )
+      )
+        e.key =
+          'A number larger than 2^53 cannot be sent exactly. Write it as a string, for example {"id": "9007199254740993"}.'
     } catch {
-      e.key = 'Give the whole primary key as a JSON object, for example {"id": 42}.'
+      e.key =
+        'Give the whole primary key as a JSON object with at least one column, for example {"id": 42}.'
     }
   }
   errors.value = e
@@ -147,7 +160,7 @@ async function download(task: Task): Promise<void> {
         <p class="notice tone-warn" role="status" data-testid="proofs-warning">
           <span aria-hidden="true">&#9650;</span><span>{{ PROOFS_WARNING }}</span>
         </p>
-        <FormField v-slot="slot" label="Schema"
+        <FormField v-slot="slot" label="Schema" :error="errors.schema"
           ><input v-bind="slot" v-model="form.schema" class="input mono" autocomplete="off"
         /></FormField>
         <FormField v-slot="slot" label="Table" :error="errors.table"

@@ -136,4 +136,11 @@ func (r *Receiver) status(reply bool) error {
 }
 
 // Close ends the connection (the slot stays: the keeper drops it at the end of the transfer).
-func (r *Receiver) Close() error { return r.conn.Close(context.Background()) }
+// The close is bounded: a source that does not answer must not hold the caller for ever.
+func (r *Receiver) Close() error {
+	ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+	defer cancel()
+	return r.conn.Close(ctx)
+}
+
+const closeTimeout = 10 * time.Second

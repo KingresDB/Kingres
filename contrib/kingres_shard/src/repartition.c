@@ -1210,17 +1210,33 @@ kingres_shard_repart_attach(Query *parse, KsPushdownInfo *pi)
 		return pi;
 	if (pi != NULL && (!pi->join || pi->ship == NULL))
 		return pi;
-	rp = kingres_shard_repart_prepare(parse, &why);
-	if (rp == NULL)
+	/*
+	 * The notes live in the memory of the planner.  An error from here on aborts the statement
+	 * before plan_with_scan (whose end clears them) is entered, so the pointer would be left
+	 * dangling for the next statement: forget it, never free it.  plan_with_scan itself cannot
+	 * clear them at its start, because these are the notes it is about to hand to EXPLAIN.
+	 */
+	PG_TRY();
 	{
-		if (why != NULL)
+		rp = kingres_shard_repart_prepare(parse, &why);
+		if (rp == NULL)
 		{
-			ereport(DEBUG1, (errmsg_internal("kingres_shard: no repartitioned join: %s", why)));
-			if (rp_was_candidate)
-				kingres_shard_repart_note(why);
+			if (why != NULL)
+			{
+				ereport(DEBUG1, (errmsg_internal("kingres_shard: no repartitioned join: %s", why)));
+				if (rp_was_candidate)
+					kingres_shard_repart_note(why);
+			}
 		}
-		return pi;
 	}
+	PG_CATCH();
+	{
+		kingres_shard_repart_note_reset();
+		PG_RE_THROW();
+	}
+	PG_END_TRY();
+	if (rp == NULL)
+		return pi;
 	if (pi == NULL)
 		return rp;
 	pi->repart = rp->repart;
