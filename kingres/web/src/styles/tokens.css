@@ -16,7 +16,7 @@
   --c-surface: #ffffff;
   --c-surface-2: #f0f3fa;
   --c-border: #d8dfeb;
-  --c-border-strong: #7f8b9e;
+  --c-border-strong: #667286;
   --c-text: #101828;
   --c-text-muted: #45516a;
   --c-accent: #2f55d8;
@@ -109,6 +109,7 @@
   --c-accent-soft: #dde7ff;
   --c-accent-soft-fg: #1f3a9e;
   --grad-accent: linear-gradient(180deg, #4569ea, #2b4ecb);
+  --grad-accent-hover: linear-gradient(180deg, #3b5fe0, #2646bd);
   --c-accent-glow: rgb(47 85 216 / 32%);
   --page-glow: radial-gradient(1100px 380px at 75% -100px, rgb(47 85 216 / 9%), transparent 70%);
   --ease: cubic-bezier(0.2, 0, 0, 1);
@@ -127,7 +128,7 @@
     --c-surface: #141d2a;
     --c-surface-2: #1c2736;
     --c-border: #263344;
-    --c-border-strong: #627086;
+    --c-border-strong: #6a798f;
     --c-text: #e6eaf1;
     --c-text-muted: #a3aebd;
     --c-accent: #86b0ff;
@@ -167,6 +168,7 @@
     --c-accent-soft: #1a2c4f;
     --c-accent-soft-fg: #b6d0ff;
     --grad-accent: linear-gradient(180deg, #a3c3ff, #7ba8ff);
+    --grad-accent-hover: linear-gradient(180deg, #b4cfff, #8fb5ff);
     --c-accent-glow: rgb(134 176 255 / 24%);
     --page-glow: radial-gradient(
       1200px 420px at 70% -120px,
@@ -184,7 +186,7 @@
   --c-surface: #141d2a;
   --c-surface-2: #1c2736;
   --c-border: #263344;
-  --c-border-strong: #627086;
+  --c-border-strong: #6a798f;
   --c-text: #e6eaf1;
   --c-text-muted: #a3aebd;
   --c-accent: #86b0ff;
@@ -224,6 +226,7 @@
   --c-accent-soft: #1a2c4f;
   --c-accent-soft-fg: #b6d0ff;
   --grad-accent: linear-gradient(180deg, #a3c3ff, #7ba8ff);
+  --grad-accent-hover: linear-gradient(180deg, #b4cfff, #8fb5ff);
   --c-accent-glow: rgb(134 176 255 / 24%);
   --page-glow: radial-gradient(1200px 420px at 70% -120px, rgb(134 176 255 / 9%), transparent 70%);
   --c-hover: rgb(138 179 255 / 9%);
