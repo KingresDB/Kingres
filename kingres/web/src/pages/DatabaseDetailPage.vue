@@ -154,7 +154,11 @@ function storageBlocked(t: Table): string {
         :to="{ name: 'atomicVisibility', params: { name } }"
         >Atomic visibility</RouterLink
       >
-      <GateButton op="updateDatabase" :disabled="!db" @click="dialog = 'edit'"
+      <GateButton
+        op="updateDatabase"
+        :disabled="!db"
+        :blocked-reason="editBlocked"
+        @click="dialog = 'edit'"
         >Edit settings</GateButton
       >
       <GateButton op="dropDatabase" variant="danger" :disabled="!db" @click="dialog = 'drop'"

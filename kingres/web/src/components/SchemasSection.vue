@@ -3,7 +3,7 @@
 <script setup lang="ts">
 // The Schemas section of the database page (contract 0.15.0): every schema with its distribution and the three actions.
 // The buttons are GateButtons: a read-only role sees them disabled with the role that is needed.
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { useFeatureLocks } from '@/composables/useFeatureLocks'
 import { RouterLink } from 'vue-router'
 import SafeName from './SafeName.vue'
@@ -20,6 +20,12 @@ const props = defineProps<{ databaseName: string; mode?: string }>()
 const featureLocks = useFeatureLocks(() => props.databaseName)
 const schemas = useSchemas(() => props.databaseName)
 const dialog = ref<{ kind: 'distribute' | 'move' | 'local'; schema: SchemaSummary } | null>(null)
+
+// The section is not made again when the route goes to another database: a dialog of a schema of the first one must not stay open on the second.
+watch(
+  () => props.databaseName,
+  () => (dialog.value = null),
+)
 
 const canDistribute = (): boolean => props.mode === 'schema' || props.mode === 'both'
 </script>

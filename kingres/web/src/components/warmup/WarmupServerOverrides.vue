@@ -36,8 +36,15 @@ watch(
         ceiling: o?.memoryCeilingPercent ?? null,
       }
     }
+    // A row the user has edited keeps its draft when the settings are read again (another administrator saved, or a poll): only a row they have not touched is replaced.
+    const kept = draft.value
+    const before = original.value
+    const next = JSON.parse(JSON.stringify(m)) as Record<string, Row>
+    for (const id of Object.keys(next))
+      if (kept[id] && before[id] && JSON.stringify(kept[id]) !== JSON.stringify(before[id]))
+        next[id] = kept[id]
     original.value = m
-    draft.value = JSON.parse(JSON.stringify(m)) as Record<string, Row>
+    draft.value = next
   },
   { immediate: true },
 )

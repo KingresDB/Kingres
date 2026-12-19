@@ -109,13 +109,24 @@ func okKeyChars(s string) bool {
 	return true
 }
 
+// okBucketName is the rule of S3 for a bucket name: lower case letters, digits, dots and hyphens, beginning and ending with a letter or a digit, no two dots in a row.
+func okBucketName(s string) bool {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '.') {
+			return false
+		}
+	}
+	alnum := func(c byte) bool { return c >= 'a' && c <= 'z' || c >= '0' && c <= '9' }
+	return len(s) > 0 && alnum(s[0]) && alnum(s[len(s)-1]) && !strings.Contains(s, "..")
+}
+
 // Normalize validates c and fills the defaults.
 func (c Config) Normalize() (Config, error) {
 	if c.Region == "" || len(c.Region) > 64 || !okKeyChars(c.Region) || strings.Contains(c.Region, "/") {
 		return c, errors.New("worm: region is required (letters, digits, - _ .)")
 	}
-	if n := len(c.Bucket); n < 3 || n > 63 || !okKeyChars(c.Bucket) || strings.Contains(c.Bucket, "/") ||
-		strings.HasPrefix(c.Bucket, ".") || strings.HasSuffix(c.Bucket, ".") || strings.Contains(c.Bucket, "..") {
+	if n := len(c.Bucket); n < 3 || n > 63 || !okBucketName(c.Bucket) {
 		return c, errors.New("worm: bucket name is not valid")
 	}
 	if c.KeyPrefix == "" {
