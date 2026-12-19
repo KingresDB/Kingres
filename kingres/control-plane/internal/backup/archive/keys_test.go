@@ -23,7 +23,7 @@ import (
 // that has none is a credentials-missing error.
 func TestTheHelperOpensTheKeyOfARepositoryFromTheStoreOfItsDataDirectory(t *testing.T) {
 	data, repoDir := t.TempDir(), t.TempDir()
-	st := State{State: StateActive, Repository: RepoRef{Kind: "directory", Path: repoDir, Base: repoDir, RepositoryID: 7, Encryption: "shared-key", Refs: repocreds.Refs{Key: "s-k7"}}}
+	st := State{State: StateActive, Repository: RepoRef{Kind: "directory", Path: repoDir, Base: filepath.Dir(repoDir), RepositoryID: 7, Encryption: "shared-key", Refs: repocreds.Refs{Key: "s-k7"}}}
 	if _, _, err := st.OpenIn(data); !errors.Is(err, repocreds.ErrMissing) {
 		t.Fatalf("no key on this server: %v", err)
 	}
