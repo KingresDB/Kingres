@@ -19,10 +19,12 @@ import TableWrap from '@/components/TableWrap.vue'
 import CdcServers from '@/components/cdc/CdcServers.vue'
 import CdcSources from '@/components/cdc/CdcSources.vue'
 import MirrorSetup from '@/components/cdc/MirrorSetup.vue'
+import PrereqChecklist, { type ChecklistItem } from '@/components/PrereqChecklist.vue'
 import { endpoints } from '@/api/endpoints'
 import { ApiError, isInsecureTransport } from '@/api/problem'
 import { every, keys, POLL, useClusterSettings } from '@/api/queries'
 import { formatLag } from '@/lib/format'
+import { consoleIsSecure } from '@/lib/transport'
 import { SOURCE_KINDS } from '@/lib/cdc'
 import { CDC_MIRROR_STATE } from '@/lib/status'
 
@@ -58,6 +60,31 @@ const sourceName = (id: number): string =>
   sources.data.value?.items.find((s) => s.sourceId === id)?.name ?? `#${id}`
 
 const setup = ref(false)
+
+/** What a mirror needs, in order: the first step to do is the one to take now. The servers and the source are checked after the switch is on. */
+const checklist = computed<ChecklistItem[]>(() => [
+  {
+    id: 'https',
+    title: 'Open the console over HTTPS',
+    detail:
+      'A mirror moves data and the credentials of a source, and the server refuses that over plain HTTP.',
+    done: consoleIsSecure(),
+  },
+  {
+    id: 'turn-on',
+    title: 'Turn on mirroring',
+    detail:
+      'A mirror needs the optional package kingres-cdc on every server that can lead, and an open key of the credential store there (the password of a source is kept sealed). The switch is refused, with the reason, when a server lacks one.',
+    done: false,
+  },
+  {
+    id: 'source',
+    title: 'Set up a source',
+    detail:
+      'Prepare the source as the guide says, then add it here. The servers are listed once mirroring is on.',
+    done: false,
+  },
+])
 
 const turnOn = useMutation({
   mutationFn: () => endpoints.updateClusterSettings({ cdc: { enabled: true } }),
@@ -108,24 +135,25 @@ const turnOn = useMutation({
     </p>
     <p>
       Turning it on installs and starts nothing: it is only the switch. No job runs, nothing
-      connects to any source. A mirror needs the optional package kingres-cdc on every server that
-      can lead, a source set up as the guide says, and a readable key of the credential store on
-      those servers (the password of a source is kept sealed). The switch is refused, with the
-      reason, when a server lacks one of them.
+      connects to any source.
     </p>
-    <ProblemNotice v-if="turnOn.error.value" :error="turnOn.error.value" />
-    <RoleNote op="updateClusterSettings" what="Turning on mirroring" />
-    <div class="row">
-      <GateButton
-        op="updateClusterSettings"
-        variant="primary"
-        :disabled="turnOn.isPending.value"
-        data-testid="mirrors-turn-on"
-        @click="turnOn.mutate()"
-      >
-        Turn on mirroring
-      </GateButton>
-    </div>
+    <PrereqChecklist :items="checklist" label="What a mirror needs">
+      <template #turn-on>
+        <ProblemNotice v-if="turnOn.error.value" :error="turnOn.error.value" />
+        <RoleNote op="updateClusterSettings" what="Turning on mirroring" />
+        <div class="row">
+          <GateButton
+            op="updateClusterSettings"
+            variant="primary"
+            :disabled="turnOn.isPending.value"
+            data-testid="mirrors-turn-on"
+            @click="turnOn.mutate()"
+          >
+            Turn on mirroring
+          </GateButton>
+        </div>
+      </template>
+    </PrereqChecklist>
   </section>
 
   <!-- error -->

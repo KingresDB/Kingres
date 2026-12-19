@@ -120,6 +120,7 @@ function levels(e: DataExport): string {
         <PrereqLink
           :to="{ name: 'settings', hash: '#settings-data-transfer' }"
           op="updateClusterSettings"
+          :fix="{ kind: 'setting', id: 'dataTransfer' }"
           >Settings, Data transfer</PrereqLink
         >.</span
       >

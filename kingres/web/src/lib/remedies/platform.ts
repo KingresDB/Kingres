@@ -29,6 +29,7 @@ export const platformRemedies: RemedyMap = {
     label: 'Turn on data transfer in Settings',
     to: { name: 'settings', hash: '#settings-data-transfer' },
     op: 'updateClusterSettings',
+    fix: { kind: 'setting', id: 'dataTransfer' },
   },
   config_change_superseded: {
     label: 'Open the changes to revert the later one',

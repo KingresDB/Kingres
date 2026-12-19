@@ -9,10 +9,14 @@
 import { computed } from 'vue'
 import { RouterLink, useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
 import { requiredRoleFor, type OperationId } from '@/api/roles'
+import RemedyAction from '@/components/RemedyAction.vue'
+import type { RemedyFix } from '@/lib/remedies'
 import { withReturn } from '@/lib/return-to'
 import { useSessionStore } from '@/stores/session'
 
-const props = defineProps<{ to: RouteLocationRaw; op?: OperationId }>()
+defineOptions({ inheritAttrs: false })
+const props = defineProps<{ to: RouteLocationRaw; op?: OperationId; fix?: RemedyFix }>()
+const emit = defineEmits<{ fixed: [] }>()
 const route = useRoute()
 const router = useRouter()
 const session = useSessionStore()
@@ -29,8 +33,11 @@ const canTake = computed(() => (props.op ? session.can(props.op) : true))
 </script>
 
 <template>
-  <RouterLink v-if="canOpen && canTake" :to="target"><slot /></RouterLink>
-  <span v-else data-testid="prereq-not-allowed"
+  <template v-if="canOpen && canTake">
+    <template v-if="fix"><RemedyAction :fix="fix" @fixed="emit('fixed')" /> or open </template
+    ><RouterLink v-bind="$attrs" :to="target"><slot /></RouterLink>
+  </template>
+  <span v-else v-bind="$attrs" data-testid="prereq-not-allowed"
     ><slot /><template v-if="op">
       (the {{ requiredRoleFor(op) }} cluster role takes this step)</template
     ></span

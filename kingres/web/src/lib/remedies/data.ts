@@ -10,6 +10,7 @@ export const dataRemedies: RemedyMap = {
     label: 'Turn on clone and snapshots in Settings',
     to: { name: 'settings', hash: '#settings-clone-snapshot' },
     op: 'updateCloneSnapshotSettings',
+    fix: { kind: 'setting', id: 'cloneSnapshot' },
   },
   signing_key_missing: {
     label: 'Create the first signing key',
@@ -30,6 +31,7 @@ export const dataRemedies: RemedyMap = {
     label: 'Turn on data transfer in Settings',
     to: { name: 'settings', hash: '#settings-data-transfer' },
     op: 'updateClusterSettings',
+    fix: { kind: 'setting', id: 'dataTransfer' },
   },
 }
 
@@ -41,6 +43,7 @@ export const dataTransferRemedy: Remedy = {
   label: 'Turn it on in Settings, Data transfer',
   to: { name: 'settings', hash: '#settings-data-transfer' },
   op: 'updateClusterSettings',
+  fix: { kind: 'setting', id: 'dataTransfer' },
 }
 
 /** A change that runs holds the table: the task is followed on the Tasks page. */

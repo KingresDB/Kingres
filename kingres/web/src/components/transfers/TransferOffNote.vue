@@ -12,11 +12,12 @@ const session = useSessionStore()
 
 <template>
   <span class="muted" data-testid="transfer-off-note">
-    Data transfer is turned off for this cluster.
+    Data transfer is turned off for this cluster:
     <PrereqLink
       v-if="session.can('updateClusterSettings')"
       :to="{ name: 'settings', hash: '#settings-data-transfer' }"
-      >Turn it on in Settings</PrereqLink
+      :fix="{ kind: 'setting', id: 'dataTransfer' }"
+      >Settings, Data transfer</PrereqLink
     >
     <template v-else
       >Turning it on needs the {{ requiredRoleFor('updateClusterSettings') }} cluster role: ask
