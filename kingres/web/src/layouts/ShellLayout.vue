@@ -12,7 +12,10 @@ import AppIcon from '@/components/AppIcon.vue'
 import BrandLogo from '@/components/BrandLogo.vue'
 import CommandPalette from '@/components/CommandPalette.vue'
 import ShellStatus from '@/components/ShellStatus.vue'
+import PageHelp from '@/components/help/PageHelp.vue'
 import ShortcutHelp from '@/components/ShortcutHelp.vue'
+import { useHelpPanel } from '@/composables/useHelpPanel'
+import { hasHelp } from '@/lib/help'
 import ToastHost from '@/components/ToastHost.vue'
 import { useMediaQuery } from '@/composables/useMediaQuery'
 import { useSingleKeyShortcuts } from '@/composables/useSingleKeyShortcuts'
@@ -41,6 +44,7 @@ const navOpen = ref(false)
 const paletteOpen = ref(false)
 const helpOpen = ref(false)
 const singleKeys = useSingleKeyShortcuts()
+const helpPanel = useHelpPanel()
 // While the server can still answer, learn which instance hosts the system database: when it is stopped
 // the list can no longer be read, and "Start instance" needs the id.
 const instances = useThisServerInstances(() => session.can('listThisServerInstances'))
@@ -141,6 +145,9 @@ function onKey(event: KeyboardEvent): void {
   } else if (event.key === '?') {
     event.preventDefault()
     helpOpen.value = true
+  } else if (event.key === 'h' && hasHelp(route.name)) {
+    event.preventDefault()
+    helpPanel.toggle()
   }
 }
 onMounted(() => window.addEventListener('keydown', onKey))
@@ -294,6 +301,7 @@ onBeforeUnmount(() => {
           <RouterView />
         </template>
       </main>
+      <PageHelp />
     </div>
     <AppFooter api-description />
     <ToastHost />
