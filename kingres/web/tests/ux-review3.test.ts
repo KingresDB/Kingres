@@ -113,6 +113,28 @@ describe('a draft reopens the dialogs that were not wired before', () => {
     expect(form.getByDisplayValue('b1')).toBeInTheDocument()
   })
 
+  it('an anchor target: a field named like a secret but holding a plain setting (credentialsPath) survives the way back', async () => {
+    saveDraft({
+      key: 'anchor-target:new',
+      title: 'Add an anchor target',
+      path: '/ledger',
+      tab: 'anchoring',
+      values: {
+        kind: 'worm',
+        name: 'vault-2',
+        enabled: false,
+        values: [
+          ['bucket', 'b2'],
+          ['credentialsPath', '/etc/kingres/anchor-creds'],
+        ],
+      },
+    })
+    await renderApp('/ledger?tab=anchoring&db=shop&resume=anchor-target%3Anew')
+    const form = within(await screen.findByTestId('anchor-target-form'))
+    expect(form.getByDisplayValue('b2')).toBeInTheDocument()
+    expect(form.getByDisplayValue('/etc/kingres/anchor-creds')).toBeInTheDocument()
+  })
+
   it('the export of a table keeps its options, and the export of a database too', async () => {
     saveDraft({
       key: 'export-table:shop.public.notes',

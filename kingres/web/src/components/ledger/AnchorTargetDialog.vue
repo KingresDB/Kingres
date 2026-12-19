@@ -70,7 +70,11 @@ const draftForm = reactive({
     return kind.value
   },
   set kind(v: AnchorKind) {
-    kind.value = v
+    if (v !== kind.value) {
+      kind.value = v
+      for (const key of Object.keys(values)) delete values[key]
+      Object.assign(values, initialValues(v))
+    }
   },
   get name(): string {
     return name.value
@@ -84,12 +88,15 @@ const draftForm = reactive({
   set enabled(v: boolean) {
     enabled.value = v
   },
-  get values(): FormValues {
-    return values
+  // The fields are kept as a list of pairs: as a record the draft store would drop every field whose name looks like a secret or an
+  // acknowledgement (`credentialsPath`, `contradictionConfirmMinutes`) although they are plain settings. A restored list is merged
+  // over the fields of the kind, so a field that is not in it keeps its start value.
+  get values(): [string, unknown][] {
+    return Object.entries(values)
   },
-  set values(v: FormValues) {
-    for (const key of Object.keys(values)) delete values[key]
-    Object.assign(values, v)
+  set values(v: [string, unknown][] | FormValues) {
+    const pairs = Array.isArray(v) ? v : Object.entries(v)
+    for (const [key, value] of pairs) values[key] = value as FormValues[string]
   },
 })
 const draft = useDialogDraft(
