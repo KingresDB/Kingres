@@ -77,7 +77,8 @@ describe('the help text', () => {
   it('is plain English with the product spelled right', async () => {
     for (const [name, h] of await all()) {
       const text = JSON.stringify(h)
-      expect(text, name).not.toMatch(/kingress/i)
+      // The old spelling in two parts, so that this file does not contain it (brand-files.test.ts).
+      expect(text.toLowerCase(), name).not.toContain('king' + 'ress')
       expect(text, name).not.toMatch(/[^\u0020-\u007e\u2014\u2192\u2019\u201c\u201d\u2026]/)
     }
   })

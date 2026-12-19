@@ -676,6 +676,16 @@ textarea {
 .empty-cell {
   color: var(--c-text-muted);
 }
+/* In a table a flag such as "Expires within 30 days" stays on one line: the table scrolls inside its wrap. */
+.table .badge.flag {
+  white-space: nowrap;
+}
+/* A short empty notice in a card: its title on one line, the explanation under it (ledger tabs). */
+div.empty {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-1);
+}
 .kv {
   display: grid;
   grid-template-columns: fit-content(45%) minmax(0, 1fr);
