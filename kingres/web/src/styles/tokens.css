@@ -11,15 +11,16 @@
   color-scheme: light;
 
   /* Surfaces and text */
-  --c-bg: #f3f5f9;
+  --c-bg: #e8edf6;
+  --c-side: #f8faff;
   --c-surface: #ffffff;
-  --c-surface-2: #ebeff5;
-  --c-border: #e0e5ed;
+  --c-surface-2: #f0f3fa;
+  --c-border: #d8dfeb;
   --c-border-strong: #7f8b9e;
-  --c-text: #121a2b;
-  --c-text-muted: #4a5668;
-  --c-accent: #2757d4;
-  --c-accent-hover: #1d46b3;
+  --c-text: #101828;
+  --c-text-muted: #45516a;
+  --c-accent: #2f55d8;
+  --c-accent-hover: #2442b8;
   --c-accent-text: #ffffff;
   --c-focus: #1f5bdb;
   --c-overlay: rgb(14 20 30 / 55%);
@@ -63,6 +64,7 @@
   /* The top bar is black in the light and in the dark theme, so these do not change with the
      theme. Text and borders on it are chosen for contrast with the black, not with the page. */
   --topbar-bg: #0a0a0b;
+  --topbar-bg-top: #131316;
   --topbar-fg: #f4f1e8;
   --topbar-muted: #bcb8ad;
   --topbar-border: #34343a;
@@ -96,26 +98,35 @@
   --s-6: 2rem;
 
   /* Shape and depth: three radii (controls, cards, dialogs), two shadows (lifted card, floating layer). */
-  --radius: 10px;
-  --radius-sm: 7px;
-  --radius-lg: 14px;
-  --shadow-sm: 0 1px 2px rgb(18 26 43 / 6%);
-  --shadow: 0 1px 2px rgb(18 26 43 / 8%), 0 8px 24px rgb(18 26 43 / 10%);
+  --radius: 12px;
+  --radius-sm: 8px;
+  --radius-lg: 16px;
+  --shadow-sm: 0 1px 2px rgb(16 24 40 / 5%), 0 1px 3px rgb(16 24 40 / 4%);
+  --shadow: 0 2px 4px rgb(16 24 40 / 6%), 0 12px 28px -6px rgb(16 24 40 / 14%);
+  --shadow-lg: 0 4px 8px rgb(16 24 40 / 8%), 0 24px 48px -12px rgb(16 24 40 / 24%);
+  /* Soft focus halo drawn next to the 2px focus outline of form controls. */
+  --ring: 0 0 0 4px rgb(47 85 216 / 16%);
+  --c-accent-soft: #dde7ff;
+  --c-accent-soft-fg: #1f3a9e;
+  --grad-accent: linear-gradient(180deg, #4569ea, #2b4ecb);
+  --c-accent-glow: rgb(47 85 216 / 32%);
+  --page-glow: radial-gradient(1100px 380px at 75% -100px, rgb(47 85 216 / 9%), transparent 70%);
   --ease: cubic-bezier(0.2, 0, 0, 1);
   --dur: 140ms;
   --topbar-h: 52px;
   --nav-w: 232px;
   /* Soft tint for hover states (text on it stays c-text). */
-  --c-hover: rgb(36 80 196 / 7%);
+  --c-hover: rgb(36 80 196 / 6%);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
     color-scheme: dark;
-    --c-bg: #0b1017;
-    --c-surface: #121923;
-    --c-surface-2: #1a2330;
-    --c-border: #243040;
+    --c-bg: #070b11;
+    --c-side: #0d1420;
+    --c-surface: #141d2a;
+    --c-surface-2: #1c2736;
+    --c-border: #263344;
     --c-border-strong: #627086;
     --c-text: #e6eaf1;
     --c-text-muted: #a3aebd;
@@ -149,18 +160,30 @@
     --g-7: #55c2d0;
     --g-8: #bfc45a;
     --g-map: #9aa3b2;
-    --shadow-sm: 0 1px 2px rgb(0 0 0 / 40%);
-    --shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 8px 24px rgb(0 0 0 / 45%);
+    --shadow-sm: 0 1px 2px rgb(0 0 0 / 40%), 0 1px 3px rgb(0 0 0 / 25%);
+    --shadow: 0 2px 4px rgb(0 0 0 / 40%), 0 12px 28px -6px rgb(0 0 0 / 55%);
+    --shadow-lg: 0 4px 8px rgb(0 0 0 / 45%), 0 24px 48px -12px rgb(0 0 0 / 70%);
+    --ring: 0 0 0 4px rgb(139 186 255 / 22%);
+    --c-accent-soft: #1a2c4f;
+    --c-accent-soft-fg: #b6d0ff;
+    --grad-accent: linear-gradient(180deg, #a3c3ff, #7ba8ff);
+    --c-accent-glow: rgb(134 176 255 / 24%);
+    --page-glow: radial-gradient(
+      1200px 420px at 70% -120px,
+      rgb(134 176 255 / 9%),
+      transparent 70%
+    );
     --c-hover: rgb(138 179 255 / 9%);
   }
 }
 
 :root[data-theme='dark'] {
   color-scheme: dark;
-  --c-bg: #0b1017;
-  --c-surface: #121923;
-  --c-surface-2: #1a2330;
-  --c-border: #243040;
+  --c-bg: #070b11;
+  --c-side: #0d1420;
+  --c-surface: #141d2a;
+  --c-surface-2: #1c2736;
+  --c-border: #263344;
   --c-border-strong: #627086;
   --c-text: #e6eaf1;
   --c-text-muted: #a3aebd;
@@ -194,7 +217,14 @@
   --g-7: #55c2d0;
   --g-8: #bfc45a;
   --g-map: #9aa3b2;
-  --shadow-sm: 0 1px 2px rgb(0 0 0 / 40%);
-  --shadow: 0 1px 2px rgb(0 0 0 / 40%), 0 8px 24px rgb(0 0 0 / 45%);
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 40%), 0 1px 3px rgb(0 0 0 / 25%);
+  --shadow: 0 2px 4px rgb(0 0 0 / 40%), 0 12px 28px -6px rgb(0 0 0 / 55%);
+  --shadow-lg: 0 4px 8px rgb(0 0 0 / 45%), 0 24px 48px -12px rgb(0 0 0 / 70%);
+  --ring: 0 0 0 4px rgb(139 186 255 / 22%);
+  --c-accent-soft: #1a2c4f;
+  --c-accent-soft-fg: #b6d0ff;
+  --grad-accent: linear-gradient(180deg, #a3c3ff, #7ba8ff);
+  --c-accent-glow: rgb(134 176 255 / 24%);
+  --page-glow: radial-gradient(1200px 420px at 70% -120px, rgb(134 176 255 / 9%), transparent 70%);
   --c-hover: rgb(138 179 255 / 9%);
 }

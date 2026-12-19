@@ -71,6 +71,12 @@ const PAIRS: [string, string][] = [
   ['c-neutral-fg', 'c-neutral-bg'],
   ['c-danger-fg', 'c-surface'],
   ['c-info-fg', 'c-surface'],
+  ['c-accent-soft-fg', 'c-accent-soft'],
+  ['c-text', 'c-accent-soft'],
+  ['c-text', 'c-side'],
+  ['c-text-muted', 'c-side'],
+  ['c-accent-soft-fg', 'c-side'],
+  ['c-accent', 'c-accent-soft'],
 ]
 
 describe.each([
@@ -94,6 +100,23 @@ describe.each([
     expect(
       ratio(vars['c-danger-solid-text'] as string, vars['c-danger-solid'] as string),
     ).toBeGreaterThanOrEqual(4.5)
+  })
+})
+
+describe('primary button gradient', () => {
+  it.each([
+    ['light', ':root {'],
+    ['dark', ":root[data-theme='dark']"],
+  ])('both ends of the %s gradient keep 4.5:1 with the button text', (_n, sel) => {
+    const open = css.indexOf('{', css.indexOf(sel))
+    const m =
+      /--grad-accent:\s*linear-gradient\(180deg,\s*(#[0-9a-f]{6}),\s*(#[0-9a-f]{6})\)/i.exec(
+        css.slice(open),
+      )
+    const vars = block(sel)
+    for (const end of [m?.[1], m?.[2]]) {
+      expect(ratio(vars['c-accent-text'] as string, end as string)).toBeGreaterThanOrEqual(4.5)
+    }
   })
 })
 

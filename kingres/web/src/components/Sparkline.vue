@@ -52,7 +52,7 @@ const shape = computed(() => {
 }
 .spark-area {
   fill: currentColor;
-  opacity: 0.12;
+  opacity: 0.16;
 }
 .spark-line {
   fill: none;
