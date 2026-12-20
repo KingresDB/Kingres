@@ -100,7 +100,7 @@ func choiceOf(c *livetransfer.InTableChoice) *api.LiveTransferIncomingChoice {
 func inTablesOf(in []livetransfer.InTableReport) []api.LiveTransferIncomingTable {
 	out := make([]api.LiveTransferIncomingTable, 0, len(in))
 	for _, t := range in {
-		out = append(out, api.LiveTransferIncomingTable{Schema: t.Schema, Name: t.Name, Kind: t.Kind, SizeBytes: t.SizeBytes, HasKey: t.HasKey, Proposal: choiceOf(t.Proposal),
+		out = append(out, api.LiveTransferIncomingTable{Schema: t.Schema, Name: t.Name, Kind: t.Kind, SizeBytes: t.SizeBytes, HasKey: t.HasKey, KeyColumns: t.KeyColumns, Proposal: choiceOf(t.Proposal),
 			Path: t.Path, PathReason: t.PathReason, State: t.State, RowsCopied: t.RowsCopied, RowsApplied: t.RowsApplied, LastCode: t.LastCode})
 	}
 	return out

@@ -58,3 +58,60 @@ describe('B2: Warm-up > Databases lists the databases that have no record yet', 
     await waitFor(() => expect(w.databases.some((x) => x.database === names[0])).toBe(true))
   })
 })
+
+describe('B4 and B5: the incoming transfer dialog', () => {
+  async function openAndRead(user: ReturnType<typeof userEvent.setup>) {
+    const s = getState()
+    s.settings.liveTransfer!.enabled = true
+    s.liveConnections.push({
+      connectionId: 7,
+      name: 'old-pg',
+      purpose: 'source',
+      singleUse: false,
+      host: 'old.example.org',
+      port: 5432,
+      databaseName: 'shop',
+      userName: 'kingres_read',
+      sslmode: 'verify-full',
+      hasPassword: true,
+      hasClientCertificate: false,
+      rootCertificateDigest: null,
+      createdBy: 'alice',
+      createdAt: '2026-12-03T09:00:00Z',
+      lastTest: null,
+    })
+    s.nextLiveConnection = 8
+    await renderApp('/settings')
+    await user.click(await screen.findByTestId('it-start'))
+    const d = within(await screen.findByRole('dialog'))
+    await user.type(d.getByLabelText(/^new database/i), 'shop')
+    await user.selectOptions(d.getByLabelText(/^source \*/i), 'old-pg')
+    await user.click(d.getByTestId('it-read'))
+    await d.findByTestId('it-tables')
+    await user.click(d.getByTestId('it-ack-insert_only:public.audit_log'))
+    return d
+  }
+
+  it('is a wide dialog whose table keeps the name column in view (B4)', async () => {
+    const d = await openAndRead(userEvent.setup())
+    expect(screen.getByRole('dialog')).toHaveClass('wide')
+    expect(d.getByTestId('it-tables')).toHaveClass('it-tables')
+  })
+
+  it('refuses a distribution column that is not part of the key before the start (B5)', async () => {
+    const user = userEvent.setup()
+    const d = await openAndRead(user)
+    expect(d.getByTestId('it-save')).toBeEnabled()
+    const col = d.getByLabelText('Distribution column of public.order_lines')
+    await user.clear(col)
+    await user.type(col, 'quantity')
+    expect(await d.findByTestId('it-column-error-public.order_lines')).toHaveTextContent(
+      /part of the primary key \(order_id, line_no\)/,
+    )
+    expect(d.getByTestId('it-save')).toBeDisabled()
+    await user.clear(col)
+    await user.type(col, 'line_no')
+    await waitFor(() => expect(d.queryByTestId('it-column-error-public.order_lines')).toBeNull())
+    expect(d.getByTestId('it-save')).toBeEnabled()
+  })
+})

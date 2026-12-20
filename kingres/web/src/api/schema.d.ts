@@ -19114,7 +19114,11 @@ export interface components {
             colocateWith?: string;
             bucketCount?: number;
         };
-        /** @description Added in 0.55.0. The choice for one table of the source. `kind` is `local`, `reference` or `distributed`; `excluded` leaves the table out. */
+        /**
+         * @description Added in 0.55.0. The choice for one table of the source. `kind` is `local`, `reference` or `distributed`; `excluded` leaves the table out. The column of `distribution` of a `distributed`
+         *     table must be a column of the key of the table (`keyColumns` of the preview); a column outside it is the blocker `choice_invalid` of the report, with the subject of the table and the detail
+         *     `distribution_column_not_in_key`, in the preview and in the start (since 0.60.0; before, the cluster refused it after the copy had begun).
+         */
         LiveTransferIncomingChoice: {
             schema: string;
             name: string;
@@ -19158,6 +19162,8 @@ export interface components {
             /** Format: int64 */
             sizeBytes: number;
             hasKey: boolean;
+            /** @description Added in 0.60.0. The columns of the key (the primary key, or the index of the replica identity), in order; absent without a key. A distribution column must be one of them. */
+            keyColumns?: string[];
             proposal?: components["schemas"]["LiveTransferIncomingChoice"];
             /**
              * @description How the applier writes the table; absent before the table is made on the cluster.

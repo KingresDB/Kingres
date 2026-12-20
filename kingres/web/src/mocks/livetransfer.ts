@@ -105,12 +105,14 @@ export function incomingPreview(b: {
     sizeBytes: number,
     hasKey: boolean,
     column?: string,
+    keyColumns?: string[],
   ): S['LiveTransferIncomingTable'] => ({
     schema: 'public',
     name,
     kind,
     sizeBytes,
     hasKey,
+    ...(hasKey ? { keyColumns: keyColumns ?? [column ?? 'id'] } : {}),
     proposal: choice(name, kind, column),
   })
   const items: S['LiveTransferIncomingReport']['report']['items'] = [
@@ -139,7 +141,7 @@ export function incomingPreview(b: {
     sourceVersion: 170004,
     tables: [
       row('orders', 'distributed', 5 * 2 ** 30, true, 'id'),
-      row('order_lines', 'distributed', 3 * 2 ** 30, true, 'order_id'),
+      row('order_lines', 'distributed', 3 * 2 ** 30, true, 'order_id', ['order_id', 'line_no']),
       row('countries', 'reference', 2 ** 20, true),
       row('audit_log', 'local', 64 * 2 ** 20, false),
     ],
