@@ -90,6 +90,8 @@ type InTableReport struct {
 	Kind      string `json:"kind"` // local, reference, distributed
 	SizeBytes int64  `json:"sizeBytes"`
 	HasKey    bool   `json:"hasKey"`
+	// KeyColumns are the columns of the key (the primary key, or the index of the replica identity), in order; empty without a key. A distribution column must be one of them.
+	KeyColumns []string `json:"keyColumns,omitempty"`
 	// Proposal is the kind and distribution that the assistant proposes; the choice of the request is applied when it is given.
 	Proposal *InTableChoice `json:"proposal,omitempty"`
 	// Path is how the applier writes the table: net or rowwise (the complete row-moving path; section 24); empty before the target table is made.

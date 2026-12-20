@@ -117,8 +117,35 @@ const openAcks = computed(
 const blockers = computed(
   () => preview.value?.report.items.filter((i) => i.severity === 'blocker') ?? [],
 )
+/** What is wrong with the distribution column of a table, or undefined. The cluster refuses a unique key that lacks the distribution column, and it says so only after the copy has begun. */
+function columnError(t: {
+  schema: string
+  name: string
+  hasKey: boolean
+  keyColumns?: string[]
+}): string | undefined {
+  const c = choices.value[key(t)]
+  if (!c || c.excluded || c.kind !== 'distributed') return undefined
+  if (!t.hasKey) return 'A table without a primary key cannot be distributed.'
+  const column = (c.distribution?.column ?? '').trim()
+  const keys = t.keyColumns ?? []
+  if (column === '')
+    return keys.length
+      ? `Enter a column of the key: ${keys.join(', ')}.`
+      : 'Enter the distribution column.'
+  if (keys.length > 0 && !keys.includes(column))
+    return `The distribution column must be part of the primary key (${keys.join(', ')}).`
+  return undefined
+}
+const columnProblems = computed(
+  () => (preview.value?.tables ?? []).filter((t) => columnError(t) !== undefined).length,
+)
 const canStart = computed(
-  () => !!preview.value && blockers.value.length === 0 && openAcks.value.length === 0,
+  () =>
+    !!preview.value &&
+    blockers.value.length === 0 &&
+    openAcks.value.length === 0 &&
+    columnProblems.value === 0,
 )
 function setKind(t: { schema: string; name: string }, kind: string): void {
   const c = choices.value[key(t)]
@@ -269,6 +296,14 @@ const abandon = useMutation({
               <td>
                 <strong :data-testid="`it-state-${t.transferId}`">{{ t.state }}</strong>
                 <span v-if="t.stateDetail" class="muted"> {{ t.stateDetail }}</span>
+                <p
+                  v-if="t.state === 'failed'"
+                  class="muted"
+                  :data-testid="`it-failed-${t.transferId}`"
+                >
+                  A failed transfer cannot be abandoned: it is over. The server removes what it left
+                  on the source and in the cluster by itself, and raises an alert if it cannot.
+                </p>
               </td>
               <td><SafeName :value="connectionName(t.connectionId)" :max="60" /></td>
               <td><SafeName :value="t.createdBy" :max="60" /></td>
@@ -331,6 +366,7 @@ const abandon = useMutation({
   <AppDialog
     v-if="starting"
     title="Start an incoming transfer"
+    wide
     :persistent="start.isPending.value || read.isPending.value"
     @close="starting = false"
   >
@@ -417,7 +453,7 @@ const abandon = useMutation({
           that is not distributed is a local table on the first group.
         </p>
         <TableWrap>
-          <table class="table" data-testid="it-tables">
+          <table class="table it-tables" data-testid="it-tables">
             <caption class="sr-only">
               Tables of the source
             </caption>
@@ -452,14 +488,24 @@ const abandon = useMutation({
                   </select>
                 </td>
                 <td>
-                  <input
-                    v-if="choices[key(t)]?.kind === 'distributed'"
-                    class="input"
-                    :aria-label="`Distribution column of ${key(t)}`"
-                    :value="choices[key(t)]?.distribution?.column ?? ''"
-                    :disabled="choices[key(t)]?.excluded"
-                    @input="setColumn(t, ($event.target as HTMLInputElement).value)"
-                  />
+                  <template v-if="choices[key(t)]?.kind === 'distributed'">
+                    <input
+                      class="input"
+                      :aria-label="`Distribution column of ${key(t)}`"
+                      :aria-invalid="columnError(t) ? 'true' : undefined"
+                      :value="choices[key(t)]?.distribution?.column ?? ''"
+                      :disabled="choices[key(t)]?.excluded"
+                      @input="setColumn(t, ($event.target as HTMLInputElement).value)"
+                    />
+                    <span
+                      v-if="columnError(t)"
+                      class="error"
+                      role="alert"
+                      :data-testid="`it-column-error-${key(t)}`"
+                    >
+                      {{ columnError(t) }}
+                    </span>
+                  </template>
                 </td>
                 <td>
                   <select
@@ -635,3 +681,22 @@ const abandon = useMutation({
     <ProblemNotice v-if="abandon.error.value" :error="abandon.error.value" />
   </ConfirmDialog>
 </template>
+
+<style scoped>
+/* The tables of the dialog can be wider than it is: the name of the table stays in view while the rest scrolls (it was cut off at the left, since a column that took the focus scrolled the box). */
+.it-tables th[scope='row'] {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--c-surface);
+  white-space: nowrap;
+}
+.it-tables td {
+  white-space: nowrap;
+}
+.it-tables td .error {
+  display: block;
+  white-space: normal;
+  min-width: 14rem;
+}
+</style>

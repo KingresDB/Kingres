@@ -7,23 +7,23 @@ import { computed } from 'vue'
 import { RouterLink } from 'vue-router'
 import { useQuery } from '@tanstack/vue-query'
 import { endpoints } from '@/api/endpoints'
-import { ApiError } from '@/api/problem'
+import { fetchAllPages } from '@/api/queries'
 import { formatBytes } from '@/lib/format'
-import { useWarmupParts } from '@/composables/useWarmup'
+import { useWarmupParts, warmupKeys } from '@/composables/useWarmup'
 
 const props = defineProps<{ database: string; schema: string; table: string }>()
 const { part } = useWarmupParts()
 const on = part('keeper')
+// The policies of the database are read once for all its tables (a table page asks for its own policy with a read of one policy, which answers 404 for the table
+// that has none, and the browser reports every one of those as an error). `select` picks this table; a table without a policy is null.
 const policy = useQuery({
-  queryKey: computed(() => ['warmup', 'policy', props.database, props.schema, props.table]),
-  queryFn: async () => {
-    try {
-      return await endpoints.getWarmPolicy(props.database, props.schema, props.table)
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 404) return null
-      throw e
-    }
-  },
+  queryKey: computed(() => [...warmupKeys.tables, 'of-database', props.database]),
+  queryFn: () =>
+    fetchAllPages((cursor) =>
+      endpoints.listWarmTables({ database: props.database, limit: 200, cursor }),
+    ),
+  select: (all) =>
+    all.items.find((p) => p.schema === props.schema && p.table === props.table) ?? null,
   enabled: on,
   retry: false,
 })

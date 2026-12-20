@@ -139,7 +139,7 @@ func (s *Service) plan(ctx context.Context, c *pgx.Conn, req restoreplan.Request
 	}
 	in.ReservePercent = st.Restore.ScratchReservePercent
 	in.ReplayMBps = float64(st.Restore.AssumedReplayMegabytesPerSecond)
-	in.ReadMBps = readRate(chosen.LastProbe)
+	in.ReadMBps = planReadRate(*chosen)
 	var primaries map[int]string
 	if s.Topology != nil {
 		if primaries, err = s.Topology.Primaries(ctx); err != nil {
@@ -592,4 +592,15 @@ func (s *Service) Restore(ctx context.Context, id int64) (map[string]any, error)
 		return err
 	})
 	return out, err
+}
+
+// planReadRate is the read rate that the estimate of a restore uses: the rate of the probe of the repository, except for a repository of the kind
+// directory. The probe reads a small file of a directory from the page cache of the machine (1326 MB/s was shown as a "measured download"), a
+// figure that says nothing about reading a whole backup, and a directory has no download. Its rate counts as not measured, so the plan adds no
+// download time and shows no download rate.
+func planReadRate(r catalog.Repository) float64 {
+	if r.Kind == "directory" {
+		return 0
+	}
+	return readRate(r.LastProbe)
 }

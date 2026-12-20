@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/importdb"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
 )
 
@@ -169,9 +170,11 @@ type groupBuckets struct{ Active, Moving, Orphan int }
 func (g groupBuckets) held() int { return g.Active + g.Moving }
 
 // shardDatabases returns the names of the connectable databases in which the
-// shard catalog exists.
+// shard catalog exists. It keeps the private databases of tasks: their buckets
+// are held by the servers, so the bucket counts and the state of a server
+// (draining, pending rebalance) count them as before.
 func (s *Store) shardDatabases(ctx context.Context) ([]string, error) {
-	names, err := s.databaseNames(ctx)
+	names, err := s.listDatabaseNames(ctx, true)
 	if err != nil {
 		return nil, err
 	}
@@ -196,13 +199,20 @@ func (s *Store) shardDatabases(ctx context.Context) ([]string, error) {
 // databaseNames lists the databases that accept connections and are not
 // templates, without the system database kingres_system: it is not listed by
 // GET /databases, so it is neither counted nor visited by anything that
-// reports on "the databases" (the same set everywhere).
+// reports on "the databases" (the same set everywhere). The private databases
+// of tasks are left out, as in GET /databases.
 func (s *Store) databaseNames(ctx context.Context) ([]string, error) {
+	return s.listDatabaseNames(ctx, false)
+}
+
+// listDatabaseNames is databaseNames, with the private databases of tasks kept
+// when withPrivate is true.
+func (s *Store) listDatabaseNames(ctx context.Context, withPrivate bool) ([]string, error) {
 	p, err := s.pool(ctx, "")
 	if err != nil {
 		return nil, err
 	}
-	rows, err := p.Query(ctx, `SELECT datname FROM pg_database
+	rows, err := p.Query(ctx, `SELECT datname, coalesce(pg_catalog.shobj_description(oid, 'pg_database'), ''), pg_get_userbyid(datdba) = current_user FROM pg_database
 		WHERE NOT datistemplate AND datallowconn AND datname <> 'kingres_system' ORDER BY datname`)
 	if err != nil {
 		return nil, s.wrap("listing databases", err)
@@ -210,9 +220,13 @@ func (s *Store) databaseNames(ctx context.Context) ([]string, error) {
 	defer rows.Close()
 	var out []string
 	for rows.Next() {
-		var n string
-		if err := rows.Scan(&n); err != nil {
+		var n, comment string
+		var mine bool
+		if err := rows.Scan(&n, &comment, &mine); err != nil {
 			return nil, s.wrap("scanning databases", err)
+		}
+		if !withPrivate && importdb.IsPrivate(n, comment, mine) {
+			continue // the private database of a task is not one of the databases of the clients (the same rule as listDatabaseRows)
 		}
 		out = append(out, n)
 	}

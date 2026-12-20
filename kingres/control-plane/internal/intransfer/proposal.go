@@ -45,6 +45,16 @@ func distColumn(t SourceTableFacts) string {
 	return ""
 }
 
+// inKey says whether a column is one of the columns of the key of the table (the primary key, or the index of the replica identity).
+func inKey(t SourceTableFacts, column string) bool {
+	for _, k := range t.KeyColumns {
+		if k == column {
+			return true
+		}
+	}
+	return false
+}
+
 // Propose returns one report per table of the source with the proposed kind and distribution. buckets, when positive, is the bucket count of the cluster and is
 // shown in the proposal. The result is in the order of the facts (schema, name).
 func Propose(f SourceFacts, buckets int) []livetransfer.InTableReport {
@@ -95,6 +105,9 @@ func Propose(f SourceFacts, buckets int) []livetransfer.InTableReport {
 	for _, t := range f.Tables {
 		q := t.QName()
 		r := livetransfer.InTableReport{Schema: t.Schema, Name: t.Name, SizeBytes: t.SizeBytes, HasKey: t.HasKey}
+		if t.HasKey {
+			r.KeyColumns = append([]string(nil), t.KeyColumns...)
+		}
 		prop := livetransfer.InTableChoice{Schema: t.Schema, Name: t.Name, Kind: KindLocal}
 		switch c, isDist := dist[q]; {
 		case isDist:
@@ -115,7 +128,7 @@ func Propose(f SourceFacts, buckets int) []livetransfer.InTableReport {
 
 // ApplyChoices applies the choices of the request over the proposal. With no choices every table of the facts is kept as proposed (a partitioned parent is left out:
 // its leaves are the tables of the stream). With choices, a table that is not listed is excluded (the request says one choice per table). A choice that names
-// no table of the source, a kind that is not one of the three, a distributed table without a column of its key's first place that can be hashed, or a colocation with
+// no table of the source, a kind that is not one of the three, a distributed table whose column is not a column of its key or cannot be hashed, or a colocation with
 // a table that is not distributed is a problem; the problems are returned and the choice is not applied. It returns the reports and the selected tables (schema.name).
 func ApplyChoices(f SourceFacts, prop []livetransfer.InTableReport, choices []livetransfer.InTableChoice) (reports []livetransfer.InTableReport, selected []string, problems []string) {
 	reports = append([]livetransfer.InTableReport(nil), prop...)
@@ -184,6 +197,11 @@ func ApplyChoices(f SourceFacts, prop []livetransfer.InTableReport, choices []li
 				continue
 			case !t.HasKey:
 				problems = append(problems, "distribution_needs_key: "+q)
+				continue
+			case !inKey(t, col.Name):
+				// the cluster refuses a unique constraint that does not hold the distribution column (SQLSTATE 42P16, after the copy has started): the key of the table is the one the stream
+				// finds rows by, and it is a unique index, so the column must be one of its columns
+				problems = append(problems, "distribution_column_not_in_key: "+q)
 				continue
 			}
 		default:

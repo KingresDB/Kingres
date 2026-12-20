@@ -252,6 +252,7 @@ type LiveTransferIncomingTable struct {
 	Kind        string                      `json:"kind"`
 	SizeBytes   int64                       `json:"sizeBytes"`
 	HasKey      bool                        `json:"hasKey"`
+	KeyColumns  []string                    `json:"keyColumns,omitempty"`
 	Proposal    *LiveTransferIncomingChoice `json:"proposal,omitempty"`
 	Path        string                      `json:"path,omitempty"`
 	PathReason  string                      `json:"pathReason,omitempty"`
