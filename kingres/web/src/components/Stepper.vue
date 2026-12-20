@@ -51,6 +51,9 @@ defineProps<{ steps: StepItem[]; label: string }>()
   align-items: center;
   gap: var(--s-2);
   color: var(--c-text-muted);
+  /* a step moves to the next row as a whole: its title never wraps (the help panel narrows the page) */
+  flex: 0 0 auto;
+  white-space: nowrap;
   font-weight: 500;
 }
 .step:not(:last-child)::after {

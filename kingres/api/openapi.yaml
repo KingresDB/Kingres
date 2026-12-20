@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: KingresDB Management API
-  version: 0.59.0
+  version: 0.60.0
   summary: REST API of the KingresDB management panel, CLI and manager.
   description: |
     The single REST API served by `kingresd` on every KingresDB server. The web panel
@@ -900,7 +900,9 @@ paths:
       operationId: listThisServerLogs
       summary: List local logs
       description: |
-        Log entries of this server (agent, manager, router, etcd, Patroni, PostgreSQL instances), newest first.
+        Log entries of this server's PostgreSQL instance (the files of its `log` directory), newest first. The log of
+        `kingresd` itself is not in this list: it goes to the journal, to the standard output of a container or to
+        `kubectl logs`.
         Requires `kingres_ops`: PostgreSQL's log can contain data values (constraint violations, error details) of
         statements run by other roles. The text of statements is not written to the log of managed instances.
       tags: [This server]
@@ -3245,7 +3247,9 @@ paths:
       summary: List databases
       description: |
         All user databases with size, bucket distribution, replication health, ledger status and activity.
-        Not paginated. The internal `kingres_system` database and template databases are not listed.
+        Not paginated. The internal `kingres_system` database and template databases are not listed. From 0.5.5 the
+        private databases of the service (the work databases of a live transfer, an import, a clone or a snapshot) are not
+        listed either.
       tags: [Databases]
       x-required-role: kingres_readonly
       responses:
@@ -25092,8 +25096,8 @@ components:
           description: What the estimate is made of; it is an estimate and not a promise.
           required: [downloadMegabytesPerSecond, downloadMeasured, replayMegabytesPerSecond, walBytes, chainBytes]
           properties:
-            downloadMegabytesPerSecond: { type: number }
-            downloadMeasured: { type: boolean }
+            downloadMegabytesPerSecond: { type: number, description: "The read rate of the probe of the repository; 0 when it was not measured. Since 0.5.5 it is always 0 for a repository of the kind directory: the probe of a directory reads from the page cache and says nothing about reading a backup." }
+            downloadMeasured: { type: boolean, description: "False for a repository of the kind directory (since 0.5.5) and for one that has not been probed; the estimate then adds no download time." }
             replayMegabytesPerSecond: { type: number }
             walBytes: { type: integer, format: int64 }
             chainBytes: { type: integer, format: int64 }
@@ -26165,7 +26169,10 @@ components:
         bucketCount: { type: integer, minimum: 1, maximum: 4096 }
     LiveTransferIncomingChoice:
       type: object
-      description: Added in 0.55.0. The choice for one table of the source. `kind` is `local`, `reference` or `distributed`; `excluded` leaves the table out.
+      description: |
+        Added in 0.55.0. The choice for one table of the source. `kind` is `local`, `reference` or `distributed`; `excluded` leaves the table out. The column of `distribution` of a `distributed`
+        table must be a column of the key of the table (`keyColumns` of the preview); a column outside it is the blocker `choice_invalid` of the report, with the subject of the table and the detail
+        `distribution_column_not_in_key`, in the preview and in the start (since 0.60.0; before, the cluster refused it after the copy had begun).
       additionalProperties: false
       required: [schema, name]
       properties:
@@ -26202,6 +26209,7 @@ components:
         kind: { type: string, enum: [local, reference, distributed] }
         sizeBytes: { type: integer, format: int64 }
         hasKey: { type: boolean }
+        keyColumns: { type: array, items: { type: string }, description: 'Added in 0.60.0. The columns of the key (the primary key, or the index of the replica identity), in order; absent without a key. A distribution column must be one of them.' }
         proposal: { $ref: '#/components/schemas/LiveTransferIncomingChoice' }
         path: { type: string, enum: [net, rowwise], description: How the applier writes the table; absent before the table is made on the cluster. }
         pathReason: { type: string, description: 'The reason of the path: referenced_by_foreign_key, user_triggers, ledger_table, target_has_extra_columns, rules, append_only_table or no_dependency_on_the_row.' }

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extguard"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/importdb"
 	"sort"
 	"strings"
 	"sync"
@@ -36,6 +37,9 @@ type databaseRow struct {
 	connLimit   int
 	sizeBytes   int64
 	connections int
+	// comment and ownedByService are what importdb.IsPrivate reads: a private database of a task has its marker as the comment and the service role as the owner.
+	comment        string
+	ownedByService bool
 }
 
 // listDatabaseRows reads pg_database; name filters to one database when
@@ -49,7 +53,8 @@ func (s *Store) listDatabaseRows(ctx context.Context, name string) ([]databaseRo
 SELECT d.oid, d.datname, pg_get_userbyid(d.datdba), pg_encoding_to_char(d.encoding),
        coalesce(d.datcollate, ''), coalesce(d.datctype, ''), d.datconnlimit,
        CASE WHEN has_database_privilege(d.oid, 'CONNECT') THEN pg_database_size(d.oid) ELSE 0 END,
-       (SELECT count(*) FROM pg_stat_activity a WHERE a.datname = d.datname)
+       (SELECT count(*) FROM pg_stat_activity a WHERE a.datname = d.datname),
+       coalesce(pg_catalog.shobj_description(d.oid, 'pg_database'), ''), pg_get_userbyid(d.datdba) = current_user
 FROM pg_database d
 WHERE NOT d.datistemplate AND d.datallowconn AND d.datname <> 'kingres_system' AND ($1 = '' OR d.datname = $1)
 ORDER BY d.datname`, name)
@@ -58,10 +63,24 @@ ORDER BY d.datname`, name)
 	}
 	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (databaseRow, error) {
 		var d databaseRow
-		err := r.Scan(&d.oid, &d.name, &d.owner, &d.encoding, &d.collate, &d.ctype, &d.connLimit, &d.sizeBytes, &d.connections)
+		err := r.Scan(&d.oid, &d.name, &d.owner, &d.encoding, &d.collate, &d.ctype, &d.connLimit, &d.sizeBytes, &d.connections, &d.comment, &d.ownedByService)
 		return d, err
 	})
-	return out, s.wrap("listing databases", err)
+	if err != nil {
+		return nil, s.wrap("listing databases", err)
+	}
+	if name != "" {
+		return out, nil
+	}
+	// The list leaves out the private databases of the cluster's own tasks (the working copy of an incoming transfer, an import, a clone or a snapshot): they are not databases of
+	// the clients, and the Databases page and the selects of the Shards and Rebalance pages would offer them. One database that is asked for by its name is still answered.
+	kept := out[:0]
+	for _, d := range out {
+		if !importdb.IsPrivate(d.name, d.comment, d.ownedByService) {
+			kept = append(kept, d)
+		}
+	}
+	return kept, nil
 }
 
 // dbProbe holds what is learned by connecting to a database.

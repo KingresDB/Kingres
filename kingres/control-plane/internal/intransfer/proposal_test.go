@@ -167,3 +167,22 @@ func TestApplyChoicesLedgerMode(t *testing.T) {
 		t.Errorf("%+v", in.Ledger)
 	}
 }
+
+// A distribution column that is not a column of the key is refused with the choice, in the preview, and not later when the cluster makes the table (SQLSTATE 42P16, console bug B5 of 0.5.4).
+func TestApplyChoicesRefusesADistributionColumnOutsideTheKey(t *testing.T) {
+	items := tbl("public", "items", 10, "id")
+	items.Columns = append(items.Columns, SourceColumn{Name: "sku", Type: "bigint", Hashable: true})
+	f := SourceFacts{Tables: []SourceTableFacts{items}}
+	prop := Propose(f, 0)
+	if kc := prop[0].KeyColumns; len(kc) != 1 || kc[0] != "id" {
+		t.Fatalf("the report does not carry the key columns: %v", kc)
+	}
+	_, sel, probs := ApplyChoices(f, prop, []livetransfer.InTableChoice{{Schema: "public", Name: "items", Kind: KindDistributed, Distribution: &livetransfer.InDistribution{Column: "sku"}}})
+	if len(sel) != 0 || strings.Join(probs, ";") != "distribution_column_not_in_key: public.items" {
+		t.Errorf("%v %v", sel, probs)
+	}
+	_, sel, probs = ApplyChoices(f, prop, []livetransfer.InTableChoice{{Schema: "public", Name: "items", Kind: KindDistributed, Distribution: &livetransfer.InDistribution{Column: "id"}}})
+	if len(probs) != 0 || len(sel) != 1 {
+		t.Errorf("a column of the key is refused: %v %v", sel, probs)
+	}
+}

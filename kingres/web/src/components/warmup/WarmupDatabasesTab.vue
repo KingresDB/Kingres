@@ -4,7 +4,7 @@
 // The databases (design section 18, the Databases tab): the switch of Warm-up per database and what it installed. Switching on installs
 // pg_prewarm in the schema kingres_warmup of the database on every group and pg_buffercache in the reading database of each instance when
 // it is missing (M12); switching off removes nothing.
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useMutation } from '@tanstack/vue-query'
 import GateButton from '../GateButton.vue'
 import ProblemNotice from '../ProblemNotice.vue'
@@ -13,7 +13,7 @@ import QueryBoundary from '../QueryBoundary.vue'
 import TableWrap from '../TableWrap.vue'
 import ConfirmDialog from '../ConfirmDialog.vue'
 import { endpoints } from '@/api/endpoints'
-import { fetchAllPages } from '@/api/queries'
+import { fetchAllPages, useDatabases } from '@/api/queries'
 import {
   useRefreshWarmup,
   useWarmupParts,
@@ -29,6 +29,33 @@ const list = useWarmupQuery(
   on,
 )
 const refresh = useRefreshWarmup()
+// The server lists only the databases that have a record (a switch that was made, or made and undone), so a database that was never switched is not in its list and could
+// not be switched on from here. Every database of the cluster is listed: the ones with a record as the server says, the others as off.
+const clusterDatabases = useDatabases()
+type Row = NonNullable<typeof list.data.value>['items'][number]
+function retry(): void {
+  void list.refetch()
+  void clusterDatabases.refetch()
+}
+const rows = computed<Row[]>(() => {
+  const withRecord = list.data.value?.items ?? []
+  const known = new Set(withRecord.map((d) => d.database))
+  const never = (clusterDatabases.data.value?.items ?? [])
+    .filter((d) => !known.has(d.name))
+    .map<Row>((d) => ({
+      database: d.name,
+      enabled: false,
+      state: 'off',
+      reason: null,
+      installed: [],
+      changedAt: '',
+      changedBy: '',
+      taskId: null,
+    }))
+  return [...withRecord, ...never].sort((a, b) =>
+    a.database < b.database ? -1 : a.database > b.database ? 1 : 0,
+  )
+})
 const error = ref<unknown>(null)
 const asking = ref<{ database: string; enabled: boolean } | null>(null)
 const set = useMutation({
@@ -69,11 +96,11 @@ const set = useMutation({
         >
       </p>
       <QueryBoundary
-        :loading="list.isPending.value"
-        :error="list.error.value"
-        :empty="(list.data.value?.items.length ?? 0) === 0"
+        :loading="list.isPending.value || clusterDatabases.isPending.value"
+        :error="list.error.value ?? clusterDatabases.error.value"
+        :empty="rows.length === 0"
         empty-title="No database is listed."
-        @retry="list.refetch()"
+        @retry="retry"
       >
         <TableWrap>
           <table class="table" data-testid="databases-table">
@@ -89,7 +116,7 @@ const set = useMutation({
               </tr>
             </thead>
             <tbody>
-              <tr v-for="d in list.data.value?.items ?? []" :key="d.database">
+              <tr v-for="d in rows" :key="d.database">
                 <th scope="row">{{ d.database }}</th>
                 <td>
                   {{ d.state }}<template v-if="d.reason"> ({{ d.reason }})</template>

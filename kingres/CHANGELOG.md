@@ -8,9 +8,28 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
+Console and control-plane fixes found with the screenshots taken on 0.5.4, and the retest of issue 54 on 0.5.4. The REST contract goes from 0.59.0 to 0.60.0 and is additive: a client built for 0.59.0 keeps working.
+
 ### Fixed
 
 - **`kingres_shard.serializable_across_groups` is a cluster-only configuration parameter, and the guide says how to set it for the whole cluster ([issue 54](https://github.com/KingresDB/Kingres/issues/54)).** The retest of 0.5.4 found that `ALTER DATABASE ... SET kingres_shard.serializable_across_groups = 'refuse'` run in SQL changes the server it ran on and no other, so a session on another server still got `warn`. The Configuration page, `POST /api/v1/config/changes` and `kingres-cli config apply` already reached the setting at the cluster and database levels and write it on every server, but nothing said so and they also accepted it for one server or one server group, where one weaker server undermines `refuse`. It is now in the cluster-only table (the server and server group levels are refused with `config_level_not_allowed`), the operator guide (section 9) and `limitations.md` say to set it there and that a plain `ALTER DATABASE` changes one server only, and a cluster test proves that a value set once through the API makes a session on a server that is not the leader fail with `0A000`. [ADR 0064](docs/adr/0064-a-serializable-transaction-on-several-shard-groups-warns-or-is-refused.md) has an amendment. No contract, SQL or extension change.
+- **Mirrors, Servers card (console).** `GET /api/v1/cdc/servers` answered `null` for the lists `runners` and `drivers` of a server that has none, and the card threw `TypeError` (`null.map`) and stayed empty. The server answers `[]` and the console reads a missing list as empty.
+- **Warm-up, Databases tab (console).** The tab listed only the databases that already had a warm-up record, so warm-up could not be switched on for a new database. It lists every user database, with its state off until a record exists. The list of the API and of `kingres-cli` is still the list of the records.
+- **Switching Warm-up on for two databases at once.** One of the two installs could fail with a duplicate key on `pg_namespace` (23505), because both made the schema `kingres_warmup`. The creation now takes a transaction-level advisory lock, checks again under the lock and reports the extension as present when the other install has made it.
+- **Incoming transfer dialog.** The dialog is wide and the table name stays in view when the table scrolls. A distribution column that is not part of the table's key is refused before the start, in the dialog and by the server (the preview carries the blocker `choice_invalid`, the start answers 422 `preflight_failed`), with the key columns named; before, the transfer failed late with 42P16 while it made the table. `LiveTransferIncomingTable.keyColumns` carries the key.
+- **A failed incoming transfer.** The row says that it is over and that the server removes what it left (and raises an alert if it cannot). Abandoning a failed transfer is not changed in this release.
+- **Private databases in the lists.** `kingres_transfer_N_...` and the other private databases of the service (`kingres_import_`, `kingres_clone_`, `kingres_snap_`, or the service's marker) are no longer in `GET /databases` and in the database counts, so they are not offered in the selects of Shards and Rebalance.
+- **404 requests of the console.** The page of a table asked for `/warmup/tables/{id}/policy` for every table (a 404 where no policy exists); it reads the policies of the database once. The cutover page of a mirror asked for the cutover before the mirror was read and kept asking while no plan existed; it asks after the mirror is read, slowly while the mirror streams.
+- **Restore plan of a directory repository.** It no longer shows "download 1326.1 MB/s measured": the probe of a directory reads the page cache, so the rate counts as not measured and the plan adds no download time.
+- **Backup overview with the help panel open.** The step "Restore check" no longer wraps; a step moves to the next row as a whole.
+
+### Changed
+
+- The description of `listThisServerLogs` and the operator guide say what the Logs page shows: the log of the PostgreSQL instance, not the log of `kingresd` (journal, container output or `kubectl logs`).
+
+### Known issues
+
+- PostgreSQL logs `SSL error: unexpected eof while reading` and `could not receive data from client: Connection reset by peer` every few seconds. The sessions are those that `kingres_shard` opens to its own node (application name `kingres_shard`); they are harmless and are not fixed in this release (see [limitations](docs/guide/limitations.md)).
 
 ## [0.5.4] - 2026-12-19
 

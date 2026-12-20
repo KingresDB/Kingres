@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/importdb"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgtest"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
 )
@@ -915,5 +916,60 @@ func TestIntegrationClusterSummarySeesAnUnreachablePrimary(t *testing.T) {
 	}
 	if sum.Buckets.Unavailable != 1 || sum.Buckets.UnderReplicated != 0 || sum.Health != "critical" || !sum.MapGroupAvailable {
 		t.Errorf("buckets = %+v, health = %s, mapGroupAvailable = %v", sum.Buckets, sum.Health, sum.MapGroupAvailable)
+	}
+}
+
+// The private database of a cluster task (here the working copy of an incoming transfer) is not one of the databases of the clients: the list, the count of the summary and the
+// selects of the console that read the list must not show it. A database a client made under the same prefix, without the marker, is still listed (console bug B6 of 0.5.4).
+func TestIntegrationPrivateDatabasesAreHidden(t *testing.T) {
+	s := newTestStore(t)
+	// the owner of a private database is the role the store connects as (the service role of the rule)
+	p, err := s.pool(ctx(t), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var svc string
+	if err := p.QueryRow(ctx(t), "SELECT current_user").Scan(&svc); err != nil {
+		t.Fatal(err)
+	}
+	admin := pgtest.FixtureConnect(t, "postgres")
+	priv := "kingres_transfer_77_6162"
+	for _, q := range []string{
+		"CREATE DATABASE " + priv + " OWNER " + svc,
+		"COMMENT ON DATABASE " + priv + " IS '" + importdb.Marker(priv) + "'",
+		"CREATE DATABASE kingres_transfer_78_6364",
+	} {
+		if _, err := admin.Exec(ctx(t), q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, n := range []string{priv, "kingres_transfer_78_6364"} {
+			_, _ = admin.Exec(context.Background(), "DROP DATABASE IF EXISTS "+n)
+		}
+	})
+	dbs, err := s.Databases(ctx(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, d := range dbs {
+		seen[d.Name] = true
+	}
+	if seen[priv] {
+		t.Errorf("the private database is listed")
+	}
+	if !seen["kingres_transfer_78_6364"] {
+		t.Errorf("a database of a client under the prefix, without the marker, is not listed")
+	}
+	if one, err := s.Database(ctx(t), priv); err != nil || one.Name != priv {
+		t.Errorf("a private database asked for by its name: %v %v", one.Name, err)
+	}
+	sum, err := s.ClusterSummary(ctx(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum.DatabaseCount != len(dbs) {
+		t.Errorf("databaseCount = %d, listed databases = %d", sum.DatabaseCount, len(dbs))
 	}
 }
