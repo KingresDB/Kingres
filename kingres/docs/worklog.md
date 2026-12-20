@@ -6,6 +6,14 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 ---
+## 2026-12-20 (branch docs055): the release step of 0.5.5 (versions, date, texts, goldens; contract 0.60.0)
+
+- **What the release commit changes.** `kingres_version` 0.5.5 (`meson.build`); `version` and `appVersion` 0.5.5 of both Helm charts and the golden renderings of the chart tests (made again with the tests' own `-update` flag; the chart tests are the check); the default image tags of the chart tests, the operator builder test and the scripts of the upgrade test; the CHANGELOG section `[0.5.5] - 2026-12-20` (the former `[Unreleased]`, with a lead added, and a new empty `[Unreleased]` above it); the READMEs, the guide (install, kubernetes, kubernetes-howto, limitations, quickstart, operator guide, upgrade with "From 0.5.4 to 0.5.5"), `docs/dev/releases.md`, and the packaging READMEs.
+- **The contract is 0.60.0 (additive).** Set by the fixes of the 0.5.5 line, not by this step; the step only names it in the texts.
+- **Not changed on purpose.** No released migration, no extension version script (`kingres_shard` stays at 0.14), the upgrade manifest template and the release script.
+- **The Fedora builder pins** (`rpm/pins/fc44.txt`, `fc45.txt`) are renewed with `rpm/pin-builder.sh` on 2026-12-20 (both verified by a second container that installs exactly the pinned set); one package moved on each, `perl-CPAN-Meta-YAML` 0.020 to 0.022. The extension bytes were not checked here.
+- Not done here: the signing, the push, the tags, the release pages and the registries (the coordinator).
+
 ## 2026-12-19 (branch rel054-19): the release step of 0.5.4 (versions, date, texts, goldens; contract stays 0.59.0)
 
 - **What the release commit changes.** `kingres_version` 0.5.4 (`meson.build`); `version` and `appVersion` 0.5.4 of both Helm charts and the golden renderings of the chart tests (the version strings are replaced in the goldens; the chart tests are the check); the default image tags of the chart tests, the operator builder test and the scripts of the upgrade test; the CHANGELOG section `[0.5.4] - 2026-12-19` (the former `[Unreleased]`, with a lead, a short Breaking list and an Upgrade part added, its entries written with the changes, and a new empty `[Unreleased]` above it); the READMEs, the guide (install, kubernetes, kubernetes-howto, limitations, quickstart, upgrade with "From 0.5.3 to 0.5.4"), `docs/dev/releases.md`, and the packaging READMEs.
