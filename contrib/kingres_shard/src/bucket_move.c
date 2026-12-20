@@ -64,6 +64,7 @@
 #include "fmgr.h"
 #include "lib/stringinfo.h"
 #include "miscadmin.h"
+#include "storage/ipc.h"
 #include "storage/latch.h"
 #include "storage/lock.h"
 #include "utils/acl.h"
@@ -116,6 +117,32 @@ typedef struct CtlConn
 
 static CtlConn ctl_cache[KS_MAX_CTL];
 static int	nctl = 0;
+
+static bool ctl_exit_registered = false;
+
+/*
+ * Exit callback of a backend that opened control sessions (kingres.internal_node_exec() and the
+ * calls of a bucket move, which the control plane makes about every 15 seconds): close every
+ * cached session with a Terminate message.  Without it the process ends with the sockets open
+ * and the node logs "could not receive data from client: Connection reset by peer" (over SSL
+ * also "SSL error: unexpected eof") for each session that ended.  Only the Terminate message
+ * is sent, and it never waits for a node that does not read (S3-07).
+ */
+static void
+ctl_close_at_exit(int code, Datum arg)
+{
+	int			i;
+
+	for (i = 0; i < nctl; i++)
+	{
+		if (ctl_cache[i].conn != NULL)
+		{
+			(void) PQsetnonblocking(ctl_cache[i].conn, 1);
+			PQfinish(ctl_cache[i].conn);
+			ctl_cache[i].conn = NULL;
+		}
+	}
+}
 
 static void
 ctl_discard(CtlConn *cc)
@@ -186,6 +213,11 @@ ctl_get(const char *host, int port)
 	}
 	if (cc->conn == NULL)
 	{
+		if (!ctl_exit_registered)
+		{
+			before_shmem_exit(ctl_close_at_exit, (Datum) 0);
+			ctl_exit_registered = true;
+		}
 		cc->conn = kingres_shard_connect_control(host, port, &err);
 		cc->fault[0] = '\0';
 		if (cc->conn == NULL)
