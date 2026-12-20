@@ -2,7 +2,7 @@
 // Copyright (c) 2026, RooyeKhat Media Co
 //
 // Fixes of 0.5.5 (console bugs found on the 0.5.4 build).
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/vue'
 import userEvent from '@testing-library/user-event'
 import { http, HttpResponse } from 'msw'
@@ -113,5 +113,41 @@ describe('B4 and B5: the incoming transfer dialog', () => {
     await user.type(col, 'line_no')
     await waitFor(() => expect(d.queryByTestId('it-column-error-public.order_lines')).toBeNull())
     expect(d.getByTestId('it-save')).toBeEnabled()
+  })
+})
+
+describe('B7: no request that the contract answers with 404 for a thing that is simply not there', () => {
+  const seen: string[] = []
+  mockServer.events.on('request:start', ({ request }) => {
+    seen.push(`${request.method} ${new URL(request.url).pathname}`)
+  })
+
+  it('a table page reads the policies of its database, never the policy of one table', async () => {
+    const w = warmupOf(getState())
+    w.settings.enabled = true
+    w.settings.keeper.enabled = true
+    seen.length = 0
+    await renderApp('/databases/shop/tables/public/notes')
+    expect(
+      await screen.findByTestId('warmup-table-none', {}, { timeout: 30_000 }),
+    ).toBeInTheDocument()
+    expect(seen.some((r) => /\/warm-policy$/.test(r))).toBe(false)
+    expect(seen.some((r) => r === 'GET /api/v1/warmup/tables')).toBe(true)
+  })
+
+  it('the cutover page of a mirror that is not planned asks once and does not poll', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const { mirrorId } = seedMirror(getState())
+      seen.length = 0
+      await renderApp(`/mirrors/${mirrorId}/cutover`)
+      await screen.findByTestId('cutover-plan', {}, { timeout: 30_000 })
+      const asked = () => seen.filter((r) => r.endsWith('/cutover')).length
+      expect(asked()).toBe(1)
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(asked()).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

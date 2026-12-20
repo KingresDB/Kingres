@@ -48,7 +48,12 @@ const cutoverQuery = useQuery({
       throw e
     }
   },
-  refetchInterval: POLL.fast,
+  // No cutover record is the contract's answer 404 for a mirror that is not planned yet. It is read once and not polled while the mirror only streams: the plan, made here, reads it
+  // again, and a mirror that goes on to cutover is polled as before.
+  // asked once the state of the mirror is known, so that the first answer already says whether to go on asking
+  enabled: computed(() => mirror.data.value !== undefined),
+  refetchInterval: (q) =>
+    q.state.data === null && mirror.data.value?.state === 'streaming' ? false : POLL.fast,
 })
 
 const m = computed(() => mirror.data.value)
