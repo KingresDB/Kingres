@@ -48,8 +48,8 @@ The statement gives administrators the right to manage the role; it does not let
 |---|---|
 | Settings of `kingresd` | `/etc/kingres/kingresd.json`, `/etc/kingres/kingresd.env` (all keys: [../../control-plane/README.md](../../control-plane/README.md), "Configuration") |
 | State, certificates, audit log | `/var/lib/kingres` |
-| Log of `kingresd` | `journalctl -u kingres` |
-| Server log | `/var/lib/kingres/instances/1/pgdata/log/` (the Logs page reads both, cluster-wide) |
+| Log of `kingresd` | `journalctl -u kingres` (in a container `docker logs`, in Kubernetes `kubectl logs -c kingresd`); the Logs page does not show it |
+| Server log | `/var/lib/kingres/instances/1/pgdata/log/` (the Logs page reads this one, from every server) |
 | Metrics | `/metrics` (Prometheus format; scrape with `KINGRES_METRICS_TOKEN`); there is no bundled metrics store |
 | Audit | the Audit list of the API (`GET /api/v1/audit`) and `audit.jsonl` on each server |
 

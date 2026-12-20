@@ -900,7 +900,9 @@ paths:
       operationId: listThisServerLogs
       summary: List local logs
       description: |
-        Log entries of this server (agent, manager, router, etcd, Patroni, PostgreSQL instances), newest first.
+        Log entries of this server's PostgreSQL instance (the files of its `log` directory), newest first. The log of
+        `kingresd` itself is not in this list: it goes to the journal, to the standard output of a container or to
+        `kubectl logs`.
         Requires `kingres_ops`: PostgreSQL's log can contain data values (constraint violations, error details) of
         statements run by other roles. The text of statements is not written to the log of managed instances.
       tags: [This server]
