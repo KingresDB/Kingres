@@ -55,6 +55,14 @@ const cutoverQuery = useQuery({
   refetchInterval: (q) =>
     q.state.data === null && mirror.data.value?.state === 'streaming' ? false : POLL.fast,
 })
+// The interval above is read after each answer, so a cutover started elsewhere (kingres-cli, another tab) would not be seen while it is false: a change of the state
+// of the mirror, which is polled, reads the cutover again.
+watch(
+  () => mirror.data.value?.state,
+  (now, before) => {
+    if (before !== undefined && now !== before) void cutoverQuery.refetch()
+  },
+)
 
 const m = computed(() => mirror.data.value)
 const cut = computed(() => cutoverQuery.data.value ?? null)
