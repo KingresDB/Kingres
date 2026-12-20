@@ -11,6 +11,7 @@ import { seedMirror } from '@/mocks/cdc'
 import { warmupOf } from '@/mocks/warmup'
 import { mockServer } from '@/mocks/server'
 import { renderApp } from './helpers'
+import stepperSource from '@/components/Stepper.vue?raw'
 
 describe('B1: the Servers card of Mirrors', () => {
   it('lists a server whose drivers are null instead of throwing', async () => {
@@ -149,5 +150,14 @@ describe('B7: no request that the contract answers with 404 for a thing that is 
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('B10: a step of the stepper never wraps its title', () => {
+  // jsdom lays nothing out, so the rule itself is checked: a step is one unit that moves to the next row whole.
+  it('keeps the title of a step on one line', () => {
+    const rule = /\.step \{([^}]*)\}/.exec(stepperSource)?.[1] ?? ''
+    expect(rule).toMatch(/white-space:\s*nowrap/)
+    expect(rule).toMatch(/flex:\s*0 0 auto/)
   })
 })
