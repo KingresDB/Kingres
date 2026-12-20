@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/importdb"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
 )
 
@@ -202,7 +203,7 @@ func (s *Store) databaseNames(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := p.Query(ctx, `SELECT datname FROM pg_database
+	rows, err := p.Query(ctx, `SELECT datname, coalesce(pg_catalog.shobj_description(oid, 'pg_database'), ''), pg_get_userbyid(datdba) = current_user FROM pg_database
 		WHERE NOT datistemplate AND datallowconn AND datname <> 'kingres_system' ORDER BY datname`)
 	if err != nil {
 		return nil, s.wrap("listing databases", err)
@@ -210,9 +211,13 @@ func (s *Store) databaseNames(ctx context.Context) ([]string, error) {
 	defer rows.Close()
 	var out []string
 	for rows.Next() {
-		var n string
-		if err := rows.Scan(&n); err != nil {
+		var n, comment string
+		var mine bool
+		if err := rows.Scan(&n, &comment, &mine); err != nil {
 			return nil, s.wrap("scanning databases", err)
+		}
+		if importdb.IsPrivate(n, comment, mine) {
+			continue // the private database of a task is not one of the databases of the clients (the same rule as listDatabaseRows)
 		}
 		out = append(out, n)
 	}
