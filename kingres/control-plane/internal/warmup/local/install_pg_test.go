@@ -5,8 +5,11 @@ package local_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgtest"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/warmup/local"
@@ -175,5 +178,43 @@ func TestInstallReportsAndRevokesPublicExecuteOfAnExistingInstallation(t *testin
 	r = s2.Install(ctx, wire.WarmInstallRequest{Database: "shop", Phase: "create", TaskID: 6})
 	if len(r.Installed) != 1 || r.Installed[0].PublicExecute == nil || *r.Installed[0].PublicExecute {
 		t.Errorf("a fresh install: %+v", r.Installed)
+	}
+}
+
+// Two switches that run at the same time both install pg_buffercache in the reading database. Each saw no schema kingres_warmup there and made it, and one of them failed with
+// a duplicate key on pg_namespace (SQLSTATE 23505, console bug B3 of 0.5.4). The create is serialized per reading database and the second one finds what the first made.
+func TestInstallOfTwoDatabasesAtOnceBothSucceed(t *testing.T) {
+	s, fi := installServer(t)
+	ctx := context.Background()
+	reading := fi.in.Connect(t, "postgres")
+	exec(t, reading, "CREATE DATABASE shop2")
+	conns := map[string]*pgx.Conn{"shop": fi.in.Connect(t, "shop"), "shop2": fi.in.Connect(t, "shop2")}
+	for round := 0; round < 5; round++ {
+		exec(t, reading, "DROP EXTENSION IF EXISTS pg_buffercache")
+		exec(t, reading, "DROP SCHEMA IF EXISTS kingres_warmup")
+		for _, db := range []string{"shop", "shop2"} {
+			c := conns[db]
+			exec(t, c, "DROP EXTENSION IF EXISTS pg_prewarm")
+			exec(t, c, "DROP SCHEMA IF EXISTS kingres_warmup")
+		}
+		var wg sync.WaitGroup
+		res := make([]wire.WarmInstallResponse, 2)
+		for i, db := range []string{"shop", "shop2"} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				res[i] = s.Install(ctx, wire.WarmInstallRequest{Database: db, Phase: "create", TaskID: int64(100 + i), ReadingDatabase: "postgres"})
+			}()
+		}
+		wg.Wait()
+		for i, r := range res {
+			if r.Code != "" || len(r.Installed) != 2 {
+				t.Fatalf("round %d, install %d: %+v", round, i, r)
+			}
+		}
+		var present bool
+		if err := reading.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'pg_buffercache')").Scan(&present); err != nil || !present {
+			t.Fatalf("round %d: pg_buffercache is missing", round)
+		}
 	}
 }

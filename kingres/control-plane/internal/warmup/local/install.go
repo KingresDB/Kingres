@@ -50,6 +50,9 @@ func installCode(err error) string {
 	return "failed"
 }
 
+// installLockKey is the key of the advisory lock that serializes the creates of Warm-up inside one database (the ASCII of "kwwarmin").
+const installLockKey int64 = 0x6b7777_61726d696e
+
 func mark(taskID int64) string { return "kingres warmup.install " + strconv.FormatInt(taskID, 10) }
 
 func (s *Server) installOne(ctx context.Context, ref InstanceRef, req wire.WarmInstallRequest, out *wire.WarmInstallResponse) error {
@@ -137,16 +140,7 @@ func checkInstall(ctx context.Context, q Querier, ext, db string, id int, out *w
 // mark of the task: a repeated create that finds its own mark succeeds without creating again.
 func createInstall(ctx context.Context, c Conn, ext, db string, taskID int64, id int, revoke bool, out *wire.WarmInstallResponse) error {
 	if rs, err := extguard.VerifyAll(ctx, c, ext); err == nil && rs[0].Err == nil && rs[0].Info.Present {
-		var comment *string
-		_ = c.QueryRow(ctx, `SELECT pg_catalog.obj_description(n.oid, 'pg_namespace'::pg_catalog.name) FROM pg_catalog.pg_namespace n WHERE n.nspname = $1::pg_catalog.name`, rs[0].Info.Schema).Scan(&comment)
-		own := comment != nil && *comment == mark(taskID)
-		if revoke && ext == "pg_prewarm" {
-			if err := revokePublic(ctx, c, rs[0].Info.Schema); err != nil {
-				return err
-			}
-		}
-		out.Installed = append(out.Installed, wire.WarmInstalled{InstanceID: id, Database: db, Extension: ext, Schema: rs[0].Info.Schema, Version: rs[0].Info.Version, CreatedBySwitch: own, PublicExecute: publicExecute(ctx, c, ext, rs[0].Info.Schema)})
-		return nil
+		return reportPresent(ctx, c, ext, db, taskID, id, revoke, rs[0].Info, out)
 	} else if err == nil && rs[0].Err != nil {
 		var ue *extguard.UntrustedError
 		if errors.As(rs[0].Err, &ue) {
@@ -165,6 +159,17 @@ func createInstall(ctx context.Context, c Conn, ext, db string, taskID int64, id
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	// Serialize the creates of one database (the reading database is shared by every switch): two switches that run at once would both see no schema and both make it (SQLSTATE 23505
+	// on pg_namespace). The lock is held to the end of the transaction. The second one then finds the installation of the first and reports it, as a repeated create does.
+	if _, err := tx.Exec(ctx, `SELECT pg_catalog.pg_advisory_xact_lock($1::pg_catalog.int8)`, installLockKey); err != nil {
+		return err
+	}
+	if rs, err := extguard.VerifyAll(ctx, tx, ext); err == nil && rs[0].Err == nil && rs[0].Info.Present {
+		if err := tx.Rollback(ctx); err != nil {
+			return err
+		}
+		return reportPresent(ctx, c, ext, db, taskID, id, revoke, rs[0].Info, out)
+	}
 	if err := extguard.PreInstall(ctx, tx, ext, SchemaName); err != nil {
 		var ue *extguard.UntrustedError
 		if errors.As(err, &ue) {
@@ -200,6 +205,20 @@ func createInstall(ctx context.Context, c Conn, ext, db string, taskID int64, id
 	var ver string
 	_ = c.QueryRow(ctx, `SELECT extversion::pg_catalog.text FROM pg_catalog.pg_extension WHERE extname = $1::pg_catalog.name`, ext).Scan(&ver)
 	out.Installed = append(out.Installed, wire.WarmInstalled{InstanceID: id, Database: db, Extension: ext, Schema: SchemaName, Version: ver, CreatedBySwitch: true, PublicExecute: publicExecute(ctx, c, ext, SchemaName)})
+	return nil
+}
+
+// reportPresent reports an installation that is there (made by this task before, or by another switch) and revokes PUBLIC when asked.
+func reportPresent(ctx context.Context, c Conn, ext, db string, taskID int64, id int, revoke bool, info extguard.Info, out *wire.WarmInstallResponse) error {
+	var comment *string
+	_ = c.QueryRow(ctx, `SELECT pg_catalog.obj_description(n.oid, 'pg_namespace'::pg_catalog.name) FROM pg_catalog.pg_namespace n WHERE n.nspname = $1::pg_catalog.name`, info.Schema).Scan(&comment)
+	own := comment != nil && *comment == mark(taskID)
+	if revoke && ext == "pg_prewarm" {
+		if err := revokePublic(ctx, c, info.Schema); err != nil {
+			return err
+		}
+	}
+	out.Installed = append(out.Installed, wire.WarmInstalled{InstanceID: id, Database: db, Extension: ext, Schema: info.Schema, Version: info.Version, CreatedBySwitch: own, PublicExecute: publicExecute(ctx, c, ext, info.Schema)})
 	return nil
 }
 
