@@ -70,8 +70,9 @@ const trail = computed<Crumb[]>(() => {
       to: name === current ? undefined : { name, params: paramsFor(name) },
     })
   }
-  // The page that is the one level of its section needs no second "Cluster / This server / This server".
-  return out.length === 2 && out[0]!.label === out[1]!.label ? [out[1]!] : out
+  // The section and its first page can carry the same words (the section This server and its page This server): the
+  // section is then left out, at every depth, so the path never reads "This server / This server / Local logs".
+  return out.length > 1 && out[0]!.label === out[1]!.label ? out.slice(1) : out
 })
 </script>
 

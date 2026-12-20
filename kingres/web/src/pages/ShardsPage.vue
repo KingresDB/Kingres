@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 <script setup lang="ts">
+import { isInternalDatabase } from '@/lib/databaseNames'
 import { useFeatureLocks } from '@/composables/useFeatureLocks'
 // Bucket map: one cell per bucket, coloured by the owning shard group, with filters by database,
 // colocation group and server, and per-server bucket counts.
@@ -33,7 +34,13 @@ const router = useRouter()
 const databases = useDatabases()
 const servers = useServers()
 
-const sharded = computed(() => databases.data.value?.items.filter((d) => d.sharding.enabled) ?? [])
+// A database that KingresDB made for its own work (the copy of an incoming transfer, an import, a clone, a snapshot) is left out,
+// as on the Rebalance page: a server of 0.5.4 and older still listed them, and the page opened on the first one.
+const sharded = computed(
+  () =>
+    databases.data.value?.items.filter((d) => d.sharding.enabled && !isInternalDatabase(d.name)) ??
+    [],
+)
 const dbName = ref<string>(typeof route.query.db === 'string' ? route.query.db : '')
 const featureLocks = useFeatureLocks(() => dbName.value)
 const colocationId = ref<number | null>(null)
