@@ -8,7 +8,9 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
-Console and control-plane fixes found with the screenshots taken on 0.5.4, and the retest of issue 54 on 0.5.4. The REST contract goes from 0.59.0 to 0.60.0 and is additive: a client built for 0.59.0 keeps working.
+## [0.5.5] - 2026-12-20
+
+Released 2026-12-20, for PostgreSQL 18.7 and PostgreSQL 19.0, tagged `kingres-0.5.5-pg18` and `kingres-0.5.5-pg19`. It is the fifth patch release of the 0.5 line, made from the maintenance branches `kingres-18-0.5` and `kingres-19-0.5` (equal to `kingres-18` and `kingres-19` at the release). It brings the console and control-plane fixes found with the screenshots taken on 0.5.4, and the retest of [issue 54](https://github.com/KingresDB/Kingres/issues/54) on 0.5.4. `kingres_shard` stays at 0.14 (no new version script). The REST contract goes from 0.59.0 to 0.60.0 and is additive: a client built for 0.59.0 keeps working.
 
 ### Fixed
 
