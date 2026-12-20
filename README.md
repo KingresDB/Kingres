@@ -51,7 +51,7 @@ procedure before you rely on it.
 the health of the cluster, servers and standbys, databases and shards, mirrors
 of other databases, the ledger, backup, failover and rebalancing, roles,
 settings and the SQL workbench.  The screenshot is the dashboard of the
-console of release 0.5.0 on a three-server demo cluster.  The [Console Tour](https://github.com/KingresDB/Kingres/wiki/Console-Tour)
+console of release 0.5.4 on a three-server demo cluster.  The [Console Tour](https://github.com/KingresDB/Kingres/wiki/Console-Tour)
 on the wiki walks through every area with a screenshot.
 
 <p align="center">
