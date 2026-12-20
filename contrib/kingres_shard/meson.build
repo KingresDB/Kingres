@@ -431,6 +431,7 @@ tests += {
       't/383_add_node_confirms_when_it_can.pl',
       't/384_cleanup_waits_for_prepared.pl',
       't/385_node_sessions_end_cleanly.pl',
+      't/386_exit_rolls_back_prepared.pl',
     ],
   },
 }

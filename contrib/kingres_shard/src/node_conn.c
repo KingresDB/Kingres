@@ -1044,7 +1044,7 @@ kingres_shard_get_conn_role(const char *host, int port, bool missing_ok,
 		ctl.hcxt = TopMemoryContext;
 		conn_hash = hash_create("kingres_shard connections", 16, &ctl,
 								HASH_ELEM | HASH_BLOBS | HASH_CONTEXT);
-		before_shmem_exit(close_connections_at_exit, (Datum) 0);
+		on_proc_exit(close_connections_at_exit, (Datum) 0);
 	}
 
 	memset(&key, 0, sizeof(key));
@@ -1182,7 +1182,10 @@ kingres_shard_get_conn_role(const char *host, int port, bool missing_ok,
  * sockets, so the node sees a client that went away without a Terminate message (and, over SSL,
  * without a close_notify) and logs "could not receive data from client: Connection reset by
  * peer" or "SSL error: unexpected EOF" for each session that ends.  Only the Terminate message
- * is sent; a remote transaction still open ends with its session, as it did before.
+ * is sent; a remote transaction still open ends with its session, as it did before.  It is an
+ * on_proc_exit callback, not before_shmem_exit: those run first, and the abort of the open
+ * transaction (ShutdownPostgres), which rolls back a remote PREPARE through conn_xact_callback,
+ * needs the sessions.
  */
 static void
 close_connections_at_exit(int code, Datum arg)

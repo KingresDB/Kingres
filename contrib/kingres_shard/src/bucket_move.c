@@ -126,7 +126,9 @@ static bool ctl_exit_registered = false;
  * cached session with a Terminate message.  Without it the process ends with the sockets open
  * and the node logs "could not receive data from client: Connection reset by peer" (over SSL
  * also "SSL error: unexpected eof") for each session that ended.  Only the Terminate message
- * is sent, and it never waits for a node that does not read (S3-07).
+ * is sent, and it never waits for a node that does not read (S3-07).  It is an on_proc_exit
+ * callback, not before_shmem_exit: those run first, and the abort of the open transaction
+ * (ShutdownPostgres) still uses the control sessions (ctl_xact_callback lowers a barrier).
  */
 static void
 ctl_close_at_exit(int code, Datum arg)
@@ -215,7 +217,7 @@ ctl_get(const char *host, int port)
 	{
 		if (!ctl_exit_registered)
 		{
-			before_shmem_exit(ctl_close_at_exit, (Datum) 0);
+			on_proc_exit(ctl_close_at_exit, (Datum) 0);
 			ctl_exit_registered = true;
 		}
 		cc->conn = kingres_shard_connect_control(host, port, &err);
