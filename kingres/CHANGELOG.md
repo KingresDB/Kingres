@@ -12,6 +12,7 @@ Console and control-plane fixes found with the screenshots taken on 0.5.4, and t
 
 ### Fixed
 
+- **A server no longer fills the logs of the other servers with "could not receive data from client: Connection reset by peer" and SSL "unexpected eof" lines.** A session that ended (a client that disconnected, a background worker that stopped) left its `kingres_shard` node connections open and exited without telling the node, so the node logged an error for every session of `application_name=kingres_shard` that ended, about every 15 seconds on a cluster the control plane watches. `kingres_shard` now closes its open node connections in an exit callback (`before_shmem_exit`), which sends the Terminate message. C change only; no SQL, contract or extension version change.
 - **`kingres_shard.serializable_across_groups` is a cluster-only configuration parameter, and the guide says how to set it for the whole cluster ([issue 54](https://github.com/KingresDB/Kingres/issues/54)).** The retest of 0.5.4 found that `ALTER DATABASE ... SET kingres_shard.serializable_across_groups = 'refuse'` run in SQL changes the server it ran on and no other, so a session on another server still got `warn`. The Configuration page, `POST /api/v1/config/changes` and `kingres-cli config apply` already reached the setting at the cluster and database levels and write it on every server, but nothing said so and they also accepted it for one server or one server group, where one weaker server undermines `refuse`. It is now in the cluster-only table (the server and server group levels are refused with `config_level_not_allowed`), the operator guide (section 9) and `limitations.md` say to set it there and that a plain `ALTER DATABASE` changes one server only, and a cluster test proves that a value set once through the API makes a session on a server that is not the leader fail with `0A000`. [ADR 0064](docs/adr/0064-a-serializable-transaction-on-several-shard-groups-warns-or-is-refused.md) has an amendment. No contract, SQL or extension change.
 - **Mirrors, Servers card (console).** `GET /api/v1/cdc/servers` answered `null` for the lists `runners` and `drivers` of a server that has none, and the card threw `TypeError` (`null.map`) and stayed empty. The server answers `[]` and the console reads a missing list as empty.
 - **Warm-up, Databases tab (console).** The tab listed only the databases that already had a warm-up record, so warm-up could not be switched on for a new database. It lists every user database, with its state off until a record exists. The list of the API and of `kingres-cli` is still the list of the records.
@@ -26,10 +27,6 @@ Console and control-plane fixes found with the screenshots taken on 0.5.4, and t
 ### Changed
 
 - The description of `listThisServerLogs` and the operator guide say what the Logs page shows: the log of the PostgreSQL instance, not the log of `kingresd` (journal, container output or `kubectl logs`).
-
-### Known issues
-
-- PostgreSQL logs `SSL error: unexpected eof while reading` and `could not receive data from client: Connection reset by peer` every few seconds. The sessions are those that `kingres_shard` opens to its own node (application name `kingres_shard`); they are harmless and are not fixed in this release (see [limitations](docs/guide/limitations.md)).
 
 ## [0.5.4] - 2026-12-19
 
