@@ -147,8 +147,8 @@ func TestSerializableAcrossGroupsIssue54(t *testing.T) {
 		}
 	}
 	// the exact steps of the issue: both read the two wallets, each updates one of them, both commit
-	skew := func() (sa, sb *serSession, errs [6]error) {
-		sa, sb = serOpen(t, leader, "wal"), serOpen(t, leader, "wal")
+	skewOn := func(node *clustertest.Node) (sa, sb *serSession, errs [6]error) {
+		sa, sb = serOpen(t, node, "wal"), serOpen(t, node, "wal")
 		count := `SELECT count(*) FROM wallets WHERE id IN (` + serItoa(a) + `, ` + serItoa(b) + `) AND balance = 1000`
 		for i, s := range []*serSession{sa, sb} {
 			if err := s.exec(`BEGIN ISOLATION LEVEL SERIALIZABLE`); err != nil {
@@ -177,6 +177,7 @@ func TestSerializableAcrossGroupsIssue54(t *testing.T) {
 		}
 		return
 	}
+	skew := func() (*serSession, *serSession, [6]error) { return skewOn(leader) }
 
 	t.Run("the default is warn: both commit, both got the warning", func(t *testing.T) {
 		reset()
@@ -276,6 +277,71 @@ func TestSerializableAcrossGroupsIssue54(t *testing.T) {
 				t.Errorf("%s: %v", level, s.notices)
 			}
 		}
+	})
+
+	// The whole cluster: the value set once through the configuration API at the database level reaches every server, so a session on a server that is not
+	// the leader is refused too (the 0.5.4 retest of issue 54: ALTER DATABASE in SQL changed one server only).
+	t.Run("the configuration API sets it for the whole cluster, at the database level", func(t *testing.T) {
+		const name = "kingres_shard.serializable_across_groups"
+		reset()
+		p := cfgParam(t, leader, name)
+		t.Logf("parameter: kind %v levels %v clusterOnly %v", p["kind"], p["levels"], p["clusterOnly"])
+		cfgApplyDone(t, leader, cfgChange(name, "database", "wal", "refuse"))
+		defer func() {
+			_, _ = leader.Do("POST", "/config/changes", map[string]any{"changes": []map[string]any{cfgChange(name, "database", "wal", nil)}}, nil)
+		}()
+		for _, n := range c.Nodes {
+			var v string
+			if err := serOpen(t, n, "wal").conn.QueryRow(context.Background(), `SHOW `+name).Scan(&v); err != nil || v != "refuse" {
+				t.Errorf("node %d: the setting is %q (%v)", n.Index, v, err)
+			}
+		}
+		follower := c.Nodes[1]
+		sa, sb, errs := skewOn(follower)
+		failed := 0
+		for i, err := range errs {
+			if err == nil {
+				continue
+			}
+			failed++
+			if code := serSQLState(err); code != "0A000" {
+				t.Errorf("step %d on node %d: SQLSTATE %q: %v", i, follower.Index, code, err)
+			}
+		}
+		if failed == 0 {
+			t.Fatalf("no session on node %d was refused", follower.Index)
+		}
+		_ = sa.exec(`ROLLBACK`)
+		_ = sb.exec(`ROLLBACK`)
+		// never for one server or one server group: one weaker server undermines refuse
+		for _, ch := range []map[string]any{cfgChange(name, "server", follower.Host, "allow"), cfgChange(name, "serverGroup", "x", "allow")} {
+			st, o := leader.Do("POST", "/config/changes", map[string]any{"changes": []map[string]any{ch}}, nil)
+			if st != 422 || o["code"] != "config_level_not_allowed" {
+				t.Errorf("%v: status %d code %v, want 422 config_level_not_allowed: %v", ch, st, o["code"], o)
+			}
+		}
+		// the cluster level reaches every server too, once the database level is gone
+		cfgApplyDone(t, leader, cfgChange(name, "database", "wal", nil))
+		cfgApplyDone(t, leader, cfgChange(name, "cluster", "", "refuse"))
+		defer cfgApplyDone(t, leader, cfgChange(name, "cluster", "", nil))
+		for _, n := range c.Nodes {
+			var v string
+			if err := serOpen(t, n, "wal").conn.QueryRow(context.Background(), `SHOW `+name).Scan(&v); err != nil || v != "refuse" {
+				t.Errorf("node %d: the cluster-level setting is %q (%v)", n.Index, v, err)
+			}
+		}
+		sc, sd, errs2 := skewOn(c.Nodes[2])
+		refused := 0
+		for _, err := range errs2 {
+			if err != nil && serSQLState(err) == "0A000" {
+				refused++
+			}
+		}
+		if refused == 0 {
+			t.Errorf("no session on node %d was refused with the cluster-level value: %v", c.Nodes[2].Index, errs2)
+		}
+		_ = sc.exec(`ROLLBACK`)
+		_ = sd.exec(`ROLLBACK`)
 	})
 }
 
