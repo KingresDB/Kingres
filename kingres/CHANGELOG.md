@@ -8,6 +8,28 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
+Console and control-plane fixes found with the screenshots taken on 0.5.4. The REST contract goes from 0.59.0 to 0.60.0 and is additive: a client built for 0.59.0 keeps working.
+
+### Fixed
+
+- **Mirrors, Servers card (console).** `GET /api/v1/cdc/servers` answered `null` for the lists `runners` and `drivers` of a server that has none, and the card threw `TypeError` (`null.map`) and stayed empty. The server answers `[]` and the console reads a missing list as empty.
+- **Warm-up, Databases tab (console).** The tab listed only the databases that already had a warm-up record, so warm-up could not be switched on for a new database. It lists every user database, with its state off until a record exists. The list of the API and of `kingres-cli` is still the list of the records.
+- **Switching Warm-up on for two databases at once.** One of the two installs could fail with a duplicate key on `pg_namespace` (23505), because both made the schema `kingres_warmup`. The creation now takes a transaction-level advisory lock, checks again under the lock and reports the extension as present when the other install has made it.
+- **Incoming transfer dialog.** The dialog is wide and the table name stays in view when the table scrolls. A distribution column that is not part of the table's key is refused before the start, in the dialog and by the server (the preview carries the blocker `choice_invalid`, the start answers 422 `preflight_failed`), with the key columns named; before, the transfer failed late with 42P16 while it made the table. `LiveTransferIncomingTable.keyColumns` carries the key.
+- **A failed incoming transfer.** The row says that it is over and that the server removes what it left (and raises an alert if it cannot). Abandoning a failed transfer is not changed in this release.
+- **Private databases in the lists.** `kingres_transfer_N_...` and the other private databases of the service (`kingres_import_`, `kingres_clone_`, `kingres_snap_`, or the service's marker) are no longer in `GET /databases` and in the database counts, so they are not offered in the selects of Shards and Rebalance.
+- **404 requests of the console.** The page of a table asked for `/warmup/tables/{id}/policy` for every table (a 404 where no policy exists); it reads the policies of the database once. The cutover page of a mirror asked for the cutover before the mirror was read and kept asking while no plan existed; it asks after the mirror is read, slowly while the mirror streams.
+- **Restore plan of a directory repository.** It no longer shows "download 1326.1 MB/s measured": the probe of a directory reads the page cache, so the rate counts as not measured and the plan adds no download time.
+- **Backup overview with the help panel open.** The step "Restore check" no longer wraps; a step moves to the next row as a whole.
+
+### Changed
+
+- The description of `listThisServerLogs` and the operator guide say what the Logs page shows: the log of the PostgreSQL instance, not the log of `kingresd` (journal, container output or `kubectl logs`).
+
+### Known issues
+
+- PostgreSQL logs `SSL error: unexpected eof while reading` and `could not receive data from client: Connection reset by peer` every few seconds. The sessions are those that `kingres_shard` opens to its own node (application name `kingres_shard`); they are harmless and are not fixed in this release (see [limitations](docs/guide/limitations.md)).
+
 ## [0.5.4] - 2026-12-19
 
 Released 2026-12-19, for PostgreSQL 18.7 and PostgreSQL 19.0, tagged `kingres-0.5.4-pg18` and `kingres-0.5.4-pg19`. It is the fourth patch release of the 0.5 line, made from the maintenance branches `kingres-18-0.5` and `kingres-19-0.5` (equal to `kingres-18` and `kingres-19` at the release). It has no new GitHub issues to name. It brings pull requests #95 and #96 (Go 1.27.5 for four findings of the Go standard library, and a third and a fourth review of the whole system with their fixes) with the fixes of their review (the version of the record of the package `kingres-cdc`, the anchor target dialog of the console, the repair of a stored backup settings document by `PATCH /backup/settings`, and a scheduler job that is started again), pull requests #97 and #98 (the items the fourth review had left open: `kingres_shard` 0.14, console fixes and small fixes of the control plane) with the fix of their review, and three changes of the console: help beside every page, a step that blocks an action can be taken where the action waits, and a fresher look. It has a short Breaking list (a refusal of an address that used to be accepted). **REST contract:** 0.59.0, unchanged in its operations and schemas (only descriptions were corrected: twelve places said 422 `validation_failed` where the server answers 400, and a duplicate entry was removed). **System database:** no new migration (0050 to 0062, as in 0.5.3). **Extensions:** `kingres_shard` 0.13 to 0.14 (update script `kingres_shard--0.13--0.14.sql`, two functions; its library also has two C fixes: the recovery launcher frees the handle of each worker it starts, and the notes of EXPLAIN after an error in a repartitioned join); the others keep their version (`kingres_timepart` 0.5, `kingres_ledger` 0.3, `kingres_columnar` 0.2, `kingres_sketch` 1.0).

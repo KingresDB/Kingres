@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.59.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.60.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). A running server serves the document of its own build at `GET /api/v1/openapi.yaml` and `/api/v1/openapi.json` (signed in, any role; the release page of a version carries the same file, and `kingres-cli openapi` fetches it). `go generate ./internal/contract` (in `kingres/control-plane`) also writes the compressed copy that `kingresd` embeds, so a change of this file is followed by that command. Lint it and run the mechanical rule check with:
 
 ```
@@ -450,6 +450,29 @@ Tag `Atomic visibility`: four operations for phase 8 (`kingres/docs/design/phase
   `dtx_member_retention >= 2 * Wt`). They are changed with the configuration operations of 0.8.0, not here.
 
 ## Changelog
+
+### 0.60.0
+
+Revision for the patch release 0.5.5 (console and control-plane fixes found with the screenshots of 0.5.4): one new optional field (additive), and texts. 0 operations added (398 operations, 312 paths), as in 0.59.0. A client built for 0.59.0 keeps working.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- `LiveTransferIncomingTable.keyColumns` (optional): the columns of the key of the source table (its primary key, or the unique index that is its replica identity), in key order. Absent when the table has no key. A client can check a distribution column against it before it starts the transfer.
+
+#### Behaviour
+
+- `previewLiveTransferIncoming` and `startLiveTransferIncoming` refuse a choice that distributes a table by a column that is not part of its key: the preview carries a blocker `choice_invalid` (`distribution_column_not_in_key`) and the start answers 422 `preflight_failed`. Before, the transfer failed late, while it made the table (SQLSTATE 42P16).
+- `GET /cdc/servers` answers `[]` and not `null` for the lists `runners` and `drivers` of a server that has none.
+- `listDatabases` and the database counts leave out the private databases of the service (`kingres_transfer_`, `kingres_import_`, `kingres_clone_`, `kingres_snap_` and a database that carries the service's marker); one asked for by name is still answered.
+- The downloaded rate of a restore plan (`estimateInputs`) is 0 and `downloadMeasured` false for a repository of the kind `directory`.
+
+#### Documentation
+
+- The description of `listThisServerLogs` says that it lists the log of the PostgreSQL instance only; the log of `kingresd` is in the journal, on the standard output of a container or in `kubectl logs`.
 
 ### 0.59.0
 

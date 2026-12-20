@@ -607,7 +607,9 @@ export interface paths {
         };
         /**
          * List local logs
-         * @description Log entries of this server (agent, manager, router, etcd, Patroni, PostgreSQL instances), newest first.
+         * @description Log entries of this server's PostgreSQL instance (the files of its `log` directory), newest first. The log of
+         *     `kingresd` itself is not in this list: it goes to the journal, to the standard output of a container or to
+         *     `kubectl logs`.
          *     Requires `kingres_ops`: PostgreSQL's log can contain data values (constraint violations, error details) of
          *     statements run by other roles. The text of statements is not written to the log of managed instances.
          */
@@ -2307,7 +2309,9 @@ export interface paths {
         /**
          * List databases
          * @description All user databases with size, bucket distribution, replication health, ledger status and activity.
-         *     Not paginated. The internal `kingres_system` database and template databases are not listed.
+         *     Not paginated. The internal `kingres_system` database and template databases are not listed. From 0.5.5 the
+         *     private databases of the service (the work databases of a live transfer, an import, a clone or a snapshot) are not
+         *     listed either.
          */
         get: operations["listDatabases"];
         put?: never;
@@ -18134,7 +18138,9 @@ export interface components {
             estimatedSeconds: number;
             /** @description What the estimate is made of; it is an estimate and not a promise. */
             estimateInputs: {
+                /** @description The read rate of the probe of the repository; 0 when it was not measured. Since 0.5.5 it is always 0 for a repository of the kind directory: the probe of a directory reads from the page cache and says nothing about reading a backup. */
                 downloadMegabytesPerSecond: number;
+                /** @description False for a repository of the kind directory (since 0.5.5) and for one that has not been probed; the estimate then adds no download time. */
                 downloadMeasured: boolean;
                 replayMegabytesPerSecond: number;
                 /** Format: int64 */

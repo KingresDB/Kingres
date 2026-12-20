@@ -701,7 +701,7 @@ A **warm table** is a policy: the table, whether its indexes and TOAST tables ar
 
 A **run** (Runs, or `kingres-cli warmup run`) reads the tables at the read limit of the settings, in slices that give way to user traffic, to an unfinished rebalance, bucket move or online table operation, and to a standby that lags. A run never restarts anything. The **keeper** (the part Warm tables) warms a table again after a start, a promotion or a move, and when its share falls below the target by more than the hysteresis, within the re-warm allowance per hour; it raises the alerts `warmTableBelowTarget`, `warmBudgetExceeded` and `warmupFailing`.
 
-Switching Warm-up on **for a database** installs `pg_prewarm` in the schema `kingres_warmup` of that database on every group, and `pg_buffercache` in the reading database of each instance when it is missing. It never half-installs. Switching it off removes nothing; to remove the extensions drop them by hand (`DROP EXTENSION pg_prewarm; DROP SCHEMA kingres_warmup;`) when no table of the database is warmed.
+The Databases tab lists every user database (a database with no record shows as off); the API and `kingres-cli` list only the records. Switching Warm-up on **for a database** installs `pg_prewarm` in the schema `kingres_warmup` of that database on every group, and `pg_buffercache` in the reading database of each instance when it is missing. It never half-installs. Switching it off removes nothing; to remove the extensions drop them by hand (`DROP EXTENSION pg_prewarm; DROP SCHEMA kingres_warmup;`) when no table of the database is warmed.
 
 ### The automatic prewarm
 
