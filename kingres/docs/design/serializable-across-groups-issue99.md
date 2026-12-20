@@ -2,279 +2,336 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # SERIALIZABLE across shard groups (issue 99): group gates with epoch validation
 
-Status: design, 2026-12-20, for release 0.6.0. Nothing here is built. The owner decided on 2026-12-20 to design first and then build an **opt-in mode of the existing setting** `kingres_shard.serializable_across_groups`; the default stays `warn` (ADR 0064, cluster-only since 0.5.5). The test plan is [serializable-across-groups-issue99-tests.md](serializable-across-groups-issue99-tests.md); the decision record is the proposed [ADR 0085](../adr/0085-serializable-across-shard-groups-is-kept-by-group-gates-and-an-epoch-check-in-an-opt-in-mode.md).
+Status: design, revision 2 (2026-12-20, after an independent review), for release 0.6.0. Nothing here is built. The owner decided on 2026-12-20 to design first and then build an **opt-in mode of the existing setting** `kingres_shard.serializable_across_groups`; the default stays `warn` (ADR 0064, cluster-only since 0.5.5). The test plan is [serializable-across-groups-issue99-tests.md](serializable-across-groups-issue99-tests.md); the decision record is the proposed [ADR 0085](../adr/0085-serializable-across-shard-groups-is-kept-by-group-gates-and-an-epoch-check-in-an-opt-in-mode.md). Section 14 lists the review findings and where each is resolved.
 
 Kinds of statements: **[Fact]** (read in the repository, in the two PostgreSQL trees, or measured by the throwaway experiments of section 2.3), **[Recommendation]**, **[Needs verification]**. "PG18" is PostgreSQL 18.7, "PG19" is the tree of `kingres-19` (the experiments ran on 19rc2).
 
 ## 0. The answer in plain words
 
-A `SERIALIZABLE` transaction that works on more than one shard group (a **cross-group transaction**, CG) takes one **gate** on every group it works on, and keeps it until it ends on that group. A gate is an exclusive heavyweight lock on a small table of the group's primary, so two cross-group transactions that share a group never overlap there. The gate is taken **before the snapshot** of a branch that begins as cross-group, and **with a check** for a branch that began as single-group and found out later (the transaction cannot know at its first statement that it will reach a second group): the check is an update of a counter row, which PostgreSQL itself fails with `40001` when another gate holder committed after the snapshot. Everything else (conflicts between a cross-group transaction and the single-group transactions around it, phantoms, read-only optimisation, summarised locks) stays with the SSI of each node. The argument (section 6) is that every dependency cycle across groups contains at least two cross-group transactions, the gates put those in one real-time order on every node they share, and a path between two of them inside one node cannot run backwards against that order without a dangerous structure that the node's own SSI already forbids.
+A `SERIALIZABLE` transaction that works on more than one shard group (a **cross-group transaction**, CG) takes one **gate** on every group it works on and keeps it until its branch on that group has ended. A gate is an exclusive heavyweight lock on a small table of the group's primary, so two cross-group transactions that share a group never overlap there.
 
-The cost is that cross-group `SERIALIZABLE` transactions that share a group run **one at a time on that group**, including their whole commit, and that the transaction that finds out late can fail and be retried. That is the price of not having a core patch (section 4 says why the cheaper ways are not correct).
+A branch takes the gate **before its snapshot** (a *fresh* gate) when it is begun by the extension on a second or later group, or on any group when the transaction declared itself cross-group with a first-statement hint, `SET LOCAL kingres_shard.cross_group = on` (a `SET` takes no snapshot). A branch that already has its snapshot takes the gate **late and with a check** (the first group reached; and always the origin's own group when there is no hint, because the origin takes its snapshot before any hook can run): it bumps a counter row, and PostgreSQL itself fails that bump with `40001` when another gate holder committed after the branch's snapshot. A late gate that is not free at once fails at once: waiting for it can only end in the same failure.
+
+Every gated branch writes (the bump), so every cross-group transaction commits with two-phase commit. Everything else (conflicts between a cross-group transaction and the single-group transactions around it, phantoms, read-only optimisation, summarised locks) stays with the SSI of each node. The argument (section 6) is that every dependency cycle across groups contains at least two cross-group transactions, the gates put those in one real-time order on every node they share, and a path between two of them inside one node cannot run backwards against that order without a dangerous structure that the node's own SSI already forbids.
+
+The cost is that cross-group `SERIALIZABLE` transactions that share a group run **one at a time on that group**, including their whole two-phase commit; that a transaction that finds out late can fail and must be retried (so an application should declare it up front); and that a transaction declared `READ ONLY` or `DEFERRABLE` cannot be cross-group in this mode (`0A000`). The guarantee is **serializability, not strict serializability** (section 9). That is the price of not having a core patch (section 4 says why the cheaper ways are not correct).
 
 ## 1. The problem
 
 [Fact] `limitations.md` and ADR 0064: PostgreSQL finds a serialization anomaly from the reads and writes that one node sees. Two `SERIALIZABLE` transactions that each read two rows on two groups and each write one of them can both commit (issue 54: wallets 1 and 5; both read `count(*) ... balance = 1000` = 2, A zeroes 1, B zeroes 5). Group 1 sees only `B -rw-> A`, group 2 only `A -rw-> B`; neither sees the cycle. Since 0.3.1 the setting only says that the work reached two groups (`warn`) or stops it (`refuse`). Issue 99 asks for the real thing: a `SERIALIZABLE` transaction that reads and writes on several groups is serializable for the **whole cluster**.
 
-Hard constraints (owner): no PostgreSQL core patch; one extension source for PG18 and PG19; the complete row-moving scan stays as the fallback for everything; a mode that says "serializable" and lets one anomaly through is worse than today's honest guard. So the mode must be **correct**, and where it cannot be sure it must fail with `40001`, never commit.
+Hard constraints (owner): no PostgreSQL core patch; one extension source for PG18 and PG19; the complete row-moving scan stays as the fallback for everything; a mode that says "serializable" and lets one anomaly through is worse than today's honest guard. So the mode must be **correct**, and where it cannot be sure it must fail with `40001` (or refuse with `0A000`), never commit.
 
 ## 2. What exists
 
 ### 2.1 In KingresDB (read in this branch, based on `kingres-19-0.5`)
 
-1. **[Fact]** The guard (`contrib/kingres_shard/src/ser_guard.c`) notes a group at every point where the work of a user statement reaches a group: `kingres_shard_ser_note_conn(kc)` is called by `remote_scan.c`, `fragment_scan.c`, `fanout.c` and `batch_sender.c` before anything is sent, and an `ExecutorStart` hook notes the local group when the statement opened a table of the user that is not a reference table. The first group is remembered for the transaction, also across a rolled back subtransaction. `kingres_shard_control_active()` (control calls) and `IsolationIsSerializable()` switch it off. This is the place where a gate is entered.
-2. **[Fact]** A remote branch is one libpq session per node (`KsConn`), started by `kingres_shard_begin_xact` (`node_conn.c`) with `BEGIN ISOLATION LEVEL <level of the origin>[ READ ONLY]; <fixed settings>; ...` in **one round trip**, and subtransactions are mirrored with `SAVEPOINT s<n>` (also in `kingres_shard_begin_xact`). A branch that is `SERIALIZABLE` there is an ordinary `SERIALIZABLE` transaction of that node.
-3. **[Fact]** Commit (`node_conn.c`, header): at most one writer commits in the pre-commit callback before the local commit; two or more writers use two-phase commit: `PREPARE TRANSACTION` on every remote writer, a `kingres.dtx_log` row written by the local transaction (the decision), `COMMIT PREPARED` after the local commit, with `recovery.c` finishing in-doubt transactions. A group whose primary changes is handled by the failover code (phase 5).
-4. **[Fact]** Distributed deadlock detection exists (`ha-phase5.md`, part C): the recovery worker on the map group primary collects "transaction A waits for transaction B" edges from `pg_locks` of every primary, keyed by the transaction identifiers the extension assigns to transactions that span nodes (`append_dtx_label`), and cancels the youngest of a cycle with SQLSTATE 40P01. **[Needs verification]** that it follows a wait on a relation lock (`LOCK TABLE`), which it must for the gates.
-5. **[Fact]** No global order exists: no GTS, no commit sequence number, no timestamp oracle. ADR 0030 and 0032 decided atomic visibility without a global snapshot and without a core patch ([phase8-timestamp-snapshot-rejected.md](phase8-timestamp-snapshot-rejected.md) explains why no consistent cut is available to an extension). Atomic visibility (0.4.0) covers only read-only statements outside `REPEATABLE READ` and `SERIALIZABLE` and is not used here.
+1. **[Fact]** The guard (`contrib/kingres_shard/src/ser_guard.c`) notes a group where the work of a user statement reaches it: `kingres_shard_ser_note_conn(kc)` is called by `remote_scan.c`, `fragment_scan.c`, `fanout.c` and `batch_sender.c`, and an `ExecutorStart` hook notes the local group when the statement opened a table of the user that is not a reference table. The first group is remembered for the transaction. `kingres_shard_ser_note_conn` returns early for `kc->new_node`, and a local `COPY` is not noted (said in the file). The mode is read from the GUC at note time.
+2. **[Fact]** A remote branch is one libpq session per **(node, user)** (`KsConn`; the connection key includes `GetUserId()`, `node_conn.c`), started by `kingres_shard_begin_xact` with `BEGIN ISOLATION LEVEL <level of the origin>[ READ ONLY]; <fixed settings>; <time zone>; <dtx label>; <term claim>` in **one round trip**; subtransactions are mirrored with `SAVEPOINT s<n>`. `READ ONLY` is sent when `XactReadOnly` is set. `kingres_shard_begin_xact` is the one place where a user's remote transaction begins; other callers of `kingres_shard_get_conn` (`copy_routed.c`, `fanout.c`, `rebuild.c`, `dist_table.c`, `utility.c`, `table_lock.c`) reach it through the same path.
+3. **[Fact]** Commit (`node_conn.c`, header and `precommit()`): the number of writers decides. `local_writer` is `TransactionIdIsValid(GetTopTransactionIdIfAny())`. At most one writer commits in the pre-commit callback before the local commit (which happens before the local SSI check at commit, so a local serialization failure at commit after a one-phase remote commit leaves the remote part committed: an existing sequencing); two or more writers use two-phase commit (`PREPARE TRANSACTION` on every remote writer, a `kingres.dtx_log` row written by the local transaction as the decision, `COMMIT PREPARED` after the local commit, `recovery.c` finishing in-doubt transactions).
+4. **[Fact]** Distributed deadlock detection exists (`ha-phase5.md`, part C): the recovery worker on the map group primary collects wait edges from `pg_locks` of every primary (`pg_blocking_pids`, so waits on **live** holders; a wait on a prepared holder has no pid) keyed by the transaction label the extension assigns, and cancels the youngest of a cycle with 40P01. It leaves out edges between two sessions of the same label.
+5. **[Fact]** No global order exists: no GTS, no commit sequence number, no timestamp oracle (ADR 0030 and 0032; [phase8-timestamp-snapshot-rejected.md](phase8-timestamp-snapshot-rejected.md)). Atomic visibility (0.4.0) does not cover `SERIALIZABLE` and is not used here.
+6. **[Fact]** User reads are not routed to standbys: the senders filter `is_primary && is_active` and the local node answers nothing when it holds no group (assumption A8).
 
 ### 2.2 In PostgreSQL
 
-1. **[Fact]** SSI state (`SERIALIZABLEXACT`, the conflict lists, the SIREAD lock table) lives in shared memory private to `predicate.c`; an extension cannot read the conflict flags. `pg_locks` shows SIREAD locks (section 2.3, E5).
-2. **[Fact]** A `SERIALIZABLE` transaction takes its snapshot at its first query statement, not at `BEGIN` and not at `LOCK TABLE` (E1).
-3. **[Fact]** A heavyweight lock taken in a transaction is kept through `PREPARE TRANSACTION` and released when `COMMIT PREPARED` has made the commit visible (E4).
-4. **[Fact]** An `UPDATE` in a `SERIALIZABLE` (or `REPEATABLE READ`) transaction of a row that a concurrent transaction changed and committed after the snapshot fails with `40001` "could not serialize access due to concurrent update" (E3).
-5. **[Fact]** The `predicate.c` of PG18 and PG19 differ in shared-memory registration and signatures, not in the algorithm in the hunks read for this design (`git diff kingres-18 kingres-19`, `FullTransactionId` in the two-phase calls, `SlruDesc`); **[Needs verification]** by a full review of that diff in the build.
+1. **[Fact]** SSI state is private to `predicate.c`; the conflict flags cannot be read by an extension. `pg_locks` shows SIREAD locks (E5).
+2. **[Fact]** A `SERIALIZABLE` transaction takes its snapshot at its first query statement, not at `BEGIN`, `SET` or `LOCK TABLE` (E1, E6). For the **origin's own session** the snapshot is taken in `exec_simple_query` / Parse / Bind **before** the planner and `ExecutorStart` hooks run, so a hook at the guard's point is always late for the local group.
+3. **[Fact]** A heavyweight lock taken in a transaction is kept through `PREPARE TRANSACTION` and released after `COMMIT PREPARED` has made the commit visible (E4).
+4. **[Fact]** A concurrent committed update of a row after the snapshot fails the second updater with `40001` (E3, X2).
+5. **[Fact]** `UPDATE` in a `READ ONLY` transaction is refused with 25006, also in `DEFERRABLE` (E7). A transaction begun read-write may switch to read-only after a write (E8).
+6. **[Fact]** A plain SQL `UPDATE` of the counter leaves a SIREAD lock (page of the index, or the whole relation after a seq scan) that stays while an overlapping transaction runs (E9). A C update through a non-MVCC scan leaves none (X1).
+7. **[Fact]** `predicate.c` and `twophase.c` of PG18 and PG19 differ in shared-memory registration and signatures, not in the algorithm in the hunks read; the `table_beginscan` signature differs between the majors (a `pg_compat.h` item, X0). **[Needs verification]** by a full diff review in the build.
 
-### 2.3 Throwaway experiments (PG 18.7 and PG 19rc2, one instance each, private install copy, no benchmark)
+### 2.3 Throwaway experiments (PG 18.7 and PG 19rc2, private install copies, no benchmark; same result on both unless noted)
 
 | | Question | Result |
 |---|---|---|
-| E1 | A holds no gate; B holds `LOCK TABLE g IN EXCLUSIVE MODE`, changes `d`, commits after 2 s. Session A: `BEGIN ISOLATION LEVEL SERIALIZABLE; LOCK TABLE g IN EXCLUSIVE MODE; SELECT v FROM d` | A sees the **new** value: `LOCK TABLE` does not take the snapshot, the snapshot of A is taken after the wait. Control: `SELECT pg_advisory_xact_lock(...)` as the first statement waits **after** taking the snapshot and sees the **old** value. |
-| E2 | `LOCK TABLE` through a view that is not auto-updatable, for a role that has only `UPDATE` on the view | allowed; both the view and the base table get `ExclusiveLock`; `UPDATE` on the view fails ("not automatically updatable"), `UPDATE` on the table fails (permission denied). `LOCK ... EXCLUSIVE MODE` is also allowed in a `READ ONLY` transaction. So a plain role can take the gate lock without being able to change the counter. |
-| E3 | A reads (snapshot), B takes the gate, bumps the counter row, commits, then A takes the gate and bumps | A: `40001`. When B had committed **before** A's snapshot, A passes. |
-| E4 | `BEGIN; LOCK TABLE g IN EXCLUSIVE MODE; PREPARE TRANSACTION` | the lock stays (`pg_locks` shows `ExclusiveLock` of the prepared transaction); another session times out on it; after `COMMIT PREPARED` the lock is free. |
-| E5 | `pg_locks` while a prepared and a running `SERIALIZABLE` transaction hold SIREAD locks | rows of `SIReadLock` at page (index) and relation granularity for both, the prepared one without a pid; **no conflict edges, no write sets**; no row after both end. (Whether the SIREAD locks of a committed transaction that overlaps a running one are listed was not checked.) |
-
-The results are the same on both majors.
+| E1 | A holds no gate; B holds `LOCK TABLE g IN EXCLUSIVE MODE`, changes `d`, commits after 2 s. A: `BEGIN ISOLATION LEVEL SERIALIZABLE; LOCK TABLE g ...; SELECT v FROM d` | A sees the **new** value: `LOCK TABLE` takes no snapshot. Control: `pg_advisory_xact_lock` as the first statement waits after taking the snapshot and sees the **old** value. |
+| E2 | `LOCK TABLE` through a non-updatable view, role with `UPDATE` on the view only | allowed; view and base table get `ExclusiveLock`; `UPDATE` of the view or table fails. `LOCK ... EXCLUSIVE` is allowed in a `READ ONLY` transaction. |
+| E3 | A snapshot, B gate + bump + commit, A gate + bump | A: `40001`. B committed before A's snapshot: A passes. |
+| E4 | `LOCK TABLE` then `PREPARE TRANSACTION` | the lock stays; another session times out on it; `COMMIT PREPARED` frees it. |
+| E5 | `pg_locks` with prepared and running `SERIALIZABLE` transactions | `SIReadLock` rows at page/relation granularity (the prepared one without a pid); no conflict edges, no write sets. |
+| E6 | `BEGIN SERIALIZABLE; SET LOCAL ...; SET LOCAL ...; LOCK TABLE g` while another transaction changes `d` and releases the gate | the first query after the lock sees the **new** value: `SET LOCAL` takes no snapshot (so the first-statement hint and the remote `SET LOCAL` batch are safe in principle; the real batch is spike S1). |
+| E7 | `UPDATE g` in `SERIALIZABLE READ ONLY`, and in `READ ONLY DEFERRABLE` | both: `ERROR: cannot execute UPDATE in a read-only transaction` (25006). This is review finding C1. |
+| E8 | `BEGIN` (read write); gate; bump; `SET TRANSACTION READ ONLY` | allowed; an xid is assigned. |
+| E9 | SQL `UPDATE g SET epoch = epoch + 1 WHERE gate = 0`, then `pg_locks` while a long `SERIALIZABLE` reader runs | `SIReadLock` page on `g_pkey` (index scan) or on relation `g` (seq scan); it stays after the commit while the reader runs. This is the source of the noise of finding M1. |
+| X0 | A C function `xg_enter(regclass)` built against both installs | builds on both with one `#if PG_VERSION_NUM >= 190000` around `table_beginscan` (an extra `flags` argument in PG19). |
+| X1 | `xg_enter` (C): `SnapshotSelf` scan, `table_tuple_satisfies_snapshot` against the transaction snapshot, `simple_table_tuple_update` | **no SIREAD lock** of `g` during or after the transaction while a long reader runs. |
+| X2 | A snapshot, B gate + `xg_enter` + commit, A gate + `xg_enter` | A: `ERROR: could not serialize access: a cross-group transaction committed here after the snapshot` (40001, raised by our code). |
+| X3 | the bump committed before A's snapshot | A passes. |
+| X4 | `xg_enter` without holding the gate | refused (`gate not held`). |
+| X5 | `xg_enter` inside `PREPARE TRANSACTION`, then `COMMIT PREPARED` | the epoch is the committed value. |
 
 ## 3. The model
 
 ### 3.1 Vertices, edges, what a node sees
 
-Committed `SERIALIZABLE` transactions are vertices. A transaction X has a **branch** X_n on every node n it reached (the origin node counts when the transaction opened a table of the user there; see 6.8 for reference tables). A **single-group** transaction has one branch; a **cross-group** (CG) transaction has branches on two or more nodes. A dependency edge X -> Y exists at node n when both have a branch there and one of:
+Committed `SERIALIZABLE` transactions are vertices. A transaction X has one **branch** X_n on every node n it reached (assumption A7: exactly one session, hence one snapshot, per node and transaction; the origin node counts when the transaction opened a table of the user there, and the rule for reference tables is 6.8). A **single-group** transaction has one branch; a **cross-group** (CG) transaction has branches on two or more nodes. A dependency edge X -> Y exists at node n when both have a branch there and one of: `wr` (Y read a version X wrote); `ww` (Y overwrote a version X wrote, or locked a row X changed); `rw` (X read a version or a predicate range, and Y wrote a version X did not see).
 
-- `wr`: Y read a version X wrote; `ww`: Y overwrote a version X wrote (or locked a row X changed); `rw`: X read a version (or a predicate range) and Y wrote a version X did not see (Y's write is not visible to X's snapshot).
+With `s_n(X)` the instant the snapshot of X_n is taken and `c_n(X)` the instant its commit becomes visible on n, the **time rules** of PostgreSQL's snapshot isolation are:
 
-With `s_n(X)` the instant the snapshot of X_n is taken, `c_n(X)` the instant its commit becomes visible on n (the instant of its removal from the in-progress set), the **time rules** of PostgreSQL's snapshot isolation are:
-
-- (T1) `wr` and `ww`, X -> Y: `c_n(X) < s_n(Y)` (for `ww` because a concurrent first updater makes the second fail with 40001: first committer wins).
+- (T1) `wr` and `ww`, X -> Y: `c_n(X) < s_n(Y)` (for `ww` because a concurrent first updater makes the second fail with 40001).
 - (T2) `rw`, X -> Y: `s_n(X) < c_n(Y)`, and Y is not visible to X.
 
-Node n's SSI sees the graph `G_n` of the branches on n, with every branch of a CG transaction as a **separate vertex** that it cannot tell from a single-group one. It prevents (A1) every committed dangerous structure `T_in -rw-> T_pivot -rw-> T_out` in which `T_out` commits first (and is not exempted by the read-only rule), which implies that `G_n` is acyclic. It sees nothing of an edge on another node. The global graph `G` is the union of the `G_n` with the branches of one transaction identified.
+Node n's SSI sees the graph `G_n` of the branches on n, with every branch of a CG transaction as a **separate vertex**. **A1 (what PostgreSQL's algorithm implements, not a theorem it states):** it aborts on every detected dangerous structure `T_in -rw-> T_pivot -rw-> T_out` in which `T_out` commits first (using commit sequence numbers and, for prepared transactions, `prepareSeqNo`, with the read-only exemption when `T_out` did not commit before `T_in`'s snapshot), so no such structure is committed on n, which implies `G_n` is acyclic. It sees nothing of an edge on another node. The global graph `G` is the union of the `G_n` with the branches of one transaction identified.
 
 ### 3.2 Two facts about `G`
 
-**F1: a cycle that is not inside one node contains at least two cross-group vertices.** An edge exists only between branches on the same node, so a vertex that is single-group has all its edges on its one node. Walk a cycle and cut it at its cross-group vertices: between two consecutive cross-group vertices only single-group vertices lie, and each of them lives on one node, so the whole stretch is a path inside one `G_n`. A cycle with no cross-group vertex, or with one (the stretch from it back to itself), is a cycle inside one `G_n` and A1 excludes it. A simple cycle meets a vertex once, so a cycle that visits two nodes has at least two distinct cross-group vertices.
+**F1: a cycle that is not inside one node contains at least two cross-group vertices.** An edge exists only between branches on the same node, so a single-group vertex has all its edges on its one node. Cut a cycle at its cross-group vertices: between two consecutive ones only single-group vertices lie, each on one node, so the stretch is a path inside one `G_n`. A cycle with no cross-group vertex, or with exactly one (the stretch from it back to itself), is a cycle inside one `G_n`, excluded by A1. A simple cycle meets a vertex once, so a cycle that visits two nodes has at least two distinct cross-group vertices.
 
-**F2: the pivot that no node sees.** Let `T_in -rw-> P -rw-> T_out` with `P` cross-group, the first edge on node 1 and the second on node 2, and `T_in`, `T_out` single-group. No node's SSI sees the structure (node 1 sees `T_in -rw-> P_1` only, node 2 `P_2 -rw-> T_out` only). **This is not an anomaly by itself**: a dangerous structure is a necessary condition for a cycle, not a cycle, and `T_out` (node 2) and `T_in` (node 1) are different transactions on different nodes. A cycle needs a way back from `T_out` to `T_in`, and a path between two nodes goes through a cross-group vertex `Q`, and `Q != P` (P appears once). So F2 reduces to F1: the anomaly needs two cross-group transactions, `P` and `Q`. The task is to order those two, and everything between them is a path inside one node.
+**F2: the pivot that no node sees.** Let `T_in -rw-> P -rw-> T_out` with `P` cross-group, the first edge on node 1, the second on node 2, `T_in` and `T_out` single-group. No node sees the structure. **It is not an anomaly by itself**: a dangerous structure is a necessary condition for a cycle, not a cycle. A cycle needs a way back from `T_out` (node 2) to `T_in` (node 1), which passes a cross-group vertex `Q != P`. So F2 reduces to F1.
 
 ### 3.3 The two traps, with histories
 
-**Trap 1 (the snapshot on the first group is older than the knowledge that the transaction is cross-group).** Q starts on group 1: snapshot, reads `x` (old). P (cross-group, ahead of Q) writes `x` on group 1 and `y` on group 2 and commits on both. Q now reads `y` on group 2 and sees P's new value. At group 1 the edge is `Q -rw-> P` (Q did not see P's `x`), at group 2 it is `P -wr-> Q`. Both nodes see one edge; the cycle `Q -> P -> Q` is a fractured read by a `SERIALIZABLE` transaction. **A cluster-wide lock taken when Q reaches group 2 does not stop it**: P is already finished, the lock is free, and Q's snapshot on group 1 is older than P's commit. Confirmed: a lock alone is not enough. What stops it is that Q, when it takes the gate on group 1 (late), finds that a gate holder committed on group 1 after Q's snapshot (section 5.3).
+**Trap 1 (the snapshot on the first group is older than the knowledge that the transaction is cross-group).** Q starts on group 1: snapshot, reads `x` (old). P (cross-group) writes `x` on group 1 and `y` on group 2 and commits on both. Q now reads `y` on group 2 and sees P's value. At group 1 the edge is `Q -rw-> P`, at group 2 `P -wr-> Q`: each node sees one edge; the cycle is a fractured read by a `SERIALIZABLE` transaction. **A cluster-wide lock taken when Q reaches group 2 does not stop it** (P is finished, the lock is free, Q's snapshot is old): confirmed. What stops it is the late gate on group 1 finding that a gate holder committed there after Q's snapshot.
 
-**Trap 2 (the pivot whose two edges are on two nodes)** is F2 above: refuted as an independent hazard, because it needs two cross-group transactions, and the gates order those. The lemma of 6.4 is what makes "order" mean something for paths that run through single-group transactions.
+**Trap 2** is F2: refuted as an independent hazard (it needs two cross-group transactions, and the gates order those; 6.3 is what makes "order" mean something for paths through single-group transactions).
 
 ## 4. Candidates compared
 
 | | Mechanism | Verdict |
 |---|---|---|
-| A | **Cluster-wide certifier** that collects the read and write sets of cross-group transactions (and of the single-group transactions around them) and finds cycles | Rejected. It must re-implement SSI (predicate reads over index ranges, phantoms, read-only safe snapshots) in the extension; PostgreSQL's own state is private. And F1/F2 show the certifier needs the sets of **single-group** transactions too (the paths between two cross-group vertices run through them), so every `SERIALIZABLE` transaction of the cluster would report, and the single-group path pays. A second SSI is the largest correctness risk of all the options. |
-| B | **SIREAD export from `pg_locks` plus write sets** | Rejected. E5: `pg_locks` shows the SIREAD locks (page and relation after promotion, coarse) but no conflict edge and nothing of the **writer** side; a committed transaction's locks are kept only while it overlaps another; the view is not atomic across nodes. The edges cannot be rebuilt soundly from it, and a poll can miss a committed `T_out`. |
-| C | **One cluster-wide lock for cross-group transactions** (the naive version of the trap) | Insufficient alone (trap 1) and needless: it serialises cross-group transactions that share no group. With the epoch check of section 5 it becomes correct but it is a strictly worse version of the chosen design (a distributed lock service with its own failover). |
-| D | **Locking reads plus predicate protection** (strict 2PL for cross-group transactions: share locks on everything read) | Rejected. PostgreSQL has no predicate or gap locks, so phantoms are unprotected unless the whole table is share-locked (which blocks every writer of that table, single-group ones included, for the whole transaction); a mix of 2PL for cross-group and SSI for single-group needs its own proof. |
-| E | **A timestamp or commit-order scheme** (global snapshot, global CSN, or SSI with a global commit order) | Rejected by the owner's earlier decisions (ADR 0030/0032, no core patch): an extension cannot draw a commit order that every snapshot respects. Atomic visibility is not a cut. |
-| F | **Group gates with an epoch check** (chosen) | Section 5. Correct by the argument of section 6 under assumptions A1 to A6; uses only heavyweight locks, one counter row per group and the ordinary SSI of every node. |
-| G | Finer gates (per bucket or per table) | Not now. A cross-group transaction reads by predicate; a gate per bucket needs the bucket set of every predicate before the read. Possible later without changing the proof's shape. |
+| A | **Cluster-wide certifier** over the read and write sets of cross-group (and surrounding single-group) transactions | Rejected. A second SSI in the extension (predicate ranges, phantoms, read-only safe snapshots) on a PostgreSQL state that is private; F1/F2 show it needs the sets of **single-group** transactions too, so every `SERIALIZABLE` transaction of the cluster would report. |
+| B | **SIREAD export from `pg_locks` plus write sets** | Rejected. E5: locks only, coarse, no conflict edges, nothing of the writer side, not atomic across nodes. |
+| C | **One cluster-wide lock for cross-group transactions** | Insufficient alone (trap 1), needless (serialises transactions that share no group); with the epoch check it is a worse version of the chosen design (a lock service with its own failover). |
+| D | **Locking reads plus predicate protection** (2PL for cross-group transactions) | Rejected. No predicate or gap locks in PostgreSQL; table-level share locks block single-group writers; a 2PL/SSI mix needs its own proof. |
+| E | **A timestamp or commit-order scheme** (global snapshot, CSN) | Rejected by ADR 0030/0032 and the no-core-patch decision. |
+| F | **Group gates with an epoch check** (chosen) | Section 5. Correct by section 6 under assumptions A1 to A8; heavyweight locks, one counter row per group, the ordinary SSI of every node. |
+| G | Finer gates (per bucket or table) | Not now: a predicate read needs the bucket set before the read. Possible later. |
 
 ## 5. The chosen mechanism
 
-### 5.1 Objects (extension `kingres_shard`, the next version after 0.14, new update script)
+### 5.1 Objects (extension `kingres_shard`, the next version after 0.14, a new update script)
 
-- Table `kingres.xg_gate(gate int PRIMARY KEY, epoch bigint NOT NULL)`: one row (`gate = 0`) on every node; a node holds one group, so the gate of a group is the table of its primary. The table is replicated to the standbys like any table and survives a failover.
-- View `kingres.xg_gate_lock` over it that is **not auto-updatable** (E2), `GRANT UPDATE` on the view only, to `PUBLIC`; the table has no grant. A plain role takes the gate with `LOCK TABLE kingres.xg_gate_lock IN EXCLUSIVE MODE` and cannot change the counter.
-- Function `kingres.xg_enter()` (`SECURITY DEFINER`, fixed `search_path`, executable by `PUBLIC`): `UPDATE kingres.xg_gate SET epoch = epoch + 1 WHERE gate = 0 RETURNING epoch`. It is the check of 5.3 and the bump of 5.2.
-- Shared-memory counters and a view `kingres.xg_status()` for observability (section 9). `kingres.xg_ready()` says whether the objects exist (a mixed-version cluster, section 8).
+- Table `kingres.xg_gate(gate int PRIMARY KEY, epoch bigint NOT NULL)` with the single row `(0, 0)`; no grant. One per node; a node holds one group, so this is the gate of its group; it is replicated to the standbys and survives a failover.
+- View `kingres.xg_gate_lock` over it that is **not auto-updatable** (E2). `UPDATE` on it is granted to the new role **`kingres_cross_group`** only (not to `PUBLIC`): the operator grants that role to the application roles allowed to run cross-group `SERIALIZABLE` transactions. A role without it that would need a gate gets `42501` with a hint that names the role (the setting is an operator decision and so is this).
+- C function `kingres.xg_enter()` (`SECURITY DEFINER`-free: it is C and does its own work), executable by `kingres_cross_group`: it refuses unless the caller holds the gate lock (`CheckRelationOidLockedByMe`, X4); it finds the counter row with a **non-MVCC** (`SnapshotSelf`) scan, so no SIREAD lock is taken (X1, finding M1); if the version found is not visible to the transaction snapshot it raises `40001` (the late check, X2); otherwise it updates `epoch + 1` (`simple_table_tuple_update`). The same C code is called directly by the local late gate.
+- Shared-memory counters and a view `kingres.xg_status()` (section 9); `kingres.xg_ready()` (the objects exist).
+- `kingres_shard.cross_group` (the hint, section 5.2) and `kingres_shard.xg_gate_timeout`, `kingres_shard.xg_idle_timeout` (section 5.6).
 
-### 5.2 A branch that begins as cross-group (the fresh branch)
+### 5.2 The gate: one choke point, one latched mode
 
-When the second group is reached, **before anything is sent to it**, the branch to it is begun with the gate in the same round trip as today's `BEGIN` (`kingres_shard_begin_xact`):
+**Where.** The gate is taken in `kingres_shard_begin_xact` (the only place a user's remote transaction begins) and in one new function for the local group; the callers of 2.1 item 1 only tell the guard which group was reached. This closes the list of bypasses in finding H3: whichever path calls `kingres_shard_get_conn` and sends a user statement goes through `begin_xact`, so none can send without a gate. What is **not** a user statement is told apart as today (`control_depth`, `kingres_shard_control_active()`, background sessions that are not inside a user `SERIALIZABLE` transaction).
+
+**Latch.** The mode is latched **per top-level transaction at the first note** (and cleared at its end). `SET LOCAL kingres_shard.serializable_across_groups` by a superuser, or a reload, later in the transaction changes nothing for it: a transaction that holds gates keeps taking gates. A transaction latched as `warn` or `allow` stays so for its whole life.
+
+**Which groups.** The guard keeps the set of groups the transaction has reached. `kc->new_node` sessions (a node being added) are no longer exempt in `enforce`: a node whose group is unknown makes the statement fail with `0A000`. A **local** `COPY` and other utility statements that name a user relation are noted by a `ProcessUtility` hook (a whitelist of statements that do not: transaction control, `SET`, `SHOW`, `FETCH`, `CLOSE`, `PREPARE`/`EXECUTE`/`DEALLOCATE`, `DECLARE`, `LISTEN`, `NOTIFY`, `SAVEPOINT`, `DISCARD`); the build audits every other utility statement. The audit of every `kingres_shard_get_conn` user (`copy_routed.c`, `fanout.c` sites at 957/1142/1377, `rebuild.c`, `dist_table.c`, `utility.c`, `table_lock.c`) classifies each as user statement or control; test T1.12 counts begin_xact calls without a gate, not the callers' notes.
+
+### 5.3 The hint, fresh gates and late gates
+
+**The hint (in 0.6.0).** `SET LOCAL kingres_shard.cross_group = on` (also usable as `SET`), issued as the first statement of the transaction, declares it cross-group. A `ProcessUtility` hook handles the `SET`: it takes the **local** gate (`LockRelationOid(gate, ExclusiveLock)` with the wait bound of 5.6), then takes the transaction snapshot (`GetTransactionSnapshot()`, the one the next statement would have taken, now after the gate) and bumps. Later, every remote branch is begun with its gate in the `BEGIN` round trip (fresh), the first group included. A transaction that declares itself and then does single-group work pays the gate for nothing, and it gates the local group even if no local table is used. If the `SET` comes after a query (the snapshot exists), the local gate is late, as without the hint.
+
+**Fresh remote gate** (the branch is begun by `kingres_shard_begin_xact` because it is the second or later group, or the hint is on). The batch is the existing one with the gate added **after** the fixed `SET LOCAL`s and **before** the first query:
 
 ```
-BEGIN ISOLATION LEVEL SERIALIZABLE[ READ ONLY]; <fixed settings>;
-LOCK TABLE kingres.xg_gate_lock IN EXCLUSIVE MODE;      -- waits for the gate; no snapshot yet (E1)
-SELECT kingres.xg_enter();                               -- the first query: the snapshot is taken now, after the gate
+BEGIN ISOLATION LEVEL SERIALIZABLE; <fixed settings>; <time zone>; <dtx label>; <term claim>;
+SET LOCAL lock_timeout = '<xg_gate_timeout>'; SET LOCAL idle_in_transaction_session_timeout = '<xg_idle_timeout>';
+LOCK TABLE kingres.xg_gate_lock IN EXCLUSIVE MODE;     -- waits; no snapshot yet (E1, E6)
+SELECT kingres.xg_enter();                              -- the first query: the snapshot is taken now; bump
 ```
 
-The lock wait ends only after every earlier holder has committed on that node, so the snapshot taken by `xg_enter()` sees all of them (E1). The gate is held until the branch ends: rolled back, committed (one phase), or prepared and then committed or rolled back (E4). The bump (`xg_enter`) is a write to the branch, but it is **not counted as a writer** by the commit path (it must not turn a read-only branch into a two-phase participant; section 5.4).
+The branch is begun **read-write** (a cross-group transaction cannot be declared `READ ONLY`, see 5.4); the extension sends no write to it except the bump. The remote **term claim** and the other `SET LOCAL`s are the existing ones; whether the term check takes a snapshot (it must not: it would break E1) is the first thing spike S1 checks, **against the real batch** (finding M5).
 
-### 5.3 A branch that began as single-group (the late gate)
-
-The first group's branch already has its snapshot. At the moment the second group is reached, before anything is sent to it, the first group's branch is **gated late** and **checked**:
+**Late gate** (the first group reached, and the local group without the hint). At the moment the transaction reaches its second group, before anything is sent to it, every existing branch is late-gated, in ascending group id:
 
 ```
-LOCK TABLE kingres.xg_gate_lock IN EXCLUSIVE MODE;      -- waits
-SELECT kingres.xg_enter();                               -- UPDATE of the counter row at the old snapshot
+LOCK TABLE kingres.xg_gate_lock IN EXCLUSIVE MODE NOWAIT;
+SELECT kingres.xg_enter();                              -- fails with 40001 if a gate holder committed after the snapshot
 ```
 
-If any cross-group transaction took the gate on that node and committed after this branch's snapshot, its bump is a newer version of the counter row than the snapshot sees, and the `UPDATE` fails with `40001` (E3). If none did, the update succeeds and the branch is now a gate holder like the fresh ones. This is what the epoch counter is for: **it turns "did a cross-group transaction commit on this group since my snapshot" into a first-committer-wins check that PostgreSQL makes for us, atomically with taking the lock.**
+`NOWAIT` is the point of finding H1: when the gate is held, its holder committed (or will) after this branch's snapshot, so the bump would fail after the wait anyway (unless the holder rolls back, which a retry handles equally well). So a busy late gate fails **at once** with `40001` ("the cross-group gate of group G is busy"), and no wait is spent. For the local group the same is done in C (`ConditionalLockRelationOid` and the C bump).
 
-For the **local group** (the user's own transaction) the same is done in C inside the transaction: `LockRelationOid(gate_table, ExclusiveLock)` (no SQL, no privilege question) and a counter update with the transaction's snapshot. **[Needs verification]** (spike S2): doing it from the `ExecutorStart` hook (SPI or `table_tuple_update` with the snapshot crosscheck); the hook runs after the snapshot, which is what the late path expects.
+**Gate order.** A statement that reaches several new groups at once (fan-out, scan) takes their gates **one after the other in ascending group id**, never in parallel, before sending anything to them. Across statements the order is the order of arrival; opposite orders between two transactions (A to B and B to A) are the normal case in a payment workload, so a deadlock between two **fresh** waits is expected; the detector (live holders only) or `xg_gate_timeout` ends it. A prepared holder has no pid and waits for nothing, so it can only delay, not close a cycle.
 
-A third or later group is a fresh branch (5.2); the groups already held stay held. The gates are taken in the order the groups are reached; a cycle of waits is a distributed deadlock (section 8).
+**Order of the bump in the hinted case.** The hint makes the **first** gate on every group fresh, which is what removes the systematic late failure (cost, 7).
 
-### 5.4 Commit and release
+### 5.4 Read-only and deferrable transactions (finding C1)
 
-- The commit path is unchanged except that the counter update does not count as a write when it decides between one-phase and two-phase commit (a cross-group transaction that wrote on one node commits as today; one that wrote on two or more uses 2PC). A read-only branch commits **in its own pre-commit step** and releases its gate then; this is correct because the argument needs only a common instant inside every branch's window (6.2), not a common decision instant.
-- A prepared branch keeps its gate until `COMMIT PREPARED` or `ROLLBACK PREPARED` (E4). A transaction that is in doubt after an origin crash holds its gates until `recovery.c` decides, so cross-group transactions on those groups wait. This is correctness, not a defect: releasing early would let a later snapshot miss a commit.
-- Rolling back releases the gate and undoes the bump.
+In `enforce` a cross-group transaction **cannot be declared `READ ONLY` or `DEFERRABLE`**: when its second group is reached (or at the hint) while `XactReadOnly` is set, the statement fails with `0A000` ("a READ ONLY or DEFERRABLE SERIALIZABLE transaction cannot work on more than one shard group in enforce mode; use READ WRITE, or REPEATABLE READ for reports"). Reason: a gated branch must bump the counter, which a read-only branch cannot (E7), and the local branch of a read-only user transaction would need a C-level write inside a transaction that SSI treats as read-only (it takes the read-only optimisations, which assume no writes), and `DEFERRABLE` waits for a safe snapshot and then runs outside SSI. The refusal is checked **at each gate**, so a `SET TRANSACTION READ ONLY` after the gate (allowed, E8) does not matter: the bump is done and the SSI flag was fixed at the snapshot. A read-write transaction that only reads is a **cross-group writer** for this purpose: every remote gated branch begins `READ WRITE` and the bump makes every branch a writer for the node's SSI (more aborts than a declared read-only branch would have, never fewer; the exemption of A1 then does not apply to them, and Lemma 4 is unchanged because it covers the exemption as a case, 6.3).
 
-### 5.5 Subtransactions
+### 5.5 Commit and release
 
-A lock taken in a subtransaction that is rolled back is released (PostgreSQL), but the reads that subtransaction made stay in the SIREAD tables of the parent. So a gate acquired inside a savepoint that is then rolled back would leave the transaction cross-group without the gate. **Rule:** the gate (local and remote) records the subtransaction level where it was acquired; if that level is rolled back (the `ROLLBACK TO SAVEPOINT` the extension mirrors to the remote branch, or the local sub-abort callback), the top-level transaction is **doomed**: its next statement fails with `40001` ("a cross-group gate was lost with a rolled back savepoint"). Not a hard refusal of savepoints; an ORM's nested `atomic` blocks work unless the one that reached the second group fails. Gates of a fresh branch are taken at level 1 (in the `BEGIN` round trip, before the mirrored savepoints).
+- **The bump counts as a write.** Every gated branch has an xid, so a cross-group transaction always has two or more writers and **always commits with two-phase commit**: `PREPARE TRANSACTION` on the remote branches (the commit-time SSI check of a branch happens at its `PREPARE`), the decision row, `COMMIT PREPARED` (finding H4). There is no one-phase path and no early release of a read-only branch: the "partial commit after a local SSI failure" sequencing of 2.1 item 3 cannot occur for a cross-group transaction (the local commit is the decision and comes after every `PREPARE`). The price is the fsyncs of two-phase commit on every cross-group transaction, also one that only read.
+- A prepared branch keeps its gate until `COMMIT PREPARED` or `ROLLBACK PREPARED` (E4). Rolling back (a failure before the decision) rolls every branch back and **undoes the bump**, so an aborted transaction leaves no epoch change (the earlier "early committed bump" case no longer exists).
+
+### 5.6 Timeouts, errors, one session per node
+
+- **Wait bound.** `kingres_shard.xg_gate_timeout` (default 5000 ms) is set on the remote branch as `lock_timeout` and on the local wait. A wait that ends by it is raised by our code as **`40001`** (the extension catches `55P03` from the gate statement of a branch, and the local wait is a bounded `LockAcquire` loop), the transaction rolls back, and the session is **not** discarded (it is not a `node_timeout` failure: `xg_gate_timeout` must be smaller than `node_timeout`, checked when the setting is changed).
+- **Idle bound.** `kingres_shard.xg_idle_timeout` (default 60000 ms, 0 = none) is the `idle_in_transaction_session_timeout` of a gated remote branch and a local check: an interactive transaction that sits idle holds the gates of every group it reached, so it is ended after this bound with `40001` ("the cross-group transaction was idle too long"). **[Needs the owner]** (question 9).
+- **One session per node (A7, finding H2).** The connection key includes the user, so `SET ROLE`, a `SECURITY DEFINER` function or a role switch can open a **second session** (a second PostgreSQL transaction with its own snapshot) to a node that already holds a branch. In `enforce`, when a branch to node n already exists for the transaction under another user, the statement fails with `0A000` ("a cross-group SERIALIZABLE transaction cannot use two roles on one node"). **What this refuses:** inside one cross-group transaction, any switch of the session user (`SET ROLE`, `SET SESSION AUTHORIZATION`, a `SECURITY DEFINER` function that calls distributed tables) that makes the extension reach a node it already reached under the other role. A transaction that switches role before touching any node, or after only touching the local group, is fine. Without this refusal the second session would block on the first session's gate (a deadlock that the detector excludes by label) and the branch identity of the proof would be lost.
+- **Subtransactions.** A lock taken in a subtransaction that rolls back is released, while its reads stay in SSI. The gate records the level where it was taken; if that level is rolled back, the top-level transaction is **doomed** (`40001` at the next statement). A **failed** gate (a late check that failed, a timeout) sets the doomed flag at the moment of failure, so an application that catches the error in a savepoint and goes on gets `40001` again at its next statement (finding L3). Fresh gates are taken at nest level 1 (in the `BEGIN` batch, before the mirrored savepoints).
 
 ## 6. Why it is correct (proof sketch)
 
 ### 6.1 Assumptions
 
-- **A1** The SSI of each node ensures that no committed dangerous structure `T_in -rw-> T_pivot -rw-> T_out` with `T_out` committing first exists on that node, except where the read-only rule exempts it (a read-only `T_in` whose snapshot precedes the commit of `T_out` is safe; not exempt when `T_out` committed before `T_in`'s snapshot). This is the form of Cahill's theorem and the Ports-Grittner algorithm. **[Needs verification]** that `predicate.c` of PG18 and PG19 upholds this strong form, with prepared transactions treated through `prepareSeqNo` (`predicate.c`, the code around "SxactIsPrepared"), by reading it and by a one-node test of the randomized checker (test plan T2).
-- **A2** The time rules T1 and T2 of 3.1 (snapshot isolation of PostgreSQL).
-- **A3** The gate is exclusive per node and held from the moment the branch has the lock until the branch has committed or aborted (also in the prepared state, E4), and a late or fresh branch passes the check of 5.2 or 5.3.
-- **A4** No committed transaction is lost (synchronous replication of the groups that matter, or no failover with loss); a loss is an incident of the kind `kingres.dtx_incident` already records, and the guarantee says so.
-- **A5** **Completeness:** every way a `SERIALIZABLE` user transaction reaches a node's data goes through the hook points of 2.1(1) (and the rules of 6.8). A new route is a bug of this mode.
-- **A6** The origin of the transaction runs with the mode on. A transaction that originates on a server where the setting is not `enforce` is not gated (section 8, rollout).
+- **A1** as in 3.1. **[Needs verification]** against `predicate.c` of PG18 and PG19 and by test T2. In this tree (PG19) a reading found the checks use `prepareSeqNo` for a prepared and `commitSeqNo` for a committed transaction, that every difference between the sequence order and the visibility order falls on the side of aborting more, and that the read-only exemption equals "T_out committed before T_in's snapshot" (`lastCommitBeforeSnapshot`); the **summarised** paths (`OldCommittedSxact`, `SXACT_FLAG_SUMMARY_CONFLICT_*`, the SLRU) were not traced to the end, so T2 has a variant that forces summarisation (a hard gate).
+- **A2** the time rules T1 and T2.
+- **A3** the gate is exclusive per node and held from the moment the branch has the lock until the branch has committed or aborted (also prepared, E4); a fresh branch takes its snapshot after the gate (E1); a late branch passes the check of 5.3 (X2).
+- **A4** no committed transaction is lost (synchronous replication where it matters); a loss is an incident of the kind `kingres.dtx_incident` already records.
+- **A5** completeness: every way a `SERIALIZABLE` user transaction reaches a node's data passes `kingres_shard_begin_xact` (remote) or the local note (executor, `ProcessUtility`), and the mode is latched per transaction (5.2).
+- **A6** the transaction's origin runs with the mode `enforce` at its first note.
+- **A7** one branch (one session, one snapshot) per node per transaction; enforced by refusal (5.6).
+- **A8** no user read reaches a standby; tested.
 
 ### 6.2 Windows and the common instant
 
-For a cross-group transaction X on node n, its **window** is `W_n(X) = [s_n(X), r_n(X)]`: from the snapshot to the release of the gate (after the commit is visible, so `r_n(X) >= c_n(X)`).
+For a cross-group transaction X on node n, `W_n(X) = [s_n(X), r_n(X)]`: from the snapshot to the release of the gate (after the commit is visible, `r_n(X) >= c_n(X)`).
 
 **Lemma 1 (windows on one node do not overlap, and the earlier one is visible to the later).** For committed cross-group X, Y with a common node n, either `c_n(X) < s_n(Y)` or `c_n(Y) < s_n(X)`.
-*Proof.* The gate is exclusive (A3): one of them, say X, held it first, and `r_n(X) < ` the instant Y got the lock. Y then ran `xg_enter()`. If Y's branch is fresh, its snapshot is taken after the lock (E1), so `s_n(Y) > r_n(X) >= c_n(X)`. If Y's branch is late, `xg_enter()` succeeded, so the version of the counter row that Y's snapshot sees is the latest committed one; the latest version was written by a gate holder that committed after X's bump or is X's own, and a snapshot that sees a later gate holder's commit sees X's earlier commit (the later holder took the gate after X's release). So `c_n(X) < s_n(Y)` ∎.
+*Proof.* The gate is exclusive (A3); say X held it first, so `r_n(X)` is before Y got the lock. If Y's branch is fresh, its snapshot is taken after the lock (E1), so `s_n(Y) > r_n(X) >= c_n(X)`. If Y's branch is late, its bump succeeded (X2): the version of the counter row that Y's snapshot sees was the latest committed one, and a snapshot that sees a gate holder's commit sees every earlier holder's commit (a later holder takes the gate after the earlier one's release). So `c_n(X) < s_n(Y)` ∎.
 
-**Lemma 2 (a common instant).** For a committed cross-group X there is an instant `t_X` strictly inside `(max_n s_n(X), min_n c_n(X))`: every statement of X is sent before its commit begins, so every snapshot precedes every commit. Then `t_X` lies in every window of X.
+**Lemma 2 (a common instant).** For a committed cross-group X there is an instant `t_X` strictly inside `(max_n s_n(X), min_n c_n(X))`: every statement is sent before the commit begins, and every branch commits after the decision (two-phase commit always), so every snapshot precedes every commit. `t_X` lies in every window of X.
 
-**Lemma 3 (one order for all nodes).** If `c_n(X) < s_n(Y)` on a common node n, then `t_X < t_Y`. (`t_X < min c <= c_n(X) < s_n(Y) <= max s < t_Y`.) So the orders the gates give on different nodes agree: they are the order of the instants `t`. This is what a decision instant would give; none is needed.
+**Lemma 3 (one order for all nodes).** If `c_n(X) < s_n(Y)` on a common node, then `t_X < t_Y`. So the orders the gates give on different nodes agree.
 
 ### 6.3 No backward path inside one node
 
 **Lemma 4.** If `c_n(X) < s_n(Y)` on a common node n of two cross-group transactions, there is no path `Y -> ... -> X` in `G_n`.
-*Proof.* Suppose a path `Y = X_0 -> X_1 -> ... -> X_m = X`, `m >= 1`, and write `c_k`, `s_k` for the node-n instants of `X_k`. Given `c_m < s_0`. By T1 an edge that is not `rw` has `c_k < s_{k+1} <= c_{k+1}`; by T2 an `rw` edge has `s_k < c_{k+1}`. Let `j` be the index of the smallest `c_k`. Because `c_m < s_0 <= c_0`, `j != 0`.
-1. The edge `X_{j-1} -> X_j` is `rw`: if it were `wr` or `ww` then `c_{j-1} < s_j <= c_j`, against minimality. So `s_{j-1} < c_j`.
-2. `j - 1 != 0`: otherwise `s_0 < c_j <= c_m < s_0`. So `j >= 2`.
-3. The edge `X_{j-2} -> X_{j-1}` is `rw`: if not, `c_{j-2} < s_{j-1} < c_j`, against minimality.
-4. So `X_{j-2} -rw-> X_{j-1} -rw-> X_j` with `c_j < c_{j-1}` and `c_j < c_{j-2}`: a dangerous structure whose `T_out` commits first. Not exempt by the read-only rule: if `j - 2 = 0`, `c_j <= c_m < s_0`; otherwise the edge into `X_{j-2}` is `rw` (then `X_{j-2}` writes, so it is not read-only) or not `rw` (then `c_j < c_{j-3} < s_{j-2}`).
-5. A1 forbids this structure among the committed branches of node n ∎.
+*Proof.* Suppose a path `Y = X_0 -> ... -> X_m = X`, `m >= 1`, with `c_k`, `s_k` the node-n instants of `X_k`, and `c_m < s_0`. By T1 an edge that is not `rw` has `c_k < s_{k+1} <= c_{k+1}`; by T2 an `rw` edge has `s_k < c_{k+1}`. Let `j` be the index of the smallest `c_k`; `j != 0` because `c_m < s_0 <= c_0`.
+1. The edge `X_{j-1} -> X_j` is `rw` (otherwise `c_{j-1} < c_j`), so `s_{j-1} < c_j`.
+2. `j - 1 != 0` (otherwise `s_0 < c_j <= c_m < s_0`), so `j >= 2`.
+3. The edge `X_{j-2} -> X_{j-1}` is `rw` (otherwise `c_{j-2} < s_{j-1} < c_j`).
+4. So `X_{j-2} -rw-> X_{j-1} -rw-> X_j` with `c_j` smaller than both other commits: a dangerous structure whose `T_out` commits first. The read-only exemption does not apply: if `j - 2 = 0`, `c_j <= c_m < s_0`; otherwise the edge into `X_{j-2}` is `rw` (so `X_{j-2}` writes) or not (then `c_j < c_{j-3} < s_{j-2}`). (Cross-group branches are never declared read-only here, 5.4; the case analysis is for the single-group transactions on the path.)
+5. A1 forbids it among the committed branches of node n ∎.
 
-The argument uses `rw` and the time rules only; **phantoms and predicate reads need nothing extra**: a predicate read is an `rw` edge to any later insert into its range, found by the node's SSI as in any single-node history, and Lemma 4 never looks inside an edge.
+Phantoms and predicate reads need nothing extra: a predicate read is an `rw` edge to any later insert into its range, found by the node's SSI as on a single node; Lemma 4 never looks inside an edge.
 
 ### 6.4 No cycle
 
-**Theorem.** Under A1 to A6 every committed history of the cluster is serializable (`G` is acyclic) for the `SERIALIZABLE` transactions the mode covers.
-*Proof.* Suppose a cycle `C` in `G`. By F1, either it lies in one `G_n` (excluded by A1) or it has at least two cross-group vertices; cut it at them. Each stretch from a cross-group `X` to the next `Y` is a path in one `G_n` (3.2), so `X` and `Y` share the node n. By Lemma 1 either `c_n(X) < s_n(Y)` or `c_n(Y) < s_n(X)`; the second contradicts Lemma 4 (a path `X -> ... -> Y` with `Y` entirely before `X`), so the first holds and by Lemma 3 `t_X < t_Y`. Around the cycle the instants `t` strictly increase and return to the start ∎.
+**Theorem.** Under A1 to A8 every committed history of the `SERIALIZABLE` transactions that the mode covers is serializable (`G` is acyclic).
+*Proof.* Suppose a cycle. By F1 it is inside one `G_n` (excluded by A1) or has at least two cross-group vertices; cut it at them. Each stretch from a cross-group `X` to the next `Y` is a path in one `G_n` and `X`, `Y` share n. By Lemma 1, `c_n(X) < s_n(Y)` or `c_n(Y) < s_n(X)`; the second contradicts Lemma 4, so the first holds and by Lemma 3 `t_X < t_Y`. Around the cycle the instants strictly increase and return to the start ∎.
 
 ### 6.5 The special cases
 
-- **Read-only cross-group transactions.** They are gated and bump the counter like writers. They have to be: two read-only cross-group transactions with overlapping windows can see two independent single-group writes in opposite orders (`RO1 -rw-> W1 -wr-> RO2 -rw-> W2 -wr-> RO1`, the long fork). A read-only transaction that reads one group is single-group and is not gated.
-- **Prepared transactions and in-doubt resolution.** A prepared branch keeps its gate (E4); `recovery.c` decides, then the release follows the visible commit. No window is cut short. A transaction whose decision is "abort" has no edges.
-- **Failover and node loss.** The gate and the counter are ordinary replicated data; a prepared transaction's locks are restored at promotion ([Needs verification] by the fault test F3). A branch on a lost primary is a connection loss, the transaction aborts; windows of uncommitted branches do not matter. A committed cross-group transaction lost with an asynchronously replicated group is outside A4.
-- **Retries.** An aborted attempt has no edges, its bump is undone, a failed late check leaves nothing. A retry takes new snapshots; starting the retry with the cross-group statement first avoids the late check (section 7).
-- **Subtransactions.** Section 5.5. **Cursors, prepared statements, functions:** nothing special; the hook points see the work when it is sent.
-- **A transaction that is cross-group only through a distributed scan or a fan-out write** is cross-group at its first statement: the gates are fresh and no check can fail.
-- **Mixed isolation levels.** `REPEATABLE READ` and `READ COMMITTED` are not covered, as in PostgreSQL itself (SSI tracks only `SERIALIZABLE` transactions).
+- **Read-only cross-group transactions.** The *declared* ones are refused (5.4). The undeclared ones (read-write, only reading) are gated and bump like writers, which is needed: two overlapping cross-group readers can otherwise see two independent single-group writes in opposite orders (`RO1 -rw-> W1 -wr-> RO2 -rw-> W2 -wr-> RO1`, the long fork), and a late gater needs to see a reader's window to be checked against it. A read-only transaction on one group is single-group and not gated. The long-fork argument is the theorem itself: both readers are cross-group vertices with gated, ordered windows.
+- **First statement and the origin.** A transaction that carries the hint is gated fresh on every group including the origin's. Without the hint the origin's own group is **late** (2.2 item 2); a transaction whose first statement is cross-group but has no hint is still late on the origin group and on the first remote group it reached before the second one (fail fast if busy). The earlier statement that such a transaction cannot fail was wrong.
+- **Prepared transactions and in-doubt resolution.** A prepared branch keeps its gate; `recovery.c` decides, then the release follows the visible commit. No window is cut short.
+- **Failover and node loss.** The counter and the gate are ordinary replicated data; the locks of a prepared transaction are restored at promotion. This is a **hard gate** of the release (fault test F3: a prepared cross-group transaction's gate holds on the promoted standby). A branch on a lost primary is a lost connection; the transaction aborts.
+- **Retries.** An aborted attempt has no edges and no bump.
+- **Mixed isolation levels.** `REPEATABLE READ` and `READ COMMITTED` are not covered (SSI tracks `SERIALIZABLE` only).
 
 ### 6.6 Single-group transactions are never gated
 
-They pay nothing: no lock, no counter, no round trip. Lemma 4 is what lets them stay out: any chain through them that could undo the gates' order contains a dangerous structure on one node.
+They pay nothing: no lock, no counter, no round trip. Lemma 4 is what lets them stay out.
 
-### 6.7 Weakest points of the argument
+### 6.7 Weakest points
 
-1. **A1 in its strong form** (Lemma 4's step 5), with prepared transactions: the proof needs "no committed dangerous structure with `T_out` first", relative to the order of commit **visibility**, while PostgreSQL's algorithm uses commit sequence numbers and, for prepared transactions, `prepareSeqNo`. The two orders differ in a window around the commit. The reading of `predicate.c` and the one-node randomized test (T2) must show that every difference falls on the side of aborting more.
-2. **Completeness (A5):** the proof covers what the hooks cover. A path that reaches data without going through `kingres_shard_ser_note_conn` or the executor hook (a new fragment type, a function, an extension's own session, a bucket move) is an unguarded second group. The test plan has a check that fails when a node connection is opened for a user statement without a note.
-3. **The late check relies on the single counter row** being updated by **every** gate holder and by no one else (a manual `UPDATE` by a superuser breaks it; the table is not granted).
-4. **Row-moving operations.** A bucket move changes which group holds a bucket. A `SERIALIZABLE` transaction that read a bucket on its old group and writes on its new one is cross-group by the rules above, but the move's own transaction is not. **Rule for the build:** the cut-over step of a move (and a rebalance step, a table operation that moves rows) is a cross-group transaction of this mode (it takes the gates of the source and target groups); the clustertest and Elle test with a move running are in the plan. Until built and tested this is a hole of the design.
+1. **A1 in the strong form, with prepared and summarised transactions.** The proof needs "no committed dangerous structure with `T_out` first" in the order of commit **visibility**; PostgreSQL decides with sequence numbers and `prepareSeqNo`. A reading found every difference on the conservative side, but the summarisation paths are not proven; T2 (one node, with `max_pred_locks_*` set small to force summarisation) is a hard gate.
+2. **Completeness (A5, A7)**: an unguarded second group or a second session is an unguarded anomaly. The choke point (5.2), the refusal of a second role (5.6), the local `COPY`/utility notes and test T1.12 reduce it; a new route in a later release is a bug of this mode.
+3. **The counter row** is updated by every gate holder and by no one else; only C code can (`kingres_cross_group` can call `xg_enter()` only while holding the gate).
+4. **Row-moving operations.** The cut-over of a bucket move (and a rebalance step, a table operation that moves rows) must be a cross-group transaction of this mode. Not built; **a blocker** of the release (question 7).
+5. **The retry and the gate-holder hazards** are cost, not correctness (section 7, 8).
 
-### 6.8 Reference tables and the local group (differs from `warn`/`refuse`)
+### 6.8 Reference tables
 
-ADR 0064 does not count reference tables, because every node sees the same writes. For **correctness** that is not enough: a transaction that reads a reference table on its origin node and distributed rows on another has a real branch on both. In `enforce`: a **read** of a reference table counts as the local group of the node that serves it (as any local table does); a **write** to a reference table (it goes to every node) takes every gate, in group order; `warn` and `refuse` keep ADR 0064's rule unchanged. **[Recommendation]**; an optimisation that serves a reference read from a group the transaction already holds is possible later.
+ADR 0064 does not count reference tables. For correctness a read of a reference table counts as the local group of the node that serves it, and a **write** to a reference table (it goes to every node) takes every gate, in ascending group order. `warn` and `refuse` keep ADR 0064's rule. **Cost (finding M6):** one `SERIALIZABLE` transaction that inserts into a reference table (a lookup-table edit) serialises with every cross-group transaction on every group for its whole duration, and itself needs a gate on every group; the guide says so, and the recommendation is to edit reference tables at another isolation level or in a quiet period.
 
 ## 7. What it costs
 
-[Recommendation, from the design; no benchmark was run (Phase 17 rule). The numbers below are bounds from the mechanism, not measurements.]
+[Recommendation; no benchmark was run (Phase 17 rule). Bounds from the mechanism, not measurements.]
 
 - **Single-group `SERIALIZABLE` transactions:** nothing.
-- **A cross-group transaction that starts with a cross-group statement:** one `LOCK` and one counter `UPDATE` per group, in the existing `BEGIN` round trip: no extra round trip, about one extra WAL record and, for a branch that was read-only, one commit fsync (it now writes the counter). Waiting for the gate is the real cost.
-- **A cross-group transaction that began single-group:** one extra round trip on the first group (the late gate), and a chance of `40001` from the check that grows with the time between its first snapshot and the second group and with the rate of cross-group commits on the first group. The retry is cheap if it starts at the cross-group statement; an application that cannot reorder pays in retries. A hint to take the gates at the first statement is possible ([open question](#11-open-questions-for-the-owner) 5).
-- **Throughput bound:** two cross-group transactions that share a group run one after the other there, for the **whole** time from the first access to the end of the commit (including two-phase commit, synchronous standby waits and the client's think time in an interactive transaction). Per group, cross-group transactions per second <= 1 / (mean hold time). With a hold time of a few milliseconds that is hundreds per second per group; an interactive transaction that thinks for a second holds the gate for that second. Pairs of groups that share no group run in parallel, so the cluster total grows with the number of disjoint group pairs. **[Needs verification]** by a measured run after the owner allows benchmarks.
-- **Workloads that suffer:** one hot group pair (all transfers through one "bank" group), interactive cross-group transactions with think time, long cross-group reports at `SERIALIZABLE` (they are gated like writers, 6.5; run reports at `REPEATABLE READ`, which the mode does not touch), ORMs that reach the second group inside a savepoint that may fail, many-group fan-out writes (every gate in turn), reference table writes (all gates).
-- **Workloads that do not:** single-group transactions, `READ COMMITTED` and `REPEATABLE READ`, cross-group transactions on disjoint group pairs, short cross-group transactions at moderate rates.
-- **Latency of a wait:** bounded by `kingres_shard.xg_gate_timeout` (5 s default, **[Recommendation]**), after which the wait fails with `40001`.
+- **A cross-group transaction that carries the hint:** a gate wait plus, per group, one `LOCK`, one counter update (about one WAL record) in the existing `BEGIN` round trip, and **two-phase commit for every cross-group transaction** (`PREPARE`, the decision row, `COMMIT PREPARED`, with the synchronous standby waits of each): several fsyncs where a one-phase commit of a read-only branch had none.
+- **A cross-group transaction without the hint:** the origin's own group and the first group reached are late: one extra round trip for the remote late gate, a `40001` if a cross-group transaction committed there since the snapshot or the gate is busy (**no wait**: it fails at once). When the origin is also a shard group primary (the normal topology) this applies to every cross-group transaction without the hint, in proportion to the cross-group commit rate on the origin's group and to the time between its first snapshot and its second group. **So the hint is part of the mode**: an application that runs cross-group transactions in `enforce` should begin them with `SET LOCAL kingres_shard.cross_group = on`; without it the late failure rate is systematic under contention.
+- **Throughput bound:** two cross-group transactions that share a group run one after the other there, for the whole time from the gate to the end of the commit, including `PREPARE`, `COMMIT PREPARED` and synchronous standby waits. Per group that is 1 / (mean hold time): **tens to low hundreds** of cross-group transactions per second per group on real hardware, not thousands. Pairs of groups that share no group run in parallel. **[Needs verification]** by a measured run after the owner allows benchmarks.
+- **Workloads that suffer:** one hot group pair, interactive cross-group transactions (they hold gates during think time; `xg_idle_timeout` ends them), long cross-group reports at `SERIALIZABLE` (declared read-only is refused; run reports at `REPEATABLE READ`), ORMs that reach the second group inside a savepoint that may fail, fan-out writes (every gate in turn), reference table writes (every gate).
+- **Expected deadlocks:** transfers in opposite directions between two groups take their gates in opposite orders; with the hint the first gate is taken at the hint (the local group) and the second at arrival, so `A->B` and `B->A` collide on the local group first and queue instead of deadlocking when the origin differs; when both orders arise on different origins a deadlock ends by the detector or `xg_gate_timeout`. The rate is workload-dependent; recorded in the retry statistics (T6).
+- **A failed attempt's cost:** a late-check failure is cheap (no wait, no write); a gate timeout costs `xg_gate_timeout`.
 
 ## 8. Failure handling
 
 | Event | Behaviour |
 |---|---|
-| Gate wait longer than `xg_gate_timeout` | `40001` ("waited N ms for the cross-group gate of group G, held by transaction ..."), the transaction rolls back. |
-| Late check fails (a cross-group transaction committed on the group since the snapshot) | `40001`; retry. |
-| Distributed deadlock between gate holders (A holds g1 waits g2, B the reverse) | The existing detector (2.1 item 4) cancels the youngest with `40P01`; `xg_gate_timeout` is the net below it. **[Needs verification]** that the detector sees `LOCK TABLE` waits. |
-| Origin crashes after `PREPARE` | The gates stay with the prepared branches until `recovery.c` decides (up to its interval, 30 s by default); cross-group transactions on those groups wait or time out. |
-| Origin crashes before `PREPARE` | The remote sessions end, their transactions abort, the gates are released with them. |
-| Group failover | In-flight branches on the old primary abort (connection lost). The new primary has the counter and the prepared transactions' locks. |
-| Mixed versions | A node without the update script has no gate objects: `kingres.xg_ready()` is false, and a transaction that would need the gate on it fails with `0A000`. The configuration path refuses the value `enforce` until every server reports `xg_ready()` (build work, the check is added to the apply request). |
-| Mixed settings during a rollout | Transactions that originate on a server that still runs `warn` are not gated (A6). The guarantee starts when every server has the value; `kingres.xg_status()` and the console show it per server. |
-| The setting lowered to `warn` or `allow` while gated transactions run | Running transactions finish as gated; new ones are not. The guarantee is off for the time the servers differ. |
-| A gate-lost doom (5.5), a subtransaction rolled back | `40001` at the next statement. |
-| Control calls, DDL propagation, bucket moves | Not gated, except the cut-over of a move (6.7 item 4, build work). |
+| Fresh gate wait longer than `xg_gate_timeout` | `40001` ("waited N ms for the cross-group gate of group G"), the transaction rolls back, the session is kept. |
+| Late gate busy | `40001` at once. |
+| Late check fails | `40001`; retry (begin with the hint). |
+| Deadlock between gate holders | detector (live holders) cancels the youngest with `40P01`; `xg_gate_timeout` is the net. **[Needs verification]** (S4) that the detector follows `LOCK TABLE` waits. |
+| **Origin crashes after `PREPARE`** (in doubt) | the gates stay with the prepared branches until `recovery.c` decides. **Bound:** the recovery interval (`kingres_shard.recovery_interval`, 30 s by default) when the decision log (`kingres.dtx_log` on the origin's group, and the map group) is reachable; **unbounded** when the decision cannot be made (origin gone and its log unreachable) until an operator resolves the prepared transaction. Every cross-group transaction that needs that group then ends with `40001` after `xg_gate_timeout` (a retry storm is possible; the application backs off). `kingres.xg_status()` names each in-doubt gid per group and its age, and an alert is raised when one is older than twice the interval (**[Recommendation]**). This is a documented availability cost of the mode. |
+| Origin crashes before `PREPARE` | remote sessions end, their transactions abort, gates are released. |
+| Group failover | in-flight branches on the old primary abort; the new primary has the counter and the prepared transactions' locks (**hard gate F3**). |
+| Mixed versions | a node without the update script: `kingres.xg_ready()` false; a transaction that needs its gate fails with `0A000`; the configuration path refuses `enforce` until every server reports `xg_ready()`. |
+| Mixed settings during a rollout, or a per-database value | a transaction that originates on a server that is not in `enforce` is not gated (A6). `kingres.xg_status()` shows the **effective value per server and per database** (`pg_db_role_setting` included), so a hidden mixed mode is visible (finding L4); the guarantee starts when every server shows `enforce`. |
+| Mode lowered while gated transactions run | latched per transaction (5.2): running ones keep gating; new ones do not. |
+| A role without `kingres_cross_group` | `42501` at the gate with the role named. |
+| Control calls, DDL propagation | not gated; bucket-move cut-over: see 6.7 item 4. |
 
 ## 9. The user surface
 
-- **Setting:** `kingres_shard.serializable_across_groups` gains a fourth value, **`enforce`** (proposed name, [open question 1](#11-open-questions-for-the-owner)); `allow`, `warn` (default) and `refuse` are unchanged. Still `PGC_SUSET` and cluster-only (cluster and database levels). New setting `kingres_shard.xg_gate_timeout` (milliseconds, `PGC_SUSET`, cluster-only, default 5000, `0` = wait without bound).
-- **In `enforce`:** no warning. A cross-group transaction is allowed to reach any number of groups.
-- **Errors (SQLSTATE `40001` `serialization_failure`, all retryable):**
-  - `could not serialize access: a cross-group transaction committed on group G after this transaction took its snapshot there` / detail: `this transaction reached a second shard group (group G2 after group G); the check keeps SERIALIZABLE correct across groups` / hint: `retry the transaction; to avoid the check, begin it with the statement that reaches several groups`.
-  - `could not serialize access: waited N ms for the cross-group gate of group G` (detail: the holder's transaction label when known).
-  - `could not serialize access: a cross-group gate was lost with a rolled back savepoint`.
-  - `0A000` `feature_not_supported`: `a node of the cluster has no cross-group gate (update kingres_shard on group G)`.
-- **Observability:** `kingres.xg_status()` (per node: effective mode, epoch, the gate holder's transaction label and age, the number of waiters, counters of gates taken, late gates, check failures, timeouts, doomed transactions, longest wait) and a row per server in the console's database page ("cross-group gate"); the same counters in the metrics the control plane already collects (**[Needs verification]** which exporter carries `kingres_shard` counters today).
-- **REST, console, kingres-cli:** the value list of a setting is read from PostgreSQL (`pg_settings`), so the Configuration page, `POST /config/changes` and `kingres-cli config apply --set cluster:kingres_shard.serializable_across_groups=enforce` accept the new value without a new operation or schema (**[Needs verification]**: the enum list in the console's setting editor; the policy `pgconfig` keeps the cluster-only row). Additive changes only if the status is exposed through REST: one optional `crossGroupGate` object on the database/server status, contract revision taken at the merge, console and kingres-cli (`kingres-cli db status` or `config show`, tests, docs) updated together. Documentation: `limitations.md` (the item is rewritten, not removed), the operator guide (section 9), the extension README, the CHANGELOG, ADR 0064 gets a note that 0085 adds a value.
-- **Documentation of limits, said plainly:** serializability across groups holds for `SERIALIZABLE` transactions that all originate on servers where the mode is on, under A4 (no loss of committed transactions); cross-group `SERIALIZABLE` transactions that share a group run one at a time; reference table writes take every gate; `REPEATABLE READ` and `READ COMMITTED` are not covered.
+- **Setting:** `kingres_shard.serializable_across_groups` gains a fourth value, **`enforce`** (proposed name, question 1); `allow`, `warn` (default), `refuse` unchanged; still `PGC_SUSET` and cluster-only. New settings `kingres_shard.xg_gate_timeout` (ms, default 5000, smaller than `node_timeout`), `kingres_shard.xg_idle_timeout` (ms, default 60000), both `PGC_SUSET`, cluster-only. New session variable `kingres_shard.cross_group` (`PGC_USERSET`, only meaningful in `enforce`).
+- **In `enforce`:** no warning; a cross-group transaction may reach any number of groups.
+- **Errors:** `40001` (retryable): "could not serialize access: a cross-group transaction committed on group G after this transaction took its snapshot there" (hint: begin the transaction with `SET LOCAL kingres_shard.cross_group = on`); "the cross-group gate of group G is busy"; "waited N ms for the cross-group gate of group G"; "a cross-group gate was lost with a rolled back savepoint"; "the cross-group transaction was idle too long". `0A000`: a `READ ONLY` or `DEFERRABLE` cross-group transaction; two roles on one node; a node being added; a node without gate objects. `42501`: the role lacks `kingres_cross_group`.
+- **What is and is not promised (guide text, plain).** The mode gives **serializability, not strict serializability**: a reader on group 1 may start after a cross-group writer's commit began and still not see its part on group 2 yet (it is ordered before the writer in the serial order). Only `SERIALIZABLE` transactions that all originate on servers with the mode on are covered; `REPEATABLE READ` and `READ COMMITTED` are not; committed transactions are assumed not to be lost (A4); user reads are never served by a standby (A8). Cross-group transactions that share a group run one at a time there.
+- **Observability:** `kingres.xg_status()` (per node: effective mode per database, epoch, the gate holder's label and age, in-doubt gids with age, waiters, counters of gates taken, late gates, check failures, busy failures, timeouts, doomed, refusals by cause, longest wait); a row per server on the console's database page; the same counters in the metrics the control plane already collects (**[Needs verification]** which exporter carries `kingres_shard` counters).
+- **REST, console, kingres-cli:** the value list is read from PostgreSQL, so the Configuration page, `POST /config/changes` and `kingres-cli config apply --set cluster:kingres_shard.serializable_across_groups=enforce` accept the value without a new operation (**[Needs verification]** the enum list of the setting editor). Granting `kingres_cross_group` to a role is SQL (`GRANT`), documented in the operator guide. Additive REST only if the status is exposed (an optional `crossGroupGate` object); then the contract revision is taken at the merge and the console and kingres-cli (command, tests, docs) change with it. Documentation: `limitations.md` (the item is rewritten, not removed), the operator guide section 9 with a short section "design cross-group transactions to begin with the hint", the extension README, the CHANGELOG, ADR 0064 gets a note.
 
 ## 10. PG18 and PG19 compatibility points
 
-- `LOCK TABLE` before the snapshot, the retained lock through `PREPARE`, the `40001` of a concurrent update: the same on 18.7 and 19rc2 (E1 to E4). Recheck on 19.0 final.
-- The C pieces: `LockRelationOid`, `RegisterSubXactCallback`, `RegisterXactCallback`, the `ExecutorStart` hook (already used by `ser_guard.c`), SPI or `table_tuple_update` for the local counter update; none differs between the majors except what `pg_compat.h` already covers. `GetTransactionSnapshot()` for the crosscheck snapshot is the same.
-- `predicate.c` and `twophase.c` changed between the trees (shared-memory registration, `FullTransactionId` in the two-phase calls). The algorithm is the one A1 is about; a full read of the two diffs is a build step (A1 verification).
-- One source, no `#if` outside `pg_compat.h`; the test plan's bound runs on both.
+- `LOCK TABLE` before the snapshot, the lock kept through `PREPARE`, the `40001`, `SET LOCAL` without a snapshot, the read-only refusals: the same on 18.7 and 19rc2 (E1 to E8).
+- C pieces: `LockRelationOid`, `ConditionalLockRelationOid`, `CheckRelationOidLockedByMe`, `table_tuple_satisfies_snapshot`, `simple_table_tuple_update`, the xact and subxact callbacks, the `ProcessUtility` and `ExecutorStart` hooks. **`table_beginscan` has an extra `flags` argument in PG19** (X0): one `#if` in `pg_compat.h`. `FullTransactionId` in the two-phase calls does not touch these pieces.
+- `predicate.c` and `twophase.c` differ between the trees; the algorithm is what A1 is about; a full read of the diffs is a build step.
+- One source, no `#if` outside `pg_compat.h`; the release bound runs on both.
 
 ## 11. Open questions for the owner
 
-Short multiple choice, with a recommendation.
+Short multiple choice, with a recommendation (changed by the review: 2, 5, 9, 10 are new or changed).
 
-1. **Name of the new value.** (a) `enforce` (recommended); (b) `serialize`; (c) `global`. `serialize` reads like the isolation level; `enforce` says what the guard now does.
-2. **Read-only cross-group `SERIALIZABLE` transactions.** (a) Gated like writers, correct, they also serialise on the group (recommended); (b) exempt them and document the long-fork anomaly (the mode would then not be "serializable across groups"); (c) refuse them in `enforce` and say "use `REPEATABLE READ` for reports".
-3. **Savepoints.** (a) Doom the transaction only when the savepoint that took a gate is rolled back (recommended); (b) refuse to reach a second group inside any savepoint.
-4. **Gate wait default.** (a) 5 s (recommended); (b) 30 s; (c) no limit.
-5. **Early gate hint** so that an application that knows its transaction is cross-group avoids the late check (`SET LOCAL kingres_shard.cross_group = on` as the first statement). (a) Not in 0.6.0, add if the retry rate of the test trial calls for it (recommended); (b) build it in 0.6.0.
-6. **Reference tables** in `enforce`: (a) a read counts as the local group, a write takes every gate (recommended, 6.8); (b) keep ADR 0064's rule and say that the guarantee excludes reference tables (weaker, simpler).
-7. **Moves.** (a) The cut-over of a bucket move is a cross-group transaction of the mode (recommended, needed for soundness, 6.7); (b) leave moves out and document that `SERIALIZABLE` is not guaranteed during a move.
-8. **If the trial finds an anomaly late** (the model, the checker or the fault runs): (a) `enforce` ships only when the full bound passes, otherwise 0.6.0 ships without it and the setting keeps three values (recommended, as for the earlier gated phases); (b) ship it hidden as experimental.
+1. **Name of the new value.** (a) `enforce` (recommended); (b) `serialize`; (c) `global`.
+2. **Read-only cross-group transactions.** (a) Declared `READ ONLY`/`DEFERRABLE` ones are refused with `0A000`; undeclared read-only ones are gated like writers (recommended; the only correct, cheap-to-build option); (b) refuse every cross-group transaction that has not carried the hint; (c) exempt them and document the long fork (not "serializable across groups").
+3. **Savepoints.** (a) Doom the transaction when the savepoint that took a gate (or a failed gate) is rolled back (recommended); (b) refuse to reach a second group inside any savepoint.
+4. **Gate wait default.** (a) 5 s (recommended); (b) 30 s; (c) none.
+5. **The first-statement hint.** (a) In 0.6.0, part of the mode (recommended; without it the origin group is always late and fails systematically under contention); (b) not in 0.6.0 (then the mode is usable only for low cross-group rates). Sub-question: the hint is `SET LOCAL kingres_shard.cross_group = on` (recommended) or a function call `SELECT kingres.begin_cross_group()` (takes a snapshot, so it cannot be fresh: not recommended).
+6. **Reference tables.** (a) A read counts as the local group, a write takes every gate (recommended, 6.8, expensive); (b) keep ADR 0064's rule and exclude reference tables from the guarantee (weaker).
+7. **Moves.** (a) The cut-over of a bucket move is a cross-group transaction of the mode (recommended, a blocker for soundness); (b) leave moves out and document that `SERIALIZABLE` is not guaranteed during a move.
+8. **If the trial finds an anomaly late.** (a) `enforce` ships only when the full bound passes, otherwise 0.6.0 ships without it (recommended); (b) ship it hidden as experimental.
+9. **Idle bound for gate holders.** (a) 60 s default, ends an idle cross-group transaction (recommended); (b) 0 (none; an idle transaction blocks the group indefinitely); (c) 10 s.
+10. **Who may use it.** (a) the role `kingres_cross_group` must be granted (recommended; the operator chooses); (b) every role may (the gate lock is then open to `PUBLIC` and any role can hold it idle).
+11. **Two roles on one node.** (a) Refuse (`0A000`, recommended, 5.6); (b) support it by sharing one session per node (a large change to the connection cache; not in 0.6.0).
 
 ## 12. Effort for 0.6.0 (one agent, working days; estimate)
 
 | Step | Days |
 |---|---|
-| Spike: local late gate in C from the hook (S2), `LOCK` before snapshot over the node session (S1), subtransaction doom (S3), deadlock detector over `LOCK TABLE` (S4), the A1 reading of `predicate.c` on both majors | 4 |
-| SQL objects, update script, `xg_ready`, the apply-path check | 2 |
-| Gate module (fresh branch in `begin_xact`, late gate, release, counters, `xg_status`) and the not-a-writer rule in the commit path | 6 |
+| Spike: the real `begin_xact` batch with the gate (S1, finding M5), the local gate and bump from `ProcessUtility`/hook in C (S2), subtransaction doom (S3), the detector over `LOCK TABLE` (S4), the one-session refusal (S5), the reading of `predicate.c` for A1 on both majors incl. summarisation | 6 |
+| SQL objects, role, update script, `xg_ready`, the apply-path check | 2 |
+| Gate module: choke point in `begin_xact`, latch, group set, hint, fresh and late gates, ascending order, timeouts and error mapping, counters, `xg_status` | 8 |
+| Always-two-phase commit path for cross-group transactions; local and remote release; doom | 3 |
+| `ProcessUtility` notes (local `COPY` and others), audit of every `get_conn` user, `new_node` | 3 |
 | Reference tables, fan-out writes, bucket-move cut-over | 3 |
-| Model checker (exhaustive small model of gates, epochs, snapshots, 2PC, faults) | 3 |
-| Elle-style checker and its workloads (test plan T2 to T5) | 5 |
-| TAP tests (issue 54 and others), fault runs, both majors | 4 |
-| Console, kingres-cli, REST (if the status is exposed), docs, ADR status, CHANGELOG | 2 |
-| Review fixes | 3 |
-| **Total** | **about 32** |
+| Model checker (exhaustive small model with the mutants) | 3 |
+| Elle-style checker and its workloads | 5 |
+| TAP tests, fault runs including F3, both majors | 5 |
+| Console, kingres-cli, REST (if exposed), docs, ADR status, CHANGELOG | 3 |
+| Review fixes | 4 |
+| **Total** | **about 45** |
 
-About 3 weeks of calendar time with two agents (one on the module, one on the model and the checker). The checker and the model are the gate: no gate, no 0.6.0 for this mode (question 8).
+About 4 weeks of calendar time with two agents (one on the module, one on the model and the checker). The checker and the model are the gate (question 8).
 
 ## 13. What does not change
 
-The complete scan stays the fallback; `warn` stays the default; no core patch; the guard of ADR 0064 is the hook the mode uses; atomic visibility is independent. Nothing here removes `refuse`: an operator who wants no cross-group `SERIALIZABLE` work at all keeps it.
+The complete scan stays the fallback; `warn` stays the default; no core patch; the guard of ADR 0064 is the hook the mode uses; atomic visibility is independent; `refuse` stays for operators who want no cross-group `SERIALIZABLE` work at all.
+
+## 14. The review and where each finding is resolved
+
+| Finding | Resolution |
+|---|---|
+| C1 read-only branches cannot bump | 5.4: declared `READ ONLY`/`DEFERRABLE` cross-group transactions are refused (`0A000`); undeclared ones begin remote branches read-write; long fork re-checked in 6.5; E7, E8. |
+| H1 the origin is never fresh; waiting for a late gate is useless | 2.2 item 2, 5.3: the hint is in the mode, the late gate is `NOWAIT`; 6.5 corrected; costs in 7. E6. |
+| H2 more than one session per node | A7, 5.6: refused with `0A000`; says what it refuses. |
+| H3 completeness | 5.2: one choke point, a per-transaction latch, `ProcessUtility` notes, `new_node`, the audit; T1.12 counts begin_xact. |
+| H4 the bump is a write | 5.5: the rule is removed; always two-phase commit; early-commit case gone. |
+| H5 in-doubt gates | 8: the bound, the status view, an alert; F3 a hard gate (6.5, tests). |
+| M1 SIREAD noise of the counter | 5.1: the C update through a non-MVCC scan takes no SIREAD lock (X1); E9 shows the SQL path does. |
+| M2 permissions | 5.1: the role `kingres_cross_group`, `xg_enter` only while holding the gate, the idle bound. |
+| M3 gate order, prepared holders | 5.3: ascending order for several groups; opposite orders are an expected cost; a prepared holder cannot close a cycle. |
+| M4 timeout mapping | 5.6: `40001`, session kept, `xg_gate_timeout` below `node_timeout`. |
+| M5 the real BEGIN batch | 5.3 and spike S1 (E6 shows `SET LOCAL` is safe in principle; the term check is the open point). |
+| M6 reference table writes | 6.8: the cost is stated; question 6. |
+| L1 serializability, not strict | 0 and 9. |
+| L2 no read to a standby | A8, 2.1 item 6, test. |
+| L3 a failed late check caught in a savepoint | 5.6: the doomed flag is set at the failure. |
+| L4 a hidden mixed mode | 8 and `xg_status()` per database. |
+| A1 wording; T2 summarisation | 3.1, 6.1, 6.7; T2 variant is a hard gate. |
+
+**Still open, and why:** the real `begin_xact` batch (S1), the detector over `LOCK TABLE` (S4), F3 and T2 are verification items that need the extension code or a cluster; the bucket-move cut-over (6.7 item 4) is design-only; the owner's questions 1 to 11 are not decided.

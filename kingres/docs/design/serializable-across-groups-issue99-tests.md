@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # SERIALIZABLE across shard groups (issue 99): test plan
 
-Status: plan, 2026-12-20, for release 0.6.0. Belongs to [serializable-across-groups-issue99.md](serializable-across-groups-issue99.md) (the design; section numbers below refer to it) and the proposed [ADR 0085](../adr/0085-serializable-across-shard-groups-is-kept-by-group-gates-and-an-epoch-check-in-an-opt-in-mode.md). Nothing here is built or run. Rules of the project hold: test only what changes (no full suite, no full gate), PG18 and PG19 from one source, no benchmark or chaos run until the owner allows it again (the fault cases below are code and tooling until then; running them is an owner step), no GitHub Actions.
+Status: plan, revision 2 (2026-12-20, after the independent review of the design), for release 0.6.0. Belongs to [serializable-across-groups-issue99.md](serializable-across-groups-issue99.md) (the design; section numbers below refer to it) and the proposed [ADR 0085](../adr/0085-serializable-across-shard-groups-is-kept-by-group-gates-and-an-epoch-check-in-an-opt-in-mode.md). Nothing here is built or run. Rules of the project hold: test only what changes (no full suite, no full gate), PG18 and PG19 from one source, no benchmark or chaos run until the owner allows it again (the fault cases below are code and tooling until then; running them is an owner step), no GitHub Actions.
 
 The mode is a claim of correctness, so the tests are built to **find** anomalies, and the checker is itself tested: it must fail on the unguarded cluster and on every mutant of the mechanism.
 
@@ -19,9 +19,16 @@ An exhaustive explorer of a small model (2 or 3 groups, 3 or 4 transactions, 2 o
 7. savepoint rollback does not doom the transaction;
 8. a reference table read is not counted;
 9. a move cut-over is not a cross-group transaction;
-10. the model's SSI rule weakened to "T_out committed before T_pivot" only (checks that Lemma 4 really uses the strong form).
+10. the model's SSI rule weakened to "T_out committed before T_pivot" only (checks that Lemma 4 really uses the strong form);
+11. the counter bump is not a write (one-phase commit allowed for a cross-group transaction);
+12. a second session per node (a role switch) gets its own snapshot and gate holder;
+13. the mode is read at each note, not latched (a mid-transaction `SET LOCAL` leaves a later group ungated);
+14. the hint takes the snapshot before the gate;
+15. a late gate waits instead of failing at once (not an unsoundness: the mutant must be caught as a **liveness** difference, the model reports the always-failing wait);
+16. a failed gate caught in a savepoint does not doom the transaction;
+17. a declared READ ONLY branch is allowed to skip the bump.
 
-Pass: no counterexample in the unmutated model within the bound of the explorer; all ten mutants fail.
+Pass: no counterexample in the unmutated model within the bound of the explorer; all seventeen mutants fail (15 by a safety counterexample, number 15 by the liveness report).
 
 ## T1. Deterministic TAP tests (`contrib/kingres_shard/t/`, new numbers at the merge)
 
@@ -77,7 +84,7 @@ With the proxy of `t/KsProxy.pm` and the existing fault points (`fault.c`): kill
 
 All of the following, on **both** PostgreSQL 18.7 and 19.0, with the same sources:
 
-1. T0 exhaustive: no counterexample; ten of ten mutants killed.
+1. T0 exhaustive: no counterexample; seventeen of seventeen mutants killed.
 2. T1: every test passes, three times in a row; a flaky test is reported, not rerun silently.
 3. T2: zero pivots on plain PostgreSQL over at least 20 seeds of 100 000 committed transactions.
 4. T3 on a 3-group and a 5-group cluster, `enforce`: at least **50 seeds**, each at least **100 000 committed cross-group transactions** and **100 000 single-group**, all four workload kinds, with the fault mix of T4 enabled in at least 10 seeds and a move running in at least 10: **zero cycles of any class, zero G1 anomalies, zero violated bank invariants, and at most 0.1 % of transactions indeterminate**.
@@ -88,4 +95,27 @@ All of the following, on **both** PostgreSQL 18.7 and 19.0, with the same source
 
 ## T7. What a reviewer should check
 
-`ser_guard.c` and the `node_conn.c` begin and commit path (the gate in the `BEGIN` round trip, the not-a-writer rule, pre-commit release of read-only branches); the C for the local late gate (snapshot and subtransaction handling); `recovery.c` and the failover code (a prepared branch keeps its gate); the update script (grants: no `UPDATE` on the table, `UPDATE` only on the non-updatable view; `SECURITY DEFINER` with a pinned `search_path`); the five senders and the executor hook (A5); `predicate.c` of both majors for A1; the checker's inference (a wrong inference hides anomalies); the model's mutants (each must be a real mistake someone could make).
+`ser_guard.c` and the `node_conn.c` begin and commit path (the gate in `kingres_shard_begin_xact` after the fixed `SET LOCAL`s and before the first query; the always-two-phase rule for cross-group transactions; the latch); the C for the local gate and bump (the hint through `ProcessUtility`, the `SnapshotSelf` scan with no SIREAD lock, subtransaction doom, `table_beginscan` under `pg_compat.h`); `recovery.c` and the failover code (a prepared branch keeps its gate); the update script (the role `kingres_cross_group`, no grant on the table, `xg_enter` only under the gate lock); every `kingres_shard_get_conn` user (A5); the refusal of a second role on a node (A7); `predicate.c` of both majors for A1 including summarisation; the checker's inference (a wrong inference hides anomalies); the model's mutants (each must be a real mistake someone could make).
+
+## Additions of revision 2 (review findings)
+
+**T1 additions** (same cluster, `enforce`):
+
+13. **Hint.** The issue 54 scenario with `SET LOCAL kingres_shard.cross_group = on` as the first statement of both transactions: no late failure; one of the two fails at the gate wait or at `PREPARE`-time SSI and the retry commits. Without the hint: the late path fails at once (`40001`, no wait of `xg_gate_timeout`) when the gate is busy; the time to fail is asserted to be well below the timeout. The hint after a query: the local gate is late.
+14. **Read-only.** A `READ ONLY` or `DEFERRABLE` transaction that reaches a second group fails with `0A000` (also after `SET TRANSACTION READ ONLY` at a gate that is taken later); an undeclared read-only cross-group transaction is gated and commits with two-phase commit (the `PREPARE` is seen in the log); the long fork is prevented.
+15. **Two roles.** `SET ROLE` after a branch to node n exists, then a statement that needs node n: `0A000`; before any node is reached: fine. A `SECURITY DEFINER` function that touches a distributed table of a node already used: `0A000`.
+16. **Latch.** A superuser `SET LOCAL kingres_shard.serializable_across_groups = 'warn'` after the first group, then a statement on a second group: the second group is still gated; a reload from `enforce` to `warn` in the middle: the same. A transaction latched as `warn` stays `warn` after `SET LOCAL ... = 'enforce'`.
+17. **Choke point.** For each of the five senders and each other `kingres_shard_get_conn` user of the audit (`copy_routed.c`, the three `fanout.c` sites, `rebuild.c`, `dist_table.c`, `utility.c`, `table_lock.c`), a statement in an `enforce` transaction on a second group does not leave `kingres_shard_begin_xact` without the gate (a counter placed in `begin_xact` and `get_conn`); local `COPY` into and out of a table, `TRUNCATE` and a utility statement that names a user relation are noted; a session to a node being added fails with `0A000`.
+18. **A failed gate caught in a savepoint.** The late check fails, the application catches the error inside a savepoint and runs the next statement: it fails again with `40001`.
+19. **Timeouts.** A fresh gate wait that ends by `xg_gate_timeout` raises `40001` (not `55P03`), the session is usable afterwards (not closed as lost work), and `node_timeout` is not hit; `xg_idle_timeout` ends an idle gate holder with `40001`.
+20. **Gate order.** A fan-out statement over three groups takes the gates in ascending group id (asserted from the order of `LOCK` statements in the node logs); two transfers in opposite directions end with one commit and one `40001` or `40P01`, never a hang beyond `xg_gate_timeout`.
+21. **Privileges.** A role without `kingres_cross_group` gets `42501` at the gate; a role with it cannot `UPDATE` the counter or call `xg_enter()` without holding the gate; the gate view is not updatable.
+22. **Standby.** No user read is ever sent to a standby (a counter on every sender, asserted over the T3 workloads).
+23. **Reference tables.** A write takes every gate; the cost is recorded (waits of an unrelated cross-group transaction).
+24. **`xg_status()`.** Shows per server and per database the effective mode (a per-database `ALTER DATABASE ... SET` that differs is visible), in-doubt gids with age, holder, counters.
+
+**T2 hard variant.** The one-node run is repeated with `max_pred_locks_per_transaction`, `max_pred_locks_per_relation` and `max_pred_locks_per_page` set low and many overlapping transactions, so that SIREAD locks are promoted and committed transactions are summarised (`OldCommittedSxact`, the SLRU); the pivot detector must still find none. This is a **hard gate** of the release on both majors (the reading of `predicate.c` did not trace the summarised paths to the end).
+
+**T4 hard gate F3.** A prepared cross-group transaction on a group whose primary is then replaced by its standby: the gate (the lock of the prepared transaction) must still be held on the new primary until the transaction is resolved, and a new cross-group transaction on that group must wait or fail with `40001` and never read around it. A failing F3 stops the part and is reported to the owner. Also: the origin lost after `PREPARE` with its decision log unreachable (the in-doubt bound of the design, section 8): gates stay, waiters get `40001` after `xg_gate_timeout`, `xg_status()` names the gid.
+
+**T6 additions.** The bound of T6 item 1 counts seventeen mutants; item 3 includes the summarisation variant of T2; F3 passes; T1 items 13 to 24 pass three times in a row on both majors.
