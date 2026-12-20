@@ -67,6 +67,7 @@
 #include "catalog/indexing.h"
 #include "commands/dbcommands.h"
 #include "libpq/libpq-be-fe-helpers.h"
+#include "storage/ipc.h"
 #include "storage/latch.h"
 #include "utils/acl.h"
 #include "mb/pg_wchar.h"
@@ -142,6 +143,7 @@ static void remember_timezone(KsConn *kc);
 static void sync_timezone(KsConn *kc);
 static void sync_forwarded_settings(KsConn *kc);
 static void discard_connection(KsConn *kc);
+static void close_connections_at_exit(int code, Datum arg);
 static void end_of_xact(void);
 static int64 control_time_left_ms(void);
 static PGresult *bounded_get_last_limit(PGconn *conn, bool interruptible, int64 limit_ms, bool *failed);
@@ -1042,6 +1044,7 @@ kingres_shard_get_conn_role(const char *host, int port, bool missing_ok,
 		ctl.hcxt = TopMemoryContext;
 		conn_hash = hash_create("kingres_shard connections", 16, &ctl,
 								HASH_ELEM | HASH_BLOBS | HASH_CONTEXT);
+		on_proc_exit(close_connections_at_exit, (Datum) 0);
 	}
 
 	memset(&key, 0, sizeof(key));
@@ -1169,6 +1172,40 @@ kingres_shard_get_conn_role(const char *host, int port, bool missing_ok,
 		}
 	}
 	return kc;
+}
+
+/*
+ * close_connections_at_exit
+ *
+ * Exit callback of a backend or background worker that opened node connections: say goodbye
+ * on every session that is still open.  Without it the process ends and the kernel closes the
+ * sockets, so the node sees a client that went away without a Terminate message (and, over SSL,
+ * without a close_notify) and logs "could not receive data from client: Connection reset by
+ * peer" or "SSL error: unexpected EOF" for each session that ends.  Only the Terminate message
+ * is sent; a remote transaction still open ends with its session, as it did before.  It is an
+ * on_proc_exit callback, not before_shmem_exit: those run first, and the abort of the open
+ * transaction (ShutdownPostgres), which rolls back a remote PREPARE through conn_xact_callback,
+ * needs the sessions.
+ */
+static void
+close_connections_at_exit(int code, Datum arg)
+{
+	HASH_SEQ_STATUS scan;
+	KsConn	   *kc;
+
+	if (conn_hash == NULL)
+		return;
+	hash_seq_init(&scan, conn_hash);
+	while ((kc = (KsConn *) hash_seq_search(&scan)) != NULL)
+	{
+		if (kc->conn != NULL)
+		{
+			/* Never wait for a node that does not read (S3-07). */
+			(void) PQsetnonblocking(kc->conn, 1);
+			PQfinish(kc->conn);
+			kc->conn = NULL;
+		}
+	}
 }
 
 /*
