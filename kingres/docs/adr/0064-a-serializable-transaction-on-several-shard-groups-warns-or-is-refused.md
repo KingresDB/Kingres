@@ -34,3 +34,16 @@ PostgreSQL finds a serialization anomaly from the reads and writes that one node
 - **`USERSET`.** Not chosen: see 5.
 - **Refuse by default.** Not chosen: it would break applications that run today (the owner chose `warn`).
 - **Count in the planner.** Not chosen: a statement planned once and run later (a prepared statement, a function) would be counted at the wrong time; the count is made where the work is sent.
+
+## Amendment of 2026-12-20 (release 0.5.5, after the retest of issue 54 on 0.5.4)
+
+The decision above stands (the values, the default `warn`, `SUSET`). Two statements of it, and one gap, are corrected. Nothing earlier is rewritten.
+
+1. **The retest.** On three servers of 0.5.4, `ALTER DATABASE wal SET kingres_shard.serializable_across_groups = 'refuse'` run on one server changed only that server: `pg_db_role_setting` differed between the servers and a session on another server still behaved as `warn`. Only after the statement ran on all three did every session follow `refuse`. The value is kept in the catalog of each server, which no replication between the servers of a cluster carries (each server has its own PostgreSQL instance). Points 5 and 8 named `ALTER DATABASE` as the way the operator sets it and did not say that.
+2. **"The configuration page does not reach it" was not true.** The parameter is `PGC_SUSET` with no flags, so PostgreSQL lists it, does not hide it from an ordinary role, and the policy of the configuration path (`pgconfig.Classify`) made it settable at the cluster, server group, server and database levels. A database-level value is sent to every server in the apply request and written there with `ALTER DATABASE`, which is the mechanism that was needed; the clustertest of issue 54 now proves it (a value set once at the database level, then at the cluster level, makes a session on a server that is not the leader fail with `0A000`). What was missing was the statement of this, and a limit.
+3. **The gap: per-server values.** Because nothing marked it cluster-only, the page also accepted the value for one server or one server group, and one server that allows what the others refuse lets the write skew through, which undermines `refuse`. The name is now in the cluster-only table of `pgconfig` (`clusterOnly`, with its reason), so the page and the API refuse the server and server group levels with `config_level_not_allowed` and allow the cluster and database levels.
+4. **Operator guidance.** The setting is set for the whole cluster with the Configuration page, `POST /api/v1/config/changes` or `kingres-cli config apply`, as written in the operator guide (section 9) and `limitations.md`. A plain `ALTER DATABASE ... SET` or `ALTER ROLE ... SET` in SQL still works and still changes one server only.
+
+Not changed: the extension (`PGC_SUSET`, flags 0, no new C code), the SQL, the REST contract (the list of parameters is read from PostgreSQL; no operation or schema changes) and the console and `kingres-cli` (they show whatever the API lists).
+
+Not done, and said plainly: a value set with `ALTER DATABASE` in SQL on one server is not detected or reported as a difference between servers. A check that compares the servers is a separate piece of work.

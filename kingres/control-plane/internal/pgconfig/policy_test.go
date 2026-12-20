@@ -178,3 +178,29 @@ func TestTheEscapeHatchOfTheExtensionRegistryIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// Issue 54 (ADR 0064, amendment of 0.5.5): kingres_shard.serializable_across_groups is a superuser setting of the sharding extension that PostgreSQL does not
+// hide. It is set for the cluster or for a database, never for one server or one server group: one weaker server undermines refuse.
+func TestSerializableAcrossGroupsIsClusterOnly(t *testing.T) {
+	s := Setting{Name: "kingres_shard.serializable_across_groups", Context: "superuser", VarType: "enum"}
+	c := Classify(s, false)
+	if c.Kind != KindSettable || c.ClusterOnly == "" || !c.Allows(LevelCluster) || !c.Allows(LevelDatabase) || c.Allows(LevelServer) || c.Allows(LevelServerGroup) {
+		t.Fatalf("%+v", c)
+	}
+	for _, l := range []string{LevelServer, LevelServerGroup} {
+		if code, _ := CheckLevel(s, c, l); code != "config_level_not_allowed" {
+			t.Errorf("%s: code %q", l, code)
+		}
+	}
+	for _, l := range []string{LevelCluster, LevelDatabase} {
+		if code, msg := CheckLevel(s, c, l); code != "" {
+			t.Errorf("%s: %s %s", l, code, msg)
+		}
+	}
+	if ClusterOnlyReason("Kingres_Shard.Serializable_Across_Groups") == "" {
+		t.Error("the lookup is case-insensitive")
+	}
+	if Dropped(s.Name) {
+		t.Error("a stored value must not be dropped")
+	}
+}
