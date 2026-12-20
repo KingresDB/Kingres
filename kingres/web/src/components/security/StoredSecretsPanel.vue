@@ -16,6 +16,7 @@ import TaskActionDialog from '../TaskActionDialog.vue'
 import { endpoints } from '@/api/endpoints'
 import { keys } from '@/api/queries'
 import {
+  MAP_GROUP_AUDIENCE_TEXT,
   PROTECTION_TEXT,
   describeStoredSecretKind,
   describeStoredSecretState,
@@ -92,34 +93,43 @@ const confirm = useMutation({
               <td>{{ r.activeGeneration || 'none' }}</td>
               <td>{{ r.stagedGeneration || 'none' }}</td>
               <td>
-                <ul class="plain">
+                <ul class="secret-servers">
                   <li v-for="s in r.servers" :key="s.serverId">
                     <SafeName :value="s.serverId" kind="text" :max="60" />:
                     {{ describeStoredSecretState(s.state) }}
                   </li>
                 </ul>
+                <p
+                  v-if="r.audience === 'mapgroup'"
+                  class="muted"
+                  :data-testid="`stored-secret-audience-${r.secretId}`"
+                >
+                  {{ MAP_GROUP_AUDIENCE_TEXT }}
+                </p>
               </td>
-              <td class="row">
-                <GateButton
-                  v-if="r.stagedGeneration > 0"
-                  op="discardStagedSecret"
-                  small
-                  @click="
-                    (discard.reset(),
-                    (discarding = { id: r.secretId, generation: r.stagedGeneration }))
-                  "
-                >
-                  Discard the staged generation
-                </GateButton>
-                <GateButton
-                  v-if="r.pendingReminders && r.pendingReminders.length > 0"
-                  op="confirmSecretRotated"
-                  small
-                  :disabled="confirm.isPending.value"
-                  @click="confirm.mutate(r.secretId)"
-                >
-                  It was changed at the external system
-                </GateButton>
+              <td>
+                <div class="row">
+                  <GateButton
+                    v-if="r.stagedGeneration > 0"
+                    op="discardStagedSecret"
+                    small
+                    @click="
+                      (discard.reset(),
+                      (discarding = { id: r.secretId, generation: r.stagedGeneration }))
+                    "
+                  >
+                    Discard the staged generation
+                  </GateButton>
+                  <GateButton
+                    v-if="r.pendingReminders && r.pendingReminders.length > 0"
+                    op="confirmSecretRotated"
+                    small
+                    :disabled="confirm.isPending.value"
+                    @click="confirm.mutate(r.secretId)"
+                  >
+                    It was changed at the external system
+                  </GateButton>
+                </div>
               </td>
             </tr>
           </tbody>
@@ -189,3 +199,16 @@ const confirm = useMutation({
     <ProblemNotice v-if="discard.error.value" :error="discard.error.value" />
   </ConfirmDialog>
 </template>
+
+<style scoped>
+.secret-servers {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.secret-servers + .muted {
+  margin: var(--s-1) 0 0;
+  font-size: 0.875em;
+  max-width: 32ch;
+}
+</style>

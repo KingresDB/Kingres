@@ -461,6 +461,7 @@ None.
 
 #### Additive
 
+- `StoredSecretKind` lists `cdc-source`, the login of the source of a mirror. Servers of release 0.5.0 and later already sent it in `listSecrets` and `getSecret`; the enum did not name it, so a generated client could reject the answer.
 - `LiveTransferIncomingTable.keyColumns` (optional): the columns of the key of the source table (its primary key, or the unique index that is its replica identity), in key order. Absent when the table has no key. A client can check a distribution column against it before it starts the transfer.
 
 #### Behaviour

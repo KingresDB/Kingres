@@ -54,7 +54,7 @@ The start-up check warns (`secretKeyLocationWarning`) when the key lies beside t
 
 ## Who pushes
 
-Only the manager leader writes secrets to other servers, and only to the servers of the secret's audience: every server for a backup credential, the servers that host an instance of the map group for the connections of a transfer (the only servers that can become the leader). A server never asks another server for a secret: there is no such call. A server that joins is pushed to before it takes work.
+Only the manager leader writes secrets to other servers, and only to the servers of the secret's audience: every server for a backup credential, the servers that host an instance of the map group for the connections of a transfer and the logins of the source of a mirror (the only servers that can become the leader, which runs the transfers and the mirrors). The tab "Stored secrets" therefore lists fewer servers for those secrets than for a backup credential, and says why under the list. A server never asks another server for a secret: there is no such call. A server that joins is pushed to before it takes work.
 
 ## Pushing to another server (live data transfer)
 

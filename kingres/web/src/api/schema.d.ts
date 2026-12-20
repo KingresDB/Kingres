@@ -13982,10 +13982,10 @@ export interface components {
             acknowledgeClearPassword?: boolean;
         };
         /**
-         * @description Added in 0.43.0. What a secret of the shared credential store is for: `ldap.bind` (the bind password of an LDAP rule), `backup.s3` (the access key of an object store), `backup.repokey` (the key of an encrypted backup repository), `transfer.connection` (the login of another PostgreSQL server, the source of an incoming transfer or the target of a push) and `transfer.role` (the replication password of the role that a push makes). A client must tolerate kinds it does not know.
+         * @description Added in 0.43.0. What a secret of the shared credential store is for: `ldap.bind` (the bind password of an LDAP rule), `backup.s3` (the access key of an object store), `backup.repokey` (the key of an encrypted backup repository), `transfer.connection` (the login of another PostgreSQL server, the source of an incoming transfer or the target of a push), `transfer.role` (the replication password of the role that a push makes) and `cdc-source` (the login of the source of a mirror; servers of release 0.5.0 and later already sent it, the enum lists it from 0.60.0). A client must tolerate kinds it does not know.
          * @enum {string}
          */
-        StoredSecretKind: "ldap.bind" | "backup.s3" | "backup.repokey" | "transfer.connection" | "transfer.role";
+        StoredSecretKind: "ldap.bind" | "backup.s3" | "backup.repokey" | "transfer.connection" | "transfer.role" | "cdc-source";
         /** @description Added in 0.43.0. The record that references the secret, for example a backup repository or a transfer connection. A secret that an owner still references is not deleted. */
         StoredSecretOwner: {
             kind: string;

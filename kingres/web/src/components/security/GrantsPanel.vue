@@ -4,6 +4,7 @@
 // Grant matrix for one role on one database: rows are the database, its schemas and tables,
 // columns are the privileges. A checkbox issues GRANT or REVOKE immediately. Three templates
 // set up common access in one step.
+import { isInternalDatabase } from '@/lib/databaseNames'
 import { computed, ref, watch } from 'vue'
 import TableWrap from '../TableWrap.vue'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
@@ -24,6 +25,10 @@ const roles = useRoles()
 const databases = useDatabases()
 const grantee = ref('')
 const database = ref('')
+// A database that KingresDB made for its own work (the copy of a transfer, an import, a clone) is no place for a grant.
+const grantable = computed(() =>
+  (databases.data.value?.items ?? []).filter((d) => !isInternalDatabase(d.name)),
+)
 
 watch(
   () => roles.data.value,
@@ -33,9 +38,9 @@ watch(
   { immediate: true },
 )
 watch(
-  () => databases.data.value,
+  grantable,
   (d) => {
-    if (!database.value) database.value = d?.items[0]?.name ?? ''
+    if (!database.value) database.value = d[0]?.name ?? ''
   },
   { immediate: true },
 )
@@ -208,7 +213,7 @@ const applyTemplate = useMutation({
       <div class="field">
         <label for="g-db">Database</label>
         <select id="g-db" v-model="database">
-          <option v-for="d in databases.data.value?.items" :key="d.name" :value="d.name">
+          <option v-for="d in grantable" :key="d.name" :value="d.name">
             {{ safeText(d.name) }}
           </option>
         </select>

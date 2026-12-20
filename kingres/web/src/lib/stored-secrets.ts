@@ -24,6 +24,10 @@ export function describeStoredSecretState(state: string): string {
   return STORED_SECRET_STATE_LABEL[state] ?? state
 }
 
+/** Why a secret of a transfer or of a mirror is listed on fewer servers than the others: it is kept only where it is used. */
+export const MAP_GROUP_AUDIENCE_TEXT =
+  'Kept only on the servers of the map group (shard group 0), the servers that can become the manager leader, which runs the transfers and the mirrors. The other servers never hold it, so they are not listed.'
+
 /** The kinds of secret in words. */
 export const STORED_SECRET_KIND_LABEL: Record<string, string> = {
   'ldap.bind': 'LDAP bind password',
@@ -31,6 +35,7 @@ export const STORED_SECRET_KIND_LABEL: Record<string, string> = {
   'backup.repokey': 'Key of an encrypted backup repository',
   'transfer.connection': 'Login of another PostgreSQL server',
   'transfer.role': 'Replication password of a transfer',
+  'cdc-source': 'Login of the source of a mirror',
 }
 
 export function describeStoredSecretKind(kind: string): string {

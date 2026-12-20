@@ -5,6 +5,7 @@
 // to do with a blocked table and with a truncate (decision P25-6: block by default); (4) the preflight report with its blockers and
 // acknowledgements, read before anything is started; (5) the review with the cost in plain words and the start. The mirror is a draft from
 // the end of step 3: the choices of step 3 are fixed by then (a truncate choice of a running mirror is changed on its page).
+import { isInternalDatabase } from '@/lib/databaseNames'
 import { computed, reactive, ref, watch } from 'vue'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { RouterLink } from 'vue-router'
@@ -350,7 +351,13 @@ function next2(): void {
           data-testid="ms-target"
         />
         <datalist id="ms-databases">
-          <option v-for="d in databases.data.value?.items ?? []" :key="d.name" :value="d.name" />
+          <option
+            v-for="d in (databases.data.value?.items ?? []).filter(
+              (x) => !isInternalDatabase(x.name),
+            )"
+            :key="d.name"
+            :value="d.name"
+          />
           <option
             v-for="d in unmanaged.data.value?.items ?? []"
             :key="'u-' + d.name"
