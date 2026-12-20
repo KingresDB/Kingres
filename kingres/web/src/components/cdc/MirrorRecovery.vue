@@ -36,7 +36,7 @@ const broken = computed(() => props.mirror.state === 'broken')
 const digests = computed(() => {
   const by = new Map<string, { digest: string; version: string; servers: string[] }>()
   for (const s of props.servers)
-    for (const d of s.drivers)
+    for (const d of s.drivers ?? [])
       if (d.kind === kind.value) {
         const e = by.get(d.digest) ?? { digest: d.digest, version: d.version, servers: [] }
         e.servers.push(s.serverId)

@@ -70,7 +70,7 @@ const noPackage = computed(
                 </span>
               </td>
               <td>{{ s.runtime ? s.runtime.version : '-' }}</td>
-              <td>{{ s.drivers.map((d) => `${d.kind} ${d.version}`).join(', ') || 'none' }}</td>
+              <td>{{ (s.drivers ?? []).map((d) => `${d.kind} ${d.version}`).join(', ') || 'none' }}</td>
               <td>{{ s.socket ?? '-' }}</td>
               <td class="num">{{ s.runners.length }}</td>
               <td class="num">{{ formatBytes(s.freeMemoryBytes) }}</td>

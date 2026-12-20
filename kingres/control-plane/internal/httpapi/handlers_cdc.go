@@ -1092,13 +1092,27 @@ func (s *Server) listCdcServers(c *call, w http.ResponseWriter, r *http.Request)
 			out.Items = append(out.Items, api.CdcServer{ServerID: sv.ID, Drivers: nil, Runners: []int64{}})
 		}
 	}
-	for i := range out.Items {
-		if out.Items[i].Runners == nil {
-			out.Items[i].Runners = []int64{}
-		}
-	}
+	normalizeCdcServers(out.Items)
 	s.writeJSON(w, r, http.StatusOK, out)
 	return nil
+}
+
+// normalizeCdcServers makes the two lists of every item arrays on the wire: the contract types `drivers` and `runners` as arrays that are never null, and a server that
+// reported no driver manifest (or a build without the report) left `drivers` nil, which the JSON encoder writes as null (the Mirrors page of the console failed on it).
+func normalizeCdcServers(items []api.CdcServer) {
+	for i := range items {
+		if items[i].Runners == nil {
+			items[i].Runners = []int64{}
+		}
+		if items[i].Drivers == nil {
+			items[i].Drivers = make([]struct {
+				Kind    string `json:"kind"`
+				File    string `json:"file"`
+				Version string `json:"version"`
+				Digest  string `json:"digest"`
+			}, 0)
+		}
+	}
 }
 
 func (s *Server) confirmCdcDriver(c *call, w http.ResponseWriter, r *http.Request) error {
