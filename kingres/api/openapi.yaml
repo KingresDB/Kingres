@@ -25094,8 +25094,8 @@ components:
           description: What the estimate is made of; it is an estimate and not a promise.
           required: [downloadMegabytesPerSecond, downloadMeasured, replayMegabytesPerSecond, walBytes, chainBytes]
           properties:
-            downloadMegabytesPerSecond: { type: number }
-            downloadMeasured: { type: boolean }
+            downloadMegabytesPerSecond: { type: number, description: "The read rate of the probe of the repository; 0 when it was not measured. Since 0.5.5 it is always 0 for a repository of the kind directory: the probe of a directory reads from the page cache and says nothing about reading a backup." }
+            downloadMeasured: { type: boolean, description: "False for a repository of the kind directory (since 0.5.5) and for one that has not been probed; the estimate then adds no download time." }
             replayMegabytesPerSecond: { type: number }
             walBytes: { type: integer, format: int64 }
             chainBytes: { type: integer, format: int64 }
