@@ -226,7 +226,7 @@ func (c *Ctx) waitTask(id string) ([]byte, string, error) {
 		return nil, "", err
 	}
 	var last []byte
-	prev := ""
+	prev, prevWhy := "", ""
 	for {
 		resp, err := cl.Call(ctx, "getTask", Request{Path: map[string]string{"taskId": id}})
 		if err != nil {
@@ -237,9 +237,28 @@ func (c *Ctx) waitTask(id string) ([]byte, string, error) {
 			if errors.As(err, &ee) && ee.Code == ExitCanceled {
 				return last, "", exitf(ExitCanceled, "interrupted; task %s goes on (kingres-cli task wait %s)", id, id)
 			}
+			if why := transientTaskRead(err, last != nil); why != "" {
+				// The task goes on on the server: an instance restart (the one that hosts the system database among them) makes
+				// the task endpoint answer 503 for a few seconds. Keep following until the --wait-timeout.
+				if why != prevWhy {
+					c.Infof("task %s: the server cannot answer now (%s); still following it", id, why)
+					prevWhy = why
+				}
+				if err := c.sleep(ctx, interval); err != nil {
+					if c.Ctx.Err() != nil {
+						return last, "", exitf(ExitCanceled, "interrupted; task %s goes on (kingres-cli task wait %s)", id, id)
+					}
+					return last, "", exitf(ExitTimeout, "task %s was still running after %s; it goes on, follow it with 'kingres-cli task wait %s'", id, c.G.WaitTimeout, id)
+				}
+				if interval < 5*time.Second {
+					interval += interval / 2
+				}
+				continue
+			}
 			return last, "", c.problem(err)
 		}
 		last = resp.Body
+		prevWhy = ""
 		v, _ := decode(resp.Body)
 		m, _ := v.(map[string]any)
 		state := cell(lookup(m, "state"), "")
@@ -312,3 +331,27 @@ func firstOf(m map[string]any, keys ...string) any {
 }
 
 var _ = strconv.Itoa
+
+// transientTaskRead tells whether a failed read of GET /tasks/{id} is a state the server leaves by itself, with the text for the note on the
+// standard error ("" when it is not). The 503 codes of "cannot serve now" (README, Errors) are: system_database_stopped while the instance that
+// hosts the system database stops or restarts (an instance restart task ends in that window), and the leader, map group and quorum codes during
+// a failover. A refused or lost connection is one only after the task was read once (the server itself may restart); before that it is a wrong
+// address and is reported at once.
+func transientTaskRead(err error, seenTask bool) string {
+	var ae *APIError
+	if errors.As(err, &ae) {
+		if ae.Status != 503 {
+			return ""
+		}
+		switch ae.Code {
+		case "system_database_stopped", "leader_unavailable", "map_group_unavailable", "quorum_unavailable", "service_unavailable":
+			return "503 " + ae.Code
+		}
+		return ""
+	}
+	var ee *ExitError
+	if seenTask && errors.As(err, &ee) && ee.Code == ExitConnect {
+		return "connection: " + ee.Error()
+	}
+	return ""
+}

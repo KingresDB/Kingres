@@ -2621,6 +2621,14 @@ paths: {}
         throw validationFailed([
           { field: 'confirm', message: 'Repeat the database name to confirm.' },
         ])
+      const mirrors = cdcOf(s)
+        .mirrors.filter((m) => m.m.databaseName === name)
+        .map((m) => m.m.name)
+      if (mirrors.length > 0)
+        throw problem(
+          'mirror_targets_database',
+          `Database ${name} is the target of the mirror(s) ${mirrors.join(', ')}. Stop the mirror and delete it, then drop the database.`,
+        )
       return accepted(
         createTask(s, {
           kind: 'database.drop',

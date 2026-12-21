@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: KingresDB Management API
-  version: 0.60.0
+  version: 0.61.0
   summary: REST API of the KingresDB management panel, CLI and manager.
   description: |
     The single REST API served by `kingresd` on every KingresDB server. The web panel
@@ -1241,7 +1241,7 @@ paths:
         `unsupported_operation` for a request that cannot run on this server (see 0.28.0 below for the map group).
 
         **0.13.0, the map group.** The failover of the server that runs the primary of the map group (and the manager
-        leader) is accepted by any server that does not hear it, in mode `hard` only (`dryRun` and `graceful` answer 422
+        leader) is accepted by a server that does not hear it and that can authorize the session and reach a majority of the servers (not by the lone survivor of a cluster of two servers, issue 111), in mode `hard` only (`dryRun` and `graceful` answer 422
         `unsupported_operation`): the server asks a server that hosts a ready standby of the map group to run the bootstrap, and
         answers 202 with a Task whose `id` is 0, `state` `running` and the steps of the bootstrap, with `Location: /api/v1/failover`;
         the client polls `GET /failover` (answered by that server) until `taskId` is not null, then `GET /tasks/{id}` on the new
@@ -2023,7 +2023,7 @@ paths:
       operationId: startBackupRun
       summary: Start a backup run
       description: |
-        Added in 0.49.0 (phase 22). Starts the task `backup.run` (subject type `cluster`, id `backup`): a full or an incremental backup of every group, one after the other. A run gives way to a failover, a server operation, a configuration task and a rebalance, and never refuses one of them. An incremental backup is taken from the primary of its group; with `fallbackToFull` a failed incremental backup is taken again as a full one. 409 `backup_disabled` while the feature is off, 409 `operation_in_progress`, 409 `repository_unreachable` when the repository is not `ready`, 409 `repository_full` when the repository is a directory with less than `repository.fullPercentFree` percent of its file system free (the archive is not refused by this: it is what must not be lost). The setting `backup.maxParallelGroups` (default 1) is how many groups the run backs up at once; it is read when the run is asked for.
+        Added in 0.49.0 (phase 22). Starts the task `backup.run` (subject type `cluster`, id `backup`): a full or an incremental backup of every group, one after the other. A run gives way to a failover, a server operation, a configuration task and a rebalance, and never refuses one of them. An incremental backup is taken from the primary of its group; with `fallbackToFull` a failed incremental backup is taken again as a full one. 409 `backup_disabled` while the feature is off, 409 `operation_in_progress`, 409 `repository_unreachable` when the repository is not `ready`, 409 `backup_archive_waiting` (added in 0.61.0, release 0.5.6, issue 114: an instance still waits for the restart that switches `archive_mode` on; `instances` names them; the overview shows the same reason as `runReadiness`), 409 `repository_full` when the repository is a directory with less than `repository.fullPercentFree` percent of its file system free (the archive is not refused by this: it is what must not be lost). The setting `backup.maxParallelGroups` (default 1) is how many groups the run backs up at once; it is read when the run is asked for.
       tags: [Backup]
       x-required-role: kingres_ops
       requestBody:
@@ -3382,7 +3382,7 @@ paths:
       description: |
         Drops the database on every shard group. Irreversible. The caller must repeat the database name in the
         `confirm` query parameter (type-the-name confirmation), otherwise 400 `validation_failed` with the field `confirm`. Ledger tables do not
-        protect a database from being dropped; the audit log keeps the record.
+        protect a database from being dropped; the audit log keeps the record. Refused with 409 `mirror_targets_database` while a mirror of change data capture targets the database in any state (the problem names the mirrors): a mirror that is not deleted would otherwise stay in the registry (possibly streaming) and a later database of the same name would become its target; stop the mirror (`stopCdcMirror`) and delete it (`deleteCdcMirror`) first.
       tags: [Databases]
       x-required-role: kingres_admin
       parameters:
@@ -5269,6 +5269,50 @@ paths:
             examples:
               appendOnly: { value: { mode: appendOnly } }
               updatable: { value: { mode: updatable } }
+      responses:
+        '200':
+          description: The table with its ledger properties.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Table' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
+  /databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/ledger/repair-restored:
+    parameters:
+      - $ref: '#/components/parameters/DatabaseName'
+      - $ref: '#/components/parameters/SchemaName'
+      - $ref: '#/components/parameters/TableName'
+    post:
+      operationId: repairRestoredTableLedger
+      summary: Put a restored table under a new ledger chain
+      description: |
+        Added in 0.61.0 (release 0.5.6; issue 105). A database restored from `pg_dump` has the capture triggers of its ledger
+        tables, and for an updatable table its `<table>_ledger_history` table, but not the registry (`kingres.ledger_table`) and not the chain, which a dump
+        leaves out on purpose: a restored copy has the identity of a new chain and never passes as the original ledger. Such a table refuses every write, and
+        `enableTableLedger` answers 409 because a trigger or the history table exists. This operation repairs it, as the service role, in one transaction:
+        it drops the ledger triggers of the table that no registered ledger table owns (a table that is registered is refused with 409 `conflict` and
+        nothing is changed), disposes of the restored history table (`history`: `rename`, the default, keeps it as `<table>_history_old`; `drop` removes it;
+        its rows are the record of the old chain, not part of the new one), and calls `kingres.ledger_enable`, which enters the existing rows as the first
+        entries of the new chain. A table with no such triggers (and for `updatable` no leftover history table) is refused with 409 `conflict`. The body must
+        say `acknowledgeLedgerRestart: true`. Digests published for the source do not apply to the copy. The one-way rules of `enableTableLedger` apply.
+        Synchronous: returns the table as it is afterwards. Audited like every changing operation.
+      tags: [Tables]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RepairRestoredTableLedgerRequest' }
+            examples:
+              updatable: { value: { mode: updatable, history: rename, acknowledgeLedgerRestart: true } }
+              appendOnly: { value: { mode: appendOnly, acknowledgeLedgerRestart: true } }
       responses:
         '200':
           description: The table with its ledger properties.
@@ -12833,6 +12877,8 @@ components:
 
         Added in 0.46.0 (issue 59): 409 `adoption_refused` (the database cannot be adopted; `checks` has the refusing checks).
 
+        Added in 0.61.0 (release 0.5.6; issue 114): 409 `backup_archive_waiting` (a backup run was asked for while an instance still waits for the restart that switches archiving on; `instances` names them; restart them, then start the run).
+
         Added in 0.41.0 (phase 20; Warm-up): 409 `warmup_disabled` (the master switch or the switch of the part that the operation needs is off; `detail` names it), `warm_budget_exceeded` (the policy does not fit the budget of an instance; `instances` has the figures), `table_not_warmable`, `newest_not_supported`, `policy_binding_ok`, `adopt_stale`, `table_not_found`, `revision_conflict`, `warmup_run_in_progress`, `warmup_run_finished`, `warmup_no_target`, `extension_untrusted`, `advice_stale`, `advice_cannot_fit`, `memory_lowering_not_acknowledged`, `memory_override_present`, `memory_shares_present`, `memory_change_staged`, `nothing_staged`, `preload_worker_slots`, `wal_directory_unusable`, `wal_move_system_database`, `wal_move_switchover_required`, `wal_move_in_progress`, `warmup_database_off`, `memory_ceiling_exceeded`, `memory_overcommitted`, `autoprewarm_not_available`; 422 `warmup_setting_conflict`; 503 `warmup_busy` (with `Retry-After`: the session cap of an instance or a single-flight reading).
 
         422: `table_not_eligible` (added in 0.14.0: the table cannot take the requested change; `blockers` says why).
@@ -13047,6 +13093,7 @@ components:
         - key_check_failed
         - key_sheet_unchecked
         - repository_full
+        - backup_archive_waiting
         - engine_major_mismatch
         - av_objects_missing
         - av_node_unreachable
@@ -13117,6 +13164,7 @@ components:
         - cdc_disabled
         - mirror_active
         - source_in_use
+        - mirror_targets_database
         - cutover_not_ready
         - cutover_open
         - settings_not_applicable
@@ -13209,7 +13257,7 @@ components:
           items: { $ref: '#/components/schemas/TableBlocker' }
         instances:
           type: array
-          description: 'Added in 0.41.0 (phase 20). For `warm_budget_exceeded`: the figures of every instance, not only of the ones that fail, the worst first: `serverId`, `instanceId`, `role`, `sharedBuffersBytes`, `budgetBytes`, `demandBytes`, `withPolicyBytes` and `overByBytes` (null when the instance fits).'
+          description: 'Added in 0.41.0 (phase 20). For `warm_budget_exceeded`: the figures of every instance, not only of the ones that fail, the worst first: `serverId`, `instanceId`, `role`, `sharedBuffersBytes`, `budgetBytes`, `demandBytes`, `withPolicyBytes` and `overByBytes` (null when the instance fits). Added in 0.61.0 (release 0.5.6; issue 114): for `backup_archive_waiting` the instances that wait for the archive restart, with `serverId`, `instanceId`, `group`, `role`, `archiveWaiting` and `downtime`.'
           items: { type: object, additionalProperties: true }
         checks:
           type: array
@@ -14738,6 +14786,10 @@ components:
         groups:
           type: array
           items: { $ref: '#/components/schemas/FailoverGroupPlan' }
+        warnings:
+          type: array
+          items: { type: string }
+          description: Added in 0.61.0 (issue 111). Things to know that do not stop the request. A cluster of two servers says so here (with no third voter, the server that survives the loss of the other cannot elect a manager leader, its primary is fenced by its lease, and a hard failover sent to the survivor is refused because a minority never promotes the map group; start the lost server again or add a third server, see the failover guide). Absent from an older server.
     FailoverBlocker:
       type: object
       description: Why a failover cannot proceed as asked.
@@ -15330,7 +15382,7 @@ components:
           $ref: '#/components/schemas/DatabaseHealth'
         ledgerSummary:
           type: object
-          description: Ledger status summary.
+          description: 'Ledger status summary. Filled from the same source as `GET /databases/{databaseName}/ledger` (changed in 0.61.0: before, `verificationState` and `lastVerifiedBlockHeight` were always null and `complete` came from the bucket map): `verificationState` and `complete`/`uncoveredShardGroupIds` equal the ones of `LedgerStatus`, `lastVerifiedBlockHeight` is the lowest `lastVerifiedBlockHeight` of its chains. Present for a database that has the ledger; a database without one keeps null.'
           required: [verificationState, lastVerifiedBlockHeight]
           properties:
             verificationState:
@@ -15853,6 +15905,24 @@ components:
           type: string
           enum: [appendOnly, updatable]
           description: '`appendOnly` allows INSERT only; `updatable` also allows UPDATE and DELETE and keeps a history table.'
+    RepairRestoredTableLedgerRequest:
+      type: object
+      additionalProperties: false
+      description: Added in 0.61.0 (issue 105). How to put a table of a restored database under a new ledger chain.
+      required: [mode, acknowledgeLedgerRestart]
+      properties:
+        mode:
+          type: string
+          enum: [appendOnly, updatable]
+          description: The ledger mode of the table, as in `EnableTableLedgerRequest`.
+        history:
+          type: string
+          enum: [rename, drop]
+          default: rename
+          description: "What happens to the restored `<table>_ledger_history` table. Only an `updatable` table has a history table; in `appendOnly` mode this field is ignored and a table of that name is never touched. `rename` keeps it as `<table>_history_old`; `drop` deletes the old history rows for good. A table of that name is touched only when the triggers of the ledger are on it (the same rule for `rename` and `drop`); otherwise the request is refused with 409 and nothing changes."
+        acknowledgeLedgerRestart:
+          type: boolean
+          description: Must be `true`. The table starts a new chain; the restored copy is not the original ledger and digests of the source do not apply to it.
     DistributeTableRequest:
       type: object
       additionalProperties: false
@@ -20574,6 +20644,7 @@ components:
         - adoptDatabase
         - distributeTable
         - enableTableLedger
+        - repairRestoredTableLedger
         - restorePreferredPrimaries
         - startRebalance
         - stopRebalance
@@ -24523,6 +24594,7 @@ components:
         enabled: { type: boolean }
         paused: { type: boolean }
         archiving: { $ref: '#/components/schemas/BackupArchiving' }
+        runReadiness: { $ref: '#/components/schemas/BackupRunReadiness' }
         repositories:
           type: array
           items:
@@ -24532,6 +24604,27 @@ components:
               id: { type: integer, format: int64 }
               name: { type: string }
               state: { $ref: '#/components/schemas/BackupRepositoryState' }
+    BackupRunReadiness:
+      type: object
+      description: |
+        Added in 0.61.0 (release 0.5.6; issue 114). Whether a backup run can be started now, present while the feature is on. `ready` is false and `reason` is `archiveWaitingForRestart` while an instance still waits for the restart that switches `archive_mode` on: `startBackupRun` answers 409 `backup_archive_waiting` then, and a scheduled run is skipped with the reason recorded on the schedule. `instances` are the instances that wait (the same entries as `archiving.restart.steps` with `archiveWaiting` true). Three milestones are separate: backup is enabled (`enabled`), a verified backup exists, and a restore drill was done; this field says only that a run can start.
+      required: [ready, instances]
+      properties:
+        ready: { type: boolean }
+        reason: { type: string, enum: [archiveWaitingForRestart] }
+        detail: { type: string }
+        instances:
+          type: array
+          items:
+            type: object
+            required: [serverId, instanceId, group, role, archiveWaiting, downtime]
+            properties:
+              serverId: { $ref: '#/components/schemas/ServerId' }
+              instanceId: { type: integer, format: int32 }
+              group: { type: integer, format: int32 }
+              role: { type: string, enum: [primary, standby] }
+              archiveWaiting: { type: boolean }
+              downtime: { type: boolean }
     BackupArchiving:
       type: object
       description: |

@@ -1145,6 +1145,17 @@ func (s *Server) toolWait(ctx context.Context, args json.RawMessage, progress js
 				return errorResult("%v; the task goes on", err)
 			}
 			if errors.As(err, &ce) {
+				if transientTaskCall(ce) {
+					if !s.o.Now().Before(deadline) {
+						// The deadline came during a restart or failover: the same answer as a timeout, not the text of the 503.
+						rec.Outcome = "timeout"
+						return textResult(false, fmt.Sprintf("The task is still running, or its state cannot be read for the moment (the service answered %d), after %d seconds; it goes on. Wait again with %s.", ce.Status, a.TimeoutSeconds, toolWait))
+					}
+					if err := s.pollWait(ctx); err != nil {
+						return errorResult("the wait was cancelled; the task goes on")
+					}
+					continue
+				}
 				return textResult(true, s.problemText(s.ops["getTask"], ce, func(t string) string { return t }))
 			}
 			return errorResult("reading task %s: %v", id, err)
@@ -1321,4 +1332,16 @@ func (s *Server) warnings() []string {
 		out = append(out, fmt.Sprintf("the pattern %q of --allow or --deny matches no operation: it protects nothing (ids are like deleteBackupRepository, revokeGrants, killAtomicVisibility; the match ignores the case)", pat))
 	}
 	return out
+}
+
+// pollWait sleeps one poll interval; it returns an error when ctx ends first.
+func (s *Server) pollWait(ctx context.Context) error {
+	timer := time.NewTimer(s.o.PollInterval)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }

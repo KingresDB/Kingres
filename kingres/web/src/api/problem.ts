@@ -551,6 +551,12 @@ const entries: Record<ProblemCode, Entry> = {
     message:
       'After the loss of the cluster the printed sheet is the only copy of the key of an encrypted repository. Check it against the key as printed (Backup, Repositories, Check the key sheet), then switch backup on.',
   },
+  backup_archive_waiting: {
+    tone: 'warning',
+    heading: 'WAL archiving is waiting for a restart',
+    message:
+      'A backup needs the archive, and archive_mode is read only at a restart. Restart the instances that wait (Backup, Overview, Archiving), then take the backup again. Nothing is queued: a run asked for now is not started.',
+  },
   repository_full: {
     tone: 'warning',
     heading: 'The repository is full',
@@ -1323,6 +1329,12 @@ const entries: Record<ProblemCode, Entry> = {
     tone: 'warning',
     heading: 'The mirror is active',
     message: 'A running mirror blocks this change. Stop the mirror first.',
+    withDetail: true,
+  },
+  mirror_targets_database: {
+    tone: 'warning',
+    heading: 'A mirror targets this database',
+    message: 'A mirror writes into this database. Stop the mirror and delete it, then drop the database.',
     withDetail: true,
   },
   source_in_use: {

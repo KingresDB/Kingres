@@ -333,6 +333,7 @@ kingres_shard_av_explain(ExplainState *es)
 bool
 kingres_shard_av_planning_avoids_repartition(void)
 {
+	kingres_shard_av_refresh_mode();
 	if (kingres_shard_av_mode != KS_AV_ENFORCE || !kingres_shard_av_avoid_repartition || kingres_shard_av_kill)
 		return false;
 	if (run_depth > 0 || util_depth > 0 || in_declare || IsolationUsesXactSnapshot() || IsParallelWorker())
@@ -824,11 +825,13 @@ av_ExecutorStart(QueryDesc *queryDesc, int eflags)
 	KsAvCounter counter;
 	const char *reason;
 	bool		explain_only = (eflags & EXEC_FLAG_EXPLAIN_ONLY) != 0;
-	const char *mode = av_mode_name();
+	const char *mode;
 	Snapshot	local_snap = NULL;
 	bool		validated = false;
 	bool		enforce;
 
+	kingres_shard_av_refresh_mode();
+	mode = av_mode_name();
 	if (reader_depth > 0)
 	{
 		/* a statement of the protocol itself (the report, the lookup): not the user's, and the state of the user's statement is not touched */
@@ -946,6 +949,8 @@ av_ExecutorStart(QueryDesc *queryDesc, int eflags)
 static void
 av_ExecutorRun(QueryDesc *queryDesc, ScanDirection direction, uint64 count)
 {
+	ResourceOwner owner = CurrentResourceOwner;
+
 	run_depth++;
 	PG_TRY();
 	{
@@ -959,6 +964,16 @@ av_ExecutorRun(QueryDesc *queryDesc, ScanDirection direction, uint64 count)
 		run_depth--;
 	}
 	PG_END_TRY();
+
+	/*
+	 * Issue 103.  PostgreSQL 18 logical decoding (ReorderBufferImmediateInvalidation,
+	 * reached from pg_create_logical_replication_slot while another transaction
+	 * commits) leaves CurrentResourceOwner at TopTransactionResourceOwner after its
+	 * "replay" subtransaction.  ExecutorEnd of the calling statement then fails with
+	 * "snapshot reference ... is not owned by resource owner TopTransaction".  PG19 restores
+	 * the owner itself.  A statement that returns normally leaves the owner it found.
+	 */
+	CurrentResourceOwner = owner;
 }
 
 static void
@@ -992,6 +1007,7 @@ av_ProcessUtility(PlannedStmt *pstmt, const char *queryString, bool readOnlyTree
 		util_depth++;
 	if (is_explain)
 		explain_depth++;
+	kingres_shard_av_note_utility(u);
 	PG_TRY();
 	{
 		if (prev_ProcessUtility)

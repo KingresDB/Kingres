@@ -4,7 +4,7 @@
 
 This page takes you from nothing to a running KingresDB, first one node and then three. It uses the Debian package on Ubuntu 24.04 (amd64); on Debian 12 or 13 (since 0.4.0) use the file with `+deb12` or `+deb13` in its name, for example `kingres_<version>+pg18-<revision>+deb12_amd64.deb`, and the same commands. For a container, for the other PostgreSQL major, or for a build from source, see [install.md](install.md).
 
-Download the package from the release page of your major ([kingres-0.5.5-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.5.5-pg18) or [kingres-0.5.5-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.5.5-pg19)) and check it with `sha256sum -c --ignore-missing` against its part of the signed sums first (`kingres-SHA256SUMS-pg18-deb`, `kingres-SHA256SUMS-pg19-rpm` and so on); [install.md](install.md#download-a-release) shows how.
+Download the package from the release page of your major ([kingres-0.5.6-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.5.6-pg18) or [kingres-0.5.6-pg19](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.5.6-pg19)) and check it with `sha256sum -c --ignore-missing` against its part of the signed sums first (`kingres-SHA256SUMS-pg18-deb`, `kingres-SHA256SUMS-pg19-rpm` and so on); [install.md](install.md#download-a-release) shows how.
 
 Choose the major first: `kingres_<version>+pg18-<revision>_amd64.deb` (PostgreSQL 18) or `kingres_<version>+pg19-<revision>_amd64.deb` (PostgreSQL 19); on Debian add `+deb12` or `+deb13` before `_amd64` (`kingres_<version>+pg18-<revision>+deb12_amd64.deb`). Only one can be installed on a machine, and all servers of a cluster must use the same one.
 
@@ -13,7 +13,7 @@ Choose the major first: `kingres_<version>+pg18-<revision>_amd64.deb` (PostgreSQ
 1. Install the package. The service starts by itself.
 
    ```
-   sudo apt install ./kingres_0.5.5+pg18-1_amd64.deb
+   sudo apt install ./kingres_0.5.6+pg18-1_amd64.deb
    ```
 
 2. Read the one-time setup token. The node is uninitialized and its console listens on `127.0.0.1:8091` only.
@@ -107,6 +107,8 @@ docker compose up -d
 ```
 
 The nodes are `kingres-1` to `kingres-3` with consoles on `127.0.0.1:8091`, `8092` and `8093`. Create the cluster on the first, then add the others as above (the addresses are `kingres-2:8091` and `kingres-3:8091`). The packaging README ([../../packaging/README.md](../../packaging/README.md), "Making the three nodes one cluster") has the details. The compose cluster is for development: its test does not exercise removing a server, failover or rebalance.
+
+**Addresses.** A server is admitted by the other servers by name, certificate and address. If a container can come back with another address (Docker without fixed addresses) after a failover, either give each container a fixed address on its network, or set `KINGRES_PEER_ADDRESS_REFRESH=5s` on every node so the rules follow the names. Without one of them the returning server is rejected by the new primary and its standby stays down; see "A returning server with a new address" in [operator-guide.md](operator-guide.md), section 6.
 
 ### If joining or adding a server fails with "connection refused"
 

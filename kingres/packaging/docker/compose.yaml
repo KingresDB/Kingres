@@ -52,6 +52,12 @@ x-node-environment: &node-environment
   # address and its internal API is looked up at the next port.  It is not
   # published to the host.
   KINGRES_INTERNAL_LISTEN: "0.0.0.0:8092"
+  # Look up the addresses of the other servers again every 5 s and rewrite the
+  # access rules when they change.  A container on a Docker network without
+  # fixed addresses can come back with another address after a failover; the
+  # rules still require a certificate of the cluster, so no unknown server is
+  # admitted (issue 113).  0 (the default of kingresd outside Kubernetes) turns it off.
+  KINGRES_PEER_ADDRESS_REFRESH: "5s"
   # The limit of sign-in attempts per window (the window is one minute). 10 is the default of kingresd.
   KINGRES_LOGIN_RATE_LIMIT: "${KINGRES_LOGIN_RATE_LIMIT:-10}"
 

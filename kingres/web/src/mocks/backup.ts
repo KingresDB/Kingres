@@ -446,6 +446,14 @@ export function backupHandlers(): Partial<Record<OperationId, Handler>> {
                 state: r.state,
               })),
               archiving: mock.restart ? RESTART : ACTIVE,
+              runReadiness: mock.restart
+                ? {
+                    ready: false,
+                    reason: 'archiveWaitingForRestart',
+                    detail: 'WAL archiving is waiting for a restart.',
+                    instances: RESTART.restart.steps.filter((s) => s.archiveWaiting),
+                  }
+                : { ready: true, instances: [] },
             } satisfies S['BackupOverview'])
           : ({ enabled: false, paused: false } satisfies S['BackupOverview']),
       ),
@@ -835,13 +843,14 @@ export function backupHandlers(): Partial<Record<OperationId, Handler>> {
       if (!b) throw problem('not_found')
       return ok(b)
     }),
-    startBackupRun: needsOn((c) =>
-      startTask(c, 'backup.run', 'cluster', 'backup', [
+    startBackupRun: needsOn((c) => {
+      if (mock.restart) throw problem('backup_archive_waiting')
+      return startTask(c, 'backup.run', 'cluster', 'backup', [
         'Record the run',
         'Back up group 0',
         'Finish the run',
-      ]),
-    ),
+      ])
+    }),
     verifyBackup: needsOn((c) => {
       const b = mock.backups.find((x) => x.id === idOf(c, 'backupId'))
       if (!b) throw problem('not_found')
