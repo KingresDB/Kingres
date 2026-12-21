@@ -159,6 +159,7 @@ tests += {
       't/072_catalog_trust.pl',
       't/073_old_script_schema_check.pl',
       't/074_rmgr_id.pl',
+      't/075_vacuum_space_report.pl',
     ],
   },
 }
