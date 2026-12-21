@@ -253,6 +253,9 @@ func (s *Store) buildDatabases(ctx context.Context, name string) ([]api.Database
 			db.LedgerSummary.Complete, db.LedgerSummary.UncoveredShardGroupIDs = &complete, unc
 			db.RebalanceRequired = summary.RebalanceNeeded
 		}
+		if probe.hasLedger {
+			s.fillLedgerSummary(ctx, r.name, &db)
+		}
 		out = append(out, db)
 	}
 	return out, nil
@@ -641,3 +644,45 @@ func (c *localeCache) filter(key string, in []api.CollationOption, probe func(na
 }
 
 func quoteLiteral(v string) string { return "'" + strings.ReplaceAll(v, "'", "''") + "'" }
+
+// fillLedgerSummary fills Database.ledgerSummary from the source GET /databases/{name}/ledger
+// reads (ledgerStatus), so the two answers agree: the verification state, the highest verified
+// block height (the minimum over the chains read; null when a chain has no verified height)
+// and the coverage (complete, uncoveredShardGroupIds). When the status cannot be read the
+// summary keeps what it had (null: not available).
+func (s *Store) fillLedgerSummary(ctx context.Context, name string, db *api.Database) {
+	p, err := s.pool(ctx, name)
+	if err != nil {
+		return
+	}
+	st, err := s.ledgerStatus(ctx, &dbHandle{name: name, pool: p})
+	if err != nil {
+		s.opts.Logger.Debug("cannot read the ledger status for the database summary", "database", name, "error", err)
+		return
+	}
+	applyLedgerStatus(db, st)
+}
+
+// applyLedgerStatus copies the summary fields of a ledger status into the database.
+func applyLedgerStatus(db *api.Database, st api.LedgerStatus) {
+	db.LedgerSummary.VerificationState = st.VerificationState
+	db.LedgerSummary.LastVerifiedBlockHeight = minVerifiedHeight(st.Chains)
+	complete := st.Complete
+	db.LedgerSummary.Complete, db.LedgerSummary.UncoveredShardGroupIDs = &complete, st.UncoveredShardGroupIDs
+}
+
+// minVerifiedHeight is the lowest lastVerifiedBlockHeight over the chains; nil when there is no chain
+// or any chain has none (the summary then cannot claim a height for the whole database).
+func minVerifiedHeight(chains []api.LedgerChainStatus) *int64 {
+	var out *int64
+	for _, c := range chains {
+		if c.LastVerifiedBlockHeight == nil {
+			return nil
+		}
+		if out == nil || *c.LastVerifiedBlockHeight < *out {
+			v := *c.LastVerifiedBlockHeight
+			out = &v
+		}
+	}
+	return out
+}
