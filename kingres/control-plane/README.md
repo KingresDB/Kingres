@@ -482,10 +482,10 @@ and "Results of the spikes and changes made by the code (phase 14c)").
 
 ## What is implemented
 
-The server implements revision **0.60.0** of the contract (398 operations, 312
+The server implements revision **0.60.0** of the contract (399 operations, 313
 paths). "Real" means the operation works against PostgreSQL or the local node
 state. An operation that a server does not implement answers, after authentication, CSRF and role checks,
-**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **398 of 398 operations are real; 0 answer "not yet".**
+**HTTP 422 with `code: unsupported_operation`**, which every authenticated operation lists. **399 of 399 operations are real; 0 answer "not yet".**
 
 | Tag | Real | Not yet |
 |---|---|---|
@@ -501,7 +501,7 @@ state. An operation that a server does not implement answers, after authenticati
 | Shards | `getBucketDistribution`, `listColocationGroups`, `listBuckets`, `previewBucketSplit`, `splitBucket` |  |
 | Atomic visibility | `getAtomicVisibility`, `setAtomicVisibility`, `killAtomicVisibility`, `unkillAtomicVisibility` |  |
 | Ledger | `getLedgerStatus`, `listLedgerBlocks`, `listLedgerDigests`, `generateLedgerDigest`, `startLedgerVerification`, `listLedgerStatus`, `createInclusionProof`, `listLedgerVerifications`, `getLedgerVerification`, `getLedgerSettings`, `updateLedgerSettings`, `getLedgerSigning`, `createLedgerSigningKey`, `retireLedgerSigningKey`, `revokeLedgerSigningKey`, `getLedgerTrustFile`, `getLedgerPublication`, `getLedgerAggregate`, `listLedgerAggregates`, `listLedgerAnchorTargets`, `createLedgerAnchorTarget`, `getLedgerAnchorTarget`, `updateLedgerAnchorTarget`, `deleteLedgerAnchorTarget`, `testLedgerAnchorTarget`, `listLedgerAnchors`, `anchorLedgerNow`, `retryLedgerAnchor`, `downloadLedgerAnchor`, `listLedgerClientKeys`, `registerLedgerClientKey`, `revokeLedgerClientKey`, `setTableSignaturePolicy`, `upgradeLedgerExtension`, `createLedgerBundle`, `getLedgerBundle`, `acknowledgeLedgerDivergence`, `getLedgerPublicationAudit`, `updateLedgerPublicationAudit`, `runLedgerPublicationAudit`, `acknowledgeLedgerPublicationAlteration`, `listLedgerCheckReports`, `getLedgerCheckReport`, `getLedgerAggregateEpoch`, `startLedgerAggregateEpoch`, `abandonLedgerAggregateEpochStart`, `resendLedgerAggregateEpochClosing`, `listLedgerWitnesses`, `addLedgerWitness`, `updateLedgerWitness`, `removeLedgerWitness`, `updateLedgerWitnessSettings`, `getLedgerWitnessPolicy`, `getLedgerNotary`, `updateLedgerNotarySettings` | |
-| Tables | `listTableSnapshots`, `getTableSnapshotPlan`, `getTableSnapshotGoBackPlan`, `revertTableToSnapshot`, `createTableSnapshot`, `getTableSnapshot`, `updateTableSnapshot`, `deleteTableSnapshot`, `getTable`, `distributeTable`, `enableTableLedger`, `listTables`, `previewTableChange`, `listRelatedTables`, `undistributeTable`, `alterTableDistribution`, `listTablePartitions`, `createTablePartition`, `attachTablePartition`, `detachTablePartition`, `dropTablePartition`, `setTableStorage`, `setPartitionStorage`, `getPartitionPolicy`, `putPartitionPolicy`, `deletePartitionPolicy`, `runPartitionPolicy`, `listPartitionPolicyRuns`, `getPartitionPolicyRun`, `planPartitionPolicy` |  |
+| Tables | `listTableSnapshots`, `getTableSnapshotPlan`, `getTableSnapshotGoBackPlan`, `revertTableToSnapshot`, `createTableSnapshot`, `getTableSnapshot`, `updateTableSnapshot`, `deleteTableSnapshot`, `getTable`, `distributeTable`, `enableTableLedger`, `repairRestoredTableLedger`, `listTables`, `previewTableChange`, `listRelatedTables`, `undistributeTable`, `alterTableDistribution`, `listTablePartitions`, `createTablePartition`, `attachTablePartition`, `detachTablePartition`, `dropTablePartition`, `setTableStorage`, `setPartitionStorage`, `getPartitionPolicy`, `putPartitionPolicy`, `deletePartitionPolicy`, `runPartitionPolicy`, `listPartitionPolicyRuns`, `getPartitionPolicyRun`, `planPartitionPolicy` |  |
 | Grants | `listGrants`, `createGrant`, `revokeGrants`, `applyGrantTemplate` |  |
 | Health | `getHealth`, `getReadiness` |  |
 | Logs | `listLogs` |  |

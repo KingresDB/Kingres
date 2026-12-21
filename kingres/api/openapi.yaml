@@ -5284,6 +5284,50 @@ paths:
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
+  /databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/ledger/repair-restored:
+    parameters:
+      - $ref: '#/components/parameters/DatabaseName'
+      - $ref: '#/components/parameters/SchemaName'
+      - $ref: '#/components/parameters/TableName'
+    post:
+      operationId: repairRestoredTableLedger
+      summary: Put a restored table under a new ledger chain
+      description: |
+        Added after 0.60.0 (the revision is taken at the merge; release 0.5.6). A database restored from `pg_dump` has the capture triggers of its ledger
+        tables, and for an updatable table its `<table>_ledger_history` table, but not the registry (`kingres.ledger_table`) and not the chain, which a dump
+        leaves out on purpose: a restored copy has the identity of a new chain and never passes as the original ledger. Such a table refuses every write, and
+        `enableTableLedger` answers 409 because a trigger or the history table exists. This operation repairs it, as the service role, in one transaction:
+        it drops the ledger triggers of the table that no registered ledger table owns (a table that is registered is refused with 409 `conflict` and
+        nothing is changed), disposes of the restored history table (`history`: `rename`, the default, keeps it as `<table>_history_old`; `drop` removes it;
+        its rows are the record of the old chain, not part of the new one), and calls `kingres.ledger_enable`, which enters the existing rows as the first
+        entries of the new chain. A table with no such triggers (and for `updatable` no leftover history table) is refused with 409 `conflict`. The body must
+        say `acknowledgeLedgerRestart: true`. Digests published for the source do not apply to the copy. The one-way rules of `enableTableLedger` apply.
+        Synchronous: returns the table as it is afterwards. Audited like every changing operation.
+      tags: [Tables]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RepairRestoredTableLedgerRequest' }
+            examples:
+              updatable: { value: { mode: updatable, history: rename, acknowledgeLedgerRestart: true } }
+              appendOnly: { value: { mode: appendOnly, acknowledgeLedgerRestart: true } }
+      responses:
+        '200':
+          description: The table with its ledger properties.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Table' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
   /databases/{databaseName}/colocation-groups:
     parameters:
       - $ref: '#/components/parameters/DatabaseName'
@@ -15853,6 +15897,24 @@ components:
           type: string
           enum: [appendOnly, updatable]
           description: '`appendOnly` allows INSERT only; `updatable` also allows UPDATE and DELETE and keeps a history table.'
+    RepairRestoredTableLedgerRequest:
+      type: object
+      additionalProperties: false
+      description: Added after 0.60.0. How to put a table of a restored database under a new ledger chain.
+      required: [mode, acknowledgeLedgerRestart]
+      properties:
+        mode:
+          type: string
+          enum: [appendOnly, updatable]
+          description: The ledger mode of the table, as in `EnableTableLedgerRequest`.
+        history:
+          type: string
+          enum: [rename, drop]
+          default: rename
+          description: What happens to the restored `<table>_ledger_history` table. `rename` keeps it as `<table>_history_old`; `drop` removes it. Ignored when the table has none.
+        acknowledgeLedgerRestart:
+          type: boolean
+          description: Must be `true`. The table starts a new chain; the restored copy is not the original ledger and digests of the source do not apply to it.
     DistributeTableRequest:
       type: object
       additionalProperties: false
@@ -20574,6 +20636,7 @@ components:
         - adoptDatabase
         - distributeTable
         - enableTableLedger
+        - repairRestoredTableLedger
         - restorePreferredPrimaries
         - startRebalance
         - stopRebalance

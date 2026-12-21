@@ -2134,7 +2134,7 @@ that is not a superuser, to a superuser acting as another role, or while the
 registry cannot be trusted. The copy does not verify as the original: its
 chain has another identity, and a digest of the source does not verify on it.
 `ledger_verify()` shows what is left to repair (it names every capture trigger
-on a table that is not registered).
+on a table that is not registered). In KingresDB the same repair, for a table of a database that the control plane manages, is `kingres-cli table ledger repair-restored` (REST `repairRestoredTableLedger`): the service role runs exactly the steps above in one transaction, so an administrator who is not a PostgreSQL superuser does not need them.
 
 ## What a role that is not a superuser can stop or remove
 
