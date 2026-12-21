@@ -660,6 +660,11 @@ func (s *Store) fillLedgerSummary(ctx context.Context, name string, db *api.Data
 		s.opts.Logger.Debug("cannot read the ledger status for the database summary", "database", name, "error", err)
 		return
 	}
+	applyLedgerStatus(db, st)
+}
+
+// applyLedgerStatus copies the summary fields of a ledger status into the database.
+func applyLedgerStatus(db *api.Database, st api.LedgerStatus) {
 	db.LedgerSummary.VerificationState = st.VerificationState
 	db.LedgerSummary.LastVerifiedBlockHeight = minVerifiedHeight(st.Chains)
 	complete := st.Complete

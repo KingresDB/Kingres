@@ -252,12 +252,13 @@ func TestPrepareBodyRefusesInlineSecretsAndReadsSecretFiles(t *testing.T) {
 // ---- the protocol, with a fake kingresd ----
 
 type fakeBackend struct {
-	mu    sync.Mutex
-	roles []string
-	calls []string
-	reply map[string]*Answer
-	fail  map[string]*CallError
-	tasks []string // the states getTask answers in turn
+	mu       sync.Mutex
+	roles    []string
+	calls    []string
+	reply    map[string]*Answer
+	fail     map[string]*CallError
+	tasks    []string     // the states getTask answers in turn
+	taskErrs []*CallError // errors getTask answers first, in turn
 }
 
 func (f *fakeBackend) Call(_ context.Context, id string, r Request) (*Answer, error) {
@@ -269,6 +270,11 @@ func (f *fakeBackend) Call(_ context.Context, id string, r Request) (*Answer, er
 		b, _ := json.Marshal(map[string]any{"username": "alice", "clusterRoles": f.roles, "expiresAt": "2030-01-01T00:00:00Z", "clusterId": "c1", "clusterName": "prod", "csrfToken": nil})
 		return &Answer{Status: 200, Body: b}, nil
 	case "getTask":
+		if len(f.taskErrs) > 0 {
+			e := f.taskErrs[0]
+			f.taskErrs = f.taskErrs[1:]
+			return nil, e
+		}
 		st := "running"
 		if len(f.tasks) > 0 {
 			st, f.tasks = f.tasks[0], f.tasks[1:]
@@ -805,5 +811,23 @@ func TestAPipelinedToolsListRightAfterInitializeIsAnswered(t *testing.T) {
 		if e != nil {
 			t.Fatalf("request %s was refused: %v", id, e)
 		}
+	}
+}
+
+// The wait tool keeps following a task through the 503 answers of a restarting system database (issue 109), and ends on other problems.
+func TestWaitTaskThroughStoppedSystemDatabase(t *testing.T) {
+	stopped := &CallError{Status: 503, Problem: json.RawMessage(`{"code":"system_database_stopped"}`), Message: "stopped"}
+	b := &fakeBackend{roles: []string{"kingres_ops"}, tasks: []string{"running", "done"}, taskErrs: []*CallError{stopped, stopped}}
+	c := start(t, Policy{}, b)
+	c.initialize(nil)
+	text, isErr := c.tool(toolWait, map[string]any{"taskId": 12, "timeoutSeconds": 60})
+	if isErr || !strings.Contains(text, "The task is done") || b.called("getTask") != 4 {
+		t.Fatalf("wait: %s (calls %d)", text, b.called("getTask"))
+	}
+	b = &fakeBackend{roles: []string{"kingres_ops"}, taskErrs: []*CallError{{Status: 503, Problem: json.RawMessage(`{"code":"node_uninitialized"}`), Message: "x"}}}
+	c = start(t, Policy{}, b)
+	c.initialize(nil)
+	if _, isErr := c.tool(toolWait, map[string]any{"taskId": 12, "timeoutSeconds": 60}); !isErr || b.called("getTask") != 1 {
+		t.Fatalf("other 503 must end the wait (calls %d)", b.called("getTask"))
 	}
 }

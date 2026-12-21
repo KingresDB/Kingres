@@ -50,3 +50,17 @@ func TestMinVerifiedHeight(t *testing.T) {
 		t.Errorf("a chain never verified: %v", got)
 	}
 }
+
+// A status that says passed with a verified height gives the same summary on the database (issue 106).
+func TestApplyLedgerStatusPassed(t *testing.T) {
+	h, passed := int64(7), "passed"
+	st := api.LedgerStatus{VerificationState: &passed, Complete: false, UncoveredShardGroupIDs: []int32{1, 2},
+		Chains: []api.LedgerChainStatus{{ShardGroupID: 0, LastVerifiedBlockHeight: &h, VerificationState: &passed}}}
+	var db api.Database
+	applyLedgerStatus(&db, st)
+	s := db.LedgerSummary
+	if s.VerificationState == nil || *s.VerificationState != "passed" || s.LastVerifiedBlockHeight == nil || *s.LastVerifiedBlockHeight != 7 ||
+		s.Complete == nil || *s.Complete || len(s.UncoveredShardGroupIDs) != 2 || s.UncoveredShardGroupIDs[1] != 2 {
+		t.Fatalf("summary = %+v", s)
+	}
+}
