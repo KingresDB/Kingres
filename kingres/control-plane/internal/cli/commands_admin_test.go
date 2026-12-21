@@ -41,6 +41,8 @@ func TestAdministrationCommandsSendTheContractShape(t *testing.T) {
 			"PUT", "/api/v1/databases/shop/schemas/public/tables/events/partition-policy", `{"createAhead":"P3M","partitionEvery":"P1M","retention":"P2Y","retentionAction":"drop"}`},
 		{[]string{"table", "storage", "shop/public.events", "--access-method", "columnar", "--compression", "zstd", "--dry-run"},
 			"PUT", "/api/v1/databases/shop/schemas/public/tables/events/storage?dryRun=true", `{"accessMethod":"columnar","compression":"zstd"}`},
+		{[]string{"table", "ledger", "repair-restored", "shop/public.events", "--mode", "updatable", "--history", "drop", "--yes"},
+			"POST", "/api/v1/databases/shop/schemas/public/tables/events/ledger/repair-restored", `{"acknowledgeLedgerRestart":true,"history":"drop","mode":"updatable"}`},
 		{[]string{"table", "signature-policy", "shop/public.events", "--yes"},
 			"PUT", "/api/v1/databases/shop/schemas/public/tables/events/ledger/signature-policy", `{"policy":"required"}`},
 		{[]string{"ledger", "signing-key", "revoke", "ab12cd", "--compromised-since", "2026-12-01T00:00:00Z", "--reason", "leaked", "--yes"},

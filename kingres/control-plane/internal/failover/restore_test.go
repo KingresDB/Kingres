@@ -313,3 +313,30 @@ func deref(p *int64) any {
 	}
 	return *p
 }
+
+// membersPlan is a planner of a cluster that has the given servers as members.
+type membersPlan struct {
+	Planner
+	members []string
+}
+
+func (m membersPlan) Members(context.Context) ([]string, error) { return m.members, nil }
+
+// Issue 111: the plan of a cluster of two servers says that there is no majority once one is lost; three servers get no warning.
+func TestThePlanOfAClusterOfTwoServersWarns(t *testing.T) {
+	w := gracefulWorld()
+	r := w.runner()
+	w.fakeClock(r)
+	p, err := (&Service{Runner: r}).Plan(context.Background(), gracefulInput())
+	if err != nil || len(p.Warnings) != 0 || p.Warnings == nil {
+		t.Fatalf("three servers: %v %v", p.Warnings, err)
+	}
+	r.Plan = membersPlan{Planner: r.Plan, members: []string{"s1", "s2"}}
+	p, err = (&Service{Runner: r}).Plan(context.Background(), gracefulInput())
+	if err != nil || len(p.Warnings) != 1 || p.Warnings[0] != TwoServerWarning {
+		t.Fatalf("two servers: %v %v", p.Warnings, err)
+	}
+	if !p.CanProceed {
+		t.Error("the warning must not stop the request")
+	}
+}

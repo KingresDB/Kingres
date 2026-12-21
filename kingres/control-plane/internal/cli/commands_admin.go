@@ -120,6 +120,12 @@ func init() {
 		Spec{Name: "table ledger enable", Short: "put a table under ledger control", Op: "enableTableLedger", Args: []ArgSpec{tableArg},
 			Flags:   []FlagSpec{{Name: "mode", Body: "mode", Kind: "string", Help: "the ledger mode of the table (appendOnly or updatable)", Required: true}},
 			Confirm: "put the table %s under ledger control (it cannot be taken out again)"},
+		Spec{Name: "table ledger repair-restored", Short: "put a table of a restored database under a new ledger chain", Op: "repairRestoredTableLedger", Args: []ArgSpec{tableArg},
+			Long: "After a pg_dump restore the ledger triggers of a ledger table have no registration: every write is refused and `table ledger enable` answers 409. This drops those triggers, keeps (rename, the default) or drops (drop) the restored history table, and puts the table under the NEW chain of this database. The copy is not the original ledger.",
+			Flags: []FlagSpec{{Name: "mode", Body: "mode", Kind: "string", Help: "the ledger mode of the table (appendOnly or updatable)", Required: true},
+				{Name: "history", Body: "history", Kind: "string", Help: "what happens to the restored history table: rename (the default, kept as <table>_history_old) or drop"}},
+			Fixed:   map[string]any{"acknowledgeLedgerRestart": true},
+			Confirm: "put the restored table %s under a new ledger chain (it is not the original ledger, and it cannot be taken out again; with --history drop the restored history rows of the old chain are deleted for good)"},
 		Spec{Name: "table signature-policy", Short: "require client signatures for the rows of a ledger table", Op: "setTableSignaturePolicy", Args: []ArgSpec{tableArg},
 			Fixed: map[string]any{"policy": "required"}, Confirm: "require a client signature on every new row of the table %s (this cannot be turned off again)"},
 

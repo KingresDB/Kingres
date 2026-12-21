@@ -231,6 +231,14 @@ describe('the mock refuses as the server does', () => {
     expect(await refused(endpoints.updateCdcMirrorSettings(id, { onTruncate: 'apply' }))).toBeNull()
   })
 
+  it('refuses to drop a database that a mirror targets, in any state, and drops it once the mirror is deleted', async () => {
+    const { mirrorId } = seedMirror(getState(), { state: 'stopped' })
+    await renderApp('/dashboard')
+    expect(await refused(endpoints.dropDatabase('shop'))).toBe('mirror_targets_database')
+    await endpoints.deleteCdcMirror(mirrorId)
+    await waitFor(async () => expect(await refused(endpoints.dropDatabase('shop'))).toBeNull())
+  })
+
   it('refuses the settings of a mirror that is not running (settings_not_applicable) and an empty change', async () => {
     const { mirrorId } = seedMirror(getState(), { state: 'draft' })
     await renderApp('/dashboard')

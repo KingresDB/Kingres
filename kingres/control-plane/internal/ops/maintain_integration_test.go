@@ -5,6 +5,7 @@ package ops
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -534,5 +535,58 @@ func TestIntegrationMaintainBeginIsIdempotent(t *testing.T) {
 	}
 	if st := scalar(t, c, `SELECT state FROM kingres.timepart_run_data`); st != "running" {
 		t.Errorf("the run is %s: a second begin must not have failed it as interrupted", st)
+	}
+}
+
+// A database that was dropped and made again under the same name starts its run ids at 1 again. The record of the task that made run 1 of the earlier
+// database must not hide the run that the new task makes (issue 104): the first run of the new database ends done and the run is the one of its task.
+func TestIntegrationMaintainAfterTheDatabaseWasMadeAgain(t *testing.T) {
+	o, c, _, _ := policyOps(t)
+	ctx := context.Background()
+	if _, err := o.PutPartitionPolicy(ctx, "admin", "postgres", "public", "ev", dailyPolicy()); err != nil {
+		t.Fatal(err)
+	}
+	// what the earlier database of this name left behind: task 9999 made its run 1
+	execAll(t, c, `INSERT INTO kingres_cp.partition_run_task (database_name, run_id, task_id, started_by) VALUES ('postgres', 1, 9999, 'old')`)
+	got := runMaintain(t, o, asOf)
+	if got.State != task.Done {
+		t.Fatalf("the first run of the new database ended %s: %+v", got.State, got.Error)
+	}
+	if run, err := o.runOfTask(ctx, "postgres", got.ID); err != nil || run != 1 {
+		t.Errorf("the run of the task is %d (%v), want 1", run, err)
+	}
+	if n := scalar(t, c, `SELECT count(*) FROM kingres_cp.partition_run_task WHERE database_name = 'postgres' AND run_id = 1`); n != "1" {
+		t.Errorf("%s records of run 1", n)
+	}
+	if n := scalar(t, c, `SELECT count(*) FROM kingres_cp.partition_run_task WHERE task_id = 9999`); n != "0" {
+		t.Errorf("the record of the old task stayed: %s", n)
+	}
+	if st := scalar(t, c, `SELECT state FROM kingres.timepart_run_data WHERE run_id = 1`); st != "done" {
+		t.Errorf("run 1 is %s, not done", st)
+	}
+}
+
+// The drop of a database removes the records of its runs (issue 104), its database-level configuration values and its atomic visibility state.
+func TestIntegrationDropSettingsRemovesThePartitionRunRecords(t *testing.T) {
+	o, c, _, _ := policyOps(t)
+	execAll(t, c,
+		`INSERT INTO kingres_cp.partition_run_task (database_name, run_id, task_id, started_by) VALUES ('gone', 1, 11, 'a'), ('gone', 2, 12, 'a'), ('kept', 1, 13, 'a')`,
+		`INSERT INTO kingres_cp.config_value (level, scope_id, name, value, revision, updated_by) VALUES ('database', 'gone', 'work_mem', '4MB', 1, 'a'), ('database', 'kept', 'work_mem', '4MB', 1, 'a'), ('server', 'gone', 'work_mem', '4MB', 1, 'a')`,
+		`INSERT INTO kingres_cp.av_database (database_name, mode, scope, cluster_ready, catalog_version) VALUES ('gone', 'enforce', 'statements', true, 5), ('kept', 'record', 'autocommit', true, 1)`)
+	in, err := json.Marshal(dropParams{Name: "gone"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := o.stepDropSettings(context.Background(), &task.Env{Task: task.Task{Input: in}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := scalar(t, c, `SELECT string_agg(database_name || run_id, ',' ORDER BY database_name) FROM kingres_cp.partition_run_task`); n != "kept1" {
+		t.Errorf("records left: %s", n)
+	}
+	if n := scalar(t, c, `SELECT string_agg(level || scope_id, ',' ORDER BY level, scope_id) FROM kingres_cp.config_value`); n != "databasekept,servergone" {
+		t.Errorf("configuration values left: %s (only the database-level value of the dropped database goes)", n)
+	}
+	if n := scalar(t, c, `SELECT string_agg(database_name, ',') FROM kingres_cp.av_database`); n != "kept" {
+		t.Errorf("atomic visibility rows left: %s", n)
 	}
 }

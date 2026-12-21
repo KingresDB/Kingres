@@ -114,6 +114,10 @@ extern bool kingres_shard_av_clock_anomaly(void);
  * The writer side (design 4.1)
  * ---------------------------------------------------------------------- */
 
+/* Take the stored mode and scope of the database for a session opened before they changed (once in each transaction); see atomic_vis.c. */
+extern void kingres_shard_av_refresh_mode(void);
+extern void kingres_shard_av_note_utility(Node *parsetree);
+
 /* Does the database of this session record member rows (mode record, observe or enforce)? */
 extern bool kingres_shard_av_recording(void);
 

@@ -31,12 +31,15 @@
 
 #include <time.h>
 
+#include "access/genam.h"
 #include "access/heapam.h"
+#include "access/parallel.h"
 #include "access/table.h"
 #include "access/twophase.h"
 #include "access/xact.h"
 #include "access/xlog.h"
 #include "catalog/indexing.h"
+#include "catalog/pg_db_role_setting.h"
 #include "catalog/pg_type.h"
 #include "common/cryptohash.h"
 #include "common/hashfn.h"
@@ -59,8 +62,10 @@
 #include "tcop/tcopprot.h"
 #include "utils/array.h"
 #include "utils/builtins.h"
+#include "utils/rel.h"
 #include "utils/fmgroids.h"
 #include "utils/guc.h"
+#include "utils/memutils.h"
 #include "utils/snapmgr.h"
 #include "utils/wait_classes.h"
 #include "utils/xid8.h"
@@ -144,6 +149,8 @@ kingres_shard_mono_us(void)
 
 static void av_shmem_request(void);
 static void av_shmem_startup(void);
+static void av_mode_xact_callback(XactEvent event, void *arg);
+static void av_mode_subxact_callback(SubXactEvent event, SubTransactionId mySubid, SubTransactionId parentSubid, void *arg);
 static shmem_request_hook_type av_prev_shmem_request_hook = NULL;
 static shmem_startup_hook_type av_prev_shmem_startup_hook = NULL;
 
@@ -176,6 +183,8 @@ kingres_shard_av_init(void)
 	av_prev_shmem_startup_hook = shmem_startup_hook;
 	shmem_startup_hook = av_shmem_startup;
 	kingres_shard_av_register_watcher();
+	RegisterXactCallback(av_mode_xact_callback, NULL);
+	RegisterSubXactCallback(av_mode_subxact_callback, NULL);
 
 	DefineCustomEnumVariable("kingres_shard.atomic_visibility",
 							 "Atomic visibility of distributed transactions in this database.",
@@ -294,6 +303,7 @@ kingres_shard_av_init(void)
 							NULL, NULL, NULL);
 }
 
+
 /* kingres.mono_us(): CLOCK_BOOTTIME of this machine in microseconds. */
 Datum
 kingres_mono_us(PG_FUNCTION_ARGS)
@@ -397,6 +407,7 @@ typedef struct AvShared
 	pg_atomic_uint64 last_prepare_mono;	/* kingres_shard_mono_us() of the last member row written here, 0 none */
 	pg_atomic_uint64 last_overrun_mono;	/* the last prepare phase longer than dtx_window counted at this origin, 0 none */
 	pg_atomic_uint32 enforce_seen;
+	pg_atomic_uint64 mode_epoch;	/* bumped when a transaction that changed an atomic_visibility setting of a database commits on this node */
 	slock_t		mutex;
 	int64		young_until;	/* kingres_shard_mono_us(): young until then (a promotion or a clock jump), 0 none */
 	int64		anomaly_until;	/* clock_anomaly until then, 0 none */
@@ -461,11 +472,256 @@ av_shmem_startup(void)
 		pg_atomic_init_u64(&av_shared->last_prepare_mono, 0);
 		pg_atomic_init_u64(&av_shared->last_overrun_mono, 0);
 		pg_atomic_init_u32(&av_shared->enforce_seen, 0);
+		pg_atomic_init_u64(&av_shared->mode_epoch, 1);
 		SpinLockInit(&av_shared->mutex);
 		/* young for Wt + dtx_window from the start, and the last-prepare mark is now: after a crash nothing before it can be told */
 		av_shared->young_until = kingres_shard_mono_us() + kingres_shard_av_wt_us() + (int64) kingres_shard_dtx_window * 1000;
 		pg_atomic_write_u64(&av_shared->last_prepare_mono, (uint64) kingres_shard_mono_us());
 	}
+}
+
+/* ------------------------------------------------------------------------
+ * The mode of a session that was opened before the stage changed (issue 101)
+ *
+ * kingres.av_set_mode() writes the mode with ALTER DATABASE ... SET, which a backend reads once, when its session starts.  A pooled or long-lived
+ * session would keep the mode of its start for its whole life: it would not record its distributed transactions, and its reads would not be validated,
+ * after the database reached enforce.  A backend therefore looks the two settings of its database up again at the start of each transaction (the first
+ * call in the transaction) and takes what it finds, when the node says that the settings changed (a shared epoch, bumped when a transaction that
+ * changed them commits here) or at the latest every second (a standby, which replays the change and has no statement of it to see).  A transaction that
+ * is already running keeps the mode it began with.  A value that the session set itself (SET, a higher source) is left alone, as at the start.
+ * ---------------------------------------------------------------------- */
+#define AV_MODE_RESCAN_US	1000000
+
+static TimestampTz av_mode_stamp = 0;	/* the start of the transaction that looked last */
+static int64 av_mode_scan_us = 0;		/* when the settings were looked up last, 0 never */
+static uint64 av_mode_epoch_seen = 0;
+static bool av_mode_force = false;		/* the change of the setting was rolled back with its transaction: look again */
+static bool av_mode_ddl_pending = false;	/* this transaction changed a setting of atomic visibility */
+
+static uint64
+av_mode_epoch(void)
+{
+	return av_shared ? pg_atomic_read_u64(&av_shared->mode_epoch) : 0;
+}
+
+/* The ALTER DATABASE ... SET of one of the settings of atomic visibility is seen by the ProcessUtility hook; the epoch moves when it commits. */
+void
+kingres_shard_av_note_utility(Node *parsetree)
+{
+	VariableSetStmt *set;
+
+	if (parsetree == NULL)
+		return;
+	if (IsA(parsetree, AlterDatabaseSetStmt))
+		set = ((AlterDatabaseSetStmt *) parsetree)->setstmt;
+	else if (IsA(parsetree, AlterRoleSetStmt))
+		set = ((AlterRoleSetStmt *) parsetree)->setstmt;
+	else
+		return;
+	if (set == NULL)
+		return;
+	if (set->kind == VAR_RESET_ALL ||
+		(set->name != NULL && pg_strncasecmp(set->name, "kingres_shard.atomic_visibility", 31) == 0))
+		av_mode_ddl_pending = true;
+}
+
+static void
+av_mode_xact_callback(XactEvent event, void *arg)
+{
+	switch (event)
+	{
+		case XACT_EVENT_PREPARE:
+			/*
+			 * PREPARE TRANSACTION: the change is not visible yet and the transaction does not commit here, so the epoch is not bumped; COMMIT PREPARED runs
+			 * in another session and does not move it either.  The one second rescan of a session picks that change up.
+			 */
+			av_mode_ddl_pending = false;
+			av_mode_stamp = 0;
+			break;
+		case XACT_EVENT_COMMIT:
+		case XACT_EVENT_PARALLEL_COMMIT:
+			if (av_mode_ddl_pending && av_shared != NULL)
+				(void) pg_atomic_fetch_add_u64(&av_shared->mode_epoch, 1);
+			av_mode_ddl_pending = false;
+			av_mode_stamp = 0;
+			break;
+		case XACT_EVENT_ABORT:
+		case XACT_EVENT_PARALLEL_ABORT:
+			/* a value that this transaction took is rolled back with it by the setting machinery */
+			av_mode_ddl_pending = false;
+			av_mode_stamp = 0;
+			av_mode_force = true;
+			break;
+		default:
+			break;
+	}
+}
+
+static void
+av_mode_subxact_callback(SubXactEvent event, SubTransactionId mySubid, SubTransactionId parentSubid, void *arg)
+{
+	if (event == SUBXACT_EVENT_ABORT_SUB)
+	{
+		av_mode_stamp = 0;
+		av_mode_force = true;
+	}
+}
+
+/* The stored value of name for this session (the database and role setting that wins), in the current memory context; NULL when none is stored.  *source says which. */
+static char *
+av_mode_stored(const char *name, GucSource *source)
+{
+	static const struct
+	{
+		bool		db;
+		bool		role;
+		GucSource	source;
+	}			order[] = {
+		{true, true, PGC_S_DATABASE_USER},
+		{false, true, PGC_S_USER},
+		{true, false, PGC_S_DATABASE},
+		{false, false, PGC_S_GLOBAL},
+	};
+	Relation	rel;
+	int			i;
+	char	   *found = NULL;
+	size_t		nlen = strlen(name);
+
+	rel = table_open(DbRoleSettingRelationId, AccessShareLock);
+	for (i = 0; i < 4 && found == NULL; i++)
+	{
+		ScanKeyData key[2];
+		SysScanDesc scan;
+		HeapTuple	tup;
+
+		ScanKeyInit(&key[0], Anum_pg_db_role_setting_setdatabase, BTEqualStrategyNumber, F_OIDEQ,
+					ObjectIdGetDatum(order[i].db ? MyDatabaseId : InvalidOid));
+		ScanKeyInit(&key[1], Anum_pg_db_role_setting_setrole, BTEqualStrategyNumber, F_OIDEQ,
+					ObjectIdGetDatum(order[i].role ? GetSessionUserId() : InvalidOid));
+		scan = systable_beginscan(rel, DbRoleSettingDatidRolidIndexId, true, NULL, 2, key);
+		tup = systable_getnext(scan);
+		if (HeapTupleIsValid(tup))
+		{
+			bool		isnull;
+			Datum		d = heap_getattr(tup, Anum_pg_db_role_setting_setconfig, RelationGetDescr(rel), &isnull);
+
+			if (!isnull)
+			{
+				ArrayType  *arr = DatumGetArrayTypeP(d);
+				Datum	   *elems;
+				int			n,
+							j;
+
+				deconstruct_array_builtin(arr, TEXTOID, &elems, NULL, &n);
+				for (j = 0; j < n; j++)
+				{
+					char	   *item = TextDatumGetCString(elems[j]);
+
+					if (pg_strncasecmp(item, name, nlen) == 0 && item[nlen] == '=')
+					{
+						found = pstrdup(item + nlen + 1);
+						*source = order[i].source;
+					}
+					pfree(item);
+				}
+			}
+		}
+		systable_endscan(scan);
+	}
+	table_close(rel, AccessShareLock);
+	return found;
+}
+
+/*
+ * What a session takes, for one of the two settings (issue 101, review M1 and M2).  A new session gets the highest of these that holds the setting: ALTER ROLE ... IN
+ * DATABASE (DATABASE_USER), ALTER ROLE (USER), ALTER DATABASE (DATABASE), ALTER ROLE ALL (GLOBAL); below them what the server says (the file, the command line), and
+ * above them what the session sets itself.  The refresh does the same and keeps three things for each setting:
+ *   last_src  the source of the stored row that was applied (0: none, the value is the server's own);
+ *   base      the value to go back to when the last stored row goes away: the server's own value, learned while no row applied; a session that started under a
+ *             row does not know it and falls back to the default of the setting;
+ * A stored value is applied at the source max(last_src, source of its row): a source that is lower than the one that holds the value now would be ignored, so a row
+ * that was removed (the role row that gave way to the database row) could never be replaced; the label of the source stays the higher one, which only matters
+ * for another stored row that comes later, and that one is applied at a source at least as high.  A value that the session set itself (SET, source session) keeps
+ * winning, because it is higher than every source used here; the value is simply left as it is, and only the reset value moves.  RESET gives the refreshed stored value:
+ * SetConfigOption moves the reset value along when its source is not lower than the one that set it, which max() makes sure of.  When no row applies and none
+ * did, the setting is not touched at all (it may come from the file, ALTER SYSTEM or the command line), only its base is kept.
+ */
+typedef struct AvModeSlot
+{
+	const char *name;
+	const char *dflt;
+	GucSource	last_src;
+	char	   *base;
+	bool		inited;
+} AvModeSlot;
+
+static AvModeSlot av_mode_slots[2] = {
+	{"kingres_shard.atomic_visibility", "off", 0, NULL, false},
+	{"kingres_shard.atomic_visibility_scope", "autocommit", 0, NULL, false},
+};
+
+static void
+av_mode_refresh_slot(AvModeSlot *slot, bool first)
+{
+	GucSource	src = PGC_S_DEFAULT;
+	char	   *v = av_mode_stored(slot->name, &src);
+	const char *reset = GetConfigOptionResetString(slot->name);
+
+	if (first)
+	{
+		/* the start of the session applied what is stored now (or a moment ago): nothing to set, only what to remember */
+		slot->last_src = v ? src : 0;
+		slot->base = MemoryContextStrdup(TopMemoryContext, v ? slot->dflt : (reset ? reset : slot->dflt));
+		slot->inited = true;
+		return;
+	}
+	if (v == NULL)
+	{
+		if (slot->last_src == 0)
+		{
+			/* the server's own value (a reload may have changed it): remember it */
+			char	   *nb = MemoryContextStrdup(TopMemoryContext, reset ? reset : slot->dflt);
+
+			pfree(slot->base);
+			slot->base = nb;
+			return;
+		}
+		/* the last stored row is gone: back to the server's own value, at the source it was held at */
+		(void) SetConfigOption(slot->name, slot->base, PGC_SUSET, slot->last_src);
+		return;
+	}
+	if (src < slot->last_src)
+		src = slot->last_src;
+	slot->last_src = src;
+	(void) SetConfigOption(slot->name, v, PGC_SUSET, src);
+}
+
+/* Call before the mode or the scope is read: once in each transaction it takes the stored settings of the database, as a new session would. */
+void
+kingres_shard_av_refresh_mode(void)
+{
+	TimestampTz ts;
+	int64		now;
+	uint64		epoch;
+	bool		first;
+	int			i;
+
+	if (IsParallelWorker() || !IsTransactionState() || !OidIsValid(MyDatabaseId) || !IsNormalProcessingMode())
+		return;
+	ts = GetCurrentTransactionStartTimestamp();
+	if (ts == av_mode_stamp)
+		return;
+	now = kingres_shard_mono_us();
+	epoch = av_mode_epoch();
+	first = !av_mode_slots[0].inited;
+	av_mode_stamp = ts;
+	if (!first && !av_mode_force && epoch == av_mode_epoch_seen && now - av_mode_scan_us < AV_MODE_RESCAN_US)
+		return;
+	av_mode_force = false;
+	av_mode_scan_us = now;
+	av_mode_epoch_seen = epoch;
+	for (i = 0; i < 2; i++)
+		av_mode_refresh_slot(&av_mode_slots[i], first);
 }
 
 void
@@ -636,6 +892,7 @@ kingres_shard_av_register_watcher(void)
 bool
 kingres_shard_av_recording(void)
 {
+	kingres_shard_av_refresh_mode();
 	return kingres_shard_av_mode != KS_AV_OFF;
 }
 
@@ -736,6 +993,7 @@ kingres_shard_av_check_origin(void)
 	char		mine[33];
 	char	   *want;
 
+	kingres_shard_av_refresh_mode();
 	if (kingres_shard_av_mode != KS_AV_OBSERVE && kingres_shard_av_mode != KS_AV_ENFORCE)
 		return;
 	kingres_shard_av_settings_hash(true, mine);

@@ -144,14 +144,22 @@ func (s *Service) Resolve(ctx context.Context, actor, server string, req Request
 		Comment: req.Comment, Trigger: "manual", RequestedBy: actor, MapLive: req.Mode == ModeHard && in[0]}, nil
 }
 
+// TwoServerWarning is the warning of a plan for a cluster of two servers (issue 111): there is no majority once one server is lost.
+const TwoServerWarning = "This cluster has two servers, so no majority exists once one of them is lost: if the lost server ran the manager leader, the survivor cannot elect a leader, " +
+	"its primary is stopped by its lease watchdog after a few seconds, no automatic failover can run, and a hard failover sent to the survivor is refused because a minority never promotes " +
+	"the map group. Start the lost server again, or add a third server; see the failover guide."
+
 // Plan reads the state and answers what the request would do. The positions are read
 // now, while the old primary may still be writing, so the verdict is a first
 // assessment; the task reads them again after the old primary is fenced and decides.
 func (s *Service) Plan(ctx context.Context, in Input) (Plan, error) {
 	r := s.Runner
-	out := Plan{GeneratedAt: time.Now().UTC(), Kind: "failover", Mode: in.Mode, ServerID: &in.ServerID, Blockers: []Blocker{}, Groups: []GroupPlan{}}
+	out := Plan{GeneratedAt: time.Now().UTC(), Kind: "failover", Mode: in.Mode, ServerID: &in.ServerID, Blockers: []Blocker{}, Groups: []GroupPlan{}, Warnings: []string{}}
 	if in.Mode == ModeRestore {
 		out.Kind, out.ServerID = "restorePreferredPrimaries", nil
+	}
+	if members, err := r.Plan.Members(ctx); err == nil && len(members) == 2 {
+		out.Warnings = append(out.Warnings, TwoServerWarning)
 	}
 	if ref := r.Preflight(ctx, in); ref != nil {
 		out.Blockers = append(out.Blockers, Blocker{Code: ref.Code, ShardGroupID: ref.Group, Message: ref.Message})

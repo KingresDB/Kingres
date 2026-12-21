@@ -64,3 +64,20 @@ func (e *CallError) Error() string {
 type Backend interface {
 	Call(ctx context.Context, operationID string, r Request) (*Answer, error)
 }
+
+// transientTaskCall tells whether a failed read of a task is an answer the server leaves by itself (503 of "cannot serve now": the instance that
+// hosts the system database is stopped or restarting, a failover is running). The same set as the --wait follower of kingres-cli (cli.transientTaskRead).
+func transientTaskCall(ce *CallError) bool {
+	if ce == nil || ce.Status != 503 {
+		return false
+	}
+	var p struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(ce.Problem, &p)
+	switch p.Code {
+	case "system_database_stopped", "leader_unavailable", "map_group_unavailable", "quorum_unavailable", "service_unavailable":
+		return true
+	}
+	return false
+}

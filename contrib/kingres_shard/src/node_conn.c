@@ -82,6 +82,7 @@
 #include "utils/snapmgr.h"
 #include "utils/timestamp.h"
 #include "utils/wait_classes.h"
+#include "utils/wait_event.h"
 
 #include "catalog.h"
 #include "atomic_vis.h"
@@ -458,6 +459,9 @@ note_stuck(const char *host, int port, int code, const char *msg)
 	MemoryContextSwitchTo(old);
 }
 
+/* The longest the abort of a statement waits for the cancel request that it sends to a node (milliseconds) */
+#define KS_ABORT_CANCEL_MS 2000
+
 bool		kingres_shard_hide_addresses = false;
 
 /* host:port, or the id of the node when the messages must not carry addresses (kingres_shard_hide_addresses); "a node" for one that has no id */
@@ -577,6 +581,84 @@ forget_session_lost(void)
 }
 
 /*
+ * The wait event of every wait that opens a session to another node or sends a cancel request to
+ * one (issue 102): pg_stat_activity shows Extension / KingresShardNodeConnect instead of an empty
+ * wait event.  The name is registered by the first connect of the backend, so that the abort path,
+ * which must not allocate, finds it.
+ */
+static uint32 node_connect_wait_event_id = 0;
+
+static uint32
+node_connect_wait_event(void)
+{
+	if (node_connect_wait_event_id == 0)
+		node_connect_wait_event_id = WaitEventExtensionNew("KingresShardNodeConnect");
+	return node_connect_wait_event_id;
+}
+
+/*
+ * PQconnectdbParams() for a session to a node, without its waits that nothing can end (issue 102).
+ * The connect is made with PQconnectStartParams() and PQconnectPoll(), and every wait is a latch
+ * wait on the socket: a cancel, a statement_timeout and the death of the postmaster act at once
+ * (CHECK_FOR_INTERRUPTS in every round, where an error may be raised), and the wait is cut at
+ * timeout_s seconds, which libpq does not do by itself outside PQconnectdb().  PQconnectPoll() is
+ * called only when the socket says it is ready: libpq takes a call without that for a connect that
+ * has succeeded and goes on to block in it.
+ *
+ * What stays uninterruptible is the lookup of the host name inside PQconnectStartParams() and
+ * PQconnectPoll() (getaddrinfo cannot be cancelled, and libpq does it before the first wait): a
+ * name server that does not answer holds the backend for the resolver's own timeout, once per
+ * connect.  *timed_out is set when the time ran out; the connection is returned (not OK) so that the
+ * caller can read its error text, and is NULL only when libpq ran out of memory.
+ */
+static PGconn *
+connect_params_interruptible(const char *const *keywords, const char *const *values,
+							 int timeout_s, bool *timed_out)
+{
+	PGconn	   *conn;
+	TimestampTz endtime;
+	PostgresPollingStatusType pollres;
+	uint32		wait_event = node_connect_wait_event();
+
+	*timed_out = false;
+	conn = PQconnectStartParams(keywords, values, false);
+	if (conn == NULL || PQstatus(conn) == CONNECTION_BAD)
+		return conn;
+	endtime = TimestampTzPlusMilliseconds(GetCurrentTimestamp(), (int64) timeout_s * 1000);
+	PG_TRY();
+	{
+		pollres = PQconnectPoll(conn);
+		while (pollres != PGRES_POLLING_OK && pollres != PGRES_POLLING_FAILED)
+		{
+			long		remaining = TimestampDifferenceMilliseconds(GetCurrentTimestamp(), endtime);
+			int			events = WL_LATCH_SET | WL_TIMEOUT | WL_EXIT_ON_PM_DEATH;
+			int			rc;
+
+			if (remaining <= 0)
+			{
+				*timed_out = true;
+				break;
+			}
+			events |= (pollres == PGRES_POLLING_READING) ? WL_SOCKET_READABLE : WL_SOCKET_WRITEABLE;
+			rc = WaitLatchOrSocket(MyLatch, events, PQsocket(conn), remaining, wait_event);
+			ResetLatch(MyLatch);
+			/* an error cannot be raised where interrupts are held (the callbacks of the end of a transaction) */
+			if (INTERRUPTS_CAN_BE_PROCESSED())
+				CHECK_FOR_INTERRUPTS();
+			if (rc & (WL_SOCKET_READABLE | WL_SOCKET_WRITEABLE))
+				pollres = PQconnectPoll(conn);
+		}
+	}
+	PG_CATCH();
+	{
+		PQfinish(conn);
+		PG_RE_THROW();
+	}
+	PG_END_TRY();
+	return conn;
+}
+
+/*
  * connect_to_node
  *
  * Open a new libpq connection to host:port as the current user.  Returns
@@ -598,6 +680,7 @@ connect_to_node_as(const char *host, int port, const char *user, int claim_id,
 	PQconninfoOption *extra = NULL;
 	char	   *token;
 	char	   *options;
+	bool		timed_out = false;
 
 	snprintf(portstr, sizeof(portstr), "%d", port);
 	{
@@ -696,15 +779,30 @@ connect_to_node_as(const char *host, int port, const char *user, int claim_id,
 	keywords[n] = NULL;
 	values[n] = NULL;
 
-	conn = PQconnectdbParams(keywords, values, false);
-	if (token != NULL)
-		explicit_bzero(options, strlen(options));
-	if (extra != NULL)
-		PQconninfoFree(extra);
+	/*
+	 * The connect waits on the latch, so that a cancel and statement_timeout act while a node does not
+	 * answer, and ends after connect_timeout; an error that ends it must not leave the token in memory.
+	 */
+	PG_TRY();
+	{
+		conn = connect_params_interruptible(keywords, values, atoi(timeoutstr), &timed_out);
+	}
+	PG_FINALLY();
+	{
+		if (token != NULL)
+			explicit_bzero(options, strlen(options));
+		if (extra != NULL)
+			PQconninfoFree(extra);
+	}
+	PG_END_TRY();
 	if (conn == NULL || PQstatus(conn) != CONNECTION_OK)
 	{
-		*errmsg_out = conn ? kingres_shard_scrub_conn_error(kingres_shard_conn_error_text(conn))
-			: pstrdup("out of memory");
+		if (conn == NULL)
+			*errmsg_out = pstrdup("out of memory");
+		else if (timed_out)
+			*errmsg_out = kingres_shard_scrub_conn_error(psprintf("connection to server at \"%s\", port %d failed: timeout expired", host, port));
+		else
+			*errmsg_out = kingres_shard_scrub_conn_error(kingres_shard_conn_error_text(conn));
 		if (conn)
 			PQfinish(conn);
 		return NULL;
@@ -768,7 +866,24 @@ probe_session(PGconn *conn, const char *host, int port, char **errmsg_out)
 			res = kingres_shard_bounded_exec(conn, sql, false);
 	}
 	else
-		res = kingres_shard_bounded_exec(conn, "SELECT 1", false);
+	{
+		/*
+		 * A node that accepts the session and does not answer it (issue 102): this wait ends by a cancel
+		 * and by statement_timeout where an error may be raised; the session is closed first then.
+		 */
+		bool		can_interrupt = INTERRUPTS_CAN_BE_PROCESSED();
+
+		PG_TRY();
+		{
+			res = kingres_shard_bounded_exec(conn, "SELECT 1", can_interrupt);
+		}
+		PG_CATCH();
+		{
+			PQfinish(conn);
+			PG_RE_THROW();
+		}
+		PG_END_TRY();
+	}
 	ok = (res != NULL && PQresultStatus(res) == (control ? PGRES_COMMAND_OK : PGRES_TUPLES_OK));
 	connect_refusal_sqlstate = ok ? 0 : kingres_shard_result_sqlstate(res);
 	if (!ok && control)
@@ -1753,43 +1868,67 @@ kingres_shard_reset_transmission_modes(int nestlevel)
  * (a frozen machine whose kernel still accepts connections) held the
  * committing backend for as long as it stayed stopped, although it had given
  * up on the node already.  This is the non-blocking cancel of libpq polled
- * against a deadline (as libpqsrv_cancel() does, which cannot be used here
+ * against a deadline (as libpqsrv_cancel() does, which checks interrupts and so cannot be used here
  * because it checks for interrupts, and the callers run where an error is not
  * possible: the commit and abort callbacks).  The wait is a third of
  * node_timeout, at most node_connect_timeout, at least a second.
  */
-void
-kingres_shard_cancel_with_deadline(PGconn *conn)
+/*
+ * kingres_shard_cancel_bounded
+ *
+ * The cancel request of a session, waited for at most bound_ms.  The request is made with the
+ * non-blocking cancel connection of libpq and polled against the deadline, and PQcancelPoll() is
+ * called only when the socket says it is ready: a call after a wait that ended by the clock is taken by
+ * libpq for a connect that has succeeded, and it then blocks in the call until the socket's own
+ * tcp_user_timeout (node_timeout) is over, which is how a node that does not answer held the abort of
+ * a statement for 60 seconds with every interrupt held (issue 102).  Nothing is thrown, and no
+ * interrupt is checked: the callers run where an error is not possible (the commit and abort
+ * callbacks).
+ */
+static void
+kingres_shard_cancel_bounded(PGconn *conn, int64 bound_ms)
 {
 	PGcancelConn *cc = PQcancelCreate(conn);
 	TimestampTz endtime;
+	uint32		wait_event = node_connect_wait_event_id != 0 ? node_connect_wait_event_id : PG_WAIT_EXTENSION;
 
 	if (cc == NULL)
 		return;
-	endtime = TimestampTzPlusMilliseconds(GetCurrentTimestamp(),
-										  (int64) 1000 *
-										  Max(1, Min(kingres_shard_node_connect_timeout,
-													 kingres_shard_node_timeout / 3)));
+	endtime = TimestampTzPlusMilliseconds(GetCurrentTimestamp(), bound_ms);
 	if (PQcancelStart(cc))
 	{
-		for (;;)
-		{
-			PostgresPollingStatusType pollres = PQcancelPoll(cc);
-			long		remaining;
-			int			events = WL_LATCH_SET | WL_TIMEOUT | WL_EXIT_ON_PM_DEATH;
+		PostgresPollingStatusType pollres = PQcancelPoll(cc);
 
-			if (pollres == PGRES_POLLING_OK || pollres == PGRES_POLLING_FAILED)
-				break;
-			remaining = TimestampDifferenceMilliseconds(GetCurrentTimestamp(), endtime);
+		while (pollres != PGRES_POLLING_OK && pollres != PGRES_POLLING_FAILED)
+		{
+			long		remaining = TimestampDifferenceMilliseconds(GetCurrentTimestamp(), endtime);
+			int			events = WL_LATCH_SET | WL_TIMEOUT | WL_EXIT_ON_PM_DEATH;
+			int			rc;
+
 			if (remaining <= 0)
 				break;
 			events |= (pollres == PGRES_POLLING_READING) ? WL_SOCKET_READABLE : WL_SOCKET_WRITEABLE;
-			(void) WaitLatchOrSocket(MyLatch, events, PQcancelSocket(cc), remaining,
-									 PG_WAIT_EXTENSION);
+			rc = WaitLatchOrSocket(MyLatch, events, PQcancelSocket(cc), remaining, wait_event);
 			ResetLatch(MyLatch);
+			if (rc & (WL_SOCKET_READABLE | WL_SOCKET_WRITEABLE))
+				pollres = PQcancelPoll(cc);
 		}
 	}
 	PQcancelFinish(cc);
+}
+
+/* How long the cancel request of a statement that is ending waits (README, kingres_shard.node_timeout): a third of node_timeout, at most node_connect_timeout, at least a second. */
+static int64
+cancel_bound_ms(void)
+{
+	return (int64) 1000 * Max(1, Min(kingres_shard_node_connect_timeout,
+									 kingres_shard_node_timeout / 3));
+}
+
+void
+kingres_shard_cancel_with_deadline(PGconn *conn)
+{
+	kingres_shard_cancel_bounded(conn, cancel_bound_ms());
 }
 
 /*
@@ -2862,8 +3001,14 @@ abort_connection(KsConn *kc)
 
 	if (kc->in_query)
 	{
-		(void) libpqsrv_cancel(kc->conn,
-							   TimestampTzPlusMilliseconds(GetCurrentTimestamp(), 5000));
+		/*
+		 * The statement that was running ends with an error, a cancel or its statement_timeout, and the
+		 * abort of the transaction waits for the cancel request with every interrupt held: for a node
+		 * that cannot be reached that wait is all the time the statement takes to end (issue 102), so
+		 * it is short.  The request is best effort; the session is closed next, which ends what the node
+		 * runs for it as soon as the node notices.
+		 */
+		kingres_shard_cancel_bounded(kc->conn, Min(cancel_bound_ms(), KS_ABORT_CANCEL_MS));
 		if (kc->prepared)
 			ereport(WARNING,
 					(errmsg("could not roll back prepared transaction \"%s\" on node %s:%d; recovery will resolve it",

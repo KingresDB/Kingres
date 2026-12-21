@@ -202,6 +202,29 @@ func (p *PGChunks) ReadRows(ctx context.Context, table string, keys [][]string) 
 	return out, nil
 }
 
+// EmitMessageSQL is the statement that writes one non-transactional message, for the server_version the source reported. The form with the flush argument exists from PostgreSQL 17;
+// 15 and 16 have the three-argument form (a text and a bytea overload, hence the casts), whose message is flushed with the next flush of the log. A version that cannot be read gets
+// the three-argument form, which every supported major (15 to 19) accepts.
+func EmitMessageSQL(serverVersion string) string {
+	if major, ok := serverMajor(serverVersion); ok && major >= 17 {
+		return "SELECT pg_catalog.pg_logical_emit_message(false, $1::text, $2::text, true)::text"
+	}
+	return "SELECT pg_catalog.pg_logical_emit_message(false, $1::text, $2::text)::text"
+}
+
+// serverMajor reads the major of a server_version such as "16.15", "17devel" or "15beta1".
+func serverMajor(v string) (int, bool) {
+	n, digits := 0, 0
+	for _, c := range v {
+		if c < '0' || c > '9' {
+			break
+		}
+		n = n*10 + int(c-'0')
+		digits++
+	}
+	return n, digits > 0
+}
+
 // PGEmitter writes the marks as non-transactional logical messages (design section 7: `pg_logical_emit_message(false, 'kingres-cdc', <json>, true)`), on a session
 // of its own that is not read only for this one function (the function writes WAL, never a table). The role needs EXECUTE on it (trial X8).
 type PGEmitter struct{ C *pgx.Conn }
@@ -213,7 +236,7 @@ func (e PGEmitter) Emit(ctx context.Context, m Mark) (uint64, error) {
 		return 0, err
 	}
 	var lsn string
-	if err := e.C.QueryRow(ctx, "SELECT pg_catalog.pg_logical_emit_message(false, $1, $2, true)::text", Prefix, string(b)).Scan(&lsn); err != nil {
+	if err := e.C.QueryRow(ctx, EmitMessageSQL(e.C.PgConn().ParameterStatus("server_version")), Prefix, string(b)).Scan(&lsn); err != nil {
 		return 0, err
 	}
 	var hi, lo uint32

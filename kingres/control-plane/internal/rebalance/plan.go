@@ -5,9 +5,7 @@ package rebalance
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"sort"
 	"strings"
 
@@ -45,18 +43,16 @@ func hasPlanRebalance(ctx context.Context, c *pgx.Conn) (bool, error) {
 	return has, err
 }
 
-// Plan implements Backend: plan_rebalance of the extension on the map group primary of each database, with
-// the load of the other databases passed as extra_load (design 6.1 step 2); the older rebalance_plan when the
+// Plan implements Backend: plan_rebalance of the extension on the map group primary of each database. Each database is
+// planned on its own over the servers, without the load of the other databases (no extra_load; owner decision of
+// 2026-12-21 for 0.5.6, issue 110, see the note in the ADR of the rebalance decisions); the older rebalance_plan when the
 // extension has no plan_rebalance and the options ask for nothing that only the newer one can do.
 func (b *PG) Plan(ctx context.Context, dbs []string, o Options) ([]Move, error) {
 	strategy := sqlStrategy(o.Strategy)
 	if o.DrainServer != "" {
 		o.ExcludeServers = append(append([]string(nil), o.ExcludeServers...), o.DrainServer)
 	}
-	extra, err := b.extraLoads(ctx, dbs, o)
-	if err != nil {
-		return nil, err
-	}
+	var err error
 	var out []Move
 	for _, db := range dbs {
 		var has bool
@@ -87,22 +83,17 @@ func (b *PG) Plan(ctx context.Context, dbs []string, o Options) ([]Move, error) 
 			if o.Threshold != nil {
 				threshold = *o.Threshold
 			}
-			var extraJSON any
-			if e := extra[db]; len(e) > 0 {
-				j, _ := json.Marshal(e)
-				extraJSON = string(j)
-			}
 			var exclArg any
 			if len(excl) > 0 {
 				exclArg = excl
 			}
 			// the item of a distributed schema is the one bucket of its colocation group (design 9.9); its name comes from dist_schema
 			rows, err := c.Query(ctx, `SELECT p.colocation_id, p.bucket, p.source_group, p.target_group, p.cost, p.size_bytes, p.reason, coalesce(ns.nspname::text, '')
-				FROM kingres.plan_rebalance($1, $2::float8, NULL, $3, $4::jsonb, $5::int[], NULL) p
+				FROM kingres.plan_rebalance($1, $2::float8, NULL, $3, NULL::jsonb, $4::int[], NULL) p
 				LEFT JOIN kingres.dist_schema s ON s.colocation_id = p.colocation_id
 				LEFT JOIN pg_catalog.pg_namespace ns ON ns.oid = s.nsp::oid
 				ORDER BY p.seq`,
-				strategy, threshold, o.DrainOnly, extraJSON, exclArg)
+				strategy, threshold, o.DrainOnly, exclArg)
 			if err != nil {
 				return err
 			}
@@ -143,54 +134,6 @@ func (b *PG) groupsOfServers(ctx context.Context, db string, servers []string) (
 		return err
 	})
 	return out, err
-}
-
-// extraLoads is, for each database, the load that the other databases of the run put on each group of it
-// (design 4.4, extra_load): their group_load, matched to the groups of the database by the primary node
-// (host and port), because group numbers belong to one catalog each. It is empty for a run of one database.
-func (b *PG) extraLoads(ctx context.Context, dbs []string, o Options) (map[string]map[string]float64, error) {
-	if len(dbs) < 2 {
-		return nil, nil
-	}
-	o.ExcludeServers = nil
-	loads, err := b.Loads(ctx, dbs, o)
-	if err != nil {
-		var pe *problem.Problem
-		if errors.As(err, &pe) && pe.Code == problem.UnsupportedOp {
-			return nil, nil
-		}
-		return nil, err
-	}
-	// load per primary node (the server), per database
-	perDB := map[string]map[string]float64{}
-	for _, l := range loads {
-		if perDB[l.Database] == nil {
-			perDB[l.Database] = map[string]float64{}
-		}
-		perDB[l.Database][l.Node] += l.Load
-	}
-	out := map[string]map[string]float64{}
-	for _, db := range dbs {
-		groups := map[string]int32{}
-		for _, l := range loads {
-			if l.Database == db {
-				groups[l.Node] = l.Group
-			}
-		}
-		e := map[string]float64{}
-		for other, m := range perDB {
-			if other == db {
-				continue
-			}
-			for node, v := range m {
-				if g, ok := groups[node]; ok {
-					e[fmt.Sprint(g)] += v
-				}
-			}
-		}
-		out[db] = e
-	}
-	return out, nil
 }
 
 // Loads implements Loader: kingres.group_load for each database.

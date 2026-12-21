@@ -223,6 +223,11 @@ func (a ScheduleStarter) StartRun(ctx context.Context, kind string, repositoryID
 	if kind == string(engine.Incremental) && errors.Is(err, ErrCredentialsMissing) {
 		return t, &schedule.Skip{Reason: "skipped: the repository is encrypted to a public key and an incremental backup cannot read the backup before it in this release"}
 	}
+	var aw *ArchiveWaitingError
+	if errors.As(err, &aw) {
+		// the time is skipped and the reason is recorded on the schedule, instead of a run that cannot end (issue 114)
+		return t, &schedule.Skip{Reason: "skipped: " + aw.Error()}
+	}
 	return t, err
 }
 

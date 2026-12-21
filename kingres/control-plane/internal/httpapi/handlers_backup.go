@@ -141,6 +141,7 @@ func backupProblem(err error) error {
 	var rf *restoreplan.Refusal
 	var iv *restoreplan.Invalid
 	var sn *service.ScratchNoRoomError
+	var aw *service.ArchiveWaitingError
 	switch {
 	case err == nil:
 		return nil
@@ -168,6 +169,8 @@ func backupProblem(err error) error {
 		return problem.New(problem.RepositoryOnDataDisk, err.Error())
 	case errors.Is(err, service.ErrUnreachable):
 		return problem.New(problem.RepositoryUnreachable, err.Error())
+	case errors.As(err, &aw):
+		return problem.New(problem.BackupArchiveWaiting, aw.Error()).WithInstances(aw.Instances)
 	case errors.Is(err, service.ErrRepositoryFull):
 		return problem.New(problem.RepositoryFull, err.Error())
 	case errors.Is(err, service.ErrPaused):
