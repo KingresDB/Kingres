@@ -432,6 +432,7 @@ tests += {
       't/384_cleanup_waits_for_prepared.pl',
       't/385_node_sessions_end_cleanly.pl',
       't/386_exit_rolls_back_prepared.pl',
+      't/395_av_stale_session.pl',
     ],
   },
 }
