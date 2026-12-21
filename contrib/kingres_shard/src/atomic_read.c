@@ -333,6 +333,7 @@ kingres_shard_av_explain(ExplainState *es)
 bool
 kingres_shard_av_planning_avoids_repartition(void)
 {
+	kingres_shard_av_refresh_mode();
 	if (kingres_shard_av_mode != KS_AV_ENFORCE || !kingres_shard_av_avoid_repartition || kingres_shard_av_kill)
 		return false;
 	if (run_depth > 0 || util_depth > 0 || in_declare || IsolationUsesXactSnapshot() || IsParallelWorker())
@@ -824,11 +825,13 @@ av_ExecutorStart(QueryDesc *queryDesc, int eflags)
 	KsAvCounter counter;
 	const char *reason;
 	bool		explain_only = (eflags & EXEC_FLAG_EXPLAIN_ONLY) != 0;
-	const char *mode = av_mode_name();
+	const char *mode;
 	Snapshot	local_snap = NULL;
 	bool		validated = false;
 	bool		enforce;
 
+	kingres_shard_av_refresh_mode();
+	mode = av_mode_name();
 	if (reader_depth > 0)
 	{
 		/* a statement of the protocol itself (the report, the lookup): not the user's, and the state of the user's statement is not touched */
@@ -992,6 +995,7 @@ av_ProcessUtility(PlannedStmt *pstmt, const char *queryString, bool readOnlyTree
 		util_depth++;
 	if (is_explain)
 		explain_depth++;
+	kingres_shard_av_note_utility(u);
 	PG_TRY();
 	{
 		if (prev_ProcessUtility)

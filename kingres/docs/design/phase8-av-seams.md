@@ -126,7 +126,9 @@ Used for the restore of readiness (design 4.1: no prepared transaction older tha
 ### 2.4 `kingres.av_set_mode(mode text, scope text)` (write, primary, in the database)
 
 Sets `ALTER DATABASE <current> SET kingres_shard.atomic_visibility = mode` and `... atomic_visibility_scope = scope` (and the recording of the database with them): effective for new sessions at once
-and carried to the standbys by the write-ahead log. `mode` must be one of the four, `scope` one of the two, otherwise it raises `22023`. Turning recording **on or off** (a change between `off`
+and carried to the standbys by the write-ahead log.  A session that is already open takes the new mode and scope at the start of its next transaction (issue 101, 0.5.6): a backend looks the two settings of its
+database up again once in each transaction when the node bumped a shared epoch (a committed `ALTER DATABASE ... SET kingres_shard.atomic_visibility*` seen by the ProcessUtility hook) or a second has passed (a standby replays the
+change and sees no statement), so pooled connections are covered without a reconnect; a transaction that is running keeps its mode, and a value the session set itself with `SET` is left alone. `mode` must be one of the four, `scope` one of the two, otherwise it raises `22023`. Turning recording **on or off** (a change between `off`
 and any other mode) is a **gap**: in the same transaction the function writes `av_state.ready = false` with the note `recording changed` for this node's group, so that nothing can read the
 database as ready until `kingresd` restores it. The refusal of `record = off` while the mode is `observe` or `enforce` (design 4.1) is the check hook of the setting; this function sets both
 together and does not violate it. It never raises an error for a mode change inside the recording modes.
