@@ -434,6 +434,7 @@ tests += {
       't/386_exit_rolls_back_prepared.pl',
       't/387_unreachable_node_interrupts.pl',
       't/395_av_stale_session.pl',
+      't/396_move_slot_owner_after_decoding.pl',
     ],
   },
 }

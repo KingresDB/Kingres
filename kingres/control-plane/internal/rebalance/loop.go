@@ -20,8 +20,10 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
@@ -323,6 +325,11 @@ type Loop struct {
 
 	// notStartedRun counts the tries in a row that started no move (see notStarted).
 	notStartedRun int
+
+	// failures keeps, for each bucket, the error of each failed attempt of the run. The row of a bucket is one row for
+	// all its attempts and a new attempt clears its error, so without this the report would name only the error of the
+	// last attempt (issue 103).
+	failures map[string][]string
 }
 
 func (l *Loop) defaults() {
@@ -824,12 +831,17 @@ func (l *Loop) finishCall(ctx context.Context, m Move, seq, attempt int, ref Ref
 		case rerr != nil:
 			l.log().Warn("rebalance: the extension has not settled a failed move; a recovery will", "move", m.Key(), "error", rerr)
 		case state == MoveDone:
-			return l.settleRecovered(ctx, seq, m, state, text)
+			return l.settleRecovered(ctx, seq, m, attempt, state, text)
 		case !definite:
-			return l.settleRecovered(ctx, seq, m, state, text)
+			// The extension's own text ("interrupted; undone by ...") says what became of the move, not why the
+			// session ended: keep the error of the session in the record (issue 103).
+			if err != nil && state != MoveCancelled {
+				text += " (the session of the move ended with: " + err.Error() + ")"
+			}
+			return l.settleRecovered(ctx, seq, m, attempt, state, text)
 		}
 	}
-	return l.settleMove(ctx, seq, m, err, cancelled)
+	return l.settleMove(ctx, seq, m, attempt, err, cancelled)
 }
 
 // notStarted takes back a try that started nothing and, when that keeps happening, stops the run: the
@@ -852,7 +864,7 @@ func (l *Loop) notStarted(ctx context.Context, seq, attempt int, ns *NotStartedE
 
 // settleRecovered records the state the extension reports for a move whose session ended without
 // an answer: done, failed (with the extension's reason) or cancelled.
-func (l *Loop) settleRecovered(ctx context.Context, seq int, m Move, state, text string) error {
+func (l *Loop) settleRecovered(ctx context.Context, seq int, m Move, attempt int, state, text string) error {
 	c := context.WithoutCancel(ctx)
 	switch state {
 	case MoveDone:
@@ -863,11 +875,54 @@ func (l *Loop) settleRecovered(ctx context.Context, seq int, m Move, state, text
 	case MoveCancelled:
 		return l.Rows.FinishMove(c, seq, MoveCancelled, text, "", nil)
 	default:
-		return l.Rows.FinishMove(c, seq, MoveFailed, text, "", nil)
+		return l.Rows.FinishMove(c, seq, MoveFailed, l.withEarlier(m, attempt, text), "", nil)
 	}
 }
 
-func (l *Loop) settleMove(ctx context.Context, seq int, m Move, err error, cancelled bool) error {
+// Sizes of the texts kept for a bucket that failed more than once: the row holds 500 characters, the last attempt
+// gets the most.
+const (
+	lastAttemptChars    = 240
+	earlierAttemptChars = 90
+)
+
+// withEarlier is the text for the row of a bucket whose attempt failed: the error of this attempt, and the errors of
+// its earlier attempts, which the row would lose when a new attempt starts (issue 103). The text of a first attempt
+// is unchanged.
+func (l *Loop) withEarlier(m Move, attempt int, text string) string {
+	if l.failures == nil {
+		l.failures = map[string][]string{}
+	}
+	k := m.Key()
+	prev := l.failures[k]
+	if attempt <= 1 {
+		prev = nil
+	} else if len(prev) >= attempt {
+		prev = prev[:attempt-1]
+	}
+	l.failures[k] = append(append([]string(nil), prev...), text)
+	if len(prev) == 0 {
+		return text
+	}
+	out := clipChars(text, lastAttemptChars) + " (earlier:"
+	for i, e := range prev {
+		out += fmt.Sprintf(" attempt %d: %s;", i+1, clipChars(e, earlierAttemptChars))
+	}
+	return strings.TrimSuffix(out, ";") + ")"
+}
+
+// clipChars cuts s to at most n bytes at a character border.
+func clipChars(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "..."
+}
+
+func (l *Loop) settleMove(ctx context.Context, seq int, m Move, attempt int, err error, cancelled bool) error {
 	c := context.WithoutCancel(ctx)
 	switch {
 	case err == nil:
@@ -882,7 +937,7 @@ func (l *Loop) settleMove(ctx context.Context, seq int, m Move, err error, cance
 	case cancelled:
 		return l.Rows.FinishMove(c, seq, MoveCancelled, err.Error(), "", nil)
 	default:
-		return l.Rows.FinishMove(c, seq, MoveFailed, err.Error(), "", nil)
+		return l.Rows.FinishMove(c, seq, MoveFailed, l.withEarlier(m, attempt, err.Error()), "", nil)
 	}
 }
 
@@ -948,7 +1003,7 @@ func Judge(rows []MoveRow, maxAttempts int) Verdict {
 	for _, k := range keys {
 		if r := byKey[k]; r.State == MoveFailed && r.Attempts >= maxAttempts {
 			v.Failed++
-			bad = append(bad, k)
+			bad = append(bad, k+reasonOf(r.Error, len(bad)))
 		}
 	}
 	v.Outcome = OutcomeCompleted
@@ -992,4 +1047,15 @@ func Current(rows []MoveRow) []MoveRow {
 		out = append(out, r)
 	}
 	return out
+}
+
+// reasonOf is the reason of a bucket that was given up, for the text of the task: " (reason)" for the first three
+// buckets, cut short; the report names the whole error of every bucket (issue 103: the task named the buckets only, and
+// the reason was found in the report alone).
+func reasonOf(errText string, already int) string {
+	if errText == "" || already >= 3 {
+		return ""
+	}
+	first, _, _ := strings.Cut(errText, "\n")
+	return " (" + clipChars(first, 100) + ")"
 }

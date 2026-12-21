@@ -949,6 +949,8 @@ av_ExecutorStart(QueryDesc *queryDesc, int eflags)
 static void
 av_ExecutorRun(QueryDesc *queryDesc, ScanDirection direction, uint64 count)
 {
+	ResourceOwner owner = CurrentResourceOwner;
+
 	run_depth++;
 	PG_TRY();
 	{
@@ -962,6 +964,16 @@ av_ExecutorRun(QueryDesc *queryDesc, ScanDirection direction, uint64 count)
 		run_depth--;
 	}
 	PG_END_TRY();
+
+	/*
+	 * Issue 103.  PostgreSQL 18 logical decoding (ReorderBufferImmediateInvalidation,
+	 * reached from pg_create_logical_replication_slot while another transaction
+	 * commits) leaves CurrentResourceOwner at TopTransactionResourceOwner after its
+	 * "replay" subtransaction.  ExecutorEnd of the calling statement then fails with
+	 * "snapshot reference ... is not owned by resource owner TopTransaction".  PG19 restores
+	 * the owner itself.  A statement that returns normally leaves the owner it found.
+	 */
+	CurrentResourceOwner = owner;
 }
 
 static void
