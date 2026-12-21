@@ -125,7 +125,7 @@ func init() {
 			Flags: []FlagSpec{{Name: "mode", Body: "mode", Kind: "string", Help: "the ledger mode of the table (appendOnly or updatable)", Required: true},
 				{Name: "history", Body: "history", Kind: "string", Help: "what happens to the restored history table: rename (the default, kept as <table>_history_old) or drop"}},
 			Fixed:   map[string]any{"acknowledgeLedgerRestart": true},
-			Confirm: "put the restored table %s under a new ledger chain (it is not the original ledger, and it cannot be taken out again)"},
+			Confirm: "put the restored table %s under a new ledger chain (it is not the original ledger, and it cannot be taken out again; with --history drop the restored history rows of the old chain are deleted for good)"},
 		Spec{Name: "table signature-policy", Short: "require client signatures for the rows of a ledger table", Op: "setTableSignaturePolicy", Args: []ArgSpec{tableArg},
 			Fixed: map[string]any{"policy": "required"}, Confirm: "require a client signature on every new row of the table %s (this cannot be turned off again)"},
 

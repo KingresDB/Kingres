@@ -71,7 +71,8 @@ func (o *Ops) RepairRestoredLedger(ctx context.Context, db, schema, table string
 		hname := table + "_ledger_history"
 		hq, herr := sqlx.QualifiedIdent(schema, hname)
 		hexists, htriggers := false, []string(nil)
-		if herr == nil {
+		// Only an updatable table has a history table (append_only makes none), so in append_only mode a table of that name is the user's and is never looked at.
+		if herr == nil && mode == "updatable" {
 			var oid *uint32
 			if err := tx.QueryRow(ctx, `SELECT c.oid FROM pg_catalog.pg_class c WHERE c.oid = pg_catalog.to_regclass($1) AND c.relkind = 'r'`, hq.String()).Scan(&oid); err != nil && err != pgx.ErrNoRows {
 				return err
@@ -86,8 +87,9 @@ func (o *Ops) RepairRestoredLedger(ctx context.Context, db, schema, table string
 		if len(triggers) == 0 && !(mode == "updatable" && hexists) {
 			return problem.New(problem.Conflict, "The table has no ledger triggers that belong to no registered ledger table, so there is nothing to repair. Nothing was changed.")
 		}
-		if hexists && history == "drop" && len(htriggers) == 0 {
-			return problem.New(problem.Conflict, "A table named "+hname+" exists but has no triggers of the ledger, so it is not known to be a restored history table and is not dropped. Use history rename, or rename it yourself. Nothing was changed.")
+		if hexists && len(htriggers) == 0 {
+			// The same evidence rule for rename and drop: a table is touched only when the triggers of the ledger are on it, never because of its name.
+			return problem.New(problem.Conflict, "A table named "+hname+" exists but has no triggers of the ledger, so it is not known to be a restored history table and is left alone (not renamed, not dropped). The updatable ledger needs that name: rename or drop the table yourself, then repeat. Nothing was changed.")
 		}
 		kept := ""
 		if hexists && history == "rename" {

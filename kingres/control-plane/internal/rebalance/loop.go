@@ -416,6 +416,7 @@ func (l *Loop) moves(ctx context.Context, opts Options) error {
 		if err != nil {
 			return err
 		}
+		planned := run.Planned // the value in the store; kept current when this pass raises it
 		if run.StopRequested || run.CancelRequested {
 			return l.stopped(ctx, run)
 		}
@@ -444,10 +445,11 @@ func (l *Loop) moves(ctx context.Context, opts Options) error {
 			return l.safetyStop(ctx, &problem.Problem{Detail: fmt.Sprintf(
 				"The run made %d moves for a plan of %d and the plan is not empty: something else keeps changing the placement (for example shouldHaveShards). Look at the report, fix the cause and start again.", made, firstPlan)})
 		}
-		if n := countDone(rows) + len(plan); n > run.Planned {
+		if n := countDone(rows) + len(plan); n > planned {
 			if err := l.Rows.SetPlanned(ctx, n); err != nil {
 				return err
 			}
+			planned = n
 		}
 		next, wait, found := l.pick(plan, roundRows(rows, run.Round), skipped)
 		if !found {
@@ -458,8 +460,8 @@ func (l *Loop) moves(ctx context.Context, opts Options) error {
 			// Planned counts the moves of the first plan and the moves that later plans added. A move that a later plan
 			// does not list any more is not needed (the moves made since balance the placement), so it is not part of the
 			// run: the totals are what was done, failed or skipped, not a count that nothing ever accounts for (issue 110).
-			if n := len(Current(rows)); n < run.Planned {
-				l.log().Info("rebalance: planned moves that the placement made unnecessary are dropped from the totals", "planned", run.Planned, "accounted", n)
+			if n := len(Current(rows)); n < planned {
+				l.log().Info("rebalance: planned moves that the placement made unnecessary are dropped from the totals", "planned", planned, "accounted", n)
 				if err := l.Rows.SetPlanned(ctx, n); err != nil {
 					return err
 				}

@@ -3811,9 +3811,9 @@ this is what 0.15.0 adds. All of it needs the sharding extension 0.8; against an
 
 **Strategies, threshold, weights (increment 2).** `rebalance.Options` has `strategy` (`byBucketCount`, `byDiskSize`), `threshold`, `drainOnly`, `maxMovesPerServer`, `acknowledgeFailures`,
 `cleanupDelaySeconds` and the trigger of the run; `Resolve` fills what a request leaves out from the cluster settings (`kingres_cp.cluster_setting`, keys `rebalance.*`) and the default threshold of the
-strategy (0 by bucket count, 0.1 by disk size), so the run records what it really used. `PG.Plan` calls `kingres.plan_rebalance(strategy, threshold, NULL, drain_only, extra_load, exclude_groups, NULL)`
-on the map group primary of the database, with the load of the other databases as `extra_load` (their `group_load`, matched to the groups of this database by the host and port of the primary, because group numbers belong to one
-catalog each), and `excludeServerIds` as `exclude_groups`. `previewRebalancePlan` adds the strategy, the threshold, `imbalance` (the worst deviation of a receiver, from `group_load`), `loadBefore` and `loadAfter` per
+strategy (0 by bucket count, 0.1 by disk size), so the run records what it really used. `PG.Plan` calls `kingres.plan_rebalance(strategy, threshold, NULL, drain_only, NULL, exclude_groups, NULL)`
+on the map group primary of the database. Each database is planned on its own over the servers (no load of the other databases is passed, `extra_load` is `NULL`; owner decision of 2026-12-21, issue 110, ADR 0007), so every database is spread over the servers,
+and `excludeServerIds` as `exclude_groups`. `previewRebalancePlan` adds the strategy, the threshold, `imbalance` (the worst deviation of a receiver, from `group_load`), `loadBefore` and `loadAfter` per
 server and the warning `groupUnavailable`. The weight of a server is `kingres.node.weight` (the same on every node row of the server); `PATCH /servers/{id}` with `weight` writes it with
 `set_node_property(node, NULL, weight)` and `Server.weight` reads it (absent when the column does not exist). The new settings are `rebalance.strategy`, `threshold`, `maxMovesPerServer`, `maxMoveAttempts`,
 `maxDiskUsedFraction` and `maxStandbyLagBytes`; `updateClusterSettings` takes them in `RebalanceSettingsUpdate` (every member optional). Migration `0040_rebalance_phase10.sql` adds `reason` and `cost` to

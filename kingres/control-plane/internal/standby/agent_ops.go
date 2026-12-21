@@ -166,6 +166,9 @@ func (a *Agent) refuseMovingSource(ctx context.Context, e Entry) error {
 	}
 	c, err := a.Svc.RemoteConn(ctx, e.PrimaryServer, e.PrimaryPort, "postgres")
 	if err != nil {
+		if rejectedReason(err) != "" {
+			return connectError(e, err) // a refusal is named here, with its advice, not left to the base backup to fail without a cause
+		}
 		return nil
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()

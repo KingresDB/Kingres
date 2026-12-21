@@ -645,12 +645,18 @@ func (c *localeCache) filter(key string, in []api.CollationOption, probe func(na
 
 func quoteLiteral(v string) string { return "'" + strings.ReplaceAll(v, "'", "''") + "'" }
 
+// ledgerSummaryTimeout bounds the ledger status read of one database for the database list.
+const ledgerSummaryTimeout = 4 * time.Second
+
 // fillLedgerSummary fills Database.ledgerSummary from the source GET /databases/{name}/ledger
 // reads (ledgerStatus), so the two answers agree: the verification state, the highest verified
 // block height (the minimum over the chains read; null when a chain has no verified height)
 // and the coverage (complete, uncoveredShardGroupIds). When the status cannot be read the
 // summary keeps what it had (null: not available).
 func (s *Store) fillLedgerSummary(ctx context.Context, name string, db *api.Database) {
+	// One database that does not answer must not hold up the list of all of them.
+	ctx, cancel := context.WithTimeout(ctx, ledgerSummaryTimeout)
+	defer cancel()
 	p, err := s.pool(ctx, name)
 	if err != nil {
 		return

@@ -1145,7 +1145,12 @@ func (s *Server) toolWait(ctx context.Context, args json.RawMessage, progress js
 				return errorResult("%v; the task goes on", err)
 			}
 			if errors.As(err, &ce) {
-				if transientTaskCall(ce) && s.o.Now().Before(deadline) {
+				if transientTaskCall(ce) {
+					if !s.o.Now().Before(deadline) {
+						// The deadline came during a restart or failover: the same answer as a timeout, not the text of the 503.
+						rec.Outcome = "timeout"
+						return textResult(false, fmt.Sprintf("The task is still running, or its state cannot be read for the moment (the service answered %d), after %d seconds; it goes on. Wait again with %s.", ce.Status, a.TimeoutSeconds, toolWait))
+					}
 					if err := s.pollWait(ctx); err != nil {
 						return errorResult("the wait was cancelled; the task goes on")
 					}

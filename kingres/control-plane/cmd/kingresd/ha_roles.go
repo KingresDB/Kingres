@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
@@ -29,10 +30,11 @@ func startRoleSync(d *haDeps) error {
 	d.WG.Add(1)
 	go func() {
 		defer d.WG.Done()
+		onErr := roleReadErrLogger(d.Log)
 		t := time.NewTicker(roleSyncEvery)
 		defer t.Stop()
 		for {
-			syncRolesOnce(d.BG, func() bool { return d.Node.State() == setup.Clustered }, func() bool { return anyGroupUnknown(d.Svc.LocalInstances()) }, read, sync, d.AfterRoles)
+			syncRolesOnce(d.BG, func() bool { return d.Node.State() == setup.Clustered }, func() bool { return anyGroupUnknown(d.Svc.LocalInstances()) }, read, sync, d.AfterRoles, onErr)
 			select {
 			case <-d.BG.Done():
 				return
@@ -55,12 +57,15 @@ func anyGroupUnknown(locals []cluster.LocalInstance) bool {
 
 // syncRolesOnce is one pass of the loop: when the node is clustered and an instance has no group, it reads the catalog, syncs the role files and runs the hook
 // that completes what waited for the group (the archive of the instance). It does nothing otherwise, so a settled server costs nothing.
-func syncRolesOnce(ctx context.Context, clustered, waiting func() bool, read func(context.Context) ([]cluster.CatalogRow, error), sync func([]cluster.CatalogRow), after func(context.Context)) {
+func syncRolesOnce(ctx context.Context, clustered, waiting func() bool, read func(context.Context) ([]cluster.CatalogRow, error), sync func([]cluster.CatalogRow), after func(context.Context), onReadErr func(error)) {
 	if !clustered() || !waiting() {
 		return
 	}
 	rows, err := read(ctx)
 	if err != nil {
+		if onReadErr != nil {
+			onReadErr(err)
+		}
 		return // the catalog does not answer yet: the next pass asks again
 	}
 	sync(rows)
@@ -68,3 +73,25 @@ func syncRolesOnce(ctx context.Context, clustered, waiting func() bool, read fun
 		after(ctx)
 	}
 }
+
+// roleReadErrLogger returns the function that logs a failing catalog read of the role sync (issue 108: a catalog that never answers kept the group of an instance
+// unknown with no trace). It logs at Warn when the error text changes and, for the same error, once in roleReadErrRepeat passes, so a 5 s loop does not flood the log.
+func roleReadErrLogger(log *slog.Logger) func(error) {
+	if log == nil {
+		return nil
+	}
+	last, count := "", 0
+	return func(err error) {
+		msg := err.Error()
+		if msg != last {
+			last, count = msg, 0
+		}
+		if count%roleReadErrRepeat == 0 {
+			log.Warn("the role sync cannot read the catalog; the group of an instance stays unknown until it answers", "error", msg, "passes", count+1)
+		}
+		count++
+	}
+}
+
+// roleReadErrRepeat is how many passes of an unchanged error pass between two log lines (one a minute at the 5 s interval).
+const roleReadErrRepeat = 12

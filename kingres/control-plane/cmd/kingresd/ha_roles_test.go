@@ -4,8 +4,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
@@ -37,7 +40,7 @@ func TestSyncRolesOnce(t *testing.T) {
 					t.Errorf("the rows of the catalog were not passed: %v", got)
 				}
 			},
-			func(context.Context) { r.afters++ })
+			func(context.Context) { r.afters++ }, nil)
 		return r
 	}
 	if got := run(yes, yes, nil); got != (result{1, 1, 1}) {
@@ -51,5 +54,23 @@ func TestSyncRolesOnce(t *testing.T) {
 	}
 	if got := run(yes, yes, errors.New("down")); got != (result{reads: 1}) {
 		t.Fatalf("a catalog that does not answer syncs nothing: %+v", got)
+	}
+}
+
+func TestRoleReadErrLogger(t *testing.T) {
+	var buf bytes.Buffer
+	f := roleReadErrLogger(slog.New(slog.NewTextHandler(&buf, nil)))
+	for i := 0; i < roleReadErrRepeat+1; i++ {
+		f(errors.New("down"))
+	}
+	if n := strings.Count(buf.String(), "level=WARN"); n != 2 {
+		t.Fatalf("a repeated error logs once per %d passes: %d lines\n%s", roleReadErrRepeat, n, buf.String())
+	}
+	f(errors.New("other"))
+	if n := strings.Count(buf.String(), "level=WARN"); n != 3 {
+		t.Fatalf("a changed error logs at once: %d lines", n)
+	}
+	if roleReadErrLogger(nil) != nil {
+		t.Fatal("no logger, no function")
 	}
 }
