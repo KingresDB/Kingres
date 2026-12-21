@@ -2111,6 +2111,31 @@ so the rows of the primary appear on it and the guard sees nothing (tested in
 `002_restart_standby`, `009_worker`, `012_publish_read`, `013_head_inflight` and
 `014_guard`).
 
+**Repairing a restored database (since 0.5.6; `t/044_restore_repair.pl`).** A
+dump carries the capture triggers of the ledger tables, the history table of an
+updatable one and the rows, and not the registry, so in the restored database
+those tables are not registered: every write to them is refused ("not under
+ledger control"), `ledger_enable` answers that the trigger (append-only) or the
+history table (updatable) exists, and `DROP TRIGGER` is refused for every role.
+The repair is a deliberate act of a superuser, and the restored copy is put
+under the **new** chain of the restored database, never under the old one. In
+a session of a superuser that is acting as itself, with
+`SET kingres_ledger.allow_manual_write = on`, the triggers of the ledger on a
+table that is **not registered** may be dropped (`kingres_ledger_capture`,
+`kingres_ledger_block_modify`, `kingres_ledger_block_truncate`, and for an
+updatable table the three triggers `kingres_ledger_block_modify`,
+`kingres_ledger_block_truncate` and `kingres_ledger_block_insert` of its
+`<table>_ledger_history`); the restored history table is then an ordinary table
+that must be renamed or dropped (its rows are the history of the old chain, a
+record and not part of the new one), and `ledger_enable(table, mode)` enters
+the rows as the first entries of the new chain. The permission never applies
+to a registered table, to the history table of a registered table, to a role
+that is not a superuser, to a superuser acting as another role, or while the
+registry cannot be trusted. The copy does not verify as the original: its
+chain has another identity, and a digest of the source does not verify on it.
+`ledger_verify()` shows what is left to repair (it names every capture trigger
+on a table that is not registered).
+
 ## What a role that is not a superuser can stop or remove
 
 **The second invariant, in one sentence.** *A role that is not a superuser cannot
