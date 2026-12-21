@@ -507,15 +507,20 @@ av_mode_epoch(void)
 void
 kingres_shard_av_note_utility(Node *parsetree)
 {
-	AlterDatabaseSetStmt *stmt;
+	VariableSetStmt *set;
 
-	if (parsetree == NULL || !IsA(parsetree, AlterDatabaseSetStmt))
+	if (parsetree == NULL)
 		return;
-	stmt = (AlterDatabaseSetStmt *) parsetree;
-	if (stmt->setstmt == NULL)
+	if (IsA(parsetree, AlterDatabaseSetStmt))
+		set = ((AlterDatabaseSetStmt *) parsetree)->setstmt;
+	else if (IsA(parsetree, AlterRoleSetStmt))
+		set = ((AlterRoleSetStmt *) parsetree)->setstmt;
+	else
 		return;
-	if (stmt->setstmt->kind == VAR_RESET_ALL ||
-		(stmt->setstmt->name != NULL && pg_strncasecmp(stmt->setstmt->name, "kingres_shard.atomic_visibility", 31) == 0))
+	if (set == NULL)
+		return;
+	if (set->kind == VAR_RESET_ALL ||
+		(set->name != NULL && pg_strncasecmp(set->name, "kingres_shard.atomic_visibility", 31) == 0))
 		av_mode_ddl_pending = true;
 }
 
@@ -524,6 +529,14 @@ av_mode_xact_callback(XactEvent event, void *arg)
 {
 	switch (event)
 	{
+		case XACT_EVENT_PREPARE:
+			/*
+			 * PREPARE TRANSACTION: the change is not visible yet and the transaction does not commit here, so the epoch is not bumped; COMMIT PREPARED runs
+			 * in another session and does not move it either.  The one second rescan of a session picks that change up.
+			 */
+			av_mode_ddl_pending = false;
+			av_mode_stamp = 0;
+			break;
 		case XACT_EVENT_COMMIT:
 		case XACT_EVENT_PARALLEL_COMMIT:
 			if (av_mode_ddl_pending && av_shared != NULL)
@@ -566,6 +579,7 @@ av_mode_stored(const char *name, GucSource *source)
 		{true, true, PGC_S_DATABASE_USER},
 		{false, true, PGC_S_USER},
 		{true, false, PGC_S_DATABASE},
+		{false, false, PGC_S_GLOBAL},
 	};
 	Relation	rel;
 	int			i;
@@ -573,7 +587,7 @@ av_mode_stored(const char *name, GucSource *source)
 	size_t		nlen = strlen(name);
 
 	rel = table_open(DbRoleSettingRelationId, AccessShareLock);
-	for (i = 0; i < 3 && found == NULL; i++)
+	for (i = 0; i < 4 && found == NULL; i++)
 	{
 		ScanKeyData key[2];
 		SysScanDesc scan;
@@ -617,6 +631,70 @@ av_mode_stored(const char *name, GucSource *source)
 	return found;
 }
 
+/*
+ * What a session takes, for one of the two settings (issue 101, review M1 and M2).  A new session gets the highest of these that holds the setting: ALTER ROLE ... IN
+ * DATABASE (DATABASE_USER), ALTER ROLE (USER), ALTER DATABASE (DATABASE), ALTER ROLE ALL (GLOBAL); below them what the server says (the file, the command line), and
+ * above them what the session sets itself.  The refresh does the same and keeps three things for each setting:
+ *   last_src  the source of the stored row that was applied (0: none, the value is the server's own);
+ *   base      the value to go back to when the last stored row goes away: the server's own value, learned while no row applied; a session that started under a
+ *             row does not know it and falls back to the default of the setting;
+ * A stored value is applied at the source max(last_src, source of its row): a source that is lower than the one that holds the value now would be ignored, so a row
+ * that was removed (the role row that gave way to the database row) could never be replaced; the label of the source stays the higher one, which only matters
+ * for another stored row that comes later, and that one is applied at a source at least as high.  A value that the session set itself (SET, source session) keeps
+ * winning, because it is higher than every source used here; the value is simply left as it is, and only the reset value moves.  RESET gives the refreshed stored value:
+ * SetConfigOption moves the reset value along when its source is not lower than the one that set it, which max() makes sure of.  When no row applies and none
+ * did, the setting is not touched at all (it may come from the file, ALTER SYSTEM or the command line), only its base is kept.
+ */
+typedef struct AvModeSlot
+{
+	const char *name;
+	const char *dflt;
+	GucSource	last_src;
+	char	   *base;
+	bool		inited;
+} AvModeSlot;
+
+static AvModeSlot av_mode_slots[2] = {
+	{"kingres_shard.atomic_visibility", "off", 0, NULL, false},
+	{"kingres_shard.atomic_visibility_scope", "autocommit", 0, NULL, false},
+};
+
+static void
+av_mode_refresh_slot(AvModeSlot *slot, bool first)
+{
+	GucSource	src = PGC_S_DEFAULT;
+	char	   *v = av_mode_stored(slot->name, &src);
+	const char *reset = GetConfigOptionResetString(slot->name);
+
+	if (first)
+	{
+		/* the start of the session applied what is stored now (or a moment ago): nothing to set, only what to remember */
+		slot->last_src = v ? src : 0;
+		slot->base = MemoryContextStrdup(TopMemoryContext, v ? slot->dflt : (reset ? reset : slot->dflt));
+		slot->inited = true;
+		return;
+	}
+	if (v == NULL)
+	{
+		if (slot->last_src == 0)
+		{
+			/* the server's own value (a reload may have changed it): remember it */
+			char	   *nb = MemoryContextStrdup(TopMemoryContext, reset ? reset : slot->dflt);
+
+			pfree(slot->base);
+			slot->base = nb;
+			return;
+		}
+		/* the last stored row is gone: back to the server's own value, at the source it was held at */
+		(void) SetConfigOption(slot->name, slot->base, PGC_SUSET, slot->last_src);
+		return;
+	}
+	if (src < slot->last_src)
+		src = slot->last_src;
+	slot->last_src = src;
+	(void) SetConfigOption(slot->name, v, PGC_SUSET, src);
+}
+
 /* Call before the mode or the scope is read: once in each transaction it takes the stored settings of the database, as a new session would. */
 void
 kingres_shard_av_refresh_mode(void)
@@ -624,8 +702,8 @@ kingres_shard_av_refresh_mode(void)
 	TimestampTz ts;
 	int64		now;
 	uint64		epoch;
-	GucSource	src = PGC_S_DATABASE;
-	char	   *v;
+	bool		first;
+	int			i;
 
 	if (IsParallelWorker() || !IsTransactionState() || !OidIsValid(MyDatabaseId) || !IsNormalProcessingMode())
 		return;
@@ -634,28 +712,16 @@ kingres_shard_av_refresh_mode(void)
 		return;
 	now = kingres_shard_mono_us();
 	epoch = av_mode_epoch();
-	if (av_mode_scan_us == 0)
-	{
-		/* the first transaction of the session: the start of the session took the settings a moment ago */
-		av_mode_scan_us = now;
-		av_mode_epoch_seen = epoch;
-		av_mode_stamp = ts;
-		return;
-	}
+	first = !av_mode_slots[0].inited;
 	av_mode_stamp = ts;
-	if (!av_mode_force && epoch == av_mode_epoch_seen && now - av_mode_scan_us < AV_MODE_RESCAN_US)
+	if (!first && !av_mode_force && epoch == av_mode_epoch_seen && now - av_mode_scan_us < AV_MODE_RESCAN_US)
 		return;
 	av_mode_force = false;
 	av_mode_scan_us = now;
 	av_mode_epoch_seen = epoch;
-
-	v = av_mode_stored("kingres_shard.atomic_visibility", &src);
-	(void) SetConfigOption("kingres_shard.atomic_visibility", v ? v : "off", PGC_SUSET, v ? src : PGC_S_DATABASE);
-	src = PGC_S_DATABASE;
-	v = av_mode_stored("kingres_shard.atomic_visibility_scope", &src);
-	(void) SetConfigOption("kingres_shard.atomic_visibility_scope", v ? v : "autocommit", PGC_SUSET, v ? src : PGC_S_DATABASE);
+	for (i = 0; i < 2; i++)
+		av_mode_refresh_slot(&av_mode_slots[i], first);
 }
-
 
 void
 kingres_shard_av_bump(KsAvCounter c, uint64 n)

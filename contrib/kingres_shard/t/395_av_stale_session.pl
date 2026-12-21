@@ -113,6 +113,70 @@ av_enable('record', 'autocommit', @nodes);
 av_enable('off', 'autocommit', @nodes);
 is($old->query_safe($setting), 'off', 'back to off reaches the old session too');
 
+
+# --- the review of the first fix (M1, M2, L1): what a new session would get, at every level, and nothing else
+my $user = $n1->safe_psql('postgres', 'SELECT current_user');
+my $mode = 'kingres_shard.atomic_visibility';
+my $sql = sub { $n1->safe_psql('postgres', $_[0]) };
+$sql->("ALTER DATABASE postgres RESET $mode");
+$sql->('ALTER DATABASE postgres RESET kingres_shard.atomic_visibility_scope');
+
+# M1: a mode that the server gives (ALTER SYSTEM) and no row of the database: the refresh must leave it alone
+my $srv = $n1->background_psql('postgres');
+is($srv->query_safe($setting), 'off', 'a session before the server wide setting');
+$sql->("ALTER SYSTEM SET $mode = 'enforce'");
+$sql->('SELECT pg_reload_conf()');
+$n1->poll_query_until('postgres', "SELECT current_setting('$mode') = 'enforce'") or diag 'a new session does not see the server wide mode';
+is($srv->query_safe($setting), 'enforce', 'the old session has the server wide mode');
+select(undef, undef, undef, 1.3);	# the rescan of a session is at most a second apart
+is($srv->query_safe($setting), 'enforce', 'and keeps it after the refresh looked at the rows (none)');
+my $plan = $srv->query_safe('EXPLAIN (COSTS OFF) SELECT count(*) FROM public.kv');
+like($plan, qr/Atomic visibility: enforce/, 'and the read is covered by atomic visibility');
+
+# a row of the database below the server value is above it, as for a new session; removed, the server value is back
+$sql->("ALTER DATABASE postgres SET $mode = 'observe'");
+is($srv->query_safe($setting), 'observe', 'a database row wins over the server value');
+$sql->("ALTER DATABASE postgres RESET $mode");
+is($srv->query_safe($setting), 'enforce', 'the server value is back when the row is removed');
+
+# M2: ALTER ROLE above ALTER DATABASE, then removed; the lower row must show
+$sql->("ALTER DATABASE postgres SET $mode = 'observe'");
+$sql->("ALTER ROLE $user SET $mode = 'record'");
+is($srv->query_safe($setting), 'record', 'a role row wins over the database row');
+$sql->("ALTER ROLE $user RESET $mode");
+is($srv->query_safe($setting), 'observe', 'the role row is removed: the database row shows');
+$sql->("ALTER ROLE ALL SET $mode = 'record'");
+is($srv->query_safe($setting), 'observe', 'a row for every role is below the database row');
+$sql->("ALTER DATABASE postgres RESET $mode");
+is($srv->query_safe($setting), 'record', 'and shows when it is the only one');
+$sql->("ALTER ROLE ALL RESET $mode");
+is($srv->query_safe($setting), 'enforce', 'removed: the server value again');
+
+# RESET gives the refreshed stored value; SET wins until then; SET LOCAL ends with the transaction
+$sql->("ALTER DATABASE postgres SET $mode = 'record'");
+is($srv->query_safe($setting), 'record', 'record from the database');
+$srv->query_safe("SET $mode = 'off'");
+$sql->("ALTER DATABASE postgres SET $mode = 'observe'");
+is($srv->query_safe($setting), 'off', 'the session own SET wins over a changed row');
+$srv->query_safe("RESET $mode");
+is($srv->query_safe($setting), 'observe', 'RESET gives the refreshed stored value, not the one of the start');
+$srv->query_safe("BEGIN; SET LOCAL $mode = 'off'");
+is($srv->query_safe($setting), 'off', 'SET LOCAL in the transaction');
+$srv->query_safe('COMMIT');
+is($srv->query_safe($setting), 'observe', 'and gone after it');
+
+# a savepoint that is rolled back in the transaction that took the new value
+$sql->("ALTER DATABASE postgres SET $mode = 'record'");
+$srv->query_safe('BEGIN; SAVEPOINT a; SELECT count(*) FROM public.kv; ROLLBACK TO a');
+is($srv->query_safe($setting), 'record', 'the value of the refresh is not lost with the savepoint');
+$srv->query_safe('COMMIT');
+
+# clean up (the PREPARE case of the epoch mark, L1, needs no test of its own: the one second rescan covers it)
+$sql->("ALTER DATABASE postgres RESET $mode");
+$sql->("ALTER SYSTEM RESET $mode");
+$sql->('SELECT pg_reload_conf()');
+$srv->quit;
+
 $_->quit for ($old, $old2, $own);
 $_->stop for @nodes;
 done_testing();
