@@ -193,12 +193,12 @@ for my $case (['B', 'pg_cancel_backend'], ['C', 'pg_terminate_backend'])
 	my $pid = wait_warm($s);
 	cut();
 	my $seen = '';
-	my $deadline = time + 4;
+	my $deadline = time + 10;	# the statement starts when the pg_sleep of the session ends and lasts about 2 s
 	while (time < $deadline && $seen eq '')
 	{
 		$seen = $n1->safe_psql('postgres',
 			"SELECT coalesce(wait_event_type || '/' || wait_event, '') FROM pg_stat_activity WHERE pid = $pid AND state = 'active' AND query LIKE 'UPDATE public.ui%'");
-		sleep 0.2 if $seen eq '';
+		sleep 0.1 if $seen eq '';
 	}
 	my ($elapsed, $out, $err) = finish($s);
 	ok(defined $elapsed, 'D: the session finished its statement') or diag("$out\n$err");
