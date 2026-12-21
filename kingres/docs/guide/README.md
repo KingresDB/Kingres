@@ -19,6 +19,7 @@ This guide is for the people who install and run KingresDB. It says what to do a
 | [kubernetes-howto.md](kubernetes-howto.md) | **Start here for Kubernetes:** the step-by-step guide for release 0.4.x: install the operator or the chart, sign in, connect applications, scale, upgrade (by hand into 0.4.0, by the operator after), remove, troubleshoot, and every value and field |
 | [kubernetes.md](kubernetes.md) | KingresDB on Kubernetes (release 0.5.5), the reference: the model, what the chart alone cannot do, known limits and what is tested |
 | [migrate-from-postgresql.md](migrate-from-postgresql.md) | Moving a PostgreSQL database in: what differs (no superuser, locales, the settings made at creation), the order of work, and what fails and why |
+| [unique-across-groups.md](unique-across-groups.md) | A value that must be unique over a table distributed by another column (a payment reference, an e-mail): the reservation-table pattern, with the errors a client gets, the retry after a lost answer, durability and cost; no cross-group unique constraint exists |
 | [limitations.md](limitations.md) | What KingresDB does not do, in release 0.5.5 |
 
 Also useful: [../../CHANGELOG.md](../../CHANGELOG.md) (what changed), [../../README.md](../../README.md) (the state of every phase), [../architecture.md](../architecture.md) (the design), [../dev/releases.md](../dev/releases.md) (how a release is made) and [../../packaging/README.md](../../packaging/README.md) (the packages and images in full detail).

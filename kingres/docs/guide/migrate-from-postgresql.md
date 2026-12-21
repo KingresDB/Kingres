@@ -62,4 +62,5 @@ What you had on PostgreSQL (`pg_basebackup` with an `archive_command` of your ow
 | `CREATE DATABASE ... OWNER x` | the signed-in role cannot `SET ROLE` to `x` | `GRANT x TO <your role> WITH SET TRUE` |
 | ledger or approximate aggregates on a database made with SQL | the control plane did not make it | make the database through `POST /databases` and restore into it |
 | a policy on a table with a default partition (0.3.x) | the rule of the extension | the sequence in [limitations.md](limitations.md); accepted from 0.4.0 |
+| `UNIQUE (ref)` on a table you distribute by another column (`unique_without_distribution_column`) | a unique index belongs to one bucket | keep the value in a small reservation table distributed by it and write both rows in one transaction: [unique-across-groups.md](unique-across-groups.md) |
 | columnar storage for a table owned by a console role | `owner_not_trusted` | see the cluster setting above |
