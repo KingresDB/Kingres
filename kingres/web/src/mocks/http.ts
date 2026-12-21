@@ -90,6 +90,7 @@ const STATUS: Record<ProblemCode, number> = {
   cdc_disabled: 403,
   mirror_active: 409,
   source_in_use: 409,
+  mirror_targets_database: 409,
   cutover_not_ready: 409,
   cutover_open: 409,
   settings_not_applicable: 409,

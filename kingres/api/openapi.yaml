@@ -3382,7 +3382,7 @@ paths:
       description: |
         Drops the database on every shard group. Irreversible. The caller must repeat the database name in the
         `confirm` query parameter (type-the-name confirmation), otherwise 400 `validation_failed` with the field `confirm`. Ledger tables do not
-        protect a database from being dropped; the audit log keeps the record.
+        protect a database from being dropped; the audit log keeps the record. Refused with 409 `mirror_targets_database` while a mirror of change data capture targets the database in any state (the problem names the mirrors): a mirror that is not deleted would otherwise stay in the registry (possibly streaming) and a later database of the same name would become its target; stop the mirror (`stopCdcMirror`) and delete it (`deleteCdcMirror`) first.
       tags: [Databases]
       x-required-role: kingres_admin
       parameters:
@@ -13161,6 +13161,7 @@ components:
         - cdc_disabled
         - mirror_active
         - source_in_use
+        - mirror_targets_database
         - cutover_not_ready
         - cutover_open
         - settings_not_applicable

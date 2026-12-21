@@ -243,6 +243,7 @@ const (
 	CdcDisabled              Code = "cdc_disabled"
 	MirrorActive             Code = "mirror_active"
 	SourceInUse              Code = "source_in_use"
+	MirrorTargetsDatabase    Code = "mirror_targets_database"
 	CutoverNotReady          Code = "cutover_not_ready"
 	CutoverOpen              Code = "cutover_open"
 	SettingsNotApplicable    Code = "settings_not_applicable"
@@ -617,6 +618,7 @@ var specs = map[Code]struct {
 	CdcDisabled:              {403, "Mirroring is disabled", "cdc-disabled"},
 	MirrorActive:             {409, "The mirror is active", "mirror-active"},
 	SourceInUse:              {409, "The source is in use", "source-in-use"},
+	MirrorTargetsDatabase:    {409, "A mirror targets the database", "mirror-targets-database"},
 	CutoverNotReady:          {409, "The cutover is not ready", "cutover-not-ready"},
 	CutoverOpen:              {409, "A cutover is open", "cutover-open"},
 	SettingsNotApplicable:    {409, "The setting cannot be changed in this state", "settings-not-applicable"},
