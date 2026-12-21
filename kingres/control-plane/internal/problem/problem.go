@@ -226,6 +226,7 @@ const (
 	KeyCheckFailed                    Code = "key_check_failed"
 	KeySheetUnchecked                 Code = "key_sheet_unchecked"
 	RepositoryFull                    Code = "repository_full"
+	BackupArchiveWaiting              Code = "backup_archive_waiting"
 	EngineMajorMismatch               Code = "engine_major_mismatch"
 
 	// Contract 0.52.0 (live transfer, phase 24).
@@ -559,6 +560,7 @@ var specs = map[Code]struct {
 	KeyCheckFailed:                    {422, "The key does not open the repository", "key-check-failed"},
 	KeySheetUnchecked:                 {409, "The recovery sheet was never checked", "key-sheet-unchecked"},
 	RepositoryFull:                    {409, "The repository is full", "repository-full"},
+	BackupArchiveWaiting:              {409, "WAL archiving is waiting for a restart", "backup-archive-waiting"},
 	EngineMajorMismatch:               {409, "The backup is of another PostgreSQL major", "engine-major-mismatch"},
 	WarmupDisabled:                    {409, "Warm-up is switched off", "warmup-disabled"},
 	WarmupSettingConflict:             {422, "The settings disagree", "warmup-setting-conflict"},
@@ -748,5 +750,12 @@ func (p *Problem) WithChecks(c any) *Problem {
 // WithPlan attaches the plan of a failover request to a failover_needs_decision problem (contract 0.12.0).
 func (p *Problem) WithPlan(plan any) *Problem {
 	p.Plan = plan
+	return p
+}
+
+// WithInstances attaches the instances that a problem names (the figures of warm_budget_exceeded, contract 0.41.0; the instances that wait for the archive restart in
+// backup_archive_waiting, issue 114).
+func (p *Problem) WithInstances(i any) *Problem {
+	p.Instances = i
 	return p
 }

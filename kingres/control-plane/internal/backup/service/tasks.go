@@ -189,6 +189,9 @@ func (s *Service) StartRun(ctx context.Context, req RunRequest, actor string) (t
 		if paused {
 			return ErrPaused
 		}
+		if err := archiveWaiting(ctx, c); err != nil {
+			return err
+		}
 		st, err := catalog.LoadSettings(ctx, c)
 		if err != nil {
 			return err

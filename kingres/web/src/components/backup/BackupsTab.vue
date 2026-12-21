@@ -15,7 +15,13 @@ import type { Remedy } from '@/lib/remedies'
 import TaskActionDialog from '@/components/TaskActionDialog.vue'
 import BackupLineages from '@/components/backup/BackupLineages.vue'
 import { endpoints } from '@/api/endpoints'
-import { keys, useBackupList, useBackupRepositories, useBackupRuns } from '@/api/queries'
+import {
+  keys,
+  useBackupList,
+  useBackupOverview,
+  useBackupRepositories,
+  useBackupRuns,
+} from '@/api/queries'
 import type { components } from '@/api/schema'
 import { formatBytes } from '@/lib/format'
 
@@ -24,8 +30,29 @@ type Level = components['schemas']['BackupVerifyRequest']['level']
 const backups = useBackupList()
 const runs = useBackupRuns()
 const repos = useBackupRepositories()
+const overview = useBackupOverview()
 /** What a backup needs first: a repository that is ready. Said next to the button, with the step that gets it. */
 const needs = computed<{ reason: string; remedy: Remedy } | null>(() => {
+  // Issue 114: while an instance waits for the archive restart a run is refused (409 backup_archive_waiting), so the button says so and leads to the restart card.
+  const readiness = overview.data.value?.runReadiness
+  if (readiness && !readiness.ready)
+    return {
+      reason:
+        'WAL archiving is waiting for a restart of ' +
+        readiness.instances.length +
+        ' instance' +
+        (readiness.instances.length === 1 ? '' : 's') +
+        ' (' +
+        readiness.instances
+          .map((i) => 'instance ' + i.instanceId + ' on ' + i.serverId)
+          .join(', ') +
+        '). A backup needs the archive: restart them first.',
+      remedy: {
+        label: 'Restart the instances (Overview, Archiving)',
+        to: { name: 'backup' },
+        op: 'restartPendingInstances',
+      },
+    }
   if (!repos.query.isSuccess.value) return null
   const items = repos.items.value
   if (items.length === 0)

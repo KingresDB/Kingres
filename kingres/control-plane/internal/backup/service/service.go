@@ -45,6 +45,51 @@ var (
 	ErrRepositoryFull = errors.New("the repository is full")
 )
 
+// ArchiveWaitingError is 409 backup_archive_waiting: a backup run was asked for while instances still wait for the restart that switches archive_mode on. A run in that state
+// would copy the data and then wait for WAL segments that no instance can archive (until its own deadline, which ends it as wal_missing), so none is started (issue 114).
+type ArchiveWaitingError struct{ Instances []restartcard.Step }
+
+func (e *ArchiveWaitingError) Error() string {
+	parts := make([]string, len(e.Instances))
+	for i, st := range e.Instances {
+		parts[i] = fmt.Sprintf("instance %d (%s, group %d) on server %s", st.Instance, st.Role, st.Group, st.ServerID)
+	}
+	return "WAL archiving is waiting for a restart of " + strings.Join(parts, ", ") + ": a backup needs the archive, so restart them first (Backup page, restart card, or POST /api/v1/config/restarts with restartPendingInstances), then start the backup"
+}
+
+// waitingInstances are the instances of the card whose archive_mode still waits for a restart.
+func waitingInstances(card restartcard.Card) []restartcard.Step {
+	out := []restartcard.Step{}
+	for _, st := range card.Steps {
+		if st.ArchiveWaiting {
+			out = append(out, st)
+		}
+	}
+	return out
+}
+
+// RunReadiness is "runReadiness" of the overview: whether a backup run can be started now and, when it cannot, why. Today the one reason is archiveWaitingForRestart.
+func RunReadiness(card restartcard.Card) map[string]any {
+	w := waitingInstances(card)
+	if !card.Needed || len(w) == 0 {
+		return map[string]any{"ready": true, "instances": []restartcard.Step{}}
+	}
+	return map[string]any{"ready": false, "reason": "archiveWaitingForRestart", "detail": (&ArchiveWaitingError{Instances: w}).Error(), "instances": w}
+}
+
+// archiveWaiting reads the restart card from the readings that are fresh and returns the error that a run is refused with while an instance waits for the archive restart.
+func archiveWaiting(ctx context.Context, c *pgx.Conn) error {
+	readings, err := catalog.LoadReadings(ctx, c)
+	if err != nil {
+		return err
+	}
+	card := restartcard.Build(catalog.CurrentItems(readings, time.Now()))
+	if w := waitingInstances(card); card.Needed && len(w) > 0 {
+		return &ArchiveWaitingError{Instances: w}
+	}
+	return nil
+}
+
 // ValidationError is 400 validation_failed with one message.
 type ValidationError struct{ Field, Message string }
 
@@ -199,6 +244,7 @@ func (s *Service) Overview(ctx context.Context) (map[string]any, error) {
 		}
 		out["enabled"], out["paused"], out["repositories"] = true, paused, items
 		out["archiving"] = map[string]any{"state": state, "restart": card}
+		out["runReadiness"] = RunReadiness(card)
 		return nil
 	})
 	return out, err

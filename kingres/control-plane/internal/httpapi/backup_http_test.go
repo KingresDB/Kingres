@@ -12,6 +12,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restartcard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/service"
 	backupsettings "github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/settings"
 )
@@ -19,6 +20,8 @@ import (
 // fakeBackup answers like internal/backup/service with fixed data.
 type fakeBackup struct {
 	disabled bool
+	// waiting is the restart card while instances wait for the archive restart (issue 114): the overview says so and a run is refused.
+	waiting *restartcard.Card
 	patch    string
 	created  service.CreateRepositoryRequest
 	filter   catalog.BackupFilter
@@ -46,6 +49,12 @@ func (f *fakeBackup) Overview(context.Context) (map[string]any, error) {
 		return map[string]any{"enabled": false, "paused": false}, nil
 	}
 	out := map[string]any{"enabled": true, "paused": false, "repositories": []map[string]any{{"id": 1, "name": "main", "state": "ready"}}}
+	if f.waiting != nil {
+		out["archiving"] = map[string]any{"state": "waitingForRestart", "restart": *f.waiting}
+		out["runReadiness"] = service.RunReadiness(*f.waiting)
+	} else {
+		out["runReadiness"] = service.RunReadiness(restartcard.Card{})
+	}
 	if f.archiving != nil {
 		out["archiving"] = f.archiving
 	}
