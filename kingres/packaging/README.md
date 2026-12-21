@@ -398,6 +398,7 @@ set in `compose.yaml` (see [../control-plane/README.md](../control-plane/README.
 | Setting | Value here | Why |
 |---|---|---|
 | `KINGRES_INTERNAL_LISTEN` | `0.0.0.0:8092` | the mutual-TLS port of the server-to-server API, **the port above the REST port** (`KINGRES_LISTEN` is `0.0.0.0:8091`): a server is known to the others by its REST address and the internal API is looked up at the next port. Not published to the host; the nodes reach it over `kingres-net`. (The file said `8191` before the join test; `kingresd` expects the port above the REST port and warns otherwise.) |
+| `KINGRES_PEER_ADDRESS_REFRESH` | `5s` | the other servers are admitted by name, certificate and address; a container without a fixed address can come back with another one after a failover, and this setting makes every server look the names up again and rewrite its access rules (a certificate of the cluster is still required). Without it, give each container a fixed address |
 | `KINGRES_SERVER_HOST` | `kingres-N` | the server id: its certificate names it, the other nodes and the sharding extension connect to it. It is the container host name and resolves on the network |
 | `KINGRES_PG_LISTEN` | `0.0.0.0` (image default) | the other nodes' instances connect to the database port |
 | `KINGRES_ALLOW_REMOTE_SETUP` | `true` (image default) | the setup calls reach the panel port through the published port |
