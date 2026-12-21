@@ -168,4 +168,36 @@ func TestIntegrationRepairRestoredLedger(t *testing.T) {
 	if _, err := dst2.Exec(ctx, `SELECT 1 FROM s.notes_history_old`); err == nil {
 		t.Fatal("the drop variant kept a history table")
 	}
+	// The owner can drop the triggers of the restored history table by hand (it is not registered, so it is not protected). Then the table is not known to be a
+	// restored history table: drop is refused without a change, rename still works.
+	if _, err := adm.Exec(ctx, `CREATE DATABASE dst3`); err != nil {
+		t.Fatal(err)
+	}
+	dst3 := in.Connect(t, "dst3")
+	if _, err := dst3.Exec(ctx, `CREATE EXTENSION kingres_ledger`); err != nil {
+		t.Fatal(err)
+	}
+	restore3 := exec.Command(filepath.Join(bin, "psql"), append(common, "-X", "-q", "-v", "ON_ERROR_STOP=1", "-d", "dst3", "-f", file)...) //nolint:gosec // test
+	restore3.Env = env
+	if out, err := restore3.CombinedOutput(); err != nil {
+		t.Fatalf("restore 3: %v\n%s", err, out)
+	}
+	for _, trg := range []string{"kingres_ledger_block_modify", "kingres_ledger_block_truncate", "kingres_ledger_block_insert"} {
+		if _, err := dst3.Exec(ctx, `DROP TRIGGER `+trg+` ON s.notes_ledger_history`); err != nil {
+			t.Fatalf("the owner cannot drop %s of the restored history table: %v", trg, err)
+		}
+	}
+	if err := o.RepairRestoredLedger(ctx, "dst3", "s", "notes", req("updatable", "drop")); codeOf(err) != problem.Conflict {
+		t.Fatalf("drop of a history table without ledger triggers: %v", err)
+	}
+	var stillThere int
+	if err := dst3.QueryRow(ctx, `SELECT count(*)::int FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid WHERE c.relname = 'notes' AND g.tgname LIKE 'kingres_ledger%'`).Scan(&stillThere); err != nil || stillThere != 2 {
+		t.Fatalf("a refused repair changed the table: %d triggers %v", stillThere, err)
+	}
+	if err := o.RepairRestoredLedger(ctx, "dst3", "s", "notes", req("updatable", "rename")); err != nil {
+		t.Fatalf("rename of a history table without ledger triggers: %v", err)
+	}
+	if _, err := dst3.Exec(ctx, `UPDATE s.notes SET body = 'q'; SELECT 1 FROM s.notes_history_old`); err != nil {
+		t.Fatalf("after the rename: %v", err)
+	}
 }

@@ -65,6 +65,7 @@ ok(IPC::Run::run([ 'psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-d', $node->con
 #--------------------------------------------------------------------------
 # A. stuck
 #--------------------------------------------------------------------------
+$node->safe_psql('postgres', q(CREATE ROLE plain LOGIN));
 my ($rc, $o, $e) = run_sql('restored', q(INSERT INTO s.accounts VALUES (9, 'x')));
 isnt($rc, 0, 'A: a write to a restored table is refused');
 like($e, qr/not under ledger control/, 'A: ... as not under ledger control');
@@ -74,6 +75,11 @@ isnt($rc, 0, 'A: ledger_enable is refused on the restored append-only table');
 like($e, qr/already exists/, 'A: ledger_enable is refused on the restored updatable table (history table)');
 ($rc, $o, $e) = run_sql('restored', q(DROP TRIGGER kingres_ledger_capture ON s.accounts));
 like($e, qr/it is a ledger table/, 'A: DROP TRIGGER is refused to a superuser without the setting');
+# the restored history table is not registered, so it is not protected: a superuser (its owner here) can drop its triggers without the setting (L4 of the review)
+($rc, $o, $e) = run_sql('restored', q(BEGIN; DROP TRIGGER kingres_ledger_block_modify ON s.notes_ledger_history; DROP TRIGGER kingres_ledger_block_insert ON s.notes_ledger_history; ROLLBACK;));
+is($rc, 0, 'A: the triggers of the restored history table can be dropped by its owner without the setting') or diag($e);
+($rc, $o, $e) = run_sql('restored', q(DROP TRIGGER kingres_ledger_block_modify ON s.notes_ledger_history), '-U', 'plain');
+isnt($rc, 0, 'A: a role that does not own the restored history table cannot');
 
 #--------------------------------------------------------------------------
 # B. what the release does not allow
@@ -84,7 +90,6 @@ like($e, qr/it is a ledger table/, 'B: a registered table keeps its trigger, wit
 like($e, qr/cannot drop a trigger|part of the ledger/, 'B: the history table of a registered table keeps its triggers');
 ($rc, $o, $e) = run_sql('app', q(SET kingres_ledger.allow_manual_write = on; DROP TABLE s.accounts));
 isnt($rc, 0, 'B: a registered table cannot be dropped');
-$node->safe_psql('postgres', q(CREATE ROLE plain LOGIN));
 $node->safe_psql('restored', q(GRANT ALL ON SCHEMA s TO plain; GRANT ALL ON ALL TABLES IN SCHEMA s TO plain));
 ($rc, $o, $e) = run_sql('restored', q(SET kingres_ledger.allow_manual_write = on; DROP TRIGGER kingres_ledger_capture ON s.accounts), '-U', 'plain');
 isnt($rc, 0, 'B: a role that is not a superuser cannot release the table');
