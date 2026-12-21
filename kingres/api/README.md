@@ -451,6 +451,10 @@ Tag `Atomic visibility`: four operations for phase 8 (`kingres/docs/design/phase
 
 ## Changelog
 
+### Next revision (taken at the merge; patch release 0.5.6; not numbered yet)
+
+Written against 0.60.0 by the issue-105 change. One operation added (399 operations, 313 paths): `repairRestoredTableLedger` (`POST /databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/ledger/repair-restored`, role `kingres_admin`), with the schema `RepairRestoredTableLedgerRequest` (`mode`, `history` `rename|drop`, `acknowledgeLedgerRestart`), the new value `repairRestoredTableLedger` of `AuditAction`, and 409 `conflict` for a table that is registered or has no orphaned ledger triggers. Additive; a client built for 0.60.0 keeps working.
+
 ### 0.60.0
 
 Revision for the patch release 0.5.5 (console and control-plane fixes found with the screenshots of 0.5.4): one new optional field (additive), and texts. 0 operations added (398 operations, 312 paths), as in 0.59.0. A client built for 0.59.0 keeps working.
