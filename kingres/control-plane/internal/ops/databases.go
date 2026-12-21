@@ -702,7 +702,36 @@ func (o *Ops) PrepareDropDatabase(ctx context.Context, name string) (any, error)
 	if err != nil {
 		return nil, wrap(err)
 	}
+	if err := o.guardCdcMirrors(ctx, name); err != nil {
+		return nil, err
+	}
 	return dropParams{Name: name, Servers: ids(o.others(ctx))}, nil
+}
+
+// guardCdcMirrors refuses the drop of a database that a mirror of change data capture targets (409 mirror_targets_database), in any state of the mirror: the record
+// (kingres_cp.cdc_mirror, possibly streaming) names the database, so a database made again under the name would become its target. The exclusion trigger of migration 0062
+// refuses the drop task only while a mirror is active; a draft, ready, stopped, finished or failed mirror is deleted first (deleteCdcMirror).
+func (o *Ops) guardCdcMirrors(ctx context.Context, name string) error {
+	var names []string
+	err := o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, "SELECT name FROM kingres_cp.cdc_mirror WHERE database_name = $1 ORDER BY name", name)
+		if err != nil {
+			return err
+		}
+		names, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
+	if err != nil {
+		return wrap(err)
+	}
+	if len(names) > 0 {
+		return problem.New(problem.MirrorTargetsDatabase, mirrorTargetsDetail(name, names))
+	}
+	return nil
+}
+
+func mirrorTargetsDetail(db string, mirrors []string) string {
+	return fmt.Sprintf("Database %q cannot be dropped: it is the target of the mirror(s) %s. Stop each mirror (POST /cdc/mirrors/{mirrorId}/stop) and delete it (DELETE /cdc/mirrors/{mirrorId}), then drop the database.", db, strings.Join(mirrors, ", "))
 }
 
 func (o *Ops) stepDropDB(ctx context.Context, env *task.Env) error {
@@ -713,6 +742,9 @@ func (o *Ops) stepDropDB(ctx context.Context, env *task.Env) error {
 	// The guard is asked again here: a configuration change between the request and this step may have named the database (the configuration check refuses a
 	// database that a drop task holds, so the two cannot both pass; this is the second look).
 	if err := o.guardCronDatabase(ctx, p.Name); err != nil {
+		return err
+	}
+	if err := o.guardCdcMirrors(ctx, p.Name); err != nil {
 		return err
 	}
 	return o.dropDB(ctx, p)
@@ -763,7 +795,22 @@ func (o *Ops) stepDropSettings(ctx context.Context, env *task.Env) error {
 			return err
 		}
 		// The snapshots of its tables were in the database that is gone (phase 23): a later database of the same name must not find their rows.
-		_, err := tx.Exec(ctx, "DELETE FROM kingres_cp.table_snapshot WHERE database_name = $1", p.Name)
+		if _, err := tx.Exec(ctx, "DELETE FROM kingres_cp.table_snapshot WHERE database_name = $1", p.Name); err != nil {
+			return err
+		}
+		// Which task made which run of kingres_timepart was in the database too: the run ids of a database of the same name start at 1 again, and a stale row of
+		// the same (database, run) made the first partition.maintain of the new database fail with "the run of this task was not made" (issue 104).
+		if _, err := tx.Exec(ctx, "DELETE FROM kingres_cp.partition_run_task WHERE database_name = $1", p.Name); err != nil {
+			return err
+		}
+		// The database-level values of the configuration are applied by name to every database that exists: a database made again under the name would take over the
+		// ALTER DATABASE ... SET values of the one that is gone. The history (config_change) stays.
+		if _, err := tx.Exec(ctx, "DELETE FROM kingres_cp.config_value WHERE level = 'database' AND scope_id = $1", p.Name); err != nil {
+			return err
+		}
+		// The stage of atomic visibility (mode, readiness, the pushed catalog version) was the one of the database that is gone; the new one starts off, as a database
+		// that has no row does (design 4.1). The Store has a Delete for this that no step called.
+		_, err := tx.Exec(ctx, "DELETE FROM kingres_cp.av_database WHERE database_name = $1", p.Name)
 		return err
 	})
 }

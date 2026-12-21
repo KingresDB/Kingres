@@ -286,3 +286,12 @@ type AcknowledgeLedgerDivergenceRequest struct {
 	Reason  string `json:"reason"`
 	Confirm string `json:"confirm"`
 }
+
+// RepairRestoredTableLedgerRequest is the body of POST .../ledger/repair-restored (added in contract 0.61.0).
+type RepairRestoredTableLedgerRequest struct {
+	Mode string `json:"mode"`
+	// History is what happens to the restored history table of an updatable table: rename (the default) or drop.
+	History string `json:"history,omitempty"`
+	// AcknowledgeLedgerRestart must be true: the table starts a new chain and the restored copy is not the original ledger.
+	AcknowledgeLedgerRestart bool `json:"acknowledgeLedgerRestart"`
+}

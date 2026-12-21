@@ -480,6 +480,28 @@ kl_classify(Oid relid, Oid extoid)
 }
 
 /*
+ * kl_orphan_release_ok
+ *		Whether a superuser may drop the ledger triggers of this table: the
+ *		table carries them but is not registered in kingres.ledger_table,
+ *		which is what a table looks like in a database restored from a dump
+ *		(the dump has the triggers and not the registry; the restored database
+ *		has the identity of a new chain, ADR 0028).  Such a table is under no
+ *		chain, so releasing it removes nothing the ledger holds; it is how the
+ *		restored table is repaired and then put under the new chain with
+ *		ledger_enable.  Like every manual act on the ledger it needs a
+ *		superuser acting as itself in a session that turned
+ *		kingres_ledger.allow_manual_write on, and it never applies to a
+ *		registered table, to a history table, or while the registry cannot be
+ *		trusted.
+ */
+static bool
+kl_orphan_release_ok(Oid relid)
+{
+	return kl_manual_write_ok() && !kl_registry_untrusted() &&
+		!kl_is_registered(relid) && !kl_is_history(relid);
+}
+
+/*
  * kl_rv_relid
  *		Resolve a RangeVar once, and lock the relation with the lock the
  *		statement is going to take, so that the name cannot be moved to
@@ -1043,7 +1065,8 @@ kl_check_drop(DropStmt *stmt, Oid extoid)
 				kind = kl_classify(relid, extoid);
 				if (kind == KL_CATALOG_LEDGER ||
 					(kind == KL_USER_LEDGER && stmt->removeType == OBJECT_TRIGGER &&
-					 kl_is_ledger_trigger_name(objname)))
+					 kl_is_ledger_trigger_name(objname) &&
+					 !kl_orphan_release_ok(relid)))
 					kl_reject("drop a trigger, rule or policy of table",
 							  get_rel_name(relid), kind);
 			}
@@ -2228,7 +2251,8 @@ kl_drop_protected(Oid classId, Oid objectId, int subId, Oid extoid)
 					if (kind == KL_CATALOG_LEDGER)
 						result = true;
 					else if (kind == KL_USER_LEDGER)
-						result = kl_is_ledger_trigger_name(NameStr(trig->tgname));
+						result = kl_is_ledger_trigger_name(NameStr(trig->tgname)) &&
+							!kl_orphan_release_ok(trig->tgrelid);
 				}
 				systable_endscan(scan);
 				table_close(rel, AccessShareLock);

@@ -367,10 +367,12 @@ func (o *Ops) stepMaintainBegin(ctx context.Context, env *task.Env) error {
 	for {
 		run, err := o.beginRun(ctx, p, asOf)
 		if err == nil {
+			// The run was made just now by this task, so a record of the same (database, run) is the one of a database that was dropped and made again under the
+			// same name (its run ids start at 1 again): it is replaced, never kept (issue 104; DO NOTHING left the task without a run).
 			_ = env.SetDetail(ctx, "")
 			if err := o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
 				_, err := tx.Exec(ctx, `INSERT INTO kingres_cp.partition_run_task (database_name, run_id, task_id, started_by) VALUES ($1, $2, $3, $4)
-					ON CONFLICT (database_name, run_id) DO NOTHING`, p.Database, run, env.Task.ID, p.Actor)
+					ON CONFLICT (database_name, run_id) DO UPDATE SET task_id = EXCLUDED.task_id, started_by = EXCLUDED.started_by, created_at = now()`, p.Database, run, env.Task.ID, p.Actor)
 				return err
 			}); err != nil {
 				return err

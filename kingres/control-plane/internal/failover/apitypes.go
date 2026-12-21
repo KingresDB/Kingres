@@ -67,6 +67,8 @@ type Plan struct {
 	Blockers          []Blocker   `json:"blockers"`
 	WillStopRebalance bool        `json:"willStopRebalance"`
 	Groups            []GroupPlan `json:"groups"`
+	// Warnings are things the operator should know that do not stop the request (the cluster has two servers: no majority once one is lost). Added in 0.60.x (issue 111).
+	Warnings []string `json:"warnings"`
 }
 
 // GroupProgress is FailoverGroupProgress.

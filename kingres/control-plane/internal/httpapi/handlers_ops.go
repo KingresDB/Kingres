@@ -48,6 +48,7 @@ func (s *Server) opsHandlers() map[string]handlerFunc {
 		"dropDatabase":              s.dropDatabase,
 		"distributeTable":           s.distributeTable,
 		"enableTableLedger":         s.enableTableLedger,
+		"repairRestoredTableLedger": s.repairRestoredTableLedger,
 		"executeQuery":              s.executeQuery,
 		"cancelStatement":           s.cancelStatement,
 		"cancelTask":                s.cancelTask,
@@ -949,5 +950,31 @@ func (s *Server) resumeTask(_ *call, w http.ResponseWriter, r *http.Request) err
 		return s.storeProblem(r, err, "No such task.")
 	}
 	s.writeJSON(w, r, http.StatusOK, withCancelGuard(t))
+	return nil
+}
+
+// repairRestoredTableLedger puts a table of a restored database, whose ledger triggers have no registration, under a new ledger chain (issue 105).
+func (s *Server) repairRestoredTableLedger(_ *call, w http.ResponseWriter, r *http.Request) error {
+	o, err := s.needOps()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	db, schema, table := pp.pathName("databaseName"), pp.pathName("schemaName"), pp.pathName("tableName")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	var req api.RepairRestoredTableLedgerRequest
+	if err := s.body(w, r, &req); err != nil {
+		return err
+	}
+	if err := o.RepairRestoredLedger(r.Context(), db, schema, table, req); err != nil {
+		return err
+	}
+	t, err := s.deps.Store.Table(r.Context(), db, schema, table)
+	if err != nil {
+		return s.storeProblem(r, err, "Table does not exist.")
+	}
+	s.writeJSON(w, r, http.StatusOK, t.Table)
 	return nil
 }

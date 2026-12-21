@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.60.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.61.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). A running server serves the document of its own build at `GET /api/v1/openapi.yaml` and `/api/v1/openapi.json` (signed in, any role; the release page of a version carries the same file, and `kingres-cli openapi` fetches it). `go generate ./internal/contract` (in `kingres/control-plane`) also writes the compressed copy that `kingresd` embeds, so a change of this file is followed by that command. Lint it and run the mechanical rule check with:
 
 ```
@@ -451,6 +451,33 @@ Tag `Atomic visibility`: four operations for phase 8 (`kingres/docs/design/phase
 
 ## Changelog
 
+### 0.61.0
+
+Revision for the patch release 0.5.6 (the fixes of the GitHub issues 101 to 114 and 116): one operation, one optional field on each of two answers, two problem codes, and texts. 1 operation added (399 operations, 313 paths). The revision is additive; a client built for 0.60.0 keeps working.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- **`repairRestoredTableLedger`** (`POST /databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/ledger/repair-restored`, role `kingres_admin`; issue 105), with the schema `RepairRestoredTableLedgerRequest` (`mode`, `history` `rename|drop`, `acknowledgeLedgerRestart`), the new value `repairRestoredTableLedger` of `AuditAction`, and 409 `conflict` for a table that is registered or has no orphaned ledger triggers. It puts a table of a database restored from `pg_dump` under a new ledger chain.
+- `FailoverPlan.warnings` (optional, a list of strings; issue 111): things to know that do not stop a failover. A cluster of two servers says so there.
+- `BackupOverview.runReadiness` (optional; `BackupRunReadiness`: `ready`, `reason` `archiveWaitingForRestart`, `detail` and the `instances` that still wait for the restart; issue 114): whether a backup run can be started now.
+- `ProblemCode` has `backup_archive_waiting` (409; `startBackupRun` while an instance still waits for the restart that switches `archive_mode` on; `Problem.instances` names them) and `mirror_targets_database` (409; `dropDatabase` while any mirror of change data capture targets the database).
+
+#### Behaviour
+
+- `startRebalance`, `previewRebalancePlan` and the automatic rebalance plan each sharded database on its own, so the buckets of every database are spread over the servers (issue 110); the number of moves of a preview is the number the run makes, and `movesTotal` of a report is done + failed + skipped.
+- `dropDatabase` answers 409 `mirror_targets_database` while a mirror targets the database, in any state of the mirror (before, only an active mirror stopped it).
+- `startBackupRun` answers 409 `backup_archive_waiting` between `backup enable` and the restart of the instances, and a scheduled run is skipped with that reason.
+- `listDatabases` and `getDatabase` fill `Database.ledgerSummary` from the same source as `getLedgerStatus` (before, `verificationState` and `lastVerifiedBlockHeight` were always null; issue 106).
+- `failoverServer` in mode `hard` on the map group is accepted by a server that can authorize the session and reach a majority of the servers, not by the lone survivor of a cluster of two servers; the 503 that a survivor answers now says that its PostgreSQL was stopped by the lease watchdog and what to do (issue 111).
+
+#### Documentation
+
+- The descriptions of `failoverServer`, `dropDatabase`, `startBackupRun`, `Problem.instances` and `Database.ledgerSummary` follow the behaviour above.
+
 ### 0.60.0
 
 Revision for the patch release 0.5.5 (console and control-plane fixes found with the screenshots of 0.5.4): one new optional field (additive), and texts. 0 operations added (398 operations, 312 paths), as in 0.59.0. A client built for 0.59.0 keeps working.
@@ -547,7 +574,7 @@ None.
 - The secret of a source (`password`, `clientKey`, `clientCertificate`, `rootCertificate`) is write-only and is kept in the shared credential store as a secret of the kind `cdc-source`; no response has one. A change of the kind, host, port, user, database, container or instance needs the secret again (422 `secret_rebind_required`).
 - `updateCdcMirrorSettings` changes `onTruncate` (`block` or `apply`) of a mirror and per table (`inherit`, `block`, `apply`) while the mirror runs; it is audited with the old and the new value.
 - Tasks that take time answer 202 with a `Task`: `deleteCdcMirror`, `preflightCdcMirror`, `startCdcMirror`, `stopCdcMirror`, `resnapshotCdcMirror`, `repairCdcMirrorGuard`, `resumeCdcMirrorAfterRestore`, `releaseCdcMirrorTables`, `planCdcCutover`, `cutoverCdcMirror`, `finishCdcMirror` and `cancelCdcCutover`. `TaskKind` has the twelve kinds `cdc.preflight`, `cdc.prepare`, `cdc.snapshot.table`, `cdc.stop`, `cdc.guard.repair`, `cdc.resumeAfterRestore`, `cdc.release`, `cdc.abandon`, `cdc.cutover.plan`, `cdc.cutover`, `cdc.cutover.cancel` and `cdc.finish`, and `TaskSubject.type` has `cdc`; a client that does not know them shows them as sent.
-- `ProblemCode` has `cdc_disabled` (403), `mirror_active`, `source_in_use`, `cutover_not_ready`, `cutover_open`, `settings_not_applicable`, `cutover_not_level`, `finish_committed`, `not_blocked_by_truncate`, `resnapshot_required`, `driver_changed`, `position_lost`, `restore_unsafe` (409), `verification_failed`, `fk_unresolved`, `owner_role_invalid`, `secret_rebind_required`, `durability_async`, `ack_required`, `package_missing`, `driver_missing`, `runner_incompatible`, `source_not_ready`, `source_version_unsupported`, `type_refused`, `tables_without_key`, `name_collision`, `snapshot_too_long`, `not_available_in_container` (422), `runner_unavailable` and `runner_memory_unavailable` (503). `plan_stale`, `preflight_stale`, `address_refused` and `credential_seal_unavailable` are used as they are.
+- `ProblemCode` has `cdc_disabled` (403), `mirror_active`, `source_in_use`, `mirror_targets_database` (409; `dropDatabase` while any mirror targets the database, added in 0.61.0), `cutover_not_ready`, `cutover_open`, `settings_not_applicable`, `cutover_not_level`, `finish_committed`, `not_blocked_by_truncate`, `resnapshot_required`, `driver_changed`, `position_lost`, `restore_unsafe` (409), `verification_failed`, `fk_unresolved`, `owner_role_invalid`, `secret_rebind_required`, `durability_async`, `ack_required`, `package_missing`, `driver_missing`, `runner_incompatible`, `source_not_ready`, `source_version_unsupported`, `type_refused`, `tables_without_key`, `name_collision`, `snapshot_too_long`, `not_available_in_container` (422), `runner_unavailable` and `runner_memory_unavailable` (503). `plan_stale`, `preflight_stale`, `address_refused` and `credential_seal_unavailable` are used as they are.
 - `AlertKind` has `cdcBehind`, `cdcRetentionRisk`, `cdcRetentionLost`, `cdcBroken`, `cdcStructureChanged`, `cdcTableBlocked`, `cdcCutoverBlocked`, `mirrorGuardBroken`, `cdcRunnerFailing`, `cdcPackageMissing`, `cdcSlotBehind`, `cdcSecretUnsealed`, `cdcConnectionHint` and `cdcReferenceWritable` (a role can write to a mirrored reference table, decision P25-16; `warning`).
 - `AuditAction` has the operation ids of the tag that change something and the events `cdc.broken`, `cdc.positionLost`, `cdc.tableBlocked`, `cdc.truncateApplied`, `cdc.guardBroken`, `cdc.cutoverLevel`, `cdc.cutoverVerified` and `cdc.finished` (actor `system`). A change of the cluster settings is audited as `updateClusterSettings` with the member `cdc`.
 - Schemas: `CdcSource`, `CdcSourceCreate`, `CdcSourceUpdate`, `CdcSourceTest`, `CdcMirror`, `CdcMirrorCreate`, `CdcMirrorUpdate`, `CdcMirrorSettings`, `CdcMirrorSettingsUpdate`, `CdcMirrorTable`, `CdcEvent`, `CdcServerList`, `CdcCutover`, `CdcCutoverRequest`, `CdcFinishRequest`, `CdcSettings` and `CdcSettingsUpdate`.
@@ -1423,7 +1450,7 @@ None.
 - `AlertKind` has `certificateAuthorityUnavailable` (`critical`, subject `cluster`): the map group was failed over, the new manager leader
   holds no key of the certificate authority, and no certificate can be issued, renewed or revoked until the operator restores `pki/ca.key` and
   `pki/revoked.json` from the backup of the old leader. A client that does not know the kind shows it as an alert of an unknown kind.
-- `failoverServer` for the server that runs the primary of the map group (the manager leader) is answered by any server that does not hear it:
+- `failoverServer` for the server that runs the primary of the map group (the manager leader) is answered by a server that does not hear it and that can authorize the session and reach a majority of the servers (a lone survivor of a cluster of two servers can do neither, issue 111; see the operator guide):
   202 with a `Task` whose `id` is 0 while no task can be recorded (the steps of the bootstrap, `state` `running`), `Location: /api/v1/failover`.
   `GET /tasks/0` and `GET /failover` are answered by the server that runs the bootstrap until the task is recorded; `GET /failover` then names it
   in `taskId`. In mode `hard` only; `dryRun` and `graceful` answer 422 `unsupported_operation`.

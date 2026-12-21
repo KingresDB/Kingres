@@ -8,8 +8,9 @@
  * gives the unreferenced tail of the file back to the operating system, it
  * removes the stripe catalog rows of files no relation uses any more, and it
  * reports itself to the statistics collector, which resets the counter that
- * triggers autovacuum after inserts.  Space in the middle of the file is not
- * reused (README, "Limits"); VACUUM FULL rewrites the table and returns it.
+ * triggers autovacuum after inserts.  Space in the middle of the file is listed
+ * for reuse by the next stripes (C8, kc_free_space) but not given back to the
+ * operating system; VACUUM FULL rewrites the table and returns it.
  *
  * Portions Copyright (c) 2026, RooyeKhat Media Co
  * SPDX-License-Identifier: AGPL-3.0-only
@@ -572,6 +573,40 @@ kc_index_vacuum(Relation rel, bool skip, double live_rows, BufferAccessStrategy 
 		pfree(st.r);
 }
 
+/*
+ * Where the space of the file stands after a VACUUM (issue 107): blocks of the file, blocks held by the
+ * stripes visible now, and blocks the metapage lists for the next stripes to take (C8).  What is left of
+ * the difference, the blocks that no visible stripe uses and the list does not name, is waiting for the
+ * next VACUUM (stripes a merge replaced in this very VACUUM are still wanted by older snapshots, so they
+ * cannot be listed before it ends) or, when it lies before the last stripe, for VACUUM FULL.
+ */
+static void
+kc_space_summary(Relation rel, uint64 *file, uint64 *used, uint64 *listed)
+{
+	Snapshot	ls = kc_latest_snapshot();
+	int			n;
+	int			i;
+	KcStripeInfo *s = kc_catalog_load(rel, ls, &n);
+	KcFreeExtent cur[KC_MAX_FREE_EXTENTS];
+	int			ncur;
+
+	*file = RelationGetNumberOfBlocks(rel);
+	*used = 1;					/* the metapage */
+	for (i = 0; i < n; i++)
+	{
+		*used += s[i].block_count;
+		pfree(s[i].cid_points);
+		pfree(s[i].col_stats);
+	}
+	if (s)
+		pfree(s);
+	pfree(ls);
+	*listed = 0;
+	ncur = kc_meta_free_read(rel, cur, KC_MAX_FREE_EXTENTS);
+	for (i = 0; i < ncur; i++)
+		*listed += cur[i].nblocks;
+}
+
 void
 kc_relation_vacuum(KC_VACUUM_PARAMS)
 {
@@ -664,6 +699,24 @@ kc_relation_vacuum(KC_VACUUM_PARAMS)
 	if (!failsafe)
 		kc_vacuum_compact_small(rel);
 	KC_REPORT_VACUUM(rel, (PgStat_Counter) rows, 0, starttime);
+
+	/* VACUUM VERBOSE says what became of the space (issue 107: the figures of columnar_info alone do not) */
+	if (params->options & VACOPT_VERBOSE)
+	{
+		uint64		file;
+		uint64		used;
+		uint64		listed;
+
+		kc_space_summary(rel, &file, &used, &listed);
+		ereport(INFO,
+				(errmsg("table \"%s.%s\": columnar: file of %llu blocks, %llu used by stripes, %llu listed free for the next stripes to reuse, %llu unreferenced and not listed",
+						get_namespace_name(RelationGetNamespace(rel)),
+						RelationGetRelationName(rel),
+						(unsigned long long) file, (unsigned long long) used,
+						(unsigned long long) listed,
+						(unsigned long long) (file > used + listed ? file - used - listed : 0)),
+				 errdetail("Blocks listed free are written over by the next stripes; they are given back to the operating system only at the end of the file.  Blocks not listed yet are listed by the next VACUUM once no snapshot or writer needs them.  Only VACUUM FULL shrinks a file whose free blocks lie before its last stripe.")));
+	}
 
 	/*
 	 * What heap's vacuum does for autovacuum (vacuumlazy.c): one LOG line when

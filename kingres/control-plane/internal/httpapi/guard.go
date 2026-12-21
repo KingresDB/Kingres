@@ -528,6 +528,11 @@ func (s *Server) currentRolesFor(r *http.Request, username, opID string, claimed
 			WithHeader("WWW-Authenticate", `Bearer realm="kingresd"`)
 	case err != nil:
 		s.log.Error("re-checking the role of a session", "request_id", stateOf(r).id, "error", err)
+		if leaderLossOperations[opID] && s.deps.LeaderTrusted != nil && !s.deps.LeaderTrusted() && s.deps.Ops != nil && s.deps.Ops.StartMayUseStaleRoles(r.Context()) {
+			// Issue 111: the server does not hear the manager leader and its own PostgreSQL does not run, so nothing can be authorized here; say so (same status
+			// and code) instead of the generic text.
+			return nil, problem.New(problem.ServiceUnavailable, LeaderLostInstanceStoppedDetail).WithRetryAfter(5)
+		}
 		return nil, problem.New(problem.ServiceUnavailable, "The role of this session cannot be checked right now.").WithRetryAfter(5)
 	case len(roles) == 0:
 		return nil, problem.New(problem.Unauthenticated, "The role of this session no longer has a cluster role; sign in again.").
@@ -564,3 +569,9 @@ func (s *Server) alternativeServers(ctx context.Context) []string {
 	}
 	return append(leaders, rest...)
 }
+
+// LeaderLostInstanceStoppedDetail is the detail of the 503 a failover call gets when this server does not hear the manager leader and its own PostgreSQL is
+// not running (issue 111): the role of the session is read from that PostgreSQL, so nothing can be authorized here. A minority never promotes the map group,
+// so in a cluster of two servers the lost server has to be started again.
+const LeaderLostInstanceStoppedDetail = "This server does not hear the manager leader, and its PostgreSQL was stopped by the lease watchdog, so the role of this session cannot be checked and nothing can be authorized here. " +
+	"In a cluster of two servers start the lost server again (a single survivor is a minority and never promotes the map group). With three or more servers use a server that hears the leader."

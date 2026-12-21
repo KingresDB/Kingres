@@ -334,3 +334,74 @@ func TestStaleTokenForAnotherServerIsNotSent(t *testing.T) {
 		t.Fatalf("expired: %d %q", code, errs)
 	}
 }
+
+// A restart of the instance that hosts the system database makes GET /tasks/{id} answer 503 system_database_stopped for a few polls; --wait
+// keeps following and reports the real end state (issue 109).
+func TestWaitFollowsThroughTheStoppedSystemDatabase(t *testing.T) {
+	var polls int32
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, b []byte) {
+		if r.Method == "GET" && r.URL.Path == "/api/v1/tasks/7" {
+			n := atomic.AddInt32(&polls, 1)
+			switch {
+			case n == 1:
+				writeJSONBody(w, 200, `{"id":7,"kind":"config.restart","state":"running","progress":{"percent":0,"currentStep":"stop"},"error":null}`)
+			case n <= 4:
+				problem(w, 503, "system_database_stopped", "The instance that hosts the system database is stopped.")
+			default:
+				writeJSONBody(w, 200, `{"id":7,"kind":"config.restart","state":"done","progress":{"percent":100,"currentStep":"done"},"error":null}`)
+			}
+			return
+		}
+		w.Header().Set("Location", "/api/v1/tasks/7")
+		writeJSONBody(w, 202, `{"id":7,"kind":"config.restart","state":"pending","progress":{"percent":0},"error":null}`)
+	})
+	e := newEnv(t, f)
+	code, out, errs := e.run("database", "create", "sales", "--wait")
+	if code != 0 || !strings.Contains(out, "done") {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errs)
+	}
+	if n := strings.Count(errs, "cannot answer now (503 system_database_stopped)"); n != 1 {
+		t.Fatalf("the note must appear once, got %d:\n%s", n, errs)
+	}
+	// The task ends failed after the window: the real end state is reported.
+	polls = 0
+	f2 := newFake(t, func(w http.ResponseWriter, r *http.Request, b []byte) {
+		if n := atomic.AddInt32(&polls, 1); n == 1 {
+			problem(w, 503, "system_database_stopped", "stopped")
+			return
+		}
+		writeJSONBody(w, 200, `{"id":7,"kind":"config.restart","state":"failed","progress":{"percent":50},"error":{"code":"sql_error","message":"it broke"}}`)
+	})
+	e2 := newEnv(t, f2)
+	if code, out, _ := e2.run("task", "wait", "7"); code != ExitTaskFailed || !strings.Contains(out, "it broke") {
+		t.Fatalf("failed after the window: %d %q", code, out)
+	}
+}
+
+// The wait stops at --wait-timeout when the server keeps answering 503; other problems and a wrong address still end it at once.
+func TestWaitTransientAnswersAreBoundedAndOthersEndIt(t *testing.T) {
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, b []byte) {
+		problem(w, 503, "system_database_stopped", "stopped")
+	})
+	e := newEnv(t, f)
+	start := time.Now()
+	code, _, errs := e.runReal("task", "wait", "7", "--wait-timeout", "150ms")
+	if code != ExitTimeout || !strings.Contains(errs, "goes on") {
+		t.Fatalf("timeout: %d %q", code, errs)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatal("the timeout did not stop the wait")
+	}
+	f = newFake(t, func(w http.ResponseWriter, r *http.Request, b []byte) {
+		problem(w, 503, "node_uninitialized", "no cluster")
+	})
+	e = newEnv(t, f)
+	if code, _, _ := e.run("task", "wait", "7"); code != ExitUnavailable || f.count() != 1 {
+		t.Fatalf("node_uninitialized: %d, %d requests", code, f.count())
+	}
+	f = newFake(t, func(w http.ResponseWriter, r *http.Request, b []byte) { problem(w, 500, "internal", "bug") })
+	e = newEnv(t, f)
+	if code, _, _ := e.run("task", "wait", "7"); code != ExitUnavailable || f.count() != 1 {
+		t.Fatalf("500: %d, %d requests", code, f.count())
+	}
+}

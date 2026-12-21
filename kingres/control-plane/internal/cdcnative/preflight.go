@@ -202,8 +202,12 @@ func AckCode(id, subject string) string {
 	return id
 }
 
-// CanEmitMessageQuery reads, from the catalog and without trying the write, whether the source's role may call pg_logical_emit_message (trial X8).
-const CanEmitMessageQuery = `SELECT has_function_privilege('pg_catalog.pg_logical_emit_message(boolean, text, text, boolean)', 'EXECUTE')`
+// CanEmitMessageQuery reads, from the catalog and without trying the write, whether the source's role may call pg_logical_emit_message (trial X8). It names no signature:
+// PostgreSQL 17 and later have (boolean, text, text, boolean DEFAULT false), 15 and 16 have (boolean, text, text) and a bytea form, and has_function_privilege on a signature the
+// server does not have fails with 42883. The query takes every function of that name whose first three arguments are (boolean, text, text); an absent function gives false.
+const CanEmitMessageQuery = `SELECT COALESCE(bool_or(has_function_privilege(p.oid, 'EXECUTE')), false) FROM pg_catalog.pg_proc p
+WHERE p.pronamespace = 'pg_catalog'::regnamespace AND p.proname = 'pg_logical_emit_message' AND p.pronargs >= 3
+AND p.proargtypes[0] = 'boolean'::regtype AND p.proargtypes[1] = 'text'::regtype AND p.proargtypes[2] = 'text'::regtype`
 
 // Finish sorts the items and sets the digest of the report: of the items (id, severity, subject, whether it is given) and the methods, so that a change of the source or of
 // the acknowledgements makes another digest.

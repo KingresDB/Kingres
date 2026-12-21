@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
@@ -125,5 +126,44 @@ func TestRebalanceRoleIsCheckedBeforeMapGroupUnavailable(t *testing.T) {
 			}
 		}
 		wantProblem(t, e.do(req{method: "POST", path: "/api/v1/rebalance", bearer: e.token(auth.RoleAdmin), body: map[string]any{}}), 503, "map_group_unavailable")
+	}
+}
+
+// Issue 111: a failover call that cannot be authorized because the server does not hear the leader and its own PostgreSQL does not run says so (the same
+// 503 service_unavailable); with a running instance, or with the leader heard, the text stays the generic one, and no authentication changed.
+func TestLeaderLostWithAStoppedInstanceSaysWhatHappened(t *testing.T) {
+	trusted := true
+	ie := newInstanceEnv(t, func(d *Deps) {
+		d.LeaderTrusted = func() bool { return trusted }
+		d.Forwarder = &direct{leader: "dead-leader"}
+		d.MapFailover = &fakeMapFailover{}
+	})
+	tok := ie.token(auth.RoleAdmin)
+	if w := ie.do(req{method: "GET", path: "/api/v1/cluster", bearer: tok}); w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	body := map[string]any{"mode": "hard", "allowDataLoss": true}
+	post := func() map[string]any {
+		return wantProblem(t, ie.do(req{method: "POST", path: "/api/v1/servers/dead-leader/failover", bearer: tok, body: body}), 503, "service_unavailable")
+	}
+	trusted = false
+	ie.clock.Advance(10 * time.Second)
+	ie.fa.mu.Lock()
+	ie.fa.err = auth.ErrUnavailable
+	ie.fa.mu.Unlock()
+	// The instance runs but cannot be asked: the generic text.
+	if d, _ := post()["detail"].(string); d != "The role of this session cannot be checked right now." {
+		t.Errorf("running instance: %q", d)
+	}
+	// The instance was stopped by the watchdog (not by an operator): the explanation.
+	ie.fi.mu.Lock()
+	ie.fi.running = false
+	ie.fi.mu.Unlock()
+	if d, _ := post()["detail"].(string); d != LeaderLostInstanceStoppedDetail || !strings.Contains(d, "start the lost server again") {
+		t.Errorf("stopped instance: %q", d)
+	}
+	// Every other call keeps its text, and no call is authorized from a stale role.
+	if w := ie.do(req{method: "GET", path: "/api/v1/cluster", bearer: tok}); w.Code != http.StatusServiceUnavailable || strings.Contains(w.Body.String(), "lease watchdog") {
+		t.Errorf("another call: %d %s", w.Code, w.Body.String())
 	}
 }

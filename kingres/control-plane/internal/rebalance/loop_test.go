@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -213,6 +214,7 @@ func (f *fakeCluster) RunMove(ctx context.Context, m Move, _ int64) error {
 	f.ran = append(f.ran, m)
 	f.runs = append(f.runs, fmt.Sprintf("%d", m.Bucket))
 	ch := f.block[m.Bucket]
+	try := len(f.runs)
 	fail := f.failFor[m.Bucket] > 0
 	if fail {
 		f.failFor[m.Bucket]--
@@ -232,7 +234,7 @@ func (f *fakeCluster) RunMove(ctx context.Context, m Move, _ int64) error {
 		f.mu.Unlock()
 	}
 	if fail {
-		return &MoveError{Err: errors.New("simulated failure of the copy")}
+		return &MoveError{Err: fmt.Errorf("simulated failure of the copy (call %d)", try)}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -602,6 +604,86 @@ func TestEveryMoveKeepsItsMarkWithItsRow(t *testing.T) {
 	for _, m := range moves {
 		if !m.Marked {
 			t.Errorf("the row of %s has no mark", m.Move.Key())
+		}
+	}
+}
+
+// Issue 103: the row of a bucket is one row for all its attempts, and a new attempt clears its error. The text of the
+// attempt that gives the bucket up also names the errors of the attempts before it, so that the report does not show
+// the last error alone.
+func TestGivenUpMoveKeepsTheErrorsOfItsEarlierAttempts(t *testing.T) {
+	c := newCluster(map[int32]int32{0: 1}, map[int32]int32{0: 2})
+	c.failFor[0] = 100
+	r := &memRows{}
+	_, _ = r.CreateRun(context.Background(), Options{}, nil)
+	if err := testLoop(c, r).Moves(context.Background(), Options{}); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := r.state("shop/1/0")
+	if m.State != MoveFailed || m.Attempts != 3 {
+		t.Fatalf("bucket 0: %+v", m)
+	}
+	for _, want := range []string{"(call 3)", "attempt 1: simulated failure of the copy (call 1)", "attempt 2: simulated failure of the copy (call 2)"} {
+		if !strings.Contains(m.Error, want) {
+			t.Errorf("the error %q lacks %q", m.Error, want)
+		}
+	}
+	if !strings.HasPrefix(m.Error, "simulated failure of the copy (call 3)") {
+		t.Errorf("the last attempt does not come first: %q", m.Error)
+	}
+	if len(m.Error) > 500 {
+		t.Errorf("the error is longer than the row keeps: %d", len(m.Error))
+	}
+	// A bucket that fails once keeps the text of its error as it was.
+	c = newCluster(map[int32]int32{0: 1}, map[int32]int32{0: 2})
+	c.failFor[0] = 1
+	r = &memRows{}
+	_, _ = r.CreateRun(context.Background(), Options{}, nil)
+	l := testLoop(c, r)
+	if err := l.Moves(context.Background(), Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.failures["shop/1/0"]; len(got) != 1 || got[0] != "simulated failure of the copy (call 1)" {
+		t.Errorf("failures: %v", got)
+	}
+}
+
+// The text of the task names the reason of the first buckets that were given up.
+func TestJudgeNamesTheReasonOfAGivenUpBucket(t *testing.T) {
+	rows := []MoveRow{
+		{Seq: 1, Move: Move{Database: "d", Colocation: 1, Bucket: 24}, State: MoveFailed, Attempts: 3, Error: "snapshot reference 0x1 is not owned by resource owner TopTransaction"},
+	}
+	v := Judge(rows, 3)
+	want := "1 bucket moves failed and were given up after 3 attempts: d/1/24 (snapshot reference 0x1 is not owned by resource owner TopTransaction)"
+	if v.Text != want {
+		t.Errorf("text %q, want %q", v.Text, want)
+	}
+}
+
+// plainFailCluster ends the session of every move with an error that is not the extension's own (a lost
+// connection), and the extension reports the move as undone.
+type plainFailCluster struct{ *fakeCluster }
+
+func (plainFailCluster) RunMove(context.Context, Move, int64) error {
+	return errors.New("lost the connection to node s1")
+}
+func (plainFailCluster) Recover(context.Context, MoveRow) (string, string, error) {
+	return MoveFailed, "interrupted; undone by kingres.resume_bucket_moves()", nil
+}
+
+// Issue 103: when a session ends with an error and the extension then settles the move, the record keeps the error of
+// the session next to the extension's text, which says only that the move was undone.
+func TestSessionErrorIsKeptWithTheRecoveryText(t *testing.T) {
+	c := plainFailCluster{newCluster(map[int32]int32{0: 1}, map[int32]int32{0: 2})}
+	r := &memRows{}
+	_, _ = r.CreateRun(context.Background(), Options{}, nil)
+	if err := testLoop(c, r).Moves(context.Background(), Options{}); err != nil {
+		t.Fatal(err)
+	}
+	m, _ := r.state("shop/1/0")
+	for _, want := range []string{"interrupted; undone by kingres.resume_bucket_moves()", "lost the connection to node s1"} {
+		if !strings.Contains(m.Error, want) {
+			t.Errorf("the error %q lacks %q", m.Error, want)
 		}
 	}
 }

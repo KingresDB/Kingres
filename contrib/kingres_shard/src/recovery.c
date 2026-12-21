@@ -1708,6 +1708,7 @@ kingres_shard_recovery_worker_main(Datum main_arg)
 		run_av_gc = strcmp(mode, "recovery") == 0 && cat->present && cat->local_node_id != 0 &&
 			OidIsValid(kingres_shard_catalog_relid("dtx_member")) &&
 			OidIsValid(kingres_shard_catalog_relid("av_state"));
+		/* The worker is started for one pass in this database and exits (proc_exit below), so the per-database mode read at its start is current (issue 101); the launcher connects to no database and does not read the mode. */
 		if (run_av_gc && kingres_shard_av_mode == KS_AV_ENFORCE)
 			kingres_shard_av_note_enforce();
 

@@ -8,10 +8,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/jobs"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restartcard"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/schedule"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/service"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
@@ -209,5 +213,62 @@ func TestTheOperationsThatStartATaskCheckBeforeTheyStart(t *testing.T) {
 	s.Tasks = nil
 	if _, err := s.StartProbe(ctx, id, "t"); !errors.Is(err, service.ErrUnsupported) {
 		t.Fatalf("%v", err)
+	}
+}
+
+// Issue 114: while an instance waits for the archive restart a run is refused with the instances named, a scheduled run is skipped with the reason, and once the
+// restart is reported (a fresh reading without the wait) the run starts.
+func TestARunIsRefusedWhileArchivingWaitsForARestart(t *testing.T) {
+	s, sys, dataDir := newService(t)
+	ctx := context.Background()
+	rec := &recorder{}
+	s.Tasks, s.Topology = rec, topo{0: "a"}
+	if err := catalog.SetEnabled(ctx, sys, true); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(dataDir, "repo1")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.CreateRepository(ctx, service.CreateRepositoryRequest{Name: "main", Kind: "directory", Directory: dir, AcknowledgePlainDirectory: true}, "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := r["id"].(int64)
+	if err := catalog.RecordProbe(ctx, sys, id, true, "", map[string]any{"ok": true}); err != nil {
+		t.Fatal(err)
+	}
+	waiting := restartcard.Item{ServerID: "a", Instance: 1, Group: 0, Role: "primary", ArchivePending: true, Pending: []string{"archive_mode"}}
+	if err := catalog.SaveReading(ctx, sys, "a", time.Now(), []restartcard.Item{waiting}); err != nil {
+		t.Fatal(err)
+	}
+	var aw *service.ArchiveWaitingError
+	if _, err := s.StartRun(ctx, service.RunRequest{Kind: "full"}, "t"); !errors.As(err, &aw) || len(aw.Instances) != 1 || aw.Instances[0].Instance != 1 {
+		t.Fatalf("a run while archive_mode waits: %v", err)
+	}
+	var sk *schedule.Skip
+	if _, err := (service.ScheduleStarter{S: s}).StartRun(ctx, "full", id, 1, false, "schedule"); !errors.As(err, &sk) || !strings.Contains(sk.Reason, "WAL archiving is waiting for a restart") {
+		t.Fatalf("a scheduled run is skipped with the reason: %v", err)
+	}
+	if len(rec.got) != 0 {
+		t.Fatalf("no task was started: %+v", rec.got)
+	}
+	o, err := s.Overview(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rr, _ := o["runReadiness"].(map[string]any); rr["ready"] != false {
+		t.Fatalf("the overview says it before: %v", o["runReadiness"])
+	}
+	// the restart was taken: the server reports again without the wait
+	waiting.ArchivePending, waiting.Pending = false, nil
+	if err := catalog.SaveReading(ctx, sys, "a", time.Now(), []restartcard.Item{waiting}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.StartRun(ctx, service.RunRequest{Kind: "full"}, "t"); err != nil {
+		t.Fatalf("after the restart: %v", err)
+	}
+	if o, _ = s.Overview(ctx); o["runReadiness"].(map[string]any)["ready"] != true {
+		t.Fatalf("%v", o["runReadiness"])
 	}
 }

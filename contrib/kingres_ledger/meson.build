@@ -119,6 +119,7 @@ tests += {
       't/041_schema_spoof.pl',
       't/042_catalog_trust.pl',
       't/043_old_script_schema_check.pl',
+      't/044_restore_repair.pl',
     ],
   },
 }

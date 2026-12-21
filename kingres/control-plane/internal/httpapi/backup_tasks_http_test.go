@@ -64,6 +64,8 @@ func (f *fakeBackup) StartRun(_ context.Context, req service.RunRequest, actor s
 		return task.Task{}, err
 	}
 	switch {
+	case f.waiting != nil:
+		return task.Task{}, &service.ArchiveWaitingError{Instances: f.waiting.Steps}
 	case f.unreachable:
 		return task.Task{}, service.ErrUnreachable
 	case f.busy:
