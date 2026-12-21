@@ -10516,7 +10516,7 @@ export interface components {
              */
             mode: "appendOnly" | "updatable";
             /**
-             * @description What happens to the restored `<table>_ledger_history` table. `rename` keeps it as `<table>_history_old`; `drop` removes it. Ignored when the table has none.
+             * @description What happens to the restored `<table>_ledger_history` table. Only an `updatable` table has a history table; in `appendOnly` mode this field is ignored and a table of that name is never touched. `rename` keeps it as `<table>_history_old`; `drop` deletes the old history rows for good. A table of that name is touched only when the triggers of the ledger are on it (the same rule for `rename` and `drop`); otherwise the request is refused with 409 and nothing changes.
              * @default rename
              * @enum {string}
              */

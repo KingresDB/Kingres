@@ -38,3 +38,16 @@ func TestConnectErrorSeparatesRejectionFromUnreachable(t *testing.T) {
 		}
 	}
 }
+
+func TestConnectErrorAdviceFitsTheCause(t *testing.T) {
+	e := Entry{Group: 2, PrimaryServer: "node-b"}
+	pw := fmt.Errorf("failed: %w", &pgconn.PgError{Code: "28P01", Message: `password authentication failed for user "kingresd"`})
+	got := connectError(e, pw)
+	if !errors.Is(got, ErrConnectionRejected) || strings.Contains(got.Error(), "peer-address-refresh") || !strings.Contains(got.Error(), "credentials") {
+		t.Errorf("a wrong password must point to the credentials, not the address: %v", got)
+	}
+	cert := connectError(e, errors.New("remote error: tls: bad certificate"))
+	if strings.Contains(cert.Error(), "peer-address-refresh") || !strings.Contains(cert.Error(), "certificates") {
+		t.Errorf("a certificate refusal must point to the certificates: %v", cert)
+	}
+}

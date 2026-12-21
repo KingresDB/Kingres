@@ -194,10 +194,25 @@ func TestIntegrationRepairRestoredLedger(t *testing.T) {
 	if err := dst3.QueryRow(ctx, `SELECT count(*)::int FROM pg_trigger g JOIN pg_class c ON c.oid = g.tgrelid WHERE c.relname = 'notes' AND g.tgname LIKE 'kingres_ledger%'`).Scan(&stillThere); err != nil || stillThere != 2 {
 		t.Fatalf("a refused repair changed the table: %d triggers %v", stillThere, err)
 	}
-	if err := o.RepairRestoredLedger(ctx, "dst3", "s", "notes", req("updatable", "rename")); err != nil {
+	if err := o.RepairRestoredLedger(ctx, "dst3", "s", "notes", req("updatable", "rename")); codeOf(err) != problem.Conflict {
 		t.Fatalf("rename of a history table without ledger triggers: %v", err)
 	}
-	if _, err := dst3.Exec(ctx, `UPDATE s.notes SET body = 'q'; SELECT 1 FROM s.notes_history_old`); err != nil {
-		t.Fatalf("after the rename: %v", err)
+	var kept *string
+	if err := dst3.QueryRow(ctx, `SELECT pg_catalog.to_regclass('s.notes_history_old')::text`).Scan(&kept); err != nil || kept != nil {
+		t.Fatalf("a table without ledger triggers was renamed: %v %v", kept, err)
+	}
+	// A user table with the name of a history table, in an append_only repair: it is never touched.
+	if _, err := dst3.Exec(ctx, `CREATE TABLE s.accounts_ledger_history (x int); INSERT INTO s.accounts_ledger_history VALUES (7)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.RepairRestoredLedger(ctx, "dst3", "s", "accounts", req("appendOnly", "rename")); err != nil {
+		t.Fatalf("accounts on dst3: %v", err)
+	}
+	var x int
+	if err := dst3.QueryRow(ctx, `SELECT x FROM s.accounts_ledger_history`).Scan(&x); err != nil || x != 7 {
+		t.Fatalf("the user table was touched: %d %v", x, err)
+	}
+	if err := dst3.QueryRow(ctx, `SELECT count(*)::int FROM pg_class WHERE relname = 'accounts_history_old'`).Scan(&x); err != nil || x != 0 {
+		t.Fatalf("the user table was renamed: %d %v", x, err)
 	}
 }

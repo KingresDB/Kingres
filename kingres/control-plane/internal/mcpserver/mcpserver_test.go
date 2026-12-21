@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -829,5 +830,25 @@ func TestWaitTaskThroughStoppedSystemDatabase(t *testing.T) {
 	c.initialize(nil)
 	if _, isErr := c.tool(toolWait, map[string]any{"taskId": 12, "timeoutSeconds": 60}); !isErr || b.called("getTask") != 1 {
 		t.Fatalf("other 503 must end the wait (calls %d)", b.called("getTask"))
+	}
+}
+
+// When the deadline of the wait comes while the answer is still a transient 503, the result is the "still running, it goes on" text of a timeout, not the problem text.
+func TestWaitDeadlineDuringTransient503(t *testing.T) {
+	stopped := &CallError{Status: 503, Problem: json.RawMessage(`{"code":"system_database_stopped"}`), Message: "stopped"}
+	errs := make([]*CallError, 50)
+	for i := range errs {
+		errs[i] = stopped
+	}
+	b := &fakeBackend{roles: []string{"kingres_ops"}, taskErrs: errs}
+	var tick int64
+	c := startWith(t, Policy{}, b, func(o *Options) {
+		base := time.Unix(1_800_000_000, 0)
+		o.Now = func() time.Time { return base.Add(time.Duration(atomic.AddInt64(&tick, 1)) * time.Second) }
+	})
+	c.initialize(nil)
+	text, isErr := c.tool(toolWait, map[string]any{"taskId": 12, "timeoutSeconds": 3})
+	if isErr || !strings.Contains(text, "it goes on") || strings.Contains(text, "stopped") {
+		t.Fatalf("wait at the deadline: error=%v %q", isErr, text)
 	}
 }
