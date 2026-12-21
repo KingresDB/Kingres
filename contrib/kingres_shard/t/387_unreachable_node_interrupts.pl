@@ -23,6 +23,9 @@
 #      longer here than the statement_timeout): the statement_timeout ends the wait;
 #   E. the wait of the backend shows a wait event of its own;
 # and afterwards the node is reachable again and the cluster works.
+#
+# The cut depends on the behaviour of Linux with a full listen backlog (the SYN of a connection that does not
+# fit is dropped and not answered with a reset); cut() checks that a new connection really does not get through.
 
 use strict;
 use warnings FATAL => 'all';
@@ -33,13 +36,17 @@ use PostgreSQL::Test::Utils;
 use Test::More;
 use Time::HiRes qw(time sleep);
 use IO::Socket::INET;
+use IO::Select;
 use IPC::Run ();
 use KsProxy;
 use KingresShardTest qw(make_node keys_of_group);
 
-my $NODE_TIMEOUT = 20;			# what the cancel request's own socket waits for a SYN that is dropped, before the fix
-my $CONNECT = 10;
-my $LIMIT = 8;					# the longest that a stopped statement may take (seconds): far below node_timeout
+my $NODE_TIMEOUT = 30;			# what the cancel request's own socket waits for a SYN that is dropped, before the fix
+my $CONNECT = 16;
+# The bound of every case.  Fixed code: A about 4 s, B, C and D about 2 s.  Unfixed code: A about node_timeout + 3 = 33 s,
+# B and C about node_timeout + 1 = 31 s, D = node_connect_timeout = 16 s.  12 s leaves three times the fixed time
+# for a loaded machine and still 4 s below the shortest broken case.
+my $LIMIT = 12;
 my $conf = "kingres_shard.node_timeout = $NODE_TIMEOUT\nkingres_shard.node_connect_timeout = $CONNECT\n";
 my $tmp = $PostgreSQL::Test::Utils::tmp_check;
 
@@ -60,23 +67,43 @@ is($n1->safe_psql('postgres', "SELECT v FROM public.ui WHERE id = $remote"), '0'
 
 my @fillers;
 
+# Does a new connection to the forwarder get through to the node?  An SSLRequest is answered by the
+# node itself ('N' or 'S'), so an answer within a second means that the forwarder accepts and forwards.
+sub reaches_node
+{
+	my $c = IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => $proxy->port, Timeout => 1) or return 0;
+	syswrite($c, pack('NN', 8, 80877103));
+	my $sel = IO::Select->new($c);
+	return 0 unless $sel->can_read(1);
+	return sysread($c, my $buf, 1) ? 1 : 0;
+}
+
+# The cut: the forwarder swallows what the sessions that exist send and stops accepting; the queue of its
+# listening socket is filled until a new connection no longer gets through (no fixed sleep: the state is
+# looked at).  This depends on how Linux treats a full listen backlog (the SYN is dropped and the client
+# retries); on a system that answers with a reset instead, the connects fail at once and the test is not valid.
 sub cut
 {
 	$proxy->set(swallow_all => 1, swallow_after => 0, stall_accept => 1);
-	sleep 0.6;					# the forwarder sees the file
-	# fill the queue of the listening socket: what is left of the connections gets no answer to its SYN
-	for (1 .. 300)
+	my $deadline = time + 30;
+	while (time < $deadline)
 	{
-		my $s = IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => $proxy->port, Blocking => 0);
-		push @fillers, $s if $s;
+		for (1 .. 100)
+		{
+			my $s = IO::Socket::INET->new(PeerAddr => '127.0.0.1', PeerPort => $proxy->port, Blocking => 0);
+			push @fillers, $s if $s;
+		}
+		last unless reaches_node();
 	}
+	ok(!reaches_node(), 'the node is cut: a new connection does not get through');
 }
 
 sub heal
 {
 	@fillers = ();
 	$proxy->set(swallow_all => 0, swallow_after => '', stall_accept => 0);
-	sleep 0.6;
+	my $deadline = time + 30;
+	sleep 0.2 while !reaches_node() && time < $deadline;
 }
 
 # A session that has used the node (unless $warm is false), sleeps while the node is cut, then runs
@@ -88,7 +115,7 @@ sub start_session
 	open(my $h, '>', $script) or die "$script: $!";
 	print $h "UPDATE public.ui SET v = v + 1 WHERE id = $remote;\n" if $warm;
 	print $h "SELECT 'WARM ' || pg_backend_pid();\n";
-	print $h "SELECT pg_sleep(3);\n";
+	print $h "SELECT pg_sleep(6);\n";
 	print $h "$prelude\n";
 	print $h "SELECT 'T0 ' || extract(epoch FROM clock_timestamp());\n";
 	print $h "$stmt\n";
@@ -166,12 +193,12 @@ for my $case (['B', 'pg_cancel_backend'], ['C', 'pg_terminate_backend'])
 	my $pid = wait_warm($s);
 	cut();
 	my $seen = '';
-	my $deadline = time + 4;
+	my $deadline = time + 10;	# the statement starts when the pg_sleep of the session ends and lasts about 2 s
 	while (time < $deadline && $seen eq '')
 	{
 		$seen = $n1->safe_psql('postgres',
 			"SELECT coalesce(wait_event_type || '/' || wait_event, '') FROM pg_stat_activity WHERE pid = $pid AND state = 'active' AND query LIKE 'UPDATE public.ui%'");
-		sleep 0.2 if $seen eq '';
+		sleep 0.1 if $seen eq '';
 	}
 	my ($elapsed, $out, $err) = finish($s);
 	ok(defined $elapsed, 'D: the session finished its statement') or diag("$out\n$err");
