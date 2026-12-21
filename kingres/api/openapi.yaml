@@ -2023,7 +2023,7 @@ paths:
       operationId: startBackupRun
       summary: Start a backup run
       description: |
-        Added in 0.49.0 (phase 22). Starts the task `backup.run` (subject type `cluster`, id `backup`): a full or an incremental backup of every group, one after the other. A run gives way to a failover, a server operation, a configuration task and a rebalance, and never refuses one of them. An incremental backup is taken from the primary of its group; with `fallbackToFull` a failed incremental backup is taken again as a full one. 409 `backup_disabled` while the feature is off, 409 `operation_in_progress`, 409 `repository_unreachable` when the repository is not `ready`, 409 `repository_full` when the repository is a directory with less than `repository.fullPercentFree` percent of its file system free (the archive is not refused by this: it is what must not be lost). The setting `backup.maxParallelGroups` (default 1) is how many groups the run backs up at once; it is read when the run is asked for.
+        Added in 0.49.0 (phase 22). Starts the task `backup.run` (subject type `cluster`, id `backup`): a full or an incremental backup of every group, one after the other. A run gives way to a failover, a server operation, a configuration task and a rebalance, and never refuses one of them. An incremental backup is taken from the primary of its group; with `fallbackToFull` a failed incremental backup is taken again as a full one. 409 `backup_disabled` while the feature is off, 409 `operation_in_progress`, 409 `repository_unreachable` when the repository is not `ready`, 409 `backup_archive_waiting` (added after 0.60.0, release 0.5.6, issue 114: an instance still waits for the restart that switches `archive_mode` on; `instances` names them; the overview shows the same reason as `runReadiness`), 409 `repository_full` when the repository is a directory with less than `repository.fullPercentFree` percent of its file system free (the archive is not refused by this: it is what must not be lost). The setting `backup.maxParallelGroups` (default 1) is how many groups the run backs up at once; it is read when the run is asked for.
       tags: [Backup]
       x-required-role: kingres_ops
       requestBody:
@@ -12877,6 +12877,8 @@ components:
 
         Added in 0.46.0 (issue 59): 409 `adoption_refused` (the database cannot be adopted; `checks` has the refusing checks).
 
+        Added after 0.60.0 (release 0.5.6; issue 114): 409 `backup_archive_waiting` (a backup run was asked for while an instance still waits for the restart that switches `archive_mode` on; `instances` names them; restart them, then start the run).
+
         Added in 0.41.0 (phase 20; Warm-up): 409 `warmup_disabled` (the master switch or the switch of the part that the operation needs is off; `detail` names it), `warm_budget_exceeded` (the policy does not fit the budget of an instance; `instances` has the figures), `table_not_warmable`, `newest_not_supported`, `policy_binding_ok`, `adopt_stale`, `table_not_found`, `revision_conflict`, `warmup_run_in_progress`, `warmup_run_finished`, `warmup_no_target`, `extension_untrusted`, `advice_stale`, `advice_cannot_fit`, `memory_lowering_not_acknowledged`, `memory_override_present`, `memory_shares_present`, `memory_change_staged`, `nothing_staged`, `preload_worker_slots`, `wal_directory_unusable`, `wal_move_system_database`, `wal_move_switchover_required`, `wal_move_in_progress`, `warmup_database_off`, `memory_ceiling_exceeded`, `memory_overcommitted`, `autoprewarm_not_available`; 422 `warmup_setting_conflict`; 503 `warmup_busy` (with `Retry-After`: the session cap of an instance or a single-flight reading).
 
         422: `table_not_eligible` (added in 0.14.0: the table cannot take the requested change; `blockers` says why).
@@ -13091,6 +13093,7 @@ components:
         - key_check_failed
         - key_sheet_unchecked
         - repository_full
+        - backup_archive_waiting
         - engine_major_mismatch
         - av_objects_missing
         - av_node_unreachable
@@ -13253,7 +13256,7 @@ components:
           items: { $ref: '#/components/schemas/TableBlocker' }
         instances:
           type: array
-          description: 'Added in 0.41.0 (phase 20). For `warm_budget_exceeded`: the figures of every instance, not only of the ones that fail, the worst first: `serverId`, `instanceId`, `role`, `sharedBuffersBytes`, `budgetBytes`, `demandBytes`, `withPolicyBytes` and `overByBytes` (null when the instance fits).'
+          description: 'Added in 0.41.0 (phase 20). For `warm_budget_exceeded`: the figures of every instance, not only of the ones that fail, the worst first: `serverId`, `instanceId`, `role`, `sharedBuffersBytes`, `budgetBytes`, `demandBytes`, `withPolicyBytes` and `overByBytes` (null when the instance fits). Added after 0.60.0 (release 0.5.6; issue 114): for `backup_archive_waiting` the instances that wait for the archive restart, with `serverId`, `instanceId`, `group`, `role`, `archiveWaiting` and `downtime`.'
           items: { type: object, additionalProperties: true }
         checks:
           type: array
@@ -24586,6 +24589,7 @@ components:
         enabled: { type: boolean }
         paused: { type: boolean }
         archiving: { $ref: '#/components/schemas/BackupArchiving' }
+        runReadiness: { $ref: '#/components/schemas/BackupRunReadiness' }
         repositories:
           type: array
           items:
@@ -24595,6 +24599,27 @@ components:
               id: { type: integer, format: int64 }
               name: { type: string }
               state: { $ref: '#/components/schemas/BackupRepositoryState' }
+    BackupRunReadiness:
+      type: object
+      description: |
+        Added after 0.60.0 (release 0.5.6; issue 114). Whether a backup run can be started now, present while the feature is on. `ready` is false and `reason` is `archiveWaitingForRestart` while an instance still waits for the restart that switches `archive_mode` on: `startBackupRun` answers 409 `backup_archive_waiting` then, and a scheduled run is skipped with the reason recorded on the schedule. `instances` are the instances that wait (the same entries as `archiving.restart.steps` with `archiveWaiting` true). Three milestones are separate: backup is enabled (`enabled`), a verified backup exists, and a restore drill was done; this field says only that a run can start.
+      required: [ready, instances]
+      properties:
+        ready: { type: boolean }
+        reason: { type: string, enum: [archiveWaitingForRestart] }
+        detail: { type: string }
+        instances:
+          type: array
+          items:
+            type: object
+            required: [serverId, instanceId, group, role, archiveWaiting, downtime]
+            properties:
+              serverId: { $ref: '#/components/schemas/ServerId' }
+              instanceId: { type: integer, format: int32 }
+              group: { type: integer, format: int32 }
+              role: { type: string, enum: [primary, standby] }
+              archiveWaiting: { type: boolean }
+              downtime: { type: boolean }
     BackupArchiving:
       type: object
       description: |

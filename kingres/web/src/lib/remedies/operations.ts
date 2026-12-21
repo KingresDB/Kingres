@@ -20,6 +20,11 @@ export const operationsRemedies: RemedyMap = {
     to: backup('repositories'),
     op: 'probeBackupRepository',
   },
+  backup_archive_waiting: {
+    label: 'Restart the instances that wait',
+    to: backup(),
+    op: 'restartPendingInstances',
+  },
   repository_full: {
     label: 'Expire old backups',
     to: backup('repositories'),
