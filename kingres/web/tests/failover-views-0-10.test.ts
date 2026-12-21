@@ -341,6 +341,16 @@ describe('the plan table', () => {
     expect(el).toHaveTextContent('Steps (2)')
   })
 
+  it('shows the warnings of the plan (a cluster of two servers) and nothing when there are none', () => {
+    const a = render(FailoverPlanTable, {
+      props: { plan: plan({ warnings: ['This cluster has two servers, so no majority exists once one of them is lost.'] }) },
+    })
+    expect(a.container.querySelector('[data-testid="plan-warnings"]')).toHaveTextContent(/two servers/)
+    a.unmount()
+    const b = render(FailoverPlanTable, { props: { plan: plan() } })
+    expect(b.container.querySelector('[data-testid="plan-warnings"]')).toBeNull()
+  })
+
   it('states that a running rebalance will be stopped first', () => {
     const { container } = render(FailoverPlanTable, {
       props: { plan: plan({ willStopRebalance: true }) },

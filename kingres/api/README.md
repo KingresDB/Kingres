@@ -1427,7 +1427,7 @@ None.
 - `AlertKind` has `certificateAuthorityUnavailable` (`critical`, subject `cluster`): the map group was failed over, the new manager leader
   holds no key of the certificate authority, and no certificate can be issued, renewed or revoked until the operator restores `pki/ca.key` and
   `pki/revoked.json` from the backup of the old leader. A client that does not know the kind shows it as an alert of an unknown kind.
-- `failoverServer` for the server that runs the primary of the map group (the manager leader) is answered by any server that does not hear it:
+- `failoverServer` for the server that runs the primary of the map group (the manager leader) is answered by a server that does not hear it and that can authorize the session and reach a majority of the servers (a lone survivor of a cluster of two servers can do neither, issue 111; see the operator guide):
   202 with a `Task` whose `id` is 0 while no task can be recorded (the steps of the bootstrap, `state` `running`), `Location: /api/v1/failover`.
   `GET /tasks/0` and `GET /failover` are answered by the server that runs the bootstrap until the task is recorded; `GET /failover` then names it
   in `taskId`. In mode `hard` only; `dryRun` and `graceful` answer 422 `unsupported_operation`.

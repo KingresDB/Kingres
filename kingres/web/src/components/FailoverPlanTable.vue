@@ -31,6 +31,19 @@ const none = computed(() => props.plan.groups.length === 0)
       <span aria-hidden="true">&#9432;</span>
       <span>The running rebalance will be stopped first.</span>
     </p>
+    <div
+      v-if="plan.warnings && plan.warnings.length > 0"
+      class="notice tone-warn"
+      role="status"
+      data-testid="plan-warnings"
+    >
+      <span aria-hidden="true">&#9650;</span>
+      <ul class="blockers">
+        <li v-for="(w, i) in plan.warnings" :key="i">
+          <SafeName :value="w" kind="text" :max="600" />
+        </li>
+      </ul>
+    </div>
     <div v-if="plan.blockers.length > 0" class="notice tone-warn" data-testid="plan-blockers">
       <span aria-hidden="true">&#9650;</span>
       <div class="stack" style="gap: var(--s-1)">

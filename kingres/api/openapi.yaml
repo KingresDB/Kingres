@@ -1241,7 +1241,7 @@ paths:
         `unsupported_operation` for a request that cannot run on this server (see 0.28.0 below for the map group).
 
         **0.13.0, the map group.** The failover of the server that runs the primary of the map group (and the manager
-        leader) is accepted by any server that does not hear it, in mode `hard` only (`dryRun` and `graceful` answer 422
+        leader) is accepted by a server that does not hear it and that can authorize the session and reach a majority of the servers (not by the lone survivor of a cluster of two servers, issue 111), in mode `hard` only (`dryRun` and `graceful` answer 422
         `unsupported_operation`): the server asks a server that hosts a ready standby of the map group to run the bootstrap, and
         answers 202 with a Task whose `id` is 0, `state` `running` and the steps of the bootstrap, with `Location: /api/v1/failover`;
         the client polls `GET /failover` (answered by that server) until `taskId` is not null, then `GET /tasks/{id}` on the new
@@ -14786,6 +14786,10 @@ components:
         groups:
           type: array
           items: { $ref: '#/components/schemas/FailoverGroupPlan' }
+        warnings:
+          type: array
+          items: { type: string }
+          description: Added after 0.60.0 (issue 111). Things to know that do not stop the request. A cluster of two servers says so here (with no third voter, the server that survives the loss of the other cannot elect a manager leader, its primary is fenced by its lease, and a hard failover sent to the survivor is refused because a minority never promotes the map group; start the lost server again or add a third server, see the failover guide). Absent from an older server.
     FailoverBlocker:
       type: object
       description: Why a failover cannot proceed as asked.
