@@ -448,6 +448,15 @@ func (l *Loop) moves(ctx context.Context, opts Options) error {
 				l.Sleep(ctx, min(wait, l.Poll*4))
 				continue
 			}
+			// Planned counts the moves of the first plan and the moves that later plans added. A move that a later plan
+			// does not list any more is not needed (the moves made since balance the placement), so it is not part of the
+			// run: the totals are what was done, failed or skipped, not a count that nothing ever accounts for (issue 110).
+			if n := len(Current(rows)); n < run.Planned {
+				l.log().Info("rebalance: planned moves that the placement made unnecessary are dropped from the totals", "planned", run.Planned, "accounted", n)
+				if err := l.Rows.SetPlanned(ctx, n); err != nil {
+					return err
+				}
+			}
 			l.Backend.Cleanup(ctx)
 			return nil
 		}

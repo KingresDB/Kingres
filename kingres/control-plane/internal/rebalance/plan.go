@@ -53,12 +53,12 @@ func (b *PG) Plan(ctx context.Context, dbs []string, o Options) ([]Move, error) 
 	if o.DrainServer != "" {
 		o.ExcludeServers = append(append([]string(nil), o.ExcludeServers...), o.DrainServer)
 	}
-	extra, err := b.extraLoads(ctx, dbs, o)
+	extra, nodes, err := b.extraLoads(ctx, dbs, o)
 	if err != nil {
 		return nil, err
 	}
 	var out []Move
-	for _, db := range dbs {
+	for i, db := range dbs {
 		var has bool
 		if err := b.withShard(ctx, db, func(c *pgx.Conn) (err error) { has, err = hasPlanRebalance(ctx, c); return }); err != nil {
 			return nil, err
@@ -126,8 +126,45 @@ func (b *PG) Plan(ctx context.Context, dbs []string, o Options) ([]Move, error) 
 			return nil, err
 		}
 		out = append(out, moves...)
+		carryLoad(extra, nodes, dbs[i+1:], db, moves)
 	}
 	return out, nil
+}
+
+// nodeMap relates the groups of each database to the primary nodes (host and port) they run on: group numbers belong to one
+// catalog each, the node is what the databases have in common.
+type nodeMap struct {
+	nodeOf  map[string]map[int32]string
+	groupAt map[string]map[string]int32
+}
+
+// carryLoad applies the moves planned for one database to the extra load of the databases that are planned after it, so
+// that the plan of the whole run is the one the loop will make: the loop plans again before each move and then sees the
+// placement the earlier moves made. Without it every database is planned against the start placement of the others, a
+// scale-out of two databases plans the moves of both although the moves of the first already balance the servers, and the
+// moves of the second are never made (issue 110).
+func carryLoad(extra map[string]map[string]float64, nodes *nodeMap, later []string, db string, moves []Move) {
+	if nodes == nil || len(later) == 0 {
+		return
+	}
+	for _, m := range moves {
+		cost := float64(m.Cost)
+		if cost <= 0 {
+			cost = 1
+		}
+		from, to := nodes.nodeOf[db][m.From], nodes.nodeOf[db][m.To]
+		for _, o := range later {
+			if extra[o] == nil {
+				continue
+			}
+			if g, ok := nodes.groupAt[o][from]; ok {
+				extra[o][fmt.Sprint(g)] -= cost
+			}
+			if g, ok := nodes.groupAt[o][to]; ok {
+				extra[o][fmt.Sprint(g)] += cost
+			}
+		}
+	}
 }
 
 // groupsOfServers resolves server ids to the groups whose primary runs on them in one database; an id that
@@ -148,18 +185,18 @@ func (b *PG) groupsOfServers(ctx context.Context, db string, servers []string) (
 // extraLoads is, for each database, the load that the other databases of the run put on each group of it
 // (design 4.4, extra_load): their group_load, matched to the groups of the database by the primary node
 // (host and port), because group numbers belong to one catalog each. It is empty for a run of one database.
-func (b *PG) extraLoads(ctx context.Context, dbs []string, o Options) (map[string]map[string]float64, error) {
+func (b *PG) extraLoads(ctx context.Context, dbs []string, o Options) (map[string]map[string]float64, *nodeMap, error) {
 	if len(dbs) < 2 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	o.ExcludeServers = nil
 	loads, err := b.Loads(ctx, dbs, o)
 	if err != nil {
 		var pe *problem.Problem
 		if errors.As(err, &pe) && pe.Code == problem.UnsupportedOp {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return nil, err
+		return nil, nil, err
 	}
 	// load per primary node (the server), per database
 	perDB := map[string]map[string]float64{}
@@ -170,13 +207,17 @@ func (b *PG) extraLoads(ctx context.Context, dbs []string, o Options) (map[strin
 		perDB[l.Database][l.Node] += l.Load
 	}
 	out := map[string]map[string]float64{}
+	nm := &nodeMap{nodeOf: map[string]map[int32]string{}, groupAt: map[string]map[string]int32{}}
 	for _, db := range dbs {
 		groups := map[string]int32{}
+		nm.nodeOf[db] = map[int32]string{}
 		for _, l := range loads {
 			if l.Database == db {
 				groups[l.Node] = l.Group
+				nm.nodeOf[db][l.Group] = l.Node
 			}
 		}
+		nm.groupAt[db] = groups
 		e := map[string]float64{}
 		for other, m := range perDB {
 			if other == db {
@@ -190,7 +231,7 @@ func (b *PG) extraLoads(ctx context.Context, dbs []string, o Options) (map[strin
 		}
 		out[db] = e
 	}
-	return out, nil
+	return out, nm, nil
 }
 
 // Loads implements Loader: kingres.group_load for each database.
