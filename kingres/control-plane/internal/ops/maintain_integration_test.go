@@ -566,11 +566,13 @@ func TestIntegrationMaintainAfterTheDatabaseWasMadeAgain(t *testing.T) {
 	}
 }
 
-// The drop of a database removes the records of its runs (issue 104).
+// The drop of a database removes the records of its runs (issue 104), its database-level configuration values and its atomic visibility state.
 func TestIntegrationDropSettingsRemovesThePartitionRunRecords(t *testing.T) {
 	o, c, _, _ := policyOps(t)
 	execAll(t, c,
-		`INSERT INTO kingres_cp.partition_run_task (database_name, run_id, task_id, started_by) VALUES ('gone', 1, 11, 'a'), ('gone', 2, 12, 'a'), ('kept', 1, 13, 'a')`)
+		`INSERT INTO kingres_cp.partition_run_task (database_name, run_id, task_id, started_by) VALUES ('gone', 1, 11, 'a'), ('gone', 2, 12, 'a'), ('kept', 1, 13, 'a')`,
+		`INSERT INTO kingres_cp.config_value (level, scope_id, name, value, revision, updated_by) VALUES ('database', 'gone', 'work_mem', '4MB', 1, 'a'), ('database', 'kept', 'work_mem', '4MB', 1, 'a'), ('server', 'gone', 'work_mem', '4MB', 1, 'a')`,
+		`INSERT INTO kingres_cp.av_database (database_name, mode, scope, cluster_ready, catalog_version) VALUES ('gone', 'enforce', 'statements', true, 5), ('kept', 'record', 'autocommit', true, 1)`)
 	in, err := json.Marshal(dropParams{Name: "gone"})
 	if err != nil {
 		t.Fatal(err)
@@ -580,5 +582,11 @@ func TestIntegrationDropSettingsRemovesThePartitionRunRecords(t *testing.T) {
 	}
 	if n := scalar(t, c, `SELECT string_agg(database_name || run_id, ',' ORDER BY database_name) FROM kingres_cp.partition_run_task`); n != "kept1" {
 		t.Errorf("records left: %s", n)
+	}
+	if n := scalar(t, c, `SELECT string_agg(level || scope_id, ',' ORDER BY level, scope_id) FROM kingres_cp.config_value`); n != "databasekept,servergone" {
+		t.Errorf("configuration values left: %s (only the database-level value of the dropped database goes)", n)
+	}
+	if n := scalar(t, c, `SELECT string_agg(database_name, ',') FROM kingres_cp.av_database`); n != "kept" {
+		t.Errorf("atomic visibility rows left: %s", n)
 	}
 }
