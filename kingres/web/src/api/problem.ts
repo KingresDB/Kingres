@@ -1325,6 +1325,12 @@ const entries: Record<ProblemCode, Entry> = {
     message: 'A running mirror blocks this change. Stop the mirror first.',
     withDetail: true,
   },
+  mirror_targets_database: {
+    tone: 'warning',
+    heading: 'A mirror targets this database',
+    message: 'A mirror writes into this database. Stop the mirror and delete it, then drop the database.',
+    withDetail: true,
+  },
   source_in_use: {
     tone: 'warning',
     heading: 'The source is in use',

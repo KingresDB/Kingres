@@ -702,7 +702,36 @@ func (o *Ops) PrepareDropDatabase(ctx context.Context, name string) (any, error)
 	if err != nil {
 		return nil, wrap(err)
 	}
+	if err := o.guardCdcMirrors(ctx, name); err != nil {
+		return nil, err
+	}
 	return dropParams{Name: name, Servers: ids(o.others(ctx))}, nil
+}
+
+// guardCdcMirrors refuses the drop of a database that a mirror of change data capture targets (409 mirror_targets_database), in any state of the mirror: the record
+// (kingres_cp.cdc_mirror, possibly streaming) names the database, so a database made again under the name would become its target. The exclusion trigger of migration 0062
+// refuses the drop task only while a mirror is active; a draft, ready, stopped, finished or failed mirror is deleted first (deleteCdcMirror).
+func (o *Ops) guardCdcMirrors(ctx context.Context, name string) error {
+	var names []string
+	err := o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, "SELECT name FROM kingres_cp.cdc_mirror WHERE database_name = $1 ORDER BY name", name)
+		if err != nil {
+			return err
+		}
+		names, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
+	if err != nil {
+		return wrap(err)
+	}
+	if len(names) > 0 {
+		return problem.New(problem.MirrorTargetsDatabase, mirrorTargetsDetail(name, names))
+	}
+	return nil
+}
+
+func mirrorTargetsDetail(db string, mirrors []string) string {
+	return fmt.Sprintf("Database %q cannot be dropped: it is the target of the mirror(s) %s. Stop each mirror (POST /cdc/mirrors/{mirrorId}/stop) and delete it (DELETE /cdc/mirrors/{mirrorId}), then drop the database.", db, strings.Join(mirrors, ", "))
 }
 
 func (o *Ops) stepDropDB(ctx context.Context, env *task.Env) error {
@@ -713,6 +742,9 @@ func (o *Ops) stepDropDB(ctx context.Context, env *task.Env) error {
 	// The guard is asked again here: a configuration change between the request and this step may have named the database (the configuration check refuses a
 	// database that a drop task holds, so the two cannot both pass; this is the second look).
 	if err := o.guardCronDatabase(ctx, p.Name); err != nil {
+		return err
+	}
+	if err := o.guardCdcMirrors(ctx, p.Name); err != nil {
 		return err
 	}
 	return o.dropDB(ctx, p)
