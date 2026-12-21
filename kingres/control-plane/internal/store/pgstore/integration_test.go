@@ -973,3 +973,34 @@ func TestIntegrationPrivateDatabasesAreHidden(t *testing.T) {
 		t.Errorf("databaseCount = %d, listed databases = %d", sum.DatabaseCount, len(dbs))
 	}
 }
+
+// The summary of GET /databases/{name} is read from the same source as GET /databases/{name}/ledger (issue 106): the same verification state
+// (null here: the fixture has no verification record store), the same coverage.
+func TestIntegrationDatabaseLedgerSummaryAgreesWithLedgerStatus(t *testing.T) {
+	s := newTestStore(t)
+	st, err := s.LedgerStatus(ctx(t), "kingres_cp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := s.Database(ctx(t), "kingres_cp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := db.LedgerSummary
+	if str(sum.VerificationState) != str(st.VerificationState) || (sum.VerificationState == nil) != (st.VerificationState == nil) {
+		t.Errorf("verificationState: summary %v, status %v", sum.VerificationState, st.VerificationState)
+	}
+	if sum.Complete == nil || *sum.Complete != st.Complete || len(sum.UncoveredShardGroupIDs) != len(st.UncoveredShardGroupIDs) {
+		t.Errorf("coverage: summary %v %v, status %v %v", sum.Complete, sum.UncoveredShardGroupIDs, st.Complete, st.UncoveredShardGroupIDs)
+	}
+	for i := range st.UncoveredShardGroupIDs {
+		if sum.UncoveredShardGroupIDs[i] != st.UncoveredShardGroupIDs[i] {
+			t.Errorf("uncovered %v, status %v", sum.UncoveredShardGroupIDs, st.UncoveredShardGroupIDs)
+		}
+	}
+	// A database without a ledger keeps the zero summary.
+	plain, err := s.Database(ctx(t), "plain_cp")
+	if err != nil || plain.LedgerSummary.VerificationState != nil || plain.LedgerSummary.Complete != nil {
+		t.Errorf("plain_cp summary = %+v %v", plain.LedgerSummary, err)
+	}
+}

@@ -15330,7 +15330,7 @@ components:
           $ref: '#/components/schemas/DatabaseHealth'
         ledgerSummary:
           type: object
-          description: Ledger status summary.
+          description: 'Ledger status summary. Filled from the same source as `GET /databases/{databaseName}/ledger` (changed in the next revision: before, `verificationState` and `lastVerifiedBlockHeight` were always null and `complete` came from the bucket map): `verificationState` and `complete`/`uncoveredShardGroupIds` equal the ones of `LedgerStatus`, `lastVerifiedBlockHeight` is the lowest `lastVerifiedBlockHeight` of its chains. Present for a database that has the ledger; a database without one keeps null.'
           required: [verificationState, lastVerifiedBlockHeight]
           properties:
             verificationState:
