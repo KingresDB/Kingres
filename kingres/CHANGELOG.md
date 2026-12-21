@@ -8,6 +8,10 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
+### Fixed
+
+- **A statement that needs a server that cannot be reached ends with `statement_timeout`, `pg_cancel_backend` and `pg_terminate_backend`, not after about 60 seconds ([issue 102](https://github.com/KingresDB/Kingres/issues/102)).** When a server stopped answering (a network partition), a session that had already used it raised the statement-timeout error at once, but the abort that followed waited for the cancel request that it sends to the server, and `kingres_shard` polled that request again after a wait that had ended by the clock, which libpq takes for a finished connect and blocks in until `tcp_user_timeout` (`kingres_shard.node_timeout`, 60 seconds). The abort holds every interrupt, so cancel and terminate had no effect for that time, the backend showed no wait event, and the locks it held on reachable servers stayed. The cancel request is now polled only when its socket is ready and the abort waits for it for at most 2 seconds, a new session to a server is opened with a non-blocking connect on the latch (cut at `kingres_shard.node_connect_timeout`, interruptible), the first command of a new session is interruptible, and these waits show the wait event `KingresShardNodeConnect`. The lookup of the server's name is still not interruptible. C change only (`kingres_shard.so`); no SQL, contract or extension version change.
+
 ## [0.5.5] - 2026-12-20
 
 Released 2026-12-20, for PostgreSQL 18.7 and PostgreSQL 19.0, tagged `kingres-0.5.5-pg18` and `kingres-0.5.5-pg19`. It is the fifth patch release of the 0.5 line, made from the maintenance branches `kingres-18-0.5` and `kingres-19-0.5` (equal to `kingres-18` and `kingres-19` at the release). It brings the console and control-plane fixes found with the screenshots taken on 0.5.4, and the retest of [issue 54](https://github.com/KingresDB/Kingres/issues/54) on 0.5.4. `kingres_shard` stays at 0.14 (no new version script). The REST contract goes from 0.59.0 to 0.60.0 and is additive: a client built for 0.59.0 keeps working.
