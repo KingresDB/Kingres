@@ -44,20 +44,3 @@ func TestTotalsCountOnlyWhatTheRunAccountsFor(t *testing.T) {
 		t.Errorf("planned = %d but only %d moves are done, failed or skipped", run.Planned, acc)
 	}
 }
-
-// The moves of a database planned first are carried into the load of the databases planned after it, on the nodes the
-// groups run on, so that a scale-out of two databases is not planned twice for the same servers (issue 110).
-func TestCarryLoadMovesTheLoadOfEarlierMoves(t *testing.T) {
-	nodes := &nodeMap{
-		nodeOf:  map[string]map[int32]string{"a": {1: "h1:5432", 2: "h2:5432"}, "b": {1: "h2:5432", 2: "h1:5432"}},
-		groupAt: map[string]map[string]int32{"a": {"h1:5432": 1, "h2:5432": 2}, "b": {"h2:5432": 1, "h1:5432": 2}},
-	}
-	extra := map[string]map[string]float64{"a": {}, "b": {"1": 8, "2": 8}}
-	moves := []Move{{Database: "a", From: 1, To: 2, Cost: 1}, {Database: "a", From: 1, To: 2}}
-	carryLoad(extra, nodes, []string{"b"}, "a", moves)
-	// a moves two buckets from h1 to h2: in b, h1 is group 2 and h2 is group 1
-	if extra["b"]["2"] != 6 || extra["b"]["1"] != 10 {
-		t.Errorf("extra load of b = %v", extra["b"])
-	}
-	carryLoad(nil, nil, []string{"b"}, "a", moves)
-}

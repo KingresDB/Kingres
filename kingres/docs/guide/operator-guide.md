@@ -155,7 +155,7 @@ After removal the server resets itself: its instance and certificates are delete
 
 ## 4. Rebalance
 
-A rebalance moves buckets so that servers hold about the same number. It is one task (`rebalance`), one move at a time, run by the manager leader.
+A rebalance moves buckets so that servers hold about the same number. Since 0.5.6 it balances **each sharded database on its own** over the servers (the plan, the preview, the "needed" check, the automatic mode and the drain use this rule), so every database is spread over the servers and none sits on one server because the totals happen to be equal; the total of a server is the sum over its databases. It is one task (`rebalance`), one move at a time, run by the manager leader.
 
 1. Preview: the Rebalance page, or `POST /api/v1/rebalance/plan`. This changes nothing.
 2. Start: `POST /api/v1/rebalance` (`kingres_ops`). Writers keep writing; a move copies the bucket with logical replication and switches over at the end for a short time, during which writers of that group's tables wait. Long transactions delay a switch.
