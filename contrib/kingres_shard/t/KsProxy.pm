@@ -10,7 +10,7 @@
 #   $p->port;			# the port to register the node under
 #   $p->stop;
 #
-# Options: delay (seconds that every chunk from the node to the client waits), swallow_after (after
+# Options: stall_accept (the forwarder stops accepting connections; once the queue of its listening socket is full the SYNs of new ones are dropped, as for a node behind a route that is gone), delay (seconds that every chunk from the node to the client waits), swallow_after (after
 # that many chunks from the client on one connection nothing is forwarded in either direction: the
 # node accepted the session and goes silent), swallow_all (accept and say nothing from the start),
 # start_delay (seconds before the first chunk of the node reaches the client), skip_chunks (how many
@@ -49,7 +49,7 @@ sub new
 	  or die "proxy listen: $!";
 	my $self = bless { %opt, listen => $listen, port => $listen->sockport, kids => [] }, $class;
 	$self->{ctl} //= ($ENV{TESTDATADIR} // ".") . "/ksproxy_$$" . "_" . $self->{port};
-	$self->set(map { $_ => $self->{$_} } grep { defined $self->{$_} } qw(delay swallow_after swallow_all start_delay skip_chunks delay_turn skip_turns chunk_log turn_log text_log close_after lose_answer error_at));
+	$self->set(map { $_ => $self->{$_} } grep { defined $self->{$_} } qw(delay swallow_after swallow_all stall_accept start_delay skip_chunks delay_turn skip_turns chunk_log turn_log text_log close_after lose_answer error_at));
 	my $pid = fork();
 	die "fork: $!" unless defined $pid;
 	if ($pid == 0)
@@ -62,8 +62,18 @@ sub new
 		POSIX::setpgid(0, 0);
 		$SIG{CHLD} = 'IGNORE';
 		$SIG{TERM} = sub { POSIX::_exit(0) };
-		while (my $c = $listen->accept)
+		my $lsel = IO::Select->new($listen);
+		while (1)
 		{
+			# stall_accept: the forwarder stops taking connections, so that the queue of the listening socket
+			# fills and the SYNs of the next ones are dropped: a node behind a route that is gone
+			if ($self->options->{stall_accept})
+			{
+				sleep 0.2;
+				next;
+			}
+			next unless $lsel->can_read(0.2);
+			my $c = $listen->accept or next;
 			my $k = fork();
 			if (defined $k && $k == 0)
 			{
@@ -107,7 +117,7 @@ sub set
 sub options
 {
 	my ($self) = @_;
-	my %o = map { $_ => $self->{$_} } grep { defined $self->{$_} } qw(delay swallow_after swallow_all start_delay skip_chunks delay_turn skip_turns chunk_log turn_log text_log close_after lose_answer error_at);
+	my %o = map { $_ => $self->{$_} } grep { defined $self->{$_} } qw(delay swallow_after swallow_all stall_accept start_delay skip_chunks delay_turn skip_turns chunk_log turn_log text_log close_after lose_answer error_at);
 	if (open(my $h, '<', $self->{ctl}))
 	{
 		%o = ();
