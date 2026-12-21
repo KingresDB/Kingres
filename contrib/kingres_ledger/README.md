@@ -2116,16 +2116,16 @@ dump carries the capture triggers of the ledger tables, the history table of an
 updatable one and the rows, and not the registry, so in the restored database
 those tables are not registered: every write to them is refused ("not under
 ledger control"), `ledger_enable` answers that the trigger (append-only) or the
-history table (updatable) exists, and `DROP TRIGGER` is refused for every role.
+history table (updatable) exists, and `DROP TRIGGER` of the triggers on the restored table itself is refused for every role. The restored history table is not registered and is not protected: its owner can drop its three triggers, and rename or drop it, without any setting.
 The repair is a deliberate act of a superuser, and the restored copy is put
 under the **new** chain of the restored database, never under the old one. In
 a session of a superuser that is acting as itself, with
 `SET kingres_ledger.allow_manual_write = on`, the triggers of the ledger on a
 table that is **not registered** may be dropped (`kingres_ledger_capture`,
-`kingres_ledger_block_modify`, `kingres_ledger_block_truncate`, and for an
-updatable table the three triggers `kingres_ledger_block_modify`,
+`kingres_ledger_block_modify`, `kingres_ledger_block_truncate`; and, for an
+updatable table, the three triggers `kingres_ledger_block_modify`,
 `kingres_ledger_block_truncate` and `kingres_ledger_block_insert` of its
-`<table>_ledger_history`); the restored history table is then an ordinary table
+`<table>_ledger_history`, which need no permission); the restored history table is then an ordinary table
 that must be renamed or dropped (its rows are the history of the old chain, a
 record and not part of the new one), and `ledger_enable(table, mode)` enters
 the rows as the first entries of the new chain. The permission never applies
