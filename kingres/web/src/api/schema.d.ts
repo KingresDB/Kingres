@@ -1417,7 +1417,7 @@ export interface paths {
         put?: never;
         /**
          * Start a backup run
-         * @description Added in 0.49.0 (phase 22). Starts the task `backup.run` (subject type `cluster`, id `backup`): a full or an incremental backup of every group, one after the other. A run gives way to a failover, a server operation, a configuration task and a rebalance, and never refuses one of them. An incremental backup is taken from the primary of its group; with `fallbackToFull` a failed incremental backup is taken again as a full one. 409 `backup_disabled` while the feature is off, 409 `operation_in_progress`, 409 `repository_unreachable` when the repository is not `ready`, 409 `backup_archive_waiting` (added after 0.60.0, release 0.5.6, issue 114: an instance still waits for the restart that switches `archive_mode` on; `instances` names them; the overview shows the same reason as `runReadiness`), 409 `repository_full` when the repository is a directory with less than `repository.fullPercentFree` percent of its file system free (the archive is not refused by this: it is what must not be lost). The setting `backup.maxParallelGroups` (default 1) is how many groups the run backs up at once; it is read when the run is asked for.
+         * @description Added in 0.49.0 (phase 22). Starts the task `backup.run` (subject type `cluster`, id `backup`): a full or an incremental backup of every group, one after the other. A run gives way to a failover, a server operation, a configuration task and a rebalance, and never refuses one of them. An incremental backup is taken from the primary of its group; with `fallbackToFull` a failed incremental backup is taken again as a full one. 409 `backup_disabled` while the feature is off, 409 `operation_in_progress`, 409 `repository_unreachable` when the repository is not `ready`, 409 `backup_archive_waiting` (added in 0.61.0, release 0.5.6, issue 114: an instance still waits for the restart that switches `archive_mode` on; `instances` names them; the overview shows the same reason as `runReadiness`), 409 `repository_full` when the repository is a directory with less than `repository.fullPercentFree` percent of its file system free (the archive is not refused by this: it is what must not be lost). The setting `backup.maxParallelGroups` (default 1) is how many groups the run backs up at once; it is read when the run is asked for.
          */
         post: operations["startBackupRun"];
         delete?: never;
@@ -3727,7 +3727,7 @@ export interface paths {
         put?: never;
         /**
          * Put a restored table under a new ledger chain
-         * @description Added after 0.60.0 (the revision is taken at the merge; release 0.5.6). A database restored from `pg_dump` has the capture triggers of its ledger
+         * @description Added in 0.61.0 (release 0.5.6; issue 105). A database restored from `pg_dump` has the capture triggers of its ledger
          *     tables, and for an updatable table its `<table>_ledger_history` table, but not the registry (`kingres.ledger_table`) and not the chain, which a dump
          *     leaves out on purpose: a restored copy has the identity of a new chain and never passes as the original ledger. Such a table refuses every write, and
          *     `enableTableLedger` answers 409 because a trigger or the history table exists. This operation repairs it, as the service role, in one transaction:
@@ -8598,7 +8598,7 @@ export interface components {
          *
          *     Added in 0.46.0 (issue 59): 409 `adoption_refused` (the database cannot be adopted; `checks` has the refusing checks).
          *
-         *     Added after 0.60.0 (release 0.5.6; issue 114): 409 `backup_archive_waiting` (a backup run was asked for while an instance still waits for the restart that switches `archive_mode` on; `instances` names them; restart them, then start the run).
+         *     Added in 0.61.0 (release 0.5.6; issue 114): 409 `backup_archive_waiting` (a backup run was asked for while an instance still waits for the restart that switches archiving on; `instances` names them; restart them, then start the run).
          *
          *     Added in 0.41.0 (phase 20; Warm-up): 409 `warmup_disabled` (the master switch or the switch of the part that the operation needs is off; `detail` names it), `warm_budget_exceeded` (the policy does not fit the budget of an instance; `instances` has the figures), `table_not_warmable`, `newest_not_supported`, `policy_binding_ok`, `adopt_stale`, `table_not_found`, `revision_conflict`, `warmup_run_in_progress`, `warmup_run_finished`, `warmup_no_target`, `extension_untrusted`, `advice_stale`, `advice_cannot_fit`, `memory_lowering_not_acknowledged`, `memory_override_present`, `memory_shares_present`, `memory_change_staged`, `nothing_staged`, `preload_worker_slots`, `wal_directory_unusable`, `wal_move_system_database`, `wal_move_switchover_required`, `wal_move_in_progress`, `warmup_database_off`, `memory_ceiling_exceeded`, `memory_overcommitted`, `autoprewarm_not_available`; 422 `warmup_setting_conflict`; 503 `warmup_busy` (with `Retry-After`: the session cap of an instance or a single-flight reading).
          *
@@ -8696,7 +8696,7 @@ export interface components {
             blockers?: components["schemas"]["TableBlocker"][];
             /** @description Added in 0.19.0, optional. Further reasons in the shape of `blockers`. From 0.29.0: for `export_not_readable` one entry per object the role cannot read (at most 20; `code` is `no_privilege` or `no_usage`, `object` the name), and for `archive_incompatible` the reasons the archive does not fit. From 0.35.0 also the objects behind a refusal of extension management (extension_has_dependents, feature_locked, server_requirement_missing and the other codes that name objects). From 0.51.0: for the `av_*` refusals of `setAtomicVisibility` every reason of the refusal (`code` is the problem code of that reason, `object` is `node <id>`, `group <id>` or `cluster`). */
             reasons?: components["schemas"]["TableBlocker"][];
-            /** @description Added in 0.41.0 (phase 20). For `warm_budget_exceeded`: the figures of every instance, not only of the ones that fail, the worst first: `serverId`, `instanceId`, `role`, `sharedBuffersBytes`, `budgetBytes`, `demandBytes`, `withPolicyBytes` and `overByBytes` (null when the instance fits). Added after 0.60.0 (release 0.5.6; issue 114): for `backup_archive_waiting` the instances that wait for the archive restart, with `serverId`, `instanceId`, `group`, `role`, `archiveWaiting` and `downtime`. */
+            /** @description Added in 0.41.0 (phase 20). For `warm_budget_exceeded`: the figures of every instance, not only of the ones that fail, the worst first: `serverId`, `instanceId`, `role`, `sharedBuffersBytes`, `budgetBytes`, `demandBytes`, `withPolicyBytes` and `overByBytes` (null when the instance fits). Added in 0.61.0 (release 0.5.6; issue 114): for `backup_archive_waiting` the instances that wait for the archive restart, with `serverId`, `instanceId`, `group`, `role`, `archiveWaiting` and `downtime`. */
             instances?: {
                 [key: string]: unknown;
             }[];
@@ -9735,7 +9735,7 @@ export interface components {
             blockers: components["schemas"]["FailoverBlocker"][];
             willStopRebalance: boolean;
             groups: components["schemas"]["FailoverGroupPlan"][];
-            /** @description Added after 0.60.0 (issue 111). Things to know that do not stop the request. A cluster of two servers says so here (with no third voter, the server that survives the loss of the other cannot elect a manager leader, its primary is fenced by its lease, and a hard failover sent to the survivor is refused because a minority never promotes the map group; start the lost server again or add a third server, see the failover guide). Absent from an older server. */
+            /** @description Added in 0.61.0 (issue 111). Things to know that do not stop the request. A cluster of two servers says so here (with no third voter, the server that survives the loss of the other cannot elect a manager leader, its primary is fenced by its lease, and a hard failover sent to the survivor is refused because a minority never promotes the map group; start the lost server again or add a third server, see the failover guide). Absent from an older server. */
             warnings?: string[];
         };
         /** @description Why a failover cannot proceed as asked. */
@@ -10168,7 +10168,7 @@ export interface components {
             ledger: components["schemas"]["LedgerSettings"];
             stats: components["schemas"]["DatabaseStats"];
             health: components["schemas"]["DatabaseHealth"];
-            /** @description Ledger status summary. Filled from the same source as `GET /databases/{databaseName}/ledger` (changed in the next revision: before, `verificationState` and `lastVerifiedBlockHeight` were always null and `complete` came from the bucket map): `verificationState` and `complete`/`uncoveredShardGroupIds` equal the ones of `LedgerStatus`, `lastVerifiedBlockHeight` is the lowest `lastVerifiedBlockHeight` of its chains. Present for a database that has the ledger; a database without one keeps null. */
+            /** @description Ledger status summary. Filled from the same source as `GET /databases/{databaseName}/ledger` (changed in 0.61.0: before, `verificationState` and `lastVerifiedBlockHeight` were always null and `complete` came from the bucket map): `verificationState` and `complete`/`uncoveredShardGroupIds` equal the ones of `LedgerStatus`, `lastVerifiedBlockHeight` is the lowest `lastVerifiedBlockHeight` of its chains. Present for a database that has the ledger; a database without one keeps null. */
             ledgerSummary: {
                 /** @description Verification state; null when not available (as opposed to `never`, which means the database was never verified). */
                 verificationState: components["schemas"]["LedgerVerificationState"] | null;
@@ -10510,7 +10510,7 @@ export interface components {
              */
             mode: "appendOnly" | "updatable";
         };
-        /** @description Added after 0.60.0. How to put a table of a restored database under a new ledger chain. */
+        /** @description Added in 0.61.0 (issue 105). How to put a table of a restored database under a new ledger chain. */
         RepairRestoredTableLedgerRequest: {
             /**
              * @description The ledger mode of the table, as in `EnableTableLedgerRequest`.
@@ -17609,7 +17609,7 @@ export interface components {
                 state: components["schemas"]["BackupRepositoryState"];
             }[];
         };
-        /** @description Added after 0.60.0 (release 0.5.6; issue 114). Whether a backup run can be started now, present while the feature is on. `ready` is false and `reason` is `archiveWaitingForRestart` while an instance still waits for the restart that switches `archive_mode` on: `startBackupRun` answers 409 `backup_archive_waiting` then, and a scheduled run is skipped with the reason recorded on the schedule. `instances` are the instances that wait (the same entries as `archiving.restart.steps` with `archiveWaiting` true). Three milestones are separate: backup is enabled (`enabled`), a verified backup exists, and a restore drill was done; this field says only that a run can start. */
+        /** @description Added in 0.61.0 (release 0.5.6; issue 114). Whether a backup run can be started now, present while the feature is on. `ready` is false and `reason` is `archiveWaitingForRestart` while an instance still waits for the restart that switches `archive_mode` on: `startBackupRun` answers 409 `backup_archive_waiting` then, and a scheduled run is skipped with the reason recorded on the schedule. `instances` are the instances that wait (the same entries as `archiving.restart.steps` with `archiveWaiting` true). Three milestones are separate: backup is enabled (`enabled`), a verified backup exists, and a restore drill was done; this field says only that a run can start. */
         BackupRunReadiness: {
             ready: boolean;
             /** @enum {string} */

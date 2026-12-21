@@ -8,6 +8,10 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
+## [0.5.6] - 2026-12-21
+
+Released 2026-12-21, for PostgreSQL 18.7 and PostgreSQL 19.0, tagged `kingres-0.5.6-pg18` and `kingres-0.5.6-pg19`. It is the sixth patch release of the 0.5 line, made from the maintenance branches `kingres-18-0.5` and `kingres-19-0.5` (equal to `kingres-18` and `kingres-19` at the release). It brings the fixes of the GitHub issues [101](https://github.com/KingresDB/Kingres/issues/101) to [114](https://github.com/KingresDB/Kingres/issues/114) and [116](https://github.com/KingresDB/Kingres/issues/116) (a rebalance of several sharded databases, a bucket move on PostgreSQL 18, a statement that waits for a server that cannot be reached, change data capture from PostgreSQL 15 and 16, the repair of a database restored from a dump, backup before the restart that switches archiving on, the survivor of a two-server cluster, and more), with the fixes of their independent review. **REST contract:** 0.60.0 to 0.61.0, additive (the operation `repairRestoredTableLedger`, the fields `FailoverPlan.warnings` and `BackupOverview.runReadiness`, the problem codes `backup_archive_waiting` and `mirror_targets_database`, and texts): a client built for 0.60.0 keeps working. **System database:** no new migration (0050 to 0062, as in 0.5.5). **Extensions:** no SQL script of any extension changed, so no extension has a new version (`kingres_shard` stays at 0.14, `kingres_timepart` 0.5, `kingres_ledger` 0.3, `kingres_columnar` 0.2, `kingres_sketch` 1.0); the C source of `kingres_shard`, `kingres_ledger` and `kingres_columnar` changed, so their libraries are new in the package. It has no Breaking list; the Changed items below are the ones you notice.
+
 ### Fixed
 
 - **A backup run is not started while archiving waits for its restart ([issue 114](https://github.com/KingresDB/Kingres/issues/114)).** A manual run asked for after `backup enable` and before the restart was accepted, copied the data and then waited for WAL segments that no instance could archive (it ends as `wal_missing` at the 15 minute end-segment deadline and is not resumed by the restart). `POST /api/v1/backup/runs` now answers 409 `backup_archive_waiting` naming the instances, a scheduled time is skipped with the same reason on the schedule, and the overview (`GET /api/v1/backup`, `kingres-cli backup status`, the Backup page) shows `runReadiness` beforehand; the run button of the console is disabled with that reason and a link to the restart card. The acknowledged restart is unchanged. The guide names the three milestones: enabled, a verified backup available, a restore drill done.
@@ -34,6 +38,19 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 ### Documentation
 
 - **A value unique across shard groups ([issue 116](https://github.com/KingresDB/Kingres/issues/116)).** The new guide page `docs/guide/unique-across-groups.md` keeps a value such as a payment reference unique when the table is distributed by another column, with a reservation table written in the same transaction. Errors, retry, durability and cost were run on a three-server cluster. No cross-group unique constraint is added.
+
+### Upgrade
+
+How a 0.5.5 installation moves to 0.5.6 is in [docs/guide/upgrade.md](docs/guide/upgrade.md), "From 0.5.5 to 0.5.6". In short:
+
+- Back up first; there is no rollback of a package.
+- Replace the package (or the image) of the same major on every server, one at a time, the manager leader last. No migration is needed and no extension has to be updated (`kingres_shard` stays 0.14); the instances load the new libraries when the package restarts them.
+- The rebalance now balances each sharded database on its own (Changed): with several databases the moves differ from those of 0.5.5.
+- `dropDatabase` is refused with 409 `mirror_targets_database` while a change data capture mirror targets the database, in any state of the mirror: stop and delete the mirror first.
+- `POST /api/v1/backup/runs` answers 409 `backup_archive_waiting` between `backup enable` and the restart of the instances; restart them first (the overview shows `runReadiness`).
+- A mirror from PostgreSQL 15 or 16 needs EXECUTE on `pg_logical_emit_message`. A Docker compose cluster of your own whose servers can come back at another address needs `KINGRES_PEER_ADDRESS_REFRESH=5s`, as the compose example now sets.
+- The REST contract goes to 0.61.0 and is additive.
+- On Kubernetes upgrade the operator chart first, then change `spec.version` and `spec.image.digest` and approve the staged revision. Nothing else has to be done.
 
 ## [0.5.5] - 2026-12-20
 
