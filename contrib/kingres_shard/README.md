@@ -4597,7 +4597,7 @@ codes KS023 to KS025 are free in this release (KS022 is the last of the others);
 
 What the extension has, in the order of the increments:
 
-- **Settings** (all `kingres_shard.`): `atomic_visibility` (`off`, `record`, `observe`, `enforce`; per database, set by `kingres.av_set_mode`; a session that is already open takes a changed value at the start of its next transaction, at once on the node that made the change and within a second on a standby; a transaction that is running keeps its mode), `atomic_visibility_scope`
+- **Settings** (all `kingres_shard.`): `atomic_visibility` (`off`, `record`, `observe`, `enforce`; per database, set by `kingres.av_set_mode`; a session that is already open takes a changed value at the start of its next transaction, at once on the node that made the change and within a second on a standby; a transaction that is running keeps its mode; A session that is open when a stored per-database (or role) mode is removed falls back to the built-in default (`off`, scope `autocommit`), not to a server-wide value from the configuration file or `ALTER SYSTEM`, until it reconnects; the control plane always stores the mode per database, so this happens only when the mode is managed by hand), `atomic_visibility_scope`
   (`autocommit` or `statements`), `atomic_visibility_kill` (the kill switch of the instance), `atomic_visibility_strict`, `atomic_visibility_avoid_repartition`,
   `dtx_window`, `dtx_window_action` (`count` or `rollback`), `av_slop`, `av_wait_timeout`, `av_max_rounds`, `av_young_wait`, `av_max_parts`, `dtx_member_retention`,
   `dtx_member_max_rows`.
