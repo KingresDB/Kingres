@@ -22,9 +22,9 @@ type fakeBackup struct {
 	disabled bool
 	// waiting is the restart card while instances wait for the archive restart (issue 114): the overview says so and a run is refused.
 	waiting *restartcard.Card
-	patch    string
-	created  service.CreateRepositoryRequest
-	filter   catalog.BackupFilter
+	patch   string
+	created service.CreateRepositoryRequest
+	filter  catalog.BackupFilter
 	taskFake
 	scheduleFake
 	tooShort bool
