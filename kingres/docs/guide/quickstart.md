@@ -108,6 +108,8 @@ docker compose up -d
 
 The nodes are `kingres-1` to `kingres-3` with consoles on `127.0.0.1:8091`, `8092` and `8093`. Create the cluster on the first, then add the others as above (the addresses are `kingres-2:8091` and `kingres-3:8091`). The packaging README ([../../packaging/README.md](../../packaging/README.md), "Making the three nodes one cluster") has the details. The compose cluster is for development: its test does not exercise removing a server, failover or rebalance.
 
+**Addresses.** A server is admitted by the other servers by name, certificate and address. If a container can come back with another address (Docker without fixed addresses) after a failover, either give each container a fixed address on its network, or set `KINGRES_PEER_ADDRESS_REFRESH=5s` on every node so the rules follow the names. Without one of them the returning server is rejected by the new primary and its standby stays down; see "A returning server with a new address" in [operator-guide.md](operator-guide.md), section 6.
+
 ### If joining or adding a server fails with "connection refused"
 
 The symptom, before 0.3.1, was a task that failed at the step "Ask the cluster to add this server" with
