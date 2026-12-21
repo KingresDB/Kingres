@@ -65,6 +65,7 @@
 #include "utils/rel.h"
 #include "utils/fmgroids.h"
 #include "utils/guc.h"
+#include "utils/memutils.h"
 #include "utils/snapmgr.h"
 #include "utils/wait_classes.h"
 #include "utils/xid8.h"
