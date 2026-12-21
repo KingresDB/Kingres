@@ -235,28 +235,13 @@ func (c catalogTopology) Topology(ctx context.Context) (lease.Topology, error) {
 	if c.d.Node.State() != setup.Clustered {
 		return lease.Topology{}, nil
 	}
-	conn, err := c.d.Svc.SystemConn(ctx)
+	catalog, err := readCatalogRows(ctx, c.d.Svc)
 	if err != nil {
-		return lease.Topology{}, fmt.Errorf("reading the catalog: %w", err)
+		return lease.Topology{}, err
 	}
-	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
-	rows, err := conn.Query(ctx, `SELECT host, port, group_id, role FROM kingres.node`)
-	if err != nil {
-		return lease.Topology{}, fmt.Errorf("reading kingres.node: %w", err)
-	}
-	defer rows.Close()
 	hosts := map[string]bool{}
-	var catalog []cluster.CatalogRow
-	for rows.Next() {
-		var r cluster.CatalogRow
-		if err := rows.Scan(&r.Host, &r.Port, &r.Group, &r.Role); err != nil {
-			return lease.Topology{}, fmt.Errorf("reading kingres.node: %w", err)
-		}
+	for _, r := range catalog {
 		hosts[r.Host] = true
-		catalog = append(catalog, r)
-	}
-	if err := rows.Err(); err != nil {
-		return lease.Topology{}, fmt.Errorf("reading kingres.node: %w", err)
 	}
 	// The role files follow the catalog (a directory made before they existed gets one, an instance whose
 	// group was not known gets it), and the groups this server holds the lease of are the catalog's
@@ -283,6 +268,32 @@ func (c catalogTopology) Topology(ctx context.Context) (lease.Topology, error) {
 	sort.Strings(t.Members)
 	sort.Slice(t.Groups, func(i, j int) bool { return t.Groups[i] < t.Groups[j] })
 	return t, nil
+}
+
+// readCatalogRows reads every row of kingres.node from the local copy of the catalog.
+func readCatalogRows(ctx context.Context, svc *cluster.Service) ([]cluster.CatalogRow, error) {
+	conn, err := svc.SystemConn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("reading the catalog: %w", err)
+	}
+	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
+	rows, err := conn.Query(ctx, `SELECT host, port, group_id, role FROM kingres.node`)
+	if err != nil {
+		return nil, fmt.Errorf("reading kingres.node: %w", err)
+	}
+	defer rows.Close()
+	var catalog []cluster.CatalogRow
+	for rows.Next() {
+		var r cluster.CatalogRow
+		if err := rows.Scan(&r.Host, &r.Port, &r.Group, &r.Role); err != nil {
+			return nil, fmt.Errorf("reading kingres.node: %w", err)
+		}
+		catalog = append(catalog, r)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading kingres.node: %w", err)
+	}
+	return catalog, nil
 }
 
 // watchdogRunner starts the watchdog next to the instance. The watchdog is

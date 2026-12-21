@@ -763,7 +763,12 @@ func (o *Ops) stepDropSettings(ctx context.Context, env *task.Env) error {
 			return err
 		}
 		// The snapshots of its tables were in the database that is gone (phase 23): a later database of the same name must not find their rows.
-		_, err := tx.Exec(ctx, "DELETE FROM kingres_cp.table_snapshot WHERE database_name = $1", p.Name)
+		if _, err := tx.Exec(ctx, "DELETE FROM kingres_cp.table_snapshot WHERE database_name = $1", p.Name); err != nil {
+			return err
+		}
+		// Which task made which run of kingres_timepart was in the database too: the run ids of a database of the same name start at 1 again, and a stale row of
+		// the same (database, run) made the first partition.maintain of the new database fail with "the run of this task was not made" (issue 104).
+		_, err := tx.Exec(ctx, "DELETE FROM kingres_cp.partition_run_task WHERE database_name = $1", p.Name)
 		return err
 	})
 }

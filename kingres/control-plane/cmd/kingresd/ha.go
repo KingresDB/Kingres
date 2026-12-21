@@ -89,7 +89,7 @@ type haDeps struct {
 // liveness first (leases and standbys read it), then leases, standbys and the
 // client entry point.
 func startHA(d *haDeps) error {
-	for _, f := range []func(*haDeps) error{startLiveness, startLeases, startSupervisor, startGroupAlerts, startStandbys, startClientProxy, startFailoverCalls} {
+	for _, f := range []func(*haDeps) error{startLiveness, startLeases, startRoleSync, startSupervisor, startGroupAlerts, startStandbys, startClientProxy, startFailoverCalls} {
 		if err := f(d); err != nil {
 			return err
 		}
