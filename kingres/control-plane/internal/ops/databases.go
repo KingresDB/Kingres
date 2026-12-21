@@ -763,7 +763,22 @@ func (o *Ops) stepDropSettings(ctx context.Context, env *task.Env) error {
 			return err
 		}
 		// The snapshots of its tables were in the database that is gone (phase 23): a later database of the same name must not find their rows.
-		_, err := tx.Exec(ctx, "DELETE FROM kingres_cp.table_snapshot WHERE database_name = $1", p.Name)
+		if _, err := tx.Exec(ctx, "DELETE FROM kingres_cp.table_snapshot WHERE database_name = $1", p.Name); err != nil {
+			return err
+		}
+		// Which task made which run of kingres_timepart was in the database too: the run ids of a database of the same name start at 1 again, and a stale row of
+		// the same (database, run) made the first partition.maintain of the new database fail with "the run of this task was not made" (issue 104).
+		if _, err := tx.Exec(ctx, "DELETE FROM kingres_cp.partition_run_task WHERE database_name = $1", p.Name); err != nil {
+			return err
+		}
+		// The database-level values of the configuration are applied by name to every database that exists: a database made again under the name would take over the
+		// ALTER DATABASE ... SET values of the one that is gone. The history (config_change) stays.
+		if _, err := tx.Exec(ctx, "DELETE FROM kingres_cp.config_value WHERE level = 'database' AND scope_id = $1", p.Name); err != nil {
+			return err
+		}
+		// The stage of atomic visibility (mode, readiness, the pushed catalog version) was the one of the database that is gone; the new one starts off, as a database
+		// that has no row does (design 4.1). The Store has a Delete for this that no step called.
+		_, err := tx.Exec(ctx, "DELETE FROM kingres_cp.av_database WHERE database_name = $1", p.Name)
 		return err
 	})
 }
