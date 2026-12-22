@@ -441,6 +441,8 @@ tests += {
       't/400_xg_gate_basic.pl',
       't/401_xg_refusals_and_doom.pl',
       't/402_xg_move.pl',
+      't/403_xg_deadlock.pl',
+      't/404_xg_reach.pl',
     ],
   },
 }
