@@ -72,8 +72,8 @@ bootstrap:
       use_slots: true
       parameters:
 $(kgb_conf_to_yaml "${here}/pg-common.conf")
-        ssl_cert_file: /pgdata/pki/pg${n}.crt
-        ssl_key_file: /pgdata/pki/pg${n}.key
+        ssl_cert_file: /pgdata/pki/pgnodes.crt
+        ssl_key_file: /pgdata/pki/pgnodes.key
         ssl_ca_file: /pgdata/pki/ca.crt
   initdb:
     - encoding: UTF8
@@ -116,6 +116,15 @@ cmd_up() {
   nodes="$(nodes_of "${topo}")"
   for n in ${nodes}; do names+=("pg${n}"); done
   kgb_pki "${s2}/pki" "${names[@]}"
+  # Patroni gives the PostgreSQL parameters of the DCS (ssl_cert_file among them) to every node. One certificate that names every node, or a promoted node would present
+  # the certificate of node 1 and replication with sslmode=verify-full would fail after a failover (found in the pilot of 2026-12-22: the old primary came back as a
+  # replica that never attached). The Patroni REST and etcd certificates stay one per node.
+  local sans="DNS:localhost,IP:127.0.0.1"
+  for n in ${nodes}; do sans="${sans},DNS:pg${n}"; done
+  openssl req -newkey rsa:2048 -nodes -subj "/CN=pgnodes" -keyout "${s2}/pki/pgnodes.key" -out "${s2}/pki/pgnodes.csr" 2>/dev/null
+  printf 'subjectAltName=%s\nextendedKeyUsage=serverAuth,clientAuth\n' "${sans}" >"${s2}/pki/pgnodes.ext"
+  openssl x509 -req -in "${s2}/pki/pgnodes.csr" -CA "${s2}/pki/ca.crt" -CAkey "${s2}/pki/ca.key" -CAcreateserial -days 30 -extfile "${s2}/pki/pgnodes.ext" -out "${s2}/pki/pgnodes.crt" 2>/dev/null
+  chmod 0644 "${s2}"/pki/pgnodes.crt "${s2}"/pki/pgnodes.key
   echo "${topo} ${prof} $(profile_values "${prof}")" >"${s2}/profile"
   # etcd: one member, TLS on the client port, the data in a volume of its own (design 6.2: its disk is a confounder; one member is what the one-host
   # etcd of the design is; a member that fails is not part of the faults of the dev campaign).
