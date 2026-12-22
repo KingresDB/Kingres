@@ -23550,7 +23550,9 @@ BEGIN
       FROM pg_catalog.pg_prepared_xacts p
      WHERE EXISTS (SELECT 1 FROM pg_catalog.pg_locks l
                     WHERE l.locktype OPERATOR(pg_catalog.=) 'relation' AND l.relation OPERATOR(pg_catalog.=) v_rel AND l.granted AND l.pid IS NULL
-                      AND l.virtualtransaction OPERATOR(pg_catalog.=) ('-1/' OPERATOR(pg_catalog.||) p.transaction::pg_catalog.text));
+                      AND EXISTS (SELECT 1 FROM pg_catalog.pg_locks x
+                                   WHERE x.locktype OPERATOR(pg_catalog.=) 'transactionid' AND x.pid IS NULL AND x.virtualtransaction OPERATOR(pg_catalog.=) l.virtualtransaction
+                                     AND x.transactionid OPERATOR(pg_catalog.=) p.transaction));
     SELECT c.gates_taken, c.late_gates, c.check_failures, c.busy_failures, c.timeouts, c.doomed, c.refusals, c.ungated_begins, c.longest_wait_ms
       INTO gates_taken, late_gates, check_failures, busy_failures, timeouts, doomed, refusals, ungated_begins, longest_wait_ms
       FROM kingres.internal_xg_counters() c;

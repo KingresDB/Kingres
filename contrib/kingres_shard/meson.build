@@ -445,6 +445,7 @@ tests += {
       't/404_xg_reach.pl',
       't/405_xg_anomalies.pl',
       't/406_xg_settings.pl',
+      't/407_xg_prepared_holder.pl',
     ],
   },
 }
