@@ -29,7 +29,7 @@ func TestEpisodeStep(t *testing.T) {
 		{"whole closes", &OpenEpisode{ID: 1}, 2, 2, ActClose},
 		{"more than requested closes", &OpenEpisode{ID: 1}, 3, 2, ActClose},
 		{"nothing requested does nothing", nil, 0, 0, ActNone},
-		{"nothing requested does not close", &OpenEpisode{ID: 1}, 0, 0, ActNone},
+		{"nothing requested closes an open episode", &OpenEpisode{ID: 1}, 0, 0, ActClose},
 	}
 	for _, c := range cases {
 		if got := EpisodeStep(c.open, c.have, c.want); got != c.act {
@@ -107,6 +107,8 @@ func TestAFailedClientReadDoesNotCountAsRecovery(t *testing.T) {
 
 func TestDrillStatus(t *testing.T) {
 	pass, fail := ptr(ResultPass), ptr(ResultFail)
+	fin := t0.Add(5 * time.Minute)
+	after := fin.Add(time.Minute)
 	cases := []struct {
 		name  string
 		state string
@@ -114,30 +116,70 @@ func TestDrillStatus(t *testing.T) {
 		want  string
 	}{
 		{"planned is untested", "planned", nil, DrillUntested},
-		{"a verification alone never makes a drill", "planned", []Observation{obs(KindDataCheck, pass, t0)}, DrillUntested},
+		{"a check of a planned restore never counts", "planned", []Observation{obs(KindDataCheck, pass, after)}, DrillUntested},
 		{"running", "running", nil, DrillInProgress},
 		{"completed with nothing recorded", "completed", nil, DrillCompletedUnchecked},
-		{"completed with a passed check", "completed", []Observation{obs(KindDataCheck, pass, t0)}, DrillPassed},
-		{"completed with a last confirmed transaction", "completed", []Observation{obs(KindLastConfirmedTransaction, nil, t0)}, DrillPassed},
-		{"completed with a failed check", "completed", []Observation{obs(KindDataCheck, pass, t0), obs(KindApplicationCheck, fail, t0)}, DrillFailed},
+		{"completed with a passed check", "completed", []Observation{obs(KindDataCheck, pass, after)}, DrillPassed},
+		{"a last confirmed transaction alone is never passed", "completed", []Observation{obs(KindLastConfirmedTransaction, nil, t0)}, DrillCompletedUnchecked},
+		{"completed with a failed check", "completed", []Observation{obs(KindDataCheck, pass, after), obs(KindApplicationCheck, fail, after)}, DrillFailed},
+		{"a later pass corrects an earlier failure of the same check", "completed", []Observation{named(obs(KindDataCheck, fail, after), "r"), named(obs(KindDataCheck, pass, after.Add(time.Minute)), "r")}, DrillPassed},
+		{"a later failure beats an earlier pass", "completed", []Observation{named(obs(KindDataCheck, pass, after), "r"), named(obs(KindDataCheck, fail, after.Add(time.Minute)), "r")}, DrillFailed},
+		{"a check before the restore finished does not count", "completed", []Observation{obs(KindDataCheck, pass, t0)}, DrillCompletedUnchecked},
+		{"an early check does not hide the real one", "completed", []Observation{obs(KindDataCheck, pass, t0), named(obs(KindDataCheck, fail, after), "x")}, DrillFailed},
+		{"a backdated check (year 1970) does not count", "completed", []Observation{obs(KindDataCheck, pass, time.Unix(0, 0))}, DrillCompletedUnchecked},
 		{"failed", "failed", nil, DrillFailed},
 		{"rolled back", "rolledBack", nil, DrillFailed},
-		{"client reads do not verify data", "completed", []Observation{obs(KindClientRead, pass, t0)}, DrillCompletedUnchecked},
+		{"client reads do not verify data", "completed", []Observation{obs(KindClientRead, pass, after)}, DrillCompletedUnchecked},
 	}
 	for _, c := range cases {
-		got, _ := DrillStatus(DrillFacts{State: c.state, Observations: c.obs})
+		got, _ := DrillStatus(DrillFacts{State: c.state, Finished: &fin, Observations: c.obs})
 		if got != c.want {
 			t.Errorf("%s: got %s, want %s", c.name, got, c.want)
 		}
 	}
-	_, unk := DrillStatus(DrillFacts{State: "completed"})
+	_, unk := DrillStatus(DrillFacts{State: "completed", Finished: &fin})
 	if len(unk) != 2 {
 		t.Errorf("unknown %v", unk)
 	}
 }
 
+func named(o Observation, name string) Observation { o.Name = name; return o }
+
+func TestAReadBeforeTheFailoverOrWithoutAResultIsNotTheFirstRead(t *testing.T) {
+	early := obs(KindClientRead, ptr(ResultPass), t0.Add(-5*time.Minute))
+	noResult := obs(KindClientRead, nil, t0.Add(6*time.Second))
+	real := obs(KindClientRead, ptr(ResultPass), t0.Add(25*time.Second))
+	g := BuildGroup(GroupFacts{Group: 1, DecidedAt: t0, Observations: []Observation{early, noResult, real}}, t0.Add(time.Minute))
+	if g.Durations["toFirstClientRead"] == nil || *g.Durations["toFirstClientRead"] != 25 {
+		t.Fatalf("first read %v", g.Durations["toFirstClientRead"])
+	}
+	flags := 0
+	for _, o := range g.Observations {
+		if o.OutsideWindow {
+			flags++
+		}
+	}
+	if flags != 1 {
+		t.Errorf("%d observations flagged outside the window, want 1", flags)
+	}
+}
+
+func TestAnEpisodeThatEndedWithoutBeingWholeIsNotARestoredRedundancy(t *testing.T) {
+	end := t0.Add(time.Minute)
+	why := "notRequested"
+	g := BuildGroup(GroupFacts{Group: 1, DecidedAt: t0, Episode: &Episode{ID: 1, StartedAt: t0, EndedAt: &end, EndReason: &why, Requested: 2}}, t0.Add(time.Hour))
+	if g.Redundancy.RestoredAt != nil || g.Durations["toRedundancyRestored"] != nil || g.Redundancy.OutstandingAction == "" {
+		t.Fatalf("%+v", g.Redundancy)
+	}
+	whole := "whole"
+	g = BuildGroup(GroupFacts{Group: 1, DecidedAt: t0.Add(30 * time.Second), Episode: &Episode{ID: 1, StartedAt: t0, EndedAt: &end, EndReason: &whole, EndUncertain: true, Requested: 2}}, t0.Add(time.Hour))
+	if !g.Redundancy.PreExisting || !g.Redundancy.RestoredAtIsUpperBound || g.Redundancy.RestoredAt == nil {
+		t.Fatalf("%+v", g.Redundancy)
+	}
+}
+
 func TestValidate(t *testing.T) {
-	ok := ObservationRequest{SubjectType: SubjectFailover, SubjectID: "12", Kind: KindClientRead, ObservedAt: t0}
+	ok := ObservationRequest{SubjectType: SubjectFailover, SubjectID: "12", Kind: KindClientRead, ShardGroupID: ptr(int32(1)), Result: ptr(ResultPass), ObservedAt: t0}
 	if err := ok.Validate(t0); err != nil {
 		t.Fatal(err)
 	}
@@ -153,6 +195,11 @@ func TestValidate(t *testing.T) {
 		{SubjectType: SubjectFailover, SubjectID: "12", Kind: KindClientRead},
 		{SubjectType: SubjectFailover, SubjectID: "12", Kind: KindClientRead, ObservedAt: t0, Detail: string(make([]byte, 501))},
 		{SubjectType: SubjectFailover, SubjectID: "12", Kind: KindClientRead, ObservedAt: t0, Name: "a\nb"},
+		{SubjectType: SubjectFailover, SubjectID: "05", Kind: KindClientRead, ShardGroupID: ptr(int32(1)), Result: ptr(ResultPass), ObservedAt: t0},
+		{SubjectType: SubjectFailover, SubjectID: "+5", Kind: KindClientRead, ShardGroupID: ptr(int32(1)), Result: ptr(ResultPass), ObservedAt: t0},
+		{SubjectType: SubjectFailover, SubjectID: "0", Kind: KindClientRead, ShardGroupID: ptr(int32(1)), Result: ptr(ResultPass), ObservedAt: t0},
+		{SubjectType: SubjectFailover, SubjectID: "12", Kind: KindClientRead, ShardGroupID: ptr(int32(1)), ObservedAt: t0},
+		{SubjectType: SubjectFailover, SubjectID: "12", Kind: KindClientWrite, Result: ptr(ResultPass), ObservedAt: t0},
 	}
 	for i, b := range bad {
 		if err := b.Validate(t0); err == nil {

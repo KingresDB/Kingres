@@ -29,7 +29,7 @@ func configReadyCommand() *Command {
 			"superseded: a later change touched the same value (ask for that one).\n" +
 			"The result covers connections made now. Sessions that are open already follow a reload only for some parameters; the answer says which (sessionEffect) and whether clients must make new connections.\n" +
 			"--servers narrows the check to the servers that receive traffic. --database adds the check of a database level value that would override the change there.\n" +
-			"Exit codes: 0 ready; 11 not ready or unknown when the --wait-timeout ran out (or without --wait); 13 blocked or superseded, which waiting does not fix.",
+			"Exit codes: 0 ready; 11 with --wait: the --wait-timeout ran out; 11 without --wait: asked once and the result is notReady or unknown (the result is in the output); 13 blocked or superseded, which waiting does not fix. With --wait a read that fails for a reason the server leaves by itself is asked again.",
 		Flags: func(fs *flag.FlagSet) {
 			change, revision, taskID, servers, database = 0, 0, 0, "", ""
 			fs.Int64Var(&change, "change", 0, "the change id of a row of 'config changes' (the whole change of that revision is checked)")
@@ -78,6 +78,18 @@ func configReadyCommand() *Command {
 				if err != nil {
 					if c.G.Wait && ctx.Err() != nil && c.Ctx.Err() == nil {
 						return exitf(ExitTimeout, "the change was still not ready after %s", c.G.WaitTimeout)
+					}
+					// With --wait a read that fails for a reason the server leaves by itself (a 503 during a leader change, a lost connection after an
+					// answer) is asked again until the timeout, which is when a user most wants to wait.
+					if note := transientTaskRead(err, last != ""); c.G.Wait && note != "" {
+						c.Infof("the read failed (%s); asking again", note)
+						if serr := c.sleep(ctx, interval); serr != nil {
+							if c.Ctx.Err() != nil {
+								return exitf(ExitCanceled, "interrupted")
+							}
+							return exitf(ExitTimeout, "the change was still not ready after %s (the last read failed: %s)", c.G.WaitTimeout, note)
+						}
+						continue
 					}
 					return c.problem(err)
 				}

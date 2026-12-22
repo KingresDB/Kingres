@@ -228,7 +228,7 @@ var specs = []Spec{
 		Flags: []FlagSpec{{Name: "subject", Body: "subjectType", Kind: "string", Help: "failoverReport or restore", Required: true}, {Name: "id", Body: "subjectId", Kind: "string", Help: "the failover report id or the restore id", Required: true},
 			{Name: "kind", Body: "kind", Kind: "string", Help: "clientRead, clientWrite, dataCheck, applicationCheck or lastConfirmedTransaction", Required: true},
 			{Name: "observed-at", Body: "observedAt", Kind: "string", Help: "when it was observed (RFC 3339, at most five minutes ahead)", Required: true},
-			bf("group", "shardGroupId", "int", "only this shard group of the failover"), bf("name", "name", "string", "the name of the check"), bf("result", "result", "string", "pass or fail (needed for a data or application check)"),
+			bf("group", "shardGroupId", "int", "the shard group of the failover (required for a client read or write)"), bf("name", "name", "string", "the name of the check"), bf("result", "result", "string", "pass or fail (needed for a client read, a client write and a check)"),
 			bf("detail", "detail", "string", "free text, at most 500 characters, never a secret")}},
 	{Name: "failover restore-primaries", Short: "hand the leadership back to the preferred primaries (a switchover per group)", Op: "restorePreferredPrimaries", Confirm: "hand the leadership back to the preferred primaries (a switchover per group)", Async: true, SendBody: true,
 		Flags: []FlagSpec{bf("dry-run", "dryRun", "bool", "only show what would move"), bf("groups", "shardGroupIds", "intlist", "only these shard groups")}},

@@ -5789,11 +5789,10 @@ paths:
       operationId: recordRecoveryObservation
       summary: Record what a client observed during a recovery drill
       description: |
-        Added in release 0.6.0 (issue 118). Adds one external observation to a failover report or to a restore: the first client read or write that
-        worked, the last transaction the clients had confirmed, the result of a data check or an application check. It only adds a note (the audit event
+        Added in release 0.6.0 (issue 118). Adds one external observation to a failover report or to a restore: a client read or write with its result (`pass` or `fail`; a read that was only tried is not a success) and its group, the last transaction the clients had confirmed, the result of a data check or an application check. It only adds a note (the audit event
         is `recordRecoveryObservation`): it cannot be changed or removed, it changes nothing of the cluster and it is shown with the source
-        `external`. `observedAt` may lie at most five minutes in the future. A report takes at most 200 observations. 404 for an unknown report or restore; 400 for
-        a value that is not valid. It needs `kingres_ops`.
+        `external`. `observedAt` may lie at most five minutes in the future. A report takes at most 200 observations. `subjectId` is the plain decimal number. 404 for an unknown report or restore; 400 for
+        a value that is not valid; 422 for a subject id such as 05, a read or write without a result or group, a read or write before the failover started, and a check of a restore that has not completed or that was made before it finished. It needs `kingres_ops`.
       tags: [Replication]
       x-required-role: kingres_ops
       requestBody:
@@ -5828,8 +5827,7 @@ paths:
         Added in release 0.6.0 (issue 118). Read-only. The recovery point that was asked for, what the restore reports as restored, the backup it used
         and that backup's verification, the last transaction the clients had confirmed and the data and application checks that an operator recorded,
         and one `status`: `untested` (planned only; a verified backup alone is never a tested restore), `inProgress`, `completedUnchecked` (the
-        restore completed but nothing about its data was recorded: the data are not verified), `passed` (completed, at least one check or confirmed transaction
-        recorded, no check failed) or `failed`. `unknown` lists what is missing. 404 for an unknown restore.
+        restore completed but nothing about its data was recorded: the data are not verified), `passed` (completed, at least one data or application check passed after the restore finished, and the latest result of no check is a failure; a last confirmed transaction alone never makes a drill passed) or `failed`. `unknown` lists what is missing. 404 for an unknown restore.
       tags: [Backup]
       x-required-role: kingres_readonly
       responses:
@@ -22632,7 +22630,7 @@ components:
     RecoveryObservation:
       type: object
       description: Added in release 0.6.0 (issue 118). A recorded external observation.
-      required: [id, subjectType, subjectId, shardGroupId, kind, name, result, observedAt, detail, recordedBy, recordedAt, source]
+      required: [id, subjectType, subjectId, shardGroupId, kind, name, result, observedAt, detail, recordedBy, recordedAt, source, outsideWindow]
       properties:
         id: { type: integer, format: int64 }
         subjectType: { type: string, enum: [failoverReport, restore] }
@@ -22646,10 +22644,11 @@ components:
         recordedBy: { type: string }
         recordedAt: { type: string, format: date-time }
         source: { type: string, enum: [external] }
+        outsideWindow: { type: boolean, description: True for an observation that lies before the time it could mean anything (a client read or write before the failover started, a check before the restore finished). It is listed and never counts. }
     RedundancyEpisode:
       type: object
       description: Added in release 0.6.0 (issue 118). A time during which fewer standbys streamed than were requested.
-      required: [id, shardGroupId, startedAt, endedAt, open, requested, minStreaming, lastStreaming, lastSeenAt, degradedSeconds]
+      required: [id, shardGroupId, startedAt, endedAt, open, requested, minStreaming, lastStreaming, lastSeenAt, endReason, endUncertain, degradedSeconds]
       properties:
         id: { type: integer, format: int64 }
         shardGroupId: { type: integer, format: int32 }
@@ -22660,6 +22659,8 @@ components:
         minStreaming: { type: integer }
         lastStreaming: { type: integer }
         lastSeenAt: { type: string, format: date-time }
+        endReason: { type: [string, 'null'], enum: [whole, notRequested, groupGone, null], description: Why it ended; null while open. }
+        endUncertain: { type: boolean, description: True when the end is an upper bound (the check that saw the group whole came after a gap, such as a leader change). }
         degradedSeconds: { type: number, description: The length of the episode; while it is open it runs up to the last check that saw it. }
     RedundancyEpisodePage:
       type: object
@@ -22679,7 +22680,7 @@ components:
     RecoveryRedundancy:
       type: object
       description: The redundancy of one group in a failover, apart from the service.
-      required: [requested, minStreaming, lastStreaming, degradedSince, restoredAt, degradedSeconds, episodeId, open, known, alertKind, alertSubject, outstandingAction]
+      required: [requested, minStreaming, lastStreaming, degradedSince, restoredAt, degradedSeconds, episodeId, open, known, preExisting, restoredAtIsUpperBound, alertKind, alertSubject, outstandingAction]
       properties:
         requested: { type: integer, description: The standbys requested (0 when not known). }
         minStreaming: { type: [integer, 'null'] }
@@ -22689,6 +22690,8 @@ components:
         degradedSeconds: { type: [number, 'null'] }
         episodeId: { type: [integer, 'null'], format: int64 }
         open: { type: boolean }
+        preExisting: { type: boolean, description: True when the shortage began before the failover started (the same shortage goes on). }
+        restoredAtIsUpperBound: { type: boolean, description: True when the end was seen after a gap and may have been earlier. }
         known: { type: boolean, description: False when no episode was recorded for this failover (the redundancy is unknown, not instant). }
         alertKind: { type: string }
         alertSubject: { type: string }
@@ -22724,7 +22727,7 @@ components:
         notClaimed: { type: array, items: { type: string } }
     RestoreDrillCheck:
       type: object
-      required: [name, kind, result, observedAt, observer, detail]
+      required: [name, kind, result, observedAt, observer, detail, outsideWindow]
       properties:
         name: { type: string }
         kind: { type: string, enum: [dataCheck, applicationCheck] }
@@ -22732,6 +22735,7 @@ components:
         observedAt: { type: string, format: date-time }
         observer: { type: string }
         detail: { type: string }
+        outsideWindow: { type: boolean, description: True for a check made before the restore finished; it is listed and never counts. }
     RestoreDrillBackup:
       type: object
       required: [label, state, mode, finishedAt]

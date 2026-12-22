@@ -33,7 +33,7 @@ function recoveryOf(c: Ctx): S['FailoverRecoveryReport'] {
     const seen = mine.filter((o) => o.shardGroupId === null || o.shardGroupId === g.shardGroupId)
     const first = (kind: string) =>
       seen
-        .filter((o) => o.kind === kind && o.result !== 'fail')
+        .filter((o) => o.kind === kind && o.result === 'pass' && o.observedAt >= r.startedAt)
         .sort((a, b) => a.observedAt.localeCompare(b.observedAt))[0]
     const promoted = g.outcome === 'done' ? at(r.startedAt, 3) : null
     const finished = r.finishedAt ?? null
@@ -91,6 +91,8 @@ function recoveryOf(c: Ctx): S['FailoverRecoveryReport'] {
         episodeId: null,
         open: false,
         known: false,
+        preExisting: false,
+        restoredAtIsUpperBound: false,
         alertKind: 'groupUnderReplicated',
         alertSubject: `cluster|group:${g.shardGroupId}`,
         outstandingAction: '',
@@ -124,19 +126,25 @@ export function drillOf(restore: S['Restore']): S['RestoreDrill'] {
       observedAt: o.observedAt,
       observer: o.recordedBy,
       detail: o.detail,
+      outsideWindow: false,
     }))
   const last = mine.find((o) => o.kind === 'lastConfirmedTransaction') ?? null
   const unknown: string[] = []
   if (!last) unknown.push('the last transaction the clients had confirmed before the loss')
   if (checks.length === 0)
     unknown.push('the result of any data check or application check on the restored copy')
+  // Only checks of a completed restore, made after it finished, count; a last confirmed transaction alone never passes the drill.
+  const counted = checks.filter(
+    (x) =>
+      restore.state === 'completed' && restore.finishedAt && x.observedAt >= restore.finishedAt,
+  )
   let status: S['RestoreDrill']['status'] = 'untested'
   if (restore.state === 'running') status = 'inProgress'
   else if (['failed', 'canceled', 'rolledBack'].includes(restore.state)) status = 'failed'
   else if (restore.state === 'completed')
-    status = checks.some((x) => x.result === 'fail')
+    status = counted.some((x) => x.result === 'fail')
       ? 'failed'
-      : checks.length + (last ? 1 : 0) === 0
+      : counted.length === 0
         ? 'completedUnchecked'
         : 'passed'
   return {
@@ -179,6 +187,14 @@ function record(c: Ctx): ReturnType<Handler> {
     errors.push({ field: 'observedAt', message: 'is required and cannot lie in the future' })
   if ((b.detail ?? '').length > 500) errors.push({ field: 'detail', message: 'is too long' })
   if (errors.length > 0) throw validationFailed(errors)
+  if (!/^[1-9][0-9]*$/.test(b.subjectId))
+    throw problem('unprocessable', 'The subject id is not canonical.')
+  if ((b.kind === 'clientRead' || b.kind === 'clientWrite') && !b.result)
+    throw problem('unprocessable', 'A client read or write needs a result.')
+  if (b.kind === 'clientRead' || b.kind === 'clientWrite') {
+    if (b.subjectType === 'failoverReport' && b.shardGroupId == null)
+      throw problem('unprocessable', 'A client read or write of a failover names its group.')
+  }
   const known =
     b.subjectType === 'failoverReport'
       ? c.s.failover.reports.some((x) => String(x.id) === b.subjectId)
@@ -197,6 +213,7 @@ function record(c: Ctx): ReturnType<Handler> {
     recordedBy: 'admin',
     recordedAt: new Date().toISOString(),
     source: 'external',
+    outsideWindow: false,
   }
   observations.push(o)
   return created(o)

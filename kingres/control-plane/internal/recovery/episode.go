@@ -39,6 +39,10 @@ const (
 // last sighting honest).
 func EpisodeStep(open *OpenEpisode, have, want int) Action {
 	if want < 1 {
+		// nothing is requested: there is nothing to be short of, and an open episode ends (it would otherwise stay open for ever)
+		if open != nil {
+			return ActClose
+		}
 		return ActNone
 	}
 	short := have < want
@@ -84,10 +88,23 @@ func Observe(ctx context.Context, c *pgx.Conn, group int32, have, want int, now 
 			return err
 		}
 	case ActClose:
-		if _, err := tx.Exec(ctx, `UPDATE kingres_cp.redundancy_episode SET ended_at = greatest($2, started_at), last_streaming = $3, last_seen_at = $2 WHERE id = $1`,
-			open.ID, now, have); err != nil {
+		reason := "whole"
+		if want < 1 {
+			reason = "notRequested"
+		}
+		// the group is seen whole after a gap longer than three checks (a leader change): the end is an upper bound
+		if _, err := tx.Exec(ctx, `UPDATE kingres_cp.redundancy_episode SET ended_at = greatest($2, started_at), last_streaming = $3, end_reason = $4,
+			end_uncertain = ($2 - last_seen_at) > make_interval(secs => $5), last_seen_at = $2 WHERE id = $1`, open.ID, now, have, reason, float64(3*ResolutionSeconds)); err != nil {
 			return err
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+// CloseGone ends the open episodes of groups that are not in keep (a group that left the cluster has no standbys to be short of), with the reason
+// groupGone. keep must hold every group of the topology, also those whose primary did not answer.
+func CloseGone(ctx context.Context, c *pgx.Conn, keep []int32, now time.Time) error {
+	_, err := c.Exec(ctx, `UPDATE kingres_cp.redundancy_episode SET ended_at = greatest($2, started_at), end_reason = 'groupGone', end_uncertain = true, last_seen_at = $2
+		WHERE ended_at IS NULL AND NOT (group_id = ANY($1::int[]))`, keep, now)
+	return err
 }

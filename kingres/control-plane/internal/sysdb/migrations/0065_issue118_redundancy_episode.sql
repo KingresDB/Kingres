@@ -13,6 +13,10 @@ CREATE TABLE kingres_cp.redundancy_episode (
     min_streaming  integer     NOT NULL CHECK (min_streaming >= 0),
     last_streaming integer     NOT NULL CHECK (last_streaming >= 0),
     last_seen_at   timestamptz NOT NULL,
+    -- why it ended: whole (the standbys streamed again), notRequested (no standby is requested any more) or groupGone (the group left the cluster)
+    end_reason     text CHECK (end_reason IN ('whole', 'notRequested', 'groupGone')),
+    -- true when the first check that saw the group whole came after a gap (a leader change): the end is an upper bound
+    end_uncertain  boolean NOT NULL DEFAULT false,
     CHECK (ended_at IS NULL OR ended_at >= started_at)
 );
 

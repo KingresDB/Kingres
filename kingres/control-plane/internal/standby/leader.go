@@ -1320,12 +1320,21 @@ func (l *Leader) recordReplicationState(ctx context.Context, statuses map[string
 // number requested (at most the servers that can hold a standby). A group whose primary did not answer keeps its episode as it was. Errors are logged at
 // debug level; the next check repeats.
 func (l *Leader) recordRedundancy(ctx context.Context, t topology, replicas int, statuses map[string]Status) {
-	want := min(replicas, len(t.ring)-1)
-	if want < 1 {
-		return
+	// The requested count is the replica count, as for the alert groupUnderReplicated (underReplicated): one rule. A ring too small to hold that many
+	// standbys is short for ever, and says so in both places.
+	want := replicas
+	if len(t.ring) < 2 {
+		want = 0
 	}
 	err := l.Sys(ctx, func(c *pgx.Conn) error {
 		now := time.Now()
+		keep := make([]int32, 0, len(t.groups))
+		for _, g := range t.groups {
+			keep = append(keep, g.ID)
+		}
+		if err := recovery.CloseGone(ctx, c, keep, now); err != nil {
+			return err
+		}
 		for _, g := range t.groups {
 			st, ok := statuses[g.Primary]
 			if !ok {

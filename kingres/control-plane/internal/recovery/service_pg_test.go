@@ -8,6 +8,8 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -113,9 +115,16 @@ func TestFailoverRecoveryReportFromRecords(t *testing.T) {
 		t0.Add(-5*time.Hour), t0.Add(-5*time.Hour+time.Minute))
 	svc.Now = func() time.Time { return t0.Add(time.Hour) }
 
-	_, err := svc.Record(ctx, "alice", recovery.ObservationRequest{SubjectType: recovery.SubjectFailover, SubjectID: "7", Kind: recovery.KindClientWrite, ObservedAt: t0.Add(96 * time.Second), Detail: "transfer confirmed"})
+	_, err := svc.Record(ctx, "alice", recovery.ObservationRequest{SubjectType: recovery.SubjectFailover, SubjectID: "7", ShardGroupID: ptrInt32(1), Result: ptrStr("pass"), Kind: recovery.KindClientWrite, ObservedAt: t0.Add(96 * time.Second), Detail: "transfer confirmed"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	// a read before the failover started says nothing about the recovery; a read without a result is not a success
+	if _, err := svc.Record(ctx, "alice", recovery.ObservationRequest{SubjectType: recovery.SubjectFailover, SubjectID: "7", ShardGroupID: ptrInt32(1), Result: ptrStr("pass"), Kind: recovery.KindClientRead, ObservedAt: t0.Add(-time.Minute)}); !isProblem(err, problem.Unprocessable) {
+		t.Errorf("a read before the failover started: %v", err)
+	}
+	if _, err := svc.Record(ctx, "alice", recovery.ObservationRequest{SubjectType: recovery.SubjectFailover, SubjectID: "7", ShardGroupID: ptrInt32(1), Kind: recovery.KindClientRead, ObservedAt: t0.Add(time.Second)}); !isProblem(err, problem.Unprocessable) {
+		t.Errorf("a read without a result: %v", err)
 	}
 	rep, err := svc.FailoverRecovery(ctx, 7)
 	if err != nil || len(rep.Groups) != 1 {
@@ -140,6 +149,9 @@ func TestFailoverRecoveryReportFromRecords(t *testing.T) {
 		t.Errorf("unknown report: %v", err)
 	}
 }
+
+func ptrInt32(v int32) *int32 { return &v }
+func ptrStr(v string) *string { return &v }
 
 func isProblem(err error, code problem.Code) bool {
 	var p *problem.Problem
@@ -170,6 +182,16 @@ func TestRestoreDrillStatusAndObservations(t *testing.T) {
 		}
 	}
 	rec(recovery.ObservationRequest{Kind: recovery.KindLastConfirmedTransaction, Name: "op-4812", Detail: "the last operation acknowledged before the loss"})
+	if d, _ = svc.Drill(ctx, 1); d.Status != recovery.DrillCompletedUnchecked {
+		t.Errorf("a last confirmed transaction alone must not pass the drill: %+v", d)
+	}
+	// a check before the restore finished, and a check of a restore that has not completed, are refused
+	if _, err := svc.Record(ctx, "bob", recovery.ObservationRequest{SubjectType: recovery.SubjectRestore, SubjectID: "1", Kind: recovery.KindDataCheck, Result: &pass, ObservedAt: t0.Add(time.Minute)}); !isProblem(err, problem.Unprocessable) {
+		t.Errorf("an early check: %v", err)
+	}
+	if _, err := svc.Record(ctx, "bob", recovery.ObservationRequest{SubjectType: recovery.SubjectRestore, SubjectID: "2", Kind: recovery.KindDataCheck, Result: &pass, ObservedAt: t0.Add(time.Minute)}); !isProblem(err, problem.Unprocessable) {
+		t.Errorf("a check of a planned restore: %v", err)
+	}
 	rec(recovery.ObservationRequest{Kind: recovery.KindDataCheck, Name: "reconcile", Result: &pass})
 	if d, _ = svc.Drill(ctx, 1); d.Status != recovery.DrillPassed || d.LastConfirmedTransaction == nil || len(d.Checks) != 1 || len(d.Unknown) != 0 {
 		t.Errorf("%+v", d)
@@ -195,18 +217,49 @@ func TestObservationsAreAppendOnlyAndBounded(t *testing.T) {
 	ctx := context.Background()
 	t0 := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
 	svc.Now = func() time.Time { return t0 }
-	req := recovery.ObservationRequest{SubjectType: recovery.SubjectRestore, SubjectID: "1", Kind: recovery.KindClientRead, ObservedAt: t0}
+	req := recovery.ObservationRequest{SubjectType: recovery.SubjectRestore, SubjectID: "1", Kind: recovery.KindClientRead, Result: ptrStr("pass"), ObservedAt: t0}
 	if _, err := svc.Record(ctx, "bob", req); !isProblem(err, problem.NotFound) {
 		t.Errorf("a restore that does not exist: %v", err)
 	}
 	exec(t, sys, `INSERT INTO kingres_cp.backup_restore (kind, target, state, actor) VALUES ('table', '{}', 'planned', 'alice')`)
-	for i := 0; i < recovery.MaxObservationsPerSubject; i++ {
+	// another spelling of the id is refused, so it cannot open a second cap or hide rows
+	for _, id := range []string{"01", "+1", "001"} {
+		bad := req
+		bad.SubjectID = id
+		if _, err := svc.Record(ctx, "bob", bad); !isProblem(err, problem.Unprocessable) {
+			t.Errorf("subject id %q: %v", id, err)
+		}
+	}
+	if _, err := sys.Exec(ctx, `INSERT INTO kingres_cp.recovery_observation (subject_type, subject_id, kind, result, observed_at) VALUES ('restore', '01', 'clientRead', 'pass', now())`); err == nil {
+		t.Error("the table accepted a subject id that is not canonical")
+	}
+	for i := 0; i < recovery.MaxObservationsPerSubject-1; i++ {
 		if _, err := svc.Record(ctx, "bob", req); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := svc.Record(ctx, "bob", req); err == nil {
-		t.Error("the 201st observation was accepted")
+	// five requests race for the last place: exactly one takes it
+	var wg sync.WaitGroup
+	var won int32
+	for i := 0; i < 5; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := svc.Record(ctx, "bob", req); err == nil {
+				atomic.AddInt32(&won, 1)
+			}
+		}()
+	}
+	wg.Wait()
+	if won != 1 {
+		t.Errorf("%d requests took the last place", won)
+	}
+	var n int
+	if err := sys.QueryRow(ctx, `SELECT count(*) FROM kingres_cp.recovery_observation`).Scan(&n); err != nil || n != recovery.MaxObservationsPerSubject {
+		t.Errorf("%d rows, %v", n, err)
+	}
+	if _, err := sys.Exec(ctx, `TRUNCATE kingres_cp.recovery_observation`); err == nil {
+		t.Error("the table was truncated")
 	}
 	if _, err := sys.Exec(ctx, `UPDATE kingres_cp.recovery_observation SET detail = 'x'`); err == nil {
 		t.Error("an observation was changed")
@@ -216,7 +269,85 @@ func TestObservationsAreAppendOnlyAndBounded(t *testing.T) {
 	}
 	gr := int32(5)
 	exec(t, sys, `INSERT INTO kingres_cp.failover_run (task_id, kind, trigger) VALUES (3, 'failover', 'manual')`)
-	if _, err := svc.Record(ctx, "bob", recovery.ObservationRequest{SubjectType: recovery.SubjectFailover, SubjectID: "3", ShardGroupID: &gr, Kind: recovery.KindClientRead, ObservedAt: t0}); err == nil {
+	if _, err := svc.Record(ctx, "bob", recovery.ObservationRequest{SubjectType: recovery.SubjectFailover, SubjectID: "3", ShardGroupID: &gr, Result: ptrStr("pass"), Kind: recovery.KindClientRead, ObservedAt: t0}); err == nil {
 		t.Error("an observation for a group the failover did not have was accepted")
+	}
+}
+
+func TestAnEpisodeEndsWhenNothingIsRequestedOrTheGroupLeavesAndIsNeverAttributedToAFailover(t *testing.T) {
+	svc, sys := newEnv(t)
+	ctx := context.Background()
+	base := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	// group 1 is short, then the replica count goes to 0
+	if err := recovery.Observe(ctx, sys, 1, 0, 2, base); err != nil {
+		t.Fatal(err)
+	}
+	if err := recovery.Observe(ctx, sys, 1, 0, 0, base.Add(10*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	// group 2 is short, then leaves the cluster
+	if err := recovery.Observe(ctx, sys, 2, 0, 1, base); err != nil {
+		t.Fatal(err)
+	}
+	if err := recovery.CloseGone(ctx, sys, []int32{1}, base.Add(20*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	page, _ := svc.Episodes(ctx, -1, true, 10, "")
+	if len(page.Items) != 0 {
+		t.Fatalf("open episodes remain: %+v", page.Items)
+	}
+	all, _ := svc.Episodes(ctx, -1, false, 10, "")
+	reasons := map[int32]string{}
+	for _, e := range all.Items {
+		reasons[e.ShardGroupID] = *e.EndReason
+	}
+	if reasons[1] != "notRequested" || reasons[2] != "groupGone" {
+		t.Errorf("reasons %v", reasons)
+	}
+	// a failover an hour later finds no episode to attribute
+	exec(t, sys, `INSERT INTO kingres_cp.failover_run (task_id, kind, trigger, started_at, finished_at, outcome) VALUES (9, 'failover', 'manual', $1, $2, 'completed')`, base.Add(time.Hour), base.Add(time.Hour+time.Minute))
+	exec(t, sys, `INSERT INTO kingres_cp.failover_group (task_id, group_id, seq, state) VALUES (9, 1, 1, 'done')`)
+	svc.Now = func() time.Time { return base.Add(2 * time.Hour) }
+	rep, err := svc.FailoverRecovery(ctx, 9)
+	if err != nil || rep.Groups[0].Redundancy.Known {
+		t.Fatalf("%v %+v", err, rep.Groups[0].Redundancy)
+	}
+	var buf bytes.Buffer
+	svc.Metrics(&buf)
+	if strings.Contains(buf.String(), "degraded_seconds{group=\"1\"} 0") == false {
+		t.Errorf("the gauge of a group with no open episode is 0:\n%s", buf.String())
+	}
+}
+
+func TestTheEpisodeThatContainsTheFailoverStartIsTheOneChosenAndAnEndAfterAGapIsAnUpperBound(t *testing.T) {
+	svc, sys := newEnv(t)
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	exec(t, sys, `INSERT INTO kingres_cp.failover_run (task_id, kind, trigger, started_at, finished_at, outcome) VALUES (5, 'failover', 'manual', $1, $2, 'completed')`, t0, t0.Add(time.Minute))
+	exec(t, sys, `INSERT INTO kingres_cp.failover_group (task_id, group_id, seq, state, finished_at) VALUES (5, 1, 1, 'done', $1)`, t0.Add(time.Minute))
+	// an old, unrelated episode that closed long before; one that contains the start; one that began later
+	exec(t, sys, `INSERT INTO kingres_cp.redundancy_episode (group_id, started_at, ended_at, requested, min_streaming, last_streaming, last_seen_at, end_reason) VALUES
+		(1, $1, $2, 1, 0, 1, $2, 'whole'), (1, $3, $4, 1, 0, 1, $4, 'whole'), (1, $5, $6, 1, 0, 1, $6, 'whole')`,
+		t0.Add(-3*time.Hour), t0.Add(-2*time.Hour), t0.Add(-5*time.Minute), t0.Add(2*time.Minute), t0.Add(10*time.Second), t0.Add(50*time.Second))
+	svc.Now = func() time.Time { return t0.Add(time.Hour) }
+	rep, err := svc.FailoverRecovery(ctx, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := rep.Groups[0].Redundancy
+	if r.DegradedSince == nil || !r.DegradedSince.Equal(t0.Add(-5*time.Minute)) || !r.PreExisting {
+		t.Errorf("the episode that contains the start was not chosen: %+v", r)
+	}
+	// an end seen after a gap (a leader change) is marked
+	base := t0.Add(24 * time.Hour)
+	if err := recovery.Observe(ctx, sys, 3, 0, 1, base); err != nil {
+		t.Fatal(err)
+	}
+	if err := recovery.Observe(ctx, sys, 3, 1, 1, base.Add(10*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	page, _ := svc.Episodes(ctx, 3, false, 5, "")
+	if len(page.Items) != 1 || !page.Items[0].EndUncertain || *page.Items[0].EndReason != "whole" {
+		t.Errorf("%+v", page.Items)
 	}
 }

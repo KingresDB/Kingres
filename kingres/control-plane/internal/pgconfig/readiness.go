@@ -193,6 +193,10 @@ func evaluateReadiness(in readinessInput) api.ConfigReadiness {
 	out := api.ConfigReadiness{BasedOnRevision: sn.rev, ObservedAt: in.now.UTC(), Changes: []api.ConfigReadinessChange{}, Servers: []api.ConfigReadinessServer{},
 		Outstanding: []api.ConfigReadinessOutstand{}, Primaries: []api.ConfigReadinessPrimary{},
 		Coverage: api.ConfigReadinessCoverage{FreshConnections: "assessed", NotAssessed: append([]string{}, notAssessed...)}}
+	if in.db == "" {
+		// A stored database level value overrides a file level change only in its own database, and it is read only for the database that is named.
+		out.Coverage.NotAssessed = append(out.Coverage.NotAssessed, "database level settings (ALTER DATABASE ... SET) are not read unless a database is named")
+	}
 	names := map[string]bool{}
 	for _, r := range in.rows {
 		names[strings.ToLower(r.Name)] = true

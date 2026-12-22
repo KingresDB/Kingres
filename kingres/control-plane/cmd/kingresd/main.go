@@ -681,7 +681,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	if opsSvc != nil && svc.Enabled() && members != nil && stby != nil {
 		fos = newFailover(svc, opsSvc, members, stby, haReg, haCalls, serverHost, faultHook, cfg.DataDir, log, auditFn(sink, log), foDeps)
 		deps.Failover = fos
-		rec := &recovery.Service{Conns: svc}
+		rec := &recovery.Service{Conns: svc, IsLeader: func(ctx context.Context) bool { id, err := leaders.Get(ctx); return err == nil && id == serverHost }}
 		deps.Recovery = rec
 		prevRecMetrics := deps.ExtraMetrics
 		deps.ExtraMetrics = func(w io.Writer) {

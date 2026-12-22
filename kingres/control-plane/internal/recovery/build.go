@@ -67,12 +67,13 @@ func dur(from time.Time, to *time.Time) *float64 {
 	return &d
 }
 
-// firstPass is the earliest observation of kind that passed for group g (an observation without a group counts for every group).
+// firstPass is the earliest observation of kind that explicitly passed and lies inside the window of the failover (not before it started). An
+// observation without a result is never a success.
 func firstPass(obs []Observation, kind string) *Observation {
 	var best *Observation
 	for i := range obs {
 		o := &obs[i]
-		if o.Kind != kind || o.Result != nil && *o.Result != ResultPass {
+		if o.Kind != kind || o.OutsideWindow || o.Result == nil || *o.Result != ResultPass {
 			continue
 		}
 		if best == nil || o.ObservedAt.Before(best.ObservedAt) {
@@ -92,6 +93,12 @@ func BuildGroup(f GroupFacts, now time.Time) GroupRecovery {
 		g.ToServerID = &s
 	}
 	sort.Slice(g.Observations, func(i, j int) bool { return g.Observations[i].ObservedAt.Before(g.Observations[j].ObservedAt) })
+	for i := range g.Observations {
+		o := &g.Observations[i]
+		if (o.Kind == KindClientRead || o.Kind == KindClientWrite) && o.ObservedAt.Before(f.DecidedAt) {
+			o.OutsideWindow = true
+		}
+	}
 	decided := f.DecidedAt
 	ref := Milestone{Kind: MDecided, At: &decided, Source: sourceRecorded, Detail: "the failover task started"}
 	if f.DetectedAt != nil {
@@ -124,7 +131,13 @@ func BuildGroup(f GroupFacts, now time.Time) GroupRecovery {
 		s := e.StartedAt
 		red.DegradedSince = &s
 		red.Open = e.EndedAt == nil
-		if e.EndedAt != nil {
+		red.PreExisting = e.StartedAt.Before(f.DecidedAt)
+		red.RestoredAtIsUpperBound = e.EndUncertain
+		if e.EndedAt != nil && e.EndReason != nil && *e.EndReason != "whole" {
+			// the episode ended because nothing was requested any more or the group left: the redundancy was not restored
+			red.Known = true
+			red.OutstandingAction = "The shortage ended because no standby is requested any more or the group left the cluster; the redundancy was not restored."
+		} else if e.EndedAt != nil {
 			restored = e.EndedAt
 			red.RestoredAt = e.EndedAt
 			d := e.EndedAt.Sub(e.StartedAt).Seconds()
@@ -158,33 +171,61 @@ func BuildGroup(f GroupFacts, now time.Time) GroupRecovery {
 	return g
 }
 
-// DrillFacts is what the store knows about a restore.
+// DrillFacts is what the store knows about a restore. Finished is the end of the restore (nil while it has not ended).
 type DrillFacts struct {
 	State        string
+	Finished     *time.Time
 	Observations []Observation
 }
 
-// DrillStatus is the one status of a restore drill. A restore that was only planned is untested, and so is a backup that was only verified
-// (the verification is not an input); a completed restore with nothing recorded about its data is completedUnchecked, never passed.
+// MarkDrillWindow flags the checks that lie before the end of the restore (they cannot say anything about the restored copy) and every check of a
+// restore that has not completed.
+func MarkDrillWindow(state string, finished *time.Time, obs []Observation) {
+	for i := range obs {
+		o := &obs[i]
+		if o.Kind != KindDataCheck && o.Kind != KindApplicationCheck {
+			continue
+		}
+		o.OutsideWindow = state != "completed" || finished == nil || o.ObservedAt.Before(*finished)
+	}
+}
+
+// DrillStatus is the one status of a restore drill. `passed` needs the restore to have completed and at least one data check or application check that
+// passed inside the window (not before the restore finished), and no such check whose latest result is a failure: of several results of the same check
+// (kind and name) the latest counts, so a typing mistake is corrected by recording the check again. A last confirmed transaction alone is never a
+// verification (nothing compares it with the restored data); a verified backup is not an input at all.
 func DrillStatus(f DrillFacts) (status string, unknown []string) {
 	unknown = []string{}
-	var checks, last, failed int
-	for _, o := range f.Observations {
-		switch o.Kind {
-		case KindLastConfirmedTransaction:
+	obs := append([]Observation(nil), f.Observations...)
+	MarkDrillWindow(f.State, f.Finished, obs)
+	latest := map[string]Observation{}
+	last := 0
+	for _, o := range obs {
+		if o.Kind == KindLastConfirmedTransaction {
 			last++
-		case KindDataCheck, KindApplicationCheck:
-			checks++
-			if o.Result != nil && *o.Result == ResultFail {
-				failed++
-			}
+			continue
+		}
+		if o.OutsideWindow || (o.Kind != KindDataCheck && o.Kind != KindApplicationCheck) {
+			continue
+		}
+		k := o.Kind + "/" + o.Name
+		if p, ok := latest[k]; !ok || !o.ObservedAt.Before(p.ObservedAt) {
+			latest[k] = o
+		}
+	}
+	var passed, failed int
+	for _, o := range latest {
+		if o.Result != nil && *o.Result == ResultPass {
+			passed++
+		} else {
+			failed++
 		}
 	}
 	if last == 0 {
 		unknown = append(unknown, "the last transaction the clients had confirmed before the loss")
 	}
-	if checks == 0 {
-		unknown = append(unknown, "the result of any data check or application check on the restored copy")
+	if passed+failed == 0 {
+		unknown = append(unknown, "the result of any data check or application check on the restored copy, made after the restore finished")
 	}
 	switch f.State {
 	case "running":
@@ -195,7 +236,7 @@ func DrillStatus(f DrillFacts) (status string, unknown []string) {
 		switch {
 		case failed > 0:
 			return DrillFailed, unknown
-		case checks+last == 0:
+		case passed == 0:
 			return DrillCompletedUnchecked, unknown
 		default:
 			return DrillPassed, unknown

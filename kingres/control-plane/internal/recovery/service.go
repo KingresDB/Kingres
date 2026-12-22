@@ -30,6 +30,9 @@ type Service struct {
 	Conns Conns
 	// Now is the clock (tests set it).
 	Now func() time.Time
+	// IsLeader says whether this server is the manager leader; the metrics are written by the leader only (a follower's copy of the records may lag).
+	// nil: always.
+	IsLeader func(ctx context.Context) bool
 }
 
 func (s *Service) now() time.Time {
@@ -52,7 +55,14 @@ func validText(s string, max int) bool {
 	return len(s) <= max && !strings.ContainsFunc(s, func(r rune) bool { return unicode.IsControl(r) })
 }
 
-// Validate checks an observation request and returns the problem for the first fault.
+func unprocessable(detail, field, msg string) *problem.Problem {
+	p := problem.New(problem.Unprocessable, detail)
+	p.Errors = []problem.FieldError{{Field: field, Message: msg, Code: "unprocessable"}}
+	return p
+}
+
+// Validate checks an observation request and returns the problem for the first fault. The shape is validation_failed (400); a request that is well
+// formed but cannot mean anything (a subject id that is not canonical, a read or write without a result or without a group) is 422.
 func (r ObservationRequest) Validate(now time.Time) error {
 	var errs []problem.FieldError
 	bad := func(field, msg string) {
@@ -63,8 +73,11 @@ func (r ObservationRequest) Validate(now time.Time) error {
 	default:
 		bad("subjectType", "must be failoverReport or restore")
 	}
-	if _, err := strconv.ParseInt(r.SubjectID, 10, 64); err != nil || len(r.SubjectID) > 20 {
+	id, err := strconv.ParseInt(r.SubjectID, 10, 64)
+	if err != nil {
 		bad("subjectId", "must be the number of a failover report or of a restore")
+	} else if id < 1 || strconv.FormatInt(id, 10) != r.SubjectID {
+		return unprocessable("The subject id is not canonical.", "subjectId", "must be written as the plain decimal number, without sign or leading zeros")
 	}
 	switch r.Kind {
 	case KindClientRead, KindClientWrite, KindDataCheck, KindApplicationCheck, KindLastConfirmedTransaction:
@@ -95,6 +108,12 @@ func (r ObservationRequest) Validate(now time.Time) error {
 	if len(errs) > 0 {
 		return problem.Validation("The observation is not valid.", errs...)
 	}
+	if (r.Kind == KindClientRead || r.Kind == KindClientWrite) && r.Result == nil {
+		return unprocessable("A client read or write needs a result.", "result", "pass or fail: a read or write that was only tried is not a success")
+	}
+	if (r.Kind == KindClientRead || r.Kind == KindClientWrite) && r.SubjectType == SubjectFailover && r.ShardGroupID == nil {
+		return unprocessable("A client read or write of a failover names its group.", "shardGroupId", "the group whose data the client read or wrote")
+	}
 	return nil
 }
 
@@ -107,7 +126,9 @@ func scanObs(r pgx.Row) (Observation, error) {
 	return o, err
 }
 
-// Record adds an observation. The subject must exist and may hold MaxObservationsPerSubject.
+// Record adds an observation. The subject must exist and may hold MaxObservationsPerSubject; the count and the insert are made under a lock of the
+// subject, so two requests cannot both take the last place. An observation that cannot mean anything is refused (422): a client read or write before
+// the failover started, a check of a restore that has not completed, or a check made before the restore finished.
 func (s *Service) Record(ctx context.Context, actor string, req ObservationRequest) (Observation, error) {
 	if err := req.Validate(s.now()); err != nil {
 		return Observation{}, err
@@ -115,38 +136,67 @@ func (s *Service) Record(ctx context.Context, actor string, req ObservationReque
 	var out Observation
 	err := s.sys(ctx, func(c *pgx.Conn) error {
 		id, _ := strconv.ParseInt(req.SubjectID, 10, 64)
-		var exists bool
-		var err error
-		if req.SubjectType == SubjectFailover {
-			err = c.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM kingres_cp.failover_run WHERE task_id = $1)`, id).Scan(&exists)
-		} else {
-			err = c.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM kingres_cp.backup_restore WHERE id = $1)`, id).Scan(&exists)
-		}
+		tx, err := c.Begin(ctx)
 		if err != nil {
 			return err
 		}
-		if !exists {
-			return problem.New(problem.NotFound, "No "+map[string]string{SubjectFailover: "failover report", SubjectRestore: "restore"}[req.SubjectType]+" "+req.SubjectID+".")
+		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 118))`, req.SubjectType+":"+req.SubjectID); err != nil {
+			return err
 		}
-		if req.ShardGroupID != nil {
-			var in bool
-			if err := c.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM kingres_cp.failover_group WHERE task_id = $1 AND group_id = $2)`, id, *req.ShardGroupID).Scan(&in); err != nil {
+		if req.SubjectType == SubjectFailover {
+			var started time.Time
+			err = tx.QueryRow(ctx, `SELECT started_at FROM kingres_cp.failover_run WHERE task_id = $1`, id).Scan(&started)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return problem.New(problem.NotFound, "No failover report "+req.SubjectID+".")
+			}
+			if err != nil {
 				return err
 			}
-			if !in {
-				return problem.Validation("The observation is not valid.", problem.FieldError{Field: "shardGroupId", Message: "the failover report has no such group", Code: "unknown_value"})
+			if req.ShardGroupID != nil {
+				var in bool
+				if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM kingres_cp.failover_group WHERE task_id = $1 AND group_id = $2)`, id, *req.ShardGroupID).Scan(&in); err != nil {
+					return err
+				}
+				if !in {
+					return problem.Validation("The observation is not valid.", problem.FieldError{Field: "shardGroupId", Message: "the failover report has no such group", Code: "unknown_value"})
+				}
+			}
+			if (req.Kind == KindClientRead || req.Kind == KindClientWrite) && req.ObservedAt.Before(started) {
+				return unprocessable("The observation is before the failover started.", "observedAt", "a client read or write before the failover started says nothing about the recovery")
+			}
+		} else {
+			var state string
+			var finished *time.Time
+			err = tx.QueryRow(ctx, `SELECT state, finished_at FROM kingres_cp.backup_restore WHERE id = $1`, id).Scan(&state, &finished)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return problem.New(problem.NotFound, "No restore "+req.SubjectID+".")
+			}
+			if err != nil {
+				return err
+			}
+			if req.Kind == KindDataCheck || req.Kind == KindApplicationCheck {
+				if state != "completed" || finished == nil {
+					return unprocessable("The restore has not completed.", "subjectId", "a check of the restored copy is recorded after the restore completed")
+				}
+				if req.ObservedAt.Before(*finished) {
+					return unprocessable("The check is before the restore finished.", "observedAt", "a check made before the restore finished says nothing about the restored copy")
+				}
 			}
 		}
 		var n int
-		if err := c.QueryRow(ctx, `SELECT count(*) FROM kingres_cp.recovery_observation WHERE subject_type = $1 AND subject_id = $2`, req.SubjectType, req.SubjectID).Scan(&n); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM kingres_cp.recovery_observation WHERE subject_type = $1 AND subject_id = $2`, req.SubjectType, req.SubjectID).Scan(&n); err != nil {
 			return err
 		}
 		if n >= MaxObservationsPerSubject {
 			return problem.New(problem.ValidationFailed, fmt.Sprintf("A report takes at most %d observations.", MaxObservationsPerSubject))
 		}
-		out, err = scanObs(c.QueryRow(ctx, `INSERT INTO kingres_cp.recovery_observation (subject_type, subject_id, group_id, kind, name, result, observed_at, detail, recorded_by)
+		out, err = scanObs(tx.QueryRow(ctx, `INSERT INTO kingres_cp.recovery_observation (subject_type, subject_id, group_id, kind, name, result, observed_at, detail, recorded_by)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING `+obsCols, req.SubjectType, req.SubjectID, req.ShardGroupID, req.Kind, req.Name, req.Result, req.ObservedAt, req.Detail, actor))
-		return err
+		if err != nil {
+			return err
+		}
+		return tx.Commit(ctx)
 	})
 	return out, err
 }
@@ -168,11 +218,11 @@ func (s *Service) observations(ctx context.Context, c *pgx.Conn, subject, id str
 	return out, rows.Err()
 }
 
-const episodeCols = `id, group_id, started_at, ended_at, requested, min_streaming, last_streaming, last_seen_at`
+const episodeCols = `id, group_id, started_at, ended_at, requested, min_streaming, last_streaming, last_seen_at, end_reason, end_uncertain`
 
 func scanEpisode(r pgx.Row) (Episode, error) {
 	var e Episode
-	if err := r.Scan(&e.ID, &e.ShardGroupID, &e.StartedAt, &e.EndedAt, &e.Requested, &e.MinStreaming, &e.LastStreaming, &e.LastSeenAt); err != nil {
+	if err := r.Scan(&e.ID, &e.ShardGroupID, &e.StartedAt, &e.EndedAt, &e.Requested, &e.MinStreaming, &e.LastStreaming, &e.LastSeenAt, &e.EndReason, &e.EndUncertain); err != nil {
 		return e, err
 	}
 	e.Open = e.EndedAt == nil
@@ -291,13 +341,18 @@ func (s *Service) FailoverRecovery(ctx context.Context, id int64) (FailoverRecov
 			} else if !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
-			// the earliest episode that was open at or after the start of the run and began no later than a short time after the group finished
+			// The episode of this failover: the one that contains the start of the run (a shortage that was there already and goes on), else the first one
+			// that began after the start and no later than five minutes after the group finished. An episode that ended because nothing was requested any
+			// more or the group left (end_reason other than whole) belongs to no failover.
 			limit := now
 			if f.FinishedAt != nil {
 				limit = *f.FinishedAt
 			}
 			e, err := scanEpisode(c.QueryRow(ctx, `SELECT `+episodeCols+` FROM kingres_cp.redundancy_episode
-				WHERE group_id = $1 AND (ended_at IS NULL OR ended_at >= $2) AND started_at <= $3 ORDER BY started_at LIMIT 1`, g.group, out.StartedAt, limit.Add(5*time.Minute)))
+				WHERE group_id = $1 AND (end_reason IS NULL OR end_reason = 'whole') AND (
+					(started_at <= $2 AND (ended_at IS NULL OR ended_at > $2))
+					OR (started_at > $2 AND started_at <= $3))
+				ORDER BY (started_at <= $2) DESC, started_at LIMIT 1`, g.group, out.StartedAt, limit.Add(5*time.Minute)))
 			switch {
 			case err == nil:
 				f.Episode = &e
@@ -305,6 +360,7 @@ func (s *Service) FailoverRecovery(ctx context.Context, id int64) (FailoverRecov
 				return err
 			}
 			for _, o := range obs {
+				// an observation that names no group is a data check or a note about the failover as a whole; a read or write always names its group
 				if o.ShardGroupID == nil || *o.ShardGroupID == g.group {
 					f.Observations = append(f.Observations, o)
 				}
@@ -363,7 +419,19 @@ func (s *Service) drillOf(ctx context.Context, c *pgx.Conn, r restoreRow) (Resto
 			d.Checks = append(d.Checks, Check{Name: o.Name, Kind: o.Kind, Result: res, ObservedAt: o.ObservedAt, Observer: o.RecordedBy, Detail: o.Detail})
 		}
 	}
-	d.Status, d.Unknown = DrillStatus(DrillFacts{State: r.state, Observations: obs})
+	d.Status, d.Unknown = DrillStatus(DrillFacts{State: r.state, Finished: r.finished, Observations: obs})
+	MarkDrillWindow(r.state, r.finished, obs)
+	d.Checks = d.Checks[:0]
+	for i := range obs {
+		o := obs[i]
+		if o.Kind == KindDataCheck || o.Kind == KindApplicationCheck {
+			res := ""
+			if o.Result != nil {
+				res = *o.Result
+			}
+			d.Checks = append(d.Checks, Check{Name: o.Name, Kind: o.Kind, Result: res, ObservedAt: o.ObservedAt, Observer: o.RecordedBy, Detail: o.Detail, OutsideWindow: o.OutsideWindow})
+		}
+	}
 	return d, nil
 }
 
@@ -446,6 +514,9 @@ func (s *Service) Drills(ctx context.Context, limit int, cursor string) (Restore
 func (s *Service) Metrics(w io.Writer) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
+	if s.IsLeader != nil && !s.IsLeader(ctx) {
+		return
+	}
 	type line struct {
 		group           int32
 		open            bool
@@ -487,11 +558,11 @@ func (s *Service) Metrics(w io.Writer) {
 	for _, l := range ls {
 		v := 0.0
 		if l.open {
-			end := l.lastSeen
-			if now.Sub(l.lastSeen) < 2*time.Minute {
-				end = now
+			// an episode whose last sighting is old (the standby check does not see the group) has no honest number: no sample, not a frozen one
+			if now.Sub(l.lastSeen) >= 2*time.Minute {
+				continue
 			}
-			v = end.Sub(l.since).Seconds()
+			v = now.Sub(l.since).Seconds()
 		}
 		fmt.Fprintf(w, "kingres_group_redundancy_degraded_seconds{group=\"%d\"} %.0f\n", l.group, v)
 	}

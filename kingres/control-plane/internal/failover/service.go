@@ -833,11 +833,11 @@ func liveOldPrimary(ctx context.Context, c *pgx.Conn, g GroupRow) string {
 // ask the request-time question of the data-loss rule: the task starts and F4 asks (the task pauses and raises
 // failoverNeedsDecision). The preflight still refuses what cannot start (no replica, no quorum, lease settings that differ, a rebalance).
 func (s *Service) StartAutomatic(ctx context.Context, server string) (*task.Task, error) {
-	return s.StartAutomaticAfter(ctx, server, 0)
+	return s.StartAutomaticAfter(ctx, server, 0, time.Time{})
 }
 
 // StartAutomaticAfter is StartAutomatic that records how long the server had been silent (0: not known), for the recovery report of issue 118.
-func (s *Service) StartAutomaticAfter(ctx context.Context, server string, silence time.Duration) (*task.Task, error) {
+func (s *Service) StartAutomaticAfter(ctx context.Context, server string, silence time.Duration, detectedAt time.Time) (*task.Task, error) {
 	eng := s.Engine()
 	if eng == nil {
 		return nil, problem.New(problem.ServiceUnavailable, "The task engine is not running yet.").WithRetryAfter(5)
@@ -847,8 +847,8 @@ func (s *Service) StartAutomaticAfter(ctx context.Context, server string, silenc
 		return nil, err
 	}
 	in.Trigger = "automatic"
-	if silence > 0 {
-		d := time.Now().Add(-silence).UTC()
+	if silence > 0 && !detectedAt.IsZero() {
+		d := detectedAt.UTC()
 		in.DetectedAt, in.SilenceSeconds = &d, int64(silence.Seconds())
 	}
 	if a, err := s.active(ctx); err != nil {

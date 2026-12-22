@@ -81,8 +81,11 @@ type AutoDecision struct {
 	LimitReached bool
 	// Blocked lists groups that need a standby and have none, for failoverBlocked.
 	Blocked []int32
-	// Silence is how long the server to start had been silent (issue 118).
-	Silence time.Duration
+	// Silence is how long the server to start had been silent when it was measured, and DetectedAt when that was minus Silence: the start of the silence
+	// (issue 118). They are taken here, at the evaluation, and carried to the start of the task: the wait for a rebalance to stop and the back-off of a
+	// failed start must not move the detection time.
+	Silence    time.Duration
+	DetectedAt time.Time
 }
 
 // Evaluate is the rule of section 4.2 and 4.3.
@@ -155,7 +158,7 @@ func Evaluate(v AutoView) AutoDecision {
 			d.Reason = fmt.Sprintf("a failover of a group of server %s ended less than %s ago", sv.ID, AutoCooldown)
 			continue
 		}
-		d.Start, d.Silence, d.Reason = sv.ID, sv.Silence, fmt.Sprintf("server %s has been silent for %s and %d of %d members agree", sv.ID, sv.Silence.Round(time.Second), sv.NotLiveFor, sv.Members)
+		d.Start, d.Silence, d.DetectedAt, d.Reason = sv.ID, sv.Silence, v.Now.Add(-sv.Silence), fmt.Sprintf("server %s has been silent for %s and %d of %d members agree", sv.ID, sv.Silence.Round(time.Second), sv.NotLiveFor, sv.Members)
 		return d
 	}
 	return d
@@ -308,9 +311,9 @@ func (a *Auto) Step(ctx context.Context) (AutoDecision, error) {
 		return d, err
 	}
 	if n, ok := a.P.(interface {
-		NoteSilence(server string, silence time.Duration)
+		NoteSilence(server string, silence time.Duration, detectedAt time.Time)
 	}); ok {
-		n.NoteSilence(d.Start, d.Silence)
+		n.NoteSilence(d.Start, d.Silence, d.DetectedAt)
 	}
 	if err := a.P.Start(ctx, d.Start); err != nil {
 		server := d.Start

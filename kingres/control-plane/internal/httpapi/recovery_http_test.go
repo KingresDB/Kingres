@@ -96,7 +96,7 @@ func TestRecoveryReportsMatchTheContractAndTheRoles(t *testing.T) {
 		t.Errorf("a negative group: %d", w.Code)
 	}
 
-	body := map[string]any{"subjectType": "failoverReport", "subjectId": "7", "kind": "clientRead", "result": "pass", "observedAt": fakeT0.Format(time.RFC3339), "detail": "first read"}
+	body := map[string]any{"subjectType": "failoverReport", "subjectId": "7", "shardGroupId": 1, "kind": "clientRead", "result": "pass", "observedAt": fakeT0.Format(time.RFC3339), "detail": "first read"}
 	if w := e.do(req{method: "POST", path: "/api/v1/recovery/observations", bearer: ro, body: body}); w.Code != 403 {
 		t.Errorf("an observation with the role readonly: %d", w.Code)
 	}
@@ -120,6 +120,16 @@ func TestRecoveryReportsMatchTheContractAndTheRoles(t *testing.T) {
 		"check without result": {"subjectType": "restore", "subjectId": "1", "kind": "dataCheck", "observedAt": fakeT0.Format(time.RFC3339)},
 	} {
 		if w := e.do(req{method: "POST", path: "/api/v1/recovery/observations", bearer: ops, body: b}); w.Code != 400 {
+			t.Errorf("%s: %d %s", name, w.Code, w.Body.String())
+		}
+	}
+	// well formed but meaningless: 422
+	for name, b := range map[string]map[string]any{
+		"subject id with a leading zero":  {"subjectType": "restore", "subjectId": "05", "kind": "clientRead", "result": "pass", "observedAt": fakeT0.Format(time.RFC3339)},
+		"a read without a result":         {"subjectType": "restore", "subjectId": "5", "kind": "clientRead", "observedAt": fakeT0.Format(time.RFC3339)},
+		"a failover read without a group": {"subjectType": "failoverReport", "subjectId": "5", "kind": "clientRead", "result": "pass", "observedAt": fakeT0.Format(time.RFC3339)},
+	} {
+		if w := e.do(req{method: "POST", path: "/api/v1/recovery/observations", bearer: ops, body: b}); w.Code != 422 {
 			t.Errorf("%s: %d %s", name, w.Code, w.Body.String())
 		}
 	}

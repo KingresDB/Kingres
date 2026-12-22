@@ -7,7 +7,7 @@
 CREATE TABLE kingres_cp.recovery_observation (
     id           bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     subject_type text        NOT NULL CHECK (subject_type IN ('failoverReport', 'restore')),
-    subject_id   text        NOT NULL CHECK (length(subject_id) BETWEEN 1 AND 64),
+    subject_id   text        NOT NULL CHECK (subject_id ~ '^[1-9][0-9]{0,17}$'),
     group_id     integer,
     kind         text        NOT NULL CHECK (kind IN ('clientRead', 'clientWrite', 'dataCheck', 'applicationCheck', 'lastConfirmedTransaction')),
     name         text        NOT NULL DEFAULT '' CHECK (length(name) <= 100),
@@ -16,7 +16,9 @@ CREATE TABLE kingres_cp.recovery_observation (
     detail       text        NOT NULL DEFAULT '' CHECK (length(detail) <= 500),
     recorded_by  text        NOT NULL DEFAULT '',
     recorded_at  timestamptz NOT NULL DEFAULT now(),
-    CHECK (kind = 'lastConfirmedTransaction' OR result IS NOT NULL OR kind IN ('clientRead', 'clientWrite'))
+    CHECK ((kind = 'lastConfirmedTransaction') = (result IS NULL)),
+    -- a read or write of a failover is tied to a group (an observation never counts for groups it did not name)
+    CHECK (kind NOT IN ('clientRead', 'clientWrite') OR subject_type = 'restore' OR group_id IS NOT NULL)
 );
 
 CREATE INDEX recovery_observation_subject ON kingres_cp.recovery_observation (subject_type, subject_id, observed_at);
@@ -28,3 +30,5 @@ END
 $$;
 CREATE TRIGGER recovery_observation_immutable BEFORE UPDATE OR DELETE ON kingres_cp.recovery_observation
     FOR EACH ROW EXECUTE FUNCTION kingres_cp.recovery_observation_append_only();
+CREATE TRIGGER recovery_observation_no_truncate BEFORE TRUNCATE ON kingres_cp.recovery_observation
+    FOR EACH STATEMENT EXECUTE FUNCTION kingres_cp.recovery_observation_append_only();

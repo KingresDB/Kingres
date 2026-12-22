@@ -42,6 +42,9 @@ type Observation struct {
 	RecordedBy   string    `json:"recordedBy"`
 	RecordedAt   time.Time `json:"recordedAt"`
 	Source       string    `json:"source"`
+	// OutsideWindow is true for an observation that lies before the time it could mean anything (a client read before the failover started, a data
+	// check before the restore finished): it is listed but never counts as a milestone, a duration or a verification.
+	OutsideWindow bool `json:"outsideWindow"`
 }
 
 // ObservationRequest is the body of recordRecoveryObservation.
@@ -67,6 +70,10 @@ type Episode struct {
 	MinStreaming  int        `json:"minStreaming"`
 	LastStreaming int        `json:"lastStreaming"`
 	LastSeenAt    time.Time  `json:"lastSeenAt"`
+	// EndReason is whole, notRequested or groupGone (null while open). EndUncertain says the end is an upper bound: the check that saw the group
+	// whole came after a gap (a leader change), so the group may have been whole earlier.
+	EndReason    *string `json:"endReason"`
+	EndUncertain bool    `json:"endUncertain"`
 	// DegradedSeconds is the length of the episode; while it is open it runs up to the last check that saw it.
 	DegradedSeconds float64 `json:"degradedSeconds"`
 }
@@ -88,18 +95,22 @@ type Milestone struct {
 
 // Redundancy is the redundancy block of a group in a failover recovery report.
 type Redundancy struct {
-	Requested         int        `json:"requested"`
-	MinStreaming      *int       `json:"minStreaming"`
-	LastStreaming     *int       `json:"lastStreaming"`
-	DegradedSince     *time.Time `json:"degradedSince"`
-	RestoredAt        *time.Time `json:"restoredAt"`
-	DegradedSeconds   *float64   `json:"degradedSeconds"`
-	EpisodeID         *int64     `json:"episodeId"`
-	Open              bool       `json:"open"`
-	Known             bool       `json:"known"`
-	AlertKind         string     `json:"alertKind"`
-	AlertSubject      string     `json:"alertSubject"`
-	OutstandingAction string     `json:"outstandingAction"`
+	Requested       int        `json:"requested"`
+	MinStreaming    *int       `json:"minStreaming"`
+	LastStreaming   *int       `json:"lastStreaming"`
+	DegradedSince   *time.Time `json:"degradedSince"`
+	RestoredAt      *time.Time `json:"restoredAt"`
+	DegradedSeconds *float64   `json:"degradedSeconds"`
+	EpisodeID       *int64     `json:"episodeId"`
+	Open            bool       `json:"open"`
+	Known           bool       `json:"known"`
+	// PreExisting is true when the shortage began before the failover started (it is the same, continuing shortage). RestoredAtIsUpperBound says the
+	// end was seen after a gap (a leader change) and may have been earlier.
+	PreExisting            bool   `json:"preExisting"`
+	RestoredAtIsUpperBound bool   `json:"restoredAtIsUpperBound"`
+	AlertKind              string `json:"alertKind"`
+	AlertSubject           string `json:"alertSubject"`
+	OutstandingAction      string `json:"outstandingAction"`
 }
 
 // GroupRecovery is the recovery of one shard group.
@@ -135,6 +146,8 @@ type Check struct {
 	ObservedAt time.Time `json:"observedAt"`
 	Observer   string    `json:"observer"`
 	Detail     string    `json:"detail"`
+	// OutsideWindow is true for a check made before the restore finished: it is listed, and never counts.
+	OutsideWindow bool `json:"outsideWindow"`
 }
 
 // BackupVerification is what is known about the verification of the backup a restore used.

@@ -4102,11 +4102,10 @@ export interface paths {
         put?: never;
         /**
          * Record what a client observed during a recovery drill
-         * @description Added in release 0.6.0 (issue 118). Adds one external observation to a failover report or to a restore: the first client read or write that
-         *     worked, the last transaction the clients had confirmed, the result of a data check or an application check. It only adds a note (the audit event
+         * @description Added in release 0.6.0 (issue 118). Adds one external observation to a failover report or to a restore: a client read or write with its result (`pass` or `fail`; a read that was only tried is not a success) and its group, the last transaction the clients had confirmed, the result of a data check or an application check. It only adds a note (the audit event
          *     is `recordRecoveryObservation`): it cannot be changed or removed, it changes nothing of the cluster and it is shown with the source
-         *     `external`. `observedAt` may lie at most five minutes in the future. A report takes at most 200 observations. 404 for an unknown report or restore; 400 for
-         *     a value that is not valid. It needs `kingres_ops`.
+         *     `external`. `observedAt` may lie at most five minutes in the future. A report takes at most 200 observations. `subjectId` is the plain decimal number. 404 for an unknown report or restore; 400 for
+         *     a value that is not valid; 422 for a subject id such as 05, a read or write without a result or group, a read or write before the failover started, and a check of a restore that has not completed or that was made before it finished. It needs `kingres_ops`.
          */
         post: operations["recordRecoveryObservation"];
         delete?: never;
@@ -4130,8 +4129,7 @@ export interface paths {
          * @description Added in release 0.6.0 (issue 118). Read-only. The recovery point that was asked for, what the restore reports as restored, the backup it used
          *     and that backup's verification, the last transaction the clients had confirmed and the data and application checks that an operator recorded,
          *     and one `status`: `untested` (planned only; a verified backup alone is never a tested restore), `inProgress`, `completedUnchecked` (the
-         *     restore completed but nothing about its data was recorded: the data are not verified), `passed` (completed, at least one check or confirmed transaction
-         *     recorded, no check failed) or `failed`. `unknown` lists what is missing. 404 for an unknown restore.
+         *     restore completed but nothing about its data was recorded: the data are not verified), `passed` (completed, at least one data or application check passed after the restore finished, and the latest result of no check is a failure; a last confirmed transaction alone never makes a drill passed) or `failed`. `unknown` lists what is missing. 404 for an unknown restore.
          */
         get: operations["getRestoreDrill"];
         put?: never;
@@ -15982,6 +15980,8 @@ export interface components {
             recordedAt: string;
             /** @enum {string} */
             source: "external";
+            /** @description True for an observation that lies before the time it could mean anything (a client read or write before the failover started */
+            outsideWindow: boolean;
         };
         /** @description Added in release 0.6.0 (issue 118). A time during which fewer standbys streamed than were requested. */
         RedundancyEpisode: {
@@ -15999,6 +15999,13 @@ export interface components {
             lastStreaming: number;
             /** Format: date-time */
             lastSeenAt: string;
+            /**
+             * @description Why it ended; null while open.
+             * @enum {string|null}
+             */
+            endReason: "whole" | "notRequested" | "groupGone" | null;
+            /** @description True when the end is an upper bound (the check that saw the group whole came after a gap */
+            endUncertain: boolean;
             /** @description The length of the episode; while it is open it runs up to the last check that saw it. */
             degradedSeconds: number;
         };
@@ -16034,6 +16041,10 @@ export interface components {
             /** Format: int64 */
             episodeId: number | null;
             open: boolean;
+            /** @description True when the shortage began before the failover started (the same shortage goes on). */
+            preExisting: boolean;
+            /** @description True when the end was seen after a gap and may have been earlier. */
+            restoredAtIsUpperBound: boolean;
             /** @description False when no episode was recorded for this failover (the redundancy is unknown */
             known: boolean;
             alertKind: string;
@@ -16081,6 +16092,8 @@ export interface components {
             observedAt: string;
             observer: string;
             detail: string;
+            /** @description True for a check made before the restore finished; it is listed and never counts. */
+            outsideWindow: boolean;
         };
         RestoreDrillBackup: {
             label: string;

@@ -178,7 +178,7 @@ kingres-cli server failover 10.0.0.2 --mode graceful --dry-run
 kingres-cli config apply --set cluster:max_connections=300 --set server@10.0.0.2:work_mem=64MB --wait
 kingres-cli failover recovery 41                                # service, redundancy and client observations of a failover, apart
 kingres-cli replication redundancy --open true                 # groups that have fewer standbys streaming than requested
-kingres-cli recovery observe --subject restore --id 3 --kind dataCheck --result pass --observed-at 2026-12-22T11:30:00Z --name reconcile
+kingres-cli recovery observe --subject restore --id 3 --kind dataCheck --result pass --observed-at 2026-12-22T11:30:00Z --name reconcile   # after the restore finished; a read or write needs --result and, for a failover, --group
 kingres-cli backup restore drill 3                             # untested, completed but unchecked, passed or failed
 kingres-cli config ready --task 41 --wait --wait-timeout 5m   # exit 0 only when every server runs the change
 kingres-cli table export sales/public.orders --out orders.csv

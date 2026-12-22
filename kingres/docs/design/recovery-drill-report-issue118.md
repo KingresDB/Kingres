@@ -34,8 +34,9 @@ operation log, and stays read-only except for explicit operator actions.
 ## Decisions
 
 1. **Redundancy episodes are recorded.** The leader's standby check keeps, per shard group, an *episode*: it opens when the
-   number of streaming standbys is below the requested replica count (the cluster setting, at most the servers that can hold a
-   standby, as for the alert) and closes when it is back at it. An episode has its group, `started_at`, `ended_at` (null while
+   number of streaming standbys is below the requested replica count (the cluster setting `replica.default`, the same number and the same
+   rule as the alert `groupUnderReplicated`: a ring too small to hold that many standbys is short for ever, in both places) and closes when it
+   is back at it. An episode has its group, `started_at`, `ended_at` (null while
    open), the requested count, the lowest count seen and the last count. It opens at the first check that sees the shortage
    (not after three), so its resolution is the check interval (10 s by default), which every report states (`resolutionSeconds`).
    A check that cannot reach the group's primary changes nothing: the episode stays as it was and the report says the
@@ -101,3 +102,35 @@ that opens when a standby is stopped and closes when it streams again.
 That no timestamp is invented (every null stays null), that durations always use one reference, that the status table cannot
 read a verification as a tested restore, the cap and validation of observations (no secret, size, time), that the episode
 recorder cannot open two episodes for one group, and the wording of what is not claimed.
+
+## Revision 2: rules added after the independent review (2026-12-22)
+
+These rules replace the looser wording above where they differ.
+
+1. **Subject ids are canonical.** `subjectId` is the plain decimal number (`5`, never `05` or `+5`): a different spelling is 422, and the table
+   refuses it too. The count against the cap of 200 and the insert are made under one lock of the subject, so two requests cannot both take the last
+   place.
+2. **A read or write needs a result and a group.** A `clientRead` or `clientWrite` without `result` is 422 (a read that was only tried is not a
+   success); only `result: pass` is ever a milestone. On a failover report it also names its group (an observation never counts for groups it did not
+   name; `dataCheck`, `applicationCheck` and `lastConfirmedTransaction` may name none).
+3. **Window rule.** An observation counts only inside the window of its subject. A client read or write before the failover started is refused
+   (422) when it is recorded, and any that lies before the reference is shown with `outsideWindow` and never becomes a milestone or a duration. A data
+   or application check needs a completed restore and a time at or after the restore finished (422 otherwise; the finish time is the first one, the
+   cleanup step no longer moves it); a check read as before the end is `outsideWindow` and never counts. A last confirmed transaction is by nature
+   before the loss and has no window.
+4. **`passed` needs a passed data or application check.** After the window rule: `passed` = the restore completed, at least one data or application
+   check passed, and no check's latest result is a failure (of several results of the same check, kind and name, the latest counts, so a typing mistake
+   is corrected by recording the check again). A last confirmed transaction alone is `completedUnchecked`. The unknown list says so.
+5. **Episodes end honestly.** An open episode ends (reason `notRequested`) when the replica count is 0 or the ring has one server, and (reason
+   `groupGone`) when its group leaves the topology. An episode that ended for either reason is never attributed to a failover, and the gauge of a group
+   with no open episode is 0; an open episode whose last sighting is older than two minutes has no gauge sample (not a frozen number). An end seen after
+   a gap longer than three checks (a leader change) is marked `endUncertain`, and the report says `restoredAtIsUpperBound`.
+6. **Which episode belongs to a failover.** The episode that contains the start of the run (the shortage goes on; `preExisting` is true when it began
+   before the start), else the first one that began after the start and no later than five minutes after the group finished.
+7. **Detection time** is taken where the silence is measured (the evaluation of the automatic failover) and carried to the start of the task; the wait
+   for a rebalance to stop and the back-off of a failed start do not move it.
+8. **Metrics** are written by the manager leader only. **Append only** also holds against TRUNCATE.
+9. **Not done, and why.** (a) No cache or rate limit for `getConfigReadiness` (issue 117, review L6): it is a read of the leader that a read-only user
+   can repeat; the same is true of every report of the leader, and the polling CLI waits two seconds between reads. (b) The free text of `name` and
+   `detail` is not screened for secrets (L9): nothing can tell a secret from text; the CLI help and the guide say never to write one, the console
+   renders it as text only. (c) No `supersedes` column (L5): a correction is the same check recorded again, whose latest result counts.

@@ -69,6 +69,9 @@ const show = (v: unknown): string =>
         <li v-for="(c, i) in q.data.value.checks" :key="i">
           <SafeName :value="c.name" kind="text" :max="80" /> ({{ c.kind }}): {{ c.result }},
           {{ formatDateTime(c.observedAt) }}
+          <span v-if="c.outsideWindow" class="muted">
+            (before the restore finished: not counted)</span
+          >
         </li>
       </ul>
       <ul class="muted" data-testid="drill-unknown">

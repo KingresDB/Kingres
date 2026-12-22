@@ -123,3 +123,26 @@ func TestConfigReadyJSONPrintsTheAnswer(t *testing.T) {
 		t.Errorf("exit %d: %s", code, out)
 	}
 }
+
+// A 503 during a leader change does not end --wait: it is asked again until the result is final (issue 117, review L8).
+func TestConfigReadyWaitAsksAgainAfterATransientError(t *testing.T) {
+	var n atomic.Int32
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, _ []byte) {
+		switch n.Add(1) {
+		case 1:
+			writeJSONBody(w, 200, readinessDoc("notReady", `{"serverId":"b","state":"waiting"}`))
+		case 2:
+			problem(w, 503, "leader_unavailable", "no leader")
+		default:
+			writeJSONBody(w, 200, readinessDoc("ready", ""))
+		}
+	})
+	e := newEnv(t, f)
+	code, _, errs := e.run("config", "ready", "--revision", "5", "--wait")
+	if code != 0 || f.count() != 3 {
+		t.Fatalf("exit %d after %d calls: %s", code, f.count(), errs)
+	}
+	if !strings.Contains(errs, "asking again") {
+		t.Errorf("no note: %q", errs)
+	}
+}

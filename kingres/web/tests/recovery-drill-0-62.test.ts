@@ -54,6 +54,7 @@ describe('the recovery reports (issue 118)', () => {
       subjectType: 'failoverReport',
       subjectId: String(report!.id),
       kind: 'clientRead',
+      shardGroupId: 1,
       result: 'pass',
       observedAt: new Date(Date.parse(report!.startedAt) + 20_000).toISOString(),
       detail: 'first read through the entry node',
@@ -87,5 +88,29 @@ describe('the recovery reports (issue 118)', () => {
         observedAt: new Date().toISOString(),
       }),
     ).rejects.toMatchObject({ status: 400 })
+  })
+  it('refuses what cannot mean anything (422)', async () => {
+    await renderApp('/')
+    seedReport(90)
+    const base = {
+      subjectType: 'failoverReport' as const,
+      subjectId: '90',
+      observedAt: new Date().toISOString(),
+    }
+    await expect(
+      endpoints.recordRecoveryObservation({ ...base, kind: 'clientRead', shardGroupId: 1 }),
+    ).rejects.toMatchObject({ status: 422 })
+    await expect(
+      endpoints.recordRecoveryObservation({
+        ...base,
+        subjectId: '090',
+        kind: 'clientRead',
+        shardGroupId: 1,
+        result: 'pass',
+      }),
+    ).rejects.toMatchObject({ status: 422 })
+    await expect(
+      endpoints.recordRecoveryObservation({ ...base, kind: 'clientWrite', result: 'pass' }),
+    ).rejects.toMatchObject({ status: 422 })
   })
 })

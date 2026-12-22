@@ -105,10 +105,17 @@ const DURATION: Record<string, string> = {
             {{ formatDateTime(g.redundancy.degradedSince as string) }}.
             <SafeName :value="g.redundancy.outstandingAction" kind="text" :max="300" />
           </template>
+          <template v-else-if="!g.redundancy.restoredAt">
+            <SafeName :value="g.redundancy.outstandingAction" kind="text" :max="300" />
+          </template>
           <template v-else>
+            <template v-if="g.redundancy.preExisting"
+              >The shortage began before the failover.
+            </template>
             Short of the requested {{ g.redundancy.requested }} standbys for
             {{ formatDuration(g.redundancy.degradedSeconds) }} (lowest
             {{ g.redundancy.minStreaming }} streaming), restored
+            {{ g.redundancy.restoredAtIsUpperBound ? 'at the latest' : '' }}
             {{ formatDateTime(g.redundancy.restoredAt as string) }}.
           </template>
         </p>
@@ -120,6 +127,9 @@ const DURATION: Record<string, string> = {
             >
             <template v-if="o.result"> ({{ o.result }})</template>, reported by
             <SafeName :value="o.recordedBy" kind="text" :max="40" />
+            <span v-if="o.outsideWindow" class="muted">
+              (before the failover started: not counted)</span
+            >
           </li>
         </ul>
       </article>
