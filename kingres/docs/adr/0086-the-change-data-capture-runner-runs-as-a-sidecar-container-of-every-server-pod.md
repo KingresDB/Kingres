@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
-# ADR 0085: The change data capture runner runs as a sidecar container of every server pod
+# ADR 0086: The change data capture runner runs as a sidecar container of every server pod
 
-- Status: Proposed (a design draft for release 0.6.0; nothing is decided by the owner yet)
+- Status: Accepted (2026-12-22: the owner accepted every recommendation of section 17 of the design; numbered 0085 in the draft, renumbered because 0085 is the ADR of issue 99)
 - Date: 2026-12-18
 - Source in architecture.md: phase 25 (change data capture, item 10 "Kubernetes: not in the first release") and phase 21 (KingresDB on Kubernetes); the design is [../design/cdc-kubernetes.md](../design/cdc-kubernetes.md)
 - The number is the next free one on this branch (the last is 0084) and is taken again at the merge.

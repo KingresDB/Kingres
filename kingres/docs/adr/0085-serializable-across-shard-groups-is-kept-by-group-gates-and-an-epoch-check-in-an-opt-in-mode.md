@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # ADR 0085: SERIALIZABLE across shard groups is kept by group gates and an epoch check, in an opt-in mode
 
-- Status: Proposed (revision 2, after an independent review of the design)
+- Status: Accepted (2026-12-22: the owner accepted every recommendation of section 11 of the design, revision 2, after an independent review of the design; the value of the mode is `enforce`, and `enforce` ships in 0.6.0 only if the full bound of the test plan passes on PostgreSQL 18 and 19)
 - Date: 2026-12-20
 - Source: [../design/serializable-across-groups-issue99.md](../design/serializable-across-groups-issue99.md) (the design and its proof), [../design/serializable-across-groups-issue99-tests.md](../design/serializable-across-groups-issue99-tests.md), [0064](0064-a-serializable-transaction-on-several-shard-groups-warns-or-is-refused.md), [0031](0031-what-atomic-visibility-guarantees-and-what-it-does-not.md), issue 99, issue 54. The number is the next free one on this branch; it is taken at the merge.
 
