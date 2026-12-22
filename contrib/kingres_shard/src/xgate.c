@@ -65,6 +65,17 @@ PG_FUNCTION_INFO_V1(kingres_xg_enter);
 PG_FUNCTION_INFO_V1(kingres_xg_counters);
 
 int			kingres_shard_xg_gate_timeout = 5000;
+
+/* The wait that is used: the setting, but below node_timeout so that a node that waits for a gate is not taken for a lost one. */
+static int
+gate_wait_ms(void)
+{
+	int			ms = kingres_shard_xg_gate_timeout;
+
+	if (kingres_shard_node_timeout > 0 && ms > kingres_shard_node_timeout * 1000 - 500)
+		ms = Max(kingres_shard_node_timeout * 1000 - 500, 100);
+	return ms;
+}
 int			kingres_shard_xg_idle_timeout = 60000;
 bool		kingres_shard_xg_cross_group = false;
 
@@ -453,7 +464,7 @@ local_gate(XgBranch *b, bool fresh)
 		int			save = LockTimeout;
 		MemoryContext cxt = CurrentMemoryContext;
 
-		LockTimeout = kingres_shard_xg_gate_timeout;
+		LockTimeout = gate_wait_ms();
 		PG_TRY();
 		{
 			LockRelationOid(rel, ExclusiveLock);
@@ -473,7 +484,7 @@ local_gate(XgBranch *b, bool fresh)
 				doom("the gate wait ended");
 				ereport(ERROR,
 						(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
-						 errmsg("could not serialize access: waited %d ms for the cross-group gate of group %d", kingres_shard_xg_gate_timeout, group),
+						 errmsg("could not serialize access: waited %d ms for the cross-group gate of group %d", gate_wait_ms(), group),
 						 errhint("Another cross-group transaction holds the gate; run this one again.")));
 			}
 			FreeErrorData(edata);
@@ -611,7 +622,7 @@ kingres_shard_xg_branch_begin(KsConn *kc)
 void
 kingres_shard_xg_append_fresh_gate(StringInfo buf)
 {
-	appendStringInfo(buf, "; SET LOCAL lock_timeout = '%dms'", kingres_shard_xg_gate_timeout);
+	appendStringInfo(buf, "; SET LOCAL lock_timeout = '%dms'", gate_wait_ms());
 	if (kingres_shard_xg_idle_timeout > 0)
 		appendStringInfo(buf, "; SET LOCAL idle_in_transaction_session_timeout = '%dms'", kingres_shard_xg_idle_timeout);
 	appendStringInfoString(buf, "; LOCK TABLE " KINGRES_SHARD_SCHEMA ".xg_gate_lock IN EXCLUSIVE MODE; SELECT " KINGRES_SHARD_SCHEMA ".xg_enter(); RESET lock_timeout");
@@ -663,7 +674,7 @@ kingres_shard_xg_gate_failed(KsConn *kc, bool fresh)
 			xg_count(XGC_TIMEOUT);
 			ereport(ERROR,
 					(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
-					 errmsg("could not serialize access: waited %d ms for the cross-group gate of group %d", kingres_shard_xg_gate_timeout, g),
+					 errmsg("could not serialize access: waited %d ms for the cross-group gate of group %d", gate_wait_ms(), g),
 					 errhint("Another cross-group transaction holds the gate; run this one again.")));
 		}
 		xg_count(XGC_BUSY);
@@ -869,27 +880,16 @@ kingres_xg_counters(PG_FUNCTION_ARGS)
 	PG_RETURN_DATUM(HeapTupleGetDatum(heap_form_tuple(tupdesc, values, nulls)));
 }
 
-static bool
-check_gate_timeout(int *newval, void **extra, GucSource source)
-{
-	if (kingres_shard_node_timeout > 0 && *newval >= kingres_shard_node_timeout * 1000)
-	{
-		GUC_check_errdetail("kingres_shard.xg_gate_timeout must be smaller than kingres_shard.node_timeout (%d s).", kingres_shard_node_timeout);
-		return false;
-	}
-	return true;
-}
-
 void
 kingres_shard_xg_init(void)
 {
 	DefineCustomIntVariable("kingres_shard.xg_gate_timeout",
 							"How long a cross-group SERIALIZABLE transaction waits for the gate of a group (enforce mode).",
-							"A wait that ends by it fails with SQLSTATE 40001 and the transaction is run again.  Must be smaller than kingres_shard.node_timeout.",
+							"A wait that ends by it fails with SQLSTATE 40001 and the transaction is run again.  The wait actually used is at most kingres_shard.node_timeout minus half a second.",
 							&kingres_shard_xg_gate_timeout,
 							5000, 1, 3600000,
 							PGC_SUSET, GUC_UNIT_MS,
-							check_gate_timeout, NULL, NULL);
+							NULL, NULL, NULL);
 	DefineCustomIntVariable("kingres_shard.xg_idle_timeout",
 							"How long a cross-group SERIALIZABLE transaction that holds gates may sit idle (enforce mode); 0 is no bound.",
 							"An idle transaction holds the gates of every group it reached; it is ended after this bound.",

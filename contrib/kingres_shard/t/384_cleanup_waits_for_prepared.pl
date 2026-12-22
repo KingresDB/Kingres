@@ -9,7 +9,7 @@
 # attached).  The switch runs on the primary of the map group and names its transactions after its
 # group: kingres_h<group>_... since 0.5 (kingres_g<group>_... in the first 0.5) and kingres_<node>_...
 # in 0.4.  Up to 0.13 kingres.internal_continue_cleaning looked for the form of 0.4 only, so the wait
-# never waited; 0.14 looks for all three.  The recovery worker is off, so that nothing resolves the
+# never waited; 0.14 and later look for all three.  The recovery worker is off, so that nothing resolves the
 # prepared transactions the test makes.
 
 use strict;

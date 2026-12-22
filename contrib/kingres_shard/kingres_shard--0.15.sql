@@ -23469,6 +23469,7 @@ GRANT UPDATE ON TABLE kingres.xg_gate_lock TO kingres_cross_group;
 CREATE FUNCTION kingres.xg_enter()
     RETURNS pg_catalog.int8
     LANGUAGE C VOLATILE STRICT
+    SET search_path = pg_catalog, pg_temp
     AS 'MODULE_PATHNAME', 'kingres_xg_enter';
 REVOKE ALL ON FUNCTION kingres.xg_enter() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION kingres.xg_enter() TO kingres_cross_group;
@@ -23501,6 +23502,7 @@ CREATE FUNCTION kingres.internal_xg_counters(
     OUT longest_wait_ms pg_catalog.int8)
     RETURNS pg_catalog.record
     LANGUAGE C VOLATILE STRICT
+    SET search_path = pg_catalog, pg_temp
     AS 'MODULE_PATHNAME', 'kingres_xg_counters';
 REVOKE ALL ON FUNCTION kingres.internal_xg_counters() FROM PUBLIC;
 
