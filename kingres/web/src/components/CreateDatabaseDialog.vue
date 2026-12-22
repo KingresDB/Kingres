@@ -226,7 +226,11 @@ const errorFor = (field: string, server: Record<string, string>): string | undef
                 </option>
               </select>
             </FormField>
-            <FormField v-slot="slot" label="Collation" hint="Fixed after creation.">
+            <FormField
+              v-slot="slot"
+              label="Collation"
+              hint="Locale for sorting and letter case. Fixed after creation."
+            >
               <select v-bind="slot" v-model="form.collation">
                 <option v-for="c in collations" :key="c.name" :value="c.name">
                   {{ safeText(c.name) }}{{ c.isDefault ? ' (default)' : '' }}
@@ -234,6 +238,13 @@ const errorFor = (field: string, server: Record<string, string>): string | undef
               </select>
             </FormField>
           </div>
+          <p class="hint muted" data-testid="locale-note">
+            The locale decides how text sorts and which letters upper() and lower() change. C (the
+            default) sorts by byte value (A, B, a, b) and changes only ASCII letters; en_US.UTF-8
+            sorts by language (a, A, b, B) and also changes accented and non-Latin letters. Every
+            server of the cluster needs the locale you choose: a server that does not have it cannot
+            make the database (the image has en_US.UTF-8, listed as en_US.utf8; a host may not).
+          </p>
           <FormField
             v-slot="slot"
             label="Connection limit"
