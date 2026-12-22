@@ -703,6 +703,15 @@ kingres_shard_xg_gate_failed(KsConn *kc, bool fresh)
 				 errmsg("permission denied: a cross-group SERIALIZABLE transaction needs the role kingres_cross_group on group %d", g),
 				 errhint("GRANT kingres_cross_group TO %s on every node.", GetUserNameFromId(GetUserId(), false))));
 	}
+	if (code == ERRCODE_UNDEFINED_TABLE || code == ERRCODE_UNDEFINED_FUNCTION || code == ERRCODE_UNDEFINED_OBJECT || code == ERRCODE_INVALID_SCHEMA_NAME)
+	{
+		FlushErrorState();
+		xg_count(XGC_REFUSALS);
+		ereport(ERROR,
+				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+				 errmsg("the gate objects of kingres_shard.serializable_across_groups = enforce do not exist on group %d", g),
+				 errhint("Run ALTER EXTENSION kingres_shard UPDATE on every node (kingres_shard 0.15 or later).")));
+	}
 	/* anything else (a node that is gone, a deadlock the detector ended): the caller re-throws it */
 }
 

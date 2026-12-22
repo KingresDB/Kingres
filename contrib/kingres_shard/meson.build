@@ -443,6 +443,8 @@ tests += {
       't/402_xg_move.pl',
       't/403_xg_deadlock.pl',
       't/404_xg_reach.pl',
+      't/405_xg_anomalies.pl',
+      't/406_xg_settings.pl',
     ],
   },
 }

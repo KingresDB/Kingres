@@ -101,4 +101,15 @@ is(ungated(), '0,0,0', 'T1.12: no branch of a user statement began without a gat
 	like($err, qr/permission denied/, 'an application role cannot');
 	is($n1->safe_psql('postgres', "SELECT mode FROM kingres.xg_modes() WHERE datname = 'postgres' AND rolname = '*'"), 'enforce', 'xg_modes shows the database value');
 }
+# a node whose gate objects are missing (an older extension version): the statement that reaches it is refused with 0A000
+{
+	$n3->safe_psql('postgres', 'ALTER VIEW kingres.xg_gate_lock RENAME TO xg_gate_lock_x');
+	my $s = sess($n1);
+	my ($o, $e) = xqs($s, "$SER SELECT count(*) FROM public.kv WHERE id = $k->{2}[0];");
+	like($e, qr/gate objects of kingres_shard.serializable_across_groups = enforce do not exist on group 2/, 'a node without the gate objects refuses (0A000)');
+	xq($s, 'ROLLBACK;');
+	$s->quit;
+	$n3->safe_psql('postgres', 'ALTER VIEW kingres.xg_gate_lock_x RENAME TO xg_gate_lock');
+}
+
 done_testing();

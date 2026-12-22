@@ -44,3 +44,18 @@ PostgreSQL's SSI knows the conflicts of one node only, and its state is private 
 ## Open points (owner)
 
 The name of the value; read-only handling; savepoint policy; the default wait and idle bounds; the hint; the reference table rule; moves; who may use it; two roles on one node; the action when the trial fails late. They are listed with recommendations in the design, section 11.
+
+## Notes of the build (0.6.0)
+
+Built in `kingres_shard` 0.15 (`src/xgate.c`, `src/ser_guard.c`, `src/node_conn.c`, `src/fragment_scan.c`, `src/bucket_move.c`, `kingres_shard--0.14--0.15.sql`). Where the build differs from the design:
+
+- **No index on `kingres.xg_gate`.** The design gave the table a primary key. The epoch row is updated by every cross-group transaction; an index would be maintained on each non-HOT update, and X1 of the design already finds the row by a non-MVCC scan, so the table has one row, fillfactor 50 and no index.
+- **The mode is latched for the top-level transaction at the first look** (`latched_mode` in `ser_guard.c`), for `warn` and `refuse` too: a `SET LOCAL` of the setting in the middle of a transaction changes nothing for it.
+- **The catalog is loaded with the catalog snapshot** (`kingres_shard_catalog_quiet`): `GetLatestSnapshot()` in a `SERIALIZABLE` transaction without a snapshot takes the transaction snapshot, which made a fresh gate stale (spike S2).
+- **A statement begins every session of the statement, and gates it, before anything is sent** (`fragment_scan.c`): a late gate on a branch that already has a request in flight would read its answer.
+- **The origin-side idle bound ends the session** with `FATAL` 25P03 (`idle_in_transaction_session_timeout`, lowered to `kingres_shard.xg_idle_timeout` while the transaction holds a gate) instead of `40001`: PostgreSQL has no other way to end an idle transaction from outside the statement. The remote branches have the same bound as a `SET LOCAL` and end by `25P03` too; the gate is then free.
+- **`kingres_shard.xg_gate_timeout` is clamped at use** to `node_timeout` minus 0.5 s, instead of refused by a check hook (the hook failed at start-up when `node_timeout` was set lower than the default in the same file).
+- **The hint with the session value:** `SET LOCAL kingres_shard.cross_group = on` is the first statement; when the session value is on (`SET kingres_shard.cross_group = on`), the gate is taken at `BEGIN`.
+- **Moves:** the cut-over of a bucket move takes the gates of its two groups, lower group first, before any table lock, without queueing and within the lock budget of the attempt (`part_gate` in `bucket_move.c`), and counts itself in their epochs, so a cross-group transaction whose snapshot is older than the cut-over fails with 40001 on the group (test `t/402_xg_move`). Only when the session that runs the move has `enforce`. `internal_check_node_versions()` therefore asks for 0.15.
+- **The role** `kingres_cross_group` is created `NOLOGIN` by the update; `kingres.xg_status()` is `SECURITY DEFINER` (it reads the gate table that nobody else may read) and granted to `pg_monitor`.
+- **Spike results** are in the design, section 15. Tests: `t/400` to `t/404` (the tests of the module); the randomized checker, the model and the full bound T6 are the work of the other agent and decide whether the mode ships.
