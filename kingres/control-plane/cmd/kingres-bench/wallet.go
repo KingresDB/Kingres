@@ -48,6 +48,7 @@ func cmdWalletRun(args []string, out, errw io.Writer) int {
 	attempts := fs.Int("attempts", 3, "attempts per transfer, the first included")
 	seed := fs.Uint64("seed", 1, "seed")
 	dir := fs.String("out", "", "directory of the results (ops.jsonl, start.json, run.json, check.json, summary.tsv)")
+	stopFile := fs.String("stop-file", "", "end the load (gracefully) when this file exists; -seconds is then the longest the load may run")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
@@ -74,7 +75,19 @@ func cmdWalletRun(args []string, out, errw io.Writer) int {
 		fmt.Fprintln(errw, "wallet-run:", err)
 		return exitUsage
 	}
-	cfg := wallet.Config{Wallets: *wallets, Clients: *clients, Rate: *rate, Duration: time.Duration(*secs) * time.Second, OpTimeout: *opTimeout,
+	stop := make(chan struct{})
+	if *stopFile != "" {
+		go func() {
+			for {
+				if _, err := os.Stat(*stopFile); err == nil {
+					close(stop)
+					return
+				}
+				time.Sleep(200 * time.Millisecond)
+			}
+		}()
+	}
+	cfg := wallet.Config{Stop: stop, Wallets: *wallets, Clients: *clients, Rate: *rate, Duration: time.Duration(*secs) * time.Second, OpTimeout: *opTimeout,
 		MaxAttempts: *attempts, Seed: *seed}
 	ops, err := wallet.Run(ctx, cfg, walletDialer(*dsn), start)
 	if err != nil {
@@ -235,6 +248,7 @@ func cmdWalletReport(args []string, out, errw io.Writer) int {
 	begin := fs.String("begin", "change_begin", "the event that opens the 'during' window")
 	end := fs.String("end", "change_end", "the event that closes it (default: the same as -begin, an instant event such as a fault)")
 	warmup := fs.Int("warmup", 10, "seconds at the start of the run that belong to no window")
+	tag := fs.String("tag", "", "suffix of the output files (summary-phases<tag>.tsv, report<tag>.json), for a second cut of the same run")
 	settle := fs.Int("settle", 10, "seconds after the closing event that belong to no window ('after' starts later)")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
@@ -275,7 +289,13 @@ func cmdWalletReport(args []string, out, errw io.Writer) int {
 			fmt.Fprintf(errw, "wallet-report: no event %q in %s (the window ends at the begin event)\n", *end, *events)
 		}
 	}
-	endNs := int64(info.Seconds) * 1e9
+	endNs := int64(0)
+	var ri struct {
+		EndNs int64 `json:"end_ns"`
+	}
+	if b, err := os.ReadFile(filepath.Join(*dir, "run.json")); err == nil && json.Unmarshal(b, &ri) == nil {
+		endNs = ri.EndNs
+	}
 	for _, o := range ops {
 		if o.CompleteNs > endNs {
 			endNs = o.CompleteNs
@@ -299,11 +319,11 @@ func cmdWalletReport(args []string, out, errw io.Writer) int {
 	for name, ns := range ev {
 		lines = append(lines, fmt.Sprintf("event_%s_at\t%.3f\ts", name, float64(ns)/1e9))
 	}
-	if err := os.WriteFile(filepath.Join(*dir, "summary-phases.tsv"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(*dir, "summary-phases"+*tag+".tsv"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
 		fmt.Fprintln(errw, "wallet-report:", err)
 		return exitUsage
 	}
-	_ = writeJSON(filepath.Join(*dir, "report.json"), map[string]any{"before": before, "during": during, "after": after, "recovery": rec, "events_ns": ev})
+	_ = writeJSON(filepath.Join(*dir, "report"+*tag+".json"), map[string]any{"before": before, "during": during, "after": after, "recovery": rec, "events_ns": ev})
 	fmt.Fprintln(out, strings.Join(lines, "\n"))
 	return exitOK
 }

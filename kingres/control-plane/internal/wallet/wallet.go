@@ -63,6 +63,7 @@ type Config struct {
 	OpTimeout   time.Duration
 	MaxAttempts int // attempts per transfer, the first included (default 3)
 	Seed        uint64
+	Stop        <-chan struct{} // closed to end the load early: the clients start no new transfer and finish the one in hand
 }
 
 func (c *Config) defaults() error {
@@ -111,7 +112,7 @@ func Run(ctx context.Context, cfg Config, dial Dialer, start time.Time) ([]Op, e
 				} else {
 					due = time.Now()
 				}
-				if time.Now().After(end) || ctx.Err() != nil {
+				if time.Now().After(end) || ctx.Err() != nil || stopped(cfg.Stop) {
 					return
 				}
 				from := rng.Int64N(int64(cfg.Wallets)) + 1
@@ -136,6 +137,15 @@ func Run(ctx context.Context, cfg Config, dial Dialer, start time.Time) ([]Op, e
 	wg.Wait()
 	sort.Slice(ops, func(i, j int) bool { return ops[i].InvokeNs < ops[j].InvokeNs })
 	return ops, nil
+}
+
+func stopped(c <-chan struct{}) bool {
+	select {
+	case <-c:
+		return true
+	default:
+		return false
+	}
 }
 
 // attempt runs the attempts of one transfer and fills the outcome. It returns the connection to keep (nil when the next attempt must dial).

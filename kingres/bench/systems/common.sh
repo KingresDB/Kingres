@@ -117,7 +117,7 @@ kgb_wait() {
 kgb_client_up() {
   bench_require_go
   kgb_net_up
-  if [ "$(docker inspect -f "{{.State.Running}}" kgb-client 2>/dev/null)" = true ]; then return 0; fi
+  if [ "$(docker inspect -f "{{.State.Running}}" kgb-client 2>/dev/null)" = true ]; then kgb_client_bin; return 0; fi
   docker rm -f kgb-client >/dev/null 2>&1 || true # a client left over from a restart of the machine is not running: make it again
   mkdir -p "${KGB_DATA}/out"
   kgb_bench_sync
@@ -125,6 +125,14 @@ kgb_client_up() {
   docker run -d --name kgb-client --network "${KGB_NET}" --user root --entrypoint sleep \
     --memory "${KGB_CLIENT_MEM}" --cpus "${KGB_CLIENT_CPUS}" $(kgb_cpuset client) \
     -v "${KGB_DATA}/bench:/bench:ro" -v "${KGB_DATA}/out:/out" -v "$(bench_go_file):/etc/kingres-bench-go:ro" -e KINGRES_BENCH_GO_FILE=/etc/kingres-bench-go "${KGB_BASE_IMAGE}" infinity >/dev/null
+  kgb_client_bin
+}
+
+# kgb_client_bin puts the kingres-bench binary (KGB_BENCH_BIN, set by campaign-run.sh) into the client container: the workloads that are not pgbench (W9, W8) run it there.
+kgb_client_bin() {
+  [ -n "${KGB_BENCH_BIN:-}" ] && [ -x "${KGB_BENCH_BIN}" ] || return 0
+  docker cp "${KGB_BENCH_BIN}" kgb-client:/usr/local/bin/kingres-bench >/dev/null
+  docker exec --user root kgb-client chmod 0755 /usr/local/bin/kingres-bench
 }
 
 # kgb_bench_sync copies the bench directory of the repository to KGB_DATA/bench, which the client container mounts read-only at /bench (the files are

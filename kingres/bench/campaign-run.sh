@@ -20,7 +20,9 @@
 #                                               --out are added); TAG names the parameters in the cell id
 #   fo  SYSTEM FAULT PROFILE REPS [-- ARGS...]  a failover cell (failover.sh) on s2 or s4; PROFILE is defaults, equal or floor for s2 and the timeout for s4 is in ARGS
 #   mv  s4 TAG REPS -- ARGS...                  a bucket-move cell (w7-move.sh)
-# Workload names: w1 w2a w3 w4 w5 w6.
+#   rb  s4 KIND REPS -- ARGS...                 the rebalance under the wallet load, KIND weight or addnode (w10-rebalance.sh; issue 119)
+#   fw  SYSTEM FAULT PROFILE REPS -- ARGS...    a failover cell under the wallet load (w9-failover.sh; issue 119); the figures go to cells/ like a workload
+# Workload names: w1 w2a w3 w4 w5 w6 w9 (w9 is the wallet transfer workload with invariant checks).
 #
 # A repetition is valid when, before and after it, no other heavy slot was held, the one-minute load average of the machine before it started was below
 # LOAD_MAX (2), the swap in use did not grow, MemAvailable was at least 24 GB and C: held at least 30 GB. Otherwise meta.json says why and the repetition is run
@@ -89,6 +91,7 @@ prepare_machine_description() {
     bash "${here}/rig/describe.sh" "${HOME}"
     echo "wsl_memory_total_kb: $(awk '/^MemTotal:/ {print $2}' /proc/meminfo)"
     echo "wsl_swap_total_kb: $(awk '/^SwapTotal:/ {print $2}' /proc/meminfo)"
+    bash "${here}/rig/describe-run.sh" "${KGB_IMAGE}" "${sys}" "${bin}"
   } >"${out}/label.txt"
 }
 
@@ -118,7 +121,7 @@ connstrs() { # sets CS, SC, WAL, DIST for the running system
 }
 script_of() {
   case "$1" in
-    w1) echo w01-single-key ;; w2a) echo w02a-routed-tpcb ;; w3) echo w03-remote-share ;; w4) echo w04-joins ;; w5) echo w05-analytics ;; w6) echo w06-bulk-load ;;
+    w1) echo w01-single-key ;; w2a) echo w02a-routed-tpcb ;; w3) echo w03-remote-share ;; w4) echo w04-joins ;; w5) echo w05-analytics ;; w6) echo w06-bulk-load ;; w9) echo w09-wallet ;;
     *) die "unknown workload $1" ;;
   esac
 }
@@ -171,6 +174,8 @@ while IFS= read -r line || [ -n "${line}" ]; do
     wl) s="${f[1]}" w="${f[2]}" tag="${f[3]}" reps="${f[4]}"; id="${w}__${s}__${tag}"; key="${s}" ;;
     fo) s="${f[1]}" fault="${f[2]}" prof="${f[3]}" reps="${f[4]}"; id="${s}__${prof}__${fault}"; key="fo" ;;
     mv) s="s4" tag="${f[2]}" reps="${f[3]}"; id="w7__s4__${tag}"; key="mv" ;;
+    rb) s="s4" tag="${f[2]}" reps="${f[3]}"; id="w10__s4__${tag}"; key="rb" ;;
+    fw) s="${f[1]}" fault="${f[2]}" prof="${f[3]}" reps="${f[4]}"; id="w9fo__${s}__${prof}-${fault}"; key="fw" ;;
     *) die "bad plan line: ${line}" ;;
   esac
   [ -z "${only}" ] || [[ "${kind}__${id}" =~ ${only} ]] || continue
@@ -205,6 +210,31 @@ while IFS= read -r line || [ -n "${line}" ]; do
         note "${id} rep${r} start"
         SWAP0="$(swap_used_kb)"; l0="$(awk '{print $1}' /proc/loadavg)"
         if bash "${here}/w7-move.sh" --out "${d}/rep${r}" ${extra[@]+"${extra[@]}"} >"${d}/rep${r}.log" 2>&1; then
+          write_meta "${d}/rep${r}" true "" "${l0}"
+        else note "${id} rep${r} FAILED: $(tail -2 "${d}/rep${r}.log" | tr '\n' ' ')"; fi
+      done
+      ;;
+    rb)
+      cleanup; cur_sys=""; cur_key=""
+      d="${out}/cells/${id}"; mkdir -p "${d}"
+      for ((r = 1; r <= reps; r++)); do
+        [ ! -s "${d}/rep${r}/summary.tsv" ] || continue
+        note "${id} rep${r} start"
+        SWAP0="$(swap_used_kb)"; l0="$(awk '{print $1}' /proc/loadavg)"
+        if bash "${here}/w10-rebalance.sh" --out "${d}/rep${r}" --kind "${tag}" ${extra[@]+"${extra[@]}"} >"${d}/rep${r}.log" 2>&1; then
+          write_meta "${d}/rep${r}" true "" "${l0}"
+        else note "${id} rep${r} FAILED: $(tail -2 "${d}/rep${r}.log" | tr '\n' ' ')"; fi
+      done
+      ;;
+    fw)
+      cleanup; cur_sys=""; cur_key=""
+      d="${out}/cells/${id}"; mkdir -p "${d}"
+      for ((r = 1; r <= reps; r++)); do
+        [ ! -s "${d}/rep${r}/summary.tsv" ] || continue
+        why="$(precheck)"; [ -z "${why}" ] || { note "${id} rep${r}: not fit: ${why}"; sleep 60; }
+        note "${id} rep${r} start"
+        SWAP0="$(swap_used_kb)"; l0="$(awk '{print $1}' /proc/loadavg)"
+        if bash "${here}/w9-failover.sh" --system "${s}" --fault "${fault}" --profile "${prof}" --out "${d}/rep${r}" ${extra[@]+"${extra[@]}"} >"${d}/rep${r}.log" 2>&1; then
           write_meta "${d}/rep${r}" true "" "${l0}"
         else note "${id} rep${r} FAILED: $(tail -2 "${d}/rep${r}.log" | tr '\n' ' ')"; fi
       done

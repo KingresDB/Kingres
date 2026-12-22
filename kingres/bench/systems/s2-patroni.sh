@@ -10,11 +10,13 @@
 # of pg-common.conf in the configuration of the cluster (the DCS). Containers on the benchmark network: kgb-etcd and kgb-pg1 .. kgb-pgN.
 #
 # Usage: s2-patroni.sh up [--topology 2c|3h] [--profile defaults|equal|floor] | down | status | primary | connstr | kill-etcd-check
+#   ready: exit 0 when one leader, every other node a running replica and the synchronous standby named (the redundancy of the cluster is whole)
 #   --topology 2c   one primary and ONE synchronous standby (two copies, as S4 with replica count 1); the third host of the design is etcd
 #   --topology 3h   one primary and two standbys (three copies); synchronous_node_count stays 1
 #   --profile       the failover timers (design 6.2, decision P17-F1): defaults (ttl 30, loop_wait 10, retry_timeout 10), equal (ttl 30 as the effective
 #                   30 s of S4, loop_wait 5, retry_timeout 5) and floor (the lowest values the validator of Patroni 4.1.5 accepts: ttl 20, loop_wait 1,
 #                   retry_timeout 3; patroni/validator.py lines 1063 to 1065 of the pinned release). The values are recorded in $KGB_DATA/s2/profile.
+# "ready" exits 0 when the redundancy is whole: one leader, every other node a running replica and the synchronous standby named.
 # The connection string is printed by "connstr": the three hosts, target_session_attrs=read-write, sslmode=require (no proxy, design 6.2).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -185,7 +187,7 @@ cmd_down() {
 }
 
 sub="${1:-}"
-[ -n "${sub}" ] || die "usage: s2-patroni.sh up|down|status|primary|connstr|build"
+[ -n "${sub}" ] || die "usage: s2-patroni.sh up|down|status|primary|connstr|build|ready"
 shift
 case "${sub}" in
   up) cmd_up "$@" ;;
@@ -193,6 +195,7 @@ case "${sub}" in
   status) cmd_status ;;
   primary) cmd_primary ;;
   connstr) cmd_connstr ;;
+  ready) cluster_ready "$(cut -d" " -f1 "${s2}/profile")" ;;
   build) cmd_build ;;
   *) die "unknown command ${sub}" ;;
 esac

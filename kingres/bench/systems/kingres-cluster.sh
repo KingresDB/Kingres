@@ -12,6 +12,7 @@
 # settings are applied through the configuration API at the cluster level (design 6.3, F5).
 #
 # Usage: kingres-cluster.sh up --servers 1|3 [--failover-timeout SECONDS] [--buckets 128] | down | status | connstr | api N METHOD PATH [JSON] | admin-psql N SQL
+# "ready" exits 0 when every server has its standby ready (the redundancy of the cluster is whole).
 # The scripts s3-kingres-single.sh and s4-kingres-cluster.sh call this with --servers 1 and 3.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -198,6 +199,7 @@ case "${sub}" in
   add-server) cmd_add_server "$@" ;;
   rebalance) cmd_rebalance ;;
   connstr) cmd_connstr ;;
+  ready) read -r servers _ <"${sdir}/shape"; standbys_ready "$([ "${servers}" = 1 ] && echo 0 || echo "${servers}")" ;;
   setup-connstr) cmd_setup_connstr ;;
   wal-connstrs) cmd_wal_connstrs ;;
   api) rest "$@" ;;

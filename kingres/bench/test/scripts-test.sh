@@ -180,7 +180,7 @@ stublog="${scratch}/docker.log"
 for c in "systems/s1-postgres.sh up" "systems/s2-patroni.sh up" "systems/kingres-cluster.sh up --servers 3" "systems/s3-kingres-single.sh up" "systems/s4-kingres-cluster.sh up" "systems/kingres-cluster.sh add-server 4" "systems/kingres-cluster.sh rebalance" \
   "single.sh /nonexistent 55432 ${scratch}/single" "workloads/w01-single-key/run.sh --connstr x --out ${scratch}/w1" "workloads/w02a-routed-tpcb/run.sh --connstr x --out ${scratch}/w2" \
   "workloads/w03-remote-share/run.sh --connstr x --out ${scratch}/w3" "workloads/w04-joins/run.sh --connstr x --out ${scratch}/w4" "workloads/w05-analytics/run.sh --connstr x --out ${scratch}/w5" \
-  "workloads/w06-bulk-load/run.sh --connstr x --out ${scratch}/w6" "rig/systems.sh --system s1b --connstr x --root /mnt/kb --out /mnt/kb/o --seconds 5"; do
+  "workloads/w06-bulk-load/run.sh --connstr x --out ${scratch}/w6" "w10-rebalance.sh --out ${scratch}/w10 --kind weight" "w9-failover.sh --system s2 --fault P1 --out ${scratch}/w9" "workloads/w09-wallet/run.sh --connstr x --out ${scratch}/w9wl" "rig/systems.sh --system s1b --connstr x --root /mnt/kb --out /mnt/kb/o --seconds 5"; do
   rc=0
   # shellcheck disable=SC2086
   msg="$(PATH="${stubbin}:${PATH}" STUB_DOCKER_LOG="${stublog}" KGB_IMAGE=stub:1 KGB_DATA="${scratch}/kgbdata" KINGRES_BENCH_GO_FILE="${nogo}" bash "${bench}"/${c} 2>&1)" || rc=$?
