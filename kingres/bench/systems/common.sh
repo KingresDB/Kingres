@@ -153,11 +153,14 @@ kgb_client_stop_loads() {
 # kgb_clock_check stops (return 1) when the events of the scripts and the load of the client container do not share one clock. The events are read from /proc/uptime of
 # the shell that runs the scripts, the load reads /proc/uptime inside kgb-client: that is one clock only when the Docker daemon runs in the same kernel as the shell
 # (Docker Engine in the same WSL2 distribution or on the same Linux host). Docker Desktop's own virtual machine, a remote Docker context or an lxcfs-virtualised
-# uptime break it. Compared at the start of a cell, with the 10 ms resolution of the file in mind: a difference above 0.5 s stops the cell.
+# uptime break it. Compared at the start of a cell, with the 10 ms resolution of the file in mind: a reading outside the interval of the shell by more than 0.25 s stops the cell.
 kgb_clock_check() {
-  local h c
-  h="$(cut -d" " -f1 /proc/uptime)" || return 1
+  local h1 h2 c
+  h1="$(cut -d" " -f1 /proc/uptime)" || return 1
   c="$(docker exec kgb-client cut -d" " -f1 /proc/uptime)" || return 1
-  [ -n "${h}" ] && [ -n "${c}" ] || return 1
-  awk -v h="${h}" -v c="${c}" 'BEGIN { d = h - c; if (d < 0) d = -d; exit (d > 0.5) ? 1 : 0 }'
+  h2="$(cut -d" " -f1 /proc/uptime)" || return 1
+  [ -n "${h1}" ] && [ -n "${c}" ] && [ -n "${h2}" ] || return 1
+  # the container's reading was taken between the two readings of the shell (the latency of docker exec, which grows under load, is inside that interval): one clock when
+  # it lies in [h1, h2] within 0.25 s
+  awk -v a="${h1}" -v b="${h2}" -v c="${c}" 'BEGIN { exit (c >= a - 0.25 && c <= b + 0.25) ? 0 : 1 }'
 }

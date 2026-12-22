@@ -129,7 +129,12 @@ apply_common() {
     items="$(printf '%s' "${prev}" | jq -c --argjson it "${items}" '[.problems[].index] as $bad | [range(0; $it | length) | select(. as $k | $bad | index($k) | not) | $it[.]]')"
   done
   [ "$(printf '%s' "${prev}" | jq -r .valid)" = true ] || die "the configuration preview is still invalid after dropping the refused settings: $(printf '%s' "${prev}" | cut -c1-400)"
-  out="$(rest 1 POST /config/changes "{\"changes\":${items}}")"
+  # a task of the control plane that starts by itself after the set-up (found in the smoke of the second review: 409 operation_in_progress right after the cluster
+  # was whole) is waited for, up to 5 minutes; any other answer stops the set-up
+  for i in $(seq 1 60); do
+    out="$(rest 1 POST /config/changes "{\"changes\":${items}}")"
+    if [ "$(code_of "${out}")" = 409 ] && body_of "${out}" | grep -q '"code":"operation_in_progress"'; then sleep 5; else break; fi
+  done
   [ "$(code_of "${out}")" = 202 ] || die "config apply answered $(code_of "${out}"): $(body_of "${out}" | cut -c1-300)"
   id="$(body_of "${out}" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')"
   task_wait 1 "${id}" 300
