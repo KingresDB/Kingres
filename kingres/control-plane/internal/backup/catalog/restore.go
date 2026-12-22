@@ -95,7 +95,7 @@ func FinishRestore(ctx context.Context, db DB, id int64, state string, result an
 	if err != nil {
 		return err
 	}
-	_, err = db.Exec(ctx, `UPDATE kingres_cp.backup_restore SET state = $2, result = $3::jsonb, finished_at = now(), updated_at = now() WHERE id = $1`, id, state, string(b))
+	_, err = db.Exec(ctx, `UPDATE kingres_cp.backup_restore SET state = $2, result = $3::jsonb, finished_at = CASE WHEN state = $2 AND finished_at IS NOT NULL THEN finished_at ELSE now() END, updated_at = now() WHERE id = $1`, id, state, string(b))
 	return err
 }
 

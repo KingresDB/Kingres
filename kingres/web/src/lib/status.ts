@@ -610,6 +610,7 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   removeServer: 'Remove a server',
   failoverServer: 'Fail over a server',
   abandonMapGroupBootstrap: 'Give up the bootstrap of the map group',
+  recordRecoveryObservation: 'Record what a client observed in a recovery drill',
   releaseMapGroupHold: 'Release the hold of the map group (local command)',
   setAtomicVisibility: 'Change the atomic visibility stage of a database',
   killAtomicVisibility: 'Switch atomic visibility off everywhere (kill switch)',

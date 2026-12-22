@@ -99,6 +99,7 @@ it always did (issue 66).
 | 10 | the task ended failed, or is paused and waits for an operator (`--wait`) |
 | 11 | the `--wait-timeout` ran out; the task goes on |
 | 12 | interrupted (Ctrl-C), or the question "continue?" was answered no |
+| 13 | `config ready`: the change is `blocked` or `superseded`, which waiting does not fix |
 
 The codes are stable: a value is never reused for another meaning.
 
@@ -145,7 +146,7 @@ arguments and flags of one. A table is written `DATABASE/SCHEMA.TABLE`, a schema
 | standbys, failover | `cluster topology`, `failover status`, `reports`, `report`, `restore-primaries`, `abandon`, `reset-counter` |
 | tasks | `task list`, `show`, `wait`, `cancel` |
 | alerts, audit | `alert list`, `ack`; `audit list` |
-| configuration | `config summary`, `params`, `param`, `changes`, `servers`, `time`, `time-zones`, `preview`, `apply`, `revert`, `restart` |
+| configuration | `config summary`, `params`, `param`, `changes`, `servers`, `time`, `time-zones`, `preview`, `apply`, `revert`, `restart`, `ready` |
 | ledger | `ledger status`, `overview`, `digests`, `digest`, `checkpoints`, `blocks`, `verify`, `verifications`, `verification show`, `proof`, `anchors`, `anchor-now`, `anchor-retry`, `anchor-targets`, `anchor-target-test`, `client-keys`, `settings`, `signing`, `trust-file` (`--with-witness-policy` adds the witness policy member, `--with-notary-policy` the notary policy member), `publication`, `check-reports`, `check-report`, `audit`, `audit-set`, `audit-now`, `audit-ack`, `witness list`, `witness add`, `witness update`, `witness remove`, `witness settings`, `witness policy`, `notary status`, `notary on`, `notary off`, `epoch show`, `epoch start`, `epoch resend`, `epoch abandon` (the witnesses and the epoch of the aggregate log: a witness key is the public verifier key, given as text, `@file` or `@-`; `epoch start` and `epoch abandon` take the database name as their confirmation and ask first, or need `--yes`) |
 | clone and snapshots (phase 23; off until `settings clone-snapshot set` turns a part on) | `database clone plan`, `clone`, `reopen`; `database snapshot create`, `list`, `show`, `update`, `delete`, `clone`, `go-back plan`, `go-back`, `orphans`; `table snapshot plan`, `create`, `list`, `show`, `update`, `delete`, `go-back plan`, `go-back`; `settings clone-snapshot show`, `set` (see the operator guide, section 19) |
 | atomic visibility (phase 8, off by default) | `atomic-visibility status DATABASE`, `set DATABASE --mode off|record|observe|enforce`, `kill`, `unkill` (the kill switch is cluster-wide); see the operator guide, section 20 |
@@ -176,6 +177,11 @@ kingres-cli server drain-preview 10.0.0.3
 kingres-cli server drain 10.0.0.3 --remove-when-done --wait --wait-timeout 2h --yes
 kingres-cli server failover 10.0.0.2 --mode graceful --dry-run
 kingres-cli config apply --set cluster:max_connections=300 --set server@10.0.0.2:work_mem=64MB --wait
+kingres-cli failover recovery 41                                # service, redundancy and client observations of a failover, apart
+kingres-cli replication redundancy --open true                 # groups that have fewer standbys streaming than requested
+kingres-cli recovery observe --subject restore --id 3 --kind dataCheck --result pass --observed-at 2026-12-22T11:30:00Z --name reconcile   # after the restore finished; a read or write needs --result and, for a failover, --group
+kingres-cli backup restore drill 3                             # untested, completed but unchecked, passed or failed
+kingres-cli config ready --task 41 --wait --wait-timeout 5m   # exit 0 only when every server runs the change
 kingres-cli table export sales/public.orders --out orders.csv
 kingres-cli table import sales/public.orders2 --file orders.csv --header skip --wait
 kingres-cli database export sales --out sales.kdb && kingres-cli database validate-archive --file sales.kdb --wait
@@ -191,6 +197,8 @@ kingres-cli --json task list --state failed | jq '.items[].id'
 
 `config apply` and `config preview` take changes as `LEVEL[@SCOPE]:NAME=VALUE`; levels are `cluster`, `serverGroup`,
 `server` and `database`.
+
+**Is a change effective everywhere? (`config ready`, issue 117).** The task of `config apply` can end while a server is still behind or down, so a script that routes work through any entry node asks `config ready (--task ID | --change ID | --revision N) [--servers a,b] [--database DB]`. It reads every server now and answers `ready`, `notReady` (a server is expected to catch up), `blocked` (a server needs an action: a failed apply, a narrower value that wins, a restart), `unknown` (a server did not answer or lacks the data) or `superseded` (a later change touched the same value; the answer names it). With `--wait` it asks again until the result is `ready`, cannot become ready by waiting (exit 13) or `--wait-timeout` runs out (exit 11, with the outstanding servers listed). It checks connections made now; the answer also says whether sessions that are open already follow (`followReload`) or must be renewed (`newConnectionsOnly`), and what it does not read (sessions that ran `SET`, role level settings, poolers). A server that did not answer is never counted as ready.
 
 **Trusted table owners.** `settings trusted-owners list` shows the roles whose tables the analytics operations (conversion between heap and columnar, partition policies and their runs) may touch, whether each still exists, can log in and is still the role that was listed, and who can become it. `add ROLE...` asks you to type each role name (`--yes` is not accepted; a script repeats the names with `--confirm a,b`; `--allow-group-role` confirms a role that cannot log in) and `remove ROLE...` asks a plain confirmation. A listed role is as good as the rights of the service role, a superuser: list only a role that you would give superuser access to. The global setting `analytics.allowNonSuperuserOwners` is deprecated and trusts every role; `cluster settings` shows both. The other members of `updateClusterSettings` are reached with `api call`.
 

@@ -121,10 +121,17 @@ type snapshot struct {
 	pairs   []standbyPair
 	// primaries is the server that runs the primary of each shard group now.
 	primaries map[int32]string
+	// seen is when each server answered.
+	seen map[string]time.Time
 }
 
 func (l *Leader) snapshot(ctx context.Context) (*snapshot, error) {
-	sn := &snapshot{states: map[string]*StateResponse{}, metaBy: map[string]Setting{}, hidden: map[string]bool{}}
+	return l.snapshotFor(ctx, nil, nil)
+}
+
+// snapshotFor is snapshot that also asks every server for the running and pending value of names on every instance and for the values set for databases (readiness, issue 117).
+func (l *Leader) snapshotFor(ctx context.Context, names, databases []string) (*snapshot, error) {
+	sn := &snapshot{states: map[string]*StateResponse{}, metaBy: map[string]Setting{}, hidden: map[string]bool{}, seen: map[string]time.Time{}}
 	var err error
 	if sn.rev, err = l.st.revision(ctx); err != nil {
 		return nil, fmt.Errorf("pgconfig: reading the revision: %w", err)
@@ -153,7 +160,7 @@ func (l *Leader) snapshot(ctx context.Context) (*snapshot, error) {
 			c, cancel := context.WithTimeout(ctx, l.GatherTimeout)
 			defer cancel()
 			var st StateResponse
-			err := l.callServer(c, s.ID, CallState, StateRequest{Meta: s.ID == l.Self}, &st)
+			err := l.callServer(c, s.ID, CallState, StateRequest{Meta: s.ID == l.Self, Names: names, Databases: databases}, &st)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
@@ -171,6 +178,7 @@ func (l *Leader) snapshot(ctx context.Context) (*snapshot, error) {
 				return
 			}
 			sn.states[s.ID] = &st
+			sn.seen[s.ID] = time.Now()
 		}()
 	}
 	wg.Wait()

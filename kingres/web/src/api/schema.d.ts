@@ -4070,6 +4070,128 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/failover/reports/{reportId}/recovery": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Failover report identifier (equals the failover task identifier). */
+                reportId: number;
+            };
+            cookie?: never;
+        };
+        /**
+         * Get the recovery report of a failover
+         * @description Added in release 0.6.0 (issue 118). Read-only. For each group of the failover, one timeline that keeps three things apart: the service
+         *     (`detected`, `decided`, `promoted`, `writesResumed`, `taskFinished` from the records of the run, and `firstClientRead`,
+         *     `firstClientWrite` from external observations), the redundancy (a separate block: requested standbys, lowest and last count, when it
+         *     became short, when it was restored, seconds degraded, the open alert and the outstanding action) and the observations an operator recorded.
+         *     Every milestone has a time or null and a source (`recorded`, `external`, `unknown`); a time that is not recorded is never derived
+         *     from another. The durations are measured from one reference (`detected` for an automatic failover, else `decided`). A group with
+         *     no redundancy episode and no evidence has an unknown `redundancyRestored`, not an instant one. `notClaimed` lists what the
+         *     product cannot see (the outage as a client saw it, a recovery point objective). The resolution of the redundancy is the check interval
+         *     (`resolutionSeconds`). 404 for an unknown report.
+         */
+        get: operations["getFailoverRecoveryReport"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/replication/redundancy-episodes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the redundancy episodes of the shard groups
+         * @description Added in release 0.6.0 (issue 118). An episode is a time during which fewer standbys streamed than were requested (at most the number the
+         *     servers can hold). The leader's standby check opens and closes episodes, so their resolution is the check interval (`resolutionSeconds`);
+         *     a shortage shorter than that is not seen. Newest first. `group` narrows to one shard group, `open` to the episodes that are not over.
+         */
+        get: operations["listRedundancyEpisodes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/recovery/observations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record what a client observed during a recovery drill
+         * @description Added in release 0.6.0 (issue 118). Adds one external observation to a failover report or to a restore: a client read or write with its result (`pass` or `fail`; a read that was only tried is not a success) and its group, the last transaction the clients had confirmed, the result of a data check or an application check. It only adds a note (the audit event
+         *     is `recordRecoveryObservation`): it cannot be changed or removed, it changes nothing of the cluster and it is shown with the source
+         *     `external`. `observedAt` may lie at most five minutes in the future. A report takes at most 200 observations. `subjectId` is the plain decimal number. 404 for an unknown report or restore; 400 for
+         *     a value that is not valid; 422 for a subject id such as 05, a read or write without a result or group, a read or write before the failover started, and a check of a restore that has not completed or that was made before it finished. It needs `kingres_ops`.
+         */
+        post: operations["recordRecoveryObservation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/backup/restores/{restoreId}/drill": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of the restore. */
+                restoreId: number;
+            };
+            cookie?: never;
+        };
+        /**
+         * Read the drill report of a restore
+         * @description Added in release 0.6.0 (issue 118). Read-only. The recovery point that was asked for, what the restore reports as restored, the backup it used
+         *     and that backup's verification, the last transaction the clients had confirmed and the data and application checks that an operator recorded,
+         *     and one `status`: `untested` (planned only; a verified backup alone is never a tested restore), `inProgress`, `completedUnchecked` (the
+         *     restore completed but nothing about its data was recorded: the data are not verified), `passed` (completed, at least one data or application check passed after the restore finished, and the latest result of no check is a failure; a last confirmed transaction alone never makes a drill passed) or `failed`. `unknown` lists what is missing. 404 for an unknown restore.
+         */
+        get: operations["getRestoreDrill"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/backup/restore-drills": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the drill reports of the restores
+         * @description Added in release 0.6.0 (issue 118). One drill report per restore, newest first (see `getRestoreDrill`).
+         */
+        get: operations["listRestoreDrills"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/settings/cluster/auto-failover/reset": {
         parameters: {
             query?: never;
@@ -5580,6 +5702,44 @@ export interface paths {
          *     parameter (revert the later one first); 400 `validation_failed` when the old value is no longer valid.
          */
         post: operations["revertConfigChange"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/config/readiness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Whether a configuration change is effective on every server it concerns
+         * @description Added in release 0.6.0 (issue 117). A read-only result for one accepted change, selected by exactly one of `changeId` (a row of
+         *     `listConfigChanges`), `revision` (the revision that row belongs to; all rows of that revision are one change) or
+         *     `taskId` (the `config.apply` task the 202 answer named). It changes nothing and starts no task. The manager leader reads
+         *     every server now: per server and per row the requested value, the effective value, when the server answered, and any
+         *     pending restart, unreachable server, narrower override or newer change. `result` is `ready` only when every concerned
+         *     server answered, holds at least the revision of the change and runs the value the stored configuration gives now, on
+         *     every running instance of the server (so a standby that would be promoted holds it too); `superseded` when a later
+         *     change touched the same level, scope and parameter (`supersededBy` names it, ask for that one); `blocked` when a server
+         *     needs an action (a failed apply, a narrower override, a restart); `unknown` when a server did not answer or its answer
+         *     lacks the data; `notReady` when a server is expected to catch up. The leader reads the stored revision and the primary
+         *     of each shard group before and after the servers and asks again (twice at most) when they moved; if they keep moving the
+         *     answer is `unknown`. A stale observation never certifies a newer configuration. `serverIds` narrows the check to the
+         *     entry nodes that receive traffic (422 for an id the change does not concern); `database` adds the check of a stored
+         *     database level value that would override the change in that database. `coverage` says what the result covers: fresh
+         *     connections are assessed; open sessions are described per row by `sessionEffect` and sessions that set the value
+         *     themselves, role level settings and poolers are listed in `notAssessed`. 400 `validation_failed` for no selector, more
+         *     than one, or a value that is not valid; 404 for an unknown change, revision or task, and for a finished task that
+         *     recorded no change (the request changed nothing); a task that has not recorded its change yet answers `notReady`
+         *     with no rows.
+         */
+        get: operations["getConfigReadiness"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -14441,7 +14601,7 @@ export interface components {
          *     Events that the task engines write with actor `system` (or the actor of the task) and that the list above does not name: `addServerDone`, `joinClusterDone` and `removeServerDone` (the membership task of `addServer`, of `joinCluster` and of `removeServer` ended; resource type `server`), `cleanupMovedBucketsForced` (a removal forced the cleanup of moved buckets), `rebalance.started`, `rebalance.resumed`, `rebalance.completed`, `rebalance.stopped`, `rebalance.cancelled`, `rebalance.failed` and `rebalance.mapGroupHandover` (the rebalance, resource type `rebalance`, resource id the task id) and `upgrade.start` (the upgrade of the cluster was started; resource type `cluster`).
          * @enum {string}
          */
-        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "setAtomicVisibility" | "killAtomicVisibility" | "unkillAtomicVisibility" | "atomicVisibilityNotReady" | "atomicVisibilityReady" | "atomicVisibilityModeChanged" | "atomicVisibilityKillApplied" | "atomicVisibilityPromotion" | "autoFailover" | "createServerGroup" | "createTransferConnection" | "updateTransferConnection" | "deleteTransferConnection" | "testTransferConnection" | "startLiveTransfer" | "previewIncomingTransfer" | "startIncomingTransfer" | "cutoverIncomingTransfer" | "pauseLiveTransfer" | "resumeLiveTransfer" | "abandonLiveTransfer" | "rotateLiveTransferSecret" | "setLiveTransferSequences" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "adoptDatabase" | "distributeTable" | "enableTableLedger" | "repairRestoredTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "addLedgerWitness" | "updateLedgerWitness" | "removeLedgerWitness" | "updateLedgerWitnessSettings" | "updateLedgerNotarySettings" | "startLedgerAggregateEpoch" | "abandonLedgerAggregateEpochStart" | "resendLedgerAggregateEpochClosing" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "assessDistribution" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "updateBackupSettings" | "createBackupRepository" | "probeBackupRepository" | "expireBackups" | "startBackupRun" | "verifyBackup" | "createBackupSchedule" | "updateBackupSchedule" | "deleteBackupSchedule" | "deleteBackupRepository" | "createRestorePoint" | "rebuildBackupCatalog" | "enableBackup" | "disableBackup" | "planRestore" | "startRestore" | "resumeRestore" | "rollbackRestore" | "takeOverRestore" | "cleanupRestore" | "setBackupRepositoryCredentials" | "checkBackupKey" | "setBackupRetention" | "setServerBackupSettings" | "liveTransfer.slotDropped" | "liveTransfer.broken" | "liveTransfer.cleanup" | "createCdcSource" | "updateCdcSource" | "deleteCdcSource" | "testCdcSource" | "createCdcMirror" | "updateCdcMirror" | "deleteCdcMirror" | "updateCdcMirrorSettings" | "preflightCdcMirror" | "startCdcMirror" | "pauseCdcMirror" | "resumeCdcMirror" | "stopCdcMirror" | "resnapshotCdcMirror" | "retryCdcTable" | "excludeCdcTable" | "applyCdcTruncate" | "repairCdcMirrorGuard" | "resumeCdcMirrorAfterRestore" | "releaseCdcMirrorTables" | "confirmCdcDriver" | "planCdcCutover" | "cutoverCdcMirror" | "finishCdcMirror" | "cancelCdcCutover" | "cdc.broken" | "cdc.positionLost" | "cdc.tableBlocked" | "cdc.truncateApplied" | "cdc.guardBroken" | "cdc.cutoverLevel" | "cdc.cutoverVerified" | "cdc.finished" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "updateCloneSnapshotSettings" | "reopenDatabase" | "cloneDatabase" | "createDatabaseSnapshot" | "updateDatabaseSnapshot" | "deleteDatabaseSnapshot" | "revertDatabaseToSnapshot" | "cloneDatabaseFromSnapshot" | "createTableSnapshot" | "updateTableSnapshot" | "deleteTableSnapshot" | "revertTableToSnapshot" | "language.untrusted.enable" | "language.untrusted.disable" | "package.set.changed" | "setLdapBindSecret" | "activateLdapBindSecret" | "deleteLdapBindSecret" | "confirmLdapBindPasswordChanged" | "discardStagedSecret" | "confirmSecretRotated" | "rekeyServerStore" | "secret.stage" | "secret.activate" | "secret.discard" | "secret.delete" | "secret.rekey" | "secret.use" | "secret.unreadable" | "secret.bindingMismatch" | "secret.pushRefused" | "getUpgradePreflight" | "updateUpgradeSettings" | "checkUpgrade" | "fetchUpgradeRelease" | "startUpgrade" | "pauseUpgrade" | "resumeUpgrade" | "cancelUpgrade" | "declareUpgradeConsistent" | "restoreUpgradePrimaries" | "addUpgradeKey" | "retireUpgradeKey" | "createUpgradeUpload" | "deleteUpgradeUpload" | "updateWarmupSettings" | "setServerWarmupSettings" | "setWarmupDatabase" | "putWarmPolicy" | "deleteWarmPolicy" | "adoptWarmPolicy" | "startWarmupRun" | "pauseWarmupRun" | "resumeWarmupRun" | "applyMemoryAdvice" | "revertStagedMemory" | "pauseAllWarming" | "moveWalDirectory" | "refreshWarmupReport" | "refreshHostReport" | "stopAutoPrewarm" | "warmupKeeperPass" | "walMoveLocalRecovery" | "warmupExtensionInstalled" | "warmupExtensionRemoved" | "addServerDone" | "joinClusterDone" | "removeServerDone" | "cleanupMovedBucketsForced" | "rebalance.started" | "rebalance.resumed" | "rebalance.completed" | "rebalance.stopped" | "rebalance.cancelled" | "rebalance.failed" | "rebalance.mapGroupHandover" | "upgrade.start";
+        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "recordRecoveryObservation" | "releaseMapGroupHold" | "setAtomicVisibility" | "killAtomicVisibility" | "unkillAtomicVisibility" | "atomicVisibilityNotReady" | "atomicVisibilityReady" | "atomicVisibilityModeChanged" | "atomicVisibilityKillApplied" | "atomicVisibilityPromotion" | "autoFailover" | "createServerGroup" | "createTransferConnection" | "updateTransferConnection" | "deleteTransferConnection" | "testTransferConnection" | "startLiveTransfer" | "previewIncomingTransfer" | "startIncomingTransfer" | "cutoverIncomingTransfer" | "pauseLiveTransfer" | "resumeLiveTransfer" | "abandonLiveTransfer" | "rotateLiveTransferSecret" | "setLiveTransferSequences" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "adoptDatabase" | "distributeTable" | "enableTableLedger" | "repairRestoredTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "addLedgerWitness" | "updateLedgerWitness" | "removeLedgerWitness" | "updateLedgerWitnessSettings" | "updateLedgerNotarySettings" | "startLedgerAggregateEpoch" | "abandonLedgerAggregateEpochStart" | "resendLedgerAggregateEpochClosing" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "assessDistribution" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "updateBackupSettings" | "createBackupRepository" | "probeBackupRepository" | "expireBackups" | "startBackupRun" | "verifyBackup" | "createBackupSchedule" | "updateBackupSchedule" | "deleteBackupSchedule" | "deleteBackupRepository" | "createRestorePoint" | "rebuildBackupCatalog" | "enableBackup" | "disableBackup" | "planRestore" | "startRestore" | "resumeRestore" | "rollbackRestore" | "takeOverRestore" | "cleanupRestore" | "setBackupRepositoryCredentials" | "checkBackupKey" | "setBackupRetention" | "setServerBackupSettings" | "liveTransfer.slotDropped" | "liveTransfer.broken" | "liveTransfer.cleanup" | "createCdcSource" | "updateCdcSource" | "deleteCdcSource" | "testCdcSource" | "createCdcMirror" | "updateCdcMirror" | "deleteCdcMirror" | "updateCdcMirrorSettings" | "preflightCdcMirror" | "startCdcMirror" | "pauseCdcMirror" | "resumeCdcMirror" | "stopCdcMirror" | "resnapshotCdcMirror" | "retryCdcTable" | "excludeCdcTable" | "applyCdcTruncate" | "repairCdcMirrorGuard" | "resumeCdcMirrorAfterRestore" | "releaseCdcMirrorTables" | "confirmCdcDriver" | "planCdcCutover" | "cutoverCdcMirror" | "finishCdcMirror" | "cancelCdcCutover" | "cdc.broken" | "cdc.positionLost" | "cdc.tableBlocked" | "cdc.truncateApplied" | "cdc.guardBroken" | "cdc.cutoverLevel" | "cdc.cutoverVerified" | "cdc.finished" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "updateCloneSnapshotSettings" | "reopenDatabase" | "cloneDatabase" | "createDatabaseSnapshot" | "updateDatabaseSnapshot" | "deleteDatabaseSnapshot" | "revertDatabaseToSnapshot" | "cloneDatabaseFromSnapshot" | "createTableSnapshot" | "updateTableSnapshot" | "deleteTableSnapshot" | "revertTableToSnapshot" | "language.untrusted.enable" | "language.untrusted.disable" | "package.set.changed" | "setLdapBindSecret" | "activateLdapBindSecret" | "deleteLdapBindSecret" | "confirmLdapBindPasswordChanged" | "discardStagedSecret" | "confirmSecretRotated" | "rekeyServerStore" | "secret.stage" | "secret.activate" | "secret.discard" | "secret.delete" | "secret.rekey" | "secret.use" | "secret.unreadable" | "secret.bindingMismatch" | "secret.pushRefused" | "getUpgradePreflight" | "updateUpgradeSettings" | "checkUpgrade" | "fetchUpgradeRelease" | "startUpgrade" | "pauseUpgrade" | "resumeUpgrade" | "cancelUpgrade" | "declareUpgradeConsistent" | "restoreUpgradePrimaries" | "addUpgradeKey" | "retireUpgradeKey" | "createUpgradeUpload" | "deleteUpgradeUpload" | "updateWarmupSettings" | "setServerWarmupSettings" | "setWarmupDatabase" | "putWarmPolicy" | "deleteWarmPolicy" | "adoptWarmPolicy" | "startWarmupRun" | "pauseWarmupRun" | "resumeWarmupRun" | "applyMemoryAdvice" | "revertStagedMemory" | "pauseAllWarming" | "moveWalDirectory" | "refreshWarmupReport" | "refreshHostReport" | "stopAutoPrewarm" | "warmupKeeperPass" | "walMoveLocalRecovery" | "warmupExtensionInstalled" | "warmupExtensionRemoved" | "addServerDone" | "joinClusterDone" | "removeServerDone" | "cleanupMovedBucketsForced" | "rebalance.started" | "rebalance.resumed" | "rebalance.completed" | "rebalance.stopped" | "rebalance.cancelled" | "rebalance.failed" | "rebalance.mapGroupHandover" | "upgrade.start";
         /** @description The request of `cloneDatabase` (phase 23). Closed. */
         CloneDatabaseRequest: {
             /** @description The name of the new database. It must not start with `kingres_import_`, `kingres_clone_`, `kingres_snap_` or `kingres_transfer_`. */
@@ -15812,6 +15972,351 @@ export interface components {
              * @description The configuration revision.
              */
             revision: number;
+        };
+        /**
+         * @description `ready` every concerned server is effective; `notReady` a server is expected to catch up; `blocked` a server needs an action
+         *     (failed, overridden, pending restart); `unknown` a server did not answer or lacks the data; `superseded` a later change touched the same value.
+         * @enum {string}
+         */
+        ConfigReadinessResult: "ready" | "notReady" | "blocked" | "unknown" | "superseded";
+        /**
+         * @description The state of one row (or one instance) on one server.
+         * @enum {string}
+         */
+        ConfigReadinessState: "effective" | "waiting" | "pendingRestart" | "failed" | "overridden" | "unreachable" | "unknown";
+        /** @description One row of the change. */
+        ConfigReadinessChange: {
+            /**
+             * Format: int64
+             * @description The row of the history.
+             */
+            changeId: number;
+            /**
+             * Format: int64
+             * @description The revision of the change.
+             */
+            revision: number;
+            /**
+             * Format: int64
+             * @description The `config.apply` task.
+             */
+            taskId: number | null;
+            /** @description The parameter. */
+            name: string;
+            level: components["schemas"]["ConfigLevel"];
+            /** @description The server group */
+            scopeId: string | null;
+            /** @description The value the change set; null when it removed the value at its level. */
+            requestedValue: string | null;
+            result: components["schemas"]["ConfigReadinessResult"];
+            /**
+             * Format: int64
+             * @description The later row of the history that touched the same level
+             */
+            supersededBy: number | null;
+            /**
+             * @description What reaches sessions that are open already: `followReload` a reload reaches open sessions that did not set the value themselves;
+             *     `newConnectionsOnly` only connections made after the change (database level values, parameters read at connection start);
+             *     `afterRestart` the value is read when the instance starts.
+             * @enum {string}
+             */
+            sessionEffect: "followReload" | "newConnectionsOnly" | "afterRestart";
+        };
+        /** @description One row of the change on one server. */
+        ConfigReadinessItem: {
+            /**
+             * Format: int64
+             * @description The row of the history.
+             */
+            changeId: number;
+            state: components["schemas"]["ConfigReadinessState"];
+            /** @description What the stored configuration gives this server for the parameter now; null when no stored value applies. */
+            requestedValue: string | null;
+            /** @description The value the server runs; null when the server was not observed. */
+            effectiveValue: string | null;
+            /** @description The level (and scope) of the stored value that wins instead, for example `server@10.0.0.2` or `database@sales`; null otherwise. */
+            overriddenBy: string | null;
+            /** @description A sentence for a state that is not effective (PostgreSQL's text for failed). */
+            detail: string | null;
+        };
+        /** @description One instance of a server (the primary instance that entry nodes connect to, a standby, the primary of another shard group). */
+        ConfigReadinessInstance: {
+            /** @description The instance on the server. */
+            instanceId: number;
+            /** @description primary or standby. */
+            role: string;
+            state: components["schemas"]["ConfigReadinessState"];
+            /** @description The value of the (first) changed parameter the instance runs; null when not observed. */
+            effectiveValue: string | null;
+            /** @description A sentence for a state that is not effective */
+            detail: string | null;
+        };
+        /** @description What the check saw on one server. */
+        ConfigReadinessServer: {
+            serverId: components["schemas"]["ServerId"];
+            result: components["schemas"]["ConfigReadinessResult"];
+            /**
+             * Format: date-time
+             * @description When the server answered; null when it did not.
+             */
+            observedAt: string | null;
+            /**
+             * Format: int64
+             * @description The configuration revision the server holds; null when not observed.
+             */
+            appliedRevision: number | null;
+            items: components["schemas"]["ConfigReadinessItem"][];
+            instances: components["schemas"]["ConfigReadinessInstance"][];
+        };
+        /** @description The server that runs the primary of a shard group now. */
+        ConfigReadinessPrimary: {
+            /** Format: int32 */
+            shardGroupId: number;
+            serverId: components["schemas"]["ServerId"];
+        };
+        /** @description What the result covers. */
+        ConfigReadinessCoverage: {
+            /**
+             * @description Connections made now are always assessed.
+             * @enum {string}
+             */
+            freshConnections: "assessed";
+            /**
+             * @description The weakest `sessionEffect` of the rows (`mixed` when they differ).
+             * @enum {string}
+             */
+            existingSessions: "followReload" | "newConnectionsOnly" | "afterRestart" | "mixed";
+            /** @description True when a client with long-lived or pooled sessions must make new connections for some row. */
+            sessionRenewalRequired: boolean;
+            /** @description What the result does not cover (sessions that set the value themselves, role level settings, poolers). */
+            notAssessed: string[];
+        };
+        /** @description A server that is not effective. */
+        ConfigReadinessOutstanding: {
+            serverId: components["schemas"]["ServerId"];
+            state: components["schemas"]["ConfigReadinessState"];
+        };
+        /** @description Added in release 0.6.0 (issue 118). One external observation. */
+        RecoveryObservationRequest: {
+            /** @enum {string} */
+            subjectType: "failoverReport" | "restore";
+            /** @description The failover report id or the restore id. */
+            subjectId: string;
+            /**
+             * Format: int32
+             * @description Only for a failover report; absent means every group of it.
+             */
+            shardGroupId?: number | null;
+            /** @enum {string} */
+            kind: "clientRead" | "clientWrite" | "dataCheck" | "applicationCheck" | "lastConfirmedTransaction";
+            /** @description The name of the check. */
+            name?: string;
+            /**
+             * @description Needed for dataCheck and applicationCheck; absent for lastConfirmedTransaction.
+             * @enum {string|null}
+             */
+            result?: "pass" | "fail" | null;
+            /** Format: date-time */
+            observedAt: string;
+            /** @description Free text without control characters. Never a secret. */
+            detail?: string;
+        };
+        /** @description Added in release 0.6.0 (issue 118). A recorded external observation. */
+        RecoveryObservation: {
+            /** Format: int64 */
+            id: number;
+            /** @enum {string} */
+            subjectType: "failoverReport" | "restore";
+            subjectId: string;
+            /** Format: int32 */
+            shardGroupId: number | null;
+            /** @enum {string} */
+            kind: "clientRead" | "clientWrite" | "dataCheck" | "applicationCheck" | "lastConfirmedTransaction";
+            name: string;
+            /** @enum {string|null} */
+            result: "pass" | "fail" | null;
+            /** Format: date-time */
+            observedAt: string;
+            detail: string;
+            recordedBy: string;
+            /** Format: date-time */
+            recordedAt: string;
+            /** @enum {string} */
+            source: "external";
+            /** @description True for an observation that lies before the time it could mean anything (a client read or write before the failover started */
+            outsideWindow: boolean;
+        };
+        /** @description Added in release 0.6.0 (issue 118). A time during which fewer standbys streamed than were requested. */
+        RedundancyEpisode: {
+            /** Format: int64 */
+            id: number;
+            /** Format: int32 */
+            shardGroupId: number;
+            /** Format: date-time */
+            startedAt: string;
+            /** Format: date-time */
+            endedAt: string | null;
+            open: boolean;
+            requested: number;
+            minStreaming: number;
+            lastStreaming: number;
+            /** Format: date-time */
+            lastSeenAt: string;
+            /**
+             * @description Why it ended; null while open.
+             * @enum {string|null}
+             */
+            endReason: "whole" | "notRequested" | "groupGone" | null;
+            /** @description True when the end is an upper bound (the check that saw the group whole came after a gap */
+            endUncertain: boolean;
+            /** @description The length of the episode; while it is open it runs up to the last check that saw it. */
+            degradedSeconds: number;
+        };
+        RedundancyEpisodePage: {
+            items: components["schemas"]["RedundancyEpisode"][];
+            nextCursor: components["schemas"]["NextCursor"];
+            /** @description The interval of the standby check; a shortage shorter than this is not seen. */
+            resolutionSeconds: number;
+        };
+        RecoveryMilestone: {
+            /** @enum {string} */
+            kind: "detected" | "decided" | "promoted" | "writesResumed" | "taskFinished" | "firstClientRead" | "firstClientWrite" | "redundancyRestored";
+            /**
+             * Format: date-time
+             * @description Null when it is not known.
+             */
+            at: string | null;
+            /** @enum {string} */
+            source: "recorded" | "external" | "unknown";
+            detail: string;
+        };
+        /** @description The redundancy of one group in a failover, apart from the service. */
+        RecoveryRedundancy: {
+            /** @description The standbys requested (0 when not known). */
+            requested: number;
+            minStreaming: number | null;
+            lastStreaming: number | null;
+            /** Format: date-time */
+            degradedSince: string | null;
+            /** Format: date-time */
+            restoredAt: string | null;
+            degradedSeconds: number | null;
+            /** Format: int64 */
+            episodeId: number | null;
+            open: boolean;
+            /** @description True when the shortage began before the failover started (the same shortage goes on). */
+            preExisting: boolean;
+            /** @description True when the end was seen after a gap and may have been earlier. */
+            restoredAtIsUpperBound: boolean;
+            /** @description False when no episode was recorded for this failover (the redundancy is unknown */
+            known: boolean;
+            alertKind: string;
+            alertSubject: string;
+            outstandingAction: string;
+        };
+        RecoveryGroup: {
+            /** Format: int32 */
+            shardGroupId: number;
+            fromServerId: string;
+            toServerId: string | null;
+            /** @enum {string} */
+            outcome: "done" | "failed" | "skipped" | "pending";
+            reference: components["schemas"]["RecoveryMilestone"];
+            milestones: components["schemas"]["RecoveryMilestone"][];
+            /** @description Seconds from the reference to each milestone, null where the milestone is not known. */
+            durations: {
+                [key: string]: number | null;
+            };
+            redundancy: components["schemas"]["RecoveryRedundancy"];
+            observations: components["schemas"]["RecoveryObservation"][];
+        };
+        /** @description Added in release 0.6.0 (issue 118). The recovery of each group of one failover, with service, redundancy and observations apart. */
+        FailoverRecoveryReport: {
+            /** Format: int64 */
+            reportId: number;
+            /** @enum {string} */
+            trigger: "manual" | "automatic";
+            outcome: string | null;
+            /** Format: date-time */
+            startedAt: string;
+            /** Format: date-time */
+            finishedAt: string | null;
+            resolutionSeconds: number;
+            groups: components["schemas"]["RecoveryGroup"][];
+            notClaimed: string[];
+        };
+        RestoreDrillCheck: {
+            name: string;
+            /** @enum {string} */
+            kind: "dataCheck" | "applicationCheck";
+            /** @enum {string} */
+            result: "pass" | "fail";
+            /** Format: date-time */
+            observedAt: string;
+            observer: string;
+            detail: string;
+            /** @description True for a check made before the restore finished; it is listed and never counts. */
+            outsideWindow: boolean;
+        };
+        RestoreDrillBackup: {
+            label: string;
+            /** @description The state of the newest verification of the backup */
+            state: string;
+            mode: string;
+            /** Format: date-time */
+            finishedAt: string | null;
+        };
+        /** @description Added in release 0.6.0 (issue 118). The drill report of one restore. */
+        RestoreDrill: {
+            /** Format: int64 */
+            restoreId: number;
+            /** @enum {string} */
+            kind: "table" | "database" | "instance" | "cluster";
+            state: string;
+            /** @enum {string} */
+            status: "untested" | "inProgress" | "completedUnchecked" | "passed" | "failed";
+            /** Format: date-time */
+            startedAt: string | null;
+            /** Format: date-time */
+            finishedAt: string | null;
+            /** @description The target of the restore as it was confirmed. */
+            requestedRecoveryPoint: {
+                [key: string]: unknown;
+            } | null;
+            /** @description The restore point the restore reports (null when none yet). */
+            restoredTo: unknown;
+            backup: components["schemas"]["RestoreDrillBackup"] | null;
+            lastConfirmedTransaction: components["schemas"]["RecoveryObservation"] | null;
+            checks: components["schemas"]["RestoreDrillCheck"][];
+            /** @description What is not known. */
+            unknown: string[];
+            notClaimed: string[];
+        };
+        RestoreDrillPage: {
+            items: components["schemas"]["RestoreDrill"][];
+            nextCursor: components["schemas"]["NextCursor"];
+        };
+        /** @description The readiness result of one configuration change. */
+        ConfigReadiness: {
+            result: components["schemas"]["ConfigReadinessResult"];
+            /**
+             * Format: int64
+             * @description The stored configuration revision the answer was made against.
+             */
+            basedOnRevision: number;
+            /**
+             * Format: date-time
+             * @description When the leader finished reading.
+             */
+            observedAt: string;
+            changes: components["schemas"]["ConfigReadinessChange"][];
+            servers: components["schemas"]["ConfigReadinessServer"][];
+            /** @description The servers that are not effective, with the worst state of each. */
+            outstanding: components["schemas"]["ConfigReadinessOutstanding"][];
+            primaries: components["schemas"]["ConfigReadinessPrimary"][];
+            coverage: components["schemas"]["ConfigReadinessCoverage"];
+            /** @description A sentence for the result (for example that the configuration kept changing); null when none. */
+            detail: string | null;
         };
         /** @description The numbers of the dashboard card. */
         ConfigSummary: {
@@ -25961,6 +26466,165 @@ export interface operations {
             503: components["responses"]["ServiceUnavailable"];
         };
     };
+    getFailoverRecoveryReport: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Failover report identifier (equals the failover task identifier). */
+                reportId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The recovery report. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FailoverRecoveryReport"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listRedundancyEpisodes: {
+        parameters: {
+            query?: {
+                /** @description Only this shard group. */
+                group?: number;
+                /** @description Only the episodes that have not ended. */
+                open?: boolean;
+                /** @description Maximum number of items to return. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Opaque cursor taken from `nextCursor` of the previous page. Omit for the first page. */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of episodes. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RedundancyEpisodePage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    recordRecoveryObservation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RecoveryObservationRequest"];
+            };
+        };
+        responses: {
+            /** @description The observation was recorded. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecoveryObservation"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getRestoreDrill: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identifier of the restore. */
+                restoreId: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The drill report. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestoreDrill"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listRestoreDrills: {
+        parameters: {
+            query?: {
+                /** @description Maximum number of items to return. */
+                limit?: components["parameters"]["Limit"];
+                /** @description Opaque cursor taken from `nextCursor` of the previous page. Omit for the first page. */
+                cursor?: components["parameters"]["Cursor"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of drill reports. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestoreDrillPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
     resetAutoFailoverCounter: {
         parameters: {
             query?: never;
@@ -28337,6 +29001,44 @@ export interface operations {
             404: components["responses"]["NotFound"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getConfigReadiness: {
+        parameters: {
+            query?: {
+                /** @description The `changeId` of a row of the history. The whole change (every row of its revision) is checked. */
+                changeId?: number;
+                /** @description The revision of a change. */
+                revision?: number;
+                /** @description The `config.apply` task of the change. */
+                taskId?: number;
+                /** @description Only these servers (comma separated), the entry nodes that will receive traffic. Default every server the change concerns. */
+                serverIds?: string;
+                /** @description A database whose sessions matter; a stored database level value of the same parameter overrides the change there. */
+                database?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The readiness result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigReadiness"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];
         };

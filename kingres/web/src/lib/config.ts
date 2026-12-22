@@ -4,7 +4,14 @@
 // Words and small rules for the Configuration page (contract 0.8.0): the four states of a server, the levels, where a
 // value comes from, how a change takes effect, the state of a clock and the sentences that must be said the same way
 // everywhere (the dialog, the restart dialog, the server page).
-import type { ConfigEffect, ConfigLevel, ConfigServerState, ConfigValueSource } from '@/api/types'
+import type {
+  ConfigEffect,
+  ConfigLevel,
+  ConfigReadinessResult,
+  ConfigReadinessState,
+  ConfigServerState,
+  ConfigValueSource,
+} from '@/api/types'
 import { tolerant, type StatusMeta } from './status'
 
 export const CONFIG_SERVER_STATE: Record<ConfigServerState, StatusMeta> = tolerant({
@@ -235,4 +242,32 @@ export function serverFilters(f: ParameterFilters): {
 
 export function hasFilters(f: ParameterFilters): boolean {
   return Object.keys(queryFromFilters(f)).length > 0
+}
+
+/** The result of the readiness of a change (issue 117): icon and words, never colour alone. */
+export const READINESS_RESULT: Record<ConfigReadinessResult, StatusMeta> = tolerant({
+  ready: { tone: 'ok', icon: '✓', label: 'Ready on every server' },
+  notReady: { tone: 'info', icon: '◐', label: 'Not ready: a server is catching up' },
+  blocked: { tone: 'danger', icon: '✖', label: 'Blocked: someone has to act' },
+  unknown: { tone: 'warn', icon: '▲', label: 'Not known: a server did not answer' },
+  superseded: { tone: 'neutral', icon: '○', label: 'Superseded by a later change' },
+})
+
+/** One row of a change on one server, or one instance. */
+export const READINESS_STATE: Record<ConfigReadinessState, StatusMeta> = tolerant({
+  effective: { tone: 'ok', icon: '✓', label: 'Effective' },
+  waiting: { tone: 'info', icon: '◐', label: 'Waiting' },
+  pendingRestart: { tone: 'warn', icon: '▲', label: 'Pending restart' },
+  failed: { tone: 'danger', icon: '✖', label: 'Failed' },
+  overridden: { tone: 'danger', icon: '✖', label: 'Overridden' },
+  unreachable: { tone: 'warn', icon: '▲', label: 'Did not answer' },
+  unknown: { tone: 'neutral', icon: '○', label: 'Not known' },
+})
+
+/** What a change does to the sessions that are open already, in a sentence. */
+export const SESSION_EFFECT: Record<string, string> = {
+  followReload: 'a reload reaches them, unless a session set the value itself.',
+  newConnectionsOnly: 'only connections made after the change see it.',
+  afterRestart: 'the value is read when the instance starts.',
+  mixed: 'it depends on the parameter: see the column of each change.',
 }

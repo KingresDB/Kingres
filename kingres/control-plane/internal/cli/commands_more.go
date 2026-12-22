@@ -126,6 +126,7 @@ func configCommands() []*Command {
 	return []*Command{
 		mk("config preview", "show what a configuration change would do, without applying it", "previewConfigChange"),
 		mk("config apply", "apply a configuration change on the servers", "applyConfigChange"),
+		configReadyCommand(),
 	}
 }
 

@@ -18,6 +18,7 @@ import { archiveHandlers } from './transfer-archive'
 import { importHandlers } from './transfer-import'
 import { extensionHandlers, withFeatureLocks } from './extensions'
 import { backupHandlers } from './backup'
+import { recoveryHandlers } from './recovery'
 import { need as needWarmup, warmupHandlers } from './warmup'
 import { profileValues } from './memory'
 import { ldapSecretHandlers } from './ldapsecrets'
@@ -1500,6 +1501,7 @@ const MOCK_CONTRACT_REVISION = '0.47.0'
 export function createHandlers(): HttpHandler[] {
   const h: Partial<Record<OperationId, Handler>> = {
     ...configHandlers(),
+    ...recoveryHandlers(),
     ...ledgerHandlers(),
     ...elasticityHandlers(),
     ...analyticsHandlers(),

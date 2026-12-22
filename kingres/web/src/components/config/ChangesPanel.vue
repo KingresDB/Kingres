@@ -11,6 +11,7 @@ import TableWrap from '@/components/TableWrap.vue'
 import GateButton from '@/components/GateButton.vue'
 import QueryBoundary from '@/components/QueryBoundary.vue'
 import ConfigValue from './ConfigValue.vue'
+import ReadinessDialog from './ReadinessDialog.vue'
 import { useConfigChanges } from '@/api/queries'
 import { TASK_STATE } from '@/lib/status'
 import { formatDateTime } from '@/lib/format'
@@ -37,6 +38,7 @@ watch(name, (v) => {
 })
 
 const { query, items } = useConfigChanges(name)
+const readinessOf = ref<number | null>(null)
 
 /** Why an older change has no Revert, in a sentence. */
 const WHY =
@@ -122,6 +124,14 @@ function taskMeta(state: string | null) {
               </td>
               <td class="num">{{ c.revision }}</td>
               <td>
+                <button
+                  type="button"
+                  class="btn btn-small"
+                  :aria-label="`Readiness of change ${c.changeId}`"
+                  @click="readinessOf = c.changeId"
+                >
+                  Readiness
+                </button>
                 <GateButton
                   v-if="c.revertible"
                   op="revertConfigChange"
@@ -146,5 +156,10 @@ function taskMeta(state: string | null) {
         Load more
       </button>
     </QueryBoundary>
+    <ReadinessDialog
+      v-if="readinessOf !== null"
+      :change-id="readinessOf"
+      @close="readinessOf = null"
+    />
   </div>
 </template>

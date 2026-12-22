@@ -20,6 +20,8 @@ import (
 
 // autoPorts reads the cluster for the loop of the automatic failover on the manager leader (failover.Auto, design section 4).
 type autoPorts struct {
+	silence        time.Duration
+	detectedAt     time.Time
 	mf             *mapFailover
 	fos            *failover.Service
 	rbs            *rebalance.Service
@@ -213,8 +215,15 @@ func (p *autoPorts) StopRebalance(ctx context.Context, server string) (bool, err
 	return p.rbs.WaitStopped(ctx, 60*time.Second)
 }
 
+// NoteSilence remembers how long the server had been silent for the Start that follows (the loop is one goroutine).
+func (p *autoPorts) NoteSilence(_ string, silence time.Duration, detectedAt time.Time) {
+	p.silence, p.detectedAt = silence, detectedAt
+}
+
 func (p *autoPorts) Start(ctx context.Context, server string) error {
-	t, err := p.fos.StartAutomatic(ctx, server)
+	silence, detectedAt := p.silence, p.detectedAt
+	p.silence, p.detectedAt = 0, time.Time{}
+	t, err := p.fos.StartAutomaticAfter(ctx, server, silence, detectedAt)
 	if err != nil {
 		return err
 	}

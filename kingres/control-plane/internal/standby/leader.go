@@ -20,6 +20,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/monitor"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/recovery"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
@@ -40,8 +41,10 @@ const (
 // creates, removes and rebuilds them, keeps every server's copy of the list
 // current, and raises groupUnderReplicated.
 type Leader struct {
-	Self string
-	Sys  SysFunc
+	// goneGroups closes the redundancy episodes of groups that are missing from the topology in two rounds in a row.
+	goneGroups recovery.GoneTracker
+	Self       string
+	Sys        SysFunc
 	// Agent answers the calls to this server itself.
 	Agent *Agent
 	// Call is the internal call to another server.
@@ -427,6 +430,7 @@ func (l *Leader) round(ctx context.Context) error {
 	}
 	statuses := l.poll(ctx, t)
 	l.recordReplicationState(ctx, statuses)
+	l.recordRedundancy(ctx, t, replicas, statuses)
 	inFailover := map[int32]bool{}
 	if l.Busy != nil {
 		inFailover = l.Busy(ctx)
@@ -1311,6 +1315,45 @@ func (l *Leader) recordReplicationState(ctx context.Context, statuses map[string
 	})
 	if err != nil {
 		l.Log.Debug("standby: recording the replication state of the groups", "error", err)
+	}
+}
+
+// recordRedundancy feeds the redundancy episodes of issue 118: for each group whose primary answered it passes the number of streaming standbys and the
+// number requested (at most the servers that can hold a standby). A group whose primary did not answer keeps its episode as it was. Errors are logged at
+// debug level; the next check repeats.
+func (l *Leader) recordRedundancy(ctx context.Context, t topology, replicas int, statuses map[string]Status) {
+	// The requested count is the replica count, as for the alert groupUnderReplicated (underReplicated): one rule. A ring too small to hold that many
+	// standbys is short for ever, and says so in both places.
+	want := replicas
+	if len(t.ring) < 2 {
+		want = 0
+	}
+	err := l.Sys(ctx, func(c *pgx.Conn) error {
+		now := time.Now()
+		keep := make([]int32, 0, len(t.groups))
+		for _, g := range t.groups {
+			keep = append(keep, g.ID)
+		}
+		if err := l.goneGroups.Close(ctx, c, keep, now); err != nil {
+			return err
+		}
+		for _, g := range t.groups {
+			st, ok := statuses[g.Primary]
+			if !ok {
+				continue
+			}
+			ps := st.primaryOf(g.ID)
+			if ps == nil {
+				continue
+			}
+			if err := recovery.Observe(ctx, c, g.ID, len(ps.Streaming), want, now); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		l.Log.Debug("standby: recording the redundancy episodes", "error", err)
 	}
 }
 

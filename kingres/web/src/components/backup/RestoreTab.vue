@@ -20,6 +20,7 @@ import RemedyLink from '@/components/RemedyLink.vue'
 import RoleNote from '@/components/RoleNote.vue'
 import TaskActionDialog from '@/components/TaskActionDialog.vue'
 import RestoreEnds from './RestoreEnds.vue'
+import RestoreDrillDialog from './RestoreDrillDialog.vue'
 import { endpoints } from '@/api/endpoints'
 import { keys, useRestorePoints, useRestores, useTopology } from '@/api/queries'
 import { groupTitle } from '@/lib/failover'
@@ -33,6 +34,7 @@ type Req = components['schemas']['BackupRestoreRequest']
 type Plan = components['schemas']['RestorePlan']
 
 const session = useSessionStore()
+const drillId = ref<number | null>(null)
 const points = useRestorePoints()
 const restores = useRestores()
 const form = ref({
@@ -564,6 +566,14 @@ const duration = (s: number): string =>
               <td>{{ r.finishedAt ?? '-' }}</td>
               <td>
                 <RestoreEnds :restore="r" @act="(what) => (endAction = { id: r.id, what })" />
+                <button
+                  type="button"
+                  class="btn"
+                  :aria-label="`Drill report of restore ${r.id}`"
+                  @click="drillId = r.id"
+                >
+                  Drill report
+                </button>
               </td>
             </tr>
           </tbody>
@@ -581,6 +591,7 @@ const duration = (s: number): string =>
       </button>
     </QueryBoundary>
 
+    <RestoreDrillDialog v-if="drillId !== null" :restore-id="drillId" @close="drillId = null" />
     <TaskActionDialog
       v-if="endAction"
       :title="endTitle[endAction.what] ?? ''"
