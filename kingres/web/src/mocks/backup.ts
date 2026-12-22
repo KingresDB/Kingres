@@ -21,6 +21,7 @@ import {
   type Handler,
 } from './http'
 import { createTask } from './state'
+import { drillOf } from './recovery'
 
 type S = components['schemas']
 
@@ -1080,6 +1081,8 @@ export function backupHandlers(): Partial<Record<OperationId, Handler>> {
       if (!r) throw problem('not_found')
       return ok(r)
     }),
+    getRestoreDrill: needsOn((c) => ok(drillOf(restoreOf(c)))),
+    listRestoreDrills: needsOn(() => ok(page(mock.restores.map(drillOf)))),
     rebuildBackupCatalog: needsOn((c) =>
       startTask(c, 'backup.catalog.rebuild', 'cluster', 'backup-catalog', [
         'Fill the catalogue again from the repository',

@@ -145,6 +145,9 @@ var backupSpecs = []Spec{
 		Fixed: map[string]any{"confirm": "cleanup"}, Async: true, Confirm: "remove the old data directories of restore %s"},
 	{Name: "backup restore list", Short: "the restores, newest first", Op: "listRestores", Items: "items", Paged: true,
 		Cols: []Col{{Head: "id", Path: "id"}, {Head: "kind", Path: "kind"}, {Head: "state", Path: "state"}, {Head: "requested by", Path: "requestedBy"}, {Head: "started", Path: "startedAt"}, {Head: "finished", Path: "finishedAt"}}},
+	{Name: "backup restore drill", Short: "the drill report of a restore: the point asked for, the point restored, the last confirmed transaction, the checks and one status (a verified backup alone is untested)", Op: "getRestoreDrill", Args: []ArgSpec{{Name: "RESTORE", Path: "restoreId"}}},
+	{Name: "backup restore drills", Short: "the drill reports of the restores, newest first", Op: "listRestoreDrills", Items: "items", Paged: true,
+		Cols: []Col{{Head: "restore", Path: "restoreId"}, {Head: "kind", Path: "kind"}, {Head: "state", Path: "state"}, {Head: "status", Path: "status"}, {Head: "finished", Path: "finishedAt"}}},
 	{Name: "backup restore show", Short: "one restore with its plan and, when it ended, its report", Op: "getRestore", Args: []ArgSpec{{Name: "RESTORE", Path: "restoreId"}}},
 }
 

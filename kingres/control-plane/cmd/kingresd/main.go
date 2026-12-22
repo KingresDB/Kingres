@@ -58,6 +58,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peers"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgconninfo"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/rebalance"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/recovery"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sdnotify"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/secretstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/setup"
@@ -680,6 +681,15 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	if opsSvc != nil && svc.Enabled() && members != nil && stby != nil {
 		fos = newFailover(svc, opsSvc, members, stby, haReg, haCalls, serverHost, faultHook, cfg.DataDir, log, auditFn(sink, log), foDeps)
 		deps.Failover = fos
+		rec := &recovery.Service{Conns: svc}
+		deps.Recovery = rec
+		prevRecMetrics := deps.ExtraMetrics
+		deps.ExtraMetrics = func(w io.Writer) {
+			if prevRecMetrics != nil {
+				prevRecMetrics(w)
+			}
+			rec.Metrics(w)
+		}
 		if foDeps.mf != nil {
 			deps.MapFailover = foDeps.mf
 		}

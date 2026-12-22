@@ -75,6 +75,10 @@ type Input struct {
 	// is then the last group, its old primary is stopped fenced and the standby's server finishes the work (design ha-phase5-part2.md, "a hard failover
 	// of a live leader's server"). It is set when the request is resolved; a task that the bootstrap of a dead leader recorded has it false.
 	MapLive bool `json:"mapLive,omitempty"`
+	// DetectedAt is the start of the silence an automatic failover acted on, and SilenceSeconds how long it had lasted when the run started (issue 118;
+	// a manual failover has neither).
+	DetectedAt     *time.Time `json:"detectedAt,omitempty"`
+	SilenceSeconds int64      `json:"silenceSeconds,omitempty"`
 }
 
 // SkippedGroup is a group that a restore leaves alone.

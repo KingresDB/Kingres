@@ -81,6 +81,8 @@ type AutoDecision struct {
 	LimitReached bool
 	// Blocked lists groups that need a standby and have none, for failoverBlocked.
 	Blocked []int32
+	// Silence is how long the server to start had been silent (issue 118).
+	Silence time.Duration
 }
 
 // Evaluate is the rule of section 4.2 and 4.3.
@@ -153,7 +155,7 @@ func Evaluate(v AutoView) AutoDecision {
 			d.Reason = fmt.Sprintf("a failover of a group of server %s ended less than %s ago", sv.ID, AutoCooldown)
 			continue
 		}
-		d.Start, d.Reason = sv.ID, fmt.Sprintf("server %s has been silent for %s and %d of %d members agree", sv.ID, sv.Silence.Round(time.Second), sv.NotLiveFor, sv.Members)
+		d.Start, d.Silence, d.Reason = sv.ID, sv.Silence, fmt.Sprintf("server %s has been silent for %s and %d of %d members agree", sv.ID, sv.Silence.Round(time.Second), sv.NotLiveFor, sv.Members)
 		return d
 	}
 	return d
@@ -304,6 +306,11 @@ func (a *Auto) Step(ctx context.Context) (AutoDecision, error) {
 	if stopped, err := a.P.StopRebalance(ctx, d.Start); err != nil || !stopped {
 		d.Start, d.Reason = "", "a rebalance that excludes the failover is still stopping"
 		return d, err
+	}
+	if n, ok := a.P.(interface {
+		NoteSilence(server string, silence time.Duration)
+	}); ok {
+		n.NoteSilence(d.Start, d.Silence)
 	}
 	if err := a.P.Start(ctx, d.Start); err != nil {
 		server := d.Start

@@ -12,6 +12,7 @@ import StatusBadge from './StatusBadge.vue'
 import DataLossText from './DataLossText.vue'
 import FailoverCandidates from './FailoverCandidates.vue'
 import TableWrap from './TableWrap.vue'
+import FailoverRecoveryPanel from './FailoverRecoveryPanel.vue'
 import { useFailoverReport } from '@/api/queries'
 import {
   groupOutcomeMeta,
@@ -229,6 +230,8 @@ const bytes = (n: number): string => formatBytes(n)
             </tbody>
           </table>
         </TableWrap>
+
+        <FailoverRecoveryPanel :report-id="reportId" />
       </template>
     </QueryBoundary>
   </AppDialog>

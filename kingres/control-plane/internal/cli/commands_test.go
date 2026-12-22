@@ -125,6 +125,9 @@ func TestBodiesAndQueries(t *testing.T) {
 		stdin string
 	}
 	cases := []tc{
+		{"recovery observe", []string{"recovery", "observe", "--subject", "restore", "--id", "3", "--kind", "dataCheck", "--observed-at", "2026-12-22T10:00:00Z", "--name", "reconcile", "--result", "pass"},
+			"/api/v1/recovery/observations", `{"kind":"dataCheck","name":"reconcile","observedAt":"2026-12-22T10:00:00Z","result":"pass","subjectId":"3","subjectType":"restore"}`, ""},
+		{"redundancy episodes", []string{"replication", "redundancy", "--group", "2", "--open", "true"}, "/api/v1/replication/redundancy-episodes?group=2&open=true", "", ""},
 		{"database create", []string{"database", "create", "sales", "--sharded", "--buckets", "256", "--durability", "syncApply", "--ledger-mode", "appendOnly", "--owner", "app"},
 			"/api/v1/databases", `{"name":"sales","sharding":{"enabled":true,"bucketCount":256},"replication":{"durability":"syncApply"},"ledger":{"mode":"appendOnly"},"general":{"owner":"app"}}`, ""},
 		{"atomic-visibility set", []string{"atomic-visibility", "set", "sales", "--mode", "enforce", "--scope", "statements"}, "/api/v1/databases/sales/atomic-visibility", `{"mode":"enforce","scope":"statements"}`, ""},

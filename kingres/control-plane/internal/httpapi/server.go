@@ -112,6 +112,8 @@ type Deps struct {
 	Rebalance Rebalancer
 	// Failover serves the Failover operations; nil makes them answer "not supported".
 	Failover Failoverer
+	// Recovery serves the recovery drill reports (issue 118); nil makes them answer "not supported".
+	Recovery Recoverer
 	// MapFailover answers the operations about the failover of the map group while the manager leader is gone; nil: none.
 	MapFailover MapFailoverer
 	// LedgerPublication serves the aggregates and the state of the publication of the ledger (phase 7); nil makes them answer "not supported".

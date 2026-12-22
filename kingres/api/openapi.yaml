@@ -5715,6 +5715,159 @@ paths:
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /failover/reports/{reportId}/recovery:
+    parameters:
+      - name: reportId
+        in: path
+        required: true
+        description: Failover report identifier (equals the failover task identifier).
+        schema: { type: integer, format: int64, minimum: 1 }
+    get:
+      operationId: getFailoverRecoveryReport
+      summary: Get the recovery report of a failover
+      description: |
+        Added in release 0.6.0 (issue 118). Read-only. For each group of the failover, one timeline that keeps three things apart: the service
+        (`detected`, `decided`, `promoted`, `writesResumed`, `taskFinished` from the records of the run, and `firstClientRead`,
+        `firstClientWrite` from external observations), the redundancy (a separate block: requested standbys, lowest and last count, when it
+        became short, when it was restored, seconds degraded, the open alert and the outstanding action) and the observations an operator recorded.
+        Every milestone has a time or null and a source (`recorded`, `external`, `unknown`); a time that is not recorded is never derived
+        from another. The durations are measured from one reference (`detected` for an automatic failover, else `decided`). A group with
+        no redundancy episode and no evidence has an unknown `redundancyRestored`, not an instant one. `notClaimed` lists what the
+        product cannot see (the outage as a client saw it, a recovery point objective). The resolution of the redundancy is the check interval
+        (`resolutionSeconds`). 404 for an unknown report.
+      tags: [Replication]
+      x-required-role: kingres_readonly
+      responses:
+        '200':
+          description: The recovery report.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/FailoverRecoveryReport' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /replication/redundancy-episodes:
+    get:
+      operationId: listRedundancyEpisodes
+      summary: List the redundancy episodes of the shard groups
+      description: |
+        Added in release 0.6.0 (issue 118). An episode is a time during which fewer standbys streamed than were requested (at most the number the
+        servers can hold). The leader's standby check opens and closes episodes, so their resolution is the check interval (`resolutionSeconds`);
+        a shortage shorter than that is not seen. Newest first. `group` narrows to one shard group, `open` to the episodes that are not over.
+      tags: [Replication]
+      x-required-role: kingres_readonly
+      parameters:
+        - name: group
+          in: query
+          description: Only this shard group.
+          schema: { type: integer, format: int32, minimum: 0 }
+        - name: open
+          in: query
+          description: Only the episodes that have not ended.
+          schema: { type: boolean }
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of episodes.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RedundancyEpisodePage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /recovery/observations:
+    post:
+      operationId: recordRecoveryObservation
+      summary: Record what a client observed during a recovery drill
+      description: |
+        Added in release 0.6.0 (issue 118). Adds one external observation to a failover report or to a restore: the first client read or write that
+        worked, the last transaction the clients had confirmed, the result of a data check or an application check. It only adds a note (the audit event
+        is `recordRecoveryObservation`): it cannot be changed or removed, it changes nothing of the cluster and it is shown with the source
+        `external`. `observedAt` may lie at most five minutes in the future. A report takes at most 200 observations. 404 for an unknown report or restore; 400 for
+        a value that is not valid. It needs `kingres_ops`.
+      tags: [Replication]
+      x-required-role: kingres_ops
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RecoveryObservationRequest' }
+      responses:
+        '201':
+          description: The observation was recorded.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RecoveryObservation' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/restores/{restoreId}/drill:
+    parameters:
+      - name: restoreId
+        in: path
+        required: true
+        description: Identifier of the restore.
+        schema: { type: integer, format: int64, minimum: 1 }
+    get:
+      operationId: getRestoreDrill
+      summary: Read the drill report of a restore
+      description: |
+        Added in release 0.6.0 (issue 118). Read-only. The recovery point that was asked for, what the restore reports as restored, the backup it used
+        and that backup's verification, the last transaction the clients had confirmed and the data and application checks that an operator recorded,
+        and one `status`: `untested` (planned only; a verified backup alone is never a tested restore), `inProgress`, `completedUnchecked` (the
+        restore completed but nothing about its data was recorded: the data are not verified), `passed` (completed, at least one check or confirmed transaction
+        recorded, no check failed) or `failed`. `unknown` lists what is missing. 404 for an unknown restore.
+      tags: [Backup]
+      x-required-role: kingres_readonly
+      responses:
+        '200':
+          description: The drill report.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RestoreDrill' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+  /backup/restore-drills:
+    get:
+      operationId: listRestoreDrills
+      summary: List the drill reports of the restores
+      description: Added in release 0.6.0 (issue 118). One drill report per restore, newest first (see `getRestoreDrill`).
+      tags: [Backup]
+      x-required-role: kingres_readonly
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: A page of drill reports.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RestoreDrillPage' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /settings/cluster/auto-failover/reset:
     post:
       operationId: resetAutoFailoverCounter
@@ -20673,6 +20826,7 @@ components:
         - removeServer
         - failoverServer
         - abandonMapGroupBootstrap
+        - recordRecoveryObservation
         - releaseMapGroupHold
         - setAtomicVisibility
         - killAtomicVisibility
@@ -22461,6 +22615,155 @@ components:
       properties:
         serverId: { $ref: '#/components/schemas/ServerId' }
         state: { $ref: '#/components/schemas/ConfigReadinessState' }
+    RecoveryObservationRequest:
+      type: object
+      description: Added in release 0.6.0 (issue 118). One external observation.
+      required: [subjectType, subjectId, kind, observedAt]
+      additionalProperties: false
+      properties:
+        subjectType: { type: string, enum: [failoverReport, restore] }
+        subjectId: { type: string, description: The failover report id or the restore id. }
+        shardGroupId: { type: [integer, 'null'], format: int32, minimum: 0, description: Only for a failover report; absent means every group of it. }
+        kind: { type: string, enum: [clientRead, clientWrite, dataCheck, applicationCheck, lastConfirmedTransaction] }
+        name: { type: string, maxLength: 100, description: The name of the check. }
+        result: { type: [string, 'null'], enum: [pass, fail, null], description: Needed for dataCheck and applicationCheck; absent for lastConfirmedTransaction. }
+        observedAt: { type: string, format: date-time }
+        detail: { type: string, maxLength: 500, description: Free text without control characters. Never a secret. }
+    RecoveryObservation:
+      type: object
+      description: Added in release 0.6.0 (issue 118). A recorded external observation.
+      required: [id, subjectType, subjectId, shardGroupId, kind, name, result, observedAt, detail, recordedBy, recordedAt, source]
+      properties:
+        id: { type: integer, format: int64 }
+        subjectType: { type: string, enum: [failoverReport, restore] }
+        subjectId: { type: string }
+        shardGroupId: { type: [integer, 'null'], format: int32 }
+        kind: { type: string, enum: [clientRead, clientWrite, dataCheck, applicationCheck, lastConfirmedTransaction] }
+        name: { type: string }
+        result: { type: [string, 'null'], enum: [pass, fail, null] }
+        observedAt: { type: string, format: date-time }
+        detail: { type: string }
+        recordedBy: { type: string }
+        recordedAt: { type: string, format: date-time }
+        source: { type: string, enum: [external] }
+    RedundancyEpisode:
+      type: object
+      description: Added in release 0.6.0 (issue 118). A time during which fewer standbys streamed than were requested.
+      required: [id, shardGroupId, startedAt, endedAt, open, requested, minStreaming, lastStreaming, lastSeenAt, degradedSeconds]
+      properties:
+        id: { type: integer, format: int64 }
+        shardGroupId: { type: integer, format: int32 }
+        startedAt: { type: string, format: date-time }
+        endedAt: { type: [string, 'null'], format: date-time }
+        open: { type: boolean }
+        requested: { type: integer }
+        minStreaming: { type: integer }
+        lastStreaming: { type: integer }
+        lastSeenAt: { type: string, format: date-time }
+        degradedSeconds: { type: number, description: The length of the episode; while it is open it runs up to the last check that saw it. }
+    RedundancyEpisodePage:
+      type: object
+      required: [items, nextCursor, resolutionSeconds]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/RedundancyEpisode' } }
+        nextCursor: { $ref: '#/components/schemas/NextCursor' }
+        resolutionSeconds: { type: integer, description: The interval of the standby check; a shortage shorter than this is not seen. }
+    RecoveryMilestone:
+      type: object
+      required: [kind, at, source, detail]
+      properties:
+        kind: { type: string, enum: [detected, decided, promoted, writesResumed, taskFinished, firstClientRead, firstClientWrite, redundancyRestored] }
+        at: { type: [string, 'null'], format: date-time, description: Null when it is not known. }
+        source: { type: string, enum: [recorded, external, unknown] }
+        detail: { type: string }
+    RecoveryRedundancy:
+      type: object
+      description: The redundancy of one group in a failover, apart from the service.
+      required: [requested, minStreaming, lastStreaming, degradedSince, restoredAt, degradedSeconds, episodeId, open, known, alertKind, alertSubject, outstandingAction]
+      properties:
+        requested: { type: integer, description: The standbys requested (0 when not known). }
+        minStreaming: { type: [integer, 'null'] }
+        lastStreaming: { type: [integer, 'null'] }
+        degradedSince: { type: [string, 'null'], format: date-time }
+        restoredAt: { type: [string, 'null'], format: date-time }
+        degradedSeconds: { type: [number, 'null'] }
+        episodeId: { type: [integer, 'null'], format: int64 }
+        open: { type: boolean }
+        known: { type: boolean, description: False when no episode was recorded for this failover (the redundancy is unknown, not instant). }
+        alertKind: { type: string }
+        alertSubject: { type: string }
+        outstandingAction: { type: string }
+    RecoveryGroup:
+      type: object
+      required: [shardGroupId, fromServerId, toServerId, outcome, reference, milestones, durations, redundancy, observations]
+      properties:
+        shardGroupId: { type: integer, format: int32 }
+        fromServerId: { type: string }
+        toServerId: { type: [string, 'null'] }
+        outcome: { type: string, enum: [done, failed, skipped, pending] }
+        reference: { $ref: '#/components/schemas/RecoveryMilestone' }
+        milestones: { type: array, items: { $ref: '#/components/schemas/RecoveryMilestone' } }
+        durations:
+          type: object
+          description: Seconds from the reference to each milestone, null where the milestone is not known.
+          additionalProperties: { type: [number, 'null'] }
+        redundancy: { $ref: '#/components/schemas/RecoveryRedundancy' }
+        observations: { type: array, items: { $ref: '#/components/schemas/RecoveryObservation' } }
+    FailoverRecoveryReport:
+      type: object
+      description: Added in release 0.6.0 (issue 118). The recovery of each group of one failover, with service, redundancy and observations apart.
+      required: [reportId, trigger, outcome, startedAt, finishedAt, resolutionSeconds, groups, notClaimed]
+      properties:
+        reportId: { type: integer, format: int64 }
+        trigger: { type: string, enum: [manual, automatic] }
+        outcome: { type: [string, 'null'] }
+        startedAt: { type: string, format: date-time }
+        finishedAt: { type: [string, 'null'], format: date-time }
+        resolutionSeconds: { type: integer }
+        groups: { type: array, items: { $ref: '#/components/schemas/RecoveryGroup' } }
+        notClaimed: { type: array, items: { type: string } }
+    RestoreDrillCheck:
+      type: object
+      required: [name, kind, result, observedAt, observer, detail]
+      properties:
+        name: { type: string }
+        kind: { type: string, enum: [dataCheck, applicationCheck] }
+        result: { type: string, enum: [pass, fail] }
+        observedAt: { type: string, format: date-time }
+        observer: { type: string }
+        detail: { type: string }
+    RestoreDrillBackup:
+      type: object
+      required: [label, state, mode, finishedAt]
+      properties:
+        label: { type: string }
+        state: { type: string, description: The state of the newest verification of the backup, or notVerified. }
+        mode: { type: string }
+        finishedAt: { type: [string, 'null'], format: date-time }
+    RestoreDrill:
+      type: object
+      description: Added in release 0.6.0 (issue 118). The drill report of one restore.
+      required: [restoreId, kind, state, status, startedAt, finishedAt, requestedRecoveryPoint, restoredTo, backup, lastConfirmedTransaction, checks, unknown, notClaimed]
+      properties:
+        restoreId: { type: integer, format: int64 }
+        kind: { type: string, enum: [table, database, instance, cluster] }
+        state: { type: string }
+        status: { type: string, enum: [untested, inProgress, completedUnchecked, passed, failed] }
+        startedAt: { type: [string, 'null'], format: date-time }
+        finishedAt: { type: [string, 'null'], format: date-time }
+        requestedRecoveryPoint: { type: [object, 'null'], additionalProperties: true, description: The target of the restore as it was confirmed. }
+        restoredTo: { description: The restore point the restore reports (null when none yet). }
+        backup: { oneOf: [{ $ref: '#/components/schemas/RestoreDrillBackup' }, { type: 'null' }] }
+        lastConfirmedTransaction: { oneOf: [{ $ref: '#/components/schemas/RecoveryObservation' }, { type: 'null' }] }
+        checks: { type: array, items: { $ref: '#/components/schemas/RestoreDrillCheck' } }
+        unknown: { type: array, items: { type: string }, description: What is not known. }
+        notClaimed: { type: array, items: { type: string } }
+    RestoreDrillPage:
+      type: object
+      required: [items, nextCursor]
+      properties:
+        items: { type: array, items: { $ref: '#/components/schemas/RestoreDrill' } }
+        nextCursor: { $ref: '#/components/schemas/NextCursor' }
     ConfigReadiness:
       type: object
       description: The readiness result of one configuration change.

@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package recovery
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// ResolutionSeconds is the default interval of the leader's standby check, the resolution of every episode.
+const ResolutionSeconds = 10
+
+// OpenEpisode is the open episode of a group as the store holds it.
+type OpenEpisode struct {
+	ID      int64
+	Min     int
+	Last    int
+	Request int
+}
+
+// Action is what one observation does to the episodes of a group.
+type Action int
+
+// The actions of EpisodeStep.
+const (
+	ActNone Action = iota
+	ActOpen
+	ActUpdate
+	ActClose
+)
+
+// EpisodeStep decides what a check that found have standbys streaming of want requested does. A group that is whole closes an open
+// episode; a group that is short opens one or, when one is open, lowers its minimum and records the last count. A check that saw the
+// same thing as the last one only moves the time of the last sighting (ActUpdate with nothing else to change is cheap and keeps the
+// last sighting honest).
+func EpisodeStep(open *OpenEpisode, have, want int) Action {
+	if want < 1 {
+		return ActNone
+	}
+	short := have < want
+	switch {
+	case open == nil && short:
+		return ActOpen
+	case open == nil:
+		return ActNone
+	case short:
+		return ActUpdate
+	default:
+		return ActClose
+	}
+}
+
+// Observe applies one check of group (have of want standbys streaming at now) to the table of episodes. It is called by the leader
+// for a group whose primary answered; a group whose primary did not answer is not passed in and keeps its episode as it was.
+func Observe(ctx context.Context, c *pgx.Conn, group int32, have, want int, now time.Time) error {
+	tx, err := c.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	var open *OpenEpisode
+	var o OpenEpisode
+	err = tx.QueryRow(ctx, `SELECT id, min_streaming, last_streaming, requested FROM kingres_cp.redundancy_episode WHERE group_id = $1 AND ended_at IS NULL FOR UPDATE`, group).
+		Scan(&o.ID, &o.Min, &o.Last, &o.Request)
+	switch {
+	case err == nil:
+		open = &o
+	case !errors.Is(err, pgx.ErrNoRows):
+		return err
+	}
+	switch EpisodeStep(open, have, want) {
+	case ActOpen:
+		if _, err := tx.Exec(ctx, `INSERT INTO kingres_cp.redundancy_episode (group_id, started_at, requested, min_streaming, last_streaming, last_seen_at)
+			VALUES ($1, $2, $3, $4, $4, $2) ON CONFLICT DO NOTHING`, group, now, want, have); err != nil {
+			return err
+		}
+	case ActUpdate:
+		if _, err := tx.Exec(ctx, `UPDATE kingres_cp.redundancy_episode SET min_streaming = least(min_streaming, $2), last_streaming = $2, requested = $3, last_seen_at = $4 WHERE id = $1`,
+			open.ID, have, want, now); err != nil {
+			return err
+		}
+	case ActClose:
+		if _, err := tx.Exec(ctx, `UPDATE kingres_cp.redundancy_episode SET ended_at = greatest($2, started_at), last_streaming = $3, last_seen_at = $2 WHERE id = $1`,
+			open.ID, now, have); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}

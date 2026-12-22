@@ -32,6 +32,7 @@ import type {
   ConfigParameterKind,
   ConfigServerState,
   RestartPendingRequest,
+  RecoveryObservationRequest,
 } from './types'
 import type { components } from './schema'
 import { parseProof, withRawDocuments, type RawDigest, type RawProof } from '@/lib/ledger-proof'
@@ -1437,6 +1438,15 @@ export const endpoints = {
     serverIds?: string
     database?: string
   }) => j(api.GET('/config/readiness', { params: { query: q } })),
+  /** Read-only (issue 118): service, redundancy and observations of each group of a failover, apart. */
+  getFailoverRecoveryReport: (reportId: number) =>
+    j(api.GET('/failover/reports/{reportId}/recovery', { params: { path: { reportId } } })),
+  /** Read-only (issue 118): the drill report of a restore. */
+  getRestoreDrill: (restoreId: number) =>
+    j(api.GET('/backup/restores/{restoreId}/drill', { params: { path: { restoreId } } })),
+  /** Adds one external observation to a failover report or a restore (role operations). */
+  recordRecoveryObservation: (body: RecoveryObservationRequest) =>
+    j(api.POST('/recovery/observations', { body })),
   getConfigSummary: () => j(api.GET('/config/summary')),
   getClusterTime: () => j(api.GET('/config/time')),
   listTimeZones: () => j(api.GET('/config/time-zones')),

@@ -1033,6 +1033,20 @@ export const useConfigServers = (enabled: MaybeRefOrGetter<boolean> = true) =>
     enabled: computed(() => toValue(enabled)),
   })
 
+/** The recovery of each group of one failover (issue 118). */
+export const useFailoverRecovery = (id: MaybeRefOrGetter<number>) =>
+  useQuery({
+    queryKey: computed(() => ['failoverRecovery', toValue(id)] as const),
+    queryFn: () => endpoints.getFailoverRecoveryReport(toValue(id)),
+  })
+
+/** The drill report of one restore (issue 118). */
+export const useRestoreDrill = (id: MaybeRefOrGetter<number>) =>
+  useQuery({
+    queryKey: computed(() => ['restoreDrill', toValue(id)] as const),
+    queryFn: () => endpoints.getRestoreDrill(toValue(id)),
+  })
+
 /** The readiness of one configuration change; it is asked again every few seconds until the answer is final (`ready`, `blocked`, `superseded`). */
 export const useConfigReadiness = (changeId: MaybeRefOrGetter<number>) =>
   useQuery({
