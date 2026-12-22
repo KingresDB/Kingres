@@ -6,6 +6,7 @@ package httpapi
 import (
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgconfig"
@@ -26,6 +27,7 @@ func (s *Server) configHandlers() map[string]handlerFunc {
 		"revertConfigChange":      s.revertConfigChange,
 		"listConfigServers":       s.listConfigServers,
 		"getConfigSummary":        s.getConfigSummary,
+		"getConfigReadiness":      s.getConfigReadiness,
 		"getClusterTime":          s.getClusterTime,
 		"listTimeZones":           s.listTimeZones,
 		"restartPendingInstances": s.restartPendingInstances,
@@ -255,4 +257,60 @@ func (s *Server) configTaskProblem(r *http.Request, err error) error {
 		return p
 	}
 	return s.taskProblem(r, err)
+}
+
+// readinessQueryOf reads and validates the selector and the scope of getConfigReadiness: exactly one of changeId, revision and taskId.
+func readinessQueryOf(r *http.Request) (pgconfig.ReadinessQuery, *problem.Problem) {
+	pp := newParams(r)
+	changeID, revision, taskID := pp.int64Query("changeId", 1), pp.int64Query("revision", 1), pp.int64Query("taskId", 1)
+	servers := pp.maxLen("serverIds", 4096)
+	q := pgconfig.ReadinessQuery{Database: pp.maxLen("database", 63)}
+	given := 0
+	for _, v := range []*int64{changeID, revision, taskID} {
+		if v != nil {
+			given++
+		}
+	}
+	if given != 1 && len(pp.errs) == 0 {
+		pp.fail("changeId", "give exactly one of changeId, revision and taskId", "invalid")
+	}
+	if changeID != nil {
+		q.ChangeID = *changeID
+	}
+	if revision != nil {
+		q.Revision = *revision
+	}
+	if taskID != nil {
+		q.TaskID = *taskID
+	}
+	for _, id := range strings.Split(servers, ",") {
+		if id = strings.TrimSpace(id); id != "" {
+			q.Servers = append(q.Servers, id)
+		}
+	}
+	if p := pp.err(); p != nil {
+		return q, p
+	}
+	return q, nil
+}
+
+// getConfigReadiness answers the readiness of one configuration change (issue 117, ADR 0088): a read on the leader that changes nothing.
+func (s *Server) getConfigReadiness(_ *call, w http.ResponseWriter, r *http.Request) error {
+	l, err := s.needConfig()
+	if err != nil {
+		return err
+	}
+	q, p := readinessQueryOf(r)
+	if p != nil {
+		return p
+	}
+	out, err := l.Readiness(r.Context(), q)
+	if err != nil {
+		if errors.Is(err, pgconfig.ErrNoReadinessSubject) {
+			return problem.New(problem.NotFound, "There is no such configuration change (or the task changed nothing).")
+		}
+		return configProblem(err)
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
 }

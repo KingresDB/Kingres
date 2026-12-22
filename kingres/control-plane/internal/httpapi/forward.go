@@ -64,7 +64,7 @@ var leaderBoundReads = map[string]bool{
 	"listTables": true, "getTable": true, "listRelatedTables": true,
 	// Configuration from the console (phase 13): the leader can ask every server.
 	"listConfigParameters": true, "getConfigParameter": true, "listConfigChanges": true, "listConfigServers": true,
-	"getConfigSummary": true, "getClusterTime": true, "listTimeZones": true,
+	"getConfigSummary": true, "getConfigReadiness": true, "getClusterTime": true, "listTimeZones": true,
 	// The groups are state of the leader's system database (see completeServers).
 	"listServerGroups": true,
 	// The records of a rebalance run are in the leader's system database.

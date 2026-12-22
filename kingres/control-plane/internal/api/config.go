@@ -228,3 +228,79 @@ type RestartPendingRequest struct {
 	AcknowledgeDowntime bool     `json:"acknowledgeDowntime"`
 	ServerIDs           []string `json:"serverIds,omitempty"`
 }
+
+// ConfigReadiness is the readiness result of one configuration change (operation getConfigReadiness, issue 117, design config-readiness-issue117.md).
+type ConfigReadiness struct {
+	Result          string                    `json:"result"`
+	BasedOnRevision int64                     `json:"basedOnRevision"`
+	ObservedAt      Time                      `json:"observedAt"`
+	Changes         []ConfigReadinessChange   `json:"changes"`
+	Servers         []ConfigReadinessServer   `json:"servers"`
+	Outstanding     []ConfigReadinessOutstand `json:"outstanding"`
+	Primaries       []ConfigReadinessPrimary  `json:"primaries"`
+	Coverage        ConfigReadinessCoverage   `json:"coverage"`
+	Detail          *string                   `json:"detail"`
+}
+
+// ConfigReadinessChange is one row of the change.
+type ConfigReadinessChange struct {
+	ChangeID       int64   `json:"changeId"`
+	Revision       int64   `json:"revision"`
+	TaskID         *int64  `json:"taskId"`
+	Name           string  `json:"name"`
+	Level          string  `json:"level"`
+	ScopeID        *string `json:"scopeId"`
+	RequestedValue *string `json:"requestedValue"`
+	Result         string  `json:"result"`
+	SupersededBy   *int64  `json:"supersededBy"`
+	SessionEffect  string  `json:"sessionEffect"`
+}
+
+// ConfigReadinessItem is one row of the change on one server.
+type ConfigReadinessItem struct {
+	ChangeID       int64   `json:"changeId"`
+	State          string  `json:"state"`
+	RequestedValue *string `json:"requestedValue"`
+	EffectiveValue *string `json:"effectiveValue"`
+	OverriddenBy   *string `json:"overriddenBy"`
+	Detail         *string `json:"detail"`
+}
+
+// ConfigReadinessInstance is one instance of a server.
+type ConfigReadinessInstance struct {
+	InstanceID     int     `json:"instanceId"`
+	Role           string  `json:"role"`
+	State          string  `json:"state"`
+	EffectiveValue *string `json:"effectiveValue"`
+	Detail         *string `json:"detail"`
+}
+
+// ConfigReadinessServer is what the check saw on one server.
+type ConfigReadinessServer struct {
+	ServerID        string                    `json:"serverId"`
+	Result          string                    `json:"result"`
+	ObservedAt      *Time                     `json:"observedAt"`
+	AppliedRevision *int64                    `json:"appliedRevision"`
+	Items           []ConfigReadinessItem     `json:"items"`
+	Instances       []ConfigReadinessInstance `json:"instances"`
+}
+
+// ConfigReadinessOutstand is a server that is not effective.
+type ConfigReadinessOutstand struct {
+	ServerID string `json:"serverId"`
+	State    string `json:"state"`
+}
+
+// ConfigReadinessPrimary is the server that runs the primary of a shard group.
+type ConfigReadinessPrimary struct {
+	ShardGroupID int32  `json:"shardGroupId"`
+	ServerID     string `json:"serverId"`
+}
+
+// ConfigReadinessCoverage says what the result covers.
+type ConfigReadinessCoverage struct {
+	FreshConnections       string   `json:"freshConnections"`
+	ExistingSessions       string   `json:"existingSessions"`
+	SessionRenewalRequired bool     `json:"sessionRenewalRequired"`
+	NotAssessed            []string `json:"notAssessed"`
+}

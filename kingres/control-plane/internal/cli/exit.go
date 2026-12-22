@@ -24,6 +24,7 @@ const (
 	ExitTaskFailed  = 10 // --wait: the task ended failed
 	ExitTimeout     = 11 // --wait: the timeout ran out before the task ended; the task goes on
 	ExitCanceled    = 12 // the command was interrupted, or the operator answered no to a question
+	ExitNotReady    = 13 // config ready: the change is blocked or superseded, which waiting does not fix
 )
 
 // ExitCodes documents the codes for the help text and the guide.
@@ -44,6 +45,7 @@ var ExitCodes = []struct {
 	{ExitTaskFailed, "the task ended failed (--wait)"},
 	{ExitTimeout, "the --wait timeout ran out; the task goes on"},
 	{ExitCanceled, "interrupted or declined"},
+	{ExitNotReady, "config ready: the change is blocked or superseded (waiting does not fix it)"},
 }
 
 // ExitError is an error that carries the exit code of the process.
