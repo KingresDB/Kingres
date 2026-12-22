@@ -92,6 +92,7 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0083](0083-the-key-of-the-image-files-is-recorded-when-every-server-lists-it.md) | The key of the image files is recorded as trusted when every server lists it | Accepted | 2026-12-15 | amends 0080 (issues 88, 89) |
 | [0084](0084-ai-agents-work-through-an-mcp-server-of-kingres-cli-with-the-sign-in-of-the-person.md) | AI agents work through an MCP server of kingres-cli, with the sign-in of the person | Proposed | 2026-12-16 | |
 | [0085](0085-serializable-across-shard-groups-is-kept-by-group-gates-and-an-epoch-check-in-an-opt-in-mode.md) | SERIALIZABLE across shard groups is kept by group gates and an epoch check, in an opt-in mode | Accepted | 2026-12-22 | issue 99 |
+| [0087](0087-a-migration-assessment-reads-the-per-table-report-for-a-set-of-proposed-keys-and-the-planned-statements-and-changes-nothing.md) | A migration assessment reads the per-table report for a set of proposed keys and the planned statements, and changes nothing | Proposed | 2026-12-22 | issue 115 |
 | [0086](0086-the-change-data-capture-runner-runs-as-a-sidecar-container-of-every-server-pod.md) | The change data capture runner runs as a sidecar container of every server pod | Accepted | 2026-12-22 | change data capture on Kubernetes |
 "Open decision #" refers to the table "Open decisions" in architecture.md.
 
