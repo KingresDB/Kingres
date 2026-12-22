@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -161,7 +162,7 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 			return err == nil && src.Kind != "postgres"
 		}
 		if sidecar {
-			supervisor.MaxRunners = func(ctx context.Context) int { return sidecarMaxRunners(o.CdcHostLocal(ctx)) }
+			supervisor.MaxRunners = newSidecarMaxRunners(hostfacts.Reader{})
 		}
 		supervisor.MaxRestarts = func(ctx context.Context) int {
 			if s, err := driver.Settings(ctx); err == nil {
@@ -194,19 +195,7 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 	}
 	runtime.ServersFn = o.CdcServers
 	// The free memory of this server's runner against what one more runner needs (cdc.runnerHeapMB plus a margin of 512 MiB); the leader starts the runners on its own server.
-	runtime.FreeMemory = func(ctx context.Context) (int64, int64, bool) {
-		free := o.CdcHostLocal(ctx).FreeMemoryBytes
-		if free == nil {
-			return 0, 0, false
-		}
-		heap := int64(512)
-		if s, err := driver.Settings(ctx); err == nil {
-			if v := s.Int("runnerHeapMB"); v > 0 {
-				heap = int64(v)
-			}
-		}
-		return *free, (heap + 512) << 20, true
-	}
+	runtime.FreeMemory = newCdcFreeMemory(func(ctx context.Context) api.CdcServer { return o.CdcHostLocal(ctx) }, func() int64 { return cdcRunnerHeapMB(os.Getenv, cdcRunnerConfPath) })
 
 	keeper := &cdckeeper.Keeper{
 		Records: records, Nodes: nodes, Sink: cdcAlerts{sysAlerts{sys: sys}}, ServiceRole: instance.ServiceRole,
@@ -309,4 +298,42 @@ func sidecarMaxRunners(st api.CdcServer) int {
 		return int(*st.MaxRunners)
 	}
 	return 0
+}
+
+// cdcRunnerConfPath is the settings file of the runner on a host (HEAP_MB is the heap of one runner, the setting cdc.runnerHeapMB, a setting of the host and not of the cluster).
+const cdcRunnerConfPath = "/etc/kingres/cdc-runner.conf"
+
+// cdcRunnerHeapMB is the heap of one runner in megabytes that this server will start it with: KINGRES_CDC_HEAP_MB (what the chart or the operator gives the sidecar), else HEAP_MB of
+// the runner's settings file, else the default 512. It never reads the cluster settings: cdc.runnerHeapMB is a host setting (cdcsettings.Settings.Int refuses it).
+func cdcRunnerHeapMB(getenv func(string) string, confPath string) int64 {
+	if v, err := strconv.ParseInt(strings.TrimSpace(getenv("KINGRES_CDC_HEAP_MB")), 10, 64); err == nil && v >= 128 && v <= 16384 {
+		return v
+	}
+	if b, err := os.ReadFile(confPath); err == nil { //nolint:gosec // a fixed place of the package
+		for _, line := range strings.Split(string(b), "\n") {
+			if v, ok := strings.CutPrefix(strings.TrimSpace(line), "HEAP_MB="); ok {
+				if n, err := strconv.ParseInt(strings.Trim(strings.TrimSpace(v), `"`), 10, 64); err == nil && n >= 128 && n <= 16384 {
+					return n
+				}
+			}
+		}
+	}
+	return 512
+}
+
+// newCdcFreeMemory is the free memory of this server's runner against what one more runner needs (the heap and a margin of 512 MiB); known is false when the server does not report it.
+func newCdcFreeMemory(local func(context.Context) api.CdcServer, heapMB func() int64) func(context.Context) (int64, int64, bool) {
+	return func(ctx context.Context) (int64, int64, bool) {
+		free := local(ctx).FreeMemoryBytes
+		if free == nil {
+			return 0, 0, false
+		}
+		return *free, (heapMB() + 512) << 20, true
+	}
+}
+
+// newSidecarMaxRunners is the capacity of the sidecar from its report file. It reads the file and nothing else: the supervisor calls it while it holds its own lock, so it must not
+// ask the supervisor (the server's report lists the running mirrors from it), which would wait for that lock for ever.
+func newSidecarMaxRunners(r hostfacts.Reader) func(context.Context) int {
+	return func(context.Context) int { return sidecarMaxRunners(r.CdcSidecarHost(nil)) }
 }

@@ -64,3 +64,52 @@ func itoa(i int64) string {
 	}
 	return s
 }
+
+// ADR 0086, trial K-T3: a snapshot that starts again from the first row begins its count at zero (3 rows showed as 21 after restarted attempts); a mirrored table keeps its count.
+func TestResetRowsCopiedOfARestartedSnapshot(t *testing.T) {
+	r, db := newRecords(t)
+	ctx := context.Background()
+	s, err := r.CreateSource(ctx, src(), who)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := r.CreateMirror(ctx, cdcstore.MirrorInput{Name: "m1", SourceID: s.ID, Database: "t"}, who)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.AddTables(ctx, m.ID, []cdcstore.TableInput{
+		{SourceSchema: "app", SourceTable: "a", TargetSchema: "app", TargetTable: "a", Kind: "local", StructureDigest: "d"},
+		{SourceSchema: "app", SourceTable: "b", TargetSchema: "app", TargetTable: "b", Kind: "local", StructureDigest: "d"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE kingres_cp.cdc_mirror_table SET state = 'snapshotting' WHERE source_table = 'a'; UPDATE kingres_cp.cdc_mirror_table SET state = 'mirrored' WHERE source_table = 'b'`); err != nil {
+		t.Fatal(err)
+	}
+	for _, tb := range []string{"a", "b"} {
+		for i := 0; i < 7; i++ { // seven attempts count 3 rows each
+			if err := r.AddRows(ctx, m.ID, "app", tb, 3, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := r.ResetRowsCopied(ctx, m.ID, "app", tb); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.AddRows(ctx, m.ID, "app", tb, 3, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ts, err := r.ListTables(ctx, m.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tr := range ts {
+		want := int64(3)
+		if tr.SourceTable == "b" {
+			want = 24 // a mirrored table is not reset
+		}
+		if tr.RowsCopied != want {
+			t.Errorf("%s: rowsCopied %d, want %d", tr.SourceTable, tr.RowsCopied, want)
+		}
+	}
+}

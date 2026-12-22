@@ -309,7 +309,7 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 	log := &cdcnative.CursorLog{}
 	var op *Opened
 	if r.Open != nil {
-		op, err = r.Open(ctx, OpenArgs{Mirror: st.m, Start: start, Tables: all, Copy: copy, Reset: func(ctx context.Context, names []string) error { return r.emptyTables(ctx, tc, st, names) }})
+		op, err = r.Open(ctx, OpenArgs{Mirror: st.m, Start: start, Tables: all, Copy: copy, Reset: func(ctx context.Context, names []string) error { return r.resetCopies(ctx, tc, st, names) }})
 	} else {
 		var sess *cdcnative.Session
 		if sess, err = cdcnative.Open(ctx, r.Dial, cdcnative.SessionOptions{MirrorID: r.MirrorID, Tables: all, Copy: copy, Start: start, Resume: resume, ChunkRows: r.ChunkRows,
@@ -603,3 +603,24 @@ func freshCopies(s *state, copy []string) []string {
 
 // RaiseTermSQL raises the term of the progress row of a mirror by one and returns it, as the service role.
 const RaiseTermSQL = `UPDATE kingres_mirror.progress SET term = term + 1, updated_at = now() WHERE mirror_id = $1 RETURNING term`
+
+// resetCopies empties the target tables of a snapshot that begins again from the first row and sets their rows-copied counters to zero, so that the attempts that failed before
+// it are not counted twice.
+func (r *Runner) resetCopies(ctx context.Context, tc *pgx.Conn, s *state, names []string) error {
+	if err := r.emptyTables(ctx, tc, s, names); err != nil {
+		return err
+	}
+	z, ok := r.Store.(interface {
+		ResetRowsCopied(ctx context.Context, id int64, schema, table string) error
+	})
+	if !ok {
+		return nil
+	}
+	for _, n := range names {
+		sc, tb := split(n)
+		if err := z.ResetRowsCopied(ctx, r.MirrorID, sc, tb); err != nil {
+			return err
+		}
+	}
+	return nil
+}

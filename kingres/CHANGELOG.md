@@ -16,6 +16,8 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ### Changed
 
+- **A restart of a mirror of a Debezium kind that has a committed position starts the connector in the snapshot mode `recovery`** instead of `initial`. The connector's schema history is a file in the runner's state directory; where it is gone (a new pod or leader on Kubernetes) the mode `initial` failed with "the db history topic is missing" and the mirror paused as `runner_failing`. Tried with MySQL 8.4 on Kubernetes (the target equal after a leader change with writes during the outage); the other four kinds are not tried in this mode.
+- **`rowsCopied` of a table no longer counts the rows of the snapshot attempts that failed before the one that completed** (a snapshot that starts again from the first row begins at zero; 3 rows showed as 21 in a trial).
 - **The slot, the publications and the MySQL or MariaDB replica id of a new mirror are unique to the cluster (system database migration 0063: the columns `name_tag` and `replica_id` of the mirror).** A mirror made after the upgrade is given the slot `kingres_cdc_<8 hex digits of the cluster id>_<mirror id>` and a replica id derived from the cluster id and the mirror id when it is created, and the names are stored with it (a restore or a clone with a new cluster id does not change them; while the cluster id is unknown the creation is refused with 503, never given a guessed name); two clusters that mirror one source can no longer disconnect each other. A mirror that exists keeps its names (`kingres_cdc_<mirror id>`, 4000000000 plus the mirror id): they exist at its source, and a NULL name in the row means the old names.
 
 ## [0.5.6] - 2026-12-21
