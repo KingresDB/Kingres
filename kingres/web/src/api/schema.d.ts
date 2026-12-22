@@ -5554,6 +5554,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/config/readiness": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Whether a configuration change is effective on every server it concerns
+         * @description Added in release 0.6.0 (issue 117). A read-only result for one accepted change, selected by exactly one of `changeId` (a row of
+         *     `listConfigChanges`), `revision` (the revision that row belongs to; all rows of that revision are one change) or
+         *     `taskId` (the `config.apply` task the 202 answer named). It changes nothing and starts no task. The manager leader reads
+         *     every server now: per server and per row the requested value, the effective value, when the server answered, and any
+         *     pending restart, unreachable server, narrower override or newer change. `result` is `ready` only when every concerned
+         *     server answered, holds at least the revision of the change and runs the value the stored configuration gives now, on
+         *     every running instance of the server (so a standby that would be promoted holds it too); `superseded` when a later
+         *     change touched the same level, scope and parameter (`supersededBy` names it, ask for that one); `blocked` when a server
+         *     needs an action (a failed apply, a narrower override, a restart); `unknown` when a server did not answer or its answer
+         *     lacks the data; `notReady` when a server is expected to catch up. The leader reads the stored revision and the primary
+         *     of each shard group before and after the servers and asks again (twice at most) when they moved; if they keep moving the
+         *     answer is `unknown`. A stale observation never certifies a newer configuration. `serverIds` narrows the check to the
+         *     entry nodes that receive traffic (422 for an id the change does not concern); `database` adds the check of a stored
+         *     database level value that would override the change in that database. `coverage` says what the result covers: fresh
+         *     connections are assessed; open sessions are described per row by `sessionEffect` and sessions that set the value
+         *     themselves, role level settings and poolers are listed in `notAssessed`. 400 `validation_failed` for no selector, more
+         *     than one, or a value that is not valid; 404 for an unknown change, revision or task, and for a finished task that
+         *     recorded no change (the request changed nothing); a task that has not recorded its change yet answers `notReady`
+         *     with no rows.
+         */
+        get: operations["getConfigReadiness"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/config/servers": {
         parameters: {
             query?: never;
@@ -15649,6 +15687,151 @@ export interface components {
              * @description The configuration revision.
              */
             revision: number;
+        };
+        /**
+         * @description `ready` every concerned server is effective; `notReady` a server is expected to catch up; `blocked` a server needs an action
+         *     (failed, overridden, pending restart); `unknown` a server did not answer or lacks the data; `superseded` a later change touched the same value.
+         * @enum {string}
+         */
+        ConfigReadinessResult: "ready" | "notReady" | "blocked" | "unknown" | "superseded";
+        /**
+         * @description The state of one row (or one instance) on one server.
+         * @enum {string}
+         */
+        ConfigReadinessState: "effective" | "waiting" | "pendingRestart" | "failed" | "overridden" | "unreachable" | "unknown";
+        /** @description One row of the change. */
+        ConfigReadinessChange: {
+            /**
+             * Format: int64
+             * @description The row of the history.
+             */
+            changeId: number;
+            /**
+             * Format: int64
+             * @description The revision of the change.
+             */
+            revision: number;
+            /**
+             * Format: int64
+             * @description The `config.apply` task.
+             */
+            taskId: number | null;
+            /** @description The parameter. */
+            name: string;
+            level: components["schemas"]["ConfigLevel"];
+            /** @description The server group */
+            scopeId: string | null;
+            /** @description The value the change set; null when it removed the value at its level. */
+            requestedValue: string | null;
+            result: components["schemas"]["ConfigReadinessResult"];
+            /**
+             * Format: int64
+             * @description The later row of the history that touched the same level
+             */
+            supersededBy: number | null;
+            /**
+             * @description What reaches sessions that are open already: `followReload` a reload reaches open sessions that did not set the value themselves;
+             *     `newConnectionsOnly` only connections made after the change (database level values, parameters read at connection start);
+             *     `afterRestart` the value is read when the instance starts.
+             * @enum {string}
+             */
+            sessionEffect: "followReload" | "newConnectionsOnly" | "afterRestart";
+        };
+        /** @description One row of the change on one server. */
+        ConfigReadinessItem: {
+            /**
+             * Format: int64
+             * @description The row of the history.
+             */
+            changeId: number;
+            state: components["schemas"]["ConfigReadinessState"];
+            /** @description What the stored configuration gives this server for the parameter now; null when no stored value applies. */
+            requestedValue: string | null;
+            /** @description The value the server runs; null when the server was not observed. */
+            effectiveValue: string | null;
+            /** @description The level (and scope) of the stored value that wins instead, for example `server@10.0.0.2` or `database@sales`; null otherwise. */
+            overriddenBy: string | null;
+            /** @description A sentence for a state that is not effective (PostgreSQL's text for failed). */
+            detail: string | null;
+        };
+        /** @description One instance of a server (the primary instance that entry nodes connect to, a standby, the primary of another shard group). */
+        ConfigReadinessInstance: {
+            /** @description The instance on the server. */
+            instanceId: number;
+            /** @description primary or standby. */
+            role: string;
+            state: components["schemas"]["ConfigReadinessState"];
+            /** @description The value of the (first) changed parameter the instance runs; null when not observed. */
+            effectiveValue: string | null;
+            /** @description A sentence for a state that is not effective */
+            detail: string | null;
+        };
+        /** @description What the check saw on one server. */
+        ConfigReadinessServer: {
+            serverId: components["schemas"]["ServerId"];
+            result: components["schemas"]["ConfigReadinessResult"];
+            /**
+             * Format: date-time
+             * @description When the server answered; null when it did not.
+             */
+            observedAt: string | null;
+            /**
+             * Format: int64
+             * @description The configuration revision the server holds; null when not observed.
+             */
+            appliedRevision: number | null;
+            items: components["schemas"]["ConfigReadinessItem"][];
+            instances: components["schemas"]["ConfigReadinessInstance"][];
+        };
+        /** @description The server that runs the primary of a shard group now. */
+        ConfigReadinessPrimary: {
+            /** Format: int32 */
+            shardGroupId: number;
+            serverId: components["schemas"]["ServerId"];
+        };
+        /** @description What the result covers. */
+        ConfigReadinessCoverage: {
+            /**
+             * @description Connections made now are always assessed.
+             * @enum {string}
+             */
+            freshConnections: "assessed";
+            /**
+             * @description The weakest `sessionEffect` of the rows (`mixed` when they differ).
+             * @enum {string}
+             */
+            existingSessions: "followReload" | "newConnectionsOnly" | "afterRestart" | "mixed";
+            /** @description True when a client with long-lived or pooled sessions must make new connections for some row. */
+            sessionRenewalRequired: boolean;
+            /** @description What the result does not cover (sessions that set the value themselves, role level settings, poolers). */
+            notAssessed: string[];
+        };
+        /** @description A server that is not effective. */
+        ConfigReadinessOutstanding: {
+            serverId: components["schemas"]["ServerId"];
+            state: components["schemas"]["ConfigReadinessState"];
+        };
+        /** @description The readiness result of one configuration change. */
+        ConfigReadiness: {
+            result: components["schemas"]["ConfigReadinessResult"];
+            /**
+             * Format: int64
+             * @description The stored configuration revision the answer was made against.
+             */
+            basedOnRevision: number;
+            /**
+             * Format: date-time
+             * @description When the leader finished reading.
+             */
+            observedAt: string;
+            changes: components["schemas"]["ConfigReadinessChange"][];
+            servers: components["schemas"]["ConfigReadinessServer"][];
+            /** @description The servers that are not effective, with the worst state of each. */
+            outstanding: components["schemas"]["ConfigReadinessOutstanding"][];
+            primaries: components["schemas"]["ConfigReadinessPrimary"][];
+            coverage: components["schemas"]["ConfigReadinessCoverage"];
+            /** @description A sentence for the result (for example that the configuration kept changing); null when none. */
+            detail: string | null;
         };
         /** @description The numbers of the dashboard card. */
         ConfigSummary: {
@@ -28140,6 +28323,44 @@ export interface operations {
             404: components["responses"]["NotFound"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getConfigReadiness: {
+        parameters: {
+            query?: {
+                /** @description The `changeId` of a row of the history. The whole change (every row of its revision) is checked. */
+                changeId?: number;
+                /** @description The revision of a change. */
+                revision?: number;
+                /** @description The `config.apply` task of the change. */
+                taskId?: number;
+                /** @description Only these servers (comma separated), the entry nodes that will receive traffic. Default every server the change concerns. */
+                serverIds?: string;
+                /** @description A database whose sessions matter; a stored database level value of the same parameter overrides the change there. */
+                database?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The readiness result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfigReadiness"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];
         };

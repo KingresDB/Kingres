@@ -126,6 +126,7 @@ export const operations = {
   getClusterSummary: { role: 'kingres_stats', method: 'GET', path: '/cluster/summary' },
   getClusterTime: { role: 'kingres_readonly', method: 'GET', path: '/config/time' },
   getConfigParameter: { role: 'kingres_readonly', method: 'GET', path: '/config/parameters/{name}' },
+  getConfigReadiness: { role: 'kingres_readonly', method: 'GET', path: '/config/readiness' },
   getConfigSummary: { role: 'kingres_readonly', method: 'GET', path: '/config/summary' },
   getDatabase: { role: 'kingres_readonly', method: 'GET', path: '/databases/{databaseName}' },
   getDatabaseAdoption: { role: 'kingres_admin', method: 'GET', path: '/databases/{databaseName}/adoption' },
