@@ -78,7 +78,7 @@ first; one seed at a time per slot). `$BIN` is the binary, `$PG` the installatio
 **A run is only as good as its verdict.** The tool now refuses to call a run clean when it did not prove its bound. `VERDICT: clean` (exit 0) needs all of:
 no cycle, finding or violated invariant; at least `-min-cross` committed cross-group and `-min-single` committed single-group transactions (they default to
 `-cross-target` and `-single-target`); at most 0.1 % of the attempts indeterminate (`-max-indeterminate-share 0.001`); no prepared transaction left in doubt; the mode
-`-expect-mode` (default: `-set-mode`) read from **every node** at the end; and with `-hint mixed`, both the hinted and the unhinted path committed work.
+`-expect-mode` (default: `-set-mode`) read from **every node** at the end; and with `-hint mixed`, each of the hinted and the unhinted path made at least 20 % of the committed cross-group transactions. **The expected mode is mandatory:** a run with neither `-set-mode` nor `-expect-mode` is INCOMPLETE (a clean verdict says nothing about a mode nobody read), and `run-seed.sh` refuses to start with `XG_EXPECT=clean` and an empty `XG_MODE`.
 Otherwise the verdict is `INCOMPLETE (...)` with the reasons and the exit code is 2. A seed that exits 2 is a failed seed. Anomalies exit 1.
 A run with no bound given at all is INCOMPLETE too (`-no-bound` is for development).
 
@@ -94,21 +94,28 @@ run-seed.sh $SEED -duration 3h -cross-target 100000 -single-target 100000 \
 lists short (a list of tens of thousands of elements makes both the database and the history check slow); the check measured its own cost, printed as
 "history check took ..." in the report. Cost of the check, measured on simulated histories: about 3 s for 20,000 transactions, linear-ish when clean; a failing
 run with one huge component is capped (the search for a shorter cycle stops after 300,000 queue visits per search).
+The predicate anti-dependency is encoded with per-key segment trees; there is no real-time pruning (a cross-group COMMIT can return before the remote branches commit, so real time does not order visibility).
 
-Seed plan per major (50 seeds, the plan's item 1 and 2, plus the late path of H2):
+**Memory of the check** (measured on this 32 GB machine with other work running, `GOMEMLIMIT=12GiB`, `/usr/bin/time -v`, `TestPerfBigHistory` with `XG_PERF=1`): a clean synthetic history of 177,590 committed transactions (200,000 attempts) took 35 s to check and peaked at **8.2 GB resident** (heap in use 7.6 GB after the check); a failing history of 58,659 committed transactions (60,000 attempts, 48 cycles) took 3 s. `run-seed.sh` therefore exports `GOMEMLIMIT=12GiB` unless it is set; plan for 9 GB per seed on top of the cluster and run one seed per slot. Do not use `ulimit -v`: the Go runtime reserves address space and dies under a low virtual limit. A real cluster seed of the full 100,000 + 100,000 size was **not** measured here (no free heavy slot for the hours it takes); the cost of the check does not depend on where the history comes from.
 
-| seeds | flags | what it covers |
-|---|---|---|
-| 1-17 | `-hint off` | the late path only: unhinted cross-group transactions (traps 1 and 2, issue 54 as users hit it, the late check) |
-| 18-34 | `-hint mixed` | hinted and unhinted transactions on the same keys (the fresh and the late gate meet); the issue-54 game and the bank guard alternate by round |
-| 35-50 | `-hint on` | the fresh path (hint on every deliberate cross-group transaction) |
-| 11-20 | add `-move-every 5s` | bucket cut-overs under load (T5), seeds 11-17 late path, 18-20 mixed |
-| 41-50 | `XG_NODES=5` | five groups |
-| 21-30 | add `-faults "<recurring schedule>"` | faults (after the owner allows them), see below |
+Seed plan per major (50 seeds; the plan's items 1 and 2, the late path, and 5 groups for every kind of run):
 
-At least 34 of the 50 seeds therefore run the late path. Fault schedule (spread over the whole run with the repeat syntax `T*P`; the nodes are chosen at random;
-`XG_PROXY=1` is needed for `cut`): 
-`-faults "origin-kill:after_first_prepare:0.002,origin-kill:after_log:0.001,origin-kill:between_commit_prepared:0.001,kill-node:r@60s*180s,start-node:r@100s*180s,cut:r@130s*300s,heal:r@145s*300s,restart-all@900s*1800s"`.
+| seeds | hint | groups | what it covers |
+|---|---|---|---|
+| 1-12 | `-hint off` | 3 | the late path only: unhinted cross-group transactions (traps 1 and 2, issue 54 as users hit it, the late check) |
+| 13-18 | `-hint off` | 5 (`XG_NODES=5`) | the late path on five groups |
+| 19-30 | `-hint mixed` | 3 | hinted and unhinted transactions on the same keys (the fresh and the late gate meet); the issue-54 game and the bank guard alternate by round |
+| 31-36 | `-hint mixed` | 5 | the same on five groups |
+| 37-44 | `-hint on` | 3 | the fresh path |
+| 45-50 | `-hint on` | 5 | the fresh path on five groups |
+
+Extras on top of those flags: bucket moves (`-move-every 5s`, T5) on seeds 8, 9, 10, 16, 17, 25, 26, 33, 34, 45 (ten seeds: late, mixed and fresh, 3 and 5 groups);
+faults (after the owner allows them, with `XG_PROXY=1`) on seeds 3, 4, 5, 14, 15, 22, 23, 24, 31, 32, 40 (eleven seeds: all three hint modes, 3 and 5 groups).
+Seeds 1-36 (72 %) run the late path. With `-hint mixed` the run is INCOMPLETE unless each path has at least 20 % of the cross-group commits.
+
+Fault schedule (spread over the whole run with the repeat syntax `T*P`; `r1`, `r2` are random nodes drawn once per repetition and shared by the actions that name them,
+so `start-node:r1` restarts the node that `kill-node:r1` killed and `heal:r2` heals the one `cut:r2` cut; `XG_PROXY=1` is needed for `cut`):
+`-faults "origin-kill:after_first_prepare:0.002,origin-kill:after_log:0.001,origin-kill:between_commit_prepared:0.001,kill-node:r1@60s*180s,start-node:r1@100s*180s,cut:r2@130s*300s,heal:r2@145s*300s,restart-all@900s*1800s"`.
 The cluster runs `synchronous_commit = on` (the product's setting; `XG_SYNC_COMMIT=off` makes a killed node lose commits that clients saw, which would
 show as false lost writes). Fault runs refuse without the go-ahead file (`~/.kingres-bench-go`).
 

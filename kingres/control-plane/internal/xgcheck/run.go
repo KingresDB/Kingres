@@ -514,6 +514,9 @@ var _ = pgx.ErrNoRows
 // not the expected one on some node, prepared transactions left in doubt, or no bound given at all.
 func incompleteReasons(cfg Config, rep *Report) []string {
 	var out []string
+	if cfg.ExpectMode == "" && !cfg.NoBound {
+		out = append(out, "no expected mode was given (-set-mode or -expect-mode): a run in the wrong mode could not be told from a run in the right one")
+	}
 	if cfg.ExpectMode != "" {
 		for i, m := range rep.Modes {
 			if m != cfg.ExpectMode {
@@ -541,8 +544,11 @@ func incompleteReasons(cfg Config, rep *Report) []string {
 		out = append(out, "prepared transactions were still in doubt when the wait for quiet ended")
 	}
 
-	if cfg.Hint == "mixed" && (rep.Stats.HintedCommitted == 0 || rep.Stats.UnhintedCrossCommitted == 0) {
-		out = append(out, "mixed hinting asked for, but one of the two paths committed nothing")
+	if cfg.Hint == "mixed" {
+		h, u := rep.Stats.HintedCommitted, rep.Stats.UnhintedCrossCommitted
+		if tot := h + u; tot == 0 || float64(h) < 0.2*float64(tot) || float64(u) < 0.2*float64(tot) {
+			out = append(out, fmt.Sprintf("mixed hinting asked for, but a path has less than 20 %% of the cross-group commits (hinted %d, unhinted %d)", h, u))
+		}
 	}
 	return out
 }

@@ -177,6 +177,9 @@ func cmdRun(args []string) int {
 	if cfg.ExpectMode == "" {
 		cfg.ExpectMode = cfg.SetMode
 	}
+	if cfg.Plain {
+		cfg.ExpectMode = "plain"
+	}
 	if *expect == "anomalies" {
 		cfg.NoBound = true
 	}

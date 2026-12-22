@@ -27,6 +27,8 @@ const (
 	RW
 	// RWP: the same, but the source's read was a predicate (a range count or scan) and the target inserted a row into it (a phantom edge).
 	RWP
+	// AUX is an internal edge of a segment tree that stands for a set of predicate anti-dependencies (see inferPred); it is never shown.
+	AUX
 )
 
 func (k EdgeKind) String() string {
@@ -39,6 +41,8 @@ func (k EdgeKind) String() string {
 		return "rw"
 	case RWP:
 		return "rw(pred)"
+	case AUX:
+		return "aux"
 	}
 	return "?"
 }
@@ -61,12 +65,13 @@ type Graph struct {
 	epoch                       int
 	N                           int
 	Out                         [][]Edge
-	has                         map[[3]int]bool
+	has                         map[uint64]struct{}
+	nReal                       int // vertices below this are transactions; the ones above are auxiliary tree nodes
 }
 
 // NewGraph makes a graph of n vertices.
 func NewGraph(n int) *Graph {
-	return &Graph{N: n, Out: make([][]Edge, n), has: map[[3]int]bool{}}
+	return &Graph{N: n, nReal: n, Out: make([][]Edge, n), has: map[uint64]struct{}{}}
 }
 
 // Add adds an edge once per (from, to, kind); a self edge is never added.
@@ -74,11 +79,11 @@ func (g *Graph) Add(from, to int, kind EdgeKind, why func() string) {
 	if from == to {
 		return
 	}
-	k := [3]int{from, to, int(kind)}
-	if g.has[k] {
+	k := uint64(from)<<34 | uint64(to)<<3 | uint64(kind)
+	if _, ok := g.has[k]; ok {
 		return
 	}
-	g.has[k] = true
+	g.has[k] = struct{}{}
 	g.Out[from] = append(g.Out[from], Edge{From: from, To: to, Kind: kind, whyF: why})
 }
 
@@ -296,6 +301,9 @@ func (g *Graph) FindCycles() []Cycle {
 				if g.capped() && best != nil {
 					break
 				}
+				if g.isAux(v) {
+					continue
+				}
 				for _, e := range g.Out[v] {
 					if !sub[e.To] || !allowed(e.Kind) || (must != nil && !must(e.Kind)) {
 						continue
@@ -340,10 +348,16 @@ func (g *Graph) FindCycles() []Cycle {
 				break
 			}
 			for _, e := range g.Out[v] {
-				if !in[e.To] || !isRW(e.Kind) || noRWComp[v] == -1 || noRWComp[v] != noRWComp[e.To] {
+				if !in[e.To] || !isRW(e.Kind) {
 					continue
 				}
-				if p, ok := g.path(e.To, v, noRW, in); ok {
+				allowed := noRW
+				if g.isAux(e.To) {
+					allowed = noRWAux // the edge enters a tree of inserted rows: the path starts inside it
+				} else if noRWComp[v] == -1 || noRWComp[v] != noRWComp[e.To] {
+					continue
+				}
+				if p, ok := g.path(e.To, v, allowed, in); ok {
 					cyc := append([]Edge{e}, p...)
 					if single == nil || len(cyc) < len(single) {
 						single = cyc
@@ -412,4 +426,44 @@ func (e Edge) Text() string {
 		return e.whyF()
 	}
 	return e.Why
+}
+
+// NewAux adds an auxiliary vertex (a node of a segment tree over inserted rows) and returns its number.
+func (g *Graph) NewAux() int {
+	g.Out = append(g.Out, nil)
+	g.N++
+	return g.N - 1
+}
+
+// AddAux adds an internal tree edge without the duplicate check.
+func (g *Graph) AddAux(from, to int) {
+	g.Out[from] = append(g.Out[from], Edge{From: from, To: to, Kind: AUX})
+}
+
+func (g *Graph) isAux(v int) bool { return v >= g.nReal }
+
+// noRWAux is noRW plus the internal tree edges (a path that starts inside a tree node).
+func noRWAux(k EdgeKind) bool { return k == WW || k == WR || k == AUX }
+
+// collapse replaces every run of a predicate edge into a tree and the internal edges below it by the single anti-dependency it stands for.
+func (g *Graph) collapse(edges []Edge) []Edge {
+	var out []Edge
+	for i := 0; i < len(edges); i++ {
+		e := edges[i]
+		if e.Kind == RWP && g.isAux(e.To) {
+			j := i + 1
+			for j < len(edges) && edges[j].Kind == AUX {
+				j++
+			}
+			// edges[j-1] is the last internal edge and ends at the inserter
+			if j > i+1 {
+				e.To = edges[j-1].To
+			}
+			out = append(out, e)
+			i = j - 1
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
 }

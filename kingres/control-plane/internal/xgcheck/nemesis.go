@@ -75,7 +75,7 @@ func PrintFaultPlan(w io.Writer) {
 	fmt.Fprintln(w, "  origin-hold:POINT@T:N   at T, one transaction waits at POINT, the node N is killed while it waits, then it is let go")
 	fmt.Fprintln(w, "  kill-node:N@T | stop-node:N@T | start-node:N@T | restart-node:N@T | restart-all@T | cut:N@T | heal:N@T")
 	fmt.Fprintln(w, "  hold-gate:G@T:D         a session takes the gates of group G (and one more group) at T and holds them for D")
-	fmt.Fprintln(w, "  Any offset T can be T*P: first at T, then every P (for example kill-node:r@20s*60s,start-node:r@40s*60s; r is a random node). Spread the faults over the whole run.")
+	fmt.Fprintln(w, "  Any offset T can be T*P: first at T, then every P (for example kill-node:r@20s*60s,start-node:r@40s*60s; r is a random node). Spread the faults over the whole run. r1, r2, ... are random nodes drawn once per repetition and shared by the actions that name them (start-node:r1 restarts what kill-node:r1 killed).")
 }
 
 // FaultStep is one parsed item of a schedule.
@@ -146,6 +146,7 @@ type FaultNemesis struct {
 	killProb map[string]float64
 	holdFile string
 	holdPend string
+	picked   map[string]int
 }
 
 // NewFaultNemesis refuses without the go-ahead (unless dry).
@@ -245,6 +246,29 @@ func (n *FaultNemesis) Start(ctx context.Context, env *Env) error {
 		}()
 	}
 	return nil
+}
+
+// pickNode resolves a node argument: a number is itself; "r" is a random node drawn every time; "r1", "r2", ... are random nodes that are drawn once per
+// repetition k and shared by every action that names them, so that start-node:r1 starts the node that kill-node:r1 killed in the same repetition.
+func (n *FaultNemesis) pickNode(arg string, k, nodes int) string {
+	if len(arg) == 0 || arg[0] != 'r' {
+		return arg
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if arg == "r" {
+		return strconv.Itoa(1 + rand.Intn(nodes))
+	}
+	if n.picked == nil {
+		n.picked = map[string]int{}
+	}
+	key := fmt.Sprintf("%s#%d", arg, k)
+	v, ok := n.picked[key]
+	if !ok {
+		v = 1 + rand.Intn(nodes)
+		n.picked[key] = v
+	}
+	return strconv.Itoa(v)
 }
 
 // Stop waits for the actions and heals every cut.

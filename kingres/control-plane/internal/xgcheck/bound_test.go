@@ -37,6 +37,15 @@ func TestIncompleteReasons(t *testing.T) {
 	if r := incompleteReasons(Config{NoBound: true}, reportWith(0, 0, 0, "warn")); len(r) != 0 {
 		t.Errorf("a development run needs no bound: %v", r)
 	}
+	mixedLow := reportWith(100, 100, 0, "enforce")
+	mixedLow.Stats.HintedCommitted, mixedLow.Stats.UnhintedCrossCommitted = 3, 997
+	cfg.Hint = "mixed"
+	if r := incompleteReasons(cfg, mixedLow); len(r) == 0 {
+		t.Error("mixed hinting with 0.3 % hinted must be incomplete")
+	}
+	if r := incompleteReasons(Config{MinCross: 1, MaxIndetShare: 0.001}, reportWith(100, 100, 0, "enforce")); len(r) == 0 || !strings.Contains(r[0], "expected mode") {
+		t.Errorf("no expected mode must be incomplete: %v", r)
+	}
 	mixed := reportWith(100, 100, 0, "enforce")
 	mixed.Stats.UnhintedCrossCommitted = 0
 	cfg.Hint = "mixed"

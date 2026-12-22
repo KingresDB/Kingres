@@ -45,6 +45,7 @@ func Check(h *History) *Result {
 	c.inferPred()
 	for _, cyc := range c.g.FindCycles() {
 		// translate the vertices back to transaction indexes for the report
+		cyc.Edges = c.g.collapse(cyc.Edges)
 		edges := make([]Edge, len(cyc.Edges))
 		for i, e := range cyc.Edges {
 			edges[i] = Edge{From: c.back[e.From], To: c.back[e.To], Kind: e.Kind, Why: e.Text()}
@@ -478,6 +479,19 @@ func (c *checker) inferPred() {
 	for k := range byKey {
 		sort.Slice(byKey[k], func(a, b int) bool { return byKey[k][a] < byKey[k][b] })
 	}
+	// The anti-dependencies of a scan go to every committed inserter of its key range whose row it did not see. They are far too many to store one by one
+	// (a scan early in the run did not see every later row), so every key has a segment tree over its inserters sorted by row value: a scan adds one edge
+	// to each tree node that covers a run of unseen rows (usually a few), and the tree nodes lead down to the inserters. The edges of a tree are
+	// auxiliary (kind AUX) and are folded back into one anti-dependency when a cycle is reported.
+	trees := map[int]*predTree{}
+	treeOf := func(k int) *predTree {
+		if t, ok := trees[k]; ok {
+			return t
+		}
+		t := c.buildPredTree(byKey[k])
+		trees[k] = t
+		return t
+	}
 	for i, t := range h.Txns {
 		if !c.committed(i) {
 			continue
@@ -486,9 +500,8 @@ func (c *checker) inferPred() {
 			if o.Table != TPred || o.Kind != OpScan {
 				continue
 			}
-			seen := map[int64]bool{}
+			var seenByKey map[int][]int
 			for _, v := range o.Seen {
-				seen[v] = true
 				w, ok := c.predW[v]
 				switch {
 				case !ok:
@@ -498,19 +511,96 @@ func (c *checker) inferPred() {
 				default:
 					c.edge(w, i, WR, func() string { return fmt.Sprintf("scan [%d..%d] saw row %d", o.Lo, o.Hi, v) })
 				}
-			}
-			for k := o.Lo; k <= o.Hi; k++ {
-				for _, v := range byKey[k] {
-					if !seen[v] {
-						if wt := h.Txns[c.predW[v]]; !wt.Start.IsZero() && !t.End.IsZero() && wt.Start.After(t.End) {
-							continue // the inserter began after this scan ended: it can not have been in its snapshot, and the edge would only grow the graph
+				if ok && c.committed(w) {
+					k := c.predK[v]
+					if k >= o.Lo && k <= o.Hi {
+						if seenByKey == nil {
+							seenByKey = map[int][]int{}
 						}
-						c.edge(i, c.predW[v], RWP, func() string {
-							return fmt.Sprintf("scan [%d..%d] did not see row %d (key %d) that was inserted", o.Lo, o.Hi, v, k)
-						})
+						if p, in := treeOf(k).idx[v]; in {
+							seenByKey[k] = append(seenByKey[k], p)
+						}
 					}
 				}
 			}
+			for _, w := range t.Ops { // the rows this transaction inserted itself are not anti-dependencies of its own scan
+				if w.Table == TPred && w.Kind == OpInsert && w.Key >= o.Lo && w.Key <= o.Hi {
+					if p, in := treeOf(w.Key).idx[w.Val]; in {
+						if seenByKey == nil {
+							seenByKey = map[int][]int{}
+						}
+						seenByKey[w.Key] = append(seenByKey[w.Key], p)
+					}
+				}
+			}
+			for k := o.Lo; k <= o.Hi; k++ {
+				tr := treeOf(k)
+				n := len(tr.vals)
+				if n == 0 {
+					continue
+				}
+				ps := seenByKey[k]
+				sort.Ints(ps)
+				k, lo, hi := k, o.Lo, o.Hi
+				why := func() string {
+					return fmt.Sprintf("scan [%d..%d] did not see a row of key %d that this transaction inserted", lo, hi, k)
+				}
+				from := 0
+				for _, p := range append(ps, n) {
+					if p > from {
+						c.treeEdges(i, tr, from, p, why)
+					}
+					if p+1 > from {
+						from = p + 1
+					}
+				}
+			}
+		}
+	}
+}
+
+// predTree is the segment tree over the committed inserters of one key, sorted by row value. node[n+j] is the vertex of the inserter of row vals[j];
+// node[i] for i < n is an auxiliary vertex whose edges lead to node[2i] and node[2i+1].
+type predTree struct {
+	vals []int64
+	idx  map[int64]int
+	node []int
+}
+
+func (c *checker) buildPredTree(vals []int64) *predTree {
+	n := len(vals)
+	t := &predTree{vals: vals, idx: make(map[int64]int, n), node: make([]int, 2*n)}
+	for j, v := range vals {
+		t.idx[v] = j
+		t.node[n+j] = c.vertex[c.predW[v]]
+	}
+	for i := n - 1; i >= 1; i-- {
+		a := c.g.NewAux()
+		t.node[i] = a
+		c.g.AddAux(a, t.node[2*i])
+		c.g.AddAux(a, t.node[2*i+1])
+	}
+	return t
+}
+
+// treeEdges adds the anti-dependency edges of transaction i to the inserters at positions [l, r) of the tree.
+func (c *checker) treeEdges(i int, t *predTree, l, r int, why func() string) {
+	n := len(t.vals)
+	from := c.vertex[i]
+	add := func(v int) {
+		if v == from {
+			return
+		}
+		c.g.Add(from, v, RWP, why)
+	}
+	for l, r = l+n, r+n; l < r; l, r = l>>1, r>>1 {
+		if l&1 == 1 {
+			add(t.node[l])
+			l++
+		}
+		if r&1 == 1 {
+			r--
+			add(t.node[r])
 		}
 	}
 }

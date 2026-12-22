@@ -27,6 +27,12 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 seed="${1:?seed}"
 shift
 : "${XG_PG:?}" "${XG_WORK:?}" "${XG_BIN:?}"
+# The history check of a 200,000 transaction run peaked at about 8.2 GB resident (see the README): a soft cap makes the Go collector work harder before it.
+export GOMEMLIMIT="${GOMEMLIMIT:-12GiB}"
+if [ "${XG_EXPECT:-clean}" = clean ] && [ -z "${XG_MODE:-}" ]; then
+  echo "run-seed: XG_MODE is empty: a clean verdict needs the expected mode (enforce, or the mode under test)" >&2
+  exit 2
+fi
 export XG_NODES="${XG_NODES:-3}" XG_PORT="${XG_PORT:-56500}"
 export XG_DIR="${XG_WORK}/seed-${seed}"
 mkdir -p "${XG_WORK}"

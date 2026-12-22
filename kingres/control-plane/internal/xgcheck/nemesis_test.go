@@ -92,3 +92,16 @@ func TestProxyCut(t *testing.T) {
 		t.Fatal("a healed proxy must forward")
 	}
 }
+
+func TestPickNodePaired(t *testing.T) {
+	n := &FaultNemesis{}
+	for k := 0; k < 20; k++ {
+		a, b := n.pickNode("r1", k, 5), n.pickNode("r1", k, 5)
+		if a != b {
+			t.Fatalf("repetition %d: r1 gave %s and %s", k, a, b)
+		}
+	}
+	if n.pickNode("3", 0, 5) != "3" {
+		t.Fatal("a number is itself")
+	}
+}
