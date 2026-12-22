@@ -5,6 +5,7 @@ package ops
 
 import (
 	"context"
+	"regexp"
 	"strings"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
@@ -34,4 +35,41 @@ func hasCdcPackage(pkgs []api.InstalledPackage) bool {
 		}
 	}
 	return false
+}
+
+// CdcCapabilityFromSidecars is the gate when the runner is the sidecar of the pod (Kubernetes, ADR 0086): every server must report a ready runner, that is a socket, a fresh
+// report and the version of this server (a runner of another version is never started by kingresd; during an image run the state is expected and passes). A server that cannot be
+// asked is listed too: it cannot be shown to have the runner.
+func (o *Ops) CdcCapabilityFromSidecars(ctx context.Context) (noCapability, notSealed []string, err error) {
+	servers, err := o.CdcServers(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, s := range servers {
+		if !CdcRunnerReady(s, o.CdcVersion) {
+			noCapability = append(noCapability, s.ServerID)
+		}
+	}
+	return noCapability, nil, nil
+}
+
+// CdcRunnerReady says that a server reports a runner it can start mirrors on: the socket exists, the package version is the report's and equals version (an empty version
+// accepts any, for a build that does not know its own).
+func CdcRunnerReady(s api.CdcServer, version string) bool {
+	if s.Unreported || s.Socket == nil || s.PackageVersion == nil {
+		return false
+	}
+	return version == "" || SameRelease(*s.PackageVersion, version)
+}
+
+var releaseRE = regexp.MustCompile(`\d+\.\d+\.\d+`)
+
+// SameRelease compares the version of the sidecar's report with the version of kingresd by the three numbers (major.minor.patch): a leading "v", a "-pg18" suffix or build metadata
+// on either side does not make two builds of one release differ. A string with no such numbers is compared as it is.
+func SameRelease(a, b string) bool {
+	x, y := releaseRE.FindString(a), releaseRE.FindString(b)
+	if x == "" || y == "" {
+		return a == b
+	}
+	return x == y
 }

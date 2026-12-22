@@ -7,12 +7,9 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcnaming"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 )
-
-// SlotName is the name of the replication slot and of the publication of a mirror on its PostgreSQL source (one name for both: they are made and dropped together, and
-// the mirror's record names them in kingres_cp.cdc_mirror_object before they are made, as phase 24's R13).
-func SlotName(mirrorID int64) string { return fmt.Sprintf("kingres_cdc_%d", mirrorID) }
 
 // CreatePublicationSQL makes the publication of the mirror's tables ("schema.name", at most what the person selected; every action; no row filter, no column list).
 func CreatePublicationSQL(mirrorID int64, tables [][2]string) (string, error) {
@@ -116,3 +113,6 @@ func CreatePublicationsSQL(mirrorID int64, keyed, keyless [][2]string) ([]string
 	}
 	return out, nil
 }
+
+// SlotName is the slot and the publication of a mirror at its source: the name stored with the mirror (cdcnaming, ADR 0086).
+func SlotName(mirrorID int64) string { return cdcnaming.SlotName(mirrorID) }

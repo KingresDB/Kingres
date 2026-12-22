@@ -20300,6 +20300,8 @@ export interface components {
                 /** @description The server that made the check */
                 serverId?: string | null;
             }[];
+            /** @description Added in 0.6.0. Information items that are never a failure. `egress_address_not_stable`: on a cluster of the Kubernetes chart or operator the source sees the address of the pod of the leader, which changes at every recreation and leader move; give the cluster a stable egress address. */
+            notes?: string[];
         };
         /**
          * @description Added in 0.56.0 (phase 25). The state of a mirror. Clients must tolerate states they do not know.
@@ -20563,6 +20565,25 @@ export interface components {
                 runners: number[];
                 /** Format: int64 */
                 freeMemoryBytes: number | null;
+                /**
+                 * Format: int64
+                 * @description The most runners this server can hold at once (the report of the runner sidecar on Kubernetes). Absent when the server does not say. Added in 0.6.0.
+                 */
+                maxRunners?: number | null;
+                /**
+                 * Format: int64
+                 * @description Consecutive quick failures of the runners of this server's sidecar (0 after a clean end or a long life). Absent when the report has none. Added in 0.6.0.
+                 */
+                runnerFailures?: number | null;
+                /** @description True when runnerFailures is 3 or more: mirrors that need a runner on this server pause as runner_failing. Added in 0.6.0. */
+                runnerFailing?: boolean;
+                /** @description How the last failed runner ended (a short text of the launcher, never a secret). Added in 0.6.0. */
+                lastRunnerExit?: string | null;
+                /**
+                 * Format: date-time
+                 * @description When the last failed runner ended. Added in 0.6.0.
+                 */
+                lastRunnerExitAt?: string | null;
             }[];
         };
         /** @description Added in 0.56.0 (phase 25). */

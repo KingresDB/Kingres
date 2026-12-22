@@ -272,7 +272,7 @@ const (
 	SnapshotTooLong          Code = "snapshot_too_long"
 	NotAvailableInContainer  Code = "not_available_in_container"
 	RunnerUnavailable        Code = "runner_unavailable"
-	// RunnerMemoryUnavailable is declared in the contract (phase 25) and is not raised yet: the design names no place where free memory is judged; the free memory of each server is in GET /cdc/servers.
+	// RunnerMemoryUnavailable is raised (0.6.0) by the start of a mirror of a Debezium kind and the test of such a source when the free memory of the leader's runner (the sidecar's cgroup on Kubernetes, MemAvailable on a host) does not hold one more runner.
 	RunnerMemoryUnavailable Code = "runner_memory_unavailable"
 	// Contract 0.55.0 (the incoming direction of the live transfer).
 	TransferNotReady       Code = "transfer_not_ready"

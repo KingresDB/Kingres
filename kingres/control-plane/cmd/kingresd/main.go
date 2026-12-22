@@ -163,6 +163,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	logLevel.Set(cfg.SlogLevel())
 	log := newLogger(cfg, stderr, &logLevel)
 	log.Info("starting kingresd", "version", version, "config", cfg)
+	if cfg.SecretsKeyFileOverridden != "" {
+		log.Info("the environment variable KINGRES_SECRETS_KEY_FILE replaces secrets-key-file of the config file", "file", cfg.SecretsKeyFile, "replaced", cfg.SecretsKeyFileOverridden)
+	}
 	if w := ephemeralWarning(ephemeralRangeFile, ephemeralReservedFS, configPortSpans(&cfg)); w != "" {
 		log.Warn(w)
 	}
@@ -723,7 +726,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			return fmt.Errorf("wiring the live transfer: %w", err)
 		}
 		cdcRecords := wireCdcSecrets(opsSvc)
-		cdcRuntime, err := wireCdc(lgs.sched, opsSvc, lgs.sys, pg, cdcRecords, filepath.Join(cfg.DataDir, "cdc"), cfg.Orchestrator == "kubernetes", log)
+		cdcRuntime, err := wireCdc(lgs.sched, opsSvc, lgs.sys, pg, cdcRecords, filepath.Join(cfg.DataDir, "cdc"), cfg.Orchestrator == "kubernetes", func() string { return node.Snapshot().ClusterID }, log)
 		if err != nil {
 			return fmt.Errorf("wiring the mirrors: %w", err)
 		}
