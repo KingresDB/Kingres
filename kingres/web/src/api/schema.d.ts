@@ -19632,6 +19632,8 @@ export interface components {
                 /** @description The server that made the check */
                 serverId?: string | null;
             }[];
+            /** @description Added in 0.6.0. Information items that are never a failure. `egress_address_not_stable`: on a cluster of the Kubernetes chart or operator the source sees the address of the pod of the leader, which changes at every recreation and leader move; give the cluster a stable egress address. */
+            notes?: string[];
         };
         /**
          * @description Added in 0.56.0 (phase 25). The state of a mirror. Clients must tolerate states they do not know.

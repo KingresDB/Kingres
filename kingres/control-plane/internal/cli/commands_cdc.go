@@ -109,7 +109,7 @@ func init() {
 			Secret: &SecretSpec{Flag: "password-file", Body: "password", What: "password of the source", Optional: true, FileOnly: true}},
 		Spec{Name: "cdc source delete", Short: "delete a source and its secrets (refused while a mirror uses it)", Op: "deleteCdcSource", Args: []ArgSpec{cdcSourceArg}, Confirm: "delete the source %s"},
 		Spec{Name: "cdc source test", Short: "connect to the source and check TLS, login, version, privileges, settings, driver and runner (the answer is a code, never the source's text)", Op: "testCdcSource",
-			Args: []ArgSpec{cdcSourceArg}, Cols: []Col{{Head: "result", Path: "code"}, {Head: "source version", Path: "serverVersion"}, {Head: "checks", Path: "checks"}}},
+			Args: []ArgSpec{cdcSourceArg}, Cols: []Col{{Head: "result", Path: "code"}, {Head: "source version", Path: "serverVersion"}, {Head: "checks", Path: "checks"}, {Head: "notes", Path: "notes"}}},
 
 		Spec{Name: "cdc mirror list", Short: "the mirrors with their state, lag and position", Op: "listCdcMirrors", Items: "items", Cols: cdcMirrorCols},
 		Spec{Name: "cdc mirror show", Short: "one mirror: state and reason, settings, lag, position, the summary of its tables and the report of the last preflight (field preflight: blockers, acknowledgements, notes, digest)", Op: "getCdcMirror", Args: []ArgSpec{cdcMirrorArg}},
@@ -171,9 +171,9 @@ func init() {
 
 		Spec{Name: "cdc events", Short: "the journal of a mirror, newest first", Op: "listCdcMirrorEvents", Items: "items", Paged: true, Args: []ArgSpec{cdcMirrorArg},
 			Cols: []Col{{Head: "id", Path: "eventId"}, {Head: "at", Path: "at"}, {Head: "code", Path: "code"}, {Head: "table", Path: "table"}, {Head: "detail", Path: "detail"}}},
-		Spec{Name: "cdc servers", Short: "what each server can run: package, runtime, drivers, runners and free memory", Op: "listCdcServers", Items: "items",
+		Spec{Name: "cdc servers", Short: "what each server can run: package or runner sidecar, runtime, drivers, runners, free memory and capacity (maxRunners)", Op: "listCdcServers", Items: "items",
 			Cols: []Col{{Head: "server", Path: "serverId"}, {Head: "package", Path: "packageVersion"}, {Head: "runtime", Path: "runtime.version"}, {Head: "drivers", Path: "drivers", Fmt: "count"},
-				{Head: "socket", Path: "socket"}, {Head: "runners", Path: "runners", Fmt: "count"}, {Head: "free memory", Path: "freeMemoryBytes", Fmt: "bytes"}}},
+				{Head: "socket", Path: "socket"}, {Head: "runners", Path: "runners", Fmt: "count"}, {Head: "free memory", Path: "freeMemoryBytes", Fmt: "bytes"}, {Head: "capacity", Path: "maxRunners"}}},
 		Spec{Name: "cdc driver confirm", Short: "acknowledge a driver whose digest changed (driver_changed)", Op: "confirmCdcDriver", Args: []ArgSpec{cdcMirrorArg},
 			Flags: []FlagSpec{{Name: "kind", Body: "kind", Kind: "string", Help: "postgres, mysql, mariadb, sqlserver, oracle or db2", Required: true},
 				{Name: "digest", Body: "digest", Kind: "string", Help: "the digest of the driver that is acknowledged (from 'cdc servers')", Required: true}}},

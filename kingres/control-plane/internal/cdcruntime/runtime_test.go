@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
@@ -250,5 +251,19 @@ func TestRequireHostRefusesWithoutRunnerMemory(t *testing.T) {
 	}
 	if err := (&Runtime{FreeMemory: mem(2048<<20, 1024<<20, true)}).RequireHost(ctx, "mysql"); err != nil {
 		t.Fatalf("enough memory: %v", err)
+	}
+}
+
+func TestTestSourceNotesAnUnstableEgressAddressOnKubernetes(t *testing.T) {
+	ok := func(context.Context, cdcstore.Source) (api.CdcSourceTest, error) {
+		return api.CdcSourceTest{Code: "ok"}, nil
+	}
+	res, err := (&Runtime{PGTestFn: ok}).TestSource(context.Background(), cdcstore.Source{Kind: "postgres"})
+	if err != nil || len(res.Notes) != 0 {
+		t.Fatalf("a plain cluster: %+v %v", res, err)
+	}
+	res, err = (&Runtime{PGTestFn: ok, Container: true}).TestSource(context.Background(), cdcstore.Source{Kind: "postgres"})
+	if err != nil || len(res.Notes) != 1 || res.Notes[0] != NoteEgressAddressNotStable {
+		t.Fatalf("a cluster of the chart: %+v %v", res, err)
 	}
 }

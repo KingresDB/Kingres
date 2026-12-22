@@ -394,6 +394,18 @@ func (r *Runtime) Servers(ctx context.Context) ([]api.CdcServer, error) {
 
 // TestSource implements the handler's interface.
 func (r *Runtime) TestSource(ctx context.Context, src cdcstore.Source) (api.CdcSourceTest, error) {
+	res, err := r.testSource(ctx, src)
+	if err == nil && r.Container {
+		res.Notes = append(res.Notes, NoteEgressAddressNotStable)
+	}
+	return res, err
+}
+
+// NoteEgressAddressNotStable is the note of a test of a source on a cluster of the Kubernetes chart or operator: the source sees the address of the leader's pod, which changes
+// (design cdc-kubernetes.md section 9, item 1; an information item, never a blocker).
+const NoteEgressAddressNotStable = "egress_address_not_stable"
+
+func (r *Runtime) testSource(ctx context.Context, src cdcstore.Source) (api.CdcSourceTest, error) {
 	if src.Kind == "postgres" && r.PGTestFn != nil {
 		return r.PGTestFn(ctx, src)
 	}

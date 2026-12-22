@@ -84,6 +84,9 @@ type CdcSourceTest struct {
 	Code          string           `json:"code"`
 	ServerVersion *string          `json:"serverVersion"`
 	Checks        []CdcSourceCheck `json:"checks"`
+	// Notes are information items that are never a failure (added in 0.6.0): egress_address_not_stable on a cluster of the Kubernetes chart or operator (the runner and the reader
+	// connect from the pod of the leader, whose address changes at every recreation and leader move).
+	Notes []string `json:"notes,omitempty"`
 }
 
 // CdcTables is the summary of the tables of a mirror.
