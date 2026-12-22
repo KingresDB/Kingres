@@ -40,7 +40,7 @@ func (f *fakeCdc) TestSource(context.Context, cdcstore.Source) (api.CdcSourceTes
 	return api.CdcSourceTest{}, nil
 }
 func (f *fakeCdc) RequireCapability(context.Context, string) error         { return nil }
-func (f *fakeCdc) RequireHost() error                                      { return f.host }
+func (f *fakeCdc) RequireHost(context.Context, string) error               { return f.host }
 func (f *fakeCdc) CheckStart(context.Context, int64, map[string]any) error { return nil }
 
 // reports sets the report of the servers: one server per digest given for a driver of kind mysql ("" : the server reports no driver).

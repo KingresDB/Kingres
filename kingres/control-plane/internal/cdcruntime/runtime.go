@@ -334,8 +334,11 @@ type Runtime struct {
 	Capability func(ctx context.Context) ([]string, error)
 	// CheckStartFn is the check of the start made in the request (Driver.CheckStart).
 	CheckStartFn func(ctx context.Context, mirrorID int64, req map[string]any) error
-	// Container says that the cluster was formed by the Kubernetes chart or operator (orchestrator: kubernetes), where a mirror cannot run in this release (design section 22).
-	Container bool
+	// Container says that the cluster was formed by the Kubernetes chart or operator (orchestrator: kubernetes); Sidecar says that this server has the runner sidecar (the chart value
+	// cdc.enabled; KINGRES_CDC_SOCKET is set). Without it a source of a Debezium kind is refused there (RequireHost); a PostgreSQL source is not.
+	Container, Sidecar bool
+	// FreeMemory gives the free memory of this server's runner, the memory one more runner needs, and whether the first is known (nil: no check).
+	FreeMemory func(ctx context.Context) (free, need int64, known bool)
 }
 
 var supported = map[string]bool{KindGuardRepair: true, KindPreflight: true, KindRelease: true, KindAbandon: true, KindPrepare: true, KindSnapshotTable: true, KindStop: true, KindCutoverPlan: true, KindCutover: true, KindCutoverCancel: true, KindFinish: true}
@@ -451,11 +454,21 @@ func (r *Runtime) CheckStart(ctx context.Context, mirrorID int64, req map[string
 	return r.CheckStartFn(ctx, mirrorID, req)
 }
 
-// RequireHost refuses (422 not_available_in_container) the start of a mirror and the test of a source on a cluster formed by the Kubernetes chart or operator: a mirror is
-// not available there in this release (design section 22; the guide says so). The same problem shape as the outgoing live transfer's refusal.
-func (r *Runtime) RequireHost() error {
-	if r.Container {
-		return problem.New(problem.NotAvailableInContainer, "Change data capture is not available on a cluster formed by the Kubernetes chart or operator.")
+// RequireHost is asked where a mirror is started and a source is tested (ADR 0086). A PostgreSQL source needs no runner and is allowed everywhere, on a cluster of the Kubernetes chart
+// or operator too (owner decision 7). A source of a Debezium kind needs a runner: on a cluster of the chart or operator without the sidecar of the pod (Sidecar false: the chart value
+// cdc.enabled is off) it is refused with 422 not_available_in_container; and where the free memory of the runner is known and does not hold one more JVM (heap plus 512 MiB) it is
+// refused with 503 runner_memory_unavailable (the design of phase 25, section 13).
+func (r *Runtime) RequireHost(ctx context.Context, sourceKind string) error {
+	if sourceKind == "postgres" {
+		return nil
+	}
+	if r.Container && !r.Sidecar {
+		return problem.New(problem.NotAvailableInContainer, "A mirror of a "+sourceKind+" source needs the runner sidecar, and this cluster of the Kubernetes chart or operator runs without it: switch cdc.enabled on in the chart values or the cluster resource and restart the servers (a PostgreSQL source needs no runner).")
+	}
+	if r.FreeMemory != nil {
+		if free, need, ok := r.FreeMemory(ctx); ok && free < need {
+			return problem.New(problem.RunnerMemoryUnavailable, fmt.Sprintf("The runner has %d MiB free and one more runner needs %d MiB (the heap and a margin of 512 MiB).", free>>20, need>>20)).WithRetryAfter(60)
+		}
 	}
 	return nil
 }

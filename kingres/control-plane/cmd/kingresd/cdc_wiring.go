@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/netip"
+	"os"
 	"strconv"
 	"time"
 
@@ -98,9 +99,15 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 		return s, err
 	}
 	o.CdcDriver = driver
+	// On Kubernetes with KINGRES_CDC_SOCKET set the runner is the sidecar of the pod: its report replaces the package files (ADR 0086).
+	sidecar := container && os.Getenv("KINGRES_CDC_SOCKET") != ""
+	o.CdcSidecar, o.CdcVersion = sidecar, version
 	cdcCapabilityHook(o)
 	if o.CdcCapability == nil {
 		o.CdcCapability = o.CdcCapabilityFromPackages
+		if sidecar {
+			o.CdcCapability = o.CdcCapabilityFromSidecars
+		}
 	}
 	setting := func(ctx context.Context) (map[string]any, error) {
 		cs, err := pg.ClusterSettings(ctx)
@@ -108,7 +115,7 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 	}
 	var supervisor *cdcrun.Supervisor
 	runMetrics := &cdcrun.Metrics{}
-	runtime := &cdcruntime.Runtime{Records: records, StartFn: o.StartTask, Container: container}
+	runtime := &cdcruntime.Runtime{Records: records, StartFn: o.StartTask, Container: container, Sidecar: sidecar}
 	runtime.CheckStartFn = driver.CheckStart
 	runtime.Capability = func(ctx context.Context) ([]string, error) { no, _, err := o.CdcCapability(ctx); return no, err }
 	if o.Creds != nil {
@@ -140,10 +147,17 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 		driver.Stream = supervisor.Activity
 		supervisor.OnCutoverViolation = driver.CutoverWritersActive
 		supervisor.MaxMirrors = func(ctx context.Context) int {
+			limit := 0
 			if s, err := driver.Settings(ctx); err == nil {
-				return int(s.Int("maxMirrors"))
+				limit = int(s.Int("maxMirrors"))
 			}
-			return 0
+			// the sidecar holds at most maxRunners JVMs (its report): kingresd never asks for more, a mirror over it waits as over cdc.maxMirrors (ADR 0086, decision 9)
+			if sidecar {
+				if m := o.CdcHostLocal(ctx).MaxRunners; m != nil && *m > 0 && (limit == 0 || int(*m) < limit) {
+					limit = int(*m)
+				}
+			}
+			return limit
 		}
 		supervisor.MaxRestarts = func(ctx context.Context) int {
 			if s, err := driver.Settings(ctx); err == nil {
@@ -166,12 +180,29 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 	hostReader := hostfacts.Reader{}
 	o.CdcHost = func() api.CdcServer {
 		st := hostReader.CdcHost()
+		if sidecar {
+			st = hostReader.CdcSidecarHost(nil)
+		}
 		if supervisor != nil {
 			st.Runners = supervisor.Running()
 		}
 		return st
 	}
 	runtime.ServersFn = o.CdcServers
+	// The free memory of this server's runner against what one more runner needs (cdc.runnerHeapMB plus a margin of 512 MiB); the leader starts the runners on its own server.
+	runtime.FreeMemory = func(ctx context.Context) (int64, int64, bool) {
+		free := o.CdcHostLocal(ctx).FreeMemoryBytes
+		if free == nil {
+			return 0, 0, false
+		}
+		heap := int64(512)
+		if s, err := driver.Settings(ctx); err == nil {
+			if v := s.Int("runnerHeapMB"); v > 0 {
+				heap = int64(v)
+			}
+		}
+		return *free, (heap + 512) << 20, true
+	}
 
 	keeper := &cdckeeper.Keeper{
 		Records: records, Nodes: nodes, Sink: cdcAlerts{sysAlerts{sys: sys}}, ServiceRole: instance.ServiceRole,

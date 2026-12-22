@@ -268,6 +268,8 @@ type CdcServer struct {
 	Socket          *string `json:"socket"`
 	Runners         []int64 `json:"runners"`
 	FreeMemoryBytes *int64  `json:"freeMemoryBytes"`
+	// MaxRunners is the most runners (JVMs) this server's runner can hold at once (the report of the sidecar on Kubernetes: the launcher's -max-runners); omitted when the server does not say.
+	MaxRunners *int64 `json:"maxRunners,omitempty"`
 	// Unreported is set by the leader (never on the wire) for a server that could not be asked; a test of a source then names it as such instead of as a server without the package.
 	Unreported bool `json:"-"`
 }

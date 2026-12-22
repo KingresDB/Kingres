@@ -212,13 +212,43 @@ func TestRequireCapabilityOnlyForDebeziumKinds(t *testing.T) {
 	}
 }
 
-func TestRequireHostRefusesAKubernetesCluster(t *testing.T) {
-	if err := (&Runtime{}).RequireHost(); err != nil {
+func TestRequireHostOnAKubernetesCluster(t *testing.T) {
+	ctx := context.Background()
+	if err := (&Runtime{}).RequireHost(ctx, "mysql"); err != nil {
 		t.Fatalf("a plain cluster: %v", err)
 	}
-	err := (&Runtime{Container: true}).RequireHost()
+	// without the sidecar: a native PostgreSQL mirror is allowed (decision 7), the Debezium kinds are refused
+	if err := (&Runtime{Container: true}).RequireHost(ctx, "postgres"); err != nil {
+		t.Fatalf("a PostgreSQL source on a cluster of the chart: %v", err)
+	}
+	err := (&Runtime{Container: true}).RequireHost(ctx, "mysql")
 	var p *problem.Problem
 	if !errors.As(err, &p) || p.Code != problem.NotAvailableInContainer {
-		t.Fatalf("a cluster of the chart: %v", err)
+		t.Fatalf("a cluster of the chart without the sidecar: %v", err)
+	}
+	// with the sidecar
+	if err := (&Runtime{Container: true, Sidecar: true}).RequireHost(ctx, "oracle"); err != nil {
+		t.Fatalf("a cluster of the chart with the sidecar: %v", err)
+	}
+}
+
+func TestRequireHostRefusesWithoutRunnerMemory(t *testing.T) {
+	ctx := context.Background()
+	mem := func(free, need int64, known bool) func(context.Context) (int64, int64, bool) {
+		return func(context.Context) (int64, int64, bool) { return free, need, known }
+	}
+	var p *problem.Problem
+	err := (&Runtime{FreeMemory: mem(300<<20, 1024<<20, true)}).RequireHost(ctx, "mysql")
+	if !errors.As(err, &p) || p.Code != problem.RunnerMemoryUnavailable {
+		t.Fatalf("not enough memory: %v", err)
+	}
+	if err := (&Runtime{FreeMemory: mem(0, 1024<<20, false)}).RequireHost(ctx, "mysql"); err != nil {
+		t.Fatalf("unknown memory is not a refusal: %v", err)
+	}
+	if err := (&Runtime{FreeMemory: mem(300<<20, 1024<<20, true)}).RequireHost(ctx, "postgres"); err != nil {
+		t.Fatalf("a PostgreSQL source needs no runner: %v", err)
+	}
+	if err := (&Runtime{FreeMemory: mem(2048<<20, 1024<<20, true)}).RequireHost(ctx, "mysql"); err != nil {
+		t.Fatalf("enough memory: %v", err)
 	}
 }

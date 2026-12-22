@@ -26901,6 +26901,7 @@ components:
               socket: { type: [string, 'null'], description: The state of the socket unit. }
               runners: { type: array, items: { type: integer, format: int64 }, description: The ids of the mirrors whose runner runs on this server. }
               freeMemoryBytes: { type: [integer, 'null'], format: int64 }
+              maxRunners: { type: [integer, 'null'], format: int64, description: 'The most runners this server can hold at once (the report of the runner sidecar on Kubernetes). Absent when the server does not say. Added in 0.6.0.' }
     CdcCutoverRequest:
       type: object
       description: Added in 0.56.0 (phase 25).

@@ -19895,6 +19895,11 @@ export interface components {
                 runners: number[];
                 /** Format: int64 */
                 freeMemoryBytes: number | null;
+                /**
+                 * Format: int64
+                 * @description The most runners this server can hold at once (the report of the runner sidecar on Kubernetes). Absent when the server does not say. Added in 0.6.0.
+                 */
+                maxRunners?: number | null;
             }[];
         };
         /** @description Added in 0.56.0 (phase 25). */
