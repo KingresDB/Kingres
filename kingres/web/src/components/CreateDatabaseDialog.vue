@@ -243,7 +243,7 @@ const errorFor = (field: string, server: Record<string, string>): string | undef
             default) sorts by byte value (A, B, a, b) and changes only ASCII letters; en_US.UTF-8
             sorts by language (a, A, b, B) and also changes accented and non-Latin letters. Every
             server of the cluster needs the locale you choose: a server that does not have it cannot
-            make the database (the image has en_US.UTF-8; a host may not).
+            make the database (the image has en_US.UTF-8, listed as en_US.utf8; a host may not).
           </p>
           <FormField
             v-slot="slot"

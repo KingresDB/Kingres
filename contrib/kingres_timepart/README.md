@@ -1299,9 +1299,10 @@ and the install script `kingres_timepart--0.6.sql` (made by `mk-install-script.s
 released and no longer generated). The script grants `SELECT` on `kingres.timepart_policy_data`, `kingres.timepart_run_data`, `kingres.timepart_run_action_data` and
 on the sequence behind `run_id` to the cluster role `kingres_admin`, when that role exists in the cluster when the script runs; it changes nothing else (no function,
 view or trigger, no write privilege, no other role). The reason and the test are in "Dump, restore, rename, drop" (`t/015_dump_as_admin.pl`; the regression test
-`upgrade` compares the catalog of the update from every earlier version with that of an install, with the role present). Nothing happens by itself when the package is
-upgraded: update the extension in each database (the operation of the control plane or `ALTER EXTENSION kingres_timepart UPDATE`); until then the dump by an
-administrator is refused as in 0.5.
+`upgrade` compares the catalog of the update from every earlier version with that of an install, with the role present). On a KingresDB cluster the job
+`extension.update` of `kingresd` brings the extension to the version of the package in every database on every server, every 10 minutes and soon after the leader
+starts; on a plain PostgreSQL server nothing happens by itself: update the extension in each database (`ALTER EXTENSION kingres_timepart UPDATE`). Until then the
+dump by an administrator is refused as in 0.5.
 
 Version 0.5 (release 0.4.0 of KingresDB) adds the default partition and the SQL half of the gap check (issue 58 and
 issue 55): `kingres_timepart--0.4--0.5.sql` and the install script `kingres_timepart--0.5.sql` (made by `mk-install-script.sh` from the 0.4 install script and
@@ -1316,9 +1317,9 @@ of partitions that holds the time of the check (a hole stops the count) and repo
 `timepart_plan` shows such a hole as a row of kind `gap` (it is not an action); a run begun from SQL is failed before any action with `partition_grid_conflict:`
 when the grid of the policy would leave such a range (a partition made by hand whose bounds are off the grid overlaps a cell); `create_time_partitions` gives a
 `WARNING` and goes on. The control plane asks these rules of the extension when it has them and keeps its own copy (`ops/partition_gap.go`) for a database whose
-extension is older; `t/gap_corpus.json` is one corpus of both, checked by `TestGapCorpus` and by `t/014_gap_corpus.pl`. Nothing happens by itself when the package is
-upgraded: the extension is updated in a database by the operation of the control plane (which takes a restore point first) or `ALTER EXTENSION ... UPDATE`; until
-then the behaviour is that of 0.4.
+extension is older; `t/gap_corpus.json` is one corpus of both, checked by `TestGapCorpus` and by `t/014_gap_corpus.pl`. On a KingresDB cluster the job `extension.update`
+of `kingresd` brings the extension to the version of the package in every database every 10 minutes (the operation of the control plane, which takes a restore point
+first, does it at once); on a plain PostgreSQL server nothing happens by itself until `ALTER EXTENSION ... UPDATE`. Until then the behaviour is that of 0.4.
 
 Earlier versions: the scripts of the directory are `kingres_timepart--0.1.sql`,
 `kingres_timepart--0.2.sql`, `kingres_timepart--0.3.sql` and `kingres_timepart--0.4.sql` (install scripts) and
