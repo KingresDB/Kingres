@@ -89,3 +89,14 @@ func TestCdcMigrationCreatesTheTables(t *testing.T) {
 		t.Error("a source with a mirror was deleted")
 	}
 }
+
+// Migration 0063 (ADR 0086): a cluster that has no mirror starts the cluster-unique names at mirror 1, and the row is the only one of its table.
+func TestCdcNamingBoundaryOfANewCluster(t *testing.T) {
+	c := migratedDB(t)
+	if got := scalar[int64](t, c, `SELECT first_unique_mirror_id FROM kingres_cp.cdc_naming`); got != 1 {
+		t.Errorf("boundary of a cluster with no mirror: %d", got)
+	}
+	if _, err := c.Exec(context.Background(), `INSERT INTO kingres_cp.cdc_naming (only_row, first_unique_mirror_id) VALUES (false, 5)`); err == nil {
+		t.Error("a second row was accepted")
+	}
+}

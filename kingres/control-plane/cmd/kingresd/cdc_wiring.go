@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -19,6 +20,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdckeeper"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcnative"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcrun"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcruntime"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsettings"
@@ -77,7 +79,24 @@ const cdcKeeperEvery = 10 * time.Second
 // wireCdc connects the mirrors (phase 25) to the manager leader: the driver of the task kinds, the runtime that the handlers call, the keeper job (guard audit and repair,
 // the alerts, the audit events, the metrics), the sweep of the pending secrets, and the hook that makes the guard on the target of a bucket move before the move starts.
 // Parts that need the runner (the source, the snapshot, the stream) are not wired here: their task kinds answer runner_unavailable.
-func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, pg *pgstore.Store, records cdcstore.Records, stateDir string, container bool, log *slog.Logger) (*cdcruntime.Runtime, error) {
+func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, pg *pgstore.Store, records cdcstore.Records, stateDir string, container bool, clusterID func() string, log *slog.Logger) (*cdcruntime.Runtime, error) {
+	// Cluster-unique names at the source (ADR 0086, decision 8): the boundary is read once from kingres_cp.cdc_naming and kept when it is read.
+	var firstUnique atomic.Int64
+	cdcnative.SetNaming(clusterID, func() (int64, bool) {
+		if v := firstUnique.Load(); v > 0 {
+			return v, true
+		}
+		var v int64
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := sys(ctx, func(c *pgx.Conn) error {
+			return c.QueryRow(ctx, `SELECT first_unique_mirror_id FROM kingres_cp.cdc_naming`).Scan(&v)
+		}); err != nil || v <= 0 {
+			return 0, false
+		}
+		firstUnique.Store(v)
+		return v, true
+	})
 	nodes := &cdcNodes{topology: cachedTopology(pg.ReplicationTopology, 5*time.Second), dial: pg.ConnectGroupPrimary,
 		service: func(ctx context.Context, db string) (*pgx.Conn, error) { return o.Service.ServiceConn(ctx, db) }}
 	auditFn := func(ctx context.Context, action string, details map[string]any) {
