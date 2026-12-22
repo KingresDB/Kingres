@@ -22,6 +22,7 @@ import (
 // invariants; wallet-report cuts a finished run into the windows around an event (a failover, a weight change, a joined server) and measures the recovery.
 
 type walletRunInfo struct {
+	RunID         string  `json:"run_id"`
 	StartUnixNs   int64   `json:"start_unix_ns"`
 	StartUptimeNs int64   `json:"start_uptime_ns"`
 	Seconds       int     `json:"seconds"`
@@ -48,6 +49,7 @@ func cmdWalletRun(args []string, out, errw io.Writer) int {
 	opTimeout := fs.Duration("op-timeout", 5*time.Second, "timeout of one attempt")
 	attempts := fs.Int("attempts", 3, "attempts per transfer, the first included")
 	seed := fs.Uint64("seed", 1, "seed")
+	runID := fs.String("run-id", "", "part of every transfer reference (default: random); a stale load of another run cannot then pass for this one")
 	dir := fs.String("out", "", "directory of the results (ops.jsonl, start.json, run.json, check.json, summary.tsv)")
 	stopFile := fs.String("stop-file", "", "end the load (gracefully) when this file exists; -seconds is then the longest the load may run")
 	if err := fs.Parse(args); err != nil {
@@ -69,8 +71,11 @@ func cmdWalletRun(args []string, out, errw io.Writer) int {
 		fmt.Fprintln(errw, "wallet-run: set-up:", err)
 		return exitFinding
 	}
+	if *runID == "" {
+		*runID = fmt.Sprintf("%06x", uint32(time.Now().UnixNano())&0xffffff)
+	}
 	start := time.Now()
-	info := walletRunInfo{StartUnixNs: start.UnixNano(), StartUptimeNs: uptimeNs(), Seconds: *secs, Wallets: *wallets, Initial: *initial, Clients: *clients, RatePerCl: *rate, Seed: *seed,
+	info := walletRunInfo{RunID: *runID, StartUnixNs: start.UnixNano(), StartUptimeNs: uptimeNs(), Seconds: *secs, Wallets: *wallets, Initial: *initial, Clients: *clients, RatePerCl: *rate, Seed: *seed,
 		Distributed: *distributed, Buckets: *buckets}
 	if err := writeJSON(filepath.Join(*dir, "start.json"), info); err != nil { // the scripts read the start of the clock while the load runs
 		fmt.Fprintln(errw, "wallet-run:", err)
@@ -89,7 +94,7 @@ func cmdWalletRun(args []string, out, errw io.Writer) int {
 		}()
 	}
 	cfg := wallet.Config{Stop: stop, Wallets: *wallets, Clients: *clients, Rate: *rate, Duration: time.Duration(*secs) * time.Second, OpTimeout: *opTimeout,
-		MaxAttempts: *attempts, Seed: *seed}
+		MaxAttempts: *attempts, Seed: *seed, RunID: *runID}
 	ops, err := wallet.Run(ctx, cfg, walletDialer(*dsn), start)
 	if err != nil {
 		fmt.Fprintln(errw, "wallet-run:", err)

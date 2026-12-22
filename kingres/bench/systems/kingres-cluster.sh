@@ -63,6 +63,17 @@ standbys_ready() {
   [ "${n}" = "$1" ]
 }
 
+# cluster_whole succeeds when every server container of the cluster runs and is healthy and the system database lists one ready standby for every server (the redundancy of
+# the cluster is whole). A killed server fails the first condition at once; a failed-over group fails the second until its standby is rebuilt.
+cluster_whole() {
+  local servers n
+  read -r servers _ <"${sdir}/shape"
+  for n in $(seq 1 "${servers}"); do
+    [ "$(docker inspect --format '{{.State.Health.Status}}' "kgb-k${n}" 2>/dev/null)" = healthy ] || return 1
+  done
+  [ "${servers}" = 1 ] || standbys_ready "${servers}"
+}
+
 # start_server N: the volume and the container of server N (server N has the address 172.30.0.1N)
 start_server() {
   local n="$1"
@@ -199,7 +210,7 @@ case "${sub}" in
   add-server) cmd_add_server "$@" ;;
   rebalance) cmd_rebalance ;;
   connstr) cmd_connstr ;;
-  ready) read -r servers _ <"${sdir}/shape"; standbys_ready "$([ "${servers}" = 1 ] && echo 0 || echo "${servers}")" ;;
+  ready) cluster_whole ;;
   setup-connstr) cmd_setup_connstr ;;
   wal-connstrs) cmd_wal_connstrs ;;
   api) rest "$@" ;;

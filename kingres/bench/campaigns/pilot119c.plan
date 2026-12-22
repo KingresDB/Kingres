@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# Third part of the pilot of issue 119: the cells of the second part that were spoilt by a load left running by an earlier cell (the harness now stops it), with the
+# light load of the issue (one writer) for the rebalance. Run with PROOF=1; it gives NO figure.
+fw s2 P1 floor 1 -- --seconds 150 --fault-at 40 --restart-after 20 --redundancy-wait 240 --keep
+fw s4 P1 timeout30 1 -- --seconds 240 --fault-at 40 --restart-after 20 --redundancy-wait 480 --failover-timeout 30
+rb s4 weight-1w 1 -- --before 20 --after 20 --buckets 12 --wallets 1200 --clients 1 --rate-per-client 6
+rb s4 addnode-1w 1 -- --before 20 --after 20 --buckets 12 --wallets 1200 --clients 1 --rate-per-client 6

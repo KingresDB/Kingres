@@ -63,6 +63,7 @@ type Config struct {
 	OpTimeout   time.Duration
 	MaxAttempts int // attempts per transfer, the first included (default 3)
 	Seed        uint64
+	RunID       string          // part of every reference: a transfer of another run (a load left running by mistake) is then not taken for one of this run
 	Stop        <-chan struct{} // closed to end the load early: the clients start no new transfer and finish the one in hand
 }
 
@@ -75,6 +76,9 @@ func (c *Config) defaults() error {
 	}
 	if c.MaxAttempts < 1 {
 		c.MaxAttempts = 3
+	}
+	if c.RunID == "" {
+		c.RunID = fmt.Sprint(c.Seed)
 	}
 	return nil
 }
@@ -120,7 +124,7 @@ func Run(ctx context.Context, cfg Config, dial Dialer, start time.Time) ([]Op, e
 				if to >= from {
 					to++
 				}
-				op := Op{Ref: fmt.Sprintf("%d-%d-%d", cfg.Seed, c, seq), Client: c, From: from, To: to, Amount: rng.Int64N(100) + 1,
+				op := Op{Ref: fmt.Sprintf("%s-%d-%d", cfg.RunID, c, seq), Client: c, From: from, To: to, Amount: rng.Int64N(100) + 1,
 					DueNs: int64(due.Sub(start))}
 				op.InvokeNs = int64(time.Since(start))
 				conn = attempt(ctx, cfg, dial, conn, &op)

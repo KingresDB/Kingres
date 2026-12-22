@@ -40,3 +40,6 @@ fw s4 P4 timeout30 3 -- --seconds 240 --fault-at 60 --redundancy-wait 900 --fail
 # Part D: a rebalance under the wallet load (12 buckets, as in the issue): a weight change (2:1:1) and a joined fourth server, kept apart. S1 and S2 have no equivalent.
 rb s4 weight  3 -- --before 60 --after 60 --buckets 12 --wallets 100000 --clients 16 --rate-per-client 3
 rb s4 addnode 3 -- --before 60 --after 60 --buckets 12 --wallets 100000 --clients 16 --rate-per-client 3
+# The issue's own load: one writer (about 170 transfers in 30 s).
+rb s4 weight-1w  3 -- --before 30 --after 30 --buckets 12 --wallets 1200 --clients 1 --rate-per-client 6
+rb s4 addnode-1w 3 -- --before 30 --after 30 --buckets 12 --wallets 1200 --clients 1 --rate-per-client 6

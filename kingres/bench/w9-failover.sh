@@ -67,7 +67,7 @@ event() { printf '%s\t%s\n' "$1" "$(now_ns)" >>"${out}/events.tsv"; }
 down_script=s2-patroni.sh
 [ "${system}" = s4 ] && down_script=kingres-cluster.sh
 sysctl_="${here}/systems/${down_script}"
-cleanup() { if [ "${keep}" = 0 ]; then "${sysctl_}" down >/dev/null 2>&1 || true; fi; }
+cleanup() { kgb_client_stop_loads; if [ "${keep}" = 0 ]; then "${sysctl_}" down >/dev/null 2>&1 || true; fi; }
 "${sysctl_}" down >/dev/null 2>&1 || true
 trap cleanup EXIT
 
@@ -85,6 +85,7 @@ else
 fi
 kgb_bench_sync
 kgb_client_up
+kgb_client_stop_loads # a load left by an earlier cell must not write into this system
 note "fault ${fault} on ${victim} of ${system}"
 
 # 2. the load, in the background of the client; the fault clock starts when the load has set up and started

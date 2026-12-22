@@ -20,7 +20,7 @@
 #                                               --out are added); TAG names the parameters in the cell id
 #   fo  SYSTEM FAULT PROFILE REPS [-- ARGS...]  a failover cell (failover.sh) on s2 or s4; PROFILE is defaults, equal or floor for s2 and the timeout for s4 is in ARGS
 #   mv  s4 TAG REPS -- ARGS...                  a bucket-move cell (w7-move.sh)
-#   rb  s4 KIND REPS -- ARGS...                 the rebalance under the wallet load, KIND weight or addnode (w10-rebalance.sh; issue 119)
+#   rb  s4 KIND[-TAG] REPS -- ARGS...           the rebalance under the wallet load, KIND weight or addnode (the word before the first dash) (w10-rebalance.sh; issue 119)
 #   fw  SYSTEM FAULT PROFILE REPS -- ARGS...    a failover cell under the wallet load (w9-failover.sh; issue 119); the figures go to cells/ like a workload
 # Workload names: w1 w2a w3 w4 w5 w6 w9 (w9 is the wallet transfer workload with invariant checks).
 #
@@ -222,7 +222,7 @@ while IFS= read -r line || [ -n "${line}" ]; do
         [ ! -s "${d}/rep${r}/summary.tsv" ] || continue
         cnote "${id} rep${r} start"
         SWAP0="$(swap_used_kb)"; l0="$(awk '{print $1}' /proc/loadavg)"
-        if bash "${here}/w10-rebalance.sh" --out "${d}/rep${r}" --kind "${tag}" ${extra[@]+"${extra[@]}"} >"${d}/rep${r}.log" 2>&1; then
+        if bash "${here}/w10-rebalance.sh" --out "${d}/rep${r}" --kind "${tag%%-*}" ${extra[@]+"${extra[@]}"} >"${d}/rep${r}.log" 2>&1; then
           write_meta "${d}/rep${r}" true "" "${l0}"
         else cnote "${id} rep${r} FAILED: $(tail -2 "${d}/rep${r}.log" | tr '\n' ' ')"; fi
       done

@@ -51,9 +51,10 @@ fig() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"${out}/summary.tsv"; }
 # fast against the monotonic clock in a pilot, so a wall-clock event cannot be placed in the load's own time. Durations between events are differences of this clock too.
 now_ns() { local u; u="$(cut -d" " -f1 /proc/uptime)"; printf '%s0000000' "${u//./}"; }
 event() { printf '%s\t%s\n' "$1" "$(now_ns)" >>"${out}/events.tsv"; }
-cleanup() { [ "${keep}" = 1 ] || "${cl}" down >/dev/null 2>&1 || true; }
+cleanup() { kgb_client_stop_loads; [ "${keep}" = 1 ] || "${cl}" down >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 : >"${out}/events.tsv"
+kgb_client_stop_loads # a load left by an earlier cell must not write into this system
 
 "${cl}" down >/dev/null 2>&1 || true
 "${cl}" up --servers 3 --buckets "${buckets}"
@@ -66,11 +67,12 @@ placement() { # placement FILE: buckets per group of the wallets table
   P "SELECT group_id, count(*) FROM kingres.buckets WHERE table_name = 'wallets'::regclass GROUP BY group_id ORDER BY group_id" | tr '|' '\t' >"$1"
 }
 task_state() { "${cl}" api 1 GET "/tasks/$1" | sed -n 's/^{"id":[0-9]*,"kind":"[^"]*","state":"\([a-z]*\)".*/\1/p'; }
-wait_task() { # wait_task ID SECONDS
-  local st="" i
+wait_task() { # wait_task ID SECONDS: sets TASK_STATE; a failed or cancelled task is a result of the cell (the load goes on and the figures are taken), a task that does not end is not
+  local i
+  TASK_STATE=""
   for ((i = 0; i < $2 * 2; i++)); do
-    st="$(task_state "$1")"
-    case "${st}" in done) return 0 ;; failed | cancelled) die "task $1 is ${st}" ;; esac
+    TASK_STATE="$(task_state "$1")"
+    case "${TASK_STATE}" in done | failed | cancelled) return 0 ;; esac
     sleep 0.5
   done
   die "task $1 did not finish in $2 s"
@@ -103,6 +105,7 @@ fi
 tid="$("${cl}" rebalance)"
 wait_task "${tid}" 3600
 event change_end
+rb_done=0; [ "${TASK_STATE}" != "done" ] || rb_done=1
 placement "${out}/placement-after.tsv"
 sleep $((10 + after))
 docker exec kgb-client touch /out/w10.stop
@@ -116,6 +119,7 @@ fi
 docker cp kgb-client:/out/w10/. "${out}/" >/dev/null
 docker exec kgb-client rm -rf /out/w10 /out/w10.stop
 { cat "${out}/summary-phases.tsv"; [ ! -s "${out}/summary-phases-join.tsv" ] || sed 's/^/join_cut_/' "${out}/summary-phases-join.tsv" | grep -E '^join_cut_(during|first_ok|longest|rate_)'; } >>"${out}/summary.tsv" 2>/dev/null || true
+fig rebalance_state_is_done "${rb_done}" bool
 fig buckets_group_before "$(tr '\t' ':' <"${out}/placement-before.tsv" | tr '\n' ' ')" text
 fig buckets_group_after "$(tr '\t' ':' <"${out}/placement-after.tsv" | tr '\n' ' ')" text
 echo "wallet check: $(cat "${out}/check.json")" >&2

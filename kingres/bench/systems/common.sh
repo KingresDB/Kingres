@@ -141,3 +141,11 @@ kgb_bench_sync() {
   mkdir -p "${KGB_DATA}/bench"
   cp -a "$(cd "${here_systems}/.." && pwd)/." "${KGB_DATA}/bench/"
 }
+
+# kgb_client_stop_loads ends every wallet load (kingres-bench wallet-run) that still runs in the client container. A cell that stopped early (a failed step, a refused
+# check) leaves its load running, and the load then writes into the next system of the same host names: the pilot of 2026-12-22 found a stale load writing into a
+# fresh cluster, and the invariant checks reported 5,885 transfers nobody had sent in it. Every wallet cell calls this at its start and in its exit trap.
+kgb_client_stop_loads() {
+  [ "$(docker inspect -f "{{.State.Running}}" kgb-client 2>/dev/null)" = true ] || return 0
+  docker exec kgb-client sh -c 'for p in $(pgrep -f "kingres-bench wallet-run"); do kill "$p" 2>/dev/null; done; true' >/dev/null 2>&1 || true
+}
