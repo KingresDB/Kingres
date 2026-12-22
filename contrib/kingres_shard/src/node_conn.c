@@ -3318,6 +3318,11 @@ prepare_one(KsConn *kc)
 	{
 		kc->have_error = true;
 		kc->in_query = false;
+		if (kingres_shard_xg_branch_lost(kc))
+			ereport(ERROR,
+					(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+					 errmsg("could not serialize access: the cross-group transaction lost its session to node %s before it could commit", conn_label(kc)),
+					 errhint("Nothing was committed.  Run the transaction again.")));
 		ereport(ERROR,
 				(errcode(ERRCODE_CONNECTION_FAILURE),
 				 errmsg("could not send PREPARE TRANSACTION to node %s",
@@ -3361,6 +3366,15 @@ prepare_one(KsConn *kc)
 		if (PQstatus(kc->conn) != CONNECTION_OK)
 			kc->have_error = true;
 		PQclear(res);
+		/* a gated branch of a cross-group transaction lost its session before COMMIT (the local transaction has not committed): 40001, never 08006 (review round 2, R2-2) */
+		if (!said_no && (sqlstate == 0 || sqlstate == ERRCODE_CONNECTION_FAILURE || sqlstate == ERRCODE_CONNECTION_EXCEPTION || sqlstate == ERRCODE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT ||
+						 sqlstate == ERRCODE_ADMIN_SHUTDOWN || sqlstate == ERRCODE_CRASH_SHUTDOWN) &&
+			PQstatus(kc->conn) != CONNECTION_OK && kingres_shard_xg_branch_lost(kc))
+			ereport(ERROR,
+					(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+					 errmsg("could not serialize access: the cross-group transaction lost its session to node %s before it could commit", conn_label(kc)),
+					 errdetail_log("%s", remote),
+					 errhint("Nothing was committed.  Run the transaction again.")));
 		if (said_no)
 			ereport(ERROR,
 					(errcode(ERRCODE_KINGRES_NOT_DURABLE),

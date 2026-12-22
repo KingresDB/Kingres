@@ -80,3 +80,12 @@ Built in `kingres_shard` 0.15 (`src/xgate.c`, `src/ser_guard.c`, `src/node_conn.
 - **L11:** the statement hook returns in a parallel worker (the leader holds the gates).
 - **L12:** the sessions of a control call are used only by that call, and every control call that takes part in a user transaction is refused in `SERIALIZABLE`; no unregistered session of a user statement can exist, and the invariant of `check_doom()` covers a registered one.
 - **Tests:** `t/411_xg_cancel` (cancel and statement timeout during a gate wait, remote idle bound as 40001, origin idle bound as 25P03, no read to a standby).
+
+### Round 2, second review (R2-1 to R2-6)
+
+- **R2-1:** the configuration path fails closed: when the sharded databases cannot be listed, `enforce` is refused with "try again" and not stored unchecked (`xgTargetDatabases`, test `TestXgTargetDatabasesFailsClosed`).
+- **R2-2:** a gated branch that is lost before `COMMIT` reaches the client as `40001`, both in the `PREPARE` step (`prepare_one`: a send failure or a lost session) and in a gate batch (`kingres_shard_xg_gate_failed` maps a connection error to `40001`). Both happen before the local commit, so nothing is committed; after the local commit the code only warns and never raises. Tests: `t/408` sections 7 and 8.
+- **R2-3:** a branch that was gated and begins again on a new session dooms the transaction at once (`40001`); it never takes a new snapshot behind its gate. Test: `t/408` section 9 (the error is first reported by the lost session; the second check is the new path, which cannot be reached by a test without the session loss being found first, so it is a guard).
+- **R2-4:** the cut-over takes the first gate by polling while it holds nothing, then tries the second gate once; when it is not free the attempt gives up and the gate of the first is released by the abort, instead of polling for the second with the first held (`part_gate_pair`). The move backs off and tries again.
+- **R2-5:** the cancel cases B1 and B2 (remote and local gate waits) are in `t/408`; the crash restart in place (F1) and the restartpoint, restart, immediate stop and promotion (F2) are in `t/410`.
+- **R2-6:** documented: the configuration check covers only the databases the control plane has sharding on, a value set in SQL with `ALTER DATABASE ... SET` bypasses it (`xg_modes()` shows what is set), and which errors a client retries.

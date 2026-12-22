@@ -66,3 +66,19 @@ func TestXgNotReadyOnPlainDatabase(t *testing.T) {
 		t.Fatalf("xg_ready() true is ready: %q", why)
 	}
 }
+
+// Review round 2 (R2-1): when the sharded databases cannot be listed, enforce is refused, never stored unchecked.
+func TestXgTargetDatabasesFailsClosed(t *testing.T) {
+	boom := errors.New("catalog unreachable")
+	if _, err := xgTargetDatabases(LevelCluster, "", func() (map[string]bool, error) { return nil, boom }); !errors.Is(err, boom) {
+		t.Fatalf("a listing error must be returned, got %v", err)
+	}
+	got, err := xgTargetDatabases(LevelDatabase, "shop", func() (map[string]bool, error) { return nil, boom })
+	if err != nil || len(got) != 1 || got[0] != "shop" {
+		t.Fatalf("database level needs no listing: %v %v", got, err)
+	}
+	got, err = xgTargetDatabases(LevelCluster, "", func() (map[string]bool, error) { return map[string]bool{"b": true, "a": true}, nil })
+	if err != nil || len(got) != 2 || got[0] != "a" {
+		t.Fatalf("cluster level lists the sharded databases: %v %v", got, err)
+	}
+}

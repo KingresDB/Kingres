@@ -673,7 +673,18 @@ kingres_shard_xg_branch_begin(KsConn *kc)
 		if (b->kc != kc)
 			refuse("a cross-group SERIALIZABLE transaction cannot use two roles on one node",
 				   "Do not switch the role (SET ROLE, SECURITY DEFINER) after the transaction reached a group.");
-		/* the session of this branch was closed and begins again: it starts over */
+		/*
+		 * The session of this branch was closed and begins again.  If the branch was gated, the gate went with the session: a new session would
+		 * take a new snapshot after other transactions may have committed there, so the transaction ends here (review round 2, R2-3).
+		 */
+		if (b->gated)
+		{
+			doom("a gated branch of the cross-group transaction lost its session");
+			ereport(ERROR,
+					(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+					 errmsg("could not serialize access: the cross-group transaction lost its session to node %d and the gate with it", kc->node_id),
+					 errhint("Run the transaction again.")));
+		}
 		b->gated = false;
 	}
 	else
@@ -794,7 +805,20 @@ kingres_shard_xg_gate_failed(KsConn *kc, bool fresh)
 				 errmsg("the gate objects of kingres_shard.serializable_across_groups = enforce do not exist on group %d", g),
 				 errhint("Run ALTER EXTENSION kingres_shard UPDATE on every node (kingres_shard 0.15 or later).")));
 	}
-	/* anything else (a node that is gone, a deadlock the detector ended): the caller re-throws it */
+	/*
+	 * A session that ended while the gate batch ran (the node went away, the connection broke): the transaction is doomed above and nothing was
+	 * committed (this is before COMMIT), so the application runs it again (review round 2, R2-2).
+	 */
+	if ((code == ERRCODE_CONNECTION_FAILURE || code == ERRCODE_CONNECTION_EXCEPTION || code == ERRCODE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT ||
+		 code == ERRCODE_ADMIN_SHUTDOWN || code == ERRCODE_CRASH_SHUTDOWN) && PQstatus(kc->conn) != CONNECTION_OK)
+	{
+		FlushErrorState();
+		ereport(ERROR,
+				(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+				 errmsg("could not serialize access: the cross-group transaction lost its session to node %d while taking the gate", kc->node_id),
+				 errhint("Run the transaction again.")));
+	}
+	/* anything else (a deadlock the detector ended, a node error of another kind): the caller re-throws it */
 }
 
 /* ------------------------------------------------------------------------

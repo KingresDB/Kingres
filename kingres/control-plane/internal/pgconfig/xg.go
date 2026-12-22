@@ -81,3 +81,22 @@ func (l *Leader) xgRefusal(ctx context.Context, servers []srv, databases []strin
 	return xgSetting + " = enforce is refused until every server has the gate objects of kingres_shard 0.15 (run ALTER EXTENSION kingres_shard UPDATE in the database): " + strings.Join(parts, "; ") +
 		". A server without them would run cross-group SERIALIZABLE transactions without the guarantee."
 }
+
+// xgTargetDatabases returns the databases whose readiness for enforce must be checked: the one database at
+// database level, else every database with sharding on. A failure to list them is returned, so that the caller
+// refuses the change instead of storing it unchecked.
+func xgTargetDatabases(level, scope string, list func() (map[string]bool, error)) ([]string, error) {
+	if level == LevelDatabase {
+		return []string{scope}, nil
+	}
+	m, err := list()
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for d := range m {
+		out = append(out, d)
+	}
+	sort.Strings(out)
+	return out, nil
+}

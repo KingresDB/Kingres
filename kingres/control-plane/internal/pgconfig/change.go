@@ -174,13 +174,11 @@ func (l *Leader) check(ctx context.Context, sn *snapshot, req api.ConfigChangeRe
 				}
 			}
 			if isXgEnforce(meta.Name, r.Text) {
-				var dbsForXg []string
-				if c.Level == LevelDatabase {
-					dbsForXg = []string{scope}
-				} else if m, err := l.st.shardedDatabases(ctx); err == nil {
-					for d := range m {
-						dbsForXg = append(dbsForXg, d)
-					}
+				dbsForXg, listErr := xgTargetDatabases(c.Level, scope, func() (map[string]bool, error) { return l.st.shardedDatabases(ctx) })
+				if listErr != nil {
+					// Fail closed: when the databases cannot be listed, the readiness of the servers cannot be checked.
+					bad("/value", "config_value_invalid", "enforce cannot be checked now: the sharded databases could not be listed ("+listErr.Error()+"). Try again.")
+					continue
 				}
 				if msg := l.xgRefusal(ctx, sn.servers, dbsForXg); msg != "" {
 					bad("/value", "config_value_invalid", msg)
