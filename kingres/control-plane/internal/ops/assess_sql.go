@@ -778,7 +778,7 @@ func (c *classifier) grant(t []sqlTok) stmtResult {
 		if len(parts) == 1 {
 			// the scope answers for "any table of the schema" with the name "*"
 			if c.sc.table(tableKey{parts[0], "*"}).InScope {
-				return res(verdictRefused, "grant_all_tables_in_schema", "GRANT ... ON ALL TABLES IN SCHEMA reaches a distributed table and is refused.", "Name the tables.")
+				return unknown("grant_all_tables_in_schema", "GRANT ... ON ALL TABLES IN SCHEMA reaches a distributed table: the rules say it is refused (name the tables), and a comparison run on 0.14 refused it for one schema and did not refuse it for another, so the outcome is not certain. Name the tables.")
 			}
 		}
 		return res(verdictNotAffected, "no_table_of_the_migration", "The statement names no table of the migration.", "")
@@ -849,12 +849,6 @@ func (c *classifier) comment(t []sqlTok) stmtResult {
 // schemaStmt: DROP SCHEMA and ALTER SCHEMA ... RENAME on a schema that holds a table of the migration (the guard of the extension).
 func (c *classifier) schemaStmt(t []sqlTok) stmtResult {
 	i := skipWords(t, 2, "if", "exists")
-	cascade := false
-	for _, x := range t {
-		if x.is("cascade") {
-			cascade = true
-		}
-	}
 	any := false
 	for i < len(t) && t[i].isName() {
 		if c.sc.table(tableKey{t[i].text, "*"}).InScope {
@@ -876,10 +870,7 @@ func (c *classifier) schemaStmt(t []sqlTok) stmtResult {
 		}
 		return res(verdictNotAffected, "schema_not_renamed", "The statement does not rename the schema.", "")
 	}
-	if cascade {
-		return refused("schema_holds_distributed_table", "DROP SCHEMA ... CASCADE of a schema that holds a distributed table is refused.", "Drop the tables one by one, then the schema.")
-	}
-	return unknown("schema_holds_distributed_table", "DROP SCHEMA of a schema that holds a distributed table: PostgreSQL refuses it while the schema is not empty, and the extension guards the drops.")
+	return refused("schema_holds_distributed_table", "DROP SCHEMA of a schema that holds a distributed table is refused, with or without CASCADE.", "Drop the tables one by one, then the schema.")
 }
 
 // firstColumnList reads the first parenthesised list at or after i and returns the plain column names in it (an expression is left out) and whether

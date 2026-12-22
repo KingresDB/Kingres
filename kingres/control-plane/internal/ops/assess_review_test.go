@@ -59,7 +59,9 @@ func TestReviewClassifier(t *testing.T) {
 		{"ALTER TABLE wallets ADD COLUMN u timestamptz DEFAULT '2026-01-01'", verdictUnknown, "add_column_default_text"},
 		// medium: schema statements
 		{"DROP SCHEMA sales CASCADE", verdictRefused, "schema_holds_distributed_table"},
-		{"DROP SCHEMA sales", verdictUnknown, "schema_holds_distributed_table"},
+		{"DROP SCHEMA sales", verdictRefused, "schema_holds_distributed_table"},
+		{"ALTER TABLE wallets ADD COLUMN a int REFERENCES orders (id)", verdictRefused, "foreign_key_not_distribution_column"},
+		{"GRANT SELECT ON ALL TABLES IN SCHEMA public TO app", verdictUnknown, "grant_all_tables_in_schema"},
 		{"DROP SCHEMA empty CASCADE", verdictNotAffected, "no_table_of_the_migration"},
 		{"ALTER SCHEMA sales RENAME TO s2", verdictRefused, "schema_holds_distributed_table"},
 		{"ALTER SCHEMA sales OWNER TO app", verdictNotAffected, "schema_not_renamed"},

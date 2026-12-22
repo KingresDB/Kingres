@@ -205,7 +205,15 @@ func (c *classifier) addAction(a []sqlTok, k tableKey, e scopeEntry) stmtResult 
 			}
 		case a[i].is("references"):
 			parts, _ := c.name(a, i+1)
-			out = worse(out, c.foreignKeyVerdict(parts, e))
+			fk := c.foreignKeyVerdict(parts, e)
+			// the new column cannot be the distribution column, so a key from it to a distributed table never joins the distribution columns
+			if pk, ok := c.key(parts); ok && !e.Reference {
+				if pe := c.sc.table(pk); pe.InScope && !pe.Reference {
+					fk = refused("foreign_key_not_distribution_column", "A foreign key between distributed tables must contain the distribution column of both tables; the new column is not the distribution column.",
+						"Add the column without the key and add a key on the distribution columns afterwards, or leave the key out.")
+				}
+			}
+			out = worse(out, fk)
 		case a[i].is("unique"), a[i].is("primary"):
 			if !e.Reference {
 				out = worse(out, refused("unique_without_distribution_column", fmt.Sprintf("A unique or primary key on the new column does not include the distribution column %q, so each group can enforce it only for its own rows.", e.Column),

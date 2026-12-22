@@ -41,18 +41,35 @@ func TestAssessmentOnARealCatalog(t *testing.T) {
 		"CREATE TABLE wallets (customer_id int PRIMARY KEY, balance bigint)",
 		"CREATE INDEX wbal ON wallets (balance)",
 		"CREATE TABLE exprs (a int, b int); CREATE UNIQUE INDEX exprs_lower ON exprs ((a + b))",
+		"CREATE TABLE ptab (id int, d date) PARTITION BY RANGE (d); CREATE TABLE ptab_1 PARTITION OF ptab FOR VALUES FROM ('2026-01-01') TO ('2027-01-01')",
 		"INSERT INTO kingres.dist_table VALUES ('wallets'::regclass, 'hash', 'customer_id')",
 	)
 	b := pgBackend{o: o}
 	ctx := context.Background()
-	cat, err := b.AssessCatalog(ctx, "postgres", []tableKey{{"public", "payments"}, {"public", "orders"}, {"public", "customers"}, {"public", "missing"}, {"public", "exprs"}},
-		[]tableKey{{"public", "wallets"}, {"public", "wbal"}, {"public", "refs"}})
+	cat, err := b.AssessCatalog(ctx, "postgres", []tableKey{{"public", "payments"}, {"public", "orders"}, {"public", "customers"}, {"public", "missing"}, {"public", "exprs"}, {"public", "ptab"}},
+		[]tableKey{{"public", "wallets"}, {"public", "wbal"}, {"public", "refs"}, {"public", "ptab_1"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	pay := cat.Tables[tableKey{"public", "payments"}]
 	if !pay.Exists || pay.Distributed || len(pay.Columns) != 3 || pay.Columns[0] != "customer_id" {
 		t.Fatalf("payments %+v", pay)
+	}
+	// the facts of the review: the type and collation of each column, a size that is not known (never analyzed), the partition and its parent, the schemas that hold a distributed table
+	if ct := pay.ColTypes["customer_id"]; !strings.HasPrefix(ct, "integer|") {
+		t.Fatalf("column types %v", pay.ColTypes)
+	}
+	if pay.Rows != nil {
+		t.Fatalf("a table that was never analyzed has no size estimate, got %d", *pay.Rows)
+	}
+	if pt := cat.Tables[tableKey{"public", "ptab"}]; !pt.Exists || pt.Kind != "p" || pt.Rows != nil {
+		t.Fatalf("partitioned parent %+v", pt)
+	}
+	if p1 := cat.Tables[tableKey{"public", "ptab_1"}]; p1.ParentOf == nil || *p1.ParentOf != (tableKey{"public", "ptab"}) || p1.ParentDist {
+		t.Fatalf("partition %+v", p1)
+	}
+	if strings.Join(cat.DistSchemas, ",") != "public" {
+		t.Fatalf("distributed schemas %v", cat.DistSchemas)
 	}
 	var us []string
 	for _, u := range pay.Uniques {

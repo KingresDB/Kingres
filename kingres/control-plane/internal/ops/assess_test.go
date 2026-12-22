@@ -106,7 +106,7 @@ func TestClassifyStatements(t *testing.T) {
 		{"TRUNCATE wallets", verdictSupported, "truncate"},
 		{"TRUNCATE wallets CASCADE", verdictUnknown, "truncate_cascade"},
 		{"GRANT SELECT ON wallets TO app", verdictSupported, "grant_revoke"},
-		{"GRANT SELECT ON ALL TABLES IN SCHEMA public TO app", verdictRefused, "grant_all_tables_in_schema"},
+		{"GRANT SELECT ON ALL TABLES IN SCHEMA public TO app", verdictUnknown, "grant_all_tables_in_schema"},
 		{"GRANT USAGE ON SCHEMA public TO app", verdictNotAffected, "no_table_of_the_migration"},
 		{"COMMENT ON TABLE wallets IS 'x'", verdictSupported, "comment"},
 		{"COMMENT ON COLUMN wallets.balance IS 'x'", verdictSupported, "comment"},
