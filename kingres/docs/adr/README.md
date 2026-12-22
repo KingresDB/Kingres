@@ -93,6 +93,7 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0084](0084-ai-agents-work-through-an-mcp-server-of-kingres-cli-with-the-sign-in-of-the-person.md) | AI agents work through an MCP server of kingres-cli, with the sign-in of the person | Proposed | 2026-12-16 | |
 | [0085](0085-serializable-across-shard-groups-is-kept-by-group-gates-and-an-epoch-check-in-an-opt-in-mode.md) | SERIALIZABLE across shard groups is kept by group gates and an epoch check, in an opt-in mode | Accepted | 2026-12-22 | issue 99 |
 | [0086](0086-the-change-data-capture-runner-runs-as-a-sidecar-container-of-every-server-pod.md) | The change data capture runner runs as a sidecar container of every server pod | Accepted | 2026-12-22 | change data capture on Kubernetes |
+| [0088](0088-a-configuration-change-has-a-read-only-readiness-result-that-never-certifies-from-a-stale-observation.md) | A configuration change has a read-only readiness result that never certifies from a stale observation | Accepted | 2026-12-22 | issue 117 |
 "Open decision #" refers to the table "Open decisions" in architecture.md.
 
 ## Statuses
