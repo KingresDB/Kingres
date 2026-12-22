@@ -38,7 +38,12 @@ type Report struct {
 	MemoryLimitBytes *int64         `json:"memoryLimitBytes"`
 	MemoryFreeBytes  *int64         `json:"memoryFreeBytes"`
 	Runners          int            `json:"runners"`
-	At               string         `json:"at"`
+	// RunnerFailures is the number of consecutive quick failures of runners (0 when the last runner ended cleanly or lived long); LastRunnerExit and
+	// LastRunnerExitAt say how and when the last failed one ended.  They are additive: a reader that does not know them ignores them.
+	RunnerFailures   int    `json:"runnerFailures"`
+	LastRunnerExit   string `json:"lastRunnerExit,omitempty"`
+	LastRunnerExitAt string `json:"lastRunnerExitAt,omitempty"`
+	At               string `json:"at"`
 }
 
 // ReportDriver is one line of drivers.manifest.

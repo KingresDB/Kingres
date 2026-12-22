@@ -146,6 +146,8 @@ func main() {
 
 	var mu sync.Mutex
 	children := map[int]*exec.Cmd{}
+	hl := newHealth(nil)
+	publish := func() {}
 	reportPath := c.report
 	if reportPath == "" && c.noDrop {
 		reportPath = filepath.Join(dir, "report.json")
@@ -153,8 +155,17 @@ func main() {
 	if reportPath != "" && reportPath != "off" {
 		pl := defaultPlaces()
 		count := func() int { mu.Lock(); defer mu.Unlock(); return len(children) }
-		publish := func() {
-			if err := writeReport(reportPath, buildReport(pl, c.maxChildren, count())); err != nil {
+		publish = func() {
+			rep := buildReport(pl, c.maxChildren, count())
+			n, last, at := hl.snapshot()
+			rep.RunnerFailures = n
+			if n > 0 {
+				rep.LastRunnerExit = last
+				if !at.IsZero() {
+					rep.LastRunnerExitAt = at.UTC().Format(time.RFC3339)
+				}
+			}
+			if err := writeReport(reportPath, rep); err != nil {
 				log.Printf("report: %v", err)
 			}
 		}
@@ -185,8 +196,15 @@ func main() {
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
+			// The launcher does not end for an error of accept (only a signal ends it): it waits and tries again.
 			log.Printf("accept: %v", err)
-			return
+			time.Sleep(backoffStart)
+			continue
+		}
+		if ok, wait := hl.allow(); !ok {
+			log.Printf("runner refused for %v after %d failures", wait.Round(time.Second), func() int { n, _, _ := hl.snapshot(); return n }())
+			_ = conn.Close()
+			continue
 		}
 		mu.Lock()
 		full := len(children) >= c.maxChildren
@@ -212,10 +230,12 @@ func main() {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		if err := cmd.Start(); err != nil {
 			log.Printf("start runner: %v", err)
+			hl.ended(0, err)
 			_ = f.Close()
 			continue
 		}
 		_ = f.Close() // the child has the connection; closing ours lets the end of the connection reach it
+		started := time.Now()
 		mu.Lock()
 		children[cmd.Process.Pid] = cmd
 		mu.Unlock()
@@ -224,6 +244,8 @@ func main() {
 			mu.Lock()
 			delete(children, pid)
 			mu.Unlock()
+			hl.ended(time.Since(started), err)
+			publish()
 			fmt.Fprintf(os.Stderr, "kingres-cdc-launcher: runner %d ended: %v\n", pid, err)
 		}(cmd.Process.Pid, cmd)
 	}
