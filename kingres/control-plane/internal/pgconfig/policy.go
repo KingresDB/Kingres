@@ -98,6 +98,8 @@ var clusterOnly = map[string]string{
 	"kingres_shard.enable_routing":             "a node that does not route returns other rows than one that does",
 	"kingres_shard.enable_distributed_scan":    "it decides how a statement reads other nodes",
 	"kingres_shard.serializable_across_groups": "a server that allows what the others refuse lets the write skew of issue 54 through, so one weaker server undermines refuse (ADR 0064)",
+	"kingres_shard.xg_gate_timeout":            "the wait for a gate and the idle bound of a cross-group transaction are part of the enforce mode of issue 99: servers that differ in them give a different answer to the same transaction (ADR 0085)",
+	"kingres_shard.xg_idle_timeout":            "the wait for a gate and the idle bound of a cross-group transaction are part of the enforce mode of issue 99: servers that differ in them give a different answer to the same transaction (ADR 0085)",
 	"kingres_ledger.block_interval":            "blocks closed by different rules make a chain that is hard to verify",
 	"kingres_ledger.max_block_transactions":    "blocks closed by different rules make a chain that is hard to verify",
 	"max_prepared_transactions":                "two-phase commit across nodes needs a usable value on every node",
