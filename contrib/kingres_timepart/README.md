@@ -5,7 +5,7 @@
 
 Time partitioning of ordinary and of distributed tables for KingresDB (a thin
 fork of PostgreSQL; one install script serves PostgreSQL 18.7 and 19.0),
-extension version 0.5 (`default_version` in `kingres_timepart.control`; 0.4 is the released version before it). For a
+extension version 0.6 (`default_version` in `kingres_timepart.control`; 0.5 is the released version before it). For a
 table partitioned by `RANGE` on a time column it:
 
 - creates the partitions for a period ahead (`create_ahead`);
@@ -1104,7 +1104,8 @@ Policies and history are in `pg_dump` output of the database (the three base
 tables and the sequence of `run_id` are extension configuration).
 
 **Who may dump and restore.** A dump needs a role that can read the base tables:
-a superuser, or any role that can read every table of the database, such as a
+a superuser, a member of the cluster role `kingres_admin` (from version 0.6, below),
+or any role that can read every table of the database, such as a
 member of `pg_read_all_data` (no `BYPASSRLS` is needed, and no row-level
 security is in the way). A database owner that is not a member of
 `pg_read_all_data` is refused like any role that does not own the tables; add
@@ -1119,7 +1120,18 @@ are from a run on PostgreSQL 18). A dump by a superuser and a dump by a member o
 identical. The restore needs a superuser, as `CREATE EXTENSION kingres_timepart`
 does, and the restore writes the policies as they were (the trigger that pins
 `created_by` and the other columns trusts a superuser only); a database owner
-that is not a superuser is refused. (Tests: `003_dump_restore.pl`.) After a restore the
+that is not a superuser is refused. (Tests: `003_dump_restore.pl`.)
+
+**The administrators of a KingresDB cluster (from version 0.6).** The role `root_admin` and every role that is a member of `kingres_admin` is not a
+superuser and is not a member of `pg_read_all_data`, so with version 0.5 a plain `pg_dump` of the whole database by it stopped with the sequence message
+above (found by an outside QA report). Version 0.6 grants `SELECT` on the three configuration tables and on the sequence behind `run_id` to `kingres_admin`
+when that role exists as the script runs (the control plane makes it before any database). That is all it grants: no write privilege, no privilege to another
+role, nothing on the lock and seal tables (they are not dumped), no change of a view or function. A database whose extension was made before the role
+exists, or that is still at 0.5, is refused as before until it is updated (`ALTER EXTENSION kingres_timepart UPDATE`), or until you grant by hand, as the
+owner of the extension: `GRANT SELECT ON kingres.timepart_policy_data, kingres.timepart_run_data, kingres.timepart_run_action_data TO kingres_admin;`
+and `GRANT SELECT ON SEQUENCE kingres.timepart_run_data_run_id_seq TO kingres_admin;`. The restore of such a dump still needs a superuser (above). A cluster that
+makes a role named `kingres_admin` for another purpose before the extension is installed gives that role the same read access: the name is the contract with the
+control plane. (Test: `t/015_dump_as_admin.pl`, on PostgreSQL 18 and 19.) After a restore the
 OIDs in a policy and in the history are stale, and the rows carry the stamp of
 another installation (see "Identity"): the table is found by name, the role by
 name, and the next `timepart_begin_run` replaces the OIDs and the stamp. A run that was `running` in the dump is marked `interrupted` by
@@ -1281,6 +1293,15 @@ no distributed table and the functions below see none.
   and does not leave its leaves out.
 
 ## Upgrade path
+
+Version 0.6 (release 0.6.0 of KingresDB) lets the administrators of the cluster dump the database (found by an outside QA report): `kingres_timepart--0.5--0.6.sql`
+and the install script `kingres_timepart--0.6.sql` (made by `mk-install-script.sh` from the 0.5 install script and the 0.5--0.6 script; `kingres_timepart--0.5.sql` is
+released and no longer generated). The script grants `SELECT` on `kingres.timepart_policy_data`, `kingres.timepart_run_data`, `kingres.timepart_run_action_data` and
+on the sequence behind `run_id` to the cluster role `kingres_admin`, when that role exists in the cluster when the script runs; it changes nothing else (no function,
+view or trigger, no write privilege, no other role). The reason and the test are in "Dump, restore, rename, drop" (`t/015_dump_as_admin.pl`; the regression test
+`upgrade` compares the catalog of the update from every earlier version with that of an install, with the role present). Nothing happens by itself when the package is
+upgraded: update the extension in each database (the operation of the control plane or `ALTER EXTENSION kingres_timepart UPDATE`); until then the dump by an
+administrator is refused as in 0.5.
 
 Version 0.5 (release 0.4.0 of KingresDB) adds the default partition and the SQL half of the gap check (issue 58 and
 issue 55): `kingres_timepart--0.4--0.5.sql` and the install script `kingres_timepart--0.5.sql` (made by `mk-install-script.sh` from the 0.4 install script and

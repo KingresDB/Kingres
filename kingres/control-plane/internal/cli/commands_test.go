@@ -127,6 +127,9 @@ func TestBodiesAndQueries(t *testing.T) {
 	cases := []tc{
 		{"database create", []string{"database", "create", "sales", "--sharded", "--buckets", "256", "--durability", "syncApply", "--ledger-mode", "appendOnly", "--owner", "app"},
 			"/api/v1/databases", `{"name":"sales","sharding":{"enabled":true,"bucketCount":256},"replication":{"durability":"syncApply"},"ledger":{"mode":"appendOnly"},"general":{"owner":"app"}}`, ""},
+		{"database create locale", []string{"database", "create", "words", "--lc-collate", "en_US.UTF-8", "--lc-ctype", "en_US.UTF-8"},
+			"/api/v1/databases", `{"name":"words","general":{"lcCollate":"en_US.UTF-8","lcCtype":"en_US.UTF-8"}}`, ""},
+		{"database create-options", []string{"database", "create-options"}, "/api/v1/database-create-options", "", ""},
 		{"atomic-visibility set", []string{"atomic-visibility", "set", "sales", "--mode", "enforce", "--scope", "statements"}, "/api/v1/databases/sales/atomic-visibility", `{"mode":"enforce","scope":"statements"}`, ""},
 		{"atomic-visibility status", []string{"atomic-visibility", "status", "sales"}, "/api/v1/databases/sales/atomic-visibility", "", ""},
 		{"atomic-visibility kill", []string{"atomic-visibility", "kill"}, "/api/v1/atomic-visibility/kill", "", ""},
