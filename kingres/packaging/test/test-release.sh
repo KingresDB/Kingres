@@ -875,6 +875,8 @@ check "the GitHub Packages step copies the operator image" has "docker buildx im
 check "the GitHub Packages step pushes the charts as OCI" has "helm push kingres-cluster-0.1.0.tgz oci://ghcr.io/kingresdb/charts"
 check "the GitHub Packages step logs out" has "docker logout ghcr.io"
 check "the operator image step makes the multi-architecture tag" has "docker buildx imagetools create -t kingres/operator:0.1.0 kingres/operator:0.1.0-amd64 kingres/operator:0.1.0-arm64"
+check "the runner image step builds and pushes kingres/cdc-runner" has "docker push kingres/cdc-runner:0.1.0"
+check "the GitHub Packages step copies the runner image" has "docker buildx imagetools create -t ghcr.io/kingresdb/cdc-runner:0.1.0 kingres/cdc-runner:0.1.0"
 check "nothing was pushed" remote_empty
 
 note "a second run into the same directory, and with the tags present"
