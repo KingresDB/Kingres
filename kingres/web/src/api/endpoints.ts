@@ -1429,6 +1429,14 @@ export const endpoints = {
       api.POST('/config/changes/{changeId}/revert', { params: { path: { changeId } } }),
     )) as Task,
   listConfigServers: () => j(api.GET('/config/servers')),
+  /** Read-only: whether a change is effective on every server it concerns (issue 117). Exactly one of the three selectors. */
+  getConfigReadiness: (q: {
+    changeId?: number
+    revision?: number
+    taskId?: number
+    serverIds?: string
+    database?: string
+  }) => j(api.GET('/config/readiness', { params: { query: q } })),
   getConfigSummary: () => j(api.GET('/config/summary')),
   getClusterTime: () => j(api.GET('/config/time')),
   listTimeZones: () => j(api.GET('/config/time-zones')),
