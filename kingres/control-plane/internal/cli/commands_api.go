@@ -152,9 +152,9 @@ func apiCallCommand() *Command {
 			}
 			// The commands ask before a change that destroys or changes trust; the raw call asks when the operation
 			// may change the cluster (not a GET or HEAD, not a dry run), so that it is not the way around the question.
-			// It is one of the commands that asked nothing before release 0.5.2, so without a terminal it warns.
+			// Without a terminal and without --yes it refuses (a warning only in releases before 0.6.0).
 			if apiCallMayChange(op.Method) && !dryRun(req) {
-				if err := c.confirmOrWarn("call " + op.ID + " (" + op.Method + " " + op.Path + "), which may change the cluster"); err != nil {
+				if err := c.confirm("call " + op.ID + " (" + op.Method + " " + op.Path + "), which may change the cluster"); err != nil {
 					return err
 				}
 			}

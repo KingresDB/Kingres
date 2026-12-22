@@ -77,9 +77,6 @@ type Spec struct {
 	// Confirm, when set, is the phrase of the question before a destroying call
 	// ("drop the database %s", filled with the first argument).
 	Confirm string
-	// Soft is set on the commands that asked nothing before release 0.5.2: without a terminal and without --yes they
-	// go on and print a warning (from release 0.6.0 they refuse like the others).
-	Soft bool
 	// NeedBody refuses the command when neither a flag nor --data gives a member (the server would answer 400 or 415).
 	NeedBody bool
 	// Explain, when set, returns what is said before the question (with a terminal and without --yes): it may call the server (the plan of a going back, whose per-method
