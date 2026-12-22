@@ -64,7 +64,7 @@ Everything that identifies a run is written, measured and not typed, into `label
 
 ## 5. Rerunning on your hardware
 
-You need Linux (or WSL2) with Docker, 24 GB of free memory for the full plan (8 GB is enough for the smoke profile), 60 GB of free disk, a Go toolchain (to build `kingres-bench`), and the repository at the revision named in the results. The scripts refuse to start a system without a go-ahead file: this is an accident guard of the project. Make your own: `echo "my rerun, <name>, <date>" > ~/.kingres-bench-go`.
+You need Linux (or WSL2) with Docker, `jq`, 24 GB of free memory for the full plan (8 GB is enough for the smoke profile), 60 GB of free disk, a Go toolchain (to build `kingres-bench`), and the repository at the revision named in the results. The scripts refuse to start a system without a go-ahead file: this is an accident guard of the project. Make your own: `echo "my rerun, <name>, <date>" > ~/.kingres-bench-go`.
 
 ```sh
 # 1. build the harness (once) and take the image of the build under test

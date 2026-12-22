@@ -108,6 +108,42 @@ shard_psql() {
 group_of() { shard_psql "SELECT group_id FROM kingres.node WHERE host = '$1' AND role = 'primary' LIMIT 1"; }
 group_primary() { shard_psql "SELECT host || ':' || port FROM kingres.node WHERE group_id = $1 AND role = 'primary' LIMIT 1"; }
 
+# apply_common DIR: the settings of pg-common.conf are applied at the cluster level through the product's own configuration path (POST /config/changes/preview, then
+# POST /config/changes, then POST /config/restarts for the settings that need a restart), as an operator would. A setting the product refuses or manages (the preview
+# says so, with its text) is left out and its refusal is written to DIR/config-refused.tsv: that text is the reason in systems/settings-differences.txt. The cluster is fresh,
+# so the restart is no downtime that matters; the cluster is waited for again afterwards.
+apply_common() {
+  local dir="$1" items body out prev i id
+  mkdir -p "${dir}"
+  : >"${dir}/config-refused.tsv"
+  items="$(awk -F= '/^[[:space:]]*#/ || NF < 2 { next } { n = $1; v = $2; gsub(/^[ \t]+|[ \t]+$/, "", n); gsub(/^[ \t]+|[ \t]+$/, "", v); print n "\t" v }' "${here}/pg-common.conf" |
+    jq -R -s -c 'split("\n") | map(select(length > 0) | split("\t") | {name: .[0], level: "cluster", value: .[1]})')"
+  for i in 1 2 3; do
+    body="{\"changes\":${items}}"
+    out="$(rest 1 POST /config/changes/preview "${body}")"
+    [ "$(code_of "${out}")" = 200 ] || die "config preview answered $(code_of "${out}"): $(body_of "${out}" | cut -c1-300)"
+    prev="$(body_of "${out}")"
+    [ "$(printf '%s' "${prev}" | jq -r .valid)" != true ] || break
+    printf '%s' "${prev}" | jq -r --argjson it "${items}" '.problems[] | [($it[.index].name), .code, .message] | @tsv' >>"${dir}/config-refused.tsv"
+    items="$(printf '%s' "${prev}" | jq -c --argjson it "${items}" '[.problems[].index] as $bad | [range(0; $it | length) | select(. as $k | $bad | index($k) | not) | $it[.]]')"
+  done
+  [ "$(printf '%s' "${prev}" | jq -r .valid)" = true ] || die "the configuration preview is still invalid after dropping the refused settings: $(printf '%s' "${prev}" | cut -c1-400)"
+  out="$(rest 1 POST /config/changes "{\"changes\":${items}}")"
+  [ "$(code_of "${out}")" = 202 ] || die "config apply answered $(code_of "${out}"): $(body_of "${out}" | cut -c1-300)"
+  id="$(body_of "${out}" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')"
+  task_wait 1 "${id}" 300
+  if [ "$(printf '%s' "${prev}" | jq -r '.restartServerIds | length')" != 0 ]; then
+    out="$(rest 1 POST /config/restarts '{"acknowledgeDowntime":true}')"
+    case "$(code_of "${out}")" in
+      202) task_wait 1 "$(body_of "${out}" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')" 900 ;;
+      409) : ;; # nothing_pending
+      *) die "config restart answered $(code_of "${out}"): $(body_of "${out}" | cut -c1-300)" ;;
+    esac
+  fi
+  rest 1 GET /config/summary | head -1 | cut -c1-400 >"${dir}/config-summary.json" || true
+  kgb_wait 300 cluster_whole || die "the cluster is not whole after the configuration change"
+}
+
 # start_server N: the volume and the container of server N (server N has the address 172.30.0.1N)
 start_server() {
   local n="$1"
@@ -186,6 +222,8 @@ cmd_up() {
   if [ "${servers}" -gt 1 ]; then
     kgb_wait 900 standbys_ready "${servers}" || die "the standbys are not ready after 15 minutes"
   fi
+  # the common settings, through the product's own configuration path, as an operator would (the cluster is formed, the standbys are ready)
+  apply_common "${sdir}/config"
   note "S$([ "${servers}" = 1 ] && echo 3 || echo 4) up: ${servers} server(s), failover timeout ${ftimeout} s, ${buckets} buckets"
 }
 
@@ -247,6 +285,7 @@ case "${sub}" in
   ready) cluster_whole ;;
   failover-reports) failover_reports ;;
   group-of) group_of "$1" ;;
+  apply-common) apply_common "$1" ;;
   group-primary) group_primary "$1" ;;
   setup-connstr) cmd_setup_connstr ;;
   wal-connstrs) cmd_wal_connstrs ;;

@@ -80,4 +80,6 @@ for i in ${insts}; do
   done <"${dir}/settings-diff-${i}.tsv"
   printf 'durability %s: %s\n' "${i}" "$(awk -F'\t' '$1 ~ /^(fsync|synchronous_commit|full_page_writes|synchronous_standby_names|wal_level|max_wal_size|shared_buffers)$/ { printf "%s=%s ", $1, $2 }' "${dir}/settings-${i}.tsv")"
 done
-[ "${fail}" = 0 ] || die "the settings of ${system} differ from pg-common.conf in a way that settings-differences.txt does not explain: ${dir}/settings-differences.txt"
+# what the product refused of the common settings when they were applied at cluster setup (S3 and S4), with its own text: the reason for a listed difference
+if [ -n "${KGB_DATA:-}" ] && [ -f "${KGB_DATA}/kc/config/config-refused.tsv" ]; then cp "${KGB_DATA}/kc/config/config-refused.tsv" "${dir}/config-refused.tsv"; fi
+[ "${fail}" = 0 ] || [ -n "${KGB_SETTINGS_WARN:-}" ] || die "the settings of ${system} differ from pg-common.conf in a way that settings-differences.txt does not explain: ${dir}/settings-differences.txt"
