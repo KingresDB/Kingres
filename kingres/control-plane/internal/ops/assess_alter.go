@@ -223,6 +223,9 @@ func (c *classifier) addAction(a []sqlTok, k tableKey, e scopeEntry) stmtResult 
 			j := i + 1
 			end := j
 			depth := 0
+			if end < len(a) && a[end].is("null") {
+				end++ // DEFAULT NULL: the word is the value, not the constraint NULL
+			}
 			for end < len(a) {
 				if a[end].isSym("(") {
 					depth++
@@ -279,7 +282,20 @@ func defaultVerdict(d []sqlTok, typ []string) (stmtResult, bool) {
 			break
 		}
 	}
-	if len(lit) >= 2 && lit[0].isSym("-") {
+	for len(lit) >= 2 && lit[0].isSym("(") && lit[len(lit)-1].isSym(")") {
+		lit = lit[1 : len(lit)-1]
+	}
+	// CAST(literal AS type)
+	if len(lit) >= 5 && lit[0].is("cast") && lit[1].isSym("(") && lit[len(lit)-1].isSym(")") {
+		for i := 2; i < len(lit); i++ {
+			if lit[i].is("as") {
+				typ = append(typ, wordsOf(lit[i+1:len(lit)-1])...)
+				lit = lit[2:i]
+				break
+			}
+		}
+	}
+	if len(lit) >= 2 && (lit[0].isSym("-") || lit[0].isSym("+")) {
 		lit = lit[1:]
 	}
 	if len(lit) == 1 && (lit[0].kind == 'n' || lit[0].kind == 's' || lit[0].is("true") || lit[0].is("false") || lit[0].is("null")) {
@@ -288,8 +304,16 @@ func defaultVerdict(d []sqlTok, typ []string) (stmtResult, bool) {
 		}
 		return stmtResult{}, false
 	}
-	return refused("add_column_default_not_constant", "ADD COLUMN with a default that is not a constant would give different values on different nodes.",
-		"Add the column without a default and UPDATE it, or use a constant default."), true
+	// refused only for what is certainly not a constant: a function call or a clock word; any other form (.5, 0x1F, ...) is left to a rehearsal
+	for i, x := range d {
+		clock := x.is("current_timestamp") || x.is("current_date") || x.is("current_time") || x.is("localtimestamp") || x.is("localtime") || x.is("current_user") || x.is("session_user")
+		call := x.kind == 'w' && i+1 < len(d) && d[i+1].isSym("(") && !x.is("cast")
+		if clock || call {
+			return refused("add_column_default_not_constant", "ADD COLUMN with a default that is not a constant would give different values on different nodes.",
+				"Add the column without a default and UPDATE it, or use a constant default."), true
+		}
+	}
+	return unknown("add_column_default_form", "The form of this default is not covered by the static rules; the extension accepts only a constant (a literal, optionally cast)."), true
 }
 
 func wordsOf(t []sqlTok) []string {

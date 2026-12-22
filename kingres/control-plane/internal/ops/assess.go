@@ -181,8 +181,13 @@ func (c *collectScope) index(k tableKey) (tableKey, bool) {
 	c.names[k] = true
 	return tableKey{}, false
 }
-func (c *collectScope) ambiguous(string, string) []string { return nil }
-func (c *collectScope) created(tableKey, tableKey)        {}
+
+// ambiguous records a bare name: the catalog read looks it up in every schema that holds a distributed table (the key has an empty schema)
+func (c *collectScope) ambiguous(table, _ string) []string {
+	c.names[tableKey{"", table}] = true
+	return nil
+}
+func (c *collectScope) created(tableKey, tableKey) {}
 
 // plannedScope is the state after the migration: a proposed table is distributed as proposed, a table that is distributed stays as it is.
 type plannedScope struct {
@@ -798,9 +803,38 @@ func (b pgBackend) AssessCatalog(ctx context.Context, db string, proposed, other
 			return err
 		}
 		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-		all := append(append([]tableKey{}, proposed...), others...)
-		ss, ns := splitKeys(all)
 		rows, err := tx.Query(ctx, `
+			SELECT DISTINCT n.nspname FROM kingres.dist_table d JOIN pg_catalog.pg_class c ON c.oid = d.relid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace`)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var n string
+			if err := rows.Scan(&n); err != nil {
+				rows.Close()
+				return err
+			}
+			cat.DistSchemas = append(cat.DistSchemas, n)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		sort.Strings(cat.DistSchemas)
+		// a bare name (empty schema) is looked up in every schema that holds a distributed table
+		var expanded []tableKey
+		for _, k := range others {
+			if k.Schema != "" {
+				expanded = append(expanded, k)
+				continue
+			}
+			for _, sch := range cat.DistSchemas {
+				expanded = append(expanded, tableKey{sch, k.Table})
+			}
+		}
+		all := append(append([]tableKey{}, proposed...), expanded...)
+		ss, ns := splitKeys(all)
+		rows, err = tx.Query(ctx, `
 			SELECT u.s, u.t, r.oid IS NOT NULL, coalesce(r.relkind::pg_catalog.text, ''), d.relid IS NOT NULL, coalesce(d.method, ''), coalesce(d.dist_column::pg_catalog.text, ''),
 			       CASE WHEN r.oid IS NULL THEN NULL
 			            WHEN r.relkind = 'p' THEN (SELECT CASE WHEN pg_catalog.bool_or(c2.reltuples < 0) THEN NULL ELSE pg_catalog.sum(c2.reltuples)::pg_catalog.int8 END
@@ -848,24 +882,6 @@ func (b pgBackend) AssessCatalog(ctx context.Context, db string, proposed, other
 		if err := rows.Err(); err != nil {
 			return err
 		}
-		rows, err = tx.Query(ctx, `
-			SELECT DISTINCT n.nspname FROM kingres.dist_table d JOIN pg_catalog.pg_class c ON c.oid = d.relid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace`)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var n string
-			if err := rows.Scan(&n); err != nil {
-				rows.Close()
-				return err
-			}
-			cat.DistSchemas = append(cat.DistSchemas, n)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		sort.Strings(cat.DistSchemas)
 		ps, pn := splitKeys(proposed)
 		rows, err = tx.Query(ctx, `
 			SELECT n.nspname, c.relname, pg_catalog.array_agg(a.attname::pg_catalog.text ORDER BY a.attnum),

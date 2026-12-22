@@ -310,3 +310,46 @@ func TestReviewCancelled(t *testing.T) {
 		t.Fatal("expected an error")
 	}
 }
+
+// R2-1: an unqualified name may be read by the server in another schema through its search path; a table of that name that is distributed already (and not in
+// the request) makes the answer unknown, never notAffected.
+func TestReviewAmbiguousWithADistributedTableOfAnotherSchema(t *testing.T) {
+	cat := assessCatalog{Tables: map[tableKey]assessTable{
+		{"public", "payments"}: {Exists: true},
+		{"app", "payments"}:    {Exists: true, Distributed: true, DistColumn: "id"},
+	}, DistSchemas: []string{"app"}}
+	sc := newPlannedScope(cat, nil)
+	r := classifyStatementText("ALTER TABLE payments ENABLE ROW LEVEL SECURITY", "public", sc)
+	if r.Verdict != verdictUnknown || r.Code != "ambiguous_table_name" {
+		t.Fatalf("%+v", r)
+	}
+	if r := classifyStatementText("ALTER TABLE public.payments ENABLE ROW LEVEL SECURITY", "public", sc); r.Verdict != verdictNotAffected {
+		t.Fatalf("a qualified name is not ambiguous: %+v", r)
+	}
+	// the first pass asks the catalog about the bare name
+	col := &collectScope{names: map[tableKey]bool{}}
+	classifyStatementText("ALTER TABLE payments ADD COLUMN a int", "public", col)
+	if !col.names[tableKey{"", "payments"}] {
+		t.Fatalf("bare name not recorded: %v", col.names)
+	}
+}
+
+// R2-2: the constant defaults the extension accepts are never refused.
+func TestReviewConstantDefaults(t *testing.T) {
+	for _, d := range []string{"NULL", ".5", "0x1F", "(1)::int", "CAST(1 AS int)", "-1", "(1)", "'a'::text", "true"} {
+		r := classifyStatementText("ALTER TABLE wallets ADD COLUMN c int DEFAULT "+d, "public", reviewScope())
+		if r.Verdict == verdictRefused {
+			t.Errorf("DEFAULT %s: %+v", d, r)
+		}
+	}
+	for _, d := range []string{"NULL", "(1)::int", "CAST(1 AS int)"} {
+		if r := classifyStatementText("ALTER TABLE wallets ADD COLUMN c int DEFAULT "+d, "public", reviewScope()); r.Verdict != verdictSupported {
+			t.Errorf("DEFAULT %s should be supported: %+v", d, r)
+		}
+	}
+	for _, d := range []string{"now()", "CURRENT_TIMESTAMP", "random()", "nextval('s')"} {
+		if r := classifyStatementText("ALTER TABLE wallets ADD COLUMN c int DEFAULT "+d, "public", reviewScope()); r.Verdict != verdictRefused {
+			t.Errorf("DEFAULT %s should be refused: %+v", d, r)
+		}
+	}
+}

@@ -47,7 +47,7 @@ func TestAssessmentOnARealCatalog(t *testing.T) {
 	b := pgBackend{o: o}
 	ctx := context.Background()
 	cat, err := b.AssessCatalog(ctx, "postgres", []tableKey{{"public", "payments"}, {"public", "orders"}, {"public", "customers"}, {"public", "missing"}, {"public", "exprs"}, {"public", "ptab"}},
-		[]tableKey{{"public", "wallets"}, {"public", "wbal"}, {"public", "refs"}, {"public", "ptab_1"}})
+		[]tableKey{{"public", "wallets"}, {"public", "wbal"}, {"public", "refs"}, {"public", "ptab_1"}, {"", "wallets"}})
 	if err != nil {
 		t.Fatal(err)
 	}
