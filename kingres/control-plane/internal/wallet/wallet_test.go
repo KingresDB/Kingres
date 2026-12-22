@@ -183,7 +183,7 @@ func TestWindowAndRecover(t *testing.T) {
 	if r.RecoveredAfterS != 4 || r.NeverRecovered || r.BeforeRate != 10 || r.LongestGapMs < 3900 || r.LongestGapMs > 4100 {
 		t.Fatalf("%+v", r)
 	}
-	if r.FirstOKAfterMs < 3900 || r.FirstOKAfterMs > 4100 {
-		t.Fatalf("first ok after %v", r.FirstOKAfterMs)
+	if r.FirstOKAfterMs < 3900 || r.FirstOKAfterMs > 4100 || r.OutageEndMs < 3900 || r.OutageEndMs > 4100 {
+		t.Fatalf("first ok after %v, outage end %v", r.FirstOKAfterMs, r.OutageEndMs)
 	}
 }

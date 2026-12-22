@@ -22,7 +22,7 @@ Issue 119 asks the project to publish, with the comparison of KingresDB against 
 
 ## Consequences
 
-- The comparison is repeatable by another team in part (a smoke profile with expected correctness results, about 40 minutes) or in whole (about 17 hours of an exclusive machine).
+- The comparison is repeatable by another team in part (a smoke profile with expected correctness results, about 30 minutes) or in whole (about 13 hours of an exclusive machine).
 - The failure injection is container-level and the power-off row measures how fast the control plane reacts, not what a power failure does to unflushed data; the package says so. S2's failover timers can be set below S4's 30-second floor, which favours S2 in the detection time; the report prints both floors and the defaults.
 - A pilot (a few minutes per system, marked invalid by construction) proved the pipeline and found the faults above; it gives no figure.
 - The Patroni baseline configuration has not been reviewed by an outside expert (decision `P17-P2` of the design). A published comparison says so until it is.

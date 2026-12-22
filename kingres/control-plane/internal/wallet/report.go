@@ -86,9 +86,10 @@ type Event struct {
 // Recovery is what happened after an event that disturbs the service (a failover, a rebalance).
 type Recovery struct {
 	EventNs         int64   `json:"event_ns"`
-	FirstOKAfterMs  float64 `json:"first_ok_after_ms"` // from the event to the first acknowledged transfer that STARTED after it
-	LongestGapMs    float64 `json:"longest_gap_ms"`    // the longest time with no acknowledged transfer completing, from the event on
-	RecoveredAfterS float64 `json:"recovered_after_s"` // from the event to the end of the last second below half of the rate before it (0: never below)
+	FirstOKAfterMs  float64 `json:"first_ok_after_ms"`        // from the event to the first acknowledged transfer that STARTED after it (a transfer in flight when the fault came may still succeed within milliseconds: this is not the outage)
+	OutageEndMs     float64 `json:"first_ok_after_outage_ms"` // from the event to the acknowledged transfer that ends the longest gap: the first committed write after the outage (-1: the gap lasts to the end of the run)
+	LongestGapMs    float64 `json:"longest_gap_ms"`           // the longest time with no acknowledged transfer completing, from the event on
+	RecoveredAfterS float64 `json:"recovered_after_s"`        // from the event to the end of the last second below half of the rate before it (0: never below)
 	BeforeRate      float64 `json:"before_rate_tps"`
 	NeverRecovered  bool    `json:"never_recovered"`
 }
@@ -123,14 +124,17 @@ func Recover(ops []Op, beforeFrom, eventNs, endNs int64) Recovery {
 	}
 	sort.Slice(oks, func(i, j int) bool { return oks[i] < oks[j] })
 	prev := eventNs
+	r.OutageEndMs = 0
 	for _, t := range oks {
 		if g := t - prev; float64(g)/1e6 > r.LongestGapMs {
 			r.LongestGapMs = float64(g) / 1e6
+			r.OutageEndMs = float64(t-eventNs) / 1e6
 		}
 		prev = t
 	}
 	if g := float64(endNs-prev) / 1e6; len(oks) == 0 || g > r.LongestGapMs {
 		r.LongestGapMs = g
+		r.OutageEndMs = -1
 	}
 	// the last whole second after the event whose acknowledged count is below half of the rate before it
 	nsec := int((endNs - eventNs) / 1e9)

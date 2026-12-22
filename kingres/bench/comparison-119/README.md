@@ -51,7 +51,7 @@ All are open source in this folder's parent. `kingres-bench wallet-run` is the t
 
 - **W9, transfers with invariants** (the workload issue 119 asks for). `wallets` rows of balance 1000; each client issues transfers on an **open-loop** schedule (a fixed rate per client, or a closed loop with rate 0). One transfer is one transaction: two balance updates (lower id first) and one row in `transfers` with a **unique reference** (`seed-client-sequence`). A refused attempt (serialization failure, deadlock) or an attempt that ended without an answer (a lost connection, a timeout) is retried up to three times with the **same reference**; a retry that meets its own reference in the unique key counts as acknowledged, because the earlier attempt committed. After the load the whole data is read back and checked: no reference twice, every acknowledged transfer present and unchanged, no refused transfer present, nothing present that was never sent, **every wallet's balance equal to 1000 plus the sum of the transfers that touch it** (so two wrong balances that cancel in the total are caught), and the total. A transfer that ended without an answer and was never settled is counted as `unknown` and may be present or absent. Any violation makes the run exit 1 and the cell invalid for that system. The checks are unit-tested with mutants (a duplicate, a missing acknowledged row, a balance moved between two wallets with an unchanged total, a refused transfer that exists, a transfer never sent, a missing wallet): `go test ./internal/wallet`.
 - **W10, rebalance under load** (the issue's own scenario; S4 only). Twelve buckets, three servers, the W9 load running the whole time. `weight`: the weight of server 1 is changed to 2 and a rebalance runs (4/4/4 buckets become 6/3/3). `addnode`: a fourth empty server joins and a rebalance runs; the join and the rebalance are cut apart in the figures (`join_cut_*`). Reported: acknowledged transfers a second, p50, p95 and p99 latency, retries and errors **before, during and after**, the longest time with no acknowledged transfer, the time until the rate is back, the duration of the change, the placement of the buckets before and after, and the W9 invariants on the final data.
-- **W9 under failover** (S2 and S4). One fault from outside at a fixed time in a fresh system, with the same four faults as `failover.sh`: P1 `docker kill` of the primary's server (the server is started again 30 s later, the repair), P2 isolation from the network for 75 s, P3 `kill -9` of the postmaster, P4 `kill -STOP` of the control process (Patroni or `kingresd`) for 75 s. Reported: the same before, during and after figures, **the time to the first acknowledged transfer that started after the fault**, the longest gap, **the time to restored redundancy** (from the fault, and from the repair: the moment the system reports every node a running standby of its primary again, read once a second), and the W9 invariants.
+- **W9 under failover** (S2 and S4). One fault from outside at a fixed time in a fresh system, with the same four faults as `failover.sh`: P1 `docker kill` of the primary's server (the server is started again 30 s later, the repair), P2 isolation from the network for 75 s, P3 `kill -9` of the postmaster, P4 `kill -STOP` of the control process (Patroni or `kingresd`) for 75 s. Reported: the same before, during and after figures, **the time to the first committed transfer after the outage** (`first_ok_after_outage`), the longest gap, **the time to restored redundancy** (from the fault, and from the repair: the moment the system reports every node a running standby of its primary again, read once a second), and the W9 invariants.
 - **W1 and W2a** (pgbench: single-key reads and writes, a routed tpcb-like transaction) as in the earlier plan, for the throughput and latency floor.
 
 Latency is the time from the first attempt to the acknowledgement (retries included); `latency_p99_from_due` is measured from the time the open-loop schedule wanted the transfer to start, so a client that falls behind its schedule shows it (it is the figure to read when a system saturates).
@@ -73,7 +73,7 @@ docker pull kingres/kingres:0.5.6-pg18            # or the image whose digest th
 export KGB_IMAGE=kingres/kingres:0.5.6-pg18 KGB_DATA=$HOME/kgb-data KINGRES_BENCH_BIN=$HOME/kingres-bench
 # 2. build the Patroni image from it (needs the network; the pins are in systems/patroni-constraints.txt)
 bash kingres/bench/systems/s2-patroni.sh build
-# 3. the smoke profile (about 25 minutes): run it and compare with the expected results of section 6
+# 3. the smoke profile (about 30 minutes): run it and compare with the expected results of section 6
 PROOF=1 bash kingres/bench/campaign-run.sh --image "$KGB_IMAGE" --out "$HOME/kgb-smoke" kingres/bench/campaigns/smoke119.plan
 # 4. the full plan (section 7), on a machine with nothing else running
 bash kingres/bench/campaign-run.sh --image "$KGB_IMAGE" --out "$HOME/kgb-119" kingres/bench/campaigns/issue119.plan
@@ -93,7 +93,7 @@ Use `KGB_PIN=1` only on a machine with at least 24 hardware threads (the pins in
 bash kingres/bench/campaign-run.sh --image "$KGB_IMAGE" --out "$HOME/kgb-119" kingres/bench/campaigns/issue119.plan
 ```
 
-Expected duration on the developer machine: about 17 hours of exclusive machine time (part A 2.5 h, part B 3 h, part C 8 h because every failover cell builds a fresh system and waits for the redundancy to return, part D 1.5 h, bring-ups and repeated invalid cells the rest); `campaign-run.sh --dry-run` lists the cells. It needs the three heavy slots free of other work. Disk: about 40 GB of WSL file system at the peak, and 1 to 2 GB of results.
+Expected duration on the developer machine: about 13 hours of exclusive machine time (part A 2.4 h, part B 3.5 h, part C 5 h because every failover cell builds a fresh system and waits for the redundancy to return, part D 2 h), and at most about 18 hours if the redundancy waits (15 minutes each) and failing rebalances run to their limits, plus repeated invalid cells; `campaign-run.sh --dry-run` lists the cells. It needs the three heavy slots free of other work. Disk: about 40 GB of WSL file system at the peak, and 1 to 2 GB of results.
 
 ## 8. The result directory and how the tables are rebuilt
 
@@ -124,7 +124,27 @@ The invariant check itself needs the database rows and is not recomputed from `o
 
 ## 9. The pilot
 
-PILOT_SECTION
+The pilot ran on 2026-12-22 on the machine that will run the campaign, with other agents' work present (so every repetition was marked invalid by `PROOF=1`, by construction), in one heavy slot, from the image `kingres:0.5.6-pg18` (`78f5ef3cbe51`, PostgreSQL 18.7), one repetition per cell, 45 to 240 seconds of load. **It gives no figure and none of its numbers may be quoted.** What it proved and found:
+
+| Cell | What the pilot showed (pipeline, not performance) |
+|---|---|
+| W9 on S1, S2, S3, S4 (45 s) | the load, the read-back and the checks run on every system; **0 violations on all four**; S4 with 8 clients at 20 transfers a second each could not keep the schedule (about 50 transfers a second carried, p50 about 150 ms, from the cost of a distributed transaction), so the steady-state cells of the plan use 3 transfers a second for each of 16 clients (48 in all) |
+| W9 failover, S2, P1 (kill of the primary's server, started again 20 s later) | outage about 21 s, redundancy lost 2 s after the fault and restored 12 s after the repair; 0 violations; some transfers `unknown` (the lost answers), each settled by its unique reference |
+| W9 failover, S4, P1 | outage and recovery measured, redundancy restored 8 s after the repair, 0 violations |
+| W10, S4, weight 2:1:1 (12 buckets, one writer, as in the issue) | rebalance done, buckets 4/4/4 became 6/3/3, no transfer failed, 0 violations |
+| W10, S4, weight 2:1:1 (16 clients, 48 transfers a second) | rebalance done, 6/3/3, no transfer failed, longest time without an acknowledged transfer 0.2 s, 0 violations |
+
+What the pilot **found in the tooling** (fixed before the campaign; each is in ADR 0090 and in the design note of 2026-12-22):
+
+1. A cell that stopped early left its load running in the shared client container, and the load wrote into the next cluster; the invariant checks reported thousands of transfers nobody had sent in it. This is also the evidence that the checks bite. Every cell now stops such loads at its start and at its end, and every reference carries a run id.
+2. The wall clock of the WSL2 machine ran 5 percent fast against the monotonic clock (30 s of `sleep` took 31.5 s), so an event stamped with the wall clock lay 2.9 s from the load's own times 44 s into a run. Events are read from `/proc/uptime`. The older scripts `failover.sh` and `w7-move.sh` still use the wall clock; they are not part of this campaign and must be fixed before they are used.
+3. S2 served the certificate of node 1 from every node, so after a failover the old primary came back as a replica that never attached. S2 now serves one certificate that names every node.
+4. Two Python packages of the Patroni image had moved since `versions.lock` froze them; the image is now installed under `systems/patroni-constraints.txt`.
+5. A figure "time to the first acknowledged transfer after the fault" was met by transfers that were in flight when the fault came; the report now gives the time to the acknowledged transfer that ends the longest gap (`first_ok_after_outage`).
+
+An unplanned observation about the product, not changed: in a run in which a stale load added to the cell's own, about 210 cross-group transfers a second ran during a rebalance, and the bucket moves failed and were tried again (about 80 seconds a try) until the task failed after about 8 minutes; with the cell's own 48 a second, and with one writer, the same weight change succeeded. The cause was not diagnosed; the plan has a deliberate high-load cell (`weight-hi`) to measure it, and a failed rebalance is recorded as a result (`rebalance_state_is_done 0`).
+
+**Not yet run:** the `addnode` cell to its end with a successful rebalance, W9 on S1 to S4 at the sizes of the plan (100,000 wallets, 300 s), the pgbench cells W1 and W2a of part B on this build, the failover faults P2, P3 and P4, and S2 at the `defaults` profile after the certificate fix. The smoke profile covers the first four of these in a short form.
 
 ## 10. What is not claimed
 

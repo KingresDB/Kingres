@@ -329,6 +329,7 @@ func cmdWalletReport(args []string, out, errw io.Writer) int {
 	lines = append(lines,
 		fmt.Sprintf("during_window\t%.1f\ts", float64(en-bg)/1e9),
 		fmt.Sprintf("first_ok_after_event\t%.1f\tms", rec.FirstOKAfterMs),
+		fmt.Sprintf("first_ok_after_outage\t%.1f\tms", rec.OutageEndMs),
 		fmt.Sprintf("longest_gap_without_ok\t%.1f\tms", rec.LongestGapMs),
 		fmt.Sprintf("rate_recovered_after\t%.0f\ts", rec.RecoveredAfterS),
 		fmt.Sprintf("rate_never_recovered\t%d\tbool", b2i(rec.NeverRecovered)))
