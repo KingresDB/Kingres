@@ -67,12 +67,13 @@ mkdir -p "${out}"
 # The events are read from /proc/uptime (centiseconds, in nanoseconds), the clock the load runs on: the wall clock of a WSL2 machine is slewed and was found 5 percent
 # fast against the monotonic clock in a pilot, so a wall-clock event cannot be placed in the load's own time. Durations between events are differences of this clock too.
 now_ns() { local u; u="$(cut -d" " -f1 /proc/uptime)"; printf '%s0000000' "${u//./}"; }
-event() { printf '%s\t%s\n' "$1" "$(now_ns)" >>"${out}/events.tsv"; }
+event() { printf "%s\t%s\n" "$1" "$(now_ns)" >>"${out}/events.tsv"; printf "%s\t%s\n" "$1" "$(date -u +%FT%T.%N)" >>"${out}/events.wall.tsv"; }
 
 down_script=s2-patroni.sh
 [ "${system}" = s4 ] && down_script=kingres-cluster.sh
 sysctl_="${here}/systems/${down_script}"
-cleanup() { kgb_client_stop_loads; if [ "${keep}" = 0 ]; then "${sysctl_}" down >/dev/null 2>&1 || true; fi; }
+save_logs() { local c; mkdir -p "${out}/logs"; for c in $(docker ps -a --format "{{.Names}}" | grep -E "^kgb-(pg|etcd|k)[0-9]*$" || true); do docker logs -t "${c}" >"${out}/logs/${c}.log" 2>&1 || true; done; }
+cleanup() { kgb_client_stop_loads; save_logs; if [ "${keep}" = 0 ]; then "${sysctl_}" down >/dev/null 2>&1 || true; fi; }
 "${sysctl_}" down >/dev/null 2>&1 || true
 trap cleanup EXIT
 
