@@ -41,6 +41,7 @@ kingres_shard_sources = files(
   'src/table_lock.c',
   'src/term.c',
   'src/utility.c',
+  'src/xgate.c',
   'src/write_from.c',
 )
 
@@ -91,6 +92,8 @@ install_data(
   'kingres_shard--0.13.sql',
   'kingres_shard--0.13--0.14.sql',
   'kingres_shard--0.14.sql',
+  'kingres_shard--0.14--0.15.sql',
+  'kingres_shard--0.15.sql',
   kwargs: contrib_data_args,
 )
 
@@ -435,6 +438,7 @@ tests += {
       't/387_unreachable_node_interrupts.pl',
       't/395_av_stale_session.pl',
       't/396_move_slot_owner_after_decoding.pl',
+      't/400_xg_gate_basic.pl',
     ],
   },
 }
