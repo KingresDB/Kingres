@@ -14,6 +14,8 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ### Fixed
 
+- **Documentation: atomic visibility has one action setting for the whole server, and the backup overview follows a restart with a delay.** `kingres_shard.dtx_window_action` is one setting of each PostgreSQL server while the stage is per database, so two databases of one cluster in stages that want different actions can conflict (operator guide section 20 and `limitations.md`; read from the code, not run). After `config restart --wait` returns, `backup status` can show `waitingForRestart` for up to about a minute (the servers report once a minute): wait for `runReadiness.ready` (operator guide section 7, the help of `backup run`).
+- **A standby member that the primary rejects names the reason in the task error of `standby.reconcile` ([issue 113](https://github.com/KingresDB/Kingres/issues/113) follow-up).** The REST task error read "internal API answered 500 failed: The call failed." for a rejected member; the internal call now carries the message of the refusal (the group, the primary's server, the reason the primary gave and the advice) to the task error (409 `connection_rejected` between the servers).
 - **`kingres-cli config apply` and `config preview` remove a setting with an empty value (`--set LEVEL[@SCOPE]:NAME=`).** The command documented this but sent the empty string, which the server validates as a value and refuses with 400 `validation_failed` for an enum parameter; it now sends `null`, which is what the REST contract defines as a removal.
 
 ## [0.5.6] - 2026-12-21
