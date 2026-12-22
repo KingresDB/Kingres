@@ -178,11 +178,7 @@ func (s Spec) Command() *Command {
 					fmt.Fprintln(c.App.Stderr, text)
 				}
 			}
-			ask := c.confirm
-			if s.Soft {
-				ask = c.confirmOrWarn
-			}
-			if err := ask(confirmText(s.Confirm, args)); err != nil {
+			if err := c.confirm(confirmText(s.Confirm, args)); err != nil {
 				return err
 			}
 		}

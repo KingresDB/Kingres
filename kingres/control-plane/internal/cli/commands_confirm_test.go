@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-func TestDestroyingCommandsAskOnATerminalAndWarnWithout(t *testing.T) {
+func TestDestroyingCommandsAskOnATerminalAndRefuseWithout(t *testing.T) {
 	asking := [][]string{
 		{"backup", "expire", "main"},
 		{"schema", "undistribute", "sales/app"},
@@ -21,18 +21,18 @@ func TestDestroyingCommandsAskOnATerminalAndWarnWithout(t *testing.T) {
 		{"upgrade", "state", "restore-primaries"},
 		{"api", "call", "deleteDataExport", "--path", "exportId=7"},
 	}
-	// Without a terminal and without --yes the command goes on (a script of release 0.5.1 must not break) and says
-	// that release 0.6.0 will want --yes.
+	// Without a terminal and without --yes the command refuses (release 0.6.0; before it, it ran and warned) and
+	// sends nothing.
 	f := newFake(t, nil)
 	e := newEnv(t, f)
-	for i, args := range asking {
+	for _, args := range asking {
 		code, _, errs := e.run(args...)
-		if code != ExitOK || strings.Count(errs, "warning:") != 1 || !strings.Contains(errs, "0.6.0") || !strings.Contains(errs, "--yes") || strings.Count(errs, "\n") != 1 {
-			t.Errorf("%v: exit %d %q, want one warning line", args, code, errs)
+		if code != ExitUsage || !strings.Contains(errs, "--yes") || strings.Contains(errs, "warning:") {
+			t.Errorf("%v: exit %d %q, want a refusal that names --yes", args, code, errs)
 		}
-		if f.count() != i+1 {
-			t.Fatalf("%v: %d requests, want %d", args, f.count(), i+1)
-		}
+	}
+	if f.count() != 0 {
+		t.Fatalf("a call was made without confirmation (%d)", f.count())
 	}
 	// --yes skips the question and the warning.
 	for _, args := range asking {
