@@ -15,6 +15,7 @@ import (
 func (s *Server) tableLifecycleHandlers() map[string]handlerFunc {
 	return map[string]handlerFunc{
 		"previewTableChange":     s.previewTableChange,
+		"assessDistribution":     s.assessDistribution,
 		"listRelatedTables":      s.listRelatedTables,
 		"undistributeTable":      s.undistributeTable,
 		"alterTableDistribution": s.alterTableDistribution,
@@ -225,4 +226,27 @@ func (s *Server) dropTablePartition(c *call, w http.ResponseWriter, r *http.Requ
 		return p
 	}
 	return s.startPartitionTask(c, w, r, "drop", name, nil, nil, del != nil && *del)
+}
+
+// assessDistribution answers assessDistribution (issue 115): one read-only report for a set of proposed keys and planned statements.
+func (s *Server) assessDistribution(_ *call, w http.ResponseWriter, r *http.Request) error {
+	o, err := s.needOps()
+	if err != nil {
+		return err
+	}
+	pp := newParams(r)
+	db := pp.pathName("databaseName")
+	if p := pp.err(); p != nil {
+		return p
+	}
+	var req api.DistributionAssessmentRequest
+	if err := s.bodyClosed(w, r, &req); err != nil {
+		return err
+	}
+	out, err := o.AssessDistribution(r.Context(), db, req)
+	if err != nil {
+		return err
+	}
+	s.writeJSON(w, r, http.StatusOK, out)
+	return nil
 }

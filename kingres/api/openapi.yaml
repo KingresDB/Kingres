@@ -4426,6 +4426,51 @@ paths:
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
+  /databases/{databaseName}/distribution/assessment:
+    parameters:
+      - $ref: '#/components/parameters/DatabaseName'
+    post:
+      operationId: assessDistribution
+      summary: Assess a migration to distributed tables
+      description: |
+        Added in release 0.6.0. One read-only report for a whole migration (issue 115, ADR 0087). The body proposes a distribution for each of a set of tables
+        (`tables`, 1 to 50) and, optionally, lists the statements the migration will run later (`statements`, at most 500, 64 KiB each and 512 KiB in all; a request over a limit is 422). The answer groups,
+        by table and by the object they are about (an index, a key, a trigger, the table itself), what the sharding extension reports for each proposed
+        change (`kingres.table_change_report`, the same lines `previewTableChange` returns and the real change checks), judges foreign keys between the
+        proposed tables as a set, names for each blocker the alternatives that keep every guarantee and the ones that weaken one (`uniqueness`,
+        `accessControl`, `referentialIntegrity`; those carry `needsReview`), and classifies each statement against the rules for distributed tables
+        (`supported`, `local`, `refused`, `unknown`, `notAffected`, `notDdl`) as the table would be after the migration. The check of statements is static:
+        nothing is run, and a form it cannot decide is `unknown` (needs a rehearsal), never `supported`. Nothing is changed: no table is distributed,
+        no task is made, no statement is executed. The answer is 200 whatever the verdict (`ready`, `needsReview` when something was left undecided, or `needsChanges`); an unknown statement or finding never reads as ready; `reportVersion` is the version of its
+        shape and vocabulary, so that a pipeline can compare reports. Synchronous; one report of the extension per proposed table.
+      tags: [Tables]
+      x-required-role: kingres_admin
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DistributionAssessmentRequest' }
+            examples:
+              payments:
+                value:
+                  tables: [{ schema: public, table: payments, distributionColumn: customer_id }]
+                  statements:
+                    - { id: m1, sql: 'CREATE INDEX CONCURRENTLY wbal ON wallets(balance)' }
+                    - { id: m2, sql: 'ALTER TABLE wallets ENABLE ROW LEVEL SECURITY' }
+      responses:
+        '200':
+          description: The assessment.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DistributionAssessment' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '422': { $ref: '#/components/responses/UnprocessableEntity' }
+        '503': { $ref: '#/components/responses/ServiceUnavailable' }
+
   /databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/distribution/preview:
     parameters:
       - $ref: '#/components/parameters/DatabaseName'
@@ -16174,6 +16219,150 @@ components:
             onlineAvailable: { type: boolean }
             onlineUnavailableReason: { type: [string, 'null'] }
             writersBlocked: { type: string, enum: [none, switchOnly, wholeCopy], description: 'Who waits: nobody (a change of the catalog), writers during the switch only (online) or for the whole copy (blocking).' }
+    AssessedTableProposal:
+      type: object
+      additionalProperties: false
+      description: Added in release 0.6.0. One table of the migration with the distribution proposed for it.
+      required: [schema, table]
+      properties:
+        schema: { type: string }
+        table: { type: string }
+        method: { type: string, enum: [hash, reference], description: 'Default `hash`.' }
+        distributionColumn: { type: string, description: 'Required for `hash`; not allowed for `reference`.' }
+        colocateWith:
+          $ref: '#/components/schemas/TableRef'
+        bucketCount: { type: integer, format: int32, minimum: 1, maximum: 4096 }
+    AssessedStatementInput:
+      type: object
+      additionalProperties: false
+      description: Added in release 0.6.0. A planned statement.
+      required: [sql]
+      properties:
+        id: { type: string, description: 'Optional label, echoed in the answer.' }
+        sql: { type: string, minLength: 1, maxLength: 65536, description: 'The statement text. It is never run.' }
+    DistributionAssessmentRequest:
+      type: object
+      additionalProperties: false
+      description: 'Added in release 0.6.0. The body of `assessDistribution`. At most 50 tables, 500 statements, 64 KiB for a statement and 512 KiB of SQL in all, and at most 5000 names in the statements; a request over a limit is refused with 422 and is never cut.'
+      required: [tables]
+      properties:
+        tables:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items: { $ref: '#/components/schemas/AssessedTableProposal' }
+        statements:
+          type: array
+          maxItems: 500
+          items: { $ref: '#/components/schemas/AssessedStatementInput' }
+        defaultSchema: { type: string, description: 'The schema in which a table that a statement names without one is read. Default `public`. The answer names the schema that was used; a name that is also the name of a table of the migration in another schema is judged unknown.' }
+    AssessmentFinding:
+      type: object
+      description: Added in release 0.6.0. A blocker, a warning or a note about one object of a proposed table.
+      required: [severity, code, object, message, nextStep, protects]
+      properties:
+        severity: { type: string, enum: [blocker, warning, note] }
+        code:
+          type: string
+          description: The code of the sharding extension (the codes of `TableBlocker`), or one of the codes of the assessment (`table_not_found`, `already_distributed`, `distribution_differs`, `foreign_key_set`, `foreign_key_columns_misaligned`, `foreign_key_colocation_unknown`, `distribute_together`). Clients tolerate codes they do not know.
+        object: { type: string, description: 'An index, a key, a trigger, or the table.' }
+        message: { type: string }
+        nextStep: { type: string, description: 'What to do; empty for a code the assessment has no advice for.' }
+        protects:
+          type: array
+          items: { type: string, enum: [uniqueness, accessControl, referentialIntegrity] }
+          description: The guarantee that a change which only silences this blocker would weaken.
+    AssessmentFindingGroup:
+      type: object
+      description: Added in release 0.6.0. The findings about one object of a table.
+      required: [object, objectKind, findings]
+      properties:
+        object: { type: string }
+        objectKind: { type: string, enum: [table, uniqueKey, foreignKey, constraint, trigger, rule, policy, dependentObject, other] }
+        findings:
+          type: array
+          items: { $ref: '#/components/schemas/AssessmentFinding' }
+    AssessmentAlternative:
+      type: object
+      description: Added in release 0.6.0. A way to clear blockers of a table, with what it gives up. The ones that keep every guarantee come first.
+      required: [kind, description, resolves, preservesGuarantees, weakens, needsReview, distributionColumn]
+      properties:
+        kind: { type: string, enum: [otherDistributionColumn, referenceTable, extendUniqueKey, keepOrdinary, dropPolicies, extendForeignKey, dropForeignKey] }
+        description: { type: string }
+        resolves:
+          type: array
+          items: { type: string }
+          description: The objects of the blockers that this alternative clears.
+        preservesGuarantees: { type: boolean }
+        weakens:
+          type: array
+          items: { type: string, enum: [uniqueness, accessControl, referentialIntegrity] }
+        needsReview: { type: boolean, description: 'True when the alternative weakens a guarantee: a person must decide.' }
+        distributionColumn: { type: [string, 'null'], description: 'The column, for `otherDistributionColumn`.' }
+    AssessedTable:
+      type: object
+      description: Added in release 0.6.0. The assessment of one proposed table.
+      required: [schema, table, method, distributionColumn, status, estimatedRows, sizeBytes, groups, alternatives]
+      properties:
+        schema: { type: string }
+        table: { type: string }
+        method: { type: string, enum: [hash, reference] }
+        distributionColumn: { type: [string, 'null'] }
+        status: { type: string, enum: [ready, blocked, notFound, alreadyDistributed] }
+        estimatedRows: { type: [integer, 'null'], format: int64, minimum: 0 }
+        sizeBytes: { type: [integer, 'null'], format: int64, minimum: 0 }
+        groups:
+          type: array
+          items: { $ref: '#/components/schemas/AssessmentFindingGroup' }
+        alternatives:
+          type: array
+          items: { $ref: '#/components/schemas/AssessmentAlternative' }
+    AssessedStatement:
+      type: object
+      description: Added in release 0.6.0. The verdict of one planned statement, in the order of the request.
+      required: [index, id, verdict, code, table, message, nextStep]
+      properties:
+        index: { type: integer, minimum: 0 }
+        id: { type: [string, 'null'] }
+        verdict:
+          type: string
+          enum: [supported, local, refused, unknown, notAffected, notDdl]
+          description: '`unknown` needs a rehearsal: the static rules cannot decide it.'
+        code: { type: string }
+        table: { type: [string, 'null'], description: 'The table of the migration the statement acts on, as schema.table.' }
+        message: { type: string }
+        nextStep: { type: string }
+    AssessmentSummary:
+      type: object
+      description: Added in release 0.6.0. Counts of the assessment.
+      required: [tables, tablesReady, tablesBlocked, tablesWithWarnings, blockers, weakeningChanges, statements, statementsRefused, statementsToRehearse, findingsToReview]
+      properties:
+        tables: { type: integer, minimum: 0 }
+        tablesReady: { type: integer, minimum: 0 }
+        tablesBlocked: { type: integer, minimum: 0, description: 'Tables with a blocker, and tables that do not exist.' }
+        tablesWithWarnings: { type: integer, minimum: 0 }
+        blockers: { type: integer, minimum: 0 }
+        weakeningChanges: { type: integer, minimum: 0, description: 'Alternatives that weaken a guarantee and need a review.' }
+        statements: { type: integer, minimum: 0 }
+        statementsRefused: { type: integer, minimum: 0 }
+        statementsToRehearse: { type: integer, minimum: 0, description: 'Statements with the verdict `unknown`.' }
+        findingsToReview: { type: integer, minimum: 0, description: 'Findings the check could not decide (for instance a colocation it could not read). Like an unknown statement they keep the verdict from `ready`.' }
+    DistributionAssessment:
+      type: object
+      description: Added in release 0.6.0. The answer of `assessDistribution`. Its order is fixed (tables by schema and name, groups by object, findings by severity and code, statements as sent) and it holds no time, so two assessments of the same state are equal.
+      required: [reportVersion, database, defaultSchema, verdict, summary, tables, statements]
+      properties:
+        reportVersion: { type: integer, enum: [1], description: 'The version of the shape and the vocabulary; raised by a change that is not additive.' }
+        database: { type: string }
+        defaultSchema: { type: string, description: 'The schema in which a name written without a schema was read.' }
+        verdict: { type: string, enum: [ready, needsReview, needsChanges], description: '`needsChanges` when a table has a blocker or does not exist, or a statement is refused. `needsReview` when nothing is refused but a statement is `unknown` or a finding could not be decided. `ready` only when everything was decided and nothing is in the way; the assessment never says ready where it does not know.' }
+        summary: { $ref: '#/components/schemas/AssessmentSummary' }
+        tables:
+          type: array
+          items: { $ref: '#/components/schemas/AssessedTable' }
+        statements:
+          type: array
+          items: { $ref: '#/components/schemas/AssessedStatement' }
     TablePartition:
       type: object
       description: Added in 0.14.0. A user partition of a distributed table.
@@ -20716,6 +20905,7 @@ components:
         - upgradeLedgerExtension
         - acknowledgeLedgerDivergence
         - previewTableChange
+        - assessDistribution
         - undistributeTable
         - alterTableDistribution
         - createTablePartition

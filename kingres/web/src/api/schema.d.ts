@@ -3042,6 +3042,38 @@ export interface paths {
         patch: operations["alterTableDistribution"];
         trace?: never;
     };
+    "/databases/{databaseName}/distribution/assessment": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Assess a migration to distributed tables
+         * @description Added in release 0.6.0. One read-only report for a whole migration (issue 115, ADR 0087). The body proposes a distribution for each of a set of tables
+         *     (`tables`, 1 to 50) and, optionally, lists the statements the migration will run later (`statements`, at most 500, 64 KiB each and 512 KiB in all; a request over a limit is 422). The answer groups,
+         *     by table and by the object they are about (an index, a key, a trigger, the table itself), what the sharding extension reports for each proposed
+         *     change (`kingres.table_change_report`, the same lines `previewTableChange` returns and the real change checks), judges foreign keys between the
+         *     proposed tables as a set, names for each blocker the alternatives that keep every guarantee and the ones that weaken one (`uniqueness`,
+         *     `accessControl`, `referentialIntegrity`; those carry `needsReview`), and classifies each statement against the rules for distributed tables
+         *     (`supported`, `local`, `refused`, `unknown`, `notAffected`, `notDdl`) as the table would be after the migration. The check of statements is static:
+         *     nothing is run, and a form it cannot decide is `unknown` (needs a rehearsal), never `supported`. Nothing is changed: no table is distributed,
+         *     no task is made, no statement is executed. The answer is 200 whatever the verdict (`ready`, `needsReview` when something was left undecided, or `needsChanges`); an unknown statement or finding never reads as ready; `reportVersion` is the version of its
+         *     shape and vocabulary, so that a pipeline can compare reports. Synchronous; one report of the extension per proposed table.
+         */
+        post: operations["assessDistribution"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/distribution/preview": {
         parameters: {
             query?: never;
@@ -10723,6 +10755,137 @@ export interface components {
                 writersBlocked: "none" | "switchOnly" | "wholeCopy";
             };
         };
+        /** @description Added in release 0.6.0. One table of the migration with the distribution proposed for it. */
+        AssessedTableProposal: {
+            schema: string;
+            table: string;
+            /**
+             * @description Default `hash`.
+             * @enum {string}
+             */
+            method?: "hash" | "reference";
+            /** @description Required for `hash`; not allowed for `reference`. */
+            distributionColumn?: string;
+            colocateWith?: components["schemas"]["TableRef"];
+            /** Format: int32 */
+            bucketCount?: number;
+        };
+        /** @description Added in release 0.6.0. A planned statement. */
+        AssessedStatementInput: {
+            /** @description Optional label, echoed in the answer. */
+            id?: string;
+            /** @description The statement text. It is never run. */
+            sql: string;
+        };
+        /** @description Added in release 0.6.0. The body of `assessDistribution`. At most 50 tables, 500 statements, 64 KiB for a statement and 512 KiB of SQL in all, and at most 5000 names in the statements; a request over a limit is refused with 422 and is never cut. */
+        DistributionAssessmentRequest: {
+            tables: components["schemas"]["AssessedTableProposal"][];
+            statements?: components["schemas"]["AssessedStatementInput"][];
+            /** @description The schema in which a table that a statement names without one is read. Default `public`. The answer names the schema that was used; a name that is also the name of a table of the migration in another schema is judged unknown. */
+            defaultSchema?: string;
+        };
+        /** @description Added in release 0.6.0. A blocker, a warning or a note about one object of a proposed table. */
+        AssessmentFinding: {
+            /** @enum {string} */
+            severity: "blocker" | "warning" | "note";
+            /** @description The code of the sharding extension (the codes of `TableBlocker`), or one of the codes of the assessment (`table_not_found`, `already_distributed`, `distribution_differs`, `foreign_key_set`, `foreign_key_columns_misaligned`, `foreign_key_colocation_unknown`, `distribute_together`). Clients tolerate codes they do not know. */
+            code: string;
+            /** @description An index, a key, a trigger, or the table. */
+            object: string;
+            message: string;
+            /** @description What to do; empty for a code the assessment has no advice for. */
+            nextStep: string;
+            /** @description The guarantee that a change which only silences this blocker would weaken. */
+            protects: ("uniqueness" | "accessControl" | "referentialIntegrity")[];
+        };
+        /** @description Added in release 0.6.0. The findings about one object of a table. */
+        AssessmentFindingGroup: {
+            object: string;
+            /** @enum {string} */
+            objectKind: "table" | "uniqueKey" | "foreignKey" | "constraint" | "trigger" | "rule" | "policy" | "dependentObject" | "other";
+            findings: components["schemas"]["AssessmentFinding"][];
+        };
+        /** @description Added in release 0.6.0. A way to clear blockers of a table, with what it gives up. The ones that keep every guarantee come first. */
+        AssessmentAlternative: {
+            /** @enum {string} */
+            kind: "otherDistributionColumn" | "referenceTable" | "extendUniqueKey" | "keepOrdinary" | "dropPolicies" | "extendForeignKey" | "dropForeignKey";
+            description: string;
+            /** @description The objects of the blockers that this alternative clears. */
+            resolves: string[];
+            preservesGuarantees: boolean;
+            weakens: ("uniqueness" | "accessControl" | "referentialIntegrity")[];
+            /** @description True when the alternative weakens a guarantee: a person must decide. */
+            needsReview: boolean;
+            /** @description The column, for `otherDistributionColumn`. */
+            distributionColumn: string | null;
+        };
+        /** @description Added in release 0.6.0. The assessment of one proposed table. */
+        AssessedTable: {
+            schema: string;
+            table: string;
+            /** @enum {string} */
+            method: "hash" | "reference";
+            distributionColumn: string | null;
+            /** @enum {string} */
+            status: "ready" | "blocked" | "notFound" | "alreadyDistributed";
+            /** Format: int64 */
+            estimatedRows: number | null;
+            /** Format: int64 */
+            sizeBytes: number | null;
+            groups: components["schemas"]["AssessmentFindingGroup"][];
+            alternatives: components["schemas"]["AssessmentAlternative"][];
+        };
+        /** @description Added in release 0.6.0. The verdict of one planned statement, in the order of the request. */
+        AssessedStatement: {
+            index: number;
+            id: string | null;
+            /**
+             * @description `unknown` needs a rehearsal: the static rules cannot decide it.
+             * @enum {string}
+             */
+            verdict: "supported" | "local" | "refused" | "unknown" | "notAffected" | "notDdl";
+            code: string;
+            /** @description The table of the migration the statement acts on, as schema.table. */
+            table: string | null;
+            message: string;
+            nextStep: string;
+        };
+        /** @description Added in release 0.6.0. Counts of the assessment. */
+        AssessmentSummary: {
+            tables: number;
+            tablesReady: number;
+            /** @description Tables with a blocker, and tables that do not exist. */
+            tablesBlocked: number;
+            tablesWithWarnings: number;
+            blockers: number;
+            /** @description Alternatives that weaken a guarantee and need a review. */
+            weakeningChanges: number;
+            statements: number;
+            statementsRefused: number;
+            /** @description Statements with the verdict `unknown`. */
+            statementsToRehearse: number;
+            /** @description Findings the check could not decide (for instance a colocation it could not read). Like an unknown statement they keep the verdict from `ready`. */
+            findingsToReview: number;
+        };
+        /** @description Added in release 0.6.0. The answer of `assessDistribution`. Its order is fixed (tables by schema and name, groups by object, findings by severity and code, statements as sent) and it holds no time, so two assessments of the same state are equal. */
+        DistributionAssessment: {
+            /**
+             * @description The version of the shape and the vocabulary; raised by a change that is not additive.
+             * @enum {integer}
+             */
+            reportVersion: 1;
+            database: string;
+            /** @description The schema in which a name written without a schema was read. */
+            defaultSchema: string;
+            /**
+             * @description `needsChanges` when a table has a blocker or does not exist, or a statement is refused. `needsReview` when nothing is refused but a statement is `unknown` or a finding could not be decided. `ready` only when everything was decided and nothing is in the way; the assessment never says ready where it does not know.
+             * @enum {string}
+             */
+            verdict: "ready" | "needsReview" | "needsChanges";
+            summary: components["schemas"]["AssessmentSummary"];
+            tables: components["schemas"]["AssessedTable"][];
+            statements: components["schemas"]["AssessedStatement"][];
+        };
         /** @description Added in 0.14.0. A user partition of a distributed table. */
         TablePartition: {
             name: string;
@@ -14278,7 +14441,7 @@ export interface components {
          *     Events that the task engines write with actor `system` (or the actor of the task) and that the list above does not name: `addServerDone`, `joinClusterDone` and `removeServerDone` (the membership task of `addServer`, of `joinCluster` and of `removeServer` ended; resource type `server`), `cleanupMovedBucketsForced` (a removal forced the cleanup of moved buckets), `rebalance.started`, `rebalance.resumed`, `rebalance.completed`, `rebalance.stopped`, `rebalance.cancelled`, `rebalance.failed` and `rebalance.mapGroupHandover` (the rebalance, resource type `rebalance`, resource id the task id) and `upgrade.start` (the upgrade of the cluster was started; resource type `cluster`).
          * @enum {string}
          */
-        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "setAtomicVisibility" | "killAtomicVisibility" | "unkillAtomicVisibility" | "atomicVisibilityNotReady" | "atomicVisibilityReady" | "atomicVisibilityModeChanged" | "atomicVisibilityKillApplied" | "atomicVisibilityPromotion" | "autoFailover" | "createServerGroup" | "createTransferConnection" | "updateTransferConnection" | "deleteTransferConnection" | "testTransferConnection" | "startLiveTransfer" | "previewIncomingTransfer" | "startIncomingTransfer" | "cutoverIncomingTransfer" | "pauseLiveTransfer" | "resumeLiveTransfer" | "abandonLiveTransfer" | "rotateLiveTransferSecret" | "setLiveTransferSequences" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "adoptDatabase" | "distributeTable" | "enableTableLedger" | "repairRestoredTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "addLedgerWitness" | "updateLedgerWitness" | "removeLedgerWitness" | "updateLedgerWitnessSettings" | "updateLedgerNotarySettings" | "startLedgerAggregateEpoch" | "abandonLedgerAggregateEpochStart" | "resendLedgerAggregateEpochClosing" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "updateBackupSettings" | "createBackupRepository" | "probeBackupRepository" | "expireBackups" | "startBackupRun" | "verifyBackup" | "createBackupSchedule" | "updateBackupSchedule" | "deleteBackupSchedule" | "deleteBackupRepository" | "createRestorePoint" | "rebuildBackupCatalog" | "enableBackup" | "disableBackup" | "planRestore" | "startRestore" | "resumeRestore" | "rollbackRestore" | "takeOverRestore" | "cleanupRestore" | "setBackupRepositoryCredentials" | "checkBackupKey" | "setBackupRetention" | "setServerBackupSettings" | "liveTransfer.slotDropped" | "liveTransfer.broken" | "liveTransfer.cleanup" | "createCdcSource" | "updateCdcSource" | "deleteCdcSource" | "testCdcSource" | "createCdcMirror" | "updateCdcMirror" | "deleteCdcMirror" | "updateCdcMirrorSettings" | "preflightCdcMirror" | "startCdcMirror" | "pauseCdcMirror" | "resumeCdcMirror" | "stopCdcMirror" | "resnapshotCdcMirror" | "retryCdcTable" | "excludeCdcTable" | "applyCdcTruncate" | "repairCdcMirrorGuard" | "resumeCdcMirrorAfterRestore" | "releaseCdcMirrorTables" | "confirmCdcDriver" | "planCdcCutover" | "cutoverCdcMirror" | "finishCdcMirror" | "cancelCdcCutover" | "cdc.broken" | "cdc.positionLost" | "cdc.tableBlocked" | "cdc.truncateApplied" | "cdc.guardBroken" | "cdc.cutoverLevel" | "cdc.cutoverVerified" | "cdc.finished" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "updateCloneSnapshotSettings" | "reopenDatabase" | "cloneDatabase" | "createDatabaseSnapshot" | "updateDatabaseSnapshot" | "deleteDatabaseSnapshot" | "revertDatabaseToSnapshot" | "cloneDatabaseFromSnapshot" | "createTableSnapshot" | "updateTableSnapshot" | "deleteTableSnapshot" | "revertTableToSnapshot" | "language.untrusted.enable" | "language.untrusted.disable" | "package.set.changed" | "setLdapBindSecret" | "activateLdapBindSecret" | "deleteLdapBindSecret" | "confirmLdapBindPasswordChanged" | "discardStagedSecret" | "confirmSecretRotated" | "rekeyServerStore" | "secret.stage" | "secret.activate" | "secret.discard" | "secret.delete" | "secret.rekey" | "secret.use" | "secret.unreadable" | "secret.bindingMismatch" | "secret.pushRefused" | "getUpgradePreflight" | "updateUpgradeSettings" | "checkUpgrade" | "fetchUpgradeRelease" | "startUpgrade" | "pauseUpgrade" | "resumeUpgrade" | "cancelUpgrade" | "declareUpgradeConsistent" | "restoreUpgradePrimaries" | "addUpgradeKey" | "retireUpgradeKey" | "createUpgradeUpload" | "deleteUpgradeUpload" | "updateWarmupSettings" | "setServerWarmupSettings" | "setWarmupDatabase" | "putWarmPolicy" | "deleteWarmPolicy" | "adoptWarmPolicy" | "startWarmupRun" | "pauseWarmupRun" | "resumeWarmupRun" | "applyMemoryAdvice" | "revertStagedMemory" | "pauseAllWarming" | "moveWalDirectory" | "refreshWarmupReport" | "refreshHostReport" | "stopAutoPrewarm" | "warmupKeeperPass" | "walMoveLocalRecovery" | "warmupExtensionInstalled" | "warmupExtensionRemoved" | "addServerDone" | "joinClusterDone" | "removeServerDone" | "cleanupMovedBucketsForced" | "rebalance.started" | "rebalance.resumed" | "rebalance.completed" | "rebalance.stopped" | "rebalance.cancelled" | "rebalance.failed" | "rebalance.mapGroupHandover" | "upgrade.start";
+        AuditAction: "login" | "logout" | "loginFailed" | "setupTokenRejected" | "initCluster" | "joinCluster" | "updateThisServerSettings" | "restartThisServerInstance" | "stopThisServerInstance" | "startThisServerInstance" | "leaveCluster" | "addServer" | "updateServer" | "removeServer" | "failoverServer" | "abandonMapGroupBootstrap" | "releaseMapGroupHold" | "setAtomicVisibility" | "killAtomicVisibility" | "unkillAtomicVisibility" | "atomicVisibilityNotReady" | "atomicVisibilityReady" | "atomicVisibilityModeChanged" | "atomicVisibilityKillApplied" | "atomicVisibilityPromotion" | "autoFailover" | "createServerGroup" | "createTransferConnection" | "updateTransferConnection" | "deleteTransferConnection" | "testTransferConnection" | "startLiveTransfer" | "previewIncomingTransfer" | "startIncomingTransfer" | "cutoverIncomingTransfer" | "pauseLiveTransfer" | "resumeLiveTransfer" | "abandonLiveTransfer" | "rotateLiveTransferSecret" | "setLiveTransferSequences" | "deleteServerGroup" | "createDatabase" | "updateDatabase" | "dropDatabase" | "adoptDatabase" | "distributeTable" | "enableTableLedger" | "repairRestoredTableLedger" | "restorePreferredPrimaries" | "startRebalance" | "stopRebalance" | "cancelTask" | "resumeTask" | "createRole" | "updateRole" | "deleteRole" | "setRoleMemberships" | "setRoleClusterRoles" | "createGrant" | "revokeGrants" | "applyGrantTemplate" | "replaceNetworkAccess" | "updateClusterSettings" | "generateLedgerDigest" | "startLedgerVerification" | "updateLedgerPublicationAudit" | "acknowledgeLedgerPublicationAlteration" | "runLedgerPublicationAudit" | "executeQuery" | "acknowledgeAlert" | "renewServerCertificates" | "revokeServerCertificates" | "certificateRenewed" | "certificateRenewalFailed" | "cancelStatement" | "leaseLost" | "leaseFenced" | "leaseAcquired" | "standbyCreated" | "standbyRemoved" | "standbyRebuilt" | "standbyInstanceStarted" | "standbyInstanceRemoved" | "standbyInstanceRebuilt" | "synchronousStandbyNamesChanged" | "replicationSlotDropped" | "applyConfigChange" | "revertConfigChange" | "restartPendingInstances" | "resetAutoFailoverCounter" | "failoverGroupStarted" | "failoverGroupPromoted" | "failoverGroupFailed" | "oldPrimaryRebuilt" | "updateLedgerSettings" | "createLedgerSigningKey" | "retireLedgerSigningKey" | "revokeLedgerSigningKey" | "createLedgerAnchorTarget" | "updateLedgerAnchorTarget" | "deleteLedgerAnchorTarget" | "addLedgerWitness" | "updateLedgerWitness" | "removeLedgerWitness" | "updateLedgerWitnessSettings" | "updateLedgerNotarySettings" | "startLedgerAggregateEpoch" | "abandonLedgerAggregateEpochStart" | "resendLedgerAggregateEpochClosing" | "testLedgerAnchorTarget" | "anchorLedgerNow" | "retryLedgerAnchor" | "createLedgerBundle" | "registerLedgerClientKey" | "revokeLedgerClientKey" | "setTableSignaturePolicy" | "upgradeLedgerExtension" | "acknowledgeLedgerDivergence" | "previewTableChange" | "assessDistribution" | "undistributeTable" | "alterTableDistribution" | "createTablePartition" | "attachTablePartition" | "detachTablePartition" | "dropTablePartition" | "drainServer" | "splitBucket" | "previewBucketSplit" | "distributeSchema" | "undistributeSchema" | "moveSchema" | "updateBackupSettings" | "createBackupRepository" | "probeBackupRepository" | "expireBackups" | "startBackupRun" | "verifyBackup" | "createBackupSchedule" | "updateBackupSchedule" | "deleteBackupSchedule" | "deleteBackupRepository" | "createRestorePoint" | "rebuildBackupCatalog" | "enableBackup" | "disableBackup" | "planRestore" | "startRestore" | "resumeRestore" | "rollbackRestore" | "takeOverRestore" | "cleanupRestore" | "setBackupRepositoryCredentials" | "checkBackupKey" | "setBackupRetention" | "setServerBackupSettings" | "liveTransfer.slotDropped" | "liveTransfer.broken" | "liveTransfer.cleanup" | "createCdcSource" | "updateCdcSource" | "deleteCdcSource" | "testCdcSource" | "createCdcMirror" | "updateCdcMirror" | "deleteCdcMirror" | "updateCdcMirrorSettings" | "preflightCdcMirror" | "startCdcMirror" | "pauseCdcMirror" | "resumeCdcMirror" | "stopCdcMirror" | "resnapshotCdcMirror" | "retryCdcTable" | "excludeCdcTable" | "applyCdcTruncate" | "repairCdcMirrorGuard" | "resumeCdcMirrorAfterRestore" | "releaseCdcMirrorTables" | "confirmCdcDriver" | "planCdcCutover" | "cutoverCdcMirror" | "finishCdcMirror" | "cancelCdcCutover" | "cdc.broken" | "cdc.positionLost" | "cdc.tableBlocked" | "cdc.truncateApplied" | "cdc.guardBroken" | "cdc.cutoverLevel" | "cdc.cutoverVerified" | "cdc.finished" | "configureApproximateAggregates" | "setTableStorage" | "setPartitionStorage" | "putPartitionPolicy" | "deletePartitionPolicy" | "runPartitionPolicy" | "exportTable" | "importTable" | "createDataUpload" | "deleteDataUpload" | "downloadDataExport" | "deleteDataExport" | "exportDatabase" | "validateDatabaseArchive" | "importDatabase" | "dataTransfer.completed" | "dataTransfer.purged" | "setCaEscrow" | "rotateCaEscrow" | "installDatabaseExtension" | "updateDatabaseExtension" | "removeDatabaseExtension" | "planDatabaseExtensionSwitch" | "setPreloadLibraries" | "checkPreloadLibraries" | "planPreloadLibraries" | "updateCloneSnapshotSettings" | "reopenDatabase" | "cloneDatabase" | "createDatabaseSnapshot" | "updateDatabaseSnapshot" | "deleteDatabaseSnapshot" | "revertDatabaseToSnapshot" | "cloneDatabaseFromSnapshot" | "createTableSnapshot" | "updateTableSnapshot" | "deleteTableSnapshot" | "revertTableToSnapshot" | "language.untrusted.enable" | "language.untrusted.disable" | "package.set.changed" | "setLdapBindSecret" | "activateLdapBindSecret" | "deleteLdapBindSecret" | "confirmLdapBindPasswordChanged" | "discardStagedSecret" | "confirmSecretRotated" | "rekeyServerStore" | "secret.stage" | "secret.activate" | "secret.discard" | "secret.delete" | "secret.rekey" | "secret.use" | "secret.unreadable" | "secret.bindingMismatch" | "secret.pushRefused" | "getUpgradePreflight" | "updateUpgradeSettings" | "checkUpgrade" | "fetchUpgradeRelease" | "startUpgrade" | "pauseUpgrade" | "resumeUpgrade" | "cancelUpgrade" | "declareUpgradeConsistent" | "restoreUpgradePrimaries" | "addUpgradeKey" | "retireUpgradeKey" | "createUpgradeUpload" | "deleteUpgradeUpload" | "updateWarmupSettings" | "setServerWarmupSettings" | "setWarmupDatabase" | "putWarmPolicy" | "deleteWarmPolicy" | "adoptWarmPolicy" | "startWarmupRun" | "pauseWarmupRun" | "resumeWarmupRun" | "applyMemoryAdvice" | "revertStagedMemory" | "pauseAllWarming" | "moveWalDirectory" | "refreshWarmupReport" | "refreshHostReport" | "stopAutoPrewarm" | "warmupKeeperPass" | "walMoveLocalRecovery" | "warmupExtensionInstalled" | "warmupExtensionRemoved" | "addServerDone" | "joinClusterDone" | "removeServerDone" | "cleanupMovedBucketsForced" | "rebalance.started" | "rebalance.resumed" | "rebalance.completed" | "rebalance.stopped" | "rebalance.cancelled" | "rebalance.failed" | "rebalance.mapGroupHandover" | "upgrade.start";
         /** @description The request of `cloneDatabase` (phase 23). Closed. */
         CloneDatabaseRequest: {
             /** @description The name of the new database. It must not start with `kingres_import_`, `kingres_clone_`, `kingres_snap_` or `kingres_transfer_`. */
@@ -24405,6 +24568,40 @@ export interface operations {
             404: components["responses"]["NotFound"];
             405: components["responses"]["MethodNotAllowed"];
             409: components["responses"]["Conflict"];
+            422: components["responses"]["UnprocessableEntity"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    assessDistribution: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Database name. */
+                databaseName: components["parameters"]["DatabaseName"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DistributionAssessmentRequest"];
+            };
+        };
+        responses: {
+            /** @description The assessment. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DistributionAssessment"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            405: components["responses"]["MethodNotAllowed"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];
         };

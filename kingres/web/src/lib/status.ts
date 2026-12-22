@@ -665,6 +665,7 @@ export const AUDIT_ACTION_LABEL: Record<AuditAction, string> = {
   dropDatabase: 'Drop a database',
   distributeTable: 'Distribute a table',
   previewTableChange: 'Preview a change of a table',
+  assessDistribution: 'Assess a migration to distributed tables',
   undistributeTable: 'Undistribute a table',
   alterTableDistribution: 'Change the distribution of a table',
   createTablePartition: 'Create a partition',

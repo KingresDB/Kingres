@@ -434,6 +434,14 @@ export const endpoints = {
         },
       }),
     ),
+  /** One read-only report for a whole migration: the proposed keys, the blockers by table and object, what each fix gives up, the planned statements (issue 115). */
+  assessDistribution: (databaseName: string, body: S['DistributionAssessmentRequest']) =>
+    j(
+      api.POST('/databases/{databaseName}/distribution/assessment', {
+        params: { path: { databaseName } },
+        body,
+      }),
+    ),
   /** What a change would do, without doing it (blockers, warnings, notes, the tables it touches, an estimate). */
   previewTableChange: (
     databaseName: string,
