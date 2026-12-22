@@ -18,6 +18,7 @@ type Explore struct {
 	Workers   int  // explorations in parallel
 	Crash     bool // a crash of the origin at every step
 	Enumerate bool // also the systematic enumeration of the small shapes
+	Wide      bool // also the 3-transaction family over three groups (the longest)
 	// Sample is the number of random scenarios per mutant that the discovery tries when no library scenario kills it.
 	Sample int
 	// RandomPerMix is the number of random scenarios per flag mix (seventeen mixes, two and three groups) that the unmutated model must also pass.
@@ -223,40 +224,48 @@ func RunAll(cfg Explore, only string, out io.Writer, trace bool) *Report {
 	}
 	lib := Library()
 	if wantMutant == 0 {
-		var scs []*Scenario
-		scs = append(scs, lib...)
+		type family struct {
+			name string
+			scs  []*Scenario
+		}
+		fams := []family{{"library and random", append(append([]*Scenario{}, lib...), UnmutatedRandom(cfg.RandomPerMix)...)}}
 		if cfg.Enumerate {
-			scs = append(scs, Enumerate()...)
+			fams = append(fams, family{"enumeration, 3 transactions on 2 groups", Enumerate()}, family{"enumeration, 4 transactions on 2 groups", Enumerate4()})
 		}
-		scs = append(scs, UnmutatedRandom(cfg.RandomPerMix)...)
-		jobs := make([]job, len(scs))
-		for i, sc := range scs {
-			jobs[i] = job{sc, 0}
+		if cfg.Wide {
+			fams = append(fams, family{"enumeration, 3 transactions on 3 groups", Enumerate3x3()})
 		}
-		fmt.Fprintf(out, "unmutated model: %d scenarios, crash of the origin %v, bound %d states per scenario\n", len(jobs), cfg.Crash, cfg.MaxStates)
-		for _, o := range runJobs(cfg, jobs, false) {
-			rep.Scenarios++
-			rep.States += o.States
-			rep.Stuck += o.Stuck
-			rep.LateWaits += o.LateWaits
-			if o.Truncated {
-				rep.Truncated++
+		for _, fam := range fams {
+			scs := fam.scs
+			jobs := make([]job, len(scs))
+			for i, sc := range scs {
+				jobs[i] = job{sc, 0}
 			}
-			if o.Violation != nil {
-				rep.Violations++
-				if rep.Counterexample == "" {
-					var sc *Scenario
-					for _, c := range scs {
-						if c.Name == o.Scenario {
-							sc = c
+			fmt.Fprintf(out, "unmutated model, %s: %d scenarios, crash of the origin %v, bound %d states per scenario\n", fam.name, len(jobs), cfg.Crash, cfg.MaxStates)
+			for _, o := range runJobs(cfg, jobs, false) {
+				rep.Scenarios++
+				rep.States += o.States
+				rep.Stuck += o.Stuck
+				rep.LateWaits += o.LateWaits
+				if o.Truncated {
+					rep.Truncated++
+				}
+				if o.Violation != nil {
+					rep.Violations++
+					if rep.Counterexample == "" {
+						var sc *Scenario
+						for _, c := range scs {
+							if c.Name == o.Scenario {
+								sc = c
+							}
 						}
+						rep.Counterexample = sc.Describe() + FormatTrace(sc, 0, o.Violation)
 					}
-					rep.Counterexample = sc.Describe() + FormatTrace(sc, 0, o.Violation)
 				}
 			}
+			fmt.Fprintf(out, "unmutated model: %d scenarios, %d states, %d violations, %d stuck states, %d late waits, %d truncated explorations\n",
+				rep.Scenarios, rep.States, rep.Violations, rep.Stuck, rep.LateWaits, rep.Truncated)
 		}
-		fmt.Fprintf(out, "unmutated model: %d scenarios, %d states, %d violations, %d stuck states, %d late waits, %d truncated explorations\n",
-			rep.Scenarios, rep.States, rep.Violations, rep.Stuck, rep.LateWaits, rep.Truncated)
 		if rep.Counterexample != "" {
 			fmt.Fprintf(out, "COUNTEREXAMPLE IN THE UNMUTATED MODEL:\n%s", rep.Counterexample)
 		}

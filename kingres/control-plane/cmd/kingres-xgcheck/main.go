@@ -78,6 +78,7 @@ func cmdModel(args []string) int {
 	cfg := xgmodel.DefaultExplore()
 	only := fs.String("mutant", "", "run only this mutant (1..17); 0 or empty: the unmutated model and every mutant")
 	enum := fs.Bool("enum", false, "also enumerate the programs of the small shapes (long); the curated scenarios always run")
+	wide := fs.Bool("enum-wide", false, "also the enumeration of 3 transactions on 3 groups (the longest)")
 	fs.IntVar(&cfg.MaxStates, "max-states", cfg.MaxStates, "state bound of one exploration")
 	fs.IntVar(&cfg.Workers, "workers", cfg.Workers, "parallel explorations")
 	fs.BoolVar(&cfg.Crash, "crash", cfg.Crash, "include a crash of the origin at every step")
@@ -88,6 +89,7 @@ func cmdModel(args []string) int {
 		return 2
 	}
 	cfg.Enumerate = *enum
+	cfg.Wide = *wide
 	if *list {
 		xgmodel.ListAll(os.Stdout)
 		return 0

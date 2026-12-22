@@ -42,8 +42,7 @@ a transaction with a committed and an aborted branch. The model's SSI is a port 
 
 The default run covers: the 18 curated scenarios of the library; 340 random scenarios for the unmutated model (20 for each of the 17 flag mixes, 2 and 3 groups, 2 to 4
 transactions; a truncated exploration is retried with a ten times larger bound and is a failure if it still truncates); then each mutant (library first, random discovery
-after). The enumeration adds all programs of 3 transactions of 1 or 2 statements on 2 groups (88578), all 4-transaction programs of two statements on 2 groups, and all 3-transaction
-programs of two statements on 3 groups (no hint). The bound of everything else is the state bound printed in the report.
+after). The enumeration (`-enum`) adds all programs of 3 transactions of 1 or 2 statements on 2 groups (88560 scenarios) and all 4-transaction programs of two statements on 2 groups without the hint (3876); `-enum-wide` adds 3 transactions of two statements on 3 groups (about 64000 scenarios; not run to the end so far, expect hours). Measured: `-enum` 92794 scenarios, 851,008,928 states, 0 violations, 0 truncated, 17 of 17 mutants killed. The bound of everything else is the state bound printed in the report.
 
 A transaction that is doomed (a rolled back savepoint, a failed gate caught by the application) can only abort: its COMMIT fails at the pre-commit check. The design says "40001 at the next statement"; this is the stricter reading, and the unmutated model needs it to stay clean on random scenarios (the doomed transaction otherwise commits the counter rows into a cycle). The product must fail COMMIT of a doomed transaction.
 

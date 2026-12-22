@@ -126,7 +126,6 @@ func Enumerate() []*Scenario {
 			}
 		}
 	}
-	out = append(out, enumWide()...)
 	return out
 }
 
@@ -218,8 +217,8 @@ func UnmutatedRandom(perMix int) []*Scenario {
 	return out
 }
 
-// enumWide adds two more bounded families to the enumeration: four transactions of two statements each over two groups, and three transactions over three groups (no hint), every origin; every statement pair touches two groups.
-func enumWide() []*Scenario {
+// enumWide adds two more bounded families to the enumeration: four transactions of two statements each over two groups (no hint; the hint is covered by the 3-transaction family), and three transactions over three groups (no hint), every origin; every statement pair touches two groups.
+func enumWide(which int) []*Scenario {
 	var out []*Scenario
 	mk := func(groups, txns int, name string, hints []bool) {
 		var progs []Prog
@@ -261,7 +260,14 @@ func enumWide() []*Scenario {
 		}
 		rec(0, 0)
 	}
-	mk(2, 4, "enum4x2", []bool{false, true})
-	mk(3, 3, "enum3x3", []bool{false})
+	if which == 4 {
+		mk(2, 4, "enum4x2", []bool{false})
+	} else {
+		mk(3, 3, "enum3x3", []bool{false})
+	}
 	return out
 }
+
+// Enumerate4 is the family of four transactions of two statements each over two groups; Enumerate3x3 the one of three transactions over three groups.
+func Enumerate4() []*Scenario   { return enumWide(4) }
+func Enumerate3x3() []*Scenario { return enumWide(3) }
