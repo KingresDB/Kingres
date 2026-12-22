@@ -58,13 +58,13 @@ is(owner($kb), '1', 'the bucket to move belongs to group 1');
 	$x->quit;
 }
 
-# --- warn mode: the move takes no gate ---------------------------------------------------------------------------------------------------
+# --- the mode of the session that runs the move does not matter (M1 of the review): with warn the cut-over still takes the gates and counts itself ---------
 {
 	$_->safe_psql('postgres', "ALTER DATABASE postgres SET kingres_shard.serializable_across_groups = 'warn'") for @$nodes;
 	my $e2 = epoch($n2);
 	my $kb3 = $n1->safe_psql('postgres', "SELECT bucket FROM kingres.bucket_map WHERE colocation_id = 1 AND group_id = 1 ORDER BY bucket LIMIT 1");
 	$n1->safe_psql('postgres', "SELECT kingres.move_bucket(1, $kb3, 2)");
-	is(epoch($n2), $e2, 'with warn the cut-over does not touch the epoch');
+	cmp_ok(epoch($n2), '>', $e2, 'with warn on the session of the move the cut-over still counts itself in the epoch (the gates are taken whatever the mode)');
 }
 
 done_testing();

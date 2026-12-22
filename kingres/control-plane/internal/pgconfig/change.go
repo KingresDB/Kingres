@@ -173,6 +173,20 @@ func (l *Leader) check(ctx context.Context, sn *snapshot, req api.ConfigChangeRe
 					continue
 				}
 			}
+			if isXgEnforce(meta.Name, r.Text) {
+				var dbsForXg []string
+				if c.Level == LevelDatabase {
+					dbsForXg = []string{scope}
+				} else if m, err := l.st.shardedDatabases(ctx); err == nil {
+					for d := range m {
+						dbsForXg = append(dbsForXg, d)
+					}
+				}
+				if msg := l.xgRefusal(ctx, sn.servers, dbsForXg); msg != "" {
+					bad("/value", "config_value_invalid", msg)
+					continue
+				}
+			}
 			// PostgreSQL's own check (layer 3), on this server.
 			var chk CheckResponse
 			if err := l.callServer(ctx, l.Self, CallCheck, CheckRequest{Name: meta.Name, Value: r.Text}, &chk); err != nil {

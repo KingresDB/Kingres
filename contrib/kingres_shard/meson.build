@@ -446,6 +446,9 @@ tests += {
       't/405_xg_anomalies.pl',
       't/406_xg_settings.pl',
       't/407_xg_prepared_holder.pl',
+      't/408_xg_invariant.pl',
+      't/409_xg_surface.pl',
+      't/410_xg_failover_holder.pl',
     ],
   },
 }

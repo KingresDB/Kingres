@@ -190,11 +190,18 @@ xg_reset(void)
 	}
 }
 
+static void check_doom(void);
+
 static void
 xg_xact_callback(XactEvent event, void *arg)
 {
 	switch (event)
 	{
+		case XACT_EVENT_PRE_COMMIT:
+		case XACT_EVENT_PRE_PREPARE:
+			/* a doomed transaction never commits, with or without a session to another node */
+			check_doom();
+			break;
 		case XACT_EVENT_COMMIT:
 		case XACT_EVENT_PARALLEL_COMMIT:
 		case XACT_EVENT_PREPARE:
@@ -239,6 +246,18 @@ xg_subxact_callback(SubXactEvent event, SubTransactionId mySubid, SubTransaction
 static void
 check_doom(void)
 {
+	/* the invariant: a cross-group transaction has no ungated branch.  A step that failed half way (a role, a missing object, a cancel) and was caught by a savepoint leaves one; the transaction is then doomed, whatever the error was */
+	if (cg && !doomed)
+	{
+		int			i;
+
+		for (i = 0; i < nbranches; i++)
+			if (!branches[i].gated)
+			{
+				doom("a branch of the cross-group transaction is not gated");
+				break;
+			}
+	}
 	if (doomed)
 		ereport(ERROR,
 				(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
@@ -455,11 +474,21 @@ idle_bound(void)
 static void
 local_gate(XgBranch *b, bool fresh)
 {
-	Oid			rel = gate_relid();
+	Oid			rel;
 	int			group = b->group;
 	TimestampTz t0 = GetCurrentTimestamp();
 
-	check_role();
+	PG_TRY();
+	{
+		rel = gate_relid();
+		check_role();
+	}
+	PG_CATCH();
+	{
+		doom("the gate of the local group could not be taken");
+		PG_RE_THROW();
+	}
+	PG_END_TRY();
 	if (fresh)
 	{
 		int			save = LockTimeout;
@@ -545,21 +574,31 @@ become_cg(void)
 		return;
 	refuse_read_only();
 	cg = true;
-	for (;;)
+	PG_TRY();
 	{
-		XgBranch   *next = NULL;
-		int			i;
-
-		for (i = 0; i < nbranches; i++)
-			if (!branches[i].gated && (next == NULL || branches[i].group < next->group))
-				next = &branches[i];
-		if (next == NULL)
-			break;
-		if (next->kc == NULL)
-			local_gate(next, false);
-		else
-			kingres_shard_xg_remote_late_gate(next->kc);
+		for (;;)
+		{
+			XgBranch   *next = NULL;
+			int			i;
+	
+			for (i = 0; i < nbranches; i++)
+				if (!branches[i].gated && (next == NULL || branches[i].group < next->group))
+					next = &branches[i];
+			if (next == NULL)
+				break;
+			if (next->kc == NULL)
+				local_gate(next, false);
+			else
+				kingres_shard_xg_remote_late_gate(next->kc);
+		}
 	}
+	PG_CATCH();
+	{
+		/* any error between the moment the transaction is cross-group and the moment every branch is gated dooms it */
+		doom("a cross-group gate could not be taken");
+		PG_RE_THROW();
+	}
+	PG_END_TRY();
 }
 
 void
@@ -624,8 +663,6 @@ void
 kingres_shard_xg_append_fresh_gate(StringInfo buf)
 {
 	appendStringInfo(buf, "; SET LOCAL lock_timeout = '%dms'", gate_wait_ms());
-	if (kingres_shard_xg_idle_timeout > 0)
-		appendStringInfo(buf, "; SET LOCAL idle_in_transaction_session_timeout = '%dms'", kingres_shard_xg_idle_timeout);
 	appendStringInfoString(buf, "; LOCK TABLE " KINGRES_SHARD_SCHEMA ".xg_gate_lock IN EXCLUSIVE MODE; SELECT " KINGRES_SHARD_SCHEMA ".xg_enter(); RESET lock_timeout");
 }
 
@@ -650,6 +687,25 @@ kingres_shard_xg_branch_gated(KsConn *kc, bool fresh)
 	xg_count(XGC_GATES);
 	if (!fresh)
 		xg_count(XGC_LATE);
+	/* every gated branch, local or not, holds a gate that an idle client keeps: the origin ends its own idle transaction (the remote sessions go with it) */
+	idle_bound();
+}
+
+/* A gated branch of a cross-group transaction lost its session (the node went away, the connection broke): the gate is gone with it.  Dooms the transaction; the caller reports 40001. */
+bool
+kingres_shard_xg_branch_lost(KsConn *kc)
+{
+	int			i;
+
+	if (!cg)
+		return false;
+	for (i = 0; i < nbranches; i++)
+		if (branches[i].kc == kc && branches[i].gated)
+		{
+			doom("a gated branch of the cross-group transaction lost its session");
+			return true;
+		}
+	return false;
 }
 
 void

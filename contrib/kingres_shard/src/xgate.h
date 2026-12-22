@@ -45,6 +45,7 @@ extern const char *kingres_shard_xg_late_gate_sql(void);
  * is not one of the gate's (the caller re-throws it).
  */
 extern void kingres_shard_xg_gate_failed(KsConn *kc, bool fresh);
+extern bool kingres_shard_xg_branch_lost(KsConn *kc);
 
 /* The gate of kc was taken (a counter, the branch is gated). */
 extern void kingres_shard_xg_branch_gated(KsConn *kc, bool fresh);

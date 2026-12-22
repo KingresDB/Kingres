@@ -1736,11 +1736,11 @@ kingres_internal_switch_bucket(PG_FUNCTION_ARGS)
 	T = part_begin("target", tgthost, tgtport, tgt_local, deadline, lock_ms);
 	S = part_begin("source", srchost, srcport, src_local, deadline, lock_ms);
 	/*
-	 * 1a. In enforce mode the participants' gates first, the lower group first (the order every cross-group transaction takes
+	 * 1a. The participants' gates first, the lower group first (the order every cross-group transaction takes
 	 * them in), before any table lock: a cross-group transaction holds its gates and then waits for table locks, never the
 	 * other way round.
 	 */
-	if (kingres_shard_serializable_across_groups == KS_SER_ENFORCE)
+	/* whatever the mode of this session: the mode is per database and per role, the gates are in every node of 0.15 (internal_check_node_versions), and a free gate costs one lock and one bump */
 	{
 		if (source_group < target_group)
 		{

@@ -2786,6 +2786,15 @@ kingres_shard_report_error(KsConn *kc, PGresult *res, const char *sql)
 	if (primary == NULL)
 		primary = kingres_shard_conn_error_text(kc->conn);
 
+	/* a gated branch of a cross-group SERIALIZABLE transaction that lost its session: 40001, the application runs the transaction again (issue 99) */
+	if ((sqlstate == ERRCODE_CONNECTION_FAILURE || sqlstate == ERRCODE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT || sqlstate == ERRCODE_ADMIN_SHUTDOWN || sqlstate == ERRCODE_CRASH_SHUTDOWN) &&
+		PQstatus(kc->conn) != CONNECTION_OK && kingres_shard_xg_branch_lost(kc))
+		ereport(ERROR,
+				(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+				 errmsg("could not serialize access: the cross-group transaction lost its session to node %s and the gate with it", addr_text(kc->host, kc->port)),
+				 kingres_shard_hide_addresses ? errdetail_log("%s", primary) : errdetail("%s", primary),
+				 errhint("Run the transaction again.")));
+
 	/*
 	 * The other node holds a newer catalog term than this one (S7-06): this node
 	 * has been superseded (the map group primary) or missed a promotion (any

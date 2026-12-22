@@ -151,12 +151,16 @@ type ApplyResponse struct {
 type CheckRequest struct {
 	Name  string `json:"name"`
 	Value string `json:"value"`
+	// XgDatabases, with the value enforce of kingres_shard.serializable_across_groups, asks which of these databases lack the gate objects (issue 99).
+	XgDatabases []string `json:"xgDatabases,omitempty"`
 }
 
 // CheckResponse is PostgreSQL's verdict: Error is empty when the value is valid.
 type CheckResponse struct {
 	Text  string `json:"text"`
 	Error string `json:"error,omitempty"`
+	// XgNotReady lists the databases of XgDatabases that cannot take part in enforce on this server.
+	XgNotReady []string `json:"xgNotReady,omitempty"`
 }
 
 // ErrSkippedForMove is what RestartInstance returns for an instance whose WAL is being moved: nothing was restarted.
@@ -848,6 +852,13 @@ func pgText(err error) string {
 // Check asks PostgreSQL whether a value is valid for a parameter (design config-phase13.md,
 // "Validation", layers 2 and 3).
 func (a *Agent) Check(ctx context.Context, req CheckRequest) (CheckResponse, error) {
+	if isXgEnforce(req.Name, req.Value) && len(req.XgDatabases) > 0 {
+		bad, err := a.XgReadyIn(ctx, req.XgDatabases)
+		if err != nil {
+			return CheckResponse{}, err
+		}
+		return CheckResponse{Text: "enforce", XgNotReady: bad}, nil
+	}
 	c, err := a.conn(ctx, cluster.NodeID)
 	if err != nil {
 		return CheckResponse{}, err
