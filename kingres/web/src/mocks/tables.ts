@@ -1182,3 +1182,116 @@ export function startPartition(s: MockState, rec: DbRec, t: Table, change: Parti
     { cancellable: false },
   )
 }
+
+/** The migration assessment (`assessDistribution`, issue 115): the preview of each proposed table as findings; a statement is not judged by the mock (it is `unknown`). */
+export function assessMigration(
+  s: MockState,
+  rec: DbRec,
+  req: S['DistributionAssessmentRequest'],
+): S['DistributionAssessment'] {
+  const tables: S['AssessedTable'][] = []
+  for (const p of [...req.tables].sort((a, b) =>
+    `${a.schema}.${a.table}`.localeCompare(`${b.schema}.${b.table}`),
+  )) {
+    const t = rec.tables.find((x) => x.schema === p.schema && x.name === p.table)
+    const method = p.method ?? 'hash'
+    const base = {
+      schema: p.schema,
+      table: p.table,
+      method,
+      distributionColumn: method === 'hash' ? (p.distributionColumn ?? null) : null,
+      estimatedRows: t?.estimatedRows ?? null,
+      sizeBytes: t?.sizeBytes ?? null,
+      alternatives: [] as S['AssessmentAlternative'][],
+    }
+    const finding = (
+      severity: 'blocker' | 'warning' | 'note',
+      l: Line,
+    ): S['AssessmentFindingGroup'] => ({
+      object: l.object,
+      objectKind: 'other',
+      findings: [
+        {
+          severity,
+          code: l.code,
+          object: l.object,
+          message: l.message,
+          nextStep: '',
+          protects: [],
+        },
+      ],
+    })
+    if (!t) {
+      tables.push({
+        ...base,
+        status: 'notFound',
+        groups: [
+          finding('blocker', {
+            code: 'table_not_found',
+            object: `${p.schema}.${p.table}`,
+            message: `table ${p.schema}.${p.table} does not exist`,
+          }),
+        ],
+      })
+      continue
+    }
+    if (!t.classes.includes('plain')) {
+      tables.push({
+        ...base,
+        status: 'alreadyDistributed',
+        groups: [
+          finding('note', {
+            code: 'already_distributed',
+            object: `${p.schema}.${p.table}`,
+            message: `table ${p.schema}.${p.table} is already distributed`,
+          }),
+        ],
+      })
+      continue
+    }
+    const pv = previewChange(s, rec, t, {
+      kind: 'distribute',
+      distribute: { method, distributionColumn: p.distributionColumn },
+    })
+    const groups = [
+      ...pv.blockers.map((l) => finding('blocker', l)),
+      ...pv.warnings.map((l) => finding('warning', l)),
+      ...pv.notes.map((l) => finding('note', l)),
+    ]
+    tables.push({ ...base, status: pv.blockers.length > 0 ? 'blocked' : 'ready', groups })
+  }
+  const statements: S['AssessedStatement'][] = (req.statements ?? []).map((st, i) => ({
+    index: i,
+    id: st.id ?? null,
+    verdict: 'unknown' as const,
+    code: 'statement_not_recognised',
+    table: null,
+    message: 'The mock does not judge statements.',
+    nextStep: '',
+  }))
+  const blockers = tables.reduce(
+    (n, t) => n + t.groups.filter((g) => g.findings.some((f) => f.severity === 'blocker')).length,
+    0,
+  )
+  const blocked = tables.filter((t) => t.status === 'blocked' || t.status === 'notFound').length
+  return {
+    reportVersion: 1,
+    database: rec.info.name,
+    verdict: blocked > 0 ? 'needsChanges' : 'ready',
+    summary: {
+      tables: tables.length,
+      tablesReady: tables.filter((t) => t.status === 'ready').length,
+      tablesBlocked: blocked,
+      tablesWithWarnings: tables.filter((t) =>
+        t.groups.some((g) => g.findings.some((f) => f.severity === 'warning')),
+      ).length,
+      blockers,
+      weakeningChanges: 0,
+      statements: statements.length,
+      statementsRefused: 0,
+      statementsToRehearse: statements.length,
+    },
+    tables,
+    statements,
+  }
+}

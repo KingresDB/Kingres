@@ -36,6 +36,24 @@ This page is for a team that has a running PostgreSQL database (a `pg_dump -Fc` 
    - the `timezone` of the policy must match the bounds of the partitions that already exist. Partitions made with UTC month bounds fit `UTC` and not `Asia/Tehran`; since 0.3.1 a policy that would leave a month uncovered is refused;
    - the owner of the table must be trusted. A table made by a console role is owned by a role that is not a superuser, and conversions and policies are refused for it unless the cluster setting `analytics.allowNonSuperuserOwners` is on. Turn it on only if you trust the owners of those tables as you trust the administrator ([operator-guide.md](operator-guide.md), section 11). From 0.4.0 the cluster setting `analytics.trustedOwners` lists the roles to trust instead.
 
+## Assess the migration before the first table moves
+
+Before step 8, ask the control plane for one report on the whole migration. It reads only: no table is distributed and no statement is run. You propose a distribution for each table, and you can add the statements that the application will run later (the migrations that follow):
+
+```
+kingres-cli distribution assess shop --tables @keys.json --statements @later.json
+```
+
+`keys.json` is `[{"schema":"public","table":"payments","distributionColumn":"customer_id"},{"schema":"public","table":"regions","method":"reference"}]`; `later.json` is `[{"id":"m1","sql":"CREATE INDEX CONCURRENTLY wbal ON wallets(balance)"}]`. The same call is `POST /api/v1/databases/{db}/distribution/assessment` (operation `assessDistribution`), and the console has **Assess a migration** on the page of a database.
+
+The report tells you, per table and per object (an index, a key, a trigger, the table):
+
+- the **blockers** the real distribution would meet (the same lines as the preview of one table, `previewTableChange`), each with what to do next. Foreign keys between tables of the same request are judged together: they are fine when they join the distribution columns of both tables (or point at a reference table), and the tables are then distributed in one request with `relatedTables`;
+- the **options** for a blocker. The ones that keep every guarantee come first (another distribution column that is part of every unique key, a reference table for a small table, a key that includes the distribution column on both sides). The ones that give something up say what (`uniqueness`, `accessControl`, `referentialIntegrity`) and are marked **needs a manual review**: for example, adding the distribution column to `UNIQUE (ref)` makes it unique per customer only, so two customers can then use the same reference;
+- a verdict for each planned **statement**, as the table will be after the migration: `supported`, `local`, `refused` (for example `CREATE INDEX CONCURRENTLY`, `ENABLE ROW LEVEL SECURITY`, `ALTER COLUMN ... TYPE`), `unknown` (the static rules cannot decide: rehearse it on a clone), `notAffected` or `notDdl`.
+
+The exit status is 7 when the verdict is `needsChanges`, so a pipeline can stop on it; `--json` prints the report as the server sends it (`reportVersion` 1, a fixed order, no times), which you can store and compare between runs. What the check cannot do is listed in [limitations.md](limitations.md).
+
 ## What to compare before you switch over
 
 - Row counts of every table, and a checksum of a sample of each (`md5(string_agg(t::text, ',' ORDER BY id))` over id ranges).

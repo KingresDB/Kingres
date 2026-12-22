@@ -664,7 +664,7 @@ func (b pgBackend) AssessCatalog(ctx context.Context, db string, proposed, other
 			       CASE WHEN r.oid IS NULL THEN NULL ELSE greatest(r.reltuples, 0)::pg_catalog.int8 END,
 			       CASE WHEN r.oid IS NULL OR r.relkind NOT IN ('r','p','m') THEN NULL ELSE pg_catalog.pg_total_relation_size(r.oid) END,
 			       os.nspname, oc.relname
-			  FROM pg_catalog.unnest($1::pg_catalog.text[], $2::pg_catalog.text[]) AS u(s, t)
+			  FROM ROWS FROM (pg_catalog.unnest($1::pg_catalog.text[]), pg_catalog.unnest($2::pg_catalog.text[])) AS u(s, t)
 			  LEFT JOIN LATERAL (SELECT c.oid, c.relkind, c.reltuples FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 			                      WHERE n.nspname = u.s AND c.relname = u.t AND c.relkind IN ('r','p','v','m','f','i','I')) r ON true
 			  LEFT JOIN kingres.dist_table d ON d.relid = r.oid
@@ -698,7 +698,7 @@ func (b pgBackend) AssessCatalog(ctx context.Context, db string, proposed, other
 		rows, err = tx.Query(ctx, `
 			SELECT n.nspname, c.relname, pg_catalog.array_agg(a.attname::pg_catalog.text ORDER BY a.attnum)
 			  FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-			 WHERE a.attnum > 0 AND NOT a.attisdropped AND (n.nspname, c.relname) IN (SELECT * FROM pg_catalog.unnest($1::pg_catalog.text[], $2::pg_catalog.text[]))
+			 WHERE a.attnum > 0 AND NOT a.attisdropped AND (n.nspname, c.relname) IN (SELECT * FROM ROWS FROM (pg_catalog.unnest($1::pg_catalog.text[]), pg_catalog.unnest($2::pg_catalog.text[])))
 			 GROUP BY n.nspname, c.relname`, ps, pn)
 		if err != nil {
 			return err
@@ -725,7 +725,7 @@ func (b pgBackend) AssessCatalog(ctx context.Context, db string, proposed, other
 			                  JOIN pg_catalog.pg_attribute a ON a.attrelid = ix.indrelid AND a.attnum = k.a WHERE k.o <= ix.indnkeyatts AND k.a > 0), '{}')
 			  FROM pg_catalog.pg_index ix JOIN pg_catalog.pg_class c ON c.oid = ix.indrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 			  JOIN pg_catalog.pg_class ic ON ic.oid = ix.indexrelid
-			 WHERE ix.indisunique AND ix.indisvalid AND (n.nspname, c.relname) IN (SELECT * FROM pg_catalog.unnest($1::pg_catalog.text[], $2::pg_catalog.text[]))
+			 WHERE ix.indisunique AND (n.nspname, c.relname) IN (SELECT * FROM ROWS FROM (pg_catalog.unnest($1::pg_catalog.text[]), pg_catalog.unnest($2::pg_catalog.text[])))
 			 ORDER BY n.nspname, c.relname, ic.relname`, ps, pn)
 		if err != nil {
 			return err
@@ -755,8 +755,8 @@ func (b pgBackend) AssessCatalog(ctx context.Context, db string, proposed, other
 			  JOIN pg_catalog.pg_class c1 ON c1.oid = e.conrelid JOIN pg_catalog.pg_namespace n1 ON n1.oid = c1.relnamespace
 			  JOIN pg_catalog.pg_class c2 ON c2.oid = e.confrelid JOIN pg_catalog.pg_namespace n2 ON n2.oid = c2.relnamespace
 			 WHERE e.contype = 'f' AND e.conparentid = 0
-			   AND (n1.nspname, c1.relname) IN (SELECT * FROM pg_catalog.unnest($1::pg_catalog.text[], $2::pg_catalog.text[]))
-			   AND (n2.nspname, c2.relname) IN (SELECT * FROM pg_catalog.unnest($1::pg_catalog.text[], $2::pg_catalog.text[]))
+			   AND (n1.nspname, c1.relname) IN (SELECT * FROM ROWS FROM (pg_catalog.unnest($1::pg_catalog.text[]), pg_catalog.unnest($2::pg_catalog.text[])))
+			   AND (n2.nspname, c2.relname) IN (SELECT * FROM ROWS FROM (pg_catalog.unnest($1::pg_catalog.text[]), pg_catalog.unnest($2::pg_catalog.text[])))
 			 ORDER BY n1.nspname, c1.relname, e.conname`, ps, pn)
 		if err != nil {
 			return err
