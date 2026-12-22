@@ -306,10 +306,16 @@ func (s *Service) Start(ctx context.Context, actor, server string, req Request) 
 			return nil, nil, problem.New(problem.FailoverNeedsDecision, detail).WithPlan(p)
 		}
 	}
+	// Before anything is written (see ReleaseStandbys): a hard failover of a server that is not live.
+	if in.Mode == ModeHard {
+		s.ReleaseStandbys(ctx, server)
+	}
 	if a != nil {
 		return s.resume(ctx, eng, a, actor, in)
 	}
+	began := time.Now()
 	t, err := eng.Submit(ctx, KindFailover, task.Subject{Type: SubjectType, ID: server}, in, actor)
+	s.noteSlowRecord(server, began)
 	if errors.Is(err, task.ErrSubjectBusy) {
 		return nil, nil, problem.New(problem.FailoverInProgress, "A failover of this server is already running.")
 	}
@@ -322,6 +328,43 @@ func (s *Service) Start(ctx context.Context, actor, server string, req Request) 
 	}
 	s.run(eng, t.ID)
 	return &t, nil, nil
+}
+
+// releaseTTL is how long the standbys of a lost server stay declared gone by ReleaseStandbys. It is short because the step F0b of the task declares
+// them gone again for its own time; a declaration that no task follows (the task was refused) lapses soon.
+const releaseTTL = time.Minute
+
+// ReleaseStandbys is the part of step F0b that cannot wait for the task (ADR 0060): it declares the standbys of a server that is not live gone on THIS
+// server, the one that runs the system database (the manager leader). The system database commits synchronously, and its synchronous standby may be on
+// the lost server: a standby that vanished stays "streaming" until wal_sender_timeout (60 s) and in the list for standby-sync-grace (30 s) after that, and
+// until then every commit of the system database waits, the insert of the failover task included, so that F0b, a step of that task, never gets to run.
+// It does nothing for this server or a server that is live; a call that fails is logged (the list is then emptied by its own grace). Only the lists of
+// groups whose primary runs here change, and only for the standbys on that server.
+func (s *Service) ReleaseStandbys(ctx context.Context, server string) {
+	r := s.Runner
+	self := r.Plan.Self()
+	if server == self || r.Plan.Live(ctx, server) == "live" {
+		return
+	}
+	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := r.Peers.StandbysGone(cctx, self, server, releaseTTL); err != nil {
+		s.log().Warn("failover: the standbys of the lost server could not be declared gone here; commits of the system database may wait for the synchronous grace",
+			"server", server, "error", err)
+		return
+	}
+	s.log().Info("failover: the standbys of the lost server are declared gone here, so that the records of the failover do not wait for them", "server", server)
+}
+
+// slowRecord is how long the record of a failover task may take before it is logged as slow.
+const slowRecord = 5 * time.Second
+
+// noteSlowRecord logs a task record that took long (the commit of the system database waited).
+func (s *Service) noteSlowRecord(server string, began time.Time) {
+	if took := time.Since(began); took > slowRecord {
+		s.log().Warn("failover: recording the task was slow (the system database may wait for a synchronous standby)", "server", server,
+			"took", took.Round(time.Millisecond).String())
+	}
 }
 
 func groupText(g *int32) string {
@@ -859,7 +902,10 @@ func (s *Service) StartAutomaticAfter(ctx context.Context, server string, silenc
 	if ref := s.Runner.Preflight(ctx, in); ref != nil {
 		return nil, refusalProblem(ref)
 	}
+	s.ReleaseStandbys(ctx, server)
+	began := time.Now()
 	t, err := eng.Submit(ctx, KindFailover, task.Subject{Type: SubjectType, ID: server}, in, "system")
+	s.noteSlowRecord(server, began)
 	var x *task.ExcludedError
 	if errors.As(err, &x) {
 		return nil, x.Problem()

@@ -208,11 +208,23 @@ func (p *autoPorts) StopRebalance(ctx context.Context, server string) (bool, err
 	if p.rbs == nil {
 		return true, nil
 	}
+	// The request to stop is a write of the system database, which may wait for a synchronous standby on the lost server: with a rebalance that runs,
+	// the standbys are declared gone first (failover.Service.ReleaseStandbys). Without one the task does it after its checks.
+	if running, err := p.mf.pl.RebalanceRunning(ctx); err != nil {
+		return false, err
+	} else if running {
+		p.fos.ReleaseStandbys(ctx, server)
+	}
+	began := time.Now()
 	if _, err := p.rbs.StopForFailover(ctx, server); err != nil {
 		return false, err
 	}
 	// A move that is switching is not interrupted: the wait is long, the loop asks again.
-	return p.rbs.WaitStopped(ctx, 60*time.Second)
+	stopped, err := p.rbs.WaitStopped(ctx, 60*time.Second)
+	if took := time.Since(began); took > time.Second || !stopped {
+		p.log.Info("automatic failover: stopping the rebalance", "server", server, "stopped", stopped, "took", took.Round(time.Millisecond).String())
+	}
+	return stopped, err
 }
 
 // NoteSilence remembers how long the server had been silent for the Start that follows (the loop is one goroutine).
