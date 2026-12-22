@@ -439,6 +439,7 @@ tests += {
       't/395_av_stale_session.pl',
       't/396_move_slot_owner_after_decoding.pl',
       't/400_xg_gate_basic.pl',
+      't/401_xg_refusals_and_doom.pl',
     ],
   },
 }

@@ -111,7 +111,7 @@ note_group(int group)
 	if (group == first_group)
 		return;
 
-	if (kingres_shard_serializable_across_groups == KS_SER_REFUSE)
+	if (latched_mode == KS_SER_REFUSE)
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				 errmsg("a SERIALIZABLE transaction cannot work on more than one shard group (it reached group %d after group %d)",
@@ -119,7 +119,7 @@ note_group(int group)
 				 errdetail("PostgreSQL detects a serialization anomaly from the reads and writes one node sees, and the nodes of a cluster do not share them, so two such transactions can both commit a result that no serial order gives (write skew across groups)."),
 				 errhint("Keep the rows that a rule spans in one shard group, or make every transaction that depends on the rule write one common row; or use a lower isolation level. The setting kingres_shard.serializable_across_groups, now 'refuse', can be changed by a superuser to 'warn' or 'allow'.")));
 
-	if (kingres_shard_serializable_across_groups == KS_SER_WARN && !warned)
+	if (latched_mode == KS_SER_WARN && !warned)
 	{
 		warned = true;
 		ereport(WARNING,
