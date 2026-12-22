@@ -778,7 +778,7 @@ func (c *classifier) grant(t []sqlTok) stmtResult {
 		if len(parts) == 1 {
 			// the scope answers for "any table of the schema" with the name "*"
 			if c.sc.table(tableKey{parts[0], "*"}).InScope {
-				return unknown("grant_all_tables_in_schema", "GRANT ... ON ALL TABLES IN SCHEMA reaches a distributed table: the rules say it is refused (name the tables), and a comparison run on 0.14 refused it for one schema and did not refuse it for another, so the outcome is not certain. Name the tables.")
+				return refused("grant_all_tables_in_schema", "GRANT or REVOKE ... ON ALL TABLES IN SCHEMA is refused when the schema holds a distributed or reference table: it would act on different tables on different nodes.", "Name the tables in the statement.")
 			}
 		}
 		return res(verdictNotAffected, "no_table_of_the_migration", "The statement names no table of the migration.", "")
