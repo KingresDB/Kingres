@@ -125,7 +125,7 @@ Also:
    anomaly must be found per set of five. A silent checker fails the gate.
 2. **Mutant sensitivity** (plan T3 (b), T6 item 5): with a test build of the extension that has the test-only mutation switch, every mutant of T0 must be caught
    within 5 seeds (the matching cycle class appears, `XG_EXPECT=anomalies`). The tool needs nothing special for it: set the switch with `XG_EXTRA` of `cluster.sh`.
-3. **T2** (hard gate on both majors): `single-node.sh SEED -single-target 100000` on plain PostgreSQL 18 and 19 (no extension; `max_connections = 24`,
+3. **T2** (hard gate on both majors): `single-node.sh SEED -duration 25m -single-target 100000` (without `-duration` the run ends after 60 s) on plain PostgreSQL 18 and 19 (no extension; `max_connections = 24`,
    `max_pred_locks_per_transaction = 10`, `max_pred_locks_per_relation = 2`, `max_pred_locks_per_page = 1`; three long-running holders keep serializable
    transactions open so that committed transactions are retained). 10 seeds each, all clean (the pair game must show no write skew either). The tool cannot tell whether summarisation
    really happened (the server does not report it): keep the server log and, for a stricter run, lower the limits further with `XG_LOW`.
