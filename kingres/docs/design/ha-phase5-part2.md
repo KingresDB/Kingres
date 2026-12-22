@@ -501,6 +501,12 @@ grace of the other groups. With it their lists are emptied at once; each such gr
 (it is frozen). Idempotent (the set of "gone" servers is replaced by the same value). A server that cannot be
 reached is skipped and recorded; its list is emptied by its own grace.
 
+**Before the task is recorded (release 0.6.0).** The part of F0b on the leader's own server runs before F0b can: the record of the task is a
+commit of the system database, whose synchronous standby may be on the lost server, and a standby that vanished stays in the list until
+`wal_sender_timeout` (60 s) and then the grace (30 s) have ended. So the leader declares the standbys of a server that is not `live` gone on itself,
+for one minute, after the checks of F0 and before it records the task (automatic and requested hard failover), and before it asks a running
+rebalance to stop, which is a write too.
+
 #### F1. Freeze the group
 
 Precondition: F0 done. Call: `POST /failover/freeze {group: g, ttlMs: 120000, task, epoch}` on `S_old` (best
