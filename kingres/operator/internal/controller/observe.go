@@ -403,6 +403,7 @@ func (r *Reconciler) observe(ctx context.Context, kc *v1.KingresCluster, cl Clus
 		return nil, err
 	}
 	r.fillStatus(ctx, kc, o, af)
+	r.observeCdc(ctx, kc, cl, o)
 	return o, nil
 }
 

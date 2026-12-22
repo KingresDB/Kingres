@@ -327,6 +327,7 @@ func (s *KingresClusterSpec) ValidateCdc() []string {
 	if len(c.Drivers) > 6 {
 		add("cdc.drivers has more than 6 entries")
 	}
+	auth := map[string]string{}
 	seen := map[string]bool{}
 	for i, d := range c.Drivers {
 		switch d.Kind {
@@ -355,6 +356,12 @@ func (s *KingresClusterSpec) ValidateCdc() []string {
 		}
 		if d.AuthSecret != "" && !dnsSubdomain.MatchString(d.AuthSecret) {
 			add("cdc.drivers[%d].authSecret %q is not a Secret name", i, d.AuthSecret)
+		}
+		if d.AuthSecret != "" {
+			if prev, ok := auth[d.Kind]; ok && prev != d.AuthSecret {
+				add("cdc.drivers[%d]: the drivers of kind %s name two different authSecrets (one login per kind)", i, d.Kind)
+			}
+			auth[d.Kind] = d.AuthSecret
 		}
 	}
 	if len(c.Egress.Allow) > 64 {

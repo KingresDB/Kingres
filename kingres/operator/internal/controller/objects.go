@@ -182,6 +182,7 @@ func (r *Reconciler) ownObjects(ctx context.Context, kc *v1.KingresCluster) erro
 			stsSource.Spec.Cdc.Runner.Digest = ""
 		}
 	}
+	r.keepCdcSidecar(kc, &live, getErr == nil, stsSource)
 	sts, err := builder.StatefulSet(stsSource)
 	if err != nil {
 		return err
