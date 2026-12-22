@@ -88,11 +88,12 @@ func cdcAuthDrivers(c *v1.CdcSpec) []v1.CdcDriverSpec {
 	return out
 }
 
-// cdcKingresdEnv is what kingresd gets: the socket of the sidecar and the file of the credential store's key.
+// cdcKingresdEnv is what kingresd gets: the socket of the sidecar, the heap of its runners and the file of the credential store's key.
 func cdcKingresdEnv(kc *v1.KingresCluster) []corev1.EnvVar {
 	var env []corev1.EnvVar
 	if kc.Spec.Cdc.Enabled {
-		env = append(env, corev1.EnvVar{Name: "KINGRES_CDC_SOCKET", Value: CdcSocket})
+		env = append(env, corev1.EnvVar{Name: "KINGRES_CDC_SOCKET", Value: CdcSocket},
+			corev1.EnvVar{Name: "KINGRES_CDC_HEAP_MB", Value: fmt.Sprint(kc.Spec.Cdc.HeapMB())}) // the same value as the sidecar's: kingresd reads it for its memory check
 	}
 	if kc.Spec.Secrets.KeySecret != "" {
 		env = append(env, corev1.EnvVar{Name: "KINGRES_SECRETS_KEY_FILE", Value: SecretsKeyFile})

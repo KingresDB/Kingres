@@ -54,7 +54,7 @@ func TestCdcOffAddsNothing(t *testing.T) {
 		}
 	}
 	for _, e := range at(namedContainer(spec, "kingresd"), "env").([]any) {
-		if n := str(e, "name"); n == "KINGRES_CDC_SOCKET" || n == "KINGRES_SECRETS_KEY_FILE" {
+		if n := str(e, "name"); n == "KINGRES_CDC_SOCKET" || n == "KINGRES_CDC_HEAP_MB" || n == "KINGRES_SECRETS_KEY_FILE" {
 			t.Errorf("%s with cdc off", n)
 		}
 	}
@@ -246,5 +246,23 @@ func TestCdcAccepted(t *testing.T) {
 	}
 	if !mountNames(namedContainer(spec, "kingresd"))["secrets-key"] {
 		t.Error("the key Secret is not mounted")
+	}
+}
+
+// kingresd reads the heap of the runners from KINGRES_CDC_HEAP_MB; it must be the sidecar's own value, whatever it is.
+func TestCdcHeapOfKingresdEqualsTheSidecars(t *testing.T) {
+	for _, f := range []string{"cdc-minimal.yaml", "cdc-full.yaml"} {
+		spec := at(one(t, mustRender(t, f), "StatefulSet"), "spec", "template", "spec")
+		env := func(c string) string {
+			for _, e := range at(namedContainer(spec, c), "env").([]any) {
+				if str(e, "name") == "KINGRES_CDC_HEAP_MB" {
+					return str(e, "value")
+				}
+			}
+			return ""
+		}
+		if k, s := env("kingresd"), env("cdc-runner"); k == "" || k != s {
+			t.Errorf("%s: kingresd has heap %q, the sidecar %q", f, k, s)
+		}
 	}
 }

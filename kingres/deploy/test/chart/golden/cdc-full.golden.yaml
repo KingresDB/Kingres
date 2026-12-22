@@ -410,6 +410,9 @@ spec:
               value: /etc/kingres/rest-tls/tls.key
             - name: KINGRES_CDC_SOCKET
               value: /run/kingres-cdc/runner.sock
+            # kingresd reads the heap of the runners from here for its memory check; it is the sidecar's own value, so the two cannot differ
+            - name: KINGRES_CDC_HEAP_MB
+              value: "768"
             - name: KINGRES_SECRETS_KEY_FILE
               value: /etc/kingres/secrets-key/key
           securityContext:
