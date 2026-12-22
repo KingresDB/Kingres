@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# The runner image kingres/cdc-runner:<version> (change data capture on Kubernetes, design cdc-kubernetes.md section 3, ADR 0086): the sidecar
+# container of every server pod.  It is NOT the server image: it carries no PostgreSQL and no kingresd, only the runner (a Java program around
+# Debezium), its own Java runtime, the launcher and the driver tools.  One image serves both PostgreSQL majors, because the runner does not depend
+# on the major.  It runs as the non-root user kingres-cdc (uid 10002) with no capability: the launcher is started with -no-drop and starts each runner
+# as the same user.  Built by kingres/packaging/cdc/build-cdc-runner-image.sh, which stages /cdc-root from the package build.
+ARG UBUNTU_IMAGE=ubuntu:24.04@sha256:2198e4c65076e9cb0b3d695219df667c0e3b0072da64ca3c2648aca17dcecaf5
+FROM ${UBUNTU_IMAGE}
+ENV DEBIAN_FRONTEND=noninteractive
+# tini reaps the JVMs, unzip lets kingres-cdc-driver record the version of a driver, ca-certificates lets the runner check a source's certificate and the
+# driver download of the init container check the mirror's.
+RUN retry() { n=0; until "$@"; do n=$((n + 1)); if [ "${n}" -ge 3 ]; then return 1; fi; echo "retrying after a failed step (${n} of 2)" >&2; sleep 20; done; } \
+ && retry apt-get -o Acquire::Retries=5 update \
+ && retry apt-get -o Acquire::Retries=5 install -y --no-install-recommends tini ca-certificates tzdata unzip \
+ && rm -rf /var/lib/apt/lists/*
+# kingres (10001) exists only so that the runner's check of its peer by name (KINGRES_CDC_PEER_USER=kingres) finds kingresd of the server container, which runs as
+# 10001; nothing runs as it here.  kingres-cdc (10002) is the user of this container.
+RUN groupadd --gid 10001 kingres \
+ && useradd --uid 10001 --gid kingres --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin kingres \
+ && groupadd --gid 10002 kingres-cdc \
+ && useradd --uid 10002 --gid kingres-cdc --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin kingres-cdc
+ARG VERSION=unknown
+COPY cdc-root/opt/kingres-cdc /opt/kingres-cdc
+COPY cdc-root/usr/share/doc/kingres-cdc /usr/share/doc/kingres-cdc
+COPY cdc-root/etc/kingres/cdc-runner.conf /etc/kingres/cdc-runner.conf
+COPY kingres-cdc-launcher kingres-cdc-fetch-drivers /opt/kingres-cdc/bin/
+RUN chown -R root:root /opt/kingres-cdc /etc/kingres \
+ && chmod 0755 /opt/kingres-cdc/bin/kingres-cdc-launcher /opt/kingres-cdc/bin/kingres-cdc-fetch-drivers \
+ && chmod 0644 /etc/kingres/cdc-runner.conf \
+ && install -d -m 0755 -o kingres-cdc -g kingres-cdc /run/kingres-cdc \
+ && install -d -m 0700 -o kingres-cdc -g kingres-cdc /var/lib/kingres-cdc /var/lib/kingres-cdc/state \
+ && ln -s drivers/.manifest /opt/kingres-cdc/drivers.manifest \
+ && test -x /opt/kingres-cdc/jre/bin/java && test -x /opt/kingres-cdc/bin/kingres-cdc-runner \
+ && printf '%s\n' "${VERSION}" > /opt/kingres-cdc/RUNNER-VERSION
+LABEL org.kingres.cdc-runner="1" org.opencontainers.image.title="kingres/cdc-runner" org.opencontainers.image.version="${VERSION}"
+# The runner's state (the schema-history cache) is a cache by design: the pod gives it an emptyDir.
+VOLUME ["/var/lib/kingres-cdc/state"]
+USER 10002:10002
+ENTRYPOINT ["/usr/bin/tini", "--", "/opt/kingres-cdc/bin/kingres-cdc-launcher", "-no-drop"]
+CMD ["-max-runners", "2"]
