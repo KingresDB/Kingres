@@ -123,6 +123,48 @@ The design is [design/kubernetes-upgrade-image-run.md](../design/kubernetes-upgr
 
 **If the upgrade fails, roll forward.** There is no operator rollback and no restore of the cluster as the exit of a failed image upgrade (a restore of a cluster is not available in a container). Fix the image or the cause and approve the upgrade again for the same target.
 
+## Change data capture on Kubernetes
+
+**From 0.6.0** a cluster of pods can run the Debezium mirrors of [change-data-capture.md](change-data-capture.md) (MySQL, MariaDB, SQL Server, Oracle and Db2). The design is `kingres/docs/design/cdc-kubernetes.md` and ADR 0086. It is off by default: a chart or resource without `cdc.enabled` renders the same pod as 0.5.x, byte for byte. Mirrors of a PostgreSQL source with the native engine need no sidecar and work without it.
+
+**What it adds to every server pod.** A second container, `cdc-runner`, from its own image `kingres/cdc-runner:<version>` (a Java runtime and the Debezium engine; the server image has none). It runs as user 10002 and group 10002 (`kingresd` stays 10001), with a read-only root file system, no capabilities, no service account token and no access to the data volume. It shares only emptyDir volumes: `cdc-run` (memory-backed, 1 Mi: the socket `runner.sock` and the report `report.json`), `cdc-state` (the offset and history files of the runner, `cdc.runner.stateSize`, default 512 Mi) and, only when `cdc.drivers` is set, `cdc-drivers`. The pod `fsGroup` 10001 gives the socket group 10001 and mode 0660, so `kingresd` reaches it and no other user does. `kingresd` finds the socket through `KINGRES_CDC_SOCKET`, which the chart sets only when `cdc.enabled` is true. The sidecar writes `report.json` every 30 seconds (version, protocol, Java runtime, the drivers with their digests, `maxRunners`, free memory); `GET /cdc/servers` shows it per server, and a mirror is accepted only when every server reports a ready runner.
+
+**Values (chart; the same fields are `spec.cdc` and `spec.secrets` of the resource):**
+
+```yaml
+cdc:
+  enabled: true
+  runner:
+    image: kingres/cdc-runner
+    tag: ""             # default: the version of the cluster
+    digest: sha256:...  # pin by digest for production (the resource requires it with an approved update)
+    heapMB: 512         # one runner JVM
+    maxRunners: 2       # runners at one time, per server
+    stateSize: 512Mi
+    resources: {memory: "", cpu: ""}   # empty: derived
+  drivers: []           # see below
+  egress: {restrict: false, allow: []}
+secrets:
+  keySecret: ""         # the Secret that holds the key of the credential store
+```
+
+The memory of the sidecar (request and limit) is `maxRunners * (heapMB + 512) + 128` MiB, 2176 Mi with the defaults; chart and operator refuse a lower value. The CPU request is 500m with no limit. Plan every node for the server container plus the sidecar. The product setting `cdc.runnerHeapMB` is separate from `cdc.runner.heapMB`: the first is what `kingresd` assumes when it decides whether a runner fits, the second is what the pod gives the JVM; keep them equal.
+
+**Drivers.** The image carries no Oracle, Db2 or MySQL driver (their licences). Two ways, which must not be mixed in one cluster (the volume `cdc-drivers` of the second hides the drivers directory of the first):
+
+1. **A derived image.** `FROM kingres/cdc-runner:<version>` and a build step `kingres-cdc-driver add --kind <kind> --sha256 <hash> <file>`; set `cdc.runner.image` to it. The SHA-256 is required.
+2. **A download by an init container.** `cdc.drivers: [{kind, url, sha256, authSecret}]` makes the init container `fetch-cdc-drivers` (the runner image, user 10002) download each https URL into the volume and check the SHA-256 before the driver is added to the manifest. A wrong hash, a redirect to a URL that is not https, a URL with a login, or a file name that does not end in `.jar` fails the init container and so the pod: it never starts with a driver it did not verify. At most 6 entries. A private mirror needs a login: put `username` and `password` into a Secret and name it `authSecret`; it is mounted read-only into the init container only, never into the sidecar or `kingresd`. The drivers of one kind use the same `authSecret`. Each server downloads on its own; the condition `CdcDriversDiffer` says when two servers hold different digests (for example a mirror that serves a new file to a late pod).
+
+**The key of the credential store.** A mirror keeps the password of its source in the credential store of the cluster (ADR 0064 to 0067). `secrets.keySecret` names a Secret with the key `key`; it is mounted read-only, mode 0400, into `kingresd` only, and `KINGRES_SECRETS_KEY_FILE` points to it. The sidecar never sees it.
+
+**The network.** The sidecar shares the network namespace of the pod. Two consequences. First, the runner reaches the source from the address of the pod, which changes when the pod moves: allow the source from the pod network, not from one address (a source test shows the note `egress_address_not_stable`). Second, the address filter that the kernel applies to a runner on a host install does not exist in a pod: a runner can reach what the pod can reach, including `127.0.0.1` of the pod. The pod network is the confinement. `cdc.egress.restrict: true` adds an egress part to the NetworkPolicy (it needs `networkPolicy.enabled` and a CNI that enforces egress): the servers of the cluster (8091, 8092, 5432 and the instance ports), DNS in `kube-system`, and what `cdc.egress.allow` lists (a `cidr` no wider than /8 for IPv4 or /32 for IPv6, 1 to 16 ports each). A source that is not listed is then unreachable; that is the intent. The chart appends its `networkPolicy.egress` to it; the resource has no such field, so an operator cluster adds rules through `cdc.egress.allow` only.
+
+**Switching it on and off.** A change of `cdc.enabled` changes the pod template, so it is staged: the operator sets `restartRequired` and restarts nothing; a rolling restart that you start (one pod at a time, the manager leader last) brings it in. The product switch of the same name (`cdc.enabled` in the settings of the cluster, off by default) is separate. **Switching the sidecar off while mirrors are active is refused** by the operator: it keeps the sidecar in the template, sets the condition `CdcDisableRefused` and says why in an event; stop or finish the mirrors first. With the chart alone there is no such check: stop the mirrors before `helm upgrade`.
+
+**Status (operator).** `status.cdc` lists per server `Ready`, `Absent` (no socket or no report), `Incompatible` (the version of the sidecar is not the server's) or `Unreachable`, with its drivers, and the count of active and paused mirrors. Conditions: `CdcRunnerReady`, `CdcDriversDiffer`, `CdcImageMismatch` (expected while an image run is in progress), `CdcSidecarMissing` (mirrors are active and the resource has no sidecar) and `CdcDisableRefused`. The operator reads this with two read-only operations of the role `kingres_ops` (`listCdcServers`, `listCdcMirrors`); it creates no mirror and holds no source credential.
+
+**Upgrades.** The sidecar and the server of a pod must be one version. With `cdc.enabled` the approval of an update needs `update.approve.runnerImageDigest` next to `imageDigest`, and the operator puts both images into the template at the same moment. Install the new CRD before the new operator (the fields are new). The optional image check pod (`update.imageCheck: Pod`) checks the server image only, not the runner image: pull the runner image on the nodes beforehand. There is no rollback; the backup is the way back.
+
 ## The CA key
 
 The first server holds the key of the certificate authority of the cluster. With the escrow on (the default; `initial.caKeyEscrow`), a sealed copy goes to the servers that can become the manager leader, but only once a standby of the map group is ready; until then the status of the operator says so. With the escrow off, copy `pki/ca.key` and `pki/revoked.json` off the cluster. Without the key a cluster cannot add a server or renew a certificate, and its internal TLS stops at the first expiry.

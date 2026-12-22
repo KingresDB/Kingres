@@ -133,7 +133,7 @@ func peer(p v1.NetworkPeer) networkingv1.NetworkPolicyPeer {
 // (8091, 8092, 5432 and the standby range, F20), the console from the operator's
 // pods (in operatorNamespace, or in the namespace of the cluster when it is empty) and
 // the listed selectors, the clients from the listed selectors. There is no egress
-// rule. It returns nil when the policy is off.
+// rule unless spec.cdc.egress.restrict is on (cdcEgress). It returns nil when the policy is off.
 func NetworkPolicy(kc *v1.KingresCluster, operatorNamespace string) *networkingv1.NetworkPolicy {
 	np := kc.Spec.NetworkPolicy
 	if !np.Enabled {
