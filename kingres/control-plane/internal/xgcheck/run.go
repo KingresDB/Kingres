@@ -44,6 +44,10 @@ type Report struct {
 	PairNoneCommit  int
 	PairFinalBroken int // rounds whose final state has both wallets at zero
 	BankFinalBroken int
+	CheckElapsed    time.Duration
+	Modes           []string // the mode in effect on every node, read at the end of the run
+	InDoubt         int      // prepared transactions still left when the run was quiet or the wait ended
+	Incomplete      []string // the reasons why the bound of the run was not proved (empty: complete)
 	History         *History
 }
 
@@ -95,9 +99,14 @@ func (r *Report) Text() string {
 		shown[c.Class] = true
 		fmt.Fprintf(&b, "%s\n", r.Check.CycleText[i])
 	}
-	if r.Anomalies() == 0 {
-		b.WriteString("VERDICT: clean (no cycle, no finding, no violated invariant)\n")
-	} else {
+	fmt.Fprintf(&b, "history check took %s for %d transactions\n", r.CheckElapsed.Round(time.Millisecond), len(r.History.Txns))
+	fmt.Fprintf(&b, "mode in effect per node: %s; hinted cross-group commits %d, unhinted (late path) %d; in-doubt prepared at the end %d\n", strings.Join(r.Modes, ","), r.Stats.HintedCommitted, r.Stats.UnhintedCrossCommitted, r.InDoubt)
+	switch {
+	case r.Anomalies() == 0 && len(r.Incomplete) > 0:
+		fmt.Fprintf(&b, "VERDICT: INCOMPLETE (no anomaly was found, but the bound was not proved: %s)\n", strings.Join(r.Incomplete, "; "))
+	case r.Anomalies() == 0:
+		b.WriteString("VERDICT: clean (no cycle, no finding, no violated invariant, and the bound was reached)\n")
+	default:
 		fmt.Fprintf(&b, "VERDICT: ANOMALIES (%d cycles, %d findings, %d issue-54 rounds, %d bank violations)\n",
 			len(r.Check.Cycles), len(r.Check.Findings), r.PairBothCommit+r.PairFinalBroken, r.BankFinalBroken+len(r.Stats.Invariant))
 	}
@@ -121,19 +130,25 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			}
 		}
 	}
-	mode, err := queryOne(ctx, cfg.DSNs[0], `SHOW kingres_shard.serializable_across_groups`)
-	if err != nil {
-		return nil, err
+	mode := "plain"
+	hintOK := false
+	if cfg.Plain {
+		cfg.Hint, cfg.CrossShare, cfg.SetMode = "off", 0, ""
+	} else {
+		var err error
+		mode, err = queryOne(ctx, cfg.DSNs[0], `SHOW kingres_shard.serializable_across_groups`)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := queryOne(ctx, cfg.DSNs[0], `SHOW kingres_shard.cross_group`); err == nil {
+			hintOK = true
+		}
 	}
 	rep.Mode = mode
-	hintOK := false
-	if _, err := queryOne(ctx, cfg.DSNs[0], `SHOW kingres_shard.cross_group`); err == nil {
-		hintOK = true
-	}
 	switch cfg.Hint {
 	case "auto":
 		rep.Hint = hintOK
-	case "on", "all":
+	case "on", "all", "mixed":
 		rep.Hint = true
 		if !hintOK {
 			return nil, fmt.Errorf("the hint was asked for, but this build has no kingres_shard.cross_group")
@@ -177,10 +192,15 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		}
 		return (cfg.CrossTarget == 0 || cr >= cfg.CrossTarget) && (cfg.SingleTarget == 0 || sg >= cfg.SingleTarget)
 	}
-	useHint := func(crossDeliberate bool) bool {
+	useHint := func(crossDeliberate bool, rng *rand.Rand, round int) bool {
 		switch cfg.Hint {
 		case "all":
 			return true
+		case "mixed":
+			if round >= 0 {
+				return round%2 == 0
+			}
+			return crossDeliberate && rng.Intn(2) == 0
 		case "on":
 			return crossDeliberate
 		case "auto":
@@ -207,13 +227,13 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 					}
 				}
 				if wk.rng.Float64() < cfg.BankShare && cfg.Pairs > 0 {
-					record(wk.bankTxn(runCtx, st, newID()))
+					record(wk.bankTxn(runCtx, st, newID(), useHint(true, wk.rng, -1)))
 					continue
 				}
 				cross := wk.rng.Float64() < cfg.CrossShare
 				observer := cross && wk.rng.Float64() < cfg.ObserverShare
 				ops := wk.plan(cross, observer)
-				record(wk.runOne(runCtx, newID(), cross, observer, ops, st, useHint(cross), ""))
+				record(wk.runOne(runCtx, newID(), cross, observer, ops, st, useHint(cross, wk.rng, -1), ""))
 			}
 		}()
 	}
@@ -234,12 +254,19 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 				if runCtx.Err() != nil {
 					return
 				}
-				res := a.pairRound(runCtx, r, b, useHint(true))
+				res := a.pairRound(runCtx, r, b, useHint(true, nil, r))
 				pmu.Lock()
 				pres = append(pres, res)
 				pmu.Unlock()
 			}
 		}()
+	}
+	for i := 0; i < cfg.LongHolders; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			longHolder(runCtx, cfg, i)
+		}(i)
 	}
 	// moves under load
 	if cfg.MoveEvery > 0 {
@@ -270,7 +297,9 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	cancel()
 
 	// quiet: no prepared transaction left on any node
+	quietErr := 0
 	if err := waitQuiet(ctx, cfg, 180*time.Second); err != nil {
+		quietErr = 1
 		cfg.Log("quiet: %v (the checker counts the indeterminate transactions)", err)
 	}
 	h, err := finalState(ctx, cfg)
@@ -283,7 +312,9 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 		t.ID = i + 1 // keep the ids unique and in the order recorded
 	}
 	rep.History = h
+	checkStart := time.Now()
 	rep.Check = Check(h)
+	rep.CheckElapsed = time.Since(checkStart)
 	rep.Stats = st
 	rep.PairRounds = len(pres)
 	for _, r := range pres {
@@ -300,6 +331,19 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	if err != nil {
 		return nil, err
 	}
+	for i := range cfg.DSNs {
+		m := "plain"
+		var err error
+		if !cfg.Plain {
+			m, err = queryOne(ctx, cfg.DSNs[i], `SHOW kingres_shard.serializable_across_groups`)
+		}
+		if err != nil {
+			m = "unreadable"
+		}
+		rep.Modes = append(rep.Modes, m)
+	}
+	rep.InDoubt = quietErr
+	rep.Incomplete = incompleteReasons(cfg, rep)
 	return rep, nil
 }
 
@@ -465,3 +509,63 @@ func moveRandomBucket(ctx context.Context, cl *Cluster, cfg Config, rng *rand.Ra
 }
 
 var _ = pgx.ErrNoRows
+
+// incompleteReasons says why the run does not prove its bound (test plan T6): too few committed transactions, too many indeterminate ones, a mode that is
+// not the expected one on some node, prepared transactions left in doubt, or no bound given at all.
+func incompleteReasons(cfg Config, rep *Report) []string {
+	var out []string
+	if cfg.ExpectMode != "" {
+		for i, m := range rep.Modes {
+			if m != cfg.ExpectMode {
+				out = append(out, fmt.Sprintf("node %d runs mode %q, not %q", i+1, m, cfg.ExpectMode))
+			}
+		}
+	}
+	if cfg.NoBound {
+		return out
+	}
+	if cfg.MinCross == 0 && cfg.MinSingle == 0 {
+		out = append(out, "no bound was given (-min-cross, -min-single, or -cross-target and -single-target)")
+	}
+	if rep.Check.CommittedCross < cfg.MinCross {
+		out = append(out, fmt.Sprintf("committed cross-group transactions %d < %d", rep.Check.CommittedCross, cfg.MinCross))
+	}
+	if rep.Check.CommittedSingle < cfg.MinSingle {
+		out = append(out, fmt.Sprintf("committed single-group transactions %d < %d", rep.Check.CommittedSingle, cfg.MinSingle))
+	}
+	total := rep.Check.Committed + rep.Check.Aborted + rep.Check.Indeterminate
+	if total > 0 && float64(rep.Check.Indeterminate) > cfg.MaxIndetShare*float64(total) {
+		out = append(out, fmt.Sprintf("indeterminate transactions %d of %d exceed the share %.4f", rep.Check.Indeterminate, total, cfg.MaxIndetShare))
+	}
+	if rep.InDoubt > 0 {
+		out = append(out, "prepared transactions were still in doubt when the wait for quiet ended")
+	}
+
+	if cfg.Hint == "mixed" && (rep.Stats.HintedCommitted == 0 || rep.Stats.UnhintedCrossCommitted == 0) {
+		out = append(out, "mixed hinting asked for, but one of the two paths committed nothing")
+	}
+	return out
+}
+
+// longHolder keeps a serializable transaction open for a few seconds, again and again: the transactions that overlap it stay on the books of the
+// server after they commit, so the predicate-lock structures fill up (test plan T2 with low max_pred_locks_* settings).
+func longHolder(ctx context.Context, cfg Config, i int) {
+	rng := rand.New(rand.NewSource(cfg.Seed + 5000 + int64(i)))
+	for ctx.Err() == nil {
+		c, err := connect(ctx, cfg.DSNs[i%len(cfg.DSNs)])
+		if err != nil {
+			time.Sleep(time.Second)
+			continue
+		}
+		_, _ = c.Exec(ctx, "BEGIN ISOLATION LEVEL SERIALIZABLE")
+		_, _ = c.Exec(ctx, "SELECT count(*) FROM public.xg_reg")
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Duration(2000+rng.Intn(3000)) * time.Millisecond):
+		}
+		cc, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, _ = c.Exec(cc, "COMMIT")
+		cancel()
+		_ = c.Close(context.Background())
+	}
+}

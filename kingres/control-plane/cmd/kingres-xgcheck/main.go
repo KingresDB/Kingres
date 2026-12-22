@@ -127,6 +127,13 @@ func cmdRun(args []string) int {
 	fs.StringVar(&cfg.Hint, "hint", cfg.Hint, "SET LOCAL kingres_shard.cross_group = on: off | on | all | auto (on when the build has it)")
 	fs.StringVar(&cfg.SetMode, "set-mode", "", "ALTER DATABASE SET kingres_shard.serializable_across_groups to this value on every node first")
 	fs.DurationVar(&cfg.MoveEvery, "move-every", 0, "move a random bucket at this interval during the run (T5)")
+	fs.IntVar(&cfg.MinCross, "min-cross", 0, "the run is INCOMPLETE unless it committed at least this many cross-group transactions (default: -cross-target)")
+	fs.IntVar(&cfg.MinSingle, "min-single", 0, "the run is INCOMPLETE unless it committed at least this many single-group transactions (default: -single-target)")
+	fs.Float64Var(&cfg.MaxIndetShare, "max-indeterminate-share", 0.001, "the run is INCOMPLETE when more than this share of the attempts stayed indeterminate")
+	expectMode := fs.String("expect-mode", "", "the run is INCOMPLETE unless every node reports this mode (default: the value of -set-mode)")
+	fs.BoolVar(&cfg.NoBound, "no-bound", false, "development run: do not require a bound")
+	fs.BoolVar(&cfg.Plain, "plain", false, "T2: one plain PostgreSQL server without the extension (one -dsn): ordinary tables, no cross-group traffic")
+	fs.IntVar(&cfg.LongHolders, "long-holders", 0, "sessions that keep a serializable transaction open for seconds, again and again (fills the SSI structures)")
 	expect := fs.String("expect", "clean", "clean: exit 1 on any anomaly; anomalies: exit 1 when none is found (the sensitivity runs)")
 	histOut := fs.String("history", "", "write the history as JSON to this file")
 	repOut := fs.String("report", "", "write the text report to this file")
@@ -158,6 +165,19 @@ func cmdRun(args []string) int {
 		}
 		cfg.Nemesis = n
 	}
+	if cfg.MinCross == 0 {
+		cfg.MinCross = cfg.CrossTarget
+	}
+	if cfg.MinSingle == 0 {
+		cfg.MinSingle = cfg.SingleTarget
+	}
+	cfg.ExpectMode = *expectMode
+	if cfg.ExpectMode == "" {
+		cfg.ExpectMode = cfg.SetMode
+	}
+	if *expect == "anomalies" {
+		cfg.NoBound = true
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.Duration+15*time.Minute)
 	defer cancel()
 	rep, err := xgcheck.Run(ctx, cfg)
@@ -177,6 +197,9 @@ func cmdRun(args []string) int {
 		}
 	}
 	found := rep.Anomalies() > 0
+	if len(rep.Incomplete) > 0 && (!found || *expect == "anomalies") {
+		return 2
+	}
 	switch *expect {
 	case "anomalies":
 		if !found {

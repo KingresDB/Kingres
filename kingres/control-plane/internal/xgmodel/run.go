@@ -20,11 +20,13 @@ type Explore struct {
 	Enumerate bool // also the systematic enumeration of the small shapes
 	// Sample is the number of random scenarios per mutant that the discovery tries when no library scenario kills it.
 	Sample int
+	// RandomPerMix is the number of random scenarios per flag mix (seventeen mixes, two and three groups) that the unmutated model must also pass.
+	RandomPerMix int
 }
 
 // DefaultExplore is the bound of a normal run.
 func DefaultExplore() Explore {
-	return Explore{MaxStates: 400000, Workers: 6, Crash: true, Sample: 3000}
+	return Explore{MaxStates: 400000, Workers: 6, Crash: true, Sample: 3000, RandomPerMix: 20}
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------------------
@@ -184,6 +186,12 @@ func runJobs(cfg Explore, jobs []job, stopOnViolation bool) []Outcome {
 					continue
 				}
 				o := Explore1(jobs[idx].sc, jobs[idx].mutant, cfg)
+				if o.Truncated && jobs[idx].mutant == 0 && o.Violation == nil {
+					// the unmutated model must be proved, not sampled: one more try with a bound ten times larger
+					big := cfg
+					big.MaxStates = cfg.MaxStates * 10
+					o = Explore1(jobs[idx].sc, 0, big)
+				}
 				out[idx] = o
 				if stopOnViolation && o.Violation != nil {
 					mu.Lock()
@@ -220,6 +228,7 @@ func RunAll(cfg Explore, only string, out io.Writer, trace bool) *Report {
 		if cfg.Enumerate {
 			scs = append(scs, Enumerate()...)
 		}
+		scs = append(scs, UnmutatedRandom(cfg.RandomPerMix)...)
 		jobs := make([]job, len(scs))
 		for i, sc := range scs {
 			jobs[i] = job{sc, 0}

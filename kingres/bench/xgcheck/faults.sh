@@ -40,7 +40,7 @@ case "${act}" in
     [ -n "${pid}" ] || { echo "node ${n} is not running" >&2; exit 0; }
     do_ kill -KILL "${pid}"
     ;;
-  stop-node) do_ "${PGBIN}/pg_ctl" -D "${dir}" -m fast -w -t 30 stop >/dev/null 2>&1 || true ;;
+  stop-node) need_go; do_ "${PGBIN}/pg_ctl" -D "${dir}" -m fast -w -t 30 stop >/dev/null 2>&1 || true ;;
   start-node)
     if ! "${PGBIN}/pg_ctl" -D "${dir}" status >/dev/null 2>&1; then
       do_ "${PGBIN}/pg_ctl" -D "${dir}" -l "${XG_DIR}/n${n}.log" -w -t 120 start >/dev/null

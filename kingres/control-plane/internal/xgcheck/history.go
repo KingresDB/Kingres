@@ -92,6 +92,8 @@ type Txn struct {
 	Ops     []MicroOp
 	// Groups is the set of shard groups the operations of this transaction touched: more than one means a cross-group transaction.
 	Groups []int
+	// Hinted is true when the transaction began with SET LOCAL kingres_shard.cross_group = on (the fresh path); false is the late path.
+	Hinted bool
 }
 
 // Cross reports whether the transaction worked on more than one group.

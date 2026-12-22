@@ -31,3 +31,14 @@ func TestLibraryKillsMutants(t *testing.T) {
 		}
 	}
 }
+
+// The unmutated model is also clean on random scenarios (all flag mixes, two and three groups), where a caught failure dooms the transaction.
+func TestUnmutatedRandomClean(t *testing.T) {
+	cfg := Explore{MaxStates: 4000000, Workers: 1, Crash: true}
+	for _, sc := range UnmutatedRandom(2) {
+		o := Explore1(sc, 0, cfg)
+		if o.Violation != nil || o.Truncated || o.Stuck > 0 {
+			t.Fatalf("scenario %q: violation=%v truncated=%v stuck=%d", sc.Name, o.Violation != nil, o.Truncated, o.Stuck)
+		}
+	}
+}

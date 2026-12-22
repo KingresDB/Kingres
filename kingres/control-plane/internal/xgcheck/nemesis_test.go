@@ -21,6 +21,10 @@ func TestParseFaults(t *testing.T) {
 	if len(st) != 5 || st[0].Action != "origin-kill" || st[1].At != 5*time.Second || st[1].Args[0] != "2" || st[4].Action != "restart-all" {
 		t.Fatalf("unexpected %+v", st)
 	}
+	st2, err := ParseFaults("kill-node:r@20s*60s")
+	if err != nil || len(st2) != 1 || st2[0].Every != 60*time.Second || st2[0].At != 20*time.Second {
+		t.Fatalf("repeat: %+v %v", st2, err)
+	}
 	if _, err := ParseFaults("no-such-fault@1s"); err == nil {
 		t.Fatal("an unknown action must be refused")
 	}

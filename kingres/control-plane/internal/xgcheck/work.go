@@ -40,10 +40,22 @@ type Config struct {
 	PairWorkers                       int
 	// Hint: "off", "on" (SET LOCAL kingres_shard.cross_group = on as the first statement of a deliberately cross-group transaction), "all", or "auto".
 	Hint string
+	// "mixed": each deliberately cross-group transaction is hinted with probability one half, and the issue-54 game and the bank guard alternate (the late and the fresh gate meet on the same keys).
 	// SetMode, when not empty, is set as ALTER DATABASE ... SET kingres_shard.serializable_across_groups on every node before the run.
 	SetMode string
 	// StmtTimeout bounds one statement; a timeout is not a verdict on the transaction (see classify).
 	StmtTimeout time.Duration
+	// The bound of the run (test plan T6): a run is complete only when it committed at least MinCross cross-group and MinSingle single-group transactions, at most
+	// MaxIndetShare of all attempted transactions stayed indeterminate, and every node reported ExpectMode (when not empty) as the mode in effect.
+	MinCross, MinSingle int
+	MaxIndetShare       float64
+	ExpectMode          string
+	NoBound             bool // development runs: do not require a bound
+	// Plain runs against one plain PostgreSQL server without the extension (test plan T2): ordinary tables, one group, no hint, no cross-group traffic.
+	Plain bool
+	// LongHolders is the number of sessions that keep a serializable transaction open for a few seconds again and again, so that committed
+	// transactions are retained and the SSI structures of the server fill up (with low max_pred_locks_* settings: summarisation).
+	LongHolders int
 	// MoveEvery, when not zero, moves a random bucket to another group at this interval during the run (a cut-over under load, test plan T5).
 	MoveEvery time.Duration
 	// Faults, when not nil, is called once a second during the run with the elapsed time (the nemesis of T4).
@@ -125,12 +137,25 @@ func (c *Cluster) Setup(ctx context.Context, cfg Config) error {
 		`GRANT ALL ON public.xg_list, public.xg_reg, public.xg_pred, public.xg_pair TO PUBLIC`,
 	}
 	for _, s := range stmts {
+		if cfg.Plain && strings.Contains(s, "create_distributed_table") {
+			continue
+		}
 		if _, err := db.Exec(ctx, s); err != nil {
 			return fmt.Errorf("setup %q: %w", firstWords(s), err)
 		}
 	}
 	// the issue-54 game: two wallets of 1000 on two different groups for every round
-	if cfg.PairRounds > 0 {
+	if cfg.PairRounds > 0 && cfg.Plain {
+		const base = 1000000
+		c.gameIDs = nil
+		for r := 0; r < cfg.PairRounds; r++ {
+			p := [2]int{base + 2*r, base + 2*r + 1}
+			c.gameIDs = append(c.gameIDs, p)
+			if _, err := db.Exec(ctx, `INSERT INTO public.xg_pair VALUES ($1, 1000), ($2, 1000)`, p[0], p[1]); err != nil {
+				return err
+			}
+		}
+	} else if cfg.PairRounds > 0 {
 		const base = 1000000
 		gs, err := groupsOfRange(ctx, db, "xg_pair", base, base+6*cfg.PairRounds+60)
 		if err != nil {
@@ -192,6 +217,17 @@ func firstWords(s string) string {
 
 // RefreshGroups reads which group owns every key of every table.
 func (c *Cluster) RefreshGroups(ctx context.Context, cfg Config) error {
+	if cfg.Plain {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.listGroup, c.regGroup, c.predGroup = make([]int, cfg.ListKeys), make([]int, cfg.RegKeys), make([]int, cfg.PredKeys+1)
+		c.pairGroup = nil
+		for i := 0; i < cfg.Pairs; i++ {
+			c.pairGroup = append(c.pairGroup, [2]int{0, 0})
+		}
+		c.groups = []int{0}
+		return nil
+	}
 	db, err := connect(ctx, c.DSNs[0])
 	if err != nil {
 		return err
@@ -430,13 +466,14 @@ func definitelyAborted(state string) bool {
 
 // Stats counts what happened.
 type Stats struct {
-	mu        sync.Mutex
-	Attempts  int
-	Causes    map[Cause]int
-	ByState   map[string]int
-	Cross     struct{ Committed, Aborted int }
-	Single    struct{ Committed, Aborted int }
-	Invariant []string
+	mu                                      sync.Mutex
+	Attempts                                int
+	Causes                                  map[Cause]int
+	ByState                                 map[string]int
+	Cross                                   struct{ Committed, Aborted int }
+	HintedCommitted, UnhintedCrossCommitted int
+	Single                                  struct{ Committed, Aborted int }
+	Invariant                               []string
 }
 
 func (s *Stats) add(t *Txn, cause Cause, state string) {
@@ -450,6 +487,11 @@ func (s *Stats) add(t *Txn, cause Cause, state string) {
 	switch {
 	case t.Status == Committed && t.Cross():
 		s.Cross.Committed++
+		if t.Hinted {
+			s.HintedCommitted++
+		} else {
+			s.UnhintedCrossCommitted++
+		}
 	case t.Status == Committed:
 		s.Single.Committed++
 	case t.Cross():
@@ -511,7 +553,7 @@ func (w *worker) exec(ctx context.Context, sql string, args ...any) (pgconn.Comm
 
 // runOne executes one generated transaction and returns its record. A nil record means the context ended.
 func (w *worker) runOne(ctx context.Context, id int, cross, observer bool, ops []genOp, st *Stats, hint bool, preSQL string) *Txn {
-	t := &Txn{ID: id, Process: w.id, Origin: w.node, Start: time.Now()}
+	t := &Txn{ID: id, Process: w.id, Origin: w.node, Start: time.Now(), Hinted: hint}
 	groupSet := map[int]bool{}
 	for _, o := range ops {
 		if o.kind == OpScan {
@@ -562,7 +604,10 @@ func (w *worker) runOne(ctx context.Context, id int, cross, observer bool, ops [
 		}
 		t.Ops = append(t.Ops, mo)
 	}
-	_, err := w.exec(ctx, "COMMIT")
+	tag, err := w.exec(ctx, "COMMIT")
+	if err == nil && !commitTag(tag) {
+		err = errSilentRollback
+	}
 	t.End = time.Now()
 	if err != nil {
 		state, cause := classify(err)
@@ -650,8 +695,8 @@ func (w *worker) doOp(ctx context.Context, o genOp) (MicroOp, error) {
 
 // bank: the guard over a pair of wallets. A withdrawal reads both wallets and takes amt from one of them when the pair would still hold at least 0;
 // the sum of a pair can only become negative if two withdrawals from the two wallets both passed the guard on the same state (write skew).
-func (w *worker) bankTxn(ctx context.Context, st *Stats, id int) *Txn {
-	t := &Txn{ID: id, Process: w.id, Origin: w.node, Start: time.Now()}
+func (w *worker) bankTxn(ctx context.Context, st *Stats, id int, hint bool) *Txn {
+	t := &Txn{ID: id, Process: w.id, Origin: w.node, Start: time.Now(), Hinted: hint}
 	if err := w.ensureConn(ctx); err != nil {
 		return nil
 	}
@@ -666,6 +711,9 @@ func (w *worker) bankTxn(ctx context.Context, st *Stats, id int) *Txn {
 	}
 	amt := int64(10 + w.rng.Intn(60))
 	kind := w.rng.Intn(6) // 0..3 withdraw, 4 deposit, 5 observe
+	if kind == 4 && p%2 == 0 {
+		kind = 5 // the even pairs never get a deposit: a write skew on them can not be healed before the final read
+	}
 	abort := func(err error) *Txn {
 		state, cause := classify(err)
 		t.Status, t.Err, t.End = Aborted, fmt.Sprintf("%s %v", state, err), time.Now()
@@ -681,7 +729,7 @@ func (w *worker) bankTxn(ctx context.Context, st *Stats, id int) *Txn {
 	if _, err := w.exec(ctx, "BEGIN ISOLATION LEVEL SERIALIZABLE"); err != nil {
 		return abort(err)
 	}
-	if w.cfg.Hint == "on" || w.cfg.Hint == "all" || (w.cfg.Hint == "auto" && w.hintOK) {
+	if hint {
 		if _, err := w.exec(ctx, "SET LOCAL kingres_shard.cross_group = on"); err != nil {
 			return abort(err)
 		}
@@ -710,12 +758,11 @@ func (w *worker) bankTxn(ctx context.Context, st *Stats, id int) *Txn {
 		if _, err := w.conn.Exec(c, `UPDATE public.xg_pair SET bal = bal + $1 WHERE id = $2`, amt, a); err != nil {
 			return abort(err)
 		}
-	default:
-		if ba+bb < 0 {
-			st.violate("bank: pair %d (wallets %d and %d) read as %d + %d = %d < 0 in an observer transaction", p, a, b, ba, bb, ba+bb)
-		}
 	}
-	_, err := w.exec(ctx, "COMMIT")
+	tag, err := w.exec(ctx, "COMMIT")
+	if err == nil && !commitTag(tag) {
+		err = errSilentRollback
+	}
 	t.End = time.Now()
 	if err != nil {
 		state, cause := classify(err)
@@ -733,6 +780,10 @@ func (w *worker) bankTxn(ctx context.Context, st *Stats, id int) *Txn {
 		return t
 	}
 	t.Status = Committed
+	if ba+bb < 0 {
+		// every committed bank transaction must have read a sum that a serial execution could have produced
+		st.violate("bank: pair %d (wallets %d and %d) read as %d + %d = %d < 0 in a committed transaction (kind %d)", p, a, b, ba, bb, ba+bb, kind)
+	}
 	st.add(t, "", "")
 	return t
 }
@@ -788,8 +839,11 @@ func (w *worker) pairRound(ctx context.Context, round int, other *worker, hint b
 				return
 			}
 		}
-		if _, err := me.exec(ctx, "COMMIT"); err != nil {
+		if tag, err := me.exec(ctx, "COMMIT"); err != nil {
 			fail(err)
+			return
+		} else if !commitTag(tag) {
+			fail(errSilentRollback)
 			return
 		}
 		*commit = n == 2
@@ -799,3 +853,8 @@ func (w *worker) pairRound(ctx context.Context, round int, other *worker, hint b
 	barrier.Wait()
 	return res
 }
+
+// errSilentRollback is a COMMIT that returned the tag ROLLBACK (a doomed transaction block): no error, but nothing was committed.
+var errSilentRollback = &pgconn.PgError{Code: "40001", Message: "COMMIT returned the command tag ROLLBACK"}
+
+func commitTag(tag pgconn.CommandTag) bool { return tag.String() == "COMMIT" }

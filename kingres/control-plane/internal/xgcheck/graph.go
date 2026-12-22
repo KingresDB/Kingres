@@ -47,14 +47,21 @@ func (k EdgeKind) String() string {
 type Edge struct {
 	From, To int // indexes of transactions
 	Kind     EdgeKind
-	Why      string // for the report: the key and the elements that make the edge
+	Why      string        // for the report: the key and the elements that make the edge
+	whyF     func() string // builds Why when the edge is shown (the text of an edge nobody prints is never made)
 }
 
 // Graph is the dependency graph of the committed transactions.
 type Graph struct {
-	N   int
-	Out [][]Edge
-	has map[[3]int]bool
+	// visits counts the vertices a path search has taken from its queue; the searches of one kind stop looking for a shorter cycle once it passes SearchLimit
+	// (a component of tens of thousands of transactions would otherwise take hours). Capped counts the searches that stopped early.
+	visits, SearchLimit, Capped int
+	stamp                       []int
+	prevE                       []Edge
+	epoch                       int
+	N                           int
+	Out                         [][]Edge
+	has                         map[[3]int]bool
 }
 
 // NewGraph makes a graph of n vertices.
@@ -63,7 +70,7 @@ func NewGraph(n int) *Graph {
 }
 
 // Add adds an edge once per (from, to, kind); a self edge is never added.
-func (g *Graph) Add(from, to int, kind EdgeKind, why string) {
+func (g *Graph) Add(from, to int, kind EdgeKind, why func() string) {
 	if from == to {
 		return
 	}
@@ -72,7 +79,7 @@ func (g *Graph) Add(from, to int, kind EdgeKind, why string) {
 		return
 	}
 	g.has[k] = true
-	g.Out[from] = append(g.Out[from], Edge{From: from, To: to, Kind: kind, Why: why})
+	g.Out[from] = append(g.Out[from], Edge{From: from, To: to, Kind: kind, whyF: why})
 }
 
 // Class is the name of an anomaly class (Adya and Elle names).
@@ -98,13 +105,16 @@ func (c Cycle) Describe(name func(int) string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s cycle of %d transactions:", c.Class, len(c.Edges))
 	for _, e := range c.Edges {
-		fmt.Fprintf(&b, "\n    %s --%s--> %s   [%s]", name(e.From), e.Kind, name(e.To), e.Why)
+		fmt.Fprintf(&b, "\n    %s --%s--> %s   [%s]", name(e.From), e.Kind, name(e.To), e.Text())
 	}
 	return b.String()
 }
 
 // scc returns the strongly connected components with more than one vertex (Tarjan, iterative).
-func (g *Graph) scc() [][]int {
+func (g *Graph) scc() [][]int { return g.sccF(anyKind) }
+
+// sccF is scc over the edges of the allowed kinds only.
+func (g *Graph) sccF(allowed func(EdgeKind) bool) [][]int {
 	index := make([]int, g.N)
 	low := make([]int, g.N)
 	on := make([]bool, g.N)
@@ -128,8 +138,12 @@ func (g *Graph) scc() [][]int {
 			f := &call[len(call)-1]
 			v := f.v
 			if f.i < len(g.Out[v]) {
-				w := g.Out[v][f.i].To
+				e := g.Out[v][f.i]
 				f.i++
+				if !allowed(e.Kind) {
+					continue
+				}
+				w := e.To
 				if index[w] == -1 {
 					index[w], low[w] = next, next
 					next++
@@ -170,21 +184,28 @@ func (g *Graph) scc() [][]int {
 }
 
 // path finds a shortest path from a to b that uses only edges whose kind is allowed and stays inside the vertex set in. It returns the edges.
-func (g *Graph) path(a, b int, allowed func(EdgeKind) bool, in map[int]bool) ([]Edge, bool) {
+func (g *Graph) path(a, b int, allowed func(EdgeKind) bool, in []bool) ([]Edge, bool) {
 	if a == b {
 		return nil, true
 	}
-	prev := map[int]Edge{}
-	seen := map[int]bool{a: true}
+	if len(g.stamp) != g.N {
+		g.stamp = make([]int, g.N)
+		g.prevE = make([]Edge, g.N)
+		g.epoch = 0
+	}
+	g.epoch++
+	stamp, ep, prev := g.stamp, g.epoch, g.prevE
+	stamp[a] = ep
 	queue := []int{a}
 	for len(queue) > 0 {
 		v := queue[0]
+		g.visits++
 		queue = queue[1:]
 		for _, e := range g.Out[v] {
-			if !allowed(e.Kind) || !in[e.To] || seen[e.To] {
+			if !allowed(e.Kind) || !in[e.To] || stamp[e.To] == ep {
 				continue
 			}
-			seen[e.To] = true
+			stamp[e.To] = ep
 			prev[e.To] = e
 			if e.To == b {
 				var rev []Edge
@@ -236,11 +257,25 @@ func classOf(edges []Edge) Class { // by the anti-dependencies the cycle holds
 }
 
 // FindCycles looks, in every strongly connected component, for the weakest cycle first (as Elle does): ww only, then ww and wr, then exactly one
-// anti-dependency, then any cycle. It returns at most one cycle per component and class, the shortest it finds.
+// anti-dependency, then any cycle. It returns at most one cycle per component and class, the shortest it finds. The classes without an
+// anti-dependency are searched only inside the strongly connected components of the graph restricted to their edge kinds (so a search that cannot
+// succeed is never started), and every search stops looking for a shorter cycle once it has used SearchLimit queue visits.
 func (g *Graph) FindCycles() []Cycle {
 	var out []Cycle
+	// the component id of every vertex in the graph without anti-dependencies, and the sub-components of the two weak classes
+	noRWComp := make([]int, g.N)
+	for i := range noRWComp {
+		noRWComp[i] = -1
+	}
+	for ci, sub := range g.sccF(noRW) {
+		for _, v := range sub {
+			noRWComp[v] = ci
+		}
+	}
+	wwSubs := g.sccF(wwOnly)
+	wwwrSubs := g.sccF(wwwr)
 	for _, comp := range g.scc() {
-		in := map[int]bool{}
+		in := make([]bool, g.N)
 		for _, v := range comp {
 			in[v] = true
 		}
@@ -253,15 +288,19 @@ func (g *Graph) FindCycles() []Cycle {
 			found[c] = true
 			out = append(out, Cycle{Class: c, Edges: edges})
 		}
-		// every cycle of the weak classes first
-		shortest := func(allowed func(EdgeKind) bool, must func(EdgeKind) bool) []Edge {
+		// shortest cycle that starts with an edge from the candidate vertices, with the allowed kinds, inside the vertex set sub
+		shortest := func(vs []int, sub []bool, allowed func(EdgeKind) bool, must func(EdgeKind) bool) []Edge {
 			var best []Edge
-			for _, v := range comp {
+			g.visits = 0
+			for _, v := range vs {
+				if g.capped() && best != nil {
+					break
+				}
 				for _, e := range g.Out[v] {
-					if !in[e.To] || !allowed(e.Kind) || (must != nil && !must(e.Kind)) {
+					if !sub[e.To] || !allowed(e.Kind) || (must != nil && !must(e.Kind)) {
 						continue
 					}
-					p, ok := g.path(e.To, v, allowed, in)
+					p, ok := g.path(e.To, v, allowed, sub)
 					if !ok {
 						continue
 					}
@@ -273,17 +312,35 @@ func (g *Graph) FindCycles() []Cycle {
 			}
 			return best
 		}
-		if c := shortest(wwOnly, nil); c != nil {
-			add(c)
+		weak := func(subs [][]int, allowed func(EdgeKind) bool) {
+			var best []Edge
+			for _, sub := range subs {
+				if !in[sub[0]] {
+					continue
+				}
+				m := make([]bool, g.N)
+				for _, v := range sub {
+					m[v] = true
+				}
+				if c := shortest(sub, m, allowed, nil); c != nil && (best == nil || len(c) < len(best)) {
+					best = c
+				}
+			}
+			if best != nil {
+				add(best)
+			}
 		}
-		if c := shortest(wwwr, nil); c != nil {
-			add(c)
-		}
-		// exactly one anti-dependency: an rw edge u->v and a path v->u without any
+		weak(wwSubs, wwOnly)
+		weak(wwwrSubs, wwwr)
+		// exactly one anti-dependency: an rw edge u->v with a path v->u without any (u and v are in one component of the graph without them)
 		var single []Edge
+		g.visits = 0
 		for _, v := range comp {
+			if g.capped() && single != nil {
+				break
+			}
 			for _, e := range g.Out[v] {
-				if !in[e.To] || !isRW(e.Kind) {
+				if !in[e.To] || !isRW(e.Kind) || noRWComp[v] == -1 || noRWComp[v] != noRWComp[e.To] {
 					continue
 				}
 				if p, ok := g.path(e.To, v, noRW, in); ok {
@@ -300,7 +357,11 @@ func (g *Graph) FindCycles() []Cycle {
 		// then the shortest cycle that goes through an anti-dependency of each kind (two or more of them)
 		for _, want := range []func(EdgeKind) bool{func(k EdgeKind) bool { return k == RW }, func(k EdgeKind) bool { return k == RWP }} {
 			var best []Edge
+			g.visits = 0
 			for _, v := range comp {
+				if g.capped() && best != nil {
+					break
+				}
 				for _, e := range g.Out[v] {
 					if !in[e.To] || !want(e.Kind) {
 						continue
@@ -323,10 +384,32 @@ func (g *Graph) FindCycles() []Cycle {
 			}
 		}
 		if len(found) == 0 { // a component with only paths that the filters above missed: report any cycle
-			if c := shortest(anyKind, nil); c != nil {
+			if c := shortest(comp, in, anyKind, nil); c != nil {
 				add(c)
 			}
 		}
 	}
 	return out
+}
+
+// capped says whether the current search has used its budget (and records it once).
+func (g *Graph) capped() bool {
+	limit := g.SearchLimit
+	if limit == 0 {
+		limit = 300_000
+	}
+	if g.visits > limit {
+		g.Capped++
+		g.visits = 0
+		return true
+	}
+	return false
+}
+
+// Text is the reason of the edge.
+func (e Edge) Text() string {
+	if e.whyF != nil {
+		return e.whyF()
+	}
+	return e.Why
 }

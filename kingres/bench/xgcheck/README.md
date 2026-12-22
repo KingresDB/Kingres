@@ -16,7 +16,7 @@ section 9 of the design: the value `enforce` of `kingres_shard.serializable_acro
 | T4 | fault tooling (code only; the fault runs are paused until the owner allows them) | `faults.sh`, `faults/*.sh`, `kingres-xgcheck proxy` |
 | T6 | the bound run against `enforce` (an owner or main-session step, after the implementation is merged) | this file, "The T6 bound run" |
 
-T1 (the extension's own tests), T2 (single-node SSI summarisation checks) and T5 (the move run, but see `-move-every`) are not part of this tool set; T2 is not implemented here.
+T1 (the extension's own tests) is not part of this tool set. T2 is `single-node.sh` (`kingres-xgcheck run -plain`); T5 is `-move-every`.
 
 ## Build
 
@@ -32,13 +32,22 @@ go test ./internal/xgcheck ./internal/xgmodel      # the self-tests (no database
 kingres-xgcheck model -list                         # scenarios and mutants
 kingres-xgcheck model                               # unmutated model on the library, then every mutant (crash of the origin on)
 kingres-xgcheck model -mutant 12 -trace             # one mutant with its counterexample
-kingres-xgcheck model -enum -max-states 200000 -workers 4   # also the systematic enumeration (88578 programs; long)
+kingres-xgcheck model -enum -max-states 200000 -workers 4   # also the systematic enumeration (see below; long)
 ```
 
 The unmutated model must report 0 violations, 0 stuck states and 0 truncated explorations; every mutant must be killed (mutant 15 by the liveness counters).
 A violation is a cycle in the union graph of the committed transactions (wr, ww, rw edges of every node, the counter rows included in the unmutated model) or
 a transaction with a committed and an aborted branch. The model's SSI is a port of `OnConflict_CheckForSerializationFailure` and
 `PreCommit_CheckForSerializationFailure` (prepared transactions and the read-only exemption, no summarisation).
+
+The default run covers: the 18 curated scenarios of the library; 340 random scenarios for the unmutated model (20 for each of the 17 flag mixes, 2 and 3 groups, 2 to 4
+transactions; a truncated exploration is retried with a ten times larger bound and is a failure if it still truncates); then each mutant (library first, random discovery
+after). The enumeration adds all programs of 3 transactions of 1 or 2 statements on 2 groups (88578), all 4-transaction programs of two statements on 2 groups, and all 3-transaction
+programs of two statements on 3 groups (no hint). The bound of everything else is the state bound printed in the report.
+
+A transaction that is doomed (a rolled back savepoint, a failed gate caught by the application) can only abort: its COMMIT fails at the pre-commit check. The design says "40001 at the next statement"; this is the stricter reading, and the unmutated model needs it to stay clean on random scenarios (the doomed transaction otherwise commits the counter rows into a cycle). The product must fail COMMIT of a doomed transaction.
+
+**Which mutant kills rely on behaviour the mutant adds.** M11 (counter bump not a write) is killed by the atomicity rule (a one-phase commit of one branch followed by the abort of another, after a crash of the origin), not by a data cycle. M12 (second session) is killed because the mutant gives the second session its own snapshot and no gate by construction (assumption A7 of the design, refused with 0A000 unmutated). M16 (a failed gate caught in a savepoint does not doom) is killed because the mutant also notes the new group and the cross-group state when the error is caught and drops the gate (an extension that records the group before it holds the gate); "no doom" alone is sound if the gate attempt is retried. The other 14 mutants are killed by data cycles (M15 by the liveness counters).
 
 ## T3, the checker
 
@@ -64,28 +73,71 @@ silent in `warn` is broken.
 
 ## The T6 bound run (for the main session, after the implementation is merged)
 
-Per the plan, T6 item 1/2: against the merged build with the value `enforce` (the hint on for the half of the runs that test the fresh path), on PG18 and on PG19:
+Run it on both majors (PG18 and PG19), from the merged build with the value `enforce`. Every command below is one seed through `run-seed.sh` (claim a heavy slot
+first; one seed at a time per slot). `$BIN` is the binary, `$PG` the installation with the extension, `$W` the work directory. All numbers are the plan's.
 
-1. 50 seeds. Each seed: `run-seed.sh SEED -set-mode enforce -hint auto ...` with `-cross-target 100000 -single-target 100000` (at least 100000 committed
-   cross-group and 100000 single-group transactions), `XG_MODE=enforce`, `XG_EXPECT=clean`. Use 3 nodes for most seeds and `XG_NODES=5` for at least 10.
-2. At least 10 seeds with `-move-every 5s` (bucket moves during the run).
-3. At least 10 seeds with a fault mix, after the owner allows fault runs: `-faults "origin-kill:after_first_prepare:0.01,origin-kill:after_log:0.005,kill-node:2@20s,restart-all@40s"`
-   (`kingres-xgcheck faults-plan` prints the grammar and the catalogue F1 to F10). Fault runs refuse without the go-ahead file (`~/.kingres-bench-go`).
-4. One `warn` seed per 5 seeds with `XG_MODE=warn XG_EXPECT=anomalies` (the sensitivity run), so a silent checker is noticed.
-5. The scripts `faults/f3-gate-after-failover.sh` (hard gate F3), `f9-async-promote.sh`, `f10-indoubt-unbounded.sh`; they guess some object names (the counter
-   table, `create_distributed_table` arguments, `xg_status()`) and must be adapted to the built surface; `XG_DRY=1` prints their steps.
-6. T0: `kingres-xgcheck model` (17 of 17 killed, unmutated clean) and `-enum`.
-7. T2 (a single-node SSI check on plain PostgreSQL with low `max_pred_locks_per_transaction` and `max_pred_locks_per_relation`, to exercise summarisation) is not
-   implemented in these tools.
+**A run is only as good as its verdict.** The tool now refuses to call a run clean when it did not prove its bound. `VERDICT: clean` (exit 0) needs all of:
+no cycle, finding or violated invariant; at least `-min-cross` committed cross-group and `-min-single` committed single-group transactions (they default to
+`-cross-target` and `-single-target`); at most 0.1 % of the attempts indeterminate (`-max-indeterminate-share 0.001`); no prepared transaction left in doubt; the mode
+`-expect-mode` (default: `-set-mode`) read from **every node** at the end; and with `-hint mixed`, both the hinted and the unhinted path committed work.
+Otherwise the verdict is `INCOMPLETE (...)` with the reasons and the exit code is 2. A seed that exits 2 is a failed seed. Anomalies exit 1.
+A run with no bound given at all is INCOMPLETE too (`-no-bound` is for development).
 
-Pass: every `enforce` seed reports `CLEAN` (no cycle, no atomicity failure, pair game with no write skew, bank guard with no negative sum); every `warn` seed reports anomalies.
-Keep each seed's `seed-N.report.txt` and `seed-N.history.json` (a failing history is reproducible with `kingres-xgcheck check -history FILE`).
+The common part of every enforce seed (3 nodes unless said otherwise):
+
+```
+export XG_PG=$PG XG_WORK=$W XG_BIN=$BIN XG_MODE=enforce XG_EXPECT=clean
+run-seed.sh $SEED -duration 3h -cross-target 100000 -single-target 100000 \
+    -workers 24 -list-keys 400 -reg-keys 200 -pred-keys 200 -pairs 40 -pair-rounds 200 -max-indeterminate-share 0.001 <the seed's flags>
+```
+
+`-duration` is only a ceiling (three hours: the run ends when both targets are reached); a seed that hits the ceiling is INCOMPLETE. The key counts keep the
+lists short (a list of tens of thousands of elements makes both the database and the history check slow); the check measured its own cost, printed as
+"history check took ..." in the report. Cost of the check, measured on simulated histories: about 3 s for 20,000 transactions, linear-ish when clean; a failing
+run with one huge component is capped (the search for a shorter cycle stops after 300,000 queue visits per search).
+
+Seed plan per major (50 seeds, the plan's item 1 and 2, plus the late path of H2):
+
+| seeds | flags | what it covers |
+|---|---|---|
+| 1-17 | `-hint off` | the late path only: unhinted cross-group transactions (traps 1 and 2, issue 54 as users hit it, the late check) |
+| 18-34 | `-hint mixed` | hinted and unhinted transactions on the same keys (the fresh and the late gate meet); the issue-54 game and the bank guard alternate by round |
+| 35-50 | `-hint on` | the fresh path (hint on every deliberate cross-group transaction) |
+| 11-20 | add `-move-every 5s` | bucket cut-overs under load (T5), seeds 11-17 late path, 18-20 mixed |
+| 41-50 | `XG_NODES=5` | five groups |
+| 21-30 | add `-faults "<recurring schedule>"` | faults (after the owner allows them), see below |
+
+At least 34 of the 50 seeds therefore run the late path. Fault schedule (spread over the whole run with the repeat syntax `T*P`; the nodes are chosen at random;
+`XG_PROXY=1` is needed for `cut`): 
+`-faults "origin-kill:after_first_prepare:0.002,origin-kill:after_log:0.001,origin-kill:between_commit_prepared:0.001,kill-node:r@60s*180s,start-node:r@100s*180s,cut:r@130s*300s,heal:r@145s*300s,restart-all@900s*1800s"`.
+The cluster runs `synchronous_commit = on` (the product's setting; `XG_SYNC_COMMIT=off` makes a killed node lose commits that clients saw, which would
+show as false lost writes). Fault runs refuse without the go-ahead file (`~/.kingres-bench-go`).
+
+Also:
+
+1. **Warn sensitivity**: every fifth seed also run one `XG_MODE=warn XG_EXPECT=anomalies` seed (60 s, alternating `-hint off` and `-hint mixed`): at least one
+   anomaly must be found per set of five. A silent checker fails the gate.
+2. **Mutant sensitivity** (plan T3 (b), T6 item 5): with a test build of the extension that has the test-only mutation switch, every mutant of T0 must be caught
+   within 5 seeds (the matching cycle class appears, `XG_EXPECT=anomalies`). The tool needs nothing special for it: set the switch with `XG_EXTRA` of `cluster.sh`.
+3. **T2** (hard gate on both majors): `single-node.sh SEED -single-target 100000` on plain PostgreSQL 18 and 19 (no extension; `max_connections = 24`,
+   `max_pred_locks_per_transaction = 10`, `max_pred_locks_per_relation = 2`, `max_pred_locks_per_page = 1`; three long-running holders keep serializable
+   transactions open so that committed transactions are retained). 10 seeds each, all clean (the pair game must show no write skew either). The tool cannot tell whether summarisation
+   really happened (the server does not report it): keep the server log and, for a stricter run, lower the limits further with `XG_LOW`.
+4. **F3** and the other fault scripts: `faults/f3-gate-after-failover.sh` (hard gate), `f9-async-promote.sh`, `f10-indoubt-unbounded.sh`; they guess some object
+   names (the counter table, the `create_distributed_table` arguments, `xg_status()`) and must be adapted to the built surface; `XG_DRY=1` prints their steps.
+5. **T0**: `kingres-xgcheck model` (unmutated model clean on the library and on the random family, 17 of 17 mutants killed), and `-enum`.
+6. T1 (the extension's own tests, three runs in a row on both majors) is outside these tools.
+
+Pass: every enforce seed `VERDICT: clean`, every warn seed finds anomalies, T2 clean on both majors, F3 passes. Keep each seed's `seed-N.report.txt` and `seed-N.history.json`
+(a failing history is reproducible with `kingres-xgcheck check -history FILE`).
 
 ## Known limits
 
 * The model abstracts the row lock of the counter row. In PostgreSQL a bump that waits on a prepared, uncommitted holder ends with `tuple concurrently updated` (XX000)
   rather than 40001, so mutants 4 and 5 are safe-but-error there. The implementation must map that error to 40001; the model cannot tell.
-* The model has no summarisation of the SSI structures (T2's job), reads and writes of a statement are atomic, and mutant 10 is read as "a dangerous structure is checked only when its pivot commits".
+* The model has no summarisation of the SSI structures (T2 is the check of that on plain PostgreSQL; it cannot tell whether summarisation happened), reads and writes of a statement are atomic, and mutant 10 is read as "a dangerous structure is checked only when its pivot commits". The rw edge of a committed reader and a later writer is dropped when the writer began after the reader committed, as in `CheckTargetForConflictsIn`.
 * The checker's inference of the predicate workload covers the scans and key ranges it generates only.
-* `cut`/`heal` need a proxy per node that the cluster is registered through (`kingres-xgcheck proxy -listen A -target B -ctl FILE`); `cluster.sh` does not set that up.
+* `cut`/`heal` need `XG_PROXY=1` (cluster.sh then puts a cut-able proxy in front of every node and registers the nodes through the proxy ports; a cut isolates the node from clients and from the other nodes).
+* The inference drops the rw edge of a predicate scan to a row whose inserter began after the scan ended (it cannot be in the snapshot, and the edge would grow the graph without bound); an indeterminate read-only transaction is treated as committed (a possible false alarm, never a hidden anomaly).
+* The bank workload checks the sum read by every committed bank transaction and the final sum; the even pairs get no deposits so a skew there stays visible.
 * The fault scripts were not run (fault runs are paused); only `bash -n` and the dry-run print were checked.

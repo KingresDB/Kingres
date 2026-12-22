@@ -47,7 +47,7 @@ func Check(h *History) *Result {
 		// translate the vertices back to transaction indexes for the report
 		edges := make([]Edge, len(cyc.Edges))
 		for i, e := range cyc.Edges {
-			edges[i] = Edge{From: c.back[e.From], To: c.back[e.To], Kind: e.Kind, Why: e.Why}
+			edges[i] = Edge{From: c.back[e.From], To: c.back[e.To], Kind: e.Kind, Why: e.Text()}
 		}
 		cyc.Edges = edges
 		c.res.Cycles = append(c.res.Cycles, cyc)
@@ -145,7 +145,9 @@ func (c *checker) resolve() {
 		case Indeterminate:
 			c.res.Indeterminate++
 			if !hasWrites(t) {
-				c.status[i] = Aborted // a reader that does not know its end: its reads are left out, it changed nothing
+				// a reader that does not know its end: it changed nothing, and its reads are kept in the graph (it is treated as committed, the safe side: a
+				// cycle through it can be a false alarm when it in fact aborted, never a hidden one)
+				c.status[i] = Committed
 				c.res.Unresolved++
 				continue
 			}
@@ -193,7 +195,7 @@ func (c *checker) buildVertices() {
 	c.g = NewGraph(len(c.back))
 }
 
-func (c *checker) edge(fromTxn, toTxn int, k EdgeKind, why string) {
+func (c *checker) edge(fromTxn, toTxn int, k EdgeKind, why func() string) {
 	if fromTxn < 0 || toTxn < 0 || fromTxn == toTxn {
 		return
 	}
@@ -207,14 +209,14 @@ func (c *checker) edge(fromTxn, toTxn int, k EdgeKind, why string) {
 func (c *checker) committed(i int) bool { return c.status[i] == Committed }
 
 // writerOf returns the writer of an element, with the checks that every element read or listed has a writer that did not abort.
-func (c *checker) writerOfList(key int, v int64, ctx string) (int, bool) {
+func (c *checker) writerOfList(key int, v int64, ctx func() string) (int, bool) {
 	w, ok := c.listW[key][v]
 	if !ok {
-		c.find("garbage", "%s: element %d of list %d was appended by no transaction", ctx, v, key)
+		c.find("garbage", "%s: element %d of list %d was appended by no transaction", ctx(), v, key)
 		return -1, false
 	}
 	if c.status[w] == Aborted {
-		c.find("G1a", "%s: element %d of list %d was appended by %s, which aborted", ctx, v, key, c.h.Name(w))
+		c.find("G1a", "%s: element %d of list %d was appended by %s, which aborted", ctx(), v, key, c.h.Name(w))
 		return -1, false
 	}
 	return w, true
@@ -240,13 +242,13 @@ func (c *checker) inferList() {
 		// ww along the final order
 		var prev = -1
 		for i, v := range final {
-			w, ok := c.writerOfList(k, v, fmt.Sprintf("final list %d", k))
+			w, ok := c.writerOfList(k, v, func() string { return fmt.Sprintf("final list %d", k) })
 			if !ok {
 				prev = -1
 				continue
 			}
 			if prev >= 0 {
-				c.edge(prev, w, WW, fmt.Sprintf("list %d: %d then %d", k, final[i-1], v))
+				c.edge(prev, w, WW, func() string { return fmt.Sprintf("list %d: %d then %d", k, final[i-1], v) })
 			}
 			prev = w
 		}
@@ -299,15 +301,15 @@ func (c *checker) inferList() {
 					c.find("incompatible-order", "%s: read list %d = %s, which is not a prefix of the final list %s", h.Name(i), o.Key, shortList(o.Seen), shortList(final))
 					// still use the elements it saw for G1a
 					for _, v := range view {
-						c.writerOfList(o.Key, v, h.Name(i))
+						c.writerOfList(o.Key, v, func() string { return h.Name(i) })
 					}
 					continue
 				}
 				m := len(view)
 				if m > 0 {
-					w, ok := c.writerOfList(o.Key, view[m-1], h.Name(i))
+					w, ok := c.writerOfList(o.Key, view[m-1], func() string { return h.Name(i) })
 					if ok {
-						c.edge(w, i, WR, fmt.Sprintf("list %d: %s read up to %d", o.Key, "T", view[m-1]))
+						c.edge(w, i, WR, func() string { return fmt.Sprintf("list %d: %s read up to %d", o.Key, "T", view[m-1]) })
 						if m < len(final) && w != i {
 							if w2, ok2 := c.listW[o.Key][final[m]]; ok2 && w2 == w {
 								c.find("G1b", "%s: read list %d = %s, which stops inside %s's appends (next element %d is its too)", h.Name(i), o.Key, shortList(o.Seen), h.Name(w), final[m])
@@ -315,12 +317,14 @@ func (c *checker) inferList() {
 						}
 					}
 					for _, v := range view[:m-1] { // the earlier elements only for G1a and garbage
-						c.writerOfList(o.Key, v, h.Name(i))
+						c.writerOfList(o.Key, v, func() string { return h.Name(i) })
 					}
 				}
 				if m < len(final) {
 					if w2, ok := c.listW[o.Key][final[m]]; ok && c.committed(w2) {
-						c.edge(i, w2, RW, fmt.Sprintf("list %d: read %d element(s), the next one %d was appended after", o.Key, m, final[m]))
+						c.edge(i, w2, RW, func() string {
+							return fmt.Sprintf("list %d: read %d element(s), the next one %d was appended after", o.Key, m, final[m])
+						})
 					}
 				}
 			}
@@ -371,7 +375,7 @@ func (c *checker) inferReg() {
 						if c.status[pw] == Aborted {
 							c.find("G1a", "register %d: %s replaced value %d, written by %s, which aborted", k, h.Name(w), prev, h.Name(pw))
 						} else {
-							c.edge(pw, w, WW, fmt.Sprintf("register %d: %d replaced %d", k, c.valOf(w, k), prev))
+							c.edge(pw, w, WW, func() string { return fmt.Sprintf("register %d: %d replaced %d", k, c.valOf(w, k), prev) })
 						}
 					} else {
 						c.find("garbage", "register %d: %s replaced value %d that no transaction wrote", k, h.Name(w), prev)
@@ -405,12 +409,25 @@ func (c *checker) inferReg() {
 				case c.status[pw] == Aborted:
 					c.find("G1a", "%s: read value %d of register %d, written by %s, which aborted", h.Name(i), v, o.Key, h.Name(pw))
 				default:
-					c.edge(pw, i, WR, fmt.Sprintf("register %d: read %d", o.Key, v))
+					c.edge(pw, i, WR, func() string { return fmt.Sprintf("register %d: read %d", o.Key, v) })
 				}
 			}
 			for _, nw := range c.regNext[o.Key][v] {
-				c.edge(i, nw, RW, fmt.Sprintf("register %d: read %d, which %s replaced", o.Key, v, "the target"))
+				c.edge(i, nw, RW, func() string { return fmt.Sprintf("register %d: read %d, which %s replaced", o.Key, v, "the target") })
 			}
+		}
+	}
+	// the final value of a register was written by a transaction the client saw abort (a commit that was reported as a failure)
+	for k, fv := range h.FinalReg {
+		if fv == 0 {
+			continue
+		}
+		pw, ok := c.regW[k][fv]
+		switch {
+		case !ok:
+			c.find("garbage", "register %d: the final value %d was written by no transaction", k, fv)
+		case c.status[pw] == Aborted:
+			c.find("G1a", "register %d: the final value %d was written by %s, which aborted", k, fv, h.Name(pw))
 		}
 	}
 	// a committed write must be in the chain
@@ -479,13 +496,18 @@ func (c *checker) inferPred() {
 				case c.status[w] == Aborted:
 					c.find("G1a", "%s: scan saw row %d, inserted by %s, which aborted", h.Name(i), v, h.Name(w))
 				default:
-					c.edge(w, i, WR, fmt.Sprintf("scan [%d..%d] saw row %d", o.Lo, o.Hi, v))
+					c.edge(w, i, WR, func() string { return fmt.Sprintf("scan [%d..%d] saw row %d", o.Lo, o.Hi, v) })
 				}
 			}
 			for k := o.Lo; k <= o.Hi; k++ {
 				for _, v := range byKey[k] {
 					if !seen[v] {
-						c.edge(i, c.predW[v], RWP, fmt.Sprintf("scan [%d..%d] did not see row %d (key %d) that was inserted", o.Lo, o.Hi, v, k))
+						if wt := h.Txns[c.predW[v]]; !wt.Start.IsZero() && !t.End.IsZero() && wt.Start.After(t.End) {
+							continue // the inserter began after this scan ended: it can not have been in its snapshot, and the edge would only grow the graph
+						}
+						c.edge(i, c.predW[v], RWP, func() string {
+							return fmt.Sprintf("scan [%d..%d] did not see row %d (key %d) that was inserted", o.Lo, o.Hi, v, k)
+						})
 					}
 				}
 			}

@@ -23,6 +23,10 @@
 #   XG_PORT    first port (default 56500); node i uses XG_PORT + i - 1
 #   XG_EXTRA   extra postgresql.conf lines appended to every node (a test build's switches, a different timeout)
 #   XG_MAXCONN max_connections of every node (default 200)
+#   XG_SYNC_COMMIT synchronous_commit of every node (default on, as the product sets it; off loses commits on a kill and shows as false lost writes)
+#   XG_FSYNC   fsync of every node (default off: a killed process loses nothing, a power cut is not simulated)
+#   XG_PROXY   1: every node is reached through a cut-able TCP proxy (port + 1000, made by "XG_BIN proxy"; the file $XG_DIR/cut.N cuts node N, see faults.sh cut and heal);
+#              the nodes are registered with each other through the proxy ports, and "dsn" prints the proxy ports. Needs XG_BIN (the kingres-xgcheck binary).
 
 set -euo pipefail
 
@@ -34,6 +38,7 @@ MAXCONN="${XG_MAXCONN:-200}"
 PGBIN="${XG_PG}/bin"
 
 port_of() { echo $((PORT0 + $1 - 1)); }
+cport_of() { if [ "${XG_PROXY:-0}" = 1 ]; then echo $((PORT0 + $1 - 1 + 1000)); else port_of "$1"; fi; } # the port that clients and other nodes use
 dir_of() { echo "${XG_DIR}/n$1"; }
 run_psql() { # node sql
   "${PGBIN}/psql" -X -q -At -h 127.0.0.1 -p "$(port_of "$1")" -U "${XG_USER:-$(id -un)}" postgres -v ON_ERROR_STOP=1 -c "$2"
@@ -57,8 +62,8 @@ kingres_shard.deadlock_check_interval = ${XG_DEADLOCK_INTERVAL:-1000}
 kingres_shard.deadlock_confirm_delay = 200
 kingres_shard.enable_partial_aggregation = off
 kingres_shard.enable_pushdown_join = off
-fsync = off
-synchronous_commit = off
+fsync = ${XG_FSYNC:-off}
+synchronous_commit = ${XG_SYNC_COMMIT:-on}
 max_pred_locks_per_transaction = 256
 log_min_messages = warning
 ${XG_EXTRA:-}
@@ -66,16 +71,27 @@ EOF
     echo "host all all 127.0.0.1/32 trust" >>"$(dir_of "$i")/pg_hba.conf"
     "${PGBIN}/pg_ctl" -D "$(dir_of "$i")" -l "${XG_DIR}/n$i.log" -w -t 60 start >/dev/null
   done
+  if [ "${XG_PROXY:-0}" = 1 ]; then
+    : "${XG_BIN:?XG_BIN (the kingres-xgcheck binary) is required with XG_PROXY=1}"
+    for i in $(seq 1 "${NODES}"); do
+      nohup "${XG_BIN}" proxy -listen "127.0.0.1:$(cport_of "$i")" -target "127.0.0.1:$(port_of "$i")" -ctl "${XG_DIR}/cut.$i" >"${XG_DIR}/proxy$i.log" 2>&1 &
+      echo $! >"${XG_DIR}/proxy$i.pid"
+    done
+    sleep 1
+  fi
   run_psql 1 "CREATE EXTENSION kingres_shard"
-  run_psql 1 "SELECT kingres.init_cluster('127.0.0.1', $(port_of 1))" >/dev/null
+  run_psql 1 "SELECT kingres.init_cluster('127.0.0.1', $(cport_of 1))" >/dev/null
   for i in $(seq 2 "${NODES}"); do
-    run_psql 1 "SELECT kingres.add_node('127.0.0.1', $(port_of "$i"))" >/dev/null
+    run_psql 1 "SELECT kingres.add_node('127.0.0.1', $(cport_of "$i"))" >/dev/null
   done
   echo "cluster of ${NODES} nodes up in ${XG_DIR}, ports $(port_of 1)-$(port_of "${NODES}")"
 }
 
 cmd_stop() {
   local i
+  for i in $(seq 1 "${NODES}"); do
+    if [ -f "${XG_DIR}/proxy$i.pid" ]; then kill "$(cat "${XG_DIR}/proxy$i.pid")" 2>/dev/null || true; rm -f -- "${XG_DIR}/proxy$i.pid"; fi
+  done
   for i in $(seq 1 "${NODES}"); do
     [ -d "$(dir_of "$i")" ] || continue
     "${PGBIN}/pg_ctl" -D "$(dir_of "$i")" -m fast -w -t 30 stop >/dev/null 2>&1 \
@@ -92,7 +108,7 @@ cmd_destroy() {
 cmd_dsn() {
   local i
   for i in $(seq 1 "${NODES}"); do
-    echo "postgres://$(id -un)@127.0.0.1:$(port_of "$i")/postgres?sslmode=disable"
+    echo "postgres://$(id -un)@127.0.0.1:$(cport_of "$i")/postgres?sslmode=disable"
   done
 }
 

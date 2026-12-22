@@ -90,6 +90,11 @@ func (w *world) successors(s *state, yield func(Step, *state, result)) {
 		if !w.opsDone(s, t) {
 			continue
 		}
+		// a doomed transaction (a lost savepoint, a failed gate that was caught) can only abort: COMMIT fails at the pre-commit check
+		if ts.flags&tfDoomed != 0 && ts.flags&tfDecided == 0 {
+			try(Step{T: tt, Kind: skTimeout, N: 0}, func(ns *state) result { return rAbort })
+			continue
+		}
 		// the commit
 		var active, prepared int
 		for nd := 0; nd < w.nG; nd++ {

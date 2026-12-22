@@ -126,6 +126,7 @@ func Enumerate() []*Scenario {
 			}
 		}
 	}
+	out = append(out, enumWide()...)
 	return out
 }
 
@@ -194,4 +195,73 @@ func RandomScenario(rng *rand.Rand, mutant, i int) *Scenario {
 		sc.Progs = append(sc.Progs, p)
 	}
 	return sc
+}
+
+// UnmutatedRandom is the random family that the unmutated model must pass (a clean run needs no counterexample on it either): perMix scenarios for
+// each of the seventeen flag mixes of RandomScenario, every other one on three groups.
+func UnmutatedRandom(perMix int) []*Scenario {
+	var out []*Scenario
+	for mix := 1; mix <= 17; mix++ {
+		rng := rand.New(rand.NewSource(int64(91000 + mix)))
+		for i := 0; i < perMix; i++ {
+			var sc *Scenario
+			for try := 0; try < 40; try++ {
+				sc = RandomScenario(rng, mix, i)
+				if i%2 == 0 || sc.G == 3 {
+					break
+				}
+			}
+			sc.Name = fmt.Sprintf("urandom-mix%d-%d", mix, i)
+			out = append(out, sc)
+		}
+	}
+	return out
+}
+
+// enumWide adds two more bounded families to the enumeration: four transactions of two statements each over two groups, and three transactions over three groups (no hint), every origin; every statement pair touches two groups.
+func enumWide() []*Scenario {
+	var out []*Scenario
+	mk := func(groups, txns int, name string, hints []bool) {
+		var progs []Prog
+		for g1 := 0; g1 < groups; g1++ {
+			for g2 := 0; g2 < groups; g2++ {
+				if g1 == g2 || (groups == 2 && g1 > g2 && false) {
+					continue
+				}
+				for _, w1 := range []bool{false, true} {
+					for _, w2 := range []bool{false, true} {
+						for origin := 0; origin < groups; origin++ {
+							for _, h := range hints {
+								progs = append(progs, Prog{Origin: origin, Hint: h, Ops: []Op{{Key: g1, Write: w1}, {Key: g2, Write: w2}}})
+							}
+						}
+					}
+				}
+			}
+		}
+		keys := make([]int, groups)
+		for i := range keys {
+			keys[i] = i
+		}
+		idx := make([]int, txns)
+		var rec func(pos, from int)
+		rec = func(pos, from int) {
+			if pos == txns {
+				sc := &Scenario{Name: fmt.Sprintf("%s-%v", name, idx), G: groups, KeyNode: keys}
+				for _, i := range idx {
+					sc.Progs = append(sc.Progs, progs[i])
+				}
+				out = append(out, sc)
+				return
+			}
+			for i := from; i < len(progs); i++ {
+				idx[pos] = i
+				rec(pos+1, i)
+			}
+		}
+		rec(0, 0)
+	}
+	mk(2, 4, "enum4x2", []bool{false, true})
+	mk(3, 3, "enum3x3", []bool{false})
+	return out
 }

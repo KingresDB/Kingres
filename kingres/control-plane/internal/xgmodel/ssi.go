@@ -30,6 +30,9 @@ func rw(s *state, a, b int) bool {
 	if B.st == stCommitted && B.commit <= A.snap {
 		return false // b's version is in a's snapshot: a read it (a wr edge), no anti-dependency
 	}
+	if A.st == stCommitted && A.commit <= B.snap {
+		return false // the writer began after the reader committed: PostgreSQL creates no conflict (CheckTargetForConflictsIn: its snapshot xmin does not precede finishedBefore)
+	}
 	return true
 }
 

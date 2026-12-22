@@ -75,6 +75,7 @@ func PrintFaultPlan(w io.Writer) {
 	fmt.Fprintln(w, "  origin-hold:POINT@T:N   at T, one transaction waits at POINT, the node N is killed while it waits, then it is let go")
 	fmt.Fprintln(w, "  kill-node:N@T | stop-node:N@T | start-node:N@T | restart-node:N@T | restart-all@T | cut:N@T | heal:N@T")
 	fmt.Fprintln(w, "  hold-gate:G@T:D         a session takes the gates of group G (and one more group) at T and holds them for D")
+	fmt.Fprintln(w, "  Any offset T can be T*P: first at T, then every P (for example kill-node:r@20s*60s,start-node:r@40s*60s; r is a random node). Spread the faults over the whole run.")
 }
 
 // FaultStep is one parsed item of a schedule.
@@ -82,6 +83,8 @@ type FaultStep struct {
 	Action string
 	Args   []string
 	At     time.Duration
+	// Every, when not zero, repeats the action at this interval after At (the offset "10s*30s": first at 10 s, then every 30 s).
+	Every time.Duration
 }
 
 // ParseFaults parses the schedule grammar printed by PrintFaultPlan.
@@ -105,6 +108,13 @@ func ParseFaults(spec string) ([]FaultStep, error) {
 			if j := strings.Index(tail, ":"); j >= 0 {
 				offs = tail[:j]
 				st.Args = append(st.Args, strings.Split(tail[j+1:], ":")...)
+			}
+			if k := strings.Index(offs, "*"); k >= 0 {
+				e, err := time.ParseDuration(offs[k+1:])
+				if err != nil || e <= 0 {
+					return nil, fmt.Errorf("fault item %q: repeat interval", item)
+				}
+				st.Every, offs = e, offs[:k]
 			}
 			d, err := time.ParseDuration(offs)
 			if err != nil {
@@ -193,34 +203,44 @@ func (n *FaultNemesis) Start(ctx context.Context, env *Env) error {
 		n.wg.Add(1)
 		go func() {
 			defer n.wg.Done()
-			select {
-			case <-c.Done():
-				return
-			case <-time.After(st.At - time.Since(start)):
-			}
-			n.Log("fault at %s: %s %v", time.Since(start).Round(time.Millisecond), st.Action, st.Args)
-			var err error
-			switch st.Action {
-			case "kill-node", "stop-node", "start-node", "restart-node", "cut", "heal":
-				if len(st.Args) < 1 {
-					err = fmt.Errorf("%s needs a node", st.Action)
-				} else {
-					err = n.sh(st.Action, st.Args[0])
+			for k := 0; ; k++ {
+				at := st.At + time.Duration(k)*st.Every
+				select {
+				case <-c.Done():
+					return
+				case <-time.After(at - time.Since(start)):
 				}
-			case "restart-all":
-				for i := 1; i <= len(env.Cluster.DSNs); i++ {
-					if err = n.sh("restart-node", strconv.Itoa(i)); err != nil {
-						break
+				n.Log("fault at %s: %s %v", time.Since(start).Round(time.Millisecond), st.Action, st.Args)
+				var err error
+				switch st.Action {
+				case "kill-node", "stop-node", "start-node", "restart-node", "cut", "heal":
+					if len(st.Args) < 1 {
+						err = fmt.Errorf("%s needs a node", st.Action)
+					} else {
+						node := st.Args[0]
+						if node == "r" { // a random node
+							node = strconv.Itoa(1 + rand.Intn(len(env.Cluster.DSNs)))
+						}
+						err = n.sh(st.Action, node)
 					}
-					time.Sleep(3 * time.Second)
+				case "restart-all":
+					for i := 1; i <= len(env.Cluster.DSNs); i++ {
+						if err = n.sh("restart-node", strconv.Itoa(i)); err != nil {
+							break
+						}
+						time.Sleep(3 * time.Second)
+					}
+				case "hold-gate":
+					err = n.holdGate(c, env, st)
+				case "origin-hold":
+					err = n.originHold(c, env, st)
 				}
-			case "hold-gate":
-				err = n.holdGate(c, env, st)
-			case "origin-hold":
-				err = n.originHold(c, env, st)
-			}
-			if err != nil {
-				n.Log("fault %s failed: %v", st.Action, err)
+				if err != nil {
+					n.Log("fault %s failed: %v", st.Action, err)
+				}
+				if st.Every == 0 {
+					return
+				}
 			}
 		}()
 	}
@@ -242,6 +262,9 @@ func (n *FaultNemesis) Stop(env *Env) error {
 
 // SessionInit returns the fault point to set for the next transaction of a session, or "".
 func (n *FaultNemesis) SessionInit(worker int, rng *rand.Rand) string {
+	if n.DryRun {
+		return "" // a dry run injects nothing
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	for point, p := range n.killProb {
