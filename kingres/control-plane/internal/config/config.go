@@ -209,6 +209,9 @@ type setting struct {
 	apply func(c *Config, v string) error
 	// fileOnly says that the key is read from the config file only: there is no flag and an environment variable is an error.
 	fileOnly bool
+	// envOnKubernetes lets a fileOnly key be given by its environment variable as well, but only with orchestrator kubernetes (the chart and the operator mount a Secret and name it
+	// by environment; a deployment that is not on Kubernetes keeps the config file as the only place).
+	envOnKubernetes bool
 }
 
 func str(dst func(*Config) *string) func(*Config, string) error {
@@ -303,7 +306,7 @@ var settings = []setting{
 		apply: str(func(c *Config) *string { return &c.LedgerKeysDir })},
 	{key: "ledger-key-passphrase-file", env: "KINGRES_LEDGER_KEY_PASSPHRASE_FILE", usage: "file (mode 0600) with the passphrase that seals the signing key files of the ledger; without it the key files are in clear text",
 		apply: str(func(c *Config) *string { return &c.LedgerKeyPassphraseFile })},
-	{key: "secrets-key-file", env: "KINGRES_SECRETS_KEY_FILE", fileOnly: true, usage: "config file only: file that holds the root key of the secrets store of this server (the setting secrets.keyFile; a systemd credential, a mounted Secret, a file on another volume; mode 0600 owned by the service user, or a root file of mode 0640 in its group). Default: <data-dir>/secrets/store.key, made by the server. A named file is never made",
+	{key: "secrets-key-file", env: "KINGRES_SECRETS_KEY_FILE", fileOnly: true, envOnKubernetes: true, usage: "config file only (the environment variable too, with orchestrator kubernetes only): file that holds the root key of the secrets store of this server (the setting secrets.keyFile; a systemd credential, a mounted Secret, a file on another volume; mode 0600 owned by the service user, or a root file of mode 0640 in its group). Default: <data-dir>/secrets/store.key, made by the server. A named file is never made",
 		apply: str(func(c *Config) *string { return &c.SecretsKeyFile })},
 	{key: "ledger-publication-listen", env: "KINGRES_LEDGER_PUBLICATION_LISTEN", usage: "address (host:port) of the listener that serves the published ledger (tiles, checkpoints; public, no authentication); empty: no listener",
 		apply: str(func(c *Config) *string { return &c.LedgerPublicationListen })},
@@ -530,10 +533,17 @@ func Load(args []string, env Env, usageOut io.Writer) (Config, error) {
 		}
 		cfg.ConfigFile = path
 	}
+	var fromEnvKube []setting
 	for _, s := range settings {
 		if s.fileOnly {
 			if v, ok := env(s.env); ok && v != "" {
-				return Config{}, fmt.Errorf("environment %s: the setting %s is read from the config file only", s.env, s.key)
+				if !s.envOnKubernetes {
+					return Config{}, fmt.Errorf("environment %s: the setting %s is read from the config file only", s.env, s.key)
+				}
+				fromEnvKube = append(fromEnvKube, s)
+				if err := s.apply(&cfg, v); err != nil {
+					return Config{}, fmt.Errorf("environment %s: %w", s.env, err)
+				}
 			}
 			continue
 		}
@@ -549,6 +559,10 @@ func Load(args []string, env Env, usageOut io.Writer) (Config, error) {
 				return Config{}, fmt.Errorf("flag -%s: %w", s.key, err)
 			}
 		}
+	}
+	if cfg.Orchestrator != "kubernetes" && len(fromEnvKube) > 0 {
+		s := fromEnvKube[0]
+		return Config{}, fmt.Errorf("environment %s: the setting %s is read from the config file only unless orchestrator is kubernetes", s.env, s.key)
 	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err

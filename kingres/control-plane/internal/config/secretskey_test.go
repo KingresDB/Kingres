@@ -29,7 +29,15 @@ func TestSecretsKeyFileIsEmptyByDefaultAndFromTheConfigFileOnly(t *testing.T) {
 		t.Fatalf("from the file: %q %v", cfg.SecretsKeyFile, err)
 	}
 	if _, err := Load(nil, envOf(map[string]string{"KINGRES_SECRETS_KEY_FILE": "/x/y"}), &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "config file only") {
-		t.Fatalf("the environment: %v", err)
+		t.Fatalf("the environment outside Kubernetes: %v", err)
+	}
+	// with orchestrator kubernetes the environment names the file of a mounted Secret (ADR 0086, decision 6)
+	cfgK, err := Load(nil, envOf(map[string]string{"KINGRES_ORCHESTRATOR": "kubernetes", "KINGRES_SECRETS_KEY_FILE": "/etc/kingres/secrets/key"}), &bytes.Buffer{})
+	if err != nil || cfgK.SecretsKeyFile != "/etc/kingres/secrets/key" {
+		t.Fatalf("the environment on Kubernetes: %q %v", cfgK.SecretsKeyFile, err)
+	}
+	if _, err := Load(nil, envOf(map[string]string{"KINGRES_ORCHESTRATOR": "kubernetes", "KINGRES_SECRETS_KEY_FILE": "relative/key"}), &bytes.Buffer{}); err == nil {
+		t.Fatal("a relative path was accepted")
 	}
 	if _, err := Load([]string{"-secrets-key-file", "/x/y"}, envOf(nil), &bytes.Buffer{}); err == nil {
 		t.Fatal("a flag was accepted")
