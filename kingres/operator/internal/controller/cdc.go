@@ -94,7 +94,8 @@ func (r *Reconciler) observeCdc(ctx context.Context, kc *v1.KingresCluster, cl C
 	if !on {
 		st.Servers = nil
 		r.clearCdcConditions(kc)
-		if st.Mirrors.Active > 0 {
+		refused := meta.IsStatusConditionTrue(kc.Status.Conditions, v1.ConditionCdcDisableRefused)
+		if st.Mirrors.Active > 0 && !refused { // a refused disable keeps the sidecar in the template: it is not missing
 			r.setCondition(kc, v1.ConditionCdcSidecarMissing, metav1.ConditionTrue, "NoSidecar",
 				fmt.Sprintf("%d mirrors are active and the resource has no cdc sidecar: a mirror needs a leader that has one", st.Mirrors.Active))
 		}

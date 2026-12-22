@@ -171,3 +171,13 @@ func TestDisableIsRefusedWhileMirrorsAreActive(t *testing.T) {
 		t.Error("a sidecar was invented")
 	}
 }
+
+func TestObserveCdcRefusedDisableIsNotSidecarMissing(t *testing.T) {
+	kc := cdcKC(false)
+	meta.SetStatusCondition(&kc.Status.Conditions, metav1.Condition{Type: v1.ConditionCdcDisableRefused, Status: metav1.ConditionTrue, Reason: "MirrorsActive"})
+	f := &fakeCdc{mirrors: kingres.CdcMirrors{Active: 1}}
+	cdcReconciler().observeCdc(context.Background(), kc, cdcCluster{api: f}, &observation{bearer: "b", leader: "s0"})
+	if meta.FindStatusCondition(kc.Status.Conditions, v1.ConditionCdcSidecarMissing) != nil {
+		t.Error("CdcSidecarMissing set while the disable is refused and the sidecar stays")
+	}
+}
