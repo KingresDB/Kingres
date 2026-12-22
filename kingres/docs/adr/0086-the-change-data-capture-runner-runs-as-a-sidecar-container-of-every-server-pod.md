@@ -50,3 +50,15 @@ If the owner accepts this draft, KingresDB 0.6.0 does the following.
 - **An upload of drivers through the console.** Refused by phase 25 (a file the service could write would let a database superuser put code into the reader).
 - **The operator creates sources from Kubernetes Secrets.** It would put every source password in the operator's reach and against K-g (the operator manages the cluster only).
 - **A default-deny egress policy.** It would break DNS, peers, anchors and backups for every user to protect one feature.
+
+## Notes of the build: Kubernetes parts
+
+Trial on a kind cluster (three workers, PostgreSQL 18, operator-made cluster, MySQL 8.4 source). The PostgreSQL 19 server image and the other engines were not run in kind.
+
+- **K-T1, K-T2, K-T5, K-T8 passed.** The socket has group 10001 and mode 0660; a uid 10001 client is accepted, the sidecar's uid 10002 is refused by the peer check. The sidecar passes the `restricted` pod security level. From the pod's network namespace the sidecar reaches the local 5432, 6432, 8091 and 8092, and each asks for credentials or a client certificate (risk R3 stays an accepted, documented one).
+- **K-T4 positive case passed** (init container download with a required SHA-256, fail-closed, staged as RestartRequired). The wrong-checksum case was not run.
+- **K-T6, risk R4 is real.** Repeated quick kills of the launcher put the sidecar into CrashLoopBackOff and the pod becomes NotReady until the container restarts. No pod-level setting prevents it; a native sidecar behaves the same. One kill is harmless. The decision stands; the documentation states it.
+- **The disable refusal works** (`CdcDisableRefused`, a Warning event, the template keeps the sidecar). The trial showed `CdcSidecarMissing` firing together with it; fixed in the operator.
+- **`runnerImageDigest`** in the status and in the update flow is how the operator knows the pods run the digest of the resource. The check pod (admission policy narrowed to `kingresd -version`) was not extended to the runner image; this is deferred and documented.
+- **Differences from the design:** none in the pod shape; the optional NetworkPolicy egress rule needs a CNI that enforces policies and was not tried (K-T7).
+- **Defects found in the control plane while trialling (not Kubernetes parts, reported to the owner of that code):** (1) the free-memory closure read the host-only setting `runnerHeapMB` through the cluster settings and panicked, so every Debezium source test and start returned 500; (2) in sidecar mode the supervisor's reconcile took its own lock again through the `maxMirrors` clamp (a self-deadlock, no runner ever started); (3) the start frame always sent `snapshotMode` "initial", so a runner started on another server after a leader change (its emptyDir has no schema history) failed with "the db history topic is missing" and the mirror stayed paused; sending `recovery` when a committed token exists made the leader-change trial pass with data written during the outage.
