@@ -134,6 +134,13 @@ $$;
 GRANT EXECUTE ON FUNCTION kingres.xg_ready() TO PUBLIC;
 
 -- The counters of the gates of this node, in shared memory (C).
+CREATE FUNCTION kingres.internal_xg_epoch()
+    RETURNS pg_catalog.int8
+    LANGUAGE C VOLATILE STRICT
+    SET search_path = pg_catalog, pg_temp
+    AS 'MODULE_PATHNAME', 'kingres_xg_epoch';
+REVOKE ALL ON FUNCTION kingres.internal_xg_epoch() FROM PUBLIC;
+
 CREATE FUNCTION kingres.internal_xg_counters(
     OUT gates_taken pg_catalog.int8,
     OUT late_gates pg_catalog.int8,
@@ -181,7 +188,7 @@ BEGIN
     SELECT l.node_id INTO node_id FROM kingres.local_node l;
     SELECT n.group_id INTO group_id FROM kingres.node n JOIN kingres.local_node l ON n.node_id OPERATOR(pg_catalog.=) l.node_id;
     mode := pg_catalog.current_setting('kingres_shard.serializable_across_groups');
-    SELECT g.epoch INTO epoch FROM kingres.xg_gate g;
+    epoch := kingres.internal_xg_epoch();
     SELECT l.pid, pg_catalog.clock_timestamp() OPERATOR(pg_catalog.-) a.xact_start INTO holder_pid, holder_age
       FROM pg_catalog.pg_locks l LEFT JOIN pg_catalog.pg_stat_activity a ON a.pid OPERATOR(pg_catalog.=) l.pid
      WHERE l.locktype OPERATOR(pg_catalog.=) 'relation' AND l.relation OPERATOR(pg_catalog.=) v_rel AND l.mode OPERATOR(pg_catalog.=) 'ExclusiveLock'

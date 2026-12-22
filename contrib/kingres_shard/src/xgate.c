@@ -30,6 +30,7 @@
  */
 #include "postgres.h"
 
+#include "access/parallel.h"
 #include "access/htup_details.h"
 #include "access/table.h"
 #include "access/tableam.h"
@@ -63,6 +64,7 @@
 
 PG_FUNCTION_INFO_V1(kingres_xg_enter);
 PG_FUNCTION_INFO_V1(kingres_xg_counters);
+PG_FUNCTION_INFO_V1(kingres_xg_epoch);
 
 int			kingres_shard_xg_gate_timeout = 5000;
 
@@ -275,6 +277,8 @@ kingres_shard_xg_active(void)
 void
 kingres_shard_xg_statement_start(void)
 {
+	if (IsParallelWorker())
+		return;
 	if (kingres_shard_ser_xact_mode() != KS_SER_ENFORCE)
 		return;
 	stmt_seen = true;
@@ -444,6 +448,28 @@ xg_bump(Oid relid)
 	bumped_xid = GetTopTransactionId();
 	bumped_epoch = epoch + 1;
 	return epoch + 1;
+}
+
+/* kingres.internal_xg_epoch(): the committed epoch of the gate, read with the non-MVCC scan of the bump so that it takes no SIREAD lock (a monitor in a SERIALIZABLE transaction must not make rw edges against the bumps; review finding L3). */
+Datum
+kingres_xg_epoch(PG_FUNCTION_ARGS)
+{
+	Oid			relid = gate_relid();
+	Relation	rel = table_open(relid, AccessShareLock);
+	TupleTableSlot *slot = table_slot_create(rel, NULL);
+	TableScanDesc scan = KS_TABLE_BEGINSCAN(rel, SnapshotSelf, 0, NULL);
+	int64		epoch = 0;
+
+	if (table_scan_getnextslot(scan, ForwardScanDirection, slot))
+	{
+		bool		isnull;
+
+		epoch = DatumGetInt64(slot_getattr(slot, 2, &isnull));
+	}
+	table_endscan(scan);
+	ExecDropSingleTupleTableSlot(slot);
+	table_close(rel, AccessShareLock);
+	PG_RETURN_INT64(epoch);
 }
 
 /* kingres.xg_enter() returns bigint: the part of the remote branch (and of any session that holds the gate lock). */

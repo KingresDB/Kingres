@@ -68,3 +68,15 @@ Built in `kingres_shard` 0.15 (`src/xgate.c`, `src/ser_guard.c`, `src/node_conn.
 - **Configuration path (H1).** The control plane refuses `enforce` at cluster or database level until every server reports `kingres.xg_ready()` in the databases the value reaches, and names the servers and databases (`pgconfig/xg.go`). There is no role level in the path.
 - **Prepared holder and failover (F3).** A prepared gate holder keeps the gate through a failover of its group's primary: the standby holds the prepared transaction's locks after promotion, and a cross-group transaction waits for it there (`t/410`); a bump behind a prepared holder cannot reach the row, so no internal error exists on that path (`t/407`).
 - **Cost of the gate table (M3):** no index and one dead version per commit until pruning; documented in the operator guide.
+
+### Round 2 (lows of the review, each with its answer)
+
+- **L1** (the "two roles" message for the same role after a session was reopened): kept; the refusal is conservative and safe, and the hint says what to do.
+- **L2:** the targets of a fan-out statement, including a reference table write, are sorted by group id (`fanout.c`), the order of every other gate path.
+- **L3:** `kingres.xg_status()` reads the epoch through `kingres.internal_xg_epoch()`, a C function with the non-MVCC scan of the bump, so a monitor in a `SERIALIZABLE` transaction takes no SIREAD lock on the gate table.
+- **L4, L7, L8, L10:** accepted as reviewed.
+- **L5:** the `RESET lock_timeout` at the end of the fresh batch returns to the setting of the node: the origin forwards no `lock_timeout` to the sessions of a user transaction (the calls no longer set one), so nothing is lost.
+- **L6:** the late check always runs, so a snapshot taken at parse time (extended protocol) before the hint cannot let a stale snapshot through; the fresh gate then only waits where it could have failed at once.
+- **L11:** the statement hook returns in a parallel worker (the leader holds the gates).
+- **L12:** the sessions of a control call are used only by that call, and every control call that takes part in a user transaction is refused in `SERIALIZABLE`; no unregistered session of a user statement can exist, and the invariant of `check_doom()` covers a registered one.
+- **Tests:** `t/411_xg_cancel` (cancel and statement timeout during a gate wait, remote idle bound as 40001, origin idle bound as 25P03, no read to a standby).

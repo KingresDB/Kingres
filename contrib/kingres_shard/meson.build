@@ -449,6 +449,7 @@ tests += {
       't/408_xg_invariant.pl',
       't/409_xg_surface.pl',
       't/410_xg_failover_holder.pl',
+      't/411_xg_cancel.pl',
     ],
   },
 }
