@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# Second part of the pilot of issue 119 (the first run of pilot119.plan found a wrong server lookup in w10-rebalance.sh and a wall-clock event problem; both fixed):
+# the cells that had not worked or whose clock was wrong. Run with PROOF=1; it gives NO figure.
+fw s2 P1 floor 1 -- --seconds 150 --fault-at 40 --restart-after 20 --redundancy-wait 240
+fw s4 P1 timeout30 1 -- --seconds 240 --fault-at 40 --restart-after 20 --redundancy-wait 480 --failover-timeout 30
+rb s4 weight  1 -- --before 20 --after 20 --buckets 12 --wallets 1200
+rb s4 addnode 1 -- --before 20 --after 20 --buckets 12 --wallets 1200

@@ -50,7 +50,8 @@ PROOF="${PROOF:-0}" # 1: a proof run of the orchestrator on a shared machine: th
 bin="${KINGRES_BENCH_BIN:-${out}/kingres-bench}"
 export KGB_BENCH_BIN="${bin}" # failover.sh runs this binary
 sys="${here}/systems"
-note() { printf '%s %s\n' "$(date -u +%T)" "$*" | tee -a "${out}/log.txt" >&2; }
+# cnote, not note: systems/common.sh (sourced below) defines a note of its own, which would replace this one and stop the log
+cnote() { printf '%s %s\n' "$(date -u +%T)" "$*" | tee -a "${out}/log.txt" >&2; }
 die() { echo "error: $*" >&2; exit 2; }
 case "${out}" in /?*) ;; *) die "--out must be an absolute path" ;; esac
 case "${out}" in /tmp | /tmp/* | /dev/shm | /dev/shm/* | /run | /run/*) die "--out may not be below /tmp, /dev/shm or /run" ;; esac
@@ -134,14 +135,14 @@ write_meta() { # write_meta DIR VALID REASON LOAD_BEFORE (a proof run is never v
 
 run_wl_rep() { # run_wl_rep SYSTEM WORKLOAD CELLDIR REP ARGS...
   local s="$1" w="$2" d="$3" r="$4" ad; shift 4
-  [ ! -s "${d}/rep${r}/summary.tsv" ] || { note "skip ${d##*/} rep${r}: has a result"; return 0; }
+  [ ! -s "${d}/rep${r}/summary.tsv" ] || { cnote "skip ${d##*/} rep${r}: has a result"; return 0; }
   local try why l0
   for try in 1 2 3; do
     why="$(precheck)"
-    if [ -n "${why}" ]; then note "${d##*/} rep${r}: not fit: ${why}"; mkdir -p "${d}/rep${r}-invalid${try}"; printf '{"valid":false,"reason":"%s"}\n' "${why}" >"${d}/rep${r}-invalid${try}/meta.json"; sleep 60; continue; fi
+    if [ -n "${why}" ]; then cnote "${d##*/} rep${r}: not fit: ${why}"; mkdir -p "${d}/rep${r}-invalid${try}"; printf '{"valid":false,"reason":"%s"}\n' "${why}" >"${d}/rep${r}-invalid${try}/meta.json"; sleep 60; continue; fi
     ad="${d}/rep${r}"; rm -rf "${ad}"; mkdir -p "${ad}"
     l0="$(awk '{print $1}' /proc/loadavg)"; SWAP0="$(swap_used_kb)"
-    note "${d##*/} rep${r} start"
+    cnote "${d##*/} rep${r} start"
     # shellcheck disable=SC2086
     if docker exec -e KINGRES_BENCH_WAL_CONNSTRS="${WAL}" kgb-client bash "/bench/workloads/$(script_of "${w}")/run.sh" --connstr "${CS}" ${SC:+--setup-connstr "${SC}"} --out "/out/cell" ${DIST} "$@" >"${ad}/stdout.txt" 2>"${ad}/stderr.txt"; then
       docker cp kgb-client:/out/cell/. "${ad}/" >/dev/null 2>&1 || true
@@ -151,7 +152,7 @@ run_wl_rep() { # run_wl_rep SYSTEM WORKLOAD CELLDIR REP ARGS...
       write_meta "${ad}" true "" "${l0}"
       return 0
     fi
-    note "${d##*/} rep${r} FAILED: $(tail -2 "${ad}/stderr.txt" | tr '\n' ' ')"
+    cnote "${d##*/} rep${r} FAILED: $(tail -2 "${ad}/stderr.txt" | tr '\n' ' ')"
     docker exec kgb-client rm -rf /out/cell || true
     mv "${ad}" "${d}/rep${r}-failed${try}"
     return 1
@@ -194,12 +195,12 @@ while IFS= read -r line || [ -n "${line}" ]; do
       d="${out}/failover/${id}"; mkdir -p "${d}"
       for ((r = 1; r <= reps; r++)); do
         [ ! -s "${d}/rep${r}/cell.json" ] || continue
-        why="$(precheck)"; [ -z "${why}" ] || { note "${id} rep${r}: not fit: ${why}"; sleep 60; }
+        why="$(precheck)"; [ -z "${why}" ] || { cnote "${id} rep${r}: not fit: ${why}"; sleep 60; }
         SWAP0="$(swap_used_kb)"; l0="$(awk '{print $1}' /proc/loadavg)"
-        note "${id} rep${r} start"
+        cnote "${id} rep${r} start"
         if bash "${here}/failover.sh" --system "${s}" --fault "${fault}" --profile "${prof}" --out "${d}/rep${r}" ${extra[@]+"${extra[@]}"} >"${d}/rep${r}.log" 2>&1; then
           write_meta "${d}/rep${r}" true "" "${l0}"
-        else note "${id} rep${r} FAILED: $(tail -2 "${d}/rep${r}.log" | tr '\n' ' ')"; fi
+        else cnote "${id} rep${r} FAILED: $(tail -2 "${d}/rep${r}.log" | tr '\n' ' ')"; fi
       done
       ;;
     mv)
@@ -207,11 +208,11 @@ while IFS= read -r line || [ -n "${line}" ]; do
       d="${out}/cells/${id}"; mkdir -p "${d}"
       for ((r = 1; r <= reps; r++)); do
         [ ! -s "${d}/rep${r}/summary.tsv" ] || continue
-        note "${id} rep${r} start"
+        cnote "${id} rep${r} start"
         SWAP0="$(swap_used_kb)"; l0="$(awk '{print $1}' /proc/loadavg)"
         if bash "${here}/w7-move.sh" --out "${d}/rep${r}" ${extra[@]+"${extra[@]}"} >"${d}/rep${r}.log" 2>&1; then
           write_meta "${d}/rep${r}" true "" "${l0}"
-        else note "${id} rep${r} FAILED: $(tail -2 "${d}/rep${r}.log" | tr '\n' ' ')"; fi
+        else cnote "${id} rep${r} FAILED: $(tail -2 "${d}/rep${r}.log" | tr '\n' ' ')"; fi
       done
       ;;
     rb)
@@ -219,11 +220,11 @@ while IFS= read -r line || [ -n "${line}" ]; do
       d="${out}/cells/${id}"; mkdir -p "${d}"
       for ((r = 1; r <= reps; r++)); do
         [ ! -s "${d}/rep${r}/summary.tsv" ] || continue
-        note "${id} rep${r} start"
+        cnote "${id} rep${r} start"
         SWAP0="$(swap_used_kb)"; l0="$(awk '{print $1}' /proc/loadavg)"
         if bash "${here}/w10-rebalance.sh" --out "${d}/rep${r}" --kind "${tag}" ${extra[@]+"${extra[@]}"} >"${d}/rep${r}.log" 2>&1; then
           write_meta "${d}/rep${r}" true "" "${l0}"
-        else note "${id} rep${r} FAILED: $(tail -2 "${d}/rep${r}.log" | tr '\n' ' ')"; fi
+        else cnote "${id} rep${r} FAILED: $(tail -2 "${d}/rep${r}.log" | tr '\n' ' ')"; fi
       done
       ;;
     fw)
@@ -231,14 +232,14 @@ while IFS= read -r line || [ -n "${line}" ]; do
       d="${out}/cells/${id}"; mkdir -p "${d}"
       for ((r = 1; r <= reps; r++)); do
         [ ! -s "${d}/rep${r}/summary.tsv" ] || continue
-        why="$(precheck)"; [ -z "${why}" ] || { note "${id} rep${r}: not fit: ${why}"; sleep 60; }
-        note "${id} rep${r} start"
+        why="$(precheck)"; [ -z "${why}" ] || { cnote "${id} rep${r}: not fit: ${why}"; sleep 60; }
+        cnote "${id} rep${r} start"
         SWAP0="$(swap_used_kb)"; l0="$(awk '{print $1}' /proc/loadavg)"
         if bash "${here}/w9-failover.sh" --system "${s}" --fault "${fault}" --profile "${prof}" --out "${d}/rep${r}" ${extra[@]+"${extra[@]}"} >"${d}/rep${r}.log" 2>&1; then
           write_meta "${d}/rep${r}" true "" "${l0}"
-        else note "${id} rep${r} FAILED: $(tail -2 "${d}/rep${r}.log" | tr '\n' ' ')"; fi
+        else cnote "${id} rep${r} FAILED: $(tail -2 "${d}/rep${r}.log" | tr '\n' ' ')"; fi
       done
       ;;
   esac
 done <"${plan}"
-[ "${dry}" = 1 ] || { cleanup; cur_sys=""; "${bin}" campaign-report -dir "${out}" >"${out}/report.md" && note "draft report: ${out}/report.md"; }
+[ "${dry}" = 1 ] || { cleanup; cur_sys=""; "${bin}" campaign-report -dir "${out}" >"${out}/report.md" && cnote "draft report: ${out}/report.md"; }

@@ -22,15 +22,16 @@ import (
 // invariants; wallet-report cuts a finished run into the windows around an event (a failover, a weight change, a joined server) and measures the recovery.
 
 type walletRunInfo struct {
-	StartUnixNs int64   `json:"start_unix_ns"`
-	Seconds     int     `json:"seconds"`
-	Wallets     int     `json:"wallets"`
-	Initial     int64   `json:"initial"`
-	Clients     int     `json:"clients"`
-	RatePerCl   float64 `json:"rate_per_client"`
-	Seed        uint64  `json:"seed"`
-	Distributed bool    `json:"distributed"`
-	Buckets     int     `json:"buckets"`
+	StartUnixNs   int64   `json:"start_unix_ns"`
+	StartUptimeNs int64   `json:"start_uptime_ns"`
+	Seconds       int     `json:"seconds"`
+	Wallets       int     `json:"wallets"`
+	Initial       int64   `json:"initial"`
+	Clients       int     `json:"clients"`
+	RatePerCl     float64 `json:"rate_per_client"`
+	Seed          uint64  `json:"seed"`
+	Distributed   bool    `json:"distributed"`
+	Buckets       int     `json:"buckets"`
 }
 
 func cmdWalletRun(args []string, out, errw io.Writer) int {
@@ -69,7 +70,7 @@ func cmdWalletRun(args []string, out, errw io.Writer) int {
 		return exitFinding
 	}
 	start := time.Now()
-	info := walletRunInfo{StartUnixNs: start.UnixNano(), Seconds: *secs, Wallets: *wallets, Initial: *initial, Clients: *clients, RatePerCl: *rate, Seed: *seed,
+	info := walletRunInfo{StartUnixNs: start.UnixNano(), StartUptimeNs: uptimeNs(), Seconds: *secs, Wallets: *wallets, Initial: *initial, Clients: *clients, RatePerCl: *rate, Seed: *seed,
 		Distributed: *distributed, Buckets: *buckets}
 	if err := writeJSON(filepath.Join(*dir, "start.json"), info); err != nil { // the scripts read the start of the clock while the load runs
 		fmt.Fprintln(errw, "wallet-run:", err)
@@ -216,7 +217,7 @@ func readOps(path string) ([]wallet.Op, error) {
 	return ops, nil
 }
 
-// readEvents reads "name<TAB>unix_ns" lines.
+// readEvents reads "name<TAB>uptime_ns" lines: the scripts take them from /proc/uptime, the clock that the load itself runs on (the wall clock of a WSL2 machine is slewed and moved, a run found it 5 percent fast against the monotonic clock, so wall-clock events cannot be placed in the load's own time).
 func readEvents(path string, startUnixNs int64) (map[string]int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -244,7 +245,7 @@ func readEvents(path string, startUnixNs int64) (map[string]int64, error) {
 func cmdWalletReport(args []string, out, errw io.Writer) int {
 	fs := newFlags("wallet-report", errw)
 	dir := fs.String("dir", "", "directory of a finished wallet-run")
-	events := fs.String("events", "", "file with one 'name<TAB>unix_ns' line per event")
+	events := fs.String("events", "", "file with one 'name<TAB>uptime_ns' line per event (uptime in nanoseconds, from /proc/uptime)")
 	begin := fs.String("begin", "change_begin", "the event that opens the 'during' window")
 	end := fs.String("end", "change_end", "the event that closes it (default: the same as -begin, an instant event such as a fault)")
 	warmup := fs.Int("warmup", 10, "seconds at the start of the run that belong to no window")
@@ -271,7 +272,7 @@ func cmdWalletReport(args []string, out, errw io.Writer) int {
 		fmt.Fprintln(errw, "wallet-report:", err)
 		return exitUsage
 	}
-	ev, err := readEvents(*events, info.StartUnixNs)
+	ev, err := readEvents(*events, info.StartUptimeNs)
 	if err != nil {
 		fmt.Fprintln(errw, "wallet-report:", err)
 		return exitUsage
@@ -302,16 +303,26 @@ func cmdWalletReport(args []string, out, errw io.Writer) int {
 		}
 	}
 	w0 := int64(*warmup) * 1e9
-	before := wallet.Window(ops, "before", w0, bg)
-	during := wallet.Window(ops, "during", bg, en+1)
-	after := wallet.Window(ops, "after", en+int64(*settle)*1e9, endNs+1)
 	rec := wallet.Recover(ops, w0, bg, endNs)
+	if en == bg { // an instant (a fault): the "during" window lasts until the acknowledged rate is back, at least a second
+		switch {
+		case rec.NeverRecovered:
+			en = endNs
+		case rec.RecoveredAfterS < 1:
+			en = bg + 1e9
+		default:
+			en = bg + int64(rec.RecoveredAfterS*1e9)
+		}
+	}
+	before := wallet.Window(ops, "before", w0, bg)
+	during := wallet.Window(ops, "during", bg, en)
+	after := wallet.Window(ops, "after", en+int64(*settle)*1e9, endNs+1)
 	var lines []string
 	for _, p := range []wallet.Phase{before, during, after} {
 		lines = append(lines, p.Lines(p.Name+"_")...)
 	}
 	lines = append(lines,
-		fmt.Sprintf("change_duration\t%.1f\ts", float64(en-bg)/1e9),
+		fmt.Sprintf("during_window\t%.1f\ts", float64(en-bg)/1e9),
 		fmt.Sprintf("first_ok_after_event\t%.1f\tms", rec.FirstOKAfterMs),
 		fmt.Sprintf("longest_gap_without_ok\t%.1f\tms", rec.LongestGapMs),
 		fmt.Sprintf("rate_recovered_after\t%.0f\ts", rec.RecoveredAfterS),
@@ -326,4 +337,21 @@ func cmdWalletReport(args []string, out, errw io.Writer) int {
 	_ = writeJSON(filepath.Join(*dir, "report"+*tag+".json"), map[string]any{"before": before, "during": during, "after": after, "recovery": rec, "events_ns": ev})
 	fmt.Fprintln(out, strings.Join(lines, "\n"))
 	return exitOK
+}
+
+// uptimeNs reads /proc/uptime (the whole machine's clock, the same file the scripts read for their events) in nanoseconds, 0 when it cannot be read.
+func uptimeNs() int64 {
+	b, err := os.ReadFile("/proc/uptime")
+	if err != nil {
+		return 0
+	}
+	f := strings.Fields(string(b))
+	if len(f) == 0 {
+		return 0
+	}
+	v, err := strconv.ParseFloat(f[0], 64)
+	if err != nil {
+		return 0
+	}
+	return int64(v * 1e9)
 }

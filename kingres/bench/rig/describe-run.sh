@@ -49,8 +49,9 @@ kv docker_server_mem_bytes "$(docker info --format '{{.MemTotal}}' 2>/dev/null |
 kv limits_server "memory=${KGB_SERVER_MEM:-6g} cpus=${KGB_SERVER_CPUS:-5}"
 kv limits_client "memory=${KGB_CLIENT_MEM:-3g} cpus=${KGB_CLIENT_CPUS:-6}"
 kv pinned_cpus "${KGB_PIN:-0}"
-kv repository_revision "$(git -C "${repo}" rev-parse HEAD 2>/dev/null || echo unavailable)"
-kv repository_dirty "$(if [ -n "$(git -C "${repo}" status --porcelain -- . 2>/dev/null)" ]; then echo yes; else echo no; fi)"
+rev="${KGB_REPO_REVISION:-$(git -C "${repo}" rev-parse HEAD 2>/dev/null || echo unavailable)}" # a worktree seen from WSL has no usable git: the caller may name the revision
+kv repository_revision "${rev}"
+kv repository_dirty "$(if ! git -C "${repo}" rev-parse HEAD >/dev/null 2>&1; then echo unknown; elif [ -n "$(git -C "${repo}" status --porcelain -- . 2>/dev/null)" ]; then echo yes; else echo no; fi)"
 kv scripts_sha256 "$(cd "${repo}" && find . -type f \( -name '*.sh' -o -name '*.sql' -o -name '*.conf' -o -name '*.plan' -o -name 'Dockerfile*' -o -name 'versions.lock' \) -not -path './test/*' | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -d' ' -f1)"
 if [ -n "${bin}" ] && [ -f "${bin}" ]; then kv kingres_bench_sha256 "$(sha256sum "${bin}" | cut -d' ' -f1)"; fi
 kv timestamp_utc "$(date -u +%Y-%m-%dT%H:%M:%SZ)"

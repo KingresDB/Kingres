@@ -13,7 +13,7 @@
 # buckets before and after. S1 and S2 have no equivalent of a rebalance; their figures for the same load come from W9 in steady state and from the
 # failover cells, and the report says "no equivalent" for this workload.
 #
-# Usage: w10-rebalance.sh --out DIR --kind weight|addnode [--buckets 12] [--wallets 1200] [--clients 8] [--rate-per-client 20] [--before 60] [--after 60]
+# Usage: w10-rebalance.sh --out DIR --kind weight|addnode [--buckets 12] [--wallets 1200] [--clients 16] [--rate-per-client 3] [--before 60] [--after 60]
 #                         [--seed 1] [--keep]
 # Needs KGB_IMAGE and KGB_BENCH_BIN (see systems/common.sh) and the owner's go-ahead. Writes DIR/summary.tsv (the figures of the three windows, the
 # duration of each step, the checks) and the raw files of the run (ops.jsonl, events.tsv, check.json, report.json, placement-*.tsv).
@@ -25,7 +25,7 @@ bench_require_go
 # shellcheck source=systems/common.sh
 . "${here}/systems/common.sh"
 cl="${here}/systems/kingres-cluster.sh"
-out="" kind="" buckets=12 wallets=1200 clients=8 rpc=20 before=60 after=60 seed=1 keep=0
+out="" kind="" buckets=12 wallets=1200 clients=16 rpc=3 before=60 after=60 seed=1 keep=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --out) out="$2"; shift 2 ;;
@@ -47,7 +47,9 @@ if [ -z "${KGB_BENCH_BIN:-}" ] || [ ! -x "${KGB_BENCH_BIN}" ]; then die "KGB_BEN
 mkdir -p "${out}"
 : >"${out}/summary.tsv"
 fig() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"${out}/summary.tsv"; }
-now_ns() { date +%s%N; }
+# The events are read from /proc/uptime (centiseconds, in nanoseconds), the clock the load runs on: the wall clock of a WSL2 machine is slewed and was found 5 percent
+# fast against the monotonic clock in a pilot, so a wall-clock event cannot be placed in the load's own time. Durations between events are differences of this clock too.
+now_ns() { local u; u="$(cut -d" " -f1 /proc/uptime)"; printf '%s0000000' "${u//./}"; }
 event() { printf '%s\t%s\n' "$1" "$(now_ns)" >>"${out}/events.tsv"; }
 cleanup() { [ "${keep}" = 1 ] || "${cl}" down >/dev/null 2>&1 || true; }
 trap cleanup EXIT
@@ -85,7 +87,7 @@ placement "${out}/placement-before.tsv"
 sleep $((10 + before))
 
 if [ "${kind}" = weight ]; then
-  sid="$("${cl}" api 1 GET /servers | sed -n 's/.*"id":\([0-9]*\),"address":"kgb-k1:8091".*/\1/p' | head -1)"
+  sid="$("${cl}" api 1 GET /servers | sed 's/},{/}\n{/g' | grep -E 'kgb-k1[":]' | sed -n 's/.*"id":"\([^"]*\)".*/\1/p' | head -1)"
   [ -n "${sid}" ] || die "server 1 was not found in GET /servers"
   event change_begin
   out_w="$("${cl}" api 1 PATCH "/servers/${sid}" '{"weight":2}')"

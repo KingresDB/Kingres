@@ -20,8 +20,8 @@
 # system itself (the control process restarts the instance).
 #
 # Usage: w9-failover.sh --system s2|s4 --fault P1|P2|P3|P4 --out DIR [--profile defaults|equal|floor] [--topology 2c|3h] [--seconds 240] [--fault-at 60]
-#                       [--heal 75] [--restart-after 30] [--redundancy-wait 900] [--failover-timeout 30] [--wallets 1200] [--clients 8]
-#                       [--rate-per-client 20] [--buckets 12] [--keep]
+#                       [--heal 75] [--restart-after 30] [--redundancy-wait 900] [--failover-timeout 30] [--wallets 1200] [--clients 16]
+#                       [--rate-per-client 3] [--buckets 12] [--keep]
 # Needs KGB_IMAGE, KGB_BENCH_BIN and the owner's go-ahead. Output: DIR/summary.tsv, DIR/cell.json, the raw files of the run (ops.jsonl, events.tsv, ...).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -31,7 +31,7 @@ bench_require_go
 # shellcheck source=systems/common.sh
 . "${here}/systems/common.sh"
 
-system="" fault="" out="" profile=defaults topo=2c seconds=240 fault_at=60 heal=75 restart_after=30 rwait=900 ftimeout=30 wallets=1200 clients=8 rpc=20 buckets=12 keep=0
+system="" fault="" out="" profile=defaults topo=2c seconds=240 fault_at=60 heal=75 restart_after=30 rwait=900 ftimeout=30 wallets=1200 clients=16 rpc=3 buckets=12 keep=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --system) system="$2"; shift 2 ;;
@@ -59,7 +59,9 @@ case "${fault}" in P1 | P2 | P3 | P4) ;; *) die "--fault is P1, P2, P3 or P4" ;;
 if [ -z "${KGB_BENCH_BIN:-}" ] || [ ! -x "${KGB_BENCH_BIN}" ]; then die "KGB_BENCH_BIN is not set to the kingres-bench binary"; fi
 mkdir -p "${out}"
 : >"${out}/events.tsv"
-now_ns() { date +%s%N; }
+# The events are read from /proc/uptime (centiseconds, in nanoseconds), the clock the load runs on: the wall clock of a WSL2 machine is slewed and was found 5 percent
+# fast against the monotonic clock in a pilot, so a wall-clock event cannot be placed in the load's own time. Durations between events are differences of this clock too.
+now_ns() { local u; u="$(cut -d" " -f1 /proc/uptime)"; printf '%s0000000' "${u//./}"; }
 event() { printf '%s\t%s\n' "$1" "$(now_ns)" >>"${out}/events.tsv"; }
 
 down_script=s2-patroni.sh
