@@ -108,3 +108,39 @@ func CloseGone(ctx context.Context, c *pgx.Conn, keep []int32, now time.Time) er
 		WHERE ended_at IS NULL AND NOT (group_id = ANY($1::int[]))`, keep, now)
 	return err
 }
+
+// GoneTracker closes an episode as groupGone only after its group was missing from the topology in two rounds in a row: a group that is briefly
+// absent from one read of the catalogue (being added, or a catalogue mid-move) keeps its episode. The zero value is ready; it is used by one goroutine.
+type GoneTracker struct{ prev map[int32]bool }
+
+// Close is called once per round with the groups of the topology.
+func (g *GoneTracker) Close(ctx context.Context, c *pgx.Conn, keep []int32, now time.Time) error {
+	rows, err := c.Query(ctx, `SELECT DISTINCT group_id FROM kingres_cp.redundancy_episode WHERE ended_at IS NULL AND NOT (group_id = ANY($1::int[]))`, keep)
+	if err != nil {
+		return err
+	}
+	cur := map[int32]bool{}
+	var confirmed []int32
+	for rows.Next() {
+		var id int32
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		cur[id] = true
+		if g.prev[id] {
+			confirmed = append(confirmed, id)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	g.prev = cur
+	if len(confirmed) == 0 {
+		return nil
+	}
+	_, err = c.Exec(ctx, `UPDATE kingres_cp.redundancy_episode SET ended_at = greatest($2, started_at), end_reason = 'groupGone', end_uncertain = true, last_seen_at = $2
+		WHERE ended_at IS NULL AND group_id = ANY($1::int[])`, confirmed, now)
+	return err
+}

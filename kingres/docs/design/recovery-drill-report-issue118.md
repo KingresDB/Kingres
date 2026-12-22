@@ -134,3 +134,14 @@ These rules replace the looser wording above where they differ.
    can repeat; the same is true of every report of the leader, and the polling CLI waits two seconds between reads. (b) The free text of `name` and
    `detail` is not screened for secrets (L9): nothing can tell a secret from text; the CLI help and the guide say never to write one, the console
    renders it as text only. (c) No `supersedes` column (L5): a correction is the same check recorded again, whose latest result counts.
+
+## Revision 3: the second review (2026-12-22)
+
+1. **The latest result of a check is decided by the order of recording** (the id), never by the time the client gives. `observedAt` only feeds the
+   window rule. A failure recorded after a pass makes the drill `failed` whatever time it carries; a pass recorded later corrects it.
+2. **Clock tolerance of 30 seconds.** A client's clock is not the leader's: an observation up to 30 seconds before the start of the failover or before the
+   end of the restore still counts (a read inside the tolerance counts as at the start, duration 0); earlier than that it is outside the window.
+3. **A group ends its episode as `groupGone` only after it was missing from the topology in two consecutive rounds**, so a group that is briefly absent
+   from one read of the catalogue keeps its episode.
+4. **A shortage that was already there when the failover started** (`preExisting`) is included in `redundancyRestored` and in `toRedundancyRestored`: the
+   time counts the earlier shortage too. The milestone, the console and the guide say so.

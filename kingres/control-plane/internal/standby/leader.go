@@ -41,8 +41,10 @@ const (
 // creates, removes and rebuilds them, keeps every server's copy of the list
 // current, and raises groupUnderReplicated.
 type Leader struct {
-	Self string
-	Sys  SysFunc
+	// goneGroups closes the redundancy episodes of groups that are missing from the topology in two rounds in a row.
+	goneGroups recovery.GoneTracker
+	Self       string
+	Sys        SysFunc
 	// Agent answers the calls to this server itself.
 	Agent *Agent
 	// Call is the internal call to another server.
@@ -1332,7 +1334,7 @@ func (l *Leader) recordRedundancy(ctx context.Context, t topology, replicas int,
 		for _, g := range t.groups {
 			keep = append(keep, g.ID)
 		}
-		if err := recovery.CloseGone(ctx, c, keep, now); err != nil {
+		if err := l.goneGroups.Close(ctx, c, keep, now); err != nil {
 			return err
 		}
 		for _, g := range t.groups {

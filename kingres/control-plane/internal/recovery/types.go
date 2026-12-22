@@ -26,6 +26,9 @@ const (
 	MaxObservationsPerSubject = 200
 	// MaxFuture is how far in the future an observation may lie (clock difference between a client and the server).
 	MaxFuture = 5 * time.Minute
+	// WindowTolerance is how far before the start of a failover, or before the end of a restore, a client's clock may be and the observation still count:
+	// the clients' clocks are not the leader's. It is the order of MaxFuture's smaller sibling and is stated in the guide.
+	WindowTolerance = 30 * time.Second
 )
 
 // Observation is something only a client can know; it is written by an operator and never changed.

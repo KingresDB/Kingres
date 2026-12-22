@@ -196,6 +196,21 @@ func TestRestoreDrillStatusAndObservations(t *testing.T) {
 	if d, _ = svc.Drill(ctx, 1); d.Status != recovery.DrillPassed || d.LastConfirmedTransaction == nil || len(d.Checks) != 1 || len(d.Unknown) != 0 {
 		t.Errorf("%+v", d)
 	}
+	// the clock tolerance: 20 s before the end of the restore is accepted, 40 s is not
+	if _, err := svc.Record(ctx, "bob", recovery.ObservationRequest{SubjectType: recovery.SubjectRestore, SubjectID: "1", Kind: recovery.KindDataCheck, Name: "tol", Result: &pass, ObservedAt: t0.Add(5*time.Minute - 20*time.Second)}); err != nil {
+		t.Errorf("a check inside the clock tolerance: %v", err)
+	}
+	if _, err := svc.Record(ctx, "bob", recovery.ObservationRequest{SubjectType: recovery.SubjectRestore, SubjectID: "1", Kind: recovery.KindDataCheck, Name: "tol2", Result: &pass, ObservedAt: t0.Add(5*time.Minute - 40*time.Second)}); !isProblem(err, problem.Unprocessable) {
+		t.Errorf("a check outside the clock tolerance: %v", err)
+	}
+	// the order of recording decides: a failure recorded after a pass that carries a LATER time makes the drill failed
+	rec(recovery.ObservationRequest{Kind: recovery.KindDataCheck, Name: "ordering", Result: &pass})
+	if _, err := svc.Record(ctx, "bob", recovery.ObservationRequest{SubjectType: recovery.SubjectRestore, SubjectID: "1", Kind: recovery.KindDataCheck, Name: "ordering", Result: &fail, ObservedAt: t0.Add(8 * time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ = svc.Drill(ctx, 1); d.Status != recovery.DrillFailed {
+		t.Errorf("a later-recorded failure with an earlier time: %+v", d)
+	}
 	rec(recovery.ObservationRequest{Kind: recovery.KindApplicationCheck, Name: "orders-balance", Result: &fail})
 	if d, _ = svc.Drill(ctx, 1); d.Status != recovery.DrillFailed {
 		t.Errorf("a failed check: %+v", d)
@@ -289,7 +304,24 @@ func TestAnEpisodeEndsWhenNothingIsRequestedOrTheGroupLeavesAndIsNeverAttributed
 	if err := recovery.Observe(ctx, sys, 2, 0, 1, base); err != nil {
 		t.Fatal(err)
 	}
-	if err := recovery.CloseGone(ctx, sys, []int32{1}, base.Add(20*time.Second)); err != nil {
+	// a group missing from one round only keeps its episode; two rounds in a row end it
+	var gone recovery.GoneTracker
+	if err := gone.Close(ctx, sys, []int32{1}, base.Add(20*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if open, _ := svc.Episodes(ctx, 2, true, 10, ""); len(open.Items) != 1 {
+		t.Fatal("a group missing for one round lost its episode")
+	}
+	if err := gone.Close(ctx, sys, []int32{1, 2}, base.Add(25*time.Second)); err != nil { // back again: the count starts over
+		t.Fatal(err)
+	}
+	if err := gone.Close(ctx, sys, []int32{1}, base.Add(30*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if open, _ := svc.Episodes(ctx, 2, true, 10, ""); len(open.Items) != 1 {
+		t.Fatal("the count of missing rounds did not start over")
+	}
+	if err := gone.Close(ctx, sys, []int32{1}, base.Add(40*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	page, _ := svc.Episodes(ctx, -1, true, 10, "")

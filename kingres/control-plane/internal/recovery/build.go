@@ -61,8 +61,11 @@ func dur(from time.Time, to *time.Time) *float64 {
 		return nil
 	}
 	d := to.Sub(from).Seconds()
-	if d < 0 {
+	if d < -WindowTolerance.Seconds() {
 		return nil
+	}
+	if d < 0 {
+		d = 0 // inside the clock tolerance: at the reference, not before it
 	}
 	return &d
 }
@@ -95,7 +98,7 @@ func BuildGroup(f GroupFacts, now time.Time) GroupRecovery {
 	sort.Slice(g.Observations, func(i, j int) bool { return g.Observations[i].ObservedAt.Before(g.Observations[j].ObservedAt) })
 	for i := range g.Observations {
 		o := &g.Observations[i]
-		if (o.Kind == KindClientRead || o.Kind == KindClientWrite) && o.ObservedAt.Before(f.DecidedAt) {
+		if (o.Kind == KindClientRead || o.Kind == KindClientWrite) && o.ObservedAt.Add(WindowTolerance).Before(f.DecidedAt) {
 			o.OutsideWindow = true
 		}
 	}
@@ -157,6 +160,8 @@ func BuildGroup(f GroupFacts, now time.Time) GroupRecovery {
 		rm.Detail = "no redundancy episode was recorded for this failover: the redundancy is unknown, not instant"
 	case red.Open:
 		rm.Detail = "the redundancy is not restored yet"
+	case red.PreExisting:
+		rm.Detail = "the shortage began before the failover, and this time includes that earlier shortage"
 	}
 	g.Milestones = append(g.Milestones, rm)
 	g.Redundancy = red
@@ -186,7 +191,7 @@ func MarkDrillWindow(state string, finished *time.Time, obs []Observation) {
 		if o.Kind != KindDataCheck && o.Kind != KindApplicationCheck {
 			continue
 		}
-		o.OutsideWindow = state != "completed" || finished == nil || o.ObservedAt.Before(*finished)
+		o.OutsideWindow = state != "completed" || finished == nil || o.ObservedAt.Add(WindowTolerance).Before(*finished)
 	}
 }
 
@@ -198,6 +203,9 @@ func DrillStatus(f DrillFacts) (status string, unknown []string) {
 	unknown = []string{}
 	obs := append([]Observation(nil), f.Observations...)
 	MarkDrillWindow(f.State, f.Finished, obs)
+	// "latest" is the order of recording (the id), never the time the client gives: observedAt only feeds the window, so a failure recorded after a
+	// pass makes the drill failed whatever time it carries, and a pass cannot hide a failure by carrying a later time.
+	sort.SliceStable(obs, func(i, j int) bool { return obs[i].ID < obs[j].ID })
 	latest := map[string]Observation{}
 	last := 0
 	for _, o := range obs {
@@ -209,9 +217,7 @@ func DrillStatus(f DrillFacts) (status string, unknown []string) {
 			continue
 		}
 		k := o.Kind + "/" + o.Name
-		if p, ok := latest[k]; !ok || !o.ObservedAt.Before(p.ObservedAt) {
-			latest[k] = o
-		}
+		latest[k] = o
 	}
 	var passed, failed int
 	for _, o := range latest {

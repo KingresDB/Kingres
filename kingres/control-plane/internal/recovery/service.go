@@ -162,7 +162,7 @@ func (s *Service) Record(ctx context.Context, actor string, req ObservationReque
 					return problem.Validation("The observation is not valid.", problem.FieldError{Field: "shardGroupId", Message: "the failover report has no such group", Code: "unknown_value"})
 				}
 			}
-			if (req.Kind == KindClientRead || req.Kind == KindClientWrite) && req.ObservedAt.Before(started) {
+			if (req.Kind == KindClientRead || req.Kind == KindClientWrite) && req.ObservedAt.Add(WindowTolerance).Before(started) {
 				return unprocessable("The observation is before the failover started.", "observedAt", "a client read or write before the failover started says nothing about the recovery")
 			}
 		} else {
@@ -179,7 +179,7 @@ func (s *Service) Record(ctx context.Context, actor string, req ObservationReque
 				if state != "completed" || finished == nil {
 					return unprocessable("The restore has not completed.", "subjectId", "a check of the restored copy is recorded after the restore completed")
 				}
-				if req.ObservedAt.Before(*finished) {
+				if req.ObservedAt.Add(WindowTolerance).Before(*finished) {
 					return unprocessable("The check is before the restore finished.", "observedAt", "a check made before the restore finished says nothing about the restored copy")
 				}
 			}
@@ -202,7 +202,7 @@ func (s *Service) Record(ctx context.Context, actor string, req ObservationReque
 }
 
 func (s *Service) observations(ctx context.Context, c *pgx.Conn, subject, id string) ([]Observation, error) {
-	rows, err := c.Query(ctx, `SELECT `+obsCols+` FROM kingres_cp.recovery_observation WHERE subject_type = $1 AND subject_id = $2 ORDER BY observed_at, id`, subject, id)
+	rows, err := c.Query(ctx, `SELECT `+obsCols+` FROM kingres_cp.recovery_observation WHERE subject_type = $1 AND subject_id = $2 ORDER BY id`, subject, id)
 	if err != nil {
 		return nil, err
 	}

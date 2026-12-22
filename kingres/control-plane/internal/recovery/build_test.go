@@ -207,3 +207,48 @@ func TestValidate(t *testing.T) {
 		}
 	}
 }
+
+func withID(o Observation, id int64) Observation { o.ID = id; return o }
+
+// "Latest" is the order of recording, not the time the client gives.
+func TestTheLatestResultOfACheckIsTheLastRecordedNotTheLatestObservedAt(t *testing.T) {
+	pass, fail := ptr(ResultPass), ptr(ResultFail)
+	fin := t0
+	at1, at2 := t0.Add(10*time.Minute), t0.Add(8*time.Minute)
+	status := func(obs ...Observation) string {
+		s, _ := DrillStatus(DrillFacts{State: "completed", Finished: &fin, Observations: obs})
+		return s
+	}
+	// the pass has the later observedAt, the failure was recorded later: failed
+	if got := status(withID(named(obs(KindDataCheck, pass, at1), "r"), 1), withID(named(obs(KindDataCheck, fail, at2), "r"), 2)); got != DrillFailed {
+		t.Errorf("a failure recorded after a pass with an earlier observedAt: %s", got)
+	}
+	// the same rows given in another order: the ids decide
+	if got := status(withID(named(obs(KindDataCheck, fail, at2), "r"), 2), withID(named(obs(KindDataCheck, pass, at1), "r"), 1)); got != DrillFailed {
+		t.Errorf("order of the slice must not matter: %s", got)
+	}
+	// a pass posted later, with a later time, after a failure: the check was corrected
+	if got := status(withID(named(obs(KindDataCheck, fail, at2), "r"), 1), withID(named(obs(KindDataCheck, pass, at1), "r"), 2)); got != DrillPassed {
+		t.Errorf("a pass recorded after a failure: %s", got)
+	}
+	// a pass posted later with an EARLIER time than the failure also corrects it (recording order, not the clock)
+	if got := status(withID(named(obs(KindDataCheck, fail, at1), "r"), 1), withID(named(obs(KindDataCheck, pass, at2), "r"), 2)); got != DrillPassed {
+		t.Errorf("a pass recorded after a failure with an earlier time: %s", got)
+	}
+}
+
+func TestTheClockToleranceOfTheWindow(t *testing.T) {
+	fin := t0
+	inside := obs(KindDataCheck, ptr(ResultPass), t0.Add(-20*time.Second))
+	outside := obs(KindDataCheck, ptr(ResultPass), t0.Add(-40*time.Second))
+	if s, _ := DrillStatus(DrillFacts{State: "completed", Finished: &fin, Observations: []Observation{inside}}); s != DrillPassed {
+		t.Errorf("20 s before the end is inside the tolerance: %s", s)
+	}
+	if s, _ := DrillStatus(DrillFacts{State: "completed", Finished: &fin, Observations: []Observation{outside}}); s != DrillCompletedUnchecked {
+		t.Errorf("40 s before the end is outside: %s", s)
+	}
+	g := BuildGroup(GroupFacts{Group: 1, DecidedAt: t0, Observations: []Observation{obs(KindClientRead, ptr(ResultPass), t0.Add(-20*time.Second))}}, t0.Add(time.Minute))
+	if d := g.Durations["toFirstClientRead"]; d == nil || *d != 0 || g.Observations[0].OutsideWindow {
+		t.Errorf("a read 20 s before the start counts at the start: %v %+v", d, g.Observations[0])
+	}
+}
