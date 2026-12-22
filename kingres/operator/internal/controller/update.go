@@ -59,6 +59,9 @@ func updateTemplateSource(kc *v1.KingresCluster) *v1.KingresCluster {
 	if u.ImageDigest != "" {
 		src.Spec.Image.Digest = u.ImageDigest
 	}
+	if u.RunnerImageDigest != "" {
+		src.Spec.Cdc.Runner.Digest = u.RunnerImageDigest
+	}
 	return src
 }
 
@@ -131,6 +134,9 @@ func (r *Reconciler) updateStaged(ctx context.Context, kc *v1.KingresCluster, d 
 	if a.ImageDigest != "" && kc.Spec.Image.Digest != a.ImageDigest {
 		return r.updateBlocked(kc, "DigestDiffers", "spec.image.digest and spec.update.approve.imageDigest are not the same: the pods get the image of spec.image.digest, so the approval must name that one"), nil
 	}
+	if kc.Spec.Cdc.Enabled && kc.Spec.Cdc.Runner.Digest != "" && a.RunnerImageDigest != kc.Spec.Cdc.Runner.Digest {
+		return r.updateBlocked(kc, "RunnerDigestDiffers", "spec.cdc.runner.digest and spec.update.approve.runnerImageDigest are not the same: the pods get the runner image of spec.cdc.runner.digest, so the approval must name that one (and it must name the runner of the target version)"), nil
+	}
 	req := upgrade.Request{TargetVersion: u.Target, ImageDigest: a.ImageDigest, Revision: u.Revision, ApprovedBy: r.approverOf(kc),
 		Confirmations: upgrade.Confirmations{BackupConfirmed: a.BackupConfirmed, AcceptedOutages: a.AcceptedOutages, AcceptVisibilityGap: a.AcceptVisibilityGap, TypedVersion: a.TypedVersion}}
 	if miss := upgrade.MissingConfirmations(req); len(miss) > 0 {
@@ -175,13 +181,17 @@ func (r *Reconciler) updateStaged(ctx context.Context, kc *v1.KingresCluster, d 
 
 	// start: the phase and the digest first (the budget and the hold of every other change follow from the phase), then the start; a run whose id is lost is found again by CurrentRun
 	u.Phase, u.ImageDigest, u.RunID, u.ReleasedRevision, u.AwaitingServer = UpdateStarting, a.ImageDigest, 0, "", ""
+	u.RunnerImageDigest = ""
+	if kc.Spec.Cdc.Enabled {
+		u.RunnerImageDigest = a.RunnerImageDigest
+	}
 	id, err := d.Start(ctx, req)
 	switch {
 	case err == nil:
 		u.RunID = id
 		r.event(kc, corev1.EventTypeNormal, "UpgradeStarted", fmt.Sprintf("the run %d to %s was started; approved by %s", id, u.Target, req.ApprovedBy))
 	case apiRefusal(err):
-		u.Phase, u.ImageDigest = UpdateStaged, ""
+		u.Phase, u.ImageDigest, u.RunnerImageDigest = UpdateStaged, "", ""
 		return r.updateBlocked(kc, "StartRefused", "kingresd refused the start: "+apiDetail(err)), nil
 	default:
 		// the start may have reached kingresd: the next pass finds the run (CurrentRun) and does not start another
@@ -202,7 +212,7 @@ func (r *Reconciler) updateRun(ctx context.Context, kc *v1.KingresCluster, d upg
 		switch {
 		case id == 0:
 			// the start never reached kingresd: begin again from the approval
-			u.Phase, u.ImageDigest = UpdateStaged, ""
+			u.Phase, u.ImageDigest, u.RunnerImageDigest = UpdateStaged, "", ""
 			return RequeueWaiting, nil
 		case target != u.Target:
 			return r.updateBlocked(kc, "OtherRun", fmt.Sprintf("an upgrade run to %s is unfinished on the cluster, not the run to %s that was approved: finish or cancel it in the console", target, u.Target)), nil
@@ -269,8 +279,12 @@ func (r *Reconciler) updateLoop(ctx context.Context, kc *v1.KingresCluster, d up
 	if err := r.reader().Get(ctx, client.ObjectKey{Namespace: kc.Namespace, Name: kc.Name}, &sts); err != nil {
 		return 0, err
 	}
-	image := builder.Image(updateTemplateSource(kc))
-	if !templateHasImage(&sts, image) || sts.Status.ObservedGeneration < sts.Generation || sts.Status.UpdateRevision == "" {
+	src := updateTemplateSource(kc)
+	images := []string{builder.Image(src)}
+	if src.Spec.Cdc.Enabled {
+		images = append(images, builder.CdcRunnerImage(src))
+	}
+	if !templateHasImages(&sts, images...) || sts.Status.ObservedGeneration < sts.Generation || sts.Status.UpdateRevision == "" {
 		r.progress(ctx, kc, "UpdateRolling", "the template of the StatefulSet is being changed to the new image")
 		return 2 * time.Second, nil
 	}
@@ -330,14 +344,21 @@ func (r *Reconciler) updateLoop(ctx context.Context, kc *v1.KingresCluster, d up
 	return 5 * time.Second, nil
 }
 
-// templateHasImage says that a container of the StatefulSet's template runs the image.
-func templateHasImage(sts *appsv1.StatefulSet, image string) bool {
-	for _, c := range sts.Spec.Template.Spec.Containers {
-		if c.Image == image {
-			return true
+// templateHasImages says that the template runs every one of the images: the server image and, with change data capture, the runner image of the sidecar (a pod never has a sidecar of
+// another version than its server, so the release of the template waits for both).
+func templateHasImages(sts *appsv1.StatefulSet, images ...string) bool {
+	for _, image := range images {
+		found := false
+		for _, c := range sts.Spec.Template.Spec.Containers {
+			if c.Image == image {
+				found = true
+			}
+		}
+		if !found {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 // notReady lists the pods that are not Ready, from the observation.

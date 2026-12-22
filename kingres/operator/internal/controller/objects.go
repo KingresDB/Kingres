@@ -179,6 +179,7 @@ func (r *Reconciler) ownObjects(ctx context.Context, kc *v1.KingresCluster) erro
 		if held := live.Annotations[VersionAnnotation]; held != "" {
 			stsSource.Spec.Version = held
 			stsSource.Spec.Image.Digest = ""
+			stsSource.Spec.Cdc.Runner.Digest = ""
 		}
 	}
 	sts, err := builder.StatefulSet(stsSource)

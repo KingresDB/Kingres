@@ -79,7 +79,7 @@ kingres/deploy/test/chart/render_test.go.
 
 {{- /* extraEnv may not touch what the chart owns */ -}}
 {{- range .Values.extraEnv -}}
-{{- if regexMatch "^KINGRES_(ALLOW_REMOTE_SETUP|TLS_.*|SERVER_HOST|LISTEN|INTERNAL_LISTEN|DATA_DIR|PG_.*|SETUP_.*|ORCHESTRATOR|TRUSTED_PROXIES|STANDBY_PORT_.*|METRICS_TOKEN|CLIENT_LISTEN|PEER_ADDRESS_REFRESH|PACKAGING)$" .name -}}
+{{- if regexMatch "^KINGRES_(ALLOW_REMOTE_SETUP|TLS_.*|SERVER_HOST|LISTEN|INTERNAL_LISTEN|DATA_DIR|PG_.*|SETUP_.*|ORCHESTRATOR|TRUSTED_PROXIES|STANDBY_PORT_.*|METRICS_TOKEN|CLIENT_LISTEN|PEER_ADDRESS_REFRESH|PACKAGING|CDC_SOCKET|CDC_REPORT|CDC_HEAP_MB|CDC_DRIVERS|CDC_MANIFEST|SECRETS_KEY_FILE)$" .name -}}
 {{- fail (printf "extraEnv: %s is set by the chart and cannot be overridden" .name) -}}
 {{- end -}}
 {{- end -}}
@@ -157,6 +157,57 @@ kingres/deploy/test/chart/render_test.go.
 {{- if and $ing.verifyBackend (eq $ing.preset "traefik") (not $ing.traefik.serversTransport) -}}
 {{- fail "ingress.console.traefik.serversTransport is required with preset traefik and verifyBackend; or set verifyBackend: false" -}}
 {{- end -}}
+{{- end -}}
+
+{{- /* Change data capture on Kubernetes (design cdc-kubernetes.md, sections 7 and 9): the same rules as the CRD and the operator (ValidateCdc). */ -}}
+{{- $cdc := .Values.cdc -}}
+{{- if $cdc.enabled -}}
+{{- if not (regexMatch "^sha256:[0-9a-f]{64}$" (default "" $cdc.runner.digest)) -}}
+{{- fail "cdc.runner.digest is required with cdc.enabled, as sha256: and 64 hexadecimal characters: a tag alone is refused (the digest of kingres/cdc-runner of the version of this chart)" -}}
+{{- end -}}
+{{- if and .Values.image.tag (ne (first (splitList "-pg" .Values.image.tag)) (include "kingres.cdcRunnerTag" .)) -}}
+{{- fail (printf "cdc.runner.tag %q must be the version of the server image (image.tag %q): the pod never has a sidecar of another version than its server" (include "kingres.cdcRunnerTag" .) .Values.image.tag) -}}
+{{- end -}}
+{{- $floor := int64 (include "kingres.cdcMemFloorMiB" .) -}}
+{{- $have := int64 (include "kingres.cdcMiB" (include "kingres.cdcMemory" .)) -}}
+{{- if lt $have $floor -}}
+{{- fail (printf "cdc.runner.resources.memory %s is below the floor of %d MiB = maxRunners %d x (heapMB %d + 512) + 128" (include "kingres.cdcMemory" .) $floor (int $cdc.runner.maxRunners) (int $cdc.runner.heapMB)) -}}
+{{- end -}}
+{{- if lt (int64 (include "kingres.cdcMiB" $cdc.runner.stateSize)) 256 -}}
+{{- fail (printf "cdc.runner.stateSize %s is below 256Mi" $cdc.runner.stateSize) -}}
+{{- end -}}
+{{- end -}}
+{{- if gt (len $cdc.drivers) 6 -}}{{- fail "cdc.drivers: at most 6 entries" -}}{{- end -}}
+{{- $seenDrv := dict -}}
+{{- $seenAuth := dict -}}
+{{- range $i, $d := $cdc.drivers -}}
+{{- if not (has $d.kind (list "oracle" "db2" "mysql")) -}}{{- fail (printf "cdc.drivers[%d].kind must be oracle, db2 or mysql" $i) -}}{{- end -}}
+{{- if not (regexMatch "^https://[^/@?#[:space:]]+(/[^[:space:]]*)?$" (toString $d.url)) -}}{{- fail (printf "cdc.drivers[%d].url must be an https URL that carries no login (use authSecret)" $i) -}}{{- end -}}
+{{- if not (regexMatch "^[0-9a-fA-F]{64}$" (toString $d.sha256)) -}}{{- fail (printf "cdc.drivers[%d].sha256 must be 64 hexadecimal characters: the init container refuses a file whose digest differs" $i) -}}{{- end -}}
+{{- $file := include "kingres.cdcDriverFile" $d.url -}}
+{{- if not (regexMatch "^[A-Za-z0-9][A-Za-z0-9._+-]*[.]jar$" $file) -}}{{- fail (printf "cdc.drivers[%d].url: the path must end in a plain file name that ends in .jar, got %q" $i $file) -}}{{- end -}}
+{{- $key := printf "%s/%s" $d.kind $file -}}
+{{- if hasKey $seenDrv $key -}}{{- fail (printf "cdc.drivers: more than one entry for %s" $key) -}}{{- end -}}
+{{- $_ := set $seenDrv $key true -}}
+{{- if $d.authSecret -}}
+{{- if and (hasKey $seenAuth $d.kind) (ne (get $seenAuth $d.kind) $d.authSecret) -}}{{- fail (printf "cdc.drivers: the entries of kind %s name two different authSecret values: the login is mounted once per kind" $d.kind) -}}{{- end -}}
+{{- $_ := set $seenAuth $d.kind $d.authSecret -}}
+{{- end -}}
+{{- end -}}
+{{- if gt (len $cdc.egress.allow) 64 -}}{{- fail "cdc.egress.allow: at most 64 entries" -}}{{- end -}}
+{{- range $i, $a := $cdc.egress.allow -}}
+{{- $c := toString $a.cidr -}}
+{{- if not (or (regexMatch "^((25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])[.]){3}(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])/(3[0-2]|[12]?[0-9])$" $c) (regexMatch "^[0-9a-fA-F:.]*:[0-9a-fA-F:.]*/(12[0-8]|1[01][0-9]|[1-9]?[0-9])$" $c)) -}}
+{{- fail (printf "cdc.egress.allow[%d].cidr %q is not a network in CIDR form (for example 10.20.0.0/24)" $i $c) -}}
+{{- end -}}
+{{- $len := atoi (index (splitList "/" $c) 1) -}}
+{{- if or (and (contains ":" $c) (lt $len 32)) (and (not (contains ":" $c)) (lt $len 8)) -}}
+{{- fail (printf "cdc.egress.allow[%d].cidr %s is wider than /8 (IPv4) or /32 (IPv6), and never 0.0.0.0/0 or ::/0: name the network of the source" $i $c) -}}
+{{- end -}}
+{{- if not $a.ports -}}{{- fail (printf "cdc.egress.allow[%d].ports needs at least one port" $i) -}}{{- end -}}
+{{- end -}}
+{{- if and .Values.secrets.keySecret (not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" .Values.secrets.keySecret)) -}}
+{{- fail (printf "secrets.keySecret %q is not a Secret name" .Values.secrets.keySecret) -}}
 {{- end -}}
 
 {{- /* Rules that need the live StatefulSet. They are skipped where lookup returns nothing (helm template, a dry run). */ -}}

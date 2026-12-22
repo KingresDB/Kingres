@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+# Change data capture on Kubernetes with every value of cdc.* and secrets.* set: a bigger sidecar, two downloaded drivers (one from a private mirror), the egress
+# restriction, and the Secret of the credential store's key.
+postgresMajor: 19
+servers: 3
+resources:
+  memory: 16Gi
+storage:
+  size: 200Gi
+auth:
+  existingSecret: kdb
+tls:
+  existingSecret: kdb-rest-tls
+networkPolicy:
+  clientSelectors:
+    - podSelector:
+        matchLabels:
+          app: client
+cdc:
+  enabled: true
+  runner:
+    image: registry.example/kingres/cdc-runner
+    digest: sha256:2222222222222222222222222222222222222222222222222222222222222222
+    heapMB: 768
+    maxRunners: 3
+    resources:
+      memory: 5Gi
+      cpu: "1"
+    stateSize: 1Gi
+  drivers:
+    - kind: oracle
+      url: https://mirror.example/drivers/ojdbc11-23.5.0.24.07.jar
+      sha256: "3333333333333333333333333333333333333333333333333333333333333333"
+      authSecret: mirror-login
+    - kind: mysql
+      url: https://mirror.example/drivers/mysql-connector-j-9.1.0.jar
+      sha256: "4444444444444444444444444444444444444444444444444444444444444444"
+  egress:
+    restrict: true
+    allow:
+      - cidr: 10.20.0.0/24
+        ports: [1521, 3306]
+secrets:
+  keySecret: kdb-store-key

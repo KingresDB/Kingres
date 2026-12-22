@@ -152,6 +152,38 @@ spec:
             - name: formation
               mountPath: /run/formation
               readOnly: true
+      {{- if and .Values.cdc.enabled .Values.cdc.drivers }}
+        # Downloads the JDBC drivers of cdc.drivers into the drivers volume and refuses a file whose SHA-256 differs from the one given (design cdc-kubernetes.md, section 4):
+        # the pod does not start with a driver that is not the one the values name.
+        - name: fetch-cdc-drivers
+          image: {{ include "kingres.cdcRunnerImage" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/opt/kingres-cdc/bin/kingres-cdc-fetch-drivers"]
+          env:
+            - name: KINGRES_CDC_DRIVERS
+              value: {{ include "kingres.cdcDriversJSON" . | quote }}
+            - name: KINGRES_CDC_MANIFEST
+              value: /opt/kingres-cdc/drivers/.manifest
+          securityContext:
+            {{- include "kingres.cdcSecurityContext" . | nindent 12 }}
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          volumeMounts:
+            - name: cdc-drivers
+              mountPath: /opt/kingres-cdc/drivers
+            {{- range $line := splitList "\n" (trim (include "kingres.cdcAuthKinds" .)) }}
+            {{- if $line }}
+            {{- $p := splitList "|" $line }}
+            - name: cdc-auth-{{ index $p 0 }}
+              mountPath: /run/cdc-driver-auth/{{ index $p 0 }}
+              readOnly: true
+            {{- end }}
+            {{- end }}
+      {{- end }}
       containers:
         - name: kingresd
           image: {{ include "kingres.image" . | quote }}
@@ -209,6 +241,14 @@ spec:
             - name: KINGRES_TRUSTED_PROXIES
               value: {{ include "kingres.netsJoined" .Values.ingress.console.trustedProxyRanges | quote }}
             {{- end }}
+            {{- if .Values.cdc.enabled }}
+            - name: KINGRES_CDC_SOCKET
+              value: /run/kingres-cdc/runner.sock
+            {{- end }}
+            {{- if .Values.secrets.keySecret }}
+            - name: KINGRES_SECRETS_KEY_FILE
+              value: /etc/kingres/secrets-key/key
+            {{- end }}
             {{- range .Values.extraEnv }}
             - name: {{ .name }}
               value: {{ .value | quote }}
@@ -257,6 +297,45 @@ spec:
             - name: rest-tls
               mountPath: /etc/kingres/rest-tls
               readOnly: true
+            {{- if .Values.cdc.enabled }}
+            - name: cdc-run
+              mountPath: /run/kingres-cdc
+            {{- end }}
+            {{- if .Values.secrets.keySecret }}
+            - name: secrets-key
+              mountPath: /etc/kingres/secrets-key
+              readOnly: true
+            {{- end }}
+
+        {{- if .Values.cdc.enabled }}
+        # The runner of the Debezium sources (design cdc-kubernetes.md, section 3): its own image, its own user, no capability, no volume of the data. It listens on a socket in the
+        # volume cdc-run that kingresd connects to, and writes the report that kingresd reads beside it.
+        - name: cdc-runner
+          image: {{ include "kingres.cdcRunnerImage" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["-max-runners", {{ int .Values.cdc.runner.maxRunners | quote }}]
+          env:
+            - name: KINGRES_CDC_HEAP_MB
+              value: {{ int .Values.cdc.runner.heapMB | quote }}
+          securityContext:
+            {{- include "kingres.cdcSecurityContext" . | nindent 12 }}
+          resources:
+            requests:
+              cpu: {{ .Values.cdc.runner.resources.cpu | quote }}
+              memory: {{ include "kingres.cdcMemory" . | quote }}
+            limits:
+              memory: {{ include "kingres.cdcMemory" . | quote }}
+          volumeMounts:
+            - name: cdc-run
+              mountPath: /run/kingres-cdc
+            - name: cdc-state
+              mountPath: /var/lib/kingres-cdc/state
+            {{- if .Values.cdc.drivers }}
+            - name: cdc-drivers
+              mountPath: /opt/kingres-cdc/drivers
+              readOnly: true
+            {{- end }}
+        {{- end }}
       volumes:
         - name: tmp
           emptyDir:
@@ -276,6 +355,43 @@ spec:
             items:
               - key: key
                 path: key
+        {{- if .Values.cdc.enabled }}
+        - name: cdc-run
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: cdc-state
+          emptyDir:
+            sizeLimit: {{ .Values.cdc.runner.stateSize | quote }}
+        {{- if .Values.cdc.drivers }}
+        - name: cdc-drivers
+          emptyDir:
+            sizeLimit: 256Mi
+        {{- range $line := splitList "\n" (trim (include "kingres.cdcAuthKinds" .)) }}
+        {{- if $line }}
+        {{- $p := splitList "|" $line }}
+        - name: cdc-auth-{{ index $p 0 }}
+          secret:
+            secretName: {{ index $p 1 }}
+            defaultMode: 288   # octal 0440
+            items:
+              - key: username
+                path: username
+              - key: password
+                path: password
+        {{- end }}
+        {{- end }}
+        {{- end }}
+        {{- end }}
+        {{- if .Values.secrets.keySecret }}
+        - name: secrets-key
+          secret:
+            secretName: {{ .Values.secrets.keySecret }}
+            defaultMode: 256   # octal 0400
+            items:
+              - key: key
+                path: key
+        {{- end }}
   volumeClaimTemplates:
     - apiVersion: v1
       kind: PersistentVolumeClaim

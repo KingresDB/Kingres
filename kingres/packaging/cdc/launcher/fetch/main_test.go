@@ -113,7 +113,7 @@ func TestValidate(t *testing.T) {
 		}
 	}
 	if err := run([]Driver{ok, ok}, nil, "x", t.TempDir()); err == nil {
-		t.Error("two entries of one kind accepted")
+		t.Error("two entries of one kind and file name accepted")
 	}
 }
 

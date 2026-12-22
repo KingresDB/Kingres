@@ -140,10 +140,10 @@ func run(ds []Driver, c *http.Client, tool, scratch string) error {
 		if err != nil {
 			return err
 		}
-		if seen[d.Kind+"/"+n] || seen[d.Kind] {
-			return fmt.Errorf("%s: more than one entry for this kind or file name", d.Kind)
+		if seen[d.Kind+"/"+n] {
+			return fmt.Errorf("%s: more than one entry for the file name %s", d.Kind, n)
 		}
-		seen[d.Kind+"/"+n], seen[d.Kind] = true, true
+		seen[d.Kind+"/"+n] = true
 	}
 	for _, d := range ds {
 		name, _ := fileName(d)
