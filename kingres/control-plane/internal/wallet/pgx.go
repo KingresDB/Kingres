@@ -95,14 +95,21 @@ func (p *pgxConn) Close() error {
 	return p.c.Close(ctx)
 }
 
-// ReadBack reads the wallets and the transfers. The caller retries it while the system recovers.
+// ReadBack reads the wallets and the transfers in ONE REPEATABLE READ READ ONLY transaction, so that a commit that lands between the two reads (a late
+// unknown attempt, a resumed primary, a bucket move) cannot make the total or a balance disagree with the transfers. On a distributed table the snapshot is
+// the one the system gives (per shard group); the caller reads a second time after a pause there and reports both. The caller retries while the system recovers.
 func ReadBack(ctx context.Context, dsn string) ([]Row, map[int64]int64, error) {
 	c, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer c.Close(ctx)
-	rs, err := c.Query(ctx, "SELECT id, balance FROM wallets")
+	tx, err := c.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rollback(tx)
+	rs, err := tx.Query(ctx, "SELECT id, balance FROM wallets")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -117,7 +124,7 @@ func ReadBack(ctx context.Context, dsn string) ([]Row, map[int64]int64, error) {
 	if err := rs.Err(); err != nil {
 		return nil, nil, err
 	}
-	rs2, err := c.Query(ctx, "SELECT ref, from_wallet, to_wallet, amount FROM transfers")
+	rs2, err := tx.Query(ctx, "SELECT ref, from_wallet, to_wallet, amount FROM transfers")
 	if err != nil {
 		return nil, nil, err
 	}
@@ -129,5 +136,8 @@ func ReadBack(ctx context.Context, dsn string) ([]Row, map[int64]int64, error) {
 		}
 		rows = append(rows, r)
 	}
-	return rows, bal, rs2.Err()
+	if err := rs2.Err(); err != nil {
+		return nil, nil, err
+	}
+	return rows, bal, nil
 }

@@ -28,6 +28,9 @@ import (
 const reportLabel = "**One developer machine, a WSL2 virtual machine, not dedicated hardware.** Figures compare systems on this machine under the same conditions; " +
 	"they are not capacity claims. Each row gives the median, the minimum and the maximum over the valid repetitions."
 
+// reportShort is printed under the heading of every cell, so that no table is read without it.
+const reportShort = "_One developer machine (WSL2), not dedicated hardware: figures compare systems under the same conditions and are not capacity claims. Failed and unknown transfers are different failure modes and are not comparable between systems._"
+
 type figure struct {
 	vals []float64
 	unit string
@@ -99,6 +102,22 @@ func writeCampaignReport(dir string, w io.Writer) error {
 		}
 		fmt.Fprintln(w)
 	}
+	var findings []string
+	for _, c := range cells {
+		for _, why := range c.invalidWhy {
+			if strings.Contains(why, "invariant violation") || strings.Contains(why, "run of this repetition failed") || strings.Contains(why, "no meta.json") {
+				findings = append(findings, fmt.Sprintf("- %s | %s | %s: %s", c.workload, c.system, c.params, why))
+			}
+		}
+	}
+	if len(findings) > 0 {
+		fmt.Fprintln(w, "## Invalid repetitions: failed runs and violations of the invariants (findings, listed first, never part of a median)")
+		fmt.Fprintln(w)
+		for _, f := range findings {
+			fmt.Fprintln(w, f)
+		}
+		fmt.Fprintln(w)
+	}
 	cur := ""
 	for _, c := range cells {
 		if c.workload != cur {
@@ -106,6 +125,7 @@ func writeCampaignReport(dir string, w io.Writer) error {
 			fmt.Fprintf(w, "## %s\n\n", cur)
 		}
 		fmt.Fprintf(w, "### %s, %s (%d valid repetition(s), %d invalid)\n\n", c.system, c.params, c.reps-c.invalid, c.invalid)
+		fmt.Fprintf(w, "%s\n\n", reportShort)
 		for _, why := range c.invalidWhy {
 			fmt.Fprintf(w, "- invalid repetition: %s\n", why)
 		}
@@ -123,7 +143,11 @@ func writeCampaignReport(dir string, w io.Writer) error {
 			f := c.fig[n]
 			s := append([]float64(nil), f.vals...)
 			sort.Float64s(s)
-			fmt.Fprintf(w, "| %s | %s | %s | %s | %s |\n", n, num(s[len(s)/2]), num(s[0]), num(s[len(s)-1]), f.unit)
+			mid := s[len(s)/2]
+			if violationFigure(n) || n == "check_first_read_violations" {
+				mid = s[len(s)-1] // a finding is never averaged: the column shows the maximum
+			}
+			fmt.Fprintf(w, "| %s | %s | %s | %s | %s |\n", n, num(mid), num(s[0]), num(s[len(s)-1]), f.unit)
 		}
 		fmt.Fprintln(w)
 	}
@@ -157,16 +181,10 @@ func readCells(root string) ([]*cellAgg, error) {
 				continue // rep1.log and the like sit next to the repetition directories
 			}
 			c.reps++
-			if b, err := os.ReadFile(filepath.Join(r, "meta.json")); err == nil {
-				var m struct {
-					Valid  *bool  `json:"valid"`
-					Reason string `json:"reason"`
-				}
-				if json.Unmarshal(b, &m) == nil && m.Valid != nil && !*m.Valid {
-					c.invalid++
-					c.invalidWhy = append(c.invalidWhy, filepath.Base(r)+": "+m.Reason)
-					continue
-				}
+			if why := repInvalid(r); why != "" {
+				c.invalid++
+				c.invalidWhy = append(c.invalidWhy, filepath.Base(r)+": "+why)
+				continue
 			}
 			b, err := os.ReadFile(filepath.Join(r, "summary.tsv"))
 			if err != nil {
@@ -303,4 +321,67 @@ func maxOf(v []float64) float64 {
 		}
 	}
 	return m
+}
+
+// repInvalid says why a repetition directory must not enter any median, or "" when it may. A repetition is invalid when it has no meta.json (the
+// orchestrator writes one for every repetition it accepts), when meta.json says so, when it is the directory of a failed run (rep<k>-failed<n>), or when
+// its own summary reports a finding of the invariant check (a duplicated, lost or changed transfer, a wrong balance or total, a read-back that failed).
+// The findings are listed with the first examples of check.json, because a violation is a result of the cell and never a figure to be averaged.
+func repInvalid(r string) string {
+	base := filepath.Base(r)
+	if b, err := os.ReadFile(filepath.Join(r, "meta.json")); err != nil {
+		return "no meta.json (the run did not finish or was not accepted by the orchestrator)"
+	} else {
+		var m struct {
+			Valid  *bool  `json:"valid"`
+			Reason string `json:"reason"`
+		}
+		if json.Unmarshal(b, &m) != nil || m.Valid == nil {
+			return "meta.json cannot be read"
+		}
+		if !*m.Valid {
+			return m.Reason
+		}
+	}
+	if strings.Contains(base, "-failed") {
+		return "the run of this repetition failed"
+	}
+	if s, err := os.ReadFile(filepath.Join(r, "summary.tsv")); err == nil {
+		for _, l := range strings.Split(string(s), "\n") {
+			f := strings.Split(l, "\t")
+			if len(f) < 2 {
+				continue
+			}
+			if v, err := strconv.ParseFloat(f[1], 64); err == nil && v > 0 && violationFigure(f[0]) {
+				return "invariant violation: " + f[0] + " = " + f[1] + examples(r)
+			}
+		}
+	}
+	return ""
+}
+
+// violationFigure names the figures that count findings; they are never aggregated by a median.
+func violationFigure(n string) bool {
+	switch n {
+	case "check_violations", "check_duplicate_refs", "check_missing_acknowledged", "check_wrong_balances", "check_total_mismatch", "check_read_back_error":
+		return true
+	}
+	return false
+}
+
+func examples(r string) string {
+	b, err := os.ReadFile(filepath.Join(r, "check.json"))
+	if err != nil {
+		return " (no check.json)"
+	}
+	var c struct {
+		Examples []string `json:"examples"`
+	}
+	if json.Unmarshal(b, &c) != nil || len(c.Examples) == 0 {
+		return ""
+	}
+	if len(c.Examples) > 3 {
+		c.Examples = c.Examples[:3]
+	}
+	return "; examples: " + strings.Join(c.Examples, " | ")
 }

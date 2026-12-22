@@ -8,5 +8,5 @@ wl s1 w9 smoke 1 -- --wallets 1200 --clients 8 --seconds 45 --rate-per-client 6
 wl s2 w9 smoke 1 -- --wallets 1200 --clients 8 --seconds 45 --rate-per-client 6
 wl s3 w9 smoke 1 -- --wallets 1200 --buckets 12 --clients 8 --seconds 45 --rate-per-client 6
 wl s4 w9 smoke 1 -- --wallets 1200 --buckets 12 --clients 8 --seconds 45 --rate-per-client 6
-fw s2 P1 floor 1 -- --seconds 150 --fault-at 40 --restart-after 20 --redundancy-wait 240 --clients 8 --rate-per-client 6
+fw s2 P1 floor 1 -- --seconds 150 --fault-at 40 --max-down 100 --repair-delay 5 --redundancy-wait 240 --clients 8 --rate-per-client 6
 rb s4 weight 1 -- --before 20 --after 20 --buckets 12 --wallets 1200 --clients 8 --rate-per-client 6

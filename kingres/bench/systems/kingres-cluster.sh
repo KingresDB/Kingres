@@ -8,8 +8,9 @@
 # S3 (one KingresDB server) and S4 (the product's own cluster of three servers, three groups, replica count 1), both from the release image of the product
 # as containers of the benchmark network (design 6.2). The cluster is formed through the REST API only, as an operator does (the flow of
 # packaging/test/test-compose.sh): initCluster on server 1, addServer for the others with the fingerprint pinned, then the database "bench" with sharding
-# (128 buckets, the design's default), automatic failover on (design 6.2: it is off by default and the descriptor records its settings). The common
-# settings are applied through the configuration API at the cluster level (design 6.3, F5).
+# (128 buckets, the design's default), automatic failover on (design 6.2: it is off by default and the descriptor records its settings). The server settings
+# are the ones the product derives from the memory quota (design F5); they are NOT set to pg-common.conf here. systems/settings-check.sh reads what every instance
+# has and compares it with the file, so the report shows what is equal and what is not (systems/settings-differences.txt explains the known differences).
 #
 # Usage: kingres-cluster.sh up --servers 1|3 [--failover-timeout SECONDS] [--buckets 128] | down | status | connstr | api N METHOD PATH [JSON] | admin-psql N SQL
 # "ready" exits 0 when every server has its standby ready (the redundancy of the cluster is whole).
@@ -58,8 +59,12 @@ fp_of() { docker exec "kgb-k$1" cat /var/lib/kingres/pki/bootstrap.crt | sed -n 
 
 # standbys_ready N succeeds when the system database lists N standbys and every one is ready
 standbys_ready() {
-  local n
-  n="$(docker exec kgb-k1 sh -c 'PGPASSWORD=$(cat /var/lib/kingres/service-credentials) psql -X -h 127.0.0.1 -U kingresd -d kingres_system -Atc "select count(*) from kingres_cp.standby where state = '"'"'ready'"'"'"')"
+  local n c="" k
+  for k in 1 2 3 4; do # the first running server answers: the check is not tied to server 1
+    if [ "$(docker inspect -f '{{.State.Running}}' "kgb-k${k}" 2>/dev/null)" = true ]; then c="kgb-k${k}"; break; fi
+  done
+  [ -n "${c}" ] || return 1
+  n="$(docker exec "${c}" sh -c 'PGPASSWORD=$(cat /var/lib/kingres/service-credentials) psql -X -h 127.0.0.1 -U kingresd -d kingres_system -Atc "select count(*) from kingres_cp.standby where state = '"'"'ready'"'"'"')"
   [ "${n}" = "$1" ]
 }
 
@@ -70,8 +75,23 @@ cluster_whole() {
   read -r servers _ <"${sdir}/shape"
   for n in $(seq 1 "${servers}"); do
     [ "$(docker inspect --format '{{.State.Health.Status}}' "kgb-k${n}" 2>/dev/null)" = healthy ] || return 1
+    docker inspect --format '{{json .NetworkSettings.Networks}}' "kgb-k${n}" 2>/dev/null | grep -q "\"${KGB_NET}\"" || return 1 # a server cut off from the network is not whole
   done
   [ "${servers}" = 1 ] || standbys_ready "${servers}"
+}
+
+# failover_reports prints the number of failover reports the control plane holds (one more for every failover it carried out), read through the first running server
+failover_reports() {
+  local k out
+  for k in 1 2 3 4; do
+    [ "$(docker inspect -f '{{.State.Running}}' "kgb-k${k}" 2>/dev/null)" = true ] || continue
+    [ -s "${sdir}/token${k}" ] || login "${k}" 2>/dev/null || continue
+    out="$(rest "${k}" GET /failover/reports)"
+    [ "$(code_of "${out}")" = 200 ] || continue
+    body_of "${out}" | { grep -o '"id":' || true; } | wc -l
+    return 0
+  done
+  return 1
 }
 
 # start_server N: the volume and the container of server N (server N has the address 172.30.0.1N)
@@ -211,6 +231,7 @@ case "${sub}" in
   rebalance) cmd_rebalance ;;
   connstr) cmd_connstr ;;
   ready) cluster_whole ;;
+  failover-reports) failover_reports ;;
   setup-connstr) cmd_setup_connstr ;;
   wal-connstrs) cmd_wal_connstrs ;;
   api) rest "$@" ;;

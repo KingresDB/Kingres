@@ -6,7 +6,8 @@
 # Copyright (c) 2026, RooyeKhat Media Co
 #
 # W9, transfers between wallets with invariant checks (issue 119). The Go driver (kingres-bench wallet-run, in the client container) loads --wallets wallets
-# of 1000 each, runs --clients clients that each issue --rate-per-client transfers a second on an open-loop schedule for --seconds, one transaction per
+# of 1000 each, runs --clients clients that each aim at --rate-per-client transfers a second for --seconds with ONE transfer in flight per client (a client that waits for a slow
+# transfer starts the next one late: a closed loop per client, paced by a schedule; the report says so), one transaction per
 # transfer (two balance updates and one row of `transfers` with a unique reference), a failed attempt is retried up to --attempts times with the same
 # reference, and then reads everything back and checks: no duplicate reference, every acknowledged transfer present and unchanged, no refused transfer
 # present, nothing present that was not sent, every wallet's balance equal to 1000 plus what the transfers say, and the total. A violation makes the run

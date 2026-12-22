@@ -159,7 +159,23 @@ cluster_ready() { # one leader, every other node a running replica, the synchron
     if role_is "${n}" "master|primary"; then lead=$((lead + 1)); elif patroni_get "${n}" "" | grep -q '"role": *"replica"' && patroni_get "${n}" "" | grep -q '"state": *"running"'; then repl=$((repl + 1)); fi
   done
   want=$(($(nodes_of "${topo}" | wc -w) - 1))
-  [ "${lead}" = 1 ] && [ "${repl}" = "${want}" ] && patroni_get 1 cluster 2>/dev/null | grep -q '"sync_standby"'
+  [ "${lead}" = 1 ] && [ "${repl}" = "${want}" ] && sync_named
+}
+# sync_named: the cluster record, read from the first running node that answers (never tied to one node: the victim may be pg1), names a synchronous standby
+sync_named() {
+  local n
+  for n in 1 2 3; do
+    docker inspect "kgb-pg${n}" >/dev/null 2>&1 || continue
+    if patroni_get "${n}" cluster 2>/dev/null | grep -q '"sync_standby"'; then return 0; fi
+  done
+  return 1
+}
+cmd_leader_other() { # the number of a node other than $1 that reports itself the leader (a promotion seen from outside the victim)
+  local n
+  for n in 1 2 3; do
+    [ "${n}" != "$1" ] && docker inspect "kgb-pg${n}" >/dev/null 2>&1 && role_is "${n}" "master|primary" && { echo "${n}"; return 0; }
+  done
+  return 1
 }
 
 cmd_status() {
@@ -203,6 +219,7 @@ case "${sub}" in
   down) cmd_down ;;
   status) cmd_status ;;
   primary) cmd_primary ;;
+  leader-other) cmd_leader_other "$1" ;;
   connstr) cmd_connstr ;;
   ready) cluster_ready "$(cut -d" " -f1 "${s2}/profile")" ;;
   build) cmd_build ;;

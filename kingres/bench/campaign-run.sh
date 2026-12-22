@@ -133,11 +133,40 @@ write_meta() { # write_meta DIR VALID REASON LOAD_BEFORE (a proof run is never v
     "$2" "$3" "$4" "$(awk '{print $1}' /proc/loadavg)" "${SWAP0}" "$(swap_used_kb)" "${KGB_IMAGE}" >"$1/meta.json"
 }
 
+# mark_failed DIR TARGET: the repetition failed (a violation of an invariant, an error, a run that did not finish). It is invalid, it stays as evidence under a name that the
+# report lists first, and no figure of it enters a median (campaign-report also refuses any repetition without meta.json and every rep*-failed* directory).
+mark_failed() {
+  printf '{"valid":false,"reason":"the run failed or an invariant was violated: see stderr.txt and check.json"}\n' >"$1/meta.json"
+  rm -rf "$2"; mv "$1" "$2"
+}
+
+# run_script_rep CELLDIR REP SCRIPT ARGS...: a repetition of a cell that has a script of its own (rb, fw); a failed one is marked and the repetition is run again, up to three tries
+run_script_rep() {
+  local d="$1" r="$2" script="$3" try l0; shift 3
+  [ ! -s "${d}/rep${r}/summary.tsv" ] || return 0
+  for try in 1 2 3; do
+    rm -rf "${d}/rep${r}"
+    if [ "${kind}" = fw ]; then why="$(precheck)"; [ -z "${why}" ] || { cnote "${d##*/} rep${r}: not fit: ${why}"; sleep 60; }; fi
+    SWAP0="$(swap_used_kb)"; l0="$(awk '{print $1}' /proc/loadavg)"
+    cnote "${d##*/} rep${r} start (try ${try})"
+    if bash "${here}/${script}" --out "${d}/rep${r}" "$@" >"${d}/rep${r}.log" 2>&1; then
+      write_meta "${d}/rep${r}" true "" "${l0}"
+      return 0
+    fi
+    cnote "${d##*/} rep${r} FAILED: $(tail -2 "${d}/rep${r}.log" | tr '\n' ' ')"
+    mkdir -p "${d}/rep${r}"
+    cp "${d}/rep${r}.log" "${d}/rep${r}/stderr.txt" 2>/dev/null || true
+    mark_failed "${d}/rep${r}" "${d}/rep${r}-failed${try}"
+  done
+  return 1
+}
+
 run_wl_rep() { # run_wl_rep SYSTEM WORKLOAD CELLDIR REP ARGS...
   local s="$1" w="$2" d="$3" r="$4" ad; shift 4
   [ ! -s "${d}/rep${r}/summary.tsv" ] || { cnote "skip ${d##*/} rep${r}: has a result"; return 0; }
   local try why l0
   for try in 1 2 3; do
+    [ "${w}" != w9 ] || kgb_client_stop_loads # a wallet load left in the client container by an earlier cell must not write into this system
     why="$(precheck)"
     if [ -n "${why}" ]; then cnote "${d##*/} rep${r}: not fit: ${why}"; mkdir -p "${d}/rep${r}-invalid${try}"; printf '{"valid":false,"reason":"%s"}\n' "${why}" >"${d}/rep${r}-invalid${try}/meta.json"; sleep 60; continue; fi
     ad="${d}/rep${r}"; rm -rf "${ad}"; mkdir -p "${ad}"
@@ -153,9 +182,9 @@ run_wl_rep() { # run_wl_rep SYSTEM WORKLOAD CELLDIR REP ARGS...
       return 0
     fi
     cnote "${d##*/} rep${r} FAILED: $(tail -2 "${ad}/stderr.txt" | tr '\n' ' ')"
+    docker cp kgb-client:/out/cell/. "${ad}/" >/dev/null 2>&1 || true # what the run wrote before it failed (ops, check.json) stays as evidence
     docker exec kgb-client rm -rf /out/cell || true
-    mv "${ad}" "${d}/rep${r}-failed${try}"
-    return 1
+    mark_failed "${ad}" "${d}/rep${r}-failed${try}"
   done
   return 1
 }
@@ -187,57 +216,28 @@ while IFS= read -r line || [ -n "${line}" ]; do
       if [ "${cur_key}" != "${key}" ]; then cleanup; cur_sys=""; sys_up "${s}"; cur_sys="${s}"; cur_key="${key}"; fi
       # shellcheck source=systems/common.sh
       . "${sys}/common.sh"; kgb_bench_sync; kgb_client_up; connstrs "${s}"
+      kgb_clock_check || die "the clock of the shell and of kgb-client differ by more than 0.5 s"
+      if [ ! -d "${out}/settings/${s}" ]; then "${sys}/settings-check.sh" "${s}" "${out}/settings/${s}"; fi # what every instance of the system really has; fails on an unexplained difference
       d="${out}/cells/${id}"; mkdir -p "${d}"
       for ((r = 1; r <= reps; r++)); do run_wl_rep "${s}" "${w}" "${d}" "${r}" ${extra[@]+"${extra[@]}"} || break; done
       ;;
-    fo)
-      cleanup; cur_sys=""; cur_key=""
-      d="${out}/failover/${id}"; mkdir -p "${d}"
-      for ((r = 1; r <= reps; r++)); do
-        [ ! -s "${d}/rep${r}/cell.json" ] || continue
-        why="$(precheck)"; [ -z "${why}" ] || { cnote "${id} rep${r}: not fit: ${why}"; sleep 60; }
-        SWAP0="$(swap_used_kb)"; l0="$(awk '{print $1}' /proc/loadavg)"
-        cnote "${id} rep${r} start"
-        if bash "${here}/failover.sh" --system "${s}" --fault "${fault}" --profile "${prof}" --out "${d}/rep${r}" ${extra[@]+"${extra[@]}"} >"${d}/rep${r}.log" 2>&1; then
-          write_meta "${d}/rep${r}" true "" "${l0}"
-        else cnote "${id} rep${r} FAILED: $(tail -2 "${d}/rep${r}.log" | tr '\n' ' ')"; fi
-      done
-      ;;
-    mv)
-      cleanup; cur_sys=""; cur_key=""
-      d="${out}/cells/${id}"; mkdir -p "${d}"
-      for ((r = 1; r <= reps; r++)); do
-        [ ! -s "${d}/rep${r}/summary.tsv" ] || continue
-        cnote "${id} rep${r} start"
-        SWAP0="$(swap_used_kb)"; l0="$(awk '{print $1}' /proc/loadavg)"
-        if bash "${here}/w7-move.sh" --out "${d}/rep${r}" ${extra[@]+"${extra[@]}"} >"${d}/rep${r}.log" 2>&1; then
-          write_meta "${d}/rep${r}" true "" "${l0}"
-        else cnote "${id} rep${r} FAILED: $(tail -2 "${d}/rep${r}.log" | tr '\n' ' ')"; fi
-      done
+    fo | mv)
+      # failover.sh and w7-move.sh take their events from the wall clock, which a WSL2 machine slews (a pilot found it 5 percent fast against the monotonic clock): their
+      # figures cannot be placed in the load's own time. They are refused until they read /proc/uptime as w9-failover.sh and w10-rebalance.sh do.
+      die "the plan line kind '${kind}' (failover.sh, w7-move.sh) is refused: those scripts still take their events from the wall clock (see comparison-119/README.md, section 9)"
       ;;
     rb)
       cleanup; cur_sys=""; cur_key=""
       d="${out}/cells/${id}"; mkdir -p "${d}"
       for ((r = 1; r <= reps; r++)); do
-        [ ! -s "${d}/rep${r}/summary.tsv" ] || continue
-        cnote "${id} rep${r} start"
-        SWAP0="$(swap_used_kb)"; l0="$(awk '{print $1}' /proc/loadavg)"
-        if bash "${here}/w10-rebalance.sh" --out "${d}/rep${r}" --kind "${tag%%-*}" ${extra[@]+"${extra[@]}"} >"${d}/rep${r}.log" 2>&1; then
-          write_meta "${d}/rep${r}" true "" "${l0}"
-        else cnote "${id} rep${r} FAILED: $(tail -2 "${d}/rep${r}.log" | tr '\n' ' ')"; fi
+        run_script_rep "${d}" "${r}" w10-rebalance.sh --kind "${tag%%-*}" ${extra[@]+"${extra[@]}"} || break
       done
       ;;
     fw)
       cleanup; cur_sys=""; cur_key=""
       d="${out}/cells/${id}"; mkdir -p "${d}"
       for ((r = 1; r <= reps; r++)); do
-        [ ! -s "${d}/rep${r}/summary.tsv" ] || continue
-        why="$(precheck)"; [ -z "${why}" ] || { cnote "${id} rep${r}: not fit: ${why}"; sleep 60; }
-        cnote "${id} rep${r} start"
-        SWAP0="$(swap_used_kb)"; l0="$(awk '{print $1}' /proc/loadavg)"
-        if bash "${here}/w9-failover.sh" --system "${s}" --fault "${fault}" --profile "${prof}" --out "${d}/rep${r}" ${extra[@]+"${extra[@]}"} >"${d}/rep${r}.log" 2>&1; then
-          write_meta "${d}/rep${r}" true "" "${l0}"
-        else cnote "${id} rep${r} FAILED: $(tail -2 "${d}/rep${r}.log" | tr '\n' ' ')"; fi
+        run_script_rep "${d}" "${r}" w9-failover.sh --system "${s}" --fault "${fault}" --profile "${prof}" ${extra[@]+"${extra[@]}"} || break
       done
       ;;
   esac

@@ -2,7 +2,7 @@
 // Copyright (c) 2026, RooyeKhat Media Co
 
 // Package wallet is the transfer workload W9 of the comparison campaign (issue 119): wallets with a balance, transfers between two wallets that each
-// carry a unique reference, an open-loop schedule per client, and the invariant checks that catch what a total cannot: a duplicate reference, an
+// carry a unique reference, a schedule per client with one transfer in flight at a time (a closed loop per client, paced), and the invariant checks that catch what a total cannot: a duplicate reference, an
 // acknowledged transfer that is missing, a transfer that was refused and exists, a transfer nobody sent, and a balance that differs from the sum of the
 // transfers that touch the wallet (even when the total over all wallets still matches).
 //
@@ -45,7 +45,7 @@ type Op struct {
 	From       int64  `json:"from"`
 	To         int64  `json:"to"`
 	Amount     int64  `json:"amount"`
-	DueNs      int64  `json:"due_ns"`      // when the open-loop schedule wanted it to start
+	DueNs      int64  `json:"due_ns"`      // when the schedule of its client wanted it to start
 	InvokeNs   int64  `json:"invoke_ns"`   // when its first attempt started
 	CompleteNs int64  `json:"complete_ns"` // when the last attempt ended
 	Attempts   int    `json:"attempts"`
@@ -58,7 +58,7 @@ type Op struct {
 type Config struct {
 	Wallets     int
 	Clients     int
-	Rate        float64 // transfers per second per client, open loop; 0 means as fast as the client can go
+	Rate        float64 // transfers per second per client, paced by a schedule, one in flight per client; 0 means as fast as the client can go
 	Duration    time.Duration
 	OpTimeout   time.Duration
 	MaxAttempts int // attempts per transfer, the first included (default 3)

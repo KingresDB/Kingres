@@ -1,0 +1,8 @@
+# kingres/bench/systems/settings-differences.txt
+#
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# The differences between the settings of a system and systems/pg-common.conf that are known and explained. Format: SYSTEM NAME REASON (one line each).
+# settings-check.sh fails a cell for every difference that is not listed here, and prints and records every listed one; the report of a campaign shows them.
+# Filled from the readout of the pilot of 2026-12-22 (the smoke of S2 and S4); a system that was not read out yet has no entries.

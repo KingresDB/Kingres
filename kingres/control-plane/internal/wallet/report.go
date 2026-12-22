@@ -86,17 +86,32 @@ type Event struct {
 // Recovery is what happened after an event that disturbs the service (a failover, a rebalance).
 type Recovery struct {
 	EventNs         int64   `json:"event_ns"`
-	FirstOKAfterMs  float64 `json:"first_ok_after_ms"`        // from the event to the first acknowledged transfer that STARTED after it (a transfer in flight when the fault came may still succeed within milliseconds: this is not the outage)
-	OutageEndMs     float64 `json:"first_ok_after_outage_ms"` // from the event to the acknowledged transfer that ends the longest gap: the first committed write after the outage (-1: the gap lasts to the end of the run)
-	LongestGapMs    float64 `json:"longest_gap_ms"`           // the longest time with no acknowledged transfer completing, from the event on
-	RecoveredAfterS float64 `json:"recovered_after_s"`        // from the event to the end of the last second below half of the rate before it (0: never below)
+	FirstOKAfterMs  float64 `json:"first_ok_after_ms"`             // from the event to the first acknowledged transfer that STARTED after it (a transfer in flight when the fault came may still succeed within milliseconds: this is not the outage)
+	OutageEndMs     float64 `json:"first_ok_after_longest_gap_ms"` // from the event to the acknowledged transfer that ends the longest gap of the WHOLE system (-1: the gap lasts to the end of the run); for a partly available system (S4: one group of three) this is small, see the disturbed figures
+	LongestGapMs    float64 `json:"longest_gap_ms"`                // the longest time with no acknowledged transfer completing anywhere, from the event on
+	RecoveredAfterS float64 `json:"recovered_after_s"`             // from the event to the end of the last second below half of the rate before it (0: never below)
+	Recovered90S    float64 `json:"recovered_90_after_s"`          // the same for 90 percent of the rate before the event
 	BeforeRate      float64 `json:"before_rate_tps"`
 	NeverRecovered  bool    `json:"never_recovered"`
+	// What a partial outage looks like: the transfers that completed after the event and were disturbed (failed, unknown, or acknowledged only after a retry).
+	DisturbedFirstMs float64 `json:"disturbed_first_ms"`  // event to the first disturbed transfer to complete (-1: none)
+	DisturbedUntilMs float64 `json:"disturbed_until_ms"`  // event to the last disturbed transfer to complete (-1: none): the service of the affected part is whole again after this
+	DisturbedCount   int     `json:"disturbed_transfers"` // disturbed transfers that completed from the event on
+	DisturbedFailed  int     `json:"disturbed_failed"`
+	DisturbedUnknown int     `json:"disturbed_unknown"`
+	DisturbedWallets int     `json:"disturbed_wallets"` // distinct source wallets of the disturbed transfers: the part of the wallet range that felt the outage
+	AffectedShare    float64 `json:"disturbed_share"`   // disturbed transfers over all transfers that completed from the event to DisturbedUntil
+	OutOfRange       bool    `json:"out_of_range"`      // the event lies after the end of the run: nothing is measured
 }
 
 // Recover measures the recovery after the event at eventNs, against the acknowledged rate of the window [beforeFrom, eventNs). endNs is the end of the run.
 func Recover(ops []Op, beforeFrom, eventNs, endNs int64) Recovery {
-	r := Recovery{EventNs: eventNs}
+	r := Recovery{EventNs: eventNs, DisturbedFirstMs: -1, DisturbedUntilMs: -1}
+	if eventNs > endNs || eventNs < 0 || beforeFrom > eventNs {
+		r.OutOfRange = true // an event outside the run (a broken clock) measures nothing; the caller refuses it
+		r.FirstOKAfterMs, r.OutageEndMs = -1, -1
+		return r
+	}
 	var before int
 	var oks []int64
 	first := int64(-1)
@@ -144,12 +159,19 @@ func Recover(ops []Op, beforeFrom, eventNs, endNs int64) Recovery {
 			counts[i]++
 		}
 	}
-	last := -1
+	last, last90 := -1, -1
 	for i := 0; i < nsec; i++ { // the final partial second is not judged
 		if float64(counts[i]) < r.BeforeRate/2 {
 			last = i
 		}
+		if float64(counts[i]) < r.BeforeRate*0.9 {
+			last90 = i
+		}
 	}
+	if last90 >= 0 {
+		r.Recovered90S = float64(last90 + 1)
+	}
+	r.disturbed(ops)
 	switch {
 	case last == nsec-1 && nsec > 0:
 		r.NeverRecovered = true
@@ -168,5 +190,56 @@ func (p Phase) Lines(prefix string) []string {
 		f("tps", fmt.Sprintf("%.1f", p.TPS), "tx/s"),
 		f("latency_p50", fmt.Sprintf("%.3f", p.P50Ms), "ms"), f("latency_p95", fmt.Sprintf("%.3f", p.P95Ms), "ms"), f("latency_p99", fmt.Sprintf("%.3f", p.P99Ms), "ms"),
 		f("latency_p99_from_due", fmt.Sprintf("%.3f", p.P99FromDue), "ms"), f("latency_max", fmt.Sprintf("%.3f", p.MaxMs), "ms"),
+	}
+}
+
+// disturbed fills the figures of a partial outage: which transfers, completing from the event on, did not go through cleanly (failed, unknown, or
+// acknowledged after a retry), when the first and the last of them completed, and how many distinct source wallets they touched. A system whose
+// other shards keep acknowledging has a small longest gap and a large disturbed-until: the second figure is the one that shows the affected part.
+func (r *Recovery) disturbed(ops []Op) {
+	wallets := map[int64]bool{}
+	var total int
+	var lastNs, firstNs int64 = -1, -1
+	for _, o := range ops {
+		if o.CompleteNs < r.EventNs {
+			continue
+		}
+		total++
+		if o.Outcome == OutcomeOK && o.Attempts <= 1 {
+			continue
+		}
+		r.DisturbedCount++
+		switch o.Outcome {
+		case OutcomeFail:
+			r.DisturbedFailed++
+		case OutcomeOK:
+		default:
+			r.DisturbedUnknown++
+		}
+		wallets[o.From] = true
+		if firstNs < 0 || o.CompleteNs < firstNs {
+			firstNs = o.CompleteNs
+		}
+		if o.CompleteNs > lastNs {
+			lastNs = o.CompleteNs
+		}
+	}
+	r.DisturbedWallets = len(wallets)
+	if lastNs < 0 {
+		return
+	}
+	r.DisturbedFirstMs = float64(firstNs-r.EventNs) / 1e6
+	r.DisturbedUntilMs = float64(lastNs-r.EventNs) / 1e6
+	var inWindow, dist int
+	for _, o := range ops {
+		if o.CompleteNs >= r.EventNs && o.CompleteNs <= lastNs {
+			inWindow++
+			if !(o.Outcome == OutcomeOK && o.Attempts <= 1) {
+				dist++
+			}
+		}
+	}
+	if inWindow > 0 {
+		r.AffectedShare = float64(dist) / float64(inWindow)
 	}
 }

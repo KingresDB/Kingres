@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+#
+# kingres/bench/systems/settings-check.sh
+#
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# Reads the settings every instance of a running system actually has and compares them with systems/pg-common.conf (issue 119: "held equal" is a claim that
+# is measured here, not assumed). For every instance of the system it writes into DIR
+#   settings-<instance>.tsv       name, setting, unit, source of every row of pg_settings
+#   role-settings-<instance>.txt  pg_db_role_setting (a per-database or per-role synchronous_commit would change the durability)
+#   replication-<instance>.txt    pg_stat_replication of the instance (application_name, state, sync_state), and synchronous_standby_names
+# and then compares every setting of pg-common.conf with the instance. A difference that systems/settings-differences.txt does not list for this system
+# (with its reason) fails the check (exit 1); a listed difference is printed and written to DIR/settings-differences.txt, so the report shows what differs
+# between the systems instead of claiming equality. The durability line (fsync, synchronous_commit, full_page_writes, synchronous_standby_names) is printed for every instance.
+#
+# Usage: settings-check.sh SYSTEM DIR      SYSTEM is s1, s2, s3 or s4; the system is up.
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../rig/go-ahead.sh
+. "${here}/../rig/go-ahead.sh"
+bench_require_go
+die() { echo "settings-check: $*" >&2; exit 1; }
+system="${1:-}" dir="${2:-}"
+if [ -z "${system}" ] || [ -z "${dir}" ]; then die "usage: settings-check.sh s1|s2|s3|s4 DIR"; fi
+mkdir -p "${dir}"
+
+# instance_psql NAME prints the command line that runs psql in the instance (a read-only session on its first database)
+psql_of() {
+  case "${system}" in
+    s1) echo "docker exec kgb-s1 psql -X -At -h 127.0.0.1 -U postgres -d postgres" ;;
+    s2) echo "docker exec $1 psql -X -At -h 127.0.0.1 -U postgres -d postgres" ;;
+    s3 | s4) echo "docker exec -e PGPASSWORD=$(docker exec "$1" cat /var/lib/kingres/service-credentials) $1 psql -X -At -h 127.0.0.1 -p 5432 -U kingresd -d bench" ;;
+  esac
+}
+case "${system}" in
+  s1) insts="kgb-s1" ;;
+  s2) insts="$(docker ps --format '{{.Names}}' | grep -E '^kgb-pg[0-9]+$' | sort)" ;;
+  s3 | s4) insts="$(docker ps --format '{{.Names}}' | grep -E '^kgb-k[0-9]+$' | sort)" ;;
+  *) die "unknown system ${system}" ;;
+esac
+[ -n "${insts}" ] || die "no instance of ${system} runs"
+
+# the expected values of pg-common.conf in canonical units (bytes, seconds, or the text)
+expected="${dir}/settings-expected.tsv"
+awk -F= '
+  /^[[:space:]]*#/ || NF < 2 { next }
+  { n = $1; v = $2; gsub(/^[ \t]+|[ \t]+$/, "", n); gsub(/^[ \t]+|[ \t]+$/, "", v)
+    if (v ~ /^[0-9]+(kB|MB|GB|TB)$/) { u = v; sub(/^[0-9]+/, "", u); k = v + 0
+      m["kB"] = 1024; m["MB"] = 1048576; m["GB"] = 1073741824; m["TB"] = 1099511627776; v = k * m[u] }
+    else if (v ~ /^[0-9]+min$/) { v = (v + 0) * 60 }
+    print n "\t" v }' "${here}/pg-common.conf" >"${expected}"
+
+fail=0
+: >"${dir}/settings-differences.txt"
+for i in ${insts}; do
+  # shellcheck disable=SC2046
+  p="$(psql_of "${i}")"
+  ${p} -F $'\t' -c "SELECT name, setting, coalesce(unit, ''), source FROM pg_settings ORDER BY name" >"${dir}/settings-${i}.tsv" || die "cannot read pg_settings of ${i}"
+  ${p} -c "SELECT coalesce(d.datname, '-'), coalesce(r.rolname, '-'), setconfig FROM pg_db_role_setting s LEFT JOIN pg_database d ON d.oid = s.setdatabase LEFT JOIN pg_roles r ON r.oid = s.setrole" >"${dir}/role-settings-${i}.txt" || true
+  { ${p} -c "SELECT application_name, state, sync_state FROM pg_stat_replication ORDER BY 1" || true; printf 'synchronous_standby_names\t%s\n' "$(${p} -c "SHOW synchronous_standby_names" || true)"; } >"${dir}/replication-${i}.txt"
+  # compare, in canonical units
+  awk -F'\t' -v inst="${i}" -v sys="${system}" '
+    FNR == NR { want[$1] = $2; next }
+    { n = $1; v = $2; u = $3
+      if (u == "8kB") v = v * 8192; else if (u == "kB") v = v * 1024; else if (u == "MB") v = v * 1048576; else if (u == "min") v = v * 60; else if (u == "ms") v = v / 1000
+      have[n] = v }
+    END { for (n in want) { w = want[n]; h = (n in have) ? have[n] : "(not a setting of this build)"
+        # a path or list is compared as text; a number as a number; the settings that pg_settings reports as a name with a different spelling are compared in lower case
+        if (tolower(h) != tolower(w) && (h + 0 != w + 0 || h !~ /^[0-9.]+$/ || w !~ /^[0-9.]+$/)) print sys "\t" inst "\t" n "\t" w "\t" h } }' \
+    "${expected}" "${dir}/settings-${i}.tsv" | sort >"${dir}/settings-diff-${i}.tsv"
+  while IFS=$'\t' read -r s inst name want have; do
+    if grep -Eq "^${s}[[:space:]]+${name}[[:space:]]" "${here}/settings-differences.txt" 2>/dev/null; then
+      printf '%s\t%s\t%s\twanted %s\thas %s\tlisted: %s\n' "${s}" "${inst}" "${name}" "${want}" "${have}" "$(grep -E "^${s}[[:space:]]+${name}[[:space:]]" "${here}/settings-differences.txt" | cut -d' ' -f3-)" >>"${dir}/settings-differences.txt"
+    else
+      printf 'UNLISTED DIFFERENCE %s %s: %s wanted %s has %s\n' "${s}" "${inst}" "${name}" "${want}" "${have}" >&2
+      printf '%s\t%s\t%s\twanted %s\thas %s\tUNLISTED\n' "${s}" "${inst}" "${name}" "${want}" "${have}" >>"${dir}/settings-differences.txt"
+      fail=1
+    fi
+  done <"${dir}/settings-diff-${i}.tsv"
+  printf 'durability %s: %s\n' "${i}" "$(awk -F'\t' '$1 ~ /^(fsync|synchronous_commit|full_page_writes|synchronous_standby_names|wal_level|max_wal_size|shared_buffers)$/ { printf "%s=%s ", $1, $2 }' "${dir}/settings-${i}.tsv")"
+done
+[ "${fail}" = 0 ] || die "the settings of ${system} differ from pg-common.conf in a way that settings-differences.txt does not explain: ${dir}/settings-differences.txt"

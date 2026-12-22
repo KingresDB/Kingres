@@ -187,3 +187,93 @@ func TestWindowAndRecover(t *testing.T) {
 		t.Fatalf("first ok after %v, outage end %v", r.FirstOKAfterMs, r.OutageEndMs)
 	}
 }
+
+// script is a connection that answers the attempts of one transfer with the listed errors (the last one repeats).
+type script struct {
+	errs []error
+	i    int
+}
+
+func (s *script) Transfer(context.Context, string, int64, int64, int64) error {
+	e := s.errs[s.i]
+	if s.i < len(s.errs)-1 {
+		s.i++
+	}
+	return e
+}
+func (s *script) Close() error { return nil }
+
+func runScript(errs ...error) Op {
+	s := &script{errs: errs}
+	op := Op{Ref: "r", From: 1, To: 2, Amount: 1}
+	cfg := Config{MaxAttempts: 3, OpTimeout: time.Second}
+	attempt(context.Background(), cfg, func(context.Context) (Conn, error) { return s, nil }, s, &op)
+	return op
+}
+
+// The classification of a transfer after its attempts (review of issue 119, L7): a definite refusal after an unanswered attempt is unknown, a
+// unique-key hit after an unanswered attempt is an acknowledgement, a unique-key hit after a definite refusal stays a refusal.
+func TestAttemptClassification(t *testing.T) {
+	eof := errors.New("EOF")
+	cases := []struct {
+		name string
+		errs []error
+		want string
+	}{
+		{"unanswered, then serialization failures", []error{eof, &sqlErr{"40001"}}, OutcomeUnknown},
+		{"serialization failure, then unique key", []error{&sqlErr{"40001"}, &sqlErr{"23505"}}, OutcomeFail},
+		{"unanswered, then ok", []error{eof, nil}, OutcomeOK},
+		{"unanswered, then unique key", []error{eof, &sqlErr{"23505"}}, OutcomeOK},
+		{"unanswered every time", []error{eof}, OutcomeUnknown},
+		{"serialization failure, then ok", []error{&sqlErr{"40001"}, nil}, OutcomeOK},
+		{"admin shutdown, then unique key", []error{&sqlErr{"57P01"}, &sqlErr{"23505"}}, OutcomeOK},
+		{"unclassified state every time", []error{&sqlErr{"53300"}}, OutcomeUnknown},
+	}
+	for _, c := range cases {
+		if got := runScript(c.errs...).Outcome; got != c.want {
+			t.Errorf("%s: got %s, want %s", c.name, got, c.want)
+		}
+	}
+}
+
+// A partial outage (one shard group of three) leaves the system-wide gap short and the rate at 60 percent: the longest gap alone says there was
+// no outage; the disturbed figures and the 90 percent recovery say what happened.
+func TestRecoverPartialOutage(t *testing.T) {
+	sec := int64(1e9)
+	var ops []Op
+	for s := int64(0); s < 40; s++ {
+		for i := int64(0); i < 10; i++ {
+			c := s*sec + i*sec/10 + 1
+			op := Op{From: i + 1, Outcome: OutcomeOK, Attempts: 1, InvokeNs: c - 2e6, CompleteNs: c}
+			if s >= 10 && s < 25 && i%5 < 2 { // two in five transfers belong to the dead group: they wait, retry, and go through late
+				op.Attempts = 2
+				op.CompleteNs = c + 3*sec/10
+			}
+			if s >= 10 && s < 25 && i%5 == 0 && s%3 == 0 {
+				op.Outcome = OutcomeUnknown
+			}
+			ops = append(ops, op)
+		}
+	}
+	r := Recover(ops, 2*sec, 10*sec, 40*sec)
+	if r.LongestGapMs > 1000 {
+		t.Fatalf("the system-wide gap must stay short, it is %v ms", r.LongestGapMs)
+	}
+	if r.DisturbedCount == 0 || r.DisturbedUnknown == 0 || r.DisturbedUntilMs < 14000 || r.DisturbedUntilMs > 16000 || r.DisturbedWallets == 0 || r.AffectedShare <= 0 {
+		t.Fatalf("a partial outage must show in the disturbed figures: %+v", r)
+	}
+	if r.Recovered90S < 14 {
+		t.Fatalf("the rate stays under 90 percent until the group is back: %+v", r)
+	}
+}
+
+func TestRecoverRefusesAnEventOutsideTheRun(t *testing.T) {
+	ops := []Op{{Outcome: OutcomeOK, Attempts: 1, InvokeNs: 1, CompleteNs: 2e9}}
+	// an event 1e5 s after the start (the result of a clock that read 0) used to panic in make([]int, n)
+	if r := Recover(ops, 1e9, 1e5*1e9, 5e9); !r.OutOfRange {
+		t.Fatalf("an event after the end of the run is out of range: %+v", r)
+	}
+	if r := Recover(ops, 1e9, -3e9, 5e9); !r.OutOfRange {
+		t.Fatalf("an event before the start is out of range: %+v", r)
+	}
+}

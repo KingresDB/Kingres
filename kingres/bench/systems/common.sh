@@ -147,5 +147,17 @@ kgb_bench_sync() {
 # fresh cluster, and the invariant checks reported 5,885 transfers nobody had sent in it. Every wallet cell calls this at its start and in its exit trap.
 kgb_client_stop_loads() {
   [ "$(docker inspect -f "{{.State.Running}}" kgb-client 2>/dev/null)" = true ] || return 0
-  docker exec kgb-client sh -c 'for p in $(pgrep -f "kingres-bench wallet-run"); do kill "$p" 2>/dev/null; done; true' >/dev/null 2>&1 || true
+  docker exec kgb-client sh -c 'for p in $(pgrep -f "[k]ingres-bench wallet-run"); do kill "$p" 2>/dev/null; done; true' >/dev/null 2>&1 || true
+}
+
+# kgb_clock_check stops (return 1) when the events of the scripts and the load of the client container do not share one clock. The events are read from /proc/uptime of
+# the shell that runs the scripts, the load reads /proc/uptime inside kgb-client: that is one clock only when the Docker daemon runs in the same kernel as the shell
+# (Docker Engine in the same WSL2 distribution or on the same Linux host). Docker Desktop's own virtual machine, a remote Docker context or an lxcfs-virtualised
+# uptime break it. Compared at the start of a cell, with the 10 ms resolution of the file in mind: a difference above 0.5 s stops the cell.
+kgb_clock_check() {
+  local h c
+  h="$(cut -d" " -f1 /proc/uptime)" || return 1
+  c="$(docker exec kgb-client cut -d" " -f1 /proc/uptime)" || return 1
+  [ -n "${h}" ] && [ -n "${c}" ] || return 1
+  awk -v h="${h}" -v c="${c}" 'BEGIN { d = h - c; if (d < 0) d = -d; exit (d > 0.5) ? 1 : 0 }'
 }

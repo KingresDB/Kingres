@@ -8,8 +8,8 @@
 # W10 (issue 119): the cost of a rebalance under a transfer load, with two ways to start one kept apart:
 #   --kind weight    the weight of server 1 is raised to 2 (weights 2:1:1), then a rebalance moves the buckets (with 12 buckets: 4/4/4 to 6/3/3)
 #   --kind addnode   a fourth, empty server joins the running cluster, then a rebalance moves buckets to it
-# A fresh S4 (three servers, three groups, replica count 1, --buckets buckets), the wallet workload W9 running the whole time, the events written with the
-# wall clock, then the windows before, during and after (kingres-bench wallet-report), the invariants of W9 on the final data, and the placement of the
+# A fresh S4 (three servers, three groups, replica count 1, --buckets buckets), the wallet workload W9 running the whole time, the events read from /proc/uptime
+# (the clock of the load; the same-kernel requirement of the rerun guide), then the windows before, during and after (kingres-bench wallet-report), the invariants of W9 on the final data, and the placement of the
 # buckets before and after. S1 and S2 have no equivalent of a rebalance; their figures for the same load come from W9 in steady state and from the
 # failover cells, and the report says "no equivalent" for this workload.
 #
@@ -60,6 +60,9 @@ kgb_client_stop_loads # a load left by an earlier cell must not write into this 
 "${cl}" up --servers 3 --buckets "${buckets}"
 kgb_bench_sync
 kgb_client_up
+kgb_clock_check || die "the clock of the shell and of kgb-client (/proc/uptime) differ by more than 0.5 s: the events cannot be placed in the load"
+mkdir -p "${out}/settings"
+"${here}/systems/settings-check.sh" s4 "${out}/settings" # what every instance really has, compared with pg-common.conf
 sc="$("${cl}" setup-connstr)"
 hosts="$("${cl}" connstr)"
 P() { docker exec kgb-client psql -X -At -v ON_ERROR_STOP=1 "${sc}" -c "$1"; }

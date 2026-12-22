@@ -80,3 +80,41 @@ func TestWalletReportInstantEvent(t *testing.T) {
 		}
 	}
 }
+
+// A broken clock must stop the report, not give figures: no start uptime, an event far outside the run, and the failover events.
+func TestWalletReportRefusesBrokenClocks(t *testing.T) {
+	const start = int64(1_000_000_000_000)
+	mk := func(up int64, events string) (string, string) {
+		dir := t.TempDir()
+		_ = writeJSON(filepath.Join(dir, "start.json"), walletRunInfo{StartUptimeNs: up, Seconds: 30})
+		var ops []wallet.Op
+		for s := int64(0); s < 30; s++ {
+			c := s*1e9 + 5e6
+			ops = append(ops, wallet.Op{Ref: fmt.Sprint(s), Outcome: wallet.OutcomeOK, Attempts: 1, InvokeNs: c - 3e6, CompleteNs: c})
+		}
+		_ = writeOps(filepath.Join(dir, "ops.jsonl"), ops)
+		ev := filepath.Join(dir, "events.tsv")
+		_ = os.WriteFile(ev, []byte(events), 0o644)
+		return dir, ev
+	}
+	var out, errw bytes.Buffer
+	dir, ev := mk(0, fmt.Sprintf("fault\t%d\n", start+15e9))
+	if rc := cmdWalletReport([]string{"-dir", dir, "-events", ev, "-begin", "fault", "-warmup", "5"}, &out, &errw); rc == exitOK {
+		t.Error("a run without start_uptime_ns was reported")
+	}
+	dir, ev = mk(start, fmt.Sprintf("fault\t%d\n", start+1e5*1e9))
+	if rc := cmdWalletReport([]string{"-dir", dir, "-events", ev, "-begin", "fault", "-warmup", "5"}, &out, &errw); rc == exitOK || !strings.Contains(errw.String(), "clocks") {
+		t.Errorf("an event 1e5 s after the run was reported: %s", errw.String())
+	}
+	// the promotion comes after the repair: a restart in place, not a failover that finished first
+	dir, ev = mk(start, fmt.Sprintf("fault\t%d\nrepair\t%d\npromoted\t%d\n", start+10e9, start+14e9, start+20e9))
+	out.Reset()
+	if rc := cmdWalletReport([]string{"-dir", dir, "-events", ev, "-begin", "fault", "-warmup", "5"}, &out, &errw); rc != exitOK {
+		t.Fatalf("rc %d: %s", rc, errw.String())
+	}
+	for _, want := range []string{"failover_observed\t1\tbool", "promoted_after_fault\t10.00\ts", "repair_before_promotion\t1\tbool"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %q in\n%s", want, out.String())
+		}
+	}
+}

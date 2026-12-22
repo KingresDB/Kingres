@@ -44,7 +44,7 @@ func cmdWalletRun(args []string, out, errw io.Writer) int {
 	wallets := fs.Int("wallets", 1200, "number of wallets")
 	initial := fs.Int64("initial", 1000, "initial balance of every wallet")
 	clients := fs.Int("clients", 8, "client goroutines")
-	rate := fs.Float64("rate", 20, "transfers per second per client, open loop (0: closed loop)")
+	rate := fs.Float64("rate", 20, "transfers per second per client, paced by a schedule with one transfer in flight per client (0: as fast as the client can)")
 	secs := fs.Int("seconds", 60, "duration of the load")
 	opTimeout := fs.Duration("op-timeout", 5*time.Second, "timeout of one attempt")
 	attempts := fs.Int("attempts", 3, "attempts per transfer, the first included")
@@ -75,7 +75,12 @@ func cmdWalletRun(args []string, out, errw io.Writer) int {
 		*runID = fmt.Sprintf("%06x", uint32(time.Now().UnixNano())&0xffffff)
 	}
 	start := time.Now()
-	info := walletRunInfo{RunID: *runID, StartUnixNs: start.UnixNano(), StartUptimeNs: uptimeNs(), Seconds: *secs, Wallets: *wallets, Initial: *initial, Clients: *clients, RatePerCl: *rate, Seed: *seed,
+	up, upErr := uptimeNs()
+	if upErr != nil { // without the clock the events cannot be placed in the run: stop, never write a figure that lies
+		fmt.Fprintln(errw, "wallet-run: /proc/uptime:", upErr)
+		return exitUsage
+	}
+	info := walletRunInfo{RunID: *runID, StartUnixNs: start.UnixNano(), StartUptimeNs: up, Seconds: *secs, Wallets: *wallets, Initial: *initial, Clients: *clients, RatePerCl: *rate, Seed: *seed,
 		Distributed: *distributed, Buckets: *buckets}
 	if err := writeJSON(filepath.Join(*dir, "start.json"), info); err != nil { // the scripts read the start of the clock while the load runs
 		fmt.Fprintln(errw, "wallet-run:", err)
@@ -119,21 +124,36 @@ func cmdWalletRun(args []string, out, errw io.Writer) int {
 	if readErr != nil {
 		fmt.Fprintln(errw, "wallet-run: read-back:", readErr)
 		_ = writeJSON(filepath.Join(*dir, "run.json"), map[string]any{"start_unix_ns": info.StartUnixNs, "end_ns": endNs, "read_back_error": readErr.Error()})
+		_ = os.WriteFile(filepath.Join(*dir, "summary.tsv"), []byte("check_violations\t1\tfindings\ncheck_read_back_error\t1\tbool\n"), 0o644)
 		return exitFinding
 	}
 	res := wallet.Check(ops, rows, bal, *wallets, *initial)
+	firstViolations := res.Violations()
+	if *distributed && firstViolations > 0 { // a distributed read has one snapshot per shard group: read again after a pause, report both, keep the later
+		_ = writeJSON(filepath.Join(*dir, "check-first-read.json"), res)
+		time.Sleep(10 * time.Second)
+		if r2, b2, e2 := readBackAny(ctx, *setup); e2 == nil {
+			res = wallet.Check(ops, r2, b2, *wallets, *initial)
+		}
+	}
 	_ = writeJSON(filepath.Join(*dir, "check.json"), res)
-	_ = writeJSON(filepath.Join(*dir, "run.json"), map[string]any{"start_unix_ns": info.StartUnixNs, "end_ns": endNs, "transfers": len(ops)})
 	whole := wallet.Window(ops, "whole", 0, endNs+1)
 	lines := whole.Lines("")
+	// the headline figure of a steady cell leaves the first 10 s out (connection set-up, cold caches); the whole-run figures stay next to it
+	if endNs > 15e9 {
+		lines = append(lines, wallet.Window(ops, "steady", 10e9, endNs+1).Lines("steady_")...)
+	}
 	lines = append(lines, fmt.Sprintf("check_violations\t%d\tfindings", res.Violations()), fmt.Sprintf("check_acknowledged\t%d\ttx", res.Acknowledged),
 		fmt.Sprintf("check_unknown\t%d\ttx", res.Unknown), fmt.Sprintf("check_duplicate_refs\t%d\trefs", res.DuplicateRefs),
 		fmt.Sprintf("check_missing_acknowledged\t%d\ttx", res.MissingAcknowledged), fmt.Sprintf("check_wrong_balances\t%d\twallets", res.WrongBalances),
-		fmt.Sprintf("check_total_mismatch\t%d\tbool", b2i(res.TotalMismatch)))
+		fmt.Sprintf("check_total_mismatch\t%d\tbool", b2i(res.TotalMismatch)),
+		fmt.Sprintf("check_first_read_violations\t%d\tfindings", firstViolations))
 	if err := os.WriteFile(filepath.Join(*dir, "summary.tsv"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
 		fmt.Fprintln(errw, "wallet-run:", err)
 		return exitUsage
 	}
+	// run.json last: whoever sees it finds summary.tsv and check.json in place
+	_ = writeJSON(filepath.Join(*dir, "run.json"), map[string]any{"start_unix_ns": info.StartUnixNs, "end_ns": endNs, "transfers": len(ops)})
 	b, _ := json.Marshal(res)
 	fmt.Fprintln(out, string(b))
 	if res.Violations() > 0 {
@@ -272,6 +292,10 @@ func cmdWalletReport(args []string, out, errw io.Writer) int {
 		fmt.Fprintln(errw, "wallet-report:", err)
 		return exitUsage
 	}
+	if info.StartUptimeNs <= 0 {
+		fmt.Fprintln(errw, "wallet-report: start.json has no start_uptime_ns: the events cannot be placed in the run")
+		return exitUsage
+	}
 	ops, err := readOps(filepath.Join(*dir, "ops.jsonl"))
 	if err != nil {
 		fmt.Fprintln(errw, "wallet-report:", err)
@@ -307,8 +331,18 @@ func cmdWalletReport(args []string, out, errw io.Writer) int {
 			endNs = o.CompleteNs
 		}
 	}
+	for name, ns := range ev { // an event later than the end of the run + 60 s, or before its start, means the two clocks are not the same clock
+		if ns > endNs+60e9 || ns < -60e9 {
+			fmt.Fprintf(errw, "wallet-report: event %q lies %.1f s from the run (run length %.1f s): the clocks of the script and of the load differ, nothing is reported\n", name, float64(ns)/1e9, float64(endNs)/1e9)
+			return exitUsage
+		}
+	}
 	w0 := int64(*warmup) * 1e9
 	rec := wallet.Recover(ops, w0, bg, endNs)
+	if rec.OutOfRange {
+		fmt.Fprintf(errw, "wallet-report: the event %q (%.1f s) is outside the measured part of the run (%d s warm-up, %.1f s long): nothing is reported\n", *begin, float64(bg)/1e9, *warmup, float64(endNs)/1e9)
+		return exitUsage
+	}
 	if en == bg { // an instant (a fault): the "during" window lasts until the acknowledged rate is back, at least a second
 		switch {
 		case rec.NeverRecovered:
@@ -329,10 +363,24 @@ func cmdWalletReport(args []string, out, errw io.Writer) int {
 	lines = append(lines,
 		fmt.Sprintf("during_window\t%.1f\ts", float64(en-bg)/1e9),
 		fmt.Sprintf("first_ok_after_event\t%.1f\tms", rec.FirstOKAfterMs),
-		fmt.Sprintf("first_ok_after_outage\t%.1f\tms", rec.OutageEndMs),
+		fmt.Sprintf("first_ok_after_longest_gap\t%.1f\tms", rec.OutageEndMs),
 		fmt.Sprintf("longest_gap_without_ok\t%.1f\tms", rec.LongestGapMs),
 		fmt.Sprintf("rate_recovered_after\t%.0f\ts", rec.RecoveredAfterS),
+		fmt.Sprintf("rate90_recovered_after\t%.0f\ts", rec.Recovered90S),
+		fmt.Sprintf("disturbed_first\t%.1f\tms", rec.DisturbedFirstMs), fmt.Sprintf("disturbed_until\t%.1f\tms", rec.DisturbedUntilMs),
+		fmt.Sprintf("disturbed_transfers\t%d\ttx", rec.DisturbedCount), fmt.Sprintf("disturbed_failed\t%d\ttx", rec.DisturbedFailed),
+		fmt.Sprintf("disturbed_unknown\t%d\ttx", rec.DisturbedUnknown), fmt.Sprintf("disturbed_wallets\t%d\twallets", rec.DisturbedWallets),
+		fmt.Sprintf("disturbed_share\t%.3f\tfraction", rec.AffectedShare),
 		fmt.Sprintf("rate_never_recovered\t%d\tbool", b2i(rec.NeverRecovered)))
+	// who was primary: the scripts write "promoted" (a new primary observed, uptime) after the fault and "repair" when the victim was started again
+	if p, ok := ev["promoted"]; ok {
+		lines = append(lines, "failover_observed\t1\tbool", fmt.Sprintf("promoted_after_fault\t%.2f\ts", float64(p-bg)/1e9))
+		if rp, ok := ev["repair"]; ok {
+			lines = append(lines, fmt.Sprintf("repair_before_promotion\t%d\tbool", b2i(rp < p)))
+		}
+	} else if _, ok := ev["repair"]; ok {
+		lines = append(lines, "failover_observed\t0\tbool")
+	}
 	for name, ns := range ev {
 		lines = append(lines, fmt.Sprintf("event_%s_at\t%.3f\ts", name, float64(ns)/1e9))
 	}
@@ -345,19 +393,19 @@ func cmdWalletReport(args []string, out, errw io.Writer) int {
 	return exitOK
 }
 
-// uptimeNs reads /proc/uptime (the whole machine's clock, the same file the scripts read for their events) in nanoseconds, 0 when it cannot be read.
-func uptimeNs() int64 {
+// uptimeNs reads /proc/uptime (the clock of the kernel; the scripts read the same file for their events, which is the same clock only when the shell and the client container share one kernel, see the rerun guide) in nanoseconds, with a resolution of 10 ms. An error is never turned into 0.
+func uptimeNs() (int64, error) {
 	b, err := os.ReadFile("/proc/uptime")
 	if err != nil {
-		return 0
+		return 0, err
 	}
 	f := strings.Fields(string(b))
 	if len(f) == 0 {
-		return 0
+		return 0, fmt.Errorf("empty /proc/uptime")
 	}
 	v, err := strconv.ParseFloat(f[0], 64)
-	if err != nil {
-		return 0
+	if err != nil || v <= 0 {
+		return 0, fmt.Errorf("unreadable /proc/uptime %q", f[0])
 	}
-	return int64(v * 1e9)
+	return int64(v * 1e9), nil
 }
