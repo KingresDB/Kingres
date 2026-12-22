@@ -371,6 +371,8 @@ func cmdWalletReport(args []string, out, errw io.Writer) int {
 		fmt.Sprintf("disturbed_transfers\t%d\ttx", rec.DisturbedCount), fmt.Sprintf("disturbed_failed\t%d\ttx", rec.DisturbedFailed),
 		fmt.Sprintf("disturbed_unknown\t%d\ttx", rec.DisturbedUnknown), fmt.Sprintf("disturbed_wallets\t%d\twallets", rec.DisturbedWallets),
 		fmt.Sprintf("disturbed_share\t%.3f\tfraction", rec.AffectedShare),
+		fmt.Sprintf("before_disturbed_per_s\t%.3f\ttx/s", rec.BeforeDisturbedPerS), fmt.Sprintf("disturbed_until_above_noise\t%.1f\tms", rec.DisturbedUntilNoiseMs),
+		fmt.Sprintf("before_share_seconds_below_90\t%.3f\tfraction", rec.Before90LowShare),
 		fmt.Sprintf("rate_never_recovered\t%d\tbool", b2i(rec.NeverRecovered)))
 	// who was primary: the scripts write "promoted" (a new primary observed, uptime) after the fault and "repair" when the victim was started again
 	if p, ok := ev["promoted"]; ok {

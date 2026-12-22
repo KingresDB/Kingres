@@ -277,3 +277,33 @@ func TestRecoverRefusesAnEventOutsideTheRun(t *testing.T) {
 		t.Fatalf("an event before the start is out of range: %+v", r)
 	}
 }
+
+// A retry that happens in normal operation must not stretch disturbed_until to the end of the run: the noise of the window before the event is measured and the
+// second figure counts only seconds above twice that noise (review round 2, N8).
+func TestRecoverNoiseBaseline(t *testing.T) {
+	sec := int64(1e9)
+	var ops []Op
+	for s := int64(0); s < 60; s++ {
+		for i := int64(0); i < 10; i++ {
+			c := s*sec + i*sec/10 + 1
+			op := Op{From: i + 1, Outcome: OutcomeOK, Attempts: 1, InvokeNs: c - 2e6, CompleteNs: c}
+			if i == 0 && (s < 10 || s == 55) { // one retry a second before the event, and a stray one at the end
+				op.Attempts = 2
+			}
+			if s >= 20 && s < 25 && i < 5 {
+				op.Outcome = OutcomeFail
+			}
+			ops = append(ops, op)
+		}
+	}
+	r := Recover(ops, 2*sec, 20*sec, 60*sec)
+	if r.BeforeDisturbedPerS <= 0 {
+		t.Fatalf("no noise measured: %+v", r)
+	}
+	if r.DisturbedUntilMs < 34000 {
+		t.Fatalf("the raw figure sees the stray retry at 35 s: %+v", r)
+	}
+	if r.DisturbedUntilNoiseMs < 5000 || r.DisturbedUntilNoiseMs > 6000 {
+		t.Fatalf("above-noise figure should end near 5 s: %+v", r)
+	}
+}

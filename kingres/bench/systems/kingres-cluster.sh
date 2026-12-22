@@ -114,6 +114,7 @@ group_primary() { shard_psql "SELECT host || ':' || port FROM kingres.node WHERE
 # so the restart is no downtime that matters; the cluster is waited for again afterwards.
 apply_common() {
   local dir="$1" items body out prev i id
+  command -v jq >/dev/null || die "jq is needed to apply the common settings (it builds the configuration request); install it on the host"
   mkdir -p "${dir}"
   : >"${dir}/config-refused.tsv"
   items="$(awk -F= '/^[[:space:]]*#/ || NF < 2 { next } { n = $1; v = $2; gsub(/^[ \t]+|[ \t]+$/, "", n); gsub(/^[ \t]+|[ \t]+$/, "", v); print n "\t" v }' "${here}/pg-common.conf" |
@@ -142,6 +143,9 @@ apply_common() {
   fi
   rest 1 GET /config/summary | head -1 | cut -c1-400 >"${dir}/config-summary.json" || true
   kgb_wait 300 cluster_whole || die "the cluster is not whole after the configuration change"
+  # an early failover (a restart that made a group fail over, with the 30 s timeout and the cooldown of 5 minutes per group) would hide in the baseline of the cell and could
+  # refuse the cell's own failover: the cluster must have carried out none
+  [ "$(failover_reports)" = 0 ] || die "the cluster carried out a failover during set-up or the configuration change ($(failover_reports) reports): the cell would not start from a clean state"
 }
 
 # start_server N: the volume and the container of server N (server N has the address 172.30.0.1N)

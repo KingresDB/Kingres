@@ -40,6 +40,8 @@ type cellAgg struct {
 	workload, system, params string
 	reps, invalid            int
 	invalidWhy               []string
+	findings                 []string // violations, failed runs and transient first-read violations, listed first in the report
+	violations               int
 	fig                      map[string]*figure
 	digests                  map[string]string // digest figure name -> value (first repetition; a change inside a cell is refused by the workload)
 }
@@ -104,10 +106,8 @@ func writeCampaignReport(dir string, w io.Writer) error {
 	}
 	var findings []string
 	for _, c := range cells {
-		for _, why := range c.invalidWhy {
-			if strings.Contains(why, "invariant violation") || strings.Contains(why, "run of this repetition failed") || strings.Contains(why, "no meta.json") {
-				findings = append(findings, fmt.Sprintf("- %s | %s | %s: %s", c.workload, c.system, c.params, why))
-			}
+		for _, why := range c.findings {
+			findings = append(findings, fmt.Sprintf("- %s | %s | %s: %s", c.workload, c.system, c.params, why))
 		}
 	}
 	if len(findings) > 0 {
@@ -124,7 +124,11 @@ func writeCampaignReport(dir string, w io.Writer) error {
 			cur = c.workload
 			fmt.Fprintf(w, "## %s\n\n", cur)
 		}
-		fmt.Fprintf(w, "### %s, %s (%d valid repetition(s), %d invalid)\n\n", c.system, c.params, c.reps-c.invalid, c.invalid)
+		hv := ""
+		if c.violations > 0 {
+			hv = fmt.Sprintf(", **%d with violations of the invariants**", c.violations)
+		}
+		fmt.Fprintf(w, "### %s, %s (%d valid repetition(s), %d invalid%s)\n\n", c.system, c.params, c.reps-c.invalid, c.invalid, hv)
 		fmt.Fprintf(w, "%s\n\n", reportShort)
 		for _, why := range c.invalidWhy {
 			fmt.Fprintf(w, "- invalid repetition: %s\n", why)
@@ -146,6 +150,9 @@ func writeCampaignReport(dir string, w io.Writer) error {
 			mid := s[len(s)/2]
 			if violationFigure(n) || n == "check_first_read_violations" {
 				mid = s[len(s)-1] // a finding is never averaged: the column shows the maximum
+			}
+			if n == "failover_observed" {
+				mid = s[0] // reported as the minimum: one repetition without a failover (a restart in place) must show
 			}
 			fmt.Fprintf(w, "| %s | %s | %s | %s | %s |\n", n, num(mid), num(s[0]), num(s[len(s)-1]), f.unit)
 		}
@@ -181,10 +188,19 @@ func readCells(root string) ([]*cellAgg, error) {
 				continue // rep1.log and the like sit next to the repetition directories
 			}
 			c.reps++
-			if why := repInvalid(r); why != "" {
+			if why, kind := repInvalid(r); why != "" {
 				c.invalid++
 				c.invalidWhy = append(c.invalidWhy, filepath.Base(r)+": "+why)
+				if kind != "" {
+					c.findings = append(c.findings, filepath.Base(r)+": "+why)
+				}
+				if kind == "violation" {
+					c.violations++
+				}
 				continue
+			}
+			if tf := transientFinding(r); tf != "" {
+				c.findings = append(c.findings, filepath.Base(r)+": "+tf)
 			}
 			b, err := os.ReadFile(filepath.Join(r, "summary.tsv"))
 			if err != nil {
@@ -323,29 +339,12 @@ func maxOf(v []float64) float64 {
 	return m
 }
 
-// repInvalid says why a repetition directory must not enter any median, or "" when it may. A repetition is invalid when it has no meta.json (the
-// orchestrator writes one for every repetition it accepts), when meta.json says so, when it is the directory of a failed run (rep<k>-failed<n>), or when
-// its own summary reports a finding of the invariant check (a duplicated, lost or changed transfer, a wrong balance or total, a read-back that failed).
-// The findings are listed with the first examples of check.json, because a violation is a result of the cell and never a figure to be averaged.
-func repInvalid(r string) string {
+// repInvalid says why a repetition directory must not enter any median, with its kind, or "" when it may. The kind is machine-readable and decides what the report lists
+// first: "violation" (the summary reports a finding of the invariant check: a duplicated, lost or changed transfer, a wrong balance or total, a failed read-back; this wins over
+// any meta.json, also over a proof run), "failure" (the directory of a failed run, a `kind` of "failure" in meta.json, or no meta.json at all), and "" for the other invalid
+// repetitions (a machine that was not fit, a foreign load, a proof run), which are counted and shown under their cell. A violation is a result of the cell and never a figure to be averaged.
+func repInvalid(r string) (why, kind string) {
 	base := filepath.Base(r)
-	if b, err := os.ReadFile(filepath.Join(r, "meta.json")); err != nil {
-		return "no meta.json (the run did not finish or was not accepted by the orchestrator)"
-	} else {
-		var m struct {
-			Valid  *bool  `json:"valid"`
-			Reason string `json:"reason"`
-		}
-		if json.Unmarshal(b, &m) != nil || m.Valid == nil {
-			return "meta.json cannot be read"
-		}
-		if !*m.Valid {
-			return m.Reason
-		}
-	}
-	if strings.Contains(base, "-failed") {
-		return "the run of this repetition failed"
-	}
 	if s, err := os.ReadFile(filepath.Join(r, "summary.tsv")); err == nil {
 		for _, l := range strings.Split(string(s), "\n") {
 			f := strings.Split(l, "\t")
@@ -353,7 +352,45 @@ func repInvalid(r string) string {
 				continue
 			}
 			if v, err := strconv.ParseFloat(f[1], 64); err == nil && v > 0 && violationFigure(f[0]) {
-				return "invariant violation: " + f[0] + " = " + f[1] + examples(r)
+				return "invariant violation: " + f[0] + " = " + f[1] + examples(r), "violation"
+			}
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(r, "meta.json"))
+	if err != nil {
+		return "no meta.json (the run did not finish or was not accepted by the orchestrator)", "failure"
+	}
+	var m struct {
+		Valid  *bool  `json:"valid"`
+		Kind   string `json:"kind"`
+		Reason string `json:"reason"`
+	}
+	if json.Unmarshal(b, &m) != nil || m.Valid == nil {
+		return "meta.json cannot be read", "failure"
+	}
+	if !*m.Valid {
+		if m.Kind == "failure" || m.Kind == "violation" {
+			return "the run of this repetition failed: " + m.Reason, m.Kind
+		}
+		return m.Reason, ""
+	}
+	if strings.Contains(base, "-failed") {
+		return "the run of this repetition failed", "failure"
+	}
+	return "", ""
+}
+
+// transientFinding is the text for a repetition that is valid but whose first read-back saw a violation that the second read did not (a snapshot per shard group).
+func transientFinding(r string) string {
+	s, err := os.ReadFile(filepath.Join(r, "summary.tsv"))
+	if err != nil {
+		return ""
+	}
+	for _, l := range strings.Split(string(s), "\n") {
+		f := strings.Split(l, "\t")
+		if len(f) >= 2 && f[0] == "check_first_read_violations" {
+			if v, err := strconv.ParseFloat(f[1], 64); err == nil && v > 0 {
+				return fmt.Sprintf("the first read-back found %s violation(s) that the second read, after a pause, did not (kept as a finding; see check-first-read.json)", f[1])
 			}
 		}
 	}

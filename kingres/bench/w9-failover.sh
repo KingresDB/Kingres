@@ -94,6 +94,9 @@ kgb_client_stop_loads # a load left by an earlier cell must not write into this 
 kgb_clock_check || die "the clock of the shell and the clock of kgb-client (/proc/uptime) differ by more than 0.5 s: the events cannot be placed in the load (Docker must run in the kernel of this shell)"
 mkdir -p "${out}/settings"
 "${here}/systems/settings-check.sh" "${system}" "${out}/settings" # the settings every instance really has, compared with pg-common.conf (fails on an unexplained difference)
+if [ "${system}" = s4 ]; then # nothing may have failed over before the cell's own fault
+  [ "$("${sysctl_}" failover-reports 2>/dev/null || echo x)" = 0 ] || die "the cluster has failover reports before the fault of the cell"
+fi
 note "fault ${fault} on ${victim} of ${system}"
 
 # 2. the load, in the background of the client; the fault clock starts when the load has set up and started
@@ -124,7 +127,17 @@ rdone="${out}/.promoted"; rm -f "${rdone}"
 poll_promotion() { # writes the event `promoted` once, and the file that the main flow waits for
   local deadline=$(( $(up_s) + max_down + 60 ))
   while [ "$(up_s)" -lt "${deadline}" ]; do
-    if promoted_now; then event promoted; : >"${rdone}"; return 0; fi
+    if promoted_now; then
+      event promoted; : >"${rdone}"
+      # S4 only: the second instant, the moment the control plane's failover report exists (written when the failover task ends); S2 has no such record
+      if [ "${system}" = s4 ]; then
+        while [ "$(up_s)" -lt "${deadline}" ]; do
+          if [ "$("${sysctl_}" failover-reports 2>/dev/null || echo 0)" -gt "${reports_before}" ]; then event failover_report; break; fi
+          sleep 1
+        done
+      fi
+      return 0
+    fi
     sleep 0.5
   done
 }

@@ -135,9 +135,25 @@ write_meta() { # write_meta DIR VALID REASON LOAD_BEFORE (a proof run is never v
 
 # mark_failed DIR TARGET: the repetition failed (a violation of an invariant, an error, a run that did not finish). It is invalid, it stays as evidence under a name that the
 # report lists first, and no figure of it enters a median (campaign-report also refuses any repetition without meta.json and every rep*-failed* directory).
-mark_failed() {
-  printf '{"valid":false,"reason":"the run failed or an invariant was violated: see stderr.txt and check.json"}\n' >"$1/meta.json"
+# The meta.json has a machine-readable "kind" that the report filters on: "violation" (an invariant of the check was violated: a result of the cell, never retried) or "failure"
+# (set-up, infrastructure, a run that did not finish: may be run again).
+has_violation() { # has_violation DIR: the summary of the run reports a finding of the invariant check
+  [ -s "$1/summary.tsv" ] && awk -F'\t' '$1 ~ /^check_(violations|duplicate_refs|missing_acknowledged|wrong_balances|total_mismatch|read_back_error)$/ && $2 + 0 > 0 { f = 1 } END { exit f ? 0 : 1 }' "$1/summary.tsv"
+}
+mark_failed() { # mark_failed DIR TARGET: sets LAST_KIND to violation or failure
+  if has_violation "$1"; then LAST_KIND=violation; else LAST_KIND=failure; fi
+  if [ "${LAST_KIND}" = violation ]; then
+    printf '{"valid":false,"kind":"violation","reason":"an invariant of the run was violated: see check.json and summary.tsv"}\n' >"$1/meta.json"
+  else
+    printf '{"valid":false,"kind":"failure","reason":"the run failed before it could check anything: see stderr.txt"}\n' >"$1/meta.json"
+  fi
   rm -rf "$2"; mv "$1" "$2"
+}
+# gate_failed CELLDIR REASON: a gate before a cell (the system did not come up, the settings or the clock check failed) makes the cell invalid and the campaign goes on
+gate_failed() {
+  mkdir -p "$1/rep1-failed1"
+  printf '{"valid":false,"kind":"failure","reason":"%s"}\n' "$2" >"$1/rep1-failed1/meta.json"
+  cnote "${1##*/}: GATE FAILED, the cell is invalid and the campaign goes on: $2"
 }
 
 # run_script_rep CELLDIR REP SCRIPT ARGS...: a repetition of a cell that has a script of its own (rb, fw); a failed one is marked and the repetition is run again, up to three tries
@@ -157,6 +173,8 @@ run_script_rep() {
     mkdir -p "${d}/rep${r}"
     cp "${d}/rep${r}.log" "${d}/rep${r}/stderr.txt" 2>/dev/null || true
     mark_failed "${d}/rep${r}" "${d}/rep${r}-failed${try}"
+    # a violation is a finding about the system: it is never run again, and it stops the cell
+    if [ "${LAST_KIND}" = violation ]; then cnote "${d##*/} rep${r}: INVARIANT VIOLATION kept as a finding, not repeated"; return 1; fi
   done
   return 1
 }
@@ -185,6 +203,7 @@ run_wl_rep() { # run_wl_rep SYSTEM WORKLOAD CELLDIR REP ARGS...
     docker cp kgb-client:/out/cell/. "${ad}/" >/dev/null 2>&1 || true # what the run wrote before it failed (ops, check.json) stays as evidence
     docker exec kgb-client rm -rf /out/cell || true
     mark_failed "${ad}" "${d}/rep${r}-failed${try}"
+    if [ "${LAST_KIND}" = violation ]; then cnote "${d##*/} rep${r}: INVARIANT VIOLATION kept as a finding, not repeated"; return 1; fi
   done
   return 1
 }
@@ -213,12 +232,19 @@ while IFS= read -r line || [ -n "${line}" ]; do
   prepare_machine_description
   case "${kind}" in
     wl)
-      if [ "${cur_key}" != "${key}" ]; then cleanup; cur_sys=""; sys_up "${s}"; cur_sys="${s}"; cur_key="${key}"; fi
+      d="${out}/cells/${id}"; mkdir -p "${d}"
+      if [ "${cur_key}" != "${key}" ]; then
+        cleanup; cur_sys=""; cur_key=""
+        if ! sys_up "${s}"; then gate_failed "${d}" "the system ${s} did not come up"; cleanup; continue; fi
+        cur_sys="${s}"; cur_key="${key}"
+      fi
       # shellcheck source=systems/common.sh
       . "${sys}/common.sh"; kgb_bench_sync; kgb_client_up; connstrs "${s}"
-      kgb_clock_check || die "the clock of the shell and of kgb-client differ by more than 0.5 s"
-      if [ ! -d "${out}/settings/${s}" ]; then "${sys}/settings-check.sh" "${s}" "${out}/settings/${s}"; fi # what every instance of the system really has; fails on an unexplained difference
-      d="${out}/cells/${id}"; mkdir -p "${d}"
+      if ! kgb_clock_check; then gate_failed "${d}" "the clock of the shell and of kgb-client differ by more than 0.5 s"; continue; fi
+      # what every instance of the system really has; a check that failed is never skipped on a later start (only a passing check writes the marker)
+      if [ ! -f "${out}/settings/${s}/ok" ] && ! "${sys}/settings-check.sh" "${s}" "${out}/settings/${s}" 2>"${d}/settings-check.stderr"; then
+        gate_failed "${d}" "the settings check of ${s} failed: see settings-check.stderr and the settings directory"; continue
+      fi
       for ((r = 1; r <= reps; r++)); do run_wl_rep "${s}" "${w}" "${d}" "${r}" ${extra[@]+"${extra[@]}"} || break; done
       ;;
     fo | mv)

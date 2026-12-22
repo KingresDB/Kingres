@@ -9,5 +9,6 @@
 # (POST /config/changes/preview, /config/changes, /config/restarts at the cluster level; the product's text for what it refuses is kept in config-refused.tsv of the cell).
 # After that the read-out equals the file on every instance except shared_preload_libraries. fsync, full_page_writes, synchronous_commit, wal_level, huge_pages, ssl,
 # ssl_min_protocol_version and password_encryption are refused or managed by the product and already equal the file, as the read-out shows.
-s3 shared_preload_libraries required by the product: "shared_preload_libraries is managed by kingresd: the extensions of the cluster (kingres_shard, kingres_ledger, kingres_columnar, pg_stat_statements, kingres_ldap_password) are loaded through it."
-s4 shared_preload_libraries required by the product: "shared_preload_libraries is managed by kingresd: the extensions of the cluster (kingres_shard, kingres_ledger, kingres_columnar, pg_stat_statements, kingres_ldap_password) are loaded through it."
+# SYSTEM NAME ~PATTERN REASON: the pattern (an extended regular expression) must match the value the instance has, so that a wrong value of a listed setting fails the check.
+s3 shared_preload_libraries ~(^|,)pg_stat_statements(,|$) required by the product: "shared_preload_libraries is managed by kingresd: the extensions of the cluster (kingres_shard, kingres_ledger, kingres_columnar, pg_stat_statements, kingres_ldap_password) are loaded through it."
+s4 shared_preload_libraries ~(^|,)pg_stat_statements(,|$) required by the product: "shared_preload_libraries is managed by kingresd: the extensions of the cluster (kingres_shard, kingres_ledger, kingres_columnar, pg_stat_statements, kingres_ldap_password) are loaded through it."

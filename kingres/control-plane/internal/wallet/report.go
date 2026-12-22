@@ -94,14 +94,17 @@ type Recovery struct {
 	BeforeRate      float64 `json:"before_rate_tps"`
 	NeverRecovered  bool    `json:"never_recovered"`
 	// What a partial outage looks like: the transfers that completed after the event and were disturbed (failed, unknown, or acknowledged only after a retry).
-	DisturbedFirstMs float64 `json:"disturbed_first_ms"`  // event to the first disturbed transfer to complete (-1: none)
-	DisturbedUntilMs float64 `json:"disturbed_until_ms"`  // event to the last disturbed transfer to complete (-1: none): the service of the affected part is whole again after this
-	DisturbedCount   int     `json:"disturbed_transfers"` // disturbed transfers that completed from the event on
-	DisturbedFailed  int     `json:"disturbed_failed"`
-	DisturbedUnknown int     `json:"disturbed_unknown"`
-	DisturbedWallets int     `json:"disturbed_wallets"` // distinct source wallets of the disturbed transfers: the part of the wallet range that felt the outage
-	AffectedShare    float64 `json:"disturbed_share"`   // disturbed transfers over all transfers that completed from the event to DisturbedUntil
-	OutOfRange       bool    `json:"out_of_range"`      // the event lies after the end of the run: nothing is measured
+	DisturbedFirstMs      float64 `json:"disturbed_first_ms"`  // event to the first disturbed transfer to complete (-1: none)
+	DisturbedUntilMs      float64 `json:"disturbed_until_ms"`  // event to the last disturbed transfer to complete (-1: none): the service of the affected part is whole again after this
+	DisturbedCount        int     `json:"disturbed_transfers"` // disturbed transfers that completed from the event on
+	DisturbedFailed       int     `json:"disturbed_failed"`
+	DisturbedUnknown      int     `json:"disturbed_unknown"`
+	DisturbedWallets      int     `json:"disturbed_wallets"`              // distinct source wallets of the disturbed transfers: the part of the wallet range that felt the outage
+	AffectedShare         float64 `json:"disturbed_share"`                // disturbed transfers over all transfers that completed from the event to DisturbedUntil
+	OutOfRange            bool    `json:"out_of_range"`                   // the event lies after the end of the run: nothing is measured
+	BeforeDisturbedPerS   float64 `json:"before_disturbed_per_s"`         // the noise: disturbed transfers a second in the window before the event (a retry that happens in normal operation)
+	DisturbedUntilNoiseMs float64 `json:"disturbed_until_above_noise_ms"` // event to the end of the last whole second whose disturbed count exceeds twice the noise (-1: none)
+	Before90LowShare      float64 `json:"before_share_seconds_below_90"`  // share of the whole seconds before the event with fewer acknowledged transfers than 90 percent of that window mean: the jitter rate90 must be read against
 }
 
 // Recover measures the recovery after the event at eventNs, against the acknowledged rate of the window [beforeFrom, eventNs). endNs is the end of the run.
@@ -172,6 +175,7 @@ func Recover(ops []Op, beforeFrom, eventNs, endNs int64) Recovery {
 		r.Recovered90S = float64(last90 + 1)
 	}
 	r.disturbed(ops)
+	r.noise(ops, beforeFrom)
 	switch {
 	case last == nsec-1 && nsec > 0:
 		r.NeverRecovered = true
@@ -241,5 +245,58 @@ func (r *Recovery) disturbed(ops []Op) {
 	}
 	if inWindow > 0 {
 		r.AffectedShare = float64(dist) / float64(inWindow)
+	}
+}
+
+// noise measures what the window before the event looks like: the disturbed transfers a second in normal operation, and how often a whole second falls below 90
+// percent of the window's own mean. disturbed_until is then also given as the end of the last second whose disturbed count is above twice that noise (and at least one).
+func (r *Recovery) noise(ops []Op, beforeFrom int64) {
+	r.DisturbedUntilNoiseMs = -1
+	nb := int((r.EventNs - beforeFrom) / 1e9)
+	if nb < 1 {
+		return
+	}
+	okSec := make([]int, nb)
+	var dist, okTotal int
+	for _, o := range ops {
+		if o.CompleteNs < beforeFrom || o.CompleteNs >= beforeFrom+int64(nb)*1e9 {
+			continue
+		}
+		if o.Outcome != OutcomeOK || o.Attempts > 1 {
+			dist++
+		}
+		if o.Outcome == OutcomeOK {
+			okSec[int((o.CompleteNs-beforeFrom)/1e9)]++
+			okTotal++
+		}
+	}
+	r.BeforeDisturbedPerS = float64(dist) / float64(nb)
+	mean := float64(okTotal) / float64(nb)
+	low := 0
+	for _, c := range okSec {
+		if float64(c) < mean*0.9 {
+			low++
+		}
+	}
+	r.Before90LowShare = float64(low) / float64(nb)
+	// the last second after the event whose disturbed count exceeds twice the noise
+	last := -1
+	counts := map[int]int{}
+	for _, o := range ops {
+		if o.CompleteNs >= r.EventNs && (o.Outcome != OutcomeOK || o.Attempts > 1) {
+			counts[int((o.CompleteNs-r.EventNs)/1e9)]++
+		}
+	}
+	thr := 2 * r.BeforeDisturbedPerS
+	if thr < 1 {
+		thr = 1 // one stray retry in a second is not an outage
+	}
+	for s, c := range counts {
+		if float64(c) > thr && s > last {
+			last = s
+		}
+	}
+	if last >= 0 {
+		r.DisturbedUntilNoiseMs = float64(last+1) * 1000
 	}
 }

@@ -25,18 +25,27 @@ system="${1:-}" dir="${2:-}"
 if [ -z "${system}" ] || [ -z "${dir}" ]; then die "usage: settings-check.sh s1|s2|s3|s4 DIR"; fi
 mkdir -p "${dir}"
 
-# instance_psql NAME prints the command line that runs psql in the instance (a read-only session on its first database)
+# psql_of INSTANCE prints the command line that runs psql in the instance (a read-only session on its first database). An instance is CONTAINER or CONTAINER:PORT.
+# S1 is read over the local socket (its initdb uses trust for local and scram for TCP), S2 over TCP on 127.0.0.1 (trust there), S3 and S4 as the service role.
 psql_of() {
+  local c="${1%%:*}" port="${1##*:}"
+  [ "${port}" != "${1}" ] || port=5432
   case "${system}" in
-    s1) echo "docker exec kgb-s1 psql -X -At -h 127.0.0.1 -U postgres -d postgres" ;;
-    s2) echo "docker exec $1 psql -X -At -h 127.0.0.1 -U postgres -d postgres" ;;
-    s3 | s4) echo "docker exec -e PGPASSWORD=$(docker exec "$1" cat /var/lib/kingres/service-credentials) $1 psql -X -At -h 127.0.0.1 -p 5432 -U kingresd -d bench" ;;
+    s1) echo "docker exec kgb-s1 psql -X -At -U postgres -d postgres" ;;
+    s2) echo "docker exec ${c} psql -X -At -h 127.0.0.1 -U postgres -d postgres" ;;
+    s3 | s4) echo "docker exec -e PGPASSWORD=$(docker exec "${c}" cat /var/lib/kingres/service-credentials) ${c} psql -X -At -h 127.0.0.1 -p ${port} -U kingresd -d bench" ;;
   esac
 }
 case "${system}" in
   s1) insts="kgb-s1" ;;
   s2) insts="$(docker ps --format '{{.Names}}' | grep -E '^kgb-pg[0-9]+$' | sort)" ;;
-  s3 | s4) insts="$(docker ps --format '{{.Names}}' | grep -E '^kgb-k[0-9]+$' | sort)" ;;
+  s3 | s4)
+    # every instance of the shard catalog (kingres.node): the primaries and the standbys, with the port each runs on
+    first="$(docker ps --format '{{.Names}}' | grep -E '^kgb-k[0-9]+$' | sort | head -1)"
+    [ -n "${first}" ] || die "no server of ${system} runs"
+    # shellcheck disable=SC2046
+    insts="$($(psql_of "${first}") -c "SELECT host || ':' || port FROM kingres.node ORDER BY host, port")"
+    [ -n "${insts}" ] || insts="$(docker ps --format '{{.Names}}' | grep -E '^kgb-k[0-9]+$' | sort)" ;;
   *) die "unknown system ${system}" ;;
 esac
 [ -n "${insts}" ] || die "no instance of ${system} runs"
@@ -52,10 +61,12 @@ awk -F= '
     print n "\t" v }' "${here}/pg-common.conf" >"${expected}"
 
 fail=0
+rm -f "${dir}/ok"
 : >"${dir}/settings-differences.txt"
 for i in ${insts}; do
   # shellcheck disable=SC2046
   p="$(psql_of "${i}")"
+  i="${i//:/-}" # the label of the instance in file names (kgb-k3-6432)
   ${p} -F $'\t' -c "SELECT name, setting, coalesce(unit, ''), source FROM pg_settings ORDER BY name" >"${dir}/settings-${i}.tsv" || die "cannot read pg_settings of ${i}"
   ${p} -c "SELECT coalesce(d.datname, '-'), coalesce(r.rolname, '-'), setconfig FROM pg_db_role_setting s LEFT JOIN pg_database d ON d.oid = s.setdatabase LEFT JOIN pg_roles r ON r.oid = s.setrole" >"${dir}/role-settings-${i}.txt" || true
   { ${p} -c "SELECT application_name, state, sync_state FROM pg_stat_replication ORDER BY 1" || true; printf 'synchronous_standby_names\t%s\n' "$(${p} -c "SHOW synchronous_standby_names" || true)"; } >"${dir}/replication-${i}.txt"
@@ -70,8 +81,14 @@ for i in ${insts}; do
         if (tolower(h) != tolower(w) && (h + 0 != w + 0 || h !~ /^[0-9.]+$/ || w !~ /^[0-9.]+$/)) print sys "\t" inst "\t" n "\t" w "\t" h } }' \
     "${expected}" "${dir}/settings-${i}.tsv" | sort >"${dir}/settings-diff-${i}.tsv"
   while IFS=$'\t' read -r s inst name want have; do
-    if grep -Eq "^${s}[[:space:]]+${name}[[:space:]]" "${here}/settings-differences.txt" 2>/dev/null; then
-      printf '%s\t%s\t%s\twanted %s\thas %s\tlisted: %s\n' "${s}" "${inst}" "${name}" "${want}" "${have}" "$(grep -E "^${s}[[:space:]]+${name}[[:space:]]" "${here}/settings-differences.txt" | cut -d' ' -f3-)" >>"${dir}/settings-differences.txt"
+    # a listed difference is "SYSTEM NAME ~PATTERN REASON": it explains the difference only when the value the instance has matches the extended regular expression
+    reason=""
+    while read -r ls ln lp lr; do
+      case "${ls}" in '#'* | '') continue ;; esac
+      if [ "${ls}" = "${s}" ] && [ "${ln}" = "${name}" ] && [[ "${have}" =~ ${lp#\~} ]]; then reason="${lr}"; break; fi
+    done <"${here}/settings-differences.txt"
+    if [ -n "${reason}" ]; then
+      printf '%s\t%s\t%s\twanted %s\thas %s\tlisted: %s\n' "${s}" "${inst}" "${name}" "${want}" "${have}" "${reason}" >>"${dir}/settings-differences.txt"
     else
       printf 'UNLISTED DIFFERENCE %s %s: %s wanted %s has %s\n' "${s}" "${inst}" "${name}" "${want}" "${have}" >&2
       printf '%s\t%s\t%s\twanted %s\thas %s\tUNLISTED\n' "${s}" "${inst}" "${name}" "${want}" "${have}" >>"${dir}/settings-differences.txt"
@@ -83,3 +100,5 @@ done
 # what the product refused of the common settings when they were applied at cluster setup (S3 and S4), with its own text: the reason for a listed difference
 if [ -n "${KGB_DATA:-}" ] && [ -f "${KGB_DATA}/kc/config/config-refused.tsv" ]; then cp "${KGB_DATA}/kc/config/config-refused.tsv" "${dir}/config-refused.tsv"; fi
 [ "${fail}" = 0 ] || [ -n "${KGB_SETTINGS_WARN:-}" ] || die "the settings of ${system} differ from pg-common.conf in a way that settings-differences.txt does not explain: ${dir}/settings-differences.txt"
+# the marker of a passing check, written last: the orchestrator skips the check only when it is there
+: >"${dir}/ok"
