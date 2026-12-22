@@ -270,10 +270,10 @@ sub wait_waiter
 # simple query); finish_psql() waits for it and returns (stdout, stderr).
 sub start_psql
 {
-	my ($node, $sql) = @_;
+	my ($node, $sql, @extra) = @_;
 	my ($out, $err) = ('', '');
 	my $h = IPC::Run::start(
-		[ 'psql', '-X', '-At', '-h', $node->host, '-p', $node->port, '-d', 'postgres', '-c', $sql ],
+		[ 'psql', '-X', '-At', @extra, '-h', $node->host, '-p', $node->port, '-d', 'postgres', '-c', $sql ],
 		'>', \$out, '2>', \$err);
 	return { h => $h, out => \$out, err => \$err };
 }

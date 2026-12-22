@@ -69,10 +69,10 @@ wait_catchup($n2, $s2);
 	$m2->stop('immediate');
 	$m2->start;
 	like($m2->safe_psql('postgres', 'SELECT in_doubt FROM kingres.xg_status()'), qr/xgf2_h/, 'F1: after a crash restart in place the prepared holder still holds the gate');
-	my $w = start_psql($m1, "$SER $HINT SELECT 'val=' || val FROM public.kv WHERE id = $id2; COMMIT;");
+	my $w = start_psql($m1, "$SER $HINT SELECT 'val=' || val FROM public.kv WHERE id = $id2; COMMIT;", "-v", "VERBOSITY=verbose");
 	ok(wait_waiter($m2), 'F1: a cross-group transaction waits at the gate after the restart');
 	my ($out, $err) = finish_psql($w);
-	like($err, qr/could not serialize access/, "F1: the waiter fails at the bound with 40001 ($err)");
+	like($err, qr/ERROR:  40001:/, "F1: the waiter fails at the bound with 40001 ($err)");
 	unlike($out, qr/val=/, 'F1: and reads nothing');
 
 	# F2: a restartpoint on the standby, a restart of it, an immediate stop of the primary, a promotion

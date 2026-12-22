@@ -25,6 +25,7 @@ sub rd { return "SELECT val FROM public.kv WHERE id = $_[0];"; }
 sub one { my ($s, $sql) = @_; return xqs($s, $sql); }
 sub reset_rows { $n1->safe_psql('postgres', 'UPDATE public.kv SET val = 1000'); }
 my $FAIL = qr/could not serialize access|permission denied|do not exist/;
+my $V = "\\set VERBOSITY verbose\n";
 
 # the scenario of the review: Q reads group 0 (snapshot), P (cross-group) commits on groups 0 and 1, Q reaches group 1 inside a savepoint; the step that makes Q
 # cross-group fails (with the $break of the variant), the application rolls back to the savepoint and reads group 1 again: that must be an error, never 2000
@@ -98,15 +99,15 @@ scenario('gate objects missing on the origin',
 	reset_rows();
 	my $holder = sess($n2);
 	one($holder, 'BEGIN; LOCK TABLE kingres.xg_gate_lock IN EXCLUSIVE MODE;');
-	my $q = sess($n1);
+	my $q = sess($n1); one($q, $V);
 	my ($o, $e) = one($q, "SET statement_timeout = 600; $SER $HINT " . rd($x0));
 	unlike($e, qr/ERROR/, 'B1: the transaction begins and reads its own group');
 	($o, $e) = one($q, 'SAVEPOINT a; ' . rd($x1));
-	like($e, qr/statement timeout|could not serialize/, "B1: the statement timeout ends the wait of the remote gate ($e)");
+	like($e, qr/ERROR:  (57014|40001):/, "B1: the statement timeout ends the wait of the remote gate ($e)");
 	one($holder, 'ROLLBACK;');
 	($o, $e) = one($q, 'ROLLBACK TO a; SET statement_timeout = 0; ' . rd($x1));
 	is($o, '', 'B1: no value is returned after the cancelled gate wait');
-	like($e, qr/could not serialize access/, 'B1: the next statement is a 40001');
+	like($e, qr/ERROR:  40001:/, 'B1: the next statement is a 40001');
 	$q->quit; $holder->quit;
 }
 
@@ -115,25 +116,25 @@ scenario('gate objects missing on the origin',
 	reset_rows();
 	my $holder = sess($n1);
 	one($holder, 'BEGIN; LOCK TABLE kingres.xg_gate IN EXCLUSIVE MODE;');
-	my $q = sess($n1);
+	my $q = sess($n1); one($q, $V);
 	my ($o, $e) = one($q, "SET statement_timeout = 600; $SER SAVEPOINT a; $HINT");
-	like($e, qr/statement timeout|could not serialize/, "B2: the statement timeout ends the wait of the local gate ($e)");
+	like($e, qr/ERROR:  (57014|40001):/, "B2: the statement timeout ends the wait of the local gate ($e)");
 	one($holder, 'ROLLBACK;');
 	($o, $e) = one($q, 'ROLLBACK TO a; SET statement_timeout = 0; ' . rd($x0) . rd($x1));
 	is($o, '', 'B2: no value is returned after the cancelled local gate wait');
-	like($e, qr/could not serialize access/, 'B2: the next statement is a 40001');
+	like($e, qr/ERROR:  40001:/, 'B2: the next statement is a 40001');
 	$q->quit; $holder->quit;
 }
 
 # 7. R2-2: a gated branch that is lost between the last statement and COMMIT (the PREPARE step) is a 40001 and not a connection error; nothing is committed
 {
 	reset_rows();
-	my $q = sess($n1);
+	my $q = sess($n1); one($q, $V);
 	my ($o, $e) = one($q, "$SER $HINT UPDATE public.kv SET val = 5000 WHERE id = $x1; " . rd($x0));
 	unlike($e, qr/ERROR/, 'lost before commit: a cross-group transaction wrote on group 1');
 	$n2->safe_psql('postgres', "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE state = 'idle in transaction' AND datname = 'postgres'");
 	($o, $e) = one($q, 'COMMIT;');
-	like($e, qr/could not serialize access/, "lost before commit: COMMIT is a 40001 ($e)");
+	like($e, qr/ERROR:  40001:/, "lost before commit: COMMIT is a 40001 ($e)");
 	unlike($e, qr/could not prepare|08006/, 'lost before commit: not reported as a connection failure');
 	is($n1->safe_psql('postgres', "SELECT val FROM public.kv WHERE id = $x1"), '1000', 'lost before commit: nothing was committed');
 	$q->quit;
@@ -144,11 +145,11 @@ scenario('gate objects missing on the origin',
 	reset_rows();
 	my $holder = sess($n2);
 	one($holder, 'BEGIN; LOCK TABLE kingres.xg_gate_lock IN EXCLUSIVE MODE;');
-	my $w = start_psql($n1, "$SER $HINT SELECT val FROM public.kv WHERE id = $x1; COMMIT;");
+	my $w = start_psql($n1, "$SER $HINT SELECT val FROM public.kv WHERE id = $x1; COMMIT;", "-v", "VERBOSITY=verbose");
 	ok(wait_waiter($n2), 'lost in the gate batch: the remote gate wait is in progress');
 	$n2->safe_psql('postgres', "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = 'postgres'");
 	my ($out, $err) = finish_psql($w);
-	like($err, qr/could not serialize access/, "lost in the gate batch: 40001 ($err)");
+	like($err, qr/ERROR:  40001:/, "lost in the gate batch: 40001 ($err)");
 	one($holder, 'ROLLBACK;');
 	$holder->quit;
 }
@@ -156,15 +157,15 @@ scenario('gate objects missing on the origin',
 # 9. R2-3: a gated branch whose session was lost: the statement that reaches that node again is a 40001 (the branch never starts over on a new snapshot)
 {
 	reset_rows();
-	my $q = sess($n1);
+	my $q = sess($n1); one($q, $V);
 	my ($o, $e) = one($q, "$SER $HINT " . rd($x1) . rd($x2));
 	unlike($e, qr/ERROR/, 'lost session: the transaction gated groups 1 and 2');
 	$n2->safe_psql('postgres', "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE state = 'idle in transaction' AND datname = 'postgres'");
 	($o, $e) = one($q, 'SAVEPOINT a; ' . rd($x1));
-	like($e, qr/could not serialize access/, "lost session: the next statement on that node is a 40001 ($e)");
+	like($e, qr/ERROR:  40001:/, "lost session: the next statement on that node is a 40001 ($e)");
 	($o, $e) = one($q, 'ROLLBACK TO a; ' . rd($x1));
 	is($o, '', 'lost session: and so is the one after the savepoint');
-	like($e, qr/could not serialize access/, 'lost session: 40001 again');
+	like($e, qr/ERROR:  40001:/, 'lost session: 40001 again');
 	$q->quit;
 }
 

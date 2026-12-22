@@ -3322,6 +3322,7 @@ prepare_one(KsConn *kc)
 			ereport(ERROR,
 					(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
 					 errmsg("could not serialize access: the cross-group transaction lost its session to node %s before it could commit", conn_label(kc)),
+					 errdetail_log("%s", kingres_shard_conn_error_text(kc->conn)),
 					 errhint("Nothing was committed.  Run the transaction again.")));
 		ereport(ERROR,
 				(errcode(ERRCODE_CONNECTION_FAILURE),
