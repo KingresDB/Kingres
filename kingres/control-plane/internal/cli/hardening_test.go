@@ -534,7 +534,7 @@ func TestSetupOperationsGetTheirTokenFromAFileAndNoBearer(t *testing.T) {
 	e := newEnv(t, f)
 	tok := filepath.Join(e.dir, "setup-token")
 	os.WriteFile(tok, []byte("one-time\n"), 0o600)
-	code, out, errs := e.run("api", "call", "checkSetupToken", "--secret-header", "X-Setup-Token="+tok)
+	code, out, errs := e.run("api", "call", "checkSetupToken", "--secret-header", "X-Setup-Token="+tok, "--yes")
 	if code != 0 {
 		t.Fatalf("exit %d %s", code, errs)
 	}

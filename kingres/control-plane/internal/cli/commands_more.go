@@ -49,7 +49,13 @@ func parseConfigItem(s string) (map[string]any, error) {
 	if name == "" {
 		return nil, usagef("%q: the parameter name is empty", s)
 	}
-	item := map[string]any{"level": level, "name": name, "value": value}
+	// An empty value removes the setting at that level: the contract takes null for that (an empty string would be
+	// validated as a value, and fails for an enum parameter).
+	var wire any = value
+	if value == "" {
+		wire = nil
+	}
+	item := map[string]any{"level": level, "name": name, "value": wire}
 	if hasScope {
 		item["scopeId"] = scope
 	}

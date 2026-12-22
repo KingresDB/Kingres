@@ -125,8 +125,8 @@ Commands that destroy data (`database drop`, `server remove`, `table undistribut
 `ca-escrow set`, `rotate`, ...) ask `[y/N]` on a terminal and refuse without one; `--yes` answers for you.
 Nine commands that asked nothing before release 0.5.2 (`backup expire`, `schema undistribute`, `export delete`, `upload delete`,
 `upgrade upload delete`, `server failover`, `server drain`, `failover restore-primaries`, `upgrade state restore-primaries`) and
-`api call` for an operation that may change the cluster (not a GET, not a dry run) ask on a terminal too, but without a terminal
-and without `--yes` they still run and print one warning line to standard error: from release 0.6.0 they will need `--yes`.
+`api call` for an operation that may change the cluster (not a GET, not a dry run) ask on a terminal too and, without a terminal
+and without `--yes`, refuse like the others (releases 0.5.2 to 0.5.6 only printed a warning and ran).
 `--dry-run` asks nothing; `task cancel` and `atomic-visibility kill` never ask.
 
 ## Commands

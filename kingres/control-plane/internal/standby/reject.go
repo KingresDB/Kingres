@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -70,4 +72,23 @@ func rejectedAdvice(err error) string {
 		}
 	}
 	return "Check the certificates of this server and of the primary (the CA that signed them, the host names and the expiry)"
+}
+
+// codeConnectionRejected is the code of the internal answer that carries a refusal by the primary of a group from the
+// server that made the standby to the leader (issue 113): the text of connectError travels in its message, so the
+// task error names the group, the primary, the reason the primary gave and the advice, instead of "The call failed."
+const codeConnectionRejected = "connection_rejected"
+
+// relayRejected turns the internal answer that carries a refusal back into an error with that text, which is still
+// ErrConnectionRejected for errors.Is; any other error is returned as it is.
+func relayRejected(err error) error {
+	var ae *peerclient.APIError
+	if errors.As(err, &ae) && ae.Code == codeConnectionRejected {
+		return fmt.Errorf("%s: %w", ae.Message, ErrConnectionRejected)
+	}
+	var ce *internalapi.CallError
+	if errors.As(err, &ce) && ce.Code == codeConnectionRejected {
+		return fmt.Errorf("%s: %w", ce.Message, ErrConnectionRejected)
+	}
+	return err
 }

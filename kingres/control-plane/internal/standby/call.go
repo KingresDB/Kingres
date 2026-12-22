@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 
@@ -95,6 +96,10 @@ func mapErr(err error) error {
 		return &internalapi.CallError{Status: http.StatusConflict, Code: "not_former_primary", Message: "The instance is a primary that is not proved to be the former primary of the group, so it is not rebuilt."}
 	case errors.Is(err, ErrNotProvedStandby):
 		return &internalapi.CallError{Status: http.StatusConflict, Code: "not_a_standby", Message: "The instance is not proved to be a standby, so it is neither deleted nor rebuilt."}
+	case errors.Is(err, ErrConnectionRejected):
+		// The refusal is named in the message (group, primary, reason, advice): it holds no path, and without it the
+		// leader can only say "The call failed." (issue 113).
+		return &internalapi.CallError{Status: http.StatusConflict, Code: codeConnectionRejected, Message: strings.TrimSuffix(err.Error(), ": "+ErrConnectionRejected.Error())}
 	case errors.Is(err, ErrConflict):
 		return &internalapi.CallError{Status: http.StatusConflict, Code: "conflict", Message: "This server already runs another standby of the group."}
 	default:

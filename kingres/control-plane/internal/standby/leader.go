@@ -613,7 +613,7 @@ func (l *Leader) call(ctx context.Context, server, key string, in, out any) erro
 		}
 		res, err := l.Agent.HandleCall(ctx, key, body)
 		if err != nil {
-			return err
+			return relayRejected(err)
 		}
 		if out != nil {
 			b, err := json.Marshal(res)
@@ -625,7 +625,7 @@ func (l *Leader) call(ctx context.Context, server, key string, in, out any) erro
 		return nil
 	}
 	method, path, _ := cutKey(key)
-	return l.Call(ctx, server, method, path, in, out)
+	return relayRejected(l.Call(ctx, server, method, path, in, out))
 }
 
 func cutKey(key string) (method, path string, ok bool) {
