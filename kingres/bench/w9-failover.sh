@@ -15,8 +15,8 @@
 # The register workload and the M1 figure of failover.sh stay what they were; this script is the same fault procedure with another load and the
 # redundancy measure. A fresh system per cell, as there.
 #
-# The victim stays down (P1 killed, P2 cut off, P4 stopped) until a NEW PRIMARY is observed by another node (S2: Patroni of another node reports the leader role; S4: the control
-# plane holds one failover report more) and --repair-delay seconds (default 10) have passed, or until --max-down seconds (default 120, far above the slowest detection of
+# The victim stays down (P1 killed, P2 cut off, P4 stopped) until a NEW PRIMARY is observed by another node (S2: Patroni of another node reports the leader role; S4: the shard
+# catalog names another primary for the victim's group) and --repair-delay seconds (default 10) have passed, or until --max-down seconds (default 120, far above the slowest detection of
 # either system: S2 defaults about 40 s, S4 at least 30 s) have passed without one; then the victim is started again (P1), reconnected (P2) or continued (P4). That way a
 # restart in place cannot pass for a failover. The events are `fault`, `promoted` (the first moment another node was seen as primary; absent if none was), `repair`, and the
 # primary before and after is written to primary.txt and cell.json. A cell in which no promotion was seen before the repair says so (failover_observed 0): it is a restart.
@@ -104,14 +104,20 @@ for _ in $(seq 1 600); do docker exec kgb-client test -s ${cdir}/start.json 2>/d
 docker exec kgb-client test -s ${cdir}/start.json || die "the wallet load did not start: $(docker exec kgb-client cat ${cdir}/wallet-run.stderr 2>/dev/null | head -3)"
 event load_start
 sleep "${fault_at}"
-# who is the primary before the fault (S2: the node number of the leader; S4: the number of failover reports the control plane holds)
+# who is the primary before the fault (S2: the node number of the leader; S4: the primary of the victim's shard group)
 victim_n="${victim#kgb-pg}"; victim_n="${victim_n#kgb-k}"
-if [ "${system}" = s2 ]; then primary_before="$("${sysctl_}" primary || echo none)"; else primary_before="reports=$("${sysctl_}" failover-reports || echo 0)"; fi
-printf 'primary_before\t%s\nvictim\t%s\n' "${primary_before}" "${victim}" >"${out}/primary.txt"
-# promoted_now succeeds when another node is the primary: S2 a leader other than the victim, S4 one more failover report than before the fault
+# S4: the primary of the victim's shard group, read from the shard catalog (kingres.node) that the routing of the clients uses; the failover reports of the control plane are
+# recorded too, but a report is written when the failover task ends, which is later than the promotion (the first smoke of the review saw the group serve again 60 s after the
+# fault and the report only after the repair)
+gid=""
+if [ "${system}" = s2 ]; then primary_before="$("${sysctl_}" primary || echo none)"
+else gid="$("${sysctl_}" group-of "${victim}")"; primary_before="$("${sysctl_}" group-primary "${gid}")"; [ -n "${primary_before}" ] || die "the primary of the group of ${victim} cannot be read from the shard catalog"; fi
+reports_before="$("${sysctl_}" failover-reports 2>/dev/null || echo 0)"
+printf 'primary_before\t%s\nvictim\t%s\nvictim_group\t%s\nfailover_reports_before\t%s\n' "${primary_before}" "${victim}" "${gid}" "${reports_before}" >"${out}/primary.txt"
+# promoted_now succeeds when another node is the primary: S2 a leader other than the victim, S4 another primary for the victim's group in the shard catalog
 promoted_now() {
   if [ "${system}" = s2 ]; then "${sysctl_}" leader-other "${victim_n}" >/dev/null 2>&1
-  else [ "$("${sysctl_}" failover-reports 2>/dev/null || echo 0)" -gt "${primary_before#reports=}" ]; fi
+  else local p; p="$("${sysctl_}" group-primary "${gid}" 2>/dev/null || true)"; [ -n "${p}" ] && [ "${p}" != "${primary_before}" ]; fi
 }
 up_s() { cut -d. -f1 /proc/uptime; } # whole seconds of the monotonic clock
 rdone="${out}/.promoted"; rm -f "${rdone}"
@@ -182,8 +188,8 @@ docker exec kgb-client test -s ${cdir}/run.json || die "the wallet load left no 
 wait "${poll_pid}" || true
 kill "${promo_pid}" 2>/dev/null || true; wait "${promo_pid}" 2>/dev/null || true
 rm -f "${rdone}"
-if [ "${system}" = s2 ]; then primary_after="$("${sysctl_}" primary || echo none)"; else primary_after="reports=$("${sysctl_}" failover-reports || echo 0)"; fi
-printf 'primary_after\t%s\n' "${primary_after}" >>"${out}/primary.txt"
+if [ "${system}" = s2 ]; then primary_after="$("${sysctl_}" primary || echo none)"; else primary_after="$("${sysctl_}" group-primary "${gid}" || echo unknown)"; fi
+printf 'primary_after\t%s\nfailover_reports_after\t%s\n' "${primary_after}" "$("${sysctl_}" failover-reports 2>/dev/null || echo 0)" >>"${out}/primary.txt"
 docker cp "${out}/events.tsv" kgb-client:${cdir}/events.tsv >/dev/null
 docker exec kgb-client kingres-bench wallet-report -dir ${cdir} -events ${cdir}/events.tsv -begin fault -end fault -warmup 10 -settle 15 >/dev/null
 docker cp kgb-client:${cdir}/. "${out}/" >/dev/null

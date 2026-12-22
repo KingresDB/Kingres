@@ -6,3 +6,28 @@
 # The differences between the settings of a system and systems/pg-common.conf that are known and explained. Format: SYSTEM NAME REASON (one line each).
 # settings-check.sh fails a cell for every difference that is not listed here, and prints and records every listed one; the report of a campaign shows them.
 # Filled from the readout of the pilot of 2026-12-22 (the smoke of S2 and S4); a system that was not read out yet has no entries.
+#
+# S4 as read out on 2026-12-22 (smoke of the review, image kingres:0.5.6-pg18, 6 GB containers). shared_buffers, fsync, full_page_writes, synchronous_commit and wal_level
+# equal the file; the values below are the product's own (design F5: derived from the memory quota of the cluster, or the default of the product) and are NOT changed for
+# the comparison (nothing is tuned to improve a figure). They can favour S1 and S2: a work_mem of 4 MB against 64 MB and a max_wal_size of 1 GB against 8 GB (more
+# checkpoints) are the largest. S3 is expected to have the same derived values; it has not been read out yet, the same lines apply to it.
+s4 compute_query_id the product loads its own preload libraries and leaves the query id on auto
+s4 effective_cache_size derived by the product from the memory quota (3 GB of 6 GB)
+s4 maintenance_work_mem derived by the product from the memory quota
+s4 max_connections the product's default (100): the file asks for 300
+s4 max_prepared_transactions the product's default (100): the file asks for 300
+s4 max_wal_size the product's own value (1 GB): the file asks for 8 GB
+s4 min_wal_size the product's own value (80 MB): the file asks for 2 GB
+s4 shared_preload_libraries the product adds kingres_shard, kingres_ledger, kingres_columnar and kingres_ldap_password to pg_stat_statements
+s4 track_io_timing off in the product: the file asks for on
+s4 work_mem the product's own value (4 MB): the file asks for 64 MB
+s3 compute_query_id as S4 (not read out)
+s3 effective_cache_size as S4 (not read out)
+s3 maintenance_work_mem as S4 (not read out)
+s3 max_connections as S4 (not read out)
+s3 max_prepared_transactions as S4 (not read out)
+s3 max_wal_size as S4 (not read out)
+s3 min_wal_size as S4 (not read out)
+s3 shared_preload_libraries as S4 (not read out)
+s3 track_io_timing as S4 (not read out)
+s3 work_mem as S4 (not read out)

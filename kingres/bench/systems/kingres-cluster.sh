@@ -94,6 +94,20 @@ failover_reports() {
   return 1
 }
 
+# shard_psql SQL runs a catalog query on the first running server (the map group's primary answers on 5432 of server 1; the victims of the cells are never server 1)
+shard_psql() {
+  local k
+  for k in 1 2 3 4; do
+    [ "$(docker inspect -f '{{.State.Running}}' "kgb-k${k}" 2>/dev/null)" = true ] || continue
+    docker exec -e "PGPASSWORD=$(docker exec "kgb-k${k}" cat /var/lib/kingres/service-credentials)" "kgb-k${k}" psql -X -At -h 127.0.0.1 -p 5432 -U kingresd -d bench -c "$1" && return 0
+  done
+  return 1
+}
+# group_of HOST prints the shard group whose primary is on HOST; group_primary GROUP prints host:port of the primary of the group, read from the shard catalog
+# (kingres.node), which is what the clients' routing uses, so a promotion shows here when the routing can follow it
+group_of() { shard_psql "SELECT group_id FROM kingres.node WHERE host = '$1' AND role = 'primary' LIMIT 1"; }
+group_primary() { shard_psql "SELECT host || ':' || port FROM kingres.node WHERE group_id = $1 AND role = 'primary' LIMIT 1"; }
+
 # start_server N: the volume and the container of server N (server N has the address 172.30.0.1N)
 start_server() {
   local n="$1"
@@ -232,6 +246,8 @@ case "${sub}" in
   connstr) cmd_connstr ;;
   ready) cluster_whole ;;
   failover-reports) failover_reports ;;
+  group-of) group_of "$1" ;;
+  group-primary) group_primary "$1" ;;
   setup-connstr) cmd_setup_connstr ;;
   wal-connstrs) cmd_wal_connstrs ;;
   api) rest "$@" ;;
