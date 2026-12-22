@@ -129,8 +129,9 @@ Also:
    `max_pred_locks_per_transaction = 10`, `max_pred_locks_per_relation = 2`, `max_pred_locks_per_page = 1`; three long-running holders keep serializable
    transactions open so that committed transactions are retained). 10 seeds each, all clean (the pair game must show no write skew either). The tool cannot tell whether summarisation
    really happened (the server does not report it): keep the server log and, for a stricter run, lower the limits further with `XG_LOW`.
-4. **F3** and the other fault scripts: `faults/f3-gate-after-failover.sh` (hard gate), `f9-async-promote.sh`, `f10-indoubt-unbounded.sh`; they guess some object
-   names (the counter table, the `create_distributed_table` arguments, `xg_status()`) and must be adapted to the built surface; `XG_DRY=1` prints their steps.
+4. **F3** and the other fault scripts: `faults/f3-gate-after-failover.sh` (hard gate), `f9-async-promote.sh`, `f10-indoubt-unbounded.sh`; they use the objects of
+   kingres_shard 0.15 (`kingres.xg_gate`, `kingres.xg_gate_lock`, `kingres.internal_xg_epoch()`, `kingres.xg_status()`), each on a fresh cluster of
+   `cluster.sh`; `XG_DRY=1` prints their steps.
 5. **T0**: `kingres-xgcheck model` (unmutated model clean on the library and on the random family, 17 of 17 mutants killed), and `-enum`.
 6. T1 (the extension's own tests, three runs in a row on both majors) is outside these tools.
 
@@ -146,4 +147,5 @@ Pass: every enforce seed `VERDICT: clean`, every warn seed finds anomalies, T2 c
 * `cut`/`heal` need `XG_PROXY=1` (cluster.sh then puts a cut-able proxy in front of every node and registers the nodes through the proxy ports; a cut isolates the node from clients and from the other nodes).
 * The inference drops the rw edge of a predicate scan to a row whose inserter began after the scan ended (it cannot be in the snapshot, and the edge would grow the graph without bound); an indeterminate read-only transaction is treated as committed (a possible false alarm, never a hidden anomaly).
 * The bank workload checks the sum read by every committed bank transaction and the final sum; the even pairs get no deposits so a skew there stays visible.
-* The fault scripts were not run (fault runs are paused); only `bash -n` and the dry-run print were checked.
+* The fault scripts were not run (fault runs are paused). Checked: `bash -n`, the dry-run print, and by hand on a live cluster without any fault the SQL they use
+  (the gate lock of a prepared transaction, the NOWAIT refusal, the key-of-group query, `xg_status()`).
