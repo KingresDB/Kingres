@@ -163,8 +163,10 @@ type Config struct {
 	// SecretsKeyFile names the file that holds the root key of the secrets store of this server (the setting secrets.keyFile of the design, the key secrets-key-file of
 	// the config file): a systemd credential, a Kubernetes Secret, a file on a volume of its own. Empty: the default file <data-dir>/secrets/store.key, made by the
 	// server. A named file is never made by the server; if it is missing every secret is unreadable on this server. Config file only.
-	SecretsKeyFile          string
-	LedgerKeyPassphraseFile string
+	SecretsKeyFile string
+	// SecretsKeyFileOverridden is the value of secrets-key-file from the config file that the environment variable KINGRES_SECRETS_KEY_FILE replaced (orchestrator kubernetes); empty when nothing was replaced. kingresd says it at the start.
+	SecretsKeyFileOverridden string
+	LedgerKeyPassphraseFile  string
 	// LedgerPublicationListen is the address of the HTTP listener that serves the publication of the ledger (design 4.5; empty: no listener).
 	// With LedgerPublicationTLSCert and LedgerPublicationTLSKey it serves TLS; without them plain HTTP, and the console warns.
 	LedgerPublicationListen  string
@@ -541,6 +543,9 @@ func Load(args []string, env Env, usageOut io.Writer) (Config, error) {
 					return Config{}, fmt.Errorf("environment %s: the setting %s is read from the config file only", s.env, s.key)
 				}
 				fromEnvKube = append(fromEnvKube, s)
+				if s.key == "secrets-key-file" && cfg.SecretsKeyFile != "" && cfg.SecretsKeyFile != v {
+					cfg.SecretsKeyFileOverridden = cfg.SecretsKeyFile
+				}
 				if err := s.apply(&cfg, v); err != nil {
 					return Config{}, fmt.Errorf("environment %s: %w", s.env, err)
 				}

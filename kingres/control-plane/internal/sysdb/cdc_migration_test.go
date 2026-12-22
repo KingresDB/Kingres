@@ -90,13 +90,32 @@ func TestCdcMigrationCreatesTheTables(t *testing.T) {
 	}
 }
 
-// Migration 0063 (ADR 0086): a cluster that has no mirror starts the cluster-unique names at mirror 1, and the row is the only one of its table.
-func TestCdcNamingBoundaryOfANewCluster(t *testing.T) {
+// Migration 0063 (ADR 0086): the names of a mirror at its source are columns of its row, NULL for a mirror that is made without them (the old names), and checked when set.
+func TestCdcMirrorNamesAreStoredWithTheMirror(t *testing.T) {
 	c := migratedDB(t)
-	if got := scalar[int64](t, c, `SELECT first_unique_mirror_id FROM kingres_cp.cdc_naming`); got != 1 {
-		t.Errorf("boundary of a cluster with no mirror: %d", got)
+	ctx := context.Background()
+	if _, err := c.Exec(ctx, `INSERT INTO kingres_cp.cdc_source (name, kind, host, port, database_name, user_name, sslmode, created_by, created_by_oid)
+		VALUES ('src1', 'postgres', 'db.example', 5432, 'app', 'mirror', 'verify-full', 'root', 1)`); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := c.Exec(context.Background(), `INSERT INTO kingres_cp.cdc_naming (only_row, first_unique_mirror_id) VALUES (false, 5)`); err == nil {
-		t.Error("a second row was accepted")
+	ins := func(name, extra string) error {
+		_, err := c.Exec(ctx, `INSERT INTO kingres_cp.cdc_mirror (name, source_id, database_name, state, options, created_by, created_by_oid`+extra+`)
+		VALUES ('`+name+`', (SELECT source_id FROM kingres_cp.cdc_source WHERE name = 'src1'), 'target', 'draft', '{}', 'root', 1`+map[bool]string{true: ", 'abcdef01', 4000100001", false: ""}[extra != ""]+`)`)
+		return err
+	}
+	if err := ins("old", ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := scalar[bool](t, c, `SELECT name_tag IS NULL AND replica_id IS NULL FROM kingres_cp.cdc_mirror WHERE name = 'old'`); !got {
+		t.Error("a mirror made without names has NULL names")
+	}
+	if err := ins("new", ", name_tag, replica_id"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Exec(ctx, `UPDATE kingres_cp.cdc_mirror SET name_tag = 'NOTHEX!!' WHERE name = 'new'`); err == nil {
+		t.Error("a bad tag was accepted")
+	}
+	if _, err := c.Exec(ctx, `UPDATE kingres_cp.cdc_mirror SET replica_id = 5 WHERE name = 'new'`); err == nil {
+		t.Error("a replica id outside the derived range was accepted")
 	}
 }

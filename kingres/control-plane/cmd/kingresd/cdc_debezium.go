@@ -16,7 +16,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cce"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcframe"
-	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcnative"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcnaming"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcrun"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcruntime"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsettings"
@@ -82,7 +82,7 @@ func (d *cdcDialers) cdcSpec(ctx context.Context, m cdcstore.Mirror, tables []st
 	}
 	switch src.Kind {
 	case "mysql", "mariadb":
-		p["serverId"] = cdcnative.ReplicaID(m.ID)
+		p["serverId"] = cdcnaming.ReplicaID(m.ID)
 	case "sqlserver":
 		p["databaseNames"] = src.Database
 	case "oracle":

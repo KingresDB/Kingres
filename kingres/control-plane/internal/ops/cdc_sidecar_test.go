@@ -30,3 +30,14 @@ func TestCdcRunnerReady(t *testing.T) {
 		}
 	}
 }
+
+func TestSameRelease(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{{"0.6.0", "0.6.0", true}, {"v0.6.0", "0.6.0", true}, {"0.6.0-pg18", "0.6.0", true}, {"0.6.0+abc", "0.6.0", true}, {"0.6.1", "0.6.0", false}, {"0.5.6", "0.6.0", false}, {"dev", "dev", true}, {"dev", "0.6.0", false}} {
+		if got := SameRelease(c.a, c.b); got != c.want {
+			t.Errorf("%q %q: %v", c.a, c.b, got)
+		}
+	}
+}

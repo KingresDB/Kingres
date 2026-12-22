@@ -75,3 +75,30 @@ func TestCdcSidecarHostSocketAndEnvPath(t *testing.T) {
 		t.Fatalf("socket and report from the environment: %+v", st)
 	}
 }
+
+func TestCdcSidecarHostRejectsAFutureReportAndSchemas(t *testing.T) {
+	dir := t.TempDir()
+	r := Reader{CdcSocket: filepath.Join(dir, "runner.sock"), Getenv: func(string) string { return "" }}
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	writeReport(t, dir, `{"schema":1,"version":"0.6.0","maxRunners":1,"at":"2026-12-22T10:00:30Z"}`)
+	if st := r.CdcSidecarHost(clock); st.PackageVersion == nil {
+		t.Fatal("30 s ahead is within the tolerance")
+	}
+	writeReport(t, dir, `{"schema":1,"version":"0.6.0","maxRunners":1,"at":"2026-12-22T10:02:00Z"}`)
+	if st := r.CdcSidecarHost(clock); st.PackageVersion != nil {
+		t.Fatal("a report dated two minutes ahead must not count")
+	}
+	writeReport(t, dir, `{"schema":2,"version":"0.6.0","at":"2026-12-22T10:00:00Z"}`)
+	if st := r.CdcSidecarHost(clock); st.PackageVersion != nil {
+		t.Fatal("an unknown schema must not count")
+	}
+	big := make([]byte, maxFile+10)
+	for i := range big {
+		big[i] = ' '
+	}
+	writeReport(t, dir, string(big))
+	if st := r.CdcSidecarHost(clock); st.PackageVersion != nil {
+		t.Fatal("an oversized report must not count")
+	}
+}

@@ -5,6 +5,7 @@ package ops
 
 import (
 	"context"
+	"regexp"
 	"strings"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
@@ -58,5 +59,17 @@ func CdcRunnerReady(s api.CdcServer, version string) bool {
 	if s.Unreported || s.Socket == nil || s.PackageVersion == nil {
 		return false
 	}
-	return version == "" || *s.PackageVersion == version
+	return version == "" || SameRelease(*s.PackageVersion, version)
+}
+
+var releaseRE = regexp.MustCompile(`\d+\.\d+\.\d+`)
+
+// SameRelease compares the version of the sidecar's report with the version of kingresd by the three numbers (major.minor.patch): a leading "v", a "-pg18" suffix or build metadata
+// on either side does not make two builds of one release differ. A string with no such numbers is compared as it is.
+func SameRelease(a, b string) bool {
+	x, y := releaseRE.FindString(a), releaseRE.FindString(b)
+	if x == "" || y == "" {
+		return a == b
+	}
+	return x == y
 }

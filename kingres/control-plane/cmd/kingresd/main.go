@@ -162,6 +162,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	logLevel.Set(cfg.SlogLevel())
 	log := newLogger(cfg, stderr, &logLevel)
 	log.Info("starting kingresd", "version", version, "config", cfg)
+	if cfg.SecretsKeyFileOverridden != "" {
+		log.Info("the environment variable KINGRES_SECRETS_KEY_FILE replaces secrets-key-file of the config file", "file", cfg.SecretsKeyFile, "replaced", cfg.SecretsKeyFileOverridden)
+	}
 	if w := ephemeralWarning(ephemeralRangeFile, ephemeralReservedFS, configPortSpans(&cfg)); w != "" {
 		log.Warn(w)
 	}

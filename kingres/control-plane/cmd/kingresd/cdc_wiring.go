@@ -12,7 +12,6 @@ import (
 	"net/netip"
 	"os"
 	"strconv"
-	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -20,7 +19,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdckeeper"
-	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcnative"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcnaming"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcrun"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcruntime"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsettings"
@@ -80,23 +79,8 @@ const cdcKeeperEvery = 10 * time.Second
 // the alerts, the audit events, the metrics), the sweep of the pending secrets, and the hook that makes the guard on the target of a bucket move before the move starts.
 // Parts that need the runner (the source, the snapshot, the stream) are not wired here: their task kinds answer runner_unavailable.
 func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, pg *pgstore.Store, records cdcstore.Records, stateDir string, container bool, clusterID func() string, log *slog.Logger) (*cdcruntime.Runtime, error) {
-	// Cluster-unique names at the source (ADR 0086, decision 8): the boundary is read once from kingres_cp.cdc_naming and kept when it is read.
-	var firstUnique atomic.Int64
-	cdcnative.SetNaming(clusterID, func() (int64, bool) {
-		if v := firstUnique.Load(); v > 0 {
-			return v, true
-		}
-		var v int64
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := sys(ctx, func(c *pgx.Conn) error {
-			return c.QueryRow(ctx, `SELECT first_unique_mirror_id FROM kingres_cp.cdc_naming`).Scan(&v)
-		}); err != nil || v <= 0 {
-			return 0, false
-		}
-		firstUnique.Store(v)
-		return v, true
-	})
+	// Cluster-unique names at the source (ADR 0086, decision 8): chosen when a mirror is created, from the cluster id, and stored with the mirror.
+	cdcnaming.SetNaming(clusterID)
 	nodes := &cdcNodes{topology: cachedTopology(pg.ReplicationTopology, 5*time.Second), dial: pg.ConnectGroupPrimary,
 		service: func(ctx context.Context, db string) (*pgx.Conn, error) { return o.Service.ServiceConn(ctx, db) }}
 	auditFn := func(ctx context.Context, action string, details map[string]any) {
@@ -166,17 +150,18 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 		driver.Stream = supervisor.Activity
 		supervisor.OnCutoverViolation = driver.CutoverWritersActive
 		supervisor.MaxMirrors = func(ctx context.Context) int {
-			limit := 0
 			if s, err := driver.Settings(ctx); err == nil {
-				limit = int(s.Int("maxMirrors"))
+				return int(s.Int("maxMirrors"))
 			}
-			// the sidecar holds at most maxRunners JVMs (its report): kingresd never asks for more, a mirror over it waits as over cdc.maxMirrors (ADR 0086, decision 9)
-			if sidecar {
-				if m := o.CdcHostLocal(ctx).MaxRunners; m != nil && *m > 0 && (limit == 0 || int(*m) < limit) {
-					limit = int(*m)
-				}
-			}
-			return limit
+			return 0
+		}
+		// the sidecar holds at most maxRunners JVMs (its report): only the mirrors of a Debezium kind count against it; a native PostgreSQL mirror runs no JVM (ADR 0086, decision 9)
+		supervisor.UsesRunner = func(ctx context.Context, m cdcstore.Mirror) bool {
+			src, err := records.GetSource(ctx, m.SourceID)
+			return err == nil && src.Kind != "postgres"
+		}
+		if sidecar {
+			supervisor.MaxRunners = func(ctx context.Context) int { return sidecarMaxRunners(o.CdcHostLocal(ctx)) }
 		}
 		supervisor.MaxRestarts = func(ctx context.Context) int {
 			if s, err := driver.Settings(ctx); err == nil {
@@ -316,4 +301,12 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 			return nil
 		}})
 	return runtime, err
+}
+
+// sidecarMaxRunners is the capacity the report of the sidecar names (0: it names none, so there is no limit from it).
+func sidecarMaxRunners(st api.CdcServer) int {
+	if st.MaxRunners != nil && *st.MaxRunners > 0 {
+		return int(*st.MaxRunners)
+	}
+	return 0
 }

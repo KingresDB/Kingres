@@ -32,6 +32,10 @@ type Supervisor struct {
 	OnCutoverViolation func(ctx context.Context, mirrorID int64) error
 	// MaxMirrors is cdc.maxMirrors, the most runners at a time (0 or nil: no limit).
 	MaxMirrors func(ctx context.Context) int
+	// UsesRunner says whether the mirror's reader is a runner (a JVM of the sidecar or the package: a Debezium kind); MaxRunners is the most such runners at a time, the capacity of the
+	// runner (the sidecar's maxRunners on Kubernetes); 0 or nil: no limit. A native PostgreSQL mirror counts only against MaxMirrors (ADR 0086).
+	UsesRunner func(ctx context.Context, m cdcstore.Mirror) bool
+	MaxRunners func(ctx context.Context) int
 	// MaxRestarts is cdc.runnerMaxRestarts (0 or nil: DefaultMaxRestarts).
 	MaxRestarts func(ctx context.Context) int
 	Log         *slog.Logger
@@ -50,6 +54,7 @@ type Supervisor struct {
 type runState struct {
 	cancel context.CancelFunc
 	done   chan struct{}
+	jvm    bool
 }
 
 type obsState struct {
@@ -125,6 +130,17 @@ func (s *Supervisor) Reconcile(ctx context.Context) error {
 				}
 				continue
 			}
+			jvm := s.UsesRunner != nil && s.UsesRunner(ctx, m)
+			if max := s.maxRunners(ctx); jvm && max > 0 && s.runnersRunning() >= max {
+				if !s.limited[m.ID] {
+					s.Log.Warn("a mirror waits: the runners of the sidecar are at their capacity (maxRunners)", "mirror", m.ID, "limit", max)
+					if s.limited == nil {
+						s.limited = map[int64]bool{}
+					}
+					s.limited[m.ID] = true
+				}
+				continue
+			}
 			delete(s.limited, m.ID)
 			r, err := s.Runner(ctx, m)
 			if err != nil {
@@ -132,7 +148,7 @@ func (s *Supervisor) Reconcile(ctx context.Context) error {
 				continue
 			}
 			if r != nil {
-				s.start(ctx, m.ID, r)
+				s.start(ctx, m.ID, r, jvm)
 			}
 		} else if !running(m.State) && rs != nil {
 			rs.cancel()
@@ -160,9 +176,9 @@ func (s *Supervisor) Reconcile(ctx context.Context) error {
 	return nil
 }
 
-func (s *Supervisor) start(ctx context.Context, id int64, r *Runner) {
+func (s *Supervisor) start(ctx context.Context, id int64, r *Runner, jvm bool) {
 	rctx, cancel := context.WithCancel(ctx)
-	rs := &runState{cancel: cancel, done: make(chan struct{})}
+	rs := &runState{cancel: cancel, done: make(chan struct{}), jvm: jvm}
 	s.runs[id] = rs
 	if r.OnCutoverViolation == nil {
 		r.OnCutoverViolation = s.OnCutoverViolation
@@ -315,4 +331,22 @@ func (s *Supervisor) Running() []int64 {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
 	return out
+}
+
+func (s *Supervisor) maxRunners(ctx context.Context) int {
+	if s.MaxRunners == nil {
+		return 0
+	}
+	return s.MaxRunners(ctx)
+}
+
+// runnersRunning counts the runs that use a runner; the caller holds s.mu.
+func (s *Supervisor) runnersRunning() int {
+	n := 0
+	for _, rs := range s.runs {
+		if rs.jvm {
+			n++
+		}
+	}
+	return n
 }

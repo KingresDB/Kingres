@@ -5,8 +5,11 @@ package hostfacts
 
 import (
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
@@ -78,18 +81,36 @@ func (r Reader) CdcSidecarHost(now func() time.Time) api.CdcServer {
 	if fi, err := os.Stat(sock); err == nil && fi.Mode()&os.ModeSocket != 0 {
 		out.Socket = &sock
 	}
-	b, err := readSmall(r.CdcSidecarReportPath())
+	path := r.CdcSidecarReportPath()
+	b, err := readSmall(path)
 	if err != nil {
+		out.Socket = nil // no file yet: the sidecar has not started, which is normal for a moment
+		return out
+	}
+	if len(b) >= maxFile {
+		warnReportOnce("the report of the runner sidecar is larger than the limit and is ignored", path)
 		out.Socket = nil
 		return out
 	}
 	var rep CdcSidecarReport
-	if err := json.Unmarshal(b, &rep); err != nil || rep.Schema != 1 || rep.Version == "" {
+	if err := json.Unmarshal(b, &rep); err != nil {
+		warnReportOnce("the report of the runner sidecar is not valid JSON and is ignored", path)
+		out.Socket = nil
+		return out
+	}
+	if rep.Schema != 1 || rep.Version == "" {
+		warnReportOnce(fmt.Sprintf("the report of the runner sidecar has schema %d (this server reads schema 1) or no version and is ignored", rep.Schema), path)
 		out.Socket = nil
 		return out
 	}
 	at, err := time.Parse(time.RFC3339, rep.At)
-	if err != nil || now().Sub(at) > CdcReportMaxAge {
+	if err != nil {
+		warnReportOnce("the report of the runner sidecar has no valid time and is ignored", path)
+		out.Socket = nil
+		return out
+	}
+	// older than the limit, or dated more than a minute ahead of this server's clock (a clock that is far off must not keep a dead sidecar looking alive)
+	if d := now().Sub(at); d > CdcReportMaxAge || d < -CdcReportMaxFuture {
 		out.Socket = nil
 		return out
 	}
@@ -105,4 +126,23 @@ func (r Reader) CdcSidecarHost(now func() time.Time) api.CdcServer {
 		out.MaxRunners = &m
 	}
 	return out
+}
+
+// CdcReportMaxFuture is how far ahead of this server's clock a report may be dated.
+const CdcReportMaxFuture = 60 * time.Second
+
+var (
+	reportWarnMu   sync.Mutex
+	reportWarnLast = map[string]time.Time{}
+)
+
+// warnReportOnce logs a problem of the report at most once in ten minutes for each text, so that a report that stays wrong is said once and not at every poll.
+func warnReportOnce(msg, path string) {
+	reportWarnMu.Lock()
+	defer reportWarnMu.Unlock()
+	if t, ok := reportWarnLast[msg]; ok && time.Since(t) < 10*time.Minute {
+		return
+	}
+	reportWarnLast[msg] = time.Now()
+	slog.Warn(msg, "file", path)
 }

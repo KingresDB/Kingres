@@ -82,3 +82,37 @@ func TestTheSlotObserverOfASourceWithoutASlotEnds(t *testing.T) {
 		t.Fatalf("asked %d times", calls.Load())
 	}
 }
+
+// ADR 0086, decision 9: the capacity of the runner sidecar (MaxRunners) is counted over the mirrors that use a runner only; a native PostgreSQL mirror counts against MaxMirrors alone.
+func TestSidecarCapacityCountsOnlyRunnerMirrors(t *testing.T) {
+	asked := map[int64]bool{}
+	jvm := map[int64]bool{10: true, 11: true, 2: true}
+	s := &Supervisor{
+		Records:    listOnly{[]cdcstore.Mirror{{ID: 10, State: "streaming"}, {ID: 11, State: "streaming"}, {ID: 1, State: "streaming"}, {ID: 2, State: "streaming"}}},
+		Log:        slog.Default(),
+		Runner:     func(_ context.Context, m cdcstore.Mirror) (*Runner, error) { asked[m.ID] = true; return nil, nil },
+		UsesRunner: func(_ context.Context, m cdcstore.Mirror) bool { return jvm[m.ID] },
+		MaxRunners: func(context.Context) int { return 2 },
+	}
+	s.runs = map[int64]*runState{
+		10: {cancel: func() {}, done: make(chan struct{}), jvm: true},
+		11: {cancel: func() {}, done: make(chan struct{}), jvm: true},
+	}
+	if err := s.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !asked[1] {
+		t.Fatal("a native mirror must not wait for the capacity of the runners")
+	}
+	if asked[2] {
+		t.Fatal("a mirror that needs a runner must wait while the two places are used")
+	}
+	// one place is free again
+	delete(s.runs, 11)
+	if err := s.Reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !asked[2] {
+		t.Fatal("the mirror that waited is started when a place is free")
+	}
+}

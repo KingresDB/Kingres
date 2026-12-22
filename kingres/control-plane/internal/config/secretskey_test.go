@@ -58,3 +58,14 @@ func TestSecretsKeyFileMustBeAnAbsolutePath(t *testing.T) {
 		}
 	}
 }
+
+func TestSecretsKeyFileEnvironmentOverrideIsReported(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "c.json")
+	if err := os.WriteFile(file, []byte(`{"secrets-key-file": "/etc/a/key"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load([]string{"-config", file}, envOf(map[string]string{"KINGRES_ORCHESTRATOR": "kubernetes", "KINGRES_SECRETS_KEY_FILE": "/etc/b/key"}), &bytes.Buffer{})
+	if err != nil || cfg.SecretsKeyFile != "/etc/b/key" || cfg.SecretsKeyFileOverridden != "/etc/a/key" {
+		t.Fatalf("%q %q %v", cfg.SecretsKeyFile, cfg.SecretsKeyFileOverridden, err)
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcnaming"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 )
 
@@ -112,3 +113,6 @@ func CreatePublicationsSQL(mirrorID int64, keyed, keyless [][2]string) ([]string
 	}
 	return out, nil
 }
+
+// SlotName is the slot and the publication of a mirror at its source: the name stored with the mirror (cdcnaming, ADR 0086).
+func SlotName(mirrorID int64) string { return cdcnaming.SlotName(mirrorID) }

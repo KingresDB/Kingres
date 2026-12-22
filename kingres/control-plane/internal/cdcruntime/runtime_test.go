@@ -215,20 +215,20 @@ func TestRequireCapabilityOnlyForDebeziumKinds(t *testing.T) {
 
 func TestRequireHostOnAKubernetesCluster(t *testing.T) {
 	ctx := context.Background()
-	if err := (&Runtime{}).RequireHost(ctx, "mysql"); err != nil {
+	if err := (&Runtime{}).RequireHost(ctx, "mysql", false); err != nil {
 		t.Fatalf("a plain cluster: %v", err)
 	}
 	// without the sidecar: a native PostgreSQL mirror is allowed (decision 7), the Debezium kinds are refused
-	if err := (&Runtime{Container: true}).RequireHost(ctx, "postgres"); err != nil {
+	if err := (&Runtime{Container: true}).RequireHost(ctx, "postgres", false); err != nil {
 		t.Fatalf("a PostgreSQL source on a cluster of the chart: %v", err)
 	}
-	err := (&Runtime{Container: true}).RequireHost(ctx, "mysql")
+	err := (&Runtime{Container: true}).RequireHost(ctx, "mysql", false)
 	var p *problem.Problem
 	if !errors.As(err, &p) || p.Code != problem.NotAvailableInContainer {
 		t.Fatalf("a cluster of the chart without the sidecar: %v", err)
 	}
 	// with the sidecar
-	if err := (&Runtime{Container: true, Sidecar: true}).RequireHost(ctx, "oracle"); err != nil {
+	if err := (&Runtime{Container: true, Sidecar: true}).RequireHost(ctx, "oracle", false); err != nil {
 		t.Fatalf("a cluster of the chart with the sidecar: %v", err)
 	}
 }
@@ -239,17 +239,17 @@ func TestRequireHostRefusesWithoutRunnerMemory(t *testing.T) {
 		return func(context.Context) (int64, int64, bool) { return free, need, known }
 	}
 	var p *problem.Problem
-	err := (&Runtime{FreeMemory: mem(300<<20, 1024<<20, true)}).RequireHost(ctx, "mysql")
+	err := (&Runtime{FreeMemory: mem(300<<20, 1024<<20, true)}).RequireHost(ctx, "mysql", false)
 	if !errors.As(err, &p) || p.Code != problem.RunnerMemoryUnavailable {
 		t.Fatalf("not enough memory: %v", err)
 	}
-	if err := (&Runtime{FreeMemory: mem(0, 1024<<20, false)}).RequireHost(ctx, "mysql"); err != nil {
+	if err := (&Runtime{FreeMemory: mem(0, 1024<<20, false)}).RequireHost(ctx, "mysql", false); err != nil {
 		t.Fatalf("unknown memory is not a refusal: %v", err)
 	}
-	if err := (&Runtime{FreeMemory: mem(300<<20, 1024<<20, true)}).RequireHost(ctx, "postgres"); err != nil {
+	if err := (&Runtime{FreeMemory: mem(300<<20, 1024<<20, true)}).RequireHost(ctx, "postgres", false); err != nil {
 		t.Fatalf("a PostgreSQL source needs no runner: %v", err)
 	}
-	if err := (&Runtime{FreeMemory: mem(2048<<20, 1024<<20, true)}).RequireHost(ctx, "mysql"); err != nil {
+	if err := (&Runtime{FreeMemory: mem(2048<<20, 1024<<20, true)}).RequireHost(ctx, "mysql", false); err != nil {
 		t.Fatalf("enough memory: %v", err)
 	}
 }
@@ -265,5 +265,30 @@ func TestTestSourceNotesAnUnstableEgressAddressOnKubernetes(t *testing.T) {
 	res, err = (&Runtime{PGTestFn: ok, Container: true}).TestSource(context.Background(), cdcstore.Source{Kind: "postgres"})
 	if err != nil || len(res.Notes) != 1 || res.Notes[0] != NoteEgressAddressNotStable {
 		t.Fatalf("a cluster of the chart: %+v %v", res, err)
+	}
+}
+
+func TestRequireHostSkipsTheMemoryOfARunnerThatRunsAlready(t *testing.T) {
+	low := func(context.Context) (int64, int64, bool) { return 100 << 20, 1024 << 20, true }
+	if err := (&Runtime{FreeMemory: low}).RequireHost(context.Background(), "mysql", true); err != nil {
+		t.Fatalf("a start of a mirror whose runner runs: %v", err)
+	}
+	if err := (&Runtime{FreeMemory: low}).RequireHost(context.Background(), "mysql", false); err == nil {
+		t.Fatal("a new runner needs the memory")
+	}
+}
+
+func TestRequireHostAnswersRunnerUnavailableForADeadSidecar(t *testing.T) {
+	r := &Runtime{Container: true, Sidecar: true, Capability: func(context.Context) ([]string, error) { return []string{"db-1"}, nil }}
+	var p *problem.Problem
+	if err := r.RequireHost(context.Background(), "mysql", false); !errors.As(err, &p) || p.Code != problem.RunnerUnavailable {
+		t.Fatalf("a source test with a dead sidecar: %v", err)
+	}
+	if err := r.RequireHost(context.Background(), "postgres", false); err != nil {
+		t.Fatalf("a PostgreSQL source needs no sidecar: %v", err)
+	}
+	r.Capability = func(context.Context) ([]string, error) { return nil, nil }
+	if err := r.RequireHost(context.Background(), "mysql", false); err != nil {
+		t.Fatalf("every sidecar ready: %v", err)
 	}
 }
