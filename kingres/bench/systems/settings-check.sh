@@ -28,12 +28,13 @@ mkdir -p "${dir}"
 # psql_of INSTANCE prints the command line that runs psql in the instance (a read-only session on its first database). An instance is CONTAINER or CONTAINER:PORT.
 # S1 is read over the local socket (its initdb uses trust for local and scram for TCP), S2 over TCP on 127.0.0.1 (trust there), S3 and S4 as the service role.
 psql_of() {
-  local c="${1%%:*}" port="${1##*:}"
-  [ "${port}" != "${1}" ] || port=5432
+  # INSTANCE is CONTAINER, CONTAINER:PORT or CONTAINER:PORT:PWHOST (a standby has the roles of its primary, so the password is the service password of the primary's server)
+  local c="${1%%:*}" rest="" port=5432 pwh="${1%%:*}"
+  if [ "${c}" != "${1}" ]; then rest="${1#*:}"; port="${rest%%:*}"; [ "${rest}" = "${port}" ] || pwh="${rest#*:}"; fi
   case "${system}" in
     s1) echo "docker exec kgb-s1 psql -X -At -U postgres -d postgres" ;;
     s2) echo "docker exec ${c} psql -X -At -h 127.0.0.1 -U postgres -d postgres" ;;
-    s3 | s4) echo "docker exec -e PGPASSWORD=$(docker exec "${c}" cat /var/lib/kingres/service-credentials) ${c} psql -X -At -h 127.0.0.1 -p ${port} -U kingresd -d bench" ;;
+    s3 | s4) echo "docker exec -e PGPASSWORD=$(docker exec "${pwh}" cat /var/lib/kingres/service-credentials) ${c} psql -X -At -h 127.0.0.1 -p ${port} -U kingresd -d bench" ;;
   esac
 }
 case "${system}" in
@@ -44,7 +45,7 @@ case "${system}" in
     first="$(docker ps --format '{{.Names}}' | grep -E '^kgb-k[0-9]+$' | sort | head -1)"
     [ -n "${first}" ] || die "no server of ${system} runs"
     # shellcheck disable=SC2046
-    insts="$($(psql_of "${first}") -c "SELECT host || ':' || port FROM kingres.node ORDER BY host, port")"
+    insts="$($(psql_of "${first}") -c "SELECT n.host || ':' || n.port || ':' || coalesce((SELECT p.host FROM kingres.node p WHERE p.group_id = n.group_id AND p.role = 'primary' LIMIT 1), n.host) FROM kingres.node n ORDER BY n.host, n.port")"
     [ -n "${insts}" ] || insts="$(docker ps --format '{{.Names}}' | grep -E '^kgb-k[0-9]+$' | sort)" ;;
   *) die "unknown system ${system}" ;;
 esac
@@ -66,7 +67,7 @@ rm -f "${dir}/ok"
 for i in ${insts}; do
   # shellcheck disable=SC2046
   p="$(psql_of "${i}")"
-  i="${i//:/-}" # the label of the instance in file names (kgb-k3-6432)
+  i="${i%:*}"; case "${system}" in s3 | s4) i="${i//:/-}" ;; esac # the label of the instance in file names (kgb-k3-6432)
   ${p} -F $'\t' -c "SELECT name, setting, coalesce(unit, ''), source FROM pg_settings ORDER BY name" >"${dir}/settings-${i}.tsv" || die "cannot read pg_settings of ${i}"
   ${p} -c "SELECT coalesce(d.datname, '-'), coalesce(r.rolname, '-'), setconfig FROM pg_db_role_setting s LEFT JOIN pg_database d ON d.oid = s.setdatabase LEFT JOIN pg_roles r ON r.oid = s.setrole" >"${dir}/role-settings-${i}.txt" || true
   { ${p} -c "SELECT application_name, state, sync_state FROM pg_stat_replication ORDER BY 1" || true; printf 'synchronous_standby_names\t%s\n' "$(${p} -c "SHOW synchronous_standby_names" || true)"; } >"${dir}/replication-${i}.txt"
