@@ -307,6 +307,10 @@ printf 'package instance\n\nconst PreloadLibraries = "kingres_shard,kingres_ledg
 echo "# KINGRES_SKIP_SHLIBDEPS is known here" >"${repo}/kingres/packaging/build/build.sh"
 # the packaging scripts are executable in the repository, as test-modes.sh requires of a release (the hook of gate 4b)
 chmod +x "${repo}"/kingres/packaging/rpm/*.sh "${repo}"/kingres/packaging/deb/*.sh "${repo}"/kingres/packaging/build/*.sh
+# test-modes.sh also reads kingres/cdc/runner (the archive of the release); the stand-in has its build script, executable
+mkdir -p "${repo}/kingres/cdc/runner"
+echo "stand-in" >"${repo}/kingres/cdc/runner/build-runner.sh"
+chmod +x "${repo}/kingres/cdc/runner/build-runner.sh"
 # the heading of the release carries the date that release.sh takes by default (the local date of the machine): it must equal --date (gate 6c)
 today="$(date +%Y-%m-%d)"
 cat >"${repo}/kingres/CHANGELOG.md" <<'CL'
