@@ -380,7 +380,8 @@ xg_bump(Oid relid)
 				 errmsg("the gate lock is not held"),
 				 errhint("kingres.xg_enter() is part of the cross-group gate; it is called by kingres_shard, not by applications.")));
 
-	txsnap = GetTransactionSnapshot();
+	/* the snapshot of the statement: in a transaction that is not READ COMMITTED it is the transaction snapshot; READ COMMITTED (a move) has no registered transaction snapshot */
+	txsnap = ActiveSnapshotSet() ? GetActiveSnapshot() : GetTransactionSnapshot();
 	rel = table_open(relid, NoLock);
 	slot = table_slot_create(rel, NULL);
 	scan = KS_TABLE_BEGINSCAN(rel, SnapshotSelf, 0, NULL);
