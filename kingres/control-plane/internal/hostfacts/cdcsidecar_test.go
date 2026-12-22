@@ -102,3 +102,22 @@ func TestCdcSidecarHostRejectsAFutureReportAndSchemas(t *testing.T) {
 		t.Fatal("an oversized report must not count")
 	}
 }
+
+func TestCdcSidecarHostReportsRunnerFailures(t *testing.T) {
+	dir := t.TempDir()
+	r := Reader{CdcSocket: filepath.Join(dir, "runner.sock"), Getenv: func(string) string { return "" }}
+	clock := func() time.Time { return time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC) }
+	writeReport(t, dir, `{"schema":1,"version":"0.6.0","maxRunners":2,"runnerFailures":2,"lastRunnerExit":"exit status 1","lastRunnerExitAt":"2026-12-22T09:59:50Z","at":"2026-12-22T10:00:00Z"}`)
+	st := r.CdcSidecarHost(clock)
+	if st.RunnerFailures == nil || *st.RunnerFailures != 2 || st.RunnerFailing || st.LastRunnerExit == nil || *st.LastRunnerExit != "exit status 1" || st.LastRunnerExitAt == nil {
+		t.Fatalf("two failures: %+v", st)
+	}
+	writeReport(t, dir, `{"schema":1,"version":"0.6.0","maxRunners":2,"runnerFailures":3,"lastRunnerExit":"killed","at":"2026-12-22T10:00:00Z"}`)
+	if st := r.CdcSidecarHost(clock); !st.RunnerFailing || st.LastRunnerExitAt != nil {
+		t.Fatalf("three failures is failing: %+v", st)
+	}
+	writeReport(t, dir, `{"schema":1,"version":"0.6.0","maxRunners":2,"at":"2026-12-22T10:00:00Z"}`)
+	if st := r.CdcSidecarHost(clock); st.RunnerFailing || st.LastRunnerExit != nil {
+		t.Fatalf("a report without the fields: %+v", st)
+	}
+}

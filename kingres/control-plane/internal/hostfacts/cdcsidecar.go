@@ -38,6 +38,9 @@ type CdcSidecarReport struct {
 		Digest  string `json:"digest"`
 	} `json:"drivers"`
 	MaxRunners       int64  `json:"maxRunners"`
+	RunnerFailures   int64  `json:"runnerFailures"`
+	LastRunnerExit   string `json:"lastRunnerExit"`
+	LastRunnerExitAt string `json:"lastRunnerExitAt"`
 	MemoryLimitBytes *int64 `json:"memoryLimitBytes"`
 	MemoryFreeBytes  *int64 `json:"memoryFreeBytes"`
 	Runners          int64  `json:"runners"`
@@ -124,6 +127,16 @@ func (r Reader) CdcSidecarHost(now func() time.Time) api.CdcServer {
 	if rep.MaxRunners > 0 {
 		m := rep.MaxRunners
 		out.MaxRunners = &m
+	}
+	f := rep.RunnerFailures
+	out.RunnerFailures = &f
+	out.RunnerFailing = f >= api.CdcRunnerFailingAfter
+	if rep.LastRunnerExit != "" {
+		e, ea := rep.LastRunnerExit, rep.LastRunnerExitAt
+		out.LastRunnerExit = &e
+		if ea != "" {
+			out.LastRunnerExitAt = &ea
+		}
 	}
 	return out
 }

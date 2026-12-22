@@ -59,6 +59,7 @@ const noPackage = computed(
               <th scope="col" class="num">Runners</th>
               <th scope="col" class="num">Free memory</th>
               <th scope="col" class="num">Runner capacity</th>
+              <th scope="col">Runner state</th>
             </tr>
           </thead>
           <tbody>
@@ -78,6 +79,10 @@ const noPackage = computed(
               <td class="num">{{ s.runners.length }}</td>
               <td class="num">{{ formatBytes(s.freeMemoryBytes) }}</td>
               <td class="num" data-testid="cdc-max-runners">{{ s.maxRunners ?? '-' }}</td>
+              <td data-testid="cdc-runner-state">
+                <span v-if="s.runnerFailing" class="tone-warn">Failing (runner_failing): {{ s.lastRunnerExit ?? 'no reason given' }}</span>
+                <template v-else>{{ s.runnerFailures ? `${s.runnerFailures} quick failure(s)` : 'ok' }}</template>
+              </td>
             </tr>
           </tbody>
         </table>

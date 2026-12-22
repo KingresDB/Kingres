@@ -40,6 +40,8 @@ type Store interface {
 	MarkTableMirrored(ctx context.Context, id int64, schema, table string, at []byte) error
 	BeginTableSnapshot(ctx context.Context, id int64, schema, table, method string) error
 	AddRows(ctx context.Context, id int64, schema, table string, copied, applied int64) error
+	// ResetRowsCopied zeroes the rows-copied counter of a table whose snapshot starts again from the first row.
+	ResetRowsCopied(ctx context.Context, id int64, schema, table string) error
 	SystemTransition(ctx context.Context, id int64, to cdcmirror.State, code, detail string) (cdcstore.Mirror, error)
 	AppendEvent(ctx context.Context, id int64, code, table string, detail any) error
 	RecordStructure(ctx context.Context, id int64, schema, table, digest string, columns json.RawMessage) (changed bool, old string, err error)
@@ -610,12 +612,7 @@ func (r *Runner) resetCopies(ctx context.Context, tc *pgx.Conn, s *state, names 
 	if err := r.emptyTables(ctx, tc, s, names); err != nil {
 		return err
 	}
-	z, ok := r.Store.(interface {
-		ResetRowsCopied(ctx context.Context, id int64, schema, table string) error
-	})
-	if !ok {
-		return nil
-	}
+	z := r.Store
 	for _, n := range names {
 		sc, tb := split(n)
 		if err := z.ResetRowsCopied(ctx, r.MirrorID, sc, tb); err != nil {

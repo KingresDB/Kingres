@@ -101,6 +101,16 @@ func (s *Supervisor) Reconcile(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// which mirrors use a runner is asked before the lock is taken: the answer may read the store, and the lock must not be held across a slow read (it also guards Running(), which
+	// the server's report calls)
+	uses := map[int64]bool{}
+	if s.UsesRunner != nil {
+		for _, m := range mirrors {
+			if running(m.State) {
+				uses[m.ID] = s.UsesRunner(ctx, m)
+			}
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.runs == nil {
@@ -130,7 +140,7 @@ func (s *Supervisor) Reconcile(ctx context.Context) error {
 				}
 				continue
 			}
-			jvm := s.UsesRunner != nil && s.UsesRunner(ctx, m)
+			jvm := uses[m.ID]
 			if max := s.maxRunners(ctx); jvm && max > 0 && s.runnersRunning() >= max {
 				if !s.limited[m.ID] {
 					s.Log.Warn("a mirror waits: the runners of the sidecar are at their capacity (maxRunners)", "mirror", m.ID, "limit", max)

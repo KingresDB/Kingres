@@ -13,6 +13,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -157,9 +158,18 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 			return 0
 		}
 		// the sidecar holds at most maxRunners JVMs (its report): only the mirrors of a Debezium kind count against it; a native PostgreSQL mirror runs no JVM (ADR 0086, decision 9)
+		// the kind of a source never changes, so it is read once for each source
+		var kinds sync.Map
 		supervisor.UsesRunner = func(ctx context.Context, m cdcstore.Mirror) bool {
+			if k, ok := kinds.Load(m.SourceID); ok {
+				return k.(string) != "postgres"
+			}
 			src, err := records.GetSource(ctx, m.SourceID)
-			return err == nil && src.Kind != "postgres"
+			if err != nil {
+				return false
+			}
+			kinds.Store(m.SourceID, src.Kind)
+			return src.Kind != "postgres"
 		}
 		if sidecar {
 			supervisor.MaxRunners = newSidecarMaxRunners(hostfacts.Reader{})

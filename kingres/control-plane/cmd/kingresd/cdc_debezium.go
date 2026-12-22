@@ -164,7 +164,7 @@ func newDebezium(d *cdcDialers, records cdcstore.Records, settings func(ctx cont
 				}
 			}
 			acks := cdcruntime.MirrorAcks(m)
-			src, props, err := d.cdcSpec(ctx, m, tables, startSnapshotMode(token), hb, acks)
+			src, props, err := d.cdcSpec(ctx, m, tables, "initial", hb, acks) // the runner turns it into "recovery" for a resume whose schema history file is gone (Props.snapshotModeFor)
 			if err != nil {
 				return cdcframe.StartFrame{}, err
 			}
@@ -213,15 +213,4 @@ func (d *cdcDialers) probeSource(ctx context.Context, src cdcstore.Source) error
 	defer cancel()
 	_, err = cdcframe.RunObserver(octx, conn, cdcframe.Options{Observe: &f})
 	return err
-}
-
-// startSnapshotMode is the snapshot mode of the Start frame of a Debezium kind. With no token the connector takes its initial snapshot. With a token (a committed position) a start
-// is a resume: the connector keeps a schema history of the source (a file in the runner's state directory), and where that file is gone (a new pod or a new leader on Kubernetes, a
-// wiped state directory) mode "initial" fails with "the db history topic is missing" and the mirror pauses as runner_failing. "recovery" rebuilds the history from the source's
-// current structure and then streams from the token; the mirror's own structure check (rule C8) is the net for a structure that changed meanwhile (ADR 0086, trial K-T3).
-func startSnapshotMode(token []byte) string {
-	if len(token) > 0 {
-		return "recovery"
-	}
-	return "initial"
 }

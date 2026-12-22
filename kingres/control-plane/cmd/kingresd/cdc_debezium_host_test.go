@@ -34,15 +34,3 @@ func TestTheHostOfADebeziumSourceIsCheckedWhenTheRunnerIsGivenTheLogin(t *testin
 		t.Errorf("a public address was refused: %v", err)
 	}
 }
-
-func TestAResumeStartsTheConnectorInRecoveryMode(t *testing.T) {
-	if got := startSnapshotMode(nil); got != "initial" {
-		t.Errorf("no token: %s", got)
-	}
-	if got := startSnapshotMode([]byte{}); got != "initial" {
-		t.Errorf("empty token: %s", got)
-	}
-	if got := startSnapshotMode([]byte(`{"file":"x"}`)); got != "recovery" {
-		t.Errorf("with a token: %s", got)
-	}
-}

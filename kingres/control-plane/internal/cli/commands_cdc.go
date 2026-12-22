@@ -173,7 +173,7 @@ func init() {
 			Cols: []Col{{Head: "id", Path: "eventId"}, {Head: "at", Path: "at"}, {Head: "code", Path: "code"}, {Head: "table", Path: "table"}, {Head: "detail", Path: "detail"}}},
 		Spec{Name: "cdc servers", Short: "what each server can run: package or runner sidecar, runtime, drivers, runners, free memory and capacity (maxRunners)", Op: "listCdcServers", Items: "items",
 			Cols: []Col{{Head: "server", Path: "serverId"}, {Head: "package", Path: "packageVersion"}, {Head: "runtime", Path: "runtime.version"}, {Head: "drivers", Path: "drivers", Fmt: "count"},
-				{Head: "socket", Path: "socket"}, {Head: "runners", Path: "runners", Fmt: "count"}, {Head: "free memory", Path: "freeMemoryBytes", Fmt: "bytes"}, {Head: "capacity", Path: "maxRunners"}}},
+				{Head: "socket", Path: "socket"}, {Head: "runners", Path: "runners", Fmt: "count"}, {Head: "free memory", Path: "freeMemoryBytes", Fmt: "bytes"}, {Head: "capacity", Path: "maxRunners"}, {Head: "failing", Path: "runnerFailing"}, {Head: "last exit", Path: "lastRunnerExit"}}},
 		Spec{Name: "cdc driver confirm", Short: "acknowledge a driver whose digest changed (driver_changed)", Op: "confirmCdcDriver", Args: []ArgSpec{cdcMirrorArg},
 			Flags: []FlagSpec{{Name: "kind", Body: "kind", Kind: "string", Help: "postgres, mysql, mariadb, sqlserver, oracle or db2", Required: true},
 				{Name: "digest", Body: "digest", Kind: "string", Help: "the digest of the driver that is acknowledged (from 'cdc servers')", Required: true}}},
