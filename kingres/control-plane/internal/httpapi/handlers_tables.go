@@ -240,7 +240,7 @@ func (s *Server) assessDistribution(_ *call, w http.ResponseWriter, r *http.Requ
 		return p
 	}
 	var req api.DistributionAssessmentRequest
-	if err := s.body(w, r, &req); err != nil {
+	if err := s.bodyClosed(w, r, &req); err != nil {
 		return err
 	}
 	out, err := o.AssessDistribution(r.Context(), db, req)

@@ -12,6 +12,7 @@ package ops
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode"
 )
@@ -44,6 +45,7 @@ func isWordPart(r rune) bool {
 func tokenizeSQL(s string) []sqlTok {
 	var out []sqlTok
 	r := []rune(s)
+	esc := false // the next string is an E'...' string: a backslash escapes the next character
 	for i := 0; i < len(r); {
 		c := r[i]
 		switch {
@@ -71,6 +73,10 @@ func tokenizeSQL(s string) []sqlTok {
 		case c == '\'':
 			j := i + 1
 			for j < len(r) {
+				if esc && r[j] == '\\' {
+					j += 2
+					continue
+				}
 				if r[j] == '\'' {
 					if j+1 < len(r) && r[j+1] == '\'' {
 						j += 2
@@ -81,7 +87,8 @@ func tokenizeSQL(s string) []sqlTok {
 				j++
 			}
 			out = append(out, sqlTok{kind: 's', text: string(r[i:min(j+1, len(r))])})
-			i = j + 1
+			i = min(j+1, len(r))
+			esc = false
 		case c == '"':
 			var b strings.Builder
 			j := i + 1
@@ -106,15 +113,13 @@ func tokenizeSQL(s string) []sqlTok {
 				j++
 			}
 			if j < len(r) && r[j] == '$' && (j == i+1 || !unicode.IsDigit(r[i+1])) {
-				tag := string(r[i : j+1])
-				end := strings.Index(string(r[j+1:]), tag)
+				end := indexRunes(r, j+1, r[i:j+1])
 				if end < 0 {
 					out = append(out, sqlTok{kind: 's', text: string(r[i:])})
 					i = len(r)
 				} else {
-					n := len([]rune(string(r[j+1:])[:end])) + len([]rune(tag))
-					out = append(out, sqlTok{kind: 's', text: string(r[i : j+1+n])})
-					i = j + 1 + n
+					out = append(out, sqlTok{kind: 's', text: string(r[i : end+(j+1-i)])})
+					i = end + (j + 1 - i)
 				}
 				break
 			}
@@ -138,7 +143,14 @@ func tokenizeSQL(s string) []sqlTok {
 			w := string(r[i:j])
 			// E'...' and B'...' prefixes are part of the string
 			if j < len(r) && r[j] == '\'' && len(w) == 1 && strings.ContainsAny(w, "eEbBxXnNuU") {
+				esc = w == "e" || w == "E"
 				i = j
+				continue
+			}
+			// U&"..." and U&'...' hold escapes that this tokenizer does not decode: the statement is marked
+			if (w == "u" || w == "U") && j+1 < len(r) && r[j] == '&' && (r[j+1] == '"' || r[j+1] == '\'') {
+				out = append(out, sqlTok{kind: 'x', text: "U&"})
+				i = j + 1
 				continue
 			}
 			out = append(out, sqlTok{kind: 'w', text: strings.ToLower(w)})
@@ -177,6 +189,8 @@ type scopeEntry struct {
 	InScope   bool // proposed for distribution, or distributed already
 	Reference bool
 	Column    string // the distribution column (hash)
+	// PartitionOf is set when the relation is a bucket partition or a user partition of a table in scope.
+	PartitionOf *tableKey
 }
 
 // stmtScope answers the questions of the classifier; the first pass records the names, the second pass answers them.
@@ -184,6 +198,10 @@ type stmtScope interface {
 	table(k tableKey) scopeEntry
 	// index resolves the name of an index to the table it belongs to.
 	index(k tableKey) (tableKey, bool)
+	// ambiguous lists the other schemas that hold a table in scope with this name, for a name written without a schema.
+	ambiguous(table, defSchema string) []string
+	// created records that an earlier statement of the request makes the index on the table.
+	created(index, table tableKey)
 }
 
 // stmtResult is the verdict of one statement text.
@@ -218,6 +236,7 @@ func unknown(code, msg string) stmtResult {
 type classifier struct {
 	defSchema string
 	sc        stmtScope
+	ambig     []string // set while a statement names a table without a schema that exists in scope in another schema
 }
 
 // classifyStatementText gives the verdict of one text from the request. A text with several statements is refused when it names a table of the
@@ -266,6 +285,9 @@ func (c *classifier) name(t []sqlTok, i int) (parts []string, next int) {
 func (c *classifier) key(parts []string) (tableKey, bool) {
 	switch len(parts) {
 	case 1:
+		if o := c.sc.ambiguous(parts[0], c.defSchema); len(o) > 0 {
+			c.ambig = o
+		}
 		return tableKey{c.defSchema, parts[0]}, true
 	case 2:
 		return tableKey{parts[0], parts[1]}, true
@@ -314,7 +336,32 @@ func startsWith(t []sqlTok, ws ...string) bool {
 	return true
 }
 
+// one judges one statement and applies the rules that hold for every kind: a name that cannot be read, an ambiguous name, a partition of a table in scope.
 func (c *classifier) one(t []sqlTok) stmtResult {
+	c.ambig = nil
+	for _, x := range t {
+		if x.kind == 'x' {
+			return unknown("unicode_escape", "The statement holds a U& string or name, which this check does not decode.")
+		}
+	}
+	r := c.judge(t)
+	if r.Table != nil && r.Verdict == verdictSupported {
+		if e := c.sc.table(*r.Table); e.PartitionOf != nil {
+			if bucketPartitionName.MatchString(r.Table.Table) {
+				return inScopeResult(*r.Table, refused("bucket_partition", fmt.Sprintf("%s is a bucket partition of %s, not a table of the user: it cannot be renamed, dropped, indexed or altered.", r.Table, e.PartitionOf), "Change the table it belongs to."))
+			}
+			return inScopeResult(*r.Table, unknown("user_partition", fmt.Sprintf("%s is a partition of the distributed table %s; the partition operations of the table (kingres-cli table partition ...) are the supported way.", r.Table, e.PartitionOf)))
+		}
+	}
+	if len(c.ambig) > 0 && (r.Verdict == verdictNotAffected || r.Verdict == verdictSupported || r.Verdict == verdictLocal) {
+		return unknown("ambiguous_table_name", fmt.Sprintf("A table written without a schema is read in %q, and a table of that name is part of the migration in %s. Write the schema, or set defaultSchema.", c.defSchema, strings.Join(c.ambig, ", ")))
+	}
+	return r
+}
+
+var bucketPartitionName = regexp.MustCompile("_b[0-9]{4}$")
+
+func (c *classifier) judge(t []sqlTok) stmtResult {
 	switch {
 	case startsWith(t, "alter", "table"):
 		return c.alterTable(t)
@@ -324,6 +371,8 @@ func (c *classifier) one(t []sqlTok) stmtResult {
 		return c.dropIndex(t)
 	case startsWith(t, "alter", "index"):
 		return c.alterIndex(t)
+	case startsWith(t, "drop", "schema"), startsWith(t, "alter", "schema"):
+		return c.schemaStmt(t)
 	case startsWith(t, "drop", "table"):
 		return c.dropTable(t)
 	case startsWith(t, "truncate"):
@@ -353,7 +402,7 @@ func (c *classifier) one(t []sqlTok) stmtResult {
 	case t[0].is("select"), t[0].is("insert"), t[0].is("update"), t[0].is("delete"), t[0].is("with"), t[0].is("merge"), t[0].is("values"),
 		t[0].is("begin"), t[0].is("start"), t[0].is("commit"), t[0].is("end"), t[0].is("rollback"), t[0].is("savepoint"), t[0].is("release"),
 		t[0].is("set"), t[0].is("show"), t[0].is("reset"), t[0].is("call"), t[0].is("execute"), t[0].is("prepare"), t[0].is("deallocate"), t[0].is("discard"):
-		return res(verdictNotDDL, "not_ddl", "Not a statement of the schema.", "")
+		return res(verdictNotDDL, "not_ddl", "Not a change of the schema; statements that read or write rows are not checked here.", "")
 	}
 	return c.mentions(t)
 }
@@ -485,34 +534,49 @@ func (c *classifier) copyStmt(t []sqlTok) stmtResult {
 }
 
 func (c *classifier) createTable(t []sqlTok) stmtResult {
-	// a new table that points at a table of the migration with a foreign key, inherits from it or is its partition
+	sawReference := false
+	// a new table that points at a distributed table with a foreign key, inherits from one or is its partition
 	for i := 0; i+1 < len(t); i++ {
-		kw := ""
 		switch {
 		case t[i].is("references"):
-			kw = "foreign_key_to_distributed"
-		case t[i].is("inherits"), t[i].is("partition") && i+1 < len(t) && t[i+1].is("of"):
-			kw = "partition_of_distributed"
-		}
-		if kw == "" {
-			continue
-		}
-		j := i + 1
-		if t[i].is("partition") {
-			j = i + 2
-		}
-		j = skipWords(t, j, "only")
-		if t[j:] != nil && j < len(t) && t[j].isSym("(") {
-			j++
-		}
-		if k, e, _, ok := c.target(t, j); ok && e.InScope {
-			if kw == "foreign_key_to_distributed" {
-				return inScopeResult(k, refused(kw, "A foreign key from a table that is not distributed to a distributed table is refused.",
-					"Distribute the new table too, in the same migration, with a key that includes its distribution column, or leave the key out."))
+			parts, _ := c.name(t, i+1)
+			if k, ok := c.key(parts); ok {
+				if e := c.sc.table(k); e.InScope && e.Reference {
+					sawReference = true
+				} else if e.InScope {
+					return inScopeResult(k, refused("foreign_key_to_distributed", "A foreign key from a table that is not distributed to a distributed table is refused.",
+						"Distribute the new table too, in the same migration, with a key that includes its distribution column, or leave the key out."))
+				}
 			}
-			return inScopeResult(k, refused(kw, "A new partition or a child table of a distributed table is never created by the user.",
-				"Use the partition operations of the table (kingres-cli table partition create)."))
+		case t[i].is("inherits"), t[i].is("partition") && t[i+1].is("of"):
+			j := i + 1
+			if t[i].is("partition") {
+				j = i + 2
+			}
+			for j < len(t) {
+				j = skipWords(t, j, "only")
+				if j < len(t) && t[j].isSym("(") {
+					j++
+				}
+				k, e, n, ok := c.target(t, j)
+				if !ok {
+					break
+				}
+				if e.InScope {
+					return inScopeResult(k, refused("partition_of_distributed", "A new partition or a child table of a distributed table is never created by the user.",
+						"Use the partition operations of the table (kingres-cli table partition create)."))
+				}
+				j = n
+				if j < len(t) && t[j].isSym(",") {
+					j++
+					continue
+				}
+				break
+			}
 		}
+	}
+	if sawReference {
+		return res(verdictNotAffected, "new_table_keys_to_reference_table", "A new ordinary table may have a key to a reference table; the table is not part of the migration.", "")
 	}
 	return c.mentions(t)
 }
@@ -529,6 +593,10 @@ func (c *classifier) createIndex(t []sqlTok) stmtResult {
 		i++
 	}
 	i = skipWords(t, i, "if", "not", "exists")
+	var idxParts []string
+	if i < len(t) && !t[i].is("on") {
+		idxParts, _ = c.name(t, i)
+	}
 	for i < len(t) && !t[i].is("on") {
 		i++
 	}
@@ -545,10 +613,18 @@ func (c *classifier) createIndex(t []sqlTok) stmtResult {
 			"Use CREATE INDEX without CONCURRENTLY (it locks writes on the table while it builds), or build the index before the table is distributed."))
 	}
 	if unique && !e.Reference {
-		cols, _ := firstColumnList(t, n)
+		cols, listed := firstColumnList(t, n)
+		if !listed {
+			return inScopeResult(k, unknown("unique_index_unreadable", "The column list of the unique index could not be read, so this check cannot tell whether it includes the distribution column."))
+		}
 		if !containsStr(cols, e.Column) {
-			return inScopeResult(k, unknown("unique_index_without_distribution_column",
-				"A unique index of a distributed table must include the distribution column to be enforced by each group; this check cannot confirm that the index does."))
+			return inScopeResult(k, refused("unique_without_distribution_column", fmt.Sprintf("The unique index does not include the distribution column %q, so each group can enforce it only for its own rows and PostgreSQL refuses a unique index on the partitioned table that lacks it.", e.Column),
+				"Add the distribution column to the index (this weakens uniqueness: it is then unique per value of that column and needs a manual review), or keep the table out of the migration."))
+		}
+	}
+	if len(idxParts) > 0 {
+		if ik, ok := c.key(idxParts); ok {
+			c.sc.created(ik, k)
 		}
 	}
 	return inScopeResult(k, res(verdictSupported, "create_index", "CREATE INDEX is propagated to every node.", ""))
@@ -562,21 +638,21 @@ func (c *classifier) dropIndex(t []sqlTok) stmtResult {
 		i++
 	}
 	i = skipWords(t, i, "if", "exists")
-	out := res(verdictNotAffected, "no_table_of_the_migration", "The statement names no table of the migration.", "")
+	var tabs []tableKey
+	var in []bool
 	for i < len(t) {
 		parts, n := c.name(t, i)
 		if len(parts) == 0 {
 			break
 		}
+		scoped := false
+		var tk tableKey
 		if ik, ok := c.key(parts); ok {
-			if tk, found := c.sc.index(ik); found && c.sc.table(tk).InScope {
-				if conc {
-					out = worse(out, inScopeResult(tk, refused("drop_index_concurrently", "DROP INDEX CONCURRENTLY is not supported on distributed tables.", "Use DROP INDEX without CONCURRENTLY.")))
-				} else {
-					out = worse(out, inScopeResult(tk, res(verdictSupported, "drop_index", "DROP INDEX is propagated to every node.", "")))
-				}
+			if owner, found := c.sc.index(ik); found && c.sc.table(owner).InScope {
+				scoped, tk = true, owner
 			}
 		}
+		tabs, in = append(tabs, tk), append(in, scoped)
 		i = n
 		if i < len(t) && t[i].isSym(",") {
 			i++
@@ -584,7 +660,25 @@ func (c *classifier) dropIndex(t []sqlTok) stmtResult {
 		}
 		break
 	}
-	return out
+	n := 0
+	var first tableKey
+	for j, b := range in {
+		if b {
+			if n == 0 {
+				first = tabs[j]
+			}
+			n++
+		}
+	}
+	switch {
+	case n == 0:
+		return res(verdictNotAffected, "no_table_of_the_migration", "The statement names no index of a table of the migration.", "")
+	case n < len(in):
+		return inScopeResult(first, refused("mixed_tables", "A DROP INDEX that names indexes of distributed tables and other indexes is refused.", "Use one statement for the indexes of distributed tables."))
+	case conc:
+		return inScopeResult(first, refused("drop_index_concurrently", "DROP INDEX CONCURRENTLY is not supported on distributed tables.", "Use DROP INDEX without CONCURRENTLY."))
+	}
+	return inScopeResult(first, res(verdictSupported, "drop_index", "DROP INDEX is propagated to every node.", ""))
 }
 
 func (c *classifier) alterIndex(t []sqlTok) stmtResult {
@@ -708,6 +802,24 @@ func (c *classifier) comment(t []sqlTok) stmtResult {
 	switch {
 	case t[i].is("table"):
 		i++
+	case t[i].is("index"):
+		parts, _ := c.name(t, i+1)
+		if ik, ok := c.key(parts); ok {
+			if owner, found := c.sc.index(ik); found && c.sc.table(owner).InScope {
+				return inScopeResult(owner, unknown("comment_on_index", "A comment on an index of a distributed table is not propagated: it is set on one node only."))
+			}
+		}
+		return res(verdictNotAffected, "no_table_of_the_migration", "The statement names no index of a table of the migration.", "")
+	case t[i].is("constraint"):
+		for j := i + 1; j+1 < len(t); j++ {
+			if t[j].is("on") {
+				if k, e, _, ok := c.target(t, skipWords(t, j+1, "domain")); ok && e.InScope {
+					return inScopeResult(k, unknown("comment_on_constraint", "A comment on a constraint of a distributed table is not propagated: it is set on one node only."))
+				}
+				break
+			}
+		}
+		return c.mentions(t)
 	case t[i].is("column"):
 		parts, _ := c.name(t, i+1)
 		if len(parts) >= 2 {
@@ -734,6 +846,41 @@ func (c *classifier) comment(t []sqlTok) stmtResult {
 	return inScopeResult(k, res(verdictSupported, "comment", "COMMENT on a table or a column is propagated to every node.", ""))
 }
 
+// schemaStmt: DROP SCHEMA and ALTER SCHEMA ... RENAME on a schema that holds a table of the migration (the guard of the extension).
+func (c *classifier) schemaStmt(t []sqlTok) stmtResult {
+	i := skipWords(t, 2, "if", "exists")
+	cascade := false
+	for _, x := range t {
+		if x.is("cascade") {
+			cascade = true
+		}
+	}
+	any := false
+	for i < len(t) && t[i].isName() {
+		if c.sc.table(tableKey{t[i].text, "*"}).InScope {
+			any = true
+		}
+		i++
+		if i < len(t) && t[i].isSym(",") {
+			i++
+			continue
+		}
+		break
+	}
+	if !any {
+		return res(verdictNotAffected, "no_table_of_the_migration", "The schema holds no table of the migration.", "")
+	}
+	if t[0].is("alter") {
+		if containsWord(t, "rename") {
+			return refused("schema_holds_distributed_table", "A schema that holds a distributed table cannot be renamed.", "Move the tables out first, or leave the schema name as it is.")
+		}
+		return res(verdictNotAffected, "schema_not_renamed", "The statement does not rename the schema.", "")
+	}
+	if cascade {
+		return refused("schema_holds_distributed_table", "DROP SCHEMA ... CASCADE of a schema that holds a distributed table is refused.", "Drop the tables one by one, then the schema.")
+	}
+	return unknown("schema_holds_distributed_table", "DROP SCHEMA of a schema that holds a distributed table: PostgreSQL refuses it while the schema is not empty, and the extension guards the drops.")
+}
 
 // firstColumnList reads the first parenthesised list at or after i and returns the plain column names in it (an expression is left out) and whether
 // there was one.
@@ -776,4 +923,24 @@ func firstColumnList(t []sqlTok, i int) (cols []string, ok bool) {
 		}
 	}
 	return cols, true
+}
+
+// indexRunes finds sub in r at or after from, or -1. It scans once, so a text with many dollar quotes is read in linear time.
+func indexRunes(r []rune, from int, sub []rune) int {
+	for i := from; i+len(sub) <= len(r); i++ {
+		if r[i] != sub[0] {
+			continue
+		}
+		ok := true
+		for k := 1; k < len(sub); k++ {
+			if r[i+k] != sub[k] {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return i
+		}
+	}
+	return -1
 }

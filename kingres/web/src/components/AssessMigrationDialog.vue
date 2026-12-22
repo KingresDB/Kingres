@@ -171,7 +171,13 @@ function download(): void {
 
     <section v-if="result" aria-labelledby="assess-h" class="stack" data-testid="assess-result">
       <h3 id="assess-h">
-        {{ result.verdict === 'ready' ? 'Ready' : 'Changes are needed' }}
+        {{
+          result.verdict === 'ready'
+            ? 'Ready'
+            : result.verdict === 'needsReview'
+              ? 'Needs a review: something could not be decided'
+              : 'Changes are needed'
+        }}
       </h3>
       <p data-testid="assess-summary">
         {{ result.summary.tables }} table(s): {{ result.summary.tablesReady }} ready,
@@ -185,6 +191,10 @@ function download(): void {
           {{ result.summary.statementsRefused }} refused,
           {{ result.summary.statementsToRehearse }} to rehearse.
         </span>
+        <span v-if="result.summary.findingsToReview > 0">
+          {{ result.summary.findingsToReview }} finding(s) could not be decided.
+        </span>
+        Names without a schema were read in {{ result.defaultSchema }}.
       </p>
       <article v-for="t in result.tables" :key="`${t.schema}.${t.table}`" class="stack">
         <h4>
@@ -196,7 +206,7 @@ function download(): void {
         </h4>
         <ul>
           <template v-for="g in t.groups" :key="g.object">
-            <li v-for="f in g.findings" :key="`${g.object}/${f.code}`">
+            <li v-for="(f, fi) in g.findings" :key="`${g.object}/${f.code}/${fi}`">
               <strong>{{ f.severity }}</strong> <code>{{ f.code }}</code> on
               <SafeName :value="g.object" /> ({{ g.objectKind }}): {{ f.message }}
               <span v-if="f.nextStep" class="muted"> Next: {{ f.nextStep }}</span>

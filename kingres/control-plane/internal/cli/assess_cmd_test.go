@@ -64,6 +64,17 @@ func TestDistributionAssess(t *testing.T) {
 	}
 }
 
+func TestDistributionAssessNeedsReview(t *testing.T) {
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte) {
+		writeJSONBody(w, 200, `{"reportVersion":1,"database":"shop","defaultSchema":"public","verdict":"needsReview","summary":{"tables":0,"tablesReady":0,"tablesBlocked":0,"tablesWithWarnings":0,"blockers":0,"weakeningChanges":0,"statements":1,"statementsRefused":0,"statementsToRehearse":1,"findingsToReview":0},"tables":[],"statements":[]}`)
+	})
+	e := newEnv(t, f)
+	code, out, errs := e.run("distribution", "assess", "shop", "--tables", `[{"schema":"public","table":"t","method":"reference"}]`)
+	if code != ExitConflict {
+		t.Fatalf("an assessment that needs a review must not exit 0: exit %d\n%s%s", code, out, errs)
+	}
+}
+
 func TestDistributionAssessReady(t *testing.T) {
 	f := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte) {
 		writeJSONBody(w, 200, `{"reportVersion":1,"database":"shop","verdict":"ready","summary":{"tables":0,"tablesReady":0,"tablesBlocked":0,"tablesWithWarnings":0,"blockers":0,"weakeningChanges":0,"statements":0,"statementsRefused":0,"statementsToRehearse":0},"tables":[],"statements":[]}`)

@@ -23,9 +23,12 @@ import (
 
 // Limits of one request.
 const (
-	assessMaxTables     = 200
+	assessMaxTables     = 50
 	assessMaxStatements = 500
 	assessMaxStatement  = 64 << 10
+	// the statements of one request together, and the names they ask the catalog about: a request over a limit is refused with 422, never cut
+	assessMaxTotalBytes = 512 << 10
+	assessMaxNames      = 5000
 	// a table of at most this many estimated rows is offered as a reference table when its unique keys do not allow a distribution column
 	assessReferenceRows = 1_000_000
 )
@@ -48,14 +51,21 @@ type assessTable struct {
 	DistColumn  string
 	Columns     []string
 	Uniques     []assessUnique
-	Rows, Bytes *int64
+	Rows, Bytes *int64 // nil: not known (a table that was never analyzed has no estimate)
+	// ColTypes is the type and collation of each column (by name), to compare the columns of two tables that must colocate.
+	ColTypes map[string]string
 	// IndexOf is set when the name is an index: the table it belongs to.
 	IndexOf *tableKey
+	// ParentOf is set when the relation is a partition: the table it belongs to; ParentDist says that table is distributed already.
+	ParentOf   *tableKey
+	ParentDist bool
 }
 
 // assessCatalog is the read of the catalogs for the assessment.
 type assessCatalog struct {
 	Tables map[tableKey]assessTable
+	// DistSchemas are the schemas that hold a distributed table now.
+	DistSchemas []string
 	// Edges are the foreign keys between two tables of the proposed set.
 	Edges []relEdge
 }
@@ -89,6 +99,13 @@ func validateAssessment(db string, req api.DistributionAssessmentRequest) (props
 	var errs []problem.FieldError
 	if n := len(req.Tables); n < 1 || n > assessMaxTables {
 		errs = append(errs, field("/tables", fmt.Sprintf("must hold 1 to %d tables", assessMaxTables), "length"))
+	}
+	total := 0
+	for _, st := range req.Statements {
+		total += len(st.SQL)
+	}
+	if total > assessMaxTotalBytes {
+		errs = append(errs, field("/statements", fmt.Sprintf("must hold at most %d bytes of SQL in all", assessMaxTotalBytes), "length"))
 	}
 	if len(req.Statements) > assessMaxStatements {
 		errs = append(errs, field("/statements", fmt.Sprintf("must hold at most %d statements", assessMaxStatements), "length"))
@@ -164,18 +181,24 @@ func (c *collectScope) index(k tableKey) (tableKey, bool) {
 	c.names[k] = true
 	return tableKey{}, false
 }
+func (c *collectScope) ambiguous(string, string) []string { return nil }
+func (c *collectScope) created(tableKey, tableKey)        {}
 
 // plannedScope is the state after the migration: a proposed table is distributed as proposed, a table that is distributed stays as it is.
 type plannedScope struct {
 	cat     assessCatalog
 	propose map[tableKey]api.AssessedTableProposal
-	schemas map[string]bool // schemas that hold a table in scope
+	schemas map[string]bool       // schemas that hold a table in scope
+	made    map[tableKey]tableKey // indexes that earlier statements of the request create, with their table
 }
 
 func newPlannedScope(cat assessCatalog, props []api.AssessedTableProposal) *plannedScope {
-	s := &plannedScope{cat: cat, propose: map[tableKey]api.AssessedTableProposal{}, schemas: map[string]bool{}}
+	s := &plannedScope{cat: cat, propose: map[tableKey]api.AssessedTableProposal{}, schemas: map[string]bool{}, made: map[tableKey]tableKey{}}
 	for _, p := range props {
 		s.propose[tableKey{p.Schema, p.Table}] = p
+	}
+	for _, n := range cat.DistSchemas {
+		s.schemas[n] = true
 	}
 	for k, t := range cat.Tables {
 		if e := s.table(k); e.InScope && t.Exists {
@@ -190,21 +213,63 @@ func (s *plannedScope) table(k tableKey) scopeEntry {
 		return scopeEntry{InScope: s.schemas[k.Schema]}
 	}
 	t := s.cat.Tables[k]
-	if t.Distributed {
-		return scopeEntry{Exists: t.Exists, InScope: true, Reference: t.Reference, Column: t.DistColumn}
+	var e scopeEntry
+	switch {
+	case t.Distributed:
+		e = scopeEntry{Exists: t.Exists, InScope: true, Reference: t.Reference, Column: t.DistColumn}
+	default:
+		if p, ok := s.propose[k]; ok && t.Exists {
+			e = scopeEntry{Exists: true, InScope: true, Reference: p.Method == "reference", Column: p.DistributionColumn}
+		} else {
+			e = scopeEntry{Exists: t.Exists}
+		}
 	}
-	if p, ok := s.propose[k]; ok && t.Exists {
-		return scopeEntry{Exists: true, InScope: true, Reference: p.Method == "reference", Column: p.DistributionColumn}
+	// a partition of a table in scope: the catalog says the parent, and the parent is in scope when it is distributed or proposed
+	if t.ParentOf != nil {
+		if _, prop := s.propose[*t.ParentOf]; prop || t.ParentDist {
+			e.Exists, e.InScope = true, true
+			e.PartitionOf = t.ParentOf
+		}
 	}
-	return scopeEntry{Exists: t.Exists}
+	return e
 }
 
 func (s *plannedScope) index(k tableKey) (tableKey, bool) {
 	if t, ok := s.cat.Tables[k]; ok && t.IndexOf != nil {
 		return *t.IndexOf, true
 	}
+	if t, ok := s.made[k]; ok {
+		return t, true
+	}
 	return tableKey{}, false
 }
+
+// ambiguous lists the schemas, other than the default one, that hold a table of this name that is in scope, when the table of that name in the default schema is
+// not (a name without a schema is read in the schema the request names; the server may read it elsewhere through its search path).
+func (s *plannedScope) ambiguous(table, defSchema string) []string {
+	if s.table(tableKey{defSchema, table}).InScope {
+		return nil
+	}
+	seen := map[string]bool{}
+	for k := range s.propose {
+		if k.Table == table && k.Schema != defSchema && s.cat.Tables[k].Exists {
+			seen[k.Schema] = true
+		}
+	}
+	for k, t := range s.cat.Tables {
+		if k.Table == table && k.Schema != defSchema && t.Exists && t.Distributed {
+			seen[k.Schema] = true
+		}
+	}
+	var out []string
+	for n := range seen {
+		out = append(out, n)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (s *plannedScope) created(index, table tableKey) { s.made[index] = table }
 
 // AssessDistribution answers assessDistribution.
 func (o *Ops) AssessDistribution(ctx context.Context, db string, req api.DistributionAssessmentRequest) (api.DistributionAssessment, error) {
@@ -219,6 +284,9 @@ func (o *Ops) AssessDistribution(ctx context.Context, db string, req api.Distrib
 	// first pass over the statements: which names do they ask about
 	col := &collectScope{names: map[tableKey]bool{}}
 	for _, s := range req.Statements {
+		if err := ctx.Err(); err != nil {
+			return api.DistributionAssessment{}, wrap(err)
+		}
 		classifyStatementText(s.SQL, defSchema, col)
 	}
 	proposed := make([]tableKey, 0, len(props))
@@ -235,8 +303,9 @@ func (o *Ops) AssessDistribution(ctx context.Context, db string, req api.Distrib
 		}
 	}
 	sort.Slice(names, func(i, j int) bool { return names[i].String() < names[j].String() })
-	if len(names) > 5000 {
-		names = names[:5000]
+	if len(names) > assessMaxNames {
+		return api.DistributionAssessment{}, problem.Validation("The assessment request is invalid.",
+			field("/statements", fmt.Sprintf("name more than %d tables and indexes; split the migration into smaller requests", assessMaxNames), "length"))
 	}
 	cat, err := ab.AssessCatalog(ctx, db, proposed, names)
 	if err != nil {
@@ -246,6 +315,9 @@ func (o *Ops) AssessDistribution(ctx context.Context, db string, req api.Distrib
 	reports := map[tableKey]assessReport{}
 	b := o.backend()
 	for _, p := range props {
+		if err := ctx.Err(); err != nil {
+			return api.DistributionAssessment{}, wrap(err)
+		}
 		k := tableKey{p.Schema, p.Table}
 		t := cat.Tables[k]
 		if !t.Exists || t.Distributed {
@@ -267,14 +339,20 @@ func (o *Ops) AssessDistribution(ctx context.Context, db string, req api.Distrib
 	scope := newPlannedScope(cat, props)
 	results := make([]stmtResult, len(req.Statements))
 	for i, s := range req.Statements {
+		if err := ctx.Err(); err != nil {
+			return api.DistributionAssessment{}, wrap(err)
+		}
 		results[i] = classifyStatementText(s.SQL, defSchema, scope)
 	}
-	return buildAssessment(db, props, cat, reports, req.Statements, results), nil
+	return buildAssessment(db, defSchema, props, cat, reports, req.Statements, results), nil
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // The report (pure)
 // ---------------------------------------------------------------------------------------------------------------------------
+
+// reviewCodes are the findings that say the check could not decide: they keep the verdict from ready.
+var reviewCodes = map[string]bool{"foreign_key_colocation_unknown": true, "distribution_differs": true}
 
 var severityOrder = map[string]int{"blocker": 0, "warning": 1, "note": 2}
 
@@ -287,6 +365,7 @@ var findingProtects = map[string][]string{
 	"foreign_key_not_distribution_column": {"referentialIntegrity"},
 	"foreign_key_colocation":              {"referentialIntegrity"},
 	"foreign_key_other_group":             {"referentialIntegrity"},
+	"foreign_key_colocation_unknown":      {"referentialIntegrity"},
 	"foreign_key_plain_table":             {"referentialIntegrity"},
 	"referenced_by_plain_table":           {"referentialIntegrity"},
 	"foreign_key_linked":                  {"referentialIntegrity"},
@@ -327,6 +406,7 @@ var nextSteps = map[string]string{
 	"group_busy":                          "Wait for the running operation of the group to finish and assess again.",
 	"node_unreachable":                    "Restore the unreachable node and assess again.",
 	"distribute_together":                 "Send the tables that are linked by foreign keys, or that colocate with each other, in one distribute request with relatedTables.",
+	"foreign_key_colocation_unknown":      "Name colocateWith on the tables of the key, or distribute them in one request with the same column type and bucket count, then assess again.",
 	"foreign_key_set":                     "Distribute the tables of the key together in one request (relatedTables).",
 	"distribution_differs":                "Change the distribution with kingres-cli table alter, or correct the proposal.",
 }
@@ -360,16 +440,46 @@ func objectKind(code, object string, t tableKey, uniques []assessUnique) string 
 	return "other"
 }
 
-func buildAssessment(db string, props []api.AssessedTableProposal, cat assessCatalog, reports map[tableKey]assessReport,
+func buildAssessment(db, defSchema string, props []api.AssessedTableProposal, cat assessCatalog, reports map[tableKey]assessReport,
 	stmts []api.AssessedStatementInput, results []stmtResult) api.DistributionAssessment {
-	out := api.DistributionAssessment{ReportVersion: api.AssessmentReportVersion, Database: db, Tables: []api.AssessedTable{}, Statements: []api.AssessedStatement{}}
+	out := api.DistributionAssessment{ReportVersion: api.AssessmentReportVersion, Database: db, DefaultSchema: defSchema, Tables: []api.AssessedTable{}, Statements: []api.AssessedStatement{}}
 	pmap := map[tableKey]api.AssessedTableProposal{}
 	for _, p := range props {
 		pmap[tableKey{p.Schema, p.Table}] = p
 	}
-	// foreign keys between two proposed tables that are not distributed yet: judged as a set
-	setKeys := map[string]bool{}                // names of the keys of the set
-	setFindings := map[tableKey][]api.Finding{} // by the table that has the key
+	// foreign keys between two proposed tables that are not distributed yet: judged as a set. A key is known by the table that has it and its name (two
+	// tables may have keys of the same name).
+	type fkKey struct {
+		Table tableKey
+		Name  string
+	}
+	setChild := map[fkKey]bool{}     // the key as seen from the table that has it
+	setParent := map[fkKey]int{}     // the keys that refer to a table, by name: how many
+	refToHash := map[tableKey]bool{} // the table has a key to a proposed hash table
+	setFindings := map[tableKey][]api.Finding{}
+	var groupKey func(k tableKey, depth int) string
+	groupKey = func(k tableKey, depth int) string {
+		p, ok := pmap[k]
+		if !ok || p.Method != "hash" || depth > 8 {
+			return ""
+		}
+		if p.ColocateWith != nil {
+			ck := tableKey{p.ColocateWith.Schema, p.ColocateWith.Table}
+			if _, in := pmap[ck]; in {
+				return groupKey(ck, depth+1)
+			}
+			return "with:" + ck.String()
+		}
+		ct := cat.Tables[k].ColTypes[p.DistributionColumn]
+		if ct == "" {
+			return ""
+		}
+		bc := "default"
+		if p.BucketCount != nil {
+			bc = fmt.Sprint(*p.BucketCount)
+		}
+		return "auto:" + ct + "|" + bc
+	}
 	for _, e := range cat.Edges {
 		if e.Child == e.Parent {
 			continue
@@ -379,7 +489,11 @@ func buildAssessment(db string, props []api.AssessedTableProposal, cat assessCat
 		if !ok1 || !ok2 || cat.Tables[e.Child].Distributed || cat.Tables[e.Parent].Distributed || !cat.Tables[e.Child].Exists || !cat.Tables[e.Parent].Exists {
 			continue
 		}
-		setKeys[e.Name] = true
+		setChild[fkKey{e.Child, e.Name}] = true
+		setParent[fkKey{e.Parent, e.Name}]++
+		if pp.Method == "hash" {
+			refToHash[e.Child] = true
+		}
 		f := api.Finding{Object: e.Name, Protects: []string{}}
 		switch {
 		case pp.Method == "reference" && cp.Method != "reference":
@@ -395,15 +509,24 @@ func buildAssessment(db string, props []api.AssessedTableProposal, cat assessCat
 					aligned = true
 				}
 			}
-			if aligned {
-				f.Severity, f.Code, f.Message = "note", "foreign_key_set", fmt.Sprintf("key %q joins the distribution columns of %s and %s: it can be kept when the tables are distributed together", e.Name, e.Child, e.Parent)
-			} else {
+			gc, gp := groupKey(e.Child, 0), groupKey(e.Parent, 0)
+			switch {
+			case !aligned:
 				f.Severity, f.Code, f.Message = "blocker", "foreign_key_columns_misaligned",
 					fmt.Sprintf("key %q does not join the distribution column %q of %s to the distribution column %q of %s", e.Name, cp.DistributionColumn, e.Child, pp.DistributionColumn, e.Parent)
+			case gc == "" || gp == "":
+				f.Severity, f.Code, f.Message = "warning", "foreign_key_colocation_unknown",
+					fmt.Sprintf("key %q joins the distribution columns of %s and %s, but this check could not tell whether the two tables will be in one colocation group (the column types, the bucket counts and colocateWith decide)", e.Name, e.Child, e.Parent)
+			case gc != gp:
+				f.Severity, f.Code, f.Message = "blocker", "foreign_key_other_group",
+					fmt.Sprintf("key %q joins %s and %s, which will be in different colocation groups (a different column type, collation or bucket count, or a different colocateWith)", e.Name, e.Child, e.Parent)
+			default:
+				f.Severity, f.Code, f.Message = "note", "foreign_key_set", fmt.Sprintf("key %q joins the distribution columns of %s and %s, which will be in one colocation group: it can be kept when the tables are distributed together", e.Name, e.Child, e.Parent)
 			}
 		}
 		setFindings[e.Child] = append(setFindings[e.Child], f)
 	}
+	skipParent := map[fkKey]int{}
 	for _, p := range props {
 		k := tableKey{p.Schema, p.Table}
 		t := cat.Tables[k]
@@ -433,7 +556,11 @@ func buildAssessment(db string, props []api.AssessedTableProposal, cat assessCat
 		default:
 			r := reports[k]
 			for _, l := range r.Blockers {
-				if (l.Code == "foreign_key_plain_table" || l.Code == "referenced_by_plain_table") && setKeys[l.Object] {
+				if l.Code == "foreign_key_plain_table" && setChild[fkKey{k, l.Object}] {
+					continue
+				}
+				if pk := (fkKey{k, l.Object}); l.Code == "referenced_by_plain_table" && skipParent[pk] < setParent[pk] {
+					skipParent[pk]++
 					continue
 				}
 				add("blocker", l.Code, l.Object, l.Message)
@@ -462,7 +589,7 @@ func buildAssessment(db string, props []api.AssessedTableProposal, cat assessCat
 					at.Status = "blocked"
 				}
 			}
-			at.Alternatives = alternativesFor(p, t, fs)
+			at.Alternatives = alternativesFor(p, t, fs, refToHash[k])
 		}
 		at.Groups = groupFindings(k, fs, t.Uniques)
 		out.Tables = append(out.Tables, at)
@@ -478,6 +605,9 @@ func buildAssessment(db string, props []api.AssessedTableProposal, cat assessCat
 					s.Blockers++
 				case "warning":
 					warn = true
+				}
+				if reviewCodes[f.Code] {
+					s.FindingsToReview++
 				}
 			}
 		}
@@ -516,9 +646,13 @@ func buildAssessment(db string, props []api.AssessedTableProposal, cat assessCat
 		}
 	}
 	s.Statements = len(stmts)
+	// ready only when nothing is blocked, nothing is refused and nothing was left undecided: an unknown statement or finding never reads as ready
 	out.Verdict = "ready"
-	if s.TablesBlocked > 0 || s.StatementsRefused > 0 {
+	switch {
+	case s.TablesBlocked > 0 || s.StatementsRefused > 0:
 		out.Verdict = "needsChanges"
+	case s.StatementsToRehearse > 0 || s.FindingsToReview > 0:
+		out.Verdict = "needsReview"
 	}
 	return out
 }
@@ -560,7 +694,7 @@ func groupFindings(k tableKey, fs []api.Finding, uniques []assessUnique) []api.F
 }
 
 // alternativesFor lists what clears the blockers of a table, the ones that keep every guarantee first.
-func alternativesFor(p api.AssessedTableProposal, t assessTable, fs []api.Finding) []api.Alternative {
+func alternativesFor(p api.AssessedTableProposal, t assessTable, fs []api.Finding, refToHash bool) []api.Alternative {
 	var keep, weak []api.Alternative
 	var uniqueBlocked, rlsObjects, fkBlocked []string
 	for _, f := range fs {
@@ -607,16 +741,23 @@ func alternativesFor(p api.AssessedTableProposal, t assessTable, fs []api.Findin
 				}
 				c := c
 				keep = append(keep, api.Alternative{Kind: "otherDistributionColumn", DistributionColumn: &c, Resolves: uniqueBlocked, PreservesGuarantees: true, Weakens: []string{},
-					Description: fmt.Sprintf("distribute by %q: it is part of every unique key of the table, so every unique key stays enforced (the other blockers of the table, if any, stay)", c)})
+					Description: fmt.Sprintf("distribute by %q: it is part of every unique key of the table, so every unique key stays enforced. Check first that the column is NOT NULL and has a hash operator class, and that the foreign keys that use the old column still join the distribution columns; the other blockers of the table, if any, stay (assess again with this column)", c)})
 			}
 		}
-		if p.Method == "hash" && t.Rows != nil && *t.Rows <= assessReferenceRows {
+		const refCaveat = "Every write goes to every node in one distributed transaction and needs immutable constant expressions (no volatile defaults in the statements), and a reference table cannot refer to a distributed table"
+		switch {
+		case p.Method != "hash" || refToHash:
+			// a reference table cannot refer to a hash table: no such offer
+		case t.Rows == nil:
+			keep = append(keep, api.Alternative{Kind: "referenceTable", Resolves: uniqueBlocked, PreservesGuarantees: false, Weakens: []string{}, NeedsReview: true,
+				Description: "make the table a reference table if it is small: the size of the table is not known (it was never analyzed), so run ANALYZE and assess again. " + refCaveat})
+		case *t.Rows <= assessReferenceRows:
 			keep = append(keep, api.Alternative{Kind: "referenceTable", Resolves: uniqueBlocked, PreservesGuarantees: true, Weakens: []string{},
-				Description: "make the table a reference table: every node holds a full copy, so every unique key stays enforced; it suits a small table that is read much more than it is written"})
+				Description: "make the table a reference table: every node holds a full copy, so every unique key stays enforced; it suits a small table that is read much more than it is written. " + refCaveat})
 		}
 		for _, name := range uniqueBlocked {
 			weak = append(weak, api.Alternative{Kind: "extendUniqueKey", Resolves: []string{name}, PreservesGuarantees: false, Weakens: []string{"uniqueness"}, NeedsReview: true,
-				Description: fmt.Sprintf("add the distribution column %q to the unique key %q: the key is then unique per value of that column only, so two values of it can hold the same key", p.DistributionColumn, name)})
+				Description: fmt.Sprintf("add the distribution column %q to the unique key %q: the key is then unique per value of that column only, so two values of it can hold the same key; the foreign keys of other tables that refer to this key must include the column too", p.DistributionColumn, name)})
 		}
 	}
 	if len(rlsObjects) > 0 {
@@ -661,16 +802,25 @@ func (b pgBackend) AssessCatalog(ctx context.Context, db string, proposed, other
 		ss, ns := splitKeys(all)
 		rows, err := tx.Query(ctx, `
 			SELECT u.s, u.t, r.oid IS NOT NULL, coalesce(r.relkind::pg_catalog.text, ''), d.relid IS NOT NULL, coalesce(d.method, ''), coalesce(d.dist_column::pg_catalog.text, ''),
-			       CASE WHEN r.oid IS NULL THEN NULL ELSE greatest(r.reltuples, 0)::pg_catalog.int8 END,
-			       CASE WHEN r.oid IS NULL OR r.relkind NOT IN ('r','p','m') THEN NULL ELSE pg_catalog.pg_total_relation_size(r.oid) END,
-			       os.nspname, oc.relname
+			       CASE WHEN r.oid IS NULL THEN NULL
+			            WHEN r.relkind = 'p' THEN (SELECT CASE WHEN pg_catalog.bool_or(c2.reltuples < 0) THEN NULL ELSE pg_catalog.sum(c2.reltuples)::pg_catalog.int8 END
+			                                         FROM pg_catalog.pg_inherits i2 JOIN pg_catalog.pg_class c2 ON c2.oid = i2.inhrelid WHERE i2.inhparent = r.oid)
+			            WHEN r.reltuples < 0 THEN NULL ELSE r.reltuples::pg_catalog.int8 END,
+			       CASE WHEN r.oid IS NULL OR r.relkind NOT IN ('r','p','m') THEN NULL
+			            WHEN r.relkind = 'p' THEN (SELECT pg_catalog.sum(pg_catalog.pg_total_relation_size(i3.inhrelid))::pg_catalog.int8 FROM pg_catalog.pg_inherits i3 WHERE i3.inhparent = r.oid)
+			            ELSE pg_catalog.pg_total_relation_size(r.oid) END,
+			       os.nspname, oc.relname, qn.nspname, qc.relname, qd.relid IS NOT NULL
 			  FROM ROWS FROM (pg_catalog.unnest($1::pg_catalog.text[]), pg_catalog.unnest($2::pg_catalog.text[])) AS u(s, t)
 			  LEFT JOIN LATERAL (SELECT c.oid, c.relkind, c.reltuples FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 			                      WHERE n.nspname = u.s AND c.relname = u.t AND c.relkind IN ('r','p','v','m','f','i','I')) r ON true
 			  LEFT JOIN kingres.dist_table d ON d.relid = r.oid
 			  LEFT JOIN pg_catalog.pg_index ix ON ix.indexrelid = r.oid
 			  LEFT JOIN pg_catalog.pg_class oc ON oc.oid = ix.indrelid
-			  LEFT JOIN pg_catalog.pg_namespace os ON os.oid = oc.relnamespace`, ss, ns)
+			  LEFT JOIN pg_catalog.pg_namespace os ON os.oid = oc.relnamespace
+			  LEFT JOIN pg_catalog.pg_inherits ih ON ih.inhrelid = r.oid AND r.relkind IN ('r','p')
+			  LEFT JOIN pg_catalog.pg_class qc ON qc.oid = ih.inhparent
+			  LEFT JOIN pg_catalog.pg_namespace qn ON qn.oid = qc.relnamespace
+			  LEFT JOIN kingres.dist_table qd ON qd.relid = qc.oid`, ss, ns)
 		if err != nil {
 			return err
 		}
@@ -678,12 +828,16 @@ func (b pgBackend) AssessCatalog(ctx context.Context, db string, proposed, other
 			var k tableKey
 			var t assessTable
 			var method string
-			var os, on *string
-			if err := rows.Scan(&k.Schema, &k.Table, &t.Exists, &t.Kind, &t.Distributed, &method, &t.DistColumn, &t.Rows, &t.Bytes, &os, &on); err != nil {
+			var os, on, qs, qn *string
+			if err := rows.Scan(&k.Schema, &k.Table, &t.Exists, &t.Kind, &t.Distributed, &method, &t.DistColumn, &t.Rows, &t.Bytes, &os, &on, &qs, &qn, &t.ParentDist); err != nil {
 				rows.Close()
 				return err
 			}
 			t.Reference = method == "reference"
+			if qs != nil && qn != nil {
+				pk := tableKey{*qs, *qn}
+				t.ParentOf = &pk
+			}
 			if os != nil && on != nil && (t.Kind == "i" || t.Kind == "I") {
 				ok := tableKey{*os, *on}
 				t.IndexOf = &ok
@@ -694,9 +848,28 @@ func (b pgBackend) AssessCatalog(ctx context.Context, db string, proposed, other
 		if err := rows.Err(); err != nil {
 			return err
 		}
+		rows, err = tx.Query(ctx, `
+			SELECT DISTINCT n.nspname FROM kingres.dist_table d JOIN pg_catalog.pg_class c ON c.oid = d.relid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace`)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var n string
+			if err := rows.Scan(&n); err != nil {
+				rows.Close()
+				return err
+			}
+			cat.DistSchemas = append(cat.DistSchemas, n)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		sort.Strings(cat.DistSchemas)
 		ps, pn := splitKeys(proposed)
 		rows, err = tx.Query(ctx, `
-			SELECT n.nspname, c.relname, pg_catalog.array_agg(a.attname::pg_catalog.text ORDER BY a.attnum)
+			SELECT n.nspname, c.relname, pg_catalog.array_agg(a.attname::pg_catalog.text ORDER BY a.attnum),
+			       pg_catalog.array_agg(pg_catalog.format_type(a.atttypid, a.atttypmod) || '|' || a.attcollation::pg_catalog.text ORDER BY a.attnum)
 			  FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid = a.attrelid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
 			 WHERE a.attnum > 0 AND NOT a.attisdropped AND (n.nspname, c.relname) IN (SELECT * FROM ROWS FROM (pg_catalog.unnest($1::pg_catalog.text[]), pg_catalog.unnest($2::pg_catalog.text[])))
 			 GROUP BY n.nspname, c.relname`, ps, pn)
@@ -705,13 +878,19 @@ func (b pgBackend) AssessCatalog(ctx context.Context, db string, proposed, other
 		}
 		for rows.Next() {
 			var k tableKey
-			var cols []string
-			if err := rows.Scan(&k.Schema, &k.Table, &cols); err != nil {
+			var cols, types []string
+			if err := rows.Scan(&k.Schema, &k.Table, &cols, &types); err != nil {
 				rows.Close()
 				return err
 			}
 			t := cat.Tables[k]
 			t.Columns = cols
+			t.ColTypes = map[string]string{}
+			for i, c := range cols {
+				if i < len(types) {
+					t.ColTypes[c] = types[i]
+				}
+			}
 			cat.Tables[k] = t
 		}
 		rows.Close()

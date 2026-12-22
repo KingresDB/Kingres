@@ -1277,7 +1277,8 @@ export function assessMigration(
   return {
     reportVersion: 1,
     database: rec.info.name,
-    verdict: blocked > 0 ? 'needsChanges' : 'ready',
+    defaultSchema: req.defaultSchema ?? 'public',
+    verdict: blocked > 0 ? 'needsChanges' : statements.length > 0 ? 'needsReview' : 'ready',
     summary: {
       tables: tables.length,
       tablesReady: tables.filter((t) => t.status === 'ready').length,
@@ -1290,6 +1291,7 @@ export function assessMigration(
       statements: statements.length,
       statementsRefused: 0,
       statementsToRehearse: statements.length,
+      findingsToReview: 0,
     },
     tables,
     statements,

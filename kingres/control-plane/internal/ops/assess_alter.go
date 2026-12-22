@@ -21,6 +21,18 @@ func (c *classifier) alterTable(t []sqlTok) stmtResult {
 		return c.mentions(t)
 	}
 	if !e.InScope {
+		// a table that is not part of the migration stays an ordinary table: a key from it to a table that will be distributed is refused (check_foreign_keys_to_dist)
+		for j := n; j+1 < len(t); j++ {
+			if t[j].is("references") {
+				parts, _ := c.name(t, j+1)
+				if pk, ok := c.key(parts); ok {
+					if pe := c.sc.table(pk); pe.InScope && !pe.Reference {
+						return inScopeResult(pk, refused("foreign_key_to_distributed", fmt.Sprintf("A foreign key to the table %s, which will be distributed, is possible only from a colocated distributed table; %s stays an ordinary table.", pk, k),
+							"Distribute the table that holds the key in the same migration, with the key on the distribution columns, or leave the key out."))
+					}
+				}
+			}
+		}
 		return notAffected(k)
 	}
 	if n < len(t) && t[n].isSym("*") {
@@ -125,9 +137,12 @@ func (c *classifier) alterAction(a []sqlTok, k tableKey, e scopeEntry) stmtResul
 		i := 1
 		switch {
 		case i < len(a) && a[i].is("to"):
+			if i+1 < len(a) && a[i+1].isName() && len(a[i+1].text)+6 > 63 {
+				return refused("name_too_long", "The new name is too long: the bucket partitions are named after the table and need 6 more characters (63 in all).", "Use a name of at most 57 characters.")
+			}
 			return res(verdictSupported, "rename_table", "RENAME TO is propagated to every node (the bucket partitions are renamed too).", "")
 		case i < len(a) && a[i].is("constraint"):
-			return unknown("rename_constraint", "The rename of a constraint is not covered by the static rules.")
+			return refused("rename_constraint", "RENAME CONSTRAINT is not supported on distributed tables.", "Drop the constraint and add it again with the new name, or rename it before the table is distributed.")
 		}
 		i = skipWords(a, i, "column")
 		if i < len(a) && a[i].isName() {
@@ -154,7 +169,7 @@ func (c *classifier) alterAction(a []sqlTok, k tableKey, e scopeEntry) stmtResul
 	return notSupportedForm("This form of ALTER TABLE")
 }
 
-// addAction is ADD COLUMN or ADD constraint.
+// addAction is ADD COLUMN or ADD constraint. Every part of a column definition is judged and the worst verdict is the answer.
 func (c *classifier) addAction(a []sqlTok, k tableKey, e scopeEntry) stmtResult {
 	i := 1
 	if i < len(a) && a[i].is("constraint") || i < len(a) && a[i].kind == 'w' && constraintStarters[a[i].text] && !a[i].is("column") {
@@ -172,24 +187,30 @@ func (c *classifier) addAction(a []sqlTok, k tableKey, e scopeEntry) stmtResult 
 		typ = append(typ, a[i].text)
 		i++
 	}
+	out := res(verdictSupported, "add_column", "ADD COLUMN with a constant default is propagated to every node.", "")
 	for _, w := range typ {
 		switch w {
 		case "serial", "bigserial", "smallserial", "serial2", "serial4", "serial8":
-			return refused("add_column_serial", "ADD COLUMN of a serial type would create a different sequence on every node.",
-				"Add the column without a default and fill it, or use a value that comes from the application.")
+			out = worse(out, refused("add_column_serial", "ADD COLUMN of a serial type would create a different sequence on every node.",
+				"Add the column without a default and fill it, or use a value that comes from the application."))
 		}
 	}
 	for i < len(a) {
 		switch {
 		case a[i].is("generated"):
 			if startsWith(a[i:], "generated", "always", "as", "identity") || startsWith(a[i:], "generated", "by", "default", "as", "identity") || containsWord(a[i:min(i+6, len(a))], "identity") {
-				return refused("add_column_identity", "ADD COLUMN with an identity is not supported yet.", "Add the column without an identity and fill it from the application.")
+				out = worse(out, refused("add_column_identity", "ADD COLUMN with an identity is not supported yet.", "Add the column without an identity and fill it from the application."))
+			} else {
+				out = worse(out, unknown("add_column_generated", "A generated column is not covered by the static rules."))
 			}
-			return unknown("add_column_generated", "A generated column is not covered by the static rules.")
 		case a[i].is("references"):
-			j := i + 1
-			parts, _ := c.name(a, j)
-			return c.foreignKeyVerdict(parts, e)
+			parts, _ := c.name(a, i+1)
+			out = worse(out, c.foreignKeyVerdict(parts, e))
+		case a[i].is("unique"), a[i].is("primary"):
+			if !e.Reference {
+				out = worse(out, refused("unique_without_distribution_column", fmt.Sprintf("A unique or primary key on the new column does not include the distribution column %q, so each group can enforce it only for its own rows.", e.Column),
+					"Add the column first and the key afterwards, with the distribution column in it (this weakens uniqueness and needs a manual review), or keep the table out of the migration."))
+			}
 		case a[i].is("default"):
 			j := i + 1
 			end := j
@@ -205,14 +226,14 @@ func (c *classifier) addAction(a []sqlTok, k tableKey, e scopeEntry) stmtResult 
 				end++
 			}
 			if r, bad := defaultVerdict(a[j:end], typ); bad {
-				return r
+				out = worse(out, r)
 			}
 			i = end
 			continue
 		}
 		i++
 	}
-	return res(verdictSupported, "add_column", "ADD COLUMN with a constant default is propagated to every node.", "")
+	return out
 }
 
 func containsWord(t []sqlTok, w string) bool {
@@ -254,8 +275,8 @@ func defaultVerdict(d []sqlTok, typ []string) (stmtResult, bool) {
 		lit = lit[1:]
 	}
 	if len(lit) == 1 && (lit[0].kind == 'n' || lit[0].kind == 's' || lit[0].is("true") || lit[0].is("false") || lit[0].is("null")) {
-		if lit[0].kind == 's' && timeOrNameType(typ) {
-			return unknown("add_column_default_text", "A default written as a string for a date, time or object-name column is refused unless it is numeric ISO text; this check does not read the text."), true
+		if lit[0].kind == 's' && !safeTextDefaultType(typ) {
+			return unknown("add_column_default_text", "A default written as a string is judged by the type of the column: for a date, time, object-name, domain, range or array type the extension may refuse it, and this check does not read the text."), true
 		}
 		return stmtResult{}, false
 	}
@@ -271,14 +292,23 @@ func wordsOf(t []sqlTok) []string {
 	return out
 }
 
-func timeOrNameType(typ []string) bool {
+// safeTextDefaultType: the built-in types for which a string default is a constant on every node (a domain, a range, an array or a type this check does not
+// know is left to a rehearsal).
+func safeTextDefaultType(typ []string) bool {
+	if len(typ) == 0 {
+		return false
+	}
 	for _, w := range typ {
 		switch strings.ToLower(w) {
-		case "date", "time", "timetz", "timestamp", "timestamptz", "interval", "regclass", "regtype", "regproc", "regprocedure", "regoper", "regoperator", "regnamespace", "regrole", "regconfig", "regdictionary", "name", "abstime", "reltime", "timezone", "zone":
-			return true
+		case "text", "varchar", "char", "character", "varying", "bpchar", "integer", "int", "int2", "int4", "int8", "smallint", "bigint", "numeric", "decimal",
+			"real", "float4", "float8", "double", "precision", "boolean", "bool", "bytea", "uuid", "(", ")", ",":
+		default:
+			if n := strings.Trim(w, "0123456789"); n != "" || w == "" {
+				return false
+			}
 		}
 	}
-	return false
+	return true
 }
 
 // foreignKeyVerdict: a key from a distributed table. To a reference table of the migration it is propagated; to a table that exists and is not part of

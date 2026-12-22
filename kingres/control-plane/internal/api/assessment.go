@@ -94,13 +94,16 @@ type AssessmentSummary struct {
 	Statements           int `json:"statements"`
 	StatementsRefused    int `json:"statementsRefused"`
 	StatementsToRehearse int `json:"statementsToRehearse"`
+	// FindingsToReview counts the findings the check could not decide (an unknown size, a colocation it could not read): they keep the verdict from ready.
+	FindingsToReview int `json:"findingsToReview"`
 }
 
 // DistributionAssessment is the answer of assessDistribution.
 type DistributionAssessment struct {
 	ReportVersion int                 `json:"reportVersion"`
 	Database      string              `json:"database"`
-	Verdict       string              `json:"verdict"` // ready or needsChanges
+	DefaultSchema string              `json:"defaultSchema"` // the schema an unqualified name in the statements was read in
+	Verdict       string              `json:"verdict"`       // ready, needsReview (nothing is refused but something could not be decided) or needsChanges
 	Summary       AssessmentSummary   `json:"summary"`
 	Tables        []AssessedTable     `json:"tables"`
 	Statements    []AssessedStatement `json:"statements"`

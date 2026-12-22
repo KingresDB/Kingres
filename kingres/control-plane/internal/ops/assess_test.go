@@ -55,7 +55,7 @@ func TestClassifyStatements(t *testing.T) {
 		// supported
 		{"CREATE INDEX wbal ON public.wallets (balance)", verdictSupported, "create_index"},
 		{"CREATE UNIQUE INDEX u ON wallets (customer_id, ref)", verdictSupported, "create_index"},
-		{"CREATE UNIQUE INDEX u ON wallets (ref)", verdictUnknown, "unique_index_without_distribution_column"},
+		{"CREATE UNIQUE INDEX u ON wallets (ref)", verdictRefused, "unique_without_distribution_column"},
 		{"ALTER TABLE wallets ADD COLUMN note text", verdictSupported, "add_column"},
 		{"ALTER TABLE wallets ADD COLUMN n int DEFAULT 0 NOT NULL", verdictSupported, "add_column"},
 		{"ALTER TABLE wallets ADD COLUMN n int DEFAULT -1", verdictSupported, "add_column"},
@@ -176,7 +176,6 @@ func TestTokenizer(t *testing.T) {
 
 // --- the report ---
 
-
 func paymentsCatalog() assessCatalog {
 	return assessCatalog{Tables: map[tableKey]assessTable{
 		{"public", "payments"}: {Exists: true, Rows: i64(1000), Bytes: i64(8192), Columns: []string{"customer_id", "ref", "amount"},
@@ -197,7 +196,7 @@ func TestBuildAssessmentIssue115(t *testing.T) {
 	for _, s := range stmts {
 		results = append(results, classifyStatementText(s.SQL, "public", scope))
 	}
-	a := buildAssessment("shop", props, cat, reports, stmts, results)
+	a := buildAssessment("shop", "public", props, cat, reports, stmts, results)
 	if a.Verdict != "needsChanges" || a.ReportVersion != 1 {
 		t.Fatalf("verdict %s version %d", a.Verdict, a.ReportVersion)
 	}
@@ -243,7 +242,7 @@ func TestBuildAssessmentIssue115(t *testing.T) {
 	}
 	// the same input gives the same bytes
 	b1, _ := json.Marshal(a)
-	b2, _ := json.Marshal(buildAssessment("shop", props, cat, reports, stmts, results))
+	b2, _ := json.Marshal(buildAssessment("shop", "public", props, cat, reports, stmts, results))
 	if string(b1) != string(b2) {
 		t.Fatal("the report is not stable")
 	}
@@ -253,7 +252,7 @@ func TestAlternativesNoCommonColumn(t *testing.T) {
 	p := api.AssessedTableProposal{Schema: "public", Table: "t", Method: "hash", DistributionColumn: "a"}
 	tb := assessTable{Exists: true, Rows: i64(5_000_000), Uniques: []assessUnique{{Name: "u1", Columns: []string{"x"}}, {Name: "u2", Columns: []string{"y"}}}}
 	fs := []api.Finding{{Severity: "blocker", Code: "unique_without_distribution_column", Object: "u1"}, {Severity: "blocker", Code: "unique_without_distribution_column", Object: "u2"}}
-	alts := alternativesFor(p, tb, fs)
+	alts := alternativesFor(p, tb, fs, false)
 	var kinds []string
 	for _, a := range alts {
 		kinds = append(kinds, a.Kind)
@@ -264,7 +263,7 @@ func TestAlternativesNoCommonColumn(t *testing.T) {
 	}
 	tb.Uniques[0].Expression = true
 	tb.Rows = i64(10)
-	alts = alternativesFor(p, tb, fs)
+	alts = alternativesFor(p, tb, fs, false)
 	if alts[0].Kind != "referenceTable" {
 		t.Fatalf("an expression key allows no other column: %+v", alts)
 	}
@@ -273,7 +272,7 @@ func TestAlternativesNoCommonColumn(t *testing.T) {
 func TestRLSAndForeignKeyAlternatives(t *testing.T) {
 	p := api.AssessedTableProposal{Schema: "public", Table: "t", Method: "hash", DistributionColumn: "a"}
 	fs := []api.Finding{{Severity: "blocker", Code: "row_level_security", Object: "t"}, {Severity: "blocker", Code: "foreign_key_not_distribution_column", Object: "fk1"}}
-	alts := alternativesFor(p, assessTable{Exists: true}, fs)
+	alts := alternativesFor(p, assessTable{Exists: true}, fs, false)
 	var kinds []string
 	for _, a := range alts {
 		kinds = append(kinds, a.Kind)
@@ -295,7 +294,9 @@ func TestSetJudgementOfForeignKeys(t *testing.T) {
 		{Schema: "public", Table: "regions", Method: "reference"},
 		{Schema: "public", Table: "stray", Method: "hash", DistributionColumn: "id"},
 	}
-	ex := func(m map[tableKey]assessTable, k tableKey) { m[k] = assessTable{Exists: true} }
+	ex := func(m map[tableKey]assessTable, k tableKey) {
+		m[k] = assessTable{Exists: true, ColTypes: map[string]string{"customer_id": "integer|0", "id": "integer|0"}}
+	}
 	cat := assessCatalog{Tables: map[tableKey]assessTable{}}
 	for _, p := range props {
 		ex(cat.Tables, tableKey{p.Schema, p.Table})
@@ -312,7 +313,7 @@ func TestSetJudgementOfForeignKeys(t *testing.T) {
 	}
 	reports[tableKey{"public", "items"}] = assessReport{Blockers: []api.TableBlocker{{Code: "foreign_key_plain_table", Object: "items_order_fk", Message: "x"}}}
 	reports[tableKey{"public", "stray"}] = assessReport{Blockers: []api.TableBlocker{{Code: "foreign_key_plain_table", Object: "stray_order_fk", Message: "x"}}}
-	a := buildAssessment("d", props, cat, reports, nil, nil)
+	a := buildAssessment("d", "public", props, cat, reports, nil, nil)
 	got := map[string]string{}
 	for _, tb := range a.Tables {
 		for _, g := range tb.Groups {
@@ -352,7 +353,7 @@ func TestMissingAndAlreadyDistributed(t *testing.T) {
 		{Schema: "public", Table: "wallets", Method: "hash", DistributionColumn: "id"},
 	}
 	cat := paymentsCatalog()
-	a := buildAssessment("d", props, cat, nil, nil, nil)
+	a := buildAssessment("d", "public", props, cat, nil, nil, nil)
 	if a.Verdict != "needsChanges" || a.Tables[0].Status != "notFound" || a.Tables[1].Status != "alreadyDistributed" {
 		t.Fatalf("%+v", a)
 	}
@@ -389,7 +390,6 @@ func TestValidateAssessment(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
-
 
 // --- the operation with a fake backend ---
 
@@ -446,3 +446,6 @@ func TestAssessDistributionNeedsBackend(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
+
+func (testScope) ambiguous(string, string) []string { return nil }
+func (testScope) created(tableKey, tableKey)        {}

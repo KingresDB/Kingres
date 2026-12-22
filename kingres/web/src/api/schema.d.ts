@@ -3057,14 +3057,14 @@ export interface paths {
         /**
          * Assess a migration to distributed tables
          * @description Added in release 0.6.0. One read-only report for a whole migration (issue 115, ADR 0087). The body proposes a distribution for each of a set of tables
-         *     (`tables`, 1 to 200) and, optionally, lists the statements the migration will run later (`statements`, at most 500, 64 KiB each). The answer groups,
+         *     (`tables`, 1 to 50) and, optionally, lists the statements the migration will run later (`statements`, at most 500, 64 KiB each and 512 KiB in all; a request over a limit is 422). The answer groups,
          *     by table and by the object they are about (an index, a key, a trigger, the table itself), what the sharding extension reports for each proposed
          *     change (`kingres.table_change_report`, the same lines `previewTableChange` returns and the real change checks), judges foreign keys between the
          *     proposed tables as a set, names for each blocker the alternatives that keep every guarantee and the ones that weaken one (`uniqueness`,
          *     `accessControl`, `referentialIntegrity`; those carry `needsReview`), and classifies each statement against the rules for distributed tables
          *     (`supported`, `local`, `refused`, `unknown`, `notAffected`, `notDdl`) as the table would be after the migration. The check of statements is static:
          *     nothing is run, and a form it cannot decide is `unknown` (needs a rehearsal), never `supported`. Nothing is changed: no table is distributed,
-         *     no task is made, no statement is executed. The answer is 200 whatever the verdict (`ready` or `needsChanges`); `reportVersion` is the version of its
+         *     no task is made, no statement is executed. The answer is 200 whatever the verdict (`ready`, `needsReview` when something was left undecided, or `needsChanges`); an unknown statement or finding never reads as ready; `reportVersion` is the version of its
          *     shape and vocabulary, so that a pipeline can compare reports. Synchronous; one report of the extension per proposed table.
          */
         post: operations["assessDistribution"];
@@ -10777,18 +10777,18 @@ export interface components {
             /** @description The statement text. It is never run. */
             sql: string;
         };
-        /** @description Added in release 0.6.0. The body of `assessDistribution`. */
+        /** @description Added in release 0.6.0. The body of `assessDistribution`. At most 50 tables, 500 statements, 64 KiB for a statement and 512 KiB of SQL in all, and at most 5000 names in the statements; a request over a limit is refused with 422 and is never cut. */
         DistributionAssessmentRequest: {
             tables: components["schemas"]["AssessedTableProposal"][];
             statements?: components["schemas"]["AssessedStatementInput"][];
-            /** @description The schema of a table that a statement names without one. Default `public`. */
+            /** @description The schema in which a table that a statement names without one is read. Default `public`. The answer names the schema that was used; a name that is also the name of a table of the migration in another schema is judged unknown. */
             defaultSchema?: string;
         };
         /** @description Added in release 0.6.0. A blocker, a warning or a note about one object of a proposed table. */
         AssessmentFinding: {
             /** @enum {string} */
             severity: "blocker" | "warning" | "note";
-            /** @description The code of the sharding extension (the codes of `TableBlocker`), or one of the codes of the assessment (`table_not_found`, `already_distributed`, `distribution_differs`, `foreign_key_set`, `foreign_key_columns_misaligned`, `distribute_together`). Clients tolerate codes they do not know. */
+            /** @description The code of the sharding extension (the codes of `TableBlocker`), or one of the codes of the assessment (`table_not_found`, `already_distributed`, `distribution_differs`, `foreign_key_set`, `foreign_key_columns_misaligned`, `foreign_key_colocation_unknown`, `distribute_together`). Clients tolerate codes they do not know. */
             code: string;
             /** @description An index, a key, a trigger, or the table. */
             object: string;
@@ -10864,6 +10864,8 @@ export interface components {
             statementsRefused: number;
             /** @description Statements with the verdict `unknown`. */
             statementsToRehearse: number;
+            /** @description Findings the check could not decide (for instance a colocation it could not read). Like an unknown statement they keep the verdict from `ready`. */
+            findingsToReview: number;
         };
         /** @description Added in release 0.6.0. The answer of `assessDistribution`. Its order is fixed (tables by schema and name, groups by object, findings by severity and code, statements as sent) and it holds no time, so two assessments of the same state are equal. */
         DistributionAssessment: {
@@ -10873,11 +10875,13 @@ export interface components {
              */
             reportVersion: 1;
             database: string;
+            /** @description The schema in which a name written without a schema was read. */
+            defaultSchema: string;
             /**
-             * @description `needsChanges` when a table has a blocker or does not exist, or a statement is refused.
+             * @description `needsChanges` when a table has a blocker or does not exist, or a statement is refused. `needsReview` when nothing is refused but a statement is `unknown` or a finding could not be decided. `ready` only when everything was decided and nothing is in the way; the assessment never says ready where it does not know.
              * @enum {string}
              */
-            verdict: "ready" | "needsChanges";
+            verdict: "ready" | "needsReview" | "needsChanges";
             summary: components["schemas"]["AssessmentSummary"];
             tables: components["schemas"]["AssessedTable"][];
             statements: components["schemas"]["AssessedStatement"][];

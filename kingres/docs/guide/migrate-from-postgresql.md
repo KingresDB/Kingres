@@ -52,7 +52,7 @@ The report tells you, per table and per object (an index, a key, a trigger, the 
 - the **options** for a blocker. The ones that keep every guarantee come first (another distribution column that is part of every unique key, a reference table for a small table, a key that includes the distribution column on both sides). The ones that give something up say what (`uniqueness`, `accessControl`, `referentialIntegrity`) and are marked **needs a manual review**: for example, adding the distribution column to `UNIQUE (ref)` makes it unique per customer only, so two customers can then use the same reference;
 - a verdict for each planned **statement**, as the table will be after the migration: `supported`, `local`, `refused` (for example `CREATE INDEX CONCURRENTLY`, `ENABLE ROW LEVEL SECURITY`, `ALTER COLUMN ... TYPE`), `unknown` (the static rules cannot decide: rehearse it on a clone), `notAffected` or `notDdl`.
 
-The exit status is 7 when the verdict is `needsChanges`, so a pipeline can stop on it; `--json` prints the report as the server sends it (`reportVersion` 1, a fixed order, no times), which you can store and compare between runs. What the check cannot do is listed in [limitations.md](limitations.md).
+The exit status is 7 unless the verdict is `ready` (`needsChanges`: something is blocked or refused; `needsReview`: nothing is refused but a statement or a finding could not be decided, so read it and rehearse), so a pipeline can stop on it; `--json` prints the report as the server sends it (`reportVersion` 1, a fixed order, no times), which you can store and compare between runs. What the check cannot do is listed in [limitations.md](limitations.md).
 
 ## What to compare before you switch over
 

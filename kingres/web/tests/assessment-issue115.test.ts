@@ -95,3 +95,25 @@ describe('the dialog "Assess a migration"', () => {
     expect(await axe(document.body)).toHaveNoViolations()
   })
 })
+
+describe('splitStatements agrees with the tokenizer of the server', () => {
+  it('reads E strings, nested comments, and dollar tags with digits and non-ASCII letters', () => {
+    expect(splitStatements("SELECT E'a\\'b;c'; SELECT 2")).toEqual([
+      "SELECT E'a\\'b;c'",
+      'SELECT 2',
+    ])
+    expect(splitStatements('SELECT 1 /* a /* b ; */ ; */; SELECT 2')).toEqual([
+      'SELECT 1 /* a /* b ; */ ; */',
+      'SELECT 2',
+    ])
+    expect(splitStatements('DO $a1$ x; y $a1$; SELECT 2')).toEqual([
+      'DO $a1$ x; y $a1$',
+      'SELECT 2',
+    ])
+    expect(splitStatements('DO $é$ x; y $é$; SELECT 2')).toEqual(['DO $é$ x; y $é$', 'SELECT 2'])
+    // a parameter is not a dollar quote
+    expect(splitStatements('SELECT $1; SELECT $2')).toEqual(['SELECT $1', 'SELECT $2'])
+    // an unterminated text takes the rest
+    expect(splitStatements("SELECT 'a; SELECT 2")).toEqual(["SELECT 'a; SELECT 2"])
+  })
+})

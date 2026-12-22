@@ -4434,14 +4434,14 @@ paths:
       summary: Assess a migration to distributed tables
       description: |
         Added in release 0.6.0. One read-only report for a whole migration (issue 115, ADR 0087). The body proposes a distribution for each of a set of tables
-        (`tables`, 1 to 200) and, optionally, lists the statements the migration will run later (`statements`, at most 500, 64 KiB each). The answer groups,
+        (`tables`, 1 to 50) and, optionally, lists the statements the migration will run later (`statements`, at most 500, 64 KiB each and 512 KiB in all; a request over a limit is 422). The answer groups,
         by table and by the object they are about (an index, a key, a trigger, the table itself), what the sharding extension reports for each proposed
         change (`kingres.table_change_report`, the same lines `previewTableChange` returns and the real change checks), judges foreign keys between the
         proposed tables as a set, names for each blocker the alternatives that keep every guarantee and the ones that weaken one (`uniqueness`,
         `accessControl`, `referentialIntegrity`; those carry `needsReview`), and classifies each statement against the rules for distributed tables
         (`supported`, `local`, `refused`, `unknown`, `notAffected`, `notDdl`) as the table would be after the migration. The check of statements is static:
         nothing is run, and a form it cannot decide is `unknown` (needs a rehearsal), never `supported`. Nothing is changed: no table is distributed,
-        no task is made, no statement is executed. The answer is 200 whatever the verdict (`ready` or `needsChanges`); `reportVersion` is the version of its
+        no task is made, no statement is executed. The answer is 200 whatever the verdict (`ready`, `needsReview` when something was left undecided, or `needsChanges`); an unknown statement or finding never reads as ready; `reportVersion` is the version of its
         shape and vocabulary, so that a pipeline can compare reports. Synchronous; one report of the extension per proposed table.
       tags: [Tables]
       x-required-role: kingres_admin
@@ -16243,19 +16243,19 @@ components:
     DistributionAssessmentRequest:
       type: object
       additionalProperties: false
-      description: Added in release 0.6.0. The body of `assessDistribution`.
+      description: 'Added in release 0.6.0. The body of `assessDistribution`. At most 50 tables, 500 statements, 64 KiB for a statement and 512 KiB of SQL in all, and at most 5000 names in the statements; a request over a limit is refused with 422 and is never cut.'
       required: [tables]
       properties:
         tables:
           type: array
           minItems: 1
-          maxItems: 200
+          maxItems: 50
           items: { $ref: '#/components/schemas/AssessedTableProposal' }
         statements:
           type: array
           maxItems: 500
           items: { $ref: '#/components/schemas/AssessedStatementInput' }
-        defaultSchema: { type: string, description: 'The schema of a table that a statement names without one. Default `public`.' }
+        defaultSchema: { type: string, description: 'The schema in which a table that a statement names without one is read. Default `public`. The answer names the schema that was used; a name that is also the name of a table of the migration in another schema is judged unknown.' }
     AssessmentFinding:
       type: object
       description: Added in release 0.6.0. A blocker, a warning or a note about one object of a proposed table.
@@ -16264,7 +16264,7 @@ components:
         severity: { type: string, enum: [blocker, warning, note] }
         code:
           type: string
-          description: The code of the sharding extension (the codes of `TableBlocker`), or one of the codes of the assessment (`table_not_found`, `already_distributed`, `distribution_differs`, `foreign_key_set`, `foreign_key_columns_misaligned`, `distribute_together`). Clients tolerate codes they do not know.
+          description: The code of the sharding extension (the codes of `TableBlocker`), or one of the codes of the assessment (`table_not_found`, `already_distributed`, `distribution_differs`, `foreign_key_set`, `foreign_key_columns_misaligned`, `foreign_key_colocation_unknown`, `distribute_together`). Clients tolerate codes they do not know.
         object: { type: string, description: 'An index, a key, a trigger, or the table.' }
         message: { type: string }
         nextStep: { type: string, description: 'What to do; empty for a code the assessment has no advice for.' }
@@ -16335,7 +16335,7 @@ components:
     AssessmentSummary:
       type: object
       description: Added in release 0.6.0. Counts of the assessment.
-      required: [tables, tablesReady, tablesBlocked, tablesWithWarnings, blockers, weakeningChanges, statements, statementsRefused, statementsToRehearse]
+      required: [tables, tablesReady, tablesBlocked, tablesWithWarnings, blockers, weakeningChanges, statements, statementsRefused, statementsToRehearse, findingsToReview]
       properties:
         tables: { type: integer, minimum: 0 }
         tablesReady: { type: integer, minimum: 0 }
@@ -16346,14 +16346,16 @@ components:
         statements: { type: integer, minimum: 0 }
         statementsRefused: { type: integer, minimum: 0 }
         statementsToRehearse: { type: integer, minimum: 0, description: 'Statements with the verdict `unknown`.' }
+        findingsToReview: { type: integer, minimum: 0, description: 'Findings the check could not decide (for instance a colocation it could not read). Like an unknown statement they keep the verdict from `ready`.' }
     DistributionAssessment:
       type: object
       description: Added in release 0.6.0. The answer of `assessDistribution`. Its order is fixed (tables by schema and name, groups by object, findings by severity and code, statements as sent) and it holds no time, so two assessments of the same state are equal.
-      required: [reportVersion, database, verdict, summary, tables, statements]
+      required: [reportVersion, database, defaultSchema, verdict, summary, tables, statements]
       properties:
         reportVersion: { type: integer, enum: [1], description: 'The version of the shape and the vocabulary; raised by a change that is not additive.' }
         database: { type: string }
-        verdict: { type: string, enum: [ready, needsChanges], description: '`needsChanges` when a table has a blocker or does not exist, or a statement is refused.' }
+        defaultSchema: { type: string, description: 'The schema in which a name written without a schema was read.' }
+        verdict: { type: string, enum: [ready, needsReview, needsChanges], description: '`needsChanges` when a table has a blocker or does not exist, or a statement is refused. `needsReview` when nothing is refused but a statement is `unknown` or a finding could not be decided. `ready` only when everything was decided and nothing is in the way; the assessment never says ready where it does not know.' }
         summary: { $ref: '#/components/schemas/AssessmentSummary' }
         tables:
           type: array
