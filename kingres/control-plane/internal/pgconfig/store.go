@@ -389,3 +389,57 @@ func (s store) lastRevision(ctx context.Context, level, scope, name string) (int
 	})
 	return rev, err
 }
+
+// changesOfRevision returns every history row of one revision, in change order.
+func (s store) changesOfRevision(ctx context.Context, revision int64) ([]changeRow, error) {
+	return s.changesWhere(ctx, "h.revision = $1", revision)
+}
+
+// changesOfTask returns every history row a task recorded, in change order.
+func (s store) changesOfTask(ctx context.Context, taskID int64) ([]changeRow, error) {
+	return s.changesWhere(ctx, "h.task_id = $1", taskID)
+}
+
+func (s store) changesWhere(ctx context.Context, cond string, arg any) ([]changeRow, error) {
+	var out []changeRow
+	err := s.sys(ctx, func(c *pgx.Conn) error {
+		rows, err := c.Query(ctx, `SELECT h.change_id, h.revision, h.task_id, h.reverts, h.level, h.scope_id, h.name, h.old_value, h.new_value, h.changed_by, h.changed_at, t.state
+			FROM kingres_cp.config_change h LEFT JOIN kingres_cp.task t ON t.id = h.task_id WHERE `+cond+` ORDER BY h.change_id`, arg)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var r changeRow
+			if err := rows.Scan(&r.ID, &r.Revision, &r.TaskID, &r.Reverts, &r.Level, &r.Scope, &r.Name, &r.Old, &r.New, &r.By, &r.At, &r.TaskState); err != nil {
+				return err
+			}
+			out = append(out, r)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+// laterChange returns the id of the oldest change after id that touched the same level, scope and parameter (0 when none).
+func (s store) laterChange(ctx context.Context, r changeRow) (int64, error) {
+	var id int64
+	err := s.sys(ctx, func(c *pgx.Conn) error {
+		return c.QueryRow(ctx, `SELECT coalesce(min(change_id), 0) FROM kingres_cp.config_change WHERE level = $1 AND scope_id = $2 AND name = $3 AND change_id > $4`,
+			r.Level, r.Scope, r.Name, r.ID).Scan(&id)
+	})
+	return id, err
+}
+
+// taskKindState returns the kind and the state of a task; found is false when there is none.
+func (s store) taskKindState(ctx context.Context, id int64) (kind, state string, found bool, err error) {
+	err = s.sys(ctx, func(c *pgx.Conn) error {
+		e := c.QueryRow(ctx, `SELECT kind, state FROM kingres_cp.task WHERE id = $1`, id).Scan(&kind, &state)
+		if errors.Is(e, pgx.ErrNoRows) {
+			return nil
+		}
+		found = e == nil
+		return e
+	})
+	return
+}

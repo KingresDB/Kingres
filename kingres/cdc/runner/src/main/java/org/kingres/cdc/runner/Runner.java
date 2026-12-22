@@ -439,7 +439,16 @@ public class Runner {
             heartbeatKey = spec.get("heartbeatTable").asText();
         }
         if (mirror.matches("[A-Za-z0-9_-]{1,64}")) { // Props.build rejects any other id below
-            Props.discardStaleHistory(stateDir, mirror, token != null && !token.isNull());
+            boolean hasToken = token != null && !token.isNull();
+            Props.discardStaleHistory(stateDir, mirror, hasToken);
+            // a resume whose schema history is gone (a new pod, a new leader) starts in recovery mode; an intact history keeps the plain resume
+            if (hasToken && spec instanceof com.fasterxml.jackson.databind.node.ObjectNode on) {
+                String asked = spec.has("snapshotMode") ? spec.get("snapshotMode").asText() : "initial";
+                String mode = Props.snapshotModeFor(asked, true, Props.historyMissing(stateDir, mirror));
+                if (!mode.equals(asked)) {
+                    on.put("snapshotMode", mode);
+                }
+            }
         }
         Properties p = Props.build(kind, mirror, spec, stateDir);
         if ("sqlserver".equals(kind)) { // one point in time for the snapshot when the database allows it (found by the end-to-end trial: a delete during the read left an update to replay on a row that was not there)

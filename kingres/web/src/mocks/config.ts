@@ -825,6 +825,134 @@ function listChanges(c: Ctx): ReturnType<Handler> {
   return ok({ items: page.items.map((x) => changeView(c.s, x)), nextCursor: page.nextCursor })
 }
 
+/** The readiness of a change (issue 117): the rows of its revision, each server judged from what it runs and holds. */
+function readiness(c: Ctx): ReturnType<Handler> {
+  const cfg = sync(c.s)
+  const q = c.url.searchParams
+  const given = ['changeId', 'revision', 'taskId'].filter((k) => q.get(k) !== null)
+  if (given.length !== 1)
+    throw validationFailed([
+      { field: 'changeId', message: 'Give exactly one of changeId, revision and taskId.' },
+    ])
+  let rows: ConfigState['changes'] = []
+  if (q.get('changeId') !== null) {
+    const one = cfg.changes.find((x) => x.changeId === Number(q.get('changeId')))
+    rows = one ? cfg.changes.filter((x) => x.revision === one.revision) : []
+  } else if (q.get('revision') !== null)
+    rows = cfg.changes.filter((x) => x.revision === Number(q.get('revision')))
+  else rows = cfg.changes.filter((x) => x.taskId === Number(q.get('taskId')))
+  if (rows.length === 0) throw problem('not_found', 'There is no such configuration change.')
+  const rank = [
+    'effective',
+    'waiting',
+    'unknown',
+    'unreachable',
+    'pendingRestart',
+    'overridden',
+    'failed',
+  ]
+  const resultOf = (st: string): S['ConfigReadinessResult'] =>
+    st === 'effective'
+      ? 'ready'
+      : st === 'waiting'
+        ? 'notReady'
+        : st === 'unknown' || st === 'unreachable'
+          ? 'unknown'
+          : 'blocked'
+  const order = ['ready', 'notReady', 'unknown', 'blocked', 'superseded']
+  const ids = c.s.servers.map((x) => x.id).sort()
+  const perServer = ids
+    .filter((id) => rows.some((r) => r.level !== 'server' || r.scopeId === id))
+    .map((id) => {
+      const srv = cfg.servers[id] as ServerCfg
+      let worst = 'effective'
+      const items = rows
+        .filter((r) => r.level !== 'serverGroup' || r.scopeId === srv.serverGroup)
+        .filter((r) => r.level !== 'server' || r.scopeId === id)
+        .map((r) => {
+          const lname = r.name.toLowerCase()
+          let state = 'effective'
+          if (cfg.inject.downServers.has(id)) state = 'unreachable'
+          else if (srv.failed[lname]) state = 'failed'
+          else if (srv.pending[lname] !== undefined) state = 'pendingRestart'
+          else if (srv.waiting || srv.appliedRevision < r.revision) state = 'waiting'
+          if (rank.indexOf(state) > rank.indexOf(worst)) worst = state
+          return {
+            changeId: r.changeId,
+            state: state as S['ConfigReadinessState'],
+            requestedValue: r.newValue,
+            effectiveValue: state === 'unreachable' ? null : (srv.run[lname]?.value ?? null),
+            overriddenBy: null,
+            detail: state === 'failed' ? (srv.failed[lname] ?? null) : null,
+          }
+        })
+      return { id, srv, worst, items }
+    })
+  const changes = rows.map((r) => {
+    const later = cfg.changes.find(
+      (x) =>
+        x.changeId > r.changeId &&
+        x.name === r.name &&
+        x.level === r.level &&
+        x.scopeId === r.scopeId,
+    )
+    const own = perServer.flatMap((sv) =>
+      sv.items.filter((i) => i.changeId === r.changeId).map((i) => resultOf(i.state)),
+    )
+    const res: S['ConfigReadinessResult'] = later
+      ? 'superseded'
+      : own.reduce((a, b) => (order.indexOf(b) > order.indexOf(a) ? b : a), 'ready')
+    return {
+      changeId: r.changeId,
+      revision: r.revision,
+      taskId: r.taskId,
+      name: r.name,
+      level: r.level,
+      scopeId: r.scopeId,
+      requestedValue: r.newValue,
+      result: res,
+      supersededBy: later?.changeId ?? null,
+      sessionEffect: (r.level === 'database'
+        ? 'newConnectionsOnly'
+        : 'followReload') as S['ConfigReadinessChange']['sessionEffect'],
+    }
+  })
+  const overall = changes.reduce<S['ConfigReadinessResult']>(
+    (a, b) => (order.indexOf(b.result) > order.indexOf(a) ? b.result : a),
+    'ready',
+  )
+  const renew = changes.some((x) => x.sessionEffect === 'newConnectionsOnly')
+  return ok({
+    result: overall,
+    basedOnRevision: cfg.revision,
+    observedAt: new Date().toISOString(),
+    changes,
+    servers: perServer.map((sv) => ({
+      serverId: sv.id,
+      result: resultOf(sv.worst),
+      observedAt: sv.worst === 'unreachable' ? null : new Date().toISOString(),
+      appliedRevision: sv.worst === 'unreachable' ? null : sv.srv.appliedRevision,
+      items: sv.items,
+      instances: [],
+    })),
+    outstanding: perServer
+      .filter((sv) => sv.worst !== 'effective')
+      .map((sv) => ({ serverId: sv.id, state: sv.worst as S['ConfigReadinessState'] })),
+    primaries: [],
+    coverage: {
+      freshConnections: 'assessed',
+      existingSessions: renew ? 'newConnectionsOnly' : 'followReload',
+      sessionRenewalRequired: renew,
+      notAssessed: [
+        'sessions that ran SET for the parameter themselves keep their own value',
+        'role level settings (ALTER ROLE ... SET) are not read',
+        'a connection pooler and the session settings it sends are not read',
+      ],
+    },
+    detail: null,
+  })
+}
+
 function revert(c: Ctx): ReturnType<Handler> {
   const cfg = sync(c.s)
   const id = Number(c.params.changeId)
@@ -1132,6 +1260,7 @@ export function configHandlers(): Partial<Record<OperationId, Handler>> {
       return ok({ items: c.s.servers.map((x) => serverStatus(c.s, x.id)), revision: cfg.revision })
     },
     getConfigSummary: summary,
+    getConfigReadiness: readiness,
     getClusterTime: clusterTime,
     listTimeZones: (c) => {
       sync(c.s)

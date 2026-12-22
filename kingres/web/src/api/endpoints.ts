@@ -32,6 +32,7 @@ import type {
   ConfigParameterKind,
   ConfigServerState,
   RestartPendingRequest,
+  RecoveryObservationRequest,
 } from './types'
 import type { components } from './schema'
 import { parseProof, withRawDocuments, type RawDigest, type RawProof } from '@/lib/ledger-proof'
@@ -432,6 +433,14 @@ export const endpoints = {
           path: { databaseName, schemaName, tableName },
           query: distributionColumn ? { distributionColumn } : {},
         },
+      }),
+    ),
+  /** One read-only report for a whole migration: the proposed keys, the blockers by table and object, what each fix gives up, the planned statements (issue 115). */
+  assessDistribution: (databaseName: string, body: S['DistributionAssessmentRequest']) =>
+    j(
+      api.POST('/databases/{databaseName}/distribution/assessment', {
+        params: { path: { databaseName } },
+        body,
       }),
     ),
   /** What a change would do, without doing it (blockers, warnings, notes, the tables it touches, an estimate). */
@@ -1429,6 +1438,23 @@ export const endpoints = {
       api.POST('/config/changes/{changeId}/revert', { params: { path: { changeId } } }),
     )) as Task,
   listConfigServers: () => j(api.GET('/config/servers')),
+  /** Read-only: whether a change is effective on every server it concerns (issue 117). Exactly one of the three selectors. */
+  getConfigReadiness: (q: {
+    changeId?: number
+    revision?: number
+    taskId?: number
+    serverIds?: string
+    database?: string
+  }) => j(api.GET('/config/readiness', { params: { query: q } })),
+  /** Read-only (issue 118): service, redundancy and observations of each group of a failover, apart. */
+  getFailoverRecoveryReport: (reportId: number) =>
+    j(api.GET('/failover/reports/{reportId}/recovery', { params: { path: { reportId } } })),
+  /** Read-only (issue 118): the drill report of a restore. */
+  getRestoreDrill: (restoreId: number) =>
+    j(api.GET('/backup/restores/{restoreId}/drill', { params: { path: { restoreId } } })),
+  /** Adds one external observation to a failover report or a restore (role operations). */
+  recordRecoveryObservation: (body: RecoveryObservationRequest) =>
+    j(api.POST('/recovery/observations', { body })),
   getConfigSummary: () => j(api.GET('/config/summary')),
   getClusterTime: () => j(api.GET('/config/time')),
   listTimeZones: () => j(api.GET('/config/time-zones')),

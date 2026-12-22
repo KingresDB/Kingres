@@ -387,6 +387,26 @@ class RunnerUnitTest {
     }
 
     @Test
+    void aResumeUsesRecoveryOnlyWhenTheHistoryIsGone() throws Exception {
+        java.nio.file.Path dir = java.nio.file.Files.createTempDirectory("hist");
+        java.nio.file.Path f = Props.historyFile(dir.toString(), "1");
+        assertTrue(Props.historyMissing(dir.toString(), "1"), "no file");
+        java.nio.file.Files.writeString(f, "");
+        assertTrue(Props.historyMissing(dir.toString(), "1"), "an empty file");
+        java.nio.file.Files.writeString(f, "{\"tableChanges\":[]}\n");
+        assertFalse(Props.historyMissing(dir.toString(), "1"), "an intact history");
+        // intact history with a token: the plain resume
+        assertEquals("initial", Props.snapshotModeFor("initial", true, false));
+        // a token and no history: recovery
+        assertEquals("recovery", Props.snapshotModeFor("initial", true, true));
+        // no token: what was asked, whatever the file
+        assertEquals("initial", Props.snapshotModeFor("initial", false, true));
+        assertEquals("initial", Props.snapshotModeFor("initial", false, false));
+        // another mode that was asked for is kept
+        assertEquals("no_data", Props.snapshotModeFor("no_data", true, true));
+    }
+
+    @Test
     void aFailureNamesWhereTheInnermostCauseCameFrom() {
         Throwable t = new RuntimeException("outer", new java.util.NoSuchElementException("No value present"));
         String w = Runner.where(t);

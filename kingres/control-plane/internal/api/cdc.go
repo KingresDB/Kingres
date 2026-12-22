@@ -84,6 +84,9 @@ type CdcSourceTest struct {
 	Code          string           `json:"code"`
 	ServerVersion *string          `json:"serverVersion"`
 	Checks        []CdcSourceCheck `json:"checks"`
+	// Notes are information items that are never a failure (added in 0.6.0): egress_address_not_stable on a cluster of the Kubernetes chart or operator (the runner and the reader
+	// connect from the pod of the leader, whose address changes at every recreation and leader move).
+	Notes []string `json:"notes,omitempty"`
 }
 
 // CdcTables is the summary of the tables of a mirror.
@@ -268,6 +271,15 @@ type CdcServer struct {
 	Socket          *string `json:"socket"`
 	Runners         []int64 `json:"runners"`
 	FreeMemoryBytes *int64  `json:"freeMemoryBytes"`
+	// MaxRunners is the most runners (JVMs) this server's runner can hold at once (the report of the sidecar on Kubernetes: the launcher's -max-runners); omitted when the server does not say.
+	MaxRunners *int64 `json:"maxRunners,omitempty"`
+	// RunnerFailures is the number of consecutive quick failures of the runners of this server's sidecar (0 after a clean end or a long life); RunnerFailing says it is at or above
+	// CdcRunnerFailingAfter (the sidecar keeps running and refuses connections with a growing wait, so mirrors that need it pause as runner_failing); LastRunnerExit and LastRunnerExitAt
+	// say how and when the last failed one ended. Added in 0.6.0; omitted when the report has none.
+	RunnerFailures   *int64  `json:"runnerFailures,omitempty"`
+	RunnerFailing    bool    `json:"runnerFailing,omitempty"`
+	LastRunnerExit   *string `json:"lastRunnerExit,omitempty"`
+	LastRunnerExitAt *string `json:"lastRunnerExitAt,omitempty"`
 	// Unreported is set by the leader (never on the wire) for a server that could not be asked; a test of a source then names it as such instead of as a server without the package.
 	Unreported bool `json:"-"`
 }
@@ -312,3 +324,6 @@ type CdcCutover struct {
 	FinishedAt   *time.Time      `json:"finishedAt"`
 	LastCode     *string         `json:"lastCode"`
 }
+
+// CdcRunnerFailingAfter is the number of consecutive quick runner failures from which a server's runner counts as failing.
+const CdcRunnerFailingAfter = 3

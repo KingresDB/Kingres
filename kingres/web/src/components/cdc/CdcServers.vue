@@ -58,6 +58,8 @@ const noPackage = computed(
               <th scope="col">Socket</th>
               <th scope="col" class="num">Runners</th>
               <th scope="col" class="num">Free memory</th>
+              <th scope="col" class="num">Runner capacity</th>
+              <th scope="col">Runner state</th>
             </tr>
           </thead>
           <tbody>
@@ -66,7 +68,7 @@ const noPackage = computed(
               <td>
                 <template v-if="s.packageVersion">{{ s.packageVersion }}</template>
                 <span v-else class="tone-warn" data-testid="cdc-package-missing">
-                  Missing: install the package kingres-cdc on this server
+                  Missing: install the package kingres-cdc on this server (on Kubernetes: the runner sidecar is missing; switch cdc.enabled on in the chart values or the cluster resource and restart the servers)
                 </span>
               </td>
               <td>{{ s.runtime ? s.runtime.version : '-' }}</td>
@@ -76,6 +78,11 @@ const noPackage = computed(
               <td>{{ s.socket ?? '-' }}</td>
               <td class="num">{{ s.runners.length }}</td>
               <td class="num">{{ formatBytes(s.freeMemoryBytes) }}</td>
+              <td class="num" data-testid="cdc-max-runners">{{ s.maxRunners ?? '-' }}</td>
+              <td data-testid="cdc-runner-state">
+                <span v-if="s.runnerFailing" class="tone-warn">Failing (runner_failing): {{ s.lastRunnerExit ?? 'no reason given' }}</span>
+                <template v-else>{{ s.runnerFailures ? `${s.runnerFailures} quick failure(s)` : 'ok' }}</template>
+              </td>
             </tr>
           </tbody>
         </table>
