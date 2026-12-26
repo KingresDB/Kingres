@@ -109,6 +109,8 @@ type Config struct {
 	Directories func() []int32
 	// Activate says that the epoch rule may be switched on for the group: every member runs 0.6.0 and the group has a standby.
 	Activate func(group int32) bool
+	// Now is the clock of the claims (nil: the system clock).
+	Now func() time.Time
 	// Audit records an audited event (nil: none).
 	Audit func(ctx context.Context, action string, group int32, detail string)
 	Log   *slog.Logger
@@ -201,6 +203,10 @@ type Manager struct {
 	ambWarned map[int32]time.Duration
 	// heldWhy is, per group, why the epochs keep the primary of this server back ("" when they do not).
 	heldWhy map[int32]string
+	// claimWhy is, per group, why a claim waits or was dropped; it is shown before heldWhy.
+	claimWhy map[int32]string
+	// started is when the manager was made, on the clock of the claims.
+	started time.Time
 	// startAnyRound switches off the guard that nothing starts under a lease without a data directory; only the model test sets it.
 	startAnyRound bool
 	// fenceFail is the set of groups whose last fence could not stop an instance (the alert oldPrimaryNotStopped, F2-05).
@@ -229,6 +235,7 @@ func New(c Config) (*Manager, error) {
 		return nil, fmt.Errorf("lease: creating %s: %w", c.Dir, err)
 	}
 	m := &Manager{c: c, rmus: map[int32]*sync.Mutex{}, rsem: newFairSem(maxParallelRounds), renewing: map[int32]bool{}, groups: map[int32]*groupState{}, starting: map[int32]bool{}, fencing: map[int32]bool{}, fenceRun: map[int32]bool{}, adopted: map[int32]*adoption{}, relinq: map[int32]bool{}, base: uint64(time.Now().UnixNano())}
+	m.started = m.now()
 	m.loadRelinquished()
 	if b, err := os.ReadFile(filepath.Join(c.Dir, topologyFile)); err == nil {
 		var t Topology
@@ -535,7 +542,7 @@ func (m *Manager) round(ctx context.Context, group int32, members []string) {
 	refused := map[string]string{}
 	var waits []int64
 	var higher Reply
-	blank := 0
+	blank, rolled := 0, 0
 	for i := 0; i < len(members); i++ {
 		v := <-results
 		if v.reply.Epoch > higher.Epoch {
@@ -543,6 +550,9 @@ func (m *Manager) round(ctx context.Context, group int32, members []string) {
 		}
 		if v.reply.Blank && !v.granted {
 			blank++
+		}
+		if v.reply.RolledBack && !v.granted {
+			rolled++
 		}
 		if v.granted {
 			granted++
@@ -585,7 +595,7 @@ func (m *Manager) round(ctx context.Context, group int32, members []string) {
 	}
 	m.mu.Unlock()
 	if !ok {
-		m.refused(ctx, group, req, higher, blank)
+		m.refused(ctx, group, req, higher, blank, rolled)
 		return
 	}
 	m.setHeld(group, "")
@@ -593,7 +603,7 @@ func (m *Manager) round(ctx context.Context, group int32, members []string) {
 		return
 	}
 	if !req.NoData {
-		m.wonData(group, req)
+		m.wonData(ctx, group, req)
 	}
 	m.acquired(ctx, group, wasLost, req.NoData && !m.startAnyRound)
 }

@@ -108,6 +108,9 @@ type lateMessage struct {
 	req      Request
 }
 
+// now is the clock of the claims in the model: it goes with the fake clock of the leases.
+func (w *world) now() time.Time { return time.Unix(1_700_000_000, 0).Add(w.clk.Mono()) }
+
 func (w *world) logf(format string, a ...any) { w.trace = append(w.trace, fmt.Sprintf(format, a...)) }
 
 func (w *world) fail(format string, a ...any) {
@@ -284,6 +287,7 @@ func (w *world) boot(s *mserver) {
 		}
 		cfg.Activate = func(int32) bool { return w.allNew() }
 		cfg.Directories = s.epochGroups
+		cfg.Now = w.now
 	}
 	m, err := New(cfg)
 	if err != nil {
@@ -538,12 +542,11 @@ func (w *world) claim(s *mserver) {
 		return
 	}
 	s.dir.primary, s.dir.signal = true, false
-	for _, o := range w.servers {
-		o.operatorWord = false
-	}
+	// An earlier word of the operator on another server stands until its claim is used, voided or too old.
 	s.view, s.operatorWord, s.claimAt = s.name, true, top
 	w.past = append(w.past, w.primary)
-	if err := ClaimEpoch(filepath.Join(s.root, "lease"), mg, top, true); err != nil {
+	// the operator overrules a primary that still runs: the command asks for that word
+	if err := ClaimEpoch(filepath.Join(s.root, "lease"), mg, Claim{At: top, Forced: true, Overrule: true, Made: w.now()}); err != nil {
 		w.t.Fatal(err)
 	}
 	if s.up {
@@ -939,7 +942,7 @@ func TestEpochModelScenarios(t *testing.T) {
 		"a claim that was not used before a later failover": func(w *world) {
 			s0, s1 := w.servers["s0"], w.servers["s1"]
 			w.crash(s0)
-			if err := ClaimEpoch(filepath.Join(s0.root, "lease"), mg, w.top(), true); err != nil {
+			if err := ClaimEpoch(filepath.Join(s0.root, "lease"), mg, Claim{At: w.top(), Forced: true, Made: w.now()}); err != nil {
 				w.t.Fatal(err)
 			}
 			w.failover("s1")

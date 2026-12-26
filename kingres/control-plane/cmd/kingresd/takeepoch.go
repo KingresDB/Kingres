@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clock"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/config"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ha"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/lease"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
@@ -40,6 +42,8 @@ type takeEpochArgs struct {
 	requested bool
 	group     int32
 	accept    bool
+	// overrule is the second confirmation: the recorded owner of the group still holds a lease or answers as its primary.
+	overrule bool
 }
 
 // splitTakeEpoch takes the words of the command out of the arguments of kingresd: -take-epoch, -group <n> (or -group=<n>) and -accept-data-loss. Without
@@ -64,6 +68,8 @@ func splitTakeEpoch(args []string) (rest []string, r takeEpochArgs, err error) {
 		case "take-epoch":
 		case "accept-data-loss":
 			r.accept = true
+		case "overrule-running-primary":
+			r.overrule = true
 		case "group":
 			if _, v, ok := strings.Cut(a, "="); ok {
 				group = v
@@ -92,6 +98,8 @@ type takeEpochEnv struct {
 	members func() ([]string, error)
 	// ask asks another server's grantor.
 	ask func(ctx context.Context, server string, req lease.Request) (lease.Reply, error)
+	// holds says whether the server reports that it holds the lease of the group.
+	holds func(ctx context.Context, server string, group int32) (bool, error)
 }
 
 func takeGroupEpoch(cfg config.Config, r takeEpochArgs, log *slog.Logger, out io.Writer) error {
@@ -122,6 +130,13 @@ func takeGroupEpoch(cfg config.Config, r takeEpochArgs, log *slog.Logger, out io
 			var rep lease.Reply
 			err := client.Do(ctx, server, "POST", "/lease/grant", req, &rep)
 			return rep, err
+		},
+		holds: func(ctx context.Context, server string, group int32) (bool, error) {
+			var out leaseState
+			if err := client.Do(ctx, server, "GET", "/lease/state", nil, &out); err != nil {
+				return false, err
+			}
+			return slices.ContainsFunc(out.Leases, func(l ha.LeaseInfo) bool { return l.Group == group && l.Holder == server && l.State == lease.StateHeld }), nil
 		},
 	}, log, out)
 }
@@ -164,6 +179,7 @@ func takeGroupEpochWith(cfg config.Config, self string, r takeEpochArgs, env tak
 	}
 	local := grantor.Epochs()[r.group]
 	top, owner, answered := local.Epoch, local.Owner, 1
+	live := map[string]bool{} // holders of a lease of the group that has not run out, by the grantors of the other servers
 	for _, s := range members {
 		if s == self {
 			continue
@@ -176,6 +192,9 @@ func takeGroupEpochWith(cfg config.Config, self string, r takeEpochArgs, env tak
 			continue
 		}
 		answered++
+		if !rep.Granted && rep.Holder != "" {
+			live[rep.Holder] = true
+		}
 		if rep.Epoch > top {
 			top, owner = rep.Epoch, rep.Owner
 		}
@@ -184,8 +203,19 @@ func takeGroupEpochWith(cfg config.Config, self string, r takeEpochArgs, env tak
 	if answered < total/2+1 {
 		return fmt.Errorf("only %d of %d servers answered: the highest epoch of shard group %d is not known, so nothing is changed", answered, total, r.group)
 	}
-	cerr := lease.ClaimEpoch(leaseDir, r.group, top, true)
-	details := map[string]any{"serverId": self, "acceptDataLoss": true, "highestEpoch": top, "owner": owner}
+	if owner != "" && owner != self && !r.overrule {
+		cctx, cancel := context.WithTimeout(ctx, cfg.HA.LeaseDuration)
+		holds, _ := env.holds(cctx, owner, r.group)
+		cancel()
+		if holds || live[owner] {
+			return fmt.Errorf("%s, the recorded primary of shard group %d, holds a lease of the group now: it is running, or stopped less than a lease time ago. Stop it (or fail it over) and repeat the command; only if you must give up what it is writing now, add -overrule-running-primary", owner, r.group)
+		}
+	}
+	// A hand-over that was not finished would keep this server from asking for the lease at all.
+	marker := lease.MarkerPath(leaseDir, lease.RelinquishedMarker, r.group)
+	removed := os.Remove(marker) == nil
+	cerr := lease.ClaimEpoch(leaseDir, r.group, lease.Claim{At: top, Forced: true, Overrule: r.overrule, Made: time.Now()})
+	details := map[string]any{"serverId": self, "acceptDataLoss": true, "highestEpoch": top, "owner": owner, "overruleRunningPrimary": r.overrule, "removedHandOverMarker": removed}
 	if u, uerr := user.Current(); uerr == nil {
 		details["osUser"] = u.Username
 	}
@@ -199,6 +229,10 @@ func takeGroupEpochWith(cfg config.Config, self string, r takeEpochArgs, env tak
 	}
 	log.Warn("the operator gives this server a new epoch of the group and accepts the loss of what a newer primary wrote", "group", r.group, "server", self, "highestEpoch", top, "owner", owner)
 	fmt.Fprintf(out, "Server %s will take a new epoch of shard group %d (above %d, recorded for %q) when kingresd starts. What another primary of the group wrote since is given up: do not start it with that data again.\nStart kingresd now; the primary starts when this server holds its lease.\n", self, r.group, top, owner)
+	if removed {
+		fmt.Fprintf(out, "The mark of an unfinished hand-over of the group was removed.\n")
+	}
+	fmt.Fprintf(out, "The claim is good for %s: start kingresd within that time.\n", lease.ClaimLife)
 	if aerr != nil {
 		return fmt.Errorf("the claim is written, but the audit record could not be: %w", aerr)
 	}

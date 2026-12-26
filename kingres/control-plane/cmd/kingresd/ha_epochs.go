@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -132,3 +133,22 @@ func (k epochKeeper) Learn(records []lease.GroupRecord, members []string) error 
 }
 
 func (k epochKeeper) Forget() error { return k.grantor.Forget() }
+
+// voidEpochsAfterRollback runs at the start, before anything looks at an epoch: when the grants of this server were rewritten by a version
+// without epochs, the primaries that version last gave this server the lease of lose their old epoch, and so start again as they would have
+// there; a directory whose group that version gave to another server keeps it and is held (ADR 0091).
+func voidEpochsAfterRollback(svc *cluster.Service, dataDir, self string, log *slog.Logger) error {
+	holders, rolled, err := lease.RolledBack(filepath.Join(dataDir, leaseDirName), leaseMarkerPath(dataDir))
+	if err != nil || !rolled {
+		return err
+	}
+	log.Warn("this server ran a version without epochs after it had recorded some: the epochs from before are void")
+	for _, li := range svc.WritableInstances() {
+		if li.Role.Epoch > 0 && holders[li.Role.Group] == self {
+			if err := svc.Manager().ForgetEpoch(li.ID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

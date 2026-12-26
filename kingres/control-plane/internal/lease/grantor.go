@@ -77,6 +77,8 @@ type Reply struct {
 	Blank bool   `json:"blank,omitempty"`
 	// Records answers a question for AllGroups.
 	Records []GroupRecord `json:"records,omitempty"`
+	// RolledBack: this grantor found that its epochs are void and has none of the group yet.
+	RolledBack bool `json:"rolledBack,omitempty"`
 }
 
 // Entry is one remembered grant, for the state call and the views.
@@ -103,6 +105,10 @@ type persisted struct {
 	Members []string `json:"members,omitempty"`
 	// Blank: this grantor was opened without a file and was not told that the cluster is new.
 	Blank bool `json:"blank,omitempty"`
+	// EpochFormat says that the file was written by a server that keeps epochs. A server before 0.6.0 drops it when it rewrites the file.
+	EpochFormat int `json:"epochFormat,omitempty"`
+	// RolledBack: such a rewrite was found, so the epochs from before it are void (rollback.go).
+	RolledBack bool `json:"rolledBack,omitempty"`
 }
 
 type persistedGrant struct {
@@ -122,6 +128,9 @@ type Grantor struct {
 	// epochs is the record of every group (epoch.go). It never goes down and is not removed by a release.
 	epochs map[int32]EpochRecord
 	blank  bool
+	// rolledBack says that the cluster ran a version without epochs after some were taken; format is that of the file that was read.
+	rolledBack bool
+	format     int
 	// told is the member list of the last change of the members; marker is the file, outside the lease directory, that says a grants file
 	// was written once (so that a missing file is a lost one and not that of a server before 0.6.0).
 	told   []string
@@ -158,6 +167,7 @@ func NewGrantor(clk clock.Clock, margin time.Duration, dir string) (*Grantor, er
 		return nil, fmt.Errorf("lease: the grants file %s is not valid", g.path)
 	}
 	g.blank, g.told = p.Blank, p.Members
+	g.rolledBack, g.format = p.RolledBack, p.EpochFormat
 	for _, e := range p.Epochs {
 		g.epochs[e.Group] = EpochRecord{Epoch: e.Epoch, Owner: e.Owner}
 	}
@@ -190,7 +200,7 @@ func (g *Grantor) Decide(holder string, req Request, duration time.Duration) (Re
 	now := g.clk.Mono()
 	cur, have := g.grants[group]
 	rec, known := g.epochs[group]
-	reply := Reply{Holder: holder, Epoch: rec.Epoch, Owner: rec.Owner, Blank: g.blank && !known}
+	reply := Reply{Holder: holder, Epoch: rec.Epoch, Owner: rec.Owner, Blank: g.blank && !known, RolledBack: g.rolledBack && rec.Epoch == 0}
 	if have && cur.holder != holder {
 		if until := cur.expiry + g.margin; now < until {
 			reply.Holder, reply.WaitMs = cur.holder, (until-now).Milliseconds()+1
@@ -248,7 +258,7 @@ func (g *Grantor) Decide(holder string, req Request, duration time.Duration) (Re
 }
 
 func (g *Grantor) persistLocked() error {
-	p := persisted{Version: 1, Blank: g.blank, Members: g.told}
+	p := persisted{Version: 1, Blank: g.blank, Members: g.told, EpochFormat: epochFormat, RolledBack: g.rolledBack}
 	for grp, e := range g.epochs {
 		p.Epochs = append(p.Epochs, GroupRecord{Group: grp, Epoch: e.Epoch, Owner: e.Owner})
 	}

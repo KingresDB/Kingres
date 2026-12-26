@@ -172,7 +172,7 @@ func TestARoleFileThatLostItsEpochIsHeldUntilTheClaim(t *testing.T) {
 	if err != nil || top != 2 {
 		t.Fatalf("%d, %v", top, err)
 	}
-	if err := ClaimEpoch(m.c.Dir, 1, top, true); err != nil {
+	if err := ClaimEpoch(m.c.Dir, 1, Claim{At: top, Forced: true, Made: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	m.Renew(ctx)
@@ -208,7 +208,7 @@ func TestAnEpochTakenOnAMinorityIsUndoneByTheOldPrimary(t *testing.T) {
 	if err := m.Retake(ctx, 1, []string{"x"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, ok := readClaim(m.c.Dir, 1); ok {
+	if _, ok := readClaim(m.c.Dir, 1); ok {
 		t.Fatal("a claim without the proof about the owner")
 	}
 	if err := m.Retake(ctx, 1, []string{"b"}); err != nil {

@@ -385,6 +385,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			}
 			return up
 		}
+		if err := voidEpochsAfterRollback(svc, cfg.DataDir, serverHost, log); err != nil {
+			return fmt.Errorf("looking at the epochs after a change of version: %w", err)
+		}
 		// The group of a ready standby is enforced even when the record of the lease manager lacks it (see lease.PrepareStart).
 		standbyEnforced, serr := standby.EnforcedOnDisk(cfg.DataDir)
 		if serr != nil {

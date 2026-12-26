@@ -57,6 +57,7 @@ func TestTakeGroupEpoch(t *testing.T) {
 	env := func(down ...string) takeEpochEnv {
 		return takeEpochEnv{
 			members: func() ([]string, error) { return []string{"a", "b", "c"}, nil },
+			holds:   func(context.Context, string, int32) (bool, error) { return false, nil },
 			ask: func(_ context.Context, s string, req lease.Request) (lease.Reply, error) {
 				if !req.DryRun || req.Group != 1 {
 					return lease.Reply{}, errors.New("the command must only ask")
@@ -64,7 +65,7 @@ func TestTakeGroupEpoch(t *testing.T) {
 				if slices.Contains(down, s) {
 					return lease.Reply{}, errors.New("down")
 				}
-				return lease.Reply{Epoch: 4, Owner: "b"}, nil
+				return lease.Reply{Granted: true, Epoch: 4, Owner: "b"}, nil
 			},
 		}
 	}
@@ -78,11 +79,38 @@ func TestTakeGroupEpoch(t *testing.T) {
 	if err := takeGroupEpochWith(cfg, "a", args, env("b"), log, io.Discard); err != nil {
 		t.Fatal(err)
 	}
-	if got := claim(cfg); got != "4 0 true" {
+	if got := claim(cfg); !strings.HasPrefix(got, "4 0 true false ") {
 		t.Fatalf("claim %q", got)
 	}
 	if audit := auditText(cfg.DataDir); !strings.Contains(audit, `"action":"takeGroupEpoch"`) || !strings.Contains(audit, `"highestEpoch":4`) {
 		t.Fatalf("audit %s", audit)
+	}
+
+	// The recorded owner answers as the holder: refused without the second confirmation, and with it the claim says so.
+	running := env()
+	running.holds = func(_ context.Context, s string, _ int32) (bool, error) { return s == "b", nil }
+	cfg = setup(t, primary)
+	if err := takeGroupEpochWith(cfg, "a", args, running, log, io.Discard); err == nil || claim(cfg) != "" {
+		t.Fatalf("a claim over a running primary: %v %q", err, claim(cfg))
+	}
+	held := env()
+	held.ask = func(context.Context, string, lease.Request) (lease.Reply, error) {
+		return lease.Reply{Holder: "b", Epoch: 4, Owner: "b"}, nil
+	}
+	if err := takeGroupEpochWith(cfg, "a", args, held, log, io.Discard); err == nil || claim(cfg) != "" {
+		t.Fatalf("a claim while the grantors hold the lease for the owner: %v %q", err, claim(cfg))
+	}
+	over := args
+	over.overrule = true
+	marker := lease.MarkerPath(filepath.Join(cfg.DataDir, leaseDirName), lease.RelinquishedMarker, 1)
+	if err := os.WriteFile(marker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := takeGroupEpochWith(cfg, "a", over, running, log, io.Discard); err != nil || !strings.HasPrefix(claim(cfg), "4 0 true true ") {
+		t.Fatalf("overruled: %v %q", err, claim(cfg))
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the relinquished marker is still there")
 	}
 
 	cfg = setup(t, primary)

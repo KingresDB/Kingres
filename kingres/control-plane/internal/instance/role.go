@@ -158,6 +158,23 @@ func (m *Manager) WriteRole(id int, r Role) error {
 	return pki.WriteFile(filepath.Join(dir, RoleFileName), append(b, '\n'), 0o600)
 }
 
+// ForgetEpoch removes the epoch from the role file: the epochs of a cluster that was rolled back to a version without them are void.
+func (m *Manager) ForgetEpoch(id int) error {
+	r, exists, err := m.RoleOf(id)
+	if err != nil || !exists || r.Epoch == 0 {
+		return err
+	}
+	dir, err := m.Dir(id)
+	if err != nil {
+		return err
+	}
+	m.roleMu.Lock()
+	defer m.roleMu.Unlock()
+	r.Epoch = 0
+	b, _ := json.Marshal(r)
+	return pki.WriteFile(filepath.Join(dir, RoleFileName), append(b, '\n'), 0o600)
+}
+
 // IsCopy reports whether the instance holds a physical copy of another server's
 // data (its service password is not this server's): decided by the role file, and
 // by the directory id only for a directory that has none.

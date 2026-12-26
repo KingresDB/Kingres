@@ -46,6 +46,11 @@ func (g *Grantor) accepts(holder string, req Request, rec EpochRecord, known boo
 		// The records of this server were lost, or it has just joined: it counts only what a holder of a majority or an explicit decision says.
 		return req.Held || req.Claim
 	}
+	if g.rolledBack && rec.Epoch == 0 {
+		// The epochs from before are void: a directory that still has one is from before the rollback, and only a primary that has none
+		// there (the current one has its own taken away, rollback.go) or an explicit word counts.
+		return req.Epoch == 0 || req.Held || req.Claim
+	}
 	if req.Epoch < rec.Epoch {
 		return false
 	}
@@ -61,7 +66,9 @@ func OpenGrantor(clk clock.Clock, margin time.Duration, dir, marker string, memb
 		return nil, err
 	}
 	g.marker = marker
-	if _, err := os.Stat(marker); err == nil || !member {
+	if _, err := os.Stat(marker); err == nil {
+		return g, g.voidOlderEpochs()
+	} else if !member {
 		return g, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("lease: reading %s: %w", marker, err)
@@ -186,13 +193,17 @@ func (g *Grantor) Epochs() map[int32]EpochRecord {
 // probe asks every member what it has recorded of the group, without asking for anything, and returns the highest record when a majority
 // answered. A grantor without its records does not count as an answer: the server that shares a majority with a promotion might be that one,
 // and the maximum would be too low. blanks counts them all the same, for the operator's claim, which accepts that, and a cluster of one.
-func (m *Manager) probe(ctx context.Context, group int32, members []string, blanks bool) (EpochRecord, error) {
+// live are the servers that another server's grantor names as the holder of a lease that has not run out.
+func (m *Manager) probe(ctx context.Context, group int32, members []string, blanks bool) (top EpochRecord, live map[string]bool, err error) {
 	req := Request{Group: group, DurationMs: m.c.Duration.Milliseconds(), DryRun: true, NoData: true}
-	var top EpochRecord
 	n := 0
+	live = map[string]bool{}
 	for _, a := range m.ask(ctx, members, req) {
 		if a.err != nil {
 			continue
+		}
+		if a.server != m.c.Self && !a.r.Granted && a.r.Holder != "" {
+			live[a.r.Holder] = true
 		}
 		if !a.r.Blank || blanks || len(members) == 1 {
 			n++
@@ -202,9 +213,9 @@ func (m *Manager) probe(ctx context.Context, group int32, members []string, blan
 		}
 	}
 	if n < majority(members) {
-		return EpochRecord{}, fmt.Errorf("lease: only %d of %d servers answered for the epoch of shard group %d", n, len(members), group)
+		return EpochRecord{}, nil, fmt.Errorf("lease: only %d of %d servers answered for the epoch of shard group %d", n, len(members), group)
 	}
-	return top, nil
+	return top, live, nil
 }
 
 // roundRequest is what a renewal round of the group asks for.
@@ -227,32 +238,73 @@ func (m *Manager) roundRequest(ctx context.Context, group int32, members []strin
 	return req
 }
 
-// applyClaim raises the epoch of the directory for a claim marker. A claim is good for one state of the group: it names the highest epoch
-// that existed when it was made, and anything newer voids it. So a claim that was not used (the server went away first) can never give an
-// old directory the group after somebody else was promoted.
+// Claim is what a claim marker says.
+type Claim struct {
+	// At is the highest epoch of the group that existed when the claim was decided: anything newer voids it.
+	At int64
+	// Forced is the operator's command: grantors that lost their records count. Overrule is the operator's second confirmation: the claim
+	// is made although the recorded owner holds a live lease.
+	Forced, Overrule bool
+	// Made is when the claim was decided, on this server's clock: a claim lives ClaimLife.
+	Made time.Time
+	// raised is the epoch the claim has raised the directory to (0: not yet).
+	raised int64
+}
+
+// ClaimLife is how long a claim is good for. One that could not be used in that time is dropped: the situation it was decided in is gone.
+const ClaimLife = 15 * time.Minute
+
+// applyClaim raises the epoch of the directory for a claim marker. A claim is good for one state of the group and for a short time: it names
+// the highest epoch that existed when it was made, and anything newer voids it; so does the recorded owner going on to renew its lease. So a
+// claim that was not used can never give an old directory the group after somebody else was promoted.
 func (m *Manager) applyClaim(ctx context.Context, members []string, req *Request) {
 	group := req.Group
-	at, raised, forced, ok := readClaim(m.c.Dir, group)
+	c, ok := readClaim(m.c.Dir, group)
 	if !ok {
+		m.setClaimWhy(group, "")
 		return
 	}
-	top, err := m.probe(ctx, group, members, forced)
-	if err != nil {
-		m.c.Log.Warn("a new epoch cannot be taken yet", "group", group, "error", err)
-		return
-	}
-	if top.Epoch > max(at, raised) || raised > 0 && top.Epoch == raised && top.Owner != m.c.Self {
-		m.c.Log.Warn("a claim of a shard group is void: a newer epoch exists", "group", group, "epoch", top.Epoch, "owner", top.Owner)
+	drop := func(why string) {
+		m.c.Log.Warn("a claim of a shard group is void", "group", group, "reason", why)
 		removeMarker(m.c.Dir, ClaimMarker, group)
+		m.setClaimWhy(group, why)
+	}
+	now := m.now()
+	if age := now.Sub(c.Made); age > ClaimLife || age < -time.Minute {
+		drop(fmt.Sprintf("the claim made %s was not used in time; decide again", c.Made.UTC().Format(time.RFC3339)))
 		return
 	}
-	next := raised
-	if next == 0 {
-		next = max(at, top.Epoch, req.Epoch) + 1
+	top, live, err := m.probe(ctx, group, members, c.Forced)
+	if err != nil {
+		m.setClaimWhy(group, "a claim waits: "+err.Error())
+		return
 	}
-	if err := writeClaim(m.c.Dir, group, at, next, forced); err == nil {
+	if top.Epoch > max(c.At, c.raised) || c.raised > 0 && top.Epoch == c.raised && top.Owner != m.c.Self {
+		drop(fmt.Sprintf("the claim is void: %s was made the primary of this group since (epoch %d)", top.Owner, top.Epoch))
+		return
+	}
+	if !c.Overrule && c.raised == 0 && top.Owner != "" && top.Owner != m.c.Self && live[top.Owner] {
+		// A lease of the owner that was running when the claim was made has ended a lease time and its margin later.
+		since := c.Made
+		if m.started.After(since) {
+			since = m.started
+		}
+		if now.Sub(since) > m.c.Duration+m.c.Margin+2*time.Second {
+			drop(fmt.Sprintf("the claim is void: %s renewed its lease after it was made; it is the primary of this group", top.Owner))
+		} else {
+			m.setClaimWhy(group, fmt.Sprintf("a claim waits: %s still holds a lease of this group", top.Owner))
+		}
+		return
+	}
+	next := c.raised
+	if next == 0 {
+		next = max(c.At, top.Epoch, req.Epoch) + 1
+	}
+	c.raised = next
+	if err := writeClaim(m.c.Dir, group, c); err == nil {
 		err = m.c.SetEpoch(group, next)
 		if err == nil {
+			m.setClaimWhy(group, "")
 			req.Epoch, req.Claim = next, true
 			return
 		}
@@ -260,23 +312,45 @@ func (m *Manager) applyClaim(ctx context.Context, members []string, req *Request
 	m.c.Log.Error("writing the new epoch", "group", group)
 }
 
-func readClaim(dir string, group int32) (at, raised int64, forced, ok bool) {
-	b, err := os.ReadFile(MarkerPath(dir, ClaimMarker, group))
-	if err != nil {
-		return 0, 0, false, false
+func (m *Manager) setClaimWhy(group int32, why string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if why == "" {
+		delete(m.claimWhy, group)
+		return
 	}
-	if _, err := fmt.Sscan(string(b), &at, &raised, &forced); err != nil {
-		return 0, 0, false, false
+	if m.claimWhy == nil {
+		m.claimWhy = map[int32]string{}
 	}
-	return at, raised, forced, true
+	m.claimWhy[group] = why
 }
 
-func writeClaim(dir string, group int32, at, raised int64, forced bool) error {
-	return writeMarker(dir, ClaimMarker, group, fmt.Sprintf("%d %d %t", at, raised, forced))
+func (m *Manager) now() time.Time {
+	if m.c.Now != nil {
+		return m.c.Now()
+	}
+	return time.Now()
+}
+
+func readClaim(dir string, group int32) (c Claim, ok bool) {
+	b, err := os.ReadFile(MarkerPath(dir, ClaimMarker, group))
+	if err != nil {
+		return Claim{}, false
+	}
+	var made int64
+	if _, err := fmt.Sscan(string(b), &c.At, &c.raised, &c.Forced, &c.Overrule, &made); err != nil {
+		return Claim{}, false
+	}
+	c.Made = time.Unix(made, 0)
+	return c, true
+}
+
+func writeClaim(dir string, group int32, c Claim) error {
+	return writeMarker(dir, ClaimMarker, group, fmt.Sprintf("%d %d %t %t %d", c.At, c.raised, c.Forced, c.Overrule, c.Made.Unix()))
 }
 
 // wonData runs after a round that granted the lease for the data directory.
-func (m *Manager) wonData(group int32, req Request) {
+func (m *Manager) wonData(ctx context.Context, group int32, req Request) {
 	if req.Claim {
 		removeMarker(m.c.Dir, ClaimMarker, group)
 		return
@@ -284,7 +358,13 @@ func (m *Manager) wonData(group int32, req Request) {
 	// The activation of the rule: a running primary that holds its lease takes epoch 1, so that every directory left over from before
 	// (epoch 0) is refused. Never during a hand-over or a failover.
 	if req.Epoch == 0 && m.c.Epoch != nil && m.c.Activate != nil && m.c.Activate(group) && m.adoptionOf(group) == nil && !m.Relinquished(group) {
-		if err := ClaimEpoch(m.c.Dir, group, 0, false); err != nil {
+		// Above everything any member has recorded: an epoch of an earlier activation (a cluster that was rolled back to 0.5.x and upgraded
+		// again) does not count against the running primary.
+		top, _, err := m.probe(ctx, group, m.memberList(), false)
+		if err == nil {
+			err = ClaimEpoch(m.c.Dir, group, Claim{At: top.Epoch, Made: m.now()})
+		}
+		if err != nil {
 			m.c.Log.Warn("switching the epoch rule on", "group", group, "error", err)
 		}
 	}
@@ -292,7 +372,7 @@ func (m *Manager) wonData(group int32, req Request) {
 
 // refused runs after a round that reached no majority. A higher epoch means that another server was made the primary: what runs here is
 // stopped at once, enforced or not.
-func (m *Manager) refused(ctx context.Context, group int32, req Request, higher Reply, blank int) {
+func (m *Manager) refused(ctx context.Context, group int32, req Request, higher Reply, blank, rolled int) {
 	switch {
 	case req.NoData:
 		return
@@ -302,6 +382,9 @@ func (m *Manager) refused(ctx context.Context, group int32, req Request, higher 
 		m.state(group).quietUntil = m.c.Clock.Mono() + 2*(m.c.Duration+m.c.Margin)
 		m.mu.Unlock()
 		m.setHeld(group, fmt.Sprintf("%s was made the primary of this group (epoch %d, this directory has %d)", higher.Owner, higher.Epoch, req.Epoch))
+	case rolled > 0 && req.Epoch > 0:
+		m.setHeld(group, fmt.Sprintf("the cluster ran a version without epochs after epoch %d of this directory was taken: it may be an old primary. Run kingresd -take-epoch here only if its data is current", req.Epoch))
+		return
 	case blank > 0:
 		m.setHeld(group, fmt.Sprintf("%d servers have no record of this group and wait to hear its holder", blank))
 		return
@@ -346,7 +429,7 @@ func (m *Manager) TakeEpoch(ctx context.Context, group int32) (int64, error) {
 	if len(members) == 0 {
 		return 0, errors.New("lease: the members of the cluster are not known")
 	}
-	top, err := m.probe(ctx, group, members, false)
+	top, _, err := m.probe(ctx, group, members, false)
 	if err != nil {
 		return 0, err
 	}
@@ -384,17 +467,17 @@ func (m *Manager) TakeEpoch(ctx context.Context, group int32) (int64, error) {
 }
 
 // ClaimEpoch writes the claim marker of a group (ClaimMarker). The operator's command uses it, with kingresd stopped, when a lost server
-// must be given up; a proven rollback uses it to give the group back to its old primary. at is the highest epoch of the group that existed when
-// the decision was made (the command and the leader read it from a majority).
-// force is the operator's: grantors that lost their records count too.
-func ClaimEpoch(dir string, group int32, at int64, force bool) error {
-	return writeClaim(dir, group, at, 0, force)
+// must be given up; a proven rollback uses it to give the group back to its old primary. c.At is the highest epoch of the group that existed
+// when the decision was made (the command and the leader read it from a majority).
+func ClaimEpoch(dir string, group int32, c Claim) error {
+	c.raised = 0
+	return writeClaim(dir, group, c)
 }
 
 // Highest is the highest epoch of the group that a majority records, for a claim.
 func (m *Manager) Highest(ctx context.Context, group int32, force bool) (int64, error) {
 	members := m.memberList()
-	r, err := m.probe(ctx, group, members, force)
+	r, _, err := m.probe(ctx, group, members, force)
 	return r.Epoch, err
 }
 
@@ -404,14 +487,14 @@ func (m *Manager) Retake(ctx context.Context, group int32, unpromoted []string) 
 	if m.c.Epoch == nil || len(unpromoted) == 0 {
 		return nil
 	}
-	top, err := m.probe(ctx, group, m.memberList(), false)
+	top, _, err := m.probe(ctx, group, m.memberList(), false)
 	if err != nil {
 		return err
 	}
 	if top.Epoch <= m.c.Epoch(group) || !slices.Contains(unpromoted, top.Owner) {
 		return nil
 	}
-	return ClaimEpoch(m.c.Dir, group, top.Epoch, false)
+	return ClaimEpoch(m.c.Dir, group, Claim{At: top.Epoch, Made: m.now()})
 }
 
 // HeldPrimary is a primary this server holds back because of the epochs, and why.
@@ -437,6 +520,10 @@ func (m *Manager) setHeld(group int32, why string) {
 func (m *Manager) Held() []HeldPrimary {
 	m.mu.Lock()
 	why := maps.Clone(m.heldWhy)
+	if why == nil {
+		why = map[int32]string{}
+	}
+	maps.Copy(why, m.claimWhy)
 	relinquished := maps.Clone(m.relinq)
 	m.mu.Unlock()
 	var out []HeldPrimary
@@ -496,7 +583,7 @@ func (g *Grantor) Forget() error {
 func (m *Manager) ClaimRestored(ctx context.Context, group int32) {
 	top, err := m.Highest(ctx, group, false)
 	if err == nil && top > 0 {
-		err = ClaimEpoch(m.c.Dir, group, top, false)
+		err = ClaimEpoch(m.c.Dir, group, Claim{At: top, Made: m.now()})
 	}
 	if err != nil {
 		m.c.Log.Warn("the epoch of a restored primary could not be claimed: it waits until kingresd -take-epoch is run", "group", group, "error", err)
