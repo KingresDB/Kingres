@@ -759,7 +759,7 @@ func (p *mapPorts) RecordTask(ctx context.Context, j journal.Journal) (int64, er
 		return 0, err
 	}
 	if j.Trigger == "automatic" {
-		p.m.pl.Alert(ctx, "autoFailoverTriggered", "info", "cluster", "An automatic failover of server "+j.OldServer+" ended: the map group was promoted.", true)
+		p.m.pl.Alert(ctx, "autoFailoverTriggered", "info", "cluster", "An automatic failover of server "+j.OldServer+" promoted the standby of the map group; the rest of its task runs now.", true)
 	}
 	return id, nil
 }

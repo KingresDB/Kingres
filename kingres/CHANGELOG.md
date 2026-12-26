@@ -15,7 +15,7 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 ### Fixed
 
 - **After an automatic failover of the map group the new primary names its synchronous standbys again** (issue [122](https://github.com/KingresDB/Kingres/issues/122)). The server that takes the map group over froze its own standby list for the decision and never lifted it: `synchronous_standby_names` stayed empty for ten minutes although a standby streamed, and commits were acknowledged by the primary alone. The freeze is now lifted when the standby is promoted. `groupWithoutSynchronousStandby` is now also raised when a group with standbys has an empty list for longer than the grace, whatever the reason.
-- **Failover of the map group: shorter** (issue [125](https://github.com/KingresDB/Kingres/issues/125)). The task no longer waits two minutes for a synchronous list that could not be filled (issue 122), and the topology and the failover report show the new timeline at once (they read the timeline of the last checkpoint, which stayed the old one for minutes after a promotion).
+- **Failover of the map group: shorter** (issue [125](https://github.com/KingresDB/Kingres/issues/125)). The task no longer waits two minutes for a synchronous list that could not be filled (issue 122), and the topology and the failover report show the new timeline at once (they read the timeline of the last checkpoint, which stayed the old one for minutes after a promotion). The alert of an automatic failover no longer says that it "ended" when only the map group has been promoted.
 
 ### Added
 
