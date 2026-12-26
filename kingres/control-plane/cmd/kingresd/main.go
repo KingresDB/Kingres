@@ -129,6 +129,10 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			rest = append(rest, a)
 		}
 	}
+	rest, te, err := splitTakeEpoch(rest)
+	if err != nil {
+		return err
+	}
 	args, rh, err := splitReleaseHold(rest)
 	if err != nil {
 		return err
@@ -150,6 +154,11 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		var lvl slog.LevelVar
 		lvl.Set(cfg.SlogLevel())
 		return releaseMapHold(cfg, rh, newLogger(cfg, stderr, &lvl), stderr)
+	}
+	if te.requested {
+		var lvl slog.LevelVar
+		lvl.Set(cfg.SlogLevel())
+		return takeGroupEpoch(cfg, te, newLogger(cfg, stderr, &lvl), stderr)
 	}
 	if !stopOnly {
 		// One kingresd owns a data directory (the local commands refuse while it runs). A restart by the service manager may start before the old process is gone.
