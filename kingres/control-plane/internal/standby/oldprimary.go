@@ -270,13 +270,32 @@ func (a *Agent) enterFormer(ctx context.Context, id int, e Entry, term int64) (b
 	if e.PrimaryServer == a.Self {
 		return false, fmt.Errorf("%w: the plan names this server as the primary of the group", ErrNotFormerPrimary)
 	}
-	if term <= 0 || term <= r.Term {
-		return false, fmt.Errorf("%w: the catalog term %d is not newer than the one of its role file (%d)", ErrNotFormerPrimary, term, r.Term)
+	var newest int64
+	if a.GroupEpoch != nil {
+		newest = a.GroupEpoch(e.Group)
+	}
+	if err := superseded(newest, r.Epoch, term, r.Term); err != nil {
+		return false, err
 	}
 	if err := a.FormerPrimary(e.Group); err != nil {
 		return false, fmt.Errorf("%w: %w", ErrNotFormerPrimary, err)
 	}
 	return true, nil
+}
+
+// superseded says whether something newer than the directory of a former primary exists. With epochs (ADR 0091) the answer is the epoch this
+// server's grantor has recorded against the one of the directory; the catalog term, which a restore can set back, counts only while neither
+// has an epoch.
+func superseded(newest, own, term, ownTerm int64) error {
+	switch {
+	case newest > own:
+		return nil
+	case newest > 0 || own > 0:
+		return fmt.Errorf("%w: no epoch newer than the one of its directory (%d) is recorded here (%d)", ErrNotFormerPrimary, own, newest)
+	case term <= 0 || term <= ownTerm:
+		return fmt.Errorf("%w: the catalog term %d is not newer than the one of its role file (%d)", ErrNotFormerPrimary, term, ownTerm)
+	}
+	return nil
 }
 
 // rebuildFormerLocked turns the directory of the former primary of e.Group into the standby e. The caller holds opMu and

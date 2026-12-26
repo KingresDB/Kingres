@@ -131,6 +131,7 @@ func startLeases(d *haDeps) error {
 		// group and is not adopting it, and a marker of a hand-over, a fence or a wait is on disk. After it is a standby the
 		// markers and the lease manager's memory of it are cleared.
 		d.Standby.agent.FormerPrimary = formerPrimaryProof(mgr)
+		d.Standby.agent.GroupEpoch = func(g int32) int64 { return grantor.Epochs()[g].Epoch }
 		d.Standby.agent.BecameStandby = func(group int32, id int) {
 			leaseFile := ""
 			if dir, err := d.Svc.Manager().Dir(id); err == nil {
