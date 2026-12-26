@@ -41,13 +41,7 @@ func (p *backupParts) wireRestore(svc *cluster.Service, eng *native.Engine, serv
 	}}
 	p.worker.Restore = &restoreinst.Server{Restorer: &restoreinst.Restorer{Engine: eng, Host: host}, Manager: mgr, DataDir: dataDir, Name: serverHost, BinDir: binDir,
 		Locate: func(group int) ([]restoreinst.Located, error) { return locateGroup(mgr, group) }, AdoptDefaults: svc.AdoptSettings,
-		Adopted: func(ctx context.Context, group int32) {
-			if c, ok := leases.Leases().(interface {
-				ClaimRestored(ctx context.Context, group int32)
-			}); ok {
-				c.ClaimRestored(ctx, group)
-			}
-		}}
+		Adopted: restoredClaim(func() any { return leases.Leases() })}
 	p.tasks.Restore, p.tasks.Self = p.dispatcher, serverHost
 	p.tasks.Hooks = &restoreHooks{svc: svc, parts: p}
 	p.tasks.CancelTask = func(ctx context.Context, id int64) error {

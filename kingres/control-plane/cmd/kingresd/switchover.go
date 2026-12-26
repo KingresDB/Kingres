@@ -292,13 +292,8 @@ func handleFailoverResume(ctx context.Context, d *haDeps, body []byte) (any, err
 	if d.LeaseMgr == nil {
 		return nil, notStarted
 	}
-	// First the epoch, then the hold: a primary that was started before would be refused and would wait out its quiet time.
-	rerr := d.LeaseMgr.Retake(ctx, r.Group, r.Unpromoted)
-	if err := d.LeaseMgr.Resume(ctx, r.Group); err != nil {
+	if err := resumeGroup(ctx, d.LeaseMgr, r.Group, r.Unpromoted); err != nil {
 		return nil, err
-	}
-	if rerr != nil {
-		return nil, &internalapi.CallError{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "The epoch of the shard group cannot be read from a majority yet; repeat the call."}
 	}
 	return struct{}{}, nil
 }

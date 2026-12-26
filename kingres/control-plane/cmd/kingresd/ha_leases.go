@@ -196,17 +196,7 @@ func startLeases(d *haDeps) error {
 		}
 		return rep, nil
 	})
-	d.Calls.Register("POST /lease/learn", func(_ context.Context, _ string, body []byte) (any, error) {
-		var req lease.LearnRequest
-		if err := json.Unmarshal(body, &req); err != nil || len(req.Members) == 0 {
-			return nil, &internalapi.CallError{Status: http.StatusBadRequest, Code: "bad_request", Message: "The records and the members are required."}
-		}
-		if err := grantor.Learn(req.Records, req.Members); err != nil {
-			d.Log.Error("recording the epochs of the shard groups", "error", err)
-			return nil, &internalapi.CallError{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "The epochs could not be recorded."}
-		}
-		return struct{}{}, nil
-	})
+	d.Calls.Register("POST /lease/learn", learnCall(grantor, d.Log))
 	if d.Members != nil {
 		d.Members.Epochs = epochKeeper{mgr, grantor}
 	}

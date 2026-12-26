@@ -87,7 +87,9 @@ type Manager struct {
 	Epochs EpochKeeper
 	// Standbys removes the standbys that go with a server that is removed or leaves
 	// (nil: none are managed).
-	Standbys interface {
+	// serverRows replaces the read of the server rows for the epochs in a test.
+	serverRows func(context.Context) ([]serverRow, error)
+	Standbys   interface {
 		PurgeServer(ctx context.Context, server string) error
 	}
 

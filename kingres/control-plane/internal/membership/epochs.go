@@ -95,7 +95,7 @@ func (m *Manager) changeEpochs(ctx context.Context, add, remove string) error {
 	if m.Epochs == nil {
 		return nil
 	}
-	rows, err := m.listServers(ctx)
+	rows, err := m.epochRows(ctx)
 	if err != nil {
 		return err
 	}
@@ -123,7 +123,7 @@ func (m *Manager) ReconcileEpochMembers(ctx context.Context) error {
 	if m.Epochs == nil || len(m.Epochs.Told()) < 2 {
 		return nil
 	}
-	rows, err := m.listServers(ctx)
+	rows, err := m.epochRows(ctx)
 	if err != nil {
 		return err
 	}
@@ -135,4 +135,12 @@ func (m *Manager) ReconcileEpochMembers(ctx context.Context) error {
 		return nil
 	}
 	return m.Epochs.Learn(nil, from)
+}
+
+// epochRows is listServers; a test gives the rows itself.
+func (m *Manager) epochRows(ctx context.Context) ([]serverRow, error) {
+	if m.serverRows != nil {
+		return m.serverRows(ctx)
+	}
+	return m.listServers(ctx)
 }

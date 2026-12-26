@@ -83,3 +83,21 @@ func TestForgetFailedAdd(t *testing.T) {
 		t.Fatalf("%v", f.learned)
 	}
 }
+
+// An add, a removal and a list left behind by a failed add, each as the member task calls it.
+func TestChangeEpochs(t *testing.T) {
+	rows := []serverRow{{ID: "a", Status: StatusActive}, {ID: "b", Status: StatusActive}, {ID: "n", Status: StatusPending}}
+	f := &epochFake{}
+	m := &Manager{Self: "a", Epochs: f, serverRows: func(context.Context) ([]serverRow, error) { return rows, nil }}
+	if err := m.changeEpochs(context.Background(), "", "b"); err != nil || !slices.Equal(f.learned, []string{"a"}) {
+		t.Fatalf("removal: %v %v", err, f.learned)
+	}
+	f.learned = []string{"a", "n"}
+	if err := m.ReconcileEpochMembers(context.Background()); err != nil || !slices.Equal(f.learned, []string{"a", "n"}) {
+		t.Fatalf("while an add is under way: %v %v", err, f.learned)
+	}
+	rows = rows[:1]
+	if err := m.ReconcileEpochMembers(context.Background()); err != nil || !slices.Equal(f.learned, []string{"a"}) {
+		t.Fatalf("after it failed: %v %v", err, f.learned)
+	}
+}
