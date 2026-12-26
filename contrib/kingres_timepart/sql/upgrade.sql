@@ -1,9 +1,9 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Portions Copyright (c) 2026, RooyeKhat Media Co
 --
--- upgrade: pg_regress test of kingres_timepart 0.5 (purpose below).
--- ALTER EXTENSION kingres_timepart UPDATE from 0.1, 0.2, 0.3 and 0.4 to 0.5 must give exactly the
--- catalog that installing 0.5 gives (also for a role that was given the right
+-- upgrade: pg_regress test of kingres_timepart 0.6 (purpose below).
+-- ALTER EXTENSION kingres_timepart UPDATE from 0.1, 0.2, 0.3, 0.4 and 0.5 to 0.6 must give exactly the
+-- catalog that installing 0.6 gives (also for a role that was given the right
 -- to drive its own maintenance before), keep the policies, the history and the
 -- identity of the installation, and leave the conversion working.
 SET search_path = public, pg_temp;
@@ -134,6 +134,8 @@ SET client_min_messages = warning;
 DROP ROLE IF EXISTS upg_driver;
 RESET client_min_messages;
 CREATE ROLE upg_driver NOLOGIN;
+DROP ROLE IF EXISTS kingres_admin;
+CREATE ROLE kingres_admin NOLOGIN;
 
 -- Install the current version directly.
 DROP EXTENSION kingres_timepart;
@@ -327,11 +329,55 @@ SELECT count(*) AS upg_def_partitions FROM pg_inherits WHERE inhparent = 'public
 SELECT has_function_privilege('upg_driver', 'kingres.timepart__default_gate(oid, text, text, name)', 'EXECUTE') AS driver_has_gate,
        has_function_privilege('public', 'kingres.timepart_default_check(regclass, timestamptz)', 'EXECUTE') AS public_has_default_check;
 
+-- 0.5 to 0.6 on its own: the cluster role kingres_admin (it exists in this test, as in a cluster of KingresDB) can read the configuration that pg_dump reads,
+-- a table with its policy and history is kept, and the catalog is that of a direct install (which made the same grants)
 SET client_min_messages = warning;
 DROP TABLE public.upg_t, public.upg_def;
-DROP TABLE public.upg_direct, public.upg_upgraded, public.upg_upgraded2, public.upg_upgraded3, public.upg_upgraded4;
+DROP EXTENSION kingres_timepart;
+CREATE EXTENSION kingres_timepart VERSION '0.5';
+RESET client_min_messages;
+SELECT extversion FROM pg_extension WHERE extname = 'kingres_timepart';
+SELECT has_table_privilege('kingres_admin', 'kingres.timepart_policy_data', 'SELECT') AS admin_reads_policy_before;
+SELECT kingres.timepart_grant_driver('upg_driver');
+CREATE TABLE public.upg_t (ts timestamptz NOT NULL, v int) PARTITION BY RANGE (ts);
+SELECT kingres.timepart_set_policy('public.upg_t', '1 day', create_ahead => '1 day');
+\o /dev/null
+CALL kingres.timepart_run('public.upg_t', '2026-03-05 12:00 UTC');
+\o
+CREATE TEMP TABLE upg_before5 AS
+SELECT kingres.timepart__stamp() AS stamp,
+       (SELECT count(*) FROM kingres.timepart_policy) AS policies,
+       (SELECT count(*) FROM kingres.timepart_run) AS runs;
+ALTER EXTENSION kingres_timepart UPDATE;
+SELECT extversion FROM pg_extension WHERE extname = 'kingres_timepart';
+CREATE TABLE public.upg_upgraded5 AS SELECT line FROM public.upg_snapshot() line;
+SELECT 'only in direct install' AS side, line FROM
+  (SELECT line FROM public.upg_direct EXCEPT SELECT line FROM public.upg_upgraded5) x
+UNION ALL
+SELECT 'only in upgrade from 0.5', line FROM
+  (SELECT line FROM public.upg_upgraded5 EXCEPT SELECT line FROM public.upg_direct) y
+ORDER BY 1, 2;
+SELECT b.stamp = kingres.timepart__stamp() AS same_stamp,
+       b.policies = (SELECT count(*) FROM kingres.timepart_policy) AS same_policies,
+       b.runs = (SELECT count(*) FROM kingres.timepart_run) AS same_runs
+  FROM upg_before5 b;
+-- what the administrators can read now, and what nobody else can
+SELECT c.relname, has_table_privilege('kingres_admin', c.oid, 'SELECT') AS admin_select,
+       has_table_privilege('kingres_admin', c.oid, 'INSERT') AS admin_insert,
+       has_table_privilege('upg_driver', c.oid, 'SELECT') AS driver_select
+  FROM pg_class c
+ WHERE c.relnamespace = 'kingres'::regnamespace AND c.relkind = 'r' ORDER BY 1;
+SELECT has_sequence_privilege('kingres_admin', pg_get_serial_sequence('kingres.timepart_run_data', 'run_id'), 'SELECT') AS admin_reads_run_id_sequence,
+       has_sequence_privilege('kingres_admin', pg_get_serial_sequence('kingres.timepart_run_data', 'run_id'), 'UPDATE') AS admin_moves_run_id_sequence,
+       has_sequence_privilege('upg_driver', pg_get_serial_sequence('kingres.timepart_run_data', 'run_id'), 'SELECT') AS driver_reads_run_id_sequence;
+
+SET client_min_messages = warning;
+DROP TABLE public.upg_t;
+DROP TABLE public.upg_direct, public.upg_upgraded, public.upg_upgraded2, public.upg_upgraded3, public.upg_upgraded4, public.upg_upgraded5;
 DROP FUNCTION public.upg_snapshot();
 DROP OWNED BY upg_driver;
+DROP OWNED BY kingres_admin;
+DROP ROLE kingres_admin;
 DROP ROLE upg_driver;
 -- the extension, as the other tests left it
 DROP EXTENSION kingres_timepart;

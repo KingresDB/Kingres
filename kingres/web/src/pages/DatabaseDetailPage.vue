@@ -25,6 +25,7 @@ import { safeText } from '@/lib/safe-text'
 import TaskActionDialog from '@/components/TaskActionDialog.vue'
 import EditDatabaseDialog from '@/components/EditDatabaseDialog.vue'
 import DistributeTableDialog from '@/components/DistributeTableDialog.vue'
+import AssessMigrationDialog from '@/components/AssessMigrationDialog.vue'
 import SchemasSection from '@/components/SchemasSection.vue'
 import EnableLedgerDialog from '@/components/EnableLedgerDialog.vue'
 import ApproximateAggregatesCard from '@/components/ApproximateAggregatesCard.vue'
@@ -83,6 +84,7 @@ useResumeDialog(
   () => (dialog.value = 'edit'),
 )
 const distributing = ref<Table | null>(null)
+const assessing = ref(false)
 const ledgerFor = ref<Table | null>(null)
 const converting = ref<Table | null>(null)
 const policyFor = ref<Table | null>(null)
@@ -365,6 +367,14 @@ function storageBlocked(t: Table): string {
         <section aria-labelledby="tables-h" class="stack">
           <div class="row-between">
             <h2 id="tables-h">Tables</h2>
+            <GateButton
+              v-if="db.sharding.enabled"
+              op="assessDistribution"
+              small
+              data-testid="assess-open"
+              @click="assessing = true"
+              >Assess a migration</GateButton
+            >
             <div v-if="tableRows.length > 0" class="field">
               <label for="storage-filter">Storage</label>
               <select id="storage-filter" v-model="storageFilter" data-testid="storage-filter">
@@ -583,6 +593,12 @@ function storageBlocked(t: Table): string {
     :database-name="name"
     :table="policyFor"
     @close="policyFor = null"
+  />
+  <AssessMigrationDialog
+    v-if="assessing"
+    :database-name="name"
+    :tables="tableRows"
+    @close="assessing = false"
   />
   <DistributeTableDialog
     v-if="distributing"

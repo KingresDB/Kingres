@@ -47,6 +47,9 @@ func (s *Server) handlers() map[string]handlerFunc {
 	for k, v := range s.schemaHandlers() {
 		m[k] = v
 	}
+	for k, v := range s.recoveryHandlers() {
+		m[k] = v
+	}
 	for k, v := range s.failoverHandlers() {
 		m[k] = v
 	}

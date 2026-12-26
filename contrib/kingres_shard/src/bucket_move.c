@@ -87,6 +87,7 @@
 #include "kingres_shard.h"
 #include "node_admin.h"
 #include "node_conn.h"
+#include "ser_guard.h"
 #include "utility.h"
 
 PG_FUNCTION_INFO_V1(kingres_internal_node_exec);
@@ -1402,6 +1403,60 @@ part_try_lock(Part *p, const char *lock_sql)
 }
 
 /*
+ * The gate of a participant (kingres_shard.serializable_across_groups = enforce, issue 99, ADR 0085): the cut-over of a bucket
+ * move changes where rows live, so it is a cross-group transaction of the mode.  It takes the gate of the group exclusively,
+ * without queueing, for at most budget_ms (a cross-group transaction on the group that is still running ends by itself or
+ * the attempt gives up and the move backs off, like for any other lock), and counts itself in the epoch of the gate, so that
+ * a cross-group transaction whose snapshot is older than the commit of the switch fails with 40001 when it reaches the group.
+ * The gate is held to the end of the switch transaction (its two-phase commit).
+ */
+/*
+ * One try, without waiting, for the gate of a participant (the lock only: the bump is made by part_gate_enter once both gates are held).
+ */
+static bool
+part_gate_try(Part *p)
+{
+	return part_try_lock(p, "LOCK TABLE " KINGRES_SHARD_SCHEMA ".xg_gate_lock IN EXCLUSIVE MODE NOWAIT");
+}
+
+static void
+part_gate_enter(Part *p)
+{
+	part_exec(p, "SELECT " KINGRES_SHARD_SCHEMA ".xg_enter()");
+}
+
+/*
+ * Both gates, the first one named first.  The first is polled for while nothing is held; once it is held, the second is tried once, and if it
+ * is not free the attempt gives up at once (nothing stays held: the abort of the attempt releases the gate), instead of keeping the first
+ * gate while it polls for the second (review round 2, R2-4).  The move backs off and tries again, like for any other lock.
+ */
+static void
+part_gate_pair(Part *first, Part *second, int budget_ms)
+{
+	TimestampTz until = TimestampTzPlusMilliseconds(GetCurrentTimestamp(), budget_ms);
+	long		pause_us = 2000;
+
+	while (!part_gate_try(first))
+	{
+		if (GetCurrentTimestamp() >= until)
+			ereport(ERROR,
+					(errcode(ERRCODE_LOCK_NOT_AVAILABLE),
+					 errmsg("could not get the gate of the shard group of the %s node within %d ms", first->label, budget_ms),
+					 errhint("A cross-group SERIALIZABLE transaction holds it; the move is tried again.")));
+		CHECK_FOR_INTERRUPTS();
+		pg_usleep(pause_us);
+		pause_us = Min(pause_us * 2, 50000L);
+	}
+	if (!part_gate_try(second))
+		ereport(ERROR,
+				(errcode(ERRCODE_LOCK_NOT_AVAILABLE),
+				 errmsg("could not get the gate of the shard group of the %s node, and the gate of the %s node is released", second->label, first->label),
+				 errhint("A cross-group SERIALIZABLE transaction holds it; the move is tried again.")));
+	part_gate_enter(first);
+	part_gate_enter(second);
+}
+
+/*
  * The backends that hold a lock on one of the tables in a mode that conflicts
  * with the requested one, as "pid 123, pid 456" (empty when there are none), and,
  * when min_age_ms is not zero, only those whose transaction has been open for
@@ -1705,6 +1760,18 @@ kingres_internal_switch_bucket(PG_FUNCTION_ARGS)
 	 */
 	T = part_begin("target", tgthost, tgtport, tgt_local, deadline, lock_ms);
 	S = part_begin("source", srchost, srcport, src_local, deadline, lock_ms);
+	/*
+	 * 1a. The participants' gates first, the lower group first (the order every cross-group transaction takes
+	 * them in), before any table lock: a cross-group transaction holds its gates and then waits for table locks, never the
+	 * other way round.
+	 */
+	/* whatever the mode of this session: the mode is per database and per role, the gates are in every node of 0.15 (internal_check_node_versions), and a free gate costs one lock and one bump */
+	{
+		if (source_group < target_group)
+			part_gate_pair(&S, &T, lock_ms);
+		else
+			part_gate_pair(&T, &S, lock_ms);
+	}
 	refuse_long_holders(&S, tables, !is_schema, is_schema ? "SHARE" : "ACCESS EXCLUSIVE", is_schema ? LOCK_MODES_AGAINST_SHARE : LOCK_MODES_ALL, lock_ms);
 	refuse_long_holders(&T, tables, false, "SHARE ROW EXCLUSIVE", LOCK_MODES_AGAINST_SHARE_ROW_EXCLUSIVE, lock_ms);
 

@@ -10,7 +10,10 @@ import (
 	"io"
 	"log/slog"
 	"net/netip"
+	"os"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -18,6 +21,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdckeeper"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcnaming"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcrun"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcruntime"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsettings"
@@ -76,7 +80,9 @@ const cdcKeeperEvery = 10 * time.Second
 // wireCdc connects the mirrors (phase 25) to the manager leader: the driver of the task kinds, the runtime that the handlers call, the keeper job (guard audit and repair,
 // the alerts, the audit events, the metrics), the sweep of the pending secrets, and the hook that makes the guard on the target of a bucket move before the move starts.
 // Parts that need the runner (the source, the snapshot, the stream) are not wired here: their task kinds answer runner_unavailable.
-func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, pg *pgstore.Store, records cdcstore.Records, stateDir string, container bool, log *slog.Logger) (*cdcruntime.Runtime, error) {
+func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Context, f func(c *pgx.Conn) error) error, pg *pgstore.Store, records cdcstore.Records, stateDir string, container bool, clusterID func() string, log *slog.Logger) (*cdcruntime.Runtime, error) {
+	// Cluster-unique names at the source (ADR 0086, decision 8): chosen when a mirror is created, from the cluster id, and stored with the mirror.
+	cdcnaming.SetNaming(clusterID)
 	nodes := &cdcNodes{topology: cachedTopology(pg.ReplicationTopology, 5*time.Second), dial: pg.ConnectGroupPrimary,
 		service: func(ctx context.Context, db string) (*pgx.Conn, error) { return o.Service.ServiceConn(ctx, db) }}
 	auditFn := func(ctx context.Context, action string, details map[string]any) {
@@ -98,9 +104,15 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 		return s, err
 	}
 	o.CdcDriver = driver
+	// On Kubernetes with KINGRES_CDC_SOCKET set the runner is the sidecar of the pod: its report replaces the package files (ADR 0086).
+	sidecar := container && os.Getenv("KINGRES_CDC_SOCKET") != ""
+	o.CdcSidecar, o.CdcVersion = sidecar, version
 	cdcCapabilityHook(o)
 	if o.CdcCapability == nil {
 		o.CdcCapability = o.CdcCapabilityFromPackages
+		if sidecar {
+			o.CdcCapability = o.CdcCapabilityFromSidecars
+		}
 	}
 	setting := func(ctx context.Context) (map[string]any, error) {
 		cs, err := pg.ClusterSettings(ctx)
@@ -108,7 +120,7 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 	}
 	var supervisor *cdcrun.Supervisor
 	runMetrics := &cdcrun.Metrics{}
-	runtime := &cdcruntime.Runtime{Records: records, StartFn: o.StartTask, Container: container}
+	runtime := &cdcruntime.Runtime{Records: records, StartFn: o.StartTask, Container: container, Sidecar: sidecar}
 	runtime.CheckStartFn = driver.CheckStart
 	runtime.Capability = func(ctx context.Context) ([]string, error) { no, _, err := o.CdcCapability(ctx); return no, err }
 	if o.Creds != nil {
@@ -145,6 +157,23 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 			}
 			return 0
 		}
+		// the sidecar holds at most maxRunners JVMs (its report): only the mirrors of a Debezium kind count against it; a native PostgreSQL mirror runs no JVM (ADR 0086, decision 9)
+		// the kind of a source never changes, so it is read once for each source
+		var kinds sync.Map
+		supervisor.UsesRunner = func(ctx context.Context, m cdcstore.Mirror) bool {
+			if k, ok := kinds.Load(m.SourceID); ok {
+				return k.(string) != "postgres"
+			}
+			src, err := records.GetSource(ctx, m.SourceID)
+			if err != nil {
+				return false
+			}
+			kinds.Store(m.SourceID, src.Kind)
+			return src.Kind != "postgres"
+		}
+		if sidecar {
+			supervisor.MaxRunners = newSidecarMaxRunners(hostfacts.Reader{})
+		}
 		supervisor.MaxRestarts = func(ctx context.Context) int {
 			if s, err := driver.Settings(ctx); err == nil {
 				return int(s.Int("runnerMaxRestarts"))
@@ -166,12 +195,17 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 	hostReader := hostfacts.Reader{}
 	o.CdcHost = func() api.CdcServer {
 		st := hostReader.CdcHost()
+		if sidecar {
+			st = hostReader.CdcSidecarHost(nil)
+		}
 		if supervisor != nil {
 			st.Runners = supervisor.Running()
 		}
 		return st
 	}
 	runtime.ServersFn = o.CdcServers
+	// The free memory of this server's runner against what one more runner needs (cdc.runnerHeapMB plus a margin of 512 MiB); the leader starts the runners on its own server.
+	runtime.FreeMemory = newCdcFreeMemory(func(ctx context.Context) api.CdcServer { return o.CdcHostLocal(ctx) }, func() int64 { return cdcRunnerHeapMB(os.Getenv, cdcRunnerConfPath) })
 
 	keeper := &cdckeeper.Keeper{
 		Records: records, Nodes: nodes, Sink: cdcAlerts{sysAlerts{sys: sys}}, ServiceRole: instance.ServiceRole,
@@ -266,4 +300,50 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 			return nil
 		}})
 	return runtime, err
+}
+
+// sidecarMaxRunners is the capacity the report of the sidecar names (0: it names none, so there is no limit from it).
+func sidecarMaxRunners(st api.CdcServer) int {
+	if st.MaxRunners != nil && *st.MaxRunners > 0 {
+		return int(*st.MaxRunners)
+	}
+	return 0
+}
+
+// cdcRunnerConfPath is the settings file of the runner on a host (HEAP_MB is the heap of one runner, the setting cdc.runnerHeapMB, a setting of the host and not of the cluster).
+const cdcRunnerConfPath = "/etc/kingres/cdc-runner.conf"
+
+// cdcRunnerHeapMB is the heap of one runner in megabytes that this server will start it with: KINGRES_CDC_HEAP_MB (what the chart or the operator gives the sidecar), else HEAP_MB of
+// the runner's settings file, else the default 512. It never reads the cluster settings: cdc.runnerHeapMB is a host setting (cdcsettings.Settings.Int refuses it).
+func cdcRunnerHeapMB(getenv func(string) string, confPath string) int64 {
+	if v, err := strconv.ParseInt(strings.TrimSpace(getenv("KINGRES_CDC_HEAP_MB")), 10, 64); err == nil && v >= 128 && v <= 16384 {
+		return v
+	}
+	if b, err := os.ReadFile(confPath); err == nil { //nolint:gosec // a fixed place of the package
+		for _, line := range strings.Split(string(b), "\n") {
+			if v, ok := strings.CutPrefix(strings.TrimSpace(line), "HEAP_MB="); ok {
+				if n, err := strconv.ParseInt(strings.Trim(strings.TrimSpace(v), `"`), 10, 64); err == nil && n >= 128 && n <= 16384 {
+					return n
+				}
+			}
+		}
+	}
+	return 512
+}
+
+// newCdcFreeMemory is the free memory of this server's runner against what one more runner needs (the heap and a margin of 512 MiB); known is false when the server does not report it.
+func newCdcFreeMemory(local func(context.Context) api.CdcServer, heapMB func() int64) func(context.Context) (int64, int64, bool) {
+	return func(ctx context.Context) (int64, int64, bool) {
+		free := local(ctx).FreeMemoryBytes
+		if free == nil {
+			return 0, 0, false
+		}
+		return *free, (heapMB() + 512) << 20, true
+	}
+}
+
+// newSidecarMaxRunners is the capacity of the sidecar from its report file. It reads the file and nothing else: the supervisor calls it while it holds its own lock, so it must not
+// ask the supervisor (the server's report lists the running mirrors from it), which would wait for that lock for ever.
+func newSidecarMaxRunners(r hostfacts.Reader) func(context.Context) int {
+	return func(context.Context) int { return sidecarMaxRunners(r.CdcSidecarHost(nil)) }
 }

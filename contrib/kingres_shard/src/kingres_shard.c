@@ -66,6 +66,7 @@
 #include "remote_scan.h"
 #include "row_router.h"
 #include "ser_guard.h"
+#include "xgate.h"
 #include "schema_ddl.h"
 #include "utility.h"
 #include "atomic_read.h"
@@ -538,6 +539,7 @@ _PG_init(void)
 	kingres_shard_count_distinct_init();
 	kingres_shard_planner_init();
 	kingres_shard_utility_init();
+	kingres_shard_xg_install_hooks();
 	kingres_shard_remote_scan_init();
 	kingres_shard_row_router_init();
 	kingres_shard_schema_ddl_init();

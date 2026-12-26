@@ -1033,6 +1033,31 @@ export const useConfigServers = (enabled: MaybeRefOrGetter<boolean> = true) =>
     enabled: computed(() => toValue(enabled)),
   })
 
+/** The recovery of each group of one failover (issue 118). */
+export const useFailoverRecovery = (id: MaybeRefOrGetter<number>) =>
+  useQuery({
+    queryKey: computed(() => ['failoverRecovery', toValue(id)] as const),
+    queryFn: () => endpoints.getFailoverRecoveryReport(toValue(id)),
+  })
+
+/** The drill report of one restore (issue 118). */
+export const useRestoreDrill = (id: MaybeRefOrGetter<number>) =>
+  useQuery({
+    queryKey: computed(() => ['restoreDrill', toValue(id)] as const),
+    queryFn: () => endpoints.getRestoreDrill(toValue(id)),
+  })
+
+/** The readiness of one configuration change; it is asked again every few seconds until the answer is final (`ready`, `blocked`, `superseded`). */
+export const useConfigReadiness = (changeId: MaybeRefOrGetter<number>) =>
+  useQuery({
+    queryKey: computed(() => ['config', 'readiness', toValue(changeId)] as const),
+    queryFn: () => endpoints.getConfigReadiness({ changeId: toValue(changeId) }),
+    refetchInterval: (query) => {
+      const r = query.state.data?.result
+      return r === 'ready' || r === 'blocked' || r === 'superseded' ? false : 3000
+    },
+  })
+
 /** The numbers of the dashboard card. `enabled` is false for accounts that may not read them. */
 export const useConfigSummary = (enabled: MaybeRefOrGetter<boolean> = true) =>
   useQuery({

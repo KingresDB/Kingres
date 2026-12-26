@@ -86,6 +86,10 @@ type zoneCache struct {
 type StateRequest struct {
 	// Meta also returns the metadata of every parameter (the leader needs it from its own server).
 	Meta bool `json:"meta"`
+	// Names asks for the running and the pending value of these parameters on every running instance (InstanceInfo.Named), and Databases for the
+	// values set for these databases with ALTER DATABASE ... SET on the primary instance (StateResponse.DatabaseValues): the readiness of a change (issue 117).
+	Names     []string `json:"names,omitempty"`
+	Databases []string `json:"databases,omitempty"`
 }
 
 // InstanceInfo is one local instance.
@@ -98,6 +102,8 @@ type InstanceInfo struct {
 	// Values are the running and the pending value of the five settings a standby needs at least as high as its primary.
 	Values map[string]string `json:"values,omitempty"`
 	Token  string            `json:"token,omitempty"`
+	// Named are the asked parameters of this instance (StateRequest.Names), without the descriptive members; a name the instance does not know is absent.
+	Named map[string]Setting `json:"named,omitempty"`
 }
 
 // StateResponse is the answer of CallState.
@@ -114,6 +120,10 @@ type StateResponse struct {
 	Reachable  bool           `json:"reachable"`
 	// ConfigHash identifies the settings of the override file of the primary instance (not its header).
 	ConfigHash string `json:"configHash"`
+	// Observed echoes the names of StateRequest.Names that this build looked up; a server of an older build leaves it empty, which tells the leader that the per-instance values were not read.
+	Observed []string `json:"observed,omitempty"`
+	// DatabaseValues are the values set with ALTER DATABASE ... SET for the asked databases (database to parameter to text); a database or a parameter that has none is absent.
+	DatabaseValues map[string]map[string]string `json:"databaseValues,omitempty"`
 }
 
 // ApplyRequest is the complete configuration of one server at a revision.
@@ -151,12 +161,16 @@ type ApplyResponse struct {
 type CheckRequest struct {
 	Name  string `json:"name"`
 	Value string `json:"value"`
+	// XgDatabases, with the value enforce of kingres_shard.serializable_across_groups, asks which of these databases lack the gate objects (issue 99).
+	XgDatabases []string `json:"xgDatabases,omitempty"`
 }
 
 // CheckResponse is PostgreSQL's verdict: Error is empty when the value is valid.
 type CheckResponse struct {
 	Text  string `json:"text"`
 	Error string `json:"error,omitempty"`
+	// XgNotReady lists the databases of XgDatabases that cannot take part in enforce on this server.
+	XgNotReady []string `json:"xgNotReady,omitempty"`
 }
 
 // ErrSkippedForMove is what RestartInstance returns for an instance whose WAL is being moved: nothing was restarted.
@@ -343,6 +357,7 @@ func (a *Agent) State(ctx context.Context, req StateRequest) (StateResponse, err
 				set, serr := readSettings(ctx, c, cfg)
 				if serr == nil {
 					info.Values = map[string]string{}
+					info.Named = namedOf(set, req.Names)
 					for _, s := range set {
 						if s.PendingRestart {
 							info.Pending = append(info.Pending, s.Name)
@@ -375,6 +390,9 @@ func (a *Agent) State(ctx context.Context, req StateRequest) (StateResponse, err
 						}
 						resp.Settings = set
 						_ = c.QueryRow(ctx, "SHOW server_version").Scan(&resp.Version)
+						if len(req.Databases) > 0 {
+							resp.DatabaseValues = databaseValues(ctx, c, req.Databases, req.Names)
+						}
 						if req.Meta {
 							h, herr := hidden(ctx, c, set)
 							if herr != nil {
@@ -393,7 +411,70 @@ func (a *Agent) State(ctx context.Context, req StateRequest) (StateResponse, err
 		resp.Instances = append(resp.Instances, info)
 	}
 	resp.Revision, resp.ConfigHash = a.configIdentity()
+	if len(req.Names) > 0 {
+		resp.Observed = append([]string{}, req.Names...)
+	}
 	return resp, nil
+}
+
+// namedOf picks the asked parameters out of the settings of one instance and drops what only the console needs.
+func namedOf(set []Setting, names []string) map[string]Setting {
+	if len(names) == 0 {
+		return nil
+	}
+	want := map[string]bool{}
+	for _, n := range names {
+		want[strings.ToLower(n)] = true
+	}
+	out := map[string]Setting{}
+	for _, s := range set {
+		if want[strings.ToLower(s.Name)] {
+			s.Category, s.ShortDesc, s.MinVal, s.MaxVal, s.EnumVals, s.BootVal, s.Unit = "", "", "", "", nil, "", ""
+			out[strings.ToLower(s.Name)] = s
+		}
+	}
+	return out
+}
+
+// databaseValues reads pg_db_role_setting of the asked databases (the settings of no role) for the asked parameters.
+func databaseValues(ctx context.Context, c *pgx.Conn, dbs, names []string) map[string]map[string]string {
+	out := map[string]map[string]string{}
+	want := map[string]bool{}
+	for _, n := range names {
+		want[strings.ToLower(n)] = true
+	}
+	// Every asked database that exists here has an entry (empty when none of the names is set), so that an absent entry means: not observed or not present.
+	drows, err := c.Query(ctx, `SELECT datname FROM pg_catalog.pg_database WHERE datname = ANY($1::text[])`, dbs)
+	if err != nil {
+		return nil
+	}
+	for drows.Next() {
+		var db string
+		if drows.Scan(&db) == nil {
+			out[db] = map[string]string{}
+		}
+	}
+	drows.Close()
+	rows, err := c.Query(ctx, `SELECT d.datname, cfg FROM pg_catalog.pg_db_role_setting r JOIN pg_catalog.pg_database d ON d.oid = r.setdatabase, pg_catalog.unnest(r.setconfig) cfg WHERE r.setrole = 0 AND d.datname = ANY($1::text[])`, dbs)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var db, cfg string
+		if rows.Scan(&db, &cfg) != nil {
+			continue
+		}
+		n, v, ok := strings.Cut(cfg, "=")
+		if !ok || !want[strings.ToLower(n)] {
+			continue
+		}
+		if out[db] == nil {
+			continue
+		}
+		out[db][strings.ToLower(n)] = v
+	}
+	return out
 }
 
 var fileNameRE = regexp.MustCompile(`(?m)^([a-z][a-z0-9_.]*) = `)
@@ -848,6 +929,13 @@ func pgText(err error) string {
 // Check asks PostgreSQL whether a value is valid for a parameter (design config-phase13.md,
 // "Validation", layers 2 and 3).
 func (a *Agent) Check(ctx context.Context, req CheckRequest) (CheckResponse, error) {
+	if isXgEnforce(req.Name, req.Value) && len(req.XgDatabases) > 0 {
+		bad, err := a.XgReadyIn(ctx, req.XgDatabases)
+		if err != nil {
+			return CheckResponse{}, err
+		}
+		return CheckResponse{Text: "enforce", XgNotReady: bad}, nil
+	}
 	c, err := a.conn(ctx, cluster.NodeID)
 	if err != nil {
 		return CheckResponse{}, err

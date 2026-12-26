@@ -251,7 +251,11 @@ type Ops struct {
 	// (phase 16; nil: an empty state, as for an installation without the files). SystemAudit writes an event of the system actor (nil: none).
 	HostFacts func() api.ServerPackageState
 	// CdcHost is this server's report for change data capture (the answer of POST /host/cdc; nil: a server that reports nothing).
-	CdcHost     func() api.CdcServer
+	CdcHost func() api.CdcServer
+	// CdcSidecar says that the runner of this server is the sidecar container of the pod (orchestrator kubernetes with KINGRES_CDC_SOCKET set); CdcVersion is the version a
+	// sidecar must report to be ready (the version of this server).
+	CdcSidecar  bool
+	CdcVersion  string
 	SystemAudit func(ctx context.Context, action string, details map[string]any)
 	// ActorAudit writes an audit event for the role that made a request (the events of an untrusted language, phase 16; nil: none); revokeOverride replaces the
 	// revoke of USAGE from PUBLIC (tests).

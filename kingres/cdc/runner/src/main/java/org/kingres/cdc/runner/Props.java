@@ -77,6 +77,29 @@ final class Props {
         return java.nio.file.Files.deleteIfExists(historyFile(stateDir, mirrorId));
     }
 
+    /** True when the schema history file of a mirror is missing or empty (a new pod or a new leader on Kubernetes, a wiped state directory). */
+    static boolean historyMissing(String stateDir, String mirrorId) {
+        java.nio.file.Path f = historyFile(stateDir, mirrorId);
+        try {
+            return !java.nio.file.Files.isRegularFile(f) || java.nio.file.Files.size(f) == 0;
+        } catch (java.io.IOException e) {
+            return true;
+        }
+    }
+
+    /**
+     * The snapshot mode to start the connector with. A start with no token takes what was asked for. A start with a token resumes from the committed position and the connector replays
+     * its schema history: when that file is intact the plain mode is kept (an ordinary restart rebuilds nothing). Only when the history is missing or empty is the mode "recovery", which
+     * rebuilds the history from the source's CURRENT structure; a DDL that was committed after the last shutdown can then be decoded with the new structure, and the mirror's own
+     * structure check blocks the changed table until it is copied again (ADR 0086). The decision is the runner's: it is the one that sees the file.
+     */
+    static String snapshotModeFor(String requested, boolean hasToken, boolean historyMissing) {
+        if (hasToken && historyMissing && "initial".equals(requested)) {
+            return "recovery";
+        }
+        return requested;
+    }
+
     /** Builds the connector's property map; stateDir is where the schema history lives (a cache, never read for a position). */
     static Properties build(String kind, String mirrorId, JsonNode spec, String stateDir) {
         return build(kind, mirrorId, spec, stateDir, true);
