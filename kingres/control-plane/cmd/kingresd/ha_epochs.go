@@ -14,6 +14,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/lease"
 )
 
 // epochMarkerName is the file below the data directory, outside the lease directory, that says this server has recorded grants with epochs:
@@ -115,3 +116,19 @@ func (p *epochPeers) run(ctx context.Context, every time.Duration, members func(
 
 // leaseMarkerPath is where the epoch marker of this server is.
 func leaseMarkerPath(dataDir string) string { return filepath.Join(dataDir, epochMarkerName) }
+
+// epochKeeper is what a change of the members needs of the lease part of this server.
+type epochKeeper struct {
+	mgr     *lease.Manager
+	grantor *lease.Grantor
+}
+
+func (k epochKeeper) Records(ctx context.Context, members []string) ([]lease.GroupRecord, error) {
+	return k.mgr.Records(ctx, members)
+}
+
+func (k epochKeeper) Learn(records []lease.GroupRecord, members []string) error {
+	return k.grantor.Learn(records, members)
+}
+
+func (k epochKeeper) Forget() error { return k.grantor.Forget() }

@@ -306,6 +306,12 @@ func (m *Manager) ResetLocal(ctx context.Context) error {
 	if err := m.Svc.ResetMember(ctx); err != nil {
 		return err
 	}
+	// The epochs of the cluster that was left would be higher than those of the next one.
+	if m.Epochs != nil {
+		if err := m.Epochs.Forget(); err != nil {
+			return err
+		}
+	}
 	// A server that leaves the cluster, or is reset, keeps none of the secrets it held (design 8.2); the reminder to rotate them is the leader's.
 	if m.Cred != nil {
 		if err := m.Cred.Wipe(ctx); err != nil {

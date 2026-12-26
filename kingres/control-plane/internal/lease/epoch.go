@@ -488,3 +488,19 @@ func (m *Manager) memberList() []string {
 func writeMarker(dir, base string, group int32, text string) error {
 	return pki.WriteFile(MarkerPath(dir, base, group), []byte(text+"\n"), 0o600)
 }
+
+// LearnRequest is the body of POST /lease/learn: what the manager leader gives every server of the new set before the members change.
+type LearnRequest struct {
+	Records []GroupRecord `json:"records"`
+	Members []string      `json:"members"`
+}
+
+// Forget removes what this grantor recorded of the cluster it was a member of: the server was reset, and another cluster's epochs would
+// be higher than those of the new one.
+func (g *Grantor) Forget() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.epochs, g.told, g.blank = map[int32]EpochRecord{}, nil, true
+	// The marker stays: it says that this directory is not one of an upgraded 0.5.x server, so the grantor abstains until it is told again.
+	return g.persistLocked()
+}

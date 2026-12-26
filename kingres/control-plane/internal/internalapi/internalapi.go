@@ -194,8 +194,10 @@ var Calls = map[string]Policy{
 
 	// High availability, part 1 (internal-api.md, "Heartbeats", "Leases", "Standbys"). Heartbeats
 	// and leases are between any two servers; the standby calls come from the leader.
-	"POST /heartbeat":       AnyPeer,
-	"POST /lease/grant":     AnyPeer,
+	"POST /heartbeat":   AnyPeer,
+	"POST /lease/grant": AnyPeer,
+	// The leader gives the epochs of the shard groups to every server of a new set of the members (ADR 0091).
+	"POST /lease/learn":     LeaderOrJoining,
 	"GET /lease/state":      AnyPeer,
 	"POST /standby/plan":    LeaderOrHeldBack,
 	"POST /standby/create":  LeaderOnly,
@@ -324,7 +326,7 @@ var handled = map[string]bool{
 	"POST /storage/report": true, "POST /clone/step": true,
 	"POST /pki/renew": true, "GET /pki/csr": true,
 	"POST /pki/escrow/offer": true, "POST /pki/escrow/store": true, "POST /pki/escrow/drop": true,
-	"POST /heartbeat": true, "POST /lease/grant": true, "GET /lease/state": true, "POST /standby/plan": true,
+	"POST /heartbeat": true, "POST /lease/grant": true, "POST /lease/learn": true, "GET /lease/state": true, "POST /standby/plan": true,
 	"POST /standby/create": true, "POST /standby/remove": true, "POST /standby/rebuild": true, "GET /standby/status": true,
 	"GET /failover/position": true, "GET /liveness": true, "GET /catalog/nodes": true, "POST /failover/map/start": true, "POST /failover/map/continue": true, "POST /failover/map/abandon": true, "POST /failover/map/proof": true, "POST /failover/map/refused": true, "POST /failover/map/attempt": true, "GET /failover/map/checkpoint": true, "GET /failover/map/bootstrap": true, "GET /failover/map/held": true, "GET /failover/map/status": true, "POST /failover/map/resume": true, "GET /failover/state": true, "POST /failover/freeze": true,
 	"POST /failover/unfreeze": true, "POST /failover/standbys-gone": true,

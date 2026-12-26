@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026, RooyeKhat Media Co
+
+package membership
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/lease"
+)
+
+type epochFake struct {
+	records []lease.GroupRecord
+	fail    map[string]bool // Records fails for a member set that names one of these
+	asked   [][]string
+	learned []string
+	err     error // of Learn on this server
+}
+
+func (f *epochFake) Records(_ context.Context, members []string) ([]lease.GroupRecord, error) {
+	f.asked = append(f.asked, members)
+	for _, s := range members {
+		if f.fail[s] {
+			return nil, errors.New("no majority")
+		}
+	}
+	return f.records, nil
+}
+func (f *epochFake) Learn(_ []lease.GroupRecord, members []string) error {
+	f.learned = members
+	return f.err
+}
+func (f *epochFake) Forget() error { return nil }
+
+func TestMemberSets(t *testing.T) {
+	rows := []serverRow{{ID: "b", Status: StatusActive}, {ID: "a", Status: StatusActive}, {ID: "n", Status: "pending"}, {ID: "p", Status: "pending"}}
+	from, to := memberSets(rows, "n", "")
+	if !slices.Equal(from, []string{"a", "b"}) || !slices.Equal(to, []string{"a", "b", "n"}) {
+		t.Fatalf("add: %v %v", from, to)
+	}
+	from, to = memberSets(rows, "", "b")
+	if !slices.Equal(from, []string{"a", "b"}) || !slices.Equal(to, []string{"a"}) {
+		t.Fatalf("remove: %v %v", from, to)
+	}
+}
+
+// A dead server removed from a cluster of two: the old set has no majority, the records of the one that stays are taken.
+func TestHandEpochsRemovingADeadServer(t *testing.T) {
+	f := &epochFake{records: []lease.GroupRecord{{Group: 0, Epoch: 2, Owner: "a"}}, fail: map[string]bool{"b": true}}
+	m := &Manager{Self: "a", Epochs: f}
+	if err := m.handEpochs(context.Background(), []string{"a", "b"}, []string{"a"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.asked) != 2 || !slices.Equal(f.learned, []string{"a"}) {
+		t.Fatalf("asked %v, learned %v", f.asked, f.learned)
+	}
+	// A server is never added on the word of the new set.
+	err := m.handEpochs(context.Background(), []string{"a", "b"}, []string{"a", "b", "c"}, "c")
+	if err == nil || !strings.Contains(err.Error(), "reading the epochs") {
+		t.Fatalf("%v", err)
+	}
+	f.fail, f.err = nil, errors.New("disk full")
+	if err := m.handEpochs(context.Background(), []string{"a"}, []string{"a"}, ""); err == nil {
+		t.Fatal("a change went on although the records were not written")
+	}
+}
