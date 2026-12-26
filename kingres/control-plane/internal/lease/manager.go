@@ -81,6 +81,9 @@ type Config struct {
 	// another group than the catalog): the lease fails closed for them (F2-06). A fence stops them, a hand-over of
 	// the lease is refused while one runs.
 	Unattributed func(group int32) []Instance
+	// FenceAlso returns the instances that a fence of the group stops as well, although they are not its primary and do not hold back a
+	// hand-over: directories whose promotion may still be running (ADR 0091).
+	FenceAlso func(group int32) []Instance
 	// Enforced tells whether losing the lease of the group stops the instance (a
 	// group with a standby). It is asked at the moment of the decision.
 	Enforced func(group int32) bool
@@ -795,6 +798,7 @@ func (m *Manager) refence(ctx context.Context, group int32) {
 		insts = append(insts, inst)
 	}
 	insts = append(insts, m.unattributed(group)...)
+	insts = append(insts, m.fenceAlso(group)...)
 	anyUp := false
 	for _, inst := range insts {
 		if up, err := inst.Running(ctx); err != nil || up {
@@ -826,7 +830,7 @@ func (m *Manager) lose(ctx context.Context, group int32) {
 	// Nothing runs here that the lease protects: no instance serves the group and none may be its primary. The group is
 	// still in the cached topology of a server whose old primary was rebuilt as a standby while its catalog could not be
 	// read; a marker written now would hold the next primary of the group back for ever.
-	if _, have := m.instance(group); !have && len(m.unattributed(group)) == 0 {
+	if _, have := m.instance(group); !have && len(m.unattributed(group)) == 0 && len(m.fenceAlso(group)) == 0 {
 		m.c.Log.Warn("a group lease was lost and no instance of this server serves the group: nothing to fence", "group", group)
 		return
 	}
@@ -868,6 +872,7 @@ func (m *Manager) Fence(ctx context.Context, group int32) error {
 		insts = append(insts, inst)
 	}
 	insts = append(insts, m.unattributed(group)...)
+	insts = append(insts, m.fenceAlso(group)...)
 	var first error
 	stopped := false
 	for _, inst := range insts {
@@ -916,6 +921,14 @@ func (m *Manager) FenceFailures() []int32 {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
 	return out
+}
+
+// fenceAlso is Config.FenceAlso, nil-safe.
+func (m *Manager) fenceAlso(group int32) []Instance {
+	if m.c.FenceAlso == nil {
+		return nil
+	}
+	return m.c.FenceAlso(group)
 }
 
 // unattributed is Config.Unattributed, nil-safe.

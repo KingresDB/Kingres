@@ -93,6 +93,14 @@ func startLeases(d *haDeps) error {
 			}
 			return out
 		},
+		// A directory whose promotion did not happen, or is still running.
+		FenceAlso: func(g int32) []lease.Instance {
+			var out []lease.Instance
+			for _, li := range d.Svc.UnpromotedOf(g) {
+				out = append(out, localInstance{d.Svc, li.ID})
+			}
+			return out
+		},
 		// Self-fencing is enforced only for a group that has a standby: with none,
 		// nothing could be promoted, and stopping the only copy would only cost
 		// availability. The standby manager answers from local knowledge.
@@ -205,6 +213,20 @@ func startLeases(d *haDeps) error {
 
 	d.WG.Add(1)
 	go func() { defer d.WG.Done(); mgr.Run(d.BG) }()
+	d.WG.Add(1)
+	go func() {
+		defer d.WG.Done()
+		t := time.NewTicker(d.Cfg.HA.LeaseDuration)
+		defer t.Stop()
+		for {
+			select {
+			case <-d.BG.Done():
+				return
+			case <-t.C:
+				mgr.RevertUnpromoted(d.BG, unpromotedDirs{d})
+			}
+		}
+	}()
 	d.WG.Add(1)
 	go func() { defer d.WG.Done(); epochs.run(d.BG, d.Cfg.HA.LeaseRenew, mgr.Members) }()
 	d.WG.Add(1)

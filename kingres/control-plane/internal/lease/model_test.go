@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clock"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 )
 
 var (
@@ -34,6 +35,18 @@ var (
 )
 
 const mg = int32(1) // the one group of the model
+
+// acts is the product's own predicate (instance.ActsAsPrimary) on the modelled directory.
+func (d *mdir) acts() bool {
+	if d == nil {
+		return false
+	}
+	role := instance.Role{Group: mg, Role: instance.RoleStandby}
+	if d.primary {
+		role.Role = instance.RolePrimary
+	}
+	return instance.ActsAsPrimary(role, d.signal)
+}
 
 // mdir is the data directory of the group on a server.
 type mdir struct {
@@ -181,7 +194,7 @@ func (i minst) Running(context.Context) (bool, error) {
 
 func (i minst) Start(context.Context) error {
 	d := i.s.dir
-	if d == nil || !d.primary || d.signal {
+	if d == nil || !d.acts() {
 		return errors.New("not a primary")
 	}
 	if i.s.operatorWord && d.epoch > i.s.claimAt {
@@ -209,7 +222,7 @@ func (i minst) StopImmediate(context.Context) error {
 
 // epochGroups is what Config.Directories answers.
 func (s *mserver) epochGroups() []int32 {
-	if s.legacy || s.dir == nil || !s.dir.primary || s.dir.signal || s.dir.epoch == 0 {
+	if s.legacy || !s.dir.acts() || s.dir.epoch == 0 {
 		return nil
 	}
 	return []int32{mg}
@@ -253,11 +266,11 @@ func (w *world) boot(s *mserver) {
 	cfg := Config{Self: s.name, Clock: w.clk, Duration: dur, Renew: 2 * time.Second, Margin: margin, Grantor: g, Voter: mvoter{w, s},
 		Source: msource{w, s}, Enforced: func(int32) bool { return true }, Dir: leaseDir,
 		InstanceFor: func(int32) (Instance, bool) {
-			return minst{w, s}, s.dir != nil && s.dir.primary && !s.dir.signal
+			return minst{w, s}, s.dir.acts()
 		}}
 	if !s.legacy {
 		cfg.Epoch = func(int32) int64 {
-			if s.dir == nil || !s.dir.primary || s.dir.signal {
+			if !s.dir.acts() {
 				return 0
 			}
 			return s.dir.epoch
@@ -281,8 +294,8 @@ func (w *world) boot(s *mserver) {
 	if _, err := PrepareStart(leaseDir, func(int32) bool { return s.dir != nil && s.dir.running }, func(int32) bool { return true }, s.epochGroups()...); err != nil {
 		w.t.Fatal(err)
 	}
-	gate := Gate(leaseDir, func(int) (int32, bool) { return mg, s.dir != nil && s.dir.primary && !s.dir.signal })
-	if s.dir != nil && s.dir.primary && !s.dir.signal && !s.dir.running && gate(1) == nil {
+	gate := Gate(leaseDir, func(int) (int32, bool) { return mg, s.dir.acts() })
+	if s.dir.acts() && !s.dir.running && gate(1) == nil {
 		_ = minst{w, s}.Start(context.Background())
 	}
 }
@@ -312,6 +325,9 @@ func (w *world) tick() {
 			s.m.Renew(ctx)
 			s.m.wg.Wait()
 			s.m.fl.waitAll()
+			if !s.legacy && w.rng.IntN(3) == 0 {
+				s.m.RevertUnpromoted(ctx, mrev{w, s})
+			}
 		}
 	}
 	if p := w.servers[w.primary]; p != nil && p.up && p.dir != nil && p.dir.running {
@@ -323,6 +339,31 @@ func (w *world) tick() {
 	}
 	w.check()
 }
+
+// mrev is the server as the product's RevertUnpromoted sees it.
+type mrev struct {
+	w *world
+	s *mserver
+}
+
+func (r mrev) Unpromoted() []Unpromoted {
+	d := r.s.dir
+	if d != nil && d.primary && !d.acts() {
+		return []Unpromoted{{ID: 1, Group: mg}}
+	}
+	return nil
+}
+func (r mrev) Busy(int32) bool                            { return false }
+func (r mrev) Lock(context.Context) (func(), error)       { return func() {}, nil }
+func (r mrev) Running(context.Context, int) (bool, error) { return false, nil }
+func (r mrev) Stop(context.Context, int) error            { return nil }
+func (r mrev) StandbySignal(int) bool                     { return r.s.dir.signal }
+func (r mrev) MakeStandby(int) error {
+	r.s.dir.primary, r.s.dir.epoch = false, 0
+	r.w.logf("%s is a standby again", r.s.name)
+	return nil
+}
+func (r mrev) Start(context.Context, int) error { return nil }
 
 func (w *world) check() {
 	count := 0
@@ -394,6 +435,10 @@ func (w *world) step() bool {
 			}
 			return false
 		}
+		if !to.dir.primary { // the directory was made a standby again meanwhile: the repeat of the call takes the role anew
+			f.step = 1
+			return false
+		}
 		if to.dir.branch != w.branch {
 			return false
 		}
@@ -439,9 +484,6 @@ func (w *world) rollback() {
 		return // no proof that nothing was promoted
 	}
 	took := f.step >= 2
-	if took {
-		to.dir.primary = false // it answers and is still a standby
-	}
 	to.m.Unadopt(mg)
 	_, _ = to.g.Release(mg, to.name)
 	for _, n := range w.members {
@@ -474,9 +516,6 @@ func (w *world) top() int64 {
 func (w *world) abandon() {
 	if to := w.servers[w.fo.to]; to != nil && to.up {
 		to.m.Unadopt(mg)
-		if to.dir != nil && w.fo.to != w.primary && to.dir.signal {
-			to.dir.primary = false
-		}
 	}
 	w.logf("the failover to %s is given up", w.fo.to)
 	w.fo = nil

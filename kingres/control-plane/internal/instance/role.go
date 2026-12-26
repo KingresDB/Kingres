@@ -235,3 +235,18 @@ const (
 	CopyRewound   = "rewound"
 	CopyBackup    = "basebackup"
 )
+
+// ActsAsPrimary says whether a directory is a primary for epochs, leases and the start of the instance: its role file says primary and it
+// would not start as a standby. A directory with standby.signal whose role file says primary is one whose promotion did not happen
+// (ADR 0091); it is in recovery, writes nothing and must not take part as a primary. A fence still reaches it.
+func ActsAsPrimary(r Role, standbySignal bool) bool { return r.Writable() && !standbySignal }
+
+// StandbySignal says whether the data directory holds standby.signal.
+func (m *Manager) StandbySignal(id int) bool {
+	data, err := m.DataDir(id)
+	if err != nil {
+		return false
+	}
+	_, err = os.Lstat(filepath.Join(data, "standby.signal"))
+	return err == nil
+}

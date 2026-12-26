@@ -222,7 +222,8 @@ func primaryDirectories(dataDir string, group int32) (int, error) {
 		if err := json.Unmarshal(b, &role); err != nil {
 			return 0, fmt.Errorf("%s is not valid: %w", f, err)
 		}
-		if role.Writable() && role.Group == group {
+		_, serr := os.Lstat(filepath.Join(filepath.Dir(f), "pgdata", "standby.signal"))
+		if instance.ActsAsPrimary(role, serr == nil) && role.Group == group {
 			n++
 		}
 	}

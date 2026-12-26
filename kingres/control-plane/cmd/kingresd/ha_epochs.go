@@ -51,7 +51,7 @@ func setRoleEpoch(svc *cluster.Service, group int32, epoch int64) error {
 func epochDirectories(svc *cluster.Service) []int32 {
 	var out []int32
 	for _, li := range svc.WritableInstances() {
-		if li.Role.Epoch > 0 && li.Role.Group != instance.GroupUnknown && !slices.Contains(out, li.Role.Group) {
+		if li.ActsAsPrimary() && li.Role.Epoch > 0 && li.Role.Group != instance.GroupUnknown && !slices.Contains(out, li.Role.Group) {
 			out = append(out, li.Role.Group)
 		}
 	}
