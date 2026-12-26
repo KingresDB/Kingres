@@ -129,10 +129,13 @@ func TestOvertakenByAHigherEpoch(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	w.clk.Advance(3 * (dur + margin))
+	// Renewed at once, while the old lease still runs: the higher epoch alone stops the primary.
 	s0.m.Renew(ctx)
 	s0.m.wg.Wait()
 	s0.m.fl.waitAll()
+	if s0.dir.running {
+		t.Fatal("a superseded primary kept running")
+	}
 	if st := s0.m.groups[mg]; st == nil || st.quietUntil <= w.clk.Mono() {
 		t.Fatal("no quiet time")
 	}
@@ -187,4 +190,48 @@ func TestClaimLife(t *testing.T) {
 		t.Fatalf("overruled: %+v", req)
 	}
 	w.drain()
+}
+
+// The rule is never switched on while a hand-over or a failover of the group is under way.
+func TestNoActivationDuringAHandOver(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t, 1, 3, false, false)
+	w.ticks(10)
+	s0 := w.servers["s0"]
+	s0.dir.epoch = 0
+	if err := s0.m.Adopt(mg, AdoptFence); err != nil {
+		t.Fatal(err)
+	}
+	s0.m.wonData(ctx, mg, Request{Group: mg})
+	if _, ok := readClaim(s0.m.c.Dir, mg); ok {
+		t.Fatal("activated during an adoption")
+	}
+	w.drain()
+
+	w = newWorld(t, 1, 3, false, false)
+	w.ticks(10)
+	s0 = w.servers["s0"]
+	s0.dir.epoch = 0
+	s0.m.wonData(ctx, mg, Request{Group: mg})
+	if _, ok := readClaim(s0.m.c.Dir, mg); !ok {
+		t.Fatal("not activated otherwise")
+	}
+	w.drain()
+}
+
+// A server that left the cluster keeps nothing of it and counts again only once it is told.
+func TestForget(t *testing.T) {
+	g, err := NewGrantor(clock.NewFake(time.Unix(0, 0)), margin, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Learn([]GroupRecord{{Group: mg, Epoch: 4, Owner: "a"}}, []string{"a", "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Forget(); err != nil {
+		t.Fatal(err)
+	}
+	if !g.Blank() || len(g.Epochs()) != 0 || len(g.Told()) != 0 {
+		t.Fatalf("%v %v %v", g.Blank(), g.Epochs(), g.Told())
+	}
 }
