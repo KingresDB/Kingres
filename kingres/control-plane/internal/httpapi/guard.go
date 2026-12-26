@@ -425,6 +425,9 @@ func (s *Server) recordAudit(c *call, r *http.Request, status int) {
 		ev.Details[k] = v
 	}
 	// The task that the action started is a field of the event (contract 0.35.0), as well as a detail.
+	if id := stateOf(r).task; id > 0 && ev.Details["taskId"] == nil {
+		ev.Details["taskId"] = id
+	}
 	if id, ok := ev.Details["taskId"].(int64); ok {
 		ev.TaskID = &id
 	}
