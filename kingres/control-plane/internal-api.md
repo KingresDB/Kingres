@@ -439,13 +439,13 @@ written the answer is `503 unavailable` and nothing was granted. `dryRun: true` 
 nothing (the tests use it to see the earliest moment a new holder could be granted; part 2 uses it to wait for the old
 lease). The call is refused while the server is not clustered (`409`/`not_available` through the call table).
 
-`GET /lease/state`: this server's knowledge of the leases. `primaries` lists the groups whose primary this server runs or is taking over (its role files, adopted leases, leases it holds or lost); it is never null. A held old primary reads it before it asks for its lease again (issue 120) and stays held when the list is missing.
+`GET /lease/state`: this server's knowledge of the leases. `claims` lists the groups whose primary this server runs or is taking over, each with the term of its role file (-1 without one); it is never null. `view` is the catalog term and the primary of each group as this server last read them, `members` the servers it lists. A held old primary reads all of it before it asks for its lease again (issue 120, ADR 0091).
 
 ```
 {"server": "10.0.0.11",
  "grants":  [{"group": 2, "holder": "10.0.0.12", "remainingMs": 7300}],
  "leases":  [{"group": 1, "holder": "10.0.0.11", "state": "held", "remainingMillis": 3900, "enforced": true}],
- "durationMs": 10000, "marginMs": 3000, "primaries": [1]}
+ "durationMs": 10000, "marginMs": 3000, "claims": [{"group": 1, "term": 3}], "view": {"term": 3, "primaries": {"1": "10.0.0.11"}}, "members": ["10.0.0.11"]}
 ```
 
 `grants` are the leases this server granted (remaining time, margin not included); `leases` merges the leases this server
