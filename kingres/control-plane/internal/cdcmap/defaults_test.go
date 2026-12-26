@@ -45,6 +45,19 @@ func TestTranslateDefaultPostgres(t *testing.T) {
 	}
 }
 
+func TestDefaultIsConstant(t *testing.T) {
+	for _, c := range []string{"0", "'now()'", "'{}'::jsonb", "true", "E'a\\\\b'", "ARRAY['a'::text]", "'-1'::integer"} {
+		if !DefaultIsConstant(c) {
+			t.Errorf("%q is a constant", c)
+		}
+	}
+	for _, c := range []string{"now()", "CURRENT_TIMESTAMP(0)", "LOCALTIMESTAMP", "gen_random_uuid()", "timezone('UTC'::text, CURRENT_TIMESTAMP)", "(now() AT TIME ZONE 'utc'::text)"} {
+		if DefaultIsConstant(c) {
+			t.Errorf("%q is not a constant", c)
+		}
+	}
+}
+
 func TestTranslateDefaultOtherEngines(t *testing.T) {
 	cases := []struct {
 		kind      Kind

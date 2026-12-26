@@ -71,7 +71,7 @@ func TestCdcMirrorPostgresCutover(t *testing.T) {
 	sx("CREATE FUNCTION public.my_code() RETURNS text LANGUAGE sql AS $$ SELECT 'x'::text $$")
 	sx("ALTER TABLE public.customers ADD balance numeric NOT NULL DEFAULT 0, ADD meta jsonb NOT NULL DEFAULT '{}'::jsonb, ADD updated_at timestamptz NOT NULL DEFAULT now(), ADD uid uuid NOT NULL DEFAULT gen_random_uuid(), ADD nick text DEFAULT 'none', ADD code text DEFAULT public.my_code(), ADD CONSTRAINT balance_ok CHECK (balance >= 0)")
 	sx("COMMENT ON COLUMN public.customers.nick IS 'the short name'")
-	sx("ALTER TABLE public.regions ADD made timestamptz NOT NULL DEFAULT now(), ADD rank int NOT NULL DEFAULT -1")
+	sx("ALTER TABLE public.regions ADD made timestamptz DEFAULT now(), ADD rank int NOT NULL DEFAULT -1")
 	sx("ALTER TABLE public.notes ADD seen boolean NOT NULL DEFAULT false, ADD tags text[] NOT NULL DEFAULT '{}'")
 
 	leader.Expect(200, "PATCH", "/settings/cluster", map[string]any{"cdc": map[string]any{"enabled": true, "cutover": map[string]any{"quietSeconds": 5}}})
@@ -123,10 +123,10 @@ func TestCdcMirrorPostgresCutover(t *testing.T) {
 		t.Fatalf("the plan is not as expected: %v", cut)
 	}
 	listed, _ := plan["columnDefaults"].([]any)
-	if d := fmt.Sprint(plan["columnDefaults"]); len(listed) != 9 || strings.Contains(d, "my_code") {
+	if d := fmt.Sprint(plan["columnDefaults"]); len(listed) != 8 || strings.Contains(d, "my_code") {
 		t.Errorf("the defaults of the plan: %v", d)
 	}
-	for _, want := range []string{"default of column code", "constraint balance_ok", "comment on column nick"} {
+	for _, want := range []string{"default of column code", "default of column made (now()): on a reference table", "constraint balance_ok", "comment on column nick"} {
 		if !strings.Contains(fmt.Sprint(plan["notCarried"]), want) {
 			t.Errorf("notCarried lacks %q: %v", want, plan["notCarried"])
 		}
@@ -177,8 +177,8 @@ func TestCdcMirrorPostgresCutover(t *testing.T) {
 	if cut["phase"] != "ready" {
 		t.Fatalf("the cutover is not ready: %v", cut)
 	}
-	if n := defaultsOnTarget(); n != 9 {
-		t.Errorf("after the cutover the target has %d defaults, want 9", n)
+	if n := defaultsOnTarget(); n != 8 {
+		t.Errorf("after the cutover the target has %d defaults, want 8", n)
 	}
 
 	// a cancel takes the defaults away; a new plan and cutover set them again

@@ -311,6 +311,23 @@ func (p *pgParser) primary() (string, bool) {
 	return "", false
 }
 
+// DefaultIsConstant says that a text of TranslateDefault is a constant: no function and no value of the moment. A reference table takes only such a default in an INSERT
+// that leaves the column out, because every server has to write the same row.
+func DefaultIsConstant(text string) bool {
+	toks, ok := pgTokens(text)
+	if !ok {
+		return strings.HasPrefix(text, "E'") // the writer's form of a text with a backslash
+	}
+	for _, t := range toks {
+		if t.kind == 'w' {
+			if _, keyword := pgKeywordFunctions[t.text]; keyword || pgFunctions[t.text] || t.text == "timezone" || t.text == "at" {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func pgDefault(raw, tt string) (string, bool, string) {
 	toks, ok := pgTokens(raw)
 	if !ok || len(toks) == 0 {

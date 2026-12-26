@@ -101,6 +101,10 @@ func (d *Driver) planDefaults(ctx context.Context, m cdcstore.Mirror, p *cutPlan
 			note("the target column has a default or identity already, which is kept")
 			continue
 		}
+		if rec.Kind == "reference" && !cdcmap.DefaultIsConstant(expr) {
+			note("on a reference table an INSERT that leaves out a column with such a default is refused, because every server has to write the same row")
+			continue
+		}
 		// the target's own reading of the value, with no row: a constant that does not fit the column is found here and not in the middle of the cutover
 		if _, err := tc.Exec(ctx, "SELECT CAST("+expr+" AS "+colType+")"); err != nil {
 			var pe *pgconn.PgError
