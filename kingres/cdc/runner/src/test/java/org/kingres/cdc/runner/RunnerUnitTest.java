@@ -2,6 +2,7 @@
 // Copyright (c) 2026, RooyeKhat Media Co
 package org.kingres.cdc.runner;
 
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -421,5 +422,24 @@ class RunnerUnitTest {
             .field("state", org.apache.kafka.connect.data.SchemaBuilder.string().optional().defaultValue("new").build()).build();
         var row = new org.apache.kafka.connect.data.Struct(schema);
         assertTrue(Convert.row(row, schema.fields()).get(0).isNull());
+    }
+
+    @Test
+    void theDefaultsThatAreListedInsteadOfCarried() {
+        for (String bare : new String[] {"(NEXT VALUE FOR [src].[s])", "\"SRC\".\"S\".\"NEXTVAL\"", "SRC.S.NEXTVAL", "nextval(`src`.`s`)", "s.nextval", "((0))", "('a')"}) {
+            assertFalse(CutoverCatalog.sequenceInsideExpression(bare), bare);
+        }
+        for (String inside : new String[] {"(CONVERT([varchar](10),NEXT VALUE FOR [src].[s]))", "('A'+CONVERT([varchar],(NEXT VALUE FOR s)))", "'A'||SRC.S.NEXTVAL", "s.nextval+1",
+            "concat('A',nextval(`src`.`s`))"}) {
+            assertTrue(CutoverCatalog.sequenceInsideExpression(inside), inside);
+        }
+        assertEquals("('2020-01-02')", CutoverCatalog.msDatetimeDefault("('20200102')", false));
+        assertEquals("('2020-01-02 03:04:05')", CutoverCatalog.msDatetimeDefault("(N'2020-01-02T03:04:05.000')", false));
+        assertEquals("('2020-01-02 03:04:00')", CutoverCatalog.msDatetimeDefault("('2020-01-02T03:04:00')", true));
+        assertNull(CutoverCatalog.msDatetimeDefault("('2020-01-02T03:04:05')", true));
+        assertNull(CutoverCatalog.msDatetimeDefault("('2020-01-02')", false));
+        assertNull(CutoverCatalog.msDatetimeDefault("('02/01/2020')", false));
+        assertNull(CutoverCatalog.msDatetimeDefault("(CONVERT([datetime],'2020-01-02'))", false));
+        assertEquals("(getutcdate())", CutoverCatalog.msDatetimeDefault("(getutcdate())", false));
     }
 }

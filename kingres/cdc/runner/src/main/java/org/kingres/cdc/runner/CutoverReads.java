@@ -279,7 +279,13 @@ final class CutoverReads {
                     if (extra.contains("ON UPDATE")) {
                         notCarried.add(t + ": ON UPDATE CURRENT_TIMESTAMP of column " + column);
                     }
-                    if (value == null || value.toLowerCase(java.util.Locale.ROOT).contains("nextval(")) {
+                    if (value == null) {
+                        continue;
+                    }
+                    if (value.toLowerCase(java.util.Locale.ROOT).contains("nextval(") && !("mysql".equals(kind) && !extra.contains("DEFAULT_GENERATED"))) {
+                        if (CutoverCatalog.sequenceInsideExpression(value)) {
+                            notCarried.add(t + ": default of column " + column + ": it draws from a sequence inside a larger expression");
+                        }
                         continue;
                     }
                     CutoverCatalog.def(defaults, t, column, value, "mysql".equals(kind) && !extra.contains("DEFAULT_GENERATED"));

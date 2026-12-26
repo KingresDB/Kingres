@@ -159,7 +159,7 @@ func (d *Driver) makePlan(ctx context.Context, m cdcstore.Mirror, src CutoverSou
 	margin := set.Int("cutover.sequenceMargin")
 	p := &cutPlan{Cat: cat, Recs: recs, ByName: map[string]cdcstore.TableRecord{}}
 	p.Plan = cdccutover.Plan{MirrorID: m.ID, Kind: src.Kind(), QuietSeconds: int(set.Int("cutover.quietSeconds")), Margin: margin, Owner: owner,
-		WritersHowTo: cdccutover.WritersHowTo(src.Kind()), NotCarried: cat.NotCarried}
+		WritersHowTo: cdccutover.WritersHowTo(src.Kind()), NotCarried: cat.NotCarried, DefaultsPlanned: true}
 	byQuiet := false
 	if q, ok := src.(QuietWindowSource); ok && q.ByQuietWindow() {
 		byQuiet = true
@@ -426,6 +426,9 @@ func (d *Driver) cutoverBegin(ctx context.Context, in TaskInput) error {
 			}
 		}
 		return d.dropForeignKeys(ctx, m, tc)
+	}
+	if !plan.DefaultsPlanned {
+		return problem.New(problem.CutoverNotReady, "This plan was made by an older release and says nothing about the column defaults of the source: make a new plan.")
 	}
 	recs, err := d.Run.ListTables(ctx, m.ID)
 	if err != nil {

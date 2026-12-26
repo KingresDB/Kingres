@@ -51,11 +51,17 @@ func TestCdcMirrorSQLServerEndToEnd(t *testing.T) {
 			"CREATE TABLE src.orders (id BIGINT PRIMARY KEY, tenant INT NOT NULL, v VARCHAR(100), amount DECIMAL(12,2), born DATETIME2(6));" +
 				"CREATE TABLE src.refs (id INT PRIMARY KEY, v VARCHAR(50));" +
 				"CREATE TABLE src.notes (id INT PRIMARY KEY, body VARCHAR(500));" +
-				"CREATE TABLE src.items (id INT IDENTITY(1,1) PRIMARY KEY, ref_id INT NOT NULL, label VARCHAR(30), CONSTRAINT fk_items_ref FOREIGN KEY (ref_id) REFERENCES src.refs (id));",
+				"CREATE TABLE src.items (id INT IDENTITY(1,1) PRIMARY KEY, ref_id INT NOT NULL, label VARCHAR(30), " +
+				// the column defaults of issue 121
+				"qty INT NOT NULL DEFAULT 5, state VARCHAR(10) NULL DEFAULT 'new', flag BIT NOT NULL DEFAULT 1, made DATETIME2(3) NOT NULL DEFAULT SYSUTCDATETIME(), " +
+				"localmade DATETIME2(3) NULL DEFAULT GETDATE(), code UNIQUEIDENTIFIER NULL DEFAULT NEWID(), " +
+				// a datetime text that reads one way, one that depends on the session, and a default object bound to a column
+				"dtok DATETIME NULL DEFAULT '20200102', dtamb DATETIME NULL DEFAULT '2020-01-02', bound INT NULL, CONSTRAINT fk_items_ref FOREIGN KEY (ref_id) REFERENCES src.refs (id));",
+			"EXEC('CREATE DEFAULT src.d9 AS 9'); EXEC sys.sp_bindefault 'src.d9', 'src.items.bound';",
 			cdc("orders") + cdc("refs") + cdc("notes") + cdc("items")},
 		seed: []string{
 			fmt.Sprintf(orders, 5000, "n", "row", "n", "n", "4.0", "DATEADD(MINUTE, n, CAST('2026-01-01 00:00:00.123456' AS DATETIME2(6)))"),
-			"INSERT INTO src.refs VALUES (1,'ref1'),(2,'ref2'),(3,'ref3'),(4,'ref4'),(5,'ref5'); INSERT INTO src.items (ref_id, label) VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d'),(5,'e'); INSERT INTO src.notes VALUES (1,'n1'),(2,'n2'),(3,'n3'),(4,'n4'),(5,'n5'),(6,'n6'),(7,'n7'),(8,'n8'),(9,'n9'),(10,'n10'),(11,'n11'),(12,'n12');"},
+			"INSERT INTO src.refs VALUES (1,'ref1'),(2,'ref2'),(3,'ref3'),(4,'ref4'),(5,'ref5'); INSERT INTO src.items (ref_id, label) VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d'),(5,'e'); INSERT INTO src.items (ref_id, label, state) VALUES (1, 'snap-null', NULL); INSERT INTO src.notes VALUES (1,'n1'),(2,'n2'),(3,'n3'),(4,'n4'),(5,'n5'),(6,'n6'),(7,'n7'),(8,'n8'),(9,'n9'),(10,'n10'),(11,'n11'),(12,'n12');"},
 		live1: []string{"UPDATE src.orders SET v = 'live-update' WHERE id % 10 = 0; DELETE FROM src.orders WHERE id % 97 = 0;" +
 			"UPDATE src.refs SET v = 'changed' WHERE id < 3; INSERT INTO src.notes VALUES (1000, 'late'), (1001, 'later'); DELETE FROM src.notes WHERE id < 4;"},
 		live2: []string{
@@ -64,7 +70,7 @@ func TestCdcMirrorSQLServerEndToEnd(t *testing.T) {
 			return fmt.Sprintf("INSERT INTO src.notes VALUES (%d, '%s');", id, body)
 		},
 		truncateRefused: true,
-		liveItems:       "INSERT INTO src.items (ref_id, label) VALUES (2, 'live'), (3, 'live2');",
+		liveItems:       "INSERT INTO src.items (ref_id, label) VALUES (2, 'live'), (3, 'live2'); INSERT INTO src.items (ref_id, label, state) VALUES (4, 'live-null', NULL); UPDATE src.items SET state = NULL WHERE label = 'live';",
 		itemCount:       "SELECT COUNT(*) FROM src.items;", itemMax: "SELECT MAX(id) FROM src.items;",
 		col: func(kind, name string) string {
 			switch kind {
@@ -79,6 +85,8 @@ func TestCdcMirrorSQLServerEndToEnd(t *testing.T) {
 		},
 		concat: func(p []string) string { return "CONCAT(" + strings.Join(p, ",'|',") + ")" },
 	}
+	e.checkDefaults = defaultsCheck([]string{"dtok", "flag", "made", "qty", "state"}, []string{"bound", "code", "dtamb", "localmade"},
+		"qty = 5 AND state = 'new' AND flag AND made > (now() AT TIME ZONE 'UTC') - interval '10 minutes' AND made <= (now() AT TIME ZONE 'UTC') + interval '1 minute' AND localmade IS NULL AND code IS NULL AND dtok = '2020-01-02' AND dtamb IS NULL AND bound IS NULL")
 	runDbzMirrorE2E(t, e)
 }
 

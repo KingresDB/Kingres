@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -116,6 +117,44 @@ func (e *dbzEngine) targetSQL(table string) string {
 		parts = append(parts, x)
 	}
 	return "select " + strings.Join(parts, "||'|'||") + " from src." + table + " order by " + q("id")
+}
+
+// defaultsCheck is the look at the column defaults and the NULLs of the items table (issue 121): the plan carries exactly the columns of carried and lists those of listed,
+// the row that was inserted without them satisfies rowOK, and the NULLs that the source wrote to state (a column with a default) in the snapshot (snap-null), in a streamed
+// insert (live-null) and in a streamed update (live) are NULL on the target.
+func defaultsCheck(carried, listed []string, rowOK string) func(*testing.T, map[string]any, *pgx.Conn, int64) {
+	return func(t *testing.T, plan map[string]any, chk *pgx.Conn, newID int64) {
+		t.Helper()
+		ctx := context.Background()
+		var have []string
+		ds, _ := plan["columnDefaults"].([]any)
+		for _, d := range ds {
+			if m, ok := d.(map[string]any); ok {
+				have = append(have, fmt.Sprint(m["column"]))
+			}
+		}
+		sort.Strings(have)
+		if strings.Join(have, ",") != strings.Join(carried, ",") {
+			t.Errorf("the defaults of the plan are %v, want %v: %v", have, carried, plan["columnDefaults"])
+		}
+		for _, c := range listed {
+			if nc := fmt.Sprint(plan["notCarried"]); !strings.Contains(nc, "default of column "+c+" (") && !strings.Contains(nc, "default of column "+c+":") {
+				t.Errorf("notCarried lacks the default of %s: %v", c, plan["notCarried"])
+			}
+		}
+		var ok bool
+		if err := chk.QueryRow(ctx, "SELECT "+rowOK+" FROM src.items WHERE id = $1", newID).Scan(&ok); err != nil || !ok {
+			var row string
+			_ = chk.QueryRow(ctx, "SELECT i::text FROM src.items i WHERE id = $1", newID).Scan(&row)
+			t.Errorf("the row that relies on the defaults: %v %v: %s", ok, err, row)
+		}
+		var nulls string
+		if err := chk.QueryRow(ctx, "SELECT string_agg(label, ',' ORDER BY label COLLATE \"C\") FROM src.items WHERE state IS NULL").Scan(&nulls); err != nil || nulls != "live,live-null,snap-null" {
+			t.Errorf("the rows whose state is NULL: %q %v", nulls, err)
+		} else {
+			t.Logf("defaults and NULLs as wanted: carried %v, listed %v, NULL rows %s", have, listed, nulls)
+		}
+	}
 }
 
 func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {

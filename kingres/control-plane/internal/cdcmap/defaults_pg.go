@@ -14,13 +14,14 @@ import (
 //	        | CURRENT_TIMESTAMP | CURRENT_DATE | CURRENT_TIME | LOCALTIMESTAMP | LOCALTIME, the four that have one with (n)
 //	        | now() | transaction_timestamp() | statement_timestamp() | clock_timestamp() | gen_random_uuid() | uuidv4() | uuidv7() | timezone('zone'::text, expr)
 //
+// money is not in the list: its text depends on lc_monetary, which the target need not share.
 // The caller has refused already a default that depends on an object that is not built in (pg_depend), so a name below is the built-in one.
 
 var pgTypes = map[string]bool{}
 
 func init() {
 	for _, t := range []string{"smallint", "integer", "bigint", "numeric", "real", "double precision", "boolean", "text", "character varying", "character", "bpchar", "bytea", "date",
-		"time without time zone", "time with time zone", "timestamp without time zone", "timestamp with time zone", "interval", "uuid", "json", "jsonb", "xml", "money",
+		"time without time zone", "time with time zone", "timestamp without time zone", "timestamp with time zone", "interval", "uuid", "json", "jsonb", "xml",
 		"inet", "cidr", "macaddr", "macaddr8", "bit", "bit varying", "point", "tsvector", "tsquery", "int4range", "int8range", "numrange", "tsrange", "tstzrange", "daterange"} {
 		pgTypes[t] = true
 	}

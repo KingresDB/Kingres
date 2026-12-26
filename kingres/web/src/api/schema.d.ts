@@ -20614,6 +20614,12 @@ export interface components {
             mirrorId: number;
             /** @enum {string} */
             phase: "plan" | "superseded" | "level" | "quiet" | "verify" | "sequences" | "foreign_keys" | "ready" | "finishing" | "finished" | "cancelled" | "failed";
+            /**
+             * @description The plan as it was shown and is confirmed by its digest. `columnDefaults` (from 0.6.0) lists the column defaults that the cutover sets on the target after the
+             *     verification, each with `table` ("schema.table" of the source), `column` and `expression` (written again from the source's text, never that text). Every default that is not
+             *     set is a line of `notCarried`. `defaultsPlanned` is true when the plan decided about the defaults: a plan without it was made by an older release and is refused
+             *     by cutoverCdcMirror.
+             */
             plan: {
                 [key: string]: unknown;
             };

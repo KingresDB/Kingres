@@ -39,12 +39,42 @@ type SourceDefault struct {
 	UserObject bool
 }
 
+// deparseSettings are the settings that change how pg_get_expr writes a constant: the text of a default must read the same on the target whatever the source's database
+// or role has set. With IntervalStyle sql_standard, '-1 days -2 hours' is written as '-1 2:00:00' and read elsewhere as minus one day plus two hours; with
+// standard_conforming_strings off (PostgreSQL 17 and older) a backslash is written doubled; DateStyle and extra_float_digits change dates and floating point numbers.
+var deparseSettings = []string{
+	"SET LOCAL standard_conforming_strings = on",
+	"SET LOCAL IntervalStyle = 'iso_8601'",
+	"SET LOCAL DateStyle = 'ISO, YMD'",
+	"SET LOCAL extra_float_digits = 1",
+	"SET LOCAL bytea_output = 'hex'",
+	"SET LOCAL quote_all_identifiers = off",
+}
+
+// PinDeparse sets deparseSettings for the rest of the transaction.
+func PinDeparse(ctx context.Context, tx pgx.Tx) error {
+	for _, q := range deparseSettings {
+		if _, err := tx.Exec(ctx, q); err != nil {
+			return fmt.Errorf("cdcnative: %s: %w", q, err)
+		}
+	}
+	return nil
+}
+
 // ReadDefaults reads the defaults of a source table. An object that is built in has no row in pg_depend, so any dependency of the default besides its own column is one of
-// the user's objects.
-func ReadDefaults(ctx context.Context, q interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+// the user's objects. The read is in a transaction of its own that pins the settings pg_get_expr depends on and is rolled back, so the session is left as it was.
+func ReadDefaults(ctx context.Context, c interface {
+	Begin(ctx context.Context) (pgx.Tx, error)
 }, schema, table string) ([]SourceDefault, error) {
-	rows, err := q.Query(ctx, `SELECT a.attname, pg_get_expr(d.adbin, d.adrelid), a.attgenerated <> '', EXISTS (SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_attrdef'::regclass AND x.objid = d.oid AND NOT (x.refclassid = 'pg_class'::regclass AND x.refobjid = a.attrelid))
+	tx, err := c.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := PinDeparse(ctx, tx); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `SELECT a.attname, pg_get_expr(d.adbin, d.adrelid), a.attgenerated <> '', EXISTS (SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_attrdef'::regclass AND x.objid = d.oid AND NOT (x.refclassid = 'pg_class'::regclass AND x.refobjid = a.attrelid))
 FROM pg_attribute a JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum WHERE a.attrelid = to_regclass($1) AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum`, pgx.Identifier{schema, table}.Sanitize())
 	if err != nil {
 		return nil, err

@@ -9,6 +9,7 @@ import { screen, waitFor, within } from '@testing-library/vue'
 import userEvent from '@testing-library/user-event'
 import { getState } from '@/mocks/http'
 import { cdcOf, cdcPlant, seedMirror } from '@/mocks/cdc'
+import { readPlan } from '@/lib/cdc'
 import { endpoints } from '@/api/endpoints'
 import { mockServer } from '@/mocks/server'
 import { renderApp } from './helpers'
@@ -53,6 +54,20 @@ describe('the cutover page', () => {
       /that is the time the writers stay stopped/i,
     )
     expect(p.getByText(/the product runs none of them/i)).toBeInTheDocument()
+  })
+
+  it('shows the column defaults that are set, before the confirmation', async () => {
+    const user = userEvent.setup()
+    const { p } = await planned(user)
+    expect(p.getByTestId('cutover-defaults')).toHaveTextContent(
+      /public\.orders\.status: 'new'::text/,
+    )
+  })
+
+  it('reads a plan of an older release as saying nothing about the defaults', () => {
+    const old = readPlan({ plan: { notCarried: [] } })
+    expect(old.defaultsPlanned).toBe(false)
+    expect(old.columnDefaults).toEqual([])
   })
 
   it('goes through the five steps with the exact texts and ends with a finished mirror', async () => {

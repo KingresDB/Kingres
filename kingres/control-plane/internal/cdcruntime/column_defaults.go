@@ -16,6 +16,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdccutover"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcmap"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcnative"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
@@ -148,10 +149,67 @@ func defaultTarget(byName map[string]cdcstore.TableRecord, df cdccutover.PlanDef
 	return tq.String(), cq.String(), true, nil
 }
 
-// cutoverDefaults sets the confirmed defaults on the target (through the router, which carries them to every server). Setting a default again changes nothing.
+// defaultKind is the kind of the object record of a default that a cutover set. The name is the JSON array [schema, table, column, expression] with the expression as the
+// target itself writes it, so that a repeat of the step and a cancel know their own work from a default that somebody else set.
+const defaultKind = "column_default"
+
+type defaultRecord struct {
+	Name                              string
+	Schema, Table, Column, Expression string
+}
+
+func defaultRecordName(schema, table, column, expression string) string {
+	b, _ := json.Marshal([]string{schema, table, column, expression})
+	return string(b)
+}
+
+// ownDefaults are the records of defaults that are set, or were about to be, by a cutover of this mirror and were not taken back.
+func (d *Driver) ownDefaults(ctx context.Context, mirrorID int64) ([]defaultRecord, error) {
+	objs, err := d.Cut.ListObjects(ctx, mirrorID, defaultKind)
+	if err != nil {
+		return nil, err
+	}
+	var out []defaultRecord
+	for _, o := range objs {
+		if o.Side != "target" || o.State != "planned" && o.State != "created" {
+			continue
+		}
+		var p []string
+		if err := json.Unmarshal([]byte(o.Name), &p); err != nil || len(p) != 4 {
+			return nil, fmt.Errorf("the record of a column default is not readable: %s", clipText(o.Name))
+		}
+		out = append(out, defaultRecord{Name: o.Name, Schema: p[0], Table: p[1], Column: p[2], Expression: p[3]})
+	}
+	return out, nil
+}
+
+// targetDefault reads the default of a column of the target as the target writes it now ("" when there is none). found is false when the table or column does not exist;
+// identity says that the column is an identity column.
+func targetDefault(ctx context.Context, tx pgx.Tx, table, column string) (expression string, identity, found bool, err error) {
+	err = tx.QueryRow(ctx, `SELECT coalesce(pg_catalog.pg_get_expr(d.adbin, d.adrelid), ''), a.attidentity <> '' FROM pg_catalog.pg_attribute a
+LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+WHERE a.attrelid = pg_catalog.to_regclass($1) AND a.attname = $2 AND a.attnum > 0 AND NOT a.attisdropped`, table, column).Scan(&expression, &identity)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, false, nil
+	}
+	return expression, identity, err == nil, err
+}
+
+func (d *Driver) reportKeptDefault(ctx context.Context, mirrorID int64, table, column, why string) {
+	if d.Run != nil {
+		_ = d.Run.AppendEvent(ctx, mirrorID, "column_default_kept", table, map[string]any{"column": column, "why": why})
+	}
+}
+
+// cutoverDefaults sets the confirmed defaults on the target (through the router, which carries them to every server). A column that has a default which this cutover did
+// not set is left as it is and reported.
 func (d *Driver) cutoverDefaults(ctx context.Context, m cdcstore.Mirror, cut cdcstore.Cutover, pl *cutPlan) error {
 	defs, err := confirmedDefaults(cut)
 	if err != nil || len(defs) == 0 {
+		return err
+	}
+	own, err := d.ownDefaults(ctx, m.ID)
+	if err != nil {
 		return err
 	}
 	tc, err := d.Target(ctx, m.Database)
@@ -167,42 +225,113 @@ func (d *Driver) cutoverDefaults(ctx context.Context, m cdcstore.Mirror, cut cdc
 		if !ok {
 			continue
 		}
-		if _, err := tc.Exec(ctx, "ALTER TABLE "+table+" ALTER COLUMN "+column+" SET DEFAULT "+df.Expression); err != nil {
-			return d.failCut(ctx, m.ID, problem.New(problem.Conflict, "The default of "+df.Table+"."+df.Column+" could not be set on the target: "+clipText(err.Error())))
+		rec := pl.ByName[df.Table]
+		if err := d.setDefault(ctx, m, tc, rec, df, table, column, own); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// dropDefaults takes away the defaults that a cancelled cutover set: the mirror replicates again into tables as it made them.
+// setDefault sets one default so that a stop at any point can be repeated: the ALTER and the reading of what the target made of it are one transaction of the target, the
+// record "planned" with that reading is written before the commit, and "created" after it.
+func (d *Driver) setDefault(ctx context.Context, m cdcstore.Mirror, tc *pgx.Conn, rec cdcstore.TableRecord, df cdccutover.PlanDefault, table, column string, own []defaultRecord) error {
+	tx, err := tc.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := cdcnative.PinDeparse(ctx, tx); err != nil {
+		return err
+	}
+	have, identity, found, err := targetDefault(ctx, tx, table, df.Column)
+	if err != nil {
+		return fmt.Errorf("the default of %s.%s: %w", df.Table, df.Column, err)
+	}
+	if !found {
+		return nil
+	}
+	if have != "" || identity {
+		for _, r := range own {
+			if r.Schema == rec.TargetSchema && r.Table == rec.TargetTable && r.Column == df.Column && r.Expression == have {
+				return d.Cut.PutObject(ctx, m.ID, "target", defaultKind, r.Name, "created")
+			}
+		}
+		d.reportKeptDefault(ctx, m.ID, df.Table, df.Column, "the column of the target has a default or identity that the cutover did not set; it is kept")
+		return nil
+	}
+	refused := func(err error) error {
+		return d.failCut(ctx, m.ID, problem.New(problem.Conflict, "The default of "+df.Table+"."+df.Column+" could not be set on the target: "+clipText(err.Error())))
+	}
+	if _, err := tx.Exec(ctx, "ALTER TABLE "+table+" ALTER COLUMN "+column+" SET DEFAULT "+df.Expression); err != nil {
+		return refused(err)
+	}
+	made, _, _, err := targetDefault(ctx, tx, table, df.Column)
+	if err != nil {
+		return fmt.Errorf("the default of %s.%s: %w", df.Table, df.Column, err)
+	}
+	if made == "" {
+		return nil // the target keeps no default for this value
+	}
+	name := defaultRecordName(rec.TargetSchema, rec.TargetTable, df.Column, made)
+	if err := d.Cut.PutObject(ctx, m.ID, "target", defaultKind, name, "planned"); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return refused(err)
+	}
+	return d.Cut.PutObject(ctx, m.ID, "target", defaultKind, name, "created")
+}
+
+// dropDefaults takes away the defaults that a cancelled cutover set, and only those: a default that is not the recorded one any more is somebody else's and stays.
 func (d *Driver) dropDefaults(ctx context.Context, m cdcstore.Mirror, tc *pgx.Conn) error {
-	cut, err := d.Cut.OpenCutover(ctx, m.ID)
+	own, err := d.ownDefaults(ctx, m.ID)
 	if err != nil {
 		return err
 	}
-	defs, err := confirmedDefaults(cut)
-	if err != nil || len(defs) == 0 {
-		return err
-	}
-	recs, err := d.Run.ListTables(ctx, m.ID)
-	if err != nil {
-		return err
-	}
-	byName := map[string]cdcstore.TableRecord{}
-	for _, r := range recs {
-		byName[srcName(r)] = r
-	}
-	for _, df := range defs {
-		table, column, ok, err := defaultTarget(byName, df)
+	for _, r := range own {
+		state, err := d.dropDefault(ctx, tc, r)
 		if err != nil {
+			return fmt.Errorf("removing the default of %s.%s.%s: %w", r.Schema, r.Table, r.Column, err)
+		}
+		if state == "left" {
+			d.reportKeptDefault(ctx, m.ID, r.Schema+"."+r.Table, r.Column, "the default was changed after the cutover set it; the cancel keeps it")
+		}
+		if err := d.Cut.PutObject(ctx, m.ID, "target", defaultKind, r.Name, state); err != nil {
 			return err
-		}
-		if !ok {
-			continue
-		}
-		if _, err := tc.Exec(ctx, "ALTER TABLE "+table+" ALTER COLUMN "+column+" DROP DEFAULT"); err != nil {
-			return fmt.Errorf("removing the default of %s.%s: %w", df.Table, df.Column, err)
 		}
 	}
 	return nil
+}
+
+func (d *Driver) dropDefault(ctx context.Context, tc *pgx.Conn, r defaultRecord) (string, error) {
+	table, err := sqlx.QualifiedIdent(r.Schema, r.Table)
+	if err != nil {
+		return "", err
+	}
+	column, err := sqlx.NewIdent(r.Column)
+	if err != nil {
+		return "", err
+	}
+	tx, err := tc.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := cdcnative.PinDeparse(ctx, tx); err != nil {
+		return "", err
+	}
+	have, _, found, err := targetDefault(ctx, tx, table.String(), r.Column)
+	switch {
+	case err != nil:
+		return "", err
+	case !found || have == "":
+		return "dropped", nil
+	case have != r.Expression:
+		return "left", nil
+	}
+	if _, err := tx.Exec(ctx, "ALTER TABLE "+table.String()+" ALTER COLUMN "+column.String()+" DROP DEFAULT"); err != nil {
+		return "", err
+	}
+	return "dropped", tx.Commit(ctx)
 }

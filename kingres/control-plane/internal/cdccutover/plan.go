@@ -63,6 +63,8 @@ type Plan struct {
 	FKs       []PlanFK       `json:"foreignKeys"`
 	// Defaults are set after the verification, when no row is replicated any more that could take one.
 	Defaults []PlanDefault `json:"columnDefaults,omitempty"`
+	// DefaultsPlanned says that this plan decided about every column default. A plan stored by an older release does not have it and cannot be confirmed.
+	DefaultsPlanned bool `json:"defaultsPlanned,omitempty"`
 	// Listed by name and never made: the source's other indexes and constraints, triggers, the defaults that do not mean the same on the target, and the rest.
 	NotCarried []string `json:"notCarried,omitempty"`
 	// ByQuietWindow is set when the kind cannot prove the level and the fallback is used (acknowledge level_by_quiet_window).

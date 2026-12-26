@@ -174,6 +174,8 @@ function plan(rec: MirrorRec, source: S['CdcSource']): Record<string, unknown> {
     tables,
     sequences: [{ name: 'public.orders_id_seq', disposition: 'set', value: 4100 }],
     foreignKeys: [{ name: 'orders_customer_fk', disposition: 'create', validate: true }],
+    columnDefaults: [{ table: 'public.orders', column: 'status', expression: "'new'::text" }],
+    defaultsPlanned: true,
     notCarried: ['view public.order_totals', 'trigger orders_audit'],
     quietSeconds: 30,
     sequenceMargin: 1000,

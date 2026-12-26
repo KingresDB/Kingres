@@ -105,16 +105,69 @@ final class CutoverCatalog {
         d.put("literal", literal);
     }
 
-    /** The defaults and the computed columns of a SQL Server table (a default that draws from a sequence is read as a sequence). */
+    private static final Pattern BARE_NEXT = Pattern.compile("(?i)^[\\s(]*(?:NEXT\\s+VALUE\\s+FOR\\s+[\\[\\]\"\\w.$#]+|\"?[\\w$#]+\"?\\s*\\.\\s*(?:\"?[\\w$#]+\"?\\s*\\.\\s*)?\"?NEXTVAL\"?|nextval\\s*\\(\\s*[`\\w.$]+\\s*\\))[\\s)]*$");
+    private static final Pattern ANY_NEXT = Pattern.compile("(?i)NEXT\\s+VALUE\\s+FOR|\\.\\s*\"?NEXTVAL\\b|\\bnextval\\s*\\(");
+
+    /** Whether a default draws from a sequence inside a larger expression: the sequence is carried, the rest of the expression is not, so it is listed. */
+    static boolean sequenceInsideExpression(String definition) {
+        return ANY_NEXT.matcher(definition).find() && !BARE_NEXT.matcher(definition).matches();
+    }
+
+    private static final Pattern MS_QUOTED = Pattern.compile("^N?'([^']*)'$");
+    private static final Pattern MS_UNAMBIGUOUS = Pattern.compile("^(\\d{4})(\\d{2})(\\d{2})$|^(\\d{4}-\\d{2}-\\d{2})T(\\d{2}:\\d{2}):(\\d{2})(\\.0{1,3})?$");
+
+    /**
+     * A text default of a datetime or smalldatetime column. Its reading depends on the language and DATEFORMAT of the session that inserts, except for yyyymmdd and the
+     * ISO form with T: those are written as yyyy-mm-dd[ hh:mm:ss] and every other text gives null. A definition that is not a text is returned as it is.
+     */
+    static String msDatetimeDefault(String definition, boolean small) {
+        String e = definition.trim();
+        while (e.length() > 1 && e.startsWith("(") && e.endsWith(")")) {
+            e = e.substring(1, e.length() - 1).trim();
+        }
+        Matcher q = MS_QUOTED.matcher(e);
+        if (!q.matches()) {
+            return e.contains("'") ? null : definition;
+        }
+        Matcher m = MS_UNAMBIGUOUS.matcher(q.group(1));
+        if (!m.matches()) {
+            return null;
+        }
+        if (m.group(1) != null) {
+            return "('" + m.group(1) + "-" + m.group(2) + "-" + m.group(3) + "')";
+        }
+        if (small && !"00".equals(m.group(6))) {
+            return null; // smalldatetime rounds to the minute
+        }
+        return "('" + m.group(4) + " " + m.group(5) + ":" + m.group(6) + "')";
+    }
+
+    /** The defaults and the computed columns of a SQL Server table (a default that only draws from a sequence is read as a sequence). */
     private static void sqlserverDefaults(Connection c, String t, String s, String n, String obj, ArrayNode defs, ArrayNode nc) {
         try {
-            for (String[] r : rows(c, "SELECT col.name, dc.definition FROM sys.default_constraints dc JOIN sys.columns col ON col.object_id = dc.parent_object_id AND col.column_id = dc.parent_column_id "
+            for (String[] r : rows(c, "SELECT col.name, dc.definition, TYPE_NAME(col.system_type_id) FROM sys.default_constraints dc JOIN sys.columns col ON col.object_id = dc.parent_object_id AND col.column_id = dc.parent_column_id "
                 + "WHERE dc.parent_object_id = " + obj + " ORDER BY col.column_id", s, n)) {
                 if (r[1] == null) { // without VIEW DEFINITION the definition is NULL
                     nc.add(t + ": default of column " + r[0] + " not read (the connector user needs VIEW DEFINITION)");
-                } else if (!r[1].toUpperCase(java.util.Locale.ROOT).contains("NEXT VALUE FOR")) {
+                } else if (ANY_NEXT.matcher(r[1]).find()) {
+                    if (sequenceInsideExpression(r[1])) {
+                        nc.add(t + ": default of column " + r[0] + ": it draws from a sequence inside a larger expression");
+                    }
+                } else if ("datetime".equals(r[2]) || "smalldatetime".equals(r[2])) {
+                    String d = msDatetimeDefault(r[1], "smalldatetime".equals(r[2]));
+                    if (d == null) {
+                        nc.add(t + ": default of column " + r[0] + ": how the source reads its text depends on the session's language and DATEFORMAT");
+                    } else {
+                        def(defs, t, r[0], d, false);
+                    }
+                } else {
                     def(defs, t, r[0], r[1], false);
                 }
+            }
+            // a default object bound with sp_bindefault is not a constraint of the table
+            for (String[] r : rows(c, "SELECT col.name FROM sys.columns col WHERE col.object_id = " + obj + " AND col.default_object_id <> 0 "
+                + "AND NOT EXISTS (SELECT 1 FROM sys.default_constraints dc WHERE dc.object_id = col.default_object_id) ORDER BY col.column_id", s, n)) {
+                nc.add(t + ": default of column " + r[0] + ": a default object bound with sp_bindefault is not read");
             }
             for (String[] r : rows(c, "SELECT name FROM sys.computed_columns WHERE object_id = " + obj + " ORDER BY column_id", s, n)) {
                 nc.add(t + ": generated expression of column " + r[0] + " (the target column is an ordinary column)");
@@ -130,12 +183,27 @@ final class CutoverCatalog {
             for (String[] r : rows(c, "SELECT column_name, data_default, virtual_column FROM all_tab_cols WHERE owner = ? AND table_name = ? AND hidden_column = 'NO' ORDER BY column_id", s, n)) {
                 if ("YES".equals(r[2])) {
                     nc.add(t + ": generated expression of column " + r[0] + " (the target column is an ordinary column)");
-                } else if (r[1] != null && !identity.contains(r[0]) && !ORA_NEXT.matcher(r[1]).find()) {
-                    def(defs, t, r[0], r[1].trim(), false);
+                } else if (r[1] != null && !identity.contains(r[0])) {
+                    if (!ANY_NEXT.matcher(r[1]).find()) {
+                        def(defs, t, r[0], r[1].trim(), false);
+                    } else if (sequenceInsideExpression(r[1].trim())) {
+                        nc.add(t + ": default of column " + r[0] + ": it draws from a sequence inside a larger expression");
+                    } else if (!ORA_NEXT.matcher(r[1]).find()) {
+                        def(defs, t, r[0], r[1].trim(), false); // a sequence named without its owner is not read as a sequence: the plan lists the default
+                    }
                 }
             }
         } catch (SQLException e) {
             nc.add(t + ": column defaults could not be read");
+        }
+        try {
+            for (String[] r : rows(c, "SELECT column_name FROM all_tab_cols WHERE owner = ? AND table_name = ? AND default_on_null = 'YES' ORDER BY column_id", s, n)) {
+                if (!identity.contains(r[0])) {
+                    nc.add(t + ": ON NULL of the default of column " + r[0] + " (on the target an explicit NULL is not replaced by the default)");
+                }
+            }
+        } catch (SQLException e) {
+            nc.add(t + ": DEFAULT ON NULL of the columns could not be read");
         }
     }
 
