@@ -5,6 +5,7 @@ package audit
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -259,5 +260,68 @@ func TestReadyDetectsAnUnwritableLog(t *testing.T) {
 	_ = s.Close()
 	if err := s.Ready(ctx); err == nil {
 		t.Error("a closed log must not be ready")
+	}
+}
+
+// The log is one record per line: asking whether it is writable adds nothing, a
+// torn line is ended before the next record, and a file with the blank lines of
+// an earlier release still reads.
+func TestFileSinkHasNoBlankLines(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(testutil.TempDir(t), "audit.jsonl")
+	s, err := OpenFile(path, time.Now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev := Event{Actor: "a", Action: "x", Outcome: OutcomeSuccess}
+	add := func() {
+		t.Helper()
+		if err := s.Ready(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Append(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add()
+	add()
+	b, _ := os.ReadFile(path)
+	lines := strings.Split(strings.TrimSuffix(string(b), "\n"), "\n")
+	if len(lines) != 2 || lines[0] == "" || lines[1] == "" {
+		t.Fatalf("want two records and no blank line, got %q", b)
+	}
+	if _, err := os.Stat(path + ".probe"); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the probe file stays behind: %v", err)
+	}
+	// A write that failed half way, while the server keeps running.
+	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	_, _ = f.WriteString(`{"id":3,"timest`)
+	_ = f.Close()
+	add()
+	got, err := s.Query(ctx, Filter{})
+	if err != nil || len(got) != 3 {
+		t.Fatalf("events after a torn line = %d, %v", len(got), err)
+	}
+	b, _ = os.ReadFile(path)
+	if strings.Contains(string(b), "\n\n") {
+		t.Fatalf("blank line in %q", b)
+	}
+	_ = s.Close()
+
+	// A file written by an earlier release, with blank lines.
+	old := "\n" + strings.ReplaceAll(string(b), "\n", "\n\n")
+	if err := os.WriteFile(path, []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s, err = OpenFile(path, time.Now); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	add()
+	if got, err = s.Query(ctx, Filter{}); err != nil || len(got) != 4 || got[0].ID != 4 {
+		t.Fatalf("events of an old file = %+v, %v", got, err)
+	}
+	if b, _ = os.ReadFile(path); !strings.HasPrefix(string(b), old) {
+		t.Error("bytes already written must not change")
 	}
 }
