@@ -439,7 +439,9 @@ written the answer is `503 unavailable` and nothing was granted. `dryRun: true` 
 nothing (the tests use it to see the earliest moment a new holder could be granted; part 2 uses it to wait for the old
 lease). The call is refused while the server is not clustered (`409`/`not_available` through the call table).
 
-`GET /lease/state`: this server's knowledge of the leases. `claims` lists the groups whose primary this server runs or is taking over, each with the term of its role file (-1 without one); it is never null. `view` is the catalog term and the primary of each group as this server last read them, `members` the servers it lists, `held` the primaries this server holds back (`group`, `reason`; the source of the alert `primaryHeldBack`). A held old primary reads all of it before it asks for its lease again (issue 120, ADR 0091).
+`GET /lease/state`: this server's knowledge of the leases. `held` lists the primaries it holds back (`group`, `reason`; the source of the alert `primaryHeldBack`).
+
+`POST /lease/grant` also takes `epoch`, `noData`, `held` and `claim`, and answers `epoch`, `owner` and `blank` ([ADR 0091](../docs/adr/0091-a-primary-runs-only-under-a-lease-of-its-epoch.md)). A server before 0.6.0 ignores the new fields.
 
 ```
 {"server": "10.0.0.11",

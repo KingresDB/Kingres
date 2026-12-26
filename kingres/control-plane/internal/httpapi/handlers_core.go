@@ -191,7 +191,7 @@ func (s *Server) getReadiness(_ *call, w http.ResponseWriter, r *http.Request) e
 		msg := "The local PostgreSQL instance is not reachable."
 		// The reason names servers, and this call needs no session: it is in the log.
 		if s.deps.HeldBack != nil && s.deps.HeldBack() != "" {
-			msg += " A primary is held back because the cluster has not confirmed that this server still holds it; the log of kingresd says why."
+			msg += " A primary is held back by the epoch of its group; the log of kingresd says why."
 		}
 		return problem.New(problem.ServiceUnavailable, msg).WithRetryAfter(5)
 	}

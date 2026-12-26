@@ -96,7 +96,7 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0087](0087-a-migration-assessment-reads-the-per-table-report-for-a-set-of-proposed-keys-and-the-planned-statements-and-changes-nothing.md) | A migration assessment reads the per-table report for a set of proposed keys and the planned statements, and changes nothing | Proposed | 2026-12-22 | issue 115 |
 | [0088](0088-a-configuration-change-has-a-read-only-readiness-result-that-never-certifies-from-a-stale-observation.md) | A configuration change has a read-only readiness result that never certifies from a stale observation | Accepted | 2026-12-22 | issue 117 |
 | [0089](0089-a-recovery-drill-report-keeps-service-recovery-restored-redundancy-and-data-verification-apart.md) | A recovery drill report keeps service recovery, restored redundancy and data verification apart | Accepted | 2026-12-22 | issue 118 |
-| [0091](0091-a-held-primary-is-confirmed-by-the-other-servers-before-its-lease-is-asked-for.md) | A held primary is confirmed by the other servers before its lease is asked for | Proposed |
+| [0091](0091-a-primary-runs-only-under-a-lease-of-its-epoch.md) | A primary runs only under a lease of its epoch | Proposed |
 "Open decision #" refers to the table "Open decisions" in architecture.md.
 
 ## Statuses

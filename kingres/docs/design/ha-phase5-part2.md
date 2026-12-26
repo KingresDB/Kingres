@@ -1428,7 +1428,7 @@ preferred server's standby as NEW.
 
 ### 6.1 It comes back by itself after a failover
 
-**Confirmation before the lease (issue 120, [ADR 0091](../adr/0091-a-held-primary-is-confirmed-by-the-other-servers-before-its-lease-is-asked-for.md)).** A won lease alone does not prove that the group stayed: a grantor grants any caller once the lease of the current holder has run out. `lease.ConfirmPrimary` is therefore asked before a renewal round of a group whose primary is held back by the fence or the wait marker, and before anything is requested, because a grant overwrites the record of the earlier holder. The rule, its safety argument and its limits are in the ADR.
+**The epoch of a group (issue 120, [ADR 0091](../adr/0091-a-primary-runs-only-under-a-lease-of-its-epoch.md)).** A won lease alone does not prove that the group stayed: a grantor grants any caller once the lease of the current holder has run out. Every lease for a data directory therefore names the epoch of the directory, and a grantor refuses one that is below its record. The rule, its safety argument and its limits are in the ADR.
 
 **What the instance manager refuses (issue 120).** It never starts a directory with the mark of an unfinished copy, nor a standby by its role file that has neither `standby.signal` nor `recovery.signal`. The rebuild writes the mark first, the role file second, `standby.signal` only when the data are a standby's, and removes the mark last, so a crash at any point leaves a directory that cannot start writable.
 

@@ -14,7 +14,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 )
 
-// kindPrimaryHeldBack is the alert about a primary that a server holds back because the cluster has not confirmed it (ADR 0091). The held server
+// kindPrimaryHeldBack is the alert about a primary that a server holds back because of the epoch of its group (ADR 0091). The held server
 // often cannot write to the system database, so the manager leader raises it from what every server answers in GET /lease/state. It ends when the
 // server answers and no longer holds that primary back, or when the server is not a member any more; a server that does not answer keeps it.
 // Nobody can store it while the held primary is the one of the map group (the system database): the log and /readyz say it there.
