@@ -1242,5 +1242,8 @@ func (m *Manager) startAllowed(group int32) error {
 	if m.enforced(group) && !m.Holds(group) {
 		return fmt.Errorf("%w: the lease of the group is not held", instance.ErrLeaseRequired)
 	}
+	if m.enforced(group) && !m.startAnyRound && !m.leaseIsForDirectory(group) {
+		return fmt.Errorf("%w: the lease of the group was not won for the epoch of this directory", instance.ErrLeaseRequired)
+	}
 	return nil
 }
