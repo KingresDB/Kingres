@@ -620,11 +620,40 @@ func (g *Grantor) Forget() error {
 // ClaimRestored claims a group for the directory that a restore made again: the restore is the operator's decision that this directory is the
 // primary. Nothing is claimed while no epoch of the group exists. A claim that cannot be made leaves the primary held, and it is named.
 func (m *Manager) ClaimRestored(ctx context.Context, group int32) {
+	m.mu.Lock()
+	if m.restored == nil {
+		m.restored = map[int32]time.Time{}
+	}
+	if _, ok := m.restored[group]; !ok {
+		m.restored[group] = m.now()
+	}
+	m.mu.Unlock()
 	top, err := m.Highest(ctx, group, false)
 	if err == nil && top > 0 {
 		err = ClaimEpoch(m.c.Dir, group, Claim{At: top, Made: m.now()})
 	}
 	if err != nil {
-		m.c.Log.Warn("the epoch of a restored primary could not be claimed: it waits until kingresd -take-epoch is run", "group", group, "error", err)
+		m.c.Log.Warn("the epoch of a restored primary could not be claimed: tried again, and if it stays so run kingresd -take-epoch", "group", group, "error", err)
+		return
+	}
+	m.mu.Lock()
+	delete(m.restored, group)
+	m.mu.Unlock()
+}
+
+// RetryRestored claims again what a restore could not claim, for as long as a claim lives.
+func (m *Manager) RetryRestored(ctx context.Context) {
+	m.mu.Lock()
+	var again []int32
+	for g, since := range m.restored {
+		if m.now().Sub(since) > ClaimLife {
+			delete(m.restored, g)
+			continue
+		}
+		again = append(again, g)
+	}
+	m.mu.Unlock()
+	for _, g := range again {
+		m.ClaimRestored(ctx, g)
 	}
 }

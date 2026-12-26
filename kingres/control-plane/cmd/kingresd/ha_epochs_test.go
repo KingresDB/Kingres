@@ -35,8 +35,19 @@ func TestEpochPeers(t *testing.T) {
 	answers["c"] = true
 	asked = 0
 	p.look(context.Background(), all)
-	if asked != 1 || !p.all(all) {
+	if asked != 2 || !p.all(all) {
 		t.Fatalf("after the upgrade of c: asked %d, all %v", asked, p.all(all))
+	}
+	// A server that does not answer keeps what is known of it; one that answers without epochs was rolled back and is forgotten.
+	delete(answers, "b")
+	p.look(context.Background(), all)
+	if !p.all(all) {
+		t.Fatal("a server that is down was forgotten")
+	}
+	answers["b"] = false
+	p.look(context.Background(), all)
+	if p.all([]string{"a", "b"}) {
+		t.Fatal("a server that was rolled back still counts")
 	}
 	if p.all([]string{"a", "b", "c", "d"}) {
 		t.Fatal("a member that never answered must keep the rule off")

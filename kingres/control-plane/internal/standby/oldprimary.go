@@ -271,10 +271,11 @@ func (a *Agent) enterFormer(ctx context.Context, id int, e Entry, term int64) (b
 		return false, fmt.Errorf("%w: the plan names this server as the primary of the group", ErrNotFormerPrimary)
 	}
 	var newest int64
+	var owner string
 	if a.GroupEpoch != nil {
-		newest = a.GroupEpoch(e.Group)
+		newest, owner = a.GroupEpoch(e.Group)
 	}
-	if err := superseded(newest, r.Epoch, term, r.Term); err != nil {
+	if err := superseded(newest, r.Epoch, owner != "" && owner != a.Self, term, r.Term); err != nil {
 		return false, err
 	}
 	if err := a.FormerPrimary(e.Group); err != nil {
@@ -285,10 +286,10 @@ func (a *Agent) enterFormer(ctx context.Context, id int, e Entry, term int64) (b
 
 // superseded says whether something newer than the directory of a former primary exists. With epochs (ADR 0091) the answer is the epoch this
 // server's grantor has recorded against the one of the directory; the catalog term, which a restore can set back, counts only while neither
-// has an epoch.
-func superseded(newest, own, term, ownTerm int64) error {
+// has an epoch. An equal epoch that another server has is newer as well: two directories never hold one.
+func superseded(newest, own int64, anothers bool, term, ownTerm int64) error {
 	switch {
-	case newest > own:
+	case newest > own || newest == own && own > 0 && anothers:
 		return nil
 	case newest > 0 || own > 0:
 		return fmt.Errorf("%w: no epoch newer than the one of its directory (%d) is recorded here (%d)", ErrNotFormerPrimary, own, newest)

@@ -87,15 +87,16 @@ func (p *epochPeers) all(members []string) bool {
 	return len(members) > 0
 }
 
-// look asks the members not yet known to keep epochs.
+// look asks the members; a server that answers without epochs (it was rolled back) is forgotten, one that does not answer keeps what is
+// known of it.
 func (p *epochPeers) look(ctx context.Context, members []string) {
 	for _, s := range members {
-		if s == p.self || p.all([]string{s}) {
+		if s == p.self {
 			continue
 		}
-		if ok, err := p.ask(ctx, s); err == nil && ok {
+		if ok, err := p.ask(ctx, s); err == nil {
 			p.mu.Lock()
-			p.capable[s] = true
+			p.capable[s] = ok
 			p.mu.Unlock()
 		}
 	}

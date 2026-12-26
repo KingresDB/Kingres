@@ -205,6 +205,8 @@ type Manager struct {
 	heldWhy map[int32]string
 	// claimWhy is, per group, why a claim waits or was dropped; it is shown before heldWhy.
 	claimWhy map[int32]string
+	// restored is, per group, since when a claim of a restore is still to be made.
+	restored map[int32]time.Time
 	// started is when the manager was made, on the clock of the claims.
 	started time.Time
 	// startAnyRound switches off the guard that nothing starts under a lease without a data directory; only the model test sets it.

@@ -34,7 +34,7 @@ func (f *epochFake) Learn(_ []lease.GroupRecord, members []string) error {
 	f.learned = members
 	return f.err
 }
-func (f *epochFake) Forget() error { return nil }
+func (f *epochFake) Forget() error  { return nil }
 func (f *epochFake) Told() []string { return f.learned }
 
 func TestMemberSets(t *testing.T) {
