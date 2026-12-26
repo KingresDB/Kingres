@@ -501,6 +501,21 @@ grace of the other groups. With it their lists are emptied at once; each such gr
 (it is frozen). Idempotent (the set of "gone" servers is replaced by the same value). A server that cannot be
 reached is skipped and recorded; its list is emptied by its own grace.
 
+**Before the task is recorded (release 0.6.0).** The part of F0b on the leader's own server cannot wait for F0b: the record of the task is a
+commit of the system database, whose synchronous standby may be on the lost server, and a standby that vanished stays in the list until
+`wal_sender_timeout` (60 s) and then the grace (30 s) have ended. So the leader declares the standbys of a server that is not `live` gone on itself,
+for one minute:
+
+- **Before the record of a hard failover** (automatic and requested, a new task and the resume of a paused one), after the checks of F0 where they
+  run. The record is first made in a transaction that is rolled back (a rollback waits for no standby): when the database would refuse it
+  (a rebalance, another task, a busy subject) no list changes. When the record fails after all, the declaration is taken back, only if this call made
+  it and no failover is unfinished; if it cannot be taken back it lapses. These records are serialized on the leader.
+- **Before the automatic loop asks a running rebalance to stop**, which is a write too. This one comes **before** the checks of F0, for a server that
+  is dead by the majority: when F0 then refuses, the declaration stays until it lapses, and each retry makes it again.
+
+The loop writes its alerts of the same evaluation after the start, for the same reason. A declaration that is in force is never shortened by a later
+call, so the one minute does not cut the time of F0b.
+
 #### F1. Freeze the group
 
 Precondition: F0 done. Call: `POST /failover/freeze {group: g, ttlMs: 120000, task, epoch}` on `S_old` (best

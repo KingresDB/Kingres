@@ -45,7 +45,8 @@ function dbOf(s: MockState, name: string): DbRec {
   return rec
 }
 
-const registry = buildRegistry()
+/** Exported so that a test can add an entry that the fixtures do not have. */
+export const registry = buildRegistry()
 const regEntry = (name: string): RegistryEntry | undefined => registry.find((e) => e.name === name)
 
 const serverIds = (s: MockState): string[] => s.servers.map((x) => x.id)

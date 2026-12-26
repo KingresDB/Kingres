@@ -452,6 +452,9 @@ type Peers interface {
 	Freeze(ctx context.Context, server string, group int32, ttl time.Duration) error
 	Unfreeze(ctx context.Context, server string, group int32) error
 	StandbysGone(ctx context.Context, server, gone string, ttl time.Duration) error
+	// DeclareGone is StandbysGone that says whether the call made the declaration (false: one was in force); ClearGone takes a declaration back.
+	DeclareGone(ctx context.Context, server, gone string, ttl time.Duration) (bool, error)
+	ClearGone(ctx context.Context, server, gone string) error
 	Demote(ctx context.Context, server string, r DemoteRequest) (DemoteAnswer, error)
 	Lease(ctx context.Context, server string, r LeaseRequest) (LeaseAnswer, error)
 	Promote(ctx context.Context, server string, r PromoteRequest) (PromoteAnswer, error)

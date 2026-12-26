@@ -3,6 +3,11 @@
 
 package cli
 
+import (
+	"encoding/json"
+	"fmt"
+)
+
 // The commands of the extension management of phase 15 (contract 0.35.0): the catalogue of the registry, the extensions of a database, the catalogue with
 // switches, the feature set and the cluster-wide preload list. A change that starts a task (install, update, remove, set and check of the preload list)
 // answers with the task, and --wait follows it as for every other command.
@@ -12,6 +17,28 @@ var extArg = ArgSpec{Name: "EXTENSION", Path: "extensionName"}
 // preloadLibs is the list of the preload commands. An empty value is an empty list ("--libraries ”" means no extra library).
 func preloadLibs(help string) FlagSpec {
 	return FlagSpec{Name: "libraries", Body: "libraries", Kind: "list", Help: help, Required: true}
+}
+
+// warnTrigramLocale tells whoever installs pg_trgm in a database of the C locale what it will not do there. It warns only: the install goes on, and a
+// database that cannot be read is left to the install itself to report.
+func warnTrigramLocale(c *Ctx, args []string, _ *Request) error {
+	if len(args) < 2 || args[1] != "pg_trgm" {
+		return nil
+	}
+	resp, err := c.Call("getDatabase", Request{Path: map[string]string{"databaseName": args[0]}})
+	if err != nil {
+		return nil
+	}
+	var db struct {
+		General struct {
+			LcCtype string `json:"lcCtype"`
+		} `json:"general"`
+	}
+	if json.Unmarshal(resp.Body, &db) == nil && (db.General.LcCtype == "C" || db.General.LcCtype == "POSIX") {
+		fmt.Fprintf(c.App.Stderr, "Warning: the character type of %s is %s: pg_trgm finds no trigrams in text that is not ASCII (Persian, Arabic, Cyrillic, Greek, CJK and so on), so similarity is 0 and %% matches nothing. "+
+			"The locale cannot be changed later; a new database can take C.utf8 (byte order kept) with --lc-collate and --lc-ctype.\n", args[0], db.General.LcCtype)
+	}
+	return nil
 }
 
 var extensionSpecs = []Spec{
@@ -24,7 +51,8 @@ var extensionSpecs = []Spec{
 	{Name: "database extension install", Short: "install an extension of the registry in a database, on every server (an extension that exists on some servers only is completed on the others)", Op: "installDatabaseExtension", Async: true, Args: []ArgSpec{dbArg, {Name: "EXTENSION", Body: "name"}},
 		Flags: []FlagSpec{bf("version", "version", "string", "a version of the registry (the default of the registry when left out)"), bf("schema", "schema", "string", "the schema of the extension (the schema of its control file when left out)"),
 			bf("acknowledge-untrusted-language", "acknowledgeUntrustedLanguage", "string", "for a language: the identifier of its confirmation text ('database extension show EXTENSION' prints it as untrustedLanguageText). Functions in an untrusted language run with the rights of the server's service user, which can read the key of the certificate authority, the ledger signing keys and the credential files of this cluster"),
-			bf("reason", "reason", "string", "for a language: why it is switched on (1 to 500 characters; it goes into the audit record)")}},
+			bf("reason", "reason", "string", "for a language: why it is switched on (1 to 500 characters; it goes into the audit record)")},
+		Prepare: warnTrigramLocale},
 	{Name: "database extension update", Short: "update an installed extension to a version of the registry, on every server (a restore point is taken first)", Op: "updateDatabaseExtension", Async: true, Args: []ArgSpec{dbArg, extArg},
 		Flags: []FlagSpec{{Name: "version", Body: "version", Kind: "string", Help: "the version to update to", Required: true}}, Confirm: "update an extension of the database %s on every server"},
 	{Name: "database extension remove", Short: "drop an extension from a database on every server (never with CASCADE); --dry-run lists what depends on it", Op: "removeDatabaseExtension", Async: true, Args: []ArgSpec{dbArg, extArg},

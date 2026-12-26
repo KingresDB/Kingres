@@ -66,6 +66,9 @@ type Deps struct {
 	Ops   *ops.Ops
 	// Upgrade is the service of the tag Upgrade (phase 19); nil makes its operations answer "not supported".
 	Upgrade *upgradesvc.Service
+	// ImageServer is this server when it runs from the container image and has no Upgrade service (no internal API): getUpgradeStatus then answers
+	// with it, and the other operations of the tag say how a container is upgraded. Nil otherwise.
+	ImageServer *upgradesvc.ServerState
 	// SetupService creates the cluster; nil or disabled makes initCluster answer
 	// "not supported".
 	SetupService SetupService
