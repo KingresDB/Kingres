@@ -86,6 +86,7 @@ type Store struct {
 	probed   map[string]*probeState
 	mono     func() time.Duration                             // replaces the monotonic clock of the probe cache in a test
 	readRepl func(ctx context.Context, n node) primaryReading // replaces the reading of the standbys of a primary in a test
+	replRead map[string]cachedReading                         // the latest readings of the primaries, under probeMu
 	// totals keeps the figures of the other groups for a page of distributed tables for a few seconds (totalscache.go).
 	totals totalsCache
 	// locales keeps which libc locale names the instance can use (databases.go: usableLibcLocales).

@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -810,7 +811,7 @@ func (s *Store) groupStates(ctx context.Context, cat *catalog, dead map[string]b
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	read := s.readRepl
 	if read == nil {
-		read = s.readPrimary
+		read = s.readPrimaryCached
 	}
 	readings := make([]primaryReading, len(ids))
 	var wg sync.WaitGroup
@@ -840,6 +841,35 @@ func (s *Store) groupStates(ctx context.Context, cat *catalog, dead map[string]b
 		out[i] = st
 	}
 	return out
+}
+
+// readPrimaryCached is readPrimary with an answer reused for primaryProbeTTL, as the probe of the primaries reuses its own: the console asks for the overview every
+// few seconds. A failed reading is not kept.
+func (s *Store) readPrimaryCached(ctx context.Context, n node) primaryReading {
+	key := n.Host + ":" + strconv.Itoa(n.Port)
+	s.probeMu.Lock()
+	c, ok := s.replRead[key]
+	s.probeMu.Unlock()
+	if ok && s.monotonic()-c.at < primaryProbeTTL {
+		return c.reading
+	}
+	r := s.readPrimary(ctx, n)
+	s.probeMu.Lock()
+	defer s.probeMu.Unlock()
+	if s.replRead == nil {
+		s.replRead = map[string]cachedReading{}
+	}
+	if r.ok {
+		s.replRead[key] = cachedReading{at: s.monotonic(), reading: r}
+	} else {
+		delete(s.replRead, key)
+	}
+	return r
+}
+
+type cachedReading struct {
+	at      time.Duration // on the monotonic clock of the probe
+	reading primaryReading
 }
 
 func groupName(g int32) string {
