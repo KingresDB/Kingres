@@ -75,6 +75,8 @@ type Reply struct {
 	Epoch int64  `json:"epoch,omitempty"`
 	Owner string `json:"owner,omitempty"`
 	Blank bool   `json:"blank,omitempty"`
+	// Records answers a question for AllGroups.
+	Records []GroupRecord `json:"records,omitempty"`
 }
 
 // Entry is one remembered grant, for the state call and the views.
@@ -96,7 +98,9 @@ type grant struct {
 type persisted struct {
 	Version int              `json:"version"`
 	Grants  []persistedGrant `json:"grants"`
-	Epochs  []persistedEpoch `json:"epochs,omitempty"`
+	Epochs  []GroupRecord    `json:"epochs,omitempty"`
+	// Members is the list of servers this grantor was last told of by a change of the members.
+	Members []string `json:"members,omitempty"`
 	// Blank: this grantor was opened without a file and was not told that the cluster is new.
 	Blank bool `json:"blank,omitempty"`
 }
@@ -118,6 +122,10 @@ type Grantor struct {
 	// epochs is the record of every group (epoch.go). It never goes down and is not removed by a release.
 	epochs map[int32]EpochRecord
 	blank  bool
+	// told is the member list of the last change of the members; marker is the file, outside the lease directory, that says a grants file
+	// was written once (so that a missing file is a lost one and not that of a server before 0.6.0).
+	told   []string
+	marker string
 	// noEpochs switches the epoch rule off; only the model test sets it, to show that it finds the faults the rule closes.
 	noEpochs bool
 }
@@ -136,7 +144,7 @@ func NewGrantor(clk clock.Clock, margin time.Duration, dir string) (*Grantor, er
 	b, err := os.ReadFile(g.path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		g.blank = true // until DeclareNewCluster, or until a holder is heard
+		g.blank = true // until the records are handed to it (Learn), or until a holder is heard
 		return g, nil
 	case err != nil:
 		return nil, fmt.Errorf("lease: reading the grants: %w", err)
@@ -149,7 +157,7 @@ func NewGrantor(clk clock.Clock, margin time.Duration, dir string) (*Grantor, er
 		// also restarts the whole cluster; see the README.
 		return nil, fmt.Errorf("lease: the grants file %s is not valid", g.path)
 	}
-	g.blank = p.Blank
+	g.blank, g.told = p.Blank, p.Members
 	for _, e := range p.Epochs {
 		g.epochs[e.Group] = EpochRecord{Epoch: e.Epoch, Owner: e.Owner}
 	}
@@ -173,6 +181,9 @@ func (g *Grantor) Decide(holder string, req Request, duration time.Duration) (Re
 	group := req.Group
 	if holder == "" || duration <= 0 {
 		return Reply{}, errors.New("lease: a holder and a positive duration are required")
+	}
+	if group == AllGroups {
+		return g.records(), nil
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -237,9 +248,9 @@ func (g *Grantor) Decide(holder string, req Request, duration time.Duration) (Re
 }
 
 func (g *Grantor) persistLocked() error {
-	p := persisted{Version: 1, Blank: g.blank}
+	p := persisted{Version: 1, Blank: g.blank, Members: g.told}
 	for grp, e := range g.epochs {
-		p.Epochs = append(p.Epochs, persistedEpoch{Group: grp, Epoch: e.Epoch, Owner: e.Owner})
+		p.Epochs = append(p.Epochs, GroupRecord{Group: grp, Epoch: e.Epoch, Owner: e.Owner})
 	}
 	sort.Slice(p.Epochs, func(i, j int) bool { return p.Epochs[i].Group < p.Epochs[j].Group })
 	for grp, e := range g.grants {
@@ -250,7 +261,10 @@ func (g *Grantor) persistLocked() error {
 	if err != nil {
 		return err
 	}
-	return pki.WriteFile(g.path, b, 0o600)
+	if err := pki.WriteFile(g.path, b, 0o600); err != nil {
+		return err
+	}
+	return g.writeMarkerLocked()
 }
 
 // Snapshot lists the grants this server remembers.

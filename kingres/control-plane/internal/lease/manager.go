@@ -413,7 +413,7 @@ func (m *Manager) renewOne(ctx context.Context, g int32) {
 	// held, which ReleaseGroup waits for.
 	m.warnUnattributed(g)
 	if t, ok := m.topologyNow(); ok && m.mayRenew(g, t) {
-		m.round(ctx, g, t.Members)
+		m.round(ctx, g, m.memberList())
 	}
 	rl.Unlock()
 	// A group that is not enforced keeps its watchdog file fresh whether or not the round succeeded (FO-01).

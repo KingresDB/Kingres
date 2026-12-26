@@ -14,7 +14,9 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"time"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clock"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pki"
 )
 
@@ -28,7 +30,11 @@ type EpochRecord struct {
 	Owner string
 }
 
-type persistedEpoch struct {
+// AllGroups as the group of a request asks for every record of a grantor.
+const AllGroups = int32(-1)
+
+// GroupRecord is the record of one group, on the wire and on disk.
+type GroupRecord struct {
 	Group int32  `json:"group"`
 	Epoch int64  `json:"epoch"`
 	Owner string `json:"owner"`
@@ -60,39 +66,128 @@ func (g *Grantor) DeclareNewCluster() error {
 	return nil
 }
 
-// Learn is how a server becomes a member: records are the highest ones a majority of the cluster has (Manager.Records). They are merged, never
-// lowered, and the grantor counts from now on. Every change of the members gives them to every server of the new set before it takes effect,
-// so that a majority of the new set still has every record.
-func (g *Grantor) Learn(records map[int32]EpochRecord) error {
+// OpenGrantor is NewGrantor for kingresd. A missing grants file means one of two things, and they are told apart explicitly: a server of a
+// cluster that never wrote one with 0.6.0 (marker is absent: it was upgraded, and no epoch existed when it ran 0.5.x, so it has lost
+// nothing), or a file that was lost, or a server that is not a member yet (the grantor abstains).
+func OpenGrantor(clk clock.Clock, margin time.Duration, dir, marker string, member bool) (*Grantor, error) {
+	g, err := NewGrantor(clk, margin, dir)
+	if err != nil {
+		return nil, err
+	}
+	g.marker = marker
+	if _, err := os.Stat(marker); err == nil || !member {
+		return g, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("lease: reading %s: %w", marker, err)
+	}
+	// Upgraded: the file (or what is in it) is that of 0.5.x.
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	was, old := g.blank, maps.Clone(g.epochs)
 	g.blank = false
-	for group, r := range records {
-		if cur, ok := g.epochs[group]; !ok || r.Epoch > cur.Epoch {
-			g.epochs[group] = r
+	if err := g.persistLocked(); err != nil {
+		return nil, fmt.Errorf("lease: writing the grants of an upgraded server: %w", err)
+	}
+	return g, nil
+}
+
+func (g *Grantor) writeMarkerLocked() error {
+	if g.marker == "" {
+		return nil
+	}
+	if _, err := os.Stat(g.marker); err == nil {
+		return nil
+	}
+	return pki.WriteFile(g.marker, []byte("the grants of this server are recorded with epochs\n"), 0o600)
+}
+
+func (g *Grantor) records() Reply {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	r := Reply{Granted: true, Blank: g.blank}
+	for group, e := range g.epochs {
+		r.Records = append(r.Records, GroupRecord{Group: group, Epoch: e.Epoch, Owner: e.Owner})
+	}
+	return r
+}
+
+// Learn is how a server takes part after a change of the members: records are the highest ones a majority of the cluster has (Manager.Records)
+// and members the new set. The records are merged, never lowered, and the grantor counts from now on. Every change of the members gives them
+// to every server of the new set before it takes effect, so that a majority of the new set still has every record.
+func (g *Grantor) Learn(records []GroupRecord, members []string) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	was, old, told := g.blank, maps.Clone(g.epochs), g.told
+	g.blank, g.told = false, slices.Clone(members)
+	for _, r := range records {
+		if cur, ok := g.epochs[r.Group]; !ok || r.Epoch > cur.Epoch {
+			g.epochs[r.Group] = EpochRecord{Epoch: r.Epoch, Owner: r.Owner}
 		}
 	}
 	if err := g.persistLocked(); err != nil {
-		g.blank, g.epochs = was, old
+		g.blank, g.epochs, g.told = was, old, told
 		return fmt.Errorf("lease: recording the epochs: %w", err)
 	}
 	return nil
 }
 
-// Records is the highest record of each of the groups that a majority of the members has.
-func (m *Manager) Records(ctx context.Context, members []string, groups []int32) (map[int32]EpochRecord, error) {
-	out := map[int32]EpochRecord{}
-	for _, group := range groups {
-		r, err := m.probe(ctx, group, members)
-		if err != nil {
-			return nil, err
+// Told is the member list of the last change of the members.
+func (g *Grantor) Told() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.told)
+}
+
+// Records is the highest record of every group that a majority of the members has. A grantor without its records does not count, except in a
+// cluster of one, where there is nobody else.
+func (m *Manager) Records(ctx context.Context, members []string) ([]GroupRecord, error) {
+	top := map[int32]GroupRecord{}
+	n := 0
+	for _, a := range m.ask(ctx, members, Request{Group: AllGroups, DurationMs: m.c.Duration.Milliseconds(), DryRun: true, NoData: true}) {
+		if a.err != nil || a.r.Blank && len(members) > 1 {
+			continue
 		}
-		if r.Owner != "" {
-			out[group] = r
+		n++
+		for _, r := range a.r.Records {
+			if cur, ok := top[r.Group]; !ok || r.Epoch > cur.Epoch {
+				top[r.Group] = r
+			}
 		}
 	}
-	return out, nil
+	if n < majority(members) {
+		return nil, fmt.Errorf("lease: only %d of %d servers gave their records", n, len(members))
+	}
+	return slices.Collect(maps.Values(top)), nil
+}
+
+type answer struct {
+	server string
+	r      Reply
+	err    error
+}
+
+// ask sends the request to every member at once.
+func (m *Manager) ask(ctx context.Context, members []string, req Request) []answer {
+	ctx, cancel := context.WithTimeout(ctx, m.c.Duration-m.c.Margin)
+	defer cancel()
+	results := make(chan answer, len(members))
+	for _, s := range members {
+		m.fl.add(req.Group)
+		go func() {
+			defer m.fl.done(req.Group)
+			if s == m.c.Self {
+				r, err := m.c.Grantor.Decide(m.c.Self, req, m.c.Duration)
+				results <- answer{s, r, err}
+				return
+			}
+			r, err := m.c.Voter.Grant(ctx, s, req)
+			results <- answer{s, r, err}
+		}()
+	}
+	out := make([]answer, 0, len(members))
+	for range members {
+		out = append(out, <-results)
+	}
+	return out
 }
 
 // Epochs lists the records of this grantor.
@@ -102,36 +197,22 @@ func (g *Grantor) Epochs() map[int32]EpochRecord {
 	return maps.Clone(g.epochs)
 }
 
-// probe asks every member what it has recorded of the group, without asking for anything, and returns the highest epoch when a majority
-// answered.
-func (m *Manager) probe(ctx context.Context, group int32, members []string) (EpochRecord, error) {
+// probe asks every member what it has recorded of the group, without asking for anything, and returns the highest record when a majority
+// answered. A grantor without its records does not count as an answer: the server that shares a majority with a promotion might be that one,
+// and the maximum would be too low. blanks counts them all the same, for the operator's claim, which accepts that, and a cluster of one.
+func (m *Manager) probe(ctx context.Context, group int32, members []string, blanks bool) (EpochRecord, error) {
 	req := Request{Group: group, DurationMs: m.c.Duration.Milliseconds(), DryRun: true, NoData: true}
-	ctx, cancel := context.WithTimeout(ctx, m.c.Duration-m.c.Margin)
-	defer cancel()
-	type answer struct {
-		r   Reply
-		err error
-	}
-	results := make(chan answer, len(members))
-	for _, s := range members {
-		go func() {
-			if s == m.c.Self {
-				r, err := m.c.Grantor.Decide(m.c.Self, req, m.c.Duration)
-				results <- answer{r, err}
-				return
-			}
-			r, err := m.c.Voter.Grant(ctx, s, req)
-			results <- answer{r, err}
-		}()
-	}
 	var top EpochRecord
 	n := 0
-	for range members {
-		if a := <-results; a.err == nil {
+	for _, a := range m.ask(ctx, members, req) {
+		if a.err != nil {
+			continue
+		}
+		if !a.r.Blank || blanks || len(members) == 1 {
 			n++
-			if a.r.Owner != "" && (top.Owner == "" || a.r.Epoch > top.Epoch) {
-				top = EpochRecord{Epoch: a.r.Epoch, Owner: a.r.Owner}
-			}
+		}
+		if a.r.Owner != "" && (top.Owner == "" || a.r.Epoch > top.Epoch) {
+			top = EpochRecord{Epoch: a.r.Epoch, Owner: a.r.Owner}
 		}
 	}
 	if n < majority(members) {
@@ -154,7 +235,8 @@ func (m *Manager) roundRequest(ctx context.Context, group int32, members []strin
 	m.mu.Lock()
 	st := m.groups[group]
 	// A one-server cluster has nobody to hear it from: it behaves as before, whatever its files say.
-	req.Held = len(members) == 1 || (st != nil && st.data && st.epoch == req.Epoch && st.have && !st.lost && m.c.Clock.Mono() < st.validUntil-m.c.Margin)
+	// A cluster of one has nobody to hear it from. A directory with an epoch was once in a larger cluster, so the count alone is not enough then.
+	req.Held = len(members) == 1 && req.Epoch == 0 || (st != nil && st.data && st.epoch == req.Epoch && st.have && !st.lost && m.c.Clock.Mono() < st.validUntil-m.c.Margin)
 	m.mu.Unlock()
 	return req
 }
@@ -164,11 +246,11 @@ func (m *Manager) roundRequest(ctx context.Context, group int32, members []strin
 // old directory the group after somebody else was promoted.
 func (m *Manager) applyClaim(ctx context.Context, members []string, req *Request) {
 	group := req.Group
-	at, raised, ok := readClaim(m.c.Dir, group)
+	at, raised, forced, ok := readClaim(m.c.Dir, group)
 	if !ok {
 		return
 	}
-	top, err := m.probe(ctx, group, members)
+	top, err := m.probe(ctx, group, members, forced)
 	if err != nil {
 		m.c.Log.Warn("a new epoch cannot be taken yet", "group", group, "error", err)
 		return
@@ -182,7 +264,7 @@ func (m *Manager) applyClaim(ctx context.Context, members []string, req *Request
 	if next == 0 {
 		next = max(at, top.Epoch, req.Epoch) + 1
 	}
-	if err := writeClaim(m.c.Dir, group, at, next); err == nil {
+	if err := writeClaim(m.c.Dir, group, at, next, forced); err == nil {
 		err = m.c.SetEpoch(group, next)
 		if err == nil {
 			req.Epoch, req.Claim = next, true
@@ -192,19 +274,19 @@ func (m *Manager) applyClaim(ctx context.Context, members []string, req *Request
 	m.c.Log.Error("writing the new epoch", "group", group)
 }
 
-func readClaim(dir string, group int32) (at, raised int64, ok bool) {
+func readClaim(dir string, group int32) (at, raised int64, forced, ok bool) {
 	b, err := os.ReadFile(MarkerPath(dir, ClaimMarker, group))
 	if err != nil {
-		return 0, 0, false
+		return 0, 0, false, false
 	}
-	if _, err := fmt.Sscan(string(b), &at, &raised); err != nil {
-		return 0, 0, false
+	if _, err := fmt.Sscan(string(b), &at, &raised, &forced); err != nil {
+		return 0, 0, false, false
 	}
-	return at, raised, true
+	return at, raised, forced, true
 }
 
-func writeClaim(dir string, group int32, at, raised int64) error {
-	return writeMarker(dir, ClaimMarker, group, fmt.Sprintf("%d %d", at, raised))
+func writeClaim(dir string, group int32, at, raised int64, forced bool) error {
+	return writeMarker(dir, ClaimMarker, group, fmt.Sprintf("%d %d %t", at, raised, forced))
 }
 
 // wonData runs after a round that granted the lease for the data directory.
@@ -216,7 +298,7 @@ func (m *Manager) wonData(group int32, req Request) {
 	// The activation of the rule: a running primary that holds its lease takes epoch 1, so that every directory left over from before
 	// (epoch 0) is refused. Never during a hand-over or a failover.
 	if req.Epoch == 0 && m.c.Epoch != nil && m.c.Activate != nil && m.c.Activate(group) && m.adoptionOf(group) == nil && !m.Relinquished(group) {
-		if err := ClaimEpoch(m.c.Dir, group, 0); err != nil {
+		if err := ClaimEpoch(m.c.Dir, group, 0, false); err != nil {
 			m.c.Log.Warn("switching the epoch rule on", "group", group, "error", err)
 		}
 	}
@@ -274,11 +356,11 @@ func (m *Manager) TakeEpoch(ctx context.Context, group int32) (int64, error) {
 	rl := m.rmuFor(group)
 	rl.Lock()
 	defer rl.Unlock()
-	t, ok := m.topologyNow()
-	if !ok {
+	members := m.memberList()
+	if len(members) == 0 {
 		return 0, errors.New("lease: the members of the cluster are not known")
 	}
-	top, err := m.probe(ctx, group, t.Members)
+	top, err := m.probe(ctx, group, members, false)
 	if err != nil {
 		return 0, err
 	}
@@ -288,8 +370,8 @@ func (m *Manager) TakeEpoch(ctx context.Context, group int32) (int64, error) {
 	req := Request{Group: group, DurationMs: m.c.Duration.Milliseconds(), Epoch: top.Epoch + 1, Claim: true}
 	ctx, cancel := context.WithTimeout(ctx, m.c.Duration-m.c.Margin)
 	defer cancel()
-	results := make(chan bool, len(t.Members))
-	for _, s := range t.Members {
+	results := make(chan bool, len(members))
+	for _, s := range members {
 		m.fl.add(group)
 		go func() {
 			defer m.fl.done(group)
@@ -304,13 +386,13 @@ func (m *Manager) TakeEpoch(ctx context.Context, group int32) (int64, error) {
 		}()
 	}
 	n := 0
-	for range t.Members {
+	for range members {
 		if <-results {
 			n++
 		}
 	}
-	if n < majority(t.Members) {
-		return 0, fmt.Errorf("lease: only %d of %d servers recorded epoch %d of shard group %d", n, len(t.Members), req.Epoch, group)
+	if n < majority(members) {
+		return 0, fmt.Errorf("lease: only %d of %d servers recorded epoch %d of shard group %d", n, len(members), req.Epoch, group)
 	}
 	return req.Epoch, nil
 }
@@ -318,7 +400,33 @@ func (m *Manager) TakeEpoch(ctx context.Context, group int32) (int64, error) {
 // ClaimEpoch writes the claim marker of a group (ClaimMarker). The operator's command uses it, with kingresd stopped, when a lost server
 // must be given up; a proven rollback uses it to give the group back to its old primary. at is the highest epoch of the group that existed when
 // the decision was made (the command and the leader read it from a majority).
-func ClaimEpoch(dir string, group int32, at int64) error { return writeClaim(dir, group, at, 0) }
+// force is the operator's: grantors that lost their records count too.
+func ClaimEpoch(dir string, group int32, at int64, force bool) error {
+	return writeClaim(dir, group, at, 0, force)
+}
+
+// Highest is the highest epoch of the group that a majority records, for a claim.
+func (m *Manager) Highest(ctx context.Context, group int32, force bool) (int64, error) {
+	members := m.memberList()
+	r, err := m.probe(ctx, group, members, force)
+	return r.Epoch, err
+}
+
+// Retake gives the group back to this server after a failover that did not promote: when the highest epoch belongs to one of unpromoted,
+// which the leader has proved to be a standby still, a claim above it is written. Any other owner of a higher epoch is left alone.
+func (m *Manager) Retake(ctx context.Context, group int32, unpromoted []string) error {
+	if m.c.Epoch == nil || len(unpromoted) == 0 {
+		return nil
+	}
+	top, err := m.probe(ctx, group, m.memberList(), false)
+	if err != nil {
+		return err
+	}
+	if top.Epoch <= m.c.Epoch(group) || !slices.Contains(unpromoted, top.Owner) {
+		return nil
+	}
+	return ClaimEpoch(m.c.Dir, group, top.Epoch, false)
+}
 
 // HeldPrimary is a primary this server holds back because of the epochs, and why.
 type HeldPrimary struct {
@@ -363,8 +471,17 @@ func (m *Manager) HeldReason() string {
 }
 
 // Members are the servers of the cluster as last read.
-func (m *Manager) Members() []string {
+func (m *Manager) Members() []string { return m.memberList() }
+
+// memberList is the cached list; a cache that names one server or none gives way to a longer list that a change of the members told the
+// grantor of (a cache written before the second server joined).
+func (m *Manager) memberList() []string {
 	t, _ := m.topologyNow()
+	if len(t.Members) <= 1 && m.c.Grantor != nil {
+		if told := m.c.Grantor.Told(); len(told) > 1 {
+			return told
+		}
+	}
 	return t.Members
 }
 

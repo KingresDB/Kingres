@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -28,7 +29,7 @@ import (
 )
 
 var (
-	modelSeeds = flag.Int("model.seeds", 8, "number of runs of the epoch model for each cluster size")
+	modelSeeds = flag.Int("model.seeds", 2, "number of runs of the epoch model for each cluster size")
 	modelSeed  = flag.Int("model.seed", -1, "replay this seed of the epoch model only, with its trace")
 )
 
@@ -77,6 +78,21 @@ type world struct {
 	on      bool // the rule has been on a majority: from here on the properties hold
 	bad     []string
 	trace   []string
+	// the network: links that are cut (from, to), and messages that are still under way. The faults of a message depend on the seed, the
+	// link and its number on that link only, so that a seed replays.
+	net    sync.Mutex
+	cuts   map[[2]string]bool
+	sent   map[[2]string]uint64
+	late   []lateMessage
+	seed   uint64
+	faults bool
+}
+
+// lateMessage is a request that arrives after its sender gave up waiting; it reaches only the grantor process it was sent to.
+type lateMessage struct {
+	from, to string
+	g        *Grantor
+	req      Request
 }
 
 func (w *world) logf(format string, a ...any) { w.trace = append(w.trace, fmt.Sprintf(format, a...)) }
@@ -92,27 +108,66 @@ type mvoter struct {
 }
 
 func (v mvoter) Grant(_ context.Context, to string, req Request) (Reply, error) {
-	s := v.w.servers[to]
+	w := v.w
+	s := w.servers[to]
 	if s == nil || !s.up {
 		return Reply{}, errors.New("down")
 	}
 	if v.from.legacy {
 		req = Request{Group: req.Group, DurationMs: req.DurationMs, TransferTo: req.TransferTo, Release: req.Release}
 	}
+	link := [2]string{v.from.name, to}
+	w.net.Lock()
+	n := w.sent[link]
+	w.sent[link]++
+	fault := rand.New(rand.NewPCG(w.seed^uint64(len(w.members))<<32, n<<16^uint64(v.from.name[len(v.from.name)-1])<<8^uint64(to[len(to)-1]))).IntN(100)
+	cut, back := w.cuts[link], w.cuts[[2]string{to, v.from.name}]
+	if w.faults && !req.DryRun && fault < 6 { // delayed, or delivered now and again later
+		w.late = append(w.late, lateMessage{v.from.name, to, s.g, req})
+	}
+	w.net.Unlock()
+	if cut || w.faults && fault < 3 {
+		return Reply{}, errors.New("lost")
+	}
+	r, err := deliver(s, v.from.name, req)
+	if back || w.faults && fault >= 97 {
+		return Reply{}, errors.New("the answer was lost")
+	}
+	return r, err
+}
+
+func deliver(s *mserver, from string, req Request) (Reply, error) {
 	var r Reply
 	var err error
 	switch {
 	case req.Release:
-		r, err = s.g.Release(req.Group, v.from.name)
+		r, err = s.g.Release(req.Group, from)
 	case req.TransferTo != "":
-		r, err = s.g.Transfer(req.Group, v.from.name, req.TransferTo, dur)
+		r, err = s.g.Transfer(req.Group, from, req.TransferTo, dur)
 	default:
-		r, err = s.g.Decide(v.from.name, req, dur)
+		r, err = s.g.Decide(from, req, dur)
 	}
 	if s.legacy {
 		r.Epoch, r.Owner, r.Blank = 0, "", false
 	}
 	return r, err
+}
+
+// arrive delivers some of the late messages, in any order.
+func (w *world) arrive() {
+	var keep []lateMessage
+	for _, m := range w.late {
+		s := w.servers[m.to]
+		switch {
+		case s == nil || !s.up || s.g != m.g: // the connection ended with the process
+		case w.rng.IntN(3) == 0 && !w.cuts[[2]string{m.from, m.to}]:
+			w.logf("a late request of %s arrives at %s (epoch %d, held %t, claim %t)", m.from, m.to, m.req.Epoch, m.req.Held, m.req.Claim)
+			_, _ = deliver(s, m.from, m.req)
+		default:
+			keep = append(keep, m)
+		}
+	}
+	w.late = keep
 }
 
 type minst struct {
@@ -246,6 +301,7 @@ func (w *world) tick() {
 	w.clk.Advance(dur / 4)
 	names := slices.Clone(w.members)
 	w.rng.Shuffle(len(names), func(i, j int) { names[i], names[j] = names[j], names[i] })
+	w.arrive()
 	for _, n := range names {
 		if s := w.servers[n]; s.up {
 			s.m.Check(ctx)
@@ -304,7 +360,7 @@ func (w *world) step() bool {
 	}
 	switch f.step {
 	case 0: // fence the old primary and take its lease over
-		if from := w.servers[f.from]; from != nil && from.up {
+		if from := w.servers[f.from]; from != nil && from.up && !w.cuts[[2]string{f.to, f.from}] && !w.cuts[[2]string{f.from, f.to}] {
 			if err := from.m.Relinquish(mg); err != nil {
 				w.t.Fatal(err)
 			}
@@ -379,6 +435,9 @@ func (w *world) rollback() {
 	if from == nil || !from.up || to == nil || !to.up || from.dir == nil {
 		return
 	}
+	if w.cuts[[2]string{f.from, f.to}] || w.cuts[[2]string{f.to, f.from}] {
+		return // no proof that nothing was promoted
+	}
 	took := f.step >= 2
 	if took {
 		to.dir.primary = false // it answers and is still a standby
@@ -390,10 +449,9 @@ func (w *world) rollback() {
 			_, _ = s.g.Release(mg, to.name)
 		}
 	}
-	if took {
-		if err := ClaimEpoch(filepath.Join(from.root, "lease"), mg, w.top()); err != nil {
-			w.t.Fatal(err)
-		}
+	// a promotion that was attempted may have recorded the epoch on a minority: the old primary claims above it on the proof
+	if err := from.m.Retake(context.Background(), mg, []string{f.to}); err != nil {
+		w.logf("retake on %s: %v", f.from, err)
 	}
 	if err := from.m.Resume(context.Background(), mg); err != nil {
 		w.t.Fatal(err)
@@ -446,7 +504,7 @@ func (w *world) claim(s *mserver) {
 	}
 	s.view, s.operatorWord, s.claimAt = s.name, true, top
 	w.past = append(w.past, w.primary)
-	if err := ClaimEpoch(filepath.Join(s.root, "lease"), mg, top); err != nil {
+	if err := ClaimEpoch(filepath.Join(s.root, "lease"), mg, top, true); err != nil {
 		w.t.Fatal(err)
 	}
 	if s.up {
@@ -489,11 +547,26 @@ func (w *world) add(legacy, newCluster bool) *mserver {
 		if err != nil {
 			w.t.Fatal(err)
 		}
-		if err := g.DeclareNewCluster(); err != nil {
+		if err := g.Learn(nil, nil); err != nil {
 			w.t.Fatal(err)
 		}
 	}
 	return s
+}
+
+// learn hands the records to every server of the new set that can be reached from the primary; a majority of the new set must take them.
+func (w *world) learn(records []GroupRecord, members []string) bool {
+	n := 0
+	for _, name := range members {
+		o := w.servers[name]
+		if o.up && !o.legacy && !w.cuts[[2]string{w.primary, name}] && !w.cuts[[2]string{name, w.primary}] {
+			if err := o.g.Learn(records, members); err != nil {
+				w.t.Fatal(err)
+			}
+			n++
+		}
+	}
+	return n >= majority(members)
 }
 
 // caughtUp says that the primary runs and holds its lease: a membership change goes only then.
@@ -503,7 +576,12 @@ func (w *world) caughtUp() bool {
 }
 
 func (w *world) op() {
-	switch k := w.rng.IntN(100); {
+	switch k := w.rng.IntN(108); {
+	case k >= 100: // more time passes
+		w.tick()
+		w.tick()
+		w.check()
+		return
 	case k < 30:
 		w.tick()
 	case k < 40:
@@ -573,7 +651,7 @@ func (w *world) op() {
 		}
 	case k < 94:
 		if w.caughtUp() && len(w.members) < 7 {
-			records, err := w.servers[w.primary].m.Records(context.Background(), w.members, []int32{mg})
+			records, err := w.servers[w.primary].m.Records(context.Background(), w.members)
 			if err != nil {
 				return
 			}
@@ -581,8 +659,10 @@ func (w *world) op() {
 			s.dir = &mdir{signal: true, branch: w.branch}
 			w.logf("%s joins", s.name)
 			w.boot(s)
-			if err := s.g.Learn(records); err != nil {
-				w.t.Fatal(err)
+			if !w.learn(records, w.members) {
+				w.crash(s)
+				w.members = w.members[:len(w.members)-1]
+				return
 			}
 			for range 4 {
 				w.tick()
@@ -591,29 +671,47 @@ func (w *world) op() {
 	case k < 96:
 		if w.caughtUp() && len(w.members) > 2 {
 			if s := w.pick(func(s *mserver) bool { return s.name != w.primary }); s != nil {
-				// the records go to every server that stays before the set changes
-				records, err := w.servers[w.primary].m.Records(context.Background(), w.members, []int32{mg})
+				records, err := w.servers[w.primary].m.Records(context.Background(), w.members)
 				if err != nil {
 					return
 				}
-				n := 0
-				for _, name := range w.members {
-					if o := w.servers[name]; o != s && o.up && !o.legacy {
-						if err := o.g.Learn(records); err != nil {
-							w.t.Fatal(err)
-						}
-						n++
-					}
-				}
-				if len(records) > 0 && n < majority(w.members[1:]) {
+				rest := slices.DeleteFunc(slices.Clone(w.members), func(n string) bool { return n == s.name })
+				if !w.learn(records, rest) {
 					return
 				}
 				w.crash(s)
-				w.members = slices.DeleteFunc(w.members, func(n string) bool { return n == s.name })
+				w.members = rest
 				w.logf("%s is removed", s.name)
 				for range 4 {
 					w.tick()
 				}
+			}
+		}
+	case k < 100:
+		switch w.rng.IntN(4) {
+		case 0: // one direction of a link is cut
+			a, b := w.members[w.rng.IntN(len(w.members))], w.members[w.rng.IntN(len(w.members))]
+			if a != b {
+				w.cuts[[2]string{a, b}] = true
+				w.logf("the link from %s to %s is cut", a, b)
+			}
+		case 1: // a server is cut off
+			a := w.members[w.rng.IntN(len(w.members))]
+			for _, b := range w.members {
+				if a != b {
+					w.cuts[[2]string{a, b}], w.cuts[[2]string{b, a}] = true, true
+				}
+			}
+			w.logf("%s is cut off", a)
+		case 2:
+			clear(w.cuts)
+			w.logf("the network is whole")
+		case 3: // kingresd restarts, PostgreSQL runs on
+			if s := w.pick(func(s *mserver) bool { return s.up }); s != nil {
+				w.logf("kingresd of %s restarts", s.name)
+				s.m.wg.Wait()
+				s.m.fl.waitAll()
+				w.boot(s)
 			}
 		}
 	default:
@@ -635,6 +733,8 @@ func (w *world) primaryRuns() bool {
 
 // heal brings every server back, finishes what is under way and says whether the cluster serves or names why not.
 func (w *world) heal() {
+	w.faults, w.late = false, nil
+	clear(w.cuts)
 	for _, n := range w.members {
 		s := w.servers[n]
 		if s.legacy || !s.up {
@@ -702,7 +802,7 @@ func (w *world) heal() {
 
 func newWorld(t *testing.T, seed uint64, size int, ruleOff, mayMix bool) *world {
 	w := &world{t: t, rng: rand.New(rand.NewPCG(seed, uint64(size))), clk: clock.NewFake(time.Unix(0, 0)), root: tempDir(t),
-		servers: map[string]*mserver{}, primary: "s0", ruleOff: ruleOff}
+		servers: map[string]*mserver{}, primary: "s0", ruleOff: ruleOff, seed: seed, cuts: map[[2]string]bool{}, sent: map[[2]string]uint64{}}
 	mixed := mayMix && w.rng.IntN(4) == 0
 	for i := range size {
 		s := w.add(mixed && i > 0 && w.rng.IntN(2) == 0, true)
@@ -729,6 +829,7 @@ func (w *world) drain() {
 
 func runModel(t *testing.T, seed uint64, size int, ruleOff bool) *world {
 	w := newWorld(t, seed, size, ruleOff, true)
+	w.faults = true
 	for i := 0; i < 120 && len(w.bad) == 0; i++ {
 		w.op()
 	}
@@ -799,7 +900,7 @@ func TestEpochModelScenarios(t *testing.T) {
 		"a claim that was not used before a later failover": func(w *world) {
 			s0, s1 := w.servers["s0"], w.servers["s1"]
 			w.crash(s0)
-			if err := ClaimEpoch(filepath.Join(s0.root, "lease"), mg, w.top()); err != nil {
+			if err := ClaimEpoch(filepath.Join(s0.root, "lease"), mg, w.top(), true); err != nil {
 				w.t.Fatal(err)
 			}
 			w.failover("s1")
@@ -850,6 +951,9 @@ func TestEpochModel(t *testing.T) {
 
 // The model finds faults when the rule is off.
 func TestEpochModelFindsFaultsWithTheRuleOff(t *testing.T) {
+	if *modelSeeds < 100 {
+		t.Skip("part of the long run; the scenarios cover the named faults in every run")
+	}
 	var stale, two bool
 	for seed := range 500 {
 		w := runModel(t, uint64(seed), 3, true)

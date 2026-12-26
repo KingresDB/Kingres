@@ -26,7 +26,7 @@ func newGrantor(t *testing.T, clk clock.Clock, dir string) *Grantor {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := g.DeclareNewCluster(); err != nil {
+	if err := g.Learn(nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	return g

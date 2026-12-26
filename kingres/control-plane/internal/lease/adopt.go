@@ -278,11 +278,11 @@ func (m *Manager) Transfer(ctx context.Context, group int32, to string) (Transfe
 	if err := m.primaryRunning(ctx, group); err != nil {
 		return TransferResult{}, err
 	}
-	t, ok := m.topologyNow()
+	_, ok := m.topologyNow()
 	if !ok {
 		return TransferResult{}, errors.New("lease: the members of the cluster are not known")
 	}
-	members := t.Members
+	members := m.memberList()
 	need := majority(members)
 	// The marker is on disk before the first request, as ReleaseGroup does (F2-03, phase 5 review L6): a restart of kingresd between the answer
 	// of a majority and the end of this call must not renew, or start a primary, for a group that was handed over. A transfer that fails puts
@@ -363,7 +363,7 @@ func (m *Manager) ReleaseGroup(ctx context.Context, group int32) (TransferResult
 	// A round ends when a majority answered: the request to the last grantor may still be on its way, and must not be
 	// received after the release (FO-13).
 	m.fl.wait(group)
-	t, ok := m.topologyNow()
+	_, ok := m.topologyNow()
 	if !ok {
 		m.mu.Lock()
 		if !was {
@@ -375,7 +375,7 @@ func (m *Manager) ReleaseGroup(ctx context.Context, group int32) (TransferResult
 		m.mu.Unlock()
 		return TransferResult{}, errors.New("lease: the members of the cluster are not known")
 	}
-	members := t.Members
+	members := m.memberList()
 	need := majority(members)
 	req := Request{Group: group, DurationMs: m.c.Duration.Milliseconds(), Release: true}
 	rctx, cancel := context.WithTimeout(ctx, m.c.Duration-m.c.Margin)
