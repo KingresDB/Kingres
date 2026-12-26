@@ -4578,7 +4578,7 @@ export interface paths {
         };
         /**
          * List the databases and their Warm-up switch
-         * @description Added in 0.41.0 (phase 20). Per database: the switch, its state (`installing`, `on`, `off`, `failed` with the reason) and what was installed: per instance the extension, its schema and version, and whether this switch created it. Read from the system database; no server is read.
+         * @description Added in 0.41.0 (phase 20). Per database: the switch, its state (`installing`, `on`, `off`, `failed` with the reason) and what was installed: per instance the extension, its schema and version, and whether this switch created it. Read from the system database; no server is read. 409 `warmup_disabled` while Warm-up is switched off.
          */
         get: operations["listWarmupDatabases"];
         put?: never;
@@ -4730,7 +4730,7 @@ export interface paths {
         };
         /**
          * List the warm-up runs
-         * @description Added in 0.41.0 (phase 20). Newest first. The relations of a listed run are empty; read the run for them.
+         * @description Added in 0.41.0 (phase 20). Newest first. The relations of a listed run are empty; read the run for them. 409 `warmup_disabled` (part `manual`).
          */
         get: operations["listWarmupRuns"];
         put?: never;
@@ -4757,7 +4757,7 @@ export interface paths {
         };
         /**
          * Get a warm-up run
-         * @description Added in 0.41.0 (phase 20). With the items per instance and the first relations of the run (at most 2000). 404 `not_found`.
+         * @description Added in 0.41.0 (phase 20). With the items per instance and the first relations of the run (at most 2000). 404 `not_found`. 409 `warmup_disabled` (part `manual`).
          */
         get: operations["getWarmupRun"];
         put?: never;
@@ -27200,6 +27200,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];
         };
@@ -27492,6 +27493,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];
         };
@@ -27545,6 +27547,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];
         };

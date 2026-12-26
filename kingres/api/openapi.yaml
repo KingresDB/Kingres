@@ -6432,7 +6432,7 @@ paths:
       operationId: listWarmupDatabases
       summary: List the databases and their Warm-up switch
       description: |
-        Added in 0.41.0 (phase 20). Per database: the switch, its state (`installing`, `on`, `off`, `failed` with the reason) and what was installed: per instance the extension, its schema and version, and whether this switch created it. Read from the system database; no server is read.
+        Added in 0.41.0 (phase 20). Per database: the switch, its state (`installing`, `on`, `off`, `failed` with the reason) and what was installed: per instance the extension, its schema and version, and whether this switch created it. Read from the system database; no server is read. 409 `warmup_disabled` while Warm-up is switched off.
       tags: [Warm-up]
       x-required-role: kingres_readonly
       parameters:
@@ -6448,6 +6448,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /warmup/databases/{databaseName}:
@@ -6673,7 +6674,7 @@ paths:
       operationId: listWarmupRuns
       summary: List the warm-up runs
       description: |
-        Added in 0.41.0 (phase 20). Newest first. The relations of a listed run are empty; read the run for them.
+        Added in 0.41.0 (phase 20). Newest first. The relations of a listed run are empty; read the run for them. 409 `warmup_disabled` (part `manual`).
       tags: [Warm-up]
       x-required-role: kingres_readonly
       parameters:
@@ -6693,6 +6694,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /warmup/runs/{runId}:
@@ -6706,7 +6708,7 @@ paths:
       operationId: getWarmupRun
       summary: Get a warm-up run
       description: |
-        Added in 0.41.0 (phase 20). With the items per instance and the first relations of the run (at most 2000). 404 `not_found`.
+        Added in 0.41.0 (phase 20). With the items per instance and the first relations of the run (at most 2000). 404 `not_found`. 409 `warmup_disabled` (part `manual`).
       tags: [Warm-up]
       x-required-role: kingres_readonly
       responses:
@@ -6720,6 +6722,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { $ref: '#/components/responses/NotFound' }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/UnprocessableEntity' }
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
   /warmup/runs/{runId}/pause:
