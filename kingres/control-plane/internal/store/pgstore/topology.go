@@ -139,14 +139,7 @@ func (s *Store) ReplicationTopology(ctx context.Context) (api.ReplicationTopolog
 
 	dead := s.deadServers(ctx, cat)
 	leases := s.leaseViews(ctx, cat, groupIDs, s.silentServers(ctx, cat))
-	managed := map[int32]string{}
-	if list, err := s.opts.HA.Standbys().List(ctx); err == nil {
-		for _, sb := range list {
-			if sb.CatalogNode != 0 {
-				managed[sb.CatalogNode] = "kingres_standby_" + strconv.FormatInt(sb.ID, 10)
-			}
-		}
-	}
+	managed := s.managedStandbyNames(ctx)
 	topo := api.ReplicationTopology{GeneratedAt: s.now().UTC(), Groups: make([]api.ShardGroup, 0, len(groupIDs))}
 	for i, g := range groupIDs {
 		sg := buildGroupLive(cat, g, readings[i], managed, dead)
@@ -154,6 +147,22 @@ func (s *Store) ReplicationTopology(ctx context.Context) (api.ReplicationTopolog
 		topo.Groups = append(topo.Groups, sg)
 	}
 	return topo, nil
+}
+
+// managedStandbyNames maps a catalog node of a standby that kingresd created to its application name.
+func (s *Store) managedStandbyNames(ctx context.Context) map[int32]string {
+	managed := map[int32]string{}
+	if s.opts.HA == nil {
+		return managed
+	}
+	if list, err := s.opts.HA.Standbys().List(ctx); err == nil {
+		for _, sb := range list {
+			if sb.CatalogNode != 0 {
+				managed[sb.CatalogNode] = "kingres_standby_" + strconv.FormatInt(sb.ID, 10)
+			}
+		}
+	}
+	return managed
 }
 
 // buildGroup assembles one shard group of the topology.
@@ -207,12 +216,13 @@ func buildGroupLive(cat *catalog, g int32, rd primaryReading, managed map[int32]
 			}
 		} else if n.Active {
 			m.State = "running"
-			streaming := false
+			streaming, matched := false, false
 			for i, w := range rd.senders {
 				if used[i] || !w.matches(n, managed[n.ID]) {
 					continue
 				}
 				used[i] = true
+				matched = true
 				streaming = w.State == "streaming"
 				if w.SyncState == "async" || w.SyncState == "potential" || w.SyncState == "sync" || w.SyncState == "quorum" {
 					ss := w.SyncState
@@ -221,6 +231,10 @@ func buildGroupLive(cat *catalog, g int32, rd primaryReading, managed map[int32]
 				m.LagBytes = w.LagBytes
 				m.LagSeconds = w.LagSeconds
 				break
+			}
+			if hasPrimary && rd.ok && !matched {
+				// The catalog lists it and the primary has no connection from it: it is not shown as running (issue 126).
+				m.State = "degraded"
 			}
 			if hasPrimary && !streaming && group.Health == "healthy" {
 				group.Health = "degraded"

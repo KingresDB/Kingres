@@ -32,6 +32,9 @@ func (d *direct) Leader(context.Context) (string, bool, error) { return d.leader
 func (d *direct) Forward(ctx context.Context, _ string, req internalapi.ForwardRequest) (internalapi.ForwardResponse, error) {
 	d.calls++
 	d.lastReq = req
+	if d.target == nil {
+		return internalapi.ForwardResponse{}, errors.New("the leader does not answer")
+	}
 	return d.target.ServeForwarded(ctx, "follower-1", req)
 }
 

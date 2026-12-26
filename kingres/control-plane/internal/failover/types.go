@@ -731,7 +731,7 @@ type OldPrimaryRec struct {
 // WarningKinds are the events that make a finished run "completedWithWarnings" (F3-15): a step that never fails but
 // did not do all it could.
 var WarningKinds = []string{"repointSkipped", "repointNotStreaming", "syncNamesPending", "preparedRemain", "oldPrimaryNotStopped",
-	"recoverPreparedError", "recoverPreparedOnNewError", "checkClusterError", "standbysGoneSkipped"}
+	"recoverPreparedError", "recoverPreparedOnNewError", "checkClusterError", "standbysGoneSkipped", "certificateAuthorityMissing"}
 
 // CountAutomaticSQL adds one to the counter of automatic failovers when the run of $1 is automatic and was not counted yet (design 4.4).
 const CountAutomaticSQL = `WITH c AS (UPDATE kingres_cp.failover_run SET counted = true WHERE task_id = $1 AND NOT counted AND trigger = 'automatic' RETURNING 1)

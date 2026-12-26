@@ -920,12 +920,37 @@ func (r *Runner) openGate(ctx context.Context, j journal.Journal) (bool, error) 
 	if ok, err := r.P.CheckAuthority(ctx); err == nil && !ok {
 		r.P.Alert(ctx, AlertAuthority, "critical", "cluster", AuthorityMessage, true)
 		_ = r.Journal.Event(journal.StepGateOpen, "certificateAuthorityMissing", nil)
+		// The report rows were written at B7, so the warning is added to them here (issue 123): the failover ends "completedWithWarnings" and names it.
+		if w, ok := r.P.(runWarner); ok && r.taskID(j) > 0 {
+			if werr := w.WarnRun(ctx, r.taskID(j), journal.StepGateOpen, "certificateAuthorityMissing", map[string]any{"message": AuthorityMessage}); werr != nil {
+				_ = r.Journal.Event(journal.StepGateOpen, "certificateAuthorityWarningNotRecorded", map[string]any{"error": werr.Error()})
+			}
+		}
 	} else if err == nil {
 		r.P.Alert(ctx, AlertAuthority, "critical", "cluster", "", false)
 	}
 	// The bootstrap is over: a warning that it raised while it waited (no majority, a lease still held by the old leader) is not true any more.
 	r.P.Alert(ctx, "failoverBlocked", "warning", "group:0", "", false)
 	return false, r.Journal.Event(journal.StepGateOpen, "gateOpened", nil)
+}
+
+// runWarner is what the ports may offer besides Ports: adding an event to the report of the run of a task.
+type runWarner interface {
+	WarnRun(ctx context.Context, taskID int64, step, kind string, detail map[string]any) error
+}
+
+// taskID is the task whose report this bootstrap writes: the one it recorded, or the old leader's task of a planned switchover.
+func (r *Runner) taskID(j journal.Journal) int64 {
+	if cur, ok := r.Journal.Current(); ok {
+		j = cur
+	}
+	if j.TaskID > 0 {
+		return j.TaskID
+	}
+	if j.Planned != nil {
+		return j.Planned.TaskID
+	}
+	return 0
 }
 
 // AlertAuthority is the alert of a new leader that has no key of the certificate authority.

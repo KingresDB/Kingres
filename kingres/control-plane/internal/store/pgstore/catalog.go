@@ -6,8 +6,12 @@ package pgstore
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"sort"
+	"strconv"
+	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -611,7 +615,10 @@ func (s *Store) ClusterSummary(ctx context.Context) (store.ClusterSummary, error
 		}
 	}
 	replicas := s.replicaTarget(ctx, cat)
-	sum.UnderReplicatedGroups = groupsBelow(cat, replicas, dead)
+	// The groups are judged as the topology judges them (issue 126): a standby that the catalog lists and that does not stream is not a copy, and the group is
+	// degraded. The overview read the catalog only and said healthy while the topology showed the map group degraded.
+	var degraded []string
+	sum.StandbyCounts, sum.UnderReplicatedGroups, degraded = judgeGroups(s.groupStates(ctx, cat, dead, down), replicas)
 	for _, stats := range perDB {
 		for g, gb := range stats {
 			total := gb.Active + gb.Moving + gb.Orphan
@@ -646,6 +653,10 @@ func (s *Store) ClusterSummary(ctx context.Context) (store.ClusterSummary, error
 	sum.RebalanceTaskID = s.runningRebalance(ctx)
 	sum.RebalanceRunning = sum.RebalanceTaskID != nil
 	sum.Health = clusterHealth(sum, len(down))
+	if sum.Health == "healthy" && len(degraded) > 0 {
+		sum.Health = "degraded"
+	}
+	sum.HealthReasons = healthReasons(sum, down, degraded)
 	return sum, nil
 }
 
@@ -760,13 +771,140 @@ func (s *Store) replicaTarget(ctx context.Context, cat *catalog) int {
 	return max(0, min(want, len(cat.servers)-1, 3))
 }
 
-// groupsBelow counts the groups with fewer live standbys than the target (a group without a live primary is counted as unavailable, not here).
-func groupsBelow(cat *catalog, target int, dead map[string]bool) int {
-	n := 0
-	for g := range cat.groups {
-		if un, under := groupHealthLive(cat, g, target, dead); !un && under {
-			n++
+// judgeGroups counts, over the groups with a primary that answers, the standbys that stream, the groups below the target, and names every group that is not healthy.
+func judgeGroups(states []groupState, replicas int) (counts []int, under int, degraded []string) {
+	for _, st := range states {
+		if st.unavailable {
+			continue
+		}
+		counts = append(counts, st.standbys)
+		if st.standbys < replicas {
+			under++
+		}
+		switch {
+		case st.standbys < replicas:
+			degraded = append(degraded, fmt.Sprintf("%s: %d of %d standbys are streaming", groupName(st.group), st.standbys, replicas))
+		case st.unread:
+			degraded = append(degraded, groupName(st.group)+": the replication state cannot be read from its primary")
+		case st.health != "healthy":
+			degraded = append(degraded, groupName(st.group)+": a standby is not streaming")
 		}
 	}
-	return n
+	return counts, under, degraded
+}
+
+// groupState is what the overview knows of one shard group.
+type groupState struct {
+	group       int32
+	unavailable bool // no primary that answers: counted elsewhere
+	unread      bool // the primary could not be asked about its standbys
+	standbys    int  // standbys that run and stream (the catalog's count when unread)
+	health      string
+}
+
+// groupStates reads the primaries and judges every group with the rule of the topology (buildGroupLive), ordered by group id.
+func (s *Store) groupStates(ctx context.Context, cat *catalog, dead map[string]bool, down map[int32]bool) []groupState {
+	ids := make([]int32, 0, len(cat.groups))
+	for g := range cat.groups {
+		ids = append(ids, g)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	read := s.readRepl
+	if read == nil {
+		read = s.readPrimaryCached
+	}
+	readings := make([]primaryReading, len(ids))
+	var wg sync.WaitGroup
+	for i, g := range ids {
+		pr, ok := cat.activePrimary(g)
+		if !ok || down[g] || dead[cat.byNode[pr.ID].ID] {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			readings[i] = read(ctx, pr)
+		}()
+	}
+	wg.Wait()
+	managed := s.managedStandbyNames(ctx)
+	out := make([]groupState, len(ids))
+	for i, g := range ids {
+		sg := buildGroupLive(cat, g, readings[i], managed, dead)
+		st := groupState{group: g, health: sg.Health, unavailable: sg.Health == "unavailable" || down[g]}
+		st.unread = !st.unavailable && !readings[i].ok
+		for _, m := range sg.Standbys {
+			if m.State == "running" {
+				st.standbys++
+			}
+		}
+		out[i] = st
+	}
+	return out
+}
+
+// readPrimaryCached is readPrimary with an answer reused for primaryProbeTTL, as the probe of the primaries reuses its own: the console asks for the overview every
+// few seconds. A failed reading is not kept.
+func (s *Store) readPrimaryCached(ctx context.Context, n node) primaryReading {
+	key := n.Host + ":" + strconv.Itoa(n.Port)
+	s.probeMu.Lock()
+	c, ok := s.replRead[key]
+	s.probeMu.Unlock()
+	if ok && s.monotonic()-c.at < primaryProbeTTL {
+		return c.reading
+	}
+	r := s.readPrimary(ctx, n)
+	s.probeMu.Lock()
+	defer s.probeMu.Unlock()
+	if s.replRead == nil {
+		s.replRead = map[string]cachedReading{}
+	}
+	if r.ok {
+		s.replRead[key] = cachedReading{at: s.monotonic(), reading: r}
+	} else {
+		delete(s.replRead, key)
+	}
+	return r
+}
+
+type cachedReading struct {
+	at      time.Duration // on the monotonic clock of the probe
+	reading primaryReading
+}
+
+func groupName(g int32) string {
+	if g == 0 {
+		return "shard group 0 (the map group)"
+	}
+	return "shard group " + strconv.Itoa(int(g))
+}
+
+// healthReasons says why a summary is not healthy.
+func healthReasons(sum store.ClusterSummary, down map[int32]bool, degraded []string) []string {
+	out := []string{}
+	if !sum.MapGroupAvailable {
+		out = append(out, "the map group has no primary that answers")
+	}
+	var ids []int32
+	for g := range down {
+		ids = append(ids, g)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	for _, g := range ids {
+		out = append(out, groupName(g)+": the primary does not accept connections")
+	}
+	add := func(n int, format string) {
+		if n > 0 {
+			out = append(out, fmt.Sprintf(format, n))
+		}
+	}
+	add(sum.Buckets.Unavailable, "%d buckets are unavailable")
+	add(sum.Buckets.Unknown, "the state of %d buckets is unknown")
+	add(sum.Buckets.UnderReplicated, "%d buckets are under-replicated")
+	out = append(out, degraded...)
+	add(sum.Servers.Dead, "%d servers are dead")
+	add(sum.Servers.Suspect, "%d servers are suspect (late heartbeats)")
+	add(sum.Servers.Draining, "%d servers are draining")
+	add(sum.Servers.PendingRebalance, "%d servers wait for a rebalance")
+	return out
 }
