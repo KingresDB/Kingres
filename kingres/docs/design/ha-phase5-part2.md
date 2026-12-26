@@ -724,7 +724,7 @@ NEW's agent (`maintainPrimary` for the group named by the role file) applies `Sy
 (<ready standbys that stream>)` as soon as one streams, else it leaves the empty list of F6. The task waits
 up to 2 min for `GET /standby/status` of `S_new` to show a non-empty list or no planned standby, then records
 the state. "The group runs without a synchronous standby until a standby streams" is not a failure
-(`groupUnderReplicated` and `groupWithoutSynchronousStandby` are the alerts of part 1; the latter is raised whenever a group that has standbys (ready, registered or being rebuilt) has had an empty list for longer than `standby-sync-grace`, whatever keeps it empty). When NEW has no
+(`groupUnderReplicated` and `groupWithoutSynchronousStandby` are the alerts of part 1; the latter is raised whenever a group that has standbys (ready, registered or being rebuilt) has had an empty list for longer than `standby-sync-grace`, whatever keeps it empty, and at once when the server of every such standby was declared gone). When NEW has no
 OTHERS the group has no standby until OLD is rebuilt or a new one is created; the extension's guarantee 12
 applies to commits meanwhile, and the report says so.
 

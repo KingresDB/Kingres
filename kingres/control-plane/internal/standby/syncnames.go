@@ -24,6 +24,9 @@ type SyncInput struct {
 	// Members is how many standbys the group has that have been part of it (ready, registered, rebuilt or with a lost slot; not one that is only being
 	// created). With members and an empty list the group runs without a synchronous standby whatever the reason.
 	Members int
+	// AllGone says that the server of every member was declared gone (a failover of that server): the group is then without its standby for a known
+	// reason, and it is reported at once, without the grace (design ha-phase5-part2.md, F0b).
+	AllGone bool
 	// Frozen is true while a failover of the group is being decided: the setting is
 	// never cleared then (removing the last streaming standby from the list while a
 	// failover is decided could make the old primary acknowledge commits the new
@@ -92,6 +95,10 @@ func (s *SyncState) Decide(in SyncInput) SyncDecision {
 	switch {
 	case applied != "" || in.Members == 0:
 		s.emptySince = nil
+	case in.AllGone:
+		now := in.Now - in.Grace
+		s.emptySince = &now
+		d.WithoutSynchronousStandby = true
 	case s.emptySince == nil:
 		now := in.Now
 		s.emptySince = &now

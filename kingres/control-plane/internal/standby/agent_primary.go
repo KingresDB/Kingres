@@ -146,10 +146,13 @@ func (a *Agent) maintainPrimary(ctx context.Context, lp localPrimary) error {
 	needs := map[int64]bool{}
 	var names []string
 	streamingIDs := map[int64]bool{}
-	members := 0
+	members, goneMembers := 0, 0
 	for _, e := range entries {
 		if e.Ready || e.CatalogNode != 0 || e.Generation > 0 {
 			members++
+			if dropGoneEntry(e, gone, frozen) {
+				goneMembers++
+			}
 		}
 		name := SlotName(e.ID)
 		s, have := slots[name]
@@ -218,7 +221,7 @@ func (a *Agent) maintainPrimary(ctx context.Context, lp localPrimary) error {
 		ss = &SyncState{}
 		a.syncs[g] = ss
 	}
-	d := ss.Decide(SyncInput{Now: a.Clock.Mono(), Planned: names, Streaming: streaming, Applied: applied, Members: members, Frozen: frozen, Grace: a.Grace})
+	d := ss.Decide(SyncInput{Now: a.Clock.Mono(), Planned: names, Streaming: streaming, Applied: applied, Members: members, AllGone: members > 0 && goneMembers == members, Frozen: frozen, Grace: a.Grace})
 	a.mu.Unlock()
 	if d.Set != nil {
 		err := a.mgr().Modify(lp.Dir, func(s *instance.ManagedSettings) error {

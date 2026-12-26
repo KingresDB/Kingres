@@ -174,3 +174,16 @@ func TestAnEmptyListOfAGroupWithStandbysIsReportedWhateverTheReason(t *testing.T
 		t.Fatal("a group without members")
 	}
 }
+
+// Issue 122 (and finding 4 of the review of fo60): the only standby of a group is declared gone; the list is emptied at once and the group says at once that
+// it runs without a synchronous standby.
+func TestTheOnlyStandbyDeclaredGoneIsReportedAtOnce(t *testing.T) {
+	var ss SyncState
+	d := ss.Decide(SyncInput{Planned: []string{}, Applied: "ANY 1 (s1)", Members: 1, AllGone: true, Grace: 30 * time.Second})
+	if d.Set == nil || *d.Set != "" || !d.WithoutSynchronousStandby {
+		t.Fatalf("not reported: %+v", d)
+	}
+	if d := ss.Decide(SyncInput{Now: time.Second, Planned: []string{}, Members: 1, AllGone: true, Grace: 30 * time.Second}); !d.WithoutSynchronousStandby {
+		t.Fatal("the report must stay")
+	}
+}
