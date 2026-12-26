@@ -19,6 +19,8 @@ type EpochKeeper interface {
 	Records(ctx context.Context, members []string) ([]lease.GroupRecord, error)
 	// Learn gives this server's grantor the records and the new set of the members.
 	Learn(records []lease.GroupRecord, members []string) error
+	// Told is the member list this server's grantor was last given.
+	Told() []string
 	// Forget removes everything this server recorded: it is no member any more.
 	Forget() error
 }
@@ -99,4 +101,38 @@ func (m *Manager) changeEpochs(ctx context.Context, add, remove string) error {
 	}
 	from, to := memberSets(rows, add, remove)
 	return m.handEpochs(ctx, from, to, add)
+}
+
+// forgetFailedAdd takes a server whose add failed out of the member list the grantor was given, before anything reads the catalog: with it
+// still counted, a cluster of one has no majority and cannot read its catalog.
+func (m *Manager) forgetFailedAdd(id string) {
+	if m.Epochs == nil {
+		return
+	}
+	told := m.Epochs.Told()
+	if !slices.Contains(told, id) {
+		return
+	}
+	if err := m.Epochs.Learn(nil, slices.DeleteFunc(slices.Clone(told), func(s string) bool { return s == id })); err != nil {
+		m.log().Error("the failed server is still counted by the lease", "server", id, "error", err)
+	}
+}
+
+// ReconcileEpochMembers corrects a member list that was left larger than a cluster of one by an add that did not finish.
+func (m *Manager) ReconcileEpochMembers(ctx context.Context) error {
+	if m.Epochs == nil || len(m.Epochs.Told()) < 2 {
+		return nil
+	}
+	rows, err := m.listServers(ctx)
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(rows, func(r serverRow) bool { return r.Status == StatusPending }) {
+		return nil
+	}
+	from, _ := memberSets(rows, "", "")
+	if len(from) != 1 {
+		return nil
+	}
+	return m.Epochs.Learn(nil, from)
 }

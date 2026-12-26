@@ -102,7 +102,7 @@ func (p *epochPeers) look(ctx context.Context, members []string) {
 }
 
 // run looks again and again until the context ends.
-func (p *epochPeers) run(ctx context.Context, every time.Duration, members func() []string) {
+func (p *epochPeers) run(ctx context.Context, every time.Duration, members func() []string, after func(context.Context)) {
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
@@ -111,6 +111,7 @@ func (p *epochPeers) run(ctx context.Context, every time.Duration, members func(
 			return
 		case <-t.C:
 			p.look(ctx, members())
+			after(ctx)
 		}
 	}
 }
@@ -131,6 +132,8 @@ func (k epochKeeper) Records(ctx context.Context, members []string) ([]lease.Gro
 func (k epochKeeper) Learn(records []lease.GroupRecord, members []string) error {
 	return k.grantor.Learn(records, members)
 }
+
+func (k epochKeeper) Told() []string { return k.grantor.Told() }
 
 func (k epochKeeper) Forget() error { return k.grantor.Forget() }
 

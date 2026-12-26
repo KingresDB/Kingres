@@ -332,6 +332,9 @@ func (w *world) tick() {
 			if !s.legacy && w.rng.IntN(3) == 0 {
 				s.m.RevertUnpromoted(ctx, mrev{w, s})
 			}
+			if !s.legacy && w.rng.IntN(3) == 0 {
+				s.m.Heal(ctx)
+			}
 		}
 	}
 	if p := w.servers[w.primary]; p != nil && p.up && p.dir != nil && p.dir.running {

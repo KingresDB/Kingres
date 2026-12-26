@@ -35,6 +35,7 @@ func (f *epochFake) Learn(_ []lease.GroupRecord, members []string) error {
 	return f.err
 }
 func (f *epochFake) Forget() error { return nil }
+func (f *epochFake) Told() []string { return f.learned }
 
 func TestMemberSets(t *testing.T) {
 	rows := []serverRow{{ID: "b", Status: StatusActive}, {ID: "a", Status: StatusActive}, {ID: "n", Status: "pending"}, {ID: "p", Status: "pending"}}
@@ -66,5 +67,19 @@ func TestHandEpochsRemovingADeadServer(t *testing.T) {
 	f.fail, f.err = nil, errors.New("disk full")
 	if err := m.handEpochs(context.Background(), []string{"a"}, []string{"a"}, ""); err == nil {
 		t.Fatal("a change went on although the records were not written")
+	}
+}
+
+// An add that failed after the members were told leaves no server behind that the lease would still count.
+func TestForgetFailedAdd(t *testing.T) {
+	f := &epochFake{learned: []string{"a", "n"}}
+	m := &Manager{Self: "a", Epochs: f}
+	m.forgetFailedAdd("x")
+	if !slices.Equal(f.learned, []string{"a", "n"}) {
+		t.Fatalf("a server that was never told: %v", f.learned)
+	}
+	m.forgetFailedAdd("n")
+	if !slices.Equal(f.learned, []string{"a"}) {
+		t.Fatalf("%v", f.learned)
 	}
 }

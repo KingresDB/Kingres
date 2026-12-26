@@ -123,6 +123,45 @@ func (g *Grantor) Learn(records []GroupRecord, members []string) error {
 	return nil
 }
 
+// Blank says whether the grantor was never told the records and abstains from counting.
+func (g *Grantor) Blank() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.blank
+}
+
+// Heal gives a blank grantor the records again. Without it a server whose grants file was lost never counts again. Every recorded decision
+// is on a majority of the members, so the records of any len-majority+1 of the others that have theirs include every decision.
+func (m *Manager) Heal(ctx context.Context) {
+	g := m.c.Grantor
+	members := m.memberList()
+	if g == nil || len(members) < 2 || !g.Blank() {
+		return
+	}
+	others := slices.DeleteFunc(slices.Clone(members), func(s string) bool { return s == m.c.Self })
+	top := map[int32]GroupRecord{}
+	n := 0
+	for _, a := range m.ask(ctx, others, Request{Group: AllGroups, DurationMs: m.c.Duration.Milliseconds(), DryRun: true, NoData: true}) {
+		if a.err != nil || a.r.Blank {
+			continue
+		}
+		n++
+		for _, r := range a.r.Records {
+			if cur, ok := top[r.Group]; !ok || r.Epoch > cur.Epoch {
+				top[r.Group] = r
+			}
+		}
+	}
+	if n < len(members)-majority(members)+1 {
+		return
+	}
+	if err := g.Learn(slices.Collect(maps.Values(top)), members); err != nil {
+		m.c.Log.Warn("the epochs of the shard groups could not be recorded again", "error", err)
+		return
+	}
+	m.c.Log.Info("the epochs of the shard groups were recorded again from the other servers", "servers", n)
+}
+
 // Told is the member list of the last change of the members.
 func (g *Grantor) Told() []string {
 	g.mu.Lock()

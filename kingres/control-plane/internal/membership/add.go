@@ -1010,6 +1010,9 @@ func (m *Manager) addFailed(ctx context.Context, t task.Task) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	row, err := m.getServer(ctx, in.ServerID)
+	if err != nil || row.Status == StatusPending && !row.Registering {
+		m.forgetFailedAdd(in.ServerID)
+	}
 	if err != nil || row.Status != StatusPending {
 		return
 	}
@@ -1036,6 +1039,10 @@ func (m *Manager) addFailed(ctx context.Context, t task.Task) {
 	}
 	// 3. What was signed for it is revoked.
 	m.discardPending(ctx, in.ServerID)
+	// 4. The others count the members as before.
+	if err := m.changeEpochs(ctx, "", ""); err != nil {
+		m.log().Warn("the other servers may still count the failed server for the lease", "server", in.ServerID, "error", err)
+	}
 }
 
 // recordDirectory writes the leader's own copy of the peer directory. It adds and

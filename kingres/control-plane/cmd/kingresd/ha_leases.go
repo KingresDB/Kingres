@@ -228,7 +228,7 @@ func startLeases(d *haDeps) error {
 		}
 	}()
 	d.WG.Add(1)
-	go func() { defer d.WG.Done(); epochs.run(d.BG, d.Cfg.HA.LeaseRenew, mgr.Members) }()
+	go func() { defer d.WG.Done(); epochs.run(d.BG, d.Cfg.HA.LeaseRenew, mgr.Members, mgr.Heal) }()
 	d.WG.Add(1)
 	go fenceStandbyPrimaries(d)
 	return nil
@@ -311,6 +311,11 @@ func (c catalogTopology) Topology(ctx context.Context) (lease.Topology, error) {
 	// group was not known gets it), and the groups this server holds the lease of are the catalog's
 	// primaries on a port of one of its primary instances.
 	c.d.Svc.SyncRoles(c.d.ServerHost, catalog)
+	if c.d.Members != nil {
+		if err := c.d.Members.ReconcileEpochMembers(ctx); err != nil {
+			c.d.Log.Warn("the member list of the lease could not be compared with the servers", "error", err)
+		}
+	}
 	if c.d.AfterRoles != nil {
 		c.d.AfterRoles(ctx)
 	}
