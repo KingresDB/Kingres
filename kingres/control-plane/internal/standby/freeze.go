@@ -65,6 +65,11 @@ type GoneRequest struct {
 	Clear  bool   `json:"clear,omitempty"`
 }
 
+// GoneAnswer is the answer of POST /failover/standbys-gone: Made says that no declaration of the server was in force before this call.
+type GoneAnswer struct {
+	Made bool `json:"made,omitempty"`
+}
+
 // Freeze holds the synchronous standby list of a group while a failover of the
 // group is decided: the list is never emptied then (SyncState.Decide), so a standby
 // that stops streaming does not make the old primary acknowledge commits that the
@@ -129,6 +134,25 @@ func (a *Agent) UnfreezeBy(group int32, task, epoch int64) error {
 	return a.persistLocked()
 }
 
+// UnfreezeBootstrap lifts the freeze that the bootstrap of the map group made on its own server (FreezeBy with task 0), once the standby is promoted: the
+// decision the freeze protects is over, the list of the new primary must follow its standbys again (issue 122: it stayed empty for the ten minutes of the
+// time-to-live, and nothing else lifts a freeze of task 0, UnfreezeBy refuses it). A freeze that a failover task holds (task not 0) stays.
+func (a *Agent) UnfreezeBootstrap(group int32) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, frozen := a.frozen[group]; !frozen || a.frozenBy[group].Task != 0 {
+		return nil
+	}
+	delete(a.frozen, group)
+	delete(a.frozenBy, group)
+	err := a.persistLocked()
+	select {
+	case a.kick <- struct{}{}: // look at the list now
+	default:
+	}
+	return err
+}
+
 // freezeOwner is the run that made a freeze.
 type freezeOwner struct{ Task, Epoch int64 }
 
@@ -146,20 +170,26 @@ func (a *Agent) isFrozen(group int32) bool {
 }
 
 // StandbysGone declares the standbys of a server gone for ttl (or takes the
-// server back with clear).
-func (a *Agent) StandbysGone(server string, ttl time.Duration, clear bool) {
+// server back with clear). A call never shortens a declaration that is in force
+// (the release before a failover task, of one minute, must not cut the longer one
+// of the task). It says whether it made a declaration where none was in force.
+func (a *Agent) StandbysGone(server string, ttl time.Duration, clear bool) (made bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if clear {
 		delete(a.gone, server)
 		a.persistLocked()
-		return
+		return false
 	}
 	if ttl <= 0 || ttl > MaxGone {
 		ttl = MaxGone
 	}
-	a.gone[server] = a.Clock.Mono() + ttl
+	now := a.Clock.Mono()
+	until, ok := a.gone[server]
+	made = !ok || until <= now
+	a.gone[server] = max(until, now+ttl)
 	a.persistLocked()
+	return made
 }
 
 // goneServers is the set of servers whose standbys are declared gone and not lapsed.
@@ -248,14 +278,14 @@ func (a *Agent) handleFreezeCall(_ context.Context, key string, body []byte) (an
 		if err := json.Unmarshal(body, &r); err != nil || r.Server == "" || len(r.Server) > 255 {
 			return nil, bad("A server is required.")
 		}
-		a.StandbysGone(r.Server, time.Duration(r.TTLMs)*time.Millisecond, r.Clear)
+		made := a.StandbysGone(r.Server, time.Duration(r.TTLMs)*time.Millisecond, r.Clear)
 		a.Log.Info("standby: the standbys of a server are declared gone", "server", r.Server, "clear", r.Clear)
 		// Look at the lists now: the point of the call is that they are emptied at once.
 		select {
 		case a.kick <- struct{}{}:
 		default:
 		}
-		return struct{}{}, nil
+		return GoneAnswer{Made: made}, nil
 	}
 	return nil, errors.New("no such call")
 }

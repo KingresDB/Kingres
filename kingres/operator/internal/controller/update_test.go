@@ -790,3 +790,41 @@ func TestAnApprovalWithoutADigestBlocksTheResource(t *testing.T) {
 		t.Error("started")
 	}
 }
+
+// With cdc.enabled the approval of a pending staged revision must name the runner image (review M5): that is a blocked update, not an invalid resource.
+func TestAnApprovalWithoutTheRunnerDigestBlocksOnlyThatUpdate(t *testing.T) {
+	u := newUpl(t)
+	u.stage()
+	u.approve()
+	u.edit(func(kc *v1.KingresCluster) {
+		kc.Spec.Cdc.Enabled = true
+		kc.Spec.Cdc.Runner.Digest = "sha256:" + strings.Repeat("5", 64)
+		kc.Spec.Update.Approve.RunnerImageDigest = ""
+	})
+	u.reconcile()
+	if len(u.d.Started) != 0 {
+		t.Fatal("started without the runner digest")
+	}
+	if bl := cond(u.get(), v1.ConditionUpdateBlocked); bl == nil || bl.Reason != "RunnerDigestMissing" {
+		t.Errorf("%+v", bl)
+	}
+}
+
+// A refused disable keeps the old runner; an update would pair it with the new server, so the update is blocked (review R2-3).
+func TestAnUpdateIsBlockedWhileADisableIsRefused(t *testing.T) {
+	u := newUpl(t)
+	u.stage()
+	u.approve()
+	kc := u.get()
+	kc.Status.Conditions = append(kc.Status.Conditions, metav1.Condition{Type: v1.ConditionCdcDisableRefused, Status: metav1.ConditionTrue, Reason: "MirrorsActive"})
+	kc.Status.Cdc.Mirrors.Active = 2
+	if _, err := u.r.updateStaged(context.Background(), kc, u.d, &observation{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(u.d.Started) != 0 {
+		t.Fatal("started with a refused disable")
+	}
+	if bl := cond(kc, v1.ConditionUpdateBlocked); bl == nil || bl.Reason != "CdcDisableRefused" {
+		t.Errorf("%+v", bl)
+	}
+}

@@ -455,6 +455,9 @@ type Peers interface {
 	Freeze(ctx context.Context, server string, group int32, ttl time.Duration) error
 	Unfreeze(ctx context.Context, server string, group int32) error
 	StandbysGone(ctx context.Context, server, gone string, ttl time.Duration) error
+	// DeclareGone is StandbysGone that says whether the call made the declaration (false: one was in force); ClearGone takes a declaration back.
+	DeclareGone(ctx context.Context, server, gone string, ttl time.Duration) (bool, error)
+	ClearGone(ctx context.Context, server, gone string) error
 	Demote(ctx context.Context, server string, r DemoteRequest) (DemoteAnswer, error)
 	Lease(ctx context.Context, server string, r LeaseRequest) (LeaseAnswer, error)
 	Promote(ctx context.Context, server string, r PromoteRequest) (PromoteAnswer, error)
@@ -731,7 +734,7 @@ type OldPrimaryRec struct {
 // WarningKinds are the events that make a finished run "completedWithWarnings" (F3-15): a step that never fails but
 // did not do all it could.
 var WarningKinds = []string{"repointSkipped", "repointNotStreaming", "syncNamesPending", "preparedRemain", "oldPrimaryNotStopped",
-	"recoverPreparedError", "recoverPreparedOnNewError", "checkClusterError", "standbysGoneSkipped"}
+	"recoverPreparedError", "recoverPreparedOnNewError", "checkClusterError", "standbysGoneSkipped", "certificateAuthorityMissing"}
 
 // CountAutomaticSQL adds one to the counter of automatic failovers when the run of $1 is automatic and was not counted yet (design 4.4).
 const CountAutomaticSQL = `WITH c AS (UPDATE kingres_cp.failover_run SET counted = true WHERE task_id = $1 AND NOT counted AND trigger = 'automatic' RETURNING 1)

@@ -78,6 +78,12 @@ type KingresClusterSpec struct {
 	// +optional
 	// +kubebuilder:default={}
 	Update UpdateSpec `json:"update,omitempty"`
+	// Cdc is change data capture on Kubernetes (the runner sidecar). Off by default.
+	// +optional
+	Cdc CdcSpec `json:"cdc,omitempty"`
+	// Secrets names the Secret of the root key of the credential store.
+	// +optional
+	Secrets SecretsSpec `json:"secrets,omitempty"`
 }
 
 // ImageSpec names the image of the servers.
@@ -387,6 +393,10 @@ type ApproveSpec struct {
 	// +kubebuilder:validation:Pattern=`^(sha256:[0-9a-f]{64})?$`
 	// +optional
 	ImageDigest string `json:"imageDigest,omitempty"`
+	// RunnerImageDigest is the digest of the runner image of the target version; required when cdc.enabled (the pod gets both images at once).
+	// +kubebuilder:validation:Pattern=`^(sha256:[0-9a-f]{64})?$`
+	// +optional
+	RunnerImageDigest string `json:"runnerImageDigest,omitempty"`
 	// BackupConfirmed is the administrator's confirmation that a backup exists
 	// and is restorable.
 	// +kubebuilder:default=false
@@ -507,6 +517,8 @@ type KingresClusterStatus struct {
 	AutoFailover AutoFailoverStatus `json:"autoFailover,omitempty"`
 	// +optional
 	Alerts AlertsStatus `json:"alerts,omitempty"`
+	// +optional
+	Cdc CdcStatus `json:"cdc,omitempty"`
 	// +listType=map
 	// +listMapKey=type
 	// +optional
@@ -553,6 +565,8 @@ type UpdateStatus struct {
 	// ImageDigest is the digest of the image that the person approved for this revision. While the update runs the template is made from Target and this digest, whatever the resource says
 	// meanwhile.
 	ImageDigest string `json:"imageDigest,omitempty"`
+	// RunnerImageDigest is the digest of the runner image that the person approved (cdc.enabled).
+	RunnerImageDigest string `json:"runnerImageDigest,omitempty"`
 	// ImageCheck is the result of the image check that update.imageCheck: Pod asks for before the start (design kubernetes-upgrade-image-run.md, section 14).
 	// +optional
 	ImageCheck *ImageCheckStatus `json:"imageCheck,omitempty"`

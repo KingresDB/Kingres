@@ -132,6 +132,19 @@ func TestMapGroupPrimaryLost(t *testing.T) {
 	if len(groups) != 1 || groups[0].(map[string]any)["toServerId"] != m.cand.Host {
 		t.Fatalf("report: %v", rep)
 	}
+	// Issue 126: the overview must not call the cluster healthy while the topology shows a group that is not (the old leader's server is down here).
+	topo := m.cand.Expect(200, "GET", "/replication/topology", nil)
+	over := m.cand.Expect(200, "GET", "/cluster", nil)
+	tg, _ := topo["groups"].([]any)
+	for _, it := range tg {
+		if g, _ := it.(map[string]any); g["health"] != "healthy" && over["health"] == "healthy" {
+			t.Errorf("the topology shows group %v %v and the overview says healthy: %v", g["id"], g["health"], over)
+		}
+	}
+	// Issue 123: the report names the missing key among its warnings.
+	if rep["outcome"] != "completedWithWarnings" || !strings.Contains(fmt.Sprint(rep), "certificateAuthorityMissing") {
+		t.Errorf("the report does not warn about the key of the certificate authority: %v", rep)
+	}
 	// T6c: the key of the certificate authority is not escrowed: the new leader holds none and says so.
 	until(t, 2*time.Minute, "the alert about the certificate authority", func() bool {
 		body := m.cand.Expect(200, "GET", "/alerts", nil)

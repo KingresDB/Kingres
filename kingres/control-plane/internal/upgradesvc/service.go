@@ -131,6 +131,7 @@ func (s *Service) Status(ctx context.Context) (Status, error) {
 			FromImage: x.FromImage, Orchestrator: x.Orchestrator})
 		out.ImageRun = out.ImageRun && x.ImageRun
 	}
+	out.Method = ImageMethod(out.Servers)
 	// Servers that run different versions are a mixed cluster whether or not a run recorded it (issue 91): the state says so, without a target (a recorded mixed state has one).
 	if out.State != "mixed" {
 		first := ""

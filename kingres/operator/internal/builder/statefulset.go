@@ -178,6 +178,7 @@ func StatefulSet(kc *v1.KingresCluster) (*appsv1.StatefulSet, error) {
 	if ing := s.Services.Console.Ingress; ing.Enabled {
 		env = append(env, corev1.EnvVar{Name: "KINGRES_TRUSTED_PROXIES", Value: strings.Join(v1.MaskedRangeList(ing.TrustedProxyRanges), ",")})
 	}
+	env = append(env, cdcKingresdEnv(kc)...)
 
 	limits := corev1.ResourceList{corev1.ResourceMemory: resource.MustParse(s.Resources.Memory)}
 	if s.Resources.CPULimit != "" {
@@ -332,6 +333,11 @@ func StatefulSet(kc *v1.KingresCluster) (*appsv1.StatefulSet, error) {
 			VolumeClaimTemplates: []corev1.PersistentVolumeClaim{pvc},
 		},
 	}
+	ps := &sts.Spec.Template.Spec
+	ps.InitContainers = append(ps.InitContainers, cdcInitContainers(kc, pull)...)
+	ps.Containers[0].VolumeMounts = append(ps.Containers[0].VolumeMounts, cdcKingresdMounts(kc)...)
+	ps.Containers = append(ps.Containers, cdcSidecar(kc, pull)...)
+	ps.Volumes = append(ps.Volumes, cdcVolumes(kc)...)
 	return sts, nil
 }
 

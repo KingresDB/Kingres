@@ -317,6 +317,8 @@ type ClusterSettings struct {
 	LiveTransfer *LiveTransferSettings `json:"liveTransfer,omitempty"`
 	// Cdc holds the settings of change data capture (contract 0.55.0): the nested document of internal/cdcsettings.
 	Cdc map[string]any `json:"cdc,omitempty"`
+	// Warnings are things the administrator should know about the settings as they are (read only; absent when there is none). None refuses a change.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // AnalyticsSettings are the analytics settings of the cluster.

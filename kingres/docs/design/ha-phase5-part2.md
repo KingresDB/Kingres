@@ -501,6 +501,21 @@ grace of the other groups. With it their lists are emptied at once; each such gr
 (it is frozen). Idempotent (the set of "gone" servers is replaced by the same value). A server that cannot be
 reached is skipped and recorded; its list is emptied by its own grace.
 
+**Before the task is recorded (release 0.6.0).** The part of F0b on the leader's own server cannot wait for F0b: the record of the task is a
+commit of the system database, whose synchronous standby may be on the lost server, and a standby that vanished stays in the list until
+`wal_sender_timeout` (60 s) and then the grace (30 s) have ended. So the leader declares the standbys of a server that is not `live` gone on itself,
+for one minute:
+
+- **Before the record of a hard failover** (automatic and requested, a new task and the resume of a paused one), after the checks of F0 where they
+  run. The record is first made in a transaction that is rolled back (a rollback waits for no standby): when the database would refuse it
+  (a rebalance, another task, a busy subject) no list changes. When the record fails after all, the declaration is taken back, only if this call made
+  it and no failover is unfinished; if it cannot be taken back it lapses. These records are serialized on the leader.
+- **Before the automatic loop asks a running rebalance to stop**, which is a write too. This one comes **before** the checks of F0, for a server that
+  is dead by the majority: when F0 then refuses, the declaration stays until it lapses, and each retry makes it again.
+
+The loop writes its alerts of the same evaluation after the start, for the same reason. A declaration that is in force is never shortened by a later
+call, so the one minute does not cut the time of F0b.
+
 #### F1. Freeze the group
 
 Precondition: F0 done. Call: `POST /failover/freeze {group: g, ttlMs: 120000, task, epoch}` on `S_old` (best
@@ -718,7 +733,7 @@ NEW's agent (`maintainPrimary` for the group named by the role file) applies `Sy
 (<ready standbys that stream>)` as soon as one streams, else it leaves the empty list of F6. The task waits
 up to 2 min for `GET /standby/status` of `S_new` to show a non-empty list or no planned standby, then records
 the state. "The group runs without a synchronous standby until a standby streams" is not a failure
-(`groupUnderReplicated` and `groupWithoutSynchronousStandby` are the alerts of part 1). When NEW has no
+(`groupUnderReplicated` and `groupWithoutSynchronousStandby` are the alerts of part 1; the latter is raised whenever a group that has standbys (registered or being rebuilt; not one that is still being created) has had an empty list for longer than `standby-sync-grace`, whatever keeps it empty, and at once when the server of every such standby was declared gone). When NEW has no
 OTHERS the group has no standby until OLD is rebuilt or a new one is created; the extension's guarantee 12
 applies to commits meanwhile, and the report says so.
 
@@ -813,7 +828,7 @@ differences noted.
 | Step | What | Differences from the ordinary group |
 |---|---|---|
 | B1. Decide | evidence (above), a ready standby of group 0 here, no journal of a newer term | the checks of F0 that need MAP cannot run; those that can (versions, lease settings) are made from the members' answers |
-| B2. Freeze | the candidate marks group 0 frozen locally | local only: the leader is dead, there is no OLD agent to tell |
+| B2. Freeze | the candidate marks group 0 frozen locally | local only: the leader is dead, there is no OLD agent to tell. **Lifted as soon as B5 has promoted the standby** (also when the bootstrap is handed to another candidate or given up): the decision the freeze protects is over, and the new primary must name its standbys when they stream (issue 122: it was never lifted, so the list stayed empty for the ten minutes of its time-to-live) |
 | B3. Take the fence lease | as F3, `Adopt(0, fence)` on the candidate, waiting for the old lease | if `S_old` answers a call (a switchover, or a partition on the leader's side), it is asked to `demote` first (section 3.5) |
 | B4. Read and pin | `GET /failover/position?group=0` on every ready standby of group 0, ranking, pin in the journal. If another candidate is better, the candidate `Transfer`s the lease to it, calls `POST /failover/map/continue` there and stops; the better one resumes at B4 with the same journal id | the rules of F4; an unreadable standby, or a candidate seen out of recovery: no automatic action, alert `failoverNeedsDecision` in the candidate's local alert store (the system database is not writable) |
 | B5. Promote | `POST /failover/promote` locally (F6, steps 1 to 8) | none |

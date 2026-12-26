@@ -13,6 +13,8 @@ HEAP_MB=512
 EXTRA_JVM_OPTS=""
 # shellcheck disable=SC1090
 if [ -r "$CONF" ]; then . "$CONF"; else echo "kingres-cdc-runner: $CONF is not readable: the built-in defaults are used (heap ${HEAP_MB} MB)" >&2; fi
+# the heap of a pod is a value of the pod (cdc.runner.heapMB), not of the file of the image: the variable wins over the file
+[ -z "${KINGRES_CDC_HEAP_MB:-}" ] || HEAP_MB=$KINGRES_CDC_HEAP_MB
 case "$HEAP_MB" in *[!0-9]* | "") echo "kingres-cdc-runner: bad HEAP_MB" >&2; exit 2 ;; esac
 # the unit caps the whole service at 1536 MB (MemoryMax): the heap leaves at least 512 MB for the runtime itself, the driver and the thread stacks
 if [ "$HEAP_MB" -lt 128 ] || [ "$HEAP_MB" -gt 1024 ]; then echo "kingres-cdc-runner: HEAP_MB must be between 128 and 1024 (the unit allows 1536 MB in all)" >&2; exit 2; fi
@@ -25,7 +27,11 @@ mkdir -p "$STATE/tmp"
 # The class path is fixed before the kind of the source is known: the runner's jars and every kind's driver directory.
 # A connector chooses its JDBC driver by the URL it builds, and the runner checks the digests of the kind's drivers (start frame).
 CP="$ROOT/lib/kingres-cdc-runner.jar:$ROOT/lib/lib/*:$ROOT/drivers/mysql/*:$ROOT/drivers/oracle/*:$ROOT/drivers/db2/*"
+# The memory that is not heap is bounded too, so that heap plus the rest stays inside the 512 MB that is left (and inside a container limit of maxRunners x (heap + 512 MB) + 128 MB):
+# metaspace 192 MB, direct buffers 128 MB, compiled code 64 MB; thread stacks keep the default of 1 MB each (a smaller stack makes the DDL parser fail on deeply nested statements); the rest (thread stacks, garbage collector structures, native memory) is not bounded and is what the margin is for.  A runner that
+# reaches a bound ends with an OutOfMemoryError (-XX:+ExitOnOutOfMemoryError) and only that runner ends, instead of the kernel killing the container.  EXTRA_JVM_OPTS come later and win.
 # shellcheck disable=SC2086
 exec "$ROOT/jre/bin/java" -Xmx"${HEAP_MB}"m -XX:+ExitOnOutOfMemoryError -XX:-UsePerfData \
+    -XX:MaxMetaspaceSize=192m -XX:MaxDirectMemorySize=128m -XX:ReservedCodeCacheSize=64m \
     -Djava.io.tmpdir="$STATE/tmp" -Duser.timezone=UTC -Dfile.encoding=UTF-8 -Dkingres.cdc.state="$STATE" -Dkingres.cdc.root="$ROOT" \
     $EXTRA_JVM_OPTS -cp "$CP" org.kingres.cdc.runner.Runner

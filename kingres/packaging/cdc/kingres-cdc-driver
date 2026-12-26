@@ -11,9 +11,11 @@
 #   kingres-cdc-driver list
 set -euo pipefail
 ROOT=${KINGRES_CDC_ROOT:-/opt/kingres-cdc}
-MANIFEST="$ROOT/drivers.manifest"
+# On Kubernetes the drivers volume is a mounted emptyDir and the root file system is read-only: the manifest then lives beside the files in the volume (KINGRES_CDC_MANIFEST) and
+# drivers.manifest of the root is a link to it.
+MANIFEST=${KINGRES_CDC_MANIFEST:-$ROOT/drivers.manifest}
 die() { echo "kingres-cdc-driver: $*" >&2; exit 1; }
-[ "$(id -u)" = 0 ] || [ -n "${KINGRES_CDC_DRIVER_TEST:-}" ] || die "must be run by root"
+[ "$(id -u)" = 0 ] || [ -n "${KINGRES_CDC_DRIVER_TEST:-}" ] || [ -n "${KINGRES_CDC_DRIVER_NONROOT:-}" ] || die "must be run by root"
 kinds="oracle db2 mysql"
 own="-o root -g root"
 [ "$(id -u)" = 0 ] || own=""  # only the test switch gets here without root: the file keeps the caller as owner

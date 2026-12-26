@@ -92,6 +92,170 @@ spec:
                       password is changed.
                     type: string
                 type: object
+              cdc:
+                description: Cdc is change data capture on Kubernetes (the runner
+                  sidecar). Off by default.
+                properties:
+                  drivers:
+                    description: |-
+                      Drivers are JDBC drivers (Oracle, IBM Db2, MySQL) that an init container downloads before the pod starts, checks against the SHA-256 given here and hands to
+                      kingres-cdc-driver. The other path is a derived runner image (guide). At most 6.
+                    items:
+                      description: CdcDriverSpec is one driver for the init container.
+                      properties:
+                        authSecret:
+                          description: AuthSecret names a Secret with the keys username
+                            and password for a private mirror; it is mounted into
+                            the init container only.
+                          maxLength: 253
+                          type: string
+                        kind:
+                          enum:
+                          - oracle
+                          - db2
+                          - mysql
+                          type: string
+                        sha256:
+                          description: SHA256 is the digest of the file; the init
+                            container refuses a file that differs and the pod does
+                            not start.
+                          pattern: ^[0-9a-fA-F]{64}$
+                          type: string
+                        url:
+                          description: URL is an https URL that carries no login;
+                            the file name is the last element of its path and ends
+                            in .jar.
+                          maxLength: 512
+                          pattern: ^https://[^/@?#\s]+(/[^\s]*)?$
+                          type: string
+                      required:
+                      - kind
+                      - sha256
+                      - url
+                      type: object
+                    maxItems: 6
+                    type: array
+                  egress:
+                    description: CdcEgressSpec is the opt-in restriction of what the
+                      pods may connect to.
+                    properties:
+                      allow:
+                        items:
+                          description: CdcEgressAllow is one destination.
+                          properties:
+                            cidr:
+                              maxLength: 64
+                              type: string
+                            ports:
+                              items:
+                                format: int32
+                                maximum: 65535
+                                minimum: 1
+                                type: integer
+                              maxItems: 16
+                              minItems: 1
+                              type: array
+                          required:
+                          - cidr
+                          - ports
+                          type: object
+                          x-kubernetes-validations:
+                          - message: cidr must be a network in CIDR form, for example
+                              10.20.0.0/24
+                            rule: isCIDR(self.cidr)
+                          - message: cidr may not be wider than /8 (IPv4) or /32 (IPv6),
+                              and never 0.0.0.0/0 or ::/0
+                            rule: 'size(self.cidr.split(''/'')) != 2 || int(self.cidr.split(''/'')[1])
+                              >= (self.cidr.contains('':'') ? 32 : 8)'
+                        maxItems: 64
+                        type: array
+                      restrict:
+                        description: |-
+                          Restrict adds an egress section to the pod's NetworkPolicy: the servers among themselves, the cluster's DNS and the destinations of Allow; nothing else leaves the pod
+                          (so the anchors and backup targets must be in Allow too). Off: nothing changes.
+                        type: boolean
+                    type: object
+                  enabled:
+                    description: |-
+                      Enabled adds the sidecar and its volumes to the pod template. It is not immutable, but a change of it changes the template and is staged (RestartRequired): nothing restarts.
+                      A change that disables it is not carried out while the product reports an active mirror.
+                    type: boolean
+                  runner:
+                    description: CdcRunnerSpec is the sidecar container.
+                    properties:
+                      digest:
+                        description: Digest is the digest of the runner image of the
+                          version. Required with cdc.enabled, and for an update (update.approve.runnerImageDigest).
+                        pattern: ^(sha256:[0-9a-f]{64})?$
+                        type: string
+                      heapMB:
+                        default: 512
+                        description: HeapMB is the heap of one runner (the launcher
+                          accepts 128 to 1024).
+                        format: int32
+                        maximum: 1024
+                        minimum: 128
+                        type: integer
+                      image:
+                        default: kingres/cdc-runner
+                        description: Image is the repository of the runner image;
+                          the tag is the version of the cluster (spec.version), so
+                          a pod never has a sidecar of another version than its server.
+                        maxLength: 253
+                        type: string
+                      maxRunners:
+                        default: 2
+                        description: MaxRunners is the most runners (JVMs, one per
+                          mirror) at once in one pod. The product's cdc.maxMirrors
+                          is clamped to it by kingresd.
+                        format: int32
+                        maximum: 16
+                        minimum: 1
+                        type: integer
+                      resources:
+                        description: CdcResourcesSpec is the size of the sidecar.
+                        properties:
+                          cpu:
+                            default: 500m
+                            description: CPU is the request; there is no limit (a
+                              limit throttles a JVM).
+                            maxLength: 16
+                            type: string
+                          memory:
+                            description: Memory is the limit and the request (equal).
+                              The default and the floor are maxRunners x (heapMB +
+                              512 MiB) + 128 MiB.
+                            maxLength: 12
+                            pattern: ^([1-9][0-9]*(Mi|Gi))?$
+                            type: string
+                        type: object
+                      stateSize:
+                        default: 512Mi
+                        description: StateSize is the size limit of the cache volume
+                          of the runner (the schema history cache and the JVM's temporary
+                          directory).
+                        maxLength: 12
+                        pattern: ^[1-9][0-9]*(Mi|Gi)$
+                        type: string
+                    type: object
+                    x-kubernetes-validations:
+                    - message: cdc.runner.resources.memory is below the floor maxRunners
+                        x (heapMB + 512 MiB) + 128 MiB
+                      rule: '!has(self.resources) || !has(self.resources.memory) ||
+                        size(self.resources.memory) == 0 || int(self.resources.memory.substring(0,
+                        size(self.resources.memory) - 2)) * (self.resources.memory.endsWith(''Gi'')
+                        ? 1024 : 1) >= (has(self.maxRunners) ? self.maxRunners : 2)
+                        * ((has(self.heapMB) ? self.heapMB : 512) + 512) + 128'
+                type: object
+                x-kubernetes-validations:
+                - message: 'cdc.runner.digest is required with cdc.enabled: a tag
+                    alone is refused'
+                  rule: '!has(self.enabled) || !self.enabled || (has(self.runner)
+                    && has(self.runner.digest) && size(self.runner.digest) > 0)'
+                - message: 'cdc.drivers: at most one entry per kind and file name'
+                  rule: '!has(self.drivers) || self.drivers.all(a, self.drivers.exists_one(b,
+                    b.kind == a.kind && b.url.split(''/'')[size(b.url.split(''/''))
+                    - 1] == a.url.split(''/'')[size(a.url.split(''/'')) - 1]))'
               image:
                 default: {}
                 description: ImageSpec names the image of the servers.
@@ -580,6 +744,17 @@ spec:
                     default: true
                     type: boolean
                 type: object
+              secrets:
+                description: Secrets names the Secret of the root key of the credential
+                  store.
+                properties:
+                  keySecret:
+                    description: |-
+                      KeySecret names a Secret with the key `key` that is mounted read-only (mode 0400) into kingresd only, and becomes the setting secrets-key-file. Without it the key sits beside the
+                      sealed files on the data volume, so a copy of the claim carries both. A Secret that is missing leaves the stored credentials unreadable (credential_missing); the store never makes a new key.
+                    maxLength: 253
+                    type: string
+                type: object
               servers:
                 default: 3
                 description: |-
@@ -834,6 +1009,12 @@ spec:
                         format: int64
                         minimum: 0
                         type: integer
+                      runnerImageDigest:
+                        description: RunnerImageDigest is the digest of the runner
+                          image of the target version; required when cdc.enabled (the
+                          pod gets both images at once).
+                        pattern: ^(sha256:[0-9a-f]{64})?$
+                        type: string
                       typedVersion:
                         description: TypedVersion is the target version typed by the
                           administrator.
@@ -912,6 +1093,74 @@ spec:
                 properties:
                   enabled:
                     type: boolean
+                type: object
+              cdc:
+                description: 'CdcStatus is what the operator read of change data capture
+                  from kingresd (listCdcServers, listCdcMirrors). Ids, versions and
+                  counts only: never a credential, never a source address.'
+                properties:
+                  enabled:
+                    type: boolean
+                  mirrors:
+                    description: CdcMirrorsStatus counts the mirrors.
+                    properties:
+                      active:
+                        format: int32
+                        type: integer
+                      paused:
+                        format: int32
+                        type: integer
+                    required:
+                    - active
+                    - paused
+                    type: object
+                  runnerImageDigest:
+                    description: RunnerImageDigest is the digest the template has.
+                    type: string
+                  servers:
+                    items:
+                      description: CdcServerStatus is one server's sidecar.
+                      properties:
+                        drivers:
+                          items:
+                            description: CdcDriverStatus is a driver as the sidecar
+                              reports it.
+                            properties:
+                              digest:
+                                type: string
+                              file:
+                                type: string
+                              kind:
+                                type: string
+                            required:
+                            - digest
+                            - file
+                            - kind
+                            type: object
+                          type: array
+                        name:
+                          type: string
+                        protocol:
+                          format: int32
+                          type: integer
+                        runner:
+                          enum:
+                          - Ready
+                          - Absent
+                          - Incompatible
+                          - Unreachable
+                          type: string
+                        runners:
+                          format: int32
+                          type: integer
+                        version:
+                          description: Version is the version the sidecar reports.
+                          type: string
+                      required:
+                      - name
+                      - runner
+                      type: object
+                    type: array
                 type: object
               certificateExpiresAt:
                 format: date-time
@@ -1107,6 +1356,10 @@ spec:
                       anything else is done after the start.
                     format: int64
                     type: integer
+                  runnerImageDigest:
+                    description: RunnerImageDigest is the digest of the runner image
+                      that the person approved (cdc.enabled).
+                    type: string
                   target:
                     type: string
                 type: object
