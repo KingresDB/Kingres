@@ -195,6 +195,9 @@ func (d *Driver) makePlan(ctx context.Context, m cdcstore.Mirror, src CutoverSou
 		p.FKs = append(p.FKs, dec)
 		p.Plan.FKs = append(p.Plan.FKs, cdccutover.PlanFK{Name: fk.Name, Disposition: dec.Disposition, Validate: dec.Validate && dec.Disposition == cdccutover.FKCreate, NeedsAck: dec.NeedsAck})
 	}
+	if err := d.planDefaults(ctx, m, p); err != nil {
+		return nil, err
+	}
 	if err := p.Plan.Normalize(); err != nil {
 		return nil, err
 	}
@@ -747,7 +750,7 @@ func (d *Driver) provenQuiet(ctx context.Context, m cdcstore.Mirror, cut cdcstor
 
 // cutoverSequences makes the owning columns identity columns and sets the sequence on every server to greatest(source, max(column)) + margin.
 func (d *Driver) cutoverSequences(ctx context.Context, in TaskInput) error {
-	m, s, _, opts, err := d.inCutover(ctx, in)
+	m, s, cut, opts, err := d.inCutover(ctx, in)
 	if err != nil {
 		return err
 	}
@@ -774,6 +777,10 @@ func (d *Driver) cutoverSequences(ctx context.Context, in TaskInput) error {
 		if sd.Disp == cdccutover.DispSet {
 			todo = append(todo, sd)
 		}
+	}
+	// the defaults of the confirmed plan: the verification is done, and no replicated row is inserted without its values from here on
+	if err := d.cutoverDefaults(ctx, m, cut, pl); err != nil {
+		return err
 	}
 	if len(todo) == 0 {
 		return d.Cut.UpdateCutover(ctx, m.ID, cdcstore.CutoverUpdate{Phase: "foreign_keys"})
@@ -936,6 +943,9 @@ func (d *Driver) cutoverCancel(ctx context.Context, in TaskInput) error {
 	}
 	defer func() { _ = tc.Close(context.WithoutCancel(ctx)) }()
 	if err := d.dropForeignKeys(ctx, m, tc); err != nil {
+		return err
+	}
+	if err := d.dropDefaults(ctx, m, tc); err != nil {
 		return err
 	}
 	ids, err := d.Cut.ListObjects(ctx, m.ID, "identity")

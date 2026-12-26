@@ -29,8 +29,41 @@ type ShapeColumn struct {
 	Identity bool
 }
 
-// ReadShape reads the shape of a source table from its catalog (the query session of the source). Defaults, identity, generated expressions, collations and constraints other than the
-// primary key are not carried: the target holds the data the stream brings, it does not compute anything (design section 6, step 3).
+// SourceDefault is a column of a PostgreSQL source table that has a default or a generated expression, as the catalog gives it.
+type SourceDefault struct {
+	Column string
+	// Expression is pg_get_expr's text: untrusted, read by cdcmap.TranslateDefault and never put into a statement.
+	Expression string
+	Generated  bool
+	// UserObject says that the default depends on a function, type, sequence or other object that is not built into the server.
+	UserObject bool
+}
+
+// ReadDefaults reads the defaults of a source table. An object that is built in has no row in pg_depend, so any dependency of the default besides its own column is one of
+// the user's objects.
+func ReadDefaults(ctx context.Context, q interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}, schema, table string) ([]SourceDefault, error) {
+	rows, err := q.Query(ctx, `SELECT a.attname, pg_get_expr(d.adbin, d.adrelid), a.attgenerated <> '', EXISTS (SELECT 1 FROM pg_depend x WHERE x.classid = 'pg_attrdef'::regclass AND x.objid = d.oid AND NOT (x.refclassid = 'pg_class'::regclass AND x.refobjid = a.attrelid))
+FROM pg_attribute a JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum WHERE a.attrelid = to_regclass($1) AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum`, pgx.Identifier{schema, table}.Sanitize())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []SourceDefault
+	for rows.Next() {
+		var d SourceDefault
+		if err := rows.Scan(&d.Column, &d.Expression, &d.Generated, &d.UserObject); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// ReadShape reads the shape of a source table from its catalog (the query session of the source). Defaults, generated expressions, collations and constraints other than the
+// primary key are not made with the table: the target holds the data the stream brings, it does not compute anything (design section 6, step 3). The defaults that mean the
+// same on the target are set by the cutover (issue 121).
 func ReadShape(ctx context.Context, q interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }, schema, table string) (TableShape, error) {

@@ -96,6 +96,67 @@ final class CutoverCatalog {
         q.put("columnType", type == null ? "" : type);
     }
 
+    /** A column default as the catalog gives it: untrusted text, which the control plane reads and writes again. */
+    static void def(ArrayNode defs, String table, String column, String expression, boolean literal) {
+        ObjectNode d = defs.addObject();
+        d.put("table", table);
+        d.put("column", column);
+        d.put("expression", expression);
+        d.put("literal", literal);
+    }
+
+    /** The defaults and the computed columns of a SQL Server table (a default that draws from a sequence is read as a sequence). */
+    private static void sqlserverDefaults(Connection c, String t, String s, String n, String obj, ArrayNode defs, ArrayNode nc) {
+        try {
+            for (String[] r : rows(c, "SELECT col.name, dc.definition FROM sys.default_constraints dc JOIN sys.columns col ON col.object_id = dc.parent_object_id AND col.column_id = dc.parent_column_id "
+                + "WHERE dc.parent_object_id = " + obj + " ORDER BY col.column_id", s, n)) {
+                if (r[1] == null) { // without VIEW DEFINITION the definition is NULL
+                    nc.add(t + ": default of column " + r[0] + " not read (the connector user needs VIEW DEFINITION)");
+                } else if (!r[1].toUpperCase(java.util.Locale.ROOT).contains("NEXT VALUE FOR")) {
+                    def(defs, t, r[0], r[1], false);
+                }
+            }
+            for (String[] r : rows(c, "SELECT name FROM sys.computed_columns WHERE object_id = " + obj + " ORDER BY column_id", s, n)) {
+                nc.add(t + ": generated expression of column " + r[0] + " (the target column is an ordinary column)");
+            }
+        } catch (SQLException e) {
+            nc.add(t + ": column defaults could not be read");
+        }
+    }
+
+    /** The defaults and the virtual columns of an Oracle table. An identity column's default is its own sequence, which the sequences carry. */
+    private static void oracleDefaults(Connection c, String t, String s, String n, List<String> identity, ArrayNode defs, ArrayNode nc) {
+        try {
+            for (String[] r : rows(c, "SELECT column_name, data_default, virtual_column FROM all_tab_cols WHERE owner = ? AND table_name = ? AND hidden_column = 'NO' ORDER BY column_id", s, n)) {
+                if ("YES".equals(r[2])) {
+                    nc.add(t + ": generated expression of column " + r[0] + " (the target column is an ordinary column)");
+                } else if (r[1] != null && !identity.contains(r[0]) && !ORA_NEXT.matcher(r[1]).find()) {
+                    def(defs, t, r[0], r[1].trim(), false);
+                }
+            }
+        } catch (SQLException e) {
+            nc.add(t + ": column defaults could not be read");
+        }
+    }
+
+    /** The defaults and the generated columns of a Db2 table. */
+    private static void db2Defaults(Connection c, String t, String s, String n, ArrayNode defs, ArrayNode nc) {
+        try {
+            for (String[] r : rows(c, "SELECT COLNAME, \"DEFAULT\", GENERATED, IDENTITY FROM SYSCAT.COLUMNS WHERE TABSCHEMA = ? AND TABNAME = ? ORDER BY COLNO", s, n)) {
+                if ("Y".equals(r[3])) {
+                    continue;
+                }
+                if (r[2] != null && !r[2].trim().isEmpty()) {
+                    nc.add(t + ": generated expression of column " + r[0] + " (the target column is an ordinary column)");
+                } else if (r[1] != null) {
+                    def(defs, t, r[0], r[1].trim(), false);
+                }
+            }
+        } catch (SQLException e) {
+            nc.add(t + ": column defaults could not be read");
+        }
+    }
+
     private static long num(String s, long dflt) {
         try {
             return s == null ? dflt : Long.parseLong(s.trim());
@@ -113,6 +174,7 @@ final class CutoverCatalog {
         ArrayNode seqs = o.putArray("sequences");
         ObjectNode sizes = o.putObject("sizes");
         ArrayNode nc = o.putArray("notCarried");
+        ArrayNode defs = o.putArray("defaults");
         ObjectNode detail = Frames.JSON.createObjectNode();
         for (String t : tables) {
             String[] sp = t.split("\\.");
@@ -121,12 +183,15 @@ final class CutoverCatalog {
             switch (kind) {
                 case "sqlserver":
                     sqlserver(c, t, s, n, fks, seqs, sizes, nc, detail);
+                    sqlserverDefaults(c, t, s, n, "OBJECT_ID(QUOTENAME(?) + N'.' + QUOTENAME(?))", defs, nc);
                     break;
                 case "oracle":
                     oracle(c, t, s, n, fks, seqs, sizes, nc, detail);
+                    oracleDefaults(c, t, s, n, oracleIdentity(c, s, n), defs, nc);
                     break;
                 case "db2":
                     db2(c, t, s, n, fks, seqs, sizes, nc, detail);
+                    db2Defaults(c, t, s, n, defs, nc);
                     break;
                 default:
                     throw new IllegalArgumentException("kind");
@@ -240,6 +305,14 @@ final class CutoverCatalog {
 
     private static final Pattern ORA_NEXT = Pattern.compile("\"?([A-Za-z0-9_$#]+)\"?\\s*\\.\\s*\"?([A-Za-z0-9_$#]+)\"?\\s*\\.\\s*NEXTVAL", Pattern.CASE_INSENSITIVE);
     private static final Pattern DB2_NEXT = Pattern.compile("SET\\s+\\w+\\.(\"?\\w+\"?)\\s*=\\s*NEXT(?:\\s+VALUE|VAL)\\s+FOR\\s+(?:(\"?\\w+\"?)\\s*\\.\\s*)?(\"?\\w+\"?)", Pattern.CASE_INSENSITIVE);
+
+    private static List<String> oracleIdentity(Connection c, String s, String n) throws SQLException {
+        List<String> out = new ArrayList<>();
+        for (String[] r : rows(c, "SELECT column_name FROM all_tab_identity_cols WHERE owner = ? AND table_name = ?", s, n)) {
+            out.add(r[0]);
+        }
+        return out;
+    }
 
     private static void oracle(Connection c, String t, String s, String n, ArrayNode fks, ArrayNode seqs, ObjectNode sizes, ArrayNode nc, ObjectNode detail) throws SQLException {
         String curName = null;

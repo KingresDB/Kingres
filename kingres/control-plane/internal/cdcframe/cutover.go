@@ -59,6 +59,17 @@ type Catalog struct {
 	Sequences   []CatalogSeq     `json:"sequences"`
 	Sizes       map[string]int64 `json:"sizes"`
 	NotCarried  []string         `json:"notCarried"`
+	// Defaults are the column defaults of the tables; nil (absent) is a runner that does not read them.
+	Defaults []CatalogDefault `json:"defaults"`
+}
+
+// CatalogDefault is the default of one column as the source's catalog gives it. Expression is untrusted text of the source.
+type CatalogDefault struct {
+	Table      string `json:"table"`
+	Column     string `json:"column"`
+	Expression string `json:"expression"`
+	// Literal says that Expression is the value itself (MySQL).
+	Literal bool `json:"literal,omitempty"`
 }
 
 // Writers is the answer to Observe "writers": the sessions that hold an open write transaction, or Detail when the source cannot say.

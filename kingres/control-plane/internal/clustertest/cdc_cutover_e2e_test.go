@@ -20,6 +20,9 @@ import (
 // level refuses it: cutover_not_level), the same request once the writer is stopped and the source is read-only (level, verification at checksums, identity and sequences, foreign
 // keys), the finish (the tables become ordinary and writable, owned by the new owner, the identity and the foreign key stay, the slot and the publication of the source are
 // dropped, the roles and the progress row of the mirror are gone). Driven only through the REST operations.
+//
+// Issue 121: the column defaults that mean the same on the target are set by the cutover and taken away by its cancel, the others are listed in the plan, and a row that the
+// source wrote with NULL keeps its NULL.
 func TestCdcMirrorPostgresCutover(t *testing.T) {
 	ctx := context.Background()
 	t.Setenv("KINGRES_TEST_LIVE_ALLOW_LOOPBACK", "1")
@@ -64,6 +67,12 @@ func TestCdcMirrorPostgresCutover(t *testing.T) {
 	sx("INSERT INTO public.regions SELECT i, 'region' || i FROM generate_series(1, 5) i")
 	sx("INSERT INTO public.customers (region_id, name) SELECT 1 + i % 5, 'customer' || i FROM generate_series(1, 3000) i")
 	sx("INSERT INTO public.notes (body) SELECT 'note' || i FROM generate_series(1, 100) i")
+	// the defaults of issue 121, on a distributed, a reference and a local table
+	sx("CREATE FUNCTION public.my_code() RETURNS text LANGUAGE sql AS $$ SELECT 'x'::text $$")
+	sx("ALTER TABLE public.customers ADD balance numeric NOT NULL DEFAULT 0, ADD meta jsonb NOT NULL DEFAULT '{}'::jsonb, ADD updated_at timestamptz NOT NULL DEFAULT now(), ADD uid uuid NOT NULL DEFAULT gen_random_uuid(), ADD nick text DEFAULT 'none', ADD code text DEFAULT public.my_code(), ADD CONSTRAINT balance_ok CHECK (balance >= 0)")
+	sx("COMMENT ON COLUMN public.customers.nick IS 'the short name'")
+	sx("ALTER TABLE public.regions ADD made timestamptz NOT NULL DEFAULT now(), ADD rank int NOT NULL DEFAULT -1")
+	sx("ALTER TABLE public.notes ADD seen boolean NOT NULL DEFAULT false, ADD tags text[] NOT NULL DEFAULT '{}'")
 
 	leader.Expect(200, "PATCH", "/settings/cluster", map[string]any{"cdc": map[string]any{"enabled": true, "cutover": map[string]any{"quietSeconds": 5}}})
 	made := leader.Expect(201, "POST", "/cdc/sources", map[string]any{"name": "srcpg", "kind": "postgres", "host": "127.0.0.1", "port": src.port, "databaseName": "srcdb",
@@ -102,6 +111,7 @@ func TestCdcMirrorPostgresCutover(t *testing.T) {
 	sx("INSERT INTO public.customers (region_id, name) SELECT 1 + i % 5, 'late' || i FROM generate_series(1, 500) i")
 	sx("UPDATE public.customers SET name = 'renamed' WHERE id % 50 = 0")
 	sx("INSERT INTO public.notes (body) VALUES ('n-late')")
+	sx("INSERT INTO public.customers (region_id, name, nick, code) VALUES (1, 'null-nick', NULL, NULL)")
 
 	// the plan: the foreign key is made, the two sequences are set
 	taskOK("plan", leader.WaitTaskDone(clustertest.TaskID(leader.Expect(202, "POST", mpath+"/cutover/plan", nil)), 3*time.Minute))
@@ -111,6 +121,28 @@ func TestCdcMirrorPostgresCutover(t *testing.T) {
 	t.Logf("plan: %v", plan)
 	if pdigest == "" || len(plan["foreignKeys"].([]any)) != 1 || len(plan["sequences"].([]any)) != 2 {
 		t.Fatalf("the plan is not as expected: %v", cut)
+	}
+	listed, _ := plan["columnDefaults"].([]any)
+	if d := fmt.Sprint(plan["columnDefaults"]); len(listed) != 9 || strings.Contains(d, "my_code") {
+		t.Errorf("the defaults of the plan: %v", d)
+	}
+	for _, want := range []string{"default of column code", "constraint balance_ok", "comment on column nick"} {
+		if !strings.Contains(fmt.Sprint(plan["notCarried"]), want) {
+			t.Errorf("notCarried lacks %q: %v", want, plan["notCarried"])
+		}
+	}
+	defaultsOnTarget := func() int {
+		t.Helper()
+		tc := leader.ServicePG("mdb")
+		defer tc.Close(ctx)
+		var n int
+		if err := tc.QueryRow(ctx, "SELECT count(*) FROM pg_attrdef d JOIN pg_class c ON c.oid = d.adrelid WHERE c.relnamespace = 'public'::regnamespace AND c.relname IN ('customers', 'regions', 'notes')").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := defaultsOnTarget(); n != 0 {
+		t.Fatalf("while rows are replicated the target has %d defaults", n)
 	}
 	req := map[string]any{"confirm": "the writers of the source are stopped", "planDigest": pdigest, "verification": "checksums", "owner": clustertest.AdminUser}
 
@@ -145,6 +177,26 @@ func TestCdcMirrorPostgresCutover(t *testing.T) {
 	if cut["phase"] != "ready" {
 		t.Fatalf("the cutover is not ready: %v", cut)
 	}
+	if n := defaultsOnTarget(); n != 9 {
+		t.Errorf("after the cutover the target has %d defaults, want 9", n)
+	}
+
+	// a cancel takes the defaults away; a new plan and cutover set them again
+	sx("ALTER DATABASE srcdb RESET default_transaction_read_only")
+	taskOK("cancel", leader.WaitTaskDone(clustertest.TaskID(leader.Expect(202, "POST", mpath+"/cutover/cancel", nil)), 4*time.Minute))
+	waitState("streaming", 2*time.Minute)
+	if n := defaultsOnTarget(); n != 0 {
+		t.Fatalf("after the cancel the target keeps %d defaults", n)
+	}
+	wc := src.admin("srcdb")
+	if _, err := wc.Exec(ctx, "INSERT INTO public.customers (region_id, name, nick) VALUES (2, 'after-cancel', NULL)"); err != nil {
+		t.Fatal(err)
+	}
+	_ = wc.Close(ctx)
+	sx("ALTER DATABASE srcdb SET default_transaction_read_only = on")
+	taskOK("plan again", leader.WaitTaskDone(clustertest.TaskID(leader.Expect(202, "POST", mpath+"/cutover/plan", nil)), 3*time.Minute))
+	req["planDigest"] = leader.Expect(200, "GET", mpath+"/cutover", nil)["planDigest"]
+	taskOK("cutover again", leader.WaitTaskDone(clustertest.TaskID(leader.Expect(202, "POST", mpath+"/cutover", req)), 8*time.Minute))
 
 	// the finish
 	taskOK("finish", leader.WaitTaskDone(clustertest.TaskID(leader.Expect(202, "POST", mpath+"/finish", map[string]any{"confirm": "finish the mirror: this cannot be undone", "owner": clustertest.AdminUser})), 8*time.Minute))
@@ -204,6 +256,24 @@ func TestCdcMirrorPostgresCutover(t *testing.T) {
 	}
 	if _, err := chk.Exec(ctx, "INSERT INTO public.customers (region_id, name) VALUES (99999, 'orphan')"); err == nil {
 		t.Errorf("the foreign key of customers is not enforced")
+	}
+	// inserts that rely on the defaults, and the NULL that the source wrote stays NULL
+	for _, q := range []string{
+		"INSERT INTO public.customers (region_id, name) VALUES (1, 'relies')",
+		"INSERT INTO public.regions (id, name) VALUES (200, 'relies')",
+		"INSERT INTO public.notes (body) VALUES ('relies')",
+	} {
+		if _, err := chk.Exec(ctx, q); err != nil {
+			t.Errorf("%s: %v", q, err)
+		}
+	}
+	var balance, nick, meta string
+	if err := chk.QueryRow(ctx, "SELECT balance::text, nick, meta::text FROM public.customers WHERE name = 'relies'").Scan(&balance, &nick, &meta); err != nil || balance != "0" || nick != "none" || meta != "{}" {
+		t.Errorf("the row of the defaults: %q %q %q %v", balance, nick, meta, err)
+	}
+	var nulls int
+	if err := chk.QueryRow(ctx, "SELECT count(*) FROM public.customers WHERE name IN ('null-nick', 'after-cancel') AND nick IS NULL").Scan(&nulls); err != nil || nulls != 2 {
+		t.Errorf("replicated NULLs: %d %v", nulls, err)
 	}
 	var roles, progress int
 	if err := chk.QueryRow(ctx, "select (select count(*) from pg_roles where rolname like 'kingres_mirror%'), (select count(*) from pg_class where relname = 'progress' and relnamespace = 'kingres_mirror'::regnamespace)").Scan(&roles, &progress); err != nil {

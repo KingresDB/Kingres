@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clustertest"
 )
 
@@ -53,6 +55,8 @@ type dbzEngine struct {
 	concat func(parts []string) string
 	// quiet: the kind cannot prove the level, the cutover uses the quiet window (and says so in its plan)
 	quiet bool
+	// checkDefaults, when set, looks at the column defaults after the finish: the plan and the row that the trial inserted without them (issue 121)
+	checkDefaults func(t *testing.T, plan map[string]any, chk *pgx.Conn, newID int64)
 	// afterStream: the live changes wait until the mirror streams (SQL Server: a change committed but not yet captured when the snapshot starts shows in the snapshot and again in the stream, which the connector leaves to the consumer)
 	afterStream bool
 	// mirrorOptions are the options of the mirror (Db2: the heartbeat table and its interval, P25-19); heartbeatRefusals are mirrors whose preflight must refuse (a heartbeat table the source cannot use): the table and the code of the refusal that the report must carry
@@ -507,6 +511,9 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 			t.Errorf("a new item after the finish: %v", err)
 		} else if newID <= maxSrc {
 			t.Errorf("the identity hands out %d, not above the source's %d", newID, maxSrc)
+		}
+		if e.checkDefaults != nil {
+			e.checkDefaults(t, plan, chk, newID)
 		}
 		if _, err := chk.Exec(ctx, "INSERT INTO src.items ("+e.tcol("ref_id")+", "+e.tcol("label")+") VALUES (9999, 'orphan')"); err == nil {
 			t.Errorf("the foreign key of items is not enforced")

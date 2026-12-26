@@ -44,6 +44,15 @@ type PlanFK struct {
 	NeedsAck    string        `json:"needsAck,omitempty"`
 }
 
+// PlanDefault is a column default of the source that the cutover sets on the target (issue 121).
+type PlanDefault struct {
+	// Table is the source table "schema.table" and Column the target column.
+	Table  string `json:"table"`
+	Column string `json:"column"`
+	// Expression is written again by cdcmap.TranslateDefault from the text of the source; the source's text is never here.
+	Expression string `json:"expression"`
+}
+
 // Plan is the report of planCdcCutover: a read-only task that changes no state. Its Digest is what cutoverCdcMirror must carry, so that the administrator confirms
 // the plan that was shown and not another.
 type Plan struct {
@@ -52,7 +61,9 @@ type Plan struct {
 	Tables    []PlanTable    `json:"tables"`
 	Sequences []PlanSequence `json:"sequences"`
 	FKs       []PlanFK       `json:"foreignKeys"`
-	// Listed by name and never made: the source's other indexes and constraints, triggers and views.
+	// Defaults are set after the verification, when no row is replicated any more that could take one.
+	Defaults []PlanDefault `json:"columnDefaults,omitempty"`
+	// Listed by name and never made: the source's other indexes and constraints, triggers, the defaults that do not mean the same on the target, and the rest.
 	NotCarried []string `json:"notCarried,omitempty"`
 	// ByQuietWindow is set when the kind cannot prove the level and the fallback is used (acknowledge level_by_quiet_window).
 	ByQuietWindow bool   `json:"byQuietWindow,omitempty"`
@@ -118,6 +129,10 @@ func (p *Plan) Normalize() error {
 	sort.Slice(p.Sequences, func(i, j int) bool { return p.Sequences[i].Name < p.Sequences[j].Name })
 	sort.Slice(p.FKs, func(i, j int) bool { return p.FKs[i].Name < p.FKs[j].Name })
 	sort.Strings(p.NotCarried)
+	sort.Slice(p.Defaults, func(i, j int) bool {
+		a, b := p.Defaults[i], p.Defaults[j]
+		return a.Table < b.Table || a.Table == b.Table && a.Column < b.Column
+	})
 	return nil
 }
 

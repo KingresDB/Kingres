@@ -4,11 +4,14 @@
 package clustertest_test
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // The permanent mirror of a MySQL source end to end (phase 25, the Debezium kinds): a cluster of three servers, a MySQL 8.4 server in a container (binary log with row images,
@@ -53,7 +56,9 @@ func TestCdcMirrorMySQLEndToEnd(t *testing.T) {
 			"CREATE TABLE src.orders (id BIGINT PRIMARY KEY, tenant INT NOT NULL, v VARCHAR(100), amount DECIMAL(12,2), born DATETIME(6));" +
 			"CREATE TABLE src.refs (id INT PRIMARY KEY, v VARCHAR(50));" +
 			"CREATE TABLE src.notes (id INT PRIMARY KEY, body TEXT);" +
-			"CREATE TABLE src.items (id INT AUTO_INCREMENT PRIMARY KEY, ref_id INT NOT NULL, label VARCHAR(30), CONSTRAINT fk_items_ref FOREIGN KEY (ref_id) REFERENCES src.refs (id));"},
+			"CREATE TABLE src.items (id INT AUTO_INCREMENT PRIMARY KEY, ref_id INT NOT NULL, label VARCHAR(30), " +
+			// the column defaults of issue 121
+			"qty INT NOT NULL DEFAULT 5, state VARCHAR(10) DEFAULT 'new', made TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3), seen DATETIME DEFAULT CURRENT_TIMESTAMP, code VARCHAR(36) DEFAULT (uuid()), CONSTRAINT fk_items_ref FOREIGN KEY (ref_id) REFERENCES src.refs (id));"},
 		seed: []string{
 			"INSERT INTO src.orders SELECT n, n % 7, CONCAT('row', n), n / 4, TIMESTAMPADD(MINUTE, n, '2026-01-01 00:00:00.123456') FROM (SELECT a.N + b.N * 10 + c.N * 100 + d.N * 1000 + 1 AS n FROM " +
 				n10 + " a, " + n10 + " b, " + n10 + " c, (SELECT 0 N UNION SELECT 1 UNION SELECT 2 UNION SELECT 3) d) x;",
@@ -66,7 +71,7 @@ func TestCdcMirrorMySQLEndToEnd(t *testing.T) {
 			return fmt.Sprintf("INSERT INTO src.notes VALUES (%d, '%s');", id, body)
 		},
 		truncate:  "TRUNCATE TABLE src.notes",
-		liveItems: "INSERT INTO src.items (ref_id, label) VALUES (2, 'live'), (3, 'live2')",
+		liveItems: "INSERT INTO src.items (ref_id, label) VALUES (2, 'live'), (3, 'live2'); INSERT INTO src.items (ref_id, label, state) VALUES (4, 'nullstate', NULL)",
 		itemCount: "SELECT COUNT(*) FROM src.items", itemMax: "SELECT MAX(id) FROM src.items",
 		col: func(kind, name string) string {
 			switch kind {
@@ -78,6 +83,19 @@ func TestCdcMirrorMySQLEndToEnd(t *testing.T) {
 			return "COALESCE(" + name + ",'~')"
 		},
 		concat: func(p []string) string { return "CONCAT(" + strings.Join(p, ",'|',") + ")" },
+	}
+	e.checkDefaults = func(t *testing.T, plan map[string]any, chk *pgx.Conn, newID int64) {
+		t.Helper()
+		if listed, _ := plan["columnDefaults"].([]any); len(listed) != 4 || !strings.Contains(fmt.Sprint(plan["notCarried"]), "default of column code") {
+			t.Errorf("the defaults of the plan: %v / %v", plan["columnDefaults"], plan["notCarried"])
+		}
+		var ok bool
+		if err := chk.QueryRow(context.Background(), "SELECT qty = 5 AND state = 'new' AND made IS NOT NULL AND seen IS NOT NULL AND code IS NULL FROM src.items WHERE id = $1", newID).Scan(&ok); err != nil || !ok {
+			t.Errorf("the row that relies on the defaults: %v %v", ok, err)
+		}
+		if err := chk.QueryRow(context.Background(), "SELECT state IS NULL FROM src.items WHERE label = 'nullstate'").Scan(&ok); err != nil || !ok {
+			t.Errorf("the replicated NULL: %v %v", ok, err)
+		}
 	}
 	runDbzMirrorE2E(t, e)
 }

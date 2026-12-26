@@ -144,6 +144,14 @@ func (c *dbzCutSource) Catalog(ctx context.Context, recs []cdcstore.TableRecord)
 		cat.Bytes[n] = b
 	}
 	cat.NotCarried = append(cat.NotCarried, res.Catalog.NotCarried...)
+	cat.NotCarried = append(cat.NotCarried, "comments and column collations of the source are not carried")
+	if res.Catalog.Defaults == nil {
+		cat.NotCarried = append(cat.NotCarried, "column defaults: the runner did not report them (a runner of an older release); compare them by hand")
+	}
+	for _, df := range res.Catalog.Defaults {
+		cat.Defaults = append(cat.Defaults, SourceColumnDefault{Table: df.Table, Column: cce.TargetColumnName(cce.Kind(c.kind), c.m.NameCase, df.Column),
+			Source: cdcmap.DefaultSource{Expression: df.Expression, Literal: df.Literal}})
+	}
 	for _, q := range res.Catalog.Sequences {
 		last, err := optInt(q.LastValue)
 		if err != nil {
