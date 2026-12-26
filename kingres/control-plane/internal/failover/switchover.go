@@ -162,7 +162,14 @@ func (r *Runner) rollbackSwitchover(ctx context.Context, taskID int64, in Input,
 	// the server answers again (F4-02), whatever became of this task. The map group is not in that loop: its old leader resolves a hold that nothing owns
 	// by itself (F6-01, resolveHeldBack of kingresd). POST /failover/resume stays leader-only on purpose, unlike unquiesce, unfreeze and state: it starts a
 	// primary, which a held-back server must not do on the word of its peers; it answers 503 until its instance can be read, and Repair repeats it.
-	if err := r.Peers.Resume(ctx, in.oldOf(g), ResumeRequest{Group: g, ExpectedTerm: term}); err != nil {
+	// A candidate that is seen to be a standby still did not promote: an epoch it may have taken is given back to the old primary.
+	var unpromoted []string
+	if newServer != "" && newServer != in.oldOf(g) {
+		if st, err := r.Peers.State(ctx, newServer, g); err == nil && st.ShowsStandby() {
+			unpromoted = []string{newServer}
+		}
+	}
+	if err := r.Peers.Resume(ctx, in.oldOf(g), ResumeRequest{Group: g, ExpectedTerm: term, Unpromoted: unpromoted}); err != nil {
 		r.log().Warn("failover: the old primary could not be resumed; the repair of switchovers will try again", "group", g, "server", in.oldOf(g), "error", err)
 	}
 	if err := r.Peers.Unquiesce(ctx, in.oldOf(g), QuiesceRequest{Group: g, ExpectedTerm: term}); err != nil {

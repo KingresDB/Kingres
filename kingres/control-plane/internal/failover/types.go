@@ -260,10 +260,12 @@ type State struct {
 	Adopted      string          `json:"adopted,omitempty"`
 	Attached     bool            `json:"attached,omitempty"`
 	Relinquished bool            `json:"relinquished"`
-	Frozen       bool            `json:"frozen"`
-	CatalogTerm  *int64          `json:"catalogTerm"`
-	Prepared     *int            `json:"preparedTransactions"`
-	Destination  string          `json:"destination,omitempty"`
+	// EpochHeld says that this server holds its primary of the group back because of the epochs of the group (ADR 0091).
+	EpochHeld   bool   `json:"epochHeld,omitempty"`
+	Frozen      bool   `json:"frozen"`
+	CatalogTerm *int64 `json:"catalogTerm"`
+	Prepared    *int   `json:"preparedTransactions"`
+	Destination string `json:"destination,omitempty"`
 	// Watchdog says whether a watchdog of the group's primary instance runs on the server (nil: unknown).
 	Watchdog *bool `json:"watchdog"`
 	// Quiesced says that the writes of the group are stopped on this server (a switchover is under way).
@@ -286,6 +288,16 @@ func (s State) OutOfRecovery() []StateInstance {
 		}
 	}
 	return out
+}
+
+// ShowsStandby says that the server runs an instance of the group that is in recovery.
+func (s State) ShowsStandby() bool {
+	for _, i := range s.Instances {
+		if i.Group == s.Group && i.Running && i.InRecovery != nil && *i.InRecovery {
+			return true
+		}
+	}
+	return false
 }
 
 // LeaseSettings are the durations a server's grantor and manager use.
@@ -371,6 +383,9 @@ type VerifyAnswer struct {
 type ResumeRequest struct {
 	Group        int32 `json:"group"`
 	ExpectedTerm int64 `json:"expectedTerm"`
+	// Unpromoted are the servers the leader has seen to hold a standby of the group that is still in recovery. When one of them owns a
+	// newer epoch than the old primary (a promotion that took the epoch and did not promote), the old primary takes the group back (ADR 0091).
+	Unpromoted []string `json:"unpromoted,omitempty"`
 }
 
 // Lease roles of POST /failover/lease.

@@ -24,7 +24,9 @@ type RepairPorts interface {
 	State(ctx context.Context, server string, group int32) (State, error)
 	// Term is the catalog term now: the undo calls carry it, so that a callee that has seen a newer one refuses (F4-09).
 	Term(ctx context.Context) (int64, error)
-	Resume(ctx context.Context, server string, group int32, term int64) error
+	Resume(ctx context.Context, server string, group int32, term int64, unpromoted []string) error
+	// Servers lists the servers of the cluster.
+	Servers(ctx context.Context) ([]string, error)
 	Unquiesce(ctx context.Context, server string, group int32, term int64) error
 	// Unfinished says that a failover or restore task is pending, running or paused.
 	Unfinished(ctx context.Context) (bool, error)
@@ -77,7 +79,7 @@ func (r *Repair) Step(ctx context.Context) ([]int32, error) {
 		if serr != nil {
 			continue // a server that does not answer is looked at again
 		}
-		held := st.Quiesced || st.Relinquished
+		held := st.Quiesced || st.Relinquished || st.EpochHeld
 		r.mu.Lock()
 		first, seen := r.since[g]
 		if !held {
@@ -103,10 +105,18 @@ func (r *Repair) Step(ctx context.Context) ([]int32, error) {
 		if terr != nil {
 			continue
 		}
+		var unpromoted []string
+		if st.EpochHeld {
+			// Held by the epochs: it can be given back only what a server that is seen to be a standby still has taken (ADR 0091).
+			unpromoted = r.standbys(ctx, server, g)
+			if len(unpromoted) == 0 && !st.Quiesced && !st.Relinquished {
+				continue
+			}
+		}
 		// POST /failover/resume is leader-only on purpose (it is not "leader or held back"): it starts a primary, which a server whose instance waits
 		// for its lease must not do on the word of the peers alone. A server that is held back answers 503, the group stays in r.since (it is deleted
 		// only after both calls succeeded) and the next round of Run repeats the repair.
-		rerr := errors.Join(r.P.Resume(ctx, server, g, term), r.P.Unquiesce(ctx, server, g, term))
+		rerr := errors.Join(r.P.Resume(ctx, server, g, term, unpromoted), r.P.Unquiesce(ctx, server, g, term))
 		if rerr != nil {
 			r.P.Log(fmt.Sprintf("the repair of group %d did not finish; it is repeated", g), "error", rerr.Error())
 			continue
@@ -117,6 +127,24 @@ func (r *Repair) Step(ctx context.Context) ([]int32, error) {
 		done = append(done, g)
 	}
 	return done, nil
+}
+
+// standbys are the servers other than the primary's that show a standby of the group in recovery.
+func (r *Repair) standbys(ctx context.Context, primary string, g int32) []string {
+	servers, err := r.P.Servers(ctx)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, s := range servers {
+		if s == primary {
+			continue
+		}
+		if st, err := r.P.State(ctx, s, g); err == nil && st.ShowsStandby() {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // Run loops until ctx ends.

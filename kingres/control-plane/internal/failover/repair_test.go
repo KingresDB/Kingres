@@ -6,6 +6,7 @@ package failover
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 )
@@ -20,17 +21,26 @@ type repairFake struct {
 	resumed    []int32
 	terms      []int64
 	unquiesced []int32
+	servers    []string
+	others     map[string]State // the state of a server that is not a primary
+	unpromoted [][]string
 }
 
+func (f *repairFake) Servers(context.Context) ([]string, error) { return f.servers, nil }
+
 func (f *repairFake) Primaries(context.Context) (map[int32]string, error) { return f.prim, nil }
-func (f *repairFake) State(_ context.Context, _ string, g int32) (State, error) {
+func (f *repairFake) State(_ context.Context, server string, g int32) (State, error) {
+	if st, ok := f.others[server]; ok {
+		return st, nil
+	}
 	if err := f.stateErr[g]; err != nil {
 		return State{}, err
 	}
 	return f.states[g], nil
 }
 func (f *repairFake) Term(context.Context) (int64, error) { return 7, nil }
-func (f *repairFake) Resume(_ context.Context, _ string, g int32, term int64) error {
+func (f *repairFake) Resume(_ context.Context, _ string, g int32, term int64, unpromoted []string) error {
+	f.unpromoted = append(f.unpromoted, unpromoted)
 	f.terms = append(f.terms, term)
 	f.resumed = append(f.resumed, g)
 	return f.resumeErr
@@ -141,5 +151,40 @@ func TestRepairTriesAgain(t *testing.T) {
 	_, _ = r.Step(ctx)
 	if len(f.resumed) != n {
 		t.Fatal("a server that does not answer was repaired")
+	}
+}
+
+// A primary that is held back by the epochs is given back the group only through a server that is seen to be a standby still (ADR 0091).
+func TestRepairEpochHeld(t *testing.T) {
+	standby := func(rec bool) State {
+		return State{Group: 1, Instances: []StateInstance{{Group: 1, Running: true, InRecovery: &rec}}}
+	}
+	for _, c := range []struct {
+		name  string
+		other State
+		want  []string
+	}{
+		{"the candidate is a standby still", standby(true), []string{"s2"}},
+		{"the candidate was promoted", standby(false), nil},
+		{"the candidate shows nothing", State{Group: 1}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := &repairFake{prim: map[int32]string{1: "s1"}, states: map[int32]State{1: {Group: 1, EpochHeld: true}},
+				servers: []string{"s1", "s2"}, others: map[string]State{"s2": c.other}}
+			r, now := newRepair(f)
+			ctx := context.Background()
+			_, _ = r.Step(ctx)
+			*now = now.Add(2 * time.Minute)
+			_, _ = r.Step(ctx)
+			if c.want == nil {
+				if len(f.resumed) != 0 {
+					t.Fatalf("resumed with no proof: %v", f.unpromoted)
+				}
+				return
+			}
+			if len(f.unpromoted) != 1 || !slices.Equal(f.unpromoted[0], c.want) {
+				t.Fatalf("unpromoted %v, want %v", f.unpromoted, c.want)
+			}
+		})
 	}
 }

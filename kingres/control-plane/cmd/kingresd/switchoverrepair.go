@@ -53,8 +53,10 @@ func (p *repairPorts) Term(ctx context.Context) (int64, error) {
 	return term, err
 }
 
-func (p *repairPorts) Resume(ctx context.Context, server string, group int32, term int64) error {
-	return p.mf.peers.Resume(ctx, server, failover.ResumeRequest{Group: group, ExpectedTerm: term})
+func (p *repairPorts) Servers(ctx context.Context) ([]string, error) { return p.mf.members(ctx) }
+
+func (p *repairPorts) Resume(ctx context.Context, server string, group int32, term int64, unpromoted []string) error {
+	return p.mf.peers.Resume(ctx, server, failover.ResumeRequest{Group: group, ExpectedTerm: term, Unpromoted: unpromoted})
 }
 
 func (p *repairPorts) Unquiesce(ctx context.Context, server string, group int32, term int64) error {
