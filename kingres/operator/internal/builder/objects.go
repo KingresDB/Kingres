@@ -133,7 +133,7 @@ func peer(p v1.NetworkPeer) networkingv1.NetworkPolicyPeer {
 // (8091, 8092, 5432 and the standby range, F20), the console from the operator's
 // pods (in operatorNamespace, or in the namespace of the cluster when it is empty) and
 // the listed selectors, the clients from the listed selectors. There is no egress
-// rule. It returns nil when the policy is off.
+// rule unless spec.cdc.egress.restrict is on (cdcEgress). It returns nil when the policy is off.
 func NetworkPolicy(kc *v1.KingresCluster, operatorNamespace string) *networkingv1.NetworkPolicy {
 	np := kc.Spec.NetworkPolicy
 	if !np.Enabled {
@@ -175,7 +175,7 @@ func NetworkPolicy(kc *v1.KingresCluster, operatorNamespace string) *networkingv
 		}
 		rules = append(rules, networkingv1.NetworkPolicyIngressRule{From: from, Ports: []networkingv1.NetworkPolicyPort{p(5432)}})
 	}
-	return &networkingv1.NetworkPolicy{
+	pol := &networkingv1.NetworkPolicy{
 		TypeMeta:   metav1.TypeMeta{APIVersion: "networking.k8s.io/v1", Kind: "NetworkPolicy"},
 		ObjectMeta: meta(kc, kc.Name),
 		Spec: networkingv1.NetworkPolicySpec{
@@ -184,6 +184,11 @@ func NetworkPolicy(kc *v1.KingresCluster, operatorNamespace string) *networkingv
 			Ingress:     rules,
 		},
 	}
+	if eg := cdcEgress(kc); len(eg) > 0 {
+		pol.Spec.PolicyTypes = append(pol.Spec.PolicyTypes, networkingv1.PolicyTypeEgress)
+		pol.Spec.Egress = eg
+	}
+	return pol
 }
 
 // Owned lists the objects the operator makes and owns for a resource, in the

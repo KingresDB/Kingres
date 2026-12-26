@@ -58,4 +58,11 @@ grep -q "^mysql	gXod.jar	" "${KINGRES_CDC_ROOT}/drivers.manifest" && ! grep -qF 
 [ -e /etc/passwd ] && ok "a path in the name to remove is reduced to its base name" || fail "path traversal"
 unset KINGRES_CDC_DRIVER_TEST
 if [ "$(id -u)" != 0 ]; then expect_fail "without the test switch only root may run it" "${drv}" list; fi
+# the sidecar of Kubernetes: not root, the manifest in the volume (KINGRES_CDC_MANIFEST)
+mkdir -p "${work}/vol"
+if [ "$(id -u)" != 0 ]; then
+    KINGRES_CDC_MANIFEST="${work}/vol/.manifest" KINGRES_CDC_DRIVER_NONROOT=1 "${drv}" add --kind oracle --sha256 "${sha}" "${work}/good.jar" >/dev/null 2>&1 || fail "add with KINGRES_CDC_MANIFEST and NONROOT"
+    grep -q "^oracle	good.jar	.*	${sha}	" "${work}/vol/.manifest" && ok "KINGRES_CDC_MANIFEST puts the manifest line in the named file" || fail "manifest in the volume"
+    [ ! -e "${KINGRES_CDC_ROOT}/drivers.manifest" ] || ! grep -q "^oracle" "${KINGRES_CDC_ROOT}/drivers.manifest" && ok "the manifest of the root is not written when another is named" || fail "wrote the root manifest"
+fi
 printf '%s checks passed\n' "${pass}"

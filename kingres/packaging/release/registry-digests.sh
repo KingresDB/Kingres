@@ -14,7 +14,7 @@
 # Usage:
 #   registry-digests.sh --version V --out DIR --key-file FILE --release-tool PATH --verify-tool PATH [--majors "18 19"] [--skip-cdc] [--dry-run]
 #
-#   --version V        the release version (for example 0.4.0); the tags are V-pgNN, V-pgNN-full, V-pgNN-cdc for each major and V (the operator)
+#   --version V        the release version (for example 0.4.0); the tags are V-pgNN, V-pgNN-full, V-pgNN-cdc for each major, V (the operator) and V (kingres/cdc-runner, unless --skip-cdc)
 #   --out DIR          where kingres-image-digests, kingres-image-digests.note and IMAGE-DIGESTS.md are written; must not contain them
 #   --key-file FILE    the release key (the one release.sh signs with)
 #   --release-tool P   kingres-release-tool, and --verify-tool P kingres-verify (built from the commit of kingres-18, as release.sh does)
@@ -75,7 +75,7 @@ read_digest() {
     [[ "${d}" =~ ^sha256:[0-9a-f]{64}$ ]] || die "the digest of ${ref} is not sha256:<64 hex characters>: '${d:0:80}'"
     printf '%s' "${d}"
 }
-# the images of a release: the server image of each major (plain, -full and, unless --skip-cdc, -cdc) and the operator; each on both registries
+# the images of a release: the server image of each major (plain, -full and, unless --skip-cdc, -cdc), the operator and, unless --skip-cdc, the runner image kingres/cdc-runner; each on both registries
 declare -a pairs=()   # "<docker hub ref>|<ghcr ref>"
 for m in ${majors}; do
     pairs+=("docker.io/kingres/kingres:${version}-pg${m}|ghcr.io/kingresdb/kingres:${version}-pg${m}")
@@ -83,6 +83,7 @@ for m in ${majors}; do
     if [ "${cdc}" -eq 1 ]; then pairs+=("docker.io/kingres/kingres:${version}-pg${m}-cdc|ghcr.io/kingresdb/kingres:${version}-pg${m}-cdc"); fi
 done
 pairs+=("docker.io/kingres/operator:${version}|ghcr.io/kingresdb/operator:${version}")
+if [ "${cdc}" -eq 1 ]; then pairs+=("docker.io/kingres/cdc-runner:${version}|ghcr.io/kingresdb/cdc-runner:${version}"); fi   # the sidecar image of change data capture on Kubernetes (ADR 0086)
 
 list=""; md=""
 for p in "${pairs[@]}"; do

@@ -32,6 +32,7 @@ func TestClassifyDeterministicFailures(t *testing.T) {
 		{"unrepresentable", &cdcframe.Error{Code: "unrepresentable_value", Message: "U+0000"}, cdcmirror.Paused, "unrepresentable_value", true},
 		{"row too large", &cdcframe.Error{Code: "row_too_large", Message: "t.c"}, cdcmirror.Paused, "row_too_large", true},
 		{"engine failure is retried", &cdcframe.Error{Code: "engine_failed", Message: "x"}, "", "", false},
+		{"a DDL the history cannot replay", &cdcframe.Error{Code: "engine_failed", Message: "io.debezium.text.ParsingException: Trying to change column qty in shop.t table, which does not exist"}, cdcmirror.Paused, "schema_history_failed", true},
 		{"unique violation", fmt.Errorf("applier: a group of 3 transactions failed: %w", &pgconn.PgError{Code: "23505", Message: "duplicate key"}), cdcmirror.Paused, CodeTargetData, true},
 		{"bad value", &pgconn.PgError{Code: "22P02", Message: "invalid input syntax"}, cdcmirror.Paused, CodeTargetData, true},
 		{"foreign key", &pgconn.PgError{Code: "23503"}, cdcmirror.Paused, CodeTargetData, true},
