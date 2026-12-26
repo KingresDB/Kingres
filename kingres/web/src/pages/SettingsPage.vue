@@ -21,6 +21,7 @@ import TransferConnections from '@/components/livetransfer/TransferConnections.v
 import OutgoingTransfers from '@/components/livetransfer/OutgoingTransfers.vue'
 import IncomingTransfers from '@/components/livetransfer/IncomingTransfers.vue'
 import TrustedOwnersCard from '@/components/settings/TrustedOwnersCard.vue'
+import SettingsWarnings from '@/components/settings/SettingsWarnings.vue'
 import CloneSnapshotSettings from '@/components/clone/CloneSnapshotSettings.vue'
 import { useHashScroll } from '@/composables/useHashScroll'
 import { AUTO_FAILOVER_REQUIREMENTS } from '@/lib/failover'
@@ -253,6 +254,7 @@ function submit(): void {
     title="Settings"
     subtitle="Cluster-wide settings. Changes apply to the whole cluster."
   />
+  <SettingsWarnings :warnings="s?.warnings ?? []" />
   <RoleNote op="updateClusterSettings" what="Changing a cluster setting" />
   <QueryBoundary
     :loading="settings.isPending.value"

@@ -753,7 +753,8 @@ func (p *foPlanner) Alert(ctx context.Context, kind, severity, subject, message 
 			return err
 		}
 		_, err := c.Exec(ctx, `INSERT INTO kingres_cp.alert (severity, kind, subject, message, raised_at)
-			VALUES ($1, $2, $3, $4, now()) ON CONFLICT (kind, subject) WHERE cleared_at IS NULL DO UPDATE SET message = $4, severity = $1`, severity, kind, subject, message)
+			VALUES ($1, $2, $3, $4, now()) ON CONFLICT (kind, subject) WHERE cleared_at IS NULL DO UPDATE SET message = $4, severity = $1,
+				raised_at = CASE WHEN alert.kind = 'autoFailoverTriggered' AND alert.message <> $4 THEN now() ELSE alert.raised_at END`, severity, kind, subject, message)
 		return err
 	})
 	if err != nil {

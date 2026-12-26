@@ -29,6 +29,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fwdproof"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/leader"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/monitor"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ops"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peers"
@@ -98,7 +99,10 @@ type Manager struct {
 	// More seams: the serials this CA issued, the servers whose answers are read, which of the servers are revoked.
 	escrowIssued   func(ctx context.Context) (map[string]bool, error)
 	escrowReadable func(ctx context.Context) ([]string, error)
-	escrowRevoked  func(ctx context.Context) (map[string]bool, error)
+	// escrowAutoFailover and escrowAlerts replace the setting and the alert table of the alerts about the CA key in a test.
+	escrowAutoFailover func(ctx context.Context) (bool, error)
+	escrowAlerts       func(ctx context.Context, conds []monitor.Condition, evaluated map[string]bool) error
+	escrowRevoked      func(ctx context.Context) (map[string]bool, error)
 
 	gatherMu   sync.Mutex
 	gatherAuth map[string]*gatherAuth

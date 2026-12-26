@@ -273,6 +273,7 @@ export const ALERT_KIND_LABEL: Record<AlertKind, string> = {
   ledgerNotaryRefused: 'The notary does not take the checkpoints of a ledger',
   ledgerEpochStartFrozen: 'A new epoch of the ledger is half started and the log is frozen',
   certificateAuthorityUnavailable: 'The certificate authority is unavailable',
+  certificateAuthorityNotEscrowed: 'No copy of the CA key outside the manager leader',
   partitionsAheadLow: 'Partitions ahead are running low',
   partitionPolicyFailed: 'A partitioning policy failed',
   transferStagingLow: 'The staging area of the data transfer is nearly full',
