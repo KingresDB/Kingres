@@ -413,4 +413,13 @@ class RunnerUnitTest {
         assertTrue(w.startsWith(" | at ") && w.contains("RunnerUnitTest.aFailureNamesWhereTheInnermostCauseCameFrom"), w);
         assertEquals("", Runner.where(null));
     }
+
+    /** A column default of the source is in the record's schema: a NULL must stay NULL and never arrive as the default. */
+    @Test
+    void aNullStaysNullWhenTheColumnHasADefault() {
+        var schema = org.apache.kafka.connect.data.SchemaBuilder.struct()
+            .field("state", org.apache.kafka.connect.data.SchemaBuilder.string().optional().defaultValue("new").build()).build();
+        var row = new org.apache.kafka.connect.data.Struct(schema);
+        assertTrue(Convert.row(row, schema.fields()).get(0).isNull());
+    }
 }
