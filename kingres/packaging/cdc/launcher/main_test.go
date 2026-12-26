@@ -55,7 +55,7 @@ func TestRunnerScriptBoundsTheMemoryThatIsNotHeap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, o := range []string{"-XX:MaxMetaspaceSize=", "-XX:MaxDirectMemorySize=", "-XX:ReservedCodeCacheSize=", "-Xss", "-XX:+ExitOnOutOfMemoryError"} {
+	for _, o := range []string{"-XX:MaxMetaspaceSize=", "-XX:MaxDirectMemorySize=", "-XX:ReservedCodeCacheSize=", "-XX:+ExitOnOutOfMemoryError"} {
 		if !strings.Contains(string(b), o) {
 			t.Errorf("the runner script lacks %s", o)
 		}

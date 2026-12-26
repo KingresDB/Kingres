@@ -255,12 +255,12 @@ func GraftCdc(sts, live *appsv1.StatefulSet) {
 				}
 				for _, e := range c.Env {
 					if strings.HasPrefix(e.Name, "KINGRES_CDC_") {
-						np.Containers[i].Env = append(np.Containers[i].Env, e)
+						np.Containers[i].Env = insertEnvBeforeKey(np.Containers[i].Env, e)
 					}
 				}
 				for _, m := range c.VolumeMounts {
 					if isCdcVolume(m.Name) {
-						np.Containers[i].VolumeMounts = append(np.Containers[i].VolumeMounts, m)
+						np.Containers[i].VolumeMounts = insertMountBeforeKey(np.Containers[i].VolumeMounts, m)
 					}
 				}
 			}
@@ -273,7 +273,36 @@ func GraftCdc(sts, live *appsv1.StatefulSet) {
 	}
 	for _, v := range lp.Volumes {
 		if isCdcVolume(v.Name) {
-			np.Volumes = append(np.Volumes, v)
+			np.Volumes = insertVolumeBeforeKey(np.Volumes, v)
 		}
 	}
+}
+
+// The built template puts the cdc entries before the ones of the credential store key (cdcKingresdEnv, cdcKingresdMounts, cdcVolumes), so GraftCdc inserts them there too: the template
+// of a refused disable is then the same as the live one and does not make a new revision (review R2-4).
+func insertEnvBeforeKey(l []corev1.EnvVar, e corev1.EnvVar) []corev1.EnvVar {
+	for i, x := range l {
+		if x.Name == "KINGRES_SECRETS_KEY_FILE" {
+			return append(l[:i], append([]corev1.EnvVar{e}, l[i:]...)...)
+		}
+	}
+	return append(l, e)
+}
+
+func insertMountBeforeKey(l []corev1.VolumeMount, m corev1.VolumeMount) []corev1.VolumeMount {
+	for i, x := range l {
+		if x.Name == "secrets-key" {
+			return append(l[:i], append([]corev1.VolumeMount{m}, l[i:]...)...)
+		}
+	}
+	return append(l, m)
+}
+
+func insertVolumeBeforeKey(l []corev1.Volume, v corev1.Volume) []corev1.Volume {
+	for i, x := range l {
+		if x.Name == "secrets-key" {
+			return append(l[:i], append([]corev1.Volume{v}, l[i:]...)...)
+		}
+	}
+	return append(l, v)
 }

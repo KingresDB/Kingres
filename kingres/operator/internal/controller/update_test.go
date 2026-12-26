@@ -809,3 +809,22 @@ func TestAnApprovalWithoutTheRunnerDigestBlocksOnlyThatUpdate(t *testing.T) {
 		t.Errorf("%+v", bl)
 	}
 }
+
+// A refused disable keeps the old runner; an update would pair it with the new server, so the update is blocked (review R2-3).
+func TestAnUpdateIsBlockedWhileADisableIsRefused(t *testing.T) {
+	u := newUpl(t)
+	u.stage()
+	u.approve()
+	kc := u.get()
+	kc.Status.Conditions = append(kc.Status.Conditions, metav1.Condition{Type: v1.ConditionCdcDisableRefused, Status: metav1.ConditionTrue, Reason: "MirrorsActive"})
+	kc.Status.Cdc.Mirrors.Active = 2
+	if _, err := u.r.updateStaged(context.Background(), kc, u.d, &observation{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(u.d.Started) != 0 {
+		t.Fatal("started with a refused disable")
+	}
+	if bl := cond(kc, v1.ConditionUpdateBlocked); bl == nil || bl.Reason != "CdcDisableRefused" {
+		t.Errorf("%+v", bl)
+	}
+}

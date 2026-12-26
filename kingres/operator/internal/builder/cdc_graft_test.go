@@ -23,6 +23,7 @@ func TestGraftCdcKeepsTheLiveSidecarWhateverTheResourceSays(t *testing.T) {
 			},
 			Drivers: []v1.CdcDriverSpec{{Kind: "oracle", URL: "https://mirror.example/o.jar", SHA256: strings.Repeat("3", 64), AuthSecret: "mirror-login"}},
 		}
+		c.Spec.Secrets.KeySecret = "kdb-store-key"
 	})
 	live, err := StatefulSet(on)
 	if err != nil {
@@ -38,6 +39,10 @@ func TestGraftCdcKeepsTheLiveSidecarWhateverTheResourceSays(t *testing.T) {
 		t.Fatalf("a template without cdc has %d containers", len(got.Spec.Template.Spec.Containers))
 	}
 	GraftCdc(got, live)
+	// the whole template is the live one, with the credential store key too (review R2-4: the order of the entries, so no new revision)
+	if !reflect.DeepEqual(got.Spec.Template, live.Spec.Template) {
+		t.Errorf("the template of a refused disable differs from the live one:\n got %+v\nlive %+v", got.Spec.Template, live.Spec.Template)
+	}
 	gp, lp := got.Spec.Template.Spec, live.Spec.Template.Spec
 	var gr, lr interface{}
 	for _, c := range gp.Containers {

@@ -28,10 +28,10 @@ mkdir -p "$STATE/tmp"
 # A connector chooses its JDBC driver by the URL it builds, and the runner checks the digests of the kind's drivers (start frame).
 CP="$ROOT/lib/kingres-cdc-runner.jar:$ROOT/lib/lib/*:$ROOT/drivers/mysql/*:$ROOT/drivers/oracle/*:$ROOT/drivers/db2/*"
 # The memory that is not heap is bounded too, so that heap plus the rest stays inside the 512 MB that is left (and inside a container limit of maxRunners x (heap + 512 MB) + 128 MB):
-# metaspace 192 MB, direct buffers 128 MB, compiled code 64 MB, thread stacks 512 KB each; the rest (garbage collector structures, the runtime) is a few tens of MB.  A runner that
+# metaspace 192 MB, direct buffers 128 MB, compiled code 64 MB; thread stacks keep the default of 1 MB each (a smaller stack makes the DDL parser fail on deeply nested statements); the rest (thread stacks, garbage collector structures, native memory) is not bounded and is what the margin is for.  A runner that
 # reaches a bound ends with an OutOfMemoryError (-XX:+ExitOnOutOfMemoryError) and only that runner ends, instead of the kernel killing the container.  EXTRA_JVM_OPTS come later and win.
 # shellcheck disable=SC2086
 exec "$ROOT/jre/bin/java" -Xmx"${HEAP_MB}"m -XX:+ExitOnOutOfMemoryError -XX:-UsePerfData \
-    -XX:MaxMetaspaceSize=192m -XX:MaxDirectMemorySize=128m -XX:ReservedCodeCacheSize=64m -Xss512k \
+    -XX:MaxMetaspaceSize=192m -XX:MaxDirectMemorySize=128m -XX:ReservedCodeCacheSize=64m \
     -Djava.io.tmpdir="$STATE/tmp" -Duser.timezone=UTC -Dfile.encoding=UTF-8 -Dkingres.cdc.state="$STATE" -Dkingres.cdc.root="$ROOT" \
     $EXTRA_JVM_OPTS -cp "$CP" org.kingres.cdc.runner.Runner
