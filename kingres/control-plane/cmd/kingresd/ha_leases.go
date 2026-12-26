@@ -50,7 +50,7 @@ func startLeases(d *haDeps) error {
 	}
 	leaseDir := filepath.Join(d.Cfg.DataDir, leaseDirName)
 	clk := clock.Stepped{Base: clock.NewReal(), Offset: d.Fault.ClockOffset}
-	grantor, err := lease.NewGrantor(clk, d.Cfg.HA.LeaseMargin, leaseDir)
+	grantor, err := lease.OpenGrantor(clk, d.Cfg.HA.LeaseMargin, leaseDir, leaseMarkerPath(d.Cfg.DataDir), d.Node.State() == setup.Clustered)
 	if err != nil {
 		return fmt.Errorf("opening the lease grantor: %w", err)
 	}
@@ -67,9 +67,18 @@ func startLeases(d *haDeps) error {
 		}
 		return out.Leases, nil
 	})
+	epochs := newEpochPeers(d.ServerHost, func(ctx context.Context, server string) (bool, error) {
+		var out leaseState
+		if err := pc.Do(ctx, server, http.MethodGet, "/lease/state", nil, &out); err != nil {
+			return false, err
+		}
+		return out.Epochs, nil
+	})
+	enforced := func(g int32) bool { return d.Fault.ForceEnforce() || d.Registry.Standbys().HasStandby(g) }
+	var mgr *lease.Manager
 	wd := &watchdogs{d: d, leaseDir: leaseDir, byInstance: map[int]*watchdogRunner{}}
 	d.Watchdogs = wd
-	mgr, err := lease.New(lease.Config{
+	mgr, err = lease.New(lease.Config{
 		Self: d.ServerHost, Clock: clk, Duration: d.Cfg.HA.LeaseDuration, Renew: d.Cfg.HA.LeaseRenew, Margin: d.Cfg.HA.LeaseMargin,
 		Grantor: grantor, Voter: peerVoter{pc: pc, fault: d.Fault}, Source: catalogTopology{d: d},
 		InstanceFor: func(g int32) (lease.Instance, bool) {
@@ -87,8 +96,13 @@ func startLeases(d *haDeps) error {
 		// Self-fencing is enforced only for a group that has a standby: with none,
 		// nothing could be promoted, and stopping the only copy would only cost
 		// availability. The standby manager answers from local knowledge.
-		Enforced: func(g int32) bool { return d.Fault.ForceEnforce() || d.Registry.Standbys().HasStandby(g) },
-		Dir:      leaseDir, WatchdogFileFor: wd.leaseFile, EnsureWatchdogFor: wd.ensure, Log: d.Log,
+		Enforced: enforced,
+		// The epoch of a primary directory is in its role file; the rule is switched on for a group with a standby once every member keeps epochs (ADR 0091).
+		Epoch:       func(g int32) int64 { return roleEpoch(d.Svc, g) },
+		SetEpoch:    func(g int32, e int64) error { return setRoleEpoch(d.Svc, g, e) },
+		Directories: func() []int32 { return epochDirectories(d.Svc) },
+		Activate:    func(g int32) bool { return enforced(g) && epochs.all(mgr.Members()) },
+		Dir:         leaseDir, WatchdogFileFor: wd.leaseFile, EnsureWatchdogFor: wd.ensure, Log: d.Log,
 		Audit: func(ctx context.Context, action string, group int32, detail string) {
 			d.Audit(ctx, audit.Event{Actor: "system", Source: "system", Action: action, ResourceType: "shardGroup", ResourceID: fmt.Sprint(group),
 				Outcome: audit.OutcomeSuccess, Details: map[string]any{"detail": detail}})
@@ -171,11 +185,13 @@ func startLeases(d *haDeps) error {
 	})
 	d.Calls.Register("GET /lease/state", func(context.Context, string, []byte) (any, error) {
 		return leaseState{Server: d.ServerHost, Grants: grantor.Snapshot(), Leases: mgr.Info(),
-			DurationMs: d.Cfg.HA.LeaseDuration.Milliseconds(), MarginMs: grantor.Margin().Milliseconds(), Held: mgr.Held()}, nil
+			DurationMs: d.Cfg.HA.LeaseDuration.Milliseconds(), MarginMs: grantor.Margin().Milliseconds(), Held: mgr.Held(), Epochs: true}, nil
 	})
 
 	d.WG.Add(1)
 	go func() { defer d.WG.Done(); mgr.Run(d.BG) }()
+	d.WG.Add(1)
+	go func() { defer d.WG.Done(); epochs.run(d.BG, d.Cfg.HA.LeaseRenew, mgr.Members) }()
 	d.WG.Add(1)
 	go fenceStandbyPrimaries(d)
 	return nil
@@ -192,6 +208,8 @@ type leaseState struct {
 	MarginMs   int64 `json:"marginMs"`
 	// Held are the primaries the server holds back: the leader raises the alert primaryHeldBack from it.
 	Held []lease.HeldPrimary `json:"held,omitempty"`
+	// Epochs says that this server keeps the epoch of every group (0.6.0 and later).
+	Epochs bool `json:"epochs,omitempty"`
 }
 
 // peerVoter asks another server's grantor over the internal API.

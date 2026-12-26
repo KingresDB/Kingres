@@ -137,7 +137,8 @@ func (m *Manager) MustRole(id int) Role {
 }
 
 // WriteRole writes the role file atomically (a crash leaves the old file or the
-// new one) and makes it durable before it returns.
+// new one) and makes it durable before it returns. The epoch of a primary directory is never lowered: a write of the same group's primary
+// role that carries none, or an older one, keeps what the file has (ADR 0091).
 func (m *Manager) WriteRole(id int, r Role) error {
 	if err := r.Valid(); err != nil {
 		return err
@@ -145,6 +146,13 @@ func (m *Manager) WriteRole(id int, r Role) error {
 	dir, err := m.Dir(id)
 	if err != nil {
 		return err
+	}
+	m.roleMu.Lock()
+	defer m.roleMu.Unlock()
+	if r.Writable() {
+		if cur, exists, err := m.RoleOf(id); err == nil && exists && cur.Writable() && (cur.Group == r.Group || cur.Group == GroupUnknown || r.Group == GroupUnknown) {
+			r.Epoch = max(r.Epoch, cur.Epoch)
+		}
 	}
 	b, _ := json.Marshal(r)
 	return pki.WriteFile(filepath.Join(dir, RoleFileName), append(b, '\n'), 0o600)

@@ -93,6 +93,7 @@ type Manager struct {
 	startTO             time.Duration
 	stopTO              time.Duration
 	held                holds
+	roleMu              sync.Mutex           // guards the read and write of a role file (WriteRole keeps the epoch)
 	serviceStopping     atomic.Bool          // StopForShutdown was called: no start follows a wait for a shutdown
 	stopTOHook          func() time.Duration // tests only (SetStopTimeoutHook)
 	serviceStopCheck    func() bool          // SetServiceStopCheck
