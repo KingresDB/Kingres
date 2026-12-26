@@ -152,3 +152,39 @@ func TestOvertakenByAHigherEpoch(t *testing.T) {
 	}
 	w.drain()
 }
+
+// A claim lives for a bounded time, waits while the recorded owner holds a lease and is void once that owner renewed after it.
+func TestClaimLife(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t, 1, 3, false, false)
+	w.ticks(10)
+	s1 := w.servers["s1"]
+	s1.dir.signal, s1.dir.primary = false, true // a directory that may be claimed for
+	apply := func(c Claim) (Request, bool) {
+		if err := ClaimEpoch(s1.m.c.Dir, mg, c); err != nil {
+			t.Fatal(err)
+		}
+		req := Request{Group: mg}
+		s1.m.applyClaim(ctx, w.members, &req)
+		_, kept := readClaim(s1.m.c.Dir, mg)
+		return req, kept
+	}
+	top := w.servers["s0"].dir.epoch
+	if req, kept := apply(Claim{At: top, Made: w.now().Add(-ClaimLife - time.Second)}); req.Claim || kept {
+		t.Fatalf("expired: %+v %t", req, kept)
+	}
+	if req, kept := apply(Claim{At: top, Made: w.now().Add(time.Hour)}); req.Claim || kept {
+		t.Fatalf("made in the future: %+v %t", req, kept)
+	}
+	s1.m.started = w.now().Add(-time.Hour)
+	if req, kept := apply(Claim{At: top, Made: w.now()}); req.Claim || !kept || s1.m.claimWhy[mg] == "" {
+		t.Fatalf("the owner holds a lease: %+v %t %q", req, kept, s1.m.claimWhy[mg])
+	}
+	if req, kept := apply(Claim{At: top, Made: w.now().Add(-dur - margin - 3*time.Second)}); req.Claim || kept {
+		t.Fatalf("the owner renewed after it: %+v %t", req, kept)
+	}
+	if req, _ := apply(Claim{At: top, Made: w.now(), Overrule: true}); !req.Claim || req.Epoch != top+1 {
+		t.Fatalf("overruled: %+v", req)
+	}
+	w.drain()
+}
