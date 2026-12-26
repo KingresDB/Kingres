@@ -27504,8 +27504,8 @@ components:
       type: object
       additionalProperties: false
       required: [confirm]
-        confirm: { type: string, description: 'The confirmation text that the operation names: "repair the guard" for repairCdcMirrorGuard.' }
-        confirm: { type: string, description: The confirmation text that the operation names. }
+      properties:
+        confirm: { type: string, description: 'The confirmation text that the operation names, for example "repair the guard" for repairCdcMirrorGuard.' }
     CdcMirrorStart:
       type: object
       description: Added in 0.56.0 (phase 25).
