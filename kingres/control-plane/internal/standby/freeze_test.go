@@ -131,3 +131,89 @@ func TestFreezeCallsValidateAndApply(t *testing.T) {
 		t.Fatalf("standbys-gone: %v", err)
 	}
 }
+
+// Issue 122: the freeze of the bootstrap of the map group (task 0) is lifted by UnfreezeBootstrap; one that a failover task holds is not.
+func TestUnfreezeBootstrapLiftsOnlyItsOwnFreeze(t *testing.T) {
+	a, _ := freezeAgent()
+	a.frozenBy = map[int32]freezeOwner{}
+	if err := a.FreezeBy(0, time.Minute, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.UnfreezeBootstrap(0); err != nil || a.isFrozen(0) {
+		t.Fatalf("the freeze of the bootstrap stays: %v", err)
+	}
+	if err := a.FreezeBy(0, time.Minute, 7, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.UnfreezeBootstrap(0); err != nil || !a.isFrozen(0) {
+		t.Fatalf("the freeze of a task was lifted: %v", err)
+	}
+}
+
+// Issue 122: a group whose standbys stream but are not in the list (here: frozen) runs without a synchronous standby, and says so after the grace.
+func TestAnEmptyListOfAGroupWithStandbysIsReportedWhateverTheReason(t *testing.T) {
+	var ss SyncState
+	in := SyncInput{Planned: []string{}, Streaming: map[string]bool{"s1": true}, Members: 1, Frozen: true, Grace: 30 * time.Second}
+	if d := ss.Decide(in); d.WithoutSynchronousStandby {
+		t.Fatal("within the grace")
+	}
+	in.Now = 31 * time.Second
+	if d := ss.Decide(in); !d.WithoutSynchronousStandby {
+		t.Fatal("the group runs without a synchronous standby and does not say so")
+	}
+	in.Frozen, in.Planned = false, []string{"s1"}
+	if d := ss.Decide(in); d.Set == nil || d.WithoutSynchronousStandby {
+		t.Fatalf("named again: %+v", d)
+	}
+	// No standby that was ever part of the group (one is being created): no report.
+	var fresh SyncState
+	n := SyncInput{Grace: time.Second}
+	fresh.Decide(n)
+	n.Now = time.Minute
+	if fresh.Decide(n).WithoutSynchronousStandby {
+		t.Fatal("a group without members")
+	}
+}
+
+// Issue 122 (and finding 4 of the review of fo60): the only standby of a group is declared gone; the list is emptied at once and the group says at once that
+// it runs without a synchronous standby.
+func TestTheOnlyStandbyDeclaredGoneIsReportedAtOnce(t *testing.T) {
+	var ss SyncState
+	d := ss.Decide(SyncInput{Planned: []string{}, Applied: "ANY 1 (s1)", Members: 1, AllGone: true, Grace: 30 * time.Second})
+	if d.Set == nil || *d.Set != "" || !d.WithoutSynchronousStandby {
+		t.Fatalf("not reported: %+v", d)
+	}
+	if d := ss.Decide(SyncInput{Now: time.Second, Planned: []string{}, Members: 1, AllGone: true, Grace: 30 * time.Second}); !d.WithoutSynchronousStandby {
+		t.Fatal("the report must stay")
+	}
+}
+
+// Issue 122 with the release before a failover record (fo60): a declaration that is taken back (or lapses) ends the alert as soon as the standby is named again.
+func TestTheAlertEndsWhenTheGoneDeclarationIsTakenBack(t *testing.T) {
+	var ss SyncState
+	if d := ss.Decide(SyncInput{Planned: []string{}, Applied: "ANY 1 (s1)", Members: 1, AllGone: true, Grace: 30 * time.Second}); !d.WithoutSynchronousStandby {
+		t.Fatalf("not reported: %+v", d)
+	}
+	d := ss.Decide(SyncInput{Now: time.Second, Planned: []string{"s1"}, Streaming: map[string]bool{"s1": true}, Members: 1, Grace: 30 * time.Second})
+	if d.Set == nil || *d.Set != "ANY 1 (s1)" || d.WithoutSynchronousStandby {
+		t.Fatalf("the alert did not end: %+v", d)
+	}
+}
+
+// Issue 122: a standby that is ready but not yet registered (the registration waits for the standbys of every group) does not make its group report that it
+// runs without a synchronous standby; a registered one and the rebuilt record of an old primary do.
+func TestAStandbyThatIsBeingCreatedIsNoMemberYet(t *testing.T) {
+	for _, c := range []struct {
+		e    Entry
+		want bool
+	}{
+		{Entry{}, false},
+		{Entry{Ready: true}, false},
+		{Entry{Ready: true, CatalogNode: 5}, true},
+		{Entry{Generation: 1}, true},
+	} {
+		if got := isMember(c.e); got != c.want {
+			t.Errorf("%+v: got %v", c.e, got)
+		}
+	}
+}

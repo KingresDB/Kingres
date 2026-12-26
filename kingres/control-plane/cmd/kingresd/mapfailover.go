@@ -662,6 +662,16 @@ func (p *mapPorts) FreezeLocal(_ context.Context, ttl time.Duration) error {
 	return d.Standby.agent.FreezeBy(0, ttl, 0, 0)
 }
 
+func (p *mapPorts) UnfreezeLocal(context.Context) error { return p.m.unfreezeLocal() }
+
+// unfreezeLocal lifts the freeze of group 0 that the bootstrap made on this server.
+func (m *mapFailover) unfreezeLocal() error {
+	if m.fd == nil || m.fd.d == nil || m.fd.d.Standby == nil {
+		return nil
+	}
+	return m.fd.d.Standby.agent.UnfreezeBootstrap(0)
+}
+
 func (p *mapPorts) Continue(ctx context.Context, server string, j journal.Journal) error {
 	var out struct{}
 	return p.m.peers.do(ctx, server, http.MethodPost, "/failover/map/continue", j, &out)
@@ -914,6 +924,9 @@ func (m *mapFailover) abandonLocalFull(ctx context.Context, reason string) (mapA
 		return mapAbandonAnswer{}, err
 	}
 	m.log.Warn("the bootstrap of the map group was given up", "reason", reason)
+	if uerr := m.unfreezeLocal(); uerr != nil {
+		m.log.Warn("the freeze of the map group could not be lifted; it lapses by itself", "error", uerr)
+	}
 	// What the bootstrap holds goes with it (F5-02): the fence and holder lease would otherwise be renewed for a bootstrap that no longer runs, and an old primary
 	// that is stopped could not win its lease again. A lease that cannot be let go of fails the abandon (F7-02): the call answers that it must be repeated and the old
 	// leader is not asked to resume; the repeat finishes the release (the journal is marked, and the promoting call refuses a journal that was given up).

@@ -1191,7 +1191,7 @@ func handleFailoverPromote(ctx context.Context, d *haDeps, body []byte) (any, er
 
 func promoteAnswer(ctx context.Context, c *pgx.Conn, status string, started time.Time) failover.PromoteAnswer {
 	out := failover.PromoteAnswer{Status: status, TookMs: time.Since(started).Milliseconds()}
-	_ = c.QueryRow(ctx, `SELECT (SELECT timeline_id FROM pg_control_checkpoint())::bigint, pg_current_wal_lsn()::text`).Scan(&out.Timeline, &out.Lsn)
+	_ = c.QueryRow(ctx, `SELECT ('x' || substr(pg_walfile_name(pg_current_wal_insert_lsn()), 1, 8))::bit(32)::bigint, pg_current_wal_lsn()::text`).Scan(&out.Timeline, &out.Lsn)
 	return out
 }
 
