@@ -48,6 +48,9 @@ type Ports interface {
 	Promote(ctx context.Context, server string, r failover.PromoteRequest) (failover.PromoteAnswer, error)
 	// FreezeLocal marks group 0 frozen on this server (the synchronous list is not emptied while it lasts).
 	FreezeLocal(ctx context.Context, ttl time.Duration) error
+	// UnfreezeLocal lifts the freeze that FreezeLocal made (not one of a failover task): the standby is promoted, or this server is no longer the one that
+	// promotes it.
+	UnfreezeLocal(ctx context.Context) error
 	// Continue asks another candidate to resume the bootstrap at B4 with the same journal (the lease was handed to it).
 	Continue(ctx context.Context, server string, j journal.Journal) error
 	// Catalog is the extension's side on the promoted instance of this server (valid from B5 on).
@@ -334,7 +337,13 @@ func (r *Runner) resume(ctx context.Context, j journal.Journal) (Result, error) 
 		}
 		// The freeze of B2 lapses (ten minutes) and is memory of the agent that a restart may have lost: every step after it asks for it again,
 		// so a bootstrap that waits long (the old lease, a promoted instance that starts) or that a restart interrupted never runs without it.
-		if s.name != journal.StepDecide && s.name != journal.StepFreeze && r.Journal.IsDone(journal.StepFreeze) {
+		// Once the standby is promoted the freeze is lifted, and at once: the list of the new primary names its standbys as soon as they stream (issue 122). A
+		// resumed run lifts it too: the freeze is kept on disk.
+		if r.Journal.IsDone(journal.StepPromote) {
+			if err := r.P.UnfreezeLocal(ctx); err != nil {
+				r.logf("the freeze of the map group could not be lifted; it lapses by itself: %v", err)
+			}
+		} else if s.name != journal.StepDecide && s.name != journal.StepFreeze && r.Journal.IsDone(journal.StepFreeze) {
 			if err := r.P.FreezeLocal(ctx, dur(r.FreezeTTL, 10*time.Minute)); err != nil {
 				return res, err
 			}
@@ -346,6 +355,9 @@ func (r *Runner) resume(ctx context.Context, j journal.Journal) (Result, error) 
 		}
 		if stop {
 			// handed over to another candidate: this server is done and the journal says so
+			if err := r.P.UnfreezeLocal(ctx); err != nil {
+				r.logf("the freeze of the map group could not be lifted; it lapses by itself: %v", err)
+			}
 			cur, _ = r.Journal.Current()
 			return Result{HandedTo: handedTo(cur)}, nil
 		}

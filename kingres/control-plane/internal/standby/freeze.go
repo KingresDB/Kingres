@@ -129,6 +129,25 @@ func (a *Agent) UnfreezeBy(group int32, task, epoch int64) error {
 	return a.persistLocked()
 }
 
+// UnfreezeBootstrap lifts the freeze that the bootstrap of the map group made on its own server (FreezeBy with task 0), once the standby is promoted: the
+// decision the freeze protects is over, the list of the new primary must follow its standbys again (issue 122: it stayed empty for the ten minutes of the
+// time-to-live, and nothing else lifts a freeze of task 0, UnfreezeBy refuses it). A freeze that a failover task holds (task not 0) stays.
+func (a *Agent) UnfreezeBootstrap(group int32) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, frozen := a.frozen[group]; !frozen || a.frozenBy[group].Task != 0 {
+		return nil
+	}
+	delete(a.frozen, group)
+	delete(a.frozenBy, group)
+	err := a.persistLocked()
+	select {
+	case a.kick <- struct{}{}: // look at the list now
+	default:
+	}
+	return err
+}
+
 // freezeOwner is the run that made a freeze.
 type freezeOwner struct{ Task, Epoch int64 }
 

@@ -131,3 +131,46 @@ func TestFreezeCallsValidateAndApply(t *testing.T) {
 		t.Fatalf("standbys-gone: %v", err)
 	}
 }
+
+// Issue 122: the freeze of the bootstrap of the map group (task 0) is lifted by UnfreezeBootstrap; one that a failover task holds is not.
+func TestUnfreezeBootstrapLiftsOnlyItsOwnFreeze(t *testing.T) {
+	a, _ := freezeAgent()
+	a.frozenBy = map[int32]freezeOwner{}
+	if err := a.FreezeBy(0, time.Minute, 0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.UnfreezeBootstrap(0); err != nil || a.isFrozen(0) {
+		t.Fatalf("the freeze of the bootstrap stays: %v", err)
+	}
+	if err := a.FreezeBy(0, time.Minute, 7, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.UnfreezeBootstrap(0); err != nil || !a.isFrozen(0) {
+		t.Fatalf("the freeze of a task was lifted: %v", err)
+	}
+}
+
+// Issue 122: a group whose standbys stream but are not in the list (here: frozen) runs without a synchronous standby, and says so after the grace.
+func TestAnEmptyListOfAGroupWithStandbysIsReportedWhateverTheReason(t *testing.T) {
+	var ss SyncState
+	in := SyncInput{Planned: []string{}, Streaming: map[string]bool{"s1": true}, Members: 1, Frozen: true, Grace: 30 * time.Second}
+	if d := ss.Decide(in); d.WithoutSynchronousStandby {
+		t.Fatal("within the grace")
+	}
+	in.Now = 31 * time.Second
+	if d := ss.Decide(in); !d.WithoutSynchronousStandby {
+		t.Fatal("the group runs without a synchronous standby and does not say so")
+	}
+	in.Frozen, in.Planned = false, []string{"s1"}
+	if d := ss.Decide(in); d.Set == nil || d.WithoutSynchronousStandby {
+		t.Fatalf("named again: %+v", d)
+	}
+	// No standby that was ever part of the group (one is being created): no report.
+	var fresh SyncState
+	n := SyncInput{Grace: time.Second}
+	fresh.Decide(n)
+	n.Now = time.Minute
+	if fresh.Decide(n).WithoutSynchronousStandby {
+		t.Fatal("a group without members")
+	}
+}

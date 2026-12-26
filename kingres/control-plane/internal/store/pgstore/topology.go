@@ -95,13 +95,17 @@ func (s *Store) readPrimary(ctx context.Context, n node) primaryReading {
 	if err != nil {
 		s.opts.Logger.Warn("reading pg_replication_slots failed", "node_id", n.ID, "error", err)
 	}
-	// pg_control_checkpoint needs privileges that a monitoring role may lack.
+	// The timeline the WAL is written to now: the first eight hexadecimal digits of the name of the current WAL file. The one of pg_control_checkpoint stays
+	// the old one until the checkpoint after a promotion has ended, minutes later (issue 125). It cannot be asked of an instance in recovery.
 	var tl int
-	if err := conn.QueryRow(ctx, "SELECT timeline_id FROM pg_control_checkpoint()").Scan(&tl); err == nil && tl > 0 {
+	if err := conn.QueryRow(ctx, timelineSQL).Scan(&tl); err == nil && tl > 0 {
 		r.timeline = tl
 	}
 	return r
 }
+
+// timelineSQL reads the current timeline of a primary (no privilege needed).
+const timelineSQL = `SELECT ('x' || substr(pg_walfile_name(pg_current_wal_insert_lsn()), 1, 8))::bit(32)::int`
 
 // ReplicationTopology implements store.Store.
 func (s *Store) ReplicationTopology(ctx context.Context) (api.ReplicationTopology, error) {

@@ -21,6 +21,9 @@ type SyncInput struct {
 	Streaming map[string]bool
 	// Applied is the synchronous_standby_names the primary has now.
 	Applied string
+	// Members is how many standbys the group has that have been part of it (ready, registered, rebuilt or with a lost slot; not one that is only being
+	// created). With members and an empty list the group runs without a synchronous standby whatever the reason.
+	Members int
 	// Frozen is true while a failover of the group is being decided: the setting is
 	// never cleared then (removing the last streaming standby from the list while a
 	// failover is decided could make the old primary acknowledge commits the new
@@ -43,6 +46,8 @@ type SyncDecision struct {
 // SyncState remembers, between evaluations, since when no standby has streamed.
 type SyncState struct {
 	noneSince *time.Duration
+	// emptySince is since when the list has been empty although the group has standbys.
+	emptySince *time.Duration
 }
 
 // Names renders the setting for the planned standbys: ANY 1 (a, b), or "" for none.
@@ -77,6 +82,21 @@ func (s *SyncState) Decide(in SyncInput) SyncDecision {
 	// The time without a streaming standby is still counted, so that the grace has passed when the freeze lapses.
 	if in.Frozen {
 		d.Set = nil
+	}
+	// The state is visible whatever keeps the list empty (issue 122): standbys that stream and are not named (a freeze, a name that could not be checked),
+	// or none that can be named.
+	applied := in.Applied
+	if d.Set != nil {
+		applied = *d.Set
+	}
+	switch {
+	case applied != "" || in.Members == 0:
+		s.emptySince = nil
+	case s.emptySince == nil:
+		now := in.Now
+		s.emptySince = &now
+	case in.Now-*s.emptySince > in.Grace:
+		d.WithoutSynchronousStandby = true
 	}
 	return d
 }

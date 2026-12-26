@@ -146,7 +146,11 @@ func (a *Agent) maintainPrimary(ctx context.Context, lp localPrimary) error {
 	needs := map[int64]bool{}
 	var names []string
 	streamingIDs := map[int64]bool{}
+	members := 0
 	for _, e := range entries {
+		if e.Ready || e.CatalogNode != 0 || e.Generation > 0 {
+			members++
+		}
 		name := SlotName(e.ID)
 		s, have := slots[name]
 		if dg, dropped := st.Dropped[e.ID]; dropped && dg >= e.Generation {
@@ -214,7 +218,7 @@ func (a *Agent) maintainPrimary(ctx context.Context, lp localPrimary) error {
 		ss = &SyncState{}
 		a.syncs[g] = ss
 	}
-	d := ss.Decide(SyncInput{Now: a.Clock.Mono(), Planned: names, Streaming: streaming, Applied: applied, Frozen: frozen, Grace: a.Grace})
+	d := ss.Decide(SyncInput{Now: a.Clock.Mono(), Planned: names, Streaming: streaming, Applied: applied, Members: members, Frozen: frozen, Grace: a.Grace})
 	a.mu.Unlock()
 	if d.Set != nil {
 		err := a.mgr().Modify(lp.Dir, func(s *instance.ManagedSettings) error {
@@ -264,7 +268,7 @@ func (a *Agent) Probe(_ context.Context, _ time.Time) ([]monitor.Condition, map[
 		if ps.Without {
 			conds = append(conds, monitor.Condition{Kind: "groupWithoutSynchronousStandby", Severity: "critical",
 				Subject: fmt.Sprintf("server:%s|group:%d", a.Self, g),
-				Message: fmt.Sprintf("Shard group %d is running without a synchronous standby: its standbys have not streamed for longer than the grace period, so commits are acknowledged by the primary on server %s alone and a failure of that server now loses them.", g, a.Self)})
+				Message: fmt.Sprintf("Shard group %d is running without a synchronous standby: none of its standbys has been a synchronous standby for longer than the grace period (they do not stream, or they are not yet named), so commits are acknowledged by the primary on server %s alone and a failure of that server now loses them.", g, a.Self)})
 		}
 		for id, bytesRetained := range a.slotWarn[g] {
 			conds = append(conds, monitor.Condition{Kind: "replicationLagHigh", Severity: "warning",
