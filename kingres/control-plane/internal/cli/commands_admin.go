@@ -3,6 +3,8 @@
 
 package cli
 
+import "fmt"
+
 // The commands of the administration that had none and was reachable only with 'api call': grants, the partitions of a
 // table and their time-partitioning policy, the storage format, the ledger of a table and its keys, anchor targets and
 // bundles, the certificates of a server and the escrow of the CA key, the change of a database and approximate
@@ -15,6 +17,9 @@ var (
 )
 
 // grantFlags are the members of a GrantRequest.
+// backupReminder is printed by `ledger signing-key create` without --backup-made. A backup is advised, not required: the server cannot check one.
+const backupReminder = "Reminder: back up the key directory and the passphrase file off the cluster after this key is made (\"ledger signing\" shows backupAdvised)."
+
 func grantFlags() []FlagSpec {
 	return []FlagSpec{
 		{Name: "grantee", Body: "grantee", Kind: "string", Help: "the role that receives (or loses) the privileges", Required: true},
@@ -133,7 +138,13 @@ func init() {
 		Spec{Name: "ledger signing-key create", Short: "create the first signing key of the ledger, or rotate to a new one", Op: "createLedgerSigningKey", SendBody: true, Async: true,
 			Flags: []FlagSpec{bf("public-key", "publicKey", "text", "the public key of an external signer (text, @file or @-), instead of a key made by the cluster"),
 				bf("overlap-days", "overlapDays", "int", "how long the old key stays valid next to the new one, 1 to 365 days"),
-				bf("backup-made", "backupMade", "bool", "the backup of the old key is made (required for a rotation)")},
+				bf("backup-made", "backupMade", "bool", "state that the key directory and the passphrase file are backed up off the cluster; only clears the reminder, never required")},
+			Prepare: func(c *Ctx, _ []string, req *Request) error {
+				if m, ok := req.Body.(map[string]any); ok && m["backupMade"] != true {
+					fmt.Fprintln(c.App.Stderr, backupReminder)
+				}
+				return nil
+			},
 			Confirm: "create a ledger signing key: the first one, or a rotation after which the new key signs every new digest"},
 		Spec{Name: "ledger signing-key retire", Short: "retire a signing key now (it no longer signs; it still verifies)", Op: "retireLedgerSigningKey", Args: []ArgSpec{fingerprint}, SendBody: true, Async: true,
 			Confirm: "retire the signing key %s"},
