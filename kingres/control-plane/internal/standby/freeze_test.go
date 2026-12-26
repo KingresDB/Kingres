@@ -187,3 +187,15 @@ func TestTheOnlyStandbyDeclaredGoneIsReportedAtOnce(t *testing.T) {
 		t.Fatal("the report must stay")
 	}
 }
+
+// Issue 122 with the release before a failover record (fo60): a declaration that is taken back (or lapses) ends the alert as soon as the standby is named again.
+func TestTheAlertEndsWhenTheGoneDeclarationIsTakenBack(t *testing.T) {
+	var ss SyncState
+	if d := ss.Decide(SyncInput{Planned: []string{}, Applied: "ANY 1 (s1)", Members: 1, AllGone: true, Grace: 30 * time.Second}); !d.WithoutSynchronousStandby {
+		t.Fatalf("not reported: %+v", d)
+	}
+	d := ss.Decide(SyncInput{Now: time.Second, Planned: []string{"s1"}, Streaming: map[string]bool{"s1": true}, Members: 1, Grace: 30 * time.Second})
+	if d.Set == nil || *d.Set != "ANY 1 (s1)" || d.WithoutSynchronousStandby {
+		t.Fatalf("the alert did not end: %+v", d)
+	}
+}
