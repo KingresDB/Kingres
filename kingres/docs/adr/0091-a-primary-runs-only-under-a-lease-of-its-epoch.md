@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # ADR 0091: A primary runs only under a lease of its epoch
 
-- Status: Proposed. The grantor, the lease manager and the model test are built; the wiring (role files, promotion, rebuild, join, bootstrap, the operator's command) is not.
+- Status: Proposed. Built: the grantor, the lease manager, the model test and the wiring in `kingresd` (role files, activation, promotion, rollback, rebuild, restore, changes of the members, the operator's command). Not yet run on a real cluster.
 - Date: 2026-12-27
 - Source: GitHub issue 120 and two reviews of earlier fixes; changes the lease protocol of [ha-phase5-part2.md](../design/ha-phase5-part2.md) and [ADR 0021](0021-failover-in-kingresd.md).
 
@@ -32,57 +32,63 @@ A promoted primary had its epoch `e` recorded by a majority before `pg_promote`.
 
 ### A grantor without a record
 
-A grantor that was opened without a file abstains for a group it has no record of: it counts a request only when the caller already holds a majority lease at that epoch (`held`) or takes the epoch by an explicit decision (`claim`). An empty directory never means "new". Two explicit acts end that state:
+A grantor that has no records abstains: for a group it has no record of, it counts a request only when the caller already holds a majority lease at that epoch (`held`) or takes the epoch by an explicit decision (`claim`). An empty directory never means "new". Its answers do not count in the reading of the highest epoch for a promotion, a rollback or the activation; they count for the operator's command and in a cluster of one.
 
-- **A new cluster:** the bootstrap declares it.
-- **A change of the members:** before it takes effect, the highest records of a majority of the old set are written into every server of the new set (a joining server included). A majority of the new set then still has every record. Without this a cluster that grows from one server would never get a majority again (found by the model). One server is added or removed at a time.
+**An upgrade is not a lost file.** A server of 0.5.x may have no `grants.json` at all (the file is written on the first grant, and no lease runs without the internal API), so the missing file cannot tell. A marker outside the lease directory (`<data-dir>/lease-epochs`) is written with the first file of 0.6.0: a member without the marker is upgraded and has lost nothing (no epoch existed before), so its grantor counts; with the marker, a missing file is a lost one. If the whole data directory is lost the server is not a member and has to join again.
 
-A one-server cluster grants itself as before, whatever its files say.
+**A change of the members** ends the abstention: before the new set takes effect, the manager leader reads the highest records from a majority of the old set and gives them, with the new list of members, to every server of the new set (`POST /lease/learn`). A majority of the new set has to take them, and a joining server has to in any case. A majority of the new set then still has every record; without this a cluster that grows from one server would never get a majority again (found by the model). One server is added or removed at a time. When the old set has no majority (a dead server is removed from a cluster of two) the records of the remaining servers are used: the operator's removal of the server is the decision.
+
+A server that leaves the cluster or is reset forgets every record, so that the higher epochs of one cluster never reach the next.
+
+**A one-server cluster** grants itself as before. That needs both a list of one member and a directory without an epoch: a server whose cached list is old asks the list it was last told (`members` in `grants.json`), and a directory with an epoch was once in a larger cluster. What cannot be told apart is a snapshot of a whole server taken while it was still alone and started again after others had joined; that was so in 0.5.x as well.
 
 ### Claims: a new epoch without a promotion
 
-One mechanism serves the activation, a new group, the rollback after an epoch was taken and the operator. A marker in the lease directory makes the next round raise the epoch of the directory and ask with `claim`. **A claim is good for one state of the group:** it names the highest epoch that existed when it was decided, and is void when anything newer exists. A claim that was not used can therefore never take the group after a later promotion.
+One mechanism serves the activation, the rollback after an epoch was taken, a restore and the operator. A marker in the lease directory makes the next round raise the epoch of the directory and ask with `claim`. **A claim is good for one state of the group:** it names the highest epoch that existed when it was decided, and is void when anything newer exists. A claim that was not used can therefore never take the group after a later promotion.
 
 ### The operator's way out
 
-A majority is not always enough: X took epoch `e+1`, and is gone for good with no other usable standby. The old primary is below the record for ever. `kingresd -take-epoch -group <n> -accept-data-loss` (with `kingresd` stopped; audited) reads the highest epoch from a majority and writes the claim. The directory then gets a higher epoch than X ever had, so X can never take the group back. The same command serves a lost grant file (a claim counts at a grantor without a record). It does not lower the majority: a two-server cluster with one server gone for good stays down, as before this decision.
+A majority is not always enough: X took epoch `e+1`, and is gone for good with no other usable standby. The old primary is below the record for ever. `kingresd -take-epoch -group <n> -accept-data-loss` (with `kingresd` stopped, on the server whose instance is to be the primary; audited as `takeGroupEpoch`) reads the highest epoch from a majority and writes the claim. The directory then gets a higher epoch than X ever had, so X can never take the group back. It does not lower the majority: a two-server cluster with one server gone for good stays down, as before this decision.
 
 ### After a promotion that did not finish
 
-The epoch may be recorded and `pg_promote` not have run, or not be known to have run. Only the server of X can say: its data still has `standby.signal`, or a new timeline.
+The new epoch may be on a majority, or only on some servers, while `pg_promote` has not run. The old primary is then below the record at some grantors; with every server up it may still get a majority, with one more server down it may not.
 
-- X answers: the failover goes on (the same or the next epoch for X), or is rolled back. The rollback takes a new epoch for A on the proof that X is still a standby, never on a timeout. That epoch also keeps a late `pg_promote` on X from ever getting a lease.
-- X does not answer: nothing proves it. The group waits, or the operator takes the epoch and accepts the loss.
-
-A rollback before the epoch was taken changes no epoch: A starts again on a normal majority.
+- **Retried:** the failover calls the promotion again, which takes a newer epoch.
+- **Rolled back:** the leader asks the candidate; only when it shows its standby in recovery does `POST /failover/resume` name it (`unpromoted`), and the old primary claims above its epoch. A candidate whose `pg_promote` is still running loses its lease by the same act and is stopped.
+- **Left alone** (the task ended, the leader changed): the repair of switchovers sees a primary that is held by the epochs (`epochHeld`) and does the same with every server that shows a standby in recovery. For the map group the loop that ends a hold nothing owns does it.
+- **No proof** (the candidate does not answer or is no standby): the group waits, and the operator may take the epoch and accept the loss. Never a timeout.
 
 ## Activation
 
-The rule of a group is on once its epoch is above 0 on a majority. A running primary that holds its lease takes epoch 1 when every member runs 0.6.0 and the group has a standby; never while a failover or a hand-over of the group is under way, and never for a group whose primary is down.
+The rule of a group is on once its epoch is above 0 on a majority. A running primary that holds its lease takes epoch 1 when the group has a standby and **every member has said that it keeps epochs**; never while a failover or a hand-over of the group is under way, and never for a group whose primary is down. An upgrade that stops half way therefore changes nothing.
 
 - A server that is away during the activation keeps epoch 0 in its directory and is refused when it returns: the activation is on a majority.
 - A stale directory left by a failover under 0.5.x is refused the same way, once the current primary has taken epoch 1.
 - Before the activation the protection is that of 0.5.6. Nothing protects a failover that happened under 0.5.x against a return before the activation.
 - A promotion before the activation (a rolling upgrade) takes no epoch and works as before.
+- A server of 0.5.x cannot be added once a group has a record.
 
-**No downgrade of a single server after the activation.** A 0.5.x server sends no epoch, so grantors that have one refuse it and it gets no lease. That is also what keeps a returning 0.5.x server from starting. The upgrade notes must say this.
+**No downgrade of a single server after the activation.** A 0.5.x server sends no epoch, so grantors that have one refuse it and it gets no lease. That is also what keeps a returning 0.5.x server from starting.
+
+**An image rollback of the whole cluster** to 0.5.6 works: 0.5.6 ignores the new fields, and drops them when it rewrites a file. After the next upgrade a grantor may still have records that a role file no longer matches (a failover or a rewrite under 0.5.6). Such a primary is held and named, and `kingresd -take-epoch` recovers it.
 
 ## Backup, restore and copies
 
-The epoch is in the role file (beside the data directory, not in it) and in kingresd's lease directory. A restore of the database changes neither, whatever it does to the catalog term. The wiring must keep these rules:
+The epoch is in the role file (beside the data directory, not in it) and in kingresd's lease directory. A restore of the database changes neither, whatever it does to the catalog term.
 
 | Case | Rule |
 |---|---|
-| Restore in place of a cluster or a table to an earlier time | The role file keeps the epoch of the directory it had; a restore that writes a new role file copies it |
-| A restore that puts a group's primary on another server | That is a promotion: it takes a new epoch |
+| Restore in place of a cluster or a table to an earlier time | The role file keeps its epoch: a write of a primary's role never lowers it |
+| A restore that has to make the primary's directory again | It claims the group: the restore is the operator's decision |
 | A data directory or volume copied to another server | The equal epoch belongs to another owner: refused |
 | A volume or lease directory rolled back by a snapshot | Its epoch is older than the majority's: refused |
 | A clone into a new cluster | New records; the first request records the epoch it carries |
-| Rebuild of an old primary into a standby | Proved by the epoch: the directory's is below the record (catalog term only while both are 0) |
+| Rebuild of an old primary into a standby | Proved by the epoch: the grantor of the server has recorded one above the directory's (the catalog term counts only while neither has an epoch) |
 
 ## Readers of the lease files
 
-`grants.json` is read by the grantor alone; it gains `epochs` and `blank`, which 0.5.x ignores. The fence marker is read by the watchdog; `enforced.json`, `topology.json` and the markers by the lease manager and the start of `kingresd`; `lease.json` of an instance by its watchdog. No bucket, credential or ledger code reads any of them.
+`grants.json` is read by the grantor alone; it gains `epochs`, `members` and `blank`, which 0.5.x ignores. The claim marker (`claimepoch.<group>`) is read by the lease manager alone. The fence marker is read by the watchdog; `enforced.json`, `topology.json` and the markers by the lease manager and the start of `kingresd`; `lease.json` of an instance by its watchdog. No bucket, credential or ledger code reads any of them.
 
 ## Groups without standbys and single servers
 
