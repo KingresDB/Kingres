@@ -54,25 +54,31 @@ func connectError(e Entry, err error) error {
 	return fmt.Errorf("standby: connecting to the primary of group %d: %w", e.Group, errors.New("the primary cannot be reached"))
 }
 
-// rejectedAdvice names the next action for a refusal. Only an access rule of pg_hba.conf that has no entry for the address of this server points to the address
-// (the managed rules list an old one); a failed authentication (28P01 invalid password, other class 28 answers) points to the credentials of the member, and a
-// certificate check to the certificates.
+// rejectedAdvice names the next action for a refusal. A member of the cluster signs in to a primary with its certificate and never with a password, so both a missing
+// entry of pg_hba.conf and a request for a password (28P01, or "password authentication failed") mean that no certificate rule of the primary matched the address of
+// this server: the managed rules list an old one, and in the second case a password rule of the network access rules that covers the new address answered instead.
+// Other class 28 answers point to the role or the certificates of the member, and a certificate check to the certificates.
 func rejectedAdvice(err error) string {
 	var pe *pgconn.PgError
 	if errors.As(err, &pe) {
 		switch {
 		case strings.Contains(pe.Message, "no pg_hba.conf entry"):
-			return "The managed access rules of the primary usually still list an old address of this server (it came back with a new address). " +
-				"Enable peer-address-refresh (KINGRES_PEER_ADDRESS_REFRESH, for example 5s) on every server and restart kingresd, or give the server its old address back"
+			return "The managed access rules of the primary usually still list an old address of this server (it came back with a new address). " + newAddressAction
+		case pe.Code == "28P01" || strings.Contains(pe.Message, "password authentication failed"):
+			return "This server signs in with its certificate, not with a password: the primary asked for one because no certificate rule of its managed access rules " +
+				"matched the address of this server, and a password rule of the network access rules that covers the address answered instead. " +
+				"Usually this server came back with a new address and the managed rules still list the old one. " + newAddressAction
 		case pe.Code == "42501":
 			return "The role of this member lacks a privilege on the primary: check the grants of the member's role on that server"
 		default:
-			return "The member's credentials were not accepted (wrong or expired password, or a role the primary does not allow): check the password and the role of this member on the primary; " +
-				"if the cluster was restored or the credentials were rotated, join the member again"
+			return "The member's certificate or role was not accepted: check the certificates of this server and of the primary, and that the primary has the role kingresd with the right to log in"
 		}
 	}
 	return "Check the certificates of this server and of the primary (the CA that signed them, the host names and the expiry)"
 }
+
+// newAddressAction is what to do when the managed access rules of the primary do not match the address of this server.
+const newAddressAction = "Enable peer-address-refresh (KINGRES_PEER_ADDRESS_REFRESH, for example 5s) on every server and restart kingresd, or give the server its old address back"
 
 // codeConnectionRejected is the code of the internal answer that carries a refusal by the primary of a group from the
 // server that made the standby to the leader (issue 113): the text of connectError travels in its message, so the
