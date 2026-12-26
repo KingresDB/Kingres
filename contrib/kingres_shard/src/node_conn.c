@@ -92,6 +92,7 @@
 #include "kingres_shard.h"
 #include "node_conn.h"
 #include "term.h"
+#include "xgate.h"
 
 #define KS_CONN_KEY_SIZE (offsetof(KsConn, user) + NAMEDATALEN)
 
@@ -1654,6 +1655,13 @@ kingres_shard_begin_xact(KsConn *kc)
 	{
 		const char *level;
 		StringInfoData sql;
+		bool		fresh_gate;
+
+		/*
+		 * enforce (issue 99): the one choke point of the gates.  Registers the group, takes the late gates of the branches that exist when this is the
+		 * second group, refuses what the mode refuses, and says whether this branch begins with its gate.  Inside a control call this does nothing.
+		 */
+		fresh_gate = kingres_shard_xg_branch_begin(kc);
 
 		if (IsolationIsSerializable())
 			level = "SERIALIZABLE";
@@ -1678,7 +1686,27 @@ kingres_shard_begin_xact(KsConn *kc)
 		append_dtx_label(&sql);
 		if (!kc->new_node)
 			kingres_shard_append_term_claim(&sql);
-		exec_internal(kc, sql.data);
+		if (fresh_gate)
+		{
+			/* the gate goes in the same round trip, after the fixed settings and before the first query, so the snapshot is taken after it (design 5.3) */
+			kingres_shard_xg_append_fresh_gate(&sql);
+			/* a failed gate leaves the remote transaction open and aborted: the abort rolls it back, and the session is kept */
+			kc->xact_depth = 1;
+			PG_TRY();
+			{
+				exec_internal(kc, sql.data);
+			}
+			PG_CATCH();
+			{
+				kingres_shard_xg_gate_failed(kc, true);
+				PG_RE_THROW();
+			}
+			PG_END_TRY();
+			kingres_shard_note_remote_write(kc);
+			kingres_shard_xg_branch_gated(kc, true);
+		}
+		else
+			exec_internal(kc, sql.data);
 		kc->sync_forced = false;
 		pfree(sql.data);
 		remember_timezone(kc);
@@ -1698,6 +1726,46 @@ kingres_shard_begin_xact(KsConn *kc)
 	/* The local TimeZone may have changed since the last statement. */
 	sync_timezone(kc);
 	sync_forwarded_settings(kc);
+}
+
+/*
+ * kingres_shard_xg_remote_late_gate
+ *
+ * The branch on kc has its snapshot already: take the gate without waiting and bump the epoch, which fails with 40001 when another gate holder committed on the
+ * group after the snapshot (issue 99, design 5.3).  The savepoints of the local transaction are mirrored first, so the gate is taken at the level the local
+ * transaction is at: a gate taken in a subtransaction that rolls back is lost with it, and the transaction is doomed (xgate.c).
+ */
+void
+kingres_shard_xg_remote_late_gate(KsConn *kc)
+{
+	int			curlevel = GetCurrentTransactionNestLevel();
+
+	kingres_shard_conn_quiesce(kc);
+	if (kc->have_error || kc->conn == NULL || kc->xact_depth <= 0)
+		ereport(ERROR,
+				(errcode(ERRCODE_CONNECTION_FAILURE),
+				 errmsg("connection to node %s is in an unknown state", conn_label(kc)),
+				 errhint("Roll back the transaction and try again.")));
+	while (kc->xact_depth < curlevel)
+	{
+		char		sp[64];
+
+		snprintf(sp, sizeof(sp), "SAVEPOINT s%d", kc->xact_depth + 1);
+		exec_internal(kc, sp);
+		kc->xact_depth++;
+	}
+	PG_TRY();
+	{
+		exec_internal(kc, kingres_shard_xg_late_gate_sql());
+	}
+	PG_CATCH();
+	{
+		kingres_shard_xg_gate_failed(kc, false);
+		PG_RE_THROW();
+	}
+	PG_END_TRY();
+	kingres_shard_note_remote_write(kc);
+	kingres_shard_xg_branch_gated(kc, false);
 }
 
 /*
@@ -2718,6 +2786,15 @@ kingres_shard_report_error(KsConn *kc, PGresult *res, const char *sql)
 	if (primary == NULL)
 		primary = kingres_shard_conn_error_text(kc->conn);
 
+	/* a gated branch of a cross-group SERIALIZABLE transaction that lost its session: 40001, the application runs the transaction again (issue 99) */
+	if ((sqlstate == ERRCODE_CONNECTION_FAILURE || sqlstate == ERRCODE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT || sqlstate == ERRCODE_ADMIN_SHUTDOWN || sqlstate == ERRCODE_CRASH_SHUTDOWN) &&
+		PQstatus(kc->conn) != CONNECTION_OK && kingres_shard_xg_branch_lost(kc))
+		ereport(ERROR,
+				(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+				 errmsg("could not serialize access: the cross-group transaction lost its session to node %s and the gate with it", addr_text(kc->host, kc->port)),
+				 kingres_shard_hide_addresses ? errdetail_log("%s", primary) : errdetail("%s", primary),
+				 errhint("Run the transaction again.")));
+
 	/*
 	 * The other node holds a newer catalog term than this one (S7-06): this node
 	 * has been superseded (the map group primary) or missed a promotion (any
@@ -3241,6 +3318,12 @@ prepare_one(KsConn *kc)
 	{
 		kc->have_error = true;
 		kc->in_query = false;
+		if (kingres_shard_xg_branch_lost(kc))
+			ereport(ERROR,
+					(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+					 errmsg("could not serialize access: the cross-group transaction lost its session to node %s before it could commit", conn_label(kc)),
+					 errdetail_log("%s", kingres_shard_conn_error_text(kc->conn)),
+					 errhint("Nothing was committed.  Run the transaction again.")));
 		ereport(ERROR,
 				(errcode(ERRCODE_CONNECTION_FAILURE),
 				 errmsg("could not send PREPARE TRANSACTION to node %s",
@@ -3284,6 +3367,15 @@ prepare_one(KsConn *kc)
 		if (PQstatus(kc->conn) != CONNECTION_OK)
 			kc->have_error = true;
 		PQclear(res);
+		/* a gated branch of a cross-group transaction lost its session before COMMIT (the local transaction has not committed): 40001, never 08006 (review round 2, R2-2) */
+		if (!said_no && (sqlstate == 0 || sqlstate == ERRCODE_CONNECTION_FAILURE || sqlstate == ERRCODE_CONNECTION_EXCEPTION || sqlstate == ERRCODE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT ||
+						 sqlstate == ERRCODE_ADMIN_SHUTDOWN || sqlstate == ERRCODE_CRASH_SHUTDOWN) &&
+			PQstatus(kc->conn) != CONNECTION_OK && kingres_shard_xg_branch_lost(kc))
+			ereport(ERROR,
+					(errcode(ERRCODE_T_R_SERIALIZATION_FAILURE),
+					 errmsg("could not serialize access: the cross-group transaction lost its session to node %s before it could commit", conn_label(kc)),
+					 errdetail_log("%s", remote),
+					 errhint("Nothing was committed.  Run the transaction again.")));
 		if (said_no)
 			ereport(ERROR,
 					(errcode(ERRCODE_KINGRES_NOT_DURABLE),
@@ -3406,6 +3498,9 @@ precommit(bool parallel)
 	char	   *av_literal = NULL;
 	char	   *av_dtx_id = NULL;
 	int64		av_started = 0;
+
+	/* a transaction doomed by a lost gate does not commit (issue 99) */
+	kingres_shard_xg_precommit_check();
 
 	/* a start left by a transaction that did not get to its commit is not this one's (L-A) */
 	av_tx_started = 0;

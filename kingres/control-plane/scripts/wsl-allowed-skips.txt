@@ -54,3 +54,4 @@ TestStoredLdapBindPasswordRotation the installation of the run is not a build wi
 TestStoredLdapBindPasswordSurvivesTheLeader the installation of the run is not a build with LDAP (KINGRES_TEST_LDAP_BUILD=1 says that it is); the packages of phase 16 (the Docker build) run it with an LDAP-enabled installation
 TestStoredLdapBindPasswordInCopies the installation of the run is not a build with LDAP (KINGRES_TEST_LDAP_BUILD=1 says that it is); the packages of phase 16 (the Docker build) run it with an LDAP-enabled installation
 TestRestoreReportsTheLedgerEntriesThatWentBack a documented limitation of 0.4.0 (docs/guide/limitations.md): the cluster hooks have no LedgerHooks adapter yet, so the report of a restore has no ledger part
+TestGapCorpus the corpus of the kingres_timepart extension is not beside a test binary that runs outside the source tree
