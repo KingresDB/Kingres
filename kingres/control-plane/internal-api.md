@@ -439,7 +439,7 @@ written the answer is `503 unavailable` and nothing was granted. `dryRun: true` 
 nothing (the tests use it to see the earliest moment a new holder could be granted; part 2 uses it to wait for the old
 lease). The call is refused while the server is not clustered (`409`/`not_available` through the call table).
 
-`GET /lease/state`: this server's knowledge of the leases. `claims` lists the groups whose primary this server runs or is taking over, each with the term of its role file (-1 without one); it is never null. `view` is the catalog term and the primary of each group as this server last read them, `members` the servers it lists. A held old primary reads all of it before it asks for its lease again (issue 120, ADR 0091).
+`GET /lease/state`: this server's knowledge of the leases. `claims` lists the groups whose primary this server runs or is taking over, each with the term of its role file (-1 without one); it is never null. `view` is the catalog term and the primary of each group as this server last read them, `members` the servers it lists, `held` the primaries this server holds back (`group`, `reason`; the source of the alert `primaryHeldBack`). A held old primary reads all of it before it asks for its lease again (issue 120, ADR 0091).
 
 ```
 {"server": "10.0.0.11",

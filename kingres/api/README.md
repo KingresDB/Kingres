@@ -464,6 +464,7 @@ None.
 - **`repairRestoredTableLedger`** (`POST /databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/ledger/repair-restored`, role `kingres_admin`; issue 105), with the schema `RepairRestoredTableLedgerRequest` (`mode`, `history` `rename|drop`, `acknowledgeLedgerRestart`), the new value `repairRestoredTableLedger` of `AuditAction`, and 409 `conflict` for a table that is registered or has no orphaned ledger triggers. It puts a table of a database restored from `pg_dump` under a new ledger chain.
 - `FailoverPlan.warnings` (optional, a list of strings; issue 111): things to know that do not stop a failover. A cluster of two servers says so there.
 - `BackupOverview.runReadiness` (optional; `BackupRunReadiness`: `ready`, `reason` `archiveWaitingForRestart`, `detail` and the `instances` that still wait for the restart; issue 114): whether a backup run can be started now.
+- Since KingresDB 0.6.0, under the same revision: the value `primaryHeldBack` of `AlertKind` (a primary that is held back because the other servers have not confirmed it; issue 120) and the value `declareServerLost` of `AuditAction` (the local command `kingresd -declare-lost`).
 - `ProblemCode` has `backup_archive_waiting` (409; `startBackupRun` while an instance still waits for the restart that switches `archive_mode` on; `Problem.instances` names them) and `mirror_targets_database` (409; `dropDatabase` while any mirror of change data capture targets the database).
 
 #### Behaviour

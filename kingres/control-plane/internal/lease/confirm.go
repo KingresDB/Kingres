@@ -298,17 +298,35 @@ func (m *Manager) Members() []string {
 	return slices.Clone(m.topo.Members)
 }
 
-// HeldReason says why the primary of a group is held back and its lease not asked for ("" for no group).
+// HeldReason says why primaries are held back ("" when none is).
 func (m *Manager) HeldReason() string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	var out []string
-	for _, g := range slices.Sorted(maps.Keys(m.unconfirmed)) {
-		if why := m.unconfirmed[g]; why != "" {
-			out = append(out, fmt.Sprintf("shard group %d: %s", g, why))
-		}
+	for _, h := range m.Held() {
+		out = append(out, fmt.Sprintf("shard group %d: %s", h.Group, h.Reason))
 	}
 	return strings.Join(out, "; ")
+}
+
+// HeldPrimary is a primary this server holds back because it was not confirmed.
+type HeldPrimary struct {
+	Group  int32  `json:"group"`
+	Reason string `json:"reason"`
+}
+
+// Held lists the primaries that are held back now: a group that stopped waiting (it became a standby, it was handed over) is not listed
+// whatever the last confirmation said.
+func (m *Manager) Held() []HeldPrimary {
+	m.mu.Lock()
+	why := maps.Clone(m.unconfirmed)
+	relinquished := maps.Clone(m.relinq)
+	m.mu.Unlock()
+	var out []HeldPrimary
+	for _, g := range slices.Sorted(maps.Keys(why)) {
+		if why[g] != "" && !relinquished[g] && Waiting(m.c.Dir, g) {
+			out = append(out, HeldPrimary{Group: g, Reason: why[g]})
+		}
+	}
+	return out
 }
 
 // confirmHeld is asked before a renewal round of a group: true when the round may be sent. Only a primary that is held

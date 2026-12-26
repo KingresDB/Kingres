@@ -105,6 +105,13 @@ func startLeases(d *haDeps) error {
 		return err
 	}
 	d.Registry.SetLeases(mgr)
+	startHeldAlerts(d, mgr, func(ctx context.Context, server string) ([]lease.HeldPrimary, error) {
+		var out leaseState
+		if err := pc.Do(ctx, server, http.MethodGet, "/lease/state", nil, &out); err != nil {
+			return nil, err
+		}
+		return out.Held, nil
+	})
 	// The watchdog of a primary ends with its instance: a planned restart starts it again at once (lease.Manager.InstanceStarted).
 	// The hook runs under the lifecycle lock of the instance: it takes no lock of the instance manager (it only reads roles, writes a file and starts a process)
 	// and never starts, stops or restarts an instance.
@@ -171,7 +178,7 @@ func startLeases(d *haDeps) error {
 	})
 	d.Calls.Register("GET /lease/state", func(context.Context, string, []byte) (any, error) {
 		return leaseState{Server: d.ServerHost, Grants: grantor.Snapshot(), Leases: mgr.Info(),
-			DurationMs: d.Cfg.HA.LeaseDuration.Milliseconds(), MarginMs: grantor.Margin().Milliseconds(), Claims: localClaims(d, mgr, grantor.Snapshot()), View: mgr.View(), Members: mgr.Members()}, nil
+			DurationMs: d.Cfg.HA.LeaseDuration.Milliseconds(), MarginMs: grantor.Margin().Milliseconds(), Claims: localClaims(d, mgr, grantor.Snapshot()), View: mgr.View(), Members: mgr.Members(), Held: mgr.Held()}, nil
 	})
 
 	d.WG.Add(1)
@@ -196,6 +203,8 @@ type leaseState struct {
 	// View is the answering server's cached catalog, Members the servers it lists.
 	View    lease.View `json:"view"`
 	Members []string   `json:"members,omitempty"`
+	// Held are the primaries the server holds back: the leader raises the alert primaryHeldBack from it.
+	Held []lease.HeldPrimary `json:"held,omitempty"`
 }
 
 // peerVoter asks another server's grantor over the internal API.
@@ -242,7 +251,7 @@ func roleTerm(d *haDeps, group int32) int64 {
 	term := lease.TermUnknown
 	for _, li := range d.Svc.LocalInstances() {
 		if li.Role.Group == group && li.Role.Writable() {
-			term = max(term, li.Role.Term)
+			term = max(term, li.Role.Order())
 		}
 	}
 	return term
@@ -284,7 +293,7 @@ func claimedGroups(self string, roles []instance.Role, leases []ha.LeaseInfo, ad
 	}
 	for _, r := range roles {
 		if r.Role == instance.RolePrimary {
-			terms[r.Group] = max(terms[r.Group], r.Term)
+			terms[r.Group] = max(terms[r.Group], r.Order())
 		}
 	}
 	for _, g := range adopted {

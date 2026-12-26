@@ -189,6 +189,9 @@ func releaseMapHold(cfg config.Config, r releaseHoldArgs, log *slog.Logger, out 
 	return nil
 }
 
+// auditActionDeclareServerLost is the action of the audit event of -declare-lost.
+const auditActionDeclareServerLost = "declareServerLost"
+
 // declareLost is the way out for a primary that stays held back because a server that would have to confirm it is gone for good (ADR 0091),
 // for example after a power loss of the whole cluster from which one server does not return:
 //
@@ -230,7 +233,7 @@ func declareLost(cfg config.Config, r releaseHoldArgs, log *slog.Logger, out io.
 		return fmt.Errorf("the audit log cannot take a record, so nothing is changed: %w", err)
 	}
 	rerr := lease.DeclareHeldLost(leaseDir, int32(group), r.lost)
-	details := map[string]any{"command": "declare-lost", "lostServerId": r.lost, "serverId": self, "acceptDataLoss": true}
+	details := map[string]any{"lostServerId": r.lost, "serverId": self, "acceptDataLoss": true}
 	if u, uerr := user.Current(); uerr == nil {
 		details["osUser"] = u.Username
 	}
@@ -238,7 +241,7 @@ func declareLost(cfg config.Config, r releaseHoldArgs, log *slog.Logger, out io.
 	if rerr != nil {
 		outcome, details["error"] = audit.OutcomeFailure, rerr.Error()
 	}
-	_, aerr := sink.Append(ctx, audit.Event{Actor: "system", Source: "cli", Action: auditActionReleaseMapGroupHold, ResourceType: "shardGroup", ResourceID: r.group, Outcome: outcome, Details: details})
+	_, aerr := sink.Append(ctx, audit.Event{Actor: "system", Source: "cli", Action: auditActionDeclareServerLost, ResourceType: "shardGroup", ResourceID: r.group, Outcome: outcome, Details: details})
 	if rerr != nil {
 		return rerr
 	}

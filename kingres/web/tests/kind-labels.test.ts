@@ -38,7 +38,8 @@ describe('labels', () => {
     // Phase 25 (revision 0.56.0) added eighteen alert kinds of the mirror: 131 + 18 = 149.
     // The release of 0.5.0 took four of those out again (mirrorDiverged, cdcSourceLag, cdcDriverMissing and cdcDriverDiffers did nothing): 145,
     // then archiveAwaitingGroup (an instance whose archive waits for its group): 146; 0.5.1 added systemMigrationPending: 147, which is the number of kinds that AlertKind lists in the contract (the type of ALERT_KIND_LABEL makes the two agree).
-    expect(Object.keys(ALERT_KIND_LABEL)).toHaveLength(147)
+    // 0.6.0 added primaryHeldBack and one kind that the count had not followed: 149.
+    expect(Object.keys(ALERT_KIND_LABEL)).toHaveLength(149)
     // 18 in 0.4.0, plus the two certificate kinds (0.5.0), standby.reconcile (0.7.0), config.apply and config.restart (0.8.0).
     // 0.11.0 added eight: ledger.key.create, .rotate, .retire, .revoke, .distribute, ledger.bundle.create, ledger.epoch.start
     // and ledger.upgrade: 31.

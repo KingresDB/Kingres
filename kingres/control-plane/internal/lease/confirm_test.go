@@ -9,6 +9,8 @@ import (
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pki"
 )
 
 // fakeView: a server that is not in the map does not answer; one in silent never returns.
@@ -235,4 +237,41 @@ func (g grantView) State(_ context.Context, s string) (PeerState, error) {
 		return PeerState{}, errors.New("no answer")
 	}
 	return PeerState{Grants: g.v.grantors[s].Snapshot(), Claims: []Claim{}}, nil
+}
+
+// kingresd starting on a held primary fences it: nothing runs, so the operator's declaration stays.
+func TestAFenceThatStopsNothingKeepsTheDeclaration(t *testing.T) {
+	r := newRig(t, []string{"a", "b", "c"}, true)
+	r.inst.running = false
+	if err := r.m.DeclareLost(1, "b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.m.Fence(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if got := declaredLost(r.m.c.Dir, 1, 0); !slices.Equal(got, []string{"b"}) {
+		t.Fatalf("the declaration is gone: %v", got)
+	}
+}
+
+// Held names the primaries the alert is about: held by the confirmation, and only while the hold lasts.
+func TestHeldListsOnlyAHoldThatLasts(t *testing.T) {
+	r := newRig(t, []string{"a", "b", "c"}, true)
+	m := r.m
+	m.setHeldWhy(1, ErrNotConfirmed)
+	if got := m.Held(); len(got) != 0 {
+		t.Fatalf("no wait marker: %v", got)
+	}
+	if err := pki.WriteFile(MarkerPath(m.c.Dir, WaitMarker, 1), []byte("waiting\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Held(); len(got) != 1 || got[0].Group != 1 || got[0].Reason != ErrNotConfirmed.Error() {
+		t.Fatalf("held: %v", got)
+	}
+	if err := m.BecameStandby(1, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Held(); len(got) != 0 {
+		t.Fatalf("after it became a standby: %v", got)
+	}
 }

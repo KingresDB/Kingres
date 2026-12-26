@@ -62,7 +62,13 @@ type Role struct {
 	Origin string `json:"origin"`
 	// Term is the catalog term the role was written under (0 when unknown).
 	Term int64 `json:"term"`
+	// PrimaryTerm is, for a primary made by a promotion, the term that the promotion led to (0: none was recorded, as for the first
+	// primary of a group and for a promotion by an earlier version).
+	PrimaryTerm int64 `json:"primaryTerm,omitempty"`
 }
+
+// Order is the term that orders the primaries of a group: a later one has a higher value (except after a promotion by an earlier version).
+func (r Role) Order() int64 { return max(r.PrimaryTerm, r.Term) }
 
 // Writable reports whether the instance is a primary: the only kind a statement
 // that changes data or settings is sent to.

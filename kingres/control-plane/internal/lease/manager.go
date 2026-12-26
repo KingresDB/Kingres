@@ -821,7 +821,6 @@ func (m *Manager) Fence(ctx context.Context, group int32) error {
 	m.mu.Lock()
 	m.fencing[group] = true
 	m.mu.Unlock()
-	forgetDeclaration(m.c.Dir, group) // a new hold begins
 	defer func() { m.mu.Lock(); delete(m.fencing, group); m.mu.Unlock() }()
 	// A fence never waits behind anything (ST-04): not behind m.op, which a start of the primary holds
 	// across its Start, and StopImmediate takes no lifecycle lock. A start that is under way is stopped
@@ -855,6 +854,11 @@ func (m *Manager) Fence(ctx context.Context, group int32) error {
 			continue
 		}
 		stopped = true
+	}
+	if stopped || first != nil {
+		// A primary ran: a new hold begins. A fence that finds nothing running (kingresd starting on a held primary) keeps the
+		// operator's declaration.
+		forgetDeclaration(m.c.Dir, group)
 	}
 	if stopped {
 		m.audit(ctx, AuditLeaseFenced, group, "the primary instance was stopped with an immediate shutdown")

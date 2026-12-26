@@ -18,7 +18,7 @@ A server that was failed over and comes back could start its old primary writabl
    - a catalog newer than the one the server ran under names another primary for the group;
    - an answering server claims the primary, unless the claim is provably older: a lower term, or the same term while a majority of the grant records name the asking server;
    - a majority of the records do not name the asking server and some member or named holder does not answer, or answers without its claims.
-3. A promotion writes into the role file the term it leads to, one above the catalog term it started from.
+3. A promotion writes into the role file two terms: `term`, the catalog term it started from, as before (the rebuild of a former primary needs it to be older than the catalog, also when the promotion was given up and another server was promoted), and `primaryTerm`, one above, the term the primary has, which the claim of this server carries.
 4. A server can be declared lost for one hold: by the operator (`kingresd -declare-lost`, or `-release-map-hold`), or by the resume of a switchover that was rolled back before the promotion call. It is left out only while it does not answer. The declaration ends with the next round that wins the lease, with any new hold or hand-over, and with a newer catalog term.
 5. When in doubt the server stays held. The reason is in the log of `kingresd`, and `/readyz` of a server whose first instance is held says that a primary is held back.
 
@@ -37,7 +37,7 @@ The argument does not cover: a server declared lost that is not lost (the operat
 
 - A 0.6.0 server asking 0.5.x servers gets records but no claims. It passes only when a majority of the records name it, which is the case for an ordinary restart. After a failover it may stay held until the other servers run 0.6.0.
 - A 0.5.x server asks nobody. **A 0.5.x server that returns can still start a stale primary** exactly as before; a 0.6.0 grantor does not refuse it. The protection is complete for a returning server only once that server runs 0.6.0.
-- A promotion made by 0.5.x wrote the old term. Two holders can then have the same term: the one a majority of the records names passes.
+- A role file written by 0.5.x has no `primaryTerm`; its claim has `term`, one lower than the term of its primary. A later promotion still has a strictly higher catalog term to start from, so it is never provably older than the earlier one. Two claims can then be equal: the one a majority of the records names passes.
 - Downgrade: the new fields and files are ignored by 0.5.x.
 
 ## Consequences
@@ -45,9 +45,10 @@ The argument does not cover: a server declared lost that is not lost (the operat
 - A normal restart of a primary, of all servers, and a single server behave as before.
 - A held primary whose records are not current waits for every server. A server that is gone for good then needs the operator's declaration, or a failover to another standby.
 - A role file that still says primary on a server that is not rebuilt yet can hold another server back until the rebuild, when the records do not decide.
-- No alert is raised for a held primary: a new alert kind is a change of the REST contract.
+- The manager leader raises the alert `primaryHeldBack` from the `held` list that every server answers in `GET /lease/state` (a held server often cannot write to the system database). A server that does not answer keeps its alert. While the held primary is the one of the map group there is nowhere to store it: the log and `/readyz` say it.
 
 ## Alternatives considered
 
 - Trusting a majority of grants alone: the fault of issue 120.
+- A check by the 0.6.0 grantor, refusing an ordinary lease request when its cached catalog names another primary at a newer term than the requester can show. It would protect against a returning 0.5.x server, but it is not clean. `POST /lease/grant` carries no term and no mark of a failover, so a stale 0.5.x primary cannot be told from the plain requests of a fence holder or of a new holder in a failover driven by 0.5.x, and refusing those breaks failovers during a rolling upgrade. The cached catalog follows only while the instances of the grantor replicate, and can be long behind or ahead after a failover of the map group or a switchover that was rolled back; a grantor that is wrong would refuse, and so fence, a correct primary. A 0.6.0 requester already checks itself.
 - A term or ballot in the grant protocol: stronger, but it changes the lease protocol and does not work with 0.5.x grantors.

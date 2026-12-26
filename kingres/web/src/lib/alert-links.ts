@@ -18,7 +18,7 @@ interface AlertLike {
 
 const RULES: [RegExp, RouteLocationRaw, string][] = [
   [
-    /^(failover|autoFailover|splitPromotion|oldPrimary|lease|group|replication|underReplicated|mapGroup)/,
+    /^(failover|autoFailover|splitPromotion|oldPrimary|lease|group|replication|underReplicated|mapGroup|primaryHeld)/,
     { name: 'replication' },
     'Open Replication',
   ],
