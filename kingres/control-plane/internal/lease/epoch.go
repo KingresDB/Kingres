@@ -504,3 +504,15 @@ func (g *Grantor) Forget() error {
 	// The marker stays: it says that this directory is not one of an upgraded 0.5.x server, so the grantor abstains until it is told again.
 	return g.persistLocked()
 }
+
+// ClaimRestored claims a group for the directory that a restore made again: the restore is the operator's decision that this directory is the
+// primary. Nothing is claimed while no epoch of the group exists. A claim that cannot be made leaves the primary held, and it is named.
+func (m *Manager) ClaimRestored(ctx context.Context, group int32) {
+	top, err := m.Highest(ctx, group, false)
+	if err == nil && top > 0 {
+		err = ClaimEpoch(m.c.Dir, group, top, false)
+	}
+	if err != nil {
+		m.c.Log.Warn("the epoch of a restored primary could not be claimed: it waits until kingresd -take-epoch is run", "group", group, "error", err)
+	}
+}

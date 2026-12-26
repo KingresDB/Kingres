@@ -527,7 +527,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			bkp.pusher = bkp.settingsPusher(cfg.DataDir, log)
 			bs.OnSettings = func(ctx context.Context, _ backupsettings.Settings) { bkp.pusher.Changed(ctx) }
 			bkp.service = bs
-			bkp.wireRestore(svc, bs.Engine, serverHost, cfg.DataDir, binDir, opsSvc.Engine)
+			bkp.wireRestore(svc, bs.Engine, serverHost, cfg.DataDir, binDir, opsSvc.Engine, haReg)
 			svc.Manager().SetBeforeStart(bkp.switcher.Provision)
 		}
 		deps.Backup = bs

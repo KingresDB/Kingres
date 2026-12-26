@@ -115,6 +115,8 @@ type Server struct {
 	// AdoptDefaults completes the managed settings that StepAdopt makes an instance from (the task knows the port of the node in the catalogue; the listen address, the
 	// name of the cluster and the certificates are this server's): nil leaves the settings as the request has them.
 	AdoptDefaults func(instance.ManagedSettings) (instance.ManagedSettings, error)
+	// Adopted is called after StepAdopt made the directory of a group's primary again: a new directory has no epoch of the group (ADR 0091; nil: nothing).
+	Adopted func(ctx context.Context, group int32)
 	// Quiesce puts the hold rules on an instance (default: Manager.QuiesceKeepingNodes, the rules that keep the other nodes of the extension in); a test sets it.
 	Quiesce func(ctx context.Context, id int) error
 }
@@ -206,6 +208,9 @@ func (s *Server) Run(ctx context.Context, req StepRequest) (StepReply, error) {
 		}
 		if err := s.Manager.Adopt(ctx, instance.AdoptSpec{ID: req.Adopt.InstanceID, Group: int32(req.Group), Role: instance.RolePrimary, Settings: settings}); err != nil { //nolint:gosec // a group is small
 			return rep, fmt.Errorf("making the instance directory of group %d: %w", req.Group, err)
+		}
+		if s.Adopted != nil {
+			s.Adopted(ctx, int32(req.Group)) //nolint:gosec // a group is small
 		}
 		rep.Instances, rep.Made = []int{req.Adopt.InstanceID}, true
 	case StepPromotedCheck:
