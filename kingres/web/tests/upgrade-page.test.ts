@@ -163,6 +163,20 @@ describe('the Upgrade page of containers with no operator (issue 89)', () => {
     expect(order).toHaveTextContent('not yet')
   })
 
+  it('shows the status and the steps only where the server has no upgrade service (issue 127)', async () => {
+    const u = upgradeOf(getState())
+    u.image = true
+    u.plainDocker = true
+    u.noService = true
+    await renderApp('/settings/upgrade')
+    expect(await screen.findByTestId('upgrade-manual-steps')).toHaveTextContent(/same data volume/)
+    expect(screen.getByTestId('upgrade-servers')).toHaveTextContent('0.2.0')
+    await waitFor(() => expect(screen.queryByTestId('upgrade-check')).not.toBeInTheDocument())
+    expect(screen.queryByTestId('upgrade-keys')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('upgrade-preflight')).not.toBeInTheDocument()
+    expect(screen.queryByText(/not available|unsupported|not configured/i)).not.toBeInTheDocument()
+  })
+
   it('marks a server that already runs the new version', async () => {
     const user = userEvent.setup()
     const s = getState()

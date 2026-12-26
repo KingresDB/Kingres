@@ -33,6 +33,8 @@ export interface UpgradeState {
   image?: boolean
   /** The servers run from the image with no orchestrator (plain Docker): `orchestrator: none`. */
   plainDocker?: boolean
+  /** A container without the upgrade service (its internal API is off): only the status answers. */
+  noService?: boolean
   awaiting?: string
   /** The run passed the first extension update (a test sets it). */
   pointOfNoReturn?: boolean
@@ -110,6 +112,9 @@ function status(s: MockState): S['UpgradeStatus'] {
     ...(run ? { taskId: run.task.id } : {}),
     pointOfNoReturn: u.pointOfNoReturn === true,
     imageRun: u.image === true,
+    ...(u.image
+      ? { method: u.plainDocker ? ('containerImage' as const) : ('kubernetesOperator' as const) }
+      : {}),
     ...(u.image && run ? { variant: 'image' as const } : {}),
     ...(u.image && u.awaiting
       ? { awaiting: { serverId: u.awaiting, since: '2026-12-05T10:00:00Z' } }
@@ -124,7 +129,7 @@ const versionOf = (b: { version?: unknown }): string => {
 }
 
 export function upgradeHandlers(): Partial<Record<OperationId, Handler>> {
-  return {
+  const handlers: Partial<Record<OperationId, Handler>> = {
     getUpgradeStatus: (c) => ok(status(c.s)),
     getUpgradeSettings: (c) => ok(upgradeOf(c.s).settings),
     updateUpgradeSettings: (c) => {
@@ -354,4 +359,14 @@ export function upgradeHandlers(): Partial<Record<OperationId, Handler>> {
       return ok(key)
     },
   }
+  return Object.fromEntries(
+    Object.entries(handlers).map(([op, h]) => [
+      op,
+      (c: Ctx): Reply => {
+        if (op !== 'getUpgradeStatus' && upgradeOf(c.s).noService)
+          throw problem('unsupported_operation', 'This is a container deployment.')
+        return h(c) as Reply
+      },
+    ]),
+  )
 }
