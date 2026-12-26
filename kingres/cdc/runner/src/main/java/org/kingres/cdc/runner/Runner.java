@@ -468,6 +468,18 @@ public class Runner {
             w.start();
         }
         sendReady();
+        ZeroDates.converted = (table, column) -> {
+            try {
+                ObjectNode j = Frames.JSON.createObjectNode();
+                j.put("t", "journal");
+                j.put("code", "zero_date_converted");
+                j.put("table", table);
+                j.put("column", column);
+                fr.write(j);
+            } catch (IOException e) {
+                System.err.println("journal frame not sent: " + redact(e.getMessage()));
+            }
+        };
         KingresNotificationChannel.handler = n -> {
             try {
                 ObjectNode m = Frames.JSON.createObjectNode();
@@ -536,7 +548,7 @@ public class Runner {
         return st.length == 0 ? "" : b.toString();
     }
 
-    private String mapFailure(String message, Throwable t) {
+    static String mapFailure(String message, Throwable t) {
         String m = String.valueOf(message) + (t == null ? "" : " " + t);
         if (m.contains("no longer available") || m.contains("Could not find first log file name")
             || m.contains("purged") || m.contains("not available") && m.contains("binlog")) {
@@ -544,6 +556,14 @@ public class Runner {
         }
         if (t instanceof Convert.Unrepresentable || m.contains("Unrepresentable")) {
             return "unrepresentable_value";
+        }
+        // Debezium names the table and the column; the same value fails at every start, so the mirror pauses and is not restarted
+        Throwable c = t;
+        for (int i = 0; i < 20 && c != null; i++, c = c.getCause()) {
+            m += " " + c.getMessage();
+        }
+        if (m.contains("Failed to properly convert")) {
+            return "conversion_failed";
         }
         return "engine_failed";
     }

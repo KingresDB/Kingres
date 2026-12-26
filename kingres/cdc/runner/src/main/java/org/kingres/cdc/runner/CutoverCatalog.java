@@ -316,8 +316,8 @@ final class CutoverCatalog {
                     continue;
                 }
                 Matcher m = MS_NEXT.matcher(r[1]);
-                if (!r[1].toUpperCase(java.util.Locale.ROOT).contains("NEXT VALUE FOR")) {
-                    continue;
+                if (!r[1].toUpperCase(java.util.Locale.ROOT).contains("NEXT VALUE FOR") || sequenceInsideExpression(r[1])) {
+                    continue; // a sequence inside a larger expression is not the column's: the default is listed as not carried
                 }
                 if (!m.find()) {
                     nc.add(t + ": default " + r[0] + " uses a sequence that was not read");
@@ -422,7 +422,7 @@ final class CutoverCatalog {
                 continue;
             }
             Matcher m = ORA_NEXT.matcher(r[1]);
-            if (!m.find()) {
+            if (!m.find() || sequenceInsideExpression(r[1].trim())) {
                 continue;
             }
             List<String[]> q = rows(c, "SELECT TO_CHAR(last_number), increment_by, cycle_flag FROM all_sequences WHERE sequence_owner = ? AND sequence_name = ?", m.group(1).toUpperCase(java.util.Locale.ROOT), m.group(2).toUpperCase(java.util.Locale.ROOT));

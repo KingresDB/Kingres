@@ -442,4 +442,65 @@ class RunnerUnitTest {
         assertNull(CutoverCatalog.msDatetimeDefault("(CONVERT([datetime],'2020-01-02'))", false));
         assertEquals("(getutcdate())", CutoverCatalog.msDatetimeDefault("(getutcdate())", false));
     }
+
+    @Test
+    void aValueThatCannotBeConvertedEndsTheMirrorAsConversionFailed() throws IOException {
+        for (String kind : new String[] {"mysql", "mariadb"}) {
+            Properties p = Props.build(kind, "m1", spec(BASE + "}"), "/s");
+            assertEquals("fail", p.getProperty("event.converting.failure.handling.mode"));
+            assertEquals("zerodates", p.getProperty("converters"));
+            assertEquals(ZeroDates.class.getName(), p.getProperty("zerodates.type"));
+            assertEquals("false", p.getProperty("enable.time.adjuster"));
+        }
+        assertEquals("conversion_failed", Runner.mapFailure("Stopping connector after error.",
+            new RuntimeException("wrapped", new RuntimeException("Failed to properly convert data value for 'src.items.d' of type DATE"))));
+        assertEquals("engine_failed", Runner.mapFailure("connection reset", null));
+    }
+
+    /** The converter of one column, as the connector asks it. */
+    private static java.util.function.Function<Object, Object> zeroDates(String type, int length, boolean optional, String column) {
+        @SuppressWarnings("unchecked")
+        java.util.function.Function<Object, Object>[] out = new java.util.function.Function[1];
+        io.debezium.spi.converter.RelationalColumn c = (io.debezium.spi.converter.RelationalColumn) java.lang.reflect.Proxy.newProxyInstance(
+            ZeroDates.class.getClassLoader(), new Class<?>[] {io.debezium.spi.converter.RelationalColumn.class}, (proxy, m, args) -> switch (m.getName()) {
+                case "typeName" -> type;
+                case "isOptional" -> optional;
+                case "length" -> length < 0 ? java.util.OptionalInt.empty() : java.util.OptionalInt.of(length);
+                case "name" -> column;
+                case "dataCollection" -> "src.items";
+                default -> null;
+            });
+        new ZeroDates().converterFor(c, (schema, conv) -> out[0] = conv::convert);
+        return out[0];
+    }
+
+    @Test
+    void zeroDatesBecomeNullOrTheFirstDayOfYearOne() {
+        java.util.List<String> told = new java.util.ArrayList<>();
+        ZeroDates.converted = (table, column) -> told.add(table + "." + column);
+        try {
+            long day = java.time.LocalDate.of(1, 1, 1).toEpochDay();
+            long secs = day * 86400L;
+            for (Object zero : new Object[] {null, java.time.LocalDate.of(0, 5, 5)}) {
+                assertEquals((int) day, zeroDates("DATE", -1, false, "d").apply(zero));
+                assertNull(zeroDates("DATE", -1, true, "dn").apply(zero));
+            }
+            assertEquals(secs * 1000, zeroDates("DATETIME", -1, false, "dt").apply(null));
+            assertEquals(secs * 1_000_000, zeroDates("DATETIME", 6, false, "dt6").apply(null));
+            assertEquals("0001-01-01T00:00:00Z", String.valueOf(zeroDates("TIMESTAMP", -1, false, "ts").apply(null)).replaceAll("\\.0+Z", "Z"));
+            assertNull(zeroDates("TIMESTAMP", 3, true, "tsn").apply(null));
+            // real values are what the connector gave before, a year under 100 included
+            assertEquals((int) java.time.LocalDate.of(1970, 1, 1).toEpochDay(), zeroDates("DATE", -1, false, "d").apply(java.time.LocalDate.of(1970, 1, 1)));
+            assertEquals((int) java.time.LocalDate.of(20, 1, 1).toEpochDay(), zeroDates("DATE", -1, false, "d").apply(java.time.LocalDate.of(20, 1, 1)));
+            java.time.LocalDateTime when = java.time.LocalDateTime.of(2026, 1, 2, 3, 4, 5);
+            long whenSecs = when.toEpochSecond(java.time.ZoneOffset.UTC);
+            assertEquals(whenSecs * 1000, zeroDates("DATETIME", 3, false, "dt").apply(when));
+            assertEquals(whenSecs * 1000, zeroDates("DATETIME", 3, false, "dt").apply(java.sql.Timestamp.valueOf(when)));
+            assertNull(zeroDates("INT", -1, false, "i"), "other types are the connector's own");
+            // the journal is told once per table and column, and never for a column that takes NULL
+            assertEquals(java.util.List.of("src.items.d", "src.items.dt", "src.items.dt6", "src.items.ts"), told);
+        } finally {
+            ZeroDates.converted = (a, b) -> { };
+        }
+    }
 }

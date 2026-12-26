@@ -193,3 +193,12 @@ WHERE d.adrelid = 'kingres_def.t'::regclass AND a.attname = $1), '')`, col).Scan
 		t.Errorf("the session is left as it was: %s %v", style, err)
 	}
 }
+
+func TestTheNoteOfAZeroDateSaysWhatItBecomes(t *testing.T) {
+	if got := zeroDateNote("src.items", "d", false); !strings.Contains(got, "becomes 0001-01-01") || !strings.Contains(got, "src.items") || !strings.Contains(got, "journal") {
+		t.Error(got)
+	}
+	if got := zeroDateNote("src.items", "d", true); !strings.Contains(got, "becomes NULL") {
+		t.Error(got)
+	}
+}

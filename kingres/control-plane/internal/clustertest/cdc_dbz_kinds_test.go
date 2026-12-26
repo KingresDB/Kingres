@@ -51,12 +51,13 @@ func TestCdcMirrorSQLServerEndToEnd(t *testing.T) {
 			"CREATE TABLE src.orders (id BIGINT PRIMARY KEY, tenant INT NOT NULL, v VARCHAR(100), amount DECIMAL(12,2), born DATETIME2(6));" +
 				"CREATE TABLE src.refs (id INT PRIMARY KEY, v VARCHAR(50));" +
 				"CREATE TABLE src.notes (id INT PRIMARY KEY, body VARCHAR(500));" +
+				"CREATE SEQUENCE src.sx AS INT START WITH 1; " +
 				"CREATE TABLE src.items (id INT IDENTITY(1,1) PRIMARY KEY, ref_id INT NOT NULL, label VARCHAR(30), " +
 				// the column defaults of issue 121
 				"qty INT NOT NULL DEFAULT 5, state VARCHAR(10) NULL DEFAULT 'new', flag BIT NOT NULL DEFAULT 1, made DATETIME2(3) NOT NULL DEFAULT SYSUTCDATETIME(), " +
 				"localmade DATETIME2(3) NULL DEFAULT GETDATE(), code UNIQUEIDENTIFIER NULL DEFAULT NEWID(), " +
 				// a datetime text that reads one way, one that depends on the session, and a default object bound to a column
-				"dtok DATETIME NULL DEFAULT '20200102', dtamb DATETIME NULL DEFAULT '2020-01-02', bound INT NULL, CONSTRAINT fk_items_ref FOREIGN KEY (ref_id) REFERENCES src.refs (id));",
+				"dtok DATETIME NULL DEFAULT '20200102', dtamb DATETIME NULL DEFAULT '2020-01-02', bound INT NULL, seqx VARCHAR(20) NULL DEFAULT ('A' + CAST(NEXT VALUE FOR src.sx AS VARCHAR(10))), CONSTRAINT fk_items_ref FOREIGN KEY (ref_id) REFERENCES src.refs (id));",
 			"EXEC('CREATE DEFAULT src.d9 AS 9'); EXEC sys.sp_bindefault 'src.d9', 'src.items.bound';",
 			cdc("orders") + cdc("refs") + cdc("notes") + cdc("items")},
 		seed: []string{
@@ -85,8 +86,8 @@ func TestCdcMirrorSQLServerEndToEnd(t *testing.T) {
 		},
 		concat: func(p []string) string { return "CONCAT(" + strings.Join(p, ",'|',") + ")" },
 	}
-	e.checkDefaults = defaultsCheck([]string{"dtok", "flag", "made", "qty", "state"}, []string{"bound", "code", "dtamb", "localmade"},
-		"qty = 5 AND state = 'new' AND flag AND made > (now() AT TIME ZONE 'UTC') - interval '10 minutes' AND made <= (now() AT TIME ZONE 'UTC') + interval '1 minute' AND localmade IS NULL AND code IS NULL AND dtok = '2020-01-02' AND dtamb IS NULL AND bound IS NULL")
+	e.checkDefaults = defaultsCheck([]string{"dtok", "flag", "made", "qty", "state"}, []string{"bound", "code", "dtamb", "localmade", "seqx"},
+		"qty = 5 AND state = 'new' AND flag AND made > (now() AT TIME ZONE 'UTC') - interval '10 minutes' AND made <= (now() AT TIME ZONE 'UTC') + interval '1 minute' AND localmade IS NULL AND code IS NULL AND dtok = '2020-01-02' AND dtamb IS NULL AND bound IS NULL AND seqx IS NULL")
 	runDbzMirrorE2E(t, e)
 }
 

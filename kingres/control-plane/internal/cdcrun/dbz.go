@@ -109,6 +109,8 @@ type DebeziumConfig struct {
 	// liveTransfer.spoolMemBytes); 0 keeps the value above or the default.
 	SpoolLimits func(ctx context.Context) (quota, mem int64)
 	Log         *slog.Logger
+	// Journal, when set, writes an event of a mirror (something the runner did to the data).
+	Journal func(ctx context.Context, mirrorID int64, code, table string, detail any) error
 }
 
 // Debezium opens the sources of the Debezium kinds and keeps the live session of each mirror, for the proof of the level.
@@ -142,7 +144,7 @@ func (d *Debezium) Open(ctx context.Context, a OpenArgs) (*Opened, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the runner of the change data capture package cannot be reached: %w", err)
 	}
-	s := &DbzSession{mirror: a.Mirror.ID, nameCase: a.Mirror.NameCase, kind: sf.Kind, levels: map[string]chan levelAnswer{}, copying: map[string]bool{}}
+	s := &DbzSession{mirror: a.Mirror.ID, nameCase: a.Mirror.NameCase, kind: sf.Kind, levels: map[string]chan levelAnswer{}, copying: map[string]bool{}, journal: d.Config.Journal, log: d.Config.Log}
 	for _, t := range a.Copy {
 		s.copying[t] = true
 	}
@@ -235,6 +237,8 @@ type DbzSession struct {
 	onComplete func(table string, at cce.Position)
 	onChunk    func(table string, rows int)
 	onAlive    func(time.Time)
+	journal    func(context.Context, int64, string, string, any) error
+	log        *slog.Logger
 }
 
 // SetAlive sets the function that is called at every life sign of the runner (the cutover's proof that the stream is alive).
@@ -248,6 +252,15 @@ var _ cce.Source = (*DbzSession)(nil)
 
 func (s *DbzSession) handle(f cdcframe.Frame) {
 	switch v := f.(type) {
+	case *cdcframe.Journal:
+		if s.journal == nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := s.journal(ctx, s.mirror, v.Code, v.Table, map[string]any{"column": v.Column, "written": "0001-01-01"}); err != nil && s.log != nil {
+			s.log.Warn("an event of a mirror could not be written", "mirror", s.mirror, "code", v.Code, "table", v.Table, "column", v.Column, "error", err.Error())
+		}
 	case *cdcframe.LevelReached:
 		s.answer(v.Nonce, levelAnswer{readPosition: v.ReadPosition})
 	case *cdcframe.LevelUnprovable:
