@@ -371,9 +371,6 @@ type VerifyAnswer struct {
 type ResumeRequest struct {
 	Group        int32 `json:"group"`
 	ExpectedTerm int64 `json:"expectedTerm"`
-	// Unpromoted names the server that the group was being handed to when the leader knows that nothing was promoted there: the old primary does not wait
-	// for that server to say so before it asks for the lease again (issue 120). Empty when the leader does not know.
-	Unpromoted string `json:"unpromoted,omitempty"`
 }
 
 // Lease roles of POST /failover/lease.

@@ -9,12 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -91,11 +89,6 @@ func startLeases(d *haDeps) error {
 		// availability. The standby manager answers from local knowledge.
 		Enforced: func(g int32) bool { return d.Fault.ForceEnforce() || d.Registry.Standbys().HasStandby(g) },
 		Dir:      leaseDir, WatchdogFileFor: wd.leaseFile, EnsureWatchdogFor: wd.ensure, Log: d.Log,
-		// Before the lease of a held primary is asked for, the other servers confirm that the group did not move away (issue 120).
-		Confirm: func(ctx context.Context, h lease.Hold) error {
-			h.Term = roleTerm(d, h.Group)
-			return lease.ConfirmPrimary(ctx, peerView{pc: pc, fault: d.Fault}, h)
-		},
 		Audit: func(ctx context.Context, action string, group int32, detail string) {
 			d.Audit(ctx, audit.Event{Actor: "system", Source: "system", Action: action, ResourceType: "shardGroup", ResourceID: fmt.Sprint(group),
 				Outcome: audit.OutcomeSuccess, Details: map[string]any{"detail": detail}})
@@ -167,7 +160,7 @@ func startLeases(d *haDeps) error {
 			}
 			rep, err = grantor.Transfer(req.Group, peer, req.TransferTo, dur)
 		default:
-			rep, err = grantor.Grant(req.Group, peer, dur, req.DryRun)
+			rep, err = grantor.Decide(peer, req, dur)
 		}
 		if err != nil {
 			// The grant could not be recorded: it is not granted.
@@ -178,7 +171,7 @@ func startLeases(d *haDeps) error {
 	})
 	d.Calls.Register("GET /lease/state", func(context.Context, string, []byte) (any, error) {
 		return leaseState{Server: d.ServerHost, Grants: grantor.Snapshot(), Leases: mgr.Info(),
-			DurationMs: d.Cfg.HA.LeaseDuration.Milliseconds(), MarginMs: grantor.Margin().Milliseconds(), Claims: localClaims(d, mgr, grantor.Snapshot()), View: mgr.View(), Members: mgr.Members(), Held: mgr.Held()}, nil
+			DurationMs: d.Cfg.HA.LeaseDuration.Milliseconds(), MarginMs: grantor.Margin().Milliseconds(), Held: mgr.Held()}, nil
 	})
 
 	d.WG.Add(1)
@@ -197,12 +190,6 @@ type leaseState struct {
 	// safety argument needs them equal on every server, so a failover compares them first.
 	DurationMs int64 `json:"durationMs"`
 	MarginMs   int64 `json:"marginMs"`
-	// Claims are the groups whose primary the answering server runs or is taking over (claimedGroups). Never null from a server that knows
-	// the field: a held old primary treats a missing list as an older version.
-	Claims []lease.Claim `json:"claims"`
-	// View is the answering server's cached catalog, Members the servers it lists.
-	View    lease.View `json:"view"`
-	Members []string   `json:"members,omitempty"`
 	// Held are the primaries the server holds back: the leader raises the alert primaryHeldBack from it.
 	Held []lease.HeldPrimary `json:"held,omitempty"`
 }
@@ -226,89 +213,6 @@ func (v peerVoter) Grant(ctx context.Context, server string, req lease.Request) 
 	var r lease.Reply
 	err := v.pc.Do(ctx, server, http.MethodPost, "/lease/grant", req, &r)
 	return r, err
-}
-
-// peerView asks another server what the confirmation of a held primary needs (lease.ClusterView). It reads GET /lease/state and not
-// GET /failover/state: a held server is not the leader, and only that call answers every member.
-type peerView struct {
-	pc    *peerclient.Client
-	fault *fault.Hook
-}
-
-func (v peerView) State(ctx context.Context, server string) (lease.PeerState, error) {
-	if v.fault.LeaseBlackout() {
-		return lease.PeerState{}, errors.New("fault: the lease requests of this process are blacked out")
-	}
-	var out leaseState
-	if err := v.pc.Do(ctx, server, http.MethodGet, "/lease/state", nil, &out); err != nil {
-		return lease.PeerState{}, err
-	}
-	return lease.PeerState{Grants: out.Grants, Claims: out.Claims, View: out.View, Members: out.Members}, nil
-}
-
-// roleTerm is the term of the role file of this server's primary of the group (lease.TermUnknown without one).
-func roleTerm(d *haDeps, group int32) int64 {
-	term := lease.TermUnknown
-	for _, li := range d.Svc.LocalInstances() {
-		if li.Role.Group == group && li.Role.Writable() {
-			term = max(term, li.Role.Order())
-		}
-	}
-	return term
-}
-
-// localClaims gathers what claimedGroups reads from this server.
-func localClaims(d *haDeps, mgr *lease.Manager, grants []lease.Entry) []lease.Claim {
-	roles := primaryRoles(d.Svc.LocalInstances(), d.Svc.Manager().StartsAsStandby)
-	var adopted []int32
-	for _, e := range grants {
-		if a, _, _ := mgr.Adopted(e.Group); a != "" {
-			adopted = append(adopted, e.Group)
-		}
-	}
-	return claimedGroups(d.ServerHost, roles, d.Registry.Leases().Info(), adopted)
-}
-
-// primaryRoles are the role files that claim a primary. A role file that says primary over a directory that would start as a standby is left by
-// a promotion that was given up (or is not finished, and then the adopted lease claims the group).
-func primaryRoles(local []cluster.LocalInstance, startsAsStandby func(id int) bool) []instance.Role {
-	var roles []instance.Role
-	for _, li := range local {
-		if li.Role.Writable() && !li.Unfinished && !startsAsStandby(li.ID) {
-			roles = append(roles, li.Role)
-		}
-	}
-	return roles
-}
-
-// claimedGroups are the groups whose primary a server runs or is taking over: the role files of the directories that would run as a primary (they
-// are on disk, so a server that has just started answers as well), the adopted leases, and the leases of its own that it holds or lost. A claim that
-// no role file backs has no term.
-func claimedGroups(self string, roles []instance.Role, leases []ha.LeaseInfo, adopted []int32) []lease.Claim {
-	terms := map[int32]int64{}
-	unbacked := func(g int32) {
-		if _, ok := terms[g]; !ok {
-			terms[g] = lease.TermUnknown
-		}
-	}
-	for _, r := range roles {
-		if r.Role == instance.RolePrimary {
-			terms[r.Group] = max(terms[r.Group], r.Order())
-		}
-	}
-	for _, g := range adopted {
-		unbacked(g)
-	}
-	for _, l := range leases {
-		if l.Holder == self && (l.State == lease.StateHeld || l.State == lease.StateLost) {
-			unbacked(l.Group)
-		}
-	}
-	out := []lease.Claim{}
-	for _, g := range slices.Sorted(maps.Keys(terms)) {
-		out = append(out, lease.Claim{Group: g, Term: terms[g]})
-	}
-	return out
 }
 
 // localInstance is one primary instance of this server (the directory id is what the
@@ -367,35 +271,12 @@ func (c catalogTopology) Topology(ctx context.Context) (lease.Topology, error) {
 		}
 	}
 	t := lease.Topology{Groups: groups}
-	// The catalog term and the primaries, for the confirmation of a held primary. A read that fails leaves the cached view as it is.
-	if term, terr := readCatalogTerm(ctx, c.d.Svc); terr == nil {
-		t.Term, t.Primaries = term, map[int32]string{}
-		for _, r := range catalog {
-			if r.Role == "primary" {
-				t.Primaries[r.Group] = r.Host
-			}
-		}
-	}
 	for h := range hosts {
 		t.Members = append(t.Members, h)
 	}
 	sort.Strings(t.Members)
 	sort.Slice(t.Groups, func(i, j int) bool { return t.Groups[i] < t.Groups[j] })
 	return t, nil
-}
-
-// readCatalogTerm reads the catalog term from the local copy of the catalog.
-func readCatalogTerm(ctx context.Context, svc *cluster.Service) (int64, error) {
-	conn, err := svc.SystemConn(ctx)
-	if err != nil {
-		return 0, err
-	}
-	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
-	var term int64
-	if err := conn.QueryRow(ctx, `SELECT term FROM kingres.catalog_status`).Scan(&term); err != nil {
-		return 0, err
-	}
-	return term, nil
 }
 
 // readCatalogRows reads every row of kingres.node from the local copy of the catalog.

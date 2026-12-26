@@ -712,36 +712,6 @@ func TestAFailedMapGroupSwitchoverGivesTheBootstrapUp(t *testing.T) {
 	}
 }
 
-// The resume of a rollback names the candidate only when nothing was promoted there (issue 120): the old primary then need not ask it before it takes its
-// lease again. When it is not known whether the candidate promoted, the old primary stays held until the candidate answers.
-func TestTheResumeNamesAnUnpromotedCandidate(t *testing.T) {
-	for _, c := range []struct {
-		abandon error
-		want    string
-	}{{nil, "s2"}, {errors.New("the candidate does not answer"), ""}} {
-		w := mapWorld()
-		w.mapStartErr = errors.New("the candidate cannot start")
-		w.mapAbandonErr = c.abandon
-		r := w.runner()
-		w.fakeClock(r)
-		if _, err := runAll(t, r, mapGracefulInput()); err == nil {
-			t.Fatal("the switchover did not fail")
-		}
-		if len(w.resumes) != 1 || w.resumes[0].Unpromoted != c.want {
-			t.Fatalf("abandon %v: resume %+v, want unpromoted %q", c.abandon, w.resumes, c.want)
-		}
-	}
-}
-
-// A rollback that does not know that nothing was promoted names no candidate (review C1 of issue 120).
-func TestARollbackOfAnUnreadableGroupNamesNoCandidate(t *testing.T) {
-	w := mapWorld()
-	w.runner().rollbackSwitchover(context.Background(), 1, mapGracefulInput(), 0, "s2", -1, false)
-	if len(w.resumes) != 1 || w.resumes[0].Unpromoted != "" {
-		t.Fatalf("%+v", w.resumes)
-	}
-}
-
 // The map group is the last group of a switchover or a restore.
 func TestTheMapGroupIsTheLastGroupOfAPlannedSwitchover(t *testing.T) {
 	in := Input{Mode: ModeGraceful, Groups: []int32{0, 2, 5}}

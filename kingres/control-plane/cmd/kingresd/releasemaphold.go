@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -40,9 +39,6 @@ type releaseHoldArgs struct {
 	requested bool
 	lost      string
 	accept    bool
-	// declare is the other command, -declare-lost -group <n>.
-	declare bool
-	group   string
 }
 
 // splitReleaseHold takes the words of the command out of the arguments of kingresd: -release-map-hold, -lost <serverId> (or -lost=<serverId>) and -accept-data-loss.
@@ -58,17 +54,6 @@ func splitReleaseHold(args []string) (rest []string, r releaseHoldArgs, err erro
 		switch flagName(a) {
 		case "release-map-hold":
 			r.requested = true
-		case "declare-lost":
-			r.declare = true
-		case "group":
-			if v, ok := strings.CutPrefix(strings.TrimLeft(a, "-"), "group="); ok {
-				r.group = v
-			} else if i+1 < len(args) {
-				i++
-				r.group = args[i]
-			} else {
-				return nil, r, errors.New("-group needs the number of the shard group")
-			}
 		case "accept-data-loss":
 			r.accept = true
 		case "lost":
@@ -84,14 +69,8 @@ func splitReleaseHold(args []string) (rest []string, r releaseHoldArgs, err erro
 			rest = append(rest, a)
 		}
 	}
-	if r.requested && r.declare {
-		return nil, r, errors.New("-release-map-hold and -declare-lost are two commands")
-	}
-	if !r.requested && !r.declare && (r.lost != "" || r.accept) {
-		return nil, r, errors.New("-lost and -accept-data-loss belong to -release-map-hold and -declare-lost")
-	}
-	if !r.declare && r.group != "" {
-		return nil, r, errors.New("-group belongs to -declare-lost")
+	if !r.requested && (r.lost != "" || r.accept) {
+		return nil, r, errors.New("-lost and -accept-data-loss belong to -release-map-hold")
 	}
 	return rest, r, nil
 }
@@ -185,70 +164,6 @@ func releaseMapHold(cfg config.Config, r releaseHoldArgs, log *slog.Logger, out 
 	fmt.Fprintf(out, "The hold of the primary of the map group on %s is released. Server %s is declared lost: never start it again with its old data directory; remove it from the cluster afterwards.\nStart kingresd now; the primary of the map group starts when this server holds its lease.\n", self, r.lost)
 	if aerr != nil {
 		return fmt.Errorf("the hold is released, but the audit record could not be written: %w", aerr)
-	}
-	return nil
-}
-
-// auditActionDeclareServerLost is the action of the audit event of -declare-lost.
-const auditActionDeclareServerLost = "declareServerLost"
-
-// declareLost is the way out for a primary that stays held back because a server that would have to confirm it is gone for good (ADR 0091),
-// for example after a power loss of the whole cluster from which one server does not return:
-//
-//	kingresd -declare-lost -group <n> -lost <serverId> -accept-data-loss <the settings of the server>
-//
-// Run on the server of the held primary with kingresd stopped. It writes only the declaration into the lease directory. When kingresd runs
-// again it still asks every other server, and leaves the named one out only while that one does not answer. The audit record uses the action
-// of -release-map-hold (the contract has no other) with the command in its details.
-func declareLost(cfg config.Config, r releaseHoldArgs, log *slog.Logger, out io.Writer) error {
-	group, err := strconv.ParseInt(r.group, 10, 32)
-	if err != nil || group < 0 || r.lost == "" || !r.accept {
-		return errors.New("-declare-lost needs -group <n>, -lost <serverId>, the server that is lost, and -accept-data-loss, your word that what that server may have promoted and written is given up")
-	}
-	self := cfg.ServerHost
-	if self == "" {
-		if self, err = os.Hostname(); err != nil {
-			self = "localhost"
-		}
-	}
-	if r.lost == self {
-		return fmt.Errorf("-lost names this server (%s): run the command on the server of the held primary", self)
-	}
-	leaseDir := filepath.Join(cfg.DataDir, leaseDirName)
-	if st, err := os.Stat(leaseDir); err != nil || !st.IsDir() {
-		return fmt.Errorf("%s is not the data directory of a KingresDB server (it has no %s directory)", cfg.DataDir, leaseDirName)
-	}
-	unlock, err := lockDataDirOpts(cfg.DataDir, 0, false)
-	if err != nil {
-		return fmt.Errorf("%w: stop kingresd on this server first (data directory %s)", err, cfg.DataDir)
-	}
-	defer unlock()
-	sink, err := audit.OpenFile(cfg.AuditFile, time.Now)
-	if err != nil {
-		return fmt.Errorf("opening the audit log: %w", err)
-	}
-	defer sink.Close()
-	ctx := context.Background()
-	if err := sink.Ready(ctx); err != nil {
-		return fmt.Errorf("the audit log cannot take a record, so nothing is changed: %w", err)
-	}
-	rerr := lease.DeclareHeldLost(leaseDir, int32(group), r.lost)
-	details := map[string]any{"lostServerId": r.lost, "serverId": self, "acceptDataLoss": true}
-	if u, uerr := user.Current(); uerr == nil {
-		details["osUser"] = u.Username
-	}
-	outcome := audit.OutcomeSuccess
-	if rerr != nil {
-		outcome, details["error"] = audit.OutcomeFailure, rerr.Error()
-	}
-	_, aerr := sink.Append(ctx, audit.Event{Actor: "system", Source: "cli", Action: auditActionDeclareServerLost, ResourceType: "shardGroup", ResourceID: r.group, Outcome: outcome, Details: details})
-	if rerr != nil {
-		return rerr
-	}
-	log.Warn("a server was declared lost for a held primary; start kingresd", "group", group, "lostServer", r.lost, "server", self)
-	fmt.Fprintf(out, "Server %s is declared lost for shard group %d: never start it again with its old data directory; remove it from the cluster afterwards.\nStart kingresd now. The primary starts when a majority of the servers confirms it and this server holds the lease.\n", r.lost, group)
-	if aerr != nil {
-		return fmt.Errorf("the declaration is written, but the audit record could not be written: %w", aerr)
 	}
 	return nil
 }

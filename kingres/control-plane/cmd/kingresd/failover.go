@@ -1158,7 +1158,11 @@ func handleFailoverPromote(ctx context.Context, d *haDeps, body []byte) (any, er
 	// 2. The role file says primary before the instance is one, so that from the moment it is writable nothing treats it as
 	//    a standby (it could be deleted or rebuilt); a crash between the two leaves a standby that runs without a lease
 	//    and is stopped by the lease manager, which is the safe direction.
-	if err := d.Svc.Manager().WriteRole(li.ID, promotedRole(r.Group, r.ExpectedTerm)); err != nil {
+	term := int64(0)
+	if r.ExpectedTerm > 0 {
+		term = r.ExpectedTerm
+	}
+	if err := d.Svc.Manager().WriteRole(li.ID, instance.Role{Group: r.Group, Role: instance.RolePrimary, Origin: instance.OriginCopy, Term: term}); err != nil {
 		return nil, err
 	}
 	// A test ends the call here (the role file is written, pg_promote was not called): the repeat must finish the promotion (F3-05).
@@ -1429,20 +1433,6 @@ func promoteAction(inRecovery bool, role instance.Role) string {
 		return promoteDo
 	}
 	return promoteRefuse
-}
-
-// promotedRole is the role file of an instance that is about to be promoted under the catalog term expected (-1: not known). Term is the term
-// the role was written under, which the rebuild of an old primary compares with the catalog; PrimaryTerm is the term the promotion leads to
-// (promote_node raises the catalog term by one), which orders two holders of a group when both come back (issue 120, ADR 0091).
-func promotedRole(group int32, expected int64) instance.Role {
-	r := instance.Role{Group: group, Role: instance.RolePrimary, Origin: instance.OriginCopy}
-	if expected > 0 {
-		r.Term = expected
-	}
-	if expected >= 0 {
-		r.PrimaryTerm = expected + 1
-	}
-	return r
 }
 
 // attacher is what the promote call needs of the lease manager.

@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/lease"
 )
 
@@ -29,26 +28,5 @@ func TestHeldAlerts(t *testing.T) {
 	}
 	if _, ok := got["c"]; ok {
 		t.Fatal("a server that does not answer keeps its alert")
-	}
-}
-
-// The role file of a promotion carries two terms: Term as before (what the rebuild of a former primary compares) and
-// the term the primary has, which decides between two claims. A role file of 0.5.x has only the first.
-func TestPromotedRoleTerms(t *testing.T) {
-	r := promotedRole(1, 4)
-	if r.Term != 4 || r.PrimaryTerm != 5 || r.Order() != 5 {
-		t.Fatalf("%+v", r)
-	}
-	for _, c := range []struct {
-		role instance.Role
-		want int64
-	}{
-		{r, 5},
-		{instance.Role{Group: 1, Role: instance.RolePrimary, Term: 4}, 4}, // written by 0.5.x
-	} {
-		claims := claimedGroups("a", []instance.Role{c.role}, nil, nil)
-		if len(claims) != 1 || claims[0].Term != c.want {
-			t.Fatalf("%+v: %+v", c.role, claims)
-		}
 	}
 }

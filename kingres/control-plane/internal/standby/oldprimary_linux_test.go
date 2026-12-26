@@ -627,25 +627,3 @@ func TestTheOldPrimaryJoinsWithoutARewindOnlyWhenEveryConditionHolds(t *testing.
 		})
 	}
 }
-
-// The role file of a promotion keeps in Term the catalog term from before it, so a promotion that was given up is still
-// rebuilt as a former primary when the failover to another server raised the catalog term by one (issue 120).
-func TestAGivenUpPromotionIsStillAFormerPrimary(t *testing.T) {
-	const before = int64(4) // the catalog term when this server was asked to promote
-	r := newFormerRig(t)
-	role := instance.Role{Group: 1, Role: instance.RolePrimary, Origin: instance.OriginCopy, Term: before, PrimaryTerm: before + 1}
-	if err := r.m.WriteRole(1, role); err != nil {
-		t.Fatal(err)
-	}
-	if ok, err := r.a.enterFormer(context.Background(), 1, r.e, before+1); !ok || err != nil {
-		t.Fatalf("the given-up promotion is not rebuilt: %v, %v", ok, err)
-	}
-	// Term is what this check compares, not the term the primary had.
-	role.Term = before + 1
-	if err := r.m.WriteRole(1, role); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := r.a.enterFormer(context.Background(), 1, r.e, before+1); !errors.Is(err, ErrNotFormerPrimary) {
-		t.Fatalf("a role term that is not older: %v", err)
-	}
-}

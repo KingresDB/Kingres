@@ -25,8 +25,8 @@ func TestTheWordsOfTheReleaseCommandAreTakenOutOfTheArguments(t *testing.T) {
 		r    releaseHoldArgs
 		fail bool
 	}{
-		{[]string{"-data-dir", "d", "-release-map-hold", "-lost", "s3", "-accept-data-loss"}, []string{"-data-dir", "d"}, releaseHoldArgs{requested: true, lost: "s3", accept: true}, false},
-		{[]string{"--release-map-hold", "-lost=s3", "-listen", "x:1"}, []string{"-listen", "x:1"}, releaseHoldArgs{requested: true, lost: "s3"}, false},
+		{[]string{"-data-dir", "d", "-release-map-hold", "-lost", "s3", "-accept-data-loss"}, []string{"-data-dir", "d"}, releaseHoldArgs{true, "s3", true}, false},
+		{[]string{"--release-map-hold", "-lost=s3", "-listen", "x:1"}, []string{"-listen", "x:1"}, releaseHoldArgs{true, "s3", false}, false},
 		{[]string{"-listen", "x:1"}, []string{"-listen", "x:1"}, releaseHoldArgs{}, false},
 		{[]string{"-lost", "s3"}, nil, releaseHoldArgs{}, true},
 		{[]string{"-accept-data-loss"}, nil, releaseHoldArgs{}, true},
@@ -218,35 +218,5 @@ func TestTheReleaseCommandCreatesNothingForAWrongDataDirectory(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(other); len(entries) != 0 {
 		t.Fatalf("the command wrote into a directory that is none: %v", entries)
-	}
-}
-
-// The declaration that a server is lost for a held primary (ADR 0091) is written only for a primary that is held, by its own words.
-func TestDeclareLost(t *testing.T) {
-	for _, c := range []struct {
-		args []string
-		fail bool
-	}{
-		{[]string{"-declare-lost", "-group", "1", "-lost", "b", "-accept-data-loss"}, false},
-		{[]string{"-declare-lost", "-group=1", "-lost=b", "-accept-data-loss"}, false},
-		{[]string{"-group", "1"}, true},
-		{[]string{"-declare-lost", "-release-map-hold"}, true},
-	} {
-		if _, _, err := splitReleaseHold(c.args); (err != nil) != c.fail {
-			t.Errorf("%v: %v", c.args, err)
-		}
-	}
-	dir := t.TempDir()
-	if err := lease.DeclareHeldLost(dir, 1, "b"); !errors.Is(err, lease.ErrNotWaiting) {
-		t.Fatalf("a primary that is not held: %v", err)
-	}
-	if err := os.WriteFile(lease.MarkerPath(dir, lease.WaitMarker, 1), []byte("waiting\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := lease.DeclareHeldLost(dir, 1, "b"); err != nil {
-		t.Fatal(err)
-	}
-	if b, err := os.ReadFile(lease.MarkerPath(dir, "lostholder", 1)); err != nil || !strings.Contains(string(b), `"b"`) {
-		t.Fatalf("%s %v", b, err)
 	}
 }

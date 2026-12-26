@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -45,10 +44,6 @@ type Topology struct {
 	// Members are the server ids of every server of the cluster (this one
 	// included): the majority is counted over them.
 	Members []string `json:"members"`
-	// Term and Primaries are the catalog term and the primary of every group as that copy of the catalog has them
-	// (View): kept on disk, so that a server whose instances are held back still knows the last it saw.
-	Term      int64            `json:"term,omitempty"`
-	Primaries map[int32]string `json:"primaries,omitempty"`
 }
 
 // Source reads the topology (the local copy of the catalog).
@@ -103,8 +98,14 @@ type Config struct {
 	// EnsureWatchdog makes sure the watchdog runs next to the instance; called
 	// after a successful renewal of an enforced group.
 	EnsureWatchdog func()
-	// Confirm is asked before the lease of a primary that is held back is requested (ConfirmPrimary; nil: not asked).
-	Confirm func(ctx context.Context, h Hold) error
+	// Epoch is the epoch in the role file of this server's primary of the group, and SetEpoch writes it there, flushed (epoch.go). Both nil: no epochs.
+	Epoch    func(group int32) int64
+	SetEpoch func(group int32, epoch int64) error
+	// Directories are the groups of which this server has a primary directory with an epoch: they wait for and renew their lease whatever
+	// the catalog copy says, so that the directory and its epoch decide, and not a cache.
+	Directories func() []int32
+	// Activate says that the epoch rule may be switched on for the group: every member runs 0.6.0 and the group has a standby.
+	Activate func(group int32) bool
 	// Audit records an audited event (nil: none).
 	Audit func(ctx context.Context, action string, group int32, detail string)
 	Log   *slog.Logger
@@ -131,6 +132,11 @@ type groupState struct {
 	// and how long it took (monotonic), how many grantors answered yes, and when a round last reached a majority.
 	lastStart, lastTook, lastOKStart time.Duration
 	lastGranted                      int
+	// data and epoch say what the last round that reached a majority was made for: a data directory, and its epoch.
+	data  bool
+	epoch int64
+	// quietUntil: no round before it, after a refusal for a higher epoch.
+	quietUntil time.Duration
 }
 
 // Manager is the holder side of the lease protocol. It implements ha.Leases.
@@ -190,8 +196,10 @@ type Manager struct {
 	relinq  map[int32]bool
 	// ambWarned is when the warning about an unattributed instance of the group was last logged.
 	ambWarned map[int32]time.Duration
-	// unconfirmed is, per group, why the last confirmation of a held primary failed ("" when it did not).
-	unconfirmed map[int32]string
+	// heldWhy is, per group, why the epochs keep the primary of this server back ("" when they do not).
+	heldWhy map[int32]string
+	// startAnyRound switches off the guard that nothing starts under a lease without a data directory; only the model test sets it.
+	startAnyRound bool
 	// fenceFail is the set of groups whose last fence could not stop an instance (the alert oldPrimaryNotStopped, F2-05).
 	fenceFail map[int32]bool
 }
@@ -300,10 +308,6 @@ func (m *Manager) refreshTopology(ctx context.Context) {
 	// (a checkpoint, a backup, a full volume) must not hold them, or a lease that every grantor still honours is judged lost.
 	migrateLegacyMarkers(m.c.Dir, topo.Groups)
 	m.mu.Lock()
-	if topo.Term < m.topo.Term {
-		// A copy of the catalog that lags (a standby) must not take back what a newer one said.
-		topo.Term, topo.Primaries = m.topo.Term, m.topo.Primaries
-	}
 	changed := !sameTopology(m.topo, topo)
 	m.topo, m.haveT = topo, true
 	var saved []byte
@@ -348,7 +352,7 @@ func (m *Manager) dropStatesOfOtherServers() {
 
 // servesLocked says that the group is this server's to judge: the catalog names it, or it is adopted, given up, or a start or a fence of it runs.
 func (m *Manager) servesLocked(g int32) bool {
-	if slices.Contains(m.topo.Groups, g) || m.adopted[g] != nil || m.relinq[g] || m.starting[g] || m.fencing[g] || m.fenceRun[g] {
+	if slices.Contains(m.directories(), g) || slices.Contains(m.topo.Groups, g) || m.adopted[g] != nil || m.relinq[g] || m.starting[g] || m.fencing[g] || m.fenceRun[g] {
 		return true
 	}
 	return false
@@ -408,7 +412,7 @@ func (m *Manager) renewOne(ctx context.Context, g int32) {
 	// A group that was released or handed over meanwhile is not asked for (F2-02). The check is made with the round lock
 	// held, which ReleaseGroup waits for.
 	m.warnUnattributed(g)
-	if t, ok := m.topologyNow(); ok && m.mayRenew(g, t) && m.confirmHeld(ctx, g, t.Members) {
+	if t, ok := m.topologyNow(); ok && m.mayRenew(g, t) {
 		m.round(ctx, g, t.Members)
 	}
 	rl.Unlock()
@@ -442,16 +446,26 @@ func (m *Manager) mayRenew(g int32, t Topology) bool {
 	if m.relinq[g] {
 		return false
 	}
+	if st := m.groups[g]; st != nil && st.quietUntil > m.c.Clock.Mono() && m.adopted[g] == nil && !markerExists(m.c.Dir, ClaimMarker, g) {
+		return false
+	}
 	for _, x := range t.Groups {
 		if x == g {
 			return true
 		}
 	}
-	return m.adopted[g] != nil
+	return m.adopted[g] != nil || slices.Contains(m.directories(), g)
+}
+
+func (m *Manager) directories() []int32 {
+	if m.c.Directories == nil {
+		return nil
+	}
+	return m.c.Directories()
 }
 
 func sameTopology(a, b Topology) bool {
-	if len(a.Groups) != len(b.Groups) || len(a.Members) != len(b.Members) || a.Term != b.Term || !maps.Equal(a.Primaries, b.Primaries) {
+	if len(a.Groups) != len(b.Groups) || len(a.Members) != len(b.Members) {
 		return false
 	}
 	for i := range a.Groups {
@@ -491,7 +505,7 @@ func (m *Manager) saveTopology(seq uint64, b []byte) {
 func (m *Manager) round(ctx context.Context, group int32, members []string) {
 	start := m.c.Clock.Mono()
 	need := majority(members)
-	req := Request{Group: group, DurationMs: m.c.Duration.Milliseconds()}
+	req := m.roundRequest(ctx, group, members)
 	rctx, cancel := context.WithTimeout(ctx, m.c.Duration-m.c.Margin)
 	defer cancel()
 	type vote struct {
@@ -505,7 +519,7 @@ func (m *Manager) round(ctx context.Context, group int32, members []string) {
 		go func() {
 			defer m.fl.done(group)
 			if s == m.c.Self {
-				r, err := m.c.Grantor.Grant(group, m.c.Self, m.c.Duration, false)
+				r, err := m.c.Grantor.Decide(m.c.Self, req, m.c.Duration)
 				results <- vote{s, err == nil && r.Granted, r}
 				return
 			}
@@ -517,8 +531,16 @@ func (m *Manager) round(ctx context.Context, group int32, members []string) {
 	ok := false
 	refused := map[string]string{}
 	var waits []int64
+	var higher Reply
+	blank := 0
 	for i := 0; i < len(members); i++ {
 		v := <-results
+		if v.reply.Epoch > higher.Epoch {
+			higher = v.reply
+		}
+		if v.reply.Blank && !v.granted {
+			blank++
+		}
 		if v.granted {
 			granted++
 		} else if v.reply.Holder != "" {
@@ -547,6 +569,9 @@ func (m *Manager) round(ctx context.Context, group int32, members []string) {
 		st.refused, st.waitMs = refused, waitMs
 	}
 	wasLost := st.lost
+	if ok {
+		st.data, st.epoch = !req.NoData, req.Epoch
+	}
 	if ok && start+m.c.Duration > st.validUntil {
 		st.validUntil, st.have = start+m.c.Duration, true
 	}
@@ -556,15 +581,22 @@ func (m *Manager) round(ctx context.Context, group int32, members []string) {
 		delete(m.fenceFail, group) // the lease is held again: nothing to stop
 	}
 	m.mu.Unlock()
-	if !ok || !valid {
+	if !ok {
+		m.refused(ctx, group, req, higher, blank)
 		return
 	}
-	forgetDeclaration(m.c.Dir, group) // the hold it was made for is over
-	m.acquired(ctx, group, wasLost)
+	m.setHeld(group, "")
+	if !valid {
+		return
+	}
+	if !req.NoData {
+		m.wonData(group, req)
+	}
+	m.acquired(ctx, group, wasLost, req.NoData && !m.startAnyRound)
 }
 
 // acquired runs after a round that left a valid lease.
-func (m *Manager) acquired(ctx context.Context, group int32, wasLost bool) {
+func (m *Manager) acquired(ctx context.Context, group int32, wasLost, noData bool) {
 	m.writeWatchdogFile(group)
 	enforced := m.enforced(group)
 	m.recordEnforced(group, enforced)
@@ -579,7 +611,7 @@ func (m *Manager) acquired(ctx context.Context, group int32, wasLost bool) {
 		m.mu.Unlock()
 		return
 	}
-	if Waiting(m.c.Dir, group) {
+	if Waiting(m.c.Dir, group) && !noData {
 		// The primary was fenced, or kingresd found it stopped at its start while the
 		// lease is enforced: the lease is held, so it may start. This runs beside the
 		// next rounds: a start with crash recovery can take longer than a lease.
@@ -614,6 +646,8 @@ func (m *Manager) startPrimary(ctx context.Context, group int32, wasLost bool) {
 		var err error
 		if !have {
 			err = fmt.Errorf("no instance of this server serves shard group %d", group)
+		} else if !m.startAnyRound && !m.leaseIsForDirectory(group) {
+			err = fmt.Errorf("the lease of shard group %d was not won for the epoch of this directory", group)
 		} else {
 			err = inst.Start(ctx)
 		}
@@ -854,11 +888,6 @@ func (m *Manager) Fence(ctx context.Context, group int32) error {
 			continue
 		}
 		stopped = true
-	}
-	if stopped || first != nil {
-		// A primary ran: a new hold begins. A fence that finds nothing running (kingresd starting on a held primary) keeps the
-		// operator's declaration.
-		forgetDeclaration(m.c.Dir, group)
 	}
 	if stopped {
 		m.audit(ctx, AuditLeaseFenced, group, "the primary instance was stopped with an immediate shutdown")
