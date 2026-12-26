@@ -1155,14 +1155,21 @@ func handleFailoverPromote(ctx context.Context, d *haDeps, body []byte) (any, er
 	if r.ReapplyList {
 		return failover.PromoteAnswer{Status: "already"}, nil
 	}
-	// 2. The role file says primary before the instance is one, so that from the moment it is writable nothing treats it as
+	// 2. A majority records the next epoch of the group with this server as its owner, and the role file carries it before the instance
+	//    is writable: no data directory with an older epoch gets a lease from then on (ADR 0091). 0 while the rule is not on.
+	epoch, terr := d.LeaseMgr.TakeEpoch(ctx, r.Group)
+	if terr != nil {
+		d.Log.Warn("failover: the epoch of the group could not be taken", "group", r.Group, "error", terr)
+		return nil, &internalapi.CallError{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "A majority of the servers did not record the new epoch of the shard group; repeat the call."}
+	}
+	// 3. The role file says primary before the instance is one, so that from the moment it is writable nothing treats it as
 	//    a standby (it could be deleted or rebuilt); a crash between the two leaves a standby that runs without a lease
 	//    and is stopped by the lease manager, which is the safe direction.
 	term := int64(0)
 	if r.ExpectedTerm > 0 {
 		term = r.ExpectedTerm
 	}
-	if err := d.Svc.Manager().WriteRole(li.ID, instance.Role{Group: r.Group, Role: instance.RolePrimary, Origin: instance.OriginCopy, Term: term}); err != nil {
+	if err := d.Svc.Manager().WriteRole(li.ID, instance.Role{Group: r.Group, Role: instance.RolePrimary, Origin: instance.OriginCopy, Term: term, Epoch: epoch}); err != nil {
 		return nil, err
 	}
 	// A test ends the call here (the role file is written, pg_promote was not called): the repeat must finish the promotion (F3-05).
@@ -1170,7 +1177,7 @@ func handleFailoverPromote(ctx context.Context, d *haDeps, body []byte) (any, er
 		d.Log.Warn("failover: the promote call ends between the role file and pg_promote (injected by a test)", "group", r.Group)
 		return nil, &internalapi.CallError{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "The call ended between the role file and the promotion (injected by a test)."}
 	}
-	// 3. The lease, checked as the last thing before the promotion with nothing slow between the two.
+	// 4. The lease, checked as the last thing before the promotion with nothing slow between the two.
 	if !d.Registry.Leases().Holds(r.Group) {
 		// Put the role back: this instance is still a standby and no primary of the group runs here.
 		_ = d.Svc.Manager().WriteRole(li.ID, li.Role)
@@ -1181,7 +1188,7 @@ func handleFailoverPromote(ctx context.Context, d *haDeps, body []byte) (any, er
 		// The promotion may still be going on: the repeat asks the instance.
 		return nil, &internalapi.CallError{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "The promotion did not finish within its bound; repeat the call."}
 	}
-	// 4. The lease guards the instance from now on, and the watchdog covers it.
+	// 5. The lease guards the instance from now on, and the watchdog covers it.
 	if err := attachPromotedInjected(d, r.Group); err != nil {
 		d.Log.Warn("failover: attaching the lease to the promoted instance", "group", r.Group, "error", err)
 		return nil, err
