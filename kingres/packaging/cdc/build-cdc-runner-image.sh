@@ -8,18 +8,32 @@
 #   --deb      the package of either major (the runner files are the same in both)
 #   --root     a package root that build-cdc-deb.sh --root-only made (or the /opt/kingres-cdc, /usr/share/doc/kingres-cdc and /etc/kingres/cdc-runner.conf of an image)
 #   --version  the release version; it is written into the image and its labels
+#   --revision the commit the image is built from (label org.opencontainers.image.revision); default: HEAD of the checkout this script is in, so build from a checkout of the release tag
+#   --allow-unpinned-go  accept a Go that versions.env does not pin (a trial build; a release never uses it)
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-deb="" root="" version="" tag="" go="go"
+deb="" root="" version="" tag="" go="go" revision="" allow_go=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --deb) deb="$2"; shift 2 ;; --root) root="$2"; shift 2 ;; --version) version="$2"; shift 2 ;; --tag) tag="$2"; shift 2 ;; --go) go="$2"; shift 2 ;;
+        --revision) revision="$2"; shift 2 ;; --allow-unpinned-go) allow_go=1; shift ;;
         *) echo "build-cdc-runner-image.sh: unknown argument $1" >&2; exit 2 ;;
     esac
 done
 [ -n "${version}" ] || { echo "build-cdc-runner-image.sh: --version is required" >&2; exit 2; }
 { [ -f "${deb}" ] || [ -d "${root}" ]; } || { echo "build-cdc-runner-image.sh: --deb or --root is required" >&2; exit 2; }
 [ -n "${tag}" ] || tag="kingres/cdc-runner:${version}"
+[ -n "${revision}" ] || revision="$(git -C "${here}" rev-parse HEAD 2>/dev/null || echo unknown)"
+# The launcher and the driver tools are built here with the Go that versions.env pins, and a .deb is checked against the SHA256SUMS beside it when there is one.
+. "${here}/../build/versions.env"
+have_go="$("${go}" env GOVERSION 2>/dev/null || true)"
+if [ "${have_go}" != "go${GO_VERSION}" ] && [ "${allow_go}" != 1 ]; then
+    echo "build-cdc-runner-image.sh: the pinned Go is ${GO_VERSION}, ${go} says '${have_go}' (install it with packaging/build/toolchain.sh, or --go PATH, or --allow-unpinned-go for a trial)" >&2
+    exit 1
+fi
+if [ -f "${deb}" ] && [ -f "$(dirname "${deb}")/SHA256SUMS" ]; then
+    ( cd "$(dirname "${deb}")" && grep -F " $(basename "${deb}")" SHA256SUMS | sha256sum -c - ) || { echo "build-cdc-runner-image.sh: the package does not match the SHA256SUMS beside it" >&2; exit 1; }
+fi
 ctx="$(mktemp -d)"
 trap 'rm -rf "${ctx}"' EXIT
 if [ -f "${deb}" ]; then
@@ -36,5 +50,5 @@ done
 install -m 0755 "${here}/kingres-cdc-runner" "${here}/kingres-cdc-driver" "${ctx}/cdc-root/opt/kingres-cdc/bin/"
 ( cd "${here}/launcher" && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 "${go}" build -trimpath -ldflags="-s -w -X main.version=${version}" -o "${ctx}/kingres-cdc-launcher" . \
     && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 "${go}" build -trimpath -ldflags='-s -w' -o "${ctx}/kingres-cdc-fetch-drivers" ./fetch )
-docker build --build-arg VERSION="${version}" -f "${here}/../docker/Dockerfile.cdc-runner" -t "${tag}" "${ctx}"
+docker build --build-arg VERSION="${version}" --build-arg REVISION="${revision}" -f "${here}/../docker/Dockerfile.cdc-runner" -t "${tag}" "${ctx}"
 printf 'built %s\n' "${tag}"

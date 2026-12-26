@@ -22,6 +22,7 @@ RUN groupadd --gid 10001 kingres \
  && groupadd --gid 10002 kingres-cdc \
  && useradd --uid 10002 --gid kingres-cdc --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin kingres-cdc
 ARG VERSION=unknown
+ARG REVISION=unknown
 COPY cdc-root/opt/kingres-cdc /opt/kingres-cdc
 COPY cdc-root/usr/share/doc/kingres-cdc /usr/share/doc/kingres-cdc
 COPY cdc-root/etc/kingres/cdc-runner.conf /etc/kingres/cdc-runner.conf
@@ -34,7 +35,10 @@ RUN chown -R root:root /opt/kingres-cdc /etc/kingres \
  && ln -s drivers/.manifest /opt/kingres-cdc/drivers.manifest \
  && test -x /opt/kingres-cdc/jre/bin/java && test -x /opt/kingres-cdc/bin/kingres-cdc-runner \
  && printf '%s\n' "${VERSION}" > /opt/kingres-cdc/RUNNER-VERSION
-LABEL org.kingres.cdc-runner="1" org.opencontainers.image.title="kingres/cdc-runner" org.opencontainers.image.version="${VERSION}"
+LABEL org.kingres.cdc-runner="1" org.opencontainers.image.title="kingres/cdc-runner" org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.source="https://github.com/KingresDB/Kingres" \
+      org.opencontainers.image.licenses="AGPL-3.0-only"
 # The runner's state (the schema-history cache) is a cache by design: the pod gives it an emptyDir.
 VOLUME ["/var/lib/kingres-cdc/state"]
 USER 10002:10002

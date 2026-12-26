@@ -166,9 +166,6 @@ func (c *KingresCluster) Validate(old *KingresClusterSpec) []string {
 	if a := s.Update.Approve; a.Revision > 0 && a.ImageDigest == "" {
 		add("update.approve.imageDigest is required: a tag alone is refused")
 	}
-	if a := s.Update.Approve; a.Revision > 0 && s.Cdc.Enabled && a.RunnerImageDigest == "" {
-		add("update.approve.runnerImageDigest is required with cdc.enabled: the pod gets the server image and the runner image of the target version at the same moment, and a tag alone is refused")
-	}
 	if a := s.Update.Approve; a.RunnerImageDigest != "" && !runnerDigestR.MatchString(a.RunnerImageDigest) {
 		add("update.approve.runnerImageDigest must be sha256: and 64 hexadecimal characters")
 	}

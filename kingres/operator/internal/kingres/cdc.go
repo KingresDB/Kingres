@@ -31,6 +31,9 @@ type CdcServer struct {
 	Runners        int
 	MaxRunners     int
 	Reported       bool
+	// RunnerFailing is the sidecar's own word that its runners keep failing (three failed runs in a row, in the last ten minutes); LastRunnerExit says how the last one ended.
+	RunnerFailing  bool
+	LastRunnerExit string
 }
 
 // CdcMirrors counts the mirrors by what matters to the operator.
@@ -65,6 +68,8 @@ func (c *Client) CdcServers(ctx context.Context, id, bearer string) ([]CdcServer
 			Runners         []int64 `json:"runners"`
 			FreeMemoryBytes *int64  `json:"freeMemoryBytes"`
 			MaxRunners      *int    `json:"maxRunners"`
+			RunnerFailing   bool    `json:"runnerFailing"`
+			LastRunnerExit  *string `json:"lastRunnerExit"`
 		} `json:"items"`
 	}
 	if _, err := c.do(ctx, "listCdcServers", http.MethodGet, id, "/cdc/servers", reqOpts{bearer: bearer}, nil, &p); err != nil {
@@ -84,6 +89,10 @@ func (c *Client) CdcServers(ctx context.Context, id, bearer string) ([]CdcServer
 		}
 		for _, d := range it.Drivers {
 			s.Drivers = append(s.Drivers, CdcDriver{Kind: d.Kind, File: d.File, Version: d.Version, Digest: d.Digest})
+		}
+		s.RunnerFailing = it.RunnerFailing
+		if it.LastRunnerExit != nil {
+			s.LastRunnerExit = *it.LastRunnerExit
 		}
 		s.Reported = it.PackageVersion != nil || it.Runtime != nil || it.Socket != nil || it.FreeMemoryBytes != nil || it.MaxRunners != nil
 		out = append(out, s)

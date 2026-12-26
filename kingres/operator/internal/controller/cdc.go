@@ -36,33 +36,21 @@ func hasCdcSidecar(s *appsv1.StatefulSet) bool {
 // in the pod of its leader, and a staged template that has no sidecar would remove it at the next restart of the pod. The template keeps
 // the sidecar and the condition CdcDisableRefused says so; the next pass that sees no active mirror lets the change through.
 // Active is the count that the previous observation wrote, so a pass that cannot read it keeps the last value (the safe side).
-func (r *Reconciler) keepCdcSidecar(kc *v1.KingresCluster, live *appsv1.StatefulSet, found bool, src *v1.KingresCluster) {
+func (r *Reconciler) keepCdcSidecar(kc *v1.KingresCluster, live *appsv1.StatefulSet, found bool) bool {
 	if kc.Spec.Cdc.Enabled || !found || !hasCdcSidecar(live) {
 		meta.RemoveStatusCondition(&kc.Status.Conditions, v1.ConditionCdcDisableRefused)
-		return
+		return false
 	}
 	if kc.Status.Cdc.Mirrors.Active == 0 {
 		meta.RemoveStatusCondition(&kc.Status.Conditions, v1.ConditionCdcDisableRefused)
-		return
-	}
-	// The sidecar's settings stay as the live template has them: only the switch is held, the rest of the spec is the resource's.
-	src.Spec.Cdc = kc.Spec.Cdc
-	src.Spec.Cdc.Enabled = true
-	if src.Spec.Cdc.Runner.Digest == "" {
-		// the digest the live sidecar runs, so that the template does not change under the mirrors
-		for _, c := range live.Spec.Template.Spec.Containers {
-			if c.Name == builder.CdcRunnerContainer {
-				if _, d, ok := strings.Cut(c.Image, "@"); ok {
-					src.Spec.Cdc.Runner.Digest = d
-				}
-			}
-		}
+		return false
 	}
 	msg := fmt.Sprintf("cdc.enabled is false in the resource but %d mirrors are active: the sidecar stays in the template until they are stopped or finished", kc.Status.Cdc.Mirrors.Active)
 	if cur := meta.FindStatusCondition(kc.Status.Conditions, v1.ConditionCdcDisableRefused); cur == nil || cur.Message != msg {
 		r.event(kc, "Warning", "CdcDisableRefused", msg)
 	}
 	r.setCondition(kc, v1.ConditionCdcDisableRefused, metav1.ConditionTrue, "MirrorsActive", msg)
+	return true
 }
 
 // observeCdc reads the sidecars and the mirrors into the status and the conditions. A cluster that has no sidecar in its resource and
@@ -118,6 +106,7 @@ func (r *Reconciler) observeCdc(ctx context.Context, kc *v1.KingresCluster, cl C
 	}
 	st.Servers = nil
 	var notReady []string
+	var failing []string
 	var mismatch []string
 	digests := map[string]map[string]bool{} // kind -> digests seen
 	for _, ss := range kc.Status.Servers {
@@ -143,12 +132,18 @@ func (r *Reconciler) observeCdc(ctx context.Context, kc *v1.KingresCluster, cl C
 				digests[d.Kind][d.Digest] = true
 			}
 		}
+		if s, ok := byID[ss.ServerID]; ok && cs.Runner == v1.CdcRunnerReady && s.RunnerFailing {
+			failing = append(failing, ss.Name+" runners keep failing"+lastExit(s.LastRunnerExit))
+		}
 		if cs.Runner != v1.CdcRunnerReady {
 			notReady = append(notReady, ss.Name+" "+strings.ToLower(cs.Runner))
 		}
 		st.Servers = append(st.Servers, cs)
 	}
-	if len(notReady) == 0 && len(st.Servers) > 0 {
+	if len(failing) > 0 {
+		// A sidecar that is up while its runners keep dying is not ready (review M1); the message says which server and how the last runner ended.
+		r.setCondition(kc, v1.ConditionCdcRunnerReady, metav1.ConditionFalse, "RunnersFailing", strings.Join(append(notReady, failing...), ", "))
+	} else if len(notReady) == 0 && len(st.Servers) > 0 {
 		r.setCondition(kc, v1.ConditionCdcRunnerReady, metav1.ConditionTrue, "Ready", "every server's sidecar reports a ready runner")
 	} else {
 		r.setCondition(kc, v1.ConditionCdcRunnerReady, metav1.ConditionFalse, "NotReady", strings.Join(notReady, ", "))
@@ -181,3 +176,14 @@ func (r *Reconciler) clearCdcConditions(kc *v1.KingresCluster) {
 }
 
 var _ CdcAPI = (*kingres.Client)(nil)
+
+// lastExit is the text that follows a server name in the condition message: how the last failed runner ended, clipped.
+func lastExit(s string) string {
+	if s == "" {
+		return ""
+	}
+	if len(s) > 120 {
+		s = s[:120] + "..."
+	}
+	return " (last: " + s + ")"
+}

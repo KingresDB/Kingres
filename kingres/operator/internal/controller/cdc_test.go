@@ -143,11 +143,9 @@ func TestDisableIsRefusedWhileMirrorsAreActive(t *testing.T) {
 	live := stsWithSidecar("kingres/cdc-runner:0.6.0@" + dig)
 	kc := cdcKC(false)
 	kc.Status.Cdc.Mirrors.Active = 2
-	src := kc.DeepCopy()
 	r := cdcReconciler()
-	r.keepCdcSidecar(kc, live, true, src)
-	if !src.Spec.Cdc.Enabled || src.Spec.Cdc.Runner.Digest != dig {
-		t.Errorf("template source: enabled %v digest %q", src.Spec.Cdc.Enabled, src.Spec.Cdc.Runner.Digest)
+	if !r.keepCdcSidecar(kc, live, true) {
+		t.Error("the disable was not refused")
 	}
 	if c := meta.FindStatusCondition(kc.Status.Conditions, v1.ConditionCdcDisableRefused); c == nil || c.Status != metav1.ConditionTrue {
 		t.Errorf("CdcDisableRefused %+v", c)
@@ -158,16 +156,12 @@ func TestDisableIsRefusedWhileMirrorsAreActive(t *testing.T) {
 	}
 	// no active mirror: the disable goes through and the condition goes
 	kc.Status.Cdc.Mirrors.Active = 0
-	src = kc.DeepCopy()
-	r.keepCdcSidecar(kc, live, true, src)
-	if src.Spec.Cdc.Enabled || meta.FindStatusCondition(kc.Status.Conditions, v1.ConditionCdcDisableRefused) != nil {
+	if r.keepCdcSidecar(kc, live, true) || meta.FindStatusCondition(kc.Status.Conditions, v1.ConditionCdcDisableRefused) != nil {
 		t.Error("the disable was held with no mirror")
 	}
 	// no sidecar in the live template: nothing to keep
 	kc.Status.Cdc.Mirrors.Active = 3
-	src = kc.DeepCopy()
-	r.keepCdcSidecar(kc, &appsv1.StatefulSet{}, true, src)
-	if src.Spec.Cdc.Enabled {
+	if r.keepCdcSidecar(kc, &appsv1.StatefulSet{}, true) {
 		t.Error("a sidecar was invented")
 	}
 }
@@ -179,5 +173,24 @@ func TestObserveCdcRefusedDisableIsNotSidecarMissing(t *testing.T) {
 	cdcReconciler().observeCdc(context.Background(), kc, cdcCluster{api: f}, &observation{bearer: "b", leader: "s0"})
 	if meta.FindStatusCondition(kc.Status.Conditions, v1.ConditionCdcSidecarMissing) != nil {
 		t.Error("CdcSidecarMissing set while the disable is refused and the sidecar stays")
+	}
+}
+
+// A sidecar that is up while its runners keep failing is not ready (review M1).
+func TestObserveCdcRunnersFailingMakesRunnerReadyFalse(t *testing.T) {
+	kc := cdcKC(true)
+	bad := srv("s1", "0.6.0", "aa")
+	bad.RunnerFailing, bad.LastRunnerExit = true, "exit status 1"
+	f := &fakeCdc{servers: []kingres.CdcServer{srv("s0", "0.6.0", "aa"), bad, srv("s2", "0.6.0", "aa")}}
+	cdcReconciler().observeCdc(context.Background(), kc, cdcCluster{api: f}, &observation{bearer: "b", leader: "s0"})
+	c := meta.FindStatusCondition(kc.Status.Conditions, v1.ConditionCdcRunnerReady)
+	if c == nil || c.Status != metav1.ConditionFalse || c.Reason != "RunnersFailing" || !strings.Contains(c.Message, "kdb-1 runners keep failing (last: exit status 1)") {
+		t.Fatalf("CdcRunnerReady %+v", c)
+	}
+	bad.RunnerFailing = false
+	f.servers[1] = bad
+	cdcReconciler().observeCdc(context.Background(), kc, cdcCluster{api: f}, &observation{bearer: "b", leader: "s0"})
+	if c := meta.FindStatusCondition(kc.Status.Conditions, v1.ConditionCdcRunnerReady); c == nil || c.Status != metav1.ConditionTrue {
+		t.Errorf("CdcRunnerReady after recovery %+v", c)
 	}
 }

@@ -198,12 +198,7 @@ func main() {
 		if err != nil {
 			// The launcher does not end for an error of accept (only a signal ends it): it waits and tries again.
 			log.Printf("accept: %v", err)
-			time.Sleep(backoffStart)
-			continue
-		}
-		if ok, wait := hl.allow(); !ok {
-			log.Printf("runner refused for %v after %d failures", wait.Round(time.Second), func() int { n, _, _ := hl.snapshot(); return n }())
-			_ = conn.Close()
+			time.Sleep(time.Second)
 			continue
 		}
 		mu.Lock()

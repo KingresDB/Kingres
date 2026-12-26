@@ -880,6 +880,8 @@ check "the GitHub Packages step pushes the charts as OCI" has "helm push kingres
 check "the GitHub Packages step logs out" has "docker logout ghcr.io"
 check "the operator image step makes the multi-architecture tag" has "docker buildx imagetools create -t kingres/operator:0.1.0 kingres/operator:0.1.0-amd64 kingres/operator:0.1.0-arm64"
 check "the runner image step builds and pushes kingres/cdc-runner" has "docker push kingres/cdc-runner:0.1.0"
+check "the runner image step builds from a checkout of the tag with its revision" has "build-cdc-runner-image.sh --deb"
+check "the runner image step says where the revision label comes from" has "the revision label is the HEAD of this checkout"
 check "the GitHub Packages step copies the runner image" has "docker buildx imagetools create -t ghcr.io/kingresdb/cdc-runner:0.1.0 kingres/cdc-runner:0.1.0"
 check "nothing was pushed" remote_empty
 

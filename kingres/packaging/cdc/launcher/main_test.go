@@ -4,6 +4,7 @@
 package main
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -44,6 +45,19 @@ func TestSocketDir(t *testing.T) {
 	for in, want := range map[string]string{"/run/kingres-cdc/runner.sock": "/run/kingres-cdc", "/x.sock": "/", "x.sock": "."} {
 		if got := socketDir(in); got != want {
 			t.Errorf("socketDir(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// The runner's non-heap memory is bounded (review M3): the JVM options in the runner script carry the bounds that the sizing rule (heap + 512 MiB per runner) counts on.
+func TestRunnerScriptBoundsTheMemoryThatIsNotHeap(t *testing.T) {
+	b, err := os.ReadFile("../kingres-cdc-runner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, o := range []string{"-XX:MaxMetaspaceSize=", "-XX:MaxDirectMemorySize=", "-XX:ReservedCodeCacheSize=", "-Xss", "-XX:+ExitOnOutOfMemoryError"} {
+		if !strings.Contains(string(b), o) {
+			t.Errorf("the runner script lacks %s", o)
 		}
 	}
 }

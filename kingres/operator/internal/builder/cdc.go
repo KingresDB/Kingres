@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -234,4 +236,44 @@ func cdcEgress(kc *v1.KingresCluster) []networkingv1.NetworkPolicyEgressRule {
 		rules = append(rules, r)
 	}
 	return rules
+}
+
+// GraftCdc puts the sidecar of the live template into a template that was built without one: the runner container, the init container that fetches the drivers, the cdc
+// volumes, and what kingresd has for it (the socket, the heap and the mount). It is how a refused disable keeps every setting of the sidecar as it runs (image, digest, drivers,
+// sizing, the secrets of private mirrors) whatever the resource says in its cdc block meanwhile. Everything is copied from the live template and nothing is recomputed.
+func GraftCdc(sts, live *appsv1.StatefulSet) {
+	lp, np := &live.Spec.Template.Spec, &sts.Spec.Template.Spec
+	isCdcVolume := func(n string) bool { return strings.HasPrefix(n, "cdc-") }
+	for _, c := range lp.Containers {
+		switch c.Name {
+		case CdcRunnerContainer:
+			np.Containers = append(np.Containers, c)
+		case "kingresd":
+			for i := range np.Containers {
+				if np.Containers[i].Name != "kingresd" {
+					continue
+				}
+				for _, e := range c.Env {
+					if strings.HasPrefix(e.Name, "KINGRES_CDC_") {
+						np.Containers[i].Env = append(np.Containers[i].Env, e)
+					}
+				}
+				for _, m := range c.VolumeMounts {
+					if isCdcVolume(m.Name) {
+						np.Containers[i].VolumeMounts = append(np.Containers[i].VolumeMounts, m)
+					}
+				}
+			}
+		}
+	}
+	for _, c := range lp.InitContainers {
+		if c.Name == CdcDriversInit {
+			np.InitContainers = append(np.InitContainers, c)
+		}
+	}
+	for _, v := range lp.Volumes {
+		if isCdcVolume(v.Name) {
+			np.Volumes = append(np.Volumes, v)
+		}
+	}
 }

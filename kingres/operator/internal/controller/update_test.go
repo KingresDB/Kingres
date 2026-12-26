@@ -790,3 +790,22 @@ func TestAnApprovalWithoutADigestBlocksTheResource(t *testing.T) {
 		t.Error("started")
 	}
 }
+
+// With cdc.enabled the approval of a pending staged revision must name the runner image (review M5): that is a blocked update, not an invalid resource.
+func TestAnApprovalWithoutTheRunnerDigestBlocksOnlyThatUpdate(t *testing.T) {
+	u := newUpl(t)
+	u.stage()
+	u.approve()
+	u.edit(func(kc *v1.KingresCluster) {
+		kc.Spec.Cdc.Enabled = true
+		kc.Spec.Cdc.Runner.Digest = "sha256:" + strings.Repeat("5", 64)
+		kc.Spec.Update.Approve.RunnerImageDigest = ""
+	})
+	u.reconcile()
+	if len(u.d.Started) != 0 {
+		t.Fatal("started without the runner digest")
+	}
+	if bl := cond(u.get(), v1.ConditionUpdateBlocked); bl == nil || bl.Reason != "RunnerDigestMissing" {
+		t.Errorf("%+v", bl)
+	}
+}

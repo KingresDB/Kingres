@@ -38,7 +38,7 @@ type Report struct {
 	MemoryLimitBytes *int64         `json:"memoryLimitBytes"`
 	MemoryFreeBytes  *int64         `json:"memoryFreeBytes"`
 	Runners          int            `json:"runners"`
-	// RunnerFailures is the number of consecutive quick failures of runners (0 when the last runner ended cleanly or lived long); LastRunnerExit and
+	// RunnerFailures is the number of consecutive failed runs of runners (an end with an error before 60 s; a clean end of another runner leaves it alone, a runner that lived 60 s clears it, and it reads 0 when the last failure is older than 10 minutes); LastRunnerExit and
 	// LastRunnerExitAt say how and when the last failed one ended.  They are additive: a reader that does not know them ignores them.
 	RunnerFailures   int    `json:"runnerFailures"`
 	LastRunnerExit   string `json:"lastRunnerExit,omitempty"`

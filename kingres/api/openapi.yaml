@@ -11935,7 +11935,7 @@ paths:
       summary: Stop a mirror
       description: |
         Added in 0.56.0 (phase 25, change data capture). Starts the task `cdc.stop`. Body: `tables` (`keep`: remove the guard and give the tables to the
-        requesting role; `drop`: drop them) and the confirmation text. A PostgreSQL source loses its slot and publication. Needs `cdc.enabled` (403
+        requesting role; `drop`: drop them) and `confirm`, which must be the text "stop the mirror". A PostgreSQL source loses its slot and publication. Needs `cdc.enabled` (403
         `cdc_disabled` while it is off) and a request over TLS.
       tags: [Cdc]
       x-required-role: kingres_admin
@@ -11962,7 +11962,7 @@ paths:
       summary: Copy tables again
       description: |
         Added in 0.56.0 (phase 25, change data capture). Starts the task `cdc.snapshot.table` for the tables (all when empty). The table is empty and then
-        partial for readers: the acknowledgement `table_unavailable:<table>` is required for each (422 `ack_required`). Needs `cdc.enabled` (403
+        partial for readers: the acknowledgement `table_unavailable:<table>` is required for each (422 `ack_required`). Only a mirror of a PostgreSQL source (native) can copy a table again: for the other kinds the task fails with `runner_unavailable` (stop the mirror with `tables: keep` and start a new one). The confirmation text is "copy the tables again". Needs `cdc.enabled` (403
         `cdc_disabled` while it is off) and a request over TLS.
       tags: [Cdc]
       x-required-role: kingres_admin
@@ -27504,7 +27504,7 @@ components:
       type: object
       additionalProperties: false
       required: [confirm]
-      properties:
+        confirm: { type: string, description: 'The confirmation text that the operation names: "repair the guard" for repairCdcMirrorGuard.' }
         confirm: { type: string, description: The confirmation text that the operation names. }
     CdcMirrorStart:
       type: object
@@ -27521,7 +27521,7 @@ components:
       required: [tables, confirm]
       properties:
         tables: { type: string, enum: [keep, drop] }
-        confirm: { type: string }
+        confirm: { type: string, description: 'The text "stop the mirror".' }
     CdcMirrorResnapshot:
       type: object
       description: Added in 0.56.0 (phase 25).
@@ -27529,7 +27529,7 @@ components:
       required: [confirm]
       properties:
         tables: { type: array, items: { type: string, maxLength: 260 }, description: 'Source tables as `schema.table`; all when empty.' }
-        confirm: { type: string }
+        confirm: { type: string, description: 'The text "copy the tables again".' }
         acknowledge: { type: array, items: { type: string, maxLength: 256 } }
     CdcRelease:
       type: object
@@ -27539,7 +27539,7 @@ components:
       properties:
         databaseName: { type: string, maxLength: 63 }
         tables: { type: array, minItems: 1, items: { type: string, maxLength: 130 }, description: 'Tables as `schema.table`.' }
-        confirm: { type: string }
+        confirm: { type: string, description: 'The text "release the tables".' }
     CdcDriverConfirm:
       type: object
       description: Added in 0.56.0 (phase 25).
@@ -27582,8 +27582,8 @@ components:
               runners: { type: array, items: { type: integer, format: int64 }, description: The ids of the mirrors whose runner runs on this server. }
               freeMemoryBytes: { type: [integer, 'null'], format: int64 }
               maxRunners: { type: [integer, 'null'], format: int64, description: 'The most runners this server can hold at once (the report of the runner sidecar on Kubernetes). Absent when the server does not say. Added in 0.6.0.' }
-              runnerFailures: { type: [integer, 'null'], format: int64, description: 'Consecutive quick failures of the runners of this server''s sidecar (0 after a clean end or a long life). Absent when the report has none. Added in 0.6.0.' }
-              runnerFailing: { type: boolean, description: 'True when runnerFailures is 3 or more: mirrors that need a runner on this server pause as runner_failing. Added in 0.6.0.' }
+              runnerFailures: { type: [integer, 'null'], format: int64, description: 'Consecutive failed runs of the runners of this server''s sidecar (an end with an error within 60 s; a runner that lived 60 s clears it; 0 when the last failure is older than 10 minutes). Absent when the report has none. Added in 0.6.0.' }
+              runnerFailing: { type: boolean, description: 'True when runnerFailures is 3 or more: the runners of this server keep failing (each mirror is paused as runner_failing by its own count; the operator shows CdcRunnerReady False). Added in 0.6.0.' }
               lastRunnerExit: { type: [string, 'null'], description: 'How the last failed runner ended (a short text of the launcher, never a secret). Added in 0.6.0.' }
               lastRunnerExitAt: { type: [string, 'null'], format: date-time, description: 'When the last failed runner ended. Added in 0.6.0.' }
     CdcCutoverRequest:
@@ -27605,7 +27605,7 @@ components:
       additionalProperties: false
       required: [confirm, owner]
       properties:
-        confirm: { type: string }
+        confirm: { type: string, description: 'The text "finish the mirror: this cannot be undone".' }
         owner: { type: string, maxLength: 63 }
     CdcCutover:
       type: object

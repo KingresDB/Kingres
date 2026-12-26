@@ -66,13 +66,28 @@ func TestCdcRefusals(t *testing.T) {
 			}
 		})
 	}
-	t.Run("no approved runner digest", func(t *testing.T) {
+	// A finished approval without the runner digest does not make the resource invalid (review M5); only the pending update is blocked, by the operator.
+	t.Run("an old approval without a runner digest", func(t *testing.T) {
 		kc := cdcValid()
 		kc.Spec.Update.Approve.Revision = 1
 		kc.Spec.Update.Approve.ImageDigest = testDigest
 		kc.Spec.Update.Approve.RunnerImageDigest = ""
-		if p := kc.Validate(nil); len(p) == 0 || !strings.Contains(Summary(p), "runnerImageDigest") {
+		if p := kc.Validate(nil); len(p) != 0 {
 			t.Errorf("problems %v", p)
 		}
 	})
+}
+
+// cdc.egress.restrict is part of the NetworkPolicy: without networkPolicy.enabled it would do nothing, so it is refused (review L1).
+func TestEgressRestrictNeedsTheNetworkPolicy(t *testing.T) {
+	kc := cdcValid()
+	kc.Spec.Cdc.Egress.Restrict = true
+	kc.Spec.NetworkPolicy.Enabled = false
+	if p := kc.Validate(nil); len(p) == 0 || !strings.Contains(Summary(p), "networkPolicy.enabled") {
+		t.Errorf("problems %v", p)
+	}
+	kc.Spec.NetworkPolicy.Enabled = true
+	if p := kc.Validate(nil); len(p) != 0 {
+		t.Errorf("problems %v", p)
+	}
 }

@@ -31,6 +31,7 @@ const (
 	CodePlanError       = "plan_error"             // the plan of a transaction cannot be made (a table without a key, an event of a structure that was not announced)
 	CodeRunnerFailing   = "runner_failing"         // the runner failed more often than cdc.runnerMaxRestarts in an hour
 	CodePositionLost    = "position_lost"
+	CodeSchemaHistory   = "schema_history_failed" // the connector cannot replay a DDL statement of the source against its (rebuilt) schema history
 )
 
 // runnerPauses are the codes of the runner (cdcframe.Error) that are decided by the setup or by a value and are the same at every start; position_lost and txn_incomplete
@@ -54,6 +55,11 @@ func Classify(err error) (Verdict, bool) {
 			return Verdict{cdcmirror.Paused, fe.Code, clip(fe.Message + " (raise cdc.frameMaxBytes, at most 64 MiB, and the frame bound of the runner's own unit, or exclude the column from the mirror, then resume)")}, true
 		case runnerPauses[fe.Code]:
 			return Verdict{cdcmirror.Paused, fe.Code, clip(fe.Message)}, true
+		case fe.Code == "engine_failed" && strings.Contains(fe.Message, "ParsingException"):
+			// The connector could not replay a DDL statement of the source against the schema history it has. It happens when the history was lost (a pod that moved on Kubernetes) and the
+			// source changed a column while the mirror was down (a rename or a drop): the same statement fails at every start, so a restart does not cure it, and the mirror would otherwise
+			// stay "streaming" and retry for ever without moving.
+			return Verdict{cdcmirror.Paused, CodeSchemaHistory, clip(fe.Message + " (the connector cannot replay a structure change of the source against its schema history, after the history was lost: stop the mirror with the tables kept, make the targets fit, and start a new mirror)")}, true
 		}
 		return Verdict{}, false
 	}

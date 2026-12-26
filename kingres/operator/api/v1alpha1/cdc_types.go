@@ -324,6 +324,9 @@ func (s *KingresClusterSpec) ValidateCdc() []string {
 			add("cdc.runner.stateSize %s is below 256 Mi", st)
 		}
 	}
+	if c.Egress.Restrict && !s.NetworkPolicy.Enabled {
+		add("cdc.egress.restrict needs networkPolicy.enabled: the egress rules are part of the NetworkPolicy, and without it nothing is restricted")
+	}
 	if len(c.Drivers) > 6 {
 		add("cdc.drivers has more than 6 entries")
 	}

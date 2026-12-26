@@ -134,6 +134,10 @@ func (r *Reconciler) updateStaged(ctx context.Context, kc *v1.KingresCluster, d 
 	if a.ImageDigest != "" && kc.Spec.Image.Digest != a.ImageDigest {
 		return r.updateBlocked(kc, "DigestDiffers", "spec.image.digest and spec.update.approve.imageDigest are not the same: the pods get the image of spec.image.digest, so the approval must name that one"), nil
 	}
+	// Only the approval of a pending staged revision needs it (review M5): an old, finished approval stays in the resource without blocking anything else.
+	if kc.Spec.Cdc.Enabled && a.RunnerImageDigest == "" {
+		return r.updateBlocked(kc, "RunnerDigestMissing", "update.approve.runnerImageDigest is required with cdc.enabled: the pod gets the server image and the runner image of the target version at the same moment, and a tag alone is refused"), nil
+	}
 	if kc.Spec.Cdc.Enabled && kc.Spec.Cdc.Runner.Digest != "" && a.RunnerImageDigest != kc.Spec.Cdc.Runner.Digest {
 		return r.updateBlocked(kc, "RunnerDigestDiffers", "spec.cdc.runner.digest and spec.update.approve.runnerImageDigest are not the same: the pods get the runner image of spec.cdc.runner.digest, so the approval must name that one (and it must name the runner of the target version)"), nil
 	}

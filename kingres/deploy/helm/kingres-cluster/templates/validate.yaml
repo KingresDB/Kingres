@@ -165,8 +165,9 @@ kingres/deploy/test/chart/render_test.go.
 {{- if not (regexMatch "^sha256:[0-9a-f]{64}$" (default "" $cdc.runner.digest)) -}}
 {{- fail "cdc.runner.digest is required with cdc.enabled, as sha256: and 64 hexadecimal characters: a tag alone is refused (the digest of kingres/cdc-runner of the version of this chart)" -}}
 {{- end -}}
-{{- if and .Values.image.tag (ne (first (splitList "-pg" .Values.image.tag)) (include "kingres.cdcRunnerTag" .)) -}}
-{{- fail (printf "cdc.runner.tag %q must be the version of the server image (image.tag %q): the pod never has a sidecar of another version than its server" (include "kingres.cdcRunnerTag" .) .Values.image.tag) -}}
+{{- $serverVersion := ternary (first (splitList "-pg" (toString .Values.image.tag))) .Chart.AppVersion (ne (toString .Values.image.tag) "") -}}
+{{- if ne $serverVersion (include "kingres.cdcRunnerTag" .) -}}
+{{- fail (printf "cdc.runner.tag %q must be the version of the server image (%q): the pod never has a sidecar of another version than its server" (include "kingres.cdcRunnerTag" .) $serverVersion) -}}
 {{- end -}}
 {{- $floor := int64 (include "kingres.cdcMemFloorMiB" .) -}}
 {{- $have := int64 (include "kingres.cdcMiB" (include "kingres.cdcMemory" .)) -}}
@@ -176,6 +177,9 @@ kingres/deploy/test/chart/render_test.go.
 {{- if lt (int64 (include "kingres.cdcMiB" $cdc.runner.stateSize)) 256 -}}
 {{- fail (printf "cdc.runner.stateSize %s is below 256Mi" $cdc.runner.stateSize) -}}
 {{- end -}}
+{{- end -}}
+{{- if and $cdc.egress.restrict (not .Values.networkPolicy.enabled) -}}
+{{- fail "cdc.egress.restrict needs networkPolicy.enabled: the egress rules are part of the NetworkPolicy, and without it nothing is restricted" -}}
 {{- end -}}
 {{- if gt (len $cdc.drivers) 6 -}}{{- fail "cdc.drivers: at most 6 entries" -}}{{- end -}}
 {{- $seenDrv := dict -}}

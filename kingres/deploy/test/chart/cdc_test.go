@@ -195,6 +195,8 @@ func TestCdcRefusals(t *testing.T) {
 		{"no runners", "cdc-minimal.yaml", []string{"--set", "cdc.runner.maxRunners=0"}, "maxRunners"},
 		{"a cache below 256Mi", "cdc-minimal.yaml", []string{"--set", "cdc.runner.stateSize=128Mi"}, "stateSize"},
 		{"a runner tag of another version", "cdc-minimal.yaml", []string{"--set", "image.tag=0.5.5-pg18"}, "version of the server image"},
+		{"a runner tag of another version with no image tag", "cdc-minimal.yaml", []string{"--set", "cdc.runner.tag=0.0.1"}, "version of the server image"},
+		{"egress restriction without a NetworkPolicy", "cdc-full.yaml", []string{"--set", "cdc.egress.restrict=true,networkPolicy.enabled=false"}, "needs networkPolicy.enabled"},
 		{"a driver over http", "cdc-minimal.yaml", []string{"--set-json", `cdc.drivers=[{"kind":"oracle","url":"http://x.example/a.jar","sha256":"` + strings.Repeat("a", 64) + `"}]`}, "/cdc/drivers/0/url"},
 		{"a driver with a login in the URL", "cdc-minimal.yaml", []string{"--set-json", `cdc.drivers=[{"kind":"oracle","url":"https://u:p@x.example/a.jar","sha256":"` + strings.Repeat("a", 64) + `"}]`}, "/cdc/drivers/0/url"},
 		{"a driver without a digest", "cdc-minimal.yaml", []string{"--set-json", `cdc.drivers=[{"kind":"oracle","url":"https://x.example/a.jar"}]`}, "sha256"},
