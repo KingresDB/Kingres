@@ -341,6 +341,15 @@ func (p fpeers) StandbysGone(ctx context.Context, server, gone string, ttl time.
 	return nil
 }
 
+func (p fpeers) DeclareGone(ctx context.Context, server, gone string, ttl time.Duration) (bool, error) {
+	return true, p.StandbysGone(ctx, server, gone, ttl)
+}
+
+func (p fpeers) ClearGone(ctx context.Context, server, gone string) error {
+	p.w.rec("back %s %s", server, gone)
+	return nil
+}
+
 func (p fpeers) Demote(ctx context.Context, server string, r DemoteRequest) (DemoteAnswer, error) {
 	if err := p.hang(ctx, "demote", server); err != nil {
 		return DemoteAnswer{}, err
