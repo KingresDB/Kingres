@@ -199,3 +199,21 @@ func TestTheAlertEndsWhenTheGoneDeclarationIsTakenBack(t *testing.T) {
 		t.Fatalf("the alert did not end: %+v", d)
 	}
 }
+
+// Issue 122: a standby that is ready but not yet registered (the registration waits for the standbys of every group) does not make its group report that it
+// runs without a synchronous standby; a registered one and the rebuilt record of an old primary do.
+func TestAStandbyThatIsBeingCreatedIsNoMemberYet(t *testing.T) {
+	for _, c := range []struct {
+		e    Entry
+		want bool
+	}{
+		{Entry{}, false},
+		{Entry{Ready: true}, false},
+		{Entry{Ready: true, CatalogNode: 5}, true},
+		{Entry{Generation: 1}, true},
+	} {
+		if got := isMember(c.e); got != c.want {
+			t.Errorf("%+v: got %v", c.e, got)
+		}
+	}
+}

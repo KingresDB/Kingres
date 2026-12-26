@@ -21,7 +21,7 @@ type SyncInput struct {
 	Streaming map[string]bool
 	// Applied is the synchronous_standby_names the primary has now.
 	Applied string
-	// Members is how many standbys the group has that have been part of it (ready, registered, rebuilt or with a lost slot; not one that is only being
+	// Members is how many standbys the group has that have been part of it (registered or rebuilt, see isMember; not one that is only being
 	// created). With members and an empty list the group runs without a synchronous standby whatever the reason.
 	Members int
 	// AllGone says that the server of every member was declared gone (a failover of that server): the group is then without its standby for a known
@@ -40,8 +40,8 @@ type SyncInput struct {
 type SyncDecision struct {
 	// Set is the new synchronous_standby_names, nil when it stays as it is.
 	Set *string
-	// WithoutSynchronousStandby is true while the group has standbys that do not
-	// stream for longer than the grace period: commits are acknowledged by the
+	// WithoutSynchronousStandby is true while the group has standbys and none has been
+	// synchronous for longer than the grace period: commits are acknowledged by the
 	// primary alone (the alert groupWithoutSynchronousStandby).
 	WithoutSynchronousStandby bool
 }

@@ -54,6 +54,12 @@ func (a *Agent) maintainPrimaries(ctx context.Context) error {
 			delete(a.slotWarn, g)
 		}
 	}
+	// Nor does it keep since when the list was empty: a group that comes back later starts its grace again.
+	for g := range a.syncs {
+		if !served[g] {
+			delete(a.syncs, g)
+		}
+	}
 	a.rounds++
 	a.mu.Unlock()
 	return first
@@ -148,7 +154,7 @@ func (a *Agent) maintainPrimary(ctx context.Context, lp localPrimary) error {
 	streamingIDs := map[int64]bool{}
 	members, goneMembers := 0, 0
 	for _, e := range entries {
-		if e.Ready || e.CatalogNode != 0 || e.Generation > 0 {
+		if isMember(e) {
 			members++
 			if dropGoneEntry(e, gone, frozen) {
 				goneMembers++
@@ -320,3 +326,8 @@ func (a *Agent) nameMatchesInDatabase(ctx context.Context, dir int, name string)
 	err = c.QueryRow(ctx, `SELECT kingres.standby_name_matches($1)`, name).Scan(&ok)
 	return ok, err
 }
+
+// isMember says whether a standby has been part of its group: it was registered in the catalog, or it was rebuilt (the record of an old primary starts there).
+// A standby that is ready and not yet registered is still being created: the registration is the last step of the task that creates the standbys of every
+// group, and the group had no synchronous standby before it either.
+func isMember(e Entry) bool { return e.CatalogNode != 0 || e.Generation > 0 }
