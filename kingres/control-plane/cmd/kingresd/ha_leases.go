@@ -106,11 +106,12 @@ func startLeases(d *haDeps) error {
 		// availability. The standby manager answers from local knowledge.
 		Enforced: enforced,
 		// The epoch of a primary directory is in its role file; the rule is switched on for a group with a standby once every member keeps epochs (ADR 0091).
-		Epoch:       func(g int32) int64 { return roleEpoch(d.Svc, g) },
-		SetEpoch:    func(g int32, e int64) error { return setRoleEpoch(d.Svc, g, e) },
-		Directories: func() []int32 { return epochDirectories(d.Svc) },
-		Activate:    func(g int32) bool { return enforced(g) && epochs.all(mgr.Members()) },
-		Dir:         leaseDir, WatchdogFileFor: wd.leaseFile, EnsureWatchdogFor: wd.ensure, Log: d.Log,
+		Epoch:           func(g int32) int64 { return roleEpoch(d.Svc, g) },
+		SetEpoch:        func(g int32, e int64) error { return setRoleEpoch(d.Svc, g, e) },
+		Directories:     func() []int32 { return epochDirectories(d.Svc) },
+		Activate:        func(g int32) bool { return enforced(g) && epochs.all(mgr.Members()) },
+		ActivationWaits: func() []string { return epochs.missing(mgr.Members()) },
+		Dir:             leaseDir, WatchdogFileFor: wd.leaseFile, EnsureWatchdogFor: wd.ensure, Log: d.Log,
 		Audit: func(ctx context.Context, action string, group int32, detail string) {
 			d.Audit(ctx, audit.Event{Actor: "system", Source: "system", Action: action, ResourceType: "shardGroup", ResourceID: fmt.Sprint(group),
 				Outcome: audit.OutcomeSuccess, Details: map[string]any{"detail": detail}})
@@ -236,7 +237,7 @@ func startLeases(d *haDeps) error {
 		epochs.run(d.BG, d.Cfg.HA.LeaseRenew, mgr.Members, func(ctx context.Context) {
 			mgr.Heal(ctx)
 			mgr.RetryRestored(ctx)
-		})
+		}, d.Log)
 	}()
 	d.WG.Add(1)
 	go fenceStandbyPrimaries(d)

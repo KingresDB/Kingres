@@ -109,6 +109,8 @@ type Config struct {
 	Directories func() []int32
 	// Activate says that the epoch rule may be switched on for the group: every member runs 0.6.0 and the group has a standby.
 	Activate func(group int32) bool
+	// ActivationWaits names the servers that are not known to keep epochs (nil: not told).
+	ActivationWaits func() []string
 	// Now is the clock of the claims (nil: the system clock).
 	Now func() time.Time
 	// Audit records an audited event (nil: none).
@@ -1055,6 +1057,11 @@ func (m *Manager) Info() []ha.LeaseInfo {
 	// Enforced asks the standby registry and the lease directory: not under m.mu.
 	for g, li := range byGroup {
 		li.Enforced = m.enforced(g)
+		if m.c.Epoch != nil && li.State != StateNone {
+			if li.Protected = m.c.Epoch(g) > 0; !li.Protected && m.c.ActivationWaits != nil {
+				li.ProtectionWaitsFor = m.c.ActivationWaits()
+			}
+		}
 		byGroup[g] = li
 	}
 	if m.c.Grantor != nil {

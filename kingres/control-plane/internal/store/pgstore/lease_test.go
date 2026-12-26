@@ -80,7 +80,7 @@ func TestEnforcementOfIgnoresAGrantRecord(t *testing.T) {
 		t.Error("a grant record is not the primary's own record")
 	}
 	infos = append(infos, ha.LeaseInfo{Group: 2, Holder: "b", State: "none", Enforced: true})
-	if enf, known := enforcementOf(infos, 2, "b"); !known || !enf {
-		t.Errorf("own record: enforced=%v known=%v", enf, known)
+	if li, known := enforcementOf(infos, 2, "b"); !known || !li.Enforced {
+		t.Errorf("own record: enforced=%v known=%v", li.Enforced, known)
 	}
 }

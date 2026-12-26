@@ -11487,6 +11487,13 @@ export interface components {
              *     suspect, did not answer within two seconds, or has no record of the group): `enforced` is then `false` and says nothing. A server older than 0.56.0 does not send the property; the consumer then reads `enforced` as the answering server's own view.
              */
             enforcedBy?: components["schemas"]["ServerId"] | null;
+            /**
+             * @description Added in 0.61.0, optional. Whether an old primary of the group that comes back after a failover stays stopped, as the server that runs the primary says it: the primary has an epoch that a majority of
+             *     the servers records. `false`: the protection is not switched on yet (a server still runs an older version or has not answered; see `oldPrimaryWaitsFor`). Absent when that server could not be asked.
+             */
+            oldPrimaryRefused?: boolean;
+            /** @description Added in 0.61.0, optional. While `oldPrimaryRefused` is false, the servers that do not answer as 0.6.0 or newer. A dead server has to be removed, or repaired, before the protection switches on. */
+            oldPrimaryWaitsFor?: components["schemas"]["ServerId"][];
         };
         /** @description Replication state of the whole cluster. */
         ReplicationTopology: {

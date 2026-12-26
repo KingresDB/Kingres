@@ -96,8 +96,9 @@ func (s *Store) leaseViews(ctx context.Context, cat *catalog, groupIDs []int32, 
 		default:
 			infos = answers[srv]
 		}
-		if enf, known := enforcementOf(infos, g, srv); known {
-			l.Enforced = enf
+		if li, known := enforcementOf(infos, g, srv); known {
+			l.Enforced = li.Enforced
+			l.OldPrimaryRefused, l.OldPrimaryWaitsFor = &li.Protected, li.ProtectionWaitsFor
 			by := srv
 			l.EnforcedBy = &by
 		} else {
@@ -109,11 +110,11 @@ func (s *Store) leaseViews(ctx context.Context, cat *catalog, groupIDs []int32, 
 
 // enforcementOf reads from the lease records of server srv whether the lease of the group is enforced there. Only a record the server keeps
 // for the group it runs (holder is the server itself, state not granted) tells it: a record of a lease granted to another server says nothing.
-func enforcementOf(infos []ha.LeaseInfo, group int32, srv string) (enforced, known bool) {
+func enforcementOf(infos []ha.LeaseInfo, group int32, srv string) (ha.LeaseInfo, bool) {
 	for _, li := range infos {
 		if li.Group == group && li.Holder == srv && li.State != "granted" {
-			return li.Enforced, true
+			return li, true
 		}
 	}
-	return false, false
+	return ha.LeaseInfo{}, false
 }

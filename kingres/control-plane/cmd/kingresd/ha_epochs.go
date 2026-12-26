@@ -87,6 +87,19 @@ func (p *epochPeers) all(members []string) bool {
 	return len(members) > 0
 }
 
+// missing names the members that are not known to keep epochs.
+func (p *epochPeers) missing(members []string) []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []string
+	for _, s := range members {
+		if s != p.self && !p.capable[s] {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // look asks the members; a server that answers without epochs (it was rolled back) is forgotten, one that does not answer keeps what is
 // known of it.
 func (p *epochPeers) look(ctx context.Context, members []string) {
@@ -103,7 +116,8 @@ func (p *epochPeers) look(ctx context.Context, members []string) {
 }
 
 // run looks again and again until the context ends.
-func (p *epochPeers) run(ctx context.Context, every time.Duration, members func() []string, after func(context.Context)) {
+func (p *epochPeers) run(ctx context.Context, every time.Duration, members func() []string, after func(context.Context), log *slog.Logger) {
+	var warned time.Time
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
@@ -112,6 +126,10 @@ func (p *epochPeers) run(ctx context.Context, every time.Duration, members func(
 			return
 		case <-t.C:
 			p.look(ctx, members())
+			if m := p.missing(members()); len(m) > 0 && time.Since(warned) >= 10*time.Minute {
+				warned = time.Now()
+				log.Warn("an old primary that comes back is not yet refused for a group that has no epoch: these servers do not answer as 0.6.0 or newer", "servers", m)
+			}
 			after(ctx)
 		}
 	}
