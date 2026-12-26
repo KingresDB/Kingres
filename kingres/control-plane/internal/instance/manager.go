@@ -645,6 +645,21 @@ func startOptionsOf(ctx context.Context) string {
 // file whose data directory has neither standby.signal nor recovery.signal. Both are what an interrupted rebuild of an old primary leaves: the role file already
 // says standby, so the lease and the start gate do not look at it, while the data are still those of the old primary. The leader's next rebuild finishes it.
 // The refusal wraps ErrLeaseRequired: the instance is held back, which is no error of the start of kingresd.
+// StartsAsStandby reports whether the directory holds the file that makes PostgreSQL start as a standby.
+func (m *Manager) StartsAsStandby(id int) bool {
+	data, err := m.DataDir(id)
+	if err != nil {
+		return false
+	}
+	for _, f := range []string{"standby.signal", "recovery.signal"} {
+		if _, err := os.Stat(filepath.Join(data, f)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// startableData says whether the directory may be started at all (issue 120).
 func (m *Manager) startableData(id int) error {
 	if m.CopyUnfinished(id) {
 		return fmt.Errorf("%w: instance %d holds an unfinished copy; it is started when its rebuild has finished", ErrLeaseRequired, id)

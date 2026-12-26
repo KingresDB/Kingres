@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -44,6 +45,10 @@ type Topology struct {
 	// Members are the server ids of every server of the cluster (this one
 	// included): the majority is counted over them.
 	Members []string `json:"members"`
+	// Term and Primaries are the catalog term and the primary of every group as that copy of the catalog has them
+	// (View): kept on disk, so that a server whose instances are held back still knows the last it saw.
+	Term      int64            `json:"term,omitempty"`
+	Primaries map[int32]string `json:"primaries,omitempty"`
 }
 
 // Source reads the topology (the local copy of the catalog).
@@ -99,7 +104,7 @@ type Config struct {
 	// after a successful renewal of an enforced group.
 	EnsureWatchdog func()
 	// Confirm is asked before the lease of a primary that is held back is requested (ConfirmPrimary; nil: not asked).
-	Confirm func(ctx context.Context, group int32, members []string, own []Entry, lost string) error
+	Confirm func(ctx context.Context, h Hold) error
 	// Audit records an audited event (nil: none).
 	Audit func(ctx context.Context, action string, group int32, detail string)
 	Log   *slog.Logger
@@ -295,6 +300,10 @@ func (m *Manager) refreshTopology(ctx context.Context) {
 	// (a checkpoint, a backup, a full volume) must not hold them, or a lease that every grantor still honours is judged lost.
 	migrateLegacyMarkers(m.c.Dir, topo.Groups)
 	m.mu.Lock()
+	if topo.Term < m.topo.Term {
+		// A copy of the catalog that lags (a standby) must not take back what a newer one said.
+		topo.Term, topo.Primaries = m.topo.Term, m.topo.Primaries
+	}
 	changed := !sameTopology(m.topo, topo)
 	m.topo, m.haveT = topo, true
 	var saved []byte
@@ -442,7 +451,7 @@ func (m *Manager) mayRenew(g int32, t Topology) bool {
 }
 
 func sameTopology(a, b Topology) bool {
-	if len(a.Groups) != len(b.Groups) || len(a.Members) != len(b.Members) {
+	if len(a.Groups) != len(b.Groups) || len(a.Members) != len(b.Members) || a.Term != b.Term || !maps.Equal(a.Primaries, b.Primaries) {
 		return false
 	}
 	for i := range a.Groups {
@@ -550,6 +559,7 @@ func (m *Manager) round(ctx context.Context, group int32, members []string) {
 	if !ok || !valid {
 		return
 	}
+	forgetDeclaration(m.c.Dir, group) // the hold it was made for is over
 	m.acquired(ctx, group, wasLost)
 }
 
@@ -599,7 +609,6 @@ func (m *Manager) startPrimary(ctx context.Context, group int32, wasLost bool) {
 			removeMarker(m.c.Dir, n, group)
 		}
 	}
-	_ = os.Remove(MarkerPath(m.c.Dir, lostHolderMarker, group)) // the declaration was for this hold only
 	if len(marks) > 0 {
 		inst, have := m.instance(group)
 		var err error
@@ -812,6 +821,7 @@ func (m *Manager) Fence(ctx context.Context, group int32) error {
 	m.mu.Lock()
 	m.fencing[group] = true
 	m.mu.Unlock()
+	forgetDeclaration(m.c.Dir, group) // a new hold begins
 	defer func() { m.mu.Lock(); delete(m.fencing, group); m.mu.Unlock() }()
 	// A fence never waits behind anything (ST-04): not behind m.op, which a start of the primary holds
 	// across its Start, and StopImmediate takes no lifecycle lock. A start that is under way is stopped

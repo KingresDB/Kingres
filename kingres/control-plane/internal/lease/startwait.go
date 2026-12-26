@@ -177,6 +177,14 @@ func (m *Manager) recordEnforced(group int32, enforced bool) {
 	}
 }
 
+func readTopology(dir string) Topology {
+	var t Topology
+	if b, err := os.ReadFile(filepath.Join(dir, topologyFile)); err == nil {
+		_ = json.Unmarshal(b, &t)
+	}
+	return t
+}
+
 // PrepareStart runs once when kingresd starts, before it starts the instances.
 // For every group of the cached topology whose primary is not running (running
 // says so, per group) and whose lease was enforced when the lease manager last
@@ -192,10 +200,7 @@ func (m *Manager) recordEnforced(group int32, enforced bool) {
 // adds a wait, nothing removes one; a nil standbyEnforced judges by the record
 // alone. It returns whether any instance must wait.
 func PrepareStart(dir string, running func(group int32) bool, standbyEnforced func(group int32) bool) (bool, error) {
-	var topo Topology
-	if b, err := os.ReadFile(filepath.Join(dir, topologyFile)); err == nil {
-		_ = json.Unmarshal(b, &topo)
-	}
+	topo := readTopology(dir)
 	migrateLegacyMarkers(dir, topo.Groups)
 	rec := readEnforced(dir)
 	waiting := false

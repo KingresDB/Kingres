@@ -135,10 +135,13 @@ func (r *Runner) chooseGraceful(ctx context.Context, env *task.Env, sc *stepCtx)
 // rollbackSwitchover undoes what a switchover did to the old primary, as far as the promotion has not happened (design 5.3). Every part
 // is idempotent and best effort: the leases of the run are released, the writes are let in again and the old primary, when it was
 // stopped, is started again by its lease manager (the wait marker). It never runs for a group that was promoted.
-func (r *Runner) rollbackSwitchover(ctx context.Context, taskID int64, in Input, g int32, newServer string, term int64) (handedOver bool) {
+func (r *Runner) rollbackSwitchover(ctx context.Context, taskID int64, in Input, g int32, newServer string, term int64, beforePromotion bool) (handedOver bool) {
 	ctx = context.WithoutCancel(ctx)
 	// unpromoted is the server that the old primary need not ask before it takes the lease again: nothing was promoted there.
-	unpromoted := newServer
+	unpromoted := ""
+	if beforePromotion {
+		unpromoted = newServer
+	}
 	if g == 0 && newServer != "" {
 		// The bootstrap of the candidate that this task started is asked FIRST (F5-03): it is given up (and lets go of its lease), or it answers that it promoted or
 		// may have, in which case nothing is rolled back: the old leader stays held back and the candidate goes on. Only then are the leases released and the old
@@ -195,7 +198,7 @@ func (sc *stepCtx) rollbackFailed(ctx context.Context, code string, retry bool, 
 	if run, err := sc.runRow(ctx); err == nil {
 		term = run.ExpectedTerm
 	}
-	if sc.r.rollbackSwitchover(ctx, sc.env.Task.ID, sc.in, sc.group, newServer, term) {
+	if sc.r.rollbackSwitchover(ctx, sc.env.Task.ID, sc.in, sc.group, newServer, term, gerr == nil && notYetPromoting(gr.State)) {
 		// The candidate answered that it promoted (or may have): the group is handed over, not rolled back, and the step ends as the hand-over it is (F5-03).
 		sc.event(ctx, "handedOver", map[string]any{"code": code})
 		return nil
@@ -548,8 +551,19 @@ func (r *Runner) rollbackUnpromoted(ctx context.Context, t task.Task, in Input) 
 		if run, rerr := runRowOf(ctx, rows, in, g); rerr == nil {
 			term = run.ExpectedTerm
 		}
-		_ = r.rollbackSwitchover(ctx, t.ID, in, g, gr.NewServer, term)
+		// A group whose promote step did not record its end may be in the middle of the promotion: only a failure or a cancel of an earlier step says
+		// that it is not.
+		_ = r.rollbackSwitchover(ctx, t.ID, in, g, gr.NewServer, term, notYetPromoting(gr.State) && (gr.State != "pinned" || t.Error != nil))
 	}
+}
+
+// notYetPromoting says whether the state of a group's row is one before the promotion call.
+func notYetPromoting(state string) bool {
+	switch state {
+	case "pending", "frozen", "fenced", "pinned":
+		return true
+	}
+	return false
 }
 
 // pastPromotion says whether the step key is the promotion or one of the steps after it.
@@ -599,7 +613,7 @@ func (sc *stepCtx) restoreContinues(ctx context.Context, err error) error {
 	if run, rerr := sc.runRow(ctx); rerr == nil {
 		term = run.ExpectedTerm
 	}
-	_ = sc.r.rollbackSwitchover(ctx, sc.env.Task.ID, sc.in, sc.group, gr.NewServer, term)
+	_ = sc.r.rollbackSwitchover(ctx, sc.env.Task.ID, sc.in, sc.group, gr.NewServer, term, true)
 	_ = sc.r.Peers.Unfreeze(ctx, sc.old(), sc.group)
 	text := fe.Code + ": " + fe.Message
 	if serr := sc.rows.Set(ctx, sc.group, GroupSet{State: ptr("failed"), Error: &text, Finished: true}); serr != nil {

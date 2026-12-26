@@ -1158,9 +1158,11 @@ func handleFailoverPromote(ctx context.Context, d *haDeps, body []byte) (any, er
 	// 2. The role file says primary before the instance is one, so that from the moment it is writable nothing treats it as
 	//    a standby (it could be deleted or rebuilt); a crash between the two leaves a standby that runs without a lease
 	//    and is stopped by the lease manager, which is the safe direction.
+	// The term the promotion leads to (promote_node raises the catalog term by one): a later primary of a group has a higher term than
+	// an earlier one, which is how two holders are ordered when both come back (issue 120, ADR 0091).
 	term := int64(0)
-	if r.ExpectedTerm > 0 {
-		term = r.ExpectedTerm
+	if r.ExpectedTerm >= 0 {
+		term = r.ExpectedTerm + 1
 	}
 	if err := d.Svc.Manager().WriteRole(li.ID, instance.Role{Group: r.Group, Role: instance.RolePrimary, Origin: instance.OriginCopy, Term: term}); err != nil {
 		return nil, err

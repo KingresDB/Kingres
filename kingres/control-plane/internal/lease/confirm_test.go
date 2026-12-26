@@ -6,92 +6,180 @@ package lease
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
+	"time"
 )
 
+// fakeView: a server that is not in the map does not answer; one in silent never returns.
 type fakeView struct {
-	// grants is, per server that answers, the holder of group 1 it records ("" for none).
-	grants map[string]string
-	// claims is, per server that answers the question, whether it runs the primary.
-	claims map[string]bool
+	peers  map[string]PeerState
+	silent map[string]bool
 }
 
-func (f fakeView) Grants(_ context.Context, s string) ([]Entry, error) {
-	h, ok := f.grants[s]
-	if !ok {
-		return nil, errors.New("unreachable")
+func (f fakeView) State(ctx context.Context, s string) (PeerState, error) {
+	if f.silent[s] {
+		<-ctx.Done()
+		return PeerState{}, ctx.Err()
 	}
+	st, ok := f.peers[s]
+	if !ok {
+		return PeerState{}, errors.New("no answer")
+	}
+	return st, nil
+}
+
+// rec is the grant record of group 1 naming h ("" for none).
+func rec(h string) []Entry {
 	if h == "" {
-		return nil, nil
+		return nil
 	}
-	return []Entry{{Group: 1, Holder: h}}, nil
+	return []Entry{{Group: 1, Holder: h}}
 }
 
-func (f fakeView) Claims(_ context.Context, s string, _ int32) (bool, error) {
-	c, ok := f.claims[s]
-	if !ok {
-		return false, errors.New("unreachable")
-	}
-	return c, nil
+// peer is a server of this version that records h and claims nothing.
+func peer(h string) PeerState { return PeerState{Grants: rec(h), Claims: []Claim{}} }
+
+func claiming(h string, term int64) PeerState {
+	return PeerState{Grants: rec(h), Claims: []Claim{{Group: 1, Term: term}}}
 }
+
+func knowing(h, primary string, term int64) PeerState {
+	p := peer(h)
+	p.View = View{Term: term, Primaries: map[int32]string{1: primary}}
+	return p
+}
+
+func legacy(h string) PeerState { return PeerState{Grants: rec(h)} }
 
 func TestConfirmPrimary(t *testing.T) {
 	abc := []string{"a", "b", "c"}
-	for _, c := range []struct {
-		name    string
+	type peers = map[string]PeerState
+	cases := map[string]struct {
+		peers   peers
 		members []string
 		own     string
-		v       fakeView
-		lost    string
+		term    int64
+		view    View
+		lost    []string
 		ok      bool
 	}{
-		{"one server", []string{"a"}, "a", fakeView{}, "", true},
-		{"whole cluster restarted", abc, "a", fakeView{grants: map[string]string{"b": "a", "c": "a"}}, "", true},
-		{"two of three are up and name us", abc, "a", fakeView{grants: map[string]string{"c": "a"}}, "", true},
-		{"no majority", abc, "a", fakeView{}, "", false},
-		{"never granted", abc, "", fakeView{grants: map[string]string{"b": "", "c": ""}}, "", true},
-		{"failed over, the new primary is up", abc, "a", fakeView{grants: map[string]string{"b": "b", "c": "b"}, claims: map[string]bool{"b": true}}, "", false},
-		{"failed over, the new primary is down", abc, "a", fakeView{grants: map[string]string{"c": "b"}}, "", false},
-		{"the holder of an abandoned failover claims nothing", abc, "a", fakeView{grants: map[string]string{"b": "b", "c": "b"}, claims: map[string]bool{"b": false}}, "", true},
-		{"declared lost", abc, "a", fakeView{grants: map[string]string{"c": "b"}}, "b", true},
-		{"handed back, one stale record", abc, "a", fakeView{grants: map[string]string{"b": "a", "c": "b"}}, "", true},
-		{"a record of a server that was removed", abc, "a", fakeView{grants: map[string]string{"c": "z"}}, "", true},
+		"nothing moved":                      {peers: peers{"b": peer("a"), "c": peer("a")}, own: "a", ok: true},
+		"one member down, records name me":   {peers: peers{"b": peer("a")}, own: "a", ok: true},
+		"no majority":                        {peers: peers{}, own: "a"},
+		"failed over, new primary claims":    {peers: peers{"b": claiming("b", 1), "c": peer("b")}, own: "a"},
+		"failed over, new primary down":      {peers: peers{"c": peer("b")}, own: "a"},
+		"all answer, holder gave it up":      {peers: peers{"b": peer("b"), "c": peer("b")}, own: "a", ok: true},
+		"holder outside the member list":     {peers: peers{"b": peer("d"), "c": peer("d")}, own: "a"},
+		"holder outside the list, it claims": {peers: peers{"b": peer("d"), "c": peer("d"), "d": claiming("d", 3)}, own: "a"},
+		"shrunken list": {peers: peers{"b": {Grants: rec("a"), Claims: []Claim{}, Members: []string{"a", "b", "c", "d", "e"}}, "d": peer("d"), "e": peer("d")},
+			members: []string{"a", "b"}, own: "a"},
+		"a newer catalog names another":    {peers: peers{"b": knowing("a", "c", 4), "c": peer("a")}, own: "a", term: 0},
+		"an older catalog names another":   {peers: peers{"b": knowing("a", "c", 1), "c": peer("a")}, own: "a", term: 2, ok: true},
+		"my own catalog names another":     {peers: peers{"b": peer("a"), "c": peer("a")}, own: "a", view: View{Term: 3, Primaries: map[int32]string{1: "b"}}},
+		"released everywhere, one is down": {peers: peers{"b": peer("")}},
+		"released everywhere, all answer":  {peers: peers{"b": peer(""), "c": peer("")}, ok: true},
+		"an older claimant":                {peers: peers{"b": claiming("a", 0), "c": peer("a")}, own: "a", term: 2, ok: true},
+		"a newer claimant":                 {peers: peers{"b": claiming("a", 3), "c": peer("a")}, own: "a", term: 2},
+		"same term, records name me":       {peers: peers{"b": claiming("a", 0), "c": peer("a")}, own: "a", ok: true},
+		"same term, records do not":        {peers: peers{"b": claiming("b", 0), "c": peer("b")}, own: "a"},
+		"a claim without a term":           {peers: peers{"b": claiming("a", TermUnknown), "c": peer("a")}, own: "a"},
+		"older version, records name me":   {peers: peers{"b": legacy("a"), "c": legacy("a")}, own: "a", ok: true},
+		"older version, records do not":    {peers: peers{"b": legacy("b"), "c": legacy("b")}, own: "a"},
+		"declared lost":                    {peers: peers{"c": knowing("b", "b", 5)}, own: "a", lost: []string{"b"}, ok: true},
+		"declared lost, but it answers":    {peers: peers{"b": claiming("b", 1), "c": peer("b")}, own: "a", lost: []string{"b"}},
+		"declared lost, no majority":       {peers: peers{}, own: "a", lost: []string{"b"}},
+		"two servers, the other is down":   {peers: peers{}, members: []string{"a", "b"}, own: "a"},
+		"one server":                       {members: []string{"a"}, own: "a", ok: true},
+		"one server without a record":      {members: []string{"a"}, ok: true},
+	}
+	for name, c := range cases {
+		members := c.members
+		if members == nil {
+			members = abc
+		}
+		err := ConfirmPrimary(context.Background(), fakeView{peers: c.peers},
+			Hold{Self: "a", Group: 1, Members: members, Own: rec(c.own), Term: c.term, View: c.view, Lost: c.lost})
+		if (err == nil) != c.ok || (err != nil && !errors.Is(err, ErrNotConfirmed)) {
+			t.Errorf("%s: %v, want ok=%v", name, err, c.ok)
+		}
+	}
+}
+
+// A powered-off member must not use up the time of the others (review M1).
+func TestASilentMemberDoesNotStarveTheOthers(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	v := fakeView{peers: map[string]PeerState{"b": peer("b"), "d": peer("b")}, silent: map[string]bool{"c": true}}
+	// b is named and answers without a claim; d is found through the member list of b and must still be asked in time
+	p := v.peers["b"]
+	p.Members = []string{"a", "b", "c", "d"}
+	v.peers["b"] = p
+	start := time.Now()
+	err := ConfirmPrimary(ctx, v, Hold{Self: "a", Group: 1, Members: []string{"a", "b", "c"}, Own: rec("a"), CallTimeout: 50 * time.Millisecond, Lost: []string{"c"}})
+	if err != nil {
+		t.Fatalf("%v", err)
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Fatalf("took %s", took)
+	}
+}
+
+// A declaration belongs to one hold (review C1).
+func TestADeclarationEndsWithItsHold(t *testing.T) {
+	declare := func(t *testing.T, m *Manager) {
+		t.Helper()
+		if err := m.DeclareLost(1, "b"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, end := range map[string]func(r *rig, m *Manager){
+		"a round that wins the lease": func(_ *rig, m *Manager) { m.Renew(context.Background()) },
+		"relinquish":                  func(_ *rig, m *Manager) { _ = m.Relinquish(1) },
+		"hold back":                   func(_ *rig, m *Manager) { _ = m.HoldBack(1) },
+		"a hand-over to a candidate":  func(_ *rig, m *Manager) { _ = m.RecordCandidate(1, "c") },
+		"a fence":                     func(_ *rig, m *Manager) { _ = m.Fence(context.Background(), 1) },
+		"it became a standby":         func(_ *rig, m *Manager) { _ = m.BecameStandby(1, "") },
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			var own []Entry
-			if c.own != "" {
-				own = []Entry{{Group: 1, Holder: c.own}}
-			}
-			err := ConfirmPrimary(context.Background(), c.v, "a", 1, c.members, own, c.lost)
-			if c.ok != (err == nil) {
-				t.Fatalf("got %v, want confirmed=%v", err, c.ok)
-			}
-			if err != nil && !errors.Is(err, ErrNotConfirmed) {
-				t.Fatal(err)
-			}
-		})
+		r := newRig(t, []string{"a", "b", "c"}, true)
+		m := r.m
+		declare(t, m)
+		if got := declaredLost(m.c.Dir, 1, 0); !slices.Equal(got, []string{"b"}) {
+			t.Fatalf("%s: the declaration was not written: %v", name, got)
+		}
+		end(r, m)
+		m.wg.Wait()
+		if got := declaredLost(m.c.Dir, 1, 0); got != nil {
+			t.Errorf("%s: the declaration stays: %v", name, got)
+		}
+	}
+	// and it is void after a later promotion
+	r := newRig(t, []string{"a", "b", "c"}, true)
+	m := r.m
+	declare(t, m)
+	if got := declaredLost(m.c.Dir, 1, 1); got != nil {
+		t.Errorf("a newer catalog term: %v", got)
 	}
 }
 
-// grantView reads the grantors of the rig; "b" claims the primary when it answers.
-type grantView struct{ v *fakeVoter }
-
-func (g grantView) Grants(_ context.Context, s string) ([]Entry, error) {
-	g.v.mu.Lock()
-	defer g.v.mu.Unlock()
-	if g.v.down[s] {
-		return nil, errors.New("unreachable")
+// The resume of a rolled-back hand-over writes the declaration only with the hold it starts.
+func TestResumeDeclaresOnlyWithAWaitMarker(t *testing.T) {
+	r := newRig(t, []string{"a", "b", "c"}, true)
+	m := r.m
+	r.inst.running = true
+	if err := m.Resume(context.Background(), 1, "b"); err != nil {
+		t.Fatal(err)
 	}
-	return g.v.grantors[s].Snapshot(), nil
-}
-
-func (g grantView) Claims(_ context.Context, s string, _ int32) (bool, error) {
-	g.v.mu.Lock()
-	defer g.v.mu.Unlock()
-	if g.v.down[s] {
-		return false, errors.New("unreachable")
+	if got := declaredLost(m.c.Dir, 1, 0); got != nil {
+		t.Errorf("declared although the primary runs and is not held: %v", got)
 	}
-	return s == "b", nil
+	r.inst.running = false
+	if err := m.Resume(context.Background(), 1, "b"); err != nil {
+		t.Fatal(err)
+	}
+	if got := declaredLost(m.c.Dir, 1, 0); !slices.Equal(got, []string{"b"}) {
+		t.Errorf("declaration %v", got)
+	}
 }
 
 // The old primary "a" comes back after "b" took over, and "b" is down now: the lease of "b" has run out at "c", so the grants alone would give "a" a majority.
@@ -112,9 +200,7 @@ func TestAHeldOldPrimaryIsNotStartedWhileTheNewPrimaryIsDown(t *testing.T) {
 			t.Fatal("the primary must wait")
 		}
 		if confirm {
-			m.c.Confirm = func(ctx context.Context, g int32, members []string, own []Entry, lost string) error {
-				return ConfirmPrimary(ctx, grantView{r.voter}, "a", g, members, own, lost)
-			}
+			m.c.Confirm = func(ctx context.Context, h Hold) error { return ConfirmPrimary(ctx, grantView{r.voter}, h) }
 		}
 		r.voter.down["b"] = true
 		r.clk.Advance(dur + margin)
@@ -139,4 +225,14 @@ func TestAHeldOldPrimaryIsNotStartedWhileTheNewPrimaryIsDown(t *testing.T) {
 			t.Fatal("c must not have been asked by the held server: ", rep, err)
 		}
 	}
+} // grantView answers a confirmation from the grantors of the rig: nothing claims a primary.
+type grantView struct{ v *fakeVoter }
+
+func (g grantView) State(_ context.Context, s string) (PeerState, error) {
+	g.v.mu.Lock()
+	defer g.v.mu.Unlock()
+	if g.v.down[s] {
+		return PeerState{}, errors.New("no answer")
+	}
+	return PeerState{Grants: g.v.grantors[s].Snapshot(), Claims: []Claim{}}, nil
 }

@@ -325,13 +325,8 @@ func (m *mapFailover) resolveHeldBack(ctx context.Context, strict bool, lost str
 			return false, "the server " + lost + " is not seen dead by this server any more (it is " + st + ")"
 		}
 	}
-	if lost != "" && m.recordLost != nil {
-		// The operator's declaration lets this server take the lease again although the grant records name the lost server.
-		if err := m.recordLost(lost); err != nil {
-			return false, "the declaration could not be recorded: " + err.Error()
-		}
-	}
-	if err := m.endTheHold(ctx); err != nil {
+	// A declaration of the operator lets this server take the lease again although the grant records name the lost server.
+	if err := m.endTheHold(ctx, lost); err != nil {
 		return false, err.Error()
 	}
 	m.log.Warn("the primary of the map group was held back for a switchover that nothing owns any more; it is started again")
@@ -452,11 +447,11 @@ func (m *mapFailover) isHeldBack() bool {
 
 // endTheHold ends the hold of the primary: the same two calls as the rollback of a switchover. The hand-over marker ends and the primary starts when the lease is
 // won; the hold rules of the writes end.
-func (m *mapFailover) endTheHold(ctx context.Context) error {
+func (m *mapFailover) endTheHold(ctx context.Context, lost string) error {
 	if m.endHold != nil {
 		return m.endHold(ctx)
 	}
-	if err := m.peers.Resume(ctx, m.self, failover.ResumeRequest{Group: 0, ExpectedTerm: -1}); err != nil {
+	if err := m.peers.Resume(ctx, m.self, failover.ResumeRequest{Group: 0, ExpectedTerm: -1, Unpromoted: lost}); err != nil {
 		return fmt.Errorf("the hold of the primary could not be ended: %w", err)
 	}
 	if err := m.peers.Unquiesce(ctx, m.self, failover.QuiesceRequest{Group: 0, ExpectedTerm: -1}); err != nil {

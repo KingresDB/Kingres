@@ -292,12 +292,7 @@ func handleFailoverResume(ctx context.Context, d *haDeps, body []byte) (any, err
 	if d.LeaseMgr == nil {
 		return nil, notStarted
 	}
-	if r.Unpromoted != "" {
-		if err := d.LeaseMgr.DeclareLost(r.Group, r.Unpromoted); err != nil {
-			return nil, err
-		}
-	}
-	if err := d.LeaseMgr.Resume(ctx, r.Group); err != nil {
+	if err := d.LeaseMgr.Resume(ctx, r.Group, r.Unpromoted); err != nil {
 		return nil, err
 	}
 	return struct{}{}, nil

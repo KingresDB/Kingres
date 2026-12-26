@@ -146,9 +146,12 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	}
 	// the version that this server reports: the one of the build, and in the build of the cluster tests the one that a test gives it to stand for a server that was upgraded
 	version := effectiveVersion(version, cfg)
-	if rh.requested {
+	if rh.requested || rh.declare {
 		var lvl slog.LevelVar
 		lvl.Set(cfg.SlogLevel())
+		if rh.declare {
+			return declareLost(cfg, rh, newLogger(cfg, stderr, &lvl), stderr)
+		}
 		return releaseMapHold(cfg, rh, newLogger(cfg, stderr, &lvl), stderr)
 	}
 	if !stopOnly {
@@ -762,6 +765,13 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	if deps.Upgrade == nil {
 		deps.ImageServer = imageServer(serverHost, version, cfg.Orchestrator, upgradepeer.ImageBuild(upgradepeer.ImageMarker, upgradepeer.HelperPath, nil))
 	}
+	var heldReason atomic.Pointer[func() string]
+	deps.HeldBack = func() string {
+		if f := heldReason.Load(); f != nil {
+			return (*f)()
+		}
+		return ""
+	}
 	deps.LeaderTrusted = leaderTrusted(haReg, lastLeader, serverHost, cfg.HA.LeaderLossBound)
 	api, err := httpapi.New(deps)
 	if err != nil {
@@ -1029,14 +1039,6 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	foDeps.d = hd
 	hd.UnavailablePrimaries = pg.UnavailablePrimaries
 	hd.MapFailover = foDeps.mf
-	if foDeps.mf != nil {
-		foDeps.mf.recordLost = func(server string) error {
-			if hd.LeaseMgr == nil {
-				return nil // no lease protocol runs, nothing confirms
-			}
-			return hd.LeaseMgr.DeclareLost(0, server)
-		}
-	}
 	hd.IdentityCheck = newIdentityChecker(authn, serverHost)
 	// The declaration that a server is lost is checked at a held-back old leader against the administrators' keys that this server cached on disk (adminkeys.go).
 	adminKeyCache := openAdminKeys(filepath.Join(cfg.DataDir, "failover"), func() string { return node.Snapshot().ClusterID }, cfg.HA.AdminKeysMaxAge, log)
@@ -1064,7 +1066,12 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		bkp.startResumer(bgCtx, &wg, isLeader)
 		bkp.startScheduler(bgCtx, &wg, isLeader, log)
 	}
-	if err := startHA(hd); err != nil {
+	err = startHA(hd)
+	if hd.LeaseMgr != nil {
+		why := hd.LeaseMgr.HeldReason
+		heldReason.Store(&why)
+	}
+	if err != nil {
 		cancelBG()
 		wg.Wait()
 		return fmt.Errorf("starting high availability: %w", err)

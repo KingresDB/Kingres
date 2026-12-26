@@ -59,6 +59,7 @@ type AdoptionStatus struct {
 // the server runs the primary of. kind is AdoptFence or AdoptHolder. Adopting a
 // relinquished group clears the marker of the earlier hand-over: the failover that adopts it again decides (FO-10).
 func (m *Manager) Adopt(group int32, kind string) error {
+	forgetDeclaration(m.c.Dir, group) // another hand-over begins: a declaration of an earlier hold is over
 	if kind != AdoptFence && kind != AdoptHolder {
 		return fmt.Errorf("lease: unknown adoption kind %q", kind)
 	}
@@ -180,6 +181,7 @@ func (m *Manager) Unadopt(group int32) bool {
 // primary does not keep acting beyond what it held. It writes the marker that
 // keeps the primary of the group from starting here until Unrelinquish.
 func (m *Manager) Relinquish(group int32) error {
+	forgetDeclaration(m.c.Dir, group) // another hand-over begins: a declaration of an earlier hold is over
 	if err := pki.WriteFile(MarkerPath(m.c.Dir, RelinquishedMarker, group), []byte("relinquished\n"), 0o600); err != nil {
 		return fmt.Errorf("lease: writing the relinquished marker: %w", err)
 	}
@@ -195,6 +197,7 @@ func (m *Manager) Relinquish(group int32) error {
 // which turns a slow clean stop into an unclean one. The renewal ends with Relinquish (a stop that did not end cleanly: the lease then lapses and the
 // fence stops what still runs) or ReleaseGroup (the clean stop: the lease is handed back at once).
 func (m *Manager) HoldBack(group int32) error {
+	forgetDeclaration(m.c.Dir, group) // another hand-over begins: a declaration of an earlier hold is over
 	if err := pki.WriteFile(MarkerPath(m.c.Dir, RelinquishedMarker, group), []byte("holding back\n"), 0o600); err != nil {
 		return fmt.Errorf("lease: writing the relinquished marker: %w", err)
 	}
@@ -275,6 +278,7 @@ type TransferResult struct {
 // moment a majority answered, and this manager then stops renewing the group, drops
 // an adoption and does not hold the lease any more.
 func (m *Manager) Transfer(ctx context.Context, group int32, to string) (TransferResult, error) {
+	forgetDeclaration(m.c.Dir, group) // another hand-over begins: a declaration of an earlier hold is over
 	if err := m.primaryRunning(ctx, group); err != nil {
 		return TransferResult{}, err
 	}
@@ -342,6 +346,7 @@ func (m *Manager) Transfer(ctx context.Context, group int32, to string) (Transfe
 // under the lease and that the fence marker is on disk: it is how a switchover does
 // not wait for the old lease to run out. It succeeds when a majority did.
 func (m *Manager) ReleaseGroup(ctx context.Context, group int32) (TransferResult, error) {
+	forgetDeclaration(m.c.Dir, group) // another hand-over begins: a declaration of an earlier hold is over
 	if err := m.primaryRunning(ctx, group); err != nil {
 		return TransferResult{}, err
 	}
@@ -542,7 +547,7 @@ func (m *Manager) BecameStandby(group int32, leaseFile string) error {
 // and, when the primary of the group was stopped for the hand-over, the wait marker is written, so that the lease rounds start it again as
 // soon as this server holds the lease (README decision 7: a primary with an enforced lease is not started before it holds one). It is
 // idempotent and does nothing to a primary that runs.
-func (m *Manager) Resume(ctx context.Context, group int32) error {
+func (m *Manager) Resume(ctx context.Context, group int32, unpromoted ...string) error {
 	if err := m.Unrelinquish(group); err != nil {
 		return err
 	}
@@ -557,7 +562,18 @@ func (m *Manager) Resume(ctx context.Context, group int32) error {
 	if up {
 		return nil
 	}
-	return pki.WriteFile(MarkerPath(m.c.Dir, WaitMarker, group), []byte("waiting for the group lease\n"), 0o600)
+	if err := pki.WriteFile(MarkerPath(m.c.Dir, WaitMarker, group), []byte("waiting for the group lease\n"), 0o600); err != nil {
+		return err
+	}
+	// A declaration is written only together with the hold it belongs to.
+	for _, s := range unpromoted {
+		if s != "" {
+			if err := m.DeclareLost(group, s); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // HandOverMarked says that the hand-over marker of the group is on disk: the primary was stopped for a planned switchover (or is being) and the start gate refuses it,
@@ -574,6 +590,7 @@ const CandidateMarker = "candidate"
 // group): a rerun of a failover must not move the word that ends the hold to a server that did not take the group; only ForgetCandidate, Unrelinquish and
 // BecameStandby change it.
 func (m *Manager) RecordCandidate(group int32, server string) error {
+	forgetDeclaration(m.c.Dir, group)
 	if have := m.Candidate(group); have != "" && have != server {
 		return fmt.Errorf("lease: the group is being handed to %s already; give that hand-over up before naming %s", have, server)
 	}

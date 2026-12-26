@@ -733,6 +733,15 @@ func TestTheResumeNamesAnUnpromotedCandidate(t *testing.T) {
 	}
 }
 
+// A rollback that does not know that nothing was promoted names no candidate (review C1 of issue 120).
+func TestARollbackOfAnUnreadableGroupNamesNoCandidate(t *testing.T) {
+	w := mapWorld()
+	w.runner().rollbackSwitchover(context.Background(), 1, mapGracefulInput(), 0, "s2", -1, false)
+	if len(w.resumes) != 1 || w.resumes[0].Unpromoted != "" {
+		t.Fatalf("%+v", w.resumes)
+	}
+}
+
 // The map group is the last group of a switchover or a restore.
 func TestTheMapGroupIsTheLastGroupOfAPlannedSwitchover(t *testing.T) {
 	in := Input{Mode: ModeGraceful, Groups: []int32{0, 2, 5}}

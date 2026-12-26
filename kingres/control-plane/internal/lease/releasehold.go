@@ -15,6 +15,19 @@ import (
 // ErrNotHeldBack is returned by ReleaseHold when the lease directory holds no hand-over marker of the group.
 var ErrNotHeldBack = errors.New("lease: the primary of the group is not held back for a hand-over")
 
+// ErrNotWaiting is returned by DeclareHeldLost when the primary of the group is not held back waiting for its lease.
+var ErrNotWaiting = errors.New("lease: the primary of the group is not held back waiting for its lease on this server")
+
+// DeclareHeldLost is the operator's declaration that server is lost, for the primary of a group that this server holds back because it
+// cannot be confirmed (ADR 0091; the local command of kingresd, with kingresd stopped). The declaration belongs to this hold and to the
+// catalog term this server knows now, and counts only while server does not answer.
+func DeclareHeldLost(dir string, group int32, server string) error {
+	if !Waiting(dir, group) {
+		return ErrNotWaiting
+	}
+	return writeDeclaration(dir, group, server, cachedView(dir).Term)
+}
+
 // ReleaseHold is the offline end of the hold of a primary that a planned hand-over left behind, for the case that no server can end it (the operator's local command
 // of kingresd, with kingresd stopped; nothing else calls it). dir is the lease directory of the data directory. It needs the hand-over marker of the group, and refuses
 // when the hand-over was recorded for another server than lost: the declaration must name the server the group was handed to (or the hold has no record). It writes the
@@ -31,7 +44,7 @@ func ReleaseHold(dir string, group int32, lost string) (candidate string, err er
 		return candidate, fmt.Errorf("lease: the hold was made for %s, not for %s", candidate, lost)
 	}
 	if lost != "" {
-		if err := writeLostHolder(dir, group, lost); err != nil {
+		if err := writeDeclaration(dir, group, lost, cachedView(dir).Term); err != nil {
 			return candidate, fmt.Errorf("lease: recording the declaration: %w", err)
 		}
 	}
