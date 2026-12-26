@@ -161,6 +161,27 @@ func TestStatefulSetEqualsTheChart(t *testing.T) {
 			c.Spec.Replication.StandbysPerGroup = 0
 			c.Spec.Scheduling.TopologySpread = true
 		})},
+		{"cdc-minimal.golden.yaml", cluster(func(c *v1.KingresCluster) {
+			c.Spec.Cdc.Enabled = true
+			c.Spec.Cdc.Runner.Digest = "sha256:" + strings.Repeat("1", 64)
+		})},
+		{"cdc-full.golden.yaml", cluster(func(c *v1.KingresCluster) {
+			c.Spec.PostgresMajor = 19
+			c.Spec.Resources = v1.ResourcesSpec{Memory: "16Gi", CPU: "1"}
+			c.Spec.Storage.Size = "200Gi"
+			c.Spec.Cdc = v1.CdcSpec{
+				Enabled: true,
+				Runner: v1.CdcRunnerSpec{
+					Image: "registry.example/kingres/cdc-runner", Digest: "sha256:" + strings.Repeat("2", 64), HeapMB: 768, MaxRunners: 3, StateSize: "1Gi",
+					Resources: v1.CdcResourcesSpec{Memory: "5Gi", CPU: "1"},
+				},
+				Drivers: []v1.CdcDriverSpec{
+					{Kind: "oracle", URL: "https://mirror.example/drivers/ojdbc11-23.5.0.24.07.jar", SHA256: strings.Repeat("3", 64), AuthSecret: "mirror-login"},
+					{Kind: "mysql", URL: "https://mirror.example/drivers/mysql-connector-j-9.1.0.jar", SHA256: strings.Repeat("4", 64)},
+				},
+			}
+			c.Spec.Secrets.KeySecret = "kdb-store-key"
+		})},
 		{"ingress-traefik.golden.yaml", cluster(func(c *v1.KingresCluster) {
 			c.Spec.PostgresMajor = 19
 			c.Spec.Services.Console.Ingress = v1.IngressSpec{Enabled: true, TrustedProxyRanges: []string{"10.42.0.0/16"}}

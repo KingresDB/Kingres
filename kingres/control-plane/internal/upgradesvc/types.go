@@ -67,6 +67,32 @@ type Status struct {
 	ImageRun bool      `json:"imageRun"`
 	Variant  string    `json:"variant,omitempty"`
 	Awaiting *Awaiting `json:"awaiting,omitempty"`
+	// Method says how a cluster that runs from the container image is upgraded; empty for a cluster of packages (or a mixed one).
+	Method string `json:"method,omitempty"`
+}
+
+// The values of Status.Method.
+const (
+	MethodContainerImage     = "containerImage"
+	MethodKubernetesOperator = "kubernetesOperator"
+)
+
+// ImageMethod is the method of a cluster of these servers: empty unless every one runs from the container image.
+func ImageMethod(servers []ServerState) string {
+	operator := true
+	for _, s := range servers {
+		if !s.FromImage {
+			return ""
+		}
+		operator = operator && s.Orchestrator == "kubernetes"
+	}
+	switch {
+	case len(servers) == 0:
+		return ""
+	case operator:
+		return MethodKubernetesOperator
+	}
+	return MethodContainerImage
 }
 
 // Awaiting is the server that an image run waits for and the identity of this wait (it changes with every pause and resume of the run).

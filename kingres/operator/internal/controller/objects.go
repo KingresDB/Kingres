@@ -179,11 +179,17 @@ func (r *Reconciler) ownObjects(ctx context.Context, kc *v1.KingresCluster) erro
 		if held := live.Annotations[VersionAnnotation]; held != "" {
 			stsSource.Spec.Version = held
 			stsSource.Spec.Image.Digest = ""
+			stsSource.Spec.Cdc.Runner.Digest = ""
 		}
 	}
+	keepCdc := r.keepCdcSidecar(kc, &live, getErr == nil)
 	sts, err := builder.StatefulSet(stsSource)
 	if err != nil {
 		return err
+	}
+	if keepCdc {
+		// a refused disable keeps the sidecar exactly as the live template has it (review M4)
+		builder.GraftCdc(sts, &live)
 	}
 	// The headless Service has a fixed name, so it records which cluster made it: a second
 	// cluster in the namespace never adopts it (review H2).

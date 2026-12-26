@@ -57,6 +57,8 @@ var Allowed = []Op{
 	{"startUpgrade", "kingres_admin", "the start of the image run, after a person approved it (driver operator)"},
 	{"getThisServerSettings", "kingres_readonly", "the memory quota after a scale-up"},
 	{"updateThisServerSettings", "kingres_admin", "the memory quota derived from the container limit, nothing else"},
+	{"listCdcServers", "kingres_ops", "change data capture: what the runner sidecar of each server reports (status only; the operator runs no mirror)"},
+	{"listCdcMirrors", "kingres_ops", "change data capture: how many mirrors are active, so that a change that removes the sidecar is not carried out under a running mirror"},
 }
 
 // Forbidden lists operations that the operator must never call (design 16.6,

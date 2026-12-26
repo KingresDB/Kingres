@@ -43,8 +43,15 @@ func (s *Server) upgradeHandlers() map[string]handlerFunc {
 	}
 }
 
-// needUpgrade is the service, or 422 unsupported_operation on a server that has none (a build or a configuration without it).
+// containerUpgradeDetail is what a container deployment answers where the upgrade from the console is not there.
+const containerUpgradeDetail = "This is a container deployment: it is upgraded by replacing the image, not from the console. Back up, stop the container and start the image of the new version on the same data volume, " +
+	"one server at a time in a cluster; on Kubernetes use the operator. See \"Upgrading a container deployment\" in the upgrade guide (kingres/docs/guide/upgrade.md)."
+
+// needUpgrade is the service, or 422 unsupported_operation on a server that has none (a container image without the internal API, or a build or a configuration without it).
 func (s *Server) needUpgrade() (*upgradesvc.Service, error) {
+	if s.deps.Upgrade == nil && s.deps.ImageServer != nil {
+		return nil, problem.New(problem.UnsupportedOp, containerUpgradeDetail)
+	}
 	if s.deps.Upgrade == nil {
 		return nil, problem.New(problem.UnsupportedOp, "The upgrade from the console is not configured on this server.")
 	}
@@ -62,6 +69,11 @@ func (s *Server) upgradeErr(w http.ResponseWriter, r *http.Request, err error) e
 }
 
 func (s *Server) getUpgradeStatus(_ *call, w http.ResponseWriter, r *http.Request) error {
+	if s.deps.Upgrade == nil && s.deps.ImageServer != nil {
+		servers := []upgradesvc.ServerState{*s.deps.ImageServer}
+		s.writeJSON(w, r, http.StatusOK, upgradesvc.Status{State: "none", Servers: servers, Method: upgradesvc.ImageMethod(servers)})
+		return nil
+	}
 	u, err := s.needUpgrade()
 	if err != nil {
 		return err

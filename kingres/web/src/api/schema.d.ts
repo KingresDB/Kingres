@@ -4578,7 +4578,7 @@ export interface paths {
         };
         /**
          * List the databases and their Warm-up switch
-         * @description Added in 0.41.0 (phase 20). Per database: the switch, its state (`installing`, `on`, `off`, `failed` with the reason) and what was installed: per instance the extension, its schema and version, and whether this switch created it. Read from the system database; no server is read.
+         * @description Added in 0.41.0 (phase 20). Per database: the switch, its state (`installing`, `on`, `off`, `failed` with the reason) and what was installed: per instance the extension, its schema and version, and whether this switch created it. Read from the system database; no server is read. 409 `warmup_disabled` while Warm-up is switched off.
          */
         get: operations["listWarmupDatabases"];
         put?: never;
@@ -4730,7 +4730,7 @@ export interface paths {
         };
         /**
          * List the warm-up runs
-         * @description Added in 0.41.0 (phase 20). Newest first. The relations of a listed run are empty; read the run for them.
+         * @description Added in 0.41.0 (phase 20). Newest first. The relations of a listed run are empty; read the run for them. 409 `warmup_disabled` (part `manual`).
          */
         get: operations["listWarmupRuns"];
         put?: never;
@@ -4757,7 +4757,7 @@ export interface paths {
         };
         /**
          * Get a warm-up run
-         * @description Added in 0.41.0 (phase 20). With the items per instance and the first relations of the run (at most 2000). 404 `not_found`.
+         * @description Added in 0.41.0 (phase 20). With the items per instance and the first relations of the run (at most 2000). 404 `not_found`. 409 `warmup_disabled` (part `manual`).
          */
         get: operations["getWarmupRun"];
         put?: never;
@@ -7712,6 +7712,7 @@ export interface paths {
          *     different versions after an upgrade was started and until the versions agree again), the target version of the run that is on or stopped, the installed version, platform, package
          *     set and helper of every server, the newest release that the cluster may be upgraded to (when the check found one), and the run (a task of kind `cluster.upgrade`) when there is one.
          *     Since 0.48.0 it also says whether every server has the image run (`imageRun`), the variant of the run (`variant`: `packages` for a task of kind `cluster.upgrade`, `image` for `cluster.upgrade.image`), and, only while an image run waits for a server to run the new image, which server and the identity of the wait (`awaiting`); every server says `fromImage` and `orchestrator`.
+         *     A server from the container image that has no upgrade service (its internal API is off) answers here too, with itself as the only server and `method`; the other operations of the tag answer 422 `unsupported_operation` and say how a container is upgraded.
          *     While the state is `mixed` the operations that the state refuses (rebalance, table operations, bucket moves, export and import, `config.restart`, `preload.*`, `extension.*`)
          *     answer 409 `cluster_upgrade_in_progress`; the allow-list is in `design/cluster-upgrade-phase19.md`, section 9.
          */
@@ -8387,7 +8388,7 @@ export interface paths {
         /**
          * Stop a mirror
          * @description Added in 0.56.0 (phase 25, change data capture). Starts the task `cdc.stop`. Body: `tables` (`keep`: remove the guard and give the tables to the
-         *     requesting role; `drop`: drop them) and the confirmation text. A PostgreSQL source loses its slot and publication. Needs `cdc.enabled` (403
+         *     requesting role; `drop`: drop them) and `confirm`, which must be the text "stop the mirror". A PostgreSQL source loses its slot and publication. Needs `cdc.enabled` (403
          *     `cdc_disabled` while it is off) and a request over TLS.
          */
         post: operations["stopCdcMirror"];
@@ -8412,7 +8413,7 @@ export interface paths {
         /**
          * Copy tables again
          * @description Added in 0.56.0 (phase 25, change data capture). Starts the task `cdc.snapshot.table` for the tables (all when empty). The table is empty and then
-         *     partial for readers: the acknowledgement `table_unavailable:<table>` is required for each (422 `ack_required`). Needs `cdc.enabled` (403
+         *     partial for readers: the acknowledgement `table_unavailable:<table>` is required for each (422 `ack_required`). Only a mirror of a PostgreSQL source (native) can copy a table again: for the other kinds the task fails with `runner_unavailable` (stop the mirror with `tables: keep` and start a new one). The confirmation text is "copy the tables again". Needs `cdc.enabled` (403
          *     `cdc_disabled` while it is off) and a request over TLS.
          */
         post: operations["resnapshotCdcMirror"];
@@ -20083,6 +20084,11 @@ export interface components {
              * @enum {string}
              */
             variant?: "packages" | "image";
+            /**
+             * @description Optional. How a cluster whose servers all run from the container image is upgraded: `containerImage` (no operator: replace the image of each container on its data volume) or `kubernetesOperator`. Absent for a cluster of packages or a mixed one.
+             * @enum {string}
+             */
+            method?: "containerImage" | "kubernetesOperator";
             awaiting?: components["schemas"]["UpgradeAwaiting"];
         };
         /** @description Added in 0.48.0. The server that a run of the image variant waits for to run the new image. Present only while the step `Await image on server <id>` waits and the run is running: it is absent while the run is paused, cancelled, failed or done, so a controller may delete the pod of `serverId` only when it is present. `since` is the identity of this wait: it changes with every pause and every resume. */
@@ -20509,7 +20515,7 @@ export interface components {
             nextCursor: string | null;
         };
         CdcConfirm: {
-            /** @description The confirmation text that the operation names. */
+            /** @description The confirmation text that the operation names, for example "repair the guard" for repairCdcMirrorGuard. */
             confirm: string;
         };
         /** @description Added in 0.56.0 (phase 25). */
@@ -20523,12 +20529,14 @@ export interface components {
         CdcMirrorStop: {
             /** @enum {string} */
             tables: "keep" | "drop";
+            /** @description The text "stop the mirror". */
             confirm: string;
         };
         /** @description Added in 0.56.0 (phase 25). */
         CdcMirrorResnapshot: {
             /** @description Source tables as `schema.table`; all when empty. */
             tables?: string[];
+            /** @description The text "copy the tables again". */
             confirm: string;
             acknowledge?: string[];
         };
@@ -20537,6 +20545,7 @@ export interface components {
             databaseName: string;
             /** @description Tables as `schema.table`. */
             tables: string[];
+            /** @description The text "release the tables". */
             confirm: string;
         };
         /** @description Added in 0.56.0 (phase 25). */
@@ -20572,10 +20581,10 @@ export interface components {
                 maxRunners?: number | null;
                 /**
                  * Format: int64
-                 * @description Consecutive quick failures of the runners of this server's sidecar (0 after a clean end or a long life). Absent when the report has none. Added in 0.6.0.
+                 * @description Consecutive failed runs of the runners of this server's sidecar (an end with an error within 60 s; a runner that lived 60 s clears it; 0 when the last failure is older than 10 minutes). Absent when the report has none. Added in 0.6.0.
                  */
                 runnerFailures?: number | null;
-                /** @description True when runnerFailures is 3 or more: mirrors that need a runner on this server pause as runner_failing. Added in 0.6.0. */
+                /** @description True when runnerFailures is 3 or more: the runners of this server keep failing (each mirror is paused as runner_failing by its own count; the operator shows CdcRunnerReady False). Added in 0.6.0. */
                 runnerFailing?: boolean;
                 /** @description How the last failed runner ended (a short text of the launcher, never a secret). Added in 0.6.0. */
                 lastRunnerExit?: string | null;
@@ -20605,6 +20614,7 @@ export interface components {
         };
         /** @description Added in 0.56.0 (phase 25). */
         CdcFinishRequest: {
+            /** @description The text "finish the mirror: this cannot be undone". */
             confirm: string;
             owner: string;
         };
@@ -27200,6 +27210,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];
         };
@@ -27492,6 +27503,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];
         };
@@ -27545,6 +27557,7 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             405: components["responses"]["MethodNotAllowed"];
+            409: components["responses"]["Conflict"];
             422: components["responses"]["UnprocessableEntity"];
             503: components["responses"]["ServiceUnavailable"];
         };
