@@ -29,8 +29,19 @@ func (s *Server) getCluster(c *call, w http.ResponseWriter, r *http.Request) err
 		return s.storeProblem(r, err, "")
 	}
 	snap := s.deps.Setup.Snapshot()
+	settings, silent := s.leaderSettings(c, r, settings)
+	if !silent {
+		// The replica target is the leader's: a follower's copy may not carry it.
+		sum.UnderReplicatedGroups = max(sum.UnderReplicatedGroups, underReplicated(sum, settings.DefaultReplicaCount))
+		if sum.UnderReplicatedGroups > 0 && sum.Health == "healthy" {
+			sum.Health = "degraded"
+			sum.HealthReasons = append(sum.HealthReasons, "a shard group has fewer standbys than the replica count")
+		}
+	}
+	alerts := s.clusterOpenAlerts(c, r)
+	health, reasons := judgeHealth(sum, alerts, silent)
 	out := api.ClusterOverview{
-		ClusterID: optStr(snap.ClusterID), Name: optStr(snap.ClusterName), Health: sum.Health,
+		ClusterID: optStr(snap.ClusterID), Name: optStr(snap.ClusterName), Health: health, HealthReasons: reasons,
 		Version: s.deps.Version, MapVersion: sum.MapVersion, MapGroupAvailable: sum.MapGroupAvailable,
 		ManagerLeader: s.managerLeader(r.Context()),
 		Servers:       sum.Servers, Buckets: sum.Buckets, DatabaseCount: sum.DatabaseCount,
@@ -39,7 +50,7 @@ func (s *Server) getCluster(c *call, w http.ResponseWriter, r *http.Request) err
 		AutoFailover: api.AutoFailoverSummary{Enabled: settings.AutoFailover.Enabled,
 			EventsSinceReset: settings.AutoFailover.EventsSinceReset, MaxCount: settings.AutoFailover.MaxCount},
 		Features:   settings.Features,
-		OpenAlerts: s.clusterOpenAlerts(c, r),
+		OpenAlerts: alerts,
 		UpdatedAt:  s.now().UTC(),
 	}
 	if out.Rebalance.Reasons == nil {
@@ -122,6 +133,7 @@ func (s *Server) getClusterSettings(_ *call, w http.ResponseWriter, r *http.Requ
 	}
 	s.showMaxAtomic(&v)
 	s.showTrustedOwners(r.Context(), &v)
+	s.addSettingsWarnings(r, &v)
 	s.writeJSON(w, r, http.StatusOK, v)
 	return nil
 }

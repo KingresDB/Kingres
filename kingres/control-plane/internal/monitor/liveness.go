@@ -25,7 +25,7 @@ func PeerLivenessConditions(server string, state ha.PeerState, silence time.Dura
 	switch state {
 	case ha.PeerDead:
 		return []Condition{{"serverDown", "critical", subject,
-			fmt.Sprintf("Server %s has sent no heartbeat for %d seconds and is considered dead.", server, secs)}}
+			fmt.Sprintf("Server %s has sent no heartbeat for %d seconds and is considered dead. The number is the silence at the last check, not at the time the alert was raised.", server, secs)}}
 	case ha.PeerSuspect:
 		return []Condition{{"serverSuspect", "warning", subject,
 			fmt.Sprintf("Server %s has sent no heartbeat for %d seconds.", server, secs)}}

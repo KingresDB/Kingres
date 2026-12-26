@@ -678,6 +678,23 @@ func (p *mapPorts) PauseRebalance(ctx context.Context) (int, error) {
 	return rebalance.PauseForMapGroupFailover(ctx, c)
 }
 
+// WarnRun adds an event to the failover report of a task (mapgroup.runWarner); once per kind.
+func (p *mapPorts) WarnRun(ctx context.Context, taskID int64, step, kind string, detail map[string]any) error {
+	c, err := p.m.sysConn(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	b, err := json.Marshal(detail)
+	if err != nil {
+		return err
+	}
+	_, err = c.Exec(ctx, `INSERT INTO kingres_cp.failover_event (task_id, seq, group_id, step, kind, detail)
+		SELECT $1, coalesce(max(seq), 0) + 1, 0, $2, $3, $4 FROM kingres_cp.failover_event WHERE task_id = $1
+		HAVING count(*) FILTER (WHERE kind = $3) = 0`, taskID, step, kind, b)
+	return err
+}
+
 // RecordTask records the task of the failover from the journal, on the promoted instance: group 0 first, then the ordinary groups
 // whose primary runs on the old leader's server (they get the normal steps).
 func (p *mapPorts) RecordTask(ctx context.Context, j journal.Journal) (int64, error) {
@@ -749,7 +766,7 @@ func (p *mapPorts) RecordTask(ctx context.Context, j journal.Journal) (int64, er
 		return 0, err
 	}
 	if j.Trigger == "automatic" {
-		p.m.pl.Alert(ctx, "autoFailoverTriggered", "info", "cluster", "An automatic failover of server "+j.OldServer+" ended: the map group was promoted.", true)
+		p.m.pl.Alert(ctx, "autoFailoverTriggered", "info", "cluster", "An automatic failover of server "+j.OldServer+" is in progress: the map group was promoted and the remaining steps follow (see the failover report).", true)
 	}
 	return id, nil
 }
