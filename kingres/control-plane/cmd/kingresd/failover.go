@@ -200,6 +200,16 @@ func (p *foPeers) StandbysGone(ctx context.Context, server, gone string, ttl tim
 	return p.do(ctx, server, "POST", "/failover/standbys-gone", standby.GoneRequest{Server: gone, TTLMs: ttl.Milliseconds()}, nil)
 }
 
+func (p *foPeers) DeclareGone(ctx context.Context, server, gone string, ttl time.Duration) (bool, error) {
+	var out standby.GoneAnswer
+	err := p.do(ctx, server, "POST", "/failover/standbys-gone", standby.GoneRequest{Server: gone, TTLMs: ttl.Milliseconds()}, &out)
+	return out.Made, err
+}
+
+func (p *foPeers) ClearGone(ctx context.Context, server, gone string) error {
+	return p.do(ctx, server, "POST", "/failover/standbys-gone", standby.GoneRequest{Server: gone, Clear: true}, nil)
+}
+
 func (p *foPeers) Demote(ctx context.Context, server string, r failover.DemoteRequest) (failover.DemoteAnswer, error) {
 	var out failover.DemoteAnswer
 	ctx, cancel := context.WithTimeout(ctx, failover.DemoteCallBound)

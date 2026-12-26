@@ -261,22 +261,26 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 			}
 		}()
 	}
+	// The long holders and the mover end with the workers: a run that reaches its targets before the duration must not wait for the ceiling.
+	stopCtx, stop := context.WithCancel(runCtx)
+	defer stop()
+	var bg sync.WaitGroup
 	for i := 0; i < cfg.LongHolders; i++ {
-		wg.Add(1)
+		bg.Add(1)
 		go func(i int) {
-			defer wg.Done()
-			longHolder(runCtx, cfg, i)
+			defer bg.Done()
+			longHolder(stopCtx, cfg, i)
 		}(i)
 	}
 	// moves under load
 	if cfg.MoveEvery > 0 {
-		wg.Add(1)
+		bg.Add(1)
 		go func() {
-			defer wg.Done()
+			defer bg.Done()
 			mrng := rand.New(rand.NewSource(cfg.Seed + 77))
-			for runCtx.Err() == nil {
+			for stopCtx.Err() == nil {
 				select {
-				case <-runCtx.Done():
+				case <-stopCtx.Done():
 					return
 				case <-time.After(cfg.MoveEvery):
 				}
@@ -288,6 +292,8 @@ func Run(ctx context.Context, cfg Config) (*Report, error) {
 	}
 	// the run ends when the workers have finished
 	wg.Wait()
+	stop()
+	bg.Wait() // a move in flight is finished (it runs with runCtx), a holder commits
 	rep.Elapsed = time.Since(start)
 	if cfg.Nemesis != nil {
 		if err := cfg.Nemesis.Stop(env); err != nil {

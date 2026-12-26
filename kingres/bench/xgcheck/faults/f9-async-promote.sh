@@ -11,7 +11,7 @@
 #
 # STEPS
 # 1 base backup of node 2 into ${XG_DIR}/standby2, asynchronous streaming, start it
-# 2 read the epoch counter of node 2 (xg_status()) and let the workload run (started by the caller)
+# 2 read the epoch counter of node 2 (kingres.internal_xg_epoch(), the committed value of kingres.xg_gate) and let the workload run (started by the caller)
 # 3 immediate stop of node 2 and promotion of the standby; read the counter again
 # 4 print both counters; the caller feeds the history to kingres-xgcheck
 #
@@ -35,10 +35,9 @@ sbport=$(( $(p 2) + 100 ))
 "${PGBIN}/pg_basebackup" -h 127.0.0.1 -p "$(p 2)" -D "${sb}" -R -X stream -c fast >/dev/null
 printf "port = %s\nunix_socket_directories = '%s'\nsynchronous_commit = off\n" "${sbport}" "${sb}" >> "${sb}/postgresql.conf"
 "${PGBIN}/pg_ctl" -D "${sb}" -l "${XG_DIR}/standby2.log" -w -t 60 start >/dev/null
-before="$(q 2 "SELECT epoch FROM kingres.xg_epoch" 2>/dev/null || echo unknown)"
 sleep "${XG_F9_DELAY:-10}"
-before="$(q 2 "SELECT epoch FROM kingres.xg_epoch" 2>/dev/null || echo unknown)"
+before="$(q 2 "SELECT kingres.internal_xg_epoch()" 2>/dev/null || echo unknown)"
 "${PGBIN}/pg_ctl" -D "${XG_DIR}/n2" -m immediate -w -t 30 stop >/dev/null
 "${PGBIN}/pg_ctl" -D "${sb}" -w -t 60 promote >/dev/null
-after="$("${PGBIN}/psql" -X -q -At -h 127.0.0.1 -p "${sbport}" postgres -c "SELECT epoch FROM kingres.xg_epoch" 2>/dev/null || echo unknown)"
-say "counter before the stop: ${before}, on the promoted standby: ${after} (the table name of the counter is a guess of this script: adapt it to the built surface)"
+after="$("${PGBIN}/psql" -X -q -At -h 127.0.0.1 -p "${sbport}" postgres -c "SELECT kingres.internal_xg_epoch()" 2>/dev/null || echo unknown)"
+say "counter before the stop: ${before}, on the promoted standby: ${after}"
