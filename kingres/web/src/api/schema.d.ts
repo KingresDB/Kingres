@@ -8388,7 +8388,7 @@ export interface paths {
         /**
          * Stop a mirror
          * @description Added in 0.56.0 (phase 25, change data capture). Starts the task `cdc.stop`. Body: `tables` (`keep`: remove the guard and give the tables to the
-         *     requesting role; `drop`: drop them) and the confirmation text. A PostgreSQL source loses its slot and publication. Needs `cdc.enabled` (403
+         *     requesting role; `drop`: drop them) and `confirm`, which must be the text "stop the mirror". A PostgreSQL source loses its slot and publication. Needs `cdc.enabled` (403
          *     `cdc_disabled` while it is off) and a request over TLS.
          */
         post: operations["stopCdcMirror"];
@@ -8413,7 +8413,7 @@ export interface paths {
         /**
          * Copy tables again
          * @description Added in 0.56.0 (phase 25, change data capture). Starts the task `cdc.snapshot.table` for the tables (all when empty). The table is empty and then
-         *     partial for readers: the acknowledgement `table_unavailable:<table>` is required for each (422 `ack_required`). Needs `cdc.enabled` (403
+         *     partial for readers: the acknowledgement `table_unavailable:<table>` is required for each (422 `ack_required`). Only a mirror of a PostgreSQL source (native) can copy a table again: for the other kinds the task fails with `runner_unavailable` (stop the mirror with `tables: keep` and start a new one). The confirmation text is "copy the tables again". Needs `cdc.enabled` (403
          *     `cdc_disabled` while it is off) and a request over TLS.
          */
         post: operations["resnapshotCdcMirror"];
@@ -20515,7 +20515,7 @@ export interface components {
             nextCursor: string | null;
         };
         CdcConfirm: {
-            /** @description The confirmation text that the operation names. */
+            /** @description The confirmation text that the operation names, for example "repair the guard" for repairCdcMirrorGuard. */
             confirm: string;
         };
         /** @description Added in 0.56.0 (phase 25). */
@@ -20529,12 +20529,14 @@ export interface components {
         CdcMirrorStop: {
             /** @enum {string} */
             tables: "keep" | "drop";
+            /** @description The text "stop the mirror". */
             confirm: string;
         };
         /** @description Added in 0.56.0 (phase 25). */
         CdcMirrorResnapshot: {
             /** @description Source tables as `schema.table`; all when empty. */
             tables?: string[];
+            /** @description The text "copy the tables again". */
             confirm: string;
             acknowledge?: string[];
         };
@@ -20543,6 +20545,7 @@ export interface components {
             databaseName: string;
             /** @description Tables as `schema.table`. */
             tables: string[];
+            /** @description The text "release the tables". */
             confirm: string;
         };
         /** @description Added in 0.56.0 (phase 25). */
@@ -20578,10 +20581,10 @@ export interface components {
                 maxRunners?: number | null;
                 /**
                  * Format: int64
-                 * @description Consecutive quick failures of the runners of this server's sidecar (0 after a clean end or a long life). Absent when the report has none. Added in 0.6.0.
+                 * @description Consecutive failed runs of the runners of this server's sidecar (an end with an error within 60 s; a runner that lived 60 s clears it; 0 when the last failure is older than 10 minutes). Absent when the report has none. Added in 0.6.0.
                  */
                 runnerFailures?: number | null;
-                /** @description True when runnerFailures is 3 or more: mirrors that need a runner on this server pause as runner_failing. Added in 0.6.0. */
+                /** @description True when runnerFailures is 3 or more: the runners of this server keep failing (each mirror is paused as runner_failing by its own count; the operator shows CdcRunnerReady False). Added in 0.6.0. */
                 runnerFailing?: boolean;
                 /** @description How the last failed runner ended (a short text of the launcher, never a secret). Added in 0.6.0. */
                 lastRunnerExit?: string | null;
@@ -20611,6 +20614,7 @@ export interface components {
         };
         /** @description Added in 0.56.0 (phase 25). */
         CdcFinishRequest: {
+            /** @description The text "finish the mirror: this cannot be undone". */
             confirm: string;
             owner: string;
         };
