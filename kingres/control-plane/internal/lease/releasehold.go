@@ -30,6 +30,11 @@ func ReleaseHold(dir string, group int32, lost string) (candidate string, err er
 	if candidate != "" && candidate != lost {
 		return candidate, fmt.Errorf("lease: the hold was made for %s, not for %s", candidate, lost)
 	}
+	if lost != "" {
+		if err := writeLostHolder(dir, group, lost); err != nil {
+			return candidate, fmt.Errorf("lease: recording the declaration: %w", err)
+		}
+	}
 	if err := pki.WriteFile(MarkerPath(dir, WaitMarker, group), []byte("waiting for the group lease\n"), 0o600); err != nil {
 		return candidate, fmt.Errorf("lease: writing the wait marker: %w", err)
 	}

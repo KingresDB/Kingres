@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -89,6 +90,10 @@ func startLeases(d *haDeps) error {
 		// availability. The standby manager answers from local knowledge.
 		Enforced: func(g int32) bool { return d.Fault.ForceEnforce() || d.Registry.Standbys().HasStandby(g) },
 		Dir:      leaseDir, WatchdogFileFor: wd.leaseFile, EnsureWatchdogFor: wd.ensure, Log: d.Log,
+		// Before the lease of a held primary is asked for, the other servers confirm that the group did not move away (issue 120).
+		Confirm: func(ctx context.Context, group int32, members []string, own []lease.Entry, lost string) error {
+			return lease.ConfirmPrimary(ctx, peerView{pc: pc, fault: d.Fault}, d.ServerHost, group, members, own, lost)
+		},
 		Audit: func(ctx context.Context, action string, group int32, detail string) {
 			d.Audit(ctx, audit.Event{Actor: "system", Source: "system", Action: action, ResourceType: "shardGroup", ResourceID: fmt.Sprint(group),
 				Outcome: audit.OutcomeSuccess, Details: map[string]any{"detail": detail}})
@@ -164,7 +169,7 @@ func startLeases(d *haDeps) error {
 	})
 	d.Calls.Register("GET /lease/state", func(context.Context, string, []byte) (any, error) {
 		return leaseState{Server: d.ServerHost, Grants: grantor.Snapshot(), Leases: mgr.Info(),
-			DurationMs: d.Cfg.HA.LeaseDuration.Milliseconds(), MarginMs: grantor.Margin().Milliseconds()}, nil
+			DurationMs: d.Cfg.HA.LeaseDuration.Milliseconds(), MarginMs: grantor.Margin().Milliseconds(), Primaries: localClaims(d, mgr, grantor.Snapshot())}, nil
 	})
 
 	d.WG.Add(1)
@@ -183,6 +188,9 @@ type leaseState struct {
 	// safety argument needs them equal on every server, so a failover compares them first.
 	DurationMs int64 `json:"durationMs"`
 	MarginMs   int64 `json:"marginMs"`
+	// Primaries are the groups whose primary the answering server runs or is taking over (claimedGroups). Never null from a server that knows the
+	// field: a held old primary that gets no list from the server it has to ask stays held.
+	Primaries []int32 `json:"primaries"`
 }
 
 // peerVoter asks another server's grantor over the internal API.
@@ -204,6 +212,68 @@ func (v peerVoter) Grant(ctx context.Context, server string, req lease.Request) 
 	var r lease.Reply
 	err := v.pc.Do(ctx, server, http.MethodPost, "/lease/grant", req, &r)
 	return r, err
+}
+
+// peerView asks another server what the confirmation of a held primary needs (lease.ClusterView).
+type peerView struct {
+	pc    *peerclient.Client
+	fault *fault.Hook
+}
+
+func (v peerView) Grants(ctx context.Context, server string) ([]lease.Entry, error) {
+	if v.fault.LeaseBlackout() {
+		return nil, errors.New("fault: the lease requests of this process are blacked out")
+	}
+	var out leaseState
+	if err := v.pc.Do(ctx, server, http.MethodGet, "/lease/state", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Grants, nil
+}
+
+// Claims reads GET /lease/state and not GET /failover/state: a held server is not the leader, and only that call answers every member.
+func (v peerView) Claims(ctx context.Context, server string, group int32) (bool, error) {
+	var out leaseState
+	if err := v.pc.Do(ctx, server, http.MethodGet, "/lease/state", nil, &out); err != nil {
+		return false, err
+	}
+	if out.Primaries == nil {
+		return false, errors.New("the server does not say which primaries it runs")
+	}
+	return slices.Contains(out.Primaries, group), nil
+}
+
+// localClaims gathers what claimedGroups reads from this server.
+func localClaims(d *haDeps, mgr *lease.Manager, grants []lease.Entry) []int32 {
+	var roles []instance.Role
+	for _, li := range d.Svc.LocalInstances() {
+		roles = append(roles, li.Role)
+	}
+	var adopted []int32
+	for _, e := range grants {
+		if a, _, _ := mgr.Adopted(e.Group); a != "" {
+			adopted = append(adopted, e.Group)
+		}
+	}
+	return claimedGroups(d.ServerHost, roles, d.Registry.Leases().Info(), adopted)
+}
+
+// claimedGroups are the groups whose primary a server runs or is taking over: the role files (they are on disk, so a server that has just started
+// answers as well), the adopted leases, and the leases of its own that it holds or lost.
+func claimedGroups(self string, roles []instance.Role, leases []ha.LeaseInfo, adopted []int32) []int32 {
+	out := append([]int32{}, adopted...)
+	for _, r := range roles {
+		if r.Role == instance.RolePrimary {
+			out = append(out, r.Group)
+		}
+	}
+	for _, l := range leases {
+		if l.Holder == self && (l.State == lease.StateHeld || l.State == lease.StateLost) {
+			out = append(out, l.Group)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // localInstance is one primary instance of this server (the directory id is what the

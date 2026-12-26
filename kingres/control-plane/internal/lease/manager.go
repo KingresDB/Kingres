@@ -98,6 +98,8 @@ type Config struct {
 	// EnsureWatchdog makes sure the watchdog runs next to the instance; called
 	// after a successful renewal of an enforced group.
 	EnsureWatchdog func()
+	// Confirm is asked before the lease of a primary that is held back is requested (ConfirmPrimary; nil: not asked).
+	Confirm func(ctx context.Context, group int32, members []string, own []Entry, lost string) error
 	// Audit records an audited event (nil: none).
 	Audit func(ctx context.Context, action string, group int32, detail string)
 	Log   *slog.Logger
@@ -183,6 +185,8 @@ type Manager struct {
 	relinq  map[int32]bool
 	// ambWarned is when the warning about an unattributed instance of the group was last logged.
 	ambWarned map[int32]time.Duration
+	// unconfirmed is, per group, why the last confirmation of a held primary failed ("" when it did not).
+	unconfirmed map[int32]string
 	// fenceFail is the set of groups whose last fence could not stop an instance (the alert oldPrimaryNotStopped, F2-05).
 	fenceFail map[int32]bool
 }
@@ -395,7 +399,7 @@ func (m *Manager) renewOne(ctx context.Context, g int32) {
 	// A group that was released or handed over meanwhile is not asked for (F2-02). The check is made with the round lock
 	// held, which ReleaseGroup waits for.
 	m.warnUnattributed(g)
-	if t, ok := m.topologyNow(); ok && m.mayRenew(g, t) {
+	if t, ok := m.topologyNow(); ok && m.mayRenew(g, t) && m.confirmHeld(ctx, g, t.Members) {
 		m.round(ctx, g, t.Members)
 	}
 	rl.Unlock()
@@ -595,6 +599,7 @@ func (m *Manager) startPrimary(ctx context.Context, group int32, wasLost bool) {
 			removeMarker(m.c.Dir, n, group)
 		}
 	}
+	_ = os.Remove(MarkerPath(m.c.Dir, lostHolderMarker, group)) // the declaration was for this hold only
 	if len(marks) > 0 {
 		inst, have := m.instance(group)
 		var err error

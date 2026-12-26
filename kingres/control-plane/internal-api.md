@@ -439,13 +439,13 @@ written the answer is `503 unavailable` and nothing was granted. `dryRun: true` 
 nothing (the tests use it to see the earliest moment a new holder could be granted; part 2 uses it to wait for the old
 lease). The call is refused while the server is not clustered (`409`/`not_available` through the call table).
 
-`GET /lease/state`: this server's knowledge of the leases.
+`GET /lease/state`: this server's knowledge of the leases. `primaries` lists the groups whose primary this server runs or is taking over (its role files, adopted leases, leases it holds or lost); it is never null. A held old primary reads it before it asks for its lease again (issue 120) and stays held when the list is missing.
 
 ```
 {"server": "10.0.0.11",
  "grants":  [{"group": 2, "holder": "10.0.0.12", "remainingMs": 7300}],
  "leases":  [{"group": 1, "holder": "10.0.0.11", "state": "held", "remainingMillis": 3900, "enforced": true}],
- "durationMs": 10000, "marginMs": 3000}
+ "durationMs": 10000, "marginMs": 3000, "primaries": [1]}
 ```
 
 `grants` are the leases this server granted (remaining time, margin not included); `leases` merges the leases this server
@@ -549,7 +549,7 @@ refuses the failover with `version_mismatch` at the request), never as `no_insta
 | `POST /failover/unquiesce` `{group}` (leader, or held back) | puts the rules back, lifts the hold of the entry point. Nothing to put back is not an error. |
 | `POST /failover/mark` `{group, expectedTerm}` (leader) | `SELECT kingres.switchover_mark()` on the primary of the group -> `{mark}` (a WAL position). `409 not_primary`, `409 stale_term`, `503 unavailable`. |
 | `POST /failover/verify` `{group, instanceId, mark}` or `{group, instanceId, checkpoint, clusterState}` (leader) | on the server of the standby: without `checkpoint` `kingres.switchover_replayed(mark)`, with it `kingres.switchover_verify(checkpoint, clusterState)` -> `{ok}`. A proof that can never be made (SQLSTATE `KS006`) is `409 unprovable`. `409 not_standby`. |
-| `POST /failover/resume` `{group}` (leader) | the rollback of a switchover whose old primary was stopped: the hand-over marker is removed and, when the instance does not run, the wait marker is written, so that the lease rounds start the primary again once this server holds the lease. Idempotent. |
+| `POST /failover/resume` `{group, expectedTerm, unpromoted}` (leader) | the rollback of a switchover whose old primary was stopped: the hand-over marker is removed and, when the instance does not run, the wait marker is written, so that the lease rounds start the primary again once this server holds the lease. `unpromoted` (optional) names the candidate on which the leader knows nothing was promoted: its grant records then do not hold this primary back. Idempotent. |
 | `POST /standby/repoint` `{group, standbyId, instanceId, primaryHost, primaryPort, expectedTerm}` | on another standby's server: create the standby's slot on the new primary, rewrite `primary_conninfo` and `primary_slot_name`, reload, wait up to 60 s for the walreceiver; `{streaming, state}`. |
 
 `GET /lease/state` already carries `durationMs` and `marginMs` of the answering server; the request is refused (`lease_settings_differ`) when two servers

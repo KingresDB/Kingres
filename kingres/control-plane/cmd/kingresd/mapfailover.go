@@ -95,8 +95,10 @@ type mapFailover struct {
 	candidateOf     func(ctx context.Context) (string, error) // the server that runs the bootstrap (nil: chosen from the standbys of the map group)
 	heldBack        func() bool
 	endHold         func(ctx context.Context) error
-	queryInRec      func(ctx context.Context, id int) (bool, error)
-	controlDataOf   func(ctx context.Context, id int) (map[string]string, error)
+	// declareLost records the operator's declaration that a server is lost for the lease manager (nil: none).
+	recordLost    func(server string) error
+	queryInRec    func(ctx context.Context, id int) (bool, error)
+	controlDataOf func(ctx context.Context, id int) (map[string]string, error)
 	// adoptCA makes this server the holder of the CA from its sealed copy of the key (escrow of the CA key); nil: no escrow.
 	adoptCA func(ctx context.Context) (bool, error)
 

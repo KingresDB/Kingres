@@ -1025,6 +1025,14 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	foDeps.d = hd
 	hd.UnavailablePrimaries = pg.UnavailablePrimaries
 	hd.MapFailover = foDeps.mf
+	if foDeps.mf != nil {
+		foDeps.mf.recordLost = func(server string) error {
+			if hd.LeaseMgr == nil {
+				return nil // no lease protocol runs, nothing confirms
+			}
+			return hd.LeaseMgr.DeclareLost(0, server)
+		}
+	}
 	hd.IdentityCheck = newIdentityChecker(authn, serverHost)
 	// The declaration that a server is lost is checked at a held-back old leader against the administrators' keys that this server cached on disk (adminkeys.go).
 	adminKeyCache := openAdminKeys(filepath.Join(cfg.DataDir, "failover"), func() string { return node.Snapshot().ClusterID }, cfg.HA.AdminKeysMaxAge, log)

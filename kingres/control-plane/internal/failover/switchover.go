@@ -137,6 +137,8 @@ func (r *Runner) chooseGraceful(ctx context.Context, env *task.Env, sc *stepCtx)
 // stopped, is started again by its lease manager (the wait marker). It never runs for a group that was promoted.
 func (r *Runner) rollbackSwitchover(ctx context.Context, taskID int64, in Input, g int32, newServer string, term int64) (handedOver bool) {
 	ctx = context.WithoutCancel(ctx)
+	// unpromoted is the server that the old primary need not ask before it takes the lease again: nothing was promoted there.
+	unpromoted := newServer
 	if g == 0 && newServer != "" {
 		// The bootstrap of the candidate that this task started is asked FIRST (F5-03): it is given up (and lets go of its lease), or it answers that it promoted or
 		// may have, in which case nothing is rolled back: the old leader stays held back and the candidate goes on. Only then are the leases released and the old
@@ -150,6 +152,7 @@ func (r *Runner) rollbackSwitchover(ctx context.Context, taskID int64, in Input,
 			// stopped system database (F6-04). The rollback goes on all the same, and that is safe against two primaries only because of the lease: the candidate's
 			// own kingresd renews its lease and attaches a promoted instance to it, so this server's primary, started again, cannot win the lease from a promoted
 			// candidate and waits for it (the wait marker). The risk is therefore named in the log and never taken silently.
+			unpromoted = "" // not known: the old leader stays held until the candidate answers
 			r.log().Warn("failover: the bootstrap of the map group could not be given up and it is not known whether the candidate promoted; the old leader is started again and the lease decides which of the two runs",
 				"server", newServer, "error", err)
 		}
@@ -162,7 +165,7 @@ func (r *Runner) rollbackSwitchover(ctx context.Context, taskID int64, in Input,
 	// the server answers again (F4-02), whatever became of this task. The map group is not in that loop: its old leader resolves a hold that nothing owns
 	// by itself (F6-01, resolveHeldBack of kingresd). POST /failover/resume stays leader-only on purpose, unlike unquiesce, unfreeze and state: it starts a
 	// primary, which a held-back server must not do on the word of its peers; it answers 503 until its instance can be read, and Repair repeats it.
-	if err := r.Peers.Resume(ctx, in.oldOf(g), ResumeRequest{Group: g, ExpectedTerm: term}); err != nil {
+	if err := r.Peers.Resume(ctx, in.oldOf(g), ResumeRequest{Group: g, ExpectedTerm: term, Unpromoted: unpromoted}); err != nil {
 		r.log().Warn("failover: the old primary could not be resumed; the repair of switchovers will try again", "group", g, "server", in.oldOf(g), "error", err)
 	}
 	if err := r.Peers.Unquiesce(ctx, in.oldOf(g), QuiesceRequest{Group: g, ExpectedTerm: term}); err != nil {

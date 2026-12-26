@@ -530,7 +530,7 @@ func (m *Manager) BecameStandby(group int32, leaseFile string) error {
 	}
 	var first error
 	m.ForgetCandidate(group)
-	for _, base := range []string{RelinquishedMarker, FencedMarker, WaitMarker} {
+	for _, base := range []string{RelinquishedMarker, FencedMarker, WaitMarker, lostHolderMarker} {
 		if err := os.Remove(MarkerPath(m.c.Dir, base, group)); err != nil && !errors.Is(err, os.ErrNotExist) && first == nil {
 			first = err
 		}

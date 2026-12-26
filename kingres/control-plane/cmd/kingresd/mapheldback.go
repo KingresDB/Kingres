@@ -325,6 +325,12 @@ func (m *mapFailover) resolveHeldBack(ctx context.Context, strict bool, lost str
 			return false, "the server " + lost + " is not seen dead by this server any more (it is " + st + ")"
 		}
 	}
+	if lost != "" && m.recordLost != nil {
+		// The operator's declaration lets this server take the lease again although the grant records name the lost server.
+		if err := m.recordLost(lost); err != nil {
+			return false, "the declaration could not be recorded: " + err.Error()
+		}
+	}
 	if err := m.endTheHold(ctx); err != nil {
 		return false, err.Error()
 	}
