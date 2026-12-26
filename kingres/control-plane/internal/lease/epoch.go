@@ -52,20 +52,6 @@ func (g *Grantor) accepts(holder string, req Request, rec EpochRecord, known boo
 	return req.Epoch > rec.Epoch || rec.Epoch == 0 || rec.Owner == holder
 }
 
-// DeclareNewCluster says that no group of this cluster was ever promoted, so a grantor without a file may grant at once. Only the
-// bootstrap of a new cluster calls it: it is never guessed from an empty directory, and a server that joins a cluster must not call it.
-func (g *Grantor) DeclareNewCluster() error {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	was := g.blank
-	g.blank = false
-	if err := g.persistLocked(); err != nil {
-		g.blank = was
-		return fmt.Errorf("lease: recording that the cluster is new: %w", err)
-	}
-	return nil
-}
-
 // OpenGrantor is NewGrantor for kingresd. A missing grants file means one of two things, and they are told apart explicitly: a server of a
 // cluster that never wrote one with 0.6.0 (marker is absent: it was upgraded, and no epoch existed when it ran 0.5.x, so it has lost
 // nothing), or a file that was lost, or a server that is not a member yet (the grantor abstains).
