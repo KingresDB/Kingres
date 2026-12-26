@@ -169,7 +169,7 @@ poll_redundancy() {
 # 3. the fault, with its wall time taken immediately before the command (the same commands as failover.sh)
 case "${fault}" in
   P1) event fault; docker kill "${victim}" >/dev/null ;;
-  P2) event fault; docker network disconnect "${KGB_NET}" "${victim}" ;;
+  P2) victim_ip="$(kgb_ip_of "${victim}")"; [ -n "${victim_ip}" ] || die "no address of ${victim} on ${KGB_NET}"; event fault; docker network disconnect "${KGB_NET}" "${victim}" ;;
   P3)
     # shellcheck disable=SC2016 # the commands run inside the container
     if [ "${system}" = s2 ]; then pidcmd='head -1 /pgdata/data/postmaster.pid'; else pidcmd='for f in /var/lib/kingres/instances/*/pgdata/postmaster.pid; do p=$(sed -n 4p "$f"); if [ "$p" = 5432 ]; then head -1 "$f"; fi; done; true'; fi
@@ -191,7 +191,7 @@ poll_promotion &
 promo_pid=$!
 case "${fault}" in
   P1) hold_down; event repair; docker start "${victim}" >/dev/null ;;
-  P2) hold_down; event repair; docker network connect "${KGB_NET}" "${victim}" || true ;;
+  P2) hold_down; event repair; kgb_reconnect "${victim}" "${victim_ip}" ;;
   P3) event repair ;; # the control process restarts the instance; no promotion is expected, one that comes is recorded by the poll
   P4) hold_down; event repair; docker exec "${victim}" kill -CONT "${pid}" || true ;;
 esac

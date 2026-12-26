@@ -54,3 +54,26 @@ func TestFailedRunsAndTransientFindingsListedFirst(t *testing.T) {
 		t.Error("an invalid repetition entered a figure")
 	}
 }
+
+// The label of the owner's decision of 2026-12-22 belongs to every S2 P4 cell and to the findings of it, and to no other cell.
+func TestPatroniP4LabelIsAlwaysPrinted(t *testing.T) {
+	d := t.TempDir()
+	ok := "tps\t100\ttx/s\ncheck_violations\t0\tfindings\n"
+	for _, id := range []string{"w9fo__s2__floor-P4", "w9fo__s2__floor-P1", "w9fo__s4__timeout30-P4"} {
+		put(t, filepath.Join(d, "cells", id, "rep1", "summary.tsv"), ok)
+		put(t, filepath.Join(d, "cells", id, "rep1", "meta.json"), `{"valid":true,"reason":""}`)
+	}
+	put(t, filepath.Join(d, "cells", "w9fo__s2__floor-P4", "rep2-failed1", "summary.tsv"), "check_violations\t8\tfindings\n")
+	put(t, filepath.Join(d, "cells", "w9fo__s2__floor-P4", "rep2-failed1", "meta.json"), `{"valid":false,"kind":"violation","reason":"x"}`)
+	var b bytes.Buffer
+	if err := writeCampaignReport(d, &b); err != nil {
+		t.Fatal(err)
+	}
+	s := b.String()
+	if n := strings.Count(s, patroniP4Label); n != 2 { // the finding and the cell
+		t.Errorf("the label appears %d times, want 2 (finding and cell):\n%s", n, s)
+	}
+	if !strings.Contains(patroniP4Label, "This result says nothing about Patroni with a watchdog.") || !strings.HasPrefix(patroniP4Label, "Patroni ran without a watchdog because WSL2 has none.") {
+		t.Error("the label text is not the owner's")
+	}
+}

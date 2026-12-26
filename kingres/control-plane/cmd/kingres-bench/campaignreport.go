@@ -31,6 +31,18 @@ const reportLabel = "**One developer machine, a WSL2 virtual machine, not dedica
 // reportShort is printed under the heading of every cell, so that no table is read without it.
 const reportShort = "_One developer machine (WSL2), not dedicated hardware: figures compare systems under the same conditions and are not capacity claims. Failed and unknown transfers are different failure modes and are not comparable between systems._"
 
+// patroniP4Label is printed with every result of the fault P4 on S2 (and in the findings that name it): the owner decided on 2026-12-22 that the result is published only with it.
+// It is generated here so that no table and no finding can be written without it.
+const patroniP4Label = "Patroni ran without a watchdog because WSL2 has none. Patroni's documentation says a watchdog is needed to prevent this loss. This result says nothing about Patroni with a watchdog."
+
+// cellLabel is the fixed text that belongs to a cell whatever its figures are (empty when there is none).
+func cellLabel(system, params string) string {
+	if system == "s2" && strings.HasSuffix(params, "-P4") {
+		return patroniP4Label
+	}
+	return ""
+}
+
 type figure struct {
 	vals []float64
 	unit string
@@ -107,6 +119,9 @@ func writeCampaignReport(dir string, w io.Writer) error {
 	var findings []string
 	for _, c := range cells {
 		for _, why := range c.findings {
+			if l := cellLabel(c.system, c.params); l != "" {
+				why += " [" + l + "]"
+			}
 			findings = append(findings, fmt.Sprintf("- %s | %s | %s: %s", c.workload, c.system, c.params, why))
 		}
 	}
@@ -130,6 +145,9 @@ func writeCampaignReport(dir string, w io.Writer) error {
 		}
 		fmt.Fprintf(w, "### %s, %s (%d valid repetition(s), %d invalid%s)\n\n", c.system, c.params, c.reps-c.invalid, c.invalid, hv)
 		fmt.Fprintf(w, "%s\n\n", reportShort)
+		if l := cellLabel(c.system, c.params); l != "" {
+			fmt.Fprintf(w, "**%s**\n\n", l)
+		}
 		for _, why := range c.invalidWhy {
 			fmt.Fprintf(w, "- invalid repetition: %s\n", why)
 		}

@@ -164,3 +164,17 @@ kgb_clock_check() {
   # it lies in [h1, h2] within 0.25 s
   awk -v a="${h1}" -v b="${h2}" -v c="${c}" 'BEGIN { exit (c >= a - 0.25 && c <= b + 0.25) ? 0 : 1 }'
 }
+
+# kgb_ip_of CONTAINER prints the address of the container on the benchmark network (empty when it is not connected).
+kgb_ip_of() { docker inspect --format "{{with index .NetworkSettings.Networks \"${KGB_NET}\"}}{{.IPAddress}}{{end}}" "$1"; }
+
+# kgb_reconnect CONTAINER ADDRESS ends the isolation of the fault P2: the container is connected to the benchmark network again WITH ITS OLD ADDRESS (a plain
+# "docker network connect" gives it a new one, so the cell would have measured a partition plus an address change, and KingresDB's access rules, which are keyed to the
+# address, would refuse the returning server). It fails loudly when the connect fails or the address is not the old one: the cell must not go on.
+kgb_reconnect() {
+  local c="$1" ip="$2" now
+  [ -n "${ip}" ] || die "no recorded address of ${c}: the reconnect would change it"
+  docker network connect --ip "${ip}" "${KGB_NET}" "${c}" || die "the reconnect of ${c} to ${KGB_NET} with its address ${ip} failed"
+  now="$(kgb_ip_of "${c}")"
+  [ "${now}" = "${ip}" ] || die "${c} came back with the address '${now}', not ${ip}"
+}
