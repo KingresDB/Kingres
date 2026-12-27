@@ -38,6 +38,8 @@ type SourceSequence struct {
 	Cycle     bool
 	// UsedByMirroredColumn is false for a sequence that no mirrored column uses (and for an Oracle sequence that only a trigger uses).
 	UsedByMirroredColumn bool
+	// Nullable says that the target column takes NULL and is no identity column yet: PostgreSQL makes an identity only of a NOT NULL column.
+	Nullable bool
 }
 
 // LastUsed is the last number the source handed out, 0 when it never handed one out.
@@ -66,8 +68,8 @@ const (
 	DispReported Disposition = "reported"
 )
 
-// ClassifySequence decides what the cutover does with a source sequence: a sequence that no mirrored column uses, a cycling one and one with a negative step are
-// reported, never set, and need the acknowledgement sequence_skipped:<name> (the reason is returned).
+// ClassifySequence decides what the cutover does with a source sequence: a sequence that no mirrored column uses, a cycling one, one with a negative step and one of a column that takes
+// NULL are reported, never set, and need the acknowledgement sequence_skipped:<name> (the reason is returned).
 func ClassifySequence(s SourceSequence) (Disposition, string) {
 	switch {
 	case !s.UsedByMirroredColumn:
@@ -76,6 +78,8 @@ func ClassifySequence(s SourceSequence) (Disposition, string) {
 		return DispReported, "cycling"
 	case s.Increment < 0:
 		return DispReported, "negative_step"
+	case s.Nullable:
+		return DispReported, "nullable_column"
 	}
 	return DispSet, ""
 }

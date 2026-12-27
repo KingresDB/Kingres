@@ -288,6 +288,18 @@ const canCancel = computed(() => m.value?.state === 'cutover')
               </li>
               <li v-if="plan.sequences.length === 0" class="muted">None.</li>
             </ul>
+            <h3>Column defaults that are set on the target</h3>
+            <p v-if="!plan.defaultsPlanned" class="notice tone-warn" role="status">
+              This plan was made by an older release and says nothing about the column defaults.
+              Make a new plan.
+            </p>
+            <ul v-else data-testid="cutover-defaults">
+              <li v-for="d in plan.columnDefaults" :key="`${d.table}.${d.column}`">
+                <SafeName :value="`${d.table}.${d.column}`" :max="80" />:
+                <SafeName :value="d.expression" :max="120" />
+              </li>
+              <li v-if="plan.columnDefaults.length === 0" class="muted">None.</li>
+            </ul>
             <h3>What is not carried</h3>
             <ul>
               <li v-for="n in plan.notCarried" :key="n">{{ n }}</li>

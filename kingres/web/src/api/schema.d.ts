@@ -8413,7 +8413,7 @@ export interface paths {
         /**
          * Copy tables again
          * @description Added in 0.56.0 (phase 25, change data capture). Starts the task `cdc.snapshot.table` for the tables (all when empty). The table is empty and then
-         *     partial for readers: the acknowledgement `table_unavailable:<table>` is required for each (422 `ack_required`). Only a mirror of a PostgreSQL source (native) can copy a table again: for the other kinds the task fails with `runner_unavailable` (stop the mirror with `tables: keep` and start a new one). The confirmation text is "copy the tables again". Needs `cdc.enabled` (403
+         *     partial for readers: the acknowledgement `table_unavailable:<table>` is required for each (422 `ack_required`). Only a mirror of a PostgreSQL source (native) can copy a table again: for the other kinds the request is refused with 503 `runner_unavailable` and no task is made (stop the mirror, drop or rename its target tables, and create and start a new one). The confirmation text is "copy the tables again". Needs `cdc.enabled` (403
          *     `cdc_disabled` while it is off) and a request over TLS.
          */
         post: operations["resnapshotCdcMirror"];
@@ -20630,6 +20630,12 @@ export interface components {
             mirrorId: number;
             /** @enum {string} */
             phase: "plan" | "superseded" | "level" | "quiet" | "verify" | "sequences" | "foreign_keys" | "ready" | "finishing" | "finished" | "cancelled" | "failed";
+            /**
+             * @description The plan as it was shown and is confirmed by its digest. `columnDefaults` (from 0.6.0) lists the column defaults that the cutover sets on the target after the
+             *     verification, each with `table` ("schema.table" of the source), `column` and `expression` (written again from the source's text, never that text). Every default that is not
+             *     set is a line of `notCarried`. `defaultsPlanned` is true when the plan decided about the defaults: a plan without it was made by an older release and is refused
+             *     by cutoverCdcMirror.
+             */
             plan: {
                 [key: string]: unknown;
             };

@@ -17,9 +17,10 @@ import { endpoints } from '@/api/endpoints'
 import { keys } from '@/api/queries'
 import { formatNumber } from '@/lib/format'
 import { CDC_TABLE_STATE } from '@/lib/status'
+import { NEW_MIRROR_WAY } from '@/lib/cdc'
 import type { CdcMirrorTable } from '@/api/types'
 
-const props = defineProps<{ mirrorId: number; tables: CdcMirrorTable[] }>()
+const props = defineProps<{ mirrorId: number; tables: CdcMirrorTable[]; copyable: boolean }>()
 const emit = defineEmits<{ resnapshot: [table: CdcMirrorTable] }>()
 
 const client = useQueryClient()
@@ -109,6 +110,7 @@ const truncated = (t: CdcMirrorTable): boolean =>
                     Retry
                   </GateButton>
                   <GateButton
+                    v-if="copyable"
                     op="resnapshotCdcMirror"
                     small
                     :disabled="['excluded', 'released'].includes(t.state)"
@@ -148,6 +150,7 @@ const truncated = (t: CdcMirrorTable): boolean =>
                       Apply the truncate now
                     </GateButton>
                     <GateButton
+                      v-if="copyable"
                       op="resnapshotCdcMirror"
                       small
                       :data-testid="`mt-blocked-resnapshot-${id(t)}`"
@@ -166,10 +169,13 @@ const truncated = (t: CdcMirrorTable): boolean =>
                     </GateButton>
                   </div>
                   <span class="muted">
-                    Applying empties the copy of the table as the source emptied its own. Copying
-                    again leaves the table empty and then partial for readers. Stopping keeps the
-                    rows as they are and leaves the table out of the mirror.
+                    Applying empties the copy of the table as the source emptied its own.
+                    <template v-if="copyable">
+                      Copying again leaves the table empty and then partial for readers.
+                    </template>
+                    Stopping keeps the rows as they are and leaves the table out of the mirror.
                   </span>
+                  <span v-if="!copyable" class="muted">{{ NEW_MIRROR_WAY }}</span>
                 </div>
               </td>
             </tr>

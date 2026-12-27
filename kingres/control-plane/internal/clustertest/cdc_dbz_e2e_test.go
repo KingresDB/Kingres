@@ -10,10 +10,13 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clustertest"
 )
@@ -53,6 +56,8 @@ type dbzEngine struct {
 	concat func(parts []string) string
 	// quiet: the kind cannot prove the level, the cutover uses the quiet window (and says so in its plan)
 	quiet bool
+	// checkDefaults, when set, looks at the column defaults after the finish: the plan and the row that the trial inserted without them (issue 121)
+	checkDefaults func(t *testing.T, plan map[string]any, chk *pgx.Conn, newID int64)
 	// afterStream: the live changes wait until the mirror streams (SQL Server: a change committed but not yet captured when the snapshot starts shows in the snapshot and again in the stream, which the connector leaves to the consumer)
 	afterStream bool
 	// mirrorOptions are the options of the mirror (Db2: the heartbeat table and its interval, P25-19); heartbeatRefusals are mirrors whose preflight must refuse (a heartbeat table the source cannot use): the table and the code of the refusal that the report must carry
@@ -112,6 +117,44 @@ func (e *dbzEngine) targetSQL(table string) string {
 		parts = append(parts, x)
 	}
 	return "select " + strings.Join(parts, "||'|'||") + " from src." + table + " order by " + q("id")
+}
+
+// defaultsCheck is the look at the column defaults and the NULLs of the items table (issue 121): the plan carries exactly the columns of carried and lists those of listed,
+// the row that was inserted without them satisfies rowOK, and the NULLs that the source wrote to state (a column with a default) in the snapshot (snap-null), in a streamed
+// insert (live-null) and in a streamed update (live) are NULL on the target.
+func defaultsCheck(carried, listed []string, rowOK string) func(*testing.T, map[string]any, *pgx.Conn, int64) {
+	return func(t *testing.T, plan map[string]any, chk *pgx.Conn, newID int64) {
+		t.Helper()
+		ctx := context.Background()
+		var have []string
+		ds, _ := plan["columnDefaults"].([]any)
+		for _, d := range ds {
+			if m, ok := d.(map[string]any); ok {
+				have = append(have, fmt.Sprint(m["column"]))
+			}
+		}
+		sort.Strings(have)
+		if strings.Join(have, ",") != strings.Join(carried, ",") {
+			t.Errorf("the defaults of the plan are %v, want %v: %v", have, carried, plan["columnDefaults"])
+		}
+		for _, c := range listed {
+			if nc := fmt.Sprint(plan["notCarried"]); !strings.Contains(nc, "default of column "+c+" (") && !strings.Contains(nc, "default of column "+c+":") {
+				t.Errorf("notCarried lacks the default of %s: %v", c, plan["notCarried"])
+			}
+		}
+		var ok bool
+		if err := chk.QueryRow(ctx, "SELECT "+rowOK+" FROM src.items WHERE id = $1", newID).Scan(&ok); err != nil || !ok {
+			var row string
+			_ = chk.QueryRow(ctx, "SELECT i::text FROM src.items i WHERE id = $1", newID).Scan(&row)
+			t.Errorf("the row that relies on the defaults: %v %v: %s", ok, err, row)
+		}
+		var nulls string
+		if err := chk.QueryRow(ctx, "SELECT string_agg(label, ',' ORDER BY label COLLATE \"C\") FROM src.items WHERE state IS NULL").Scan(&nulls); err != nil || nulls != "live,live-null,snap-null" {
+			t.Errorf("the rows whose state is NULL: %q %v", nulls, err)
+		} else {
+			t.Logf("defaults and NULLs as wanted: carried %v, listed %v, NULL rows %s", have, listed, nulls)
+		}
+	}
 }
 
 func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
@@ -436,6 +479,16 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 			}
 			req["acknowledge"] = planAcks
 		}
+		// what a sequence or a foreign key of the plan needs named
+		for _, list := range []string{"sequences", "foreignKeys"} {
+			xs, _ := plan[list].([]any)
+			for _, x := range xs {
+				if m, ok := x.(map[string]any); ok && m["needsAck"] != nil && m["needsAck"] != "" {
+					planAcks = append(planAcks, fmt.Sprint(m["needsAck"]))
+					req["acknowledge"] = planAcks
+				}
+			}
+		}
 		if e.quiet {
 			if by, _ := plan["byQuietWindow"].(bool); !by {
 				t.Fatalf("%s cannot prove the level, so the plan must say byQuietWindow: %v", e.name, plan)
@@ -507,6 +560,9 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 			t.Errorf("a new item after the finish: %v", err)
 		} else if newID <= maxSrc {
 			t.Errorf("the identity hands out %d, not above the source's %d", newID, maxSrc)
+		}
+		if e.checkDefaults != nil {
+			e.checkDefaults(t, plan, chk, newID)
 		}
 		if _, err := chk.Exec(ctx, "INSERT INTO src.items ("+e.tcol("ref_id")+", "+e.tcol("label")+") VALUES (9999, 'orphan')"); err == nil {
 			t.Errorf("the foreign key of items is not enforced")

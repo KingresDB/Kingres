@@ -417,8 +417,12 @@ func (d *Driver) audit(action string, details map[string]any) error {
 
 // snapshotBegin sets the mirror snapshotting (the request's edge) when it is not.
 func (d *Driver) snapshotBegin(ctx context.Context, in TaskInput) error {
-	m, _, err := d.nativeMirror(ctx, in)
+	m, src, err := d.nativeMirror(ctx, in)
 	if err != nil {
+		return err
+	}
+	// before the state moves: a mirror left snapshotting is run by the supervisor, so a refused copy would have resumed a paused one
+	if err := CopyAgainRefusal(src.Kind); err != nil {
 		return err
 	}
 	if m.State == "snapshotting" {
@@ -445,6 +449,14 @@ func wantedTables(in TaskInput) map[string]bool {
 	return out
 }
 
+// CopyAgainRefusal is the answer of the API and of the task for a source kind whose mirror cannot copy a table again (nil for a PostgreSQL source).
+func CopyAgainRefusal(kind string) error {
+	if kind == "postgres" {
+		return nil
+	}
+	return problem.New(problem.RunnerUnavailable, "A table of a mirror of the "+kind+" kind cannot be copied again on its own in this version. Stop the mirror, drop or rename its target tables (a new mirror refuses a table that exists), and create and start a new mirror.")
+}
+
 // snapshotTables forgets the cursor of each table in the progress row and sets the table snapshotting; the running reader ends and starts again with the new copy list, and the
 // new run empties the table before it applies anything (decision P25-8, empty and reload; review of phase 25 M2: the target is not emptied under a running applier).
 func (d *Driver) snapshotTables(ctx context.Context, in TaskInput) error {
@@ -452,8 +464,8 @@ func (d *Driver) snapshotTables(ctx context.Context, in TaskInput) error {
 	if err != nil {
 		return err
 	}
-	if src.Kind != "postgres" {
-		return problem.New(problem.RunnerUnavailable, "A table of a mirror of the "+src.Kind+" kind cannot be copied again on its own in this version: the mirror is stopped and started again.")
+	if err := CopyAgainRefusal(src.Kind); err != nil {
+		return err
 	}
 	recs, err := d.Run.ListTables(ctx, m.ID)
 	if err != nil {

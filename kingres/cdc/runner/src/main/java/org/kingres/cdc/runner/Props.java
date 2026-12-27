@@ -131,6 +131,13 @@ final class Props {
         p.put("include.schema.changes", "true");
         p.put("skipped.operations", "none"); // truncates are skipped by default; rule E4 needs them
         p.put("event.processing.failure.handling.mode", "fail");
+        // a value that cannot be converted ends the mirror; with the default (warn) the column would be left out and arrive as NULL
+        p.put("event.converting.failure.handling.mode", "fail");
+        if ("mysql".equals(kind) || "mariadb".equals(kind)) {
+            p.put("converters", "zerodates"); // zero dates: NULL or 0001-01-01, never the column's default or 1970-01-01 (see ZeroDates)
+            p.put("zerodates.type", ZeroDates.class.getName());
+            p.put("enable.time.adjuster", "false"); // the adjuster adds 1900 or 2000 to a year under 100: the value of the source is kept
+        }
         p.put("errors.max.retries", "0");
         p.put("decimal.handling.mode", "string");
         p.put("bigint.unsigned.handling.mode", "precise");

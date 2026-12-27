@@ -174,6 +174,8 @@ function plan(rec: MirrorRec, source: S['CdcSource']): Record<string, unknown> {
     tables,
     sequences: [{ name: 'public.orders_id_seq', disposition: 'set', value: 4100 }],
     foreignKeys: [{ name: 'orders_customer_fk', disposition: 'create', validate: true }],
+    columnDefaults: [{ table: 'public.orders', column: 'status', expression: "'new'::text" }],
+    defaultsPlanned: true,
     notCarried: ['view public.order_totals', 'trigger orders_audit'],
     quietSeconds: 30,
     sequenceMargin: 1000,
@@ -625,6 +627,12 @@ export function cdcHandlers(): Partial<Record<OperationId, Handler>> {
         throw validationFailed([
           { field: '/confirm', message: 'must be the text "copy the tables again"' },
         ])
+      const kind = st.sources.find((s) => s.sourceId === rec.m.sourceId)?.kind
+      if (kind && kind !== 'postgres')
+        throw problem(
+          'runner_unavailable',
+          `A table of a mirror of the ${kind} kind cannot be copied again on its own in this version. Stop the mirror, drop or rename its target tables (a new mirror refuses a table that exists), and create and start a new mirror.`,
+        )
       const names = b.tables?.length
         ? b.tables
         : rec.tables.map((t) => `${t.sourceSchema}.${t.sourceTable}`)

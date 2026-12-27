@@ -54,6 +54,16 @@ func TestApplyTable(t *testing.T) {
 			}
 		}
 	}
+	// a mirror left snapshotting by a copy again that was refused (releases up to 0.5.6): pause then resume leads back, and it can be stopped
+	if p, err := Apply(Snapshotting, ReqPause); err != nil || p != Paused {
+		t.Errorf("%v %v", p, err)
+	}
+	if p, err := Apply(Paused, ReqResume); err != nil || p != Streaming {
+		t.Errorf("%v %v", p, err)
+	}
+	if p, err := Apply(Snapshotting, ReqStop); err != nil || p != Stopping {
+		t.Errorf("%v %v", p, err)
+	}
 	// a stopped or finished or failed mirror cannot be paused, and a finished one is deleted at once
 	if _, err := Apply(Stopped, ReqPause); err == nil {
 		t.Error("pause of a stopped mirror")

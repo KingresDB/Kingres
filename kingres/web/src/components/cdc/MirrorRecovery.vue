@@ -125,7 +125,7 @@ const resuming = ref(false)
     <p class="muted">
       Going on checks that the source still has the restored position and applies again what the
       restore removed; the mirror is then paused, and you resume it. If the source no longer has the
-      position, copy the tables again.
+      position, copy the tables again (a PostgreSQL source) or start a new mirror (the other kinds).
     </p>
     <GateButton
       op="resumeCdcMirrorAfterRestore"

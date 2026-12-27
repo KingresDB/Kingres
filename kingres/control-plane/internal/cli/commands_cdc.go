@@ -144,7 +144,7 @@ func init() {
 			Fixed:   map[string]any{"confirm": "stop the mirror"},
 			Confirm: "stop the mirror %s"},
 		Spec{Name: "cdc mirror resnapshot", Short: "copy tables of a mirror again (all tables when none is named)", Op: "resnapshotCdcMirror", Async: true, Args: []ArgSpec{cdcMirrorArg},
-			Long: "Each table is empty and then partial for readers while it is copied: name table_unavailable:SCHEMA.TABLE with --acknowledge for each of them.",
+			Long: "Each table is empty and then partial for readers while it is copied: name table_unavailable:SCHEMA.TABLE with --acknowledge for each of them. Only a mirror of a PostgreSQL source can copy a table again; for the other kinds stop the mirror and start a new one.",
 			Flags: []FlagSpec{bf("table", "tables", "list", "source tables, SCHEMA.TABLE, comma separated"),
 				bf("acknowledge", "acknowledge", "list", "acknowledgement codes, comma separated")},
 			Fixed:   map[string]any{"confirm": "copy the tables again"},

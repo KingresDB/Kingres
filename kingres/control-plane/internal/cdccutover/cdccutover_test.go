@@ -286,6 +286,7 @@ func TestSourceSequence(t *testing.T) {
 		"unused":   {Value: i64(1), Increment: 1},
 		"cycle":    {Value: i64(1), Increment: 1, Cycle: true, UsedByMirroredColumn: true},
 		"negative": {Value: i64(1), Increment: -1, UsedByMirroredColumn: true},
+		"nullable": {Value: i64(1), Increment: 1, UsedByMirroredColumn: true, Nullable: true},
 	} {
 		if d, why := ClassifySequence(sq); d != DispReported || why == "" {
 			t.Errorf("%s: %v %q", name, d, why)

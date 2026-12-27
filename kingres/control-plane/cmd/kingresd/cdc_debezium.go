@@ -147,7 +147,7 @@ func newDebezium(d *cdcDialers, records cdcstore.Records, settings func(ctx cont
 		stateDir = v
 	}
 	return &cdcrun.Debezium{Config: cdcrun.DebeziumConfig{
-		Dial: dialCdcRunner, Log: log, SpoolLimits: limits,
+		Dial: dialCdcRunner, Log: log, SpoolLimits: limits, Journal: records.AppendEvent,
 		FrameMax: func(ctx context.Context) int {
 			if settings != nil {
 				if s, err := settings(ctx); err == nil {

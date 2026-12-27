@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -97,6 +98,19 @@ func shapeOf(kind cdcmap.Kind, st *cce.Structure) (cdcnative.TableShape, []cdcma
 
 func mapKind(k string) cdcmap.Kind { return cdcmap.Kind(k) }
 
+// zeroDateNote says what a zero or partial-zero date of a MySQL or MariaDB column becomes.
+func zeroDateNote(table, column string, nullable, key bool) string {
+	becomes := "0001-01-01 (the column is NOT NULL); the first one is written to the journal of the mirror"
+	if nullable {
+		becomes = "NULL, which cannot be told apart from a NULL of the source"
+	}
+	note := "A zero or partial-zero date (0000-00-00, 2020-00-15) in the column " + column + " of " + table + " becomes " + becomes + ". The data was not scanned for it."
+	if key {
+		note += " The column is part of the key, where two different dates of the source would become one: a zero date found there pauses the mirror (zero_date_in_key) before the row is applied."
+	}
+	return note
+}
+
 // dbzReport makes the report of a mirror of a Debezium kind: the tables the observer sees, their keys, the types the mapping carries, the position rule.
 func (d *Driver) dbzReport(ctx context.Context, m cdcstore.Mirror, s cdcstore.Source, acks map[string]bool) (cdcnative.Report, error) {
 	recs, err := d.Run.ListTables(ctx, m.ID)
@@ -141,7 +155,10 @@ func (d *Driver) dbzReport(ctx context.Context, m cdcstore.Mirror, s cdcstore.So
 			add(itemTypeRefused, cdcnative.SevBlocker, name+"."+f, "The column "+f+" cannot be carried to the target.")
 		}
 		for i, mp := range maps {
-			if len(mp.Conditional) > 0 {
+			if slices.Contains(mp.Conditional, "mysql_zero_date") {
+				// the runner applies the rule (ZeroDates.java); named from the catalog, the data is not scanned
+				add("zero_date:"+name+"."+st.Columns[i].Source(), cdcnative.SevNote, "", zeroDateNote(name, st.Columns[i].Source(), st.Columns[i].Nullable, st.Columns[i].KeyOrdinal > 0))
+			} else if len(mp.Conditional) > 0 {
 				// the forward function is applied between the runner and the applier (cdcrun); the scan of the data for the value it concerns is not built
 				add("conditional_not_scanned:"+name+"."+st.Columns[i].Source(), cdcnative.SevNote, "", "The column may hold "+strings.Join(mp.Conditional, ", ")+" (changed on the way, see the type table); the data was not scanned for it.")
 			}

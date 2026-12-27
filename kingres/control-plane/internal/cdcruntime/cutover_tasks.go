@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -159,7 +160,7 @@ func (d *Driver) makePlan(ctx context.Context, m cdcstore.Mirror, src CutoverSou
 	margin := set.Int("cutover.sequenceMargin")
 	p := &cutPlan{Cat: cat, Recs: recs, ByName: map[string]cdcstore.TableRecord{}}
 	p.Plan = cdccutover.Plan{MirrorID: m.ID, Kind: src.Kind(), QuietSeconds: int(set.Int("cutover.quietSeconds")), Margin: margin, Owner: owner,
-		WritersHowTo: cdccutover.WritersHowTo(src.Kind()), NotCarried: cat.NotCarried}
+		WritersHowTo: cdccutover.WritersHowTo(src.Kind()), NotCarried: cat.NotCarried, DefaultsPlanned: true}
 	byQuiet := false
 	if q, ok := src.(QuietWindowSource); ok && q.ByQuietWindow() {
 		byQuiet = true
@@ -174,6 +175,14 @@ func (d *Driver) makePlan(ctx context.Context, m cdcstore.Mirror, src CutoverSou
 		p.Plan.Tables = append(p.Plan.Tables, pt)
 	}
 	for _, sq := range cat.Sequences {
+		// a PostgreSQL column that a sequence belongs to is made an identity with the table; the others get it now, which NULL forbids
+		if src.Kind() != cdcmap.Postgres {
+			for _, col := range cat.Shapes[sq.Table].Columns {
+				if col.Name == sq.Column {
+					sq.Nullable = !col.NotNull && !col.Identity
+				}
+			}
+		}
 		disp, why := cdccutover.ClassifySequence(sq.SourceSequence)
 		ps := cdccutover.PlanSequence{Name: sq.Name, Disposition: disp, Reason: why, Value: sq.LastUsed()}
 		if disp == cdccutover.DispReported {
@@ -183,6 +192,10 @@ func (d *Driver) makePlan(ctx context.Context, m cdcstore.Mirror, src CutoverSou
 		}
 		p.Seqs = append(p.Seqs, seqDecision{sq, disp})
 		p.Plan.Sequences = append(p.Plan.Sequences, ps)
+		// the runner leaves a default that is exactly a sequence to the identity column; there is none here, so the plan says that the default is lost
+		if why == "nullable_column" && !slices.ContainsFunc(cat.Defaults, func(df SourceColumnDefault) bool { return df.Table == sq.Table && df.Column == sq.Column }) {
+			p.Plan.NotCarried = append(p.Plan.NotCarried, defaultNote(sq.Table, sq.Column, "next value of "+sq.Name, "the column takes NULL, so it cannot be made an identity column; make the sequence and the default by hand"))
+		}
 	}
 	fkc := cdccutover.FKContext{Kind: src.Kind(),
 		Mirrored:     func(t string) bool { _, ok := cat.Shapes[t]; return ok },
@@ -194,6 +207,9 @@ func (d *Driver) makePlan(ctx context.Context, m cdcstore.Mirror, src CutoverSou
 		dec := cdccutover.ClassifyFK(fk, fkc)
 		p.FKs = append(p.FKs, dec)
 		p.Plan.FKs = append(p.Plan.FKs, cdccutover.PlanFK{Name: fk.Name, Disposition: dec.Disposition, Validate: dec.Validate && dec.Disposition == cdccutover.FKCreate, NeedsAck: dec.NeedsAck})
+	}
+	if err := d.planDefaults(ctx, m, p); err != nil {
+		return nil, err
 	}
 	if err := p.Plan.Normalize(); err != nil {
 		return nil, err
@@ -423,6 +439,9 @@ func (d *Driver) cutoverBegin(ctx context.Context, in TaskInput) error {
 			}
 		}
 		return d.dropForeignKeys(ctx, m, tc)
+	}
+	if !plan.DefaultsPlanned {
+		return problem.New(problem.CutoverNotReady, "This plan was made by an older release and says nothing about the column defaults of the source: make a new plan.")
 	}
 	recs, err := d.Run.ListTables(ctx, m.ID)
 	if err != nil {
@@ -747,7 +766,7 @@ func (d *Driver) provenQuiet(ctx context.Context, m cdcstore.Mirror, cut cdcstor
 
 // cutoverSequences makes the owning columns identity columns and sets the sequence on every server to greatest(source, max(column)) + margin.
 func (d *Driver) cutoverSequences(ctx context.Context, in TaskInput) error {
-	m, s, _, opts, err := d.inCutover(ctx, in)
+	m, s, cut, opts, err := d.inCutover(ctx, in)
 	if err != nil {
 		return err
 	}
@@ -774,6 +793,10 @@ func (d *Driver) cutoverSequences(ctx context.Context, in TaskInput) error {
 		if sd.Disp == cdccutover.DispSet {
 			todo = append(todo, sd)
 		}
+	}
+	// the defaults of the confirmed plan: the verification is done, and no replicated row is inserted without its values from here on
+	if err := d.cutoverDefaults(ctx, m, cut, pl); err != nil {
+		return err
 	}
 	if len(todo) == 0 {
 		return d.Cut.UpdateCutover(ctx, m.ID, cdcstore.CutoverUpdate{Phase: "foreign_keys"})
@@ -936,6 +959,9 @@ func (d *Driver) cutoverCancel(ctx context.Context, in TaskInput) error {
 	}
 	defer func() { _ = tc.Close(context.WithoutCancel(ctx)) }()
 	if err := d.dropForeignKeys(ctx, m, tc); err != nil {
+		return err
+	}
+	if err := d.dropDefaults(ctx, m, tc); err != nil {
 		return err
 	}
 	ids, err := d.Cut.ListObjects(ctx, m.ID, "identity")
