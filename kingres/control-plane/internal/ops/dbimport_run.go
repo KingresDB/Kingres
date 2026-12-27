@@ -39,7 +39,22 @@ var importSession = []string{
 
 // importRoleConn opens the connection of the importing role to the private database, refuses a role that is dangerous (again, at every use) and sets the session.
 func (o *Ops) importRoleConn(ctx context.Context, priv, role string) (*pgx.Conn, error) {
-	c, err := o.dbRoleConn(ctx, priv, role)
+	// not roleConn: this is the control plane's own session in a private database, which roleConn refuses to a client
+	var c *pgx.Conn
+	err := errors.New("no managed instance")
+	if o.Roles != nil {
+		c, err = o.Roles.Connect(ctx, priv, role)
+	}
+	if err == nil {
+		if _, serr := c.Exec(ctx, "SET search_path = pg_catalog"); serr != nil {
+			_ = c.Close(context.WithoutCancel(ctx))
+			err = serr
+		}
+	}
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && pe.Code == "53300" && strings.Contains(pe.Message, "for role") {
+		return nil, transfer.Errorf(transfer.CodeSessionLost, true, "the role %s has reached its CONNECTION LIMIT; raise it (ALTER ROLE %s CONNECTION LIMIT -1) and repeat the operation", role, role)
+	}
 	if err != nil {
 		return nil, transfer.Errorf(transfer.CodeSessionLost, true, "the role cannot connect to the private database from this server now; repeat the operation")
 	}

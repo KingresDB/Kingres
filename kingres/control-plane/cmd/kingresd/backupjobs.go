@@ -324,7 +324,7 @@ func restoreRoleConn(o *ops.Ops) jobs.RoleConnector {
 		if o.Roles == nil {
 			return nil, errors.New("this server cannot act as the signed-in database role")
 		}
-		c, err := o.Roles.Connect(ctx, database, role)
+		c, err := o.ConnectClient(ctx, database, role)
 		if err != nil {
 			return nil, fmt.Errorf("connecting as the role %s to the database %s: %w", role, database, err)
 		}

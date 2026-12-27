@@ -401,6 +401,9 @@ func (o *Ops) asRole(ctx context.Context, db, role string, f func(tx pgx.Tx) err
 	if o.Roles == nil {
 		return problem.New(problem.UnsupportedOp, "This server cannot act as the signed-in role (no managed instance).")
 	}
+	if err := ClientDatabase(db); err != nil {
+		return err
+	}
 	c, err := o.Roles.Connect(ctx, db, role)
 	if err != nil {
 		o.logConnect(role, err)
