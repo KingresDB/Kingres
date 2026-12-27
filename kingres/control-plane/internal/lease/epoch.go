@@ -258,6 +258,20 @@ func (m *Manager) probe(ctx context.Context, group int32, members []string, blan
 	return top, live, nil
 }
 
+// recordedForSelf counts the members that answer with the record (epoch, this server) for the group, and those that answer with another.
+func (m *Manager) recordedForSelf(ctx context.Context, group int32, members []string, epoch int64) (yes, no int) {
+	for _, a := range m.ask(ctx, members, Request{Group: group, DurationMs: m.c.Duration.Milliseconds(), DryRun: true, NoData: true}) {
+		switch {
+		case a.err != nil:
+		case a.r.Epoch == epoch && a.r.Owner == m.c.Self:
+			yes++
+		default:
+			no++
+		}
+	}
+	return yes, no
+}
+
 // roundRequest is what a renewal round of the group asks for.
 func (m *Manager) roundRequest(ctx context.Context, group int32, members []string) Request {
 	req := Request{Group: group, DurationMs: m.c.Duration.Milliseconds()}
@@ -310,8 +324,11 @@ func (m *Manager) applyClaim(ctx context.Context, members []string, req *Request
 		m.setClaimWhy(group, why)
 	}
 	now := m.now()
-	if age := now.Sub(c.Made); age > ClaimLife || age < -time.Minute {
-		drop(fmt.Sprintf("the claim made %s was not used in time; decide again", c.Made.UTC().Format(time.RFC3339)))
+	age := now.Sub(c.Made)
+	expired := age > ClaimLife || age < -time.Minute
+	unused := fmt.Sprintf("the claim made %s was not used in time; decide again", c.Made.UTC().Format(time.RFC3339))
+	if expired && c.raised == 0 {
+		drop(unused)
 		return
 	}
 	if c.raised > 0 && req.Epoch >= c.raised {
@@ -320,13 +337,27 @@ func (m *Manager) applyClaim(ctx context.Context, members []string, req *Request
 		m.setClaimWhy(group, "")
 		return
 	}
+	if expired {
+		// A claim that a majority has recorded for this server, and that only could not be written here (a crash, a failed write), goes on:
+		// no other directory can get the group below that epoch, so dropping it would leave the sole owner held for the operator. One that
+		// only a minority recorded is dropped; while too few answer to tell, it is kept and not asked for.
+		yes, no := m.recordedForSelf(ctx, group, members, c.raised)
+		switch {
+		case no > len(members)-majority(members):
+			drop(unused)
+			return
+		case yes < majority(members):
+			m.setClaimWhy(group, fmt.Sprintf("a claim waits: too few servers answer to tell whether a majority recorded epoch %d for this server", c.raised))
+			return
+		}
+	}
 	top, live, err := m.probe(ctx, group, members, c.Forced)
 	if err != nil {
 		m.setClaimWhy(group, "a claim waits: "+err.Error())
 		return
 	}
 	if top.Epoch > max(c.At, c.raised) || c.raised > 0 && top.Epoch == c.raised && top.Owner != m.c.Self {
-		drop(fmt.Sprintf("the claim is void: %s was made the primary of this group since (epoch %d)", top.Owner, top.Epoch))
+		drop(fmt.Sprintf("the claim is void: %s has asked for epoch %d of this group since, and a server recorded it", top.Owner, top.Epoch))
 		return
 	}
 	// Looked at in every round: the owner may come back after the claim was first asked, and the record may by then name this server,
@@ -336,6 +367,11 @@ func (m *Manager) applyClaim(ctx context.Context, members []string, req *Request
 		if s != m.c.Self && (holder == "" || s < holder) {
 			holder = s
 		}
+	}
+	if expired && holder != "" {
+		// Not even the operator's second confirmation lasts past the life of the claim.
+		m.setClaimWhy(group, fmt.Sprintf("a claim waits: %s holds a lease of this group", holder))
+		return
 	}
 	if !c.Overrule && holder != "" {
 		// A lease of the owner that was running when the claim was made has ended a lease time and its margin later.
@@ -440,7 +476,7 @@ func (m *Manager) refused(ctx context.Context, group int32, req Request, higher 
 		m.mu.Lock()
 		m.state(group).quietUntil = m.c.Clock.Mono() + 2*(m.c.Duration+m.c.Margin)
 		m.mu.Unlock()
-		m.setHeld(group, fmt.Sprintf("%s was made the primary of this group (epoch %d, this directory has %d)", higher.Owner, higher.Epoch, req.Epoch))
+		m.setHeld(group, fmt.Sprintf("epoch %d of this group is recorded for %s (this directory has %d): %s asked for it, and may have been made the primary. This primary runs again only if a majority of the servers grants it, for example when a missing server is back. If %s is not the primary and the data here is current, run kingresd -take-epoch here", higher.Epoch, higher.Owner, req.Epoch, higher.Owner, higher.Owner))
 	case rolled > 0 && req.Epoch == 0:
 		m.setHeld(group, "the cluster ran a version without epochs, and another server held the lease of this group last: start that server, or run kingresd -take-epoch here only if its data is current")
 		return

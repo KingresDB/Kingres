@@ -58,6 +58,7 @@ type mdir struct {
 }
 
 type mserver struct {
+	writeFails   bool
 	name         string
 	up, legacy   bool
 	root         string
@@ -279,6 +280,9 @@ func (w *world) boot(s *mserver) {
 			return s.dir.epoch
 		}
 		cfg.SetEpoch = func(_ int32, e int64) error {
+			if s.writeFails {
+				return errors.New("the role file cannot be written")
+			}
 			if s.dir == nil {
 				return errors.New("no directory")
 			}
@@ -791,6 +795,14 @@ func (w *world) op() {
 			clear(w.cuts)
 			w.logf("the network is whole")
 		case 3: // kingresd restarts, PostgreSQL runs on
+			if x := w.pick(func(*mserver) bool { return true }); x != nil && w.rng.IntN(3) == 0 {
+				x.writeFails = !x.writeFails
+				w.logf("writing the role file fails on %s: %t", x.name, x.writeFails)
+			}
+			if w.rng.IntN(4) == 0 {
+				w.clk.Advance(ClaimLife + time.Minute)
+				w.logf("a long time passes")
+			}
 			if s := w.pick(func(s *mserver) bool { return s.up }); s != nil {
 				w.logf("kingresd of %s restarts", s.name)
 				s.m.wg.Wait()
@@ -818,6 +830,9 @@ func (w *world) primaryRuns() bool {
 // heal brings every server back, finishes what is under way and says whether the cluster serves or names why not.
 func (w *world) heal() {
 	w.faults, w.late = false, nil
+	for _, s := range w.servers {
+		s.writeFails = false
+	}
 	clear(w.cuts)
 	for _, n := range w.members {
 		s := w.servers[n]
@@ -1000,6 +1015,26 @@ func TestEpochModelScenarios(t *testing.T) {
 			w.crash(s1)
 			w.ticks(20)
 		},
+		// review: a majority records the claim, and a fault keeps it out of the role file for longer than the claim lives
+		"a claim granted and not written stays up": func(w *world) {
+			s0 := w.servers["s0"]
+			s0.writeFails = true
+			if err := ClaimEpoch(filepath.Join(s0.root, "lease"), mg, Claim{At: w.top(), Made: w.now()}); err != nil {
+				w.t.Fatal(err)
+			}
+			w.ticks(8)
+			if w.top() <= s0.dir.epoch {
+				w.t.Fatal("the claim was not recorded")
+			}
+			w.crash(s0)
+			w.clk.Advance(ClaimLife + time.Minute)
+			s0.writeFails = false
+			w.boot(s0)
+			w.ticks(30)
+			if !s0.dir.running {
+				w.fail("the sole owner stays held: %s", s0.m.HeldReason())
+			}
+		},
 		// review: the task fails after the epoch was taken, the candidate stays up and keeps its lease
 		"a failover that is given up while the candidate stays up": func(w *world) {
 			s0 := w.servers["s0"]
@@ -1039,10 +1074,10 @@ func TestEpochModelScenarios(t *testing.T) {
 			w := newWorld(t, 1, 3, false, false)
 			run(w)
 			w.drain()
-			if len(w.bad) > 0 || w.servers["s0"].dir.running != strings.Contains(name, "candidate stays up") {
+			if len(w.bad) > 0 || w.servers["s0"].dir.running != strings.Contains(name, "stays up") {
 				t.Fatalf("%v\n%s", w.bad, strings.Join(w.trace, "\n"))
 			}
-			if strings.HasPrefix(name, "a claim") || strings.Contains(name, "candidate stays up") {
+			if strings.HasPrefix(name, "a claim") || strings.Contains(name, "stays up") {
 				return // without the rule there is no claim
 			}
 			w = newWorld(t, 1, 3, true, false)
