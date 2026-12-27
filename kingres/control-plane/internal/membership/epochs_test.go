@@ -117,3 +117,13 @@ func TestEpochMembersEdges(t *testing.T) {
 		t.Fatalf("%v %v", err, f.learned)
 	}
 }
+
+// While the first add of a cluster of one is under way the list it was told stays.
+func TestReconcileLeavesAnAddAlone(t *testing.T) {
+	rows := []serverRow{{ID: "a", Status: StatusActive}, {ID: "n", Status: StatusPending}}
+	f := &epochFake{learned: []string{"a", "n"}}
+	m := &Manager{Self: "a", Epochs: f, serverRows: func(context.Context) ([]serverRow, error) { return rows, nil }}
+	if err := m.ReconcileEpochMembers(context.Background()); err != nil || len(f.learned) != 2 {
+		t.Fatalf("%v %v", err, f.learned)
+	}
+}
