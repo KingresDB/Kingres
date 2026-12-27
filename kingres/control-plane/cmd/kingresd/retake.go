@@ -90,7 +90,8 @@ func handleFailoverUnpromoted(ctx context.Context, d *haDeps, group int32) (any,
 		if f.running {
 			if c, err := d.Svc.InstanceConn(ctx, li.ID, "postgres"); err == nil {
 				_ = c.QueryRow(ctx, `SELECT pg_is_in_recovery(),
-						coalesce((SELECT received_tli FROM pg_stat_wal_receiver LIMIT 1), (SELECT timeline_id FROM pg_control_checkpoint()))::bigint,
+						greatest(coalesce((SELECT received_tli FROM pg_stat_wal_receiver LIMIT 1), (SELECT timeline_id FROM pg_control_checkpoint())),
+							(SELECT min_recovery_end_timeline FROM pg_control_recovery()))::bigint,
 						(SELECT system_identifier::text FROM pg_control_system())`).Scan(&f.inRecovery, &f.timeline, &f.system)
 				_ = c.Close(context.WithoutCancel(ctx))
 			}
@@ -102,14 +103,18 @@ func handleFailoverUnpromoted(ctx context.Context, d *haDeps, group int32) (any,
 }
 
 // nothingPromoted says, from the answers of the servers, that the group may be given back to a primary of the given system and timeline. The
-// owner of the epoch has to answer clearly; another server that answers must not show a promoted or newer copy.
-func nothingPromoted(owner, system string, timeline int64, members []string, self string, ask func(server string) (failover.UnpromotedAnswer, error)) error {
+// owner of the epoch has to answer clearly, and a server that answers must not show a promoted or newer copy. Another server may be silent only
+// when onlyOwner says that nobody else can have promoted; otherwise it may have been promoted by an earlier attempt and hold acknowledged writes.
+func nothingPromoted(owner string, onlyOwner bool, system string, timeline int64, members []string, self string, ask func(server string) (failover.UnpromotedAnswer, error)) error {
 	for _, s := range members {
 		if s == self {
 			continue
 		}
 		a, err := ask(s)
 		if err != nil {
+			if !onlyOwner && s != owner {
+				return fmt.Errorf("%s gives no answer, and more than one epoch was taken since the primary here: it may have been promoted: %w", s, err)
+			}
 			if s == owner {
 				return fmt.Errorf("%s, which asked for the epoch, gives no answer: %w", s, err)
 			}
@@ -153,7 +158,7 @@ func handleFailoverRetake(ctx context.Context, d *haDeps, body []byte) (any, err
 	if !ok {
 		return nil, notFound("This server keeps no primary of the shard group.")
 	}
-	claimed, err := d.LeaseMgr.RetakeUnused(ctx, r.Group, r.Epoch, func(ctx context.Context, owner string) error {
+	claimed, err := d.LeaseMgr.RetakeUnused(ctx, r.Group, r.Epoch, func(ctx context.Context, owner string, onlyOwner bool) error {
 		cd, err := d.Svc.Manager().ControlData(ctx, li.ID)
 		if err != nil {
 			return err
@@ -162,7 +167,7 @@ func handleFailoverRetake(ctx context.Context, d *haDeps, body []byte) (any, err
 		if err != nil {
 			return fmt.Errorf("the timeline of the primary here cannot be read: %w", err)
 		}
-		return nothingPromoted(owner, strings.TrimSpace(cd["Database system identifier"]), timeline, d.LeaseMgr.Members(), d.ServerHost,
+		return nothingPromoted(owner, onlyOwner, strings.TrimSpace(cd["Database system identifier"]), timeline, d.LeaseMgr.Members(), d.ServerHost,
 			func(server string) (failover.UnpromotedAnswer, error) {
 				return d.MapFailover.peers.Unpromoted(ctx, server, r.Group)
 			})

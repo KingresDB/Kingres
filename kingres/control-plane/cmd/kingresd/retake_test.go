@@ -5,6 +5,7 @@ package main
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover"
@@ -41,8 +42,9 @@ func TestJudgeUnpromoted(t *testing.T) {
 func TestNothingPromoted(t *testing.T) {
 	ok := failover.UnpromotedAnswer{Instances: 1, Unpromoted: true, Timeline: 3, SystemIdentifier: "7"}
 	members := []string{"a", "b", "c"}
+	onlyOwner := true
 	run := func(owner string, answers map[string]failover.UnpromotedAnswer) error {
-		return nothingPromoted(owner, "7", 3, members, "a", func(s string) (failover.UnpromotedAnswer, error) {
+		return nothingPromoted(owner, onlyOwner, "7", 3, members, "a", func(s string) (failover.UnpromotedAnswer, error) {
 			if s == "a" {
 				t.Fatal("asked itself")
 			}
@@ -84,5 +86,29 @@ func TestNothingPromoted(t *testing.T) {
 		if err := run(c.owner, c.answers); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// A third server that is silent: with one epoch of distance nobody but the owner can have promoted; with two it may hold acknowledged writes of an
+// earlier attempt (B promoted and went down, C then asked and did not promote).
+func TestNothingPromotedWithASilentThirdServer(t *testing.T) {
+	ok := failover.UnpromotedAnswer{Instances: 1, Unpromoted: true, Timeline: 3, SystemIdentifier: "7"}
+	ask := func(silent string) func(string) (failover.UnpromotedAnswer, error) {
+		return func(s string) (failover.UnpromotedAnswer, error) {
+			if s == silent {
+				return failover.UnpromotedAnswer{}, errors.New("unreachable")
+			}
+			return ok, nil
+		}
+	}
+	members := []string{"a", "b", "c"}
+	if err := nothingPromoted("c", true, "7", 3, members, "a", ask("b")); err != nil {
+		t.Errorf("distance one: %v", err)
+	}
+	if err := nothingPromoted("c", false, "7", 3, members, "a", ask("b")); err == nil || !strings.Contains(err.Error(), "b gives no answer") {
+		t.Errorf("distance two: %v", err)
+	}
+	if err := nothingPromoted("c", false, "7", 3, members, "a", ask("")); err != nil {
+		t.Errorf("distance two, all answer: %v", err)
 	}
 }

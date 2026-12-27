@@ -597,6 +597,14 @@ func (m *Manager) Retake(ctx context.Context, group int32, unpromoted []string) 
 	if top.Epoch <= m.c.Epoch(group) || !slices.Contains(unpromoted, top.Owner) {
 		return nil
 	}
+	if top.Epoch > m.c.Epoch(group)+1 {
+		// More than one epoch was taken since this directory: another server than the last owner may have promoted and be silent now.
+		for _, s := range m.memberList() {
+			if s != m.c.Self && !slices.Contains(unpromoted, s) {
+				return nil
+			}
+		}
+	}
 	return ClaimEpoch(m.c.Dir, group, Claim{At: top.Epoch, Made: m.now()})
 }
 
@@ -723,10 +731,11 @@ func (m *Manager) RetryRestored(ctx context.Context) {
 }
 
 // RetakeUnused gives the group back to the primary directory of this server after a failover that did not promote (POST /failover/retake).
-// expected is the epoch the caller saw: anything else does nothing. unused is asked whether the owner of that epoch, and every server it can
-// reach, never promoted; its error leaves this server held. The records are read again after it, and a claim that was made already is not
+// expected is the epoch the caller saw: anything else does nothing. unused is asked whether the owner of that epoch, and every other server
+// (or, with onlyOwner, every other one that answers: the epoch is the next after this directory's, so nobody else can have promoted), never
+// promoted; its error leaves this server held. The records are read again after it, and a claim that was made already is not
 // made again. The claim itself is void if anything newer than expected exists when a round asks for it, and the start needs a majority.
-func (m *Manager) RetakeUnused(ctx context.Context, group int32, expected int64, unused func(ctx context.Context, owner string) error) (bool, error) {
+func (m *Manager) RetakeUnused(ctx context.Context, group int32, expected int64, unused func(ctx context.Context, owner string, onlyOwner bool) error) (bool, error) {
 	if m.c.Epoch == nil || expected <= 0 {
 		return false, nil
 	}
@@ -744,7 +753,7 @@ func (m *Manager) RetakeUnused(ctx context.Context, group int32, expected int64,
 	if c, have := readClaim(m.c.Dir, group); have && c.At >= expected {
 		return false, nil
 	}
-	if err := unused(ctx, top.Owner); err != nil {
+	if err := unused(ctx, top.Owner, expected == m.c.Epoch(group)+1); err != nil {
 		return false, err
 	}
 	if _, ok, err = look(); err != nil || !ok {

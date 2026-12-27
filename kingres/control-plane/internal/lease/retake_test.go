@@ -33,9 +33,9 @@ func overtaken(t *testing.T) (*world, *mserver, *mserver, int64) {
 
 func TestRetakeUnused(t *testing.T) {
 	ctx := context.Background()
-	unused := func(context.Context, string) error { return nil }
+	unused := func(context.Context, string, bool) error { return nil }
 	recorded := func(s *mserver) bool { _, ok := readClaim(s.m.c.Dir, mg); return ok }
-	no := func(w *world, s *mserver, epoch int64, name string, f func(context.Context, string) error) {
+	no := func(w *world, s *mserver, epoch int64, name string, f func(context.Context, string, bool) error) {
 		t.Helper()
 		claimed, _ := s.m.RetakeUnused(ctx, mg, epoch, f)
 		if claimed || recorded(s) {
@@ -47,7 +47,7 @@ func TestRetakeUnused(t *testing.T) {
 	// A promotion that cannot be excluded: the server stays held.
 	w, s0, _, e := overtaken(t)
 	asked := ""
-	if claimed, err := s0.m.RetakeUnused(ctx, mg, e, func(_ context.Context, owner string) error { asked = owner; return errors.New("no answer") }); claimed || err == nil || recorded(s0) || asked != "s1" {
+	if claimed, err := s0.m.RetakeUnused(ctx, mg, e, func(_ context.Context, owner string, _ bool) error { asked = owner; return errors.New("no answer") }); claimed || err == nil || recorded(s0) || asked != "s1" {
 		t.Fatalf("no answer of the candidate: %t %v, asked %q", claimed, err, asked)
 	}
 	w.ticks(10)
@@ -56,7 +56,7 @@ func TestRetakeUnused(t *testing.T) {
 	}
 
 	// An old or wrong epoch does nothing and asks nobody.
-	never := func(context.Context, string) error { t.Fatal("asked"); return nil }
+	never := func(context.Context, string, bool) error { t.Fatal("asked"); return nil }
 	no(w, s0, e-1, "an older epoch", never)
 	no(w, s0, e+1, "an epoch nobody has", never)
 	keep := s0.dir.epoch
@@ -66,7 +66,7 @@ func TestRetakeUnused(t *testing.T) {
 
 	// A newer promotion that began while the candidate was asked: the request is void.
 	w2, a, b, e2 := overtaken(t)
-	no(w2, a, e2, "a newer epoch during the question", func(ctx context.Context, _ string) error {
+	no(w2, a, e2, "a newer epoch during the question", func(ctx context.Context, _ string, _ bool) error {
 		if _, err := b.m.TakeEpoch(ctx, mg); err != nil {
 			t.Fatal(err)
 		}
@@ -97,6 +97,42 @@ func TestRetakeUnused(t *testing.T) {
 	}
 	if s1.m.Holds(mg) {
 		t.Fatal("the candidate holds the lease")
+	}
+	w.drain()
+}
+
+// More than one epoch since this directory: the check is told that another server than the owner may have promoted, and the take back of the
+// resume path needs every other member in the list of standbys.
+func TestRetakeAfterTwoEpochs(t *testing.T) {
+	ctx := context.Background()
+	recorded := func(s *mserver) bool { _, ok := readClaim(s.m.c.Dir, mg); return ok }
+	w, s0, s1, e := overtaken(t)
+	var only []bool
+	refuse := func(_ context.Context, _ string, onlyOwner bool) error {
+		only = append(only, onlyOwner)
+		return errors.New("no")
+	}
+	_, _ = s0.m.RetakeUnused(ctx, mg, e, refuse)
+	if _, err := s1.m.TakeEpoch(ctx, mg); err != nil {
+		t.Fatal(err)
+	}
+	w.ticks(5)
+	_, _ = s0.m.RetakeUnused(ctx, mg, e+1, refuse)
+	if len(only) != 2 || !only[0] || only[1] {
+		t.Fatalf("only the owner: %v", only)
+	}
+	if err := s0.m.Retake(ctx, mg, []string{"s1"}); err != nil || recorded(s0) {
+		t.Fatalf("taken back although s2 is silent: %v", err)
+	}
+	if err := s0.m.Retake(ctx, mg, []string{"s2", "s1"}); err != nil || !recorded(s0) {
+		t.Fatalf("not taken back although every other member shows a standby: %v", err)
+	}
+	w.drain()
+
+	// one epoch: the owner alone is enough
+	w, s0, _, _ = overtaken(t)
+	if err := s0.m.Retake(ctx, mg, []string{"s1"}); err != nil || !recorded(s0) {
+		t.Fatalf("one epoch: %v", err)
 	}
 	w.drain()
 }
