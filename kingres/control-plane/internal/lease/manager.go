@@ -111,6 +111,8 @@ type Config struct {
 	Activate func(group int32) bool
 	// ActivationWaits names the servers that are not known to keep epochs (nil: not told).
 	ActivationWaits func() []string
+	// AdoptionIdle replaces the lifetime of an idle holder adoption (0: AdoptionIdle).
+	AdoptionIdle time.Duration
 	// Now is the clock of the claims (nil: the system clock).
 	Now func() time.Time
 	// Audit records an audited event (nil: none).
@@ -353,7 +355,7 @@ func (m *Manager) dropStatesOfOtherServers() {
 	}
 	m.mu.Unlock()
 	for _, g := range cands {
-		if _, have := m.instance(g); have || len(m.unattributed(g)) > 0 {
+		if len(m.instancesOf(g)) > 0 {
 			continue
 		}
 		m.mu.Lock()
@@ -807,12 +809,7 @@ func (m *Manager) refence(ctx context.Context, group int32) {
 	if busy || !m.enforced(group) {
 		return
 	}
-	var insts []Instance
-	if inst, have := m.instance(group); have {
-		insts = append(insts, inst)
-	}
-	insts = append(insts, m.unattributed(group)...)
-	insts = append(insts, m.fenceAlso(group)...)
+	insts := m.instancesOf(group)
 	anyUp := false
 	for _, inst := range insts {
 		if up, err := inst.Running(ctx); err != nil || up {
@@ -844,7 +841,7 @@ func (m *Manager) lose(ctx context.Context, group int32) {
 	// Nothing runs here that the lease protects: no instance serves the group and none may be its primary. The group is
 	// still in the cached topology of a server whose old primary was rebuilt as a standby while its catalog could not be
 	// read; a marker written now would hold the next primary of the group back for ever.
-	if _, have := m.instance(group); !have && len(m.unattributed(group)) == 0 && len(m.fenceAlso(group)) == 0 {
+	if len(m.instancesOf(group)) == 0 {
 		m.c.Log.Warn("a group lease was lost and no instance of this server serves the group: nothing to fence", "group", group)
 		return
 	}
@@ -881,12 +878,7 @@ func (m *Manager) Fence(ctx context.Context, group int32) error {
 		return fmt.Errorf("writing the fence marker: %w", err)
 	}
 	// The instance that serves the group, and every instance that may (F2-06): all of them are stopped.
-	var insts []Instance
-	if inst, have := m.instance(group); have {
-		insts = append(insts, inst)
-	}
-	insts = append(insts, m.unattributed(group)...)
-	insts = append(insts, m.fenceAlso(group)...)
+	insts := m.instancesOf(group)
 	var first error
 	stopped := false
 	for _, inst := range insts {
@@ -935,6 +927,17 @@ func (m *Manager) FenceFailures() []int32 {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
 	return out
+}
+
+// instancesOf are all the instances a fence of the group has to stop: its primary, those that may be it (F2-06) and those whose promotion
+// may still be under way. Everything that decides whether there is something to stop asks here.
+func (m *Manager) instancesOf(group int32) []Instance {
+	var insts []Instance
+	if inst, have := m.instance(group); have {
+		insts = append(insts, inst)
+	}
+	insts = append(insts, m.unattributed(group)...)
+	return append(insts, m.fenceAlso(group)...)
 }
 
 // fenceAlso is Config.FenceAlso, nil-safe.
@@ -1188,12 +1191,7 @@ func (m *Manager) warnUnattributed(group int32) {
 // fenceUnattached stops the instance that this server runs as the primary of a group whose adopted lease (the holder of a promotion) was lost before it was attached
 // (phase 5 review L1), whether the group is enforced or not. Nothing is written when none runs.
 func (m *Manager) fenceUnattached(ctx context.Context, group int32) {
-	var insts []Instance
-	if inst, have := m.instance(group); have {
-		insts = append(insts, inst)
-	}
-	insts = append(insts, m.unattributed(group)...)
-	for _, inst := range insts {
+	for _, inst := range m.instancesOf(group) {
 		if up, err := inst.Running(ctx); err != nil || up {
 			m.c.Log.Error("the lease of a promotion was lost before it was attached: the instance is stopped", "group", group)
 			if err := m.Fence(ctx, group); err != nil {

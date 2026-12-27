@@ -286,6 +286,7 @@ func (w *world) boot(s *mserver) {
 			return nil
 		}
 		cfg.Activate = func(int32) bool { return w.allNew() }
+		cfg.AdoptionIdle = 6 * dur
 		cfg.Directories = s.epochGroups
 		cfg.Now = w.now
 	}
@@ -521,9 +522,7 @@ func (w *world) top() int64 {
 }
 
 func (w *world) abandon() {
-	if to := w.servers[w.fo.to]; to != nil && to.up {
-		to.m.Unadopt(mg)
-	}
+	// The leader lets go of its own lease only; the candidate may not be reachable, or the leader gone.
 	w.logf("the failover to %s is given up", w.fo.to)
 	w.fo = nil
 }
@@ -561,7 +560,6 @@ func (w *world) claim(s *mserver) {
 	w.fo = nil
 	for _, n := range w.members {
 		if o := w.servers[n]; o.up && o != s {
-			o.m.Unadopt(mg)
 			_ = o.m.Unrelinquish(mg) // the cancelled failover lifts its freeze
 		}
 	}
@@ -690,8 +688,12 @@ func (w *world) op() {
 		if w.fo != nil {
 			w.step()
 		}
-	case k < 78:
+	case k < 76:
 		w.rollback()
+	case k < 78:
+		if w.fo != nil && w.fo.step < 3 {
+			w.abandon()
+		}
 	case k < 82:
 		// a server that was rebuilt as a standby of the current primary
 		p := w.servers[w.primary]
@@ -829,7 +831,11 @@ func (w *world) heal() {
 			s.view = w.primary
 		}
 		if w.fo == nil {
-			_ = s.m.Unrelinquish(mg)
+			if s.name == w.primary {
+				_ = s.m.Resume(context.Background(), mg)
+			} else {
+				_ = s.m.Unrelinquish(mg)
+			}
 		}
 	}
 	settle := func() {
@@ -993,6 +999,28 @@ func TestEpochModelScenarios(t *testing.T) {
 			w.crash(s1)
 			w.ticks(20)
 		},
+		// review: the task fails after the epoch was taken, the candidate stays up and keeps its lease
+		"a failover that is given up while the candidate stays up": func(w *world) {
+			s0 := w.servers["s0"]
+			w.crash(s0)
+			w.fo = &mfail{from: "s0", to: "s1"}
+			w.step()
+			w.ticks(12)
+			w.step()
+			if w.fo == nil || w.fo.step != 2 {
+				w.t.Fatal("no epoch was taken")
+			}
+			w.abandon()
+			w.boot(s0)
+			for range 8 {
+				w.ticks(40)
+				_ = s0.m.Retake(context.Background(), mg, []string{"s1"})
+				_ = s0.m.Resume(context.Background(), mg)
+			}
+			if !s0.dir.running {
+				w.fail("the old primary stays held: %s", s0.m.HeldReason())
+			}
+		},
 		// the operator's claim is made, the server goes away before it uses it, and another failover happens
 		"a claim that was not used before a later failover": func(w *world) {
 			s0, s1 := w.servers["s0"], w.servers["s1"]
@@ -1010,10 +1038,10 @@ func TestEpochModelScenarios(t *testing.T) {
 			w := newWorld(t, 1, 3, false, false)
 			run(w)
 			w.drain()
-			if len(w.bad) > 0 || w.servers["s0"].dir.running {
+			if len(w.bad) > 0 || w.servers["s0"].dir.running != strings.Contains(name, "candidate stays up") {
 				t.Fatalf("%v\n%s", w.bad, strings.Join(w.trace, "\n"))
 			}
-			if strings.HasPrefix(name, "a claim") {
+			if strings.HasPrefix(name, "a claim") || strings.Contains(name, "candidate stays up") {
 				return // without the rule there is no claim
 			}
 			w = newWorld(t, 1, 3, true, false)

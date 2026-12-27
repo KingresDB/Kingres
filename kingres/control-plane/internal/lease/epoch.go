@@ -453,11 +453,10 @@ func (m *Manager) refused(ctx context.Context, group int32, req Request, higher 
 	default:
 		return
 	}
-	inst, have := m.instance(group)
-	if !have {
-		return
-	}
-	if up, err := inst.Running(ctx); err == nil && !up {
+	if !slices.ContainsFunc(m.instancesOf(group), func(inst Instance) bool {
+		up, err := inst.Running(ctx)
+		return err != nil || up
+	}) {
 		return
 	}
 	m.mu.Lock()

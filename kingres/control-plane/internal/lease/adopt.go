@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pki"
 )
@@ -38,6 +39,32 @@ const (
 type adoption struct {
 	kind     string
 	attached bool
+	// touched is when the leader of the failover last asked for the adoption or used it (EndHolder ends a holder that nobody asks for).
+	touched   time.Duration
+	abandoned bool
+}
+
+// AdoptionIdle is how long the holder adoption of a promotion lives without a call of the failover that made it. The leader asks every
+// second while it waits for the lease and promotes right after it, so an adoption this old belongs to a task that ended, or to a leader
+// that cannot reach this server; a task that goes on adopts again.
+const AdoptionIdle = 2 * time.Minute
+
+// Touch says that the failover that adopted the group is still at work on it.
+func (m *Manager) Touch(group int32) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if a := m.adopted[group]; a != nil {
+		a.touched, a.abandoned = m.c.Clock.Mono(), false
+	}
+}
+
+// idleHolderLocked says whether the adoption is a holder of a promotion that nobody asks for any more; the caller holds m.mu.
+func (m *Manager) idleHolderLocked(a *adoption) bool {
+	idle := m.c.AdoptionIdle
+	if idle == 0 {
+		idle = AdoptionIdle
+	}
+	return a.kind == AdoptHolder && !a.attached && (a.abandoned || m.c.Clock.Mono()-a.touched > idle)
 }
 
 // AdoptionStatus is what the last renewal round of an adopted group found. A step
@@ -80,10 +107,10 @@ func (m *Manager) Adopt(group int32, kind string) error {
 		if cur.attached {
 			return nil
 		}
-		cur.kind = kind
+		cur.kind, cur.touched, cur.abandoned = kind, m.c.Clock.Mono(), false
 		return nil
 	}
-	m.adopted[group] = &adoption{kind: kind}
+	m.adopted[group] = &adoption{kind: kind, touched: m.c.Clock.Mono()}
 	// A new adoption is judged from its own first round, not from the rounds of a lease that was given up. A group that the cached topology names to
 	// this server loses its adoption at every renewal pass (the renewal goes on by the catalog), so a step that asks again every second makes a new
 	// adoption each time: the state is wiped only when the group was given up (it is renewed again from this call on) or the topology does not name it,

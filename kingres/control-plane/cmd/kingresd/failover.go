@@ -898,6 +898,14 @@ func handleFailoverLease(ctx context.Context, d *haDeps, body []byte) (any, erro
 	if r.Role == failover.LeaseRelease {
 		// F3-01: the adoption of a promoted primary (attached) is not released by a failed task: the lease guards a
 		// running primary, and forgetting it would let the lease run out and the watchdog stop the only promoted copy.
+		// The adoption of a promotion that may still be running is ended only after its instance was stopped and seen to be a standby.
+		if kind, attached, ok := d.LeaseMgr.Adopted(r.Group); ok && !attached && kind == lease.AdoptHolder && d.Standby != nil {
+			ended, err := d.LeaseMgr.EndHolder(ctx, unpromotedDirs{d}, r.Group)
+			if err != nil {
+				d.Log.Warn("failover: ending the lease of a promotion that was given up", "group", r.Group, "error", err)
+			}
+			return failover.LeaseAnswer{Held: !ended}, nil
+		}
 		if !d.LeaseMgr.Unadopt(r.Group) {
 			return failover.LeaseAnswer{Held: true}, nil
 		}
@@ -1034,6 +1042,7 @@ func handleFailoverPromote(ctx context.Context, d *haDeps, body []byte) (any, er
 	if d.LeaseMgr == nil || d.Standby == nil {
 		return nil, notStarted
 	}
+	d.LeaseMgr.Touch(r.Group)
 	// Tests of the planned switchover of the map group: the call answers "unavailable" for as long as the fault is in force (a candidate that never promotes),
 	// or holds for 20 s before it does anything (an abandon that arrives while the call is in flight).
 	// A test (F6-01): the standby's instance cannot be reached at all, neither by the promoting call nor by the question whether it is still in recovery (the answer of its control
