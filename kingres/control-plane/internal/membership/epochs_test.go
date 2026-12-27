@@ -101,3 +101,19 @@ func TestChangeEpochs(t *testing.T) {
 		t.Fatalf("after it failed: %v %v", err, f.learned)
 	}
 }
+
+// A server is not added when the old members' records cannot be read, even if the new set would answer; and a member list of a real
+// cluster is never shrunk or completed by the reconciliation.
+func TestEpochMembersEdges(t *testing.T) {
+	f := &epochFake{fail: map[string]bool{"a": true}}
+	m := &Manager{Self: "b", Epochs: f}
+	if err := m.handEpochs(context.Background(), []string{"a", "b"}, []string{"b", "c"}, "c"); err == nil || f.learned != nil {
+		t.Fatalf("added on the word of the new set: %v %v", err, f.learned)
+	}
+	rows := []serverRow{{ID: "a", Status: StatusActive}, {ID: "b", Status: StatusActive}}
+	f = &epochFake{learned: []string{"a", "b", "n"}}
+	m = &Manager{Self: "a", Epochs: f, serverRows: func(context.Context) ([]serverRow, error) { return rows, nil }}
+	if err := m.ReconcileEpochMembers(context.Background()); err != nil || len(f.learned) != 3 {
+		t.Fatalf("%v %v", err, f.learned)
+	}
+}
