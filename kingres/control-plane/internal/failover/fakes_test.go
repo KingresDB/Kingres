@@ -970,7 +970,10 @@ func (p fpeers) Verify(ctx context.Context, server string, r VerifyRequest) (Ver
 	return VerifyAnswer{Ok: answers[n]}, nil
 }
 
-func (p fpeers) TopEpoch(context.Context, int32) (int64, string, error) { return 7, "top-owner", nil }
+func (p fpeers) TopEpoch(context.Context, int32) (int64, string, error) {
+	p.w.rec("top-epoch")
+	return 7, "top-owner", nil
+}
 
 func (p fpeers) Resume(ctx context.Context, server string, r ResumeRequest) error {
 	if err := ctx.Err(); err != nil {

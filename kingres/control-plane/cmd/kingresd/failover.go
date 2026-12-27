@@ -76,6 +76,8 @@ func newFailover(svc *cluster.Service, o *ops.Ops, m *membership.Manager, stby *
 		case "exit":
 			log.Warn("the bootstrap of the map group ends kingresd at a crash point (injected by a test)", "point", point)
 			os.Exit(137)
+		case "fail":
+			return errors.New("injected failure at " + point)
 		case "hold":
 			log.Warn("the bootstrap of the map group holds at a point (injected by a test)", "point", point)
 			for fh.FailoverInjection("map:"+point) == "hold" {

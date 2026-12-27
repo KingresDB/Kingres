@@ -333,6 +333,23 @@ func TestARollbackNamesACandidateThatIsStillAStandby(t *testing.T) {
 		if len(w.resumeUnpromoted) != 1 || !slices.Equal(w.resumeUnpromoted[0], want) {
 			t.Errorf("promoted %v: the resume named %v", promoted, w.resumeUnpromoted)
 		}
+		// The epoch is read before the candidate is asked, and the request carries it: its answer says nothing about a later one.
+		if len(w.resumeProven) != 1 || w.resumeProven[0] != (GroupEpoch{Epoch: 7, Owner: "top-owner"}) {
+			t.Errorf("promoted %v: the resume named the epoch %+v", promoted, w.resumeProven)
+		}
+		resumed := w.index("resume s1")
+		top, asked := -1, -1
+		for i, l := range w.log[:resumed] {
+			if l == "top-epoch" {
+				top = i
+			}
+			if l == "state s2" {
+				asked = i
+			}
+		}
+		if top < 0 || asked < top {
+			t.Errorf("promoted %v: the epoch was not read before the candidate was asked:\n%s", promoted, strings.Join(w.log, "\n"))
+		}
 	}
 }
 

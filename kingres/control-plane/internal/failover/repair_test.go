@@ -13,6 +13,7 @@ import (
 
 type repairFake struct {
 	proven     []GroupEpoch
+	order      []string
 	prim       map[int32]string
 	states     map[int32]State
 	stateErr   map[int32]error
@@ -35,6 +36,7 @@ func (f *repairFake) Servers(context.Context) ([]string, error) { return f.serve
 func (f *repairFake) Primaries(context.Context) (map[int32]string, error) { return f.prim, nil }
 func (f *repairFake) State(_ context.Context, server string, g int32) (State, error) {
 	if st, ok := f.others[server]; ok {
+		f.order = append(f.order, "asked "+server)
 		return st, nil
 	}
 	if err := f.stateErr[g]; err != nil {
@@ -50,6 +52,7 @@ func (f *repairFake) Retake(_ context.Context, _ string, r RetakeRequest) error 
 }
 func (f *repairFake) Term(context.Context) (int64, error) { return 7, nil }
 func (f *repairFake) TopEpoch(context.Context, int32) (int64, string, error) {
+	f.order = append(f.order, "top-epoch")
 	return 7, "top-owner", nil
 }
 
@@ -284,5 +287,28 @@ func TestShowsStandby(t *testing.T) {
 	st.Instances[0].Role = "primary"
 	if st.ShowsStandby() {
 		t.Fatal("the role file says primary")
+	}
+}
+
+// The repair reads the epoch before it asks the other servers what they did with the group, and the resume carries it.
+func TestRepairReadsTheEpochBeforeItAsks(t *testing.T) {
+	yes := true
+	f := &repairFake{prim: map[int32]string{1: "s1"}, states: map[int32]State{1: {EpochHeld: true}}, servers: []string{"s1", "s2"},
+		others: map[string]State{"s2": {Group: 1, Instances: []StateInstance{{Group: 1, Role: "standby", Running: true, InRecovery: &yes}}}}}
+	r, now := newRepair(f)
+	if !f.others["s2"].ShowsStandby() {
+		t.Fatal("the fake shows no standby")
+	}
+	ctx := context.Background()
+	_, _ = r.Step(ctx)
+	*now = now.Add(2 * time.Minute)
+	if _, err := r.Step(ctx); err != nil || len(f.proven) != 1 {
+		t.Fatalf("%v %+v", err, f.proven)
+	}
+	if f.proven[0] != (GroupEpoch{Epoch: 7, Owner: "top-owner"}) {
+		t.Fatalf("the resume names %+v", f.proven[0])
+	}
+	if i := slices.Index(f.order, "top-epoch"); i < 0 || slices.Index(f.order, "asked s2") < i {
+		t.Fatalf("order %v", f.order)
 	}
 }

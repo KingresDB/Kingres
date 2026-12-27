@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clock"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover/journal"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/lease"
 )
@@ -243,7 +245,7 @@ func TestAGiveUpThatCannotStopTheStandbySaysWhy(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := m.abandonLocalFull(context.Background(), "test")
-	if err == nil || !strings.Contains(err.Error(), "timed out") || !strings.Contains(err.Error(), "Repeat the call") || !js.Active() {
+	if err == nil || !strings.Contains(err.Error(), "timed out") || !strings.Contains(err.Error(), "until the call is repeated") || !js.Active() {
 		t.Fatalf("%v", err)
 	}
 }
@@ -261,4 +263,38 @@ func newTestLeaseManager(t *testing.T) *lease.Manager {
 		t.Fatal(err)
 	}
 	return m
+}
+
+// The epoch that was read arrives in the request to end a hold, from the held server, from the repair of the leader, and foPeers gives the one it was given.
+func TestTheProvenEpochReachesTheResumeRequest(t *testing.T) {
+	ctx := context.Background()
+	calls := newCallTable()
+	var got []failover.ResumeRequest
+	calls.Register(callFailoverResume, func(_ context.Context, _ string, body []byte) (any, error) {
+		var r failover.ResumeRequest
+		err := json.Unmarshal(body, &r)
+		got = append(got, r)
+		return struct{}{}, err
+	})
+	calls.Register("POST /failover/unquiesce", func(context.Context, string, []byte) (any, error) { return struct{}{}, nil })
+	peers := &foPeers{self: "s1", calls: calls, top: func(_ context.Context, g int32) (lease.EpochRecord, error) {
+		return lease.EpochRecord{Epoch: int64(10 + g), Owner: "s3"}, nil
+	}}
+	if e, o, err := peers.TopEpoch(ctx, 2); err != nil || e != 12 || o != "s3" {
+		t.Fatalf("%d %q %v", e, o, err)
+	}
+	if _, _, err := (&foPeers{}).TopEpoch(ctx, 2); err == nil {
+		t.Fatal("an epoch without a lease manager")
+	}
+	m, _ := abandonRig(t)
+	m.self, m.peers = "s1", peers
+	if err := m.endTheHold(ctx, lease.EpochRecord{Epoch: 5, Owner: "s2"}, []string{"s2"}, []string{"s3"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&repairPorts{mf: m}).Resume(ctx, "s1", 1, 4, failover.GroupEpoch{Epoch: 8, Owner: "s2"}, []string{"s2"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].ProvenEpoch != 5 || got[0].ProvenOwner != "s2" || got[1].ProvenEpoch != 8 || got[1].ProvenOwner != "s2" {
+		t.Fatalf("%+v", got)
+	}
 }

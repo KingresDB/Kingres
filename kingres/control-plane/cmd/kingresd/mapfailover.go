@@ -962,7 +962,7 @@ func (m *mapFailover) abandonLocalFull(ctx context.Context, reason string) (mapA
 		// The call that promotes was begun and its answer is not recorded (F5-03): the bootstrap is given up only when the standby is asked and is still in recovery.
 		rec, rerr := m.inRecovery(ctx)
 		if rerr != nil {
-			return mapAbandonAnswer{}, problem.New(problem.Conflict, "The standby of the map group was asked to be promoted and cannot be shown to be a standby still: "+rerr.Error()+". Repeat the call: a standby whose instance stopped meanwhile is made a standby again and started.")
+			return mapAbandonAnswer{}, problem.New(problem.Conflict, "The standby of the map group was asked to be promoted and cannot be shown to be a standby still: "+rerr.Error()+". The map group may stay without a primary until the call is repeated, because this server does not start that instance by itself. Repeat the call once the instance has stopped or answers again: it is then made a standby, started within a few seconds, and the old leader takes the map group again.")
 		}
 		if rec {
 			err = m.journal.AbandonUnpromoted(reason)

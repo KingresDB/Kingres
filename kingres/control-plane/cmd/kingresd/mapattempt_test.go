@@ -56,7 +56,7 @@ func TestAGivenUpBootstrapKeepsItsReportUntilItIsDelivered(t *testing.T) {
 // Review of issue 86: a report that cannot be delivered is warned once and then tried again with growing waits, a leader that does not know the call is
 // asked rarely, the delivery state is forgotten when the leader changes, and the file keeps at most attemptsMax reports.
 func TestAnUndeliveredReportBacksOffAndTheFileIsCapped(t *testing.T) {
-	a := newAttempts(t.TempDir())
+	a := newAttempts(tempDir(t))
 	now := time.Unix(1_000_000, 0)
 	if !a.due("j1", now) {
 		t.Fatal("a new report is not due")
