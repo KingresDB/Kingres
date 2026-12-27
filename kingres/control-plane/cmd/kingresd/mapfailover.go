@@ -77,7 +77,9 @@ type mapFailover struct {
 	candidateCheck func(ctx context.Context, server string) bool
 	// inRecovery asks the instance of the standby that this server would promote whether it is still in recovery (nil: it cannot be asked, and a promotion that was begun is
 	// then never given up).
-	inRecovery   func(ctx context.Context) (bool, error)
+	inRecovery func(ctx context.Context) (bool, error)
+	// releaseFails is the fault that makes a give-up leave the lease of its bootstrap held and renewed (nil: none).
+	releaseFails func() bool
 	dropAdoption func() // forgets the adoption of a bootstrap that is given up (nil: none)
 	// lifecycleLock takes the standby agent's lifecycle lock, which the promoting call holds across pg_promote (nil: none is taken, a test without an agent); resumeOldLeader
 	// asks the old leader's server to end the hold of its primary (F6-01, F6-02).
@@ -95,6 +97,7 @@ type mapFailover struct {
 	memberList      func(ctx context.Context) ([]string, error)
 	candidateOf     func(ctx context.Context) (string, error) // the server that runs the bootstrap (nil: chosen from the standbys of the map group)
 	heldBack        func() bool
+	epochHeld       func() bool // the primary of the map group waits because a newer epoch is recorded, with no hand-over marker (nil: the lease manager)
 	endHold         func(ctx context.Context, unpromoted, without []string) error
 	queryInRec      func(ctx context.Context, id int) (bool, error)
 	localInstances  func() ([]cluster.LocalInstance, error) // every instance of this server (nil: the service's)
@@ -117,6 +120,9 @@ type mapFailover struct {
 	// heldWhy is why the hold of this server's primary of the map group cannot be resolved (empty: it can, or there is none); heldWarned is when it was last named in the log.
 	heldWhy    string
 	heldWarned time.Time
+	// retakeAt and retakeWait are when the loop asks again for a map group that a newer epoch keeps from this server; only the loop uses them.
+	retakeAt   time.Time
+	retakeWait time.Duration
 }
 
 func newMapFailover(dataDir string, svc *cluster.Service, self string, log *slog.Logger, fd *failoverDeps, peers *foPeers, cat *foCatalog, pl *foPlanner, rr *failover.Runner,
@@ -141,6 +147,7 @@ func newMapFailover(dataDir string, svc *cluster.Service, self string, log *slog
 		}
 	}
 	m.releaseFence = m.releaseOwnLease
+	m.releaseFails = func() bool { return faultErr != nil && faultErr("abandonRelease") != nil }
 	m.tellOldLeader = func(ctx context.Context, oldServer string, taskID int64, reason string) error {
 		return m.peers.do(ctx, oldServer, http.MethodPost, "/failover/map/refused", mapRefusedBody{Reason: reason, TaskID: taskID}, nil)
 	}
@@ -158,6 +165,9 @@ func newMapFailover(dataDir string, svc *cluster.Service, self string, log *slog
 	}
 	// The adoption of a bootstrap that is given up goes under the same lock: what would be asked of the lease manager afterwards waits for that lock.
 	m.dropAdoption = func() {
+		if m.releaseFails() {
+			return
+		}
 		if d := m.fd.d; d != nil && d.LeaseMgr != nil {
 			d.LeaseMgr.Unadopt(0)
 		}
@@ -895,8 +905,19 @@ func (m *mapFailover) abandonLocal(ctx context.Context, reason string) (bool, er
 	return ans.Abandoned, err
 }
 
+// abandonWork bounds a give-up once it has begun.
+const abandonWork = 2 * time.Minute
+
+// abandonContext is the context a give-up runs in: a client that goes away, or stops waiting, does not leave it half done (issue 120: the lease of the bootstrap
+// stayed held and was renewed).
+func abandonContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), abandonWork)
+}
+
 // abandonLocalFull is abandonLocal with what else it did: for a planned switchover it asks the old leader's server to end the hold of its primary.
 func (m *mapFailover) abandonLocalFull(ctx context.Context, reason string) (mapAbandonAnswer, error) {
+	ctx, cancel := abandonContext(ctx)
+	defer cancel()
 	if !m.journal.Active() {
 		// A bootstrap that was given up and whose lease could not be let go of: the repeat of the abandon finishes the release (F7-02).
 		if cur, ok := m.journal.Current(); ok && !cur.Abandoned.IsZero() && m.releasePending.Load() {
@@ -973,6 +994,9 @@ func (m *mapFailover) noteRelease(server string, r failover.LeaseRequest, ans fa
 // primary is not let go of) is not a release: it is an error, as it is for the runner of the bootstrap, so that the abandon does not go on to ask the old leader to
 // resume while the lease still guards a promoted primary.
 func (m *mapFailover) releaseOwnLease(ctx context.Context) error {
+	if m.releaseFails != nil && m.releaseFails() {
+		return errors.New("the release of the lease of the map group fails (injected by a test)")
+	}
 	ans, err := m.peers.Lease(ctx, m.self, failover.LeaseRequest{Group: 0, Role: failover.LeaseRelease})
 	if err != nil {
 		return err
@@ -1035,6 +1059,8 @@ func promoteBlockedByJournal(mf *mapFailover, group int32) error {
 // must be a member; the old leader then ends its hold without the word of that server, and a new request may choose another standby. What the server may have promoted
 // before it was lost is accepted by the operator with the declaration.
 func (m *mapFailover) Abandon(ctx context.Context, actor string, id internalapi.ForwardIdentity, reason, lostServer string) (failover.MapAbandonResult, error) {
+	ctx, cancel := abandonContext(ctx)
+	defer cancel()
 	reason = "given up by " + actor + ": " + reason
 	if lostServer != "" {
 		// Positive evidence of silence is needed (phase 5 review M2): "dead" is a silence of the failure timeout since the later of this server's start and the last

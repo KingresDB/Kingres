@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fwdproof"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/lease"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 )
 
@@ -257,8 +259,17 @@ func (m *mapFailover) candidateOfTheHold() string {
 //
 // The lease stays the final authority for who may run: the primary starts again only when this server wins it.
 func (m *mapFailover) resolveHeldBack(ctx context.Context, strict bool, lost string) (bool, string) {
-	if !m.isHeldBack() {
-		return false, "the primary of the map group is not held back for a hand-over on this server"
+	marked := m.isHeldBack()
+	if !marked {
+		if !m.isEpochHeld() {
+			return false, "the primary of the map group is not held back for a hand-over on this server"
+		}
+		// The hand-over marker is gone and a newer epoch keeps the primary back (the claim that followed the end of the hold was voided, or never made). The group is asked
+		// for again on the same proof, always with the word of every server.
+		if m.journal.Active() {
+			return false, "a bootstrap of the map group is active on this server"
+		}
+		strict = true
 	}
 	if lost != "" {
 		// P2: the operator declared the server lost. It has to be the one the hold was made for (or the hold has no record), and this server must not hear it.
@@ -350,7 +361,11 @@ func (m *mapFailover) resolveHeldBack(ctx context.Context, strict bool, lost str
 	if err := m.endTheHold(ctx, standbys, without); err != nil {
 		return false, err.Error()
 	}
-	m.log.Warn("the primary of the map group was held back for a switchover that nothing owns any more; it is started again")
+	if marked {
+		m.log.Warn("the primary of the map group was held back for a switchover that nothing owns any more; it is started again")
+	} else {
+		m.log.Warn("no server promoted the map group with the newer epoch that keeps its primary back here; the group is asked for again")
+	}
 	return true, ""
 }
 
@@ -380,13 +395,48 @@ const heldBackWarnEvery = time.Minute
 func (m *mapFailover) watchOnce(ctx context.Context, now time.Time) {
 	if !m.isHeldBack() {
 		m.setHeldWhy("", now)
+		m.retakeEpochHeld(ctx, now)
 		return
 	}
+	m.retakeAt, m.retakeWait = time.Time{}, 0
 	if ok, why := m.resolveHeldBack(ctx, false, ""); ok {
 		m.setHeldWhy("", now)
 	} else {
 		m.setHeldWhy(why, now)
 	}
+}
+
+// retakeMostWait is the longest wait between two times the loop asks for a map group that a newer epoch keeps from this server.
+const retakeMostWait = 2 * time.Minute
+
+// retakeEpochHeld asks again, with growing waits, for a map group whose primary here waits for a newer epoch and has no hand-over marker (issue 120): nothing else
+// does. The repair of the leader leaves the map group alone, and without its primary there may be no leader. A refusal is named by the lease manager.
+func (m *mapFailover) retakeEpochHeld(ctx context.Context, now time.Time) {
+	if !m.isEpochHeld() {
+		m.retakeAt, m.retakeWait = time.Time{}, 0
+		return
+	}
+	if now.Before(m.retakeAt) {
+		return
+	}
+	if ok, why := m.resolveHeldBack(ctx, true, ""); !ok {
+		m.log.Debug("the map group is not asked for again yet", "why", why)
+	}
+	m.retakeWait = min(max(2*m.retakeWait, heldBackEvery), retakeMostWait)
+	m.retakeAt = now.Add(m.retakeWait)
+}
+
+// isEpochHeld says that the primary of the map group on this server waits because of the epochs, and no hand-over marker is left.
+func (m *mapFailover) isEpochHeld() bool {
+	if m.epochHeld != nil {
+		return m.epochHeld()
+	}
+	if m.fd == nil {
+		return false
+	}
+	d := m.fd.d
+	return d != nil && d.LeaseMgr != nil && !d.LeaseMgr.HandOverMarked(0) &&
+		slices.ContainsFunc(d.LeaseMgr.Held(), func(h lease.HeldPrimary) bool { return h.Group == 0 })
 }
 
 func (m *mapFailover) setHeldWhy(why string, now time.Time) {
