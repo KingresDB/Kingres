@@ -572,6 +572,11 @@ public class Runner {
         if (m.contains("Failed to properly convert")) {
             return "conversion_failed";
         }
+        // MariaDB says only in a cause that the binary log is gone. Narrow texts: the causes of another failure can hold names and statements of the source
+        if (m.contains("Could not find first log file name") || m.contains("Could not find GTID state requested") || m.contains("binlog files have been purged")
+            || m.contains("purged required binary logs")) {
+            return "position_lost";
+        }
         return "engine_failed";
     }
 

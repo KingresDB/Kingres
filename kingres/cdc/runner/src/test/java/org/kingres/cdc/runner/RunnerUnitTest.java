@@ -455,6 +455,10 @@ class RunnerUnitTest {
         assertEquals("conversion_failed", Runner.mapFailure("Stopping connector after error.",
             new RuntimeException("wrapped", new RuntimeException("Failed to properly convert data value for 'src.items.d' of type DATE"))));
         assertEquals("engine_failed", Runner.mapFailure("connection reset", null));
+        // MariaDB: the purged binary log is named only in a cause
+        assertEquals("position_lost", Runner.mapFailure("Stopping connector after error.", new RuntimeException((String) null,
+            new IllegalStateException("Could not find GTID state requested by slave in any binlog files. Probably the slave state is too old and required binlog files have been purged."))));
+        assertEquals("engine_failed", Runner.mapFailure("Stopping connector after error.", new RuntimeException("x", new IllegalStateException("no column purged"))));
     }
 
     /** The converter of one column, as the connector asks it. */

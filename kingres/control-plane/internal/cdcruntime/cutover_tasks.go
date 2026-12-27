@@ -174,6 +174,14 @@ func (d *Driver) makePlan(ctx context.Context, m cdcstore.Mirror, src CutoverSou
 		p.Plan.Tables = append(p.Plan.Tables, pt)
 	}
 	for _, sq := range cat.Sequences {
+		// a PostgreSQL column that a sequence belongs to is made an identity with the table; the others get it now, which NULL forbids
+		if src.Kind() != cdcmap.Postgres {
+			for _, col := range cat.Shapes[sq.Table].Columns {
+				if col.Name == sq.Column {
+					sq.Nullable = !col.NotNull && !col.Identity
+				}
+			}
+		}
 		disp, why := cdccutover.ClassifySequence(sq.SourceSequence)
 		ps := cdccutover.PlanSequence{Name: sq.Name, Disposition: disp, Reason: why, Value: sq.LastUsed()}
 		if disp == cdccutover.DispReported {
