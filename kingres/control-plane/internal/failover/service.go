@@ -1053,6 +1053,15 @@ func (s *Service) Unfinished(ctx context.Context) (bool, error) {
 	return a != nil, err
 }
 
+// LastTaskOf is the last failover task that had the group (0: none, or it cannot be read).
+func (s *Service) LastTaskOf(ctx context.Context, group int32) int64 {
+	var id int64
+	_ = s.sys(ctx, func(c *pgx.Conn) error {
+		return c.QueryRow(ctx, `SELECT coalesce(max(task_id), 0) FROM kingres_cp.failover_group WHERE group_id = $1`, group).Scan(&id)
+	})
+	return id
+}
+
 // LastEnded gives, per group, when the last finished failover of the group ended (the cool-down of the automatic failover).
 func (s *Service) LastEnded(ctx context.Context) (map[int32]time.Time, error) {
 	out := map[int32]time.Time{}

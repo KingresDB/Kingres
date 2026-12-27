@@ -36,6 +36,13 @@ func startFailoverCalls(d *haDeps) error {
 	if d.Calls == nil || !d.Svc.Enabled() {
 		return nil
 	}
+	d.Calls.Register(callFailoverUnpromoted, func(ctx context.Context, _ string, body []byte) (any, error) {
+		g, err := groupOfQuery(body)
+		if err != nil {
+			return nil, err
+		}
+		return handleFailoverUnpromoted(ctx, d, g)
+	})
 	d.Calls.Register(callPosition, func(ctx context.Context, _ string, body []byte) (any, error) {
 		g, err := groupOfQuery(body)
 		if err != nil {

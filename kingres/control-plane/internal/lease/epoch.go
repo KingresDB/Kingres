@@ -721,3 +721,34 @@ func (m *Manager) RetryRestored(ctx context.Context) {
 		m.ClaimRestored(ctx, g)
 	}
 }
+
+// RetakeUnused gives the group back to the primary directory of this server after a failover that did not promote (POST /failover/retake).
+// expected is the epoch the caller saw: anything else does nothing. unused is asked whether the owner of that epoch, and every server it can
+// reach, never promoted; its error leaves this server held. The records are read again after it, and a claim that was made already is not
+// made again. The claim itself is void if anything newer than expected exists when a round asks for it, and the start needs a majority.
+func (m *Manager) RetakeUnused(ctx context.Context, group int32, expected int64, unused func(ctx context.Context, owner string) error) (bool, error) {
+	if m.c.Epoch == nil || expected <= 0 {
+		return false, nil
+	}
+	look := func() (EpochRecord, bool, error) {
+		top, _, err := m.probe(ctx, group, m.memberList(), false)
+		if err != nil {
+			return top, false, err
+		}
+		return top, top.Epoch == expected && top.Owner != "" && top.Owner != m.c.Self && top.Epoch > m.c.Epoch(group), nil
+	}
+	top, ok, err := look()
+	if err != nil || !ok {
+		return false, err
+	}
+	if c, have := readClaim(m.c.Dir, group); have && c.At >= expected {
+		return false, nil
+	}
+	if err := unused(ctx, top.Owner); err != nil {
+		return false, err
+	}
+	if _, ok, err = look(); err != nil || !ok {
+		return false, err
+	}
+	return true, ClaimEpoch(m.c.Dir, group, Claim{At: expected, Made: m.now()})
+}

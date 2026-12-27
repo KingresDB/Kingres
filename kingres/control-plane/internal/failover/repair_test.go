@@ -24,6 +24,9 @@ type repairFake struct {
 	servers    []string
 	others     map[string]State // the state of a server that is not a primary
 	unpromoted [][]string
+	epochs     map[int32]GroupEpoch
+	retakes    []RetakeRequest
+	retakeErr  error
 }
 
 func (f *repairFake) Servers(context.Context) ([]string, error) { return f.servers, nil }
@@ -37,6 +40,12 @@ func (f *repairFake) State(_ context.Context, server string, g int32) (State, er
 		return State{}, err
 	}
 	return f.states[g], nil
+}
+func (f *repairFake) Epochs(context.Context) (map[int32]GroupEpoch, error) { return f.epochs, nil }
+func (f *repairFake) LastFailover(context.Context, int32) int64            { return 11 }
+func (f *repairFake) Retake(_ context.Context, _ string, r RetakeRequest) error {
+	f.retakes = append(f.retakes, r)
+	return f.retakeErr
 }
 func (f *repairFake) Term(context.Context) (int64, error) { return 7, nil }
 func (f *repairFake) Resume(_ context.Context, _ string, g int32, term int64, unpromoted []string) error {
@@ -186,5 +195,48 @@ func TestRepairEpochHeld(t *testing.T) {
 				t.Fatalf("unpromoted %v, want %v", f.unpromoted, c.want)
 			}
 		})
+	}
+}
+
+// An epoch recorded for another server than the catalog primary: after the grace, and with no task unfinished, the primary's server is told
+// the epoch and the last task, although it takes no state call (it is held back). Nothing is resumed by it.
+func TestRepairAsksAHeldPrimaryToRetake(t *testing.T) {
+	ctx := context.Background()
+	f := &repairFake{prim: map[int32]string{2: "a"}, stateErr: map[int32]error{2: &CallError{Status: 409, Code: "fenced"}},
+		epochs: map[int32]GroupEpoch{2: {Epoch: 5, Owner: "b"}}}
+	r, now := newRepair(f)
+	step := func() {
+		t.Helper()
+		if _, err := r.Step(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	step()
+	*now = now.Add(59 * time.Second)
+	step()
+	if len(f.retakes) != 0 {
+		t.Fatal("before the grace")
+	}
+	*now = now.Add(2 * time.Second)
+	f.busy = []bool{true}
+	step()
+	if len(f.retakes) != 0 {
+		t.Fatal("with an unfinished task")
+	}
+	f.busy, f.busyN = nil, 0
+	step()
+	*now = now.Add(2 * time.Minute)
+	step()
+	want := RetakeRequest{Group: 2, Task: 11, Epoch: 5, ExpectedTerm: 7}
+	if len(f.retakes) == 0 || f.retakes[0] != want || len(f.resumed) != 0 {
+		t.Fatalf("retake %+v, resumed %v", f.retakes, f.resumed)
+	}
+	// the primary owns the record: nothing is asked
+	f.retakes, f.epochs = nil, map[int32]GroupEpoch{2: {Epoch: 6, Owner: "a"}}
+	step()
+	*now = now.Add(2 * time.Minute)
+	step()
+	if len(f.retakes) != 0 {
+		t.Fatalf("asked for its own epoch: %+v", f.retakes)
 	}
 }

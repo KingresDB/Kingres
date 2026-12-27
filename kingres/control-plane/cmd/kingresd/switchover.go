@@ -430,6 +430,7 @@ func registerSwitchoverCallee(reg func(key string, h func(ctx context.Context, d
 	reg(callFailoverMark, handleFailoverMark)
 	reg(callFailoverVerify, handleFailoverVerify)
 	reg(callFailoverResume, handleFailoverResume)
+	reg(callFailoverRetake, handleFailoverRetake)
 }
 
 // primaryRuns says that the instance of the primary of the group on this server runs: its catalog can then be read, and a term that

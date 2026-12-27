@@ -19,10 +19,12 @@ type repairPorts struct {
 	leaders *leader.Resolver
 	self    string
 	log     *slog.Logger
+	epochs  func(context.Context) (map[int32]failover.GroupEpoch, error)
 }
 
-func newSwitchoverRepair(mf *mapFailover, fos *failover.Service, leaders *leader.Resolver, self string, log *slog.Logger) *failover.Repair {
-	return &failover.Repair{P: &repairPorts{mf: mf, fos: fos, leaders: leaders, self: self, log: log}}
+func newSwitchoverRepair(mf *mapFailover, fos *failover.Service, leaders *leader.Resolver, self string, log *slog.Logger,
+	epochs func(context.Context) (map[int32]failover.GroupEpoch, error)) *failover.Repair {
+	return &failover.Repair{P: &repairPorts{mf: mf, fos: fos, leaders: leaders, self: self, log: log, epochs: epochs}}
 }
 
 func (p *repairPorts) Log(msg string, kv ...any) { p.log.Info(msg, kv...) }
@@ -57,6 +59,18 @@ func (p *repairPorts) Servers(ctx context.Context) ([]string, error) { return p.
 
 func (p *repairPorts) Resume(ctx context.Context, server string, group int32, term int64, unpromoted []string) error {
 	return p.mf.peers.Resume(ctx, server, failover.ResumeRequest{Group: group, ExpectedTerm: term, Unpromoted: unpromoted})
+}
+
+func (p *repairPorts) Epochs(ctx context.Context) (map[int32]failover.GroupEpoch, error) {
+	return p.epochs(ctx)
+}
+
+func (p *repairPorts) LastFailover(ctx context.Context, group int32) int64 {
+	return p.fos.LastTaskOf(ctx, group)
+}
+
+func (p *repairPorts) Retake(ctx context.Context, server string, r failover.RetakeRequest) error {
+	return p.mf.peers.Retake(ctx, server, r)
 }
 
 func (p *repairPorts) Unquiesce(ctx context.Context, server string, group int32, term int64) error {

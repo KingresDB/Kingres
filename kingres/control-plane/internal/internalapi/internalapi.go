@@ -207,7 +207,9 @@ var Calls = map[string]Policy{
 
 	// The read calls and the freeze of the failover (internal-api.md, "Failover groundwork").
 	"GET /failover/position": AnyPeer,
-	"GET /liveness":          AnyPeer,
+	// What a held-back primary asks the owner of a newer epoch before it claims the group again (ADR 0091): a read.
+	"GET /failover/unpromoted": AnyPeer,
+	"GET /liveness":            AnyPeer,
 	// The calls that a switchover or a failover makes to the old primary's server after the promotion (the check that its primary does not run, the
 	// end of the hold, the end of the freeze) are "leader or held back": that server's instance is stopped and may not start before it is a
 	// standby, so once the leader it last verified is forgotten it cannot read the catalog, and the end of the freeze, which the rebuild waits for,
@@ -242,7 +244,10 @@ var Calls = map[string]Policy{
 	"POST /failover/mark":      LeaderOnly,
 	"POST /failover/verify":    LeaderOnly,
 	"POST /failover/resume":    LeaderOnly,
-	"POST /standby/repoint":    LeaderOnly,
+	// The leader tells a primary that is held back for an epoch to look whether that promotion happened. Its server cannot read its catalog, so
+	// the call is "leader or held back"; it only claims, after asking the owner of the epoch itself, and starts nothing.
+	"POST /failover/retake": LeaderOrHeldBack,
+	"POST /standby/repoint": LeaderOnly,
 
 	// Configuration from the console (phase 13): the leader reads and sets the parameters of every
 	// server; any server answers the clock probe.
@@ -328,10 +333,10 @@ var handled = map[string]bool{
 	"POST /pki/escrow/offer": true, "POST /pki/escrow/store": true, "POST /pki/escrow/drop": true,
 	"POST /heartbeat": true, "POST /lease/grant": true, "POST /lease/learn": true, "GET /lease/state": true, "POST /standby/plan": true,
 	"POST /standby/create": true, "POST /standby/remove": true, "POST /standby/rebuild": true, "GET /standby/status": true,
-	"GET /failover/position": true, "GET /liveness": true, "GET /catalog/nodes": true, "POST /failover/map/start": true, "POST /failover/map/continue": true, "POST /failover/map/abandon": true, "POST /failover/map/proof": true, "POST /failover/map/refused": true, "POST /failover/map/attempt": true, "GET /failover/map/checkpoint": true, "GET /failover/map/bootstrap": true, "GET /failover/map/held": true, "GET /failover/map/status": true, "POST /failover/map/resume": true, "GET /failover/state": true, "POST /failover/freeze": true,
+	"GET /failover/position": true, "GET /failover/unpromoted": true, "GET /liveness": true, "GET /catalog/nodes": true, "POST /failover/map/start": true, "POST /failover/map/continue": true, "POST /failover/map/abandon": true, "POST /failover/map/proof": true, "POST /failover/map/refused": true, "POST /failover/map/attempt": true, "GET /failover/map/checkpoint": true, "GET /failover/map/bootstrap": true, "GET /failover/map/held": true, "GET /failover/map/status": true, "POST /failover/map/resume": true, "GET /failover/state": true, "POST /failover/freeze": true,
 	"POST /failover/unfreeze": true, "POST /failover/standbys-gone": true,
 	"POST /failover/lease": true, "POST /failover/demote": true, "POST /failover/promote": true, "POST /failover/prepared": true, "POST /standby/repoint": true,
-	"POST /failover/quiesce": true, "POST /failover/unquiesce": true, "POST /failover/mark": true, "POST /failover/verify": true, "POST /failover/resume": true,
+	"POST /failover/quiesce": true, "POST /failover/unquiesce": true, "POST /failover/mark": true, "POST /failover/verify": true, "POST /failover/resume": true, "POST /failover/retake": true,
 	"POST /ledger/key/install": true, "POST /ledger/key/remove": true, "POST /ledger/key/list": true,
 	"POST /ledger/anchor/credentials/install": true, "POST /ledger/anchor/credentials/remove": true, "POST /ledger/anchor/credentials/list": true, "POST /ledger/anchor/credentials/fetch": true,
 	"POST /ledger/state/get": true, "POST /ledger/state/merge": true,

@@ -814,3 +814,31 @@ func (s State) RunningUnknown() bool {
 	}
 	return false
 }
+
+// RetakeRequest is the body of POST /failover/retake: the leader found that a majority records Epoch of the group for another server than the
+// one the catalog names its primary. Task is the last failover task of the group (0: none), for the log. The epoch is what makes a late or
+// repeated request do nothing.
+type RetakeRequest struct {
+	Group        int32 `json:"group"`
+	Task         int64 `json:"task"`
+	Epoch        int64 `json:"epoch"`
+	ExpectedTerm int64 `json:"expectedTerm"`
+}
+
+// UnpromotedAnswer is the answer of GET /failover/unpromoted: what this server's directories of the group are, read while no create, remove,
+// rebuild or promotion of a standby runs here.
+type UnpromotedAnswer struct {
+	// Instances is how many instances of the group this server runs or keeps.
+	Instances int `json:"instances"`
+	// Unpromoted: every one of them is a standby by its role file, runs, is in recovery, and no promotion is under way.
+	Unpromoted       bool   `json:"unpromoted"`
+	Reason           string `json:"reason,omitempty"`
+	Timeline         int64  `json:"timeline"`
+	SystemIdentifier string `json:"systemIdentifier"`
+}
+
+// GroupEpoch is the highest epoch of a group that a majority records, and its owner.
+type GroupEpoch struct {
+	Epoch int64
+	Owner string
+}

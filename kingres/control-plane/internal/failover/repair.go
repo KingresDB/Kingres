@@ -25,6 +25,12 @@ type RepairPorts interface {
 	// Term is the catalog term now: the undo calls carry it, so that a callee that has seen a newer one refuses (F4-09).
 	Term(ctx context.Context) (int64, error)
 	Resume(ctx context.Context, server string, group int32, term int64, unpromoted []string) error
+	// Epochs is the highest epoch of every group that a majority records, with its owner.
+	Epochs(ctx context.Context) (map[int32]GroupEpoch, error)
+	// LastFailover is the last failover task that had the group (0: none).
+	LastFailover(ctx context.Context, group int32) int64
+	// Retake tells a server whose primary is held back for the epoch of another to look whether that promotion happened.
+	Retake(ctx context.Context, server string, r RetakeRequest) error
 	// Servers lists the servers of the cluster.
 	Servers(ctx context.Context) ([]string, error)
 	Unquiesce(ctx context.Context, server string, group int32, term int64) error
@@ -42,6 +48,8 @@ type Repair struct {
 
 	mu    sync.Mutex
 	since map[int32]time.Time
+	// superseded: since when a majority has recorded an epoch of the group for another server than the catalog primary.
+	superseded map[int32]time.Time
 }
 
 func (r *Repair) now() time.Time {
@@ -55,7 +63,7 @@ func (r *Repair) now() time.Time {
 func (r *Repair) Step(ctx context.Context) ([]int32, error) {
 	r.mu.Lock()
 	if r.since == nil {
-		r.since = map[int32]time.Time{}
+		r.since, r.superseded = map[int32]time.Time{}, nil
 	}
 	r.mu.Unlock()
 	busy, err := r.P.Unfinished(ctx)
@@ -65,7 +73,7 @@ func (r *Repair) Step(ctx context.Context) ([]int32, error) {
 	if busy {
 		// A task owns the holds; what it leaves is repaired when it has ended.
 		r.mu.Lock()
-		r.since = map[int32]time.Time{}
+		r.since, r.superseded = map[int32]time.Time{}, nil
 		r.mu.Unlock()
 		return nil, nil
 	}
@@ -73,7 +81,7 @@ func (r *Repair) Step(ctx context.Context) ([]int32, error) {
 	if err != nil {
 		return nil, err
 	}
-	var done []int32
+	done := r.retake(ctx, prim)
 	for g, server := range prim {
 		st, serr := r.P.State(ctx, server, g)
 		if serr != nil {
@@ -158,4 +166,57 @@ func (r *Repair) Run(ctx context.Context) {
 		case <-time.After(orDur(r.Interval, 15*time.Second)):
 		}
 	}
+}
+
+// retake looks for groups whose epoch a majority records for another server than the catalog primary while no failover is unfinished: a
+// promotion took the epoch and did not happen, or the catalog did not follow. After Grace the primary's server is told to look (it decides
+// itself, after asking the owner of the epoch). Its server is held back then and takes neither the state nor the resume call.
+func (r *Repair) retake(ctx context.Context, prim map[int32]string) []int32 {
+	if len(prim) == 0 {
+		return nil
+	}
+	epochs, err := r.P.Epochs(ctx)
+	if err != nil {
+		return nil // without a majority nothing can be claimed either
+	}
+	var done []int32
+	for g, server := range prim {
+		top, ok := epochs[g]
+		r.mu.Lock()
+		if r.superseded == nil {
+			r.superseded = map[int32]time.Time{}
+		}
+		if !ok || top.Epoch <= 0 || top.Owner == "" || top.Owner == server {
+			delete(r.superseded, g)
+			r.mu.Unlock()
+			continue
+		}
+		first, seen := r.superseded[g]
+		if !seen {
+			r.superseded[g] = r.now()
+		}
+		r.mu.Unlock()
+		if !seen || r.now().Sub(first) < orDur(r.Grace, time.Minute) {
+			continue
+		}
+		if busy, err := r.P.Unfinished(ctx); err != nil || busy {
+			continue
+		}
+		term, terr := r.P.Term(ctx)
+		if terr != nil {
+			continue
+		}
+		req := RetakeRequest{Group: g, Task: r.P.LastFailover(ctx, g), Epoch: top.Epoch, ExpectedTerm: term}
+		r.P.Log("asking the primary of a group to take it again: its epoch is recorded for a server that may not have promoted", "group", g, "server", server, "owner", top.Owner, "epoch", top.Epoch)
+		// An error is kept for the next round: the owner may not answer yet.
+		if err := r.P.Retake(ctx, server, req); err != nil {
+			r.P.Log(fmt.Sprintf("group %d was not taken again; it is asked again", g), "error", err.Error())
+			continue
+		}
+		r.mu.Lock()
+		delete(r.superseded, g) // a claim that did not take is asked for again after another Grace
+		r.mu.Unlock()
+		done = append(done, g)
+	}
+	return done
 }
