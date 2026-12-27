@@ -169,10 +169,6 @@ refused n1after "${scratch}/long.plan"
 sed -i "s|^HAPROXY_IMAGE=.*|HAPROXY_IMAGE=docker.io/library/haproxy:3.0@sha256:$(printf '0%.0s' $(seq 1 64))|" "${tree}/systems/versions.lock"
 run n1pin 'fw s2 P4 floor 1 -- --client haproxy' ok
 [ "$(calls)" = 1 ] || bad "N1: a pinned proxy image was refused: $(cat "${state}/log")"
-grep -q '^project_campaign=yes$' "${out}/label.txt" && bad "N2: a run that did not say it is the project's campaign is marked as it"
-KGB_PROJECT_CAMPAIGN=1 run n2 'fw s2 P4 floor 1 -- --seconds 1' ok
-if [ -e /dev/watchdog ]; then [ "$(calls)" = 0 ] || bad "N2: the campaign ran with a watchdog device present"
-else grep -q '^project_campaign=yes$' "${out}/label.txt" || bad "N2: the project's campaign is not marked in label.txt: $(cat "${state}/log")"; fi
 
 if [ "${fail}" -ne 0 ]; then echo "campaign-run-test: FAILED" >&2; exit 1; fi
 echo "campaign-run-test: ok"

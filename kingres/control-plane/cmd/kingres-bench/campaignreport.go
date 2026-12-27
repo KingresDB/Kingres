@@ -29,9 +29,6 @@ import (
 // machine is what label.txt says about the machine of a result directory.
 type machine struct {
 	label string
-	wsl   bool
-	// project is set only by the project's own campaign (KGB_PROJECT_CAMPAIGN=1 of campaign-run.sh), on whose machine it was checked that no watchdog can be had.
-	project bool
 }
 
 func readMachine(dir string) machine {
@@ -44,12 +41,6 @@ func readMachine(dir string) machine {
 		l = strings.TrimRight(l, "\r")
 		if v, ok := strings.CutPrefix(l, "label: "); ok {
 			m.label = v
-		}
-		if l == "proc_version_wsl=yes" {
-			m.wsl = true
-		}
-		if l == "project_campaign=yes" {
-			m.project = true
 		}
 	}
 	return m
@@ -68,16 +59,9 @@ func (m machine) short() string {
 	return "_" + m.sentence() + ": figures compare systems under the same conditions and are not capacity claims. Failed and unknown transfers are different failure modes and are not comparable between systems._"
 }
 
-// patroniP4Label is printed with every result of the fault P4 on S2 (and in the findings that name it): the owner decided on 2026-12-22 that the result is published only with it.
-// It is generated here so that no table and no finding can be written without it. What was checked about a watchdog is said only of the project's own machine; any
-// other run says that this harness configures none.
-func patroniP4Label(m machine) string {
-	why := " because this harness configures no watchdog."
-	if m.wsl && m.project {
-		why = " because no /dev/watchdog was available in this WSL2 environment and softdog could not be enabled there."
-	}
-	return "Patroni ran without a watchdog" + why + " Patroni's documentation says a watchdog is needed to prevent this loss. This result says nothing about Patroni with a watchdog."
-}
+// patroniP4Label is printed with every result of the fault P4 on S2 (and in the findings that name it): it is generated here so that no table and no finding can be
+// written without it. The harness configures no watchdog, and nothing is claimed about what the machine could have had.
+const patroniP4Label = "Patroni ran without a watchdog because this harness configures no watchdog. Patroni's documentation says a watchdog is needed to prevent this loss. This result says nothing about Patroni with a watchdog."
 
 const (
 	clientDirect  = "libpq connection string naming both nodes (target_session_attrs=read-write), no proxy"
@@ -96,9 +80,9 @@ func isPatroniP4(system, params string) bool {
 }
 
 // cellLabel is the text that has to go with every finding of a cell (empty when there is none).
-func cellLabel(m machine, system, params string) string {
+func cellLabel(system, params string) string {
 	if isPatroniP4(system, params) {
-		return patroniP4Label(m) + " Client setup: " + clientSetup(params) + "."
+		return patroniP4Label + " Client setup: " + clientSetup(params) + "."
 	}
 	return ""
 }
@@ -235,7 +219,7 @@ func writeCampaignReport(dir string, w io.Writer) error {
 	var findings []string
 	for _, c := range cells {
 		for _, why := range c.findings {
-			if l := cellLabel(m, c.system, c.params); l != "" {
+			if l := cellLabel(c.system, c.params); l != "" {
 				why += " [" + l + "]"
 			}
 			findings = append(findings, fmt.Sprintf("- %s | %s | %s: %s", c.workload, c.system, c.params, why))
@@ -278,7 +262,7 @@ func writePatroniP4(m machine, cells []*cellAgg, w io.Writer) {
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, m.short())
 	fmt.Fprintln(w)
-	fmt.Fprintf(w, "**%s**\n\n", patroniP4Label(m))
+	fmt.Fprintf(w, "**%s**\n\n", patroniP4Label)
 	fmt.Fprintln(w, "Sums over the repetitions whose invariants were checked. An inferred acknowledgement had no COMMIT reply: a retry met the duplicate key of its own reference.")
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "| cell | client setup | checked | with violations | acknowledged, direct | acknowledged, inferred | missing, direct | missing, inferred |")
@@ -315,7 +299,7 @@ func writeCell(m machine, c *cellAgg, w io.Writer) {
 	fmt.Fprintf(w, "### %s, %s (%d valid repetition(s), %d invalid%s)\n\n", c.system, c.params, valid, c.invalid, hv)
 	fmt.Fprintf(w, "%s\n\n", m.short())
 	if isPatroniP4(c.system, c.params) {
-		fmt.Fprintf(w, "**%s**\n\n", patroniP4Label(m))
+		fmt.Fprintf(w, "**%s**\n\n", patroniP4Label)
 	}
 	for _, n := range cellNotes(c.workload, c.system, c.params) {
 		fmt.Fprintf(w, "%s\n\n", n)

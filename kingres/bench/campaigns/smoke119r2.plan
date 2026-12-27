@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026, RooyeKhat Media Co
 #
-# The smoke that the second review of issue 119 asked for (PROOF=1 only): the S1 settings read-out, the faults P2, P3 and P4 on S2 and S4 (S4 after the common
+# The longer check of the tool after smoke119.plan (PROOF=1): the S1 settings read-out, the faults P2, P3 and P4 on S2 and S4 (S4 after the common
 # settings were applied through the product), and one rebalance cell.
 wl s1 w9 r2 1 -- --wallets 1200 --clients 4 --seconds 30 --rate-per-client 5
 fw s2 P2 floor 1 -- --seconds 170 --fault-at 40 --max-down 90 --repair-delay 5 --redundancy-wait 300 --clients 8 --rate-per-client 6 --wallets 1200

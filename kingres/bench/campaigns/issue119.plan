@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (c) 2026, RooyeKhat Media Co
 #
-# The comparison campaign of issue 119: KingresDB (S3 one server, S4 three servers) against PostgreSQL (S1) and PostgreSQL with Patroni (S2, 2c: one primary and
-# one synchronous standby, etcd on the third host), on one developer machine under WSL2. Every figure carries the label "one developer machine, WSL2, not a production
-# benchmark" (ADR 0082, owner decision of 2026-12-22 for this campaign only). It needs the whole machine (campaign-run.sh does not run a repetition while another
-# heavy slot is held or the load is 2 or more, and marks it invalid with the reason). See comparison-119/README.md for the command, the duration and what each cell shows.
+# The full plan of the comparison of issue 119: KingresDB (S3 one server, S4 three servers) against PostgreSQL (S1) and PostgreSQL with Patroni (S2, 2c: one primary and
+# one synchronous standby, etcd on a container of its own), all on one machine. The project has published no figures of it: run it on your own hardware. It needs the whole
+# machine (campaign-run.sh does not run a repetition while the load is 2 or more, and marks it invalid with the reason). See comparison-119/README.md for the
+# command, the duration and what each cell shows.
 #
 # Part A: the transfer workload W9 in steady state, three repetitions. "max" is as fast as 16 clients go (one transfer in flight per client); "r48" paces the clients at 48 transfers a
-# second in all (3 a second for each of 16 clients; a client that waits for a slow transfer starts the next one late), a load every system carries (the pilot showed S4 saturating near 50 transfers a second at 8 clients), for the latency percentiles.
+# second in all (3 a second for each of 16 clients; a client that waits for a slow transfer starts the next one late), a load every system carries, for the latency percentiles.
 wl s1 w9 max   3 -- --wallets 100000 --clients 16 --seconds 300 --rate-per-client 0
 wl s1 w9 r48   3 -- --wallets 100000 --clients 16 --seconds 300 --rate-per-client 3
 wl s2 w9 max   3 -- --wallets 100000 --clients 16 --seconds 300 --rate-per-client 0
@@ -42,7 +42,7 @@ fw s4 P4 timeout30 3 -- --seconds 240 --fault-at 60 --max-down 120 --redundancy-
 # Part D: a rebalance under the wallet load (12 buckets, as in the issue): a weight change (2:1:1) and a joined fourth server, kept apart. S1 and S2 have no equivalent.
 rb s4 weight  3 -- --before 60 --after 60 --buckets 12 --wallets 100000 --clients 16 --rate-per-client 3
 rb s4 addnode 3 -- --before 60 --after 60 --buckets 12 --wallets 100000 --clients 16 --rate-per-client 3
-# A deliberate higher load (32 clients, about 190 transfers a second): in the pilot a load of about 210 a second made the bucket moves fail, 48 a second did not.
+# A deliberately higher load (32 clients, about 190 transfers a second), to see whether the bucket moves still finish.
 rb s4 weight-hi  2 -- --before 30 --after 30 --buckets 12 --wallets 100000 --clients 32 --rate-per-client 6
 # The issue's own load: one writer (about 170 transfers in 30 s).
 rb s4 weight-1w  3 -- --before 30 --after 30 --buckets 12 --wallets 1200 --clients 1 --rate-per-client 6
