@@ -67,6 +67,9 @@ func (s liveInSteps) CutLevel(ctx context.Context, id int64, _ livetransfer.Task
 	if err != nil {
 		return err
 	}
+	if err := s.door(ctx, id, priv); err != nil {
+		return err
+	}
 	switch r.State {
 	case livetransfer.StateStreaming:
 		if moved, err := s.rec.Move(ctx, id, livetransfer.StateStreaming, livetransfer.StateCutover, ""); err != nil || !moved {
@@ -159,6 +162,9 @@ func (s liveInSteps) CutKeys(ctx context.Context, id int64, in livetransfer.Task
 	}
 	if len(r.Progress.Structure.ForeignKeys) == 0 {
 		return nil
+	}
+	if err := s.door(ctx, id, priv); err != nil {
+		return err
 	}
 	conn, err := s.o.IncomingRoleConn(ctx, priv, r.Options.Role)
 	if err != nil {
@@ -269,6 +275,9 @@ func tableDigest(ctx context.Context, q interface {
 func (s liveInSteps) CutVerify(ctx context.Context, id int64, in livetransfer.TaskInput) error {
 	r, priv, err := s.load(ctx, id)
 	if err != nil {
+		return err
+	}
+	if err := s.door(ctx, id, priv); err != nil {
 		return err
 	}
 	mode := in.Verification
@@ -384,6 +393,9 @@ func (s liveInSteps) FinQuiet(ctx context.Context, id int64) error {
 	if r.Progress.Quiet != "" {
 		return nil // passed in an earlier try of the finish
 	}
+	if err := s.door(ctx, id, priv); err != nil {
+		return err
+	}
 	level, err := s.appliedLSN(ctx, id, priv)
 	if err != nil {
 		return err
@@ -407,6 +419,9 @@ func (s liveInSteps) FinQuiet(ctx context.Context, id int64) error {
 func (s liveInSteps) FinSequences(ctx context.Context, id int64) error {
 	r, priv, err := s.load(ctx, id)
 	if err != nil {
+		return err
+	}
+	if err := s.door(ctx, id, priv); err != nil {
 		return err
 	}
 	sc, _, err := s.src.openSQL(ctx, r.ConnectionID, r.Options.SourceDatabase)
@@ -479,6 +494,9 @@ func (s liveInSteps) FinSequences(ctx context.Context, id int64) error {
 func (s liveInSteps) FinViews(ctx context.Context, id int64) error {
 	r, priv, err := s.load(ctx, id)
 	if err != nil {
+		return err
+	}
+	if err := s.door(ctx, id, priv); err != nil {
 		return err
 	}
 	conn, err := s.o.IncomingRoleConn(ctx, priv, r.Options.Role)
@@ -602,6 +620,9 @@ func (s liveInSteps) FinLedger(ctx context.Context, id int64) error {
 	}
 	if len(items) == 0 {
 		return nil
+	}
+	if err := s.door(ctx, id, priv); err != nil {
+		return err
 	}
 	return s.o.IncomingEnableLedger(ctx, priv, r.Options.Role, items)
 }

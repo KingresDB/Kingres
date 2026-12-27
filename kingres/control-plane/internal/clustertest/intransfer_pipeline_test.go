@@ -78,7 +78,7 @@ func TestIncomingPipeline(t *testing.T) {
 		_, _ = conn.Exec(ctx, "SET kingres_shard.enable_routing = off")
 		stmts := []string{"GRANT USAGE ON SCHEMA public TO inuser", "GRANT SELECT, INSERT, UPDATE, DELETE ON public.ia, public.ib TO inuser"}
 		if i == 0 {
-			stmts = append(stmts, "GRANT USAGE ON SCHEMA kingres_transfer TO inuser", "GRANT SELECT, UPDATE ON kingres_transfer.progress TO inuser")
+			stmts = append(stmts, "GRANT USAGE ON SCHEMA kingres_transfer TO inuser")
 		}
 		for _, s := range stmts {
 			if _, err := conn.Exec(ctx, s); err != nil {
@@ -87,7 +87,6 @@ func TestIncomingPipeline(t *testing.T) {
 		}
 	}
 	coord := c.Nodes[0].ServicePG("indb")
-	own := c.Nodes[0].MustPG("inuser", "IN-Passw0rd-user-1", "indb") // the rows are written in a session of the requesting role
 
 	// the source side: the publication and the main slot (C0)
 	const id = int64(42)
@@ -126,7 +125,7 @@ func TestIncomingPipeline(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		res, err := intransfer.CopyTable(ctx, cn, own, coord, id, n+1, "inuser", spec)
+		res, err := intransfer.CopyTable(ctx, cn, coord, id, n+1, "inuser", spec)
 		_ = cn.Close(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -152,9 +151,9 @@ func TestIncomingPipeline(t *testing.T) {
 	}
 	cs := pgnative.New(rcv, cce.Hello{SourceID: "pipeline-test"}, nil)
 	cs.HeartbeatEvery = 500 * time.Millisecond
-	ap := &applier.Applier{Planner: &applier.Planner{Tables: map[int]*applier.Table{}}, Store: applier.PGTransferStore{TransferID: id}, Role: "inuser", OwnSession: true, Term: 1}
+	ap := &applier.Applier{Planner: &applier.Planner{Tables: map[int]*applier.Table{}}, Store: applier.PGTransferStore{TransferID: id}, Role: "inuser", Term: 1}
 	paths := map[string]string{}
-	lp := &applier.Loop{A: ap, Conn: own, Src: cs, MaxWait: 50 * time.Millisecond,
+	lp := &applier.Loop{A: ap, Conn: coord, Src: cs, MaxWait: 50 * time.Millisecond,
 		OnStructure: func(st *cce.Structure) (*applier.Table, error) {
 			tb, ch, err := intransfer.TargetTable(ctx, coord, st, st.Table.Schema, st.Table.Name)
 			if err != nil {

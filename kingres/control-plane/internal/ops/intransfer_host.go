@@ -144,13 +144,37 @@ func (o *Ops) IncomingAccess(ctx context.Context, name, role string, allow bool)
 	return nil
 }
 
-// IncomingRoleConn opens a session of the requesting role in the private database through the router (the service session after SET ROLE, as the import's).
-// The caller closes it.
-func (o *Ops) IncomingRoleConn(ctx context.Context, name, role string) (*pgx.Conn, error) {
+// IncomingLoginConn opens a login of the requesting role in the private database through the router, which works until the database is shut: the structure is made in
+// it, so that the statements of the source run with no more than the role's rights. The role must have signed in on this server. The caller closes it.
+func (o *Ops) IncomingLoginConn(ctx context.Context, name, role string) (*pgx.Conn, error) {
 	if err := o.refuseDangerousImporter(ctx, role); err != nil {
 		return nil, err
 	}
 	return o.importRoleConn(ctx, name, role)
+}
+
+// IncomingRoleConn opens a service session in the private database that acts as the requesting role (SET ROLE), for the steps after the structure: it needs no
+// sign-in of the role. It is used only on a database that IncomingCheckDoor has accepted, where nothing but the control plane can have made an object since. The
+// caller closes it.
+func (o *Ops) IncomingRoleConn(ctx context.Context, name, role string) (*pgx.Conn, error) {
+	if err := o.refuseDangerousImporter(ctx, role); err != nil {
+		return nil, err
+	}
+	r, err := sqlx.NewIdent(role)
+	if err != nil {
+		return nil, err
+	}
+	c, err := o.serviceConnFor(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range append([]string{"SET ROLE " + r.String()}, importSession...) {
+		if _, err := c.Exec(ctx, s); err != nil {
+			_ = c.Close(context.WithoutCancel(ctx))
+			return nil, transfer.SafeError(err)
+		}
+	}
+	return c, nil
 }
 
 // IncomingServiceConn opens a service session in the private database (search_path pinned). The caller closes it.
@@ -212,12 +236,9 @@ type IncomingTable struct {
 	BucketCount  int
 }
 
-// IncomingDistribute distributes the tables, in order, in the private database as the service role (the requesting role is out of the database while it
-// runs: nobody changes an object between the check and the call). Every table is locked and checked as the import does.
+// IncomingDistribute distributes the tables, in order, in the private database as the service role (the database is shut to every login by then: nobody changes an
+// object between the check and the call). Every table is locked and checked as the import does.
 func (o *Ops) IncomingDistribute(ctx context.Context, name, role string, tables []IncomingTable) error {
-	if err := o.IncomingAccess(ctx, name, role, false); err != nil {
-		return err
-	}
 	c, err := o.serviceConnFor(ctx, name)
 	if err != nil {
 		return err
@@ -284,7 +305,7 @@ func (o *Ops) IncomingDistribute(ctx context.Context, name, role string, tables 
 			return err
 		}
 	}
-	return o.IncomingAccess(ctx, name, role, true)
+	return nil
 }
 
 // IncomingDropPrivate drops the private database on this server and on every other, each only when it carries the marker of the transfer and is owned by the

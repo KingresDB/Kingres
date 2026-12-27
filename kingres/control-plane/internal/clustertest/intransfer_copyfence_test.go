@@ -60,7 +60,7 @@ func TestIncomingCopyIsFencedByTheTermOfTheProgressRow(t *testing.T) {
 		_, _ = conn.Exec(ctx, "SET kingres_shard.enable_routing = off")
 		stmts := []string{"GRANT USAGE ON SCHEMA public TO inuser", "GRANT SELECT, INSERT, UPDATE, DELETE ON public.fa TO inuser"}
 		if i == 0 {
-			stmts = append(stmts, "GRANT USAGE ON SCHEMA kingres_transfer TO inuser", "GRANT SELECT, UPDATE ON kingres_transfer.progress TO inuser")
+			stmts = append(stmts, "GRANT USAGE ON SCHEMA kingres_transfer TO inuser")
 		}
 		for _, s := range stmts {
 			if _, err := conn.Exec(ctx, s); err != nil {
@@ -69,7 +69,6 @@ func TestIncomingCopyIsFencedByTheTermOfTheProgressRow(t *testing.T) {
 		}
 	}
 	coord := c.Nodes[0].ServicePG("indb")
-	own := c.Nodes[0].MustPG("inuser", "IN-Passw0rd-user-1", "indb") // the rows are written in a session of the requesting role
 	spec := intransfer.CopySpec{SourceSchema: "public", SourceName: "fa", TargetSchema: "public", TargetName: "fa", Columns: []string{"id", "v"}}
 	count := func() int {
 		var n int
@@ -86,7 +85,7 @@ func TestIncomingCopyIsFencedByTheTermOfTheProgressRow(t *testing.T) {
 		defer cn.Close(ctx)
 		s := spec
 		s.FenceTerm = term
-		_, err = intransfer.CopyTable(ctx, cn, own, coord, 42, n, "inuser", s)
+		_, err = intransfer.CopyTable(ctx, cn, coord, 42, n, "inuser", s)
 		return err
 	}
 	// an older term: the copy does not start

@@ -225,7 +225,10 @@ func (rt *liveInRuntime) pause(ctx context.Context, id int64, _ error) {
 // codeOf is the code of an error for the detail of a transfer: never the text of another server.
 func codeOf(err error) string {
 	var rm *applier.ErrRowMissing
+	var limit *roleLimitError
 	switch {
+	case errors.As(err, &limit):
+		return limit.detail()
 	case errors.As(err, &rm):
 		return "row_missing"
 	case errors.Is(err, errStructureChanged):
@@ -312,6 +315,9 @@ func (rt *liveInRuntime) copyPhase(ctx context.Context, r liveInRecord) error {
 	}
 	// this pass takes the transfer: the term of the progress row rises, so a copy of an older run (a lease that overlapped) is refused at its start and rolled back before its
 	// commit; the term is the fence of the copy as it is of the stream
+	if err := rt.steps.door(ctx, r.ID, priv); err != nil {
+		return err
+	}
 	term, err := rt.takeTerm(ctx, priv, r.ID)
 	if err != nil {
 		return err
@@ -412,7 +418,7 @@ func (rt *liveInRuntime) copyOne(ctx context.Context, r liveInRecord, priv strin
 	// (a table without a key) could never be told apart
 	if t.State == "copying" || t.State == "failed" || t.State == "pending" {
 		if err := rt.truncate(ctx, priv, r.Options.Role, t); err != nil {
-			return fail("copy_cleanup_failed", err)
+			return fail("copy_cleanup_failed", rt.steps.roleLimit(ctx, priv, r.Options.Role, err))
 		}
 	}
 	if err := rt.rec.SetTable(ctx, r.ID, t.Schema, t.Name, "copying", "", 0, ""); err != nil {
@@ -423,13 +429,7 @@ func (rt *liveInRuntime) copyOne(ctx context.Context, r liveInRecord, priv strin
 		return fail("source_unreachable", err)
 	}
 	defer func() { _ = src.Close(context.WithoutCancel(ctx)) }()
-	fence, err := rt.o.IncomingServiceConn(ctx, priv)
-	if err != nil {
-		return fail("cluster_unreachable", err)
-	}
-	defer func() { _ = fence.Close(context.WithoutCancel(ctx)) }()
-	// the rows are written by a login of the requesting role; the service session only holds the fence
-	dst, err := rt.o.IncomingRoleConn(ctx, priv, r.Options.Role)
+	dst, err := rt.o.IncomingServiceConn(ctx, priv)
 	if err != nil {
 		return fail("cluster_unreachable", err)
 	}
@@ -438,9 +438,9 @@ func (rt *liveInRuntime) copyOne(ctx context.Context, r liveInRecord, priv strin
 	if len(cols) == 0 {
 		return fail("columns_unknown", errors.New("the columns of the table are not recorded"))
 	}
-	res, err := intransfer.CopyTable(ctx, src, dst, fence, r.ID, n, r.Options.Role, intransfer.CopySpec{SourceSchema: t.Schema, SourceName: t.Name, TargetSchema: t.Schema, TargetName: t.Name, Columns: cols, FenceTerm: term})
+	res, err := intransfer.CopyTable(ctx, src, dst, r.ID, n, r.Options.Role, intransfer.CopySpec{SourceSchema: t.Schema, SourceName: t.Name, TargetSchema: t.Schema, TargetName: t.Name, Columns: cols, FenceTerm: term})
 	if err != nil {
-		return fail("copy_failed", err)
+		return fail("copy_failed", rt.steps.roleLimit(ctx, priv, r.Options.Role, err))
 	}
 	if !rt.stillMine(ctx, priv, r.ID, term) {
 		return intransfer.ErrCopyFenced
@@ -500,6 +500,9 @@ func (rt *liveInRuntime) streamPhase(ctx context.Context, r liveInRecord) error 
 	if err != nil {
 		return err
 	}
+	if err := rt.steps.door(ctx, r.ID, priv); err != nil {
+		return err
+	}
 	coord, err := rt.o.IncomingServiceConn(ctx, priv)
 	if err != nil {
 		return err
@@ -514,22 +517,6 @@ func (rt *liveInRuntime) streamPhase(ctx context.Context, r liveInRecord) error 
 	if err != nil {
 		return err
 	}
-	// the applier is a login of the requesting role and keeps the fence in its own transaction, so the role reads and moves the progress row (and nothing else of
-	// the schema). Given here, not where the row is made, so that a transfer that was started before has it too.
-	grantee, err := sqlx.NewIdent(r.Options.Role)
-	if err != nil {
-		return err
-	}
-	for _, q := range []string{"GRANT USAGE ON SCHEMA kingres_transfer TO " + grantee.String(), "GRANT SELECT, UPDATE ON kingres_transfer.progress TO " + grantee.String()} {
-		if _, err := coord.Exec(ctx, q); err != nil {
-			return fmt.Errorf("the progress row cannot be given to the role: %w", err)
-		}
-	}
-	own, err := rt.o.IncomingRoleConn(ctx, priv, r.Options.Role)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = own.Close(context.WithoutCancel(ctx)) }()
 	// the facts of the source give the names of the types that the stream uses and the digests that a Relation message is compared with
 	sc, _, err := rt.src.openSQL(ctx, r.ConnectionID, r.Options.SourceDatabase)
 	if err != nil {
@@ -569,8 +556,8 @@ func (rt *liveInRuntime) streamPhase(ctx context.Context, r liveInRecord) error 
 		copyAt[t.Schema+"."+t.Name] = t.CopyLSN
 	}
 	st := rt.statsOf(r.ID)
-	ap := &applier.Applier{Planner: &applier.Planner{Tables: map[int]*applier.Table{}, BatchRows: set.ApplyBatchRows}, Store: applier.PGTransferStore{TransferID: r.ID}, Role: r.Options.Role, OwnSession: true, Term: term}
-	lp := &applier.Loop{A: ap, Conn: own, Src: cs,
+	ap := &applier.Applier{Planner: &applier.Planner{Tables: map[int]*applier.Table{}, BatchRows: set.ApplyBatchRows}, Store: applier.PGTransferStore{TransferID: r.ID}, Role: r.Options.Role, Term: term}
+	lp := &applier.Loop{A: ap, Conn: coord, Src: cs,
 		OnStructure: func(s *cce.Structure) (*applier.Table, error) {
 			q := s.Table.Schema + "." + s.Table.Name
 			if d, ok := r.Progress.Digests[q]; ok {
@@ -609,6 +596,7 @@ func (rt *liveInRuntime) streamPhase(ctx context.Context, r liveInRecord) error 
 			st.mu.Unlock()
 		}
 	}
+	err = rt.steps.roleLimit(ctx, priv, r.Options.Role, err)
 	rt.failStream(ctx, r, err)
 	return err
 }

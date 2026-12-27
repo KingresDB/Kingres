@@ -163,7 +163,7 @@ func (s liveInSteps) Structure(ctx context.Context, id int64) error {
 	}
 	_ = sc.Close(context.WithoutCancel(ctx))
 	if have == len(r.Tables) && have > 0 {
-		return nil
+		return s.door(ctx, id, priv)
 	}
 	if have != 0 {
 		return errors.New("the structure was made in part; the transfer is started again")
@@ -171,13 +171,16 @@ func (s liveInSteps) Structure(ctx context.Context, id int64) error {
 	if err := s.o.IncomingAccess(ctx, priv, r.Options.Role, true); err != nil {
 		return err
 	}
-	conn, err := s.o.IncomingRoleConn(ctx, priv, r.Options.Role)
+	conn, err := s.o.IncomingLoginConn(ctx, priv, r.Options.Role)
 	if err != nil {
-		return err
+		return s.roleLimit(ctx, priv, r.Options.Role, err)
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
-	_, err = s.o.IncomingRunStatements(ctx, conn, priv, "structure", strings.Join(r.Progress.Structure.Pre, ";\n")+";\n", nil, false)
-	return err
+	if _, err = s.o.IncomingRunStatements(ctx, conn, priv, "structure", strings.Join(r.Progress.Structure.Pre, ";\n")+";\n", nil, false); err != nil {
+		return err
+	}
+	_ = conn.Close(context.WithoutCancel(ctx))
+	return s.door(ctx, id, priv)
 }
 
 func quoteQualified(schema, name string) string {
@@ -207,6 +210,9 @@ func (s liveInSteps) Distribute(ctx context.Context, id int64) error {
 	}
 	// a table that is colocated with another comes after it
 	sort.SliceStable(tabs, func(i, j int) bool { return tabs[i].ColocateWith == "" && tabs[j].ColocateWith != "" })
+	if err := s.door(ctx, id, priv); err != nil {
+		return err
+	}
 	return s.o.IncomingDistribute(ctx, priv, r.Options.Role, tabs)
 }
 
@@ -392,6 +398,9 @@ func (s liveInSteps) Progress(ctx context.Context, id int64) error {
 	if r.Progress.C0 == "" {
 		return errors.New("the consistent point of the slot is not recorded")
 	}
+	if err := s.door(ctx, id, priv); err != nil {
+		return err
+	}
 	c, err := s.o.IncomingServiceConn(ctx, priv)
 	if err != nil {
 		return err
@@ -422,6 +431,9 @@ func (s liveInSteps) Indexes(ctx context.Context, id int64) error {
 	}
 	if len(r.Progress.Structure.Indexes) == 0 {
 		return nil
+	}
+	if err := s.door(ctx, id, priv); err != nil {
+		return err
 	}
 	conn, err := s.o.IncomingRoleConn(ctx, priv, r.Options.Role)
 	if err != nil {
