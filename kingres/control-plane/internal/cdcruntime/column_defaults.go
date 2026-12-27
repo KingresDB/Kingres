@@ -51,6 +51,10 @@ func (d *Driver) planDefaults(ctx context.Context, m cdcstore.Mirror, p *cutPlan
 		if s.Disp == cdccutover.DispSet {
 			identity[s.Seq.Table+"|"+s.Seq.Column] = true
 		}
+		// the line of a column that takes NULL is written with its sequence
+		if _, why := cdccutover.ClassifySequence(s.Seq.SourceSequence); why == "nullable_column" {
+			identity[s.Seq.Table+"|"+s.Seq.Column] = true
+		}
 	}
 	var tc *pgx.Conn
 	defer func() {
