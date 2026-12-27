@@ -227,7 +227,10 @@ func (rt *liveInRuntime) pause(ctx context.Context, id int64, _ error) {
 func codeOf(err error) string {
 	var rm *applier.ErrRowMissing
 	var limit *roleLimitError
+	var target *targetError
 	switch {
+	case errors.As(err, &target):
+		return target.detail()
 	case errors.As(err, &limit):
 		return limit.detail()
 	case errors.As(err, &rm):
@@ -291,6 +294,14 @@ func (rt *liveInRuntime) copyPhase(ctx context.Context, r liveInRecord) error {
 	if err != nil {
 		return err
 	}
+	priv, err := livetransfer.PrivateDatabaseName(r.identity())
+	if err != nil {
+		return err
+	}
+	// before the copy and before the postcopy is asked for: neither writes through a catalog that the cluster has left behind
+	if err := rt.steps.checkTarget(ctx, r.ID, priv, false); err != nil {
+		return err
+	}
 	var todo []liveInTable
 	for _, t := range r.Tables {
 		if t.State != "copied" {
@@ -304,10 +315,6 @@ func (rt *liveInRuntime) copyPhase(ctx context.Context, r liveInRecord) error {
 		case <-ctx.Done():
 		case <-time.After(15 * time.Second):
 		}
-		return err
-	}
-	priv, err := livetransfer.PrivateDatabaseName(r.identity())
-	if err != nil {
 		return err
 	}
 	workers := set.CopyWorkers
@@ -499,6 +506,9 @@ func (rt *liveInRuntime) streamPhase(ctx context.Context, r liveInRecord) error 
 	}
 	priv, err := livetransfer.PrivateDatabaseName(r.identity())
 	if err != nil {
+		return err
+	}
+	if err := rt.steps.checkTarget(ctx, r.ID, priv, false); err != nil {
 		return err
 	}
 	if err := rt.steps.door(ctx, r.ID, priv); err != nil {
@@ -708,6 +718,12 @@ func (rt *liveInRuntime) submitFinishes(ctx context.Context) {
 		rt.mu.Unlock()
 		if !due {
 			continue
+		}
+		if rt.o != nil {
+			// no finish task while the servers are not as the transfer knows them: the detail says why, and the next pass looks again
+			if _, priv, err := rt.steps.load(ctx, id); err != nil || rt.steps.checkTarget(ctx, id, priv, true) != nil {
+				continue
+			}
 		}
 		if err := rt.submit(ctx, livetransfer.KindInFinish, id, livetransfer.TaskInput{TransferID: id}, "system"); err != nil && !errors.Is(err, livetransfer.ErrBusy) {
 			rt.log.Warn("the finish of an incoming transfer could not be started", "transfer", id, "error", codeOf(err))

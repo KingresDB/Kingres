@@ -1183,6 +1183,10 @@ rates are lower bounds of what an idle machine does.
 
 A copy that is interrupted restarts per table; a change of structure on the source needs a restart of the transfer; `TRUNCATE` is not carried out; a transfer is whole tables; the target of an outgoing transfer is consistent only at a cut; a failover of a source group ends an outgoing transfer unless failover-safe slots are on; a rebalance is refused while an outgoing transfer of its database runs (with a way to end the transfer); no data larger than the cluster's free space; the ledger history is not carried either way; sources of PostgreSQL 15 to 19 and push targets of 16 to 19 only (15 awaits the owner); the outgoing direction needs a stored login of the target, and every server of the cluster must hold a passphrase file for it; an outgoing transfer ends at its end of life (at most 90 days) and is not a substitute for a backup; neither direction works under the Kubernetes chart; pull is not offered.
 
+### Known limit: the private catalog after a promotion on the target
+
+No failover follows the shard catalog of the private database of an incoming transfer (the failover leaves private databases out, or it would wait for itself). After a promotion the transfer therefore stops with `target_primary_moved`: the primaries of the private catalog are compared by host and port with those of the system database before every run of the copy and of the stream, by the keeper for a quiet stream, and before every step of the cut-over and of the finish up to the rename. The cut-over and the finish also wait while a failover is not over (`target_failover_running`). A promotion during the prepare is another path: the prepare step fails and the transfer ends as failed. Follow-up, after 0.6.0: repair the private catalog after a promotion, so that the transfer goes on against the new primary. A failover that starts between the last check and the end of the rename is not caught.
+
 ## 25. Differences from the architecture section
 
 | Point of the architecture section | What this design says | Why |

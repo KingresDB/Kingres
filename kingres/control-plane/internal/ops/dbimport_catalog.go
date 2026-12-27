@@ -29,6 +29,7 @@ import (
 // known by its host and port.
 type catalogNode struct {
 	ID     int32
+	Group  int32 // the shard group, in the numbering of the database that was read
 	Host   string
 	Port   int32
 	Role   string
@@ -112,14 +113,14 @@ func readCatalogNodes(ctx context.Context, c *pgx.Conn) (nodes []catalogNode, ha
 	if hasWeight {
 		w = "weight::pg_catalog.float8"
 	}
-	rows, err := c.Query(ctx, `SELECT node_id::pg_catalog.int4, host::pg_catalog.text, port::pg_catalog.int4, role::pg_catalog.text, is_active, should_have_shards, `+w+` FROM kingres.node`)
+	rows, err := c.Query(ctx, `SELECT node_id::pg_catalog.int4, group_id::pg_catalog.int4, host::pg_catalog.text, port::pg_catalog.int4, role::pg_catalog.text, is_active, should_have_shards, `+w+` FROM kingres.node`)
 	if err != nil {
 		return nil, true, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var n catalogNode
-		if err := rows.Scan(&n.ID, &n.Host, &n.Port, &n.Role, &n.Active, &n.Should, &n.Weight); err != nil {
+		if err := rows.Scan(&n.ID, &n.Group, &n.Host, &n.Port, &n.Role, &n.Active, &n.Should, &n.Weight); err != nil {
 			return nil, true, err
 		}
 		nodes = append(nodes, n)
@@ -186,32 +187,48 @@ func (o *Ops) checkImportServers(ctx context.Context, started []string) error {
 	return nil
 }
 
-func (o *Ops) compareImportCatalog(ctx context.Context, priv string, early bool, servers []string) error {
+// bothCatalogs is what a comparison reads: kingres.node of a private database and of the system database, and the number of unfinished failovers.
+type bothCatalogs struct {
+	private, system       []catalogNode
+	hasPrivate, hasSystem bool
+	failovers             int
+}
+
+// readBothCatalogs reads the two catalogs. When the private database has no catalog, the system database is not read.
+func (o *Ops) readBothCatalogs(ctx context.Context, priv string) (b bothCatalogs, err error) {
 	pc, err := o.Service.ServiceConn(ctx, priv)
 	if err != nil {
-		return transfer.Errorf(transfer.CodeSessionLost, true, "the service role cannot connect to the private database now; repeat the operation")
+		return b, transfer.Errorf(transfer.CodeSessionLost, true, "the service role cannot connect to the private database now; repeat the operation")
 	}
-	pn, hasPriv, err := readCatalogNodes(ctx, pc)
+	b.private, b.hasPrivate, err = readCatalogNodes(ctx, pc)
 	_ = pc.Close(context.WithoutCancel(ctx))
 	if err != nil {
-		return transfer.SafeError(err)
+		return b, transfer.SafeError(err)
 	}
-	if !hasPriv {
-		return nil // no sharded tables: no catalog follows anything
+	if !b.hasPrivate {
+		return b, nil // no sharded tables: no catalog follows anything
 	}
 	sc, err := o.Service.ServiceConn(ctx, sysdb.Database)
 	if err != nil {
-		return transfer.Errorf(transfer.CodeSessionLost, true, "the service role cannot connect to the system database now; repeat the operation")
+		return b, transfer.Errorf(transfer.CodeSessionLost, true, "the service role cannot connect to the system database now; repeat the operation")
 	}
-	sn, hasSys, err := readCatalogNodes(ctx, sc)
-	var failovers int
+	b.system, b.hasSystem, err = readCatalogNodes(ctx, sc)
 	if err == nil {
-		err = sc.QueryRow(ctx, failoverUnfinishedSQL).Scan(&failovers)
+		err = sc.QueryRow(ctx, failoverUnfinishedSQL).Scan(&b.failovers)
 	}
 	_ = sc.Close(context.WithoutCancel(ctx))
 	if err != nil {
-		return transfer.SafeError(err)
+		return b, transfer.SafeError(err)
 	}
+	return b, nil
+}
+
+func (o *Ops) compareImportCatalog(ctx context.Context, priv string, early bool, servers []string) error {
+	b, err := o.readBothCatalogs(ctx, priv)
+	if err != nil || !b.hasPrivate {
+		return err
+	}
+	pn, sn, hasSys, failovers := b.private, b.system, b.hasSystem, b.failovers
 	if !hasSys {
 		return transfer.Errorf(transfer.CodeVerification, false, "the system database has no shard catalog, so the catalog of the private database cannot be checked; the private database is removed")
 	}

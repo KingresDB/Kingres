@@ -27,6 +27,7 @@ func (rt *liveInRuntime) keep(ctx context.Context) {
 	rt.capRetention(ctx, set.MaxRetainedWalBytes)
 	rt.capIdle(ctx, set.MaxRetainedWalBytes, set.Paused)
 	rt.reapplyRules(ctx)
+	rt.watchTargets(ctx)
 	rt.janitor(ctx)
 	if set.RetentionDays > 0 {
 		if _, err := rt.krec().PurgeEnded(ctx, set.RetentionDays); err != nil {
