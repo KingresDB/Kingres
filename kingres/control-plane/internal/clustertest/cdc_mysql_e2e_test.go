@@ -58,11 +58,11 @@ func TestCdcMirrorMySQLEndToEnd(t *testing.T) {
 			"CREATE TABLE src.notes (id INT PRIMARY KEY, body TEXT);" +
 			"CREATE TABLE src.items (id INT AUTO_INCREMENT PRIMARY KEY, ref_id INT NOT NULL, label VARCHAR(30), " +
 			// the column defaults of issue 121
-			"qty INT NOT NULL DEFAULT 5, state VARCHAR(10) DEFAULT 'new', made TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3), seen DATETIME DEFAULT CURRENT_TIMESTAMP, code VARCHAR(36) DEFAULT (uuid()), zd DATE NOT NULL DEFAULT '2000-01-02', zn DATETIME NULL, CONSTRAINT fk_items_ref FOREIGN KEY (ref_id) REFERENCES src.refs (id));"},
+			"qty INT NOT NULL DEFAULT 5, state VARCHAR(10) DEFAULT 'new', made TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3), seen DATETIME DEFAULT CURRENT_TIMESTAMP, code VARCHAR(36) DEFAULT (uuid()), zd DATE NOT NULL DEFAULT '2000-01-02', zn DATETIME NULL, dm DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6), dl DATETIME(6) NOT NULL DEFAULT '2021-03-04 05:06:07.123456', CONSTRAINT fk_items_ref FOREIGN KEY (ref_id) REFERENCES src.refs (id));"},
 		seed: []string{
 			"INSERT INTO src.orders SELECT n, n % 7, CONCAT('row', n), n / 4, TIMESTAMPADD(MINUTE, n, '2026-01-01 00:00:00.123456') FROM (SELECT a.N + b.N * 10 + c.N * 100 + d.N * 1000 + 1 AS n FROM " +
 				n10 + " a, " + n10 + " b, " + n10 + " c, (SELECT 0 N UNION SELECT 1 UNION SELECT 2 UNION SELECT 3) d) x;",
-			"INSERT INTO src.refs VALUES (1,'ref1'),(2,'ref2'),(3,'ref3'),(4,'ref4'),(5,'ref5'); INSERT INTO src.items (ref_id, label) VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d'),(5,'e'); INSERT INTO src.items (ref_id, label, state) VALUES (1, 'snap-null', NULL); SET SESSION sql_mode=''; INSERT INTO src.items (ref_id, label, zd, zn) VALUES (1,'zero-snap','0000-00-00','0000-00-00 00:00:00'), (1,'part-snap','2020-00-15',NULL); INSERT INTO src.notes VALUES (1,'n1'),(2,'n2'),(3,'n3'),(4,'n4'),(5,'n5'),(6,'n6'),(7,'n7'),(8,'n8'),(9,'n9'),(10,'n10'),(11,'n11'),(12,'n12');"},
+			"INSERT INTO src.refs VALUES (1,'ref1'),(2,'ref2'),(3,'ref3'),(4,'ref4'),(5,'ref5'); INSERT INTO src.items (ref_id, label) VALUES (1,'a'),(2,'b'),(3,'c'),(4,'d'),(5,'e'); INSERT INTO src.items (ref_id, label, state) VALUES (1, 'snap-null', NULL); SET SESSION sql_mode=''; INSERT INTO src.items (ref_id, label, zd, zn, dl) VALUES (1,'zero-snap','0000-00-00','0000-00-00 00:00:00','2020-00-00 12:34:56'), (1,'part-snap','2020-00-15',NULL,'0000-00-00 00:00:00'); INSERT INTO src.notes VALUES (1,'n1'),(2,'n2'),(3,'n3'),(4,'n4'),(5,'n5'),(6,'n6'),(7,'n7'),(8,'n8'),(9,'n9'),(10,'n10'),(11,'n11'),(12,'n12');"},
 		live1: []string{"UPDATE src.orders SET v = 'live-update' WHERE id % 10 = 0; DELETE FROM src.orders WHERE id % 97 = 0;" +
 			"UPDATE src.refs SET v = 'changed' WHERE id < 3; INSERT INTO src.notes VALUES (1000, 'late'), (1001, 'later'); DELETE FROM src.notes WHERE id < 4;"},
 		live2: []string{"INSERT INTO src.orders SELECT n, n % 7, CONCAT('live', n), n / 8, NOW(6) FROM (SELECT 5001 + a.N + b.N * 10 + c.N * 100 AS n FROM " +
@@ -71,7 +71,7 @@ func TestCdcMirrorMySQLEndToEnd(t *testing.T) {
 			return fmt.Sprintf("INSERT INTO src.notes VALUES (%d, '%s');", id, body)
 		},
 		truncate:  "TRUNCATE TABLE src.notes",
-		liveItems: "INSERT INTO src.items (ref_id, label) VALUES (2, 'live'), (3, 'live2'); INSERT INTO src.items (ref_id, label, state) VALUES (4, 'live-null', NULL); UPDATE src.items SET state = NULL WHERE label = 'live'; SET SESSION sql_mode=''; INSERT INTO src.items (ref_id, label, zd, zn) VALUES (5,'zero-live','0000-00-00','2020-05-00 01:02:03'); UPDATE src.items SET zd = '0000-00-00', zn = '0000-00-00 00:00:00' WHERE label = 'a'",
+		liveItems: "INSERT INTO src.items (ref_id, label) VALUES (2, 'live'), (3, 'live2'); INSERT INTO src.items (ref_id, label, state) VALUES (4, 'live-null', NULL); UPDATE src.items SET state = NULL WHERE label = 'live'; SET SESSION sql_mode=''; INSERT INTO src.items (ref_id, label, zd, zn, dl) VALUES (5,'zero-live','0000-00-00','2020-05-00 01:02:03','2020-05-00 12:34:56'); UPDATE src.items SET zd = '0000-00-00', zn = '0000-00-00 00:00:00' WHERE label = 'a'",
 		itemCount: "SELECT COUNT(*) FROM src.items", itemMax: "SELECT MAX(id) FROM src.items",
 		col: func(kind, name string) string {
 			switch kind {
@@ -84,8 +84,8 @@ func TestCdcMirrorMySQLEndToEnd(t *testing.T) {
 		},
 		concat: func(p []string) string { return "CONCAT(" + strings.Join(p, ",'|',") + ")" },
 	}
-	check := defaultsCheck([]string{"made", "qty", "seen", "state", "zd"}, []string{"code"},
-		"qty = 5 AND state = 'new' AND made > now() - interval '10 minutes' AND seen IS NOT NULL AND code IS NULL AND zd = '2000-01-02' AND zn IS NULL")
+	check := defaultsCheck([]string{"dl", "dm", "made", "qty", "seen", "state", "zd"}, []string{"code"},
+		"qty = 5 AND state = 'new' AND made > now() - interval '10 minutes' AND seen IS NOT NULL AND code IS NULL AND zd = '2000-01-02' AND zn IS NULL AND dm > now() - interval '10 minutes' AND dl = '2021-03-04 05:06:07.123456'")
 	e.checkDefaults = func(t *testing.T, plan map[string]any, chk *pgx.Conn, newID int64) {
 		t.Helper()
 		check(t, plan, chk, newID)
@@ -94,6 +94,10 @@ func TestCdcMirrorMySQLEndToEnd(t *testing.T) {
 		if err := chk.QueryRow(context.Background(), "SELECT string_agg(label || '=' || zd || ',' || coalesce(zn::text, 'null'), ';' ORDER BY label COLLATE \"C\") FROM src.items WHERE label IN ('a', 'part-snap', 'zero-live', 'zero-snap')").Scan(&got); err != nil ||
 			got != "a=0001-01-01,null;part-snap=0001-01-01,null;zero-live=0001-01-01,null;zero-snap=0001-01-01,null" {
 			t.Errorf("the zero dates on the target: %q %v", got, err)
+		}
+		if err := chk.QueryRow(context.Background(), "SELECT string_agg(label || '=' || dl, ';' ORDER BY label COLLATE \"C\") FROM src.items WHERE label IN ('part-snap', 'zero-live', 'zero-snap')").Scan(&got); err != nil ||
+			got != "part-snap=0001-01-01 00:00:00;zero-live=0001-01-01 00:00:00;zero-snap=0001-01-01 00:00:00" {
+			t.Errorf("the zero DATETIME(6) values on the target: %q %v", got, err)
 		}
 	}
 	runDbzMirrorE2E(t, e)
