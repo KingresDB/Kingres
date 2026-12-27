@@ -224,7 +224,40 @@ If you accept the loss of whatever the other primary wrote, take the epoch **on 
 
 - **Package install:** stop the service, run `kingresd -take-epoch -group <n> -accept-data-loss` with the settings of the service (the same user, environment and data directory), start the service.
 - **Docker Compose:** `docker compose stop <service>`, then `docker compose run --rm --no-deps --entrypoint /opt/kingres/bin/kingresd <service> -take-epoch -group <n> -accept-data-loss`, then `docker compose start <service>`. With plain `docker run`, run the same image once with the same data volume and the same `KINGRES_*` environment and `--entrypoint /opt/kingres/bin/kingresd`, on a network that reaches the other servers.
-- **Kubernetes:** a pod cannot run without `kingresd`, so the command runs in a one-off pod on the same volume. `kubectl cordon` the node of the held server's pod and delete the pod (its replacement stays Pending); create a pod with `nodeName` set to that node, the image of the cluster, the same data volume claim, security context, environment (`KINGRES_SERVER_HOST` must be that of the server's pod) and the command `/opt/kingres/bin/kingresd -take-epoch -group <n> -accept-data-loss`; after it succeeded delete that pod and `kubectl uncordon` the node. This procedure is not yet tried on a real cluster.
+- **Kubernetes:** see below.
+
+**The take-epoch command on Kubernetes.** A pod cannot run without `kingresd`, so the command runs in a one-off pod on the volume of the held server, while nothing recreates that server's pod. The steps are the same for local and for network storage. **This procedure has not been run on a real cluster yet.** Start only when no upgrade, scale or staged template change is under way and a majority of the servers is Ready. In the names below, `NAME` is the cluster (or Helm release), `NS` its namespace and `NAME-N` the pod of the held server.
+
+1. Save what you will copy from: `kubectl -n NS get pod NAME-N -o yaml > server.yaml` and `kubectl -n NS get statefulset NAME -o yaml > statefulset.yaml`.
+2. With the operator only: note the replicas of its Deployment and scale it to 0 (`kubectl -n <operator namespace> scale deployment <operator> --replicas=0`), or it recreates the StatefulSet at once. It manages no cluster meanwhile; the clusters keep serving and failing over.
+3. Delete the StatefulSet without its pods, then the held server's pod: `kubectl -n NS delete statefulset NAME --cascade=orphan` and `kubectl -n NS delete pod NAME-N`. The other servers keep running. Wait until the pod is gone.
+4. If the NetworkPolicy is on, it lets only the pods of the cluster reach port 8092. Add a second, temporary policy for the one-off pod:
+
+   ```yaml
+   apiVersion: networking.k8s.io/v1
+   kind: NetworkPolicy
+   metadata: {name: NAME-take-epoch, namespace: NS}
+   spec:
+     podSelector:
+       matchLabels: {app.kubernetes.io/name: kingres, app.kubernetes.io/instance: NAME, app.kubernetes.io/component: server}
+     policyTypes: [Ingress]
+     ingress:
+       - from: [{podSelector: {matchLabels: {kingres.db/take-epoch: NAME}}}]
+         ports: [{protocol: TCP, port: 8092}]
+   ```
+
+   If your namespace also restricts egress by default, allow the one-off pod to reach port 8092 of the servers and the cluster DNS.
+5. Make the one-off pod from `server.yaml`. Name it `NAME-N-take-epoch` and give it **only** the label `kingres.db/take-epoch: NAME`. Do not copy the labels of the server: the client, console and headless Services, the PodDisruptionBudget and the operator select the pods by them, so a pod that carries them would be sent client connections. Keep the pod and container security context, the service account, the image pull secrets, the tolerations, the node selector, all volumes, and the image, environment and volume mounts of the `kingresd` container. Remove `nodeName`, `ownerReferences`, `status`, the init containers, the other containers, the probes, the ports and the lifecycle hooks. Replace the value of `KINGRES_SERVER_HOST` by the literal name of the server's pod, `NAME-N.<serviceName of the StatefulSet>.NS.svc` (the copied expression would give the name of the one-off pod). Set `restartPolicy: Never` and the command `["/opt/kingres/bin/kingresd", "-take-epoch", "-group", "<n>", "-accept-data-loss"]`.
+6. Create it, read `kubectl -n NS logs` until it says that the server will take a new epoch, then delete the pod and the temporary NetworkPolicy.
+7. Within 15 minutes, bring the StatefulSet back. With the chart: `helm upgrade` with the installed chart version and the same values. With the operator: scale its Deployment back. The pod `NAME-N` is created again and takes the claim. If the command refused, do this step all the same.
+
+**When the held group is the map group.** The control database of the cluster is the primary of the map group, so while that primary is held **REST calls and the console answer 503, no alert is stored, and the hold does not end by itself**. The reason is in the `kingresd` log of the server ("the primary of a shard group is held back"). The way out is the command above with `-group 0`, on the server that has the held primary. Before you run it, make sure that:
+
+- this server's data is the data to keep: no other server was made the primary of the map group and then accepted writes that you need. Read the reason in the log and the logs of the other servers, and keep a copy of the data directory of a server that may be newer;
+- no other server runs a writable primary of the map group (`SELECT pg_is_in_recovery()` on each instance of the group), or you have fenced it from every client;
+- a majority of the servers is up, and `kingresd` on this server is stopped.
+
+If another server holds the newer data, run the command there instead, or start that server.
 
 **Upgrading from 0.5.x.** The protection starts when every server runs 0.6.0 and each running primary has taken its first epoch. Until then, do not start a failed-over server on its old data while the new primary is down. After it, one server cannot be downgraded to 0.5.x: it gets no lease.
 
