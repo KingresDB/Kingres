@@ -11,11 +11,12 @@ FROM ${BASE}
 ARG PATRONI_VERSION
 ARG PSYCOPG_VERSION
 USER root
+COPY patroni-constraints.txt /tmp/patroni-constraints.txt
 RUN apt-get update \
  && apt-get install -y --no-install-recommends python3 python3-venv ca-certificates curl iproute2 procps \
  && rm -rf /var/lib/apt/lists/* \
  && python3 -m venv /opt/patroni \
- && /opt/patroni/bin/pip install --no-cache-dir "patroni[etcd3]==${PATRONI_VERSION}" "psycopg[binary]==${PSYCOPG_VERSION}" \
+ && /opt/patroni/bin/pip install --no-cache-dir -c /tmp/patroni-constraints.txt "patroni[etcd3]==${PATRONI_VERSION}" "psycopg[binary]==${PSYCOPG_VERSION}" \
  && /opt/patroni/bin/pip freeze > /opt/patroni/requirements.frozen
 COPY patroni-entry.sh /usr/local/bin/patroni-entry.sh
 RUN chmod 0755 /usr/local/bin/patroni-entry.sh

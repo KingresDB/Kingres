@@ -6,6 +6,7 @@
 # Copyright (c) 2026, RooyeKhat Media Co
 #
 # One seed of the anomaly checker (test plan T3) on a fresh cluster: start the cluster, run `kingres-xgcheck run`, stop and remove the cluster.
+# It needs the owner's go-ahead file (rig/go-ahead.sh): cluster.sh start asks for it.
 # The caller claims a heavy slot first (RULES: ~/bin/heavy.sh claim NAME) and releases it afterwards; this script never does.
 #
 #   run-seed.sh SEED [kingres-xgcheck run flags...]
@@ -21,6 +22,7 @@
 #
 # The exit code is that of `kingres-xgcheck run`: 0 as expected, 1 anomalies where none were expected (or none when "anomalies" was expected), 2 a
 # usage or environment problem.
+# shellcheck disable=SC2317
 
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

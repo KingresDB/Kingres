@@ -28,8 +28,9 @@ PORT0="${XG_PORT:-56500}"
 PGBIN="${XG_PG}/bin"
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CL="${SELF}/../cluster.sh"
-f="${KINGRES_BENCH_GO_FILE:-${HOME}/.kingres-bench-go}"
-if [ "${XG_DRY:-0}" != 1 ] && [ ! -s "${f}" ]; then echo "refused: the owner has not allowed fault runs (no go-ahead file at ${f})" >&2; exit 2; fi
+# shellcheck source=../../rig/go-ahead.sh
+. "${SELF}/../../rig/go-ahead.sh"
+[ "${XG_DRY:-0}" = 1 ] || bench_require_go # the owner's go-ahead (a dry run only prints the steps)
 p() { echo $((PORT0 + $1 - 1)); }
 q() { "${PGBIN}/psql" -X -q -At -h 127.0.0.1 -p "$(p "$1")" -U "$(id -un)" postgres -v ON_ERROR_STOP=1 -c "$2"; }
 say() { echo "[$(basename "$0")] $*"; }
@@ -58,7 +59,7 @@ INSERT INTO f3_t SELECT g, 1 FROM generate_series(1, 400) g;
 COMMIT;
 SQL
 holder=$!
-for i in $(seq 1 100); do [ -e "${wait_file}.reached" ] && break; sleep 0.2; done
+for _ in $(seq 1 100); do [ -e "${wait_file}.reached" ] && break; sleep 0.2; done
 [ "$(q 2 "SELECT count(*) FROM pg_prepared_xacts")" -ge 1 ] || fail "no prepared transaction on node 2 (the holder did not reach after_prepare)"
 
 say "step 3: node 2 down, standby promoted"
@@ -79,7 +80,7 @@ wait "${holder}" 2>/dev/null || true
 "${PGBIN}/pg_ctl" -D "${sb}" -m fast -w -t 60 stop >/dev/null
 printf "port = %s\n" "$(p 2)" >> "${sb}/postgresql.conf"
 "${PGBIN}/pg_ctl" -D "${sb}" -l "${XG_DIR}/standby2.log" -w -t 60 start >/dev/null
-for i in $(seq 1 300); do [ "$(q 2 "SELECT count(*) FROM pg_prepared_xacts")" = 0 ] && break; sleep 0.2; done
+for _ in $(seq 1 300); do [ "$(q 2 "SELECT count(*) FROM pg_prepared_xacts")" = 0 ] && break; sleep 0.2; done
 [ "$(q 2 "SELECT count(*) FROM pg_prepared_xacts")" = 0 ] || fail "recovery did not finish the prepared transaction on the promoted node"
 q 2 "BEGIN; LOCK TABLE kingres.xg_gate_lock IN EXCLUSIVE MODE NOWAIT; COMMIT" >/dev/null || fail "the gate is not free after the transaction was finished"
 rows="$(q 1 "SELECT count(*) FROM f3_t")"

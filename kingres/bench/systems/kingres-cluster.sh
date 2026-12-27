@@ -8,10 +8,12 @@
 # S3 (one KingresDB server) and S4 (the product's own cluster of three servers, three groups, replica count 1), both from the release image of the product
 # as containers of the benchmark network (design 6.2). The cluster is formed through the REST API only, as an operator does (the flow of
 # packaging/test/test-compose.sh): initCluster on server 1, addServer for the others with the fingerprint pinned, then the database "bench" with sharding
-# (128 buckets, the design's default), automatic failover on (design 6.2: it is off by default and the descriptor records its settings). The common
-# settings are applied through the configuration API at the cluster level (design 6.3, F5).
+# (128 buckets, the design's default), automatic failover on (design 6.2: it is off by default and the descriptor records its settings). The server settings
+# are the ones the product derives from the memory quota (design F5); they are NOT set to pg-common.conf here. systems/settings-check.sh reads what every instance
+# has and compares it with the file, so the report shows what is equal and what is not (systems/settings-differences.txt explains the known differences).
 #
 # Usage: kingres-cluster.sh up --servers 1|3 [--failover-timeout SECONDS] [--buckets 128] | down | status | connstr | api N METHOD PATH [JSON] | admin-psql N SQL
+# "ready" exits 0 when every server has its standby ready (the redundancy of the cluster is whole).
 # The scripts s3-kingres-single.sh and s4-kingres-cluster.sh call this with --servers 1 and 3.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -57,9 +59,99 @@ fp_of() { docker exec "kgb-k$1" cat /var/lib/kingres/pki/bootstrap.crt | sed -n 
 
 # standbys_ready N succeeds when the system database lists N standbys and every one is ready
 standbys_ready() {
-  local n
-  n="$(docker exec kgb-k1 sh -c 'PGPASSWORD=$(cat /var/lib/kingres/service-credentials) psql -X -h 127.0.0.1 -U kingresd -d kingres_system -Atc "select count(*) from kingres_cp.standby where state = '"'"'ready'"'"'"')"
+  local n c="" k
+  for k in 1 2 3 4; do # the first running server answers: the check is not tied to server 1
+    if [ "$(docker inspect -f '{{.State.Running}}' "kgb-k${k}" 2>/dev/null)" = true ]; then c="kgb-k${k}"; break; fi
+  done
+  [ -n "${c}" ] || return 1
+  n="$(docker exec "${c}" sh -c 'PGPASSWORD=$(cat /var/lib/kingres/service-credentials) psql -X -h 127.0.0.1 -U kingresd -d kingres_system -Atc "select count(*) from kingres_cp.standby where state = '"'"'ready'"'"'"')"
   [ "${n}" = "$1" ]
+}
+
+# cluster_whole succeeds when every server container of the cluster runs and is healthy and the system database lists one ready standby for every server (the redundancy of
+# the cluster is whole). A killed server fails the first condition at once; a failed-over group fails the second until its standby is rebuilt.
+cluster_whole() {
+  local servers n nets
+  read -r servers _ <"${sdir}/shape"
+  for n in $(seq 1 "${servers}"); do
+    [ "$(docker inspect --format '{{.State.Health.Status}}' "kgb-k${n}" 2>/dev/null)" = healthy ] || return 1
+    nets="$(docker inspect --format '{{json .NetworkSettings.Networks}}' "kgb-k${n}" 2>/dev/null)" || return 1
+    grep -q "\"${KGB_NET}\"" <<<"${nets}" || return 1 # a server cut off from the network is not whole
+  done
+  [ "${servers}" = 1 ] || standbys_ready "${servers}"
+}
+
+# failover_reports prints the number of failover reports the control plane holds (one more for every failover it carried out), read through the first running server
+failover_reports() {
+  local k out
+  for k in 1 2 3 4; do
+    [ "$(docker inspect -f '{{.State.Running}}' "kgb-k${k}" 2>/dev/null)" = true ] || continue
+    [ -s "${sdir}/token${k}" ] || login "${k}" 2>/dev/null || continue
+    out="$(rest "${k}" GET /failover/reports)"
+    [ "$(code_of "${out}")" = 200 ] || continue
+    body_of "${out}" | { grep -o '"id":' || true; } | wc -l
+    return 0
+  done
+  return 1
+}
+
+# shard_psql SQL runs a catalog query on the first running server (the map group's primary answers on 5432 of server 1; the victims of the cells are never server 1)
+shard_psql() {
+  local k
+  for k in 1 2 3 4; do
+    [ "$(docker inspect -f '{{.State.Running}}' "kgb-k${k}" 2>/dev/null)" = true ] || continue
+    docker exec -e "PGPASSWORD=$(docker exec "kgb-k${k}" cat /var/lib/kingres/service-credentials)" "kgb-k${k}" psql -X -At -h 127.0.0.1 -p 5432 -U kingresd -d bench -c "$1" && return 0
+  done
+  return 1
+}
+# group_of HOST prints the shard group whose primary is on HOST; group_primary GROUP prints host:port of the primary of the group, read from the shard catalog
+# (kingres.node), which is what the clients' routing uses, so a promotion shows here when the routing can follow it
+group_of() { shard_psql "SELECT group_id FROM kingres.node WHERE host = '$1' AND role = 'primary' LIMIT 1"; }
+group_primary() { shard_psql "SELECT host || ':' || port FROM kingres.node WHERE group_id = $1 AND role = 'primary' LIMIT 1"; }
+
+# apply_common DIR: the settings of pg-common.conf are applied at the cluster level through the product's own configuration path (POST /config/changes/preview, then
+# POST /config/changes, then POST /config/restarts for the settings that need a restart), as an operator would. A setting the product refuses or manages (the preview
+# says so, with its text) is left out and its refusal is written to DIR/config-refused.tsv: that text is the reason in systems/settings-differences.txt. The cluster is fresh,
+# so the restart is no downtime that matters; the cluster is waited for again afterwards.
+apply_common() {
+  local dir="$1" items body out prev i id
+  command -v jq >/dev/null || die "jq is needed to apply the common settings (it builds the configuration request); install it on the host"
+  mkdir -p "${dir}"
+  : >"${dir}/config-refused.tsv"
+  items="$(awk -F= '/^[[:space:]]*#/ || NF < 2 { next } { n = $1; v = $2; gsub(/^[ \t]+|[ \t]+$/, "", n); gsub(/^[ \t]+|[ \t]+$/, "", v); print n "\t" v }' "${here}/pg-common.conf" |
+    jq -R -s -c 'split("\n") | map(select(length > 0) | split("\t") | {name: .[0], level: "cluster", value: .[1]})')"
+  for i in 1 2 3; do
+    body="{\"changes\":${items}}"
+    out="$(rest 1 POST /config/changes/preview "${body}")"
+    [ "$(code_of "${out}")" = 200 ] || die "config preview answered $(code_of "${out}"): $(body_of "${out}" | cut -c1-300)"
+    prev="$(body_of "${out}")"
+    [ "$(printf '%s' "${prev}" | jq -r .valid)" != true ] || break
+    printf '%s' "${prev}" | jq -r --argjson it "${items}" '.problems[] | [($it[.index].name), .code, .message] | @tsv' >>"${dir}/config-refused.tsv"
+    items="$(printf '%s' "${prev}" | jq -c --argjson it "${items}" '[.problems[].index] as $bad | [range(0; $it | length) | select(. as $k | $bad | index($k) | not) | $it[.]]')"
+  done
+  [ "$(printf '%s' "${prev}" | jq -r .valid)" = true ] || die "the configuration preview is still invalid after dropping the refused settings: $(printf '%s' "${prev}" | cut -c1-400)"
+  # a task of the control plane that starts by itself after the set-up (found in the smoke of the second review: 409 operation_in_progress right after the cluster
+  # was whole) is waited for, up to 5 minutes; any other answer stops the set-up
+  for i in $(seq 1 60); do
+    out="$(rest 1 POST /config/changes "{\"changes\":${items}}")"
+    if [ "$(code_of "${out}")" = 409 ] && grep -q '"code":"operation_in_progress"' <<<"$(body_of "${out}")"; then sleep 5; else break; fi
+  done
+  [ "$(code_of "${out}")" = 202 ] || die "config apply answered $(code_of "${out}"): $(body_of "${out}" | cut -c1-300)"
+  id="$(body_of "${out}" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')"
+  task_wait 1 "${id}" 300
+  if [ "$(printf '%s' "${prev}" | jq -r '.restartServerIds | length')" != 0 ]; then
+    out="$(rest 1 POST /config/restarts '{"acknowledgeDowntime":true}')"
+    case "$(code_of "${out}")" in
+      202) task_wait 1 "$(body_of "${out}" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')" 900 ;;
+      409) : ;; # nothing_pending
+      *) die "config restart answered $(code_of "${out}"): $(body_of "${out}" | cut -c1-300)" ;;
+    esac
+  fi
+  rest 1 GET /config/summary | head -1 | cut -c1-400 >"${dir}/config-summary.json" || true
+  kgb_wait 300 cluster_whole || die "the cluster is not whole after the configuration change"
+  # an early failover (a restart that made a group fail over, with the 30 s timeout and the cooldown of 5 minutes per group) would hide in the baseline of the cell and could
+  # refuse the cell's own failover: the cluster must have carried out none
+  [ "$(failover_reports)" = 0 ] || die "the cluster carried out a failover during set-up or the configuration change ($(failover_reports) reports): the cell would not start from a clean state"
 }
 
 # start_server N: the volume and the container of server N (server N has the address 172.30.0.1N)
@@ -86,7 +178,7 @@ cmd_up() {
     esac
   done
   case "${servers}" in 1 | 3) ;; *) die "--servers is 1 (S3) or 3 (S4)" ;; esac
-  [ -z "$(kgb_names 'kgb-(etcd|pg|k[0-9]|s1)')" ] || [ -n "${KGB_ALLOW_OTHERS:-}" ] || die "kgb-* containers exist: bring the other system down first (one system at a time)"
+  [ -z "$(kgb_names 'kgb-(etcd|haproxy|pg|k[0-9]|s1)')" ] || [ -n "${KGB_ALLOW_OTHERS:-}" ] || die "kgb-* containers exist: bring the other system down first (one system at a time)"
   docker image inspect "${KGB_BASE_IMAGE}" >/dev/null 2>&1 || die "image ${KGB_BASE_IMAGE} is missing"
   kgb_net_up
   rm -rf "${sdir}"
@@ -140,6 +232,8 @@ cmd_up() {
   if [ "${servers}" -gt 1 ]; then
     kgb_wait 900 standbys_ready "${servers}" || die "the standbys are not ready after 15 minutes"
   fi
+  # the common settings, through the product's own configuration path, as an operator would (the cluster is formed, the standbys are ready)
+  apply_common "${sdir}/config"
   note "S$([ "${servers}" = 1 ] && echo 3 || echo 4) up: ${servers} server(s), failover timeout ${ftimeout} s, ${buckets} buckets"
 }
 
@@ -198,6 +292,11 @@ case "${sub}" in
   add-server) cmd_add_server "$@" ;;
   rebalance) cmd_rebalance ;;
   connstr) cmd_connstr ;;
+  ready) cluster_whole ;;
+  failover-reports) failover_reports ;;
+  group-of) group_of "$1" ;;
+  apply-common) apply_common "$1" ;;
+  group-primary) group_primary "$1" ;;
   setup-connstr) cmd_setup_connstr ;;
   wal-connstrs) cmd_wal_connstrs ;;
   api) rest "$@" ;;

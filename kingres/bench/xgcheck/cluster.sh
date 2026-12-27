@@ -9,6 +9,7 @@
 # kingres-xgcheck.  One cluster of one PostgreSQL installation per run; it never touches an installation or another cluster.
 #
 #   cluster.sh start     initdb, configure, start every node, create the extension, init_cluster and add_node
+#                       (needs the owner's go-ahead file, ../rig/go-ahead.sh)
 #   cluster.sh stop      stop every node (fast, then immediate) and keep the data
 #   cluster.sh destroy   stop and remove the data directory of this cluster (only the one in XG_DIR)
 #   cluster.sh dsn       print one DSN per node, one per line
@@ -29,6 +30,9 @@
 #              the nodes are registered with each other through the proxy ports, and "dsn" prints the proxy ports. Needs XG_BIN (the kingres-xgcheck binary).
 
 set -euo pipefail
+
+# shellcheck source=../rig/go-ahead.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../rig/go-ahead.sh"
 
 : "${XG_PG:?XG_PG (the PostgreSQL installation) is required}"
 : "${XG_DIR:?XG_DIR (the work directory) is required}"
@@ -127,7 +131,7 @@ cmd_status() {
 }
 
 case "${1:-}" in
-  start) cmd_start ;;
+  start) bench_require_go; cmd_start ;; # the owner's go-ahead (../rig/go-ahead.sh); stop, destroy, dsn, set, status and sql start nothing
   stop) cmd_stop ;;
   destroy) cmd_destroy ;;
   dsn) cmd_dsn ;;

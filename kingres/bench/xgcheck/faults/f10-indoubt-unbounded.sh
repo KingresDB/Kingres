@@ -24,8 +24,9 @@ PORT0="${XG_PORT:-56500}"
 PGBIN="${XG_PG}/bin"
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CL="${SELF}/../cluster.sh"
-f="${KINGRES_BENCH_GO_FILE:-${HOME}/.kingres-bench-go}"
-if [ "${XG_DRY:-0}" != 1 ] && [ ! -s "${f}" ]; then echo "refused: the owner has not allowed fault runs (no go-ahead file at ${f})" >&2; exit 2; fi
+# shellcheck source=../../rig/go-ahead.sh
+. "${SELF}/../../rig/go-ahead.sh"
+[ "${XG_DRY:-0}" = 1 ] || bench_require_go # the owner's go-ahead (a dry run only prints the steps)
 p() { echo $((PORT0 + $1 - 1)); }
 q() { "${PGBIN}/psql" -X -q -At -h 127.0.0.1 -p "$(p "$1")" -U "$(id -un)" postgres -v ON_ERROR_STOP=1 -c "$2"; }
 say() { echo "[$(basename "$0")] $*"; }
@@ -48,7 +49,7 @@ INSERT INTO f10_t SELECT g, 1 FROM generate_series(1, 400) g;
 COMMIT;
 SQL
 holder=$!
-for i in $(seq 1 100); do [ -e "${wait_file}.reached" ] && break; sleep 0.2; done
+for _ in $(seq 1 100); do [ -e "${wait_file}.reached" ] && break; sleep 0.2; done
 [ "$(q 2 "SELECT count(*) FROM pg_prepared_xacts")" -ge 1 ] || fail "no prepared transaction on node 2"
 "${PGBIN}/pg_ctl" -D "${XG_DIR}/n1" -m immediate -w -t 30 stop >/dev/null
 kill "${holder}" 2>/dev/null || true
@@ -63,7 +64,7 @@ doubt="$(q 2 "SELECT in_doubt FROM kingres.xg_status()")"
 "${PGBIN}/pg_ctl" -D "${XG_DIR}/n1" -l "${XG_DIR}/n1.log" -w -t 120 start >/dev/null
 rm -f -- "${wait_file}"
 prepared() { echo "$(q 2 "SELECT count(*) FROM pg_prepared_xacts") $(q 3 "SELECT count(*) FROM pg_prepared_xacts")"; }
-for i in $(seq 1 300); do [ "$(prepared)" = "0 0" ] && break; sleep 0.2; done
+for _ in $(seq 1 300); do [ "$(prepared)" = "0 0" ] && break; sleep 0.2; done
 [ "$(prepared)" = "0 0" ] || fail "recovery did not resolve the prepared branches"
 q 2 "BEGIN; LOCK TABLE kingres.xg_gate_lock IN EXCLUSIVE MODE NOWAIT; COMMIT" >/dev/null || fail "the gate of node 2 is not free"
 rows="$(q 1 "SELECT count(*) FROM f10_t")"

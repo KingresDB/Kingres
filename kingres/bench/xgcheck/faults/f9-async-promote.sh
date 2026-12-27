@@ -15,6 +15,7 @@
 # 3 immediate stop of node 2 and promotion of the standby; read the counter again
 # 4 print both counters; the caller feeds the history to kingres-xgcheck
 #
+# shellcheck disable=SC2034
 set -euo pipefail
 : "${XG_PG:?XG_PG is required}"
 : "${XG_DIR:?XG_DIR is required (a running cluster of cluster.sh)}"
@@ -22,8 +23,9 @@ PORT0="${XG_PORT:-56500}"
 PGBIN="${XG_PG}/bin"
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CL="${SELF}/../cluster.sh"
-f="${KINGRES_BENCH_GO_FILE:-${HOME}/.kingres-bench-go}"
-if [ "${XG_DRY:-0}" != 1 ] && [ ! -s "${f}" ]; then echo "refused: the owner has not allowed fault runs (no go-ahead file at ${f})" >&2; exit 2; fi
+# shellcheck source=../../rig/go-ahead.sh
+. "${SELF}/../../rig/go-ahead.sh"
+[ "${XG_DRY:-0}" = 1 ] || bench_require_go # the owner's go-ahead (a dry run only prints the steps)
 p() { echo $((PORT0 + $1 - 1)); }
 q() { "${PGBIN}/psql" -X -q -At -h 127.0.0.1 -p "$(p "$1")" -U "$(id -un)" postgres -v ON_ERROR_STOP=1 -c "$2"; }
 say() { echo "[$(basename "$0")] $*"; }

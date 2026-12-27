@@ -16,8 +16,12 @@
 #
 # Environment: XG_PG, XG_DIR, XG_NODES, XG_PORT as for cluster.sh.  Everything except heal, start-node and stop-node needs the owner's go-ahead
 # file (KINGRES_BENCH_GO_FILE, default ~/.kingres-bench-go): the fault runs are paused until the owner allows them.  XG_DRY=1 prints and does nothing.
+# shellcheck disable=SC2015,SC2034
 
 set -euo pipefail
+
+# shellcheck source=../rig/go-ahead.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../rig/go-ahead.sh"
 
 : "${XG_PG:?XG_PG is required}"
 : "${XG_DIR:?XG_DIR is required}"
@@ -27,10 +31,7 @@ act="${1:?action}"
 n="${2:?node (1-based)}"
 dir="${XG_DIR}/n${n}"
 
-need_go() {
-  local f="${KINGRES_BENCH_GO_FILE:-${HOME}/.kingres-bench-go}"
-  [ -s "${f}" ] || { echo "refused: the owner has not allowed fault runs (no go-ahead file at ${f})" >&2; exit 2; }
-}
+need_go() { bench_require_go; }
 do_() { if [ "${XG_DRY:-0}" = 1 ]; then echo "dry run: $*"; else "$@"; fi; }
 
 case "${act}" in

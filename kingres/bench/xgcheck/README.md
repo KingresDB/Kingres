@@ -56,7 +56,7 @@ moves buckets, then reads the final state and infers the dependency graph of the
 atomicity failures, lost writes, the pair game result and the bank-guard invariant. Indeterminate transactions are resolved from the final state.
 `kingres-xgcheck selftest` checks the checker itself on an in-memory serial engine (no findings), an SI engine (G2 found, no G0/G1c) and eleven handmade histories.
 
-`run-seed.sh SEED [flags]` makes a throwaway cluster (`cluster.sh`), runs one seed and removes the cluster. Claim a heavy slot first.
+`run-seed.sh SEED [flags]` makes a throwaway cluster (`cluster.sh`), runs one seed and removes the cluster. It needs the go-ahead file (the cluster start asks for it). Claim a heavy slot first.
 
 ```
 XG_PG=<install with the extension> XG_WORK=<dir> XG_BIN=<binary> XG_NODES=3 XG_MODE=warn XG_EXPECT=anomalies \
@@ -117,7 +117,7 @@ Fault schedule (spread over the whole run with the repeat syntax `T*P`; `r1`, `r
 so `start-node:r1` restarts the node that `kill-node:r1` killed and `heal:r2` heals the one `cut:r2` cut; `XG_PROXY=1` is needed for `cut`):
 `-faults "origin-kill:after_first_prepare:0.002,origin-kill:after_log:0.001,origin-kill:between_commit_prepared:0.001,kill-node:r1@60s*180s,start-node:r1@100s*180s,cut:r2@130s*300s,heal:r2@145s*300s,restart-all@900s*1800s"`.
 The cluster runs `synchronous_commit = on` (the product's setting; `XG_SYNC_COMMIT=off` makes a killed node lose commits that clients saw, which would
-show as false lost writes). Fault runs refuse without the go-ahead file (`~/.kingres-bench-go`).
+show as false lost writes). A cluster start, `single-node.sh` and every fault run refuse without the go-ahead file (`~/.kingres-bench-go`, `rig/go-ahead.sh`).
 
 Also:
 

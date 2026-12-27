@@ -5,6 +5,8 @@
 
 The scripts of the measurements of phase 20 (Warm-up, design section 24). Phase 17 extends this folder.
 
+To compare KingresDB with PostgreSQL and PostgreSQL with Patroni on your own hardware, start at [comparison-119/README.md](comparison-119/README.md); the project has published no figures of that comparison.
+
 Phase 17 adds `rig/`, `chaos/`, `workloads/` (W1, W2a and W6 so far) and `test/`; they are described in [harness.md](harness.md). The workload runners take a connection string and an output directory and need only `psql` and `pgbench`.
 
 ## `single.sh`

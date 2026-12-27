@@ -1,0 +1,14 @@
+# kingres/bench/systems/settings-differences.txt
+#
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# The differences between the settings of a system and systems/pg-common.conf that are known and explained. Format: SYSTEM NAME REASON (one line each).
+#
+# Smoke of 2026-12-22 (image kingres:0.5.6-pg18, 6 GB containers): S3 and S4 get the settings of pg-common.conf at cluster setup through the product's own configuration path
+# (POST /config/changes/preview, /config/changes, /config/restarts at the cluster level; the product's text for what it refuses is kept in config-refused.tsv of the cell).
+# After that the read-out equals the file on every instance except shared_preload_libraries. fsync, full_page_writes, synchronous_commit, wal_level, huge_pages, ssl,
+# ssl_min_protocol_version and password_encryption are refused or managed by the product and already equal the file, as the read-out shows.
+# SYSTEM NAME ~PATTERN REASON: the pattern (an extended regular expression) must match the value the instance has, so that a wrong value of a listed setting fails the check.
+s3 shared_preload_libraries ~(^|,)pg_stat_statements(,|$) required by the product: "shared_preload_libraries is managed by kingresd: the extensions of the cluster (kingres_shard, kingres_ledger, kingres_columnar, pg_stat_statements, kingres_ldap_password) are loaded through it."
+s4 shared_preload_libraries ~(^|,)pg_stat_statements(,|$) required by the product: "shared_preload_libraries is managed by kingresd: the extensions of the cluster (kingres_shard, kingres_ledger, kingres_columnar, pg_stat_statements, kingres_ldap_password) are loaded through it."
