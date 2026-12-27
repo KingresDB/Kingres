@@ -55,6 +55,10 @@ func TestEpochsAreVoidAfterARollback(t *testing.T) {
 	if r := decide(g, "a", Request{Epoch: 1}); r.Granted || !r.RolledBack {
 		t.Fatalf("the directory left behind: %+v", r)
 	}
+	// The old primary, started first and with its epoch taken away: the file named b last.
+	if r := decide(g, "a", Request{Epoch: 0}); r.Granted {
+		t.Fatalf("an older primary without an epoch: %+v", r)
+	}
 	if !decide(g, "b", Request{Epoch: 0}).Granted {
 		t.Fatal("the current primary, without an epoch")
 	}

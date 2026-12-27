@@ -51,6 +51,9 @@ func (g *Grantor) voidOlderEpochs() error {
 		return nil
 	}
 	g.rolledBack, g.blank, g.epochs, g.format = true, false, map[int32]EpochRecord{}, epochFormat
+	for group, held := range g.grants {
+		g.epochs[group] = EpochRecord{Owner: held.holder}
+	}
 	if err := g.persistLocked(); err != nil {
 		return fmt.Errorf("lease: recording that the epochs from before are void: %w", err)
 	}

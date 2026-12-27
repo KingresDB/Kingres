@@ -620,6 +620,40 @@ func (w *world) caughtUp() bool {
 	return w.fo == nil && p != nil && p.up && p.dir != nil && p.dir.running && p.m.Holds(mg)
 }
 
+// staleClaim is a claim made on an old primary while the current one runs, so that it is refused or waits; it expires, and whatever
+// happens to the current primary much later, the old directory must not get the group by it.
+func (w *world) staleClaim() {
+	s := w.pick(func(s *mserver) bool {
+		return s.up && !s.legacy && s.name != w.primary && s.dir != nil && s.dir.primary && !s.dir.running
+	})
+	if s == nil {
+		return
+	}
+	top := w.top()
+	// While it lives it is the operator's word.
+	s.view, s.operatorWord, s.claimAt = s.name, true, top
+	overrule := w.rng.IntN(2) == 0
+	if err := ClaimEpoch(filepath.Join(s.root, "lease"), mg, Claim{At: top, Forced: true, Overrule: overrule, Made: w.now()}); err != nil {
+		w.t.Fatal(err)
+	}
+	w.logf("operator: a claim on %s while %s runs (overrule %t)", s.name, w.primary, overrule)
+	for range 6 {
+		w.tick()
+	}
+	w.clk.Advance(ClaimLife + time.Minute)
+	for range 6 {
+		w.tick()
+	}
+	s.operatorWord = false
+	// Much later the current primary stops.
+	if p := w.servers[w.primary]; p != nil && p.up && p != s && w.rng.IntN(2) == 0 {
+		w.crash(p)
+		for range 8 {
+			w.tick()
+		}
+	}
+}
+
 func (w *world) op() {
 	switch k := w.rng.IntN(108); {
 	case k >= 100: // more time passes
@@ -693,6 +727,8 @@ func (w *world) op() {
 			if s := w.pick(func(s *mserver) bool { return s.up && s.name != w.primary && s.dir != nil }); s != nil {
 				w.claim(s)
 			}
+		} else if w.on && x != nil && x.up && w.fo == nil {
+			w.staleClaim()
 		}
 	case k < 94:
 		if w.caughtUp() && len(w.members) < 7 {
@@ -939,6 +975,22 @@ func TestEpochModelScenarios(t *testing.T) {
 			w.failover("s1")
 			w.crash(s1)
 			w.boot(s0)
+			w.ticks(20)
+		},
+		// review H-1: a claim that cannot be used while the owner runs expires; the owner stops much later
+		"a claim that was refused and expired": func(w *world) {
+			s0, s1 := w.servers["s0"], w.servers["s1"]
+			w.crash(s0)
+			w.failover("s1")
+			w.boot(s0)
+			w.ticks(8)
+			if err := ClaimEpoch(filepath.Join(s0.root, "lease"), mg, Claim{At: w.top(), Forced: true, Overrule: true, Made: w.now()}); err != nil {
+				w.t.Fatal(err)
+			}
+			w.ticks(8)
+			w.clk.Advance(ClaimLife + time.Minute)
+			w.ticks(20)
+			w.crash(s1)
 			w.ticks(20)
 		},
 		// the operator's claim is made, the server goes away before it uses it, and another failover happens

@@ -14,7 +14,7 @@ See the `[0.6.0]` section of the [CHANGELOG](../../CHANGELOG.md) for the whole r
 
 - Finish the upgrade of all servers in one session. The protection of a shard group starts when every server runs 0.6.0 and the group has a standby; until then, do not start a failed-over server on its old data while the new primary is down.
 - Once it has started, **one server cannot be put back to 0.5.x**: it gets no lease and its primaries stay stopped. A server of 0.5.x also cannot be added to the cluster any more.
-- If the images of the **whole** cluster are rolled back to 0.5.6, it runs as 0.5.6 does. After the next upgrade the epochs from before the rollback are set aside and taken again; a primary that 0.5.6 did not make the owner of its group stays held (alert `primaryHeldBack`); see "A primary that stays held" in section 6 of the [operator guide](operator-guide.md).
+- If the images of the **whole** cluster are rolled back to 0.5.6, it runs as 0.5.6 does. After the next upgrade the epochs from before the rollback are set aside and taken again; a group waits for the server that held its lease last under 0.5.6 (an older primary that starts first stays held), and a primary that 0.5.6 did not make the owner of its group stays held (alert `primaryHeldBack`); see "A primary that stays held" in section 6 of the [operator guide](operator-guide.md).
 
 Two things change for scripts, whatever else the release brings:
 
