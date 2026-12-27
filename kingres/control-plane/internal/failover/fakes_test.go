@@ -105,14 +105,15 @@ type world struct {
 	onMapStart                func()  // runs inside the call that starts the bootstrap of the candidate (a test changes the facts there)
 	markErr                   error   // the answer of the mark call
 	undoTerms                 []int64 // the terms of the quiesce, unquiesce and resume calls
-	unquiesceStale            int     // the unquiesce calls that were refused as stale (the catalog term is higher than the call's, as the callee judges it)
-	stopErr                   error   // the answer of the clean stop call
-	dbDownAfterStop           bool    // the rows cannot be read after the clean stop (the map group: its system database is the stopped instance)
-	onResume                  func()  // called when the old primary is resumed by a rollback (a test reads the lease of the task at that moment)
-	onDemote                  func()  // called when the clean stop is asked for, before anything else (a test cancels the context of the step)
-	beforeStop                func()  // called when the clean stop is asked for, before it is done (a test reads what the task lease is at that moment)
-	afterStop                 func()  // called when the clean stop is done (a test cancels the context of the step, as the engine does when the task lease cannot be renewed)
-	notReleased               bool    // the clean stop does not release the lease
+	resumeUnpromoted          [][]string
+	unquiesceStale            int    // the unquiesce calls that were refused as stale (the catalog term is higher than the call's, as the callee judges it)
+	stopErr                   error  // the answer of the clean stop call
+	dbDownAfterStop           bool   // the rows cannot be read after the clean stop (the map group: its system database is the stopped instance)
+	onResume                  func() // called when the old primary is resumed by a rollback (a test reads the lease of the task at that moment)
+	onDemote                  func() // called when the clean stop is asked for, before anything else (a test cancels the context of the step)
+	beforeStop                func() // called when the clean stop is asked for, before it is done (a test reads what the task lease is at that moment)
+	afterStop                 func() // called when the clean stop is done (a test cancels the context of the step, as the engine does when the task lease cannot be renewed)
+	notReleased               bool   // the clean stop does not release the lease
 	markTerms                 []int64
 	stopTerms                 []int64
 	stopCandidates            []string // the Candidate of every clean stop request
@@ -974,6 +975,7 @@ func (p fpeers) Resume(ctx context.Context, server string, r ResumeRequest) erro
 	}
 	p.w.mu.Lock()
 	p.w.undoTerms = append(p.w.undoTerms, r.ExpectedTerm)
+	p.w.resumeUnpromoted = append(p.w.resumeUnpromoted, r.Unpromoted)
 	p.w.mu.Unlock()
 	if err := p.unreach(ctx, server); err != nil {
 		return err

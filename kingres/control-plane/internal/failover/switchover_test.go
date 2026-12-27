@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -312,6 +313,26 @@ func TestOnFailRollsBackASwitchoverThatWasNotPromoted(t *testing.T) {
 	r2.OnFail(nil)(context.Background(), task.Task{ID: 1, Input: raw, Error: &task.Error{Message: "failed"}})
 	if w2.index("resume") >= 0 {
 		t.Errorf("a promoted group was rolled back:\n%s", strings.Join(w2.log, "\n"))
+	}
+}
+
+// The rollback names the candidate as unpromoted only when it shows a standby in recovery: that is the proof on which the old primary takes
+// its epoch back.
+func TestARollbackNamesACandidateThatIsStillAStandby(t *testing.T) {
+	raw, _ := json.Marshal(gracefulInput())
+	for _, promoted := range []bool{false, true} {
+		w := gracefulWorld()
+		r := w.runner()
+		w.promoted["s2"] = promoted
+		w.rows.groups[1] = &GroupRow{Group: 1, State: "pinned", NewServer: "s2"}
+		r.OnFail(nil)(context.Background(), task.Task{ID: 1, Input: raw, Error: &task.Error{Code: task.CodeCanceled, Message: "cancelled"}})
+		want := []string{"s2"}
+		if promoted {
+			want = nil
+		}
+		if len(w.resumeUnpromoted) != 1 || !slices.Equal(w.resumeUnpromoted[0], want) {
+			t.Errorf("promoted %v: the resume named %v", promoted, w.resumeUnpromoted)
+		}
 	}
 }
 

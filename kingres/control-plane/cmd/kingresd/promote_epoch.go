@@ -76,12 +76,17 @@ func resumeGroup(ctx context.Context, m resumer, group int32, unpromoted []strin
 	return nil
 }
 
+// restoreClaimer is what a restore needs of the lease manager; the assertion keeps the look-up below from finding nothing after a rename.
+type restoreClaimer interface {
+	ClaimRestored(ctx context.Context, group int32)
+}
+
+var _ restoreClaimer = (*lease.Manager)(nil)
+
 // restoredClaim is what a restore calls once it has made a data directory again: the lease manager claims the group for it.
 func restoredClaim(leases func() any) func(context.Context, int32) {
 	return func(ctx context.Context, group int32) {
-		if c, ok := leases().(interface {
-			ClaimRestored(ctx context.Context, group int32)
-		}); ok {
+		if c, ok := leases().(restoreClaimer); ok {
 			c.ClaimRestored(ctx, group)
 		}
 	}

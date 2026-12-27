@@ -38,6 +38,22 @@ const leaseDirName = "lease"
 // watchdogBinary is the name of the watchdog program.
 const watchdogBinary = "kingres-watchdog"
 
+// unpromotedInstances are the instances that a fence of a group also stops: those whose directory says primary and is a standby.
+func unpromotedInstances(svc *cluster.Service) func(int32) []lease.Instance {
+	return func(g int32) []lease.Instance {
+		var out []lease.Instance
+		for _, li := range svc.UnpromotedOf(g) {
+			out = append(out, localInstance{svc, li.ID})
+		}
+		return out
+	}
+}
+
+// activationRule says when the first epoch of a group is taken (the group has a standby and every member keeps epochs), and whom it waits for.
+func activationRule(enforced func(int32) bool, epochs *epochPeers, members func() []string) (func(int32) bool, func() []string) {
+	return func(g int32) bool { return enforced(g) && epochs.all(members()) }, func() []string { return epochs.missing(members()) }
+}
+
 // startLeases starts the lease manager and the grantor, and registers the
 // internal calls POST /lease/grant and GET /lease/state. Without an internal
 // API or a managed instance there is nothing to protect and nothing starts.
@@ -76,6 +92,7 @@ func startLeases(d *haDeps) error {
 	})
 	enforced := func(g int32) bool { return d.Fault.ForceEnforce() || d.Registry.Standbys().HasStandby(g) }
 	var mgr *lease.Manager
+	activate, activationWaits := activationRule(enforced, epochs, func() []string { return mgr.Members() })
 	wd := &watchdogs{d: d, leaseDir: leaseDir, byInstance: map[int]*watchdogRunner{}}
 	d.Watchdogs = wd
 	mgr, err = lease.New(lease.Config{
@@ -94,13 +111,7 @@ func startLeases(d *haDeps) error {
 			return out
 		},
 		// A directory whose promotion did not happen, or is still running.
-		FenceAlso: func(g int32) []lease.Instance {
-			var out []lease.Instance
-			for _, li := range d.Svc.UnpromotedOf(g) {
-				out = append(out, localInstance{d.Svc, li.ID})
-			}
-			return out
-		},
+		FenceAlso: unpromotedInstances(d.Svc),
 		// Self-fencing is enforced only for a group that has a standby: with none,
 		// nothing could be promoted, and stopping the only copy would only cost
 		// availability. The standby manager answers from local knowledge.
@@ -110,8 +121,8 @@ func startLeases(d *haDeps) error {
 		SetEpoch:        func(g int32, e int64) error { return setRoleEpoch(d.Svc, g, e) },
 		ForgetEpoch:     func(g int32) error { return forgetRoleEpoch(d.Svc, g) },
 		Directories:     func() []int32 { return epochDirectories(d.Svc) },
-		Activate:        func(g int32) bool { return enforced(g) && epochs.all(mgr.Members()) },
-		ActivationWaits: func() []string { return epochs.missing(mgr.Members()) },
+		Activate:        activate,
+		ActivationWaits: activationWaits,
 		Dir:             leaseDir, WatchdogFileFor: wd.leaseFile, EnsureWatchdogFor: wd.ensure, Log: d.Log,
 		Audit: func(ctx context.Context, action string, group int32, detail string) {
 			d.Audit(ctx, audit.Event{Actor: "system", Source: "system", Action: action, ResourceType: "shardGroup", ResourceID: fmt.Sprint(group),
