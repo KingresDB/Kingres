@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -137,9 +138,89 @@ func (s RecordsInRules) Put(ctx context.Context, p InRulePlan) (instance.Transfe
 // Delete implements InRuleStore.
 func (s RecordsInRules) Delete(ctx context.Context, id int64) (instance.TransferRules, error) {
 	return s.change(ctx, func(tx pgx.Tx, _ int64) error {
-		_, err := tx.Exec(ctx, `DELETE FROM kingres_cp.live_transfer_reject WHERE transfer_id = $1`, id)
+		if _, err := tx.Exec(ctx, `DELETE FROM kingres_cp.live_transfer_reject WHERE transfer_id = $1`, id); err != nil {
+			return err
+		}
+		if err := editList(ctx, tx, provedKey, id, false); err != nil {
+			return err
+		}
+		return editList(ctx, tx, closedKey, id, false)
+	})
+}
+
+// closedKey is the cluster setting that lists the incoming transfers whose private database is shut to every login (instance.TransferRule.Closed).
+const closedKey = "livetransfer.in.closed"
+
+// provedKey lists the incoming transfers whose rules have been proved on every server and whose logins that were under way then have ended.
+const provedKey = "livetransfer.in.proved"
+
+// Proved says whether SetProved was recorded for the transfer.
+func (s RecordsInRules) Proved(ctx context.Context, id int64) (bool, error) {
+	var out bool
+	_, err := s.change(ctx, func(tx pgx.Tx, _ int64) error {
+		have, err := readList(ctx, tx, provedKey)
+		out = have[id]
 		return err
 	})
+	return out, err
+}
+
+// SetProved records it.
+func (s RecordsInRules) SetProved(ctx context.Context, id int64) error {
+	_, err := s.change(ctx, func(tx pgx.Tx, _ int64) error { return editList(ctx, tx, provedKey, id, true) })
+	return err
+}
+
+// Close records that the private database of the transfer is shut and returns the whole set. A transfer without a rule changes nothing.
+func (s RecordsInRules) Close(ctx context.Context, id int64) (instance.TransferRules, error) {
+	return s.change(ctx, func(tx pgx.Tx, _ int64) error { return editList(ctx, tx, closedKey, id, true) })
+}
+
+func readList(ctx context.Context, tx pgx.Tx, key string) (map[int64]bool, error) {
+	var raw []byte
+	err := tx.QueryRow(ctx, `SELECT value FROM kingres_cp.cluster_setting WHERE key = $1`, key).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return map[int64]bool{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var ids []int64
+	if err := json.Unmarshal(raw, &ids); err != nil {
+		return nil, errors.New("the list of the shut private databases cannot be read")
+	}
+	out := map[int64]bool{}
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out, nil
+}
+
+// editList adds the transfer to the list or takes it out. The caller holds the row of the revision, which orders the writers.
+func editList(ctx context.Context, tx pgx.Tx, key string, id int64, shut bool) error {
+	have, err := readList(ctx, tx, key)
+	if err != nil {
+		return err
+	}
+	if have[id] == shut {
+		return nil
+	}
+	if shut {
+		have[id] = true
+	} else {
+		delete(have, id)
+	}
+	ids := make([]int64, 0, len(have))
+	for i := range have {
+		ids = append(ids, i)
+	}
+	slices.Sort(ids)
+	b, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO kingres_cp.cluster_setting (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`, key, string(b))
+	return err
 }
 
 func (s RecordsInRules) change(ctx context.Context, f func(tx pgx.Tx, rev int64) error) (instance.TransferRules, error) {
@@ -215,7 +296,11 @@ func (s RecordsInRules) Current(ctx context.Context) (instance.TransferRules, er
 // readRejects is the reject rules of the incoming transfers, by transfer id. The set of the whole cluster is the allow rules of the outgoing transfers
 // (live_transfer_access) followed by these; AccessStore.Set and readRuleSet both end with them, so whichever direction writes the set, it holds the rules of the other.
 func readRejects(ctx context.Context, tx pgx.Tx) ([]instance.TransferRule, error) {
-	rows, err := tx.Query(ctx, `SELECT role_name, database_name FROM kingres_cp.live_transfer_reject ORDER BY transfer_id`)
+	closed, err := readList(ctx, tx, closedKey)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(ctx, `SELECT role_name, database_name, transfer_id FROM kingres_cp.live_transfer_reject ORDER BY transfer_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -223,10 +308,13 @@ func readRejects(ctx context.Context, tx pgx.Tx) ([]instance.TransferRule, error
 	var out []instance.TransferRule
 	for rows.Next() {
 		var role, db string
-		if err := rows.Scan(&role, &db); err != nil {
+		var id int64
+		if err := rows.Scan(&role, &db, &id); err != nil {
 			return nil, err
 		}
-		out = append(out, instance.RejectTransferRule(db, role))
+		r := instance.RejectTransferRule(db, role)
+		r.Closed = closed[id]
+		out = append(out, r)
 	}
 	return out, rows.Err()
 }

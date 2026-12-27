@@ -234,8 +234,7 @@ func (o *Ops) readRevertView(ctx context.Context, db, schema, table string, row 
 		if err := refs.Err(); err != nil {
 			return err
 		}
-		if err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM pg_catalog.pg_trigger t WHERE t.tgrelid = $1::pg_catalog.oid AND NOT t.tgisinternal)::pg_catalog.int4,
-				(SELECT count(*) FROM pg_catalog.pg_rewrite r WHERE r.ev_class = $1::pg_catalog.oid AND r.rulename <> '_RETURN')::pg_catalog.int4`, v.f.Oid).Scan(&v.triggers, &v.rules); err != nil {
+		if v.triggers, v.rules, err = countTriggersRules(ctx, tx, v.f.Oid); err != nil {
 			return err
 		}
 		pubs, err := tx.Query(ctx, `SELECT p.pubname::pg_catalog.text FROM pg_catalog.pg_publication p WHERE p.pubtruncate AND (p.puballtables
@@ -263,6 +262,38 @@ func (o *Ops) readRevertView(ctx context.Context, db, schema, table string, row 
 		return err
 	})
 	return v, err
+}
+
+// countTriggersRules counts the triggers and the rules of a table that a reload would fire.
+func countTriggersRules(ctx context.Context, tx pgx.Tx, oid uint32) (triggers, rules int, err error) {
+	err = tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM pg_catalog.pg_trigger t WHERE t.tgrelid = $1::pg_catalog.oid AND NOT t.tgisinternal)::pg_catalog.int4,
+			(SELECT count(*) FROM pg_catalog.pg_rewrite r WHERE r.ev_class = $1::pg_catalog.oid AND r.rulename <> '_RETURN')::pg_catalog.int4`, oid).Scan(&triggers, &rules)
+	return triggers, rules, err
+}
+
+// reloadCodeNow is the check of triggers, rules and untrusted code of 15.2, made in the transaction of the reload after the lock: it returns the refusal
+// of the task, or nil.
+func reloadCodeNow(ctx context.Context, tx pgx.Tx, schema, table string) error {
+	name := schema + "." + table
+	var oid uint32
+	if err := tx.QueryRow(ctx, `SELECT $1::pg_catalog.text::pg_catalog.regclass::pg_catalog.oid`, sourceTableName(schema, table)).Scan(&oid); err != nil {
+		return err
+	}
+	triggers, rules, err := countTriggersRules(ctx, tx, oid)
+	if err != nil {
+		return err
+	}
+	if triggers > 0 || rules > 0 {
+		return closureErr(problem.TableHasCode, false, "%s has %d trigger(s) and %d rule(s): the reload runs as the service role and would fire them. Nothing was changed.", name, triggers, rules)
+	}
+	what, err := reachFinding(ctx, tx, qualifiedText(schema, table))
+	if err != nil {
+		return err
+	}
+	if what != "" {
+		return closureErr(problem.TableHasCode, false, "%s reaches %s, which carries code that is not trusted: the reload runs as the service role. Nothing was changed.", name, what)
+	}
+	return nil
 }
 
 // ---------------------------------------------------------------- the plan and its refusals (15.2)
@@ -785,6 +816,10 @@ func (o *Ops) reloadOnce(ctx context.Context, c *pgx.Conn, in tableRevertInput, 
 		return fail(err)
 	} else if !sameColumns(q.cols, now) {
 		return false, closureErr(problem.TableChanged, false, "the columns of %s.%s changed while the going back waited for the lock (%s): nothing was changed", in.Schema, in.Table, strings.Join(columnDiff(q.cols, now), "; "))
+	}
+	// The triggers, rules and code of the table again: what was checked before the lock may have changed.
+	if err := reloadCodeNow(hold, tx, in.Schema, in.Table); err != nil {
+		return fail(err)
 	}
 	if in.KeepBefore {
 		var n0, n1 int64

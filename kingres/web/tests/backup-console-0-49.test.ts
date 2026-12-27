@@ -435,6 +435,9 @@ describe('the page, with the feature on', () => {
     expect(await dlg.findByText(/finished/i, undefined, { timeout: 30_000 })).toBeInTheDocument()
     expect(backupMockState().restores[0]!.state).toBe('completed')
     expect(backupMockState().restores[0]!.kind).toBe('table')
+    // what the finished restore did not make again is in the list of restores
+    const left = await screen.findByTestId(`restore-left-${backupMockState().restores[0]!.id}`)
+    expect(left).toHaveTextContent(/owners and grants/)
   })
 
   it('a change of the form drops the plan: a restore starts only from the plan that is shown', async () => {

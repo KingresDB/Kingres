@@ -712,11 +712,16 @@ func (o *Ops) tsStepCopy(ctx context.Context, env *task.Env) error {
 		if _, err := c.Exec(ctx, `SELECT pg_catalog.set_config('statement_timeout', $1::pg_catalog.text, false)`, strconv.Itoa(s.TableSnapshots.MaxCopySeconds*1000)); err != nil {
 			return err
 		}
-		tag, err := c.Exec(ctx, `INSERT INTO `+snap+` SELECT * FROM `+sourceTableName(in.Schema, in.Table))
-		if err != nil {
-			return closureErr(problem.Unprocessable, true, "the rows could not be copied: %v", firstSentence(err))
+		if err := o.tsCopyChecked(ctx, c, in, func(tx pgx.Tx) error {
+			tag, err := tx.Exec(ctx, `INSERT INTO `+snap+` SELECT * FROM `+sourceTableName(in.Schema, in.Table))
+			if err != nil {
+				return closureErr(problem.Unprocessable, true, "the rows could not be copied: %v", firstSentence(err))
+			}
+			rows = tag.RowsAffected()
+			return nil
+		}); err != nil {
+			return err
 		}
-		rows = tag.RowsAffected()
 	} else if err := c.QueryRow(ctx, `SELECT count(*)::pg_catalog.int8 FROM `+snap).Scan(&rows); err != nil {
 		return err
 	}
@@ -727,6 +732,39 @@ func (o *Ops) tsStepCopy(ctx context.Context, env *task.Env) error {
 		return err
 	}
 	return env.SetDetail(ctx, fmt.Sprintf("%d rows copied", rows))
+}
+
+// tsCopyChecked runs the copy in a transaction that holds SHARE UPDATE EXCLUSIVE on the source (writers and readers go on, no change of the definition
+// of the table can commit) and checks, under that lock, that the table reaches no untrusted code.
+func (o *Ops) tsCopyChecked(ctx context.Context, c *pgx.Conn, in tableSnapInput, copyRows func(tx pgx.Tx) error) error {
+	if o.copyHook != nil {
+		o.copyHook("beforeLock")
+	}
+	tx, err := c.Begin(ctx)
+	if err != nil {
+		return closureErr(problem.ServerUnreachable, true, "the service role cannot start a transaction now")
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := tx.Exec(ctx, `LOCK TABLE `+sourceTableName(in.Schema, in.Table)+` IN SHARE UPDATE EXCLUSIVE MODE`); err != nil {
+		return closureErr(problem.SourceBusy, true, "the table could not be locked for the copy: %v", firstSentence(err))
+	}
+	what, err := reachFinding(ctx, tx, qualifiedText(in.Schema, in.Table))
+	if err != nil {
+		return err
+	}
+	if what != "" {
+		return closureErr(problem.TableHasCode, false, "%s.%s reaches %s, which carries code that is not trusted: the copy runs as the service role.", in.Schema, in.Table, what)
+	}
+	if o.copyHook != nil {
+		o.copyHook("locked")
+	}
+	if err := copyRows(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return closureErr(problem.Unprocessable, true, "the rows could not be copied: %v", firstSentence(err))
+	}
+	return nil
 }
 
 // tsStepVerify is "Check the copy": the rows that are in the snapshot table are the rows that the statement said it copied, and the size is read.

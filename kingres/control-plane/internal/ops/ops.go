@@ -334,6 +334,8 @@ type Ops struct {
 	storageReportOverride func(ctx context.Context, db string) ([]clonesnap.InstanceStorage, error)
 	// reloadHook, when set (tests), is called at the stages of the reload transaction of a going back of a table: "locked" after the lock is held, "beforeCommit" before COMMIT.
 	reloadHook func(stage string)
+	// copyHook, in a test, runs before the transaction of a table snapshot copy ("beforeLock") and after its lock and check ("locked").
+	copyHook func(stage string)
 	// reloadRateOverride, when set (tests), is the assumed bytes per second of the estimate of a going back of a table.
 	reloadRateOverride      int64
 	storageReporterOverride StorageReporter
@@ -398,6 +400,9 @@ func (o *Ops) asRole(ctx context.Context, db, role string, f func(tx pgx.Tx) err
 	}
 	if o.Roles == nil {
 		return problem.New(problem.UnsupportedOp, "This server cannot act as the signed-in role (no managed instance).")
+	}
+	if err := ClientDatabase(db); err != nil {
+		return err
 	}
 	c, err := o.Roles.Connect(ctx, db, role)
 	if err != nil {

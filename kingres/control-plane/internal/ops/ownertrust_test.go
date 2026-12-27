@@ -943,6 +943,30 @@ func TestIntegrationTheConvertStepChecksTheTrustAgain(t *testing.T) {
 	}
 }
 
+// The owner of a table is read once more in the transaction of the rewrite, after its lock.
+func TestIntegrationTheConvertStepChecksTheOwnerUnderTheLock(t *testing.T) {
+	o, c := storageOps(t)
+	ctx := context.Background()
+	trustSetup(t, c)
+	execAll(t, c, `CREATE ROLE other_owner LOGIN`, `CREATE TABLE public.plain_t (id int)`)
+	in, err := o.PrepareSetStorage(ctx, "admin", "postgres", "public", "plain_t", "", api.TableStorageRequest{AccessMethod: "columnar"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.copyHook = func(stage string) {
+		if stage == "beforeConvert" {
+			execAll(t, c, `ALTER TABLE public.plain_t OWNER TO other_owner`)
+		}
+	}
+	raw, _ := json.Marshal(in)
+	if err := o.stepStorageConvert(ctx, &task.Env{Task: task.Task{Input: raw}}); err == nil || !strings.Contains(err.Error(), "other_owner") {
+		t.Fatalf("the rewrite of a table of another owner: %v", err)
+	}
+	if am := scalar(t, c, `SELECT amname FROM pg_class c JOIN pg_am a ON a.oid = c.relam WHERE c.oid = 'public.plain_t'::regclass`); am != "heap" {
+		t.Errorf("the table was converted: %s", am)
+	}
+}
+
 // The rows of another server travel as JSON, and a JSON number is a float64: the role that the server has must be read with its OID, not as a role with OID 0 (the add
 // warned "server has no role" about every other server and the alert trustedOwnerMissing never closed).
 func TestRolesOfAnotherServerAreReadWithTheirOIDs(t *testing.T) {

@@ -99,8 +99,9 @@ func (rt *liveInRuntime) statsOf(id int64) *liveInStats {
 	return s
 }
 
-// liveInLease is how long the goroutines go on without a pass of the keeper job (a server that stopped leading gets no more passes).
-const liveInLease = 30 * time.Second
+// liveInLease is how long the goroutines go on without a pass of the keeper job (a server that stopped leading gets no more passes). It covers several periods of the
+// job, whose passes are not exactly one period apart: a run that is stopped and started again loses the chunk that it copies and the wait that it is in.
+const liveInLease = 3 * liveKeeperEvery
 
 // Reconcile makes the goroutines match the records: one for every incoming transfer that is copying or streaming, none for the others.
 func (rt *liveInRuntime) Reconcile(ctx context.Context) error {
@@ -225,7 +226,13 @@ func (rt *liveInRuntime) pause(ctx context.Context, id int64, _ error) {
 // codeOf is the code of an error for the detail of a transfer: never the text of another server.
 func codeOf(err error) string {
 	var rm *applier.ErrRowMissing
+	var limit *roleLimitError
+	var target *targetError
 	switch {
+	case errors.As(err, &target):
+		return target.detail()
+	case errors.As(err, &limit):
+		return limit.detail()
 	case errors.As(err, &rm):
 		return "row_missing"
 	case errors.Is(err, errStructureChanged):
@@ -287,6 +294,14 @@ func (rt *liveInRuntime) copyPhase(ctx context.Context, r liveInRecord) error {
 	if err != nil {
 		return err
 	}
+	priv, err := livetransfer.PrivateDatabaseName(r.identity())
+	if err != nil {
+		return err
+	}
+	// before the copy and before the postcopy is asked for: neither writes through a catalog that the cluster has left behind
+	if err := rt.steps.checkTarget(ctx, r.ID, priv, false); err != nil {
+		return err
+	}
 	var todo []liveInTable
 	for _, t := range r.Tables {
 		if t.State != "copied" {
@@ -302,16 +317,15 @@ func (rt *liveInRuntime) copyPhase(ctx context.Context, r liveInRecord) error {
 		}
 		return err
 	}
-	priv, err := livetransfer.PrivateDatabaseName(r.identity())
-	if err != nil {
-		return err
-	}
 	workers := set.CopyWorkers
 	if workers < 1 {
 		workers = 1
 	}
 	// this pass takes the transfer: the term of the progress row rises, so a copy of an older run (a lease that overlapped) is refused at its start and rolled back before its
 	// commit; the term is the fence of the copy as it is of the stream
+	if err := rt.steps.door(ctx, r.ID, priv); err != nil {
+		return err
+	}
 	term, err := rt.takeTerm(ctx, priv, r.ID)
 	if err != nil {
 		return err
@@ -412,7 +426,7 @@ func (rt *liveInRuntime) copyOne(ctx context.Context, r liveInRecord, priv strin
 	// (a table without a key) could never be told apart
 	if t.State == "copying" || t.State == "failed" || t.State == "pending" {
 		if err := rt.truncate(ctx, priv, r.Options.Role, t); err != nil {
-			return fail("copy_cleanup_failed", err)
+			return fail("copy_cleanup_failed", rt.steps.roleLimit(ctx, priv, r.Options.Role, err))
 		}
 	}
 	if err := rt.rec.SetTable(ctx, r.ID, t.Schema, t.Name, "copying", "", 0, ""); err != nil {
@@ -434,7 +448,7 @@ func (rt *liveInRuntime) copyOne(ctx context.Context, r liveInRecord, priv strin
 	}
 	res, err := intransfer.CopyTable(ctx, src, dst, r.ID, n, r.Options.Role, intransfer.CopySpec{SourceSchema: t.Schema, SourceName: t.Name, TargetSchema: t.Schema, TargetName: t.Name, Columns: cols, FenceTerm: term})
 	if err != nil {
-		return fail("copy_failed", err)
+		return fail("copy_failed", rt.steps.roleLimit(ctx, priv, r.Options.Role, err))
 	}
 	if !rt.stillMine(ctx, priv, r.ID, term) {
 		return intransfer.ErrCopyFenced
@@ -492,6 +506,12 @@ func (rt *liveInRuntime) streamPhase(ctx context.Context, r liveInRecord) error 
 	}
 	priv, err := livetransfer.PrivateDatabaseName(r.identity())
 	if err != nil {
+		return err
+	}
+	if err := rt.steps.checkTarget(ctx, r.ID, priv, false); err != nil {
+		return err
+	}
+	if err := rt.steps.door(ctx, r.ID, priv); err != nil {
 		return err
 	}
 	coord, err := rt.o.IncomingServiceConn(ctx, priv)
@@ -587,6 +607,7 @@ func (rt *liveInRuntime) streamPhase(ctx context.Context, r liveInRecord) error 
 			st.mu.Unlock()
 		}
 	}
+	err = rt.steps.roleLimit(ctx, priv, r.Options.Role, err)
 	rt.failStream(ctx, r, err)
 	return err
 }
@@ -697,6 +718,12 @@ func (rt *liveInRuntime) submitFinishes(ctx context.Context) {
 		rt.mu.Unlock()
 		if !due {
 			continue
+		}
+		if rt.o != nil {
+			// no finish task while the servers are not as the transfer knows them: the detail says why, and the next pass looks again
+			if _, priv, err := rt.steps.load(ctx, id); err != nil || rt.steps.checkTarget(ctx, id, priv, true) != nil {
+				continue
+			}
 		}
 		if err := rt.submit(ctx, livetransfer.KindInFinish, id, livetransfer.TaskInput{TransferID: id}, "system"); err != nil && !errors.Is(err, livetransfer.ErrBusy) {
 			rt.log.Warn("the finish of an incoming transfer could not be started", "transfer", id, "error", codeOf(err))

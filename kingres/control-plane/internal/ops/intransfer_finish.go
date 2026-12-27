@@ -251,17 +251,14 @@ func (o *Ops) IncomingDatabaseExists(ctx context.Context, name string) (bool, er
 type IncomingLedger struct{ Schema, Name, Mode string }
 
 // IncomingEnableLedger makes the tables ledger tables in the private database (the rows were loaded first: ledger_enable enters them as the first entries of a new
-// chain, as the import does), then verifies the new chains; any finding fails the step. The requesting role is out of the database while it runs and is let in again
-// at the end (the next steps read through the router as that role). The step is run again after a failover: a table that is a ledger table already is skipped.
+// chain, as the import does), then verifies the new chains; any finding fails the step. The database is shut to every login by then. The step is run again after a
+// failover: a table that is a ledger table already is skipped.
 func (o *Ops) IncomingEnableLedger(ctx context.Context, priv, role string, items []IncomingLedger) error {
 	if !importdb.HasPrefix(priv) {
 		return errors.New("this database cannot be changed")
 	}
 	if len(items) == 0 {
 		return nil
-	}
-	if err := o.IncomingAccess(ctx, priv, role, false); err != nil {
-		return err
 	}
 	c, err := o.serviceConnFor(ctx, priv)
 	if err != nil {
@@ -301,5 +298,5 @@ func (o *Ops) IncomingEnableLedger(ctx context.Context, priv, role string, items
 	if findings > 0 {
 		return transfer.Errorf(transfer.CodeVerification, false, "ledger_verify reports %d findings on the new chain", findings)
 	}
-	return o.IncomingAccess(ctx, priv, role, true)
+	return nil
 }

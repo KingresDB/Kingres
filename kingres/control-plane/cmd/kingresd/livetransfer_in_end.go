@@ -67,6 +67,12 @@ func (s liveInSteps) CutLevel(ctx context.Context, id int64, _ livetransfer.Task
 	if err != nil {
 		return err
 	}
+	if err := s.door(ctx, id, priv); err != nil {
+		return err
+	}
+	if err := s.requireTarget(ctx, id, priv); err != nil {
+		return err
+	}
 	switch r.State {
 	case livetransfer.StateStreaming:
 		if moved, err := s.rec.Move(ctx, id, livetransfer.StateStreaming, livetransfer.StateCutover, ""); err != nil || !moved {
@@ -159,6 +165,12 @@ func (s liveInSteps) CutKeys(ctx context.Context, id int64, in livetransfer.Task
 	}
 	if len(r.Progress.Structure.ForeignKeys) == 0 {
 		return nil
+	}
+	if err := s.door(ctx, id, priv); err != nil {
+		return err
+	}
+	if err := s.requireTarget(ctx, id, priv); err != nil {
+		return err
 	}
 	conn, err := s.o.IncomingRoleConn(ctx, priv, r.Options.Role)
 	if err != nil {
@@ -271,6 +283,12 @@ func (s liveInSteps) CutVerify(ctx context.Context, id int64, in livetransfer.Ta
 	if err != nil {
 		return err
 	}
+	if err := s.door(ctx, id, priv); err != nil {
+		return err
+	}
+	if err := s.requireTarget(ctx, id, priv); err != nil {
+		return err
+	}
 	mode := in.Verification
 	if mode != livetransfer.VerifyChecksums {
 		mode = livetransfer.VerifyCounts
@@ -317,6 +335,9 @@ func (s liveInSteps) CutVerify(ctx context.Context, id int64, in livetransfer.Ta
 		sort.Strings(differ)
 		_ = s.rec.SetDetail(context.WithoutCancel(ctx), id, "verification_failed")
 		return problem.New(problem.Conflict, "verification_failed: the tables differ: "+strings.Join(differ, ", ")+". The writers of the source can be started again; ask for the cutover again or abandon the transfer.")
+	}
+	if err := s.requireTarget(ctx, id, priv); err != nil {
+		return err
 	}
 	if moved, err := s.rec.Move(ctx, id, livetransfer.StateCutover, livetransfer.StateFinishing, ""); err != nil {
 		return err
@@ -381,8 +402,14 @@ func (s liveInSteps) FinQuiet(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
+	if err := s.requireTarget(ctx, id, priv); err != nil {
+		return err
+	}
 	if r.Progress.Quiet != "" {
 		return nil // passed in an earlier try of the finish
+	}
+	if err := s.door(ctx, id, priv); err != nil {
+		return err
 	}
 	level, err := s.appliedLSN(ctx, id, priv)
 	if err != nil {
@@ -407,6 +434,12 @@ func (s liveInSteps) FinQuiet(ctx context.Context, id int64) error {
 func (s liveInSteps) FinSequences(ctx context.Context, id int64) error {
 	r, priv, err := s.load(ctx, id)
 	if err != nil {
+		return err
+	}
+	if err := s.door(ctx, id, priv); err != nil {
+		return err
+	}
+	if err := s.requireTarget(ctx, id, priv); err != nil {
 		return err
 	}
 	sc, _, err := s.src.openSQL(ctx, r.ConnectionID, r.Options.SourceDatabase)
@@ -481,6 +514,12 @@ func (s liveInSteps) FinViews(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
+	if err := s.door(ctx, id, priv); err != nil {
+		return err
+	}
+	if err := s.requireTarget(ctx, id, priv); err != nil {
+		return err
+	}
 	conn, err := s.o.IncomingRoleConn(ctx, priv, r.Options.Role)
 	if err != nil {
 		return err
@@ -526,6 +565,9 @@ func (s liveInSteps) FinViews(ctx context.Context, id int64) error {
 func (s liveInSteps) FinRename(ctx context.Context, id int64) error {
 	r, priv, err := s.load(ctx, id)
 	if err != nil {
+		return err
+	}
+	if err := s.requireTarget(ctx, id, priv); err != nil {
 		return err
 	}
 	buckets := 0
@@ -602,6 +644,12 @@ func (s liveInSteps) FinLedger(ctx context.Context, id int64) error {
 	}
 	if len(items) == 0 {
 		return nil
+	}
+	if err := s.door(ctx, id, priv); err != nil {
+		return err
+	}
+	if err := s.requireTarget(ctx, id, priv); err != nil {
+		return err
 	}
 	return s.o.IncomingEnableLedger(ctx, priv, r.Options.Role, items)
 }

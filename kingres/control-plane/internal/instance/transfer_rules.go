@@ -63,6 +63,10 @@ type TransferRule struct {
 	// transfer, over TLS and without (hostssl and hostnossl, address all), so the database that the cluster writes into is reached by the router's node sessions
 	// and by nobody else. Role is then any role name (not a keyword, not the service role); Address and Wide are not used.
 	Reject bool `json:"reject,omitempty"`
+	// Closed makes a Reject rule shut the private database: every role is refused, on the local socket and over TCP, from before the rule that admits the roles of
+	// kingresd's own sessions. The rules of the servers of the cluster and of the service role stand before it, so node sessions and kingresd are admitted. It is set
+	// once the structure of the private database is made, and it needs no removal before the finish: the database then has another name.
+	Closed bool `json:"closed,omitempty"`
 }
 
 // TransferRules are the rules of every outgoing transfer, with the revision of the set as a whole (one counter per cluster).
@@ -135,6 +139,22 @@ func (r TransferRule) line() (string, error) {
 		return "", invalid("network %s is wider than /%d: it needs the acknowledgement wide_target_network", p, floor)
 	}
 	return fmt.Sprintf("hostssl   %s %s %s scram-sha-256\n", db, field, p), nil
+}
+
+// closedLines renders the rules that shut private databases; pg_hba.conf carries them before the rule of the sessions of the roles (RenderHBAForBuildPolicy).
+func (t TransferRules) closedLines() string {
+	var sb strings.Builder
+	for _, r := range t.Rules {
+		if !r.Reject || !r.Closed {
+			continue
+		}
+		db, err := hbaName(r.Database)
+		if err != nil {
+			continue
+		}
+		fmt.Fprintf(&sb, "local     %s all reject\nhost      %s all all reject\n", db, db)
+	}
+	return sb.String()
 }
 
 // hbaLines renders the transfer rules, in the order given.

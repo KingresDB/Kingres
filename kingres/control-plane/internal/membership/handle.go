@@ -251,6 +251,15 @@ func (r *Receiver) Handle(ctx context.Context, key, peer string, body []byte) (a
 			return nil, applyFailed(err)
 		}
 		return res, nil
+	case "POST /door/logins":
+		if m.Ops == nil {
+			return nil, &internalapi.CallError{Status: http.StatusNotImplemented, Code: "not_available", Message: "this server cannot run operations"}
+		}
+		n, err := m.Ops.LoginWaitLocal(ctx)
+		if err != nil {
+			return nil, applyFailed(err)
+		}
+		return ops.LoginWaitResult{Seconds: n}, nil
 	case "POST /apply":
 		req, err := decode[wire.ApplyRequest](body)
 		if err != nil {

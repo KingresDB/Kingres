@@ -19762,7 +19762,7 @@ export interface components {
                 ok: boolean;
             }[];
         };
-        /** @description Added in 0.52.0. A live transfer of a database. `state` is one of the sixteen states of the record; `stateDetail` is a code and never the text of another server. */
+        /** @description Added in 0.52.0. A live transfer of a database. `state` is one of the sixteen states of the record; `stateDetail` is a code, for some codes followed by a sentence, and never the text of another server. An incoming transfer shows `target_primary_moved` while its private database names a primary that the cluster has moved. */
         LiveTransfer: {
             /** Format: int64 */
             transferId: number;
