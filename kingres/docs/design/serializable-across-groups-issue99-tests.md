@@ -2,6 +2,8 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # SERIALIZABLE across shard groups (issue 99): test plan
 
+**The bound T6 was not reached for release 0.6.0**, which therefore ships without the mode ([ADR 0085](../adr/0085-serializable-across-shard-groups-is-kept-by-group-gates-and-an-epoch-check-in-an-opt-in-mode.md)). The tests of the module and the runs with `enforce` need a build that has the mode.
+
 Status: plan, revision 2 (2026-12-20, after the independent review of the design), for release 0.6.0. Belongs to [serializable-across-groups-issue99.md](serializable-across-groups-issue99.md) (the design; section numbers below refer to it) and the proposed [ADR 0085](../adr/0085-serializable-across-shard-groups-is-kept-by-group-gates-and-an-epoch-check-in-an-opt-in-mode.md). Nothing here is built or run. Rules of the project hold: test only what changes (no full suite, no full gate), PG18 and PG19 from one source, no benchmark or chaos run until the owner allows it again (the fault cases below are code and tooling until then; running them is an owner step), no GitHub Actions.
 
 The mode is a claim of correctness, so the tests are built to **find** anomalies, and the checker is itself tested: it must fail on the unguarded cluster and on every mutant of the mechanism.

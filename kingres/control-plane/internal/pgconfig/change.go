@@ -146,6 +146,10 @@ func (l *Leader) check(ctx context.Context, sn *snapshot, req api.ConfigChangeRe
 		seen[key] = true
 		ch := change{Name: name, Level: c.Level, Scope: scope}
 		if c.Value != nil {
+			if msg := absentValueProblem(meta.Name, *c.Value); msg != "" {
+				bad("/value", "config_value_invalid", msg)
+				continue
+			}
 			r, err := Check(meta, *c.Value)
 			if err != nil {
 				bad("/value", "config_value_invalid", strings.TrimPrefix(err.Error(), "invalid value: "))
@@ -173,18 +177,6 @@ func (l *Leader) check(ctx context.Context, sn *snapshot, req api.ConfigChangeRe
 					continue
 				}
 			}
-			if isXgEnforce(meta.Name, r.Text) {
-				dbsForXg, listErr := xgTargetDatabases(c.Level, scope, func() (map[string]bool, error) { return l.st.shardedDatabases(ctx) })
-				if listErr != nil {
-					// Fail closed: when the databases cannot be listed, the readiness of the servers cannot be checked.
-					bad("/value", "config_value_invalid", "enforce cannot be checked now: the sharded databases could not be listed ("+listErr.Error()+"). Try again.")
-					continue
-				}
-				if msg := l.xgRefusal(ctx, sn.servers, dbsForXg); msg != "" {
-					bad("/value", "config_value_invalid", msg)
-					continue
-				}
-			}
 			// PostgreSQL's own check (layer 3), on this server.
 			var chk CheckResponse
 			if err := l.callServer(ctx, l.Self, CallCheck, CheckRequest{Name: meta.Name, Value: r.Text}, &chk); err != nil {
@@ -203,6 +195,15 @@ func (l *Leader) check(ctx context.Context, sn *snapshot, req api.ConfigChangeRe
 		out.changes = append(out.changes, ch)
 	}
 	return out, nil
+}
+
+// absentValueProblem refuses a value that PostgreSQL knows only in order to refuse it: enforce of kingres_shard.serializable_across_groups is not part
+// of this release (issue 99, ADR 0085). The generic answer ("is not one of: allow, warn, refuse") would not say so. It returns "" for any other value.
+func absentValueProblem(name, value string) string {
+	if !strings.EqualFold(name, "kingres_shard.serializable_across_groups") || !strings.EqualFold(strings.TrimSpace(value), "enforce") {
+		return ""
+	}
+	return "The value \"enforce\" of kingres_shard.serializable_across_groups is not available in this release. Use \"refuse\" to stop SERIALIZABLE transactions that work on more than one shard group."
 }
 
 // registryRuleProblem checks a value of a hidden parameter that the registry opens against the rule of the registry. A rule that names a database also needs the

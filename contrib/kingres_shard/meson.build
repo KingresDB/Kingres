@@ -41,7 +41,6 @@ kingres_shard_sources = files(
   'src/table_lock.c',
   'src/term.c',
   'src/utility.c',
-  'src/xgate.c',
   'src/write_from.c',
 )
 
@@ -438,18 +437,7 @@ tests += {
       't/387_unreachable_node_interrupts.pl',
       't/395_av_stale_session.pl',
       't/396_move_slot_owner_after_decoding.pl',
-      't/400_xg_gate_basic.pl',
-      't/401_xg_refusals_and_doom.pl',
-      't/402_xg_move.pl',
-      't/403_xg_deadlock.pl',
-      't/404_xg_reach.pl',
-      't/405_xg_anomalies.pl',
-      't/406_xg_settings.pl',
-      't/407_xg_prepared_holder.pl',
-      't/408_xg_invariant.pl',
-      't/409_xg_surface.pl',
-      't/410_xg_failover_holder.pl',
-      't/411_xg_cancel.pl',
+      't/400_enforce_absent.pl',
     ],
   },
 }

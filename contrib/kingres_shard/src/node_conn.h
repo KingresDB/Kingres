@@ -176,9 +176,6 @@ extern void kingres_shard_conn_unforce_sync(KsConn *kc);
 extern void kingres_shard_note_remote_write(KsConn *kc);
 extern void kingres_shard_begin_write_xact(KsConn *kc);
 
-/* A branch that already has its snapshot takes its gate late (xgate.c asks for it when the transaction reaches its second group). */
-extern void kingres_shard_xg_remote_late_gate(KsConn *kc);
-
 /* An asynchronous fetch of one scan is in flight on kc. */
 extern bool kingres_shard_conn_send_params(KsConn *kc, const char *sql, int nparams,
 											const char *const *values);

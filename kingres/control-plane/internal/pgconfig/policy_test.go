@@ -4,6 +4,7 @@
 package pgconfig
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
@@ -205,13 +206,17 @@ func TestSerializableAcrossGroupsIsClusterOnly(t *testing.T) {
 	}
 }
 
-// Issue 99 (ADR 0085): the two bounds of the enforce mode are cluster-only like the setting itself.
-func TestXgBoundsAreClusterOnly(t *testing.T) {
-	for _, n := range []string{"kingres_shard.xg_gate_timeout", "kingres_shard.xg_idle_timeout"} {
-		s := Setting{Name: n, Context: "superuser", VarType: "integer"}
-		c := Classify(s, false)
-		if c.Kind != KindSettable || c.ClusterOnly == "" || !c.Allows(LevelCluster) || !c.Allows(LevelDatabase) || c.Allows(LevelServer) || c.Allows(LevelServerGroup) {
-			t.Errorf("%s: %+v", n, c)
+// Issue 99 (ADR 0085): enforce is not part of this release and the refusal says so; the other values are left to the check of PostgreSQL's own list.
+func TestEnforceIsRefusedByName(t *testing.T) {
+	const name = "kingres_shard.serializable_across_groups"
+	for _, v := range []string{"enforce", " Enforce "} {
+		if msg := absentValueProblem(name, v); !strings.Contains(msg, "not available in this release") {
+			t.Errorf("%q: %q", v, msg)
+		}
+	}
+	for _, c := range [][2]string{{name, "refuse"}, {name, "warn"}, {name, "allow"}, {"work_mem", "enforce"}} {
+		if msg := absentValueProblem(c[0], c[1]); msg != "" {
+			t.Errorf("%s = %s: %q", c[0], c[1], msg)
 		}
 	}
 }

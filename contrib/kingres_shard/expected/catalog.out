@@ -37,8 +37,7 @@ SELECT c.relname
  table_operation
  table_operation_item
  table_operation_lock
- xg_gate
-(29 rows)
+(28 rows)
 
 SELECT conrelid::regclass AS tbl, conname, contype
   FROM pg_constraint
@@ -266,7 +265,6 @@ SELECT name, setting, unit, context
  kingres_shard.control_call_timeout                | 0          | s    | user
  kingres_shard.count_distinct_error_rate           | 0.01       |      | user
  kingres_shard.count_distinct_mode                 | exact      |      | user
- kingres_shard.cross_group                         | off        |      | user
  kingres_shard.deadlock_check_interval             | 0          | s    | sighup
  kingres_shard.deadlock_confirm_delay              | 200        | ms   | sighup
  kingres_shard.decision_retention                  | 300        | s    | sighup
@@ -322,9 +320,7 @@ SELECT name, setting, unit, context
  kingres_shard.shippable_extensions                | all        |      | user
  kingres_shard.table_cleanup_delay                 | 600        | s    | user
  kingres_shard.write_from_max_source_bytes         | 65536      | kB   | user
- kingres_shard.xg_gate_timeout                     | 5000       | ms   | superuser
- kingres_shard.xg_idle_timeout                     | 60000      | ms   | superuser
-(76 rows)
+(73 rows)
 
 SET kingres_shard.default_bucket_count = 0;
 ERROR:  0 is outside the valid range for parameter "kingres_shard.default_bucket_count" (1 .. 4096)
