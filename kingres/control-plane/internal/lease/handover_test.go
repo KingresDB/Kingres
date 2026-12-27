@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"sync/atomic"
 	"testing"
 )
 
@@ -161,6 +162,116 @@ func TestWithoutTheMarkAnOvertakenPrimaryStaysHeld(t *testing.T) {
 	w.ticks(40)
 	if s0.m.Holds(mg) || s0.dir.running {
 		t.Fatal("the old primary runs after another server promoted")
+	}
+	w.drain()
+}
+
+// spyVoter looks at the manager while its requests are on the way.
+type spyVoter struct {
+	Voter
+	look func(Request)
+}
+
+func (v spyVoter) Grant(ctx context.Context, to string, req Request) (Reply, error) {
+	v.look(req)
+	return v.Voter.Grant(ctx, to, req)
+}
+
+// A release and a transfer say that a hand-over runs for as long as they take: a retake ends no mark in the middle of one.
+func TestAReleaseAndATransferAreHandOversWhileTheyRun(t *testing.T) {
+	ctx := context.Background()
+	for name, call := range map[string]func(*Manager) error{
+		"release":  func(m *Manager) error { _, err := m.ReleaseGroup(ctx, mg); return err },
+		"transfer": func(m *Manager) error { _, err := m.Transfer(ctx, mg, "s1"); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t, 1, 3, false, false)
+			w.ticks(10)
+			s0 := w.servers["s0"]
+			s0.dir.running = false // a hand-over is made of a stopped primary
+			var during, outside atomic.Int32
+			s0.m.c.Voter = spyVoter{s0.m.c.Voter, func(r Request) {
+				switch {
+				case !r.Release && r.TransferTo == "":
+				case s0.m.handingOver(mg):
+					during.Add(1)
+				default:
+					outside.Add(1)
+				}
+			}}
+			if err := call(s0.m); err != nil {
+				t.Fatal(err)
+			}
+			w.drain()
+			if during.Load() == 0 || outside.Load() != 0 || s0.m.handingOver(mg) {
+				t.Fatalf("during %d, outside %d, still running %t", during.Load(), outside.Load(), s0.m.handingOver(mg))
+			}
+		})
+	}
+}
+
+// A hand-over is ended only for an owner that a majority records, at any distance of the epochs.
+func TestARetakeEndsNoMarkWithoutAMajorityForTheOwner(t *testing.T) {
+	w, s0, _, e := handedOver(t)
+	w.net.Lock()
+	w.cuts[[2]string{"s0", "s2"}] = true
+	w.net.Unlock()
+	asked := false
+	ok, _ := s0.m.RetakeUnused(context.Background(), mg, e, func(context.Context, string, bool) error { asked = true; return nil })
+	if ok || asked || !marked(s0) {
+		t.Fatalf("claimed %t, asked %t, mark %t", ok, asked, marked(s0))
+	}
+	w.drain()
+}
+
+// Before the mark goes the primary is made to wait for the lease, the record of the candidate goes with the mark, and a claim that was made already stays as
+// it was written.
+func TestARetakeLeavesTheWaitMarkerForgetsTheCandidateAndKeepsTheClaim(t *testing.T) {
+	ctx := context.Background()
+	w, s0, _, e := handedOver(t)
+	if err := s0.m.RecordCandidate(mg, "s1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ClaimEpoch(s0.m.c.Dir, mg, Claim{At: e, Made: s0.m.now()}); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := readClaim(s0.m.c.Dir, mg)
+	w.ticks(20)
+	waited := false
+	s0.m.atStep = func(name string) {
+		if name == "retake:markRemoved" {
+			waited = markerExists(s0.m.c.Dir, WaitMarker, mg)
+		}
+	}
+	ok, err := s0.m.RetakeUnused(ctx, mg, e, func(context.Context, string, bool) error {
+		if err := os.Remove(MarkerPath(s0.m.c.Dir, WaitMarker, mg)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		return nil
+	})
+	if !ok || err != nil || !waited || s0.m.Candidate(mg) != "" {
+		t.Fatalf("retake %t %v, wait marker %t, candidate %q", ok, err, waited, s0.m.Candidate(mg))
+	}
+	if after, have := readClaim(s0.m.c.Dir, mg); !have || !after.Made.Equal(before.Made) {
+		t.Fatalf("the claim was written again: %v, was %v", after, before)
+	}
+	w.drain()
+}
+
+// A mark that cannot be read is a mark: it is ended with the full proof and not left behind.
+func TestARetakeTreatsAnUnreadableMarkAsAMark(t *testing.T) {
+	w, s0, _, e := handedOver(t)
+	path := MarkerPath(s0.m.c.Dir, RelinquishedMarker, mg)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	only := true
+	ok, err := s0.m.RetakeUnused(context.Background(), mg, e, func(_ context.Context, _ string, onlyOwner bool) error { only = onlyOwner; return nil })
+	if !ok || err != nil || only || marked(s0) {
+		t.Fatalf("retake %t %v, only the owner %t, mark %t", ok, err, only, marked(s0))
 	}
 	w.drain()
 }

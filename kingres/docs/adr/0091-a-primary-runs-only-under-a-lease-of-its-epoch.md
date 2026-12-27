@@ -130,6 +130,7 @@ Per shard group, `ShardGroup.lease` says whether a returning old primary is refu
 - A server that joined, or lost its grant file, does not count for a group until it has heard the holder or the records of the others. With another server down the group can wait for that.
 - A held primary is named by the alert `primaryHeldBack` (server, group, reason); none can be stored while the map group's primary is the held one.
 - Separately from the epochs, a directory with the mark of an unfinished copy, or a standby without `standby.signal` or `recovery.signal`, is never started.
+- Known limit: ending the mark of a hand-over needs an answer of every member, so one silent member, even one without an instance of the group, keeps a held old primary held until it returns or is removed.
 
 ## Alternatives considered
 

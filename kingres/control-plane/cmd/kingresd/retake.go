@@ -161,7 +161,7 @@ func nothingPromoted(owner string, onlyOwner bool, system string, timeline int64
 		a, err := ask(s)
 		if err != nil {
 			if !onlyOwner && s != owner {
-				return fmt.Errorf("%s gives no answer, and more than one epoch was taken since the primary here, so it may have been promoted: bring it back, or, only if it is lost for good, run kingresd -take-epoch on this server: %w", s, err)
+				return fmt.Errorf("%s gives no answer, and every server must answer before this one takes the group back, because the silent one may have been promoted: bring it back, or remove it from the cluster; only if neither is possible and it is lost for good, run kingresd -take-epoch on this server: %w", s, err)
 			}
 			if s == owner {
 				return fmt.Errorf("%s, which asked for the epoch, gives no answer: bring it back, or, only if it is lost for good, run kingresd -take-epoch on this server: %w", s, err)
