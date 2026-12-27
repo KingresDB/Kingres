@@ -133,6 +133,7 @@ Per shard group, `ShardGroup.lease` says whether a returning old primary is refu
 - A held primary is named by the alert `primaryHeldBack` (server, group, reason); none can be stored while the map group's primary is the held one.
 - Separately from the epochs, a directory with the mark of an unfinished copy, or a standby without `standby.signal` or `recovery.signal`, is never started.
 - Known limit: ending the mark of a hand-over needs an answer of every member, so one silent member, even one without an instance of the group, keeps a held old primary held until it returns or is removed.
+- Known limit: a promote call that passed its check of the stopped primary, stalled for longer than the grace of the repair and outlived its cancelled request could take the epoch after the old primary had run again and died, and promote a standby without the last writes of that run. The epoch keeps two primaries apart in this case too; it does not make the standby complete.
 
 ## Alternatives considered
 

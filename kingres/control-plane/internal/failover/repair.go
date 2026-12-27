@@ -226,7 +226,11 @@ func (r *Repair) retake(ctx context.Context, prim map[int32]string) []int32 {
 			continue
 		}
 		req := RetakeRequest{Group: g, Task: r.P.LastFailover(ctx, g), Epoch: top.Epoch, ExpectedTerm: term}
-		r.P.Log("asking the primary of a group to take it again: its epoch is recorded for a server that may not have promoted", "group", g, "server", server, "owner", top.Owner, "epoch", top.Epoch)
+		why := "asking the primary of a group to take it again: its epoch is recorded for a server that may not have promoted"
+		if top.Owner == server {
+			why = "asking the primary of a group to take it again: it refuses to tell its state, and no server took a newer epoch"
+		}
+		r.P.Log(why, "group", g, "server", server, "owner", top.Owner, "epoch", top.Epoch)
 		// An error is kept for the next round: the owner may not answer yet.
 		if err := r.P.Retake(ctx, server, req); err != nil {
 			r.P.Log(fmt.Sprintf("group %d was not taken again; it is asked again", g), "error", err.Error())

@@ -133,6 +133,39 @@ func TestRetakeHeld(t *testing.T) {
 	}
 }
 
+// POST /failover/retake first ends the hand-over of a group whose epoch is this server's own, and claims nothing then or when that fails.
+func TestRetakeEndsItsOwnHandOverFirst(t *testing.T) {
+	broken := errors.New("no majority")
+	for name, c := range map[string]struct {
+		ended          bool
+		err            error
+		wantEnd, claim bool
+	}{
+		"its own epoch":     {ended: true, wantEnd: true},
+		"another's epoch":   {claim: true},
+		"it cannot be read": {err: broken},
+	} {
+		t.Run(name, func(t *testing.T) {
+			asked, claims := 0, 0
+			ended, claimed, err := retakeGroup(context.Background(), retakeSource{
+				endOwn: func(_ context.Context, group int32, epoch int64) (bool, error) {
+					if asked++; group != 1 || epoch != 5 {
+						t.Fatalf("asked for group %d epoch %d", group, epoch)
+					}
+					return c.ended, c.err
+				},
+				retakeUnused: func(context.Context, int32, int64, func(context.Context, string, bool) error) (bool, error) {
+					claims++
+					return true, nil
+				},
+			}, failover.RetakeRequest{Group: 1, Epoch: 5})
+			if ended != c.wantEnd || claimed != c.claim || !errors.Is(err, c.err) || asked != 1 || (claims == 1) != c.claim {
+				t.Fatalf("ended %t, claimed %t, %v; asked %d, claims %d", ended, claimed, err, asked, claims)
+			}
+		})
+	}
+}
+
 // The answer that the instances are not all known says which one and why.
 func TestTheUnknownInstanceIsNamedInTheAnswer(t *testing.T) {
 	_, err := answerUnpromoted(context.Background(), unpromotedSource{

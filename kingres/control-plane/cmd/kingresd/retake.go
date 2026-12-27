@@ -191,6 +191,8 @@ func nothingPromoted(owner string, onlyOwner bool, system string, timeline int64
 
 // retakeSource is what POST /failover/retake works with (a test stands in for the server).
 type retakeSource struct {
+	// endOwn ends the mark of a hand-over when the epoch is still this server's own.
+	endOwn       func(ctx context.Context, group int32, epoch int64) (bool, error)
 	retakeUnused func(ctx context.Context, group int32, epoch int64, unused func(ctx context.Context, owner string, onlyOwner bool) error) (bool, error)
 	controlData  func(context.Context) (map[string]string, error) // of the held primary
 	members      func() []string
@@ -214,6 +216,19 @@ func retakeHeld(ctx context.Context, src retakeSource, r failover.RetakeRequest)
 	})
 }
 
+// retakeGroup has the held primary of this server ask for the group again: when the epoch is this server's own, a hand-over whose candidate took none left its
+// mark here, and it is ended (ended); otherwise the group is claimed as retakeHeld says (claimed).
+func retakeGroup(ctx context.Context, src retakeSource, r failover.RetakeRequest) (ended, claimed bool, err error) {
+	if ended, err = src.endOwn(ctx, r.Group, r.Epoch); err != nil {
+		return false, false, fmt.Errorf("the hand-over cannot be ended: %w", err)
+	}
+	if ended {
+		return true, false, nil
+	}
+	claimed, err = retakeHeld(ctx, src, r)
+	return false, claimed, err
+}
+
 // handleFailoverRetake has this server, whose primary of the group is held back for the epoch of another, claim the group again when that
 // server shows that nothing was promoted. It starts nothing and ends no hold: the lease rounds do, under a majority.
 func handleFailoverRetake(ctx context.Context, d *haDeps, body []byte) (any, error) {
@@ -231,16 +246,8 @@ func handleFailoverRetake(ctx context.Context, d *haDeps, body []byte) (any, err
 	if !ok {
 		return nil, notFound("This server keeps no primary of the shard group.")
 	}
-	// The epoch is this server's own: a hand-over whose candidate took none left its mark here.
-	ended, err := d.LeaseMgr.EndOwnHandOver(ctx, r.Group, r.Epoch)
-	if err != nil {
-		return nil, &internalapi.CallError{Status: http.StatusConflict, Code: "promotion_not_excluded", Message: "The hand-over cannot be ended: " + err.Error()}
-	}
-	if ended {
-		d.Log.Info("failover: no server took a newer epoch; this primary asks for the shard group again", "group", r.Group, "epoch", r.Epoch, "task", r.Task)
-		return struct{}{}, nil
-	}
-	claimed, err := retakeHeld(ctx, retakeSource{
+	ended, claimed, err := retakeGroup(ctx, retakeSource{
+		endOwn:       d.LeaseMgr.EndOwnHandOver,
 		retakeUnused: d.LeaseMgr.RetakeUnused,
 		controlData:  func(ctx context.Context) (map[string]string, error) { return d.Svc.Manager().ControlData(ctx, li.ID) },
 		members:      d.LeaseMgr.Members,
@@ -250,6 +257,9 @@ func handleFailoverRetake(ctx context.Context, d *haDeps, body []byte) (any, err
 	if err != nil {
 		d.Log.Warn("failover: the group stays held back: it cannot be shown that nothing was promoted", "group", r.Group, "epoch", r.Epoch, "task", r.Task, "reason", err)
 		return nil, &internalapi.CallError{Status: http.StatusConflict, Code: "promotion_not_excluded", Message: "It cannot be shown that nothing was promoted: " + err.Error()}
+	}
+	if ended {
+		d.Log.Info("failover: no server took a newer epoch; this primary asks for the shard group again", "group", r.Group, "epoch", r.Epoch, "task", r.Task)
 	}
 	if claimed {
 		d.Log.Info("failover: nothing was promoted; this primary asks for the shard group again", "group", r.Group, "epoch", r.Epoch, "task", r.Task)
