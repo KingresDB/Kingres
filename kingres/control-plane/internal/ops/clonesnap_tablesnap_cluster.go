@@ -210,10 +210,15 @@ func (o *Ops) tsCopyDistributed(ctx context.Context, c *pgx.Conn, in tableSnapIn
 		return 0, closureErr(problem.Unprocessable, true, "the snapshot table could not be emptied before the copy: %v", firstSentence(err))
 	}
 	var rows int64
-	err := c.QueryRow(ctx, `SELECT coalesce(sum(rows_copied), 0)::pg_catalog.int8 FROM kingres.copy_table_cut($1::pg_catalog.text::pg_catalog.regclass, $2::pg_catalog.text::pg_catalog.regclass, 3)`,
-		sourceTableName(in.Schema, in.Table), snap).Scan(&rows) // copy_table_cut(source, target, attempts): the snapshot table is the empty target
-	if err != nil {
-		return 0, cutError(err)
+	if err := o.tsCopyChecked(ctx, c, in, func(tx pgx.Tx) error {
+		// copy_table_cut(source, target, attempts): the snapshot table is the empty target
+		if err := tx.QueryRow(ctx, `SELECT coalesce(sum(rows_copied), 0)::pg_catalog.int8 FROM kingres.copy_table_cut($1::pg_catalog.text::pg_catalog.regclass, $2::pg_catalog.text::pg_catalog.regclass, 3)`,
+			sourceTableName(in.Schema, in.Table), snap).Scan(&rows); err != nil {
+			return cutError(err)
+		}
+		return nil
+	}); err != nil {
+		return 0, err
 	}
 	return rows, nil
 }

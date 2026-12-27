@@ -61,6 +61,9 @@ type Applier struct {
 	Store   ProgressStore
 	// Role is the requesting role: the statements of the changes run after SET LOCAL ROLE (trial V4); the fence runs as the service role before it.
 	Role string
+	// OwnSession says that the connection is a login of Role (incoming transfer): no SET ROLE is made, the whole transaction, the fence included, is the role's, so
+	// whatever the tables run has the rights of the role; the role needs SELECT and UPDATE on the progress row. A group fails on any other session.
+	OwnSession bool
 	// Term is the term of the leader that runs this applier.
 	Term int64
 	// LockTimeout is the lock_timeout of a cluster transaction (default 5 s).
@@ -139,18 +142,25 @@ func (a *Applier) ApplyGroup(ctx context.Context, c Conn, txns []*cce.Txn) (Resu
 	next.Term = a.Term
 	b := &pgx.Batch{}
 	b.Queue("BEGIN")
-	b.Queue("SET LOCAL session_replication_role = origin")
+	setRole, resetRole := "SET LOCAL ROLE "+role.String(), "RESET ROLE"
+	if a.OwnSession {
+		// fails (division by zero) on a session that is not a login of the role; session_replication_role is origin in such a session
+		b.Queue("SELECT 1 / (session_user = $1::pg_catalog.name)::pg_catalog.int4", a.Role)
+		setRole, resetRole = "SELECT 1", "SELECT 1"
+	} else {
+		b.Queue("SET LOCAL session_replication_role = origin")
+	}
 	b.Queue("SET LOCAL synchronous_commit = on")
 	b.Queue("SET LOCAL statement_timeout = 0")
 	b.Queue("SET LOCAL lock_timeout = '" + sanitizeInterval(lt) + "'")
 	b.Queue("SET LOCAL search_path = pg_catalog")
 	fsql, fargs := a.Store.FenceFirst()
 	b.Queue(fsql, fargs...)
-	b.Queue("SET LOCAL ROLE " + role.String())
+	b.Queue(setRole)
 	for _, s := range stmts {
 		b.Queue(s.SQL, s.Args...)
 	}
-	b.Queue("RESET ROLE")
+	b.Queue(resetRole)
 	lsql, largs := a.Store.FenceLast(*known, next)
 	b.Queue(lsql, largs...)
 

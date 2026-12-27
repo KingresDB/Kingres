@@ -334,6 +334,8 @@ type Ops struct {
 	storageReportOverride func(ctx context.Context, db string) ([]clonesnap.InstanceStorage, error)
 	// reloadHook, when set (tests), is called at the stages of the reload transaction of a going back of a table: "locked" after the lock is held, "beforeCommit" before COMMIT.
 	reloadHook func(stage string)
+	// copyHook, in a test, runs before the transaction of a table snapshot copy ("beforeLock") and after its lock and check ("locked").
+	copyHook func(stage string)
 	// reloadRateOverride, when set (tests), is the assumed bytes per second of the estimate of a going back of a table.
 	reloadRateOverride      int64
 	storageReporterOverride StorageReporter
