@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# The smoke profile of the comparison of issue 119 (comparison-119/README.md, section 6): a short run of every kind of cell to validate a setup before the full
+# campaign. About 40 minutes. Run it with PROOF=1 on a machine that is not exclusive. Expected on every system: check_violations 0 (duplicate references, missing
+# acknowledged transfers, wrong balances, total mismatch all 0). The speeds are not expected to match anybody's.
+wl s1 w9 smoke 1 -- --wallets 1200 --clients 8 --seconds 45 --rate-per-client 6
+wl s2 w9 smoke 1 -- --wallets 1200 --clients 8 --seconds 45 --rate-per-client 6
+wl s3 w9 smoke 1 -- --wallets 1200 --buckets 12 --clients 8 --seconds 45 --rate-per-client 6
+wl s4 w9 smoke 1 -- --wallets 1200 --buckets 12 --clients 8 --seconds 45 --rate-per-client 6
+fw s2 P1 floor 1 -- --seconds 150 --fault-at 40 --max-down 100 --repair-delay 5 --redundancy-wait 240 --clients 8 --rate-per-client 6
+rb s4 weight 1 -- --before 20 --after 20 --buckets 12 --wallets 1200 --clients 8 --rate-per-client 6

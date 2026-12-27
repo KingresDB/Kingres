@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# The check of the failover cells after the review of issue 119 (PROOF=1 only, one cell per system): the victim stays down until another node is the primary.
+fw s2 P1 floor 1 -- --seconds 200 --fault-at 40 --max-down 90 --repair-delay 5 --redundancy-wait 300 --clients 8 --rate-per-client 6 --wallets 1200
+fw s4 P1 timeout30 1 -- --seconds 240 --fault-at 40 --max-down 100 --repair-delay 5 --redundancy-wait 480 --failover-timeout 30 --clients 8 --rate-per-client 6 --wallets 1200
