@@ -10,6 +10,7 @@
 # repetition is invalid and is not run). Nothing is started; everything happens in a scratch directory that the test makes and removes.
 #
 # Usage: campaign-run-test.sh    (TMPDIR set to a directory of your own)
+# shellcheck disable=SC2015
 
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"

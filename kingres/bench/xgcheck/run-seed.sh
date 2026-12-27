@@ -22,6 +22,7 @@
 #
 # The exit code is that of `kingres-xgcheck run`: 0 as expected, 1 anomalies where none were expected (or none when "anomalies" was expected), 2 a
 # usage or environment problem.
+# shellcheck disable=SC2317
 
 set -uo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

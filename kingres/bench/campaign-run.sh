@@ -71,7 +71,6 @@ mkdir -p "${out}/cells" "${out}/failover"
 KGB_PROC="${KGB_PROC:-/proc}" # the tests of the orchestrator put a directory of their own here
 PRECHECK_WAIT="${PRECHECK_WAIT:-900}" PRECHECK_INTERVAL="${PRECHECK_INTERVAL:-30}" SWAP_GROW_MAX_KB="${SWAP_GROW_MAX_KB:-1024}"
 export KGB_PIN="${KGB_PIN:-1}" # the measured campaign pins the CPUs of the containers, the same way for every system (systems/common.sh kgb_cpuset)
-KGB_DATA_DIR="${KGB_DATA:-${HOME}/kw-p17bench-data}"
 
 if [ "${dry}" != 1 ]; then
   if [ "${KGB_PIN}" = 1 ] && [ "$(nproc)" -lt 24 ]; then die "the CPU pins of systems/common.sh need 24 CPUs and this machine has $(nproc): set KGB_PIN=0, and say so beside the figures"; fi

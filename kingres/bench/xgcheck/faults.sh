@@ -16,6 +16,7 @@
 #
 # Environment: XG_PG, XG_DIR, XG_NODES, XG_PORT as for cluster.sh.  Everything except heal, start-node and stop-node needs the owner's go-ahead
 # file (KINGRES_BENCH_GO_FILE, default ~/.kingres-bench-go): the fault runs are paused until the owner allows them.  XG_DRY=1 prints and does nothing.
+# shellcheck disable=SC2015,SC2034
 
 set -euo pipefail
 

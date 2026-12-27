@@ -80,7 +80,7 @@ wait "${holder}" 2>/dev/null || true
 "${PGBIN}/pg_ctl" -D "${sb}" -m fast -w -t 60 stop >/dev/null
 printf "port = %s\n" "$(p 2)" >> "${sb}/postgresql.conf"
 "${PGBIN}/pg_ctl" -D "${sb}" -l "${XG_DIR}/standby2.log" -w -t 60 start >/dev/null
-for i in $(seq 1 300); do [ "$(q 2 "SELECT count(*) FROM pg_prepared_xacts")" = 0 ] && break; sleep 0.2; done
+for _ in $(seq 1 300); do [ "$(q 2 "SELECT count(*) FROM pg_prepared_xacts")" = 0 ] && break; sleep 0.2; done
 [ "$(q 2 "SELECT count(*) FROM pg_prepared_xacts")" = 0 ] || fail "recovery did not finish the prepared transaction on the promoted node"
 q 2 "BEGIN; LOCK TABLE kingres.xg_gate_lock IN EXCLUSIVE MODE NOWAIT; COMMIT" >/dev/null || fail "the gate is not free after the transaction was finished"
 rows="$(q 1 "SELECT count(*) FROM f3_t")"
