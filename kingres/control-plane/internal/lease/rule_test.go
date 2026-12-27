@@ -276,3 +276,56 @@ func TestOwnStartNeedsTheLeaseOfTheEpoch(t *testing.T) {
 	}
 	w.drain()
 }
+
+// An expired claim is dropped even when it may overrule; the activation goes above what an earlier time recorded; a restore's claim that
+// could not be made is made once a majority answers.
+func TestClaimEdges(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t, 1, 3, false, false)
+	w.ticks(10)
+	s0 := w.servers["s0"]
+	old := Claim{At: s0.dir.epoch, Made: w.now().Add(-ClaimLife - time.Second), Overrule: true}
+	if err := ClaimEpoch(s0.m.c.Dir, mg, old); err != nil {
+		t.Fatal(err)
+	}
+	req := Request{Group: mg}
+	s0.m.applyClaim(ctx, w.members, &req)
+	if _, kept := readClaim(s0.m.c.Dir, mg); kept || req.Claim {
+		t.Fatalf("an expired claim: %+v %t", req, kept)
+	}
+	w.drain()
+
+	w = newWorld(t, 1, 3, false, false)
+	w.ticks(10)
+	s0 = w.servers["s0"]
+	for _, n := range w.members {
+		if err := w.servers[n].g.Learn([]GroupRecord{{Group: mg, Epoch: 9, Owner: "s1"}}, w.members); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s0.dir.epoch = 0
+	s0.m.wonData(ctx, mg, Request{Group: mg})
+	req = Request{Group: mg}
+	s0.m.applyClaim(ctx, w.members, &req)
+	if !req.Claim || req.Epoch != 10 {
+		t.Fatalf("the activation: %+v %q", req, s0.m.claimWhy[mg])
+	}
+	w.drain()
+
+	w = newWorld(t, 1, 3, false, false)
+	w.ticks(10)
+	s0 = w.servers["s0"]
+	w.crash(w.servers["s1"])
+	w.crash(w.servers["s2"])
+	s0.m.ClaimRestored(ctx, mg)
+	if _, ok := readClaim(s0.m.c.Dir, mg); ok {
+		t.Fatal("claimed without a majority")
+	}
+	w.boot(w.servers["s1"])
+	w.boot(w.servers["s2"])
+	s0.m.RetryRestored(ctx)
+	if _, ok := readClaim(s0.m.c.Dir, mg); !ok {
+		t.Fatal("not claimed again")
+	}
+	w.drain()
+}
