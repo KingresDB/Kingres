@@ -77,7 +77,11 @@ func mysqlZeroDate(s string, nullable bool) (*string, error) {
 	if nullable {
 		return nil, nil
 	}
-	out := "0001-01-01" + s[10:]
+	// the time of a zero or partly zero date is dropped with it, as the runner does: no half-true value is kept
+	out := "0001-01-01"
+	if len(s) > 10 {
+		out += s[10:11] + "00:00:00"
+	}
 	return &out, nil
 }
 

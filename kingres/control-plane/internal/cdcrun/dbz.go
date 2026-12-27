@@ -209,6 +209,27 @@ func (d *Debezium) Open(ctx context.Context, a OpenArgs) (*Opened, error) {
 	}, nil
 }
 
+// journalRetry is the pause before an event of a mirror is written again.
+var journalRetry = 5 * time.Second
+
+func (s *DbzSession) writeJournal(v *cdcframe.Journal) {
+	var err error
+	for attempt := 0; attempt < 6; attempt++ {
+		if attempt > 0 {
+			time.Sleep(journalRetry)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		err = s.journal(ctx, s.mirror, v.Code, v.Table, map[string]any{"column": v.Column, "written": "0001-01-01"})
+		cancel()
+		if err == nil {
+			return
+		}
+	}
+	if s.log != nil {
+		s.log.Warn("an event of a mirror could not be written", "mirror", s.mirror, "code", v.Code, "table", v.Table, "column", v.Column, "error", err.Error())
+	}
+}
+
 type levelAnswer struct {
 	readPosition string
 	unprovable   bool
@@ -256,11 +277,8 @@ func (s *DbzSession) handle(f cdcframe.Frame) {
 		if s.journal == nil {
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if err := s.journal(ctx, s.mirror, v.Code, v.Table, map[string]any{"column": v.Column, "written": "0001-01-01"}); err != nil && s.log != nil {
-			s.log.Warn("an event of a mirror could not be written", "mirror", s.mirror, "code", v.Code, "table", v.Table, "column", v.Column, "error", err.Error())
-		}
+		// beside the frame reader, which must not wait for the metadata database; the runner sends it once, so it is tried again here
+		go s.writeJournal(v)
 	case *cdcframe.LevelReached:
 		s.answer(v.Nonce, levelAnswer{readPosition: v.ReadPosition})
 	case *cdcframe.LevelUnprovable:

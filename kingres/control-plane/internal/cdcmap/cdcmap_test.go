@@ -346,6 +346,12 @@ func TestConvert(t *testing.T) {
 	if v, _ := zd.Convert(sp("0000-00-00 00:00:00"), true); v != nil {
 		t.Fatalf("zero date nullable: %v", *v)
 	}
+	// a partly zero date with a time keeps no half-true time: the runner writes midnight of year 1 too
+	for _, in := range []string{"2020-00-00 12:34:56", "2020-05-00 00:00:01", "0000-06-15 12:00:00"} {
+		if v, _ := zd.Convert(sp(in), false); v == nil || *v != "0001-01-01 00:00:00" {
+			t.Errorf("%q: %v", in, v)
+		}
+	}
 	if v, _ := zd.Convert(sp("0000-00-00 00:00:00"), false); v == nil || *v != "0001-01-01 00:00:00" {
 		t.Fatalf("zero date not null: %v", v)
 	}

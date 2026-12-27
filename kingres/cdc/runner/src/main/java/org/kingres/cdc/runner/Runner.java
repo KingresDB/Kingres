@@ -505,7 +505,9 @@ public class Runner {
                     }
                     String code = success ? "engine_ended" : mapFailure(message, error);
                     try {
-                        error(code, redact(withCauses(message, error) + probe(message) + where(error)));
+                        // a conversion failure names its column; its causes can quote the value, so they are not sent
+                        String text = "conversion_failed".equals(code) ? withoutValues(message, error) : withCauses(message, error) + probe(message);
+                        error(code, redact(text + where(error)));
                     } catch (IOException ignored) {
                         // the connection is gone
                     }
@@ -579,13 +581,35 @@ public class Runner {
             committer.markBatchFinished();
         } catch (IOException | RuntimeException ex) {
             try {
-                error(codeOf(ex), redact(ex.getMessage()));
+                String code = codeOf(ex);
+                // an unexpected failure's message can quote a row's value: only its class and place are sent
+                String text = "conversion_failed".equals(code) && !(ex instanceof IOException) ? ex.getClass().getSimpleName() + where(ex) : ex.getMessage();
+                error(code, redact(text));
             } catch (IOException ignored) {
                 // gone
             }
             halt(1);
         }
     }
+
+    /** The class names of the causes, and only the texts that Debezium writes about a column (table, column and type, never a value). */
+    static String withoutValues(String message, Throwable t) {
+        StringBuilder b = new StringBuilder();
+        int n = 0;
+        for (Throwable c = t; c != null && n < 6; c = c.getCause() == c ? null : c.getCause(), n++) {
+            b.append(b.isEmpty() ? "" : " | ").append(c.getClass().getSimpleName());
+            String m = c.getMessage();
+            if (m != null && m.startsWith("Failed to properly convert")) {
+                java.util.regex.Matcher w = CONVERT_TEXT.matcher(m);
+                if (w.find()) {
+                    b.append(": ").append(w.group());
+                }
+            }
+        }
+        return b.isEmpty() ? "the engine could not convert a value" : b.toString();
+    }
+
+    private static final java.util.regex.Pattern CONVERT_TEXT = java.util.regex.Pattern.compile("^Failed to properly convert (?:data|key|default) value for '[^']*' of type [A-Za-z0-9_ ]+");
 
     /** A failure that ends the session with a code of its own (txn_incomplete, row_too_large). */
     static final class Fatal extends RuntimeException {
@@ -594,6 +618,21 @@ public class Runner {
         Fatal(String code, String message) {
             super(message);
             this.code = code;
+        }
+    }
+
+    /**
+     * A zero date that was replaced in a key column: the source's distinct keys would be one key on the target, and a later row would overwrite
+     * an earlier one. The mirror pauses before anything of such a column is applied.
+     */
+    static void zeroDateKey(String table, Schema keySchema) {
+        if (keySchema == null) {
+            return;
+        }
+        for (org.apache.kafka.connect.data.Field f : keySchema.fields()) {
+            if (ZeroDates.substituted(table, f.name())) {
+                throw new Fatal("zero_date_in_key", "the key column " + table + "." + f.name() + " holds a zero date, which the target cannot keep apart from other keys");
+            }
         }
     }
 
@@ -758,6 +797,7 @@ public class Runner {
             sid = structureFromSource(key, schema, table);
         }
         ev.put("structureId", sid);
+        zeroDateKey(key, r.keySchema());
         List<Field> cols = rowSchema.fields();
         long bytes = 64;
         if (v.get("before") != null && !"r".equals(op) && !"c".equals(op)) {

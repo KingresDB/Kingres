@@ -36,7 +36,7 @@ const (
 // runnerPauses are the codes of the runner (cdcframe.Error) that are decided by the setup or by a value and are the same at every start; position_lost and txn_incomplete
 // stop the mirror as broken, the others as paused.
 var runnerPauses = map[string]bool{
-	"unrepresentable_value": true, "conversion_failed": true, CodeRowTooLarge: true, "bad_start": true, "property_rejected": true, "runner_incompatible": true,
+	"unrepresentable_value": true, "conversion_failed": true, "zero_date_in_key": true, CodeRowTooLarge: true, "bad_start": true, "property_rejected": true, "runner_incompatible": true,
 	"conversion_selftest_failed": true, "driver_digest_mismatch": true, "peer_refused": true, "signal_refused": true, "unknown_frame": true, "bad_frame": true,
 }
 

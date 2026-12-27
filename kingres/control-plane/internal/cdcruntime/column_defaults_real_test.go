@@ -195,10 +195,13 @@ WHERE d.adrelid = 'kingres_def.t'::regclass AND a.attname = $1), '')`, col).Scan
 }
 
 func TestTheNoteOfAZeroDateSaysWhatItBecomes(t *testing.T) {
-	if got := zeroDateNote("src.items", "d", false); !strings.Contains(got, "becomes 0001-01-01") || !strings.Contains(got, "src.items") || !strings.Contains(got, "journal") {
+	if got := zeroDateNote("src.items", "d", false, false); !strings.Contains(got, "becomes 0001-01-01") || !strings.Contains(got, "src.items") || !strings.Contains(got, "journal") {
 		t.Error(got)
 	}
-	if got := zeroDateNote("src.items", "d", true); !strings.Contains(got, "becomes NULL") {
+	if got := zeroDateNote("src.items", "d", true, false); !strings.Contains(got, "becomes NULL") {
+		t.Error(got)
+	}
+	if got := zeroDateNote("src.items", "d", false, true); !strings.Contains(got, "zero_date_in_key") {
 		t.Error(got)
 	}
 }

@@ -105,10 +105,25 @@ final class CutoverCatalog {
         d.put("literal", literal);
     }
 
-    private static final Pattern BARE_NEXT = Pattern.compile("(?i)^[\\s(]*(?:NEXT\\s+VALUE\\s+FOR\\s+[\\[\\]\"\\w.$#]+|\"?[\\w$#]+\"?\\s*\\.\\s*(?:\"?[\\w$#]+\"?\\s*\\.\\s*)?\"?NEXTVAL\"?|nextval\\s*\\(\\s*[`\\w.$]+\\s*\\))[\\s)]*$");
+    /** A name as a source catalog writes it: [bracketed], "quoted", `backquoted` or bare (any letter). */
+    private static final String IDENT = "(?:\\[(?:[^\\]]|\\]\\])+\\]|\"(?:[^\"]|\"\")+\"|`(?:[^`]|``)+`|[\\p{L}\\p{N}_$#@]+)";
+    private static final Pattern BARE_NEXT = Pattern.compile("(?i)^[\\s(]*(?:NEXT\\s+VALUE\\s+FOR\\s+" + IDENT + "(?:\\s*\\.\\s*" + IDENT + "){0,2}|" + IDENT + "(?:\\s*\\.\\s*" + IDENT
+        + ")?\\s*\\.\\s*\"?NEXTVAL\"?|nextval\\s*\\(\\s*" + IDENT + "(?:\\s*\\.\\s*" + IDENT + ")?\\s*\\))[\\s)]*$");
+
+    /** The name inside its quotes; a bare name of Oracle and Db2 is folded to upper case. */
+    static String unquoted(String name, boolean fold) {
+        char q = name.isEmpty() ? ' ' : name.charAt(0);
+        if (q == '[') {
+            return name.substring(1, name.length() - 1).replace("]]", "]");
+        }
+        if (q == '"' || q == '`') {
+            return name.substring(1, name.length() - 1).replace("" + q + q, "" + q);
+        }
+        return fold ? name.toUpperCase(java.util.Locale.ROOT) : name;
+    }
     private static final Pattern ANY_NEXT = Pattern.compile("(?i)NEXT\\s+VALUE\\s+FOR|\\.\\s*\"?NEXTVAL\\b|\\bnextval\\s*\\(");
 
-    /** Whether a default draws from a sequence inside a larger expression: the sequence is carried, the rest of the expression is not, so it is listed. */
+    /** Whether a default draws from a sequence inside a larger expression: neither the sequence nor the default is carried, the column is listed. */
     static boolean sequenceInsideExpression(String definition) {
         return ANY_NEXT.matcher(definition).find() && !BARE_NEXT.matcher(definition).matches();
     }
@@ -273,7 +288,7 @@ final class CutoverCatalog {
 
     // ------------------------------------------------------------------------------------------ SQL Server
 
-    private static final Pattern MS_NEXT = Pattern.compile("NEXT\\s+VALUE\\s+FOR\\s+\\[?([^\\].\\s)]+)\\]?\\s*\\.\\s*\\[?([^\\].\\s)]+)\\]?", Pattern.CASE_INSENSITIVE);
+    static final Pattern MS_NEXT = Pattern.compile("NEXT\\s+VALUE\\s+FOR\\s+(" + IDENT + ")\\s*\\.\\s*(" + IDENT + ")", Pattern.CASE_INSENSITIVE);
 
     private static void sqlserver(Connection c, String t, String s, String n, ArrayNode fks, ArrayNode seqs, ObjectNode sizes, ArrayNode nc, ObjectNode detail) throws SQLException {
         String obj = "OBJECT_ID(QUOTENAME(?) + N'.' + QUOTENAME(?))";
@@ -323,12 +338,13 @@ final class CutoverCatalog {
                     nc.add(t + ": default " + r[0] + " uses a sequence that was not read");
                     continue;
                 }
-                List<String[]> q = rows(c, "SELECT CAST(current_value AS varchar(40)), CAST(increment AS bigint), is_cycling FROM sys.sequences WHERE object_id = OBJECT_ID(QUOTENAME(?) + N'.' + QUOTENAME(?))", m.group(1), m.group(2));
+                String sqSchema = unquoted(m.group(1), false), sqName = unquoted(m.group(2), false);
+                List<String[]> q = rows(c, "SELECT CAST(current_value AS varchar(40)), CAST(increment AS bigint), is_cycling FROM sys.sequences WHERE object_id = OBJECT_ID(QUOTENAME(?) + N'.' + QUOTENAME(?))", sqSchema, sqName);
                 if (q.isEmpty()) {
                     nc.add(t + ": default " + r[0] + " uses a sequence that was not read");
                     continue;
                 }
-                seq(seqs, m.group(1) + "." + m.group(2), t, r[0], "sequence", q.get(0)[0], null, num(q.get(0)[1], 1), "1".equals(q.get(0)[2]) || "true".equalsIgnoreCase(q.get(0)[2]), r[2]);
+                seq(seqs, sqSchema + "." + sqName, t, r[0], "sequence", q.get(0)[0], null, num(q.get(0)[1], 1), "1".equals(q.get(0)[2]) || "true".equalsIgnoreCase(q.get(0)[2]), r[2]);
             }
         } catch (SQLException e) {
             detail.put("sequences:" + t, e.getMessage());
@@ -371,8 +387,8 @@ final class CutoverCatalog {
 
     // ------------------------------------------------------------------------------------------ Oracle
 
-    private static final Pattern ORA_NEXT = Pattern.compile("\"?([A-Za-z0-9_$#]+)\"?\\s*\\.\\s*\"?([A-Za-z0-9_$#]+)\"?\\s*\\.\\s*NEXTVAL", Pattern.CASE_INSENSITIVE);
-    private static final Pattern DB2_NEXT = Pattern.compile("SET\\s+\\w+\\.(\"?\\w+\"?)\\s*=\\s*NEXT(?:\\s+VALUE|VAL)\\s+FOR\\s+(?:(\"?\\w+\"?)\\s*\\.\\s*)?(\"?\\w+\"?)", Pattern.CASE_INSENSITIVE);
+    static final Pattern ORA_NEXT = Pattern.compile("(" + IDENT + ")\\s*\\.\\s*(" + IDENT + ")\\s*\\.\\s*\"?NEXTVAL", Pattern.CASE_INSENSITIVE);
+    static final Pattern DB2_NEXT = Pattern.compile("SET\\s+\\w+\\.(" + IDENT + ")\\s*=\\s*NEXT(?:\\s+VALUE|VAL)\\s+FOR\\s+(?:(" + IDENT + ")\\s*\\.\\s*)?(" + IDENT + ")", Pattern.CASE_INSENSITIVE);
 
     private static List<String> oracleIdentity(Connection c, String s, String n) throws SQLException {
         List<String> out = new ArrayList<>();
@@ -425,12 +441,13 @@ final class CutoverCatalog {
             if (!m.find() || sequenceInsideExpression(r[1].trim())) {
                 continue;
             }
-            List<String[]> q = rows(c, "SELECT TO_CHAR(last_number), increment_by, cycle_flag FROM all_sequences WHERE sequence_owner = ? AND sequence_name = ?", m.group(1).toUpperCase(java.util.Locale.ROOT), m.group(2).toUpperCase(java.util.Locale.ROOT));
+            String sqOwner = unquoted(m.group(1), true), sqName = unquoted(m.group(2), true);
+            List<String[]> q = rows(c, "SELECT TO_CHAR(last_number), increment_by, cycle_flag FROM all_sequences WHERE sequence_owner = ? AND sequence_name = ?", sqOwner, sqName);
             if (q.isEmpty()) {
                 nc.add(t + ": default " + r[0] + " uses a sequence that was not read (the connector user needs SELECT ANY SEQUENCE)");
                 continue;
             }
-            seq(seqs, m.group(1).toUpperCase(java.util.Locale.ROOT) + "." + m.group(2).toUpperCase(java.util.Locale.ROOT), t, r[0], "sequence", null, q.get(0)[0], num(q.get(0)[1], 1), "Y".equals(q.get(0)[2]), r[2]);
+            seq(seqs, sqOwner + "." + sqName, t, r[0], "sequence", null, q.get(0)[0], num(q.get(0)[1], 1), "Y".equals(q.get(0)[2]), r[2]);
         }
         long size = 0;
         try {
@@ -516,9 +533,9 @@ final class CutoverCatalog {
             for (String[] r : rows(c, "SELECT TRIGNAME, SUBSTR(TEXT, 1, 32000) FROM SYSCAT.TRIGGERS WHERE TABSCHEMA = ? AND TABNAME = ? AND TRIGTIME = 'B' ORDER BY TRIGNAME", s, n)) {
                 Matcher m = DB2_NEXT.matcher(r[1] == null ? "" : r[1]);
                 while (m.find()) {
-                    String col = m.group(1).replace("\"", "");
-                    String sch = m.group(2) == null ? s : m.group(2).replace("\"", "");
-                    String sq = m.group(3).replace("\"", "");
+                    String col = unquoted(m.group(1), true);
+                    String sch = m.group(2) == null ? s : unquoted(m.group(2), true);
+                    String sq = unquoted(m.group(3), true);
                     List<String[]> q = rows(c, "SELECT CAST(NEXTCACHEFIRSTVALUE AS VARCHAR(40)), INCREMENT, CYCLE FROM SYSCAT.SEQUENCES WHERE SEQSCHEMA = ? AND SEQNAME = ? AND SEQTYPE = 'S'", sch, sq);
                     List<String[]> ty = rows(c, "SELECT TYPENAME FROM SYSCAT.COLUMNS WHERE TABSCHEMA = ? AND TABNAME = ? AND COLNAME = ?", s, n, col);
                     if (q.isEmpty()) {

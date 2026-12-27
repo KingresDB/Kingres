@@ -47,23 +47,35 @@ public final class ZeroDates implements CustomConverter<SchemaBuilder, Relationa
         String name = column.name();
         switch (type) {
             case "DATE" -> registration.register(Date.builder(), v -> {
+                if (v instanceof Number n) {
+                    return n.intValue();
+                }
                 Object x = present(v, optional, table, name);
                 return x == null ? null : Date.toEpochDay(x == MISSING ? ZERO : x, null);
             });
             case "DATETIME" -> {
                 if (precision <= 3) {
                     registration.register(Timestamp.builder(), v -> {
+                        if (v instanceof Number n) {
+                            return n.longValue();
+                        }
                         Object x = present(v, optional, table, name);
                         return x == null ? null : Timestamp.toEpochMillis(x == MISSING ? ZERO.atStartOfDay() : local(x), null);
                     });
                 } else {
                     registration.register(MicroTimestamp.builder(), v -> {
+                        if (v instanceof Number n) {
+                            return n.longValue();
+                        }
                         Object x = present(v, optional, table, name);
                         return x == null ? null : MicroTimestamp.toEpochMicros(x == MISSING ? ZERO.atStartOfDay() : local(x), null);
                     });
                 }
             }
             case "TIMESTAMP" -> registration.register(ZonedTimestamp.builder(), v -> {
+                if (v instanceof CharSequence s) {
+                    return s.toString();
+                }
                 Object x = present(v, optional, table, name);
                 return x == null ? null : ZonedTimestamp.toIsoString(x == MISSING ? ZonedDateTime.of(ZERO.atStartOfDay(), ZoneOffset.UTC) : x, ZoneOffset.UTC, null, precision);
             });
@@ -77,7 +89,8 @@ public final class ZeroDates implements CustomConverter<SchemaBuilder, Relationa
 
     /** The value to encode: null for NULL, MISSING for the zero date of a NOT NULL column, else the value itself. A text is only ever a column's default, never a row's value. */
     private static Object present(Object v, boolean optional, String table, String column) {
-        boolean zero = v == null || v instanceof CharSequence || v instanceof TemporalAccessor t && t.isSupported(ChronoField.YEAR) && t.get(ChronoField.YEAR) <= 0;
+        boolean zero = v == null || v instanceof CharSequence || v instanceof TemporalAccessor t && t.isSupported(ChronoField.YEAR) && t.get(ChronoField.YEAR) <= 0
+            || v instanceof java.util.Date d && beforeYearOne(d);
         if (!zero) {
             return v;
         }
@@ -88,6 +101,18 @@ public final class ZeroDates implements CustomConverter<SchemaBuilder, Relationa
             converted.accept(table, column);
         }
         return MISSING;
+    }
+
+    /** Whether a column has had a zero date of a NOT NULL column replaced in this process: a key column of that kind could now hold two rows under one key. */
+    static boolean substituted(String table, String column) {
+        return REPORTED.contains(table + "\u0000" + column);
+    }
+
+    /** Year 0 (and earlier) of a JDBC value: java.sql.Timestamp has no year field, and toLocalDateTime would give the year 1. */
+    private static boolean beforeYearOne(java.util.Date d) {
+        java.util.GregorianCalendar c = new java.util.GregorianCalendar();
+        c.setTime(d);
+        return c.get(java.util.Calendar.ERA) == java.util.GregorianCalendar.BC;
     }
 
     private static Object local(Object v) {

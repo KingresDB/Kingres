@@ -503,4 +503,94 @@ class RunnerUnitTest {
             ZeroDates.converted = (a, b) -> { };
         }
     }
+
+    private static <T> T answering(Class<T> type, java.util.function.Function<java.lang.reflect.Method, Object> answer) {
+        return type.cast(java.lang.reflect.Proxy.newProxyInstance(RunnerUnitTest.class.getClassLoader(), new Class<?>[] {type}, (p, m, a) -> answer.apply(m)));
+    }
+
+    /** Debezium's own schema build: the default of a column reaches the converter already encoded, and a wrong answer stops the connector. */
+    @Test
+    void theSchemaOfEveryTemporalColumnIsBuiltWithAndWithoutADefault() {
+        var parser = new io.debezium.connector.mysql.antlr.MySqlAntlrDdlParser();
+        var tables = new io.debezium.relational.Tables();
+        parser.setCurrentSchema("src");
+        java.util.List<String> columns = new java.util.ArrayList<>();
+        for (String type : new String[] {"DATETIME", "TIMESTAMP"}) {
+            for (int p = 0; p <= 6; p++) {
+                String t = type + "(" + p + ")";
+                String fraction = p == 0 ? "" : "." + "123456".substring(0, p);
+                columns.add(t + " NOT NULL");
+                columns.add(t + " NULL");
+                columns.add(t + " NOT NULL DEFAULT CURRENT_TIMESTAMP(" + p + ")");
+                columns.add(t + " NOT NULL DEFAULT '2021-03-04 05:06:07" + fraction + "'");
+                columns.add(t + " NULL DEFAULT '2021-03-04 05:06:07" + fraction + "'");
+                columns.add(t + " NOT NULL DEFAULT '0000-00-00 00:00:00'");
+            }
+        }
+        columns.add("DATE NOT NULL DEFAULT '2000-01-02'");
+        columns.add("DATE NULL DEFAULT '0000-00-00'");
+        columns.add("DATE NOT NULL");
+        StringBuilder ddl = new StringBuilder("CREATE TABLE every (id int primary key");
+        for (int i = 0; i < columns.size(); i++) {
+            ddl.append(", c").append(i).append(' ').append(columns.get(i));
+        }
+        parser.parse(ddl.append(')').toString(), tables);
+        var services = answering(io.debezium.service.spi.ServiceRegistry.class, m -> null);
+        var values = new io.debezium.connector.mysql.jdbc.MySqlValueConverters(io.debezium.jdbc.JdbcValueConverters.DecimalMode.STRING,
+            io.debezium.jdbc.TemporalPrecisionMode.ADAPTIVE_TIME_MICROSECONDS, io.debezium.jdbc.JdbcValueConverters.BigIntUnsignedMode.PRECISE,
+            io.debezium.config.CommonConnectorConfig.BinaryHandlingMode.BYTES, x -> x, io.debezium.config.CommonConnectorConfig.EventConvertingFailureHandlingMode.FAIL, services, new byte[0]);
+        var registry = new io.debezium.relational.CustomConverterRegistry(java.util.List.of((io.debezium.spi.converter.CustomConverter) new ZeroDates()));
+        var source = org.apache.kafka.connect.data.SchemaBuilder.struct().name("x").build();
+        var builder = new io.debezium.relational.TableSchemaBuilder(values, new io.debezium.connector.mysql.jdbc.MySqlDefaultValueConverter(values),
+            io.debezium.schema.SchemaNameAdjuster.NO_OP, registry, source, source, c -> c.name(), false,
+            io.debezium.config.CommonConnectorConfig.EventConvertingFailureHandlingMode.FAIL);
+        var naming = answering(io.debezium.spi.topic.TopicNamingStrategy.class, m -> m.getName().equals("recordSchemaPrefix") ? "p"
+            : m.getName().endsWith("Augment") ? answering(m.getReturnType(), x -> true) : "p.t");
+        var schema = builder.create(naming, tables.forTable("src", null, "every"), null, null, null).valueSchema();
+        for (int i = 0; i < columns.size(); i++) {
+            assertTrue(schema.field("c" + i) != null, columns.get(i));
+        }
+    }
+
+    @Test
+    void aYearBeforeOneIsAZeroDateAlsoAsAJdbcValueAndAReplacedKeyPauses() {
+        java.util.Calendar c = java.util.Calendar.getInstance();
+        c.clear();
+        c.set(0, java.util.Calendar.JUNE, 15, 1, 2, 3);
+        var yearZero = new java.sql.Timestamp(c.getTimeInMillis());
+        long first = java.time.LocalDate.of(1, 1, 1).toEpochDay() * 86_400_000L;
+        assertEquals(first, zeroDates("DATETIME", 0, false, "y0").apply(yearZero));
+        assertNull(zeroDates("DATETIME", 0, true, "y0n").apply(yearZero));
+        // a key column that had a value replaced pauses the mirror, any other key does not
+        var key = org.apache.kafka.connect.data.SchemaBuilder.struct().field("id", org.apache.kafka.connect.data.Schema.INT32_SCHEMA).build();
+        Runner.zeroDateKey("src.items", key);
+        var dated = org.apache.kafka.connect.data.SchemaBuilder.struct().field("y0", org.apache.kafka.connect.data.Schema.INT64_SCHEMA).build();
+        Runner.Fatal f = assertThrows(Runner.Fatal.class, () -> Runner.zeroDateKey("src.items", dated));
+        assertEquals("zero_date_in_key", f.code);
+        Runner.zeroDateKey("src.other", dated);
+    }
+
+    @Test
+    void aConversionFailureDoesNotQuoteTheValue() {
+        Throwable t = new io.debezium.DebeziumException("Failed to properly convert data value for 'src.items.n' of type INT for row [secret-value]",
+            new NumberFormatException("For input string: \"secret-value\""));
+        String text = Runner.withoutValues("Stopping connector after error.", new RuntimeException("x secret-value", t));
+        assertFalse(text.contains("secret"), text);
+        assertTrue(text.contains("Failed to properly convert data value for 'src.items.n' of type INT"), text);
+    }
+
+    @Test
+    void theSequenceNamesAnySourceAllowsAreRead() {
+        for (String bare : new String[] {"(NEXT VALUE FOR [src].[my-seq])", "(NEXT VALUE FOR [s o].[sé q.x])", "\"S\".\"MY-SEQ\".\"NEXTVAL\"", "nextval(`src`.`a b`)"}) {
+            assertFalse(CutoverCatalog.sequenceInsideExpression(bare), bare);
+        }
+        assertTrue(CutoverCatalog.sequenceInsideExpression("('A'+CONVERT([varchar](10),NEXT VALUE FOR [src].[my-seq]))"));
+        var m = CutoverCatalog.MS_NEXT.matcher("(NEXT VALUE FOR [s o].[a]]b-c])");
+        assertTrue(m.find());
+        assertEquals("a]b-c", CutoverCatalog.unquoted(m.group(2), false));
+        var o = CutoverCatalog.ORA_NEXT.matcher("\"App\".\"my-seq\".NEXTVAL");
+        assertTrue(o.find());
+        assertEquals("my-seq", CutoverCatalog.unquoted(o.group(2), true));
+        assertEquals("SEQ1", CutoverCatalog.unquoted("seq1", true));
+    }
 }
