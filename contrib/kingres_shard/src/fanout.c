@@ -619,13 +619,6 @@ make_fanout_plan(Query *parse, char *sql, List *targets, bool all_rows, List *re
 	return kingres_shard_wrap_plan(parse, cscan, relids, returns_rows);
 }
 
-/* the targets in ascending group id: the order every gate path takes the gates in (issue 99, review finding L2) */
-static int
-compare_target_groups(const ListCell *a, const ListCell *b)
-{
-	return ((KsFanTarget *) lfirst(a))->group_id - ((KsFanTarget *) lfirst(b))->group_id;
-}
-
 static Node *
 fo_create_scan_state(CustomScan *cscan)
 {
@@ -660,7 +653,6 @@ fo_create_scan_state(CustomScan *cscan)
 		t->group_id = intVal(list_nth(p, i + 3));
 		s->targets = lappend(s->targets, t);
 	}
-	list_sort(s->targets, compare_target_groups);
 	return (Node *) s;
 }
 

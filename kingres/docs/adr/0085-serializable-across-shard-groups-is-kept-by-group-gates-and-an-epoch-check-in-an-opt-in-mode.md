@@ -3,8 +3,23 @@
 # ADR 0085: SERIALIZABLE across shard groups is kept by group gates and an epoch check, in an opt-in mode
 
 - Status: Accepted (2026-12-22: the owner accepted every recommendation of section 11 of the design, revision 2, after an independent review of the design; the value of the mode is `enforce`, and `enforce` ships in 0.6.0 only if the full bound of the test plan passes on PostgreSQL 18 and 19)
+- In release 0.6.0: **not included** (see "Outcome in 0.6.0")
 - Date: 2026-12-20
 - Source: [../design/serializable-across-groups-issue99.md](../design/serializable-across-groups-issue99.md) (the design and its proof), [../design/serializable-across-groups-issue99-tests.md](../design/serializable-across-groups-issue99-tests.md), [0064](0064-a-serializable-transaction-on-several-shard-groups-warns-or-is-refused.md), [0031](0031-what-atomic-visibility-guarantees-and-what-it-does-not.md), issue 99, issue 54. The number is the next free one on this branch; it is taken at the merge.
+
+## Outcome in 0.6.0
+
+The mode is not part of 0.6.0, and issue 99 stays open. Decision 8 below says that the value ships only if the full bound of the test plan (T6) passes on PostgreSQL 18 and 19. It was not reached:
+
+- As first built, almost no cross-group transaction committed under concurrency (gates taken in different orders on different nodes ended at the gate timeout), so a seed could not come near 100 000 committed cross-group transactions.
+- A change of the waiting rule (not merged) raised the rate to some tens per second, but the bound still could not be run: in the mixed workload the transactions without the hint were starved, and the history of the number of transactions a seed needs did not fit in the memory of the test machine.
+- The sensitivity runs were not completed (few of the mutants of T0 were run against a build of the extension).
+
+No anomaly was seen with the mode on in the short runs. That is not evidence of correctness: the bound exists because short runs are not.
+
+In the release the code and the objects of the mode are removed, and `allow`, `warn` and `refuse` are the code of 0.5.6. `enforce` is not a value of the setting: SQL and `ALTER SYSTEM` refuse it as PostgreSQL refuses any unknown word, and a configuration file or a stored role setting that holds it (only test builds ever knew the value) draws a warning and leaves the default, `warn`, in force (test `t/400_enforce_absent`). The checker, the model and the fault tooling stay in the repository; they are not part of packages or images.
+
+The rest of this record, and the design, describe the mode as decided. The source files named in the notes of the build are not in the tree of 0.6.0.
 
 ## Context
 
@@ -45,7 +60,7 @@ PostgreSQL's SSI knows the conflicts of one node only, and its state is private 
 
 The name of the value; read-only handling; savepoint policy; the default wait and idle bounds; the hint; the reference table rule; moves; who may use it; two roles on one node; the action when the trial fails late. They are listed with recommendations in the design, section 11.
 
-## Notes of the build (0.6.0)
+## Notes of the build (made for 0.6.0, not part of it)
 
 Built in `kingres_shard` 0.15 (`src/xgate.c`, `src/ser_guard.c`, `src/node_conn.c`, `src/fragment_scan.c`, `src/bucket_move.c`, `kingres_shard--0.14--0.15.sql`). Where the build differs from the design:
 

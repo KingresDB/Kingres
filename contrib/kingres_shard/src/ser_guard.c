@@ -53,7 +53,6 @@
 #include "catalog.h"
 #include "kingres_shard.h"
 #include "ser_guard.h"
-#include "xgate.h"
 
 int			kingres_shard_serializable_across_groups = KS_SER_WARN;
 
@@ -61,24 +60,20 @@ static const struct config_enum_entry ser_options[] = {
 	{"allow", KS_SER_ALLOW, false},
 	{"warn", KS_SER_WARN, false},
 	{"refuse", KS_SER_REFUSE, false},
-	{"enforce", KS_SER_ENFORCE, false},
 	{NULL, 0, false}
 };
 
-#define KS_NO_GROUP KS_SER_NO_GROUP
+#define KS_NO_GROUP (-1000)
 
 /* The state of the transaction: the first group its work reached, and whether the warning was given. */
 static int	first_group = KS_NO_GROUP;
 static bool warned = false;
 
-/* The mode of this transaction, latched at the first look (enforce, issue 99: a mode that changes in the middle of a transaction must not leave a later group ungated). -1: not latched. */
-static int	latched_mode = -1;
-
 static ExecutorStart_hook_type prev_ExecutorStart = NULL;
 
 /* The group of a node, or KS_NO_GROUP when the node is not (or no longer) in the catalog. */
-int
-kingres_shard_ser_group_of_node(int node_id)
+static int
+group_of_node(int node_id)
 {
 	const KsCatalog *cat = kingres_shard_catalog();
 	ListCell   *lc;
@@ -95,8 +90,6 @@ kingres_shard_ser_group_of_node(int node_id)
 	return KS_NO_GROUP;
 }
 
-#define group_of_node(n) kingres_shard_ser_group_of_node(n)
-
 /* The work of this transaction reaches shard group "group". */
 static void
 note_group(int group)
@@ -111,7 +104,7 @@ note_group(int group)
 	if (group == first_group)
 		return;
 
-	if (latched_mode == KS_SER_REFUSE)
+	if (kingres_shard_serializable_across_groups == KS_SER_REFUSE)
 		ereport(ERROR,
 				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
 				 errmsg("a SERIALIZABLE transaction cannot work on more than one shard group (it reached group %d after group %d)",
@@ -119,7 +112,7 @@ note_group(int group)
 				 errdetail("PostgreSQL detects a serialization anomaly from the reads and writes one node sees, and the nodes of a cluster do not share them, so two such transactions can both commit a result that no serial order gives (write skew across groups)."),
 				 errhint("Keep the rows that a rule spans in one shard group, or make every transaction that depends on the rule write one common row; or use a lower isolation level. The setting kingres_shard.serializable_across_groups, now 'refuse', can be changed by a superuser to 'warn' or 'allow'.")));
 
-	if (latched_mode == KS_SER_WARN && !warned)
+	if (kingres_shard_serializable_across_groups == KS_SER_WARN && !warned)
 	{
 		warned = true;
 		ereport(WARNING,
@@ -131,32 +124,19 @@ note_group(int group)
 	}
 }
 
-/* True when the guard has nothing to do for the work that is about to start.  The mode is latched here, at the first look of a transaction. */
+/* True when the guard has nothing to do for the work that is about to start. */
 static bool
 off(void)
 {
-	if (!IsolationIsSerializable() || kingres_shard_control_active())
-		return true;
-	if (latched_mode < 0)
-		latched_mode = kingres_shard_serializable_across_groups;
-	return latched_mode == KS_SER_ALLOW;
-}
-
-int
-kingres_shard_ser_xact_mode(void)
-{
-	if (!IsolationIsSerializable() || kingres_shard_control_active())
-		return -1;
-	if (latched_mode < 0)
-		latched_mode = kingres_shard_serializable_across_groups;
-	return latched_mode;
+	return kingres_shard_serializable_across_groups == KS_SER_ALLOW ||
+		!IsolationIsSerializable() ||
+		kingres_shard_control_active();
 }
 
 void
 kingres_shard_ser_note_conn(KsConn *kc)
 {
-	/* enforce: the group is registered, and gated, where the remote branch begins (kingres_shard_xg_branch_begin), the one place every session of a user statement comes through */
-	if (off() || latched_mode == KS_SER_ENFORCE || kc->new_node)
+	if (off() || kc->new_node)
 		return;
 	note_group(group_of_node(kc->node_id));
 }
@@ -168,11 +148,9 @@ note_local_tables(QueryDesc *queryDesc)
 	EState	   *estate = queryDesc->estate;
 	const KsCatalog *cat;
 	int			i;
-	bool		enforce;
 
 	if (estate == NULL || estate->es_relations == NULL || off())
 		return;
-	enforce = (latched_mode == KS_SER_ENFORCE);
 	cat = kingres_shard_catalog();
 	if (!cat->present || cat->local_group_id < 0)
 		return;
@@ -193,8 +171,7 @@ note_local_tables(QueryDesc *queryDesc)
 			rel->rd_rel->relkind != RELKIND_PARTITIONED_TABLE &&
 			rel->rd_rel->relkind != RELKIND_MATVIEW)
 			continue;
-		/* a reference table does not count in warn and refuse (ADR 0064); in enforce a read of it is a read of the local group and a write goes to every group (design 6.8) */
-		if (!enforce && kingres_shard_lookup_dist_table(relid) != NULL && kingres_shard_lookup_dist_table(relid)->is_reference)
+		if (kingres_shard_lookup_dist_table(relid) != NULL && kingres_shard_lookup_dist_table(relid)->is_reference)
 			continue;
 		nsp = get_namespace_name(rel->rd_rel->relnamespace);
 		skip = nsp == NULL || strcmp(nsp, KINGRES_SHARD_SCHEMA) == 0 ||
@@ -203,10 +180,7 @@ note_local_tables(QueryDesc *queryDesc)
 			pfree(nsp);
 		if (skip)
 			continue;
-		if (enforce)
-			kingres_shard_xg_reach_local();
-		else
-			note_group(cat->local_group_id);
+		note_group(cat->local_group_id);
 		return;
 	}
 }
@@ -214,9 +188,6 @@ note_local_tables(QueryDesc *queryDesc)
 static void
 ser_executor_start(QueryDesc *queryDesc, int eflags)
 {
-	/* a transaction that was doomed by a lost gate takes no more statements; every statement marks that a snapshot may exist */
-	kingres_shard_xg_statement_start();
-
 	if (prev_ExecutorStart)
 		prev_ExecutorStart(queryDesc, eflags);
 	else
@@ -239,7 +210,6 @@ ser_xact_callback(XactEvent event, void *arg)
 		case XACT_EVENT_PARALLEL_ABORT:
 			first_group = KS_NO_GROUP;
 			warned = false;
-			latched_mode = -1;
 			break;
 		default:
 			break;
@@ -252,14 +222,13 @@ kingres_shard_ser_guard_init(void)
 	/* SUSET: an application cannot lower what the operator set (ADR 0064). */
 	DefineCustomEnumVariable("kingres_shard.serializable_across_groups",
 							 "What a SERIALIZABLE transaction that works on more than one shard group does.",
-							 "allow: nothing. warn: one WARNING for the transaction when its work reaches a second group. refuse: the statement that reaches the second group fails with SQLSTATE 0A000. enforce: a cross-group transaction takes the gate of every group it works on (issue 99). Serialization anomalies across groups are not detected by PostgreSQL in the other modes.",
+							 "allow: nothing. warn: one WARNING for the transaction when its work reaches a second group. refuse: the statement that reaches the second group fails with SQLSTATE 0A000. Serialization anomalies across groups are not detected by PostgreSQL.",
 							 &kingres_shard_serializable_across_groups,
 							 KS_SER_WARN,
 							 ser_options,
 							 PGC_SUSET, 0,
 							 NULL, NULL, NULL);
 	RegisterXactCallback(ser_xact_callback, NULL);
-	kingres_shard_xg_init();
 	prev_ExecutorStart = ExecutorStart_hook;
 	ExecutorStart_hook = ser_executor_start;
 }

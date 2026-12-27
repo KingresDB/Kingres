@@ -204,14 +204,3 @@ func TestSerializableAcrossGroupsIsClusterOnly(t *testing.T) {
 		t.Error("a stored value must not be dropped")
 	}
 }
-
-// Issue 99 (ADR 0085): the two bounds of the enforce mode are cluster-only like the setting itself.
-func TestXgBoundsAreClusterOnly(t *testing.T) {
-	for _, n := range []string{"kingres_shard.xg_gate_timeout", "kingres_shard.xg_idle_timeout"} {
-		s := Setting{Name: n, Context: "superuser", VarType: "integer"}
-		c := Classify(s, false)
-		if c.Kind != KindSettable || c.ClusterOnly == "" || !c.Allows(LevelCluster) || !c.Allows(LevelDatabase) || c.Allows(LevelServer) || c.Allows(LevelServerGroup) {
-			t.Errorf("%s: %+v", n, c)
-		}
-	}
-}

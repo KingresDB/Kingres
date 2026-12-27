@@ -46,7 +46,6 @@ OBJS = \
 	src/table_lock.o \
 	src/term.o \
 	src/utility.o \
-	src/xgate.o \
 	src/write_from.o
 PGFILEDESC = "kingres_shard - KingresDB sharding extension"
 

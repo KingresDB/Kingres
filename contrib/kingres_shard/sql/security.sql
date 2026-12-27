@@ -42,11 +42,11 @@ WITH ext_functions AS (
 SELECT fn AS unexpected_security_definer
   FROM ext_functions
  WHERE prosecdef
-   AND fn NOT IN ('kingres.forget_dropped_tables()', 'kingres.internal_capture_trigger()', 'kingres.internal_ext_sync(text)', 'kingres.xg_status()')
+   AND fn NOT IN ('kingres.forget_dropped_tables()', 'kingres.internal_capture_trigger()', 'kingres.internal_ext_sync(text)')
    AND fn !~ '^kingres[.](internal_)?av_'
  ORDER BY fn;
 
--- Exactly four functions are SECURITY DEFINER: the status of the cross-group gate (kingres.xg_status(), which reads the gate table that nobody else may read; EXECUTE only for pg_monitor), the guard of dropped tables, the mirror of an extension into kingres.extension_registry (phase 15; it reads
+-- Exactly three functions are SECURITY DEFINER: the guard of dropped tables, the mirror of an extension into kingres.extension_registry (phase 15; it reads
 -- pg_extension and the compiled registry only, so a caller cannot make it write anything else) and the trigger function of the
 -- capture of an online table operation (it writes the key of a changed row into a log table that the
 -- writer has no privilege on; EXECUTE is revoked from PUBLIC, so only a superuser can make a trigger of it).

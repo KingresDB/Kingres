@@ -122,8 +122,6 @@ typedef struct KsCatalog
 
 extern void kingres_shard_catalog_init(void);
 extern const KsCatalog *kingres_shard_catalog(void);
-/* the same, but a load of the cache does not take the snapshot of a SERIALIZABLE transaction (the gates of enforce need it untaken) */
-extern const KsCatalog *kingres_shard_catalog_quiet(void);
 extern bool kingres_shard_cluster_secret(unsigned char *buf, int bufsize, int *len);
 extern bool kingres_shard_previous_secret(unsigned char *buf, int bufsize, int *len);
 extern bool kingres_shard_cluster_secret_for_names(unsigned char *buf, int bufsize, int *len);

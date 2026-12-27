@@ -594,47 +594,6 @@ kingres_shard_catalog_generation(void)
 
 
 /*
- * The snapshot the catalog is read with: the latest one, which sees the own earlier changes of this transaction.  In a SERIALIZABLE or REPEATABLE READ
- * transaction that has no snapshot yet, GetLatestSnapshot() takes the snapshot of the transaction, which is too early for a gate that is to be taken before
- * it (enforce, issue 99); kingres_shard_catalog_quiet() reads with a snapshot of its own for that case.
- */
-static bool quiet_load = false;
-
-static Snapshot
-catalog_snapshot(void)
-{
-	if (IsInParallelMode())
-		return GetActiveSnapshot();
-	if (quiet_load)
-		return GetCatalogSnapshot(InvalidOid);
-	return GetLatestSnapshot();
-}
-
-/*
- * kingres_shard_catalog_quiet
- *
- * kingres_shard_catalog() that does not take the snapshot of the transaction when it has to load the cache.
- */
-const KsCatalog *
-kingres_shard_catalog_quiet(void)
-{
-	const KsCatalog *cat;
-	bool		old = quiet_load;
-
-	quiet_load = true;
-	PG_TRY();
-	{
-		cat = kingres_shard_catalog();
-	}
-	PG_FINALLY();
-	{
-		quiet_load = old;
-	}
-	PG_END_TRY();
-	return cat;
-}
-
-/*
  * Begin a scan of one catalog table with a snapshot that sees this
  * transaction's own earlier changes.
  */
@@ -657,7 +616,8 @@ catscan_begin(CatScan *cs, Oid relid)
 	 * parallel worker plans.  The active snapshot is the right one there: no
 	 * catalog write can happen during a parallel operation.
 	 */
-	cs->snap = RegisterSnapshot(catalog_snapshot());
+	cs->snap = RegisterSnapshot(IsInParallelMode() ? GetActiveSnapshot() :
+								GetLatestSnapshot());
 	cs->scan = KS_TABLE_BEGINSCAN(cs->rel, cs->snap, 0, NULL);
 }
 
@@ -1305,7 +1265,7 @@ kingres_shard_partition_identity_now(Oid parent)
 	Relation	rel = table_open(InheritsRelationId, AccessShareLock);
 	ScanKeyData key;
 	SysScanDesc scan;
-	Snapshot	snap = RegisterSnapshot(catalog_snapshot());
+	Snapshot	snap = RegisterSnapshot(IsInParallelMode() ? GetActiveSnapshot() : GetLatestSnapshot());
 	HeapTuple	tup;
 	uint64		h = 0;
 
@@ -1420,7 +1380,7 @@ placement_epoch_now(int colocation_id)
 		table_close(rel, AccessShareLock);
 		return 0;
 	}
-	snap = RegisterSnapshot(catalog_snapshot());
+	snap = RegisterSnapshot(IsInParallelMode() ? GetActiveSnapshot() : GetLatestSnapshot());
 	pkey = get_relname_relid("colocation_pkey", RelationGetNamespace(rel));
 	ScanKeyInit(&key, 1, BTEqualStrategyNumber, F_INT4EQ, Int32GetDatum(colocation_id));
 	scan = systable_beginscan(rel, pkey, OidIsValid(pkey), snap, 1, &key);
@@ -1497,7 +1457,8 @@ kingres_shard_placement_hash_now(int colocation_id)
 	 */
 	{
 		Relation	maprel = table_open(relid, AccessShareLock);
-		Snapshot	snap = RegisterSnapshot(catalog_snapshot());
+		Snapshot	snap = RegisterSnapshot(IsInParallelMode() ? GetActiveSnapshot() :
+											GetLatestSnapshot());
 		Oid			pkey = get_relname_relid("bucket_map_pkey", RelationGetNamespace(maprel));
 		ScanKeyData key;
 		SysScanDesc mscan;
@@ -1591,7 +1552,7 @@ lazy_fetch(Oid heapoid, Oid key, SysScanDesc *sd, Relation *rel, Snapshot *snap)
 	}
 	else
 		lazy_no_pk_warned = false;
-	*snap = RegisterSnapshot(catalog_snapshot());
+	*snap = RegisterSnapshot(IsInParallelMode() ? GetActiveSnapshot() : GetLatestSnapshot());
 	ScanKeyInit(&skey, 1, BTEqualStrategyNumber, F_OIDEQ, ObjectIdGetDatum(key));
 	*sd = systable_beginscan(*rel, pkoid, OidIsValid(pkoid), *snap, 1, &skey);
 	return systable_getnext(*sd);

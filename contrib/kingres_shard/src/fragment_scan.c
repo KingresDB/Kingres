@@ -529,15 +529,6 @@ kingres_shard_fragset_start(KsFragSet *fs, const KsFragStart *st)
 		f->kc = kingres_shard_get_conn_for_read(f->host, f->port);	/* a covered statement reads through its helper session (atomic visibility) */
 		kingres_shard_ser_note_conn(f->kc);
 		kingres_shard_begin_xact(f->kc);
-	}
-	/*
-	 * enforce (issue 99): every session of the statement begins, and takes its gate, before anything is sent to any of them: a gate that is taken late
-	 * on a session with a query in flight would have to read that query's answer first (design 5.3, "one after the other, before sending anything").
-	 */
-	foreach(lc, fs->frags)
-	{
-		KsFrag	   *f = (KsFrag *) lfirst(lc);
-
 		f->kc->in_query = true;
 		if (!PQsendQuery(f->kc->conn, ask))
 			frag_send_failed(f, "placement");
