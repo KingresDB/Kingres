@@ -62,6 +62,8 @@ const journal = computed(() => events.data.value?.items ?? [])
 const source = computed(() =>
   sources.data.value?.items.find((s) => s.sourceId === m.value?.sourceId),
 )
+// only a PostgreSQL source copies a table again; an unread source leaves it to the server, which refuses
+const copyable = computed(() => !source.value || source.value.kind === 'postgres')
 const blockedTable = computed(() => rows.value.find((t) => t.state === 'blocked'))
 const guard = computed(() => guardState(journal.value))
 const hasReference = computed(() => rows.value.some((t) => t.kind === 'reference'))
@@ -136,7 +138,12 @@ function copyOne(t: CdcMirrorTable): void {
         </dl>
       </section>
 
-      <MirrorActions v-model:resnapshot="resnapshot" :mirror="m" :tables="rows" />
+      <MirrorActions
+        v-model:resnapshot="resnapshot"
+        :mirror="m"
+        :tables="rows"
+        :copyable="copyable"
+      />
 
       <MirrorEdit :mirror="m" />
 
@@ -147,7 +154,12 @@ function copyOne(t: CdcMirrorTable): void {
         :servers-error="servers.error.value"
       />
 
-      <MirrorTables :mirror-id="m.mirrorId" :tables="rows" @resnapshot="copyOne" />
+      <MirrorTables
+        :mirror-id="m.mirrorId"
+        :tables="rows"
+        :copyable="copyable"
+        @resnapshot="copyOne"
+      />
 
       <MirrorTruncatePanel :mirror="m" :source="source" :tables="rows" :events="journal" />
 

@@ -14,6 +14,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcmirror"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcruntime"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsource"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/contract"
@@ -832,6 +833,9 @@ func (s *Server) resnapshotCdcMirror(c *call, w http.ResponseWriter, r *http.Req
 	if err != nil {
 		return err
 	}
+	if err := cdcCopyAgainRefusal(r.Context(), rec, id); err != nil {
+		return err
+	}
 	tabs, err := rec.ListTables(r.Context(), id)
 	if err != nil {
 		return cdcsource.Problem(err)
@@ -850,6 +854,24 @@ func (s *Server) resnapshotCdcMirror(c *call, w http.ResponseWriter, r *http.Req
 		}
 	}
 	return s.startCdcTask(c, w, r, "cdc.snapshot.table", id, map[string]any{"tables": req.Tables, "acknowledge": req.Acknowledge}, cdcmirror.ReqResnapshot)
+}
+
+type cdcMirrorSourceReader interface {
+	GetMirror(context.Context, int64) (cdcstore.Mirror, error)
+	GetSource(context.Context, int64) (cdcstore.Source, error)
+}
+
+// cdcCopyAgainRefusal refuses a copy again before a task and before an acknowledgement is asked for, when the source's kind cannot do it.
+func cdcCopyAgainRefusal(ctx context.Context, rec cdcMirrorSourceReader, id int64) error {
+	m, err := rec.GetMirror(ctx, id)
+	if err != nil {
+		return cdcsource.Problem(err)
+	}
+	src, err := rec.GetSource(ctx, m.SourceID)
+	if err != nil {
+		return cdcsource.Problem(err)
+	}
+	return cdcruntime.CopyAgainRefusal(src.Kind)
 }
 
 func (s *Server) repairCdcMirrorGuard(c *call, w http.ResponseWriter, r *http.Request) error {

@@ -269,3 +269,7 @@ function readItemsReport(p: Record<string, unknown>, digest: string): PreflightR
     estimates: { copyBytes: null, seconds: null },
   }
 }
+
+/** What a mirror of a source other than PostgreSQL does instead of copying a table again. */
+export const NEW_MIRROR_WAY =
+  'A mirror of this source cannot copy a table again. Stop the mirror, drop or rename its target tables (a new mirror refuses a table that exists), and create and start a new mirror.'

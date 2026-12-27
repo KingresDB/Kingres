@@ -637,8 +637,15 @@ public class Runner {
     static String safeCauses(String message, Throwable t) {
         String head = message == null ? "" : message;
         boolean values = false;
-        for (Throwable c = t; c != null && !values; c = c.getCause() == c ? null : c.getCause()) {
-            values = quotesValues(c);
+        int depth = 0;
+        for (Throwable c = t; c != null && depth < 20; c = c.getCause() == c ? null : c.getCause(), depth++) {
+            if (quotesValues(c)) {
+                values = true;
+                String m = c.getMessage();
+                if (m != null && !m.isBlank() && head.contains(m)) {
+                    head = ""; // the engine's sentence is the value's own text, with or without a colon
+                }
+            }
         }
         // Debezium's own sentence can end in the text of the exception: past the colon it is kept only for the failures a user has to act on
         if (head.indexOf(':') >= 0 && (values || !SAFE_TEXT.matcher(head).find())) {
@@ -647,7 +654,7 @@ public class Runner {
         StringBuilder b = new StringBuilder(head);
         int n = 0;
         for (Throwable c = t; c != null && n < 6; c = c.getCause() == c ? null : c.getCause(), n++) {
-            b.append(" | ").append(c.getClass().getSimpleName());
+            b.append(b.isEmpty() ? "" : " | ").append(c.getClass().getSimpleName());
             if (c.getMessage() != null && safeText(c)) {
                 b.append(": ").append(c.getMessage());
             }

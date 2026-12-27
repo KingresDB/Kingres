@@ -8413,7 +8413,7 @@ export interface paths {
         /**
          * Copy tables again
          * @description Added in 0.56.0 (phase 25, change data capture). Starts the task `cdc.snapshot.table` for the tables (all when empty). The table is empty and then
-         *     partial for readers: the acknowledgement `table_unavailable:<table>` is required for each (422 `ack_required`). Only a mirror of a PostgreSQL source (native) can copy a table again: for the other kinds the task fails with `runner_unavailable` (stop the mirror with `tables: keep` and start a new one). The confirmation text is "copy the tables again". Needs `cdc.enabled` (403
+         *     partial for readers: the acknowledgement `table_unavailable:<table>` is required for each (422 `ack_required`). Only a mirror of a PostgreSQL source (native) can copy a table again: for the other kinds the request is refused with 503 `runner_unavailable` and no task is made (stop the mirror, drop or rename its target tables, and create and start a new one). The confirmation text is "copy the tables again". Needs `cdc.enabled` (403
          *     `cdc_disabled` while it is off) and a request over TLS.
          */
         post: operations["resnapshotCdcMirror"];

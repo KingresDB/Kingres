@@ -617,6 +617,13 @@ class RunnerUnitTest {
             assertFalse(text.contains(planted), text);
             assertTrue(text.contains(q.getClass().getSimpleName()), text);
         }
+        // the engine's message is the value's own text and has no colon, bare or inside a sentence
+        var bare = new IllegalArgumentException("Unable to convert to LocalTime from unexpected value '" + planted + "' of type java.lang.String");
+        for (String head : new String[] {bare.getMessage(), "Stopping the task after " + bare.getMessage()}) {
+            String text = Runner.safeCauses(head, new RuntimeException("wrapped", bare));
+            assertFalse(text.contains(planted), text);
+            assertTrue(text.startsWith("RuntimeException | IllegalArgumentException"), text);
+        }
     }
 
     @Test

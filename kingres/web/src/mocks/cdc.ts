@@ -627,6 +627,12 @@ export function cdcHandlers(): Partial<Record<OperationId, Handler>> {
         throw validationFailed([
           { field: '/confirm', message: 'must be the text "copy the tables again"' },
         ])
+      const kind = st.sources.find((s) => s.sourceId === rec.m.sourceId)?.kind
+      if (kind && kind !== 'postgres')
+        throw problem(
+          'runner_unavailable',
+          `A table of a mirror of the ${kind} kind cannot be copied again on its own in this version. Stop the mirror, drop or rename its target tables (a new mirror refuses a table that exists), and create and start a new mirror.`,
+        )
       const names = b.tables?.length
         ? b.tables
         : rec.tables.map((t) => `${t.sourceSchema}.${t.sourceTable}`)
