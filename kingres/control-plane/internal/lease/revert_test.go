@@ -66,3 +66,23 @@ func TestHeldSaysOnlyWhatIsValid(t *testing.T) {
 	}
 	w.drain()
 }
+
+type fakeInstance struct{ up, stopped bool }
+
+func (f *fakeInstance) Running(context.Context) (bool, error) { return f.up, nil }
+func (f *fakeInstance) Start(context.Context) error           { return nil }
+func (f *fakeInstance) StopImmediate(context.Context) error   { f.up, f.stopped = false, true; return nil }
+
+// A directory that is no primary for the lease, a promotion that may not have finished, is stopped by a fence all the same.
+func TestFenceStopsAnUnfinishedPromotion(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t, 1, 3, false, false)
+	w.ticks(10)
+	s1 := w.servers["s1"]
+	other := &fakeInstance{up: true}
+	s1.m.c.FenceAlso = func(int32) []Instance { return []Instance{other} }
+	if err := s1.m.Fence(ctx, mg); err != nil || !other.stopped {
+		t.Fatalf("%v %t", err, other.stopped)
+	}
+	w.drain()
+}
