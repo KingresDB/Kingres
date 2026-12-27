@@ -76,6 +76,9 @@ const pickGroup = computed(() => !isInstance.value && groupChoices.value.length 
 const transferRefusal = computed(
   () => plan.value?.refusals.some((r) => r.code === 'transfer_active') ?? false,
 )
+// what a finished restore did not make again, as its report says it
+const leftOut = (r: { report?: Record<string, unknown> | null }): string[] =>
+  (r.report?.report as { notRestored?: string[] } | undefined)?.notRestored ?? []
 const blockingRefusals = computed(
   () => plan.value?.refusals.filter((r) => r.code !== 'transfer_active') ?? [],
 )
@@ -574,6 +577,14 @@ const duration = (s: number): string =>
                 >
                   Drill report
                 </button>
+                <details v-if="leftOut(r).length" :data-testid="`restore-left-${r.id}`">
+                  <summary>Not restored ({{ leftOut(r).length }})</summary>
+                  <ul>
+                    <li v-for="n in leftOut(r)" :key="n">
+                      <SafeName :value="n" kind="text" :max="1000" />
+                    </li>
+                  </ul>
+                </details>
               </td>
             </tr>
           </tbody>

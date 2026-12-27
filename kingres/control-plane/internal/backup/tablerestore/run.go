@@ -139,6 +139,7 @@ func (r *Runner) RestoreTable(ctx context.Context, lin engine.Lineage, ref engin
 		return rep, err
 	}
 	rep.Tables, rep.Notes = []TableReport{tr}, append(rep.Notes, notes...)
+	rep.NotRestored = append(rep.NotRestored, tr.LeftOut...)
 	ledgerNote(ctx, src, &rep)
 	return rep, nil
 }
@@ -209,7 +210,7 @@ func (r *Runner) RestoreDatabase(ctx context.Context, lin engine.Lineage, ref en
 		}
 	}
 	for _, o := range tables {
-		tr, notes, err := Table(ctx, src, d, o, o)
+		tr, notes, err := load(ctx, src, d, o, o, false)
 		if err != nil {
 			_ = d.Close(ctx)
 			drop()

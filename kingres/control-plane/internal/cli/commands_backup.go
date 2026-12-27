@@ -148,7 +148,7 @@ var backupSpecs = []Spec{
 	{Name: "backup restore drill", Short: "the drill report of a restore: the point asked for, the point restored, the last confirmed transaction, the checks and one status (a verified backup alone is untested)", Op: "getRestoreDrill", Args: []ArgSpec{{Name: "RESTORE", Path: "restoreId"}}},
 	{Name: "backup restore drills", Short: "the drill reports of the restores, newest first", Op: "listRestoreDrills", Items: "items", Paged: true,
 		Cols: []Col{{Head: "restore", Path: "restoreId"}, {Head: "kind", Path: "kind"}, {Head: "state", Path: "state"}, {Head: "status", Path: "status"}, {Head: "finished", Path: "finishedAt"}}},
-	{Name: "backup restore show", Short: "one restore with its plan and, when it ended, its report", Op: "getRestore", Args: []ArgSpec{{Name: "RESTORE", Path: "restoreId"}}},
+	{Name: "backup restore show", Short: "one restore with its plan and, when it ended, its report", Op: "getRestore", Args: []ArgSpec{{Name: "RESTORE", Path: "restoreId"}}, Detail: renderRestore},
 }
 
 var scheduleArg = ArgSpec{Name: "SCHEDULE", Path: "scheduleId"}
