@@ -79,6 +79,17 @@ func (m *Manager) StorageReport(ctx context.Context, server, database string) ([
 
 var _ ops.StorageReporter = (*Manager)(nil)
 
+// LoginWait asks a server for the longest authentication_timeout of the instances it runs (the internal call POST /door/logins).
+func (m *Manager) LoginWait(ctx context.Context, server string) (int, error) {
+	var res ops.LoginWaitResult
+	if err := m.do(ctx, server, "POST", "/door/logins", wire.Empty{}, &res); err != nil {
+		return 0, err
+	}
+	return res.Seconds, nil
+}
+
+var _ ops.LoginWaitReporter = (*Manager)(nil)
+
 // CloneStep makes the internal call POST /clone/step on a server: one operation of the quiet state of a database on one named instance (phase 23). The fence header of the
 // task run comes from the context (the engine puts it there for every step).
 func (m *Manager) CloneStep(ctx context.Context, server string, req clonesnap.StepRequest) (clonesnap.StepResult, error) {

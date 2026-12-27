@@ -28,6 +28,17 @@ func (s *Service) RunningInstances(ctx context.Context) ([]int, error) {
 	}
 	var out []int
 	for _, li := range s.LocalInstances() {
+		if li.Unfinished {
+			// the directory of a standby whose copy is being made holds no database cluster yet, which pg_ctl reports as an error: nothing runs there, and the copy
+			// replaces its files
+			up, err := s.mgr.RunningOrUnfinishedCopy(ctx, li.ID)
+			if err != nil {
+				return nil, err
+			}
+			if !up {
+				continue
+			}
+		}
 		if !writable[li.ID] {
 			if _, err := s.mgr.SyncAccess(ctx, s.AccessSourceID(), li.ID, u.Username); err != nil {
 				return nil, fmt.Errorf("cluster: the access rules of instance %d: %w", li.ID, err)

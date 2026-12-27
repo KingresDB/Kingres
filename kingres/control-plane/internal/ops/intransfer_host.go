@@ -195,6 +195,10 @@ func (o *Ops) IncomingRunStatements(ctx context.Context, conn *pgx.Conn, priv, n
 	if err := o.IncomingCheckFunctions(ctx, priv, sql); err != nil {
 		return 0, err
 	}
+	// the statements were read with standard strings; the server must read them the same way, whatever a setting of the role or of the database says
+	if _, err := conn.Exec(ctx, "SET standard_conforming_strings = on"); err != nil {
+		return 0, transfer.SafeError(err)
+	}
 	n := 0
 	err := sqlshape.Each(strings.NewReader(sql), name, sqlshape.Hints{}, func(st sqlshape.Statement, text string) error {
 		if err := ctx.Err(); err != nil {

@@ -99,8 +99,9 @@ func (rt *liveInRuntime) statsOf(id int64) *liveInStats {
 	return s
 }
 
-// liveInLease is how long the goroutines go on without a pass of the keeper job (a server that stopped leading gets no more passes).
-const liveInLease = 30 * time.Second
+// liveInLease is how long the goroutines go on without a pass of the keeper job (a server that stopped leading gets no more passes). It covers several periods of the
+// job, whose passes are not exactly one period apart: a run that is stopped and started again loses the chunk that it copies and the wait that it is in.
+const liveInLease = 3 * liveKeeperEvery
 
 // Reconcile makes the goroutines match the records: one for every incoming transfer that is copying or streaming, none for the others.
 func (rt *liveInRuntime) Reconcile(ctx context.Context) error {

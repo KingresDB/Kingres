@@ -82,6 +82,7 @@ func TestLiveTransferIncomingThePrivateDatabaseIsShut(t *testing.T) {
 		}
 	}
 	var f *incomingFixture
+	var id int64 // the transfer under test, once it is started
 	reached := func(step string) {
 		defer func() {
 			if t.Failed() && f != nil {
@@ -93,8 +94,7 @@ func TestLiveTransferIncomingThePrivateDatabaseIsShut(t *testing.T) {
 				for i, n := range f.c.Nodes {
 					for _, line := range strings.Split(n.LogTail(200000), "\n") {
 						if strings.Contains(line, "not proved shut") {
-							t.Logf("server %d: %.600s", i, line)
-							break
+							t.Logf("server %d: %.900s", i, line)
 						}
 					}
 				}
@@ -105,8 +105,8 @@ func TestLiveTransferIncomingThePrivateDatabaseIsShut(t *testing.T) {
 			if err == nil && strings.TrimSpace(string(b)) == step {
 				return true
 			}
-			if f != nil {
-				if _, body := f.leader.Do("GET", "/live-transfers", nil, nil); strings.Contains(fmt.Sprint(body), "state:failed") {
+			if f != nil && id != 0 {
+				if _, body := f.leader.Do("GET", fmt.Sprintf("/live-transfers/%d", id), nil, nil); body["state"] == "failed" {
 					t.Fatalf("the transfer failed before %s", step)
 				}
 			}
@@ -118,17 +118,78 @@ func TestLiveTransferIncomingThePrivateDatabaseIsShut(t *testing.T) {
 	f.sx("INSERT INTO public.dq (v) SELECT 'd' || g FROM generate_series(1, 500) g")
 	f.sx("ALTER TABLE public.dq OWNER TO puller")
 	f.sx("ALTER SEQUENCE public.dq_id_seq OWNER TO puller")
-	if !f.leader.Login("inuser", "IN-Passw0rd-user-1") {
-		t.Fatal("login")
+	// authentication_timeout is a setting of each instance: the step that shuts the private database waits for the largest one, here that of the second server
+	loginTimeout := func(set string) {
+		c := f.c.Nodes[1].ServicePG("postgres")
+		defer func() { _ = c.Close(ctx) }()
+		for _, q := range []string{"ALTER SYSTEM " + set, "SELECT pg_catalog.pg_reload_conf()"} {
+			if _, err := c.Exec(ctx, q); err != nil {
+				t.Fatalf("%s: %v", q, err)
+			}
+		}
 	}
-	holdAt("in.structure")
+	waiting := func(id int64, seconds int) {
+		want := fmt.Sprintf("waiting_for_logins: %d s", seconds)
+		defer func() {
+			if !t.Failed() {
+				return
+			}
+			_, body := f.leader.Do("GET", fmt.Sprintf("/live-transfers/%d", id), nil, nil)
+			t.Logf("the transfer: %v", body)
+			for i, n := range f.c.Nodes {
+				c := n.ServicePG("postgres")
+				var v, src string
+				_ = c.QueryRow(ctx, "SELECT setting, source FROM pg_catalog.pg_settings WHERE name = 'authentication_timeout'").Scan(&v, &src)
+				_ = c.Close(ctx)
+				t.Logf("server %d: authentication_timeout %s (%s)", i, v, src)
+				for _, line := range strings.Split(n.LogTail(200000), "\n") {
+					if strings.Contains(line, "logins under way") || strings.Contains(line, "not proved shut") {
+						t.Logf("server %d: %.600s", i, line)
+					}
+				}
+			}
+		}()
+		until(t, 5*time.Minute, "the transfer to say that it waits for logins", func() bool {
+			_, body := f.leader.Do("GET", fmt.Sprintf("/live-transfers/%d", id), nil, nil)
+			if body["state"] == "failed" {
+				t.Fatalf("the transfer failed before it waited: %v", body)
+			}
+			return strings.Contains(fmt.Sprint(body), want)
+		})
+	}
 	tables := []any{
 		map[string]any{"schema": "public", "name": "ia", "kind": "local"}, map[string]any{"schema": "public", "name": "ib", "kind": "local"},
 		map[string]any{"schema": "public", "name": "sq", "kind": "local"},
 		map[string]any{"schema": "public", "name": "dq", "kind": "distributed", "distribution": map[string]any{"column": "id", "bucketCount": 12}}}
-	out := f.leader.Expect(201, "POST", "/live-transfers/incoming", map[string]any{"databaseName": "landed", "connectionId": f.conn, "tables": tables})
-	id := int64(out["transferId"].(float64))
-	f.leader.Login(clustertest.AdminUser, clustertest.AdminPass)
+	start := func() int64 {
+		f.leader.Login("inuser", "IN-Passw0rd-user-1")
+		out := f.leader.Expect(201, "POST", "/live-transfers/incoming", map[string]any{"databaseName": "landed", "connectionId": f.conn, "tables": tables})
+		f.leader.Login(clustertest.AdminUser, clustertest.AdminPass)
+		return int64(out["transferId"].(float64))
+	}
+	// a wait longer than the minute the cancel is given below: an abandon is answered as for any step of the prepare, and a cancel of the task ends the wait at once
+	loginTimeout("SET authentication_timeout = '80s'")
+	first := start()
+	waiting(first, 82)
+	code, body := f.leader.Do("POST", fmt.Sprintf("/live-transfers/%d/abandon", first), map[string]any{}, nil)
+	t.Logf("abandon while the prepare waits: %d %v", code, body)
+	var task int64
+	sys := f.c.Nodes[0].ServicePG("kingres_system")
+	if err := sys.QueryRow(ctx, "SELECT id FROM kingres_cp.task WHERE kind = 'transfer.in.prepare' ORDER BY id DESC LIMIT 1").Scan(&task); err != nil {
+		t.Fatal(err)
+	}
+	_ = sys.Close(ctx)
+	if code, body := f.leader.Do("POST", fmt.Sprintf("/tasks/%d/cancel", task), nil, nil); code >= 300 {
+		t.Fatalf("cancel: %d %v", code, body)
+	}
+	asked := time.Now()
+	foWaitTask(t, f.leader, task, time.Minute, "failed", "done")
+	f.wait(first, time.Minute, "failed")
+	t.Logf("the canceled prepare ended after %s", time.Since(asked).Round(time.Second))
+
+	loginTimeout("SET authentication_timeout = '90s'")
+	holdAt("in.structure")
+	id = start()
 	reached("in.structure")
 	priv := privateNameOf(t, f.c, id)
 	refusedEverywhere(t, f, priv, "before the structure", false)
@@ -160,6 +221,8 @@ func TestLiveTransferIncomingThePrivateDatabaseIsShut(t *testing.T) {
 	release()
 	time.Sleep(2 * time.Second)
 	holdAt("in.copying")
+	waiting(id, 92)
+	loginTimeout("RESET authentication_timeout")
 	reached("in.copying")
 	if _, err := old.Exec(ctx, "SELECT 1"); err == nil {
 		t.Error("the session of the role on the second server lives on after the structure step")
