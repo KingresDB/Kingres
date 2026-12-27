@@ -292,7 +292,7 @@ func handleFailoverResume(ctx context.Context, d *haDeps, body []byte) (any, err
 	if d.LeaseMgr == nil {
 		return nil, notStarted
 	}
-	if err := resumeGroup(ctx, d.LeaseMgr, r.Group, r.Unpromoted, r.NoInstance); err != nil {
+	if err := resumeGroup(ctx, d.LeaseMgr, r.Group, lease.EpochRecord{Epoch: r.ProvenEpoch, Owner: r.ProvenOwner}, r.Unpromoted, r.NoInstance); err != nil {
 		return nil, err
 	}
 	return struct{}{}, nil

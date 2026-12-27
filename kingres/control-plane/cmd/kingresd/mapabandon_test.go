@@ -25,7 +25,9 @@ func abandonRig(t *testing.T) (*mapFailover, *journal.Store) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &mapFailover{journal: js, log: slog.New(slog.NewTextHandler(io.Discard, nil)), self: "s2"}, js
+	m := &mapFailover{journal: js, log: slog.New(slog.NewTextHandler(io.Discard, nil)), self: "s2"}
+	m.topEpoch = func(context.Context) (int64, string, error) { return 0, "", nil }
+	return m, js
 }
 
 // F4-06. An operator gives up a bootstrap that did not reach the promotion: it ends at once, nothing is in progress after it, and a second call

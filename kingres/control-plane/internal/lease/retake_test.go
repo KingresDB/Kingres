@@ -126,17 +126,17 @@ func TestRetakeAfterTwoEpochs(t *testing.T) {
 	if len(only) != 2 || !only[0] || only[1] {
 		t.Fatalf("only the owner: %v", only)
 	}
-	if err := s0.m.Retake(ctx, mg, []string{"s1"}, nil); err == nil || recorded(s0) {
+	if err := s0.m.Retake(ctx, mg, top(t, s0), []string{"s1"}, nil); err == nil || recorded(s0) {
 		t.Fatalf("taken back although s2 is silent: %v", err)
 	}
-	if err := s0.m.Retake(ctx, mg, []string{"s2", "s1"}, nil); err != nil || !recorded(s0) {
+	if err := s0.m.Retake(ctx, mg, top(t, s0), []string{"s2", "s1"}, nil); err != nil || !recorded(s0) {
 		t.Fatalf("not taken back although every other member shows a standby: %v", err)
 	}
 	w.drain()
 
 	// one epoch: the owner alone is enough
 	w, s0, _, _ = overtaken(t)
-	if err := s0.m.Retake(ctx, mg, []string{"s1"}, nil); err != nil || !recorded(s0) {
+	if err := s0.m.Retake(ctx, mg, top(t, s0), []string{"s1"}, nil); err != nil || !recorded(s0) {
 		t.Fatalf("one epoch: %v", err)
 	}
 	w.drain()
@@ -174,7 +174,7 @@ func TestRetakeTieOfOneEpoch(t *testing.T) {
 		if claimed {
 			t.Fatal("claimed")
 		}
-		if err := s0.m.Retake(ctx, mg, []string{"s2"}, nil); err == nil {
+		if err := s0.m.Retake(ctx, mg, top(t, s0), []string{"s2"}, nil); err == nil {
 			if _, ok := readClaim(s0.m.c.Dir, mg); ok {
 				t.Fatal("the resume path claimed")
 			}
@@ -193,13 +193,13 @@ func TestRetakeWithAServerWithoutAnInstance(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.ticks(5)
-	if err := s0.m.Retake(ctx, mg, nil, nil); err == nil || recorded(s0) {
+	if err := s0.m.Retake(ctx, mg, top(t, s0), nil, nil); err == nil || recorded(s0) {
 		t.Fatalf("no server shows a standby: %v", err)
 	}
-	if err := s0.m.Retake(ctx, mg, []string{"s1"}, nil); err == nil || recorded(s0) {
+	if err := s0.m.Retake(ctx, mg, top(t, s0), []string{"s1"}, nil); err == nil || recorded(s0) {
 		t.Fatalf("s2 is silent: %v", err)
 	}
-	if err := s0.m.Retake(ctx, mg, []string{"s1"}, []string{"s2"}); err != nil || !recorded(s0) {
+	if err := s0.m.Retake(ctx, mg, top(t, s0), []string{"s1"}, []string{"s2"}); err != nil || !recorded(s0) {
 		t.Fatalf("s2 keeps no instance: %v", err)
 	}
 	// the operator's claim (kingresd -take-epoch) ends the refusal although nobody shows a standby
@@ -209,7 +209,7 @@ func TestRetakeWithAServerWithoutAnInstance(t *testing.T) {
 	if err := ClaimEpoch(s0.m.c.Dir, mg, Claim{At: e, Forced: true, Made: s0.m.now()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s0.m.Retake(ctx, mg, nil, nil); err != nil {
+	if err := s0.m.Retake(ctx, mg, top(t, s0), nil, nil); err != nil {
 		t.Fatalf("after the operator's claim: %v", err)
 	}
 	w.drain()
@@ -224,14 +224,14 @@ func TestARefusedTakeBackOfAGivenUpGroupIsHeld(t *testing.T) {
 		s0.m.relinq[mg] = true
 		s0.m.mu.Unlock()
 	}
-	if err := s0.m.Retake(ctx, mg, nil, nil); err == nil {
+	if err := s0.m.Retake(ctx, mg, top(t, s0), nil, nil); err == nil {
 		t.Fatal("no refusal")
 	}
 	held := s0.m.Held()
 	if len(held) != 1 || held[0].Group != mg || !strings.Contains(held[0].Reason, "did not show its standby") {
 		t.Fatalf("held: %+v", held)
 	}
-	if err := s0.m.Retake(ctx, mg, []string{"s1"}, nil); err != nil {
+	if err := s0.m.Retake(ctx, mg, top(t, s0), []string{"s1"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, h := range s0.m.Held() {

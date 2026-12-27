@@ -584,11 +584,19 @@ func (m *Manager) Highest(ctx context.Context, group int32, force bool) (int64, 
 	return r.Epoch, err
 }
 
+// Top is the highest epoch of the group and its owner as a majority of the members records it. Whoever asks the servers what they did with the group
+// reads it before the first question: Retake claims that epoch and no later one.
+func (m *Manager) Top(ctx context.Context, group int32) (EpochRecord, error) {
+	r, _, err := m.probe(ctx, group, m.memberList(), false)
+	return r, err
+}
+
 // Retake gives the group back to this server after a failover that did not promote: when the highest epoch belongs to one of unpromoted,
 // which the leader has proved to be a standby still, a claim above it is written. without are the servers that say they keep no instance of
-// the group. It returns nil when nothing newer than this directory's epoch needs taking back or a claim for it exists already; a refusal is an
+// the group. proven is what Top answered before those servers were asked: an epoch that was taken since is not covered by their answers, and a
+// request that names none proves nothing about any epoch above this directory's. It returns nil when nothing newer than this directory's epoch needs taking back or a claim for it exists already; a refusal is an
 // error, and the caller keeps its hold and asks again. The refusal is named by Held.
-func (m *Manager) Retake(ctx context.Context, group int32, unpromoted, without []string) error {
+func (m *Manager) Retake(ctx context.Context, group int32, proven EpochRecord, unpromoted, without []string) error {
 	if m.c.Epoch == nil {
 		return nil
 	}
@@ -602,6 +610,9 @@ func (m *Manager) Retake(ctx context.Context, group int32, unpromoted, without [
 		return nil
 	}
 	const wayOut = "; bring it back, or, only if it is lost for good, run kingresd -take-epoch on this server"
+	if top.Epoch != proven.Epoch || top.Owner != proven.Owner {
+		return m.notTakenBack(group, "lease: epoch %d of shard group %d, recorded for %s, is not the one the servers were asked about (epoch %d): it was taken since, or the request names none; it is asked for again", top.Epoch, group, top.Owner, proven.Epoch)
+	}
 	if !slices.Contains(unpromoted, top.Owner) {
 		return m.notTakenBack(group, "lease: epoch %d of shard group %d is recorded for %s, which did not show its standby in recovery%s", top.Epoch, group, top.Owner, wayOut)
 	}

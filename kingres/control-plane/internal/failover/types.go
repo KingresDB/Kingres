@@ -387,6 +387,10 @@ type ResumeRequest struct {
 	// Unpromoted are the servers the leader has seen to hold a standby of the group that is still in recovery. When one of them owns a
 	// newer epoch than the old primary (a promotion that took the epoch and did not promote), the old primary takes the group back (ADR 0091).
 	Unpromoted []string `json:"unpromoted,omitempty"`
+	// ProvenEpoch and ProvenOwner are the highest epoch of the group and its owner as they were before Unpromoted and NoInstance were asked. A newer
+	// epoch is not taken back on a request that names another, or none.
+	ProvenEpoch int64  `json:"provenEpoch,omitempty"`
+	ProvenOwner string `json:"provenOwner,omitempty"`
 	// NoInstance are the servers that say they keep no instance of the group: they do not stand in the way of taking it back.
 	NoInstance []string `json:"noInstance,omitempty"`
 }
@@ -466,6 +470,8 @@ type RepointAnswer struct {
 type Peers interface {
 	Position(ctx context.Context, server string, group int32) (Position, error)
 	State(ctx context.Context, server string, group int32) (State, error)
+	// TopEpoch is the highest epoch of the group and its owner as a majority of the servers records it, read by this server.
+	TopEpoch(ctx context.Context, group int32) (int64, string, error)
 	LeaseSettings(ctx context.Context, server string) (LeaseSettings, error)
 	Freeze(ctx context.Context, server string, group int32, ttl time.Duration) error
 	Unfreeze(ctx context.Context, server string, group int32) error

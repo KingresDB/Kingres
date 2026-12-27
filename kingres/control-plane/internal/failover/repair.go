@@ -24,7 +24,9 @@ type RepairPorts interface {
 	State(ctx context.Context, server string, group int32) (State, error)
 	// Term is the catalog term now: the undo calls carry it, so that a callee that has seen a newer one refuses (F4-09).
 	Term(ctx context.Context) (int64, error)
-	Resume(ctx context.Context, server string, group int32, term int64, unpromoted []string) error
+	Resume(ctx context.Context, server string, group int32, term int64, proven GroupEpoch, unpromoted []string) error
+	// TopEpoch is the highest epoch of the group and its owner as a majority of the servers records it now.
+	TopEpoch(ctx context.Context, group int32) (int64, string, error)
 	// Epochs is the highest epoch of every group that a majority records, with its owner.
 	Epochs(ctx context.Context) (map[int32]GroupEpoch, error)
 	// LastFailover is the last failover task that had the group (0: none).
@@ -114,6 +116,10 @@ func (r *Repair) Step(ctx context.Context) ([]int32, error) {
 			continue
 		}
 		var unpromoted []string
+		var proven GroupEpoch
+		if epoch, owner, err := r.P.TopEpoch(ctx, g); err == nil {
+			proven = GroupEpoch{Epoch: epoch, Owner: owner} // before the servers are asked
+		}
 		if st.EpochHeld {
 			// Held by the epochs: it can be given back only what a server that is seen to be a standby still has taken (ADR 0091).
 			unpromoted = r.standbys(ctx, server, g)
@@ -124,7 +130,7 @@ func (r *Repair) Step(ctx context.Context) ([]int32, error) {
 		// POST /failover/resume is leader-only on purpose (it is not "leader or held back"): it starts a primary, which a server whose instance waits
 		// for its lease must not do on the word of the peers alone. A server that is held back answers 503, the group stays in r.since (it is deleted
 		// only after both calls succeeded) and the next round of Run repeats the repair.
-		rerr := errors.Join(r.P.Resume(ctx, server, g, term, unpromoted), r.P.Unquiesce(ctx, server, g, term))
+		rerr := errors.Join(r.P.Resume(ctx, server, g, term, proven, unpromoted), r.P.Unquiesce(ctx, server, g, term))
 		if rerr != nil {
 			r.P.Log(fmt.Sprintf("the repair of group %d did not finish; it is repeated", g), "error", rerr.Error())
 			continue

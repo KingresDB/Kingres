@@ -106,6 +106,7 @@ type world struct {
 	markErr                   error   // the answer of the mark call
 	undoTerms                 []int64 // the terms of the quiesce, unquiesce and resume calls
 	resumeUnpromoted          [][]string
+	resumeProven              []GroupEpoch
 	unquiesceStale            int    // the unquiesce calls that were refused as stale (the catalog term is higher than the call's, as the callee judges it)
 	stopErr                   error  // the answer of the clean stop call
 	dbDownAfterStop           bool   // the rows cannot be read after the clean stop (the map group: its system database is the stopped instance)
@@ -969,6 +970,8 @@ func (p fpeers) Verify(ctx context.Context, server string, r VerifyRequest) (Ver
 	return VerifyAnswer{Ok: answers[n]}, nil
 }
 
+func (p fpeers) TopEpoch(context.Context, int32) (int64, string, error) { return 7, "top-owner", nil }
+
 func (p fpeers) Resume(ctx context.Context, server string, r ResumeRequest) error {
 	if err := ctx.Err(); err != nil {
 		return err // a call made on a cancelled context does not reach the server
@@ -976,6 +979,7 @@ func (p fpeers) Resume(ctx context.Context, server string, r ResumeRequest) erro
 	p.w.mu.Lock()
 	p.w.undoTerms = append(p.w.undoTerms, r.ExpectedTerm)
 	p.w.resumeUnpromoted = append(p.w.resumeUnpromoted, r.Unpromoted)
+	p.w.resumeProven = append(p.w.resumeProven, GroupEpoch{Epoch: r.ProvenEpoch, Owner: r.ProvenOwner})
 	p.w.mu.Unlock()
 	if err := p.unreach(ctx, server); err != nil {
 		return err

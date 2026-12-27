@@ -71,7 +71,7 @@ type fakeResumer struct {
 	retake error
 }
 
-func (f *fakeResumer) Retake(_ context.Context, _ int32, unpromoted, _ []string) error {
+func (f *fakeResumer) Retake(_ context.Context, _ int32, _ lease.EpochRecord, unpromoted, _ []string) error {
 	f.did = append(f.did, "retake "+unpromoted[0])
 	return f.retake
 }
@@ -84,7 +84,7 @@ func (f *fakeResumer) Resume(context.Context, int32) error {
 func TestResumeTakesTheEpochFirst(t *testing.T) {
 	for _, retake := range []error{nil, errors.New("no majority")} {
 		f := &fakeResumer{retake: retake}
-		err := resumeGroup(context.Background(), f, 1, []string{"b"}, nil)
+		err := resumeGroup(context.Background(), f, 1, lease.EpochRecord{Epoch: 2, Owner: "b"}, []string{"b"}, nil)
 		want := []string{"retake b", "resume"}
 		if retake != nil {
 			want = want[:1] // the hold stays with its marker: the call is repeated

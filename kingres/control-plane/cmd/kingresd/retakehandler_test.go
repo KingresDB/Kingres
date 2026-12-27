@@ -132,3 +132,16 @@ func TestRetakeHeld(t *testing.T) {
 		}
 	}
 }
+
+// The answer that the instances are not all known says which one and why.
+func TestTheUnknownInstanceIsNamedInTheAnswer(t *testing.T) {
+	_, err := answerUnpromoted(context.Background(), unpromotedSource{
+		lock: func(context.Context) (func(), error) { return func() {}, nil },
+		instances: func(context.Context) ([]unpromotedInstance, error) {
+			return nil, errors.New("directory 7 cannot be read")
+		},
+	})
+	if err == nil || !strings.Contains(err.Error(), "directory 7 cannot be read") {
+		t.Fatalf("%v", err)
+	}
+}

@@ -140,7 +140,7 @@ func TestOvertakenByAHigherEpoch(t *testing.T) {
 	if st := s0.m.groups[mg]; st == nil || st.quietUntil <= w.clk.Mono() {
 		t.Fatal("no quiet time")
 	}
-	if err := s0.m.Retake(ctx, mg, []string{"s2"}, nil); err == nil {
+	if err := s0.m.Retake(ctx, mg, top(t, s0), []string{"s2"}, nil); err == nil {
 		t.Fatal("no refusal")
 	}
 	if _, ok := readClaim(s0.m.c.Dir, mg); ok {

@@ -76,9 +76,11 @@ func TestTakeGroupEpoch(t *testing.T) {
 	}
 
 	cfg := setup(t, primary)
+	rules := quiescedPrimary(t, cfg.DataDir, 1)
 	if err := takeGroupEpochWith(cfg, "a", args, env("b"), log, io.Discard); err != nil {
 		t.Fatal(err)
 	}
+	rules()
 	if got := claim(cfg); !strings.HasPrefix(got, "4 0 true false ") {
 		t.Fatalf("claim %q", got)
 	}

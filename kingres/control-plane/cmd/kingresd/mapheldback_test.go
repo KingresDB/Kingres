@@ -22,6 +22,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover/journal"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/lease"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 )
 
@@ -191,6 +192,7 @@ type resolveRig struct {
 	// mu guards ended: the loop of a watch ends the hold on its own goroutine while the test reads the count
 	mu                sync.Mutex
 	ended             int
+	proven            lease.EpochRecord
 	endErr            error
 	without, standbys []string // what the hold was ended with
 	cand              string   // the server that the hold was made for ("": no record)
@@ -221,7 +223,8 @@ func newResolveRig(t *testing.T, answers map[string]any) *resolveRig {
 		}
 		return errors.New("no answer")
 	}
-	m.endHold = func(_ context.Context, unpromoted, without []string) error {
+	m.endHold = func(_ context.Context, proven lease.EpochRecord, unpromoted, without []string) error {
+		r.proven = proven
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		r.ended++

@@ -50,6 +50,10 @@ func (p *repairPorts) State(ctx context.Context, server string, group int32) (fa
 	return p.mf.peers.State(ctx, server, group)
 }
 
+func (p *repairPorts) TopEpoch(ctx context.Context, group int32) (int64, string, error) {
+	return p.mf.peers.TopEpoch(ctx, group)
+}
+
 func (p *repairPorts) Term(ctx context.Context) (int64, error) {
 	term, _, err := p.mf.cat.Status(ctx, failover.SystemDB)
 	return term, err
@@ -57,8 +61,8 @@ func (p *repairPorts) Term(ctx context.Context) (int64, error) {
 
 func (p *repairPorts) Servers(ctx context.Context) ([]string, error) { return p.mf.members(ctx) }
 
-func (p *repairPorts) Resume(ctx context.Context, server string, group int32, term int64, unpromoted []string) error {
-	return p.mf.peers.Resume(ctx, server, failover.ResumeRequest{Group: group, ExpectedTerm: term, Unpromoted: unpromoted})
+func (p *repairPorts) Resume(ctx context.Context, server string, group int32, term int64, proven failover.GroupEpoch, unpromoted []string) error {
+	return p.mf.peers.Resume(ctx, server, failover.ResumeRequest{Group: group, ExpectedTerm: term, Unpromoted: unpromoted, ProvenEpoch: proven.Epoch, ProvenOwner: proven.Owner})
 }
 
 func (p *repairPorts) Epochs(ctx context.Context) (map[int32]failover.GroupEpoch, error) {

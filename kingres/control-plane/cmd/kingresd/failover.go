@@ -61,7 +61,12 @@ func newFailover(svc *cluster.Service, o *ops.Ops, m *membership.Manager, stby *
 	dataDir string, log *slog.Logger, auditFn func(context.Context, audit.Event), fd *failoverDeps) *failover.Service {
 	cat := &foCatalog{svc: svc, log: log, fh: fh}
 	pl := &foPlanner{svc: svc, self: self, reg: reg, stby: stby, cat: cat, log: log, audit: auditFn, calls: calls, client: m.Client}
-	peers := &foPeers{self: self, calls: calls, client: m.Client}
+	peers := &foPeers{self: self, calls: calls, client: m.Client, top: func(ctx context.Context, group int32) (lease.EpochRecord, error) {
+		if d := fd.d; d != nil && d.LeaseMgr != nil {
+			return d.LeaseMgr.Top(ctx, group)
+		}
+		return lease.EpochRecord{}, errors.New("the lease manager does not run yet")
+	}}
 	r := &failover.Runner{Peers: peers, Cat: cat, Plan: pl, Log: log, Inject: fh.FailoverInjection,
 		NewRows: func(id int64) failover.Rows { return &failover.PGRows{Conns: svc, TaskID: id} }}
 	fs := &failover.Service{Runner: r, Conns: svc, Engine: o.Engine, Log: log, Audit: auditFn}
@@ -94,6 +99,17 @@ type foPeers struct {
 	self   string
 	calls  *callTable
 	client *peerclient.Client
+	// top reads the highest epoch of a group with this server's lease manager (nil: none).
+	top func(context.Context, int32) (lease.EpochRecord, error)
+}
+
+// TopEpoch is failover.Peers.
+func (p *foPeers) TopEpoch(ctx context.Context, group int32) (int64, string, error) {
+	if p.top == nil {
+		return 0, "", errors.New("the epochs of the shard groups cannot be read on this server yet")
+	}
+	r, err := p.top(ctx, group)
+	return r.Epoch, r.Owner, err
 }
 
 // do makes a call to a server; this server's own is answered by its own handler.

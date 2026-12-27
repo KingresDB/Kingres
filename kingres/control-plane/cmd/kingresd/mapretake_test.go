@@ -6,8 +6,14 @@ package main
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/clock"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover/journal"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/lease"
 )
 
 // epochHeldRig is a server whose primary of the map group has no hand-over marker and waits for a newer epoch.
@@ -105,4 +111,154 @@ func TestAGiveUpOutlivesItsClient(t *testing.T) {
 	if err != nil || !ans.Abandoned || !released {
 		t.Fatalf("%+v %v released %v", ans, err, released)
 	}
+}
+
+// The epoch is read before the first server is asked and is what the end of the hold names; a hold stays when it cannot be read.
+func TestTheHoldEndsWithTheEpochReadBeforeTheQuestions(t *testing.T) {
+	ctx := context.Background()
+	in := mapBootstrapStatus{Standby: "in_recovery"}
+	r, _ := epochHeldRig(t, map[string]any{"s2": in, "s3": in})
+	asked, call := 0, r.m.callPeer
+	r.m.callPeer = func(ctx context.Context, server, method, path string, a, b any) error {
+		asked++
+		return call(ctx, server, method, path, a, b)
+	}
+	r.m.topEpoch = func(context.Context) (int64, string, error) {
+		if asked != 0 {
+			t.Error("the epoch was read after a server was asked")
+		}
+		return 5, "s2", nil
+	}
+	r.m.watchOnce(ctx, time.Unix(1000, 0))
+	if r.proven != (lease.EpochRecord{Epoch: 5, Owner: "s2"}) || r.endedNow() != 1 {
+		t.Fatalf("%+v %d", r.proven, r.endedNow())
+	}
+	r.m.topEpoch = func(context.Context) (int64, string, error) { return 0, "", errors.New("no majority") }
+	r.m.watchOnce(ctx, time.Unix(5000, 0))
+	if r.endedNow() != 1 {
+		t.Fatal("the hold was ended without the epoch")
+	}
+}
+
+type heldView struct {
+	marked bool
+	groups []int32
+}
+
+func (v heldView) HandOverMarked(int32) bool { return v.marked }
+func (v heldView) Held() (out []lease.HeldPrimary) {
+	for _, g := range v.groups {
+		out = append(out, lease.HeldPrimary{Group: g, Reason: "r"})
+	}
+	return out
+}
+
+func TestOnlyTheEpochsHold(t *testing.T) {
+	for name, c := range map[string]struct {
+		v    heldView
+		want bool
+	}{
+		"held by epochs": {heldView{false, []int32{0}}, true},
+		"with a marker":  {heldView{true, []int32{0}}, false},
+		"another group":  {heldView{false, []int32{1}}, false},
+		"not held":       {heldView{}, false},
+	} {
+		if got := epochsAlone(c.v); got != c.want {
+			t.Errorf("%s: %t", name, got)
+		}
+	}
+}
+
+// pendingDirs is an instance of a standby whose promotion was asked and may still come; it records what is done to it.
+type pendingDirs struct {
+	did     []string
+	stopErr error
+}
+
+func (p *pendingDirs) Unpromoted() []lease.Unpromoted             { return nil }
+func (p *pendingDirs) Busy(int32) bool                            { return false }
+func (p *pendingDirs) Lock(context.Context) (func(), error)       { return func() {}, nil }
+func (p *pendingDirs) Running(context.Context, int) (bool, error) { return true, nil }
+func (p *pendingDirs) Stop(context.Context, int) error {
+	p.did = append(p.did, "stop")
+	return p.stopErr
+}
+func (p *pendingDirs) StandbySignal(int) bool           { return true }
+func (p *pendingDirs) MakeStandby(int) error            { p.did = append(p.did, "standby"); return nil }
+func (p *pendingDirs) Start(context.Context, int) error { p.did = append(p.did, "start"); return nil }
+
+// The wiring of a map failover: a give-up ends a pg_promote that may still be pending by stopping the instance, and forgets the adoption of the
+// lease first; the fault of a test leaves the lease as it was.
+func TestTheWiringOfAGiveUp(t *testing.T) {
+	ctx := context.Background()
+	fail := false
+	mgr := newTestLeaseManager(t)
+	m, err := newMapFailover(tempDir(t), nil, "s1", slog.New(slog.DiscardHandler), &failoverDeps{d: &haDeps{LeaseMgr: mgr}}, nil, nil, nil, nil, func(point string) error {
+		if fail && point == "abandonRelease" {
+			return errors.New("injected")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirs := &pendingDirs{}
+	m.reverter = dirs
+	if _, err := m.journal.Begin("b1", "s0", 3, "manual", "alice", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.journal.SetPin(journal.Pin{Instance: 100}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := m.inRecovery(ctx); err != nil || !ok || strings.Join(dirs.did, " ") != "stop standby start" {
+		t.Fatalf("%t %v %v", ok, err, dirs.did)
+	}
+	adopted := func() bool { _, _, ok := mgr.Adopted(0); return ok }
+	if err := mgr.Adopt(0, lease.AdoptHolder); err != nil {
+		t.Fatal(err)
+	}
+	fail = true
+	m.dropAdoption()
+	if err := m.releaseOwnLease(ctx); err == nil || !adopted() {
+		t.Fatalf("the injected fault: %v, adopted %t", err, adopted())
+	}
+	fail = false
+	m.dropAdoption()
+	if adopted() {
+		t.Fatal("the adoption is still there")
+	}
+}
+
+// A standby that cannot be shown to be one is not given up, and the answer says why and what to do.
+func TestAGiveUpThatCannotStopTheStandbySaysWhy(t *testing.T) {
+	m, js := abandonRig(t)
+	m.inRecovery = func(context.Context) (bool, error) { return false, errors.New("pg_ctl stop: timed out") }
+	if _, err := js.Begin("b1", "s1", 3, "manual", "alice", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.SetPin(journal.Pin{Instance: 100}); err != nil {
+		t.Fatal(err)
+	}
+	if err := js.PromotionIntent(); err != nil {
+		t.Fatal(err)
+	}
+	_, err := m.abandonLocalFull(context.Background(), "test")
+	if err == nil || !strings.Contains(err.Error(), "timed out") || !strings.Contains(err.Error(), "Repeat the call") || !js.Active() {
+		t.Fatalf("%v", err)
+	}
+}
+
+// newTestLeaseManager is a lease manager of one server.
+func newTestLeaseManager(t *testing.T) *lease.Manager {
+	t.Helper()
+	dir := tempDir(t)
+	g, err := lease.NewGrantor(clock.NewReal(), time.Second, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := lease.New(lease.Config{Self: "s1", Clock: clock.NewReal(), Duration: 10 * time.Second, Renew: time.Second, Margin: time.Second, Grantor: g, Dir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
 }

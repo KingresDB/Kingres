@@ -291,6 +291,11 @@ func (m *mapFailover) resolveHeldBack(ctx context.Context, strict bool, lost str
 		cand = "" // its word is not asked for; every other server has to answer (below)
 	}
 	all := strict || cand == ""
+	// Read before the first question: the answers say nothing about an epoch that is taken afterwards, so only this one is taken back.
+	provenEpoch, provenOwner, err := m.readTopEpoch(ctx)
+	if err != nil {
+		return false, "the epoch of the map group cannot be read from a majority: " + err.Error()
+	}
 	proven, candidateProven := 0, false
 	var standbys, without []string
 	if lost != "" {
@@ -358,7 +363,7 @@ func (m *mapFailover) resolveHeldBack(ctx context.Context, strict bool, lost str
 			return false, "the server " + lost + " is not seen dead by this server any more (it is " + st + ")"
 		}
 	}
-	if err := m.endTheHold(ctx, standbys, without); err != nil {
+	if err := m.endTheHold(ctx, lease.EpochRecord{Epoch: provenEpoch, Owner: provenOwner}, standbys, without); err != nil {
 		return false, err.Error()
 	}
 	if marked {
@@ -426,6 +431,22 @@ func (m *mapFailover) retakeEpochHeld(ctx context.Context, now time.Time) {
 	m.retakeAt = now.Add(m.retakeWait)
 }
 
+// readTopEpoch is the highest epoch of the map group and its owner before the servers are asked about it.
+func (m *mapFailover) readTopEpoch(ctx context.Context) (int64, string, error) {
+	if m.topEpoch != nil {
+		return m.topEpoch(ctx)
+	}
+	return m.peers.TopEpoch(ctx, 0)
+}
+
+// epochsAlone says that the epochs, and no hand-over marker, keep the primary of the map group back.
+func epochsAlone(l interface {
+	HandOverMarked(int32) bool
+	Held() []lease.HeldPrimary
+}) bool {
+	return !l.HandOverMarked(0) && slices.ContainsFunc(l.Held(), func(h lease.HeldPrimary) bool { return h.Group == 0 })
+}
+
 // isEpochHeld says that the primary of the map group on this server waits because of the epochs, and no hand-over marker is left.
 func (m *mapFailover) isEpochHeld() bool {
 	if m.epochHeld != nil {
@@ -435,8 +456,7 @@ func (m *mapFailover) isEpochHeld() bool {
 		return false
 	}
 	d := m.fd.d
-	return d != nil && d.LeaseMgr != nil && !d.LeaseMgr.HandOverMarked(0) &&
-		slices.ContainsFunc(d.LeaseMgr.Held(), func(h lease.HeldPrimary) bool { return h.Group == 0 })
+	return d != nil && d.LeaseMgr != nil && epochsAlone(d.LeaseMgr)
 }
 
 func (m *mapFailover) setHeldWhy(why string, now time.Time) {
@@ -519,11 +539,11 @@ func (m *mapFailover) isHeldBack() bool {
 
 // endTheHold ends the hold of the primary: the same two calls as the rollback of a switchover. The hand-over marker ends and the primary starts when the lease is
 // won; the hold rules of the writes end.
-func (m *mapFailover) endTheHold(ctx context.Context, unpromoted, without []string) error {
+func (m *mapFailover) endTheHold(ctx context.Context, proven lease.EpochRecord, unpromoted, without []string) error {
 	if m.endHold != nil {
-		return m.endHold(ctx, unpromoted, without)
+		return m.endHold(ctx, proven, unpromoted, without)
 	}
-	if err := m.peers.Resume(ctx, m.self, failover.ResumeRequest{Group: 0, ExpectedTerm: -1, Unpromoted: unpromoted, NoInstance: without}); err != nil {
+	if err := m.peers.Resume(ctx, m.self, failover.ResumeRequest{Group: 0, ExpectedTerm: -1, Unpromoted: unpromoted, NoInstance: without, ProvenEpoch: proven.Epoch, ProvenOwner: proven.Owner}); err != nil {
 		return fmt.Errorf("the hold of the primary could not be ended: %w", err)
 	}
 	if err := m.peers.Unquiesce(ctx, m.self, failover.QuiesceRequest{Group: 0, ExpectedTerm: -1}); err != nil {

@@ -12,6 +12,7 @@ import (
 )
 
 type repairFake struct {
+	proven     []GroupEpoch
 	prim       map[int32]string
 	states     map[int32]State
 	stateErr   map[int32]error
@@ -48,7 +49,12 @@ func (f *repairFake) Retake(_ context.Context, _ string, r RetakeRequest) error 
 	return f.retakeErr
 }
 func (f *repairFake) Term(context.Context) (int64, error) { return 7, nil }
-func (f *repairFake) Resume(_ context.Context, _ string, g int32, term int64, unpromoted []string) error {
+func (f *repairFake) TopEpoch(context.Context, int32) (int64, string, error) {
+	return 7, "top-owner", nil
+}
+
+func (f *repairFake) Resume(_ context.Context, _ string, g int32, term int64, proven GroupEpoch, unpromoted []string) error {
+	f.proven = append(f.proven, proven)
 	f.unpromoted = append(f.unpromoted, unpromoted)
 	f.terms = append(f.terms, term)
 	f.resumed = append(f.resumed, g)

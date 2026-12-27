@@ -205,13 +205,17 @@ func TestAnEpochTakenOnAMinorityIsUndoneByTheOldPrimary(t *testing.T) {
 	if m.Holds(1) {
 		t.Fatal("two of three, one of them with a higher epoch")
 	}
-	if err := m.Retake(ctx, 1, []string{"x"}, nil); err == nil {
+	if err := m.Retake(ctx, 1, EpochRecord{}, []string{"x"}, nil); err == nil {
 		t.Fatal("no refusal")
 	}
 	if _, ok := readClaim(m.c.Dir, 1); ok {
 		t.Fatal("a claim without the proof about the owner")
 	}
-	if err := m.Retake(ctx, 1, []string{"b"}, []string{"x", "c"}); err != nil {
+	proven, err := m.Top(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Retake(ctx, 1, proven, []string{"b"}, []string{"x", "c"}); err != nil {
 		t.Fatal(err)
 	}
 	m.Renew(ctx)

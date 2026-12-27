@@ -164,12 +164,14 @@ func (r *Runner) rollbackSwitchover(ctx context.Context, taskID int64, in Input,
 	// primary, which a held-back server must not do on the word of its peers; it answers 503 until its instance can be read, and Repair repeats it.
 	// A candidate that is seen to be a standby still did not promote: an epoch it may have taken is given back to the old primary.
 	var unpromoted []string
+	// Read before the candidate is asked: its answer says nothing about an epoch that is taken afterwards. An epoch that cannot be read is named as none.
+	epoch, owner, _ := r.Peers.TopEpoch(ctx, g)
 	if newServer != "" && newServer != in.oldOf(g) {
 		if st, err := r.Peers.State(ctx, newServer, g); err == nil && st.ShowsStandby() {
 			unpromoted = []string{newServer}
 		}
 	}
-	if err := r.Peers.Resume(ctx, in.oldOf(g), ResumeRequest{Group: g, ExpectedTerm: term, Unpromoted: unpromoted}); err != nil {
+	if err := r.Peers.Resume(ctx, in.oldOf(g), ResumeRequest{Group: g, ExpectedTerm: term, Unpromoted: unpromoted, ProvenEpoch: epoch, ProvenOwner: owner}); err != nil {
 		r.log().Warn("failover: the old primary could not be resumed; the repair of switchovers will try again", "group", g, "server", in.oldOf(g), "error", err)
 	}
 	if err := r.Peers.Unquiesce(ctx, in.oldOf(g), QuiesceRequest{Group: g, ExpectedTerm: term}); err != nil {

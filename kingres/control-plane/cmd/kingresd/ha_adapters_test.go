@@ -112,7 +112,9 @@ func TestResumeHandlerGivesTheEpochBack(t *testing.T) {
 		body  string
 		claim bool
 	}{
-		{`{"group":1,"expectedTerm":-1,"unpromoted":["b"]}`, true},
+		{`{"group":1,"expectedTerm":-1,"unpromoted":["b"],"provenEpoch":2,"provenOwner":"b"}`, true},
+		{`{"group":1,"expectedTerm":-1,"unpromoted":["b"]}`, false}, // no epoch is named: nothing is claimed above this directory's
+		{`{"group":1,"expectedTerm":-1,"unpromoted":["b"],"provenEpoch":1,"provenOwner":"b"}`, false},
 		{`{"group":1,"expectedTerm":-1}`, false},
 		{`{"group":1,"expectedTerm":-1,"unpromoted":["c"]}`, false},
 	} {

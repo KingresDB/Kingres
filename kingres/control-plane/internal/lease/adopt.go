@@ -101,6 +101,7 @@ func (m *Manager) Adopt(group int32, kind string) error {
 	// and Unrelinquish (a cancelled hand-over) remove it.
 	wasRelinquished := m.relinq[group]
 	delete(m.relinq, group)
+	delete(m.retakeWhy, group)
 	// An adoption that exists is only given its kind: the flag above is cleared, but the rounds are kept (a Relinquish never gave the lease away, so
 	// what the rounds say is still true).
 	if cur := m.adopted[group]; cur != nil {
@@ -212,6 +213,7 @@ func (m *Manager) Relinquish(group int32) error {
 	}
 	m.mu.Lock()
 	m.relinq[group] = true
+	delete(m.retakeWhy, group)
 	m.mu.Unlock()
 	return nil
 }
@@ -233,6 +235,7 @@ func (m *Manager) HoldBack(group int32) error {
 func (m *Manager) Unrelinquish(group int32) error {
 	m.mu.Lock()
 	delete(m.relinq, group)
+	delete(m.retakeWhy, group)
 	m.mu.Unlock()
 	m.ForgetCandidate(group)
 	if err := os.Remove(MarkerPath(m.c.Dir, RelinquishedMarker, group)); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -358,6 +361,7 @@ func (m *Manager) Transfer(ctx context.Context, group int32, to string) (Transfe
 	}
 	m.mu.Lock()
 	m.relinq[group] = true
+	delete(m.retakeWhy, group)
 	delete(m.adopted, group)
 	delete(m.groups, group)
 	m.mu.Unlock()
@@ -383,6 +387,7 @@ func (m *Manager) ReleaseGroup(ctx context.Context, group int32) (TransferResult
 	m.mu.Lock()
 	was := m.relinq[group]
 	m.relinq[group] = true
+	delete(m.retakeWhy, group)
 	m.mu.Unlock()
 	rl := m.rmuFor(group)
 	rl.Lock()
@@ -395,6 +400,7 @@ func (m *Manager) ReleaseGroup(ctx context.Context, group int32) (TransferResult
 		m.mu.Lock()
 		if !was {
 			delete(m.relinq, group)
+			delete(m.retakeWhy, group)
 		}
 		if !markerBefore {
 			_ = os.Remove(MarkerPath(m.c.Dir, RelinquishedMarker, group))
@@ -443,6 +449,7 @@ func (m *Manager) ReleaseGroup(ctx context.Context, group int32) (TransferResult
 		m.mu.Lock()
 		if !was {
 			delete(m.relinq, group)
+			delete(m.retakeWhy, group)
 		}
 		if !markerBefore {
 			_ = os.Remove(MarkerPath(m.c.Dir, RelinquishedMarker, group))
@@ -453,6 +460,7 @@ func (m *Manager) ReleaseGroup(ctx context.Context, group int32) (TransferResult
 	}
 	m.mu.Lock()
 	m.relinq[group] = true
+	delete(m.retakeWhy, group)
 	delete(m.adopted, group)
 	delete(m.groups, group)
 	m.mu.Unlock()
@@ -551,6 +559,7 @@ func (m *Manager) HeldBack(group int32) bool {
 func (m *Manager) BecameStandby(group int32, leaseFile string) error {
 	m.mu.Lock()
 	delete(m.relinq, group)
+	delete(m.retakeWhy, group)
 	delete(m.adopted, group)
 	delete(m.groups, group)
 	delete(m.fenceFail, group)

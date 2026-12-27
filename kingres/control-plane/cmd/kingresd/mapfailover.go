@@ -29,6 +29,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover/mapgroup"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fwdproof"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/lease"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/membership"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pki"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
@@ -98,7 +99,9 @@ type mapFailover struct {
 	candidateOf     func(ctx context.Context) (string, error) // the server that runs the bootstrap (nil: chosen from the standbys of the map group)
 	heldBack        func() bool
 	epochHeld       func() bool // the primary of the map group waits because a newer epoch is recorded, with no hand-over marker (nil: the lease manager)
-	endHold         func(ctx context.Context, unpromoted, without []string) error
+	endHold         func(ctx context.Context, proven lease.EpochRecord, unpromoted, without []string) error
+	topEpoch        func(ctx context.Context) (int64, string, error) // the highest epoch of the map group (nil: read by the peers)
+	reverter        lease.Reverter                                   // the instances an abandon ends a pending promotion in (nil: this server's)
 	queryInRec      func(ctx context.Context, id int) (bool, error)
 	localInstances  func() ([]cluster.LocalInstance, error) // every instance of this server (nil: the service's)
 	controlDataOf   func(ctx context.Context, id int) (map[string]string, error)
@@ -157,11 +160,15 @@ func newMapFailover(dataDir string, svc *cluster.Service, self string, log *slog
 		if !ok || cur.Pin == nil {
 			return true, nil // nothing is pinned: nothing was promoted
 		}
-		d := m.fd.d
-		if d == nil || d.Svc == nil || testInstanceUnreachable.Load() {
-			return false, errors.New("the instance cannot be reached")
+		rv := m.reverter
+		if rv == nil {
+			d := m.fd.d
+			if d == nil || d.Svc == nil || testInstanceUnreachable.Load() {
+				return false, errors.New("the instance cannot be reached")
+			}
+			rv = unpromotedDirs{d}
 		}
-		return endPendingPromotion(ctx, unpromotedDirs{d}, cur.Pin.Instance, m.log)
+		return endPendingPromotion(ctx, rv, cur.Pin.Instance, m.log)
 	}
 	// The adoption of a bootstrap that is given up goes under the same lock: what would be asked of the lease manager afterwards waits for that lock.
 	m.dropAdoption = func() {
@@ -953,7 +960,11 @@ func (m *mapFailover) abandonLocalFull(ctx context.Context, reason string) (mapA
 	err := m.journal.Abandon(reason)
 	if errors.Is(err, journal.ErrPromoted) && cur.Done[journal.StepPromote].IsZero() && m.inRecovery != nil {
 		// The call that promotes was begun and its answer is not recorded (F5-03): the bootstrap is given up only when the standby is asked and is still in recovery.
-		if rec, rerr := m.inRecovery(ctx); rerr == nil && rec {
+		rec, rerr := m.inRecovery(ctx)
+		if rerr != nil {
+			return mapAbandonAnswer{}, problem.New(problem.Conflict, "The standby of the map group was asked to be promoted and cannot be shown to be a standby still: "+rerr.Error()+". Repeat the call: a standby whose instance stopped meanwhile is made a standby again and started.")
+		}
+		if rec {
 			err = m.journal.AbandonUnpromoted(reason)
 		}
 	}
