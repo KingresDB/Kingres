@@ -101,7 +101,7 @@ func answerUnpromoted(ctx context.Context, src unpromotedSource) (failover.Unpro
 	var facts []unpromotedFacts
 	instances, err := src.instances(ctx)
 	if err != nil {
-		return failover.UnpromotedAnswer{}, &internalapi.CallError{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "The instances of this server are not all known."}
+		return failover.UnpromotedAnswer{}, &internalapi.CallError{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "The instances of this server are not all known: " + err.Error()}
 	}
 	for _, i := range instances {
 		f := unpromotedFacts{standby: i.standby, running: i.running}

@@ -112,6 +112,7 @@ func (m *mapFailover) localStandbyState(ctx context.Context) string {
 	}
 	instances, err := all()
 	if err != nil {
+		m.logUnknownInstances(err)
 		return "unknown"
 	}
 	state := "none"
@@ -125,8 +126,13 @@ func (m *mapFailover) localStandbyState(ctx context.Context) string {
 			if state == "none" {
 				state = "unknown"
 			}
-		case rec:
+		case rec && li.Role.Writable():
+			// The role file is written before pg_promote: the request may still be pending in an instance that is in recovery now.
 			if state != "primary" {
+				state = "unknown"
+			}
+		case rec:
+			if state == "none" {
 				state = "in_recovery"
 			}
 		default:
@@ -509,4 +515,11 @@ func handleMapHeld(_ context.Context, d *haDeps, _ string, _ []byte) (any, error
 		return nil, notStarted
 	}
 	return mapHeldAnswer{Held: mf.isHeldBack()}, nil
+}
+
+// logUnknownInstances says which instance keeps this server from answering what it keeps of the map group.
+func (m *mapFailover) logUnknownInstances(err error) {
+	if m.log != nil {
+		m.log.Warn("the instances of this server are not all known", "error", err)
+	}
 }

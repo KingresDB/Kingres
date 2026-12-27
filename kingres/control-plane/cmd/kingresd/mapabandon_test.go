@@ -323,3 +323,24 @@ func TestOneAbandonCallReachesEveryServer(t *testing.T) {
 		t.Fatalf("asked %q", got)
 	}
 }
+
+// The adoption of a bootstrap that is given up goes under the lifecycle lock: the release that follows would wait for that lock.
+func TestTheAdoptionIsDroppedUnderTheLockOfTheGiveUp(t *testing.T) {
+	m, js := abandonRig(t)
+	if _, err := js.Begin("b1", "s1", 3, "manual", "alice", false); err != nil {
+		t.Fatal(err)
+	}
+	var did []string
+	m.lifecycleLock = func(context.Context) (func(), error) {
+		did = append(did, "lock")
+		return func() { did = append(did, "unlock") }, nil
+	}
+	m.dropAdoption = func() { did = append(did, "drop") }
+	m.releaseFence = func(context.Context) error { did = append(did, "release"); return nil }
+	if _, err := m.abandonLocal(context.Background(), "stuck"); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(did, " "); got != "lock drop release unlock" {
+		t.Fatalf("%q", got)
+	}
+}

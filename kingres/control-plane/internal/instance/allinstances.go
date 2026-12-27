@@ -44,7 +44,7 @@ func (m *Manager) AllIDs() ([]int, error) {
 			return nil, err
 		}
 		if r.Group == GroupUnknown {
-			return nil, fmt.Errorf("instance: the group of instance %d is not known yet", id)
+			return nil, fmt.Errorf("instance: the group of instance %d (directory %s) is not known: it is written once this server has read it from the catalog; an instance that was never part of a group has to be removed from the server", id, filepath.Join(m.root, e.Name()))
 		}
 		ids = append(ids, id)
 	}

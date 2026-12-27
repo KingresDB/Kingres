@@ -152,12 +152,12 @@ func takeGroupEpochWith(cfg config.Config, self string, r takeEpochArgs, env tak
 	}
 	defer unlock()
 	// Only the server that holds a primary directory of the group may claim it.
-	found, err := primaryDirectories(cfg.DataDir, r.group)
+	dirs, err := primaryDirectories(cfg.DataDir, r.group)
 	if err != nil {
 		return err
 	}
-	if found != 1 {
-		return fmt.Errorf("this server has %d primary instances of shard group %d; run the command on the server whose data is to be the primary", found, r.group)
+	if len(dirs) != 1 {
+		return fmt.Errorf("this server has %d primary instances of shard group %d; run the command on the server whose data is to be the primary", len(dirs), r.group)
 	}
 	sink, err := audit.OpenFile(cfg.AuditFile, time.Now)
 	if err != nil {
@@ -215,7 +215,12 @@ func takeGroupEpochWith(cfg config.Config, self string, r takeEpochArgs, env tak
 	marker := lease.MarkerPath(leaseDir, lease.RelinquishedMarker, r.group)
 	removed := os.Remove(marker) == nil
 	cerr := lease.ClaimEpoch(leaseDir, r.group, lease.Claim{At: top, Forced: true, Overrule: r.overrule, Made: time.Now()})
-	details := map[string]any{"serverId": self, "acceptDataLoss": true, "highestEpoch": top, "owner": owner, "overruleRunningPrimary": r.overrule, "removedHandOverMarker": removed}
+	// Nobody is left to end the hold rules of a switchover whose mark is gone.
+	restored := false
+	if cerr == nil {
+		restored, cerr = instance.RestoreHeldRules(dirs[0])
+	}
+	details := map[string]any{"serverId": self, "acceptDataLoss": true, "highestEpoch": top, "owner": owner, "overruleRunningPrimary": r.overrule, "removedHandOverMarker": removed, "restoredAccessRules": restored}
 	if u, uerr := user.Current(); uerr == nil {
 		details["osUser"] = u.Username
 	}
@@ -239,27 +244,27 @@ func takeGroupEpochWith(cfg config.Config, self string, r takeEpochArgs, env tak
 	return nil
 }
 
-// primaryDirectories counts the instances of this server whose role file says primary of the group. The files are read directly: nothing is started
+// primaryDirectories lists the directories of the instances of this server whose role file says primary of the group. The files are read directly: nothing is started
 // or created, and no PostgreSQL program is needed.
-func primaryDirectories(dataDir string, group int32) (int, error) {
+func primaryDirectories(dataDir string, group int32) ([]string, error) {
 	files, err := filepath.Glob(filepath.Join(dataDir, cluster.InstancesDir, "*", instance.RoleFileName))
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	n := 0
+	var dirs []string
 	for _, f := range files {
 		b, err := os.ReadFile(f) //nolint:gosec // fixed names below the data directory
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
 		var role instance.Role
 		if err := json.Unmarshal(b, &role); err != nil {
-			return 0, fmt.Errorf("%s is not valid: %w", f, err)
+			return nil, fmt.Errorf("%s is not valid: %w", f, err)
 		}
 		_, serr := os.Lstat(filepath.Join(filepath.Dir(f), "pgdata", "standby.signal"))
 		if instance.ActsAsPrimary(role, serr == nil) && role.Group == group {
-			n++
+			dirs = append(dirs, filepath.Dir(f))
 		}
 	}
-	return n, nil
+	return dirs, nil
 }

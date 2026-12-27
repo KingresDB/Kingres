@@ -293,7 +293,8 @@ func (s State) OutOfRecovery() []StateInstance {
 // ShowsStandby says that the server runs an instance of the group that is in recovery.
 func (s State) ShowsStandby() bool {
 	for _, i := range s.Instances {
-		if i.Group == s.Group && i.Running && i.InRecovery != nil && *i.InRecovery {
+		// A directory whose role file says primary may hold a pg_promote that is still pending: it is no standby until it was stopped and made one.
+		if i.Group == s.Group && i.Running && i.InRecovery != nil && *i.InRecovery && i.Role != "primary" {
 			return true
 		}
 	}

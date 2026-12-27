@@ -77,7 +77,8 @@ type mapFailover struct {
 	candidateCheck func(ctx context.Context, server string) bool
 	// inRecovery asks the instance of the standby that this server would promote whether it is still in recovery (nil: it cannot be asked, and a promotion that was begun is
 	// then never given up).
-	inRecovery func(ctx context.Context) (bool, error)
+	inRecovery   func(ctx context.Context) (bool, error)
+	dropAdoption func() // forgets the adoption of a bootstrap that is given up (nil: none)
 	// lifecycleLock takes the standby agent's lifecycle lock, which the promoting call holds across pg_promote (nil: none is taken, a test without an agent); resumeOldLeader
 	// asks the old leader's server to end the hold of its primary (F6-01, F6-02).
 	lifecycleLock   func(ctx context.Context) (func(), error)
@@ -143,12 +144,23 @@ func newMapFailover(dataDir string, svc *cluster.Service, self string, log *slog
 	m.tellOldLeader = func(ctx context.Context, oldServer string, taskID int64, reason string) error {
 		return m.peers.do(ctx, oldServer, http.MethodPost, "/failover/map/refused", mapRefusedBody{Reason: reason, TaskID: taskID}, nil)
 	}
+	// Asked when a bootstrap is given up after its promoting call began: the standby is stopped, so that nothing is left to promote it, and looked at.
 	m.inRecovery = func(ctx context.Context) (bool, error) {
 		cur, ok := m.journal.Current()
 		if !ok || cur.Pin == nil {
 			return true, nil // nothing is pinned: nothing was promoted
 		}
-		return m.instanceInRecovery(ctx, cur.Pin.Instance)
+		d := m.fd.d
+		if d == nil || d.Svc == nil || testInstanceUnreachable.Load() {
+			return false, errors.New("the instance cannot be reached")
+		}
+		return endPendingPromotion(ctx, unpromotedDirs{d}, cur.Pin.Instance, m.log)
+	}
+	// The adoption of a bootstrap that is given up goes under the same lock: what would be asked of the lease manager afterwards waits for that lock.
+	m.dropAdoption = func() {
+		if d := m.fd.d; d != nil && d.LeaseMgr != nil {
+			d.LeaseMgr.Unadopt(0)
+		}
 	}
 	m.lifecycleLock = func(ctx context.Context) (func(), error) {
 		if d := m.fd.d; d != nil && d.Standby != nil {
@@ -931,6 +943,9 @@ func (m *mapFailover) abandonLocalFull(ctx context.Context, reason string) (mapA
 		return mapAbandonAnswer{}, err
 	}
 	m.log.Warn("the bootstrap of the map group was given up", "reason", reason)
+	if m.dropAdoption != nil {
+		m.dropAdoption()
+	}
 	if uerr := m.unfreezeLocal(); uerr != nil {
 		m.log.Warn("the freeze of the map group could not be lifted; it lapses by itself", "error", uerr)
 	}

@@ -214,3 +214,30 @@ func TestRetakeWithAServerWithoutAnInstance(t *testing.T) {
 	}
 	w.drain()
 }
+
+// A hand-over that is not undone because the group cannot be taken back is named, although the group was given up.
+func TestARefusedTakeBackOfAGivenUpGroupIsHeld(t *testing.T) {
+	ctx := context.Background()
+	w, s0, _, _ := overtaken(t)
+	if _, err := s0.m.Transfer(ctx, mg, "s1"); err != nil {
+		s0.m.mu.Lock()
+		s0.m.relinq[mg] = true
+		s0.m.mu.Unlock()
+	}
+	if err := s0.m.Retake(ctx, mg, nil, nil); err == nil {
+		t.Fatal("no refusal")
+	}
+	held := s0.m.Held()
+	if len(held) != 1 || held[0].Group != mg || !strings.Contains(held[0].Reason, "did not show its standby") {
+		t.Fatalf("held: %+v", held)
+	}
+	if err := s0.m.Retake(ctx, mg, []string{"s1"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range s0.m.Held() {
+		if strings.Contains(h.Reason, "did not show") {
+			t.Fatalf("the refusal stays: %+v", h)
+		}
+	}
+	w.drain()
+}

@@ -267,3 +267,16 @@ func TestRepairRetakeAndTheTasks(t *testing.T) {
 		t.Fatalf("after the grace: %+v", f.retakes)
 	}
 }
+
+// A directory whose role file says primary is no standby, although it is in recovery: a pg_promote may still be pending in it.
+func TestShowsStandby(t *testing.T) {
+	yes := true
+	st := State{Group: 1, Instances: []StateInstance{{Group: 1, Running: true, InRecovery: &yes, Role: "standby"}}}
+	if !st.ShowsStandby() {
+		t.Fatal("a standby")
+	}
+	st.Instances[0].Role = "primary"
+	if st.ShowsStandby() {
+		t.Fatal("the role file says primary")
+	}
+}

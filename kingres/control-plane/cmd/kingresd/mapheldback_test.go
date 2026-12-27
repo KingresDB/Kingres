@@ -20,6 +20,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover/journal"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 )
@@ -772,5 +773,21 @@ func TestAMemberThatSaysUnknownIsInNeitherList(t *testing.T) {
 	}
 	if !slices.Equal(r.standbys, []string{"s2"}) || len(r.without) != 0 {
 		t.Fatalf("standbys %v, without %v", r.standbys, r.without)
+	}
+}
+
+// An instance of the map group whose role file says primary and that is still in recovery may have a pg_promote pending: "unknown".
+func TestAStandbyWithAPendingPromotionIsUnknown(t *testing.T) {
+	m := &mapFailover{fd: &failoverDeps{}, queryInRec: func(context.Context, int) (bool, error) { return true, nil }}
+	role := instance.RolePrimary
+	m.localInstances = func() ([]cluster.LocalInstance, error) {
+		return []cluster.LocalInstance{{ID: 101, Role: instance.Role{Group: 0, Role: role}}}, nil
+	}
+	if got := m.localStandbyState(context.Background()); got != "unknown" {
+		t.Fatalf("pending: %q", got)
+	}
+	role = instance.RoleStandby
+	if got := m.localStandbyState(context.Background()); got != "in_recovery" {
+		t.Fatalf("a standby: %q", got)
 	}
 }

@@ -587,7 +587,7 @@ func (m *Manager) Highest(ctx context.Context, group int32, force bool) (int64, 
 // Retake gives the group back to this server after a failover that did not promote: when the highest epoch belongs to one of unpromoted,
 // which the leader has proved to be a standby still, a claim above it is written. without are the servers that say they keep no instance of
 // the group. It returns nil when nothing newer than this directory's epoch needs taking back or a claim for it exists already; a refusal is an
-// error, and the caller keeps its hold and asks again.
+// error, and the caller keeps its hold and asks again. The refusal is named by Held.
 func (m *Manager) Retake(ctx context.Context, group int32, unpromoted, without []string) error {
 	if m.c.Epoch == nil {
 		return nil
@@ -597,25 +597,45 @@ func (m *Manager) Retake(ctx context.Context, group int32, unpromoted, without [
 		return err
 	}
 	own := m.c.Epoch(group)
-	if top.Epoch <= own || top.Owner == "" || top.Owner == m.c.Self {
-		return nil
-	}
-	if c, have := readClaim(m.c.Dir, group); have && c.At >= top.Epoch {
+	if c, have := readClaim(m.c.Dir, group); top.Epoch <= own || top.Owner == "" || top.Owner == m.c.Self || have && c.At >= top.Epoch {
+		m.setRetakeWhy(group, "")
 		return nil
 	}
 	const wayOut = "; bring it back, or, only if it is lost for good, run kingresd -take-epoch on this server"
 	if !slices.Contains(unpromoted, top.Owner) {
-		return fmt.Errorf("lease: epoch %d of shard group %d is recorded for %s, which did not show its standby in recovery%s", top.Epoch, group, top.Owner, wayOut)
+		return m.notTakenBack(group, "lease: epoch %d of shard group %d is recorded for %s, which did not show its standby in recovery%s", top.Epoch, group, top.Owner, wayOut)
 	}
 	if top.Epoch != own+1 || !m.majorityRecords(ctx, group, m.memberList(), top) {
 		// Another server than this owner may have promoted and be silent now.
 		for _, s := range m.memberList() {
 			if s != m.c.Self && !slices.Contains(unpromoted, s) && !slices.Contains(without, s) {
-				return fmt.Errorf("lease: %s did not show that it promoted nothing in shard group %d, and another server than %s may have%s", s, group, top.Owner, wayOut)
+				return m.notTakenBack(group, "lease: %s did not show that it promoted nothing in shard group %d, and another server than %s may have%s", s, group, top.Owner, wayOut)
 			}
 		}
 	}
+	m.setRetakeWhy(group, "")
 	return ClaimEpoch(m.c.Dir, group, Claim{At: top.Epoch, Made: m.now()})
+}
+
+// notTakenBack remembers why a primary is not taken back, so that Held names it, and returns it as an error.
+func (m *Manager) notTakenBack(group int32, format string, args ...any) error {
+	err := fmt.Errorf(format, args...)
+	m.setRetakeWhy(group, err.Error())
+	return err
+}
+
+// setRetakeWhy keeps or, with "", forgets why the primary of a group is not taken back.
+func (m *Manager) setRetakeWhy(group int32, why string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if why == "" {
+		delete(m.retakeWhy, group)
+		return
+	}
+	if m.retakeWhy == nil {
+		m.retakeWhy = map[int32]string{}
+	}
+	m.retakeWhy[group] = why
 }
 
 // majorityRecords says that a majority of the members records this owner at this epoch: then no other server can have had a majority for the
@@ -649,7 +669,8 @@ func (m *Manager) setHeld(group int32, why string) {
 	}
 }
 
-// Held lists the primaries that wait because of the epochs.
+// Held lists the primaries that wait because of the epochs: those that the rounds refuse, and those whose hand-over is not undone because
+// their group could not be taken back (their marker stays, and the rounds do not run for them).
 func (m *Manager) Held() []HeldPrimary {
 	m.mu.Lock()
 	why := maps.Clone(m.heldWhy)
@@ -657,16 +678,20 @@ func (m *Manager) Held() []HeldPrimary {
 		why = map[int32]string{}
 	}
 	maps.Copy(why, m.claimWhy)
-	for g, w := range m.retakeWhy {
-		if why[g] != "" {
+	retake := maps.Clone(m.retakeWhy)
+	relinquished := maps.Clone(m.relinq)
+	m.mu.Unlock()
+	for g, w := range retake {
+		switch {
+		case relinquished[g]:
+			why[g] = w
+		case why[g] != "":
 			why[g] += ". Not taken back on its own: " + w
 		}
 	}
-	relinquished := maps.Clone(m.relinq)
-	m.mu.Unlock()
 	var out []HeldPrimary
 	for _, g := range slices.Sorted(maps.Keys(why)) {
-		if why[g] != "" && !relinquished[g] && Waiting(m.c.Dir, g) {
+		if why[g] != "" && (relinquished[g] && retake[g] != "" || !relinquished[g] && Waiting(m.c.Dir, g)) {
 			out = append(out, HeldPrimary{Group: g, Reason: why[g]})
 		}
 	}
