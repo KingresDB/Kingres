@@ -34,6 +34,8 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ### Fixed
 
+- Change data capture: a PostgreSQL mirror no longer makes a column that takes `NULL` and has its own sequence an identity column. A `NULL` in such a column paused the mirror (`target_data_error` 23502), in the first copy and in the stream.
+
 - Change data capture: a cutover of a MySQL, MariaDB, SQL Server, Oracle or Db2 mirror no longer fails when a column that takes NULL has a sequence as its default. The sequence is reported (`sequence_skipped:<name>`) and the default is listed as not carried.
 - Change data capture: a MariaDB source whose binary log no longer holds the position of the mirror is reported as `position_lost`, not as an engine failure.
 
