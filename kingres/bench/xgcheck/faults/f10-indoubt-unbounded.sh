@@ -49,7 +49,7 @@ INSERT INTO f10_t SELECT g, 1 FROM generate_series(1, 400) g;
 COMMIT;
 SQL
 holder=$!
-for i in $(seq 1 100); do [ -e "${wait_file}.reached" ] && break; sleep 0.2; done
+for _ in $(seq 1 100); do [ -e "${wait_file}.reached" ] && break; sleep 0.2; done
 [ "$(q 2 "SELECT count(*) FROM pg_prepared_xacts")" -ge 1 ] || fail "no prepared transaction on node 2"
 "${PGBIN}/pg_ctl" -D "${XG_DIR}/n1" -m immediate -w -t 30 stop >/dev/null
 kill "${holder}" 2>/dev/null || true

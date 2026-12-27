@@ -59,7 +59,7 @@ INSERT INTO f3_t SELECT g, 1 FROM generate_series(1, 400) g;
 COMMIT;
 SQL
 holder=$!
-for i in $(seq 1 100); do [ -e "${wait_file}.reached" ] && break; sleep 0.2; done
+for _ in $(seq 1 100); do [ -e "${wait_file}.reached" ] && break; sleep 0.2; done
 [ "$(q 2 "SELECT count(*) FROM pg_prepared_xacts")" -ge 1 ] || fail "no prepared transaction on node 2 (the holder did not reach after_prepare)"
 
 say "step 3: node 2 down, standby promoted"
