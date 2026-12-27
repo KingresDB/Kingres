@@ -348,7 +348,8 @@ func TestCdcMirrorMySQLEdgeCases(t *testing.T) {
 		s, d, _ = wait(mp, time.Second, isState("streaming"))
 		t.Logf("after the exclude of the table and the resume: %s %s, rows of g %s", s, d, got)
 		stop(mp, "drop")
-		// the way out: a new mirror starts past the event
+		// the way out: put the values right at the source, then a new mirror, which starts past the event
+		my("UPDATE edge.f SET d = '2021-03-01' WHERE id = 2")
 		mp = start("mf2", "f", "g")
 		if s, d, ok := wait(mp, 5*time.Minute, isState("streaming")); !ok {
 			t.Fatalf("the new mirror: %s %s %.2000s", s, d, events(mp))

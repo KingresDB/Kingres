@@ -479,6 +479,16 @@ func runDbzMirrorE2E(t *testing.T, e *dbzEngine) {
 			}
 			req["acknowledge"] = planAcks
 		}
+		// what a sequence or a foreign key of the plan needs named
+		for _, list := range []string{"sequences", "foreignKeys"} {
+			xs, _ := plan[list].([]any)
+			for _, x := range xs {
+				if m, ok := x.(map[string]any); ok && m["needsAck"] != nil && m["needsAck"] != "" {
+					planAcks = append(planAcks, fmt.Sprint(m["needsAck"]))
+					req["acknowledge"] = planAcks
+				}
+			}
+		}
 		if e.quiet {
 			if by, _ := plan["byQuietWindow"].(bool); !by {
 				t.Fatalf("%s cannot prove the level, so the plan must say byQuietWindow: %v", e.name, plan)

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -191,6 +192,10 @@ func (d *Driver) makePlan(ctx context.Context, m cdcstore.Mirror, src CutoverSou
 		}
 		p.Seqs = append(p.Seqs, seqDecision{sq, disp})
 		p.Plan.Sequences = append(p.Plan.Sequences, ps)
+		// the runner leaves a default that is exactly a sequence to the identity column; there is none here, so the plan says that the default is lost
+		if why == "nullable_column" && !slices.ContainsFunc(cat.Defaults, func(df SourceColumnDefault) bool { return df.Table == sq.Table && df.Column == sq.Column }) {
+			p.Plan.NotCarried = append(p.Plan.NotCarried, defaultNote(sq.Table, sq.Column, "next value of "+sq.Name, "the column takes NULL, so it cannot be made an identity column; make the sequence and the default by hand"))
+		}
 	}
 	fkc := cdccutover.FKContext{Kind: src.Kind(),
 		Mirrored:     func(t string) bool { _, ok := cat.Shapes[t]; return ok },
