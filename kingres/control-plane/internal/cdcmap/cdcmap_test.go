@@ -342,6 +342,35 @@ func TestConvert(t *testing.T) {
 		t.Fatal("NULL stays NULL")
 	}
 
+	// the verification reads the source's own text (a TIMESTAMP with the zone the runner's observer adds) and compares it with the row the runner wrote: forward and
+	// Canon of both must meet, for every date type and precision. The literals on the right are those of RunnerUnitTest.theZeroDateOfEveryTypeAndPrecisionIsWrittenAsOneLiteral.
+	type zeroCase struct{ typ, source, written string }
+	cases := []zeroCase{{"date", "0000-00-00", "0001-01-01"}, {"date", "2020-00-15", "0001-01-01"}}
+	for p := 0; p <= 6; p++ {
+		frac := ""
+		if p > 0 {
+			frac = "." + strings.Repeat("0", p)
+		}
+		cases = append(cases, zeroCase{"datetime", "0000-00-00 00:00:00" + frac, "0001-01-01 00:00:00"},
+			zeroCase{"datetime", "2020-00-15 12:34:56" + frac, "0001-01-01 00:00:00"},
+			zeroCase{"timestamp", "0000-00-00 00:00:00" + frac + "+00", "0001-01-01 00:00:00+00"})
+	}
+	for _, c := range cases {
+		m := Map(MySQL, Column{SourceType: c.typ}, Options{})
+		out, err := m.Convert(sp(c.source), false)
+		if err != nil || out == nil {
+			t.Fatalf("%s %q: %v %v", c.typ, c.source, out, err)
+		}
+		got, err := Canon(m.Family, *out, 0)
+		if err != nil {
+			t.Fatalf("%s %q: forward gave %q: %v", c.typ, c.source, *out, err)
+		}
+		want, err := Canon(m.Family, c.written, 0)
+		if err != nil || got != want {
+			t.Errorf("%s %q: %q, the runner's row is %q (%v)", c.typ, c.source, got, want, err)
+		}
+	}
+
 	zd := Map(MySQL, Column{SourceType: "datetime"}, Options{})
 	if v, _ := zd.Convert(sp("0000-00-00 00:00:00"), true); v != nil {
 		t.Fatalf("zero date nullable: %v", *v)

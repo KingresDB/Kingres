@@ -77,10 +77,14 @@ func mysqlZeroDate(s string, nullable bool) (*string, error) {
 	if nullable {
 		return nil, nil
 	}
-	// the time of a zero or partly zero date is dropped with it, as the runner does: no half-true value is kept
+	// the time of a zero or partly zero date is dropped with it, as the runner does: no half-true value is kept. The zone of a TIMESTAMP ("+00") stays: without
+	// it the text is not of the family timestamptz
 	out := "0001-01-01"
 	if len(s) > 10 {
 		out += s[10:11] + "00:00:00"
+		if z := strings.IndexAny(s[11:], "+-Z"); z >= 0 {
+			out += s[11+z:]
+		}
 	}
 	return &out, nil
 }

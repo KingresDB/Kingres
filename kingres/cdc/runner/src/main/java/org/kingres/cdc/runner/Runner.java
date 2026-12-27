@@ -468,7 +468,11 @@ public class Runner {
             w.start();
         }
         sendReady();
-        ZeroDates.converted = (table, column) -> {
+        java.util.Queue<String[]> replaced = new java.util.concurrent.ConcurrentLinkedQueue<>();
+        ZeroDates.converted = (table, column) -> replaced.add(new String[] {table, column});
+        // told only when an event of the table has passed the key check: a key column pauses the mirror and its value is never written
+        replacedColumns = table -> {
+            for (String column : takeReplaced(replaced, table)) {
             try {
                 ObjectNode j = Frames.JSON.createObjectNode();
                 j.put("t", "journal");
@@ -478,6 +482,7 @@ public class Runner {
                 fr.write(j);
             } catch (IOException e) {
                 System.err.println("journal frame not sent: " + redact(e.getMessage()));
+            }
             }
         };
         KingresNotificationChannel.handler = n -> {
@@ -506,7 +511,7 @@ public class Runner {
                     String code = success ? "engine_ended" : mapFailure(message, error);
                     try {
                         // a conversion failure names its column; its causes can quote the value, so they are not sent
-                        String text = "conversion_failed".equals(code) ? withoutValues(message, error) : withCauses(message, error) + probe(message);
+                        String text = "conversion_failed".equals(code) ? withoutValues(message, error) : safeCauses(message, error) + probe(message);
                         error(code, redact(text + where(error)));
                     } catch (IOException ignored) {
                         // the connection is gone
@@ -592,6 +597,64 @@ public class Runner {
         }
     }
 
+    /** The kinds of exception whose text quotes the value that could not be handled. */
+    private static boolean quotesValues(Throwable c) {
+        return c instanceof IllegalArgumentException || c instanceof java.time.DateTimeException || c instanceof ArithmeticException || c instanceof ClassCastException
+            || c instanceof org.apache.kafka.connect.errors.DataException || c instanceof com.fasterxml.jackson.core.JsonProcessingException
+            || c instanceof java.sql.SQLDataException || c instanceof java.sql.SQLIntegrityConstraintViolationException;
+    }
+
+    /** Words of the failures a user has to act on: connection, permission, log position, configuration. */
+    private static final java.util.regex.Pattern SAFE_TEXT = java.util.regex.Pattern.compile("(?i)access denied|permission (was )?denied|insufficient privileges|not authori[sz]ed|SQL0551N|ORA-01017|ORA-01031"
+        + "|communications link failure|connection (refused|reset|timed out|closed)|unable to connect"
+        + "|no longer available|could not find first log file|purged|binlog_format|binlog_row_image|binary log is not|server_id|server_uuid"
+        + "|connector configuration is not valid|db history topic is missing|not enabled for (cdc|change data capture)|cdc is not enabled|supplemental log|archivelog");
+
+    /** Whether the text of this cause is known to hold no row value. */
+    static boolean safeText(Throwable c) {
+        String type = c.getClass().getName();
+        if (c instanceof Convert.Unrepresentable || type.equals("io.debezium.text.ParsingException")) {
+            return true; // our own fixed texts; a DDL statement of the source (the control plane reads this one)
+        }
+        if (quotesValues(c)) {
+            return false;
+        }
+        if (c instanceof java.net.SocketException || c instanceof java.net.UnknownHostException || c instanceof java.net.SocketTimeoutException
+            || c instanceof javax.net.ssl.SSLException || c instanceof java.security.GeneralSecurityException || c instanceof java.nio.file.FileSystemException
+            || type.startsWith("com.github.shyiko.mysql.binlog.network.")) {
+            return true;
+        }
+        if (c instanceof java.sql.SQLException s) {
+            String state = String.valueOf(s.getSQLState());
+            if (state.startsWith("08") || state.startsWith("28")) {
+                return true;
+            }
+        }
+        return c.getMessage() != null && SAFE_TEXT.matcher(c.getMessage()).find();
+    }
+
+    /** The class names of up to six causes, with the texts of those that hold no row value. */
+    static String safeCauses(String message, Throwable t) {
+        String head = message == null ? "" : message;
+        boolean values = false;
+        for (Throwable c = t; c != null && !values; c = c.getCause() == c ? null : c.getCause()) {
+            values = quotesValues(c);
+        }
+        // Debezium's own sentence can end in the text of the exception: past the colon it is kept only for the failures a user has to act on
+        if (head.indexOf(':') >= 0 && (values || !SAFE_TEXT.matcher(head).find())) {
+            head = head.substring(0, head.indexOf(':'));
+        }
+        StringBuilder b = new StringBuilder(head);
+        int n = 0;
+        for (Throwable c = t; c != null && n < 6; c = c.getCause() == c ? null : c.getCause(), n++) {
+            b.append(" | ").append(c.getClass().getSimpleName());
+            if (c.getMessage() != null && safeText(c)) {
+                b.append(": ").append(c.getMessage());
+            }
+        }
+        return b.toString();
+    }
+
     /** The class names of the causes, and only the texts that Debezium writes about a column (table, column and type, never a value). */
     static String withoutValues(String message, Throwable t) {
         StringBuilder b = new StringBuilder();
@@ -619,6 +682,21 @@ public class Runner {
             super(message);
             this.code = code;
         }
+    }
+
+    private java.util.function.Consumer<String> replacedColumns = table -> { };
+
+    /** Takes the columns of one table out of the queue of replaced values; the other tables wait for their own event. */
+    static List<String> takeReplaced(java.util.Queue<String[]> replaced, String table) {
+        List<String> out = new ArrayList<>();
+        for (var i = replaced.iterator(); i.hasNext(); ) {
+            String[] r = i.next();
+            if (r[0].equals(table)) {
+                out.add(r[1]);
+                i.remove();
+            }
+        }
+        return out;
     }
 
     /**
@@ -798,6 +876,7 @@ public class Runner {
         }
         ev.put("structureId", sid);
         zeroDateKey(key, r.keySchema());
+        replacedColumns.accept(key);
         List<Field> cols = rowSchema.fields();
         long bytes = 64;
         if (v.get("before") != null && !"r".equals(op) && !"c".equals(op)) {

@@ -580,6 +580,69 @@ class RunnerUnitTest {
     }
 
     @Test
+    void anEngineFailureKeepsTheReasonAndNoRowValue() {
+        // the common failures stay useful
+        Object[][] useful = {
+            {new java.net.ConnectException("Connection refused: connect"), "Connection refused"},
+            {new java.net.UnknownHostException("db.example"), "db.example"},
+            {new javax.net.ssl.SSLHandshakeException("PKIX path building failed"), "PKIX path building failed"},
+            {new java.sql.SQLException("Access denied for user 'cdc'@'10.0.0.5' (using password: YES)", "28000", 1045), "Access denied for user"},
+            {new java.sql.SQLException("The SELECT permission was denied on the object 'items'", "S0005", 229), "permission was denied"},
+            {new java.sql.SQLException("ORA-01031: insufficient privileges", "42000", 1031), "insufficient privileges"},
+            {new io.debezium.DebeziumException("The connector is trying to read binlog starting at SourceInfo, but this is no longer available on the server"), "no longer available"},
+            {new io.debezium.DebeziumException("The db history topic is missing"), "history topic is missing"},
+            {new io.debezium.DebeziumException("Connector configuration is not valid. Error for property 'x'"), "configuration is not valid"},
+            {new io.debezium.text.ParsingException(null, "Trying to change column qty in shop.t table, which does not exist"), "does not exist"},
+        };
+        for (Object[] u : useful) {
+            Throwable wrapped = new org.apache.kafka.connect.errors.ConnectException("An exception occurred in the change event producer.", (Throwable) u[0]);
+            String text = Runner.safeCauses("Stopping connector after error.", wrapped);
+            assertTrue(text.contains((String) u[1]), text);
+            assertTrue(text.contains(u[0].getClass().getSimpleName()), text);
+        }
+        // a planted value in the exceptions of a value, and in Debezium's sentence about it
+        String planted = "planted-value-42";
+        Throwable[] quoting = {
+            new IllegalArgumentException("Unable to convert to LocalTime from unexpected value '" + planted + "'"),
+            new java.time.DateTimeException("Invalid date " + planted),
+            new NumberFormatException("For input string: \"" + planted + "\""),
+            new ClassCastException(planted),
+            new org.apache.kafka.connect.errors.DataException("Invalid value " + planted),
+            new java.sql.SQLDataException("value " + planted + " connection refused", "22000"),
+            new java.sql.SQLException("Duplicate entry '" + planted + "'", "23000", 1062),
+            new RuntimeException("row " + planted),
+        };
+        for (Throwable q : quoting) {
+            String text = Runner.safeCauses("Stopping connector after error in the application's handler method: " + q.getMessage(), new RuntimeException("Key " + planted, q));
+            assertFalse(text.contains(planted), text);
+            assertTrue(text.contains(q.getClass().getSimpleName()), text);
+        }
+    }
+
+    @Test
+    void aReplacedValueIsToldOnlyForItsOwnTable() {
+        java.util.Queue<String[]> q = new java.util.ArrayDeque<>();
+        q.add(new String[] {"src.a", "d"});
+        q.add(new String[] {"src.b", "d"});
+        q.add(new String[] {"src.a", "e"});
+        assertEquals(java.util.List.of("d", "e"), Runner.takeReplaced(q, "src.a"));
+        assertEquals(1, q.size());
+        assertEquals(java.util.List.of(), Runner.takeReplaced(q, "src.a"));
+    }
+
+    /** The literals the runner writes for a zero date of a NOT NULL column; the Go mapper's forward function and Canon are tested against the same ones. */
+    @Test
+    void theZeroDateOfEveryTypeAndPrecisionIsWrittenAsOneLiteral() {
+        ZeroDates.converted = (table, column) -> { };
+        assertEquals("0001-01-01", Convert.value(io.debezium.time.Date.schema(), zeroDates("DATE", -1, false, "z").apply(null)));
+        for (int p = 0; p <= 6; p++) {
+            var dt = p <= 3 ? io.debezium.time.Timestamp.schema() : io.debezium.time.MicroTimestamp.schema();
+            assertEquals("0001-01-01 00:00:00", Convert.value(dt, zeroDates("DATETIME", p, false, "z" + p).apply(null)), "datetime " + p);
+            assertEquals("0001-01-01 00:00:00+00", Convert.value(io.debezium.time.ZonedTimestamp.schema(), zeroDates("TIMESTAMP", p, false, "zt" + p).apply(null)), "timestamp " + p);
+        }
+    }
+
+    @Test
     void theSequenceNamesAnySourceAllowsAreRead() {
         for (String bare : new String[] {"(NEXT VALUE FOR [src].[my-seq])", "(NEXT VALUE FOR [s o].[sé q.x])", "\"S\".\"MY-SEQ\".\"NEXTVAL\"", "nextval(`src`.`a b`)"}) {
             assertFalse(CutoverCatalog.sequenceInsideExpression(bare), bare);
