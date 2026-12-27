@@ -21,6 +21,12 @@ import (
 // SQL console.
 func noLogin(t *testing.T, f *incomingFixture, db, when string) {
 	t.Helper()
+	refusedEverywhere(t, f, db, when, true)
+}
+
+// refusedEverywhere is noLogin; with shut false only the logins over TCP are tried, which the rules of the transfer refuse from before the private database exists.
+func refusedEverywhere(t *testing.T, f *incomingFixture, db, when string, shut bool) {
+	t.Helper()
 	ctx := context.Background()
 	for i, n := range f.c.Nodes {
 		var sockets string
@@ -28,7 +34,11 @@ func noLogin(t *testing.T, f *incomingFixture, db, when string) {
 			t.Fatal(err)
 		}
 		socket, _, _ := strings.Cut(sockets, ",")
-		for _, try := range [][2]string{{"127.0.0.1", "disable"}, {"127.0.0.1", "require"}, {n.Host, "disable"}, {n.Host, "require"}, {strings.TrimSpace(socket), "disable"}} {
+		tries := [][2]string{{"127.0.0.1", "disable"}, {"127.0.0.1", "require"}, {n.Host, "disable"}, {n.Host, "require"}}
+		if shut {
+			tries = append(tries, [2]string{strings.TrimSpace(socket), "disable"})
+		}
+		for _, try := range tries {
 			cfg, err := pgx.ParseConfig("sslmode=" + try[1])
 			if err != nil {
 				t.Fatal(err)
@@ -43,6 +53,9 @@ func noLogin(t *testing.T, f *incomingFixture, db, when string) {
 				t.Errorf("%s: server %d over %v: not refused by the access rules: %v", when, i, try, err)
 			}
 		}
+	}
+	if !shut {
+		return
 	}
 	if code, body := f.leader.Do("POST", "/query", map[string]any{"database": db, "sql": "select 1"}, nil); code != 404 {
 		t.Errorf("%s: the SQL console answers %d for the private database: %v", when, code, body)
@@ -68,13 +81,39 @@ func TestLiveTransferIncomingThePrivateDatabaseIsShut(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	var f *incomingFixture
 	reached := func(step string) {
+		defer func() {
+			if t.Failed() && f != nil {
+				_, body := f.leader.Do("GET", "/live-transfers", nil, nil)
+				t.Logf("waiting for %s; the transfers: %v", step, body)
+				var e string
+				_ = f.c.Nodes[0].ServicePG("kingres_system").QueryRow(context.Background(), "SELECT coalesce(string_agg(kind || ' ' || state || ' ' || coalesce(error::text, ''), '; '), '') FROM kingres_cp.task WHERE kind LIKE 'transfer.%'").Scan(&e)
+				t.Logf("the tasks: %.1500s", e)
+				for i, n := range f.c.Nodes {
+					for _, line := range strings.Split(n.LogTail(200000), "\n") {
+						if strings.Contains(line, "not proved shut") {
+							t.Logf("server %d: %.600s", i, line)
+							break
+						}
+					}
+				}
+			}
+		}()
 		until(t, 8*time.Minute, "the transfer to reach "+step, func() bool {
 			b, err := os.ReadFile(filepath.Join(hold, "live.at"))
-			return err == nil && strings.TrimSpace(string(b)) == step
+			if err == nil && strings.TrimSpace(string(b)) == step {
+				return true
+			}
+			if f != nil {
+				if _, body := f.leader.Do("GET", "/live-transfers", nil, nil); strings.Contains(fmt.Sprint(body), "state:failed") {
+					t.Fatalf("the transfer failed before %s", step)
+				}
+			}
+			return false
 		})
 	}
-	f := newIncomingFixture(t)
+	f = newIncomingFixture(t)
 	f.sx("CREATE TABLE public.dq (id serial PRIMARY KEY, v text)")
 	f.sx("INSERT INTO public.dq (v) SELECT 'd' || g FROM generate_series(1, 500) g")
 	f.sx("ALTER TABLE public.dq OWNER TO puller")
@@ -82,7 +121,7 @@ func TestLiveTransferIncomingThePrivateDatabaseIsShut(t *testing.T) {
 	if !f.leader.Login("inuser", "IN-Passw0rd-user-1") {
 		t.Fatal("login")
 	}
-	holdAt("in.copying")
+	holdAt("in.structure")
 	tables := []any{
 		map[string]any{"schema": "public", "name": "ia", "kind": "local"}, map[string]any{"schema": "public", "name": "ib", "kind": "local"},
 		map[string]any{"schema": "public", "name": "sq", "kind": "local"},
@@ -90,8 +129,42 @@ func TestLiveTransferIncomingThePrivateDatabaseIsShut(t *testing.T) {
 	out := f.leader.Expect(201, "POST", "/live-transfers/incoming", map[string]any{"databaseName": "landed", "connectionId": f.conn, "tables": tables})
 	id := int64(out["transferId"].(float64))
 	f.leader.Login(clustertest.AdminUser, clustertest.AdminPass)
-	reached("in.copying")
+	reached("in.structure")
 	priv := privateNameOf(t, f.c, id)
+	refusedEverywhere(t, f, priv, "before the structure", false)
+
+	// a session of the role that is open on another server when the structure is made: over its local socket, the one way in that is open then
+	other := f.c.Nodes[1]
+	if !other.Login("inuser", "IN-Passw0rd-user-1") {
+		t.Fatal("login on the second server")
+	}
+	defer other.Login(clustertest.AdminUser, clustertest.AdminPass)
+	if _, err := other.ServicePG("postgres").Exec(ctx, "GRANT CONNECT ON DATABASE "+priv+" TO inuser"); err != nil {
+		t.Fatal(err)
+	}
+	var sockets string
+	if err := other.ServicePG("postgres").QueryRow(ctx, "SHOW unix_socket_directories").Scan(&sockets); err != nil {
+		t.Fatal(err)
+	}
+	socket, _, _ := strings.Cut(sockets, ",")
+	cfg, err := pgx.ParseConfig("sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Host, cfg.Port, cfg.Database, cfg.User, cfg.Fallbacks = strings.TrimSpace(socket), uint16(other.PGPort), priv, "inuser", nil //nolint:gosec // test ports
+	old, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		t.Fatalf("the session on the second server: %v", err)
+	}
+	defer func() { _ = old.Close(ctx) }()
+	release()
+	time.Sleep(2 * time.Second)
+	holdAt("in.copying")
+	reached("in.copying")
+	if _, err := old.Exec(ctx, "SELECT 1"); err == nil {
+		t.Error("the session of the role on the second server lives on after the structure step")
+	}
+	other.Login(clustertest.AdminUser, clustertest.AdminPass)
 	noLogin(t, f, priv, "at the start of the copy")
 
 	restart := func() {
@@ -118,7 +191,7 @@ func TestLiveTransferIncomingThePrivateDatabaseIsShut(t *testing.T) {
 	}
 	until(t, 3*time.Minute, "the restarted servers to take a sign-in", func() bool { return f.leader.Login(clustertest.AdminUser, clustertest.AdminPass) })
 	reached("in.indexes")
-	if _, err := f.c.Nodes[0].ServicePG("kingres_system").Exec(ctx, "DELETE FROM kingres_cp.cluster_setting WHERE key = 'livetransfer.in.closed'"); err != nil {
+	if _, err := f.c.Nodes[0].ServicePG("kingres_system").Exec(ctx, "DELETE FROM kingres_cp.cluster_setting WHERE key IN ('livetransfer.in.closed', 'livetransfer.in.proved')"); err != nil {
 		t.Fatal(err)
 	}
 	holdAt("in.streaming")
@@ -167,6 +240,27 @@ func TestLiveTransferIncomingThePrivateDatabaseIsShut(t *testing.T) {
 	if last["state"] == "paused" {
 		f.leader.Expect(200, "POST", fmt.Sprintf("/live-transfers/%d/resume", id), nil)
 	}
+	f.wait(id, 5*time.Minute, "streaming")
+
+	// a server that cannot be asked holds the stream, although the rows of these tables are all on the leader's server
+	f.leader.Expect(200, "POST", fmt.Sprintf("/live-transfers/%d/pause", id), nil)
+	f.wait(id, time.Minute, "paused")
+	f.c.Nodes[2].Kill()
+	f.sx("UPDATE public.ia SET v = 'server_down' WHERE id < 10")
+	f.leader.Expect(200, "POST", fmt.Sprintf("/live-transfers/%d/resume", id), nil)
+	leaderDB := f.c.Nodes[0].ServicePG(priv)
+	applied := func() (n int) {
+		if err := leaderDB.QueryRow(ctx, "SELECT count(*) FROM public.ia WHERE v = 'server_down'").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	time.Sleep(90 * time.Second)
+	if n := applied(); n != 0 {
+		t.Errorf("%d changes were applied while a server could not be asked", n)
+	}
+	f.c.Nodes[2].Start()
+	until(t, 5*time.Minute, "the stream to go on", func() bool { return applied() > 0 })
 	f.wait(id, 5*time.Minute, "streaming")
 
 	f.leader.Expect(200, "POST", fmt.Sprintf("/live-transfers/%d/cutover", id), map[string]any{"confirm": "the writers of the source are stopped", "verification": "checksums"})

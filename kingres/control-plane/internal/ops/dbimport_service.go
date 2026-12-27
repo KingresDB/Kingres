@@ -106,6 +106,17 @@ func (o *Ops) applyImportKind(ctx context.Context, kind string, raw json.RawMess
 			return true, err
 		}
 		return true, o.setupPrivateLocal(ctx, p)
+	case ApplyIncomingDoor:
+		var p doorOp
+		if err := strictJSON(raw, &p); err != nil {
+			return true, err
+		}
+		err := o.incomingDoorLocal(ctx, p)
+		if err != nil && o.Log != nil {
+			// the server that asked is told only that the check failed
+			o.Log.Warn("the private database of an incoming transfer is not proved shut on this server", "database", p.Name, "error", err)
+		}
+		return true, err
 	case ApplyImportAccess:
 		var p importAccessOp
 		if err := strictJSON(raw, &p); err != nil {

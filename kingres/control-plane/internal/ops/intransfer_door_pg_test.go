@@ -88,6 +88,12 @@ func TestIntegrationIncomingDoorCheck(t *testing.T) {
 		refused(x.want)
 		exec(c, x.unmake)
 	}
+	// a function or an operator of the role is refused also when no table reaches it: a later statement could name it
+	refused("of a role that is not a superuser")
+	exec(c, `DROP FUNCTION public.g(int)`, `DROP FUNCTION public.f()`,
+		// the constructors of a range type belong to the type, and the right on the progress row that a role was given opens nothing to it
+		`CREATE TYPE public.r AS RANGE (subtype = int4)`, `ALTER TYPE public.r OWNER TO door_u`,
+		`GRANT USAGE ON SCHEMA kingres_transfer TO door_u`, `GRANT SELECT, UPDATE ON kingres_transfer.progress TO door_u`)
 	if err := checkDoor(ctx, c, priv); err != nil {
 		t.Fatalf("after all: %v", err)
 	}

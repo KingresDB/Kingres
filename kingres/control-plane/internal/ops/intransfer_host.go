@@ -189,6 +189,9 @@ func (o *Ops) IncomingRunStatements(ctx context.Context, conn *pgx.Conn, priv, n
 	if strings.Trim(sql, "; \t\r\n") == "" {
 		return 0, nil // nothing to run (an empty list of statements joined)
 	}
+	if err := incomingPhase(name, sql); err != nil {
+		return 0, err
+	}
 	if err := o.IncomingCheckFunctions(ctx, priv, sql); err != nil {
 		return 0, err
 	}
@@ -434,4 +437,31 @@ func (o *Ops) IncomingCheckFunctions(ctx context.Context, priv, sql string) erro
 // sequences, creation, setup) work in. A clone or a snapshot database has its own prefix and its own calls (review M8).
 func importOrTransferName(name string) bool {
 	return strings.HasPrefix(name, importdb.Prefix) || strings.HasPrefix(name, importdb.TransferPrefix)
+}
+
+// incomingPhases are the steps that run statements of the source in a service session, and the one kind of statement that each of them accepts.
+var incomingPhases = map[string]struct{ kind, constraint string }{
+	"indexes":      {kind: "CREATE INDEX"},
+	"foreign keys": {kind: "ALTER TABLE ADD CONSTRAINT", constraint: "FOREIGN KEY"},
+}
+
+// incomingPhase refuses, before anything runs, the statements of such a step when one of them is not of its kind.
+func incomingPhase(name, sql string) error {
+	want, ok := incomingPhases[name]
+	if !ok {
+		return nil
+	}
+	plan, err := sqlshape.ParseFile(strings.NewReader(sql), name, sqlshape.Hints{})
+	if err != nil {
+		return errors.New("the structure could not be read as statements")
+	}
+	if len(plan.Refused) > 0 {
+		return refusedError(plan.Refused)
+	}
+	for i, st := range plan.Statements {
+		if st.Kind != want.kind || st.Constraint != want.constraint {
+			return fmt.Errorf("statement %d of the %s is not of the kind that this step runs", i+1, name)
+		}
+	}
+	return nil
 }

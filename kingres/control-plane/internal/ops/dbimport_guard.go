@@ -317,13 +317,18 @@ func reachSQL() string {
 
 // reachFinding walks the dependencies of the table and returns the description of the first object that carries code and is not trusted, or "".
 func reachFinding(ctx context.Context, tx pgx.Tx, rel string) (string, error) {
+	return reachFindingFrom(ctx, tx, "SELECT pg_catalog.to_regclass($1::pg_catalog.text)::pg_catalog.oid", rel)
+}
+
+// reachFindingFrom is reachFinding from the tables that the query tables selects, with arg as its parameter $1.
+func reachFindingFrom(ctx context.Context, tx pgx.Tx, tables, arg string) (string, error) {
 	exts := []string{"plpgsql"}
 	for e := range exprExtensions {
 		exts = append(exts, e)
 	}
 	sort.Strings(exts)
 	var what *string
-	err := tx.QueryRow(ctx, reachSQL(), rel, exts).Scan(&what)
+	err := tx.QueryRow(ctx, strings.Replace(reachSQL(), "SELECT pg_catalog.to_regclass($1::pg_catalog.text)::pg_catalog.oid", tables, 1), arg, exts).Scan(&what)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}

@@ -11,27 +11,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/KingresDB/Kingres/kingres/control-plane/internal/importdb"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/transfer"
 )
 
 // The private database of an incoming transfer is shut once its structure is made: pg_hba.conf refuses every login to it that is not a node session or kingresd
 // (instance.TransferRule.Closed). Before a step writes there, IncomingCheckDoor proves that on the server it writes on.
 
-// IncomingCheckDoor checks, on the server of the service sessions, that the private database is shut and fit to be written: the service role owns it, pg_hba.conf
-// refuses logins to it, sessions of other roles that are still open are ended, the progress schema is absent or the control plane's own, and no table reaches a
-// trigger, a rule or code of a role that is not a superuser. It writes nothing to the database.
-func (o *Ops) IncomingCheckDoor(ctx context.Context, priv string) error {
-	if !importdb.HasPrefix(priv) {
-		return errors.New("this database cannot be changed")
-	}
-	c, err := o.serviceConnFor(ctx, priv)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
-	return checkDoor(ctx, c, priv)
-}
+// checkDoor checks, on a session of the service role in the private database of one instance, that the database is shut and fit to be written: the service role owns it,
+// pg_hba.conf refuses logins to it, sessions of other roles that are still open are ended, the progress schema is absent or the control plane's own, and no table
+// reaches a trigger, a rule or code of a role that is not a superuser. It writes nothing to the database.
 
 func doorRefusal(format string, args ...any) error {
 	return transfer.Errorf(transfer.CodeForbidden, false, "the private database of the transfer cannot be written: "+format, args...)
@@ -104,13 +92,55 @@ func checkPrivateObjects(ctx context.Context, c *pgx.Conn) error {
 			UNION ALL SELECT 'the schema kingres_transfer has a function' FROM s JOIN pg_catalog.pg_proc p ON p.pronamespace = s.oid) v LIMIT 1`).Scan(&foreign)
 	switch {
 	case err == nil:
-		return doorRefusal("%s; abandon the transfer and start it again", foreign)
+		return doorRefusal("%s; the source must have no schema kingres_transfer and no object that stands for it; rename it at the source, then abandon the transfer and start it again", foreign)
 	case !errors.Is(err, pgx.ErrNoRows):
 		return err
 	}
-	rows, err := c.Query(ctx, `SELECT pg_catalog.format('%I.%I', n.nspname, c.relname) FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-		WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition AND n.nspname !~ '^pg_' AND n.nspname NOT IN ('information_schema', 'kingres')
-			AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.objid = c.oid AND d.deptype = 'e') ORDER BY 1`)
+	// One walk over all the tables together says whether any of them reaches such code; they are then walked one by one to name it.
+	any, err := reachOfAll(ctx, c)
+	if err != nil {
+		return fmt.Errorf("the code of the tables could not be checked: %w", err)
+	}
+	if any {
+		if err := nameTheReach(ctx, c); err != nil {
+			return err
+		}
+	}
+	// The statements that the control plane runs later name functions and operators; none of the source is made, so one that no superuser owns is not the
+	// control plane's (the constructors of a range type belong to the type).
+	var code string
+	err = c.QueryRow(ctx, `SELECT pg_catalog.pg_describe_object(x.classid, x.oid, 0) FROM (
+			SELECT 'pg_catalog.pg_proc'::pg_catalog.regclass AS classid, oid, proowner AS owner FROM pg_catalog.pg_proc WHERE oid >= 16384
+			UNION ALL SELECT 'pg_catalog.pg_operator'::pg_catalog.regclass, oid, oprowner FROM pg_catalog.pg_operator WHERE oid >= 16384) x
+		JOIN pg_catalog.pg_roles r ON r.oid = x.owner
+		WHERE NOT r.rolsuper AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = x.classid AND d.objid = x.oid AND d.deptype IN ('e', 'i')) LIMIT 1`).Scan(&code)
+	switch {
+	case err == nil:
+		return doorRefusal("it holds %s of a role that is not a superuser; abandon the transfer and start it again", code)
+	case !errors.Is(err, pgx.ErrNoRows):
+		return err
+	}
+	return nil
+}
+
+// userTables are the tables that checkPrivateObjects walks.
+const userTables = `FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+	WHERE c.relkind IN ('r', 'p') AND NOT c.relispartition AND n.nspname !~ '^pg_' AND n.nspname NOT IN ('information_schema', 'kingres')
+		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend d WHERE d.classid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.objid = c.oid AND d.deptype = 'e')`
+
+func reachOfAll(ctx context.Context, c *pgx.Conn) (bool, error) {
+	var what string
+	err := inTx(ctx, c, func(tx pgx.Tx) error {
+		var ferr error
+		what, ferr = reachFindingFrom(ctx, tx, "SELECT c.oid "+userTables+" AND $1::pg_catalog.text IS NOT NULL", "all")
+		return ferr
+	})
+	return what != "", err
+}
+
+// nameTheReach refuses with the first table that reaches code that is not trusted.
+func nameTheReach(ctx context.Context, c *pgx.Conn) error {
+	rows, err := c.Query(ctx, `SELECT pg_catalog.format('%I.%I', n.nspname, c.relname) `+userTables+` ORDER BY 1`)
 	if err != nil {
 		return err
 	}
@@ -128,7 +158,7 @@ func checkPrivateObjects(ctx context.Context, c *pgx.Conn) error {
 			return fmt.Errorf("the code of %s could not be checked: %w", rel, err)
 		}
 		if what != "" {
-			return doorRefusal("%s reaches %s, which is not trusted; abandon the transfer and start it again", rel, what)
+			return doorRefusal("%s reaches %s, which is not trusted: a transfer started again from the same source ends the same way, so remove that trigger, rule, default, constraint or index from the table at the source, or leave the table out; then abandon the transfer and start it again", rel, what)
 		}
 	}
 	return nil
