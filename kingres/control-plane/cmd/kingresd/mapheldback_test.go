@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -186,10 +187,11 @@ type resolveRig struct {
 	m       *mapFailover
 	answers map[string]any // mapBootstrapStatus, or an error
 	// mu guards ended: the loop of a watch ends the hold on its own goroutine while the test reads the count
-	mu     sync.Mutex
-	ended  int
-	endErr error
-	cand   string // the server that the hold was made for ("": no record)
+	mu                sync.Mutex
+	ended             int
+	endErr            error
+	without, standbys []string // what the hold was ended with
+	cand              string   // the server that the hold was made for ("": no record)
 }
 
 // endedNow reads the count of ended holds while a loop may still run.
@@ -217,7 +219,13 @@ func newResolveRig(t *testing.T, answers map[string]any) *resolveRig {
 		}
 		return errors.New("no answer")
 	}
-	m.endHold = func(context.Context) error { r.mu.Lock(); defer r.mu.Unlock(); r.ended++; return r.endErr }
+	m.endHold = func(_ context.Context, unpromoted, without []string) error {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.ended++
+		r.standbys, r.without = unpromoted, without
+		return r.endErr
+	}
 	return r
 }
 
@@ -712,5 +720,24 @@ func TestARepeatedAbandonDoesNotTakeAHeldLeaseForReleased(t *testing.T) {
 	ans, err := m.abandonLocalFull(ctx, "operator again")
 	if err != nil || !ans.Abandoned || ans.ResumedServer != "s1" || resumed != 1 || m.releasePending.Load() {
 		t.Fatalf("the repeat after the lease was let go of: %+v %v (resumed %d)", ans, err, resumed)
+	}
+}
+
+// The hold is ended with the servers that show a standby and with those that say they keep no instance of the group, and with no silent one.
+func TestTheEndOfAHoldNamesTheServersWithoutAnInstance(t *testing.T) {
+	r := newResolveRig(t, map[string]any{"s2": mapBootstrapStatus{Standby: "in_recovery"}, "s3": mapBootstrapStatus{Standby: "none"}})
+	r.cand = "s2"
+	r.m.heldBack = func() bool { return true }
+	if ok, why := r.m.resolveHeldBack(context.Background(), false, ""); !ok {
+		t.Fatal(why)
+	}
+	if !slices.Equal(r.standbys, []string{"s2"}) || !slices.Equal(r.without, []string{"s3"}) {
+		t.Fatalf("standbys %v, without %v", r.standbys, r.without)
+	}
+	r = newResolveRig(t, map[string]any{"s2": mapBootstrapStatus{Standby: "in_recovery"}, "s3": errors.New("down")})
+	r.cand = "s2"
+	r.m.heldBack = func() bool { return true }
+	if ok, why := r.m.resolveHeldBack(context.Background(), false, ""); !ok || len(r.without) != 0 {
+		t.Fatalf("%v %q: without %v", ok, why, r.without)
 	}
 }

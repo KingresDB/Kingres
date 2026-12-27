@@ -585,27 +585,49 @@ func (m *Manager) Highest(ctx context.Context, group int32, force bool) (int64, 
 }
 
 // Retake gives the group back to this server after a failover that did not promote: when the highest epoch belongs to one of unpromoted,
-// which the leader has proved to be a standby still, a claim above it is written. Any other owner of a higher epoch is left alone.
-func (m *Manager) Retake(ctx context.Context, group int32, unpromoted []string) error {
-	if m.c.Epoch == nil || len(unpromoted) == 0 {
+// which the leader has proved to be a standby still, a claim above it is written. without are the servers that say they keep no instance of
+// the group. It returns nil when nothing newer than this directory's epoch needs taking back or a claim for it exists already; a refusal is an
+// error, and the caller keeps its hold and asks again.
+func (m *Manager) Retake(ctx context.Context, group int32, unpromoted, without []string) error {
+	if m.c.Epoch == nil {
 		return nil
 	}
 	top, _, err := m.probe(ctx, group, m.memberList(), false)
 	if err != nil {
 		return err
 	}
-	if top.Epoch <= m.c.Epoch(group) || !slices.Contains(unpromoted, top.Owner) {
+	own := m.c.Epoch(group)
+	if top.Epoch <= own || top.Owner == "" || top.Owner == m.c.Self {
 		return nil
 	}
-	if top.Epoch > m.c.Epoch(group)+1 {
-		// More than one epoch was taken since this directory: another server than the last owner may have promoted and be silent now.
+	if c, have := readClaim(m.c.Dir, group); have && c.At >= top.Epoch {
+		return nil
+	}
+	const wayOut = "; bring it back, or, only if it is lost for good, run kingresd -take-epoch on this server"
+	if !slices.Contains(unpromoted, top.Owner) {
+		return fmt.Errorf("lease: epoch %d of shard group %d is recorded for %s, which did not show its standby in recovery%s", top.Epoch, group, top.Owner, wayOut)
+	}
+	if top.Epoch != own+1 || !m.majorityRecords(ctx, group, m.memberList(), top) {
+		// Another server than this owner may have promoted and be silent now.
 		for _, s := range m.memberList() {
-			if s != m.c.Self && !slices.Contains(unpromoted, s) {
-				return nil
+			if s != m.c.Self && !slices.Contains(unpromoted, s) && !slices.Contains(without, s) {
+				return fmt.Errorf("lease: %s did not show that it promoted nothing in shard group %d, and another server than %s may have%s", s, group, top.Owner, wayOut)
 			}
 		}
 	}
 	return ClaimEpoch(m.c.Dir, group, Claim{At: top.Epoch, Made: m.now()})
+}
+
+// majorityRecords says that a majority of the members records this owner at this epoch: then no other server can have had a majority for the
+// same epoch, and only its owner can have promoted with it.
+func (m *Manager) majorityRecords(ctx context.Context, group int32, members []string, rec EpochRecord) bool {
+	n := 0
+	for _, a := range m.ask(ctx, members, Request{Group: group, DurationMs: m.c.Duration.Milliseconds(), DryRun: true, NoData: true}) {
+		if a.err == nil && a.r.Epoch == rec.Epoch && a.r.Owner == rec.Owner {
+			n++
+		}
+	}
+	return n >= majority(members)
 }
 
 // HeldPrimary is a primary this server holds back because of the epochs, and why.
@@ -737,7 +759,8 @@ func (m *Manager) RetryRestored(ctx context.Context) {
 
 // RetakeUnused gives the group back to the primary directory of this server after a failover that did not promote (POST /failover/retake).
 // expected is the epoch the caller saw: anything else does nothing. unused is asked whether the owner of that epoch, and every other server
-// (or, with onlyOwner, every other one that answers: the epoch is the next after this directory's, so nobody else can have promoted), never
+// (or, with onlyOwner, every other one that answers: the epoch is the next after this directory's and a majority records its owner, so nobody
+// else can have promoted), never
 // promoted; its error leaves this server held. The records are read again after it, and a claim that was made already is not
 // made again. The claim itself is void if anything newer than expected exists when a round asks for it, and the start needs a majority.
 func (m *Manager) RetakeUnused(ctx context.Context, group int32, expected int64, unused func(ctx context.Context, owner string, onlyOwner bool) error) (bool, error) {
@@ -758,7 +781,8 @@ func (m *Manager) RetakeUnused(ctx context.Context, group int32, expected int64,
 	if c, have := readClaim(m.c.Dir, group); have && c.At >= expected {
 		return false, nil
 	}
-	if err := unused(ctx, top.Owner, expected == m.c.Epoch(group)+1); err != nil {
+	onlyOwner := expected == m.c.Epoch(group)+1 && m.majorityRecords(ctx, group, m.memberList(), top)
+	if err := unused(ctx, top.Owner, onlyOwner); err != nil {
 		m.mu.Lock()
 		if m.retakeWhy == nil {
 			m.retakeWhy = map[int32]string{}

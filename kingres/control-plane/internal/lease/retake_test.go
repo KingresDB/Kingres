@@ -6,6 +6,7 @@ package lease
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 )
@@ -125,18 +126,91 @@ func TestRetakeAfterTwoEpochs(t *testing.T) {
 	if len(only) != 2 || !only[0] || only[1] {
 		t.Fatalf("only the owner: %v", only)
 	}
-	if err := s0.m.Retake(ctx, mg, []string{"s1"}); err != nil || recorded(s0) {
+	if err := s0.m.Retake(ctx, mg, []string{"s1"}, nil); err == nil || recorded(s0) {
 		t.Fatalf("taken back although s2 is silent: %v", err)
 	}
-	if err := s0.m.Retake(ctx, mg, []string{"s2", "s1"}); err != nil || !recorded(s0) {
+	if err := s0.m.Retake(ctx, mg, []string{"s2", "s1"}, nil); err != nil || !recorded(s0) {
 		t.Fatalf("not taken back although every other member shows a standby: %v", err)
 	}
 	w.drain()
 
 	// one epoch: the owner alone is enough
 	w, s0, _, _ = overtaken(t)
-	if err := s0.m.Retake(ctx, mg, []string{"s1"}); err != nil || !recorded(s0) {
+	if err := s0.m.Retake(ctx, mg, []string{"s1"}, nil); err != nil || !recorded(s0) {
 		t.Fatalf("one epoch: %v", err)
+	}
+	w.drain()
+}
+
+// Review of the retake: two servers can record the same epoch number, one only on its own grantor and one by majority, and only the second can
+// have promoted. An owner that a majority does not record cannot vouch for the others: the server stays held while another one is silent.
+func TestRetakeTieOfOneEpoch(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t, 1, 3, false, false)
+	w.ticks(10)
+	s0, s1, s2 := w.servers["s0"], w.servers["s1"], w.servers["s2"]
+	e := s0.dir.epoch + 1
+	w.crash(s0)
+	w.clk.Advance(2*dur + 2*margin)
+	for _, x := range []struct {
+		g   *Grantor
+		who string
+	}{{s2.g, "s2"}, {s1.g, "s1"}, {s0.g, "s1"}} {
+		if r, err := x.g.Decide(x.who, Request{Group: mg, Epoch: e, Claim: true, DurationMs: dur.Milliseconds()}, dur); !r.Granted || err != nil {
+			t.Fatal(r, err)
+		}
+	}
+	w.crash(s1) // the server that a majority records, and that may have promoted and written
+	w.clk.Advance(2*dur + 2*margin)
+	w.boot(s0)
+	w.ticks(10)
+	for range 40 {
+		claimed, _ := s0.m.RetakeUnused(ctx, mg, e, func(_ context.Context, owner string, onlyOwner bool) error {
+			if onlyOwner {
+				t.Fatalf("%s is taken for the only server that can have promoted", owner)
+			}
+			return errors.New("s1 is silent")
+		})
+		if claimed {
+			t.Fatal("claimed")
+		}
+		if err := s0.m.Retake(ctx, mg, []string{"s2"}, nil); err == nil {
+			if _, ok := readClaim(s0.m.c.Dir, mg); ok {
+				t.Fatal("the resume path claimed")
+			}
+		}
+	}
+	w.drain()
+}
+
+// A server without an instance of the group is no hindrance; a refusal is an error, never a silent nil, and a claim made by the operator ends it.
+func TestRetakeWithAServerWithoutAnInstance(t *testing.T) {
+	ctx := context.Background()
+	recorded := func(s *mserver) bool { _, ok := readClaim(s.m.c.Dir, mg); return ok }
+	w, s0, s1, _ := overtaken(t)
+	e, err := s1.m.TakeEpoch(ctx, mg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.ticks(5)
+	if err := s0.m.Retake(ctx, mg, nil, nil); err == nil || recorded(s0) {
+		t.Fatalf("no server shows a standby: %v", err)
+	}
+	if err := s0.m.Retake(ctx, mg, []string{"s1"}, nil); err == nil || recorded(s0) {
+		t.Fatalf("s2 is silent: %v", err)
+	}
+	if err := s0.m.Retake(ctx, mg, []string{"s1"}, []string{"s2"}); err != nil || !recorded(s0) {
+		t.Fatalf("s2 keeps no instance: %v", err)
+	}
+	// the operator's claim (kingresd -take-epoch) ends the refusal although nobody shows a standby
+	if err := os.Remove(MarkerPath(s0.m.c.Dir, ClaimMarker, mg)); err != nil {
+		t.Fatal(err)
+	}
+	if err := ClaimEpoch(s0.m.c.Dir, mg, Claim{At: e, Forced: true, Made: s0.m.now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s0.m.Retake(ctx, mg, nil, nil); err != nil {
+		t.Fatalf("after the operator's claim: %v", err)
 	}
 	w.drain()
 }

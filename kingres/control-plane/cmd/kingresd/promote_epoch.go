@@ -59,21 +59,18 @@ func learnCall(grantor *lease.Grantor, log *slog.Logger) func(context.Context, s
 
 // resumer is what the rollback of a switchover or failover needs of the lease manager.
 type resumer interface {
-	Retake(ctx context.Context, group int32, unpromoted []string) error
+	Retake(ctx context.Context, group int32, unpromoted, without []string) error
 	Resume(ctx context.Context, group int32) error
 }
 
 // resumeGroup takes the epoch back first and ends the hold second: a primary that was started before would be refused and would wait out
-// its quiet time. The hold ends even when the epoch could not be read; the call is then answered as to be repeated.
-func resumeGroup(ctx context.Context, m resumer, group int32, unpromoted []string) error {
-	rerr := m.Retake(ctx, group, unpromoted)
-	if err := m.Resume(ctx, group); err != nil {
-		return err
+// its quiet time. When the epoch is not taken back (it cannot be read, or another server may have promoted) the hold stays, with its
+// marker, and the call is answered as to be repeated: a hold that had ended would be asked about by nobody.
+func resumeGroup(ctx context.Context, m resumer, group int32, unpromoted, without []string) error {
+	if err := m.Retake(ctx, group, unpromoted, without); err != nil {
+		return &internalapi.CallError{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "The shard group is not taken back yet; repeat the call: " + err.Error()}
 	}
-	if rerr != nil {
-		return &internalapi.CallError{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "The epoch of the shard group cannot be read from a majority yet; repeat the call."}
-	}
-	return nil
+	return m.Resume(ctx, group)
 }
 
 // restoreClaimer is what a restore needs of the lease manager; the assertion keeps the look-up below from finding nothing after a rename.

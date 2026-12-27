@@ -505,7 +505,7 @@ func (w *world) rollback() {
 		}
 	}
 	// a promotion that was attempted may have recorded the epoch on a minority: the old primary claims above it on the proof
-	if err := from.m.Retake(context.Background(), mg, []string{f.to}); err != nil {
+	if err := from.m.Retake(context.Background(), mg, []string{f.to}, nil); err != nil {
 		w.logf("retake on %s: %v", f.from, err)
 	}
 	if err := from.m.Resume(context.Background(), mg); err != nil {
@@ -1050,7 +1050,7 @@ func TestEpochModelScenarios(t *testing.T) {
 			w.boot(s0)
 			for range 8 {
 				w.ticks(40)
-				_ = s0.m.Retake(context.Background(), mg, []string{"s1"})
+				_ = s0.m.Retake(context.Background(), mg, []string{"s1"}, nil)
 				_ = s0.m.Resume(context.Background(), mg)
 			}
 			if !s0.dir.running {

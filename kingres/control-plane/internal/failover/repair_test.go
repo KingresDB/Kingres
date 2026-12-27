@@ -240,3 +240,30 @@ func TestRepairAsksAHeldPrimaryToRetake(t *testing.T) {
 		t.Fatalf("asked for its own epoch: %+v", f.retakes)
 	}
 }
+
+// The retake looks at the tasks again just before it asks, and a task seen meanwhile starts the grace again.
+func TestRepairRetakeAndTheTasks(t *testing.T) {
+	ctx := context.Background()
+	f := &repairFake{prim: map[int32]string{2: "a"}, stateErr: map[int32]error{2: &CallError{Status: 409, Code: "fenced"}},
+		epochs: map[int32]GroupEpoch{2: {Epoch: 5, Owner: "b"}}}
+	r, now := newRepair(f)
+	_, _ = r.Step(ctx)
+	*now = now.Add(2 * time.Minute)
+	f.busy, f.busyN = []bool{false, true}, 0 // a task begins between the look and the question
+	_, _ = r.Step(ctx)
+	if len(f.retakes) != 0 {
+		t.Fatalf("asked beside a task: %+v", f.retakes)
+	}
+	f.busy, f.busyN = []bool{true}, 0
+	_, _ = r.Step(ctx)
+	f.busy, f.busyN = nil, 0
+	_, _ = r.Step(ctx)
+	if len(f.retakes) != 0 {
+		t.Fatalf("no grace after a task: %+v", f.retakes)
+	}
+	*now = now.Add(2 * time.Minute)
+	_, _ = r.Step(ctx)
+	if len(f.retakes) != 1 {
+		t.Fatalf("after the grace: %+v", f.retakes)
+	}
+}

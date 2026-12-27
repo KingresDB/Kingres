@@ -132,7 +132,8 @@ func TestResumeHandlerGivesTheEpochBack(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := handleFailoverResume(context.Background(), &haDeps{LeaseMgr: m}, []byte(c.body)); err != nil {
+		if _, err := handleFailoverResume(context.Background(), &haDeps{LeaseMgr: m}, []byte(c.body)); (err == nil) != c.claim {
+			// a hold whose epoch is not taken back stays, and the caller is told
 			t.Fatal(c.body, err)
 		}
 		_, serr := os.Stat(lease.MarkerPath(dir, "claimepoch", 1))

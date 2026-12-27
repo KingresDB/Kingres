@@ -386,6 +386,8 @@ type ResumeRequest struct {
 	// Unpromoted are the servers the leader has seen to hold a standby of the group that is still in recovery. When one of them owns a
 	// newer epoch than the old primary (a promotion that took the epoch and did not promote), the old primary takes the group back (ADR 0091).
 	Unpromoted []string `json:"unpromoted,omitempty"`
+	// NoInstance are the servers that say they keep no instance of the group: they do not stand in the way of taking it back.
+	NoInstance []string `json:"noInstance,omitempty"`
 }
 
 // Lease roles of POST /failover/lease.

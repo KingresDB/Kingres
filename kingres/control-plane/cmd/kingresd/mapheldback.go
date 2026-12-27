@@ -266,7 +266,10 @@ func (m *mapFailover) resolveHeldBack(ctx context.Context, strict bool, lost str
 	}
 	all := strict || cand == ""
 	proven, candidateProven := 0, false
-	var standbys []string
+	var standbys, without []string
+	if lost != "" {
+		without = append(without, lost) // the operator accepts that whatever it promoted is lost
+	}
 	for _, s := range members {
 		if s == m.self {
 			continue
@@ -313,6 +316,8 @@ func (m *mapFailover) resolveHeldBack(ctx context.Context, strict bool, lost str
 			}
 		case s == cand:
 			return false, "the server " + s + ", to which the map group was handed, hosts no standby of it"
+		case st.Standby == "none":
+			without = append(without, s) // it keeps no instance of the group, so it promoted none that it still has
 		}
 	}
 	if cand != "" && !candidateProven {
@@ -327,7 +332,7 @@ func (m *mapFailover) resolveHeldBack(ctx context.Context, strict bool, lost str
 			return false, "the server " + lost + " is not seen dead by this server any more (it is " + st + ")"
 		}
 	}
-	if err := m.endTheHold(ctx, standbys); err != nil {
+	if err := m.endTheHold(ctx, standbys, without); err != nil {
 		return false, err.Error()
 	}
 	m.log.Warn("the primary of the map group was held back for a switchover that nothing owns any more; it is started again")
@@ -448,11 +453,11 @@ func (m *mapFailover) isHeldBack() bool {
 
 // endTheHold ends the hold of the primary: the same two calls as the rollback of a switchover. The hand-over marker ends and the primary starts when the lease is
 // won; the hold rules of the writes end.
-func (m *mapFailover) endTheHold(ctx context.Context, unpromoted []string) error {
+func (m *mapFailover) endTheHold(ctx context.Context, unpromoted, without []string) error {
 	if m.endHold != nil {
-		return m.endHold(ctx)
+		return m.endHold(ctx, unpromoted, without)
 	}
-	if err := m.peers.Resume(ctx, m.self, failover.ResumeRequest{Group: 0, ExpectedTerm: -1, Unpromoted: unpromoted}); err != nil {
+	if err := m.peers.Resume(ctx, m.self, failover.ResumeRequest{Group: 0, ExpectedTerm: -1, Unpromoted: unpromoted, NoInstance: without}); err != nil {
 		return fmt.Errorf("the hold of the primary could not be ended: %w", err)
 	}
 	if err := m.peers.Unquiesce(ctx, m.self, failover.QuiesceRequest{Group: 0, ExpectedTerm: -1}); err != nil {

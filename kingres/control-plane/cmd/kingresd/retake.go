@@ -68,38 +68,78 @@ func judgeUnpromoted(adopted bool, instances []unpromotedFacts) failover.Unpromo
 	return out
 }
 
-func handleFailoverUnpromoted(ctx context.Context, d *haDeps, group int32) (any, error) {
-	if d.LeaseMgr == nil || d.Standby == nil || d.Svc == nil {
-		return nil, notStarted
-	}
+// unpromotedQuery asks a standby what it is: whether it is in recovery, the timeline it receives (or has checkpointed), the timeline that a
+// promotion wrote before the first checkpoint on it (0 otherwise), and its system.
+const unpromotedQuery = `SELECT pg_is_in_recovery(),
+	coalesce((SELECT received_tli FROM pg_stat_wal_receiver LIMIT 1), (SELECT timeline_id FROM pg_control_checkpoint()))::bigint,
+	(SELECT min_recovery_end_timeline FROM pg_control_recovery())::bigint,
+	(SELECT system_identifier::text FROM pg_control_system())`
+
+// unpromotedInstance is an instance of the group on this server, as its role file and the process manager know it.
+type unpromotedInstance struct {
+	id               int
+	standby, running bool
+}
+
+// unpromotedSource is what the answer to GET /failover/unpromoted is made from (a test stands in for the server).
+type unpromotedSource struct {
+	lock      func(context.Context) (func(), error) // the lifecycle lock of the standby agent
+	instances func(context.Context) []unpromotedInstance
+	query     func(ctx context.Context, id int) (inRecovery bool, timeline, promotedTimeline int64, system string, err error)
+	adopted   func() bool
+}
+
+func answerUnpromoted(ctx context.Context, src unpromotedSource) (failover.UnpromotedAnswer, error) {
 	// Under the lock a promotion runs under: an answer given here is not overtaken by a promote call that passed its checks before.
 	lctx, cancel := context.WithTimeout(ctx, unpromotedLockWait)
 	defer cancel()
-	unlock, err := d.Standby.agent.LockLifecycle(lctx)
+	unlock, err := src.lock(lctx)
 	if err != nil {
-		return nil, &internalapi.CallError{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "A create, remove, rebuild or promotion of a standby is running on this server."}
+		return failover.UnpromotedAnswer{}, &internalapi.CallError{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "A create, remove, rebuild or promotion of a standby is running on this server."}
 	}
 	defer unlock()
 	var facts []unpromotedFacts
-	for _, li := range d.Svc.LocalInstances() {
-		if li.Role.Group != group {
-			continue
-		}
-		f := unpromotedFacts{standby: li.Role.IsStandby()}
-		f.running, _ = d.Svc.Manager().Running(ctx, li.ID)
+	for _, i := range src.instances(ctx) {
+		f := unpromotedFacts{standby: i.standby, running: i.running}
 		if f.running {
-			if c, err := d.Svc.InstanceConn(ctx, li.ID, "postgres"); err == nil {
-				_ = c.QueryRow(ctx, `SELECT pg_is_in_recovery(),
-						greatest(coalesce((SELECT received_tli FROM pg_stat_wal_receiver LIMIT 1), (SELECT timeline_id FROM pg_control_checkpoint())),
-							(SELECT min_recovery_end_timeline FROM pg_control_recovery()))::bigint,
-						(SELECT system_identifier::text FROM pg_control_system())`).Scan(&f.inRecovery, &f.timeline, &f.system)
-				_ = c.Close(context.WithoutCancel(ctx))
+			inRecovery, timeline, promoted, system, err := src.query(ctx, i.id)
+			if err == nil {
+				f.inRecovery, f.timeline, f.system = inRecovery, max(timeline, promoted), system
 			}
 		}
 		facts = append(facts, f)
 	}
-	_, _, adopted := d.LeaseMgr.Adopted(group)
-	return judgeUnpromoted(adopted, facts), nil
+	return judgeUnpromoted(src.adopted(), facts), nil
+}
+
+func handleFailoverUnpromoted(ctx context.Context, d *haDeps, group int32) (any, error) {
+	if d.LeaseMgr == nil || d.Standby == nil || d.Svc == nil {
+		return nil, notStarted
+	}
+	return answerUnpromoted(ctx, unpromotedSource{
+		lock: d.Standby.agent.LockLifecycle,
+		instances: func(ctx context.Context) []unpromotedInstance {
+			var out []unpromotedInstance
+			for _, li := range d.Svc.LocalInstances() {
+				if li.Role.Group != group {
+					continue
+				}
+				running, _ := d.Svc.Manager().Running(ctx, li.ID)
+				out = append(out, unpromotedInstance{id: li.ID, standby: li.Role.IsStandby(), running: running})
+			}
+			return out
+		},
+		query: func(ctx context.Context, id int) (inRecovery bool, timeline, promoted int64, system string, err error) {
+			c, err := d.Svc.InstanceConn(ctx, id, "postgres")
+			if err != nil {
+				return false, 0, 0, "", err
+			}
+			defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+			err = c.QueryRow(ctx, unpromotedQuery).Scan(&inRecovery, &timeline, &promoted, &system)
+			return inRecovery, timeline, promoted, system, err
+		},
+		adopted: func() bool { _, _, a := d.LeaseMgr.Adopted(group); return a },
+	})
 }
 
 // nothingPromoted says, from the answers of the servers, that the group may be given back to a primary of the given system and timeline. The
@@ -141,6 +181,31 @@ func nothingPromoted(owner string, onlyOwner bool, system string, timeline int64
 	return fmt.Errorf("%s, which asked for the epoch, is not a member", owner)
 }
 
+// retakeSource is what POST /failover/retake works with (a test stands in for the server).
+type retakeSource struct {
+	retakeUnused func(ctx context.Context, group int32, epoch int64, unused func(ctx context.Context, owner string, onlyOwner bool) error) (bool, error)
+	controlData  func(context.Context) (map[string]string, error) // of the held primary
+	members      func() []string
+	self         string
+	ask          func(ctx context.Context, server string, group int32) (failover.UnpromotedAnswer, error)
+}
+
+// retakeHeld claims the group again for the held primary of this server when the servers show that nothing was promoted.
+func retakeHeld(ctx context.Context, src retakeSource, r failover.RetakeRequest) (bool, error) {
+	return src.retakeUnused(ctx, r.Group, r.Epoch, func(ctx context.Context, owner string, onlyOwner bool) error {
+		cd, err := src.controlData(ctx)
+		if err != nil {
+			return err
+		}
+		timeline, err := controlTimeline(cd)
+		if err != nil {
+			return err
+		}
+		return nothingPromoted(owner, onlyOwner, strings.TrimSpace(cd["Database system identifier"]), timeline, src.members(), src.self,
+			func(server string) (failover.UnpromotedAnswer, error) { return src.ask(ctx, server, r.Group) })
+	})
+}
+
 // handleFailoverRetake has this server, whose primary of the group is held back for the epoch of another, claim the group again when that
 // server shows that nothing was promoted. It starts nothing and ends no hold: the lease rounds do, under a majority.
 func handleFailoverRetake(ctx context.Context, d *haDeps, body []byte) (any, error) {
@@ -158,20 +223,13 @@ func handleFailoverRetake(ctx context.Context, d *haDeps, body []byte) (any, err
 	if !ok {
 		return nil, notFound("This server keeps no primary of the shard group.")
 	}
-	claimed, err := d.LeaseMgr.RetakeUnused(ctx, r.Group, r.Epoch, func(ctx context.Context, owner string, onlyOwner bool) error {
-		cd, err := d.Svc.Manager().ControlData(ctx, li.ID)
-		if err != nil {
-			return err
-		}
-		timeline, err := controlTimeline(cd)
-		if err != nil {
-			return err
-		}
-		return nothingPromoted(owner, onlyOwner, strings.TrimSpace(cd["Database system identifier"]), timeline, d.LeaseMgr.Members(), d.ServerHost,
-			func(server string) (failover.UnpromotedAnswer, error) {
-				return d.MapFailover.peers.Unpromoted(ctx, server, r.Group)
-			})
-	})
+	claimed, err := retakeHeld(ctx, retakeSource{
+		retakeUnused: d.LeaseMgr.RetakeUnused,
+		controlData:  func(ctx context.Context) (map[string]string, error) { return d.Svc.Manager().ControlData(ctx, li.ID) },
+		members:      d.LeaseMgr.Members,
+		self:         d.ServerHost,
+		ask:          d.MapFailover.peers.Unpromoted,
+	}, r)
 	if err != nil {
 		d.Log.Warn("failover: the group stays held back: it cannot be shown that nothing was promoted", "group", r.Group, "epoch", r.Epoch, "task", r.Task, "reason", err)
 		return nil, &internalapi.CallError{Status: http.StatusConflict, Code: "promotion_not_excluded", Message: "It cannot be shown that nothing was promoted: " + err.Error()}
