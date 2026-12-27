@@ -40,11 +40,7 @@ type unpromotedFacts struct {
 // for a promotion.
 func judgeUnpromoted(adopted bool, instances []unpromotedFacts) failover.UnpromotedAnswer {
 	out := failover.UnpromotedAnswer{Instances: len(instances)}
-	switch {
-	case adopted:
-		out.Reason = "a promotion of the group is under way"
-		return out
-	case len(instances) == 0:
+	if len(instances) == 0 {
 		out.Reason = "no instance of the group"
 		return out
 	}
@@ -63,6 +59,10 @@ func judgeUnpromoted(adopted bool, instances []unpromotedFacts) failover.Unpromo
 			return out
 		}
 		out.Timeline, out.SystemIdentifier = max(out.Timeline, i.timeline), i.system
+	}
+	if adopted {
+		out.Reason = "a promotion of the group is under way"
+		return out
 	}
 	out.Unpromoted = true
 	return out
