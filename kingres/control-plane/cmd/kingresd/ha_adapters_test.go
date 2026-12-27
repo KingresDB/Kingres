@@ -63,7 +63,7 @@ func TestUnpromotedDirectories(t *testing.T) {
 }
 
 func TestBusyWhileTheMapGroupIsPromoted(t *testing.T) {
-	data := t.TempDir()
+	data := tempDir(t)
 	u := unpromotedDirs{&haDeps{Cfg: config.Config{DataDir: data}}}
 	if u.Busy(0) || u.Busy(1) {
 		t.Fatal("busy with no journal")
@@ -116,7 +116,7 @@ func TestResumeHandlerGivesTheEpochBack(t *testing.T) {
 		{`{"group":1,"expectedTerm":-1}`, false},
 		{`{"group":1,"expectedTerm":-1,"unpromoted":["c"]}`, false},
 	} {
-		dir := t.TempDir()
+		dir := tempDir(t)
 		g, err := lease.NewGrantor(clock.NewReal(), time.Second, dir)
 		if err != nil {
 			t.Fatal(err)

@@ -19,7 +19,7 @@ import (
 // epochService is a cluster service with instance directories and no PostgreSQL.
 func epochService(t *testing.T, roles map[int]instance.Role) (*cluster.Service, string) {
 	t.Helper()
-	bin, data := t.TempDir(), t.TempDir()
+	bin, data := t.TempDir(), tempDir(t)
 	for _, p := range []string{"initdb", "pg_ctl"} {
 		if err := os.WriteFile(filepath.Join(bin, p), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil { //nolint:gosec // a test script
 			t.Fatal(err)
