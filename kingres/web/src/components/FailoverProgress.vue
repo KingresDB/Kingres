@@ -86,6 +86,14 @@ const title = computed(() => {
 })
 const phase = computed(() => phaseLabel(run.value?.phase))
 const mapMoving = computed(() => run.value?.phase === 'bootstrap')
+// A move that waits for a decision can be given up too, as long as the standby is not promoted: the server refuses it after that.
+const canGiveUp = computed(
+  () =>
+    mapMoving.value &&
+    (run.value?.state === 'running' ||
+      (run.value?.state === 'paused' &&
+        !run.value.groups.some((g) => g.state === 'promoted' || g.state === 'done'))),
+)
 const movingTo = computed(
   () => run.value?.groups.find((g) => g.phase === 'bootstrap' || g.toServerId)?.toServerId ?? null,
 )
@@ -276,11 +284,7 @@ watch(
       </span>
     </p>
     <p v-else-if="phase && run.state === 'running'" data-testid="failover-phase">{{ phase }}.</p>
-    <div
-      v-if="mapMoving && run.state === 'running'"
-      class="row"
-      data-testid="manager-moving-actions"
-    >
+    <div v-if="canGiveUp" class="row" data-testid="manager-moving-actions">
       <GateButton
         op="abandonMapGroupBootstrap"
         data-testid="abandon-bootstrap"
@@ -342,7 +346,7 @@ watch(
     >
       <h3 id="fp-wait">Waiting for you</h3>
       <p v-if="run.pausedReason" data-testid="paused-reason">
-        <SafeName :value="run.pausedReason" kind="text" :max="400" multiline />
+        <SafeName :value="run.pausedReason" kind="text" :max="1200" multiline />
       </p>
       <ul v-if="needing.length > 0" class="blockers" data-testid="needs-decision">
         <li v-for="(b, i) in needing" :key="`${i}-${b.shardGroupId}-${b.code}`">
@@ -351,7 +355,7 @@ watch(
             }}<template v-if="b.shardGroupId !== null"> (group {{ b.shardGroupId }})</template
             >.</strong
           >{{ ' ' }}
-          <SafeName :value="b.message" kind="text" :max="300" />
+          <SafeName :value="b.message" kind="text" :max="1200" />
         </li>
       </ul>
       <div

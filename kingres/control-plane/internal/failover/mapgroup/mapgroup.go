@@ -560,8 +560,9 @@ func (r *Runner) pin(ctx context.Context, j journal.Journal) (bool, error) {
 		return false, failover.Fail(failover.CodeNoCandidate, true, "no standby of the map group can be promoted: %s", ch.Message)
 	}
 	if !failover.Accepts(ch.Verdict, j.AllowDataLoss) {
-		r.P.Alert(ctx, "failoverNeedsDecision", "critical", "group:0", "The failover of the map group could lose data: "+ch.Message, true)
-		reason := fmt.Sprintf("The failover of the map group could lose data (%s): %s Repeat the request with allowDataLoss set to true if you accept it.", ch.Verdict, ch.Message)
+		r.P.Alert(ctx, "failoverNeedsDecision", "critical", "group:0", "The failover of the map group could lose data: "+ch.Message+" Bring server "+j.OldServer+" back and give up the move; accept the loss only when it is lost for good.", true)
+		// The way that gives up nothing comes first: an operator who reads only that data could be lost must not take that for the only way on.
+		reason := fmt.Sprintf("The failover of the map group could lose data (%s): %s Nothing is lost when server %s is brought back and this move is given up (abandonMapGroupBootstrap: \"Give up the move of the manager\" in the console, or kingres-cli failover abandon). Only when that server is lost for good, repeat the request with allowDataLoss set to true.", ch.Verdict, ch.Message, j.OldServer)
 		if j.Planned != nil && j.Planned.Hard {
 			// The old leader is stopped and its task cannot take a request: the one that runs this bootstrap does.
 			reason += " Send the request to server " + r.P.Self() + ", which runs the bootstrap; the old leader was stopped."

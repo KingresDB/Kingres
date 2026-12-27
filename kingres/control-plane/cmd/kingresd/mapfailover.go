@@ -447,9 +447,13 @@ func (m *mapFailover) Status() (failover.Status, bool) {
 		return m.heldStatus()
 	}
 	j, _ := m.journal.Current()
-	phase := "running"
+	phase := "bootstrap" // the contract's phase of the map group: the console offers to give the move up by it
+	group := "running"
+	if !j.Done[journal.StepPromote].IsZero() {
+		group = "promoted"
+	}
 	st := failover.Status{State: "running", Phase: &phase, ServerID: &j.OldServer, StartedAt: &j.StartedAt, NeedsDecision: []failover.Blocker{},
-		Groups: []failover.GroupProgress{{ShardGroupID: 0, State: "running", FromServerID: j.OldServer}}}
+		Groups: []failover.GroupProgress{{ShardGroupID: 0, State: group, FromServerID: j.OldServer}}}
 	kind, trig := "failover", j.Trigger
 	st.Kind, st.Trigger = &kind, &trig
 	if j.Pin != nil {
@@ -467,7 +471,9 @@ func (m *mapFailover) Status() (failover.Status, bool) {
 		// The bootstrap waits for an operator: the status says so and lists the decision, so that it can be answered through any server (issue 83).
 		g0 := int32(0)
 		st.State, st.PausedReason = "paused", &why
-		st.Groups[0].State = "paused"
+		if group != "promoted" {
+			st.Groups[0].State = "paused"
+		}
 		st.NeedsDecision = []failover.Blocker{{Code: "failoverNeedsDecision", ShardGroupID: &g0, Message: why}}
 	}
 	m.mu.Unlock()
@@ -1024,11 +1030,18 @@ func (m *mapFailover) Abandon(ctx context.Context, actor string, id internalapi.
 		reason += " (server " + lostServer + " declared lost)"
 		m.log.Warn("a server that the map group was handed to is declared lost", "server", lostServer, "by", actor)
 	}
-	if ans, err := m.abandonLocalFull(ctx, reason); ans.Abandoned || err != nil {
-		return failover.MapAbandonResult{Abandoned: ans.Abandoned, ResumedServer: ans.ResumedServer}, err
+	// This server's own bootstrap is given up first. The others are asked all the same: a second request to another server may have begun a
+	// bootstrap here that holds nothing, while the one that holds the lease of the map group runs elsewhere.
+	local, err := m.abandonLocalFull(ctx, reason)
+	if err != nil {
+		return failover.MapAbandonResult{Abandoned: local.Abandoned, ResumedServer: local.ResumedServer}, err
 	}
+	res := failover.MapAbandonResult{Abandoned: local.Abandoned, ResumedServer: local.ResumedServer}
 	members, err := m.members(ctx)
 	if err != nil {
+		if res.Abandoned {
+			return res, nil
+		}
 		return failover.MapAbandonResult{}, problem.New(problem.ServiceUnavailable, "The servers of the cluster cannot be read now.").WithRetryAfter(5)
 	}
 	var asked, failed int
@@ -1053,11 +1066,17 @@ func (m *mapFailover) Abandon(ctx context.Context, actor string, id internalapi.
 			continue
 		}
 		if out.Abandoned {
-			return failover.MapAbandonResult{Abandoned: true, ResumedServer: out.ResumedServer}, nil
+			res.Abandoned = true
+			if res.ResumedServer == "" {
+				res.ResumedServer = out.ResumedServer
+			}
 		}
 	}
 	if busy != "" {
 		return failover.MapAbandonResult{}, problem.New(problem.ServiceUnavailable, "A server could not give up its bootstrap of the map group now ("+busy+"); repeat the call.").WithRetryAfter(5)
+	}
+	if res.Abandoned {
+		return res, nil
 	}
 	if asked > 0 && failed == asked {
 		return failover.MapAbandonResult{}, problem.New(problem.ServiceUnavailable, "No other server of the cluster answered, so it is not known whether a bootstrap of the map group is in progress there.").WithRetryAfter(5)
@@ -1065,8 +1084,8 @@ func (m *mapFailover) Abandon(ctx context.Context, actor string, id internalapi.
 	if lostServer != "" {
 		return m.declareLost(ctx, id, lostServer)
 	}
-	// No bootstrap is in progress: a held-back old leader that nothing owns is started again (this server too).
-	var res failover.MapAbandonResult
+	// A held-back old leader that nothing owns is started again (this server too).
+	// No bootstrap is in progress anywhere.
 	for _, s := range members {
 		var out mapResumeAnswer
 		if s == m.self {
@@ -1536,23 +1555,37 @@ func handleMapStatus(_ context.Context, d *haDeps, _ string, _ []byte) (any, err
 	return mapStatusAnswer{Found: ok, Status: st}, nil
 }
 
-// RemoteStatus answers GET /failover on a server that does not run the bootstrap of the map group while the server that the catalog names as its primary is
-// not heard: the status comes from the candidate that runs it (issue 83). It answers false (the request goes on as before) when the primary is heard, when this
-// server is the candidate (Status has answered) or when the candidate does not answer.
+// RemoteStatus answers GET /failover on a server that does not run the bootstrap of the map group: the status comes from the server that does (issue 83). While
+// the server that the catalog names as the primary of the group is not heard, any bootstrap found there is answered. While it is heard (it may be back and held,
+// issue 120: the bootstrap then still waits for a decision) or is this server, only one that waits for a decision is. It answers false (the request goes on as
+// before) when no server has one to answer.
 func (m *mapFailover) RemoteStatus(ctx context.Context) (failover.Status, bool) {
 	primary, err := m.oldLeaderOfTheMapGroup(ctx)
-	if err != nil || primary == "" || primary == m.self || m.liveState(ctx, primary) == "live" {
+	if err != nil || primary == "" {
 		return failover.Status{}, false
 	}
+	heard := primary == m.self || m.liveState(ctx, primary) == "live"
+	var order []string
 	cand, err := m.candidate(ctx)
-	if err != nil || cand == "" || cand == m.self {
-		return failover.Status{}, false
+	if err == nil && cand != "" && cand != m.self {
+		order = append(order, cand)
+	}
+	members, _ := m.members(ctx)
+	for _, s := range members {
+		if s != m.self && s != cand && m.liveState(ctx, s) == "live" {
+			order = append(order, s)
+		}
 	}
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	var ans mapStatusAnswer
-	if err := m.call(cctx, cand, http.MethodGet, "/failover/map/status", nil, &ans); err != nil || !ans.Found {
-		return failover.Status{}, false
+	for _, s := range order {
+		var ans mapStatusAnswer
+		if err := m.call(cctx, s, http.MethodGet, "/failover/map/status", nil, &ans); err != nil || !ans.Found {
+			continue
+		}
+		if !heard || ans.Status.State == "paused" {
+			return ans.Status, true
+		}
 	}
-	return ans.Status, true
+	return failover.Status{}, false
 }

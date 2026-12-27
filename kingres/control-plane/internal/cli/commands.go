@@ -233,7 +233,7 @@ var specs = []Spec{
 			bf("detail", "detail", "string", "free text, at most 500 characters, never a secret")}},
 	{Name: "failover restore-primaries", Short: "hand the leadership back to the preferred primaries (a switchover per group)", Op: "restorePreferredPrimaries", Confirm: "hand the leadership back to the preferred primaries (a switchover per group)", Async: true, SendBody: true,
 		Flags: []FlagSpec{bf("dry-run", "dryRun", "bool", "only show what would move"), bf("groups", "shardGroupIds", "intlist", "only these shard groups")}},
-	{Name: "failover abandon", Short: "give up a failover of the map group that cannot finish (the reason goes to the audit log)", Op: "abandonMapGroupBootstrap",
+	{Name: "failover abandon", Short: "give up a failover of the map group that cannot finish or waits for a decision, losing nothing while none is promoted (the reason goes to the audit log)", Op: "abandonMapGroupBootstrap",
 		Flags: []FlagSpec{{Name: "reason", Body: "reason", Kind: "string", Help: "why the bootstrap is given up", Required: true}, bf("lost-server", "lostServerId", "string", "the server that is lost for good")}, Confirm: "abandon the failover of the map group"},
 	{Name: "failover reset-counter", Short: "reset the counter that limits automatic failovers", Op: "resetAutoFailoverCounter"},
 
