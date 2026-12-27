@@ -275,3 +275,96 @@ func TestARetakeTreatsAnUnreadableMarkAsAMark(t *testing.T) {
 	}
 	w.drain()
 }
+
+// stopped is a switchover that stopped s0 cleanly, released its lease and ended there: the mark is on s0 and no epoch was taken.
+func stopped(t *testing.T) (*world, *mserver, *mserver, int64) {
+	t.Helper()
+	w := newWorld(t, 1, 3, false, false)
+	w.ticks(10)
+	s0, s1 := w.servers["s0"], w.servers["s1"]
+	s0.dir.running = false
+	if _, err := s0.m.ReleaseGroup(context.Background(), mg); err != nil {
+		t.Fatal(err)
+	}
+	w.ticks(20)
+	if s0.m.Holds(mg) || !marked(s0) {
+		t.Fatal("not held by the mark")
+	}
+	return w, s0, s1, s0.dir.epoch
+}
+
+// The candidate took no epoch: the old primary ends the mark itself and runs again under its own epoch. A candidate that wakes up afterwards gets no epoch.
+func TestAHandOverWithNoNewerEpochIsEndedByTheOldPrimary(t *testing.T) {
+	ctx := context.Background()
+	w, s0, s1, e := stopped(t)
+	for name, f := range map[string]int64{"another epoch": e + 1, "none": 0} {
+		if ok, err := s0.m.EndOwnHandOver(ctx, mg, f); ok || err != nil || !marked(s0) {
+			t.Fatalf("%s: %t %v", name, ok, err)
+		}
+	}
+	end := s0.m.HandOver(mg)
+	if ok, err := s0.m.EndOwnHandOver(ctx, mg, e); ok || err != nil || !marked(s0) {
+		t.Fatalf("during a hand-over: %t %v", ok, err)
+	}
+	end()
+	if ok, err := s0.m.EndOwnHandOver(ctx, mg, e); !ok || err != nil || marked(s0) || s0.m.Relinquished(mg) {
+		t.Fatalf("not ended: %t %v", ok, err)
+	}
+	w.ticks(30)
+	if !s0.m.Holds(mg) || s0.dir.epoch != e {
+		t.Fatalf("not running again: holds %t epoch %d, %q", s0.m.Holds(mg), s0.dir.epoch, s0.m.HeldReason())
+	}
+	_ = s1.m.Adopt(mg, AdoptHolder)
+	w.ticks(20)
+	if _, err := s1.m.TakeEpoch(ctx, mg); err == nil || !s0.m.Holds(mg) {
+		t.Fatalf("a late candidate took the epoch from a running primary: %v", err)
+	}
+	w.drain()
+}
+
+// The candidate takes the next epoch before the old primary has its lease back: the mark may still go, and the old primary stays held.
+func TestACandidateThatTakesTheEpochFirstKeepsTheOldPrimaryHeld(t *testing.T) {
+	ctx := context.Background()
+	for _, when := range []string{"before the request", "after the mark went"} {
+		t.Run(when, func(t *testing.T) {
+			w, s0, s1, e := stopped(t)
+			take := func() {
+				if err := s1.m.Adopt(mg, AdoptHolder); err != nil {
+					t.Fatal(err)
+				}
+				w.ticks(20)
+				if got, err := s1.m.TakeEpoch(ctx, mg); err != nil || got != e+1 {
+					t.Fatalf("the candidate's epoch: %d %v", got, err)
+				}
+			}
+			if when == "before the request" {
+				take()
+				if ok, _ := s0.m.EndOwnHandOver(ctx, mg, e); ok || !marked(s0) {
+					t.Fatal("ended under a newer epoch")
+				}
+			} else {
+				if ok, err := s0.m.EndOwnHandOver(ctx, mg, e); !ok || err != nil {
+					t.Fatalf("%t %v", ok, err)
+				}
+				take()
+			}
+			w.ticks(40)
+			if s0.m.Holds(mg) || s0.dir.running {
+				t.Fatal("the old primary runs beside the candidate")
+			}
+			w.drain()
+		})
+	}
+}
+
+// No majority for the old primary's own epoch: the mark stays.
+func TestNoMarkIsEndedWithoutAMajorityForTheOwnEpoch(t *testing.T) {
+	w, s0, _, e := stopped(t)
+	w.net.Lock()
+	w.cuts[[2]string{"s0", "s1"}], w.cuts[[2]string{"s0", "s2"}] = true, true
+	w.net.Unlock()
+	if ok, _ := s0.m.EndOwnHandOver(context.Background(), mg, e); ok || !marked(s0) {
+		t.Fatal("ended alone")
+	}
+	w.drain()
+}

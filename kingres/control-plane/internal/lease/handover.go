@@ -117,6 +117,28 @@ func (m *Manager) endHandOver(ctx context.Context, group int32, read handOverMar
 	return true, nil
 }
 
+// EndOwnHandOver ends the mark of a hand-over of the group on the server whose own epoch is still the newest: the candidate took none, so it never ran
+// pg_promote. expected is the epoch the caller saw and has to be that of the primary directory here, and a majority has to record it for this server. While a
+// hand-over of the group runs here, or when the mark was written again, it is left alone. It allows nothing by itself: the primary starts with the lease of its
+// own epoch, which a candidate that takes the next one first keeps it from.
+func (m *Manager) EndOwnHandOver(ctx context.Context, group int32, expected int64) (bool, error) {
+	if m.c.Epoch == nil || expected <= 0 || m.c.Epoch(group) != expected {
+		return false, nil
+	}
+	mark, marked := m.readMark(group)
+	if !marked || m.handingOver(group) {
+		return false, nil
+	}
+	top, _, err := m.probe(ctx, group, m.memberList(), false)
+	if err != nil || top.Epoch != expected || top.Owner != m.c.Self {
+		return false, err
+	}
+	if !m.majorityRecords(ctx, group, m.memberList(), top) {
+		return false, m.notTakenBack(group, "lease: epoch %d of shard group %d is not recorded for this server by a majority; the hand-over is not ended", top.Epoch, group)
+	}
+	return m.endHandOver(ctx, group, mark)
+}
+
 // step is a test's look between the parts of a change on disk.
 func (m *Manager) step(name string) {
 	if m.atStep != nil {

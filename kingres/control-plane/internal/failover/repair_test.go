@@ -240,8 +240,8 @@ func TestRepairAsksAHeldPrimaryToRetake(t *testing.T) {
 	if len(f.retakes) == 0 || f.retakes[0] != want || len(f.resumed) != 0 {
 		t.Fatalf("retake %+v, resumed %v", f.retakes, f.resumed)
 	}
-	// the primary owns the record: nothing is asked
-	f.retakes, f.epochs = nil, map[int32]GroupEpoch{2: {Epoch: 6, Owner: "a"}}
+	// the primary owns the record and tells its state: nothing is asked (one that refuses it may have a mark to end, a test below)
+	f.retakes, f.stateErr, f.epochs = nil, nil, map[int32]GroupEpoch{2: {Epoch: 6, Owner: "a"}}
 	step()
 	*now = now.Add(2 * time.Minute)
 	step()
@@ -310,5 +310,41 @@ func TestRepairReadsTheEpochBeforeItAsks(t *testing.T) {
 	}
 	if i := slices.Index(f.order, "top-epoch"); i < 0 || slices.Index(f.order, "asked s2") < i {
 		t.Fatalf("order %v", f.order)
+	}
+}
+
+// A group whose epoch is still its primary's own is asked for only when that server refuses to tell its state, after the grace and with no task.
+func TestRepairAsksAPrimaryThatRefusesItsStateToEndAHandOver(t *testing.T) {
+	ctx := context.Background()
+	for name, c := range map[string]struct {
+		err  error
+		busy bool
+		want int
+	}{
+		"refused":         {err: &CallError{Status: 409, Code: "fenced"}, want: 1},
+		"refused, a task": {err: &CallError{Status: 409, Code: "fenced"}, busy: true},
+		"unreachable":     {err: ErrUnreachable},
+		"answers":         {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := &repairFake{prim: map[int32]string{1: "s1"}, epochs: map[int32]GroupEpoch{1: {Epoch: 1, Owner: "s1"}}, stateErr: map[int32]error{1: c.err}}
+			if c.busy {
+				f.busy = []bool{true}
+			}
+			now := time.Unix(1000, 0)
+			r := &Repair{P: f, Now: func() time.Time { return now }}
+			for range 3 {
+				if _, err := r.Step(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if len(f.retakes) != 0 && now.Sub(time.Unix(1000, 0)) < time.Minute {
+					t.Fatal("asked before the grace")
+				}
+				now = now.Add(40 * time.Second)
+			}
+			if len(f.retakes) != c.want || c.want > 0 && (f.retakes[0].Epoch != 1 || f.retakes[0].Group != 1) {
+				t.Fatalf("asked %v", f.retakes)
+			}
+		})
 	}
 }

@@ -231,6 +231,15 @@ func handleFailoverRetake(ctx context.Context, d *haDeps, body []byte) (any, err
 	if !ok {
 		return nil, notFound("This server keeps no primary of the shard group.")
 	}
+	// The epoch is this server's own: a hand-over whose candidate took none left its mark here.
+	ended, err := d.LeaseMgr.EndOwnHandOver(ctx, r.Group, r.Epoch)
+	if err != nil {
+		return nil, &internalapi.CallError{Status: http.StatusConflict, Code: "promotion_not_excluded", Message: "The hand-over cannot be ended: " + err.Error()}
+	}
+	if ended {
+		d.Log.Info("failover: no server took a newer epoch; this primary asks for the shard group again", "group", r.Group, "epoch", r.Epoch, "task", r.Task)
+		return struct{}{}, nil
+	}
 	claimed, err := retakeHeld(ctx, retakeSource{
 		retakeUnused: d.LeaseMgr.RetakeUnused,
 		controlData:  func(ctx context.Context) (map[string]string, error) { return d.Svc.Manager().ControlData(ctx, li.ID) },

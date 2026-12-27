@@ -192,10 +192,23 @@ func (r *Repair) retake(ctx context.Context, prim map[int32]string) []int32 {
 		if r.superseded == nil {
 			r.superseded = map[int32]time.Time{}
 		}
-		if !ok || top.Epoch <= 0 || top.Owner == "" || top.Owner == server {
+		if !ok || top.Epoch <= 0 || top.Owner == "" {
 			delete(r.superseded, g)
 			r.mu.Unlock()
 			continue
+		}
+		if top.Owner == server {
+			// The epoch is still the primary's own. A server that answers and refuses to tell its state is held back, and neither the state nor the
+			// resume call reaches it: the mark that a switchover left there (no epoch was taken, the candidate is gone) is ended by the server itself.
+			r.mu.Unlock()
+			_, serr := r.P.State(ctx, server, g)
+			var refused *CallError
+			r.mu.Lock()
+			if !errors.As(serr, &refused) {
+				delete(r.superseded, g)
+				r.mu.Unlock()
+				continue
+			}
 		}
 		first, seen := r.superseded[g]
 		if !seen {
