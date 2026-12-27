@@ -42,7 +42,7 @@ var AlertKinds = []string{AlertBehind, AlertRetentionLost, AlertBroken, AlertTab
 // FailingCodes are the codes of a paused mirror that the system set because something failed and no restart cures it (cdcrun.Classify, the restart limit); the keeper raises
 // cdcRunnerFailing for them. A pause that an administrator asked for, or the pause before a blocked table, is not among them.
 var FailingCodes = map[string]bool{
-	"runner_failing": true, "target_data_error": true, "target_structure_error": true, "plan_error": true, "unrepresentable_value": true, "conversion_failed": true, "zero_date_in_key": true,
+	"runner_failing": true, "target_data_error": true, "target_structure_error": true, "plan_error": true, "schema_history_failed": true, "unrepresentable_value": true, "conversion_failed": true, "zero_date_in_key": true,
 	"row_too_large": true, "bad_start": true, "property_rejected": true, "runner_incompatible": true, "conversion_selftest_failed": true, "driver_digest_mismatch": true,
 	"peer_refused": true, "signal_refused": true, "unknown_frame": true, "bad_frame": true, "anonymous_transaction": true,
 }

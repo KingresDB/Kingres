@@ -238,3 +238,91 @@ initial.networkRules, which kingresd refuses) but renders the network and says s
 {{- range . -}}{{- $o = append $o (include "kingres.cidrNet" .) -}}{{- end -}}
 {{- join "," $o -}}
 {{- end -}}
+
+{{- /*
+Change data capture on Kubernetes (design docs/design/cdc-kubernetes.md, ADR 0086). The runner is a sidecar container of every server pod. The operator's builder
+(kingres/operator/internal/builder/cdc.go) renders the same pod, and the golden test of K12 compares the two.
+*/ -}}
+
+{{- /* The tag of the runner image: cdc.runner.tag, or the appVersion (one version for the server and the sidecar). */ -}}
+{{- define "kingres.cdcRunnerTag" -}}
+{{- default .Chart.AppVersion .Values.cdc.runner.tag -}}
+{{- end -}}
+
+{{- /* The runner image reference. */ -}}
+{{- define "kingres.cdcRunnerImage" -}}
+{{- $ref := printf "%s:%s" (default "kingres/cdc-runner" .Values.cdc.runner.image) (include "kingres.cdcRunnerTag" .) -}}
+{{- if .Values.cdc.runner.digest -}}
+{{- printf "%s@%s" $ref .Values.cdc.runner.digest -}}
+{{- else -}}
+{{- $ref -}}
+{{- end -}}
+{{- end -}}
+
+{{- /* A quantity of the sidecar in MiB; only Mi and Gi. */ -}}
+{{- define "kingres.cdcMiB" -}}
+{{- $q := toString . -}}
+{{- if not (regexMatch "^[1-9][0-9]*(Mi|Gi)$" $q) -}}
+{{- fail (printf "%q must be a whole number with the suffix Mi or Gi" $q) -}}
+{{- end -}}
+{{- $n := int64 (regexFind "^[0-9]+" $q) -}}
+{{- if hasSuffix "Gi" $q -}}{{- mul $n 1024 -}}{{- else -}}{{- $n -}}{{- end -}}
+{{- end -}}
+
+{{- /* The floor of the sidecar's memory: maxRunners x (heapMB + 512) + 128 MiB. */ -}}
+{{- define "kingres.cdcMemFloorMiB" -}}
+{{- add (mul (int .Values.cdc.runner.maxRunners) (add (int .Values.cdc.runner.heapMB) 512)) 128 -}}
+{{- end -}}
+
+{{- /* The memory limit and request of the sidecar: the given one, or the floor. */ -}}
+{{- define "kingres.cdcMemory" -}}
+{{- if .Values.cdc.runner.resources.memory -}}
+{{- .Values.cdc.runner.resources.memory -}}
+{{- else -}}
+{{- printf "%dMi" (int (include "kingres.cdcMemFloorMiB" .)) -}}
+{{- end -}}
+{{- end -}}
+
+{{- /* The file name of a driver: the last element of the path of its URL. */ -}}
+{{- define "kingres.cdcDriverFile" -}}
+{{- last (splitList "/" (first (splitList "?" (first (splitList "#" .))))) -}}
+{{- end -}}
+
+{{- /* The list of drivers as the init container reads it (the variable KINGRES_CDC_DRIVERS); the keys are written in sorted order by toJson. */ -}}
+{{- define "kingres.cdcDriversJSON" -}}
+{{- $l := list -}}
+{{- range .Values.cdc.drivers -}}
+{{- $m := dict "kind" .kind "url" .url "sha256" .sha256 -}}
+{{- if .authSecret -}}{{- $_ := set $m "authDir" (printf "/run/cdc-driver-auth/%s" .kind) -}}{{- end -}}
+{{- $l = append $l $m -}}
+{{- end -}}
+{{- toJson $l -}}
+{{- end -}}
+
+{{- /* The security context of the sidecar and of its init container: the context of every container, with the user 10002. */ -}}
+{{- define "kingres.cdcSecurityContext" -}}
+allowPrivilegeEscalation: false
+readOnlyRootFilesystem: true
+privileged: false
+runAsNonRoot: true
+runAsUser: 10002
+runAsGroup: 10002
+capabilities:
+  drop:
+    - ALL
+seccompProfile:
+  type: {{ .Values.podSecurity.seccompProfile | default "RuntimeDefault" }}
+{{- end -}}
+
+{{- /* The drivers that have a login, one per kind (the login is mounted per kind): "kind|secret" lines. */ -}}
+{{- define "kingres.cdcAuthKinds" -}}
+{{- $seen := dict -}}
+{{- range .Values.cdc.drivers -}}
+{{- if and .authSecret (not (hasKey $seen .kind)) -}}
+{{- $_ := set $seen .kind .authSecret -}}
+{{- end -}}
+{{- end -}}
+{{- range $k := (keys $seen | sortAlpha) -}}
+{{- printf "%s|%s\n" $k (get $seen $k) -}}
+{{- end -}}
+{{- end -}}

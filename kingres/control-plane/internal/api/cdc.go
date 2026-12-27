@@ -273,8 +273,8 @@ type CdcServer struct {
 	FreeMemoryBytes *int64  `json:"freeMemoryBytes"`
 	// MaxRunners is the most runners (JVMs) this server's runner can hold at once (the report of the sidecar on Kubernetes: the launcher's -max-runners); omitted when the server does not say.
 	MaxRunners *int64 `json:"maxRunners,omitempty"`
-	// RunnerFailures is the number of consecutive quick failures of the runners of this server's sidecar (0 after a clean end or a long life); RunnerFailing says it is at or above
-	// CdcRunnerFailingAfter (the sidecar keeps running and refuses connections with a growing wait, so mirrors that need it pause as runner_failing); LastRunnerExit and LastRunnerExitAt
+	// RunnerFailures is the number of consecutive failed runs of the runners of this server's sidecar (an end with an error within 60 s; a runner that lived 60 s clears it, a clean end of another runner does not; 0 when the last failure is older than 10 minutes); RunnerFailing says it is at or above
+	// CdcRunnerFailingAfter (the sidecar keeps running and refuses nothing; each mirror is paced and paused as runner_failing by kingresd on its own); LastRunnerExit and LastRunnerExitAt
 	// say how and when the last failed one ended. Added in 0.6.0; omitted when the report has none.
 	RunnerFailures   *int64  `json:"runnerFailures,omitempty"`
 	RunnerFailing    bool    `json:"runnerFailing,omitempty"`

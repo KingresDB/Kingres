@@ -65,6 +65,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/standby"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store/pgstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/upgradepeer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/walserver"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/warmup/local"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/webui"
@@ -757,6 +758,9 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			deps.Upgrade = upg.svc
 			opsSvc.UpgradeCluster, opsSvc.UpgradeFetch = upg.cluster, upg.fetch
 		}
+	}
+	if deps.Upgrade == nil {
+		deps.ImageServer = imageServer(serverHost, version, cfg.Orchestrator, upgradepeer.ImageBuild(upgradepeer.ImageMarker, upgradepeer.HelperPath, nil))
 	}
 	deps.LeaderTrusted = leaderTrusted(haReg, lastLeader, serverHost, cfg.HA.LeaderLossBound)
 	api, err := httpapi.New(deps)

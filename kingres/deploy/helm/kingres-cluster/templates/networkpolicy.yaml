@@ -5,12 +5,13 @@ Copyright (c) 2026, RooyeKhat Media Co
 The NetworkPolicy (design section 10): ingress to the pods of the cluster only.
 The standby range is named because after a promotion a standby instance is a
 group's primary and every server connects to it (F20). There is no egress
-policy unless networkPolicy.egress is set.
+policy unless networkPolicy.egress is set or cdc.egress.restrict is on.
 */ -}}
 {{- if .Values.networkPolicy.enabled }}
 {{- $name := include "kingres.name" . -}}
 {{- $np := .Values.networkPolicy -}}
 {{- $ing := .Values.ingress.console -}}
+{{- $cdcRestrict := .Values.cdc.egress.restrict -}}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -24,7 +25,7 @@ spec:
       {{- include "kingres.selectorLabels" . | nindent 6 }}
   policyTypes:
     - Ingress
-    {{- if $np.egress }}
+    {{- if or $np.egress $cdcRestrict }}
     - Egress
     {{- end }}
   ingress:
@@ -65,8 +66,43 @@ spec:
         - {protocol: TCP, port: 6431}
         {{- end }}
     {{- end }}
-  {{- with $np.egress }}
+  {{- if or $np.egress $cdcRestrict }}
   egress:
+    {{- if $cdcRestrict }}
+    # cdc.egress.restrict (design cdc-kubernetes.md, section 9): the servers among themselves, the cluster DNS, networkPolicy.egress and cdc.egress.allow; nothing else leaves the pod.
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "kingres.selectorLabels" . | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: 8091}
+        - {protocol: TCP, port: 8092}
+        - {protocol: TCP, port: 5432}
+        - {protocol: TCP, port: 6432, endPort: 6531}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    {{- end }}
+    {{- with $np.egress }}
     {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- if $cdcRestrict }}
+    {{- range .Values.cdc.egress.allow }}
+    - to:
+        - ipBlock:
+            cidr: {{ .cidr | quote }}
+      ports:
+        {{- range .ports }}
+        - {protocol: TCP, port: {{ . }}}
+        {{- end }}
+    {{- end }}
+    {{- end }}
   {{- end }}
 {{- end }}

@@ -48,6 +48,9 @@ type Ports interface {
 	Promote(ctx context.Context, server string, r failover.PromoteRequest) (failover.PromoteAnswer, error)
 	// FreezeLocal marks group 0 frozen on this server (the synchronous list is not emptied while it lasts).
 	FreezeLocal(ctx context.Context, ttl time.Duration) error
+	// UnfreezeLocal lifts the freeze that FreezeLocal made (not one of a failover task): the standby is promoted, or this server is no longer the one that
+	// promotes it.
+	UnfreezeLocal(ctx context.Context) error
 	// Continue asks another candidate to resume the bootstrap at B4 with the same journal (the lease was handed to it).
 	Continue(ctx context.Context, server string, j journal.Journal) error
 	// Catalog is the extension's side on the promoted instance of this server (valid from B5 on).
@@ -334,7 +337,13 @@ func (r *Runner) resume(ctx context.Context, j journal.Journal) (Result, error) 
 		}
 		// The freeze of B2 lapses (ten minutes) and is memory of the agent that a restart may have lost: every step after it asks for it again,
 		// so a bootstrap that waits long (the old lease, a promoted instance that starts) or that a restart interrupted never runs without it.
-		if s.name != journal.StepDecide && s.name != journal.StepFreeze && r.Journal.IsDone(journal.StepFreeze) {
+		// Once the standby is promoted the freeze is lifted, and at once: the list of the new primary names its standbys as soon as they stream (issue 122). A
+		// resumed run lifts it too: the freeze is kept on disk.
+		if r.Journal.IsDone(journal.StepPromote) {
+			if err := r.P.UnfreezeLocal(ctx); err != nil {
+				r.logf("the freeze of the map group could not be lifted; it lapses by itself: %v", err)
+			}
+		} else if s.name != journal.StepDecide && s.name != journal.StepFreeze && r.Journal.IsDone(journal.StepFreeze) {
 			if err := r.P.FreezeLocal(ctx, dur(r.FreezeTTL, 10*time.Minute)); err != nil {
 				return res, err
 			}
@@ -346,6 +355,9 @@ func (r *Runner) resume(ctx context.Context, j journal.Journal) (Result, error) 
 		}
 		if stop {
 			// handed over to another candidate: this server is done and the journal says so
+			if err := r.P.UnfreezeLocal(ctx); err != nil {
+				r.logf("the freeze of the map group could not be lifted; it lapses by itself: %v", err)
+			}
 			cur, _ = r.Journal.Current()
 			return Result{HandedTo: handedTo(cur)}, nil
 		}
@@ -908,12 +920,37 @@ func (r *Runner) openGate(ctx context.Context, j journal.Journal) (bool, error) 
 	if ok, err := r.P.CheckAuthority(ctx); err == nil && !ok {
 		r.P.Alert(ctx, AlertAuthority, "critical", "cluster", AuthorityMessage, true)
 		_ = r.Journal.Event(journal.StepGateOpen, "certificateAuthorityMissing", nil)
+		// The report rows were written at B7, so the warning is added to them here (issue 123): the failover ends "completedWithWarnings" and names it.
+		if w, ok := r.P.(runWarner); ok && r.taskID(j) > 0 {
+			if werr := w.WarnRun(ctx, r.taskID(j), journal.StepGateOpen, "certificateAuthorityMissing", map[string]any{"message": AuthorityMessage}); werr != nil {
+				_ = r.Journal.Event(journal.StepGateOpen, "certificateAuthorityWarningNotRecorded", map[string]any{"error": werr.Error()})
+			}
+		}
 	} else if err == nil {
 		r.P.Alert(ctx, AlertAuthority, "critical", "cluster", "", false)
 	}
 	// The bootstrap is over: a warning that it raised while it waited (no majority, a lease still held by the old leader) is not true any more.
 	r.P.Alert(ctx, "failoverBlocked", "warning", "group:0", "", false)
 	return false, r.Journal.Event(journal.StepGateOpen, "gateOpened", nil)
+}
+
+// runWarner is what the ports may offer besides Ports: adding an event to the report of the run of a task.
+type runWarner interface {
+	WarnRun(ctx context.Context, taskID int64, step, kind string, detail map[string]any) error
+}
+
+// taskID is the task whose report this bootstrap writes: the one it recorded, or the old leader's task of a planned switchover.
+func (r *Runner) taskID(j journal.Journal) int64 {
+	if cur, ok := r.Journal.Current(); ok {
+		j = cur
+	}
+	if j.TaskID > 0 {
+		return j.TaskID
+	}
+	if j.Planned != nil {
+		return j.Planned.TaskID
+	}
+	return 0
 }
 
 // AlertAuthority is the alert of a new leader that has no key of the certificate authority.

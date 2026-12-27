@@ -210,6 +210,7 @@ func (p ports) FreezeLocal(context.Context, time.Duration) error {
 	}
 	return nil
 }
+func (p ports) UnfreezeLocal(context.Context) error { p.w.rec("unfreeze-local"); return nil }
 func (p ports) Continue(_ context.Context, s string, j journal.Journal) error {
 	p.w.rec("continue %s id=%s", s, j.ID)
 	return p.w.continueErr
@@ -544,8 +545,8 @@ func TestAFinishedStepIsNotRepeatedAfterACrash(t *testing.T) {
 		point, marker string
 		want          int
 	}{
-		// B2 asks once; each of the six steps after it asks again (the freeze is renewed, and redone after a restart)
-		{journal.StepFreeze + ":after", "freeze", 7},
+		// B2 asks once; each of the three steps after it up to the promotion asks again (the freeze is renewed, and redone after a restart); after the promotion it is lifted (issue 122)
+		{journal.StepFreeze + ":after", "freeze", 4},
 		{journal.StepCatalog + ":after", "promote_node", 1},
 	} {
 		w := newWorld()
@@ -1184,5 +1185,24 @@ func TestAStuckExtensionUpdateIsBoundedAndPromoteNodeGoesOn(t *testing.T) {
 	}
 	if !told {
 		t.Error("the failed update is not in the journal")
+	}
+}
+
+// Issue 122: the freeze of the bootstrap is lifted once the standby is promoted, and it is not made again afterwards; a freeze that nothing lifts kept the
+// synchronous list of the new primary of the map group empty for its ten minutes.
+func TestTheFreezeIsLiftedOnceTheStandbyIsPromoted(t *testing.T) {
+	w := newWorld()
+	r, _ := w.runner(t)
+	if _, err := r.Run(context.Background(), req()); err != nil {
+		t.Fatal(err)
+	}
+	promote, unfreeze := w.index("promote s2"), w.index("unfreeze-local")
+	if promote < 0 || unfreeze < promote {
+		t.Fatalf("the freeze must be lifted after the promotion: %v", w.log)
+	}
+	for _, l := range w.log[unfreeze:] {
+		if l == "freeze" {
+			t.Fatalf("the group was frozen again after the freeze was lifted: %v", w.log)
+		}
 	}
 }

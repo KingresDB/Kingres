@@ -2835,6 +2835,22 @@ paths: {}
         rec.info.ledger.mode = 'optIn'
       return ok(t)
     },
+    repairRestoredTableLedger: (c) => {
+      const s = c.s
+      const t = db(s, c.params.databaseName ?? '').tables.find(
+        (x) => x.schema === c.params.schemaName && x.name === c.params.tableName,
+      )
+      if (!t) throw problem('not_found', 'Table does not exist.')
+      const b = body<S['RepairRestoredTableLedgerRequest']>(c)
+      if (b.acknowledgeLedgerRestart !== true)
+        throw validationFailed([
+          { field: 'acknowledgeLedgerRestart', message: 'Must be true: a new chain starts.' },
+        ])
+      if (t.ledger)
+        throw problem('conflict', 'The table is registered as a ledger table. Nothing was changed.')
+      // No table of the demo comes from a restored dump, so there are no leftover triggers to repair.
+      throw problem('conflict', 'The table has no ledger triggers left over from a restore.')
+    },
     listColocationGroups: (c) => ok({ items: db(c.s, c.params.databaseName ?? '').colocations }),
     listBuckets: (c) => {
       const rec = db(c.s, c.params.databaseName ?? '')

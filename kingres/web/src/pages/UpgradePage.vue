@@ -36,6 +36,7 @@ import { useTask } from '@/composables/useTask'
 import type { components } from '@/api/schema'
 import { isNewerForSomeServer } from '@/lib/release-version'
 import { formatDateTime } from '@/lib/format'
+import { isUnsupported } from '@/api/problem'
 
 type S = components['schemas']
 // A link of another page opens one section by its hash (#up-rel-h, #up-pre-h, #up-run-h, #up-keys-h, #up-set-h).
@@ -72,6 +73,8 @@ const imageCluster = computed(
 /** Every server runs from the image and none is managed by Kubernetes: the console cannot upgrade it, and no operator will. */
 const plainImageCluster = computed(() => allFromImage.value && !imageCluster.value)
 const awaiting = computed(() => status.data.value?.awaiting)
+/** A container without the upgrade service (its internal API is off): the server answers the status and nothing else, so only that and the steps are shown (issue 127). */
+const statusOnly = computed(() => plainImageCluster.value && isUnsupported(releases.error.value))
 // The manual replacement of a cluster of containers with no operator (issue 89): the target is the newest known release, the servers are shown in the order to replace them
 // (the manager leader last) with the version each runs, so the page tracks the progress by itself.
 const servers = useServers(() => plainImageCluster.value)
@@ -436,8 +439,8 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
         </TableWrap>
       </section>
 
-      <UpgradeSettingsCard />
-      <section aria-labelledby="up-rel-h" class="stack">
+      <UpgradeSettingsCard v-if="!statusOnly" />
+      <section v-if="!statusOnly" aria-labelledby="up-rel-h" class="stack">
         <div class="row-between">
           <h2 id="up-rel-h">Releases</h2>
           <GateButton
@@ -532,8 +535,9 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
             <code>kingres-image-digests</code> with its note) and check its signature.
           </li>
           <li>
-            Replace the container of one server at a time with that image, and wait until the server
-            runs the new version below. Replace the manager leader's server last.
+            Replace the container of one server at a time with that image, on the same data volume,
+            and wait until the server runs the new version below. Replace the manager leader's
+            server last. A single server is stopped and started once on its volume.
           </li>
           <li>Check the alerts and this page when every server runs the new version.</li>
         </ol>
@@ -704,7 +708,7 @@ const statusIcon = (s: string): string => (s === 'ok' ? '✓' : s === 'warning' 
         </div>
       </section>
 
-      <section aria-labelledby="up-keys-h" class="stack">
+      <section v-if="!statusOnly" aria-labelledby="up-keys-h" class="stack">
         <h2 id="up-keys-h">Release keys</h2>
         <QueryBoundary
           :loading="keys.isPending.value"

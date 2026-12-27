@@ -6,7 +6,6 @@ package cli
 import (
 	"flag"
 	"fmt"
-	"strconv"
 	"strings"
 )
 
@@ -17,7 +16,7 @@ type bound struct {
 	secretFile string
 	altFile    string
 	data       string
-	limit      int
+	limit      *fval
 	cursor     string
 	all        bool
 }
@@ -39,7 +38,7 @@ func (s Spec) hasBody() bool {
 
 // bind registers the flags of the spec.
 func (s Spec) bind(fs *flag.FlagSet) *bound {
-	b := &bound{s: s, vals: map[string]*fval{}}
+	b := &bound{s: s, vals: map[string]*fval{}, limit: &fval{kind: "int"}}
 	for _, f := range s.Flags {
 		v := &fval{kind: f.Kind}
 		b.vals[f.Name] = v
@@ -63,7 +62,7 @@ func (s Spec) bind(fs *flag.FlagSet) *bound {
 		fs.StringVar(&b.data, "data", "", "JSON document for the request body, or @file ('@-' for standard input); the flags override its members")
 	}
 	if s.Paged {
-		fs.IntVar(&b.limit, "limit", 0, "page size (1 to 500)")
+		fs.Var(b.limit, "limit", "page size (1 to 500)")
 		fs.StringVar(&b.cursor, "cursor", "", "continue after this cursor (the nextCursor of the last page)")
 		fs.BoolVar(&b.all, "all", false, "follow every page")
 	}
@@ -77,11 +76,12 @@ func (b *bound) request(c *Ctx, args []string) (Request, error) {
 		return req, err
 	}
 	if b.s.Paged {
-		if b.limit != 0 {
+		// whatever was given is sent, a 0 too: the server refuses what is outside 1 to 500
+		if b.limit.set {
 			if req.Query == nil {
 				req.Query = map[string][]string{}
 			}
-			req.Query.Set("limit", strconv.Itoa(b.limit))
+			req.Query.Set("limit", b.limit.String())
 		}
 		if b.cursor != "" {
 			if req.Query == nil {

@@ -54,3 +54,17 @@ func NewConnector(c client.Client, reader client.Reader, logs LogFunc) func(cont
 		return NewCluster(rest, ad), nil
 	}
 }
+
+// CdcAPI is what the operator reads of change data capture (design cdc-kubernetes.md, section 7), when the remote of kingresd has it (the real client has; a test double has not).
+type CdcAPI interface {
+	CdcServers(ctx context.Context, id, bearer string) ([]kingres.CdcServer, error)
+	CdcMirrorCounts(ctx context.Context, id, bearer string) (kingres.CdcMirrors, error)
+}
+
+// CdcAPI returns the reader of change data capture, or nil.
+func (c connected) CdcAPI() CdcAPI {
+	if u, ok := c.Remote.(CdcAPI); ok {
+		return u
+	}
+	return nil
+}

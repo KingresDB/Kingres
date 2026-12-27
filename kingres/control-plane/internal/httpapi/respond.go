@@ -14,8 +14,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/store"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
 // hasBody reports whether the request carries a body, for an operation whose body is optional. A request of a known length says so; a chunked request (length -1)
@@ -55,6 +57,15 @@ func (s *Server) writeJSON(w http.ResponseWriter, r *http.Request, status int, v
 	h := w.Header()
 	h.Set("Content-Type", "application/json")
 	h.Set("Cache-Control", "no-store")
+	if status == http.StatusAccepted {
+		// The one place every started task passes, so the audit event of the request names it whatever the handler records.
+		switch t := v.(type) {
+		case api.Task:
+			stateOf(r).task = t.ID
+		case task.Task:
+			stateOf(r).task = t.ID
+		}
+	}
 	w.WriteHeader(status)
 	_, _ = w.Write(append(body, '\n'))
 }

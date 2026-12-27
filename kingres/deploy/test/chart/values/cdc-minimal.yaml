@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+# Change data capture on Kubernetes with the defaults of the sidecar (no driver download, no egress restriction, no key Secret).
+postgresMajor: 18
+resources:
+  memory: 8Gi
+storage:
+  size: 100Gi
+auth:
+  existingSecret: kdb
+tls:
+  existingSecret: kdb-rest-tls
+cdc:
+  enabled: true
+  runner:
+    digest: sha256:1111111111111111111111111111111111111111111111111111111111111111

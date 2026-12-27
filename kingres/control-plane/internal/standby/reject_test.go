@@ -46,8 +46,14 @@ func TestConnectErrorAdviceFitsTheCause(t *testing.T) {
 	e := Entry{Group: 2, PrimaryServer: "node-b"}
 	pw := fmt.Errorf("failed: %w", &pgconn.PgError{Code: "28P01", Message: `password authentication failed for user "kingresd"`})
 	got := connectError(e, pw)
-	if !errors.Is(got, ErrConnectionRejected) || strings.Contains(got.Error(), "peer-address-refresh") || !strings.Contains(got.Error(), "credentials") {
-		t.Errorf("a wrong password must point to the credentials, not the address: %v", got)
+	// A member never uses a password: a request for one means that no certificate rule matched its address.
+	if !errors.Is(got, ErrConnectionRejected) || !strings.Contains(got.Error(), "peer-address-refresh") || !strings.Contains(got.Error(), "certificate") ||
+		strings.Contains(got.Error(), "join the member again") {
+		t.Errorf("a password request must point to the address: %v", got)
+	}
+	other := connectError(e, &pgconn.PgError{Code: "28000", Message: `certificate authentication failed for user "kingresd"`})
+	if !errors.Is(other, ErrConnectionRejected) || strings.Contains(other.Error(), "peer-address-refresh") || !strings.Contains(other.Error(), "certificate") {
+		t.Errorf("another refusal of class 28 must not point to the address: %v", other)
 	}
 	cert := connectError(e, errors.New("remote error: tls: bad certificate"))
 	if strings.Contains(cert.Error(), "peer-address-refresh") || !strings.Contains(cert.Error(), "certificates") {

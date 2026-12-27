@@ -668,6 +668,18 @@ func (s *Server) getClusterSummary(c *call, w http.ResponseWriter, r *http.Reque
 		s.writeJSON(w, r, http.StatusOK, gatheredOpenAlerts{OpenAlerts: &local})
 		return nil
 	}
+	// A follower answers with the leader's summary: the heartbeats and the settings that the health is judged from are the leader's (issue 126).
+	silent := false
+	if fw, ok := s.canAskLeader(c, r); ok {
+		if _, self, err := fw.Leader(r.Context()); err != nil || !self {
+			var out map[string]any
+			if !s.leaderGone() && s.askLeaderRead(c, r, fw, "getClusterSummary", nil, &out) {
+				s.writeJSON(w, r, http.StatusOK, out)
+				return nil
+			}
+			silent = true
+		}
+	}
 	sum, err := s.deps.Store.ClusterSummary(r.Context())
 	if err != nil {
 		return s.storeProblem(r, err, "")
@@ -675,8 +687,9 @@ func (s *Server) getClusterSummary(c *call, w http.ResponseWriter, r *http.Reque
 	snap := s.deps.Setup.Snapshot()
 	servers := sum.Servers.Total
 	alerts := s.clusterOpenAlerts(c, r)
+	health, reasons := judgeHealth(sum, alerts, silent)
 	out := map[string]any{
-		"clusterId": optStr(snap.ClusterID), "name": optStr(snap.ClusterName), "health": sum.Health,
+		"clusterId": optStr(snap.ClusterID), "name": optStr(snap.ClusterName), "health": health, "healthReasons": reasons,
 		"serverCount": servers, "databaseCount": sum.DatabaseCount, "openAlerts": alerts.Critical + alerts.Warning + alerts.Info,
 	}
 	if alerts.Partial {
@@ -857,6 +870,7 @@ func (s *Server) updateClusterSettings(c *call, w http.ResponseWriter, r *http.R
 	if w, ok := notes.Details()["trustedOwnersWarnings"].([]string); ok && out.Analytics != nil {
 		out.Analytics.TrustedOwnersWarnings = w
 	}
+	s.addSettingsWarnings(r, &out)
 	s.writeJSON(w, r, http.StatusOK, out)
 	return nil
 }
