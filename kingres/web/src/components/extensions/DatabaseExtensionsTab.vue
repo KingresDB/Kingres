@@ -27,7 +27,13 @@ import PreloadChangeDialog from './PreloadChangeDialog.vue'
 import { endpoints } from '@/api/endpoints'
 import { denialReason } from '@/api/roles'
 import { useSessionStore } from '@/stores/session'
-import { keys, useExtensionCatalogue, useFeatureSet, usePreloadLibraries } from '@/api/queries'
+import {
+  keys,
+  useDatabase,
+  useExtensionCatalogue,
+  useFeatureSet,
+  usePreloadLibraries,
+} from '@/api/queries'
 import { useTaskAction } from '@/composables/useTask'
 import {
   DIGEST_LABEL,
@@ -67,6 +73,11 @@ const emit = defineEmits<{ editDatabase: [] }>()
 const catalogue = useExtensionCatalogue(() => props.name)
 const features = useFeatureSet(() => props.name)
 const preload = usePreloadLibraries()
+const database = useDatabase(() => props.name)
+/** pg_trgm builds no trigrams from text that is not ASCII in a database whose character type is C (issue 129). */
+const asciiOnlyCtype = computed(() =>
+  ['C', 'POSIX'].includes(database.data.value?.general.lcCtype ?? ''),
+)
 const session = useSessionStore()
 /** Installing and removing need kingres_admin; the plan is read-only, but a switch that cannot be applied stays off. */
 const mayChange = (e: DatabaseExtensionCatalogueEntry): boolean =>
@@ -314,6 +325,15 @@ function reasonId(e: DatabaseExtensionCatalogueEntry): string {
                   <span v-else class="muted"> {{ e.targetVersion }} (bundled)</span>
                   <p class="muted summary">
                     <SafeName :value="e.summary" kind="text" :max="200" multiline />
+                  </p>
+                  <p
+                    v-if="e.name === 'pg_trgm' && asciiOnlyCtype"
+                    class="reason"
+                    data-testid="trgm-locale"
+                  >
+                    The character type of this database is C: pg_trgm finds no trigrams in text that
+                    is not ASCII (Persian, Arabic, Cyrillic and so on). It works in a database made
+                    with a UTF-8 character type, for example C.utf8.
                   </p>
                   <ExtensionAbout
                     :name="e.name"

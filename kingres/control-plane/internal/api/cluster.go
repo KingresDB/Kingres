@@ -127,6 +127,8 @@ type ClusterOverview struct {
 	UnsupportedReasons []string `json:"unsupportedReasons,omitempty"`
 	// UnderReplicatedGroups is the number of shard groups that have a live primary and fewer live standbys than the replica count, whether or not a bucket is in them (contract 0.54.0).
 	UnderReplicatedGroups int `json:"underReplicatedGroups"`
+	// HealthReasons says why Health is not healthy, one sentence per reason; empty when it is healthy (optional).
+	HealthReasons []string `json:"healthReasons,omitempty"`
 	// UpdatedAt is when the summary was computed.
 	UpdatedAt Time `json:"updatedAt"`
 }

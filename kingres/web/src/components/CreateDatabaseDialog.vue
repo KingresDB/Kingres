@@ -244,6 +244,8 @@ const errorFor = (field: string, server: Record<string, string>): string | undef
             sorts by language (a, A, b, B) and also changes accented and non-Latin letters. Every
             server of the cluster needs the locale you choose: a server that does not have it cannot
             make the database (the image has en_US.UTF-8, listed as en_US.utf8; a host may not).
+            Text search, pg_trgm and upper() and lower() on non-ASCII text (Persian, for example)
+            need a UTF-8 character type: C.utf8 gives it and keeps the byte order of C for sorting.
           </p>
           <FormField
             v-slot="slot"

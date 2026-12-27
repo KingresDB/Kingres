@@ -279,6 +279,21 @@ When the last server runs 0.2.1, check the alert list (the Alerts page or `GET /
 
 **Supported path: a 0.4.x cluster reaches 0.5.0 first, from the console or by hand, and only then a later release.** The upgrade manifest of **0.5.0 names the main package of each platform only, and no optional package** (PL/Python, PL/Perl, JIT, the development files): the optional packages are new in 0.5.0, so no 0.4.x server has one installed, and with them the file that a 0.4.x server reads would not fit a signed note. A server of 0.5.0 that has an optional package installed cannot take the console upgrade to a release whose manifest lacks it (the helper refuses a set that drops an installed optional package, and the console says which); a later release lists the optional packages again, so install them on a server of 0.5.0 after it has upgraded to 0.5.0, never before. A cluster of 0.4.x that wants a later release must go through 0.5.0.
 
+## Upgrading a container deployment
+
+A server that runs from the container image (`kingres/kingres`) is **not upgraded from the console or the command line**: the image has no upgrade helper on purpose. It is upgraded by replacing the image, on the same data volume. On Kubernetes use the operator instead (see "Upgrade by the operator" in the [Kubernetes guide](kubernetes.md)).
+
+1. Read the section of this guide for the step you make, and make a backup that can be restored.
+2. Take the image of the new version, for the **same PostgreSQL major** (`<version>-pg18` or `<version>-pg19`), and check its digest against the release page.
+3. Stop the container and give it time to shut the database down: `docker stop -t 120 NAME`.
+4. Start the new image with the same data volume, settings and ports as before (`-v VOLUME:/var/lib/kingres`; with compose, change `KINGRES_IMAGE` and recreate the service). Do not form the cluster again, and never run two containers on one volume.
+5. Wait until the server is healthy, then update the extensions if the release changed any (below). In a cluster replace one container at a time, the manager leader's server last.
+
+What `kingres-cli upgrade` answers on such a deployment:
+
+- `upgrade status` shows the version every server runs, `fromImage` and `method` (`containerImage`, or `kubernetesOperator` under the operator). It also works on a single server without the internal API.
+- On a single server without the internal API (`KINGRES_INTERNAL_LISTEN` not set, as in a plain `docker run`) the other `upgrade` commands answer 422 `unsupported_operation` and say the above. With the internal API the releases and keys can be read; the console offers no fetch and no checks.
+
 ## What cannot be done
 
 - **Between PostgreSQL majors.** There is no procedure to move a cluster from 18 to 19 or back. The package refuses it: its `preinst` script stops before anything is unpacked when the other major is installed (or removed without purge), or when a data directory of the other major exists. The sharding extension refuses a node of another major. To go from 18 to 19, build a new cluster of 19 servers and move the data (the extension README, "Requirements and installation"). Do not leave nodes of two majors running side by side except for the short time of an upgrade of the whole cluster that has stopped the traffic. A rolling in-place upgrade and a standby of another major (impossible with physical replication) are not supported.

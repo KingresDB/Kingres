@@ -347,6 +347,19 @@ func fromImageOf(orchestrator string, exists func(string) bool) bool {
 	return orchestrator == "kubernetes" || exists("/.dockerenv") || exists("/run/.containerenv")
 }
 
+// imageServer is this server as the Upgrade page shows it when it is a container deployment (the official image, or a pod of Kubernetes), else nil. It serves a
+// server that has no upgrade service, so that the status still says what it runs and how it is upgraded.
+func imageServer(serverHost, version, orchestrator string, official bool) *upgradesvc.ServerState {
+	if !official && orchestrator != "kubernetes" {
+		return nil
+	}
+	platform := ""
+	if b, err := os.ReadFile("/etc/os-release"); err == nil {
+		platform, _ = upgradepeer.PlatformFromOSRelease(string(b), runtime.GOARCH)
+	}
+	return &upgradesvc.ServerState{ServerID: serverHost, Name: serverHost, Version: version, Platform: platform, Packages: []string{}, FromImage: true, Orchestrator: orchestrator}
+}
+
 // newUpgradeParts builds the upgrade of this server. It returns nil where the feature has no backend: no internal API, or a platform without Unix sockets.
 func newUpgradeParts(configFile, dataDir, serverHost, version, orchestrator string, log *slog.Logger, svc *cluster.Service, members *membership.Manager, leaders *leader.Resolver, o *ops.Ops, cfgLeader *pgconfig.Leader, fo *failover.Service, auditEvent func(context.Context, audit.Event), calls *callTable) *upgradeParts {
 	if members == nil || o == nil || runtime.GOOS != "linux" {

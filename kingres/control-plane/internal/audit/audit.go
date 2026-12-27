@@ -189,17 +189,48 @@ func (s *FileSink) Close() error {
 	return s.file.Close()
 }
 
-// Ready implements Sink. It writes and syncs a blank line, which readers skip,
-// so that a full disk or a lost file is noticed before an action is taken.
+// Ready implements Sink. It adds nothing to the log, which stays one record per
+// line: it ends a torn last line if there is one, syncs the log and writes a
+// small probe file next to it, so that a full or read-only disk is noticed
+// before an action is taken.
 func (s *FileSink) Ready(_ context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, err := s.file.Write([]byte{'\n'}); err != nil {
+	if err := s.terminateTornLine(); err != nil {
 		return fmt.Errorf("writing audit file: %w", err)
 	}
-	s.size++
 	if err := s.file.Sync(); err != nil {
 		return fmt.Errorf("syncing audit file: %w", err)
+	}
+	return s.probeWrite()
+}
+
+// probeWrite creates, writes, syncs and removes <path>.probe. Where the
+// directory does not allow creating files (an audit file that the operator made
+// in a directory of another user), it writes a blank line to the log itself,
+// which every reader skips.
+func (s *FileSink) probeWrite() error {
+	name := s.path + ".probe"
+	p, err := os.OpenFile(name, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600) //nolint:gosec // next to the configured audit file
+	if errors.Is(err, os.ErrPermission) {
+		if _, err := s.file.Write([]byte{'\n'}); err != nil {
+			return fmt.Errorf("writing audit file: %w", err)
+		}
+		s.size++
+		if err := s.file.Sync(); err != nil {
+			return fmt.Errorf("syncing audit file: %w", err)
+		}
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("writing next to the audit file: %w", err)
+	}
+	_, err = p.Write([]byte{'\n'})
+	if err == nil {
+		err = p.Sync()
+	}
+	if err = errors.Join(err, p.Close(), os.Remove(name)); err != nil {
+		return fmt.Errorf("writing next to the audit file: %w", err)
 	}
 	return nil
 }
@@ -225,6 +256,11 @@ func (s *FileSink) Append(_ context.Context, e Event) (int64, error) {
 	line, err := json.Marshal(ev)
 	if err != nil {
 		return 0, fmt.Errorf("encoding audit event: %w", err)
+	}
+	// A write that failed half way (a full disk) leaves a torn line; end it so
+	// that this record does not get glued to it.
+	if err := s.terminateTornLine(); err != nil {
+		return 0, fmt.Errorf("writing audit event: %w", err)
 	}
 	if err := s.rotateIfFull(); err != nil {
 		return 0, err
@@ -511,6 +547,7 @@ func (s *FileSink) terminateTornLine() error {
 	if _, err := s.file.Write([]byte{'\n'}); err != nil {
 		return err
 	}
+	s.size++
 	return s.file.Sync()
 }
 

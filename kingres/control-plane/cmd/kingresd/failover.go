@@ -200,6 +200,16 @@ func (p *foPeers) StandbysGone(ctx context.Context, server, gone string, ttl tim
 	return p.do(ctx, server, "POST", "/failover/standbys-gone", standby.GoneRequest{Server: gone, TTLMs: ttl.Milliseconds()}, nil)
 }
 
+func (p *foPeers) DeclareGone(ctx context.Context, server, gone string, ttl time.Duration) (bool, error) {
+	var out standby.GoneAnswer
+	err := p.do(ctx, server, "POST", "/failover/standbys-gone", standby.GoneRequest{Server: gone, TTLMs: ttl.Milliseconds()}, &out)
+	return out.Made, err
+}
+
+func (p *foPeers) ClearGone(ctx context.Context, server, gone string) error {
+	return p.do(ctx, server, "POST", "/failover/standbys-gone", standby.GoneRequest{Server: gone, Clear: true}, nil)
+}
+
 func (p *foPeers) Demote(ctx context.Context, server string, r failover.DemoteRequest) (failover.DemoteAnswer, error) {
 	var out failover.DemoteAnswer
 	ctx, cancel := context.WithTimeout(ctx, failover.DemoteCallBound)
@@ -753,7 +763,8 @@ func (p *foPlanner) Alert(ctx context.Context, kind, severity, subject, message 
 			return err
 		}
 		_, err := c.Exec(ctx, `INSERT INTO kingres_cp.alert (severity, kind, subject, message, raised_at)
-			VALUES ($1, $2, $3, $4, now()) ON CONFLICT (kind, subject) WHERE cleared_at IS NULL DO UPDATE SET message = $4, severity = $1`, severity, kind, subject, message)
+			VALUES ($1, $2, $3, $4, now()) ON CONFLICT (kind, subject) WHERE cleared_at IS NULL DO UPDATE SET message = $4, severity = $1,
+				raised_at = CASE WHEN alert.kind = 'autoFailoverTriggered' AND alert.message <> $4 THEN now() ELSE alert.raised_at END`, severity, kind, subject, message)
 		return err
 	})
 	if err != nil {
@@ -1180,7 +1191,7 @@ func handleFailoverPromote(ctx context.Context, d *haDeps, body []byte) (any, er
 
 func promoteAnswer(ctx context.Context, c *pgx.Conn, status string, started time.Time) failover.PromoteAnswer {
 	out := failover.PromoteAnswer{Status: status, TookMs: time.Since(started).Milliseconds()}
-	_ = c.QueryRow(ctx, `SELECT (SELECT timeline_id FROM pg_control_checkpoint())::bigint, pg_current_wal_lsn()::text`).Scan(&out.Timeline, &out.Lsn)
+	_ = c.QueryRow(ctx, `SELECT ('x' || substr(pg_walfile_name(pg_current_wal_insert_lsn()), 1, 8))::bit(32)::bigint, pg_current_wal_lsn()::text`).Scan(&out.Timeline, &out.Lsn)
 	return out
 }
 

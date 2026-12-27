@@ -604,6 +604,17 @@ func (m *Manager) escrowStatusNow() (api.CaEscrowStatus, error) {
 
 // SetEscrow switches the escrow on or off (setCaEscrow) and sends the copies, or the orders to delete them, now.
 func (m *Manager) SetEscrow(ctx context.Context, enabled bool) (api.CaEscrowStatus, error) {
+	st, err := m.setEscrow(ctx, enabled)
+	if err == nil {
+		// The alert about the key follows at once, not at the next round.
+		if aerr := m.ReconcileEscrowAlerts(ctx); aerr != nil {
+			m.log().Warn("updating the alerts about the CA key", "error", aerr)
+		}
+	}
+	return st, err
+}
+
+func (m *Manager) setEscrow(ctx context.Context, enabled bool) (api.CaEscrowStatus, error) {
 	m.escrow.mu.Lock()
 	defer m.escrow.mu.Unlock()
 	ca, err := m.ca()
@@ -684,6 +695,9 @@ func (m *Manager) RunEscrow(ctx context.Context, interval time.Duration) {
 	for {
 		if err := m.SyncEscrow(ctx); err != nil && ctx.Err() == nil {
 			m.log().Warn("sending the sealed copies of the CA key", "error", err)
+		}
+		if err := m.ReconcileEscrowAlerts(ctx); err != nil && ctx.Err() == nil {
+			m.log().Warn("updating the alerts about the CA key", "error", err)
 		}
 		select {
 		case <-ctx.Done():

@@ -238,21 +238,13 @@ func (a *Auto) Step(ctx context.Context) (AutoDecision, error) {
 	}
 	v.Now = a.now()
 	d := Evaluate(v)
-	if s, ok := a.P.(interface {
-		Settle(ctx context.Context, unfinished bool)
-	}); ok {
-		// What waits for a decision is a failover that is unfinished: the alert of a decision that nothing waits for ends here (issue 86).
-		s.Settle(ctx, v.Unfinished)
-	}
 	a.mu.Lock()
 	if a.until == nil {
 		a.until, a.back, a.blocked = map[string]time.Time{}, map[string]time.Duration{}, map[int32]bool{}
 	}
-	if !a.limitKnown || d.LimitReached != a.limited {
+	limitChanged, limitReached := !a.limitKnown || d.LimitReached != a.limited, d.LimitReached
+	if limitChanged {
 		a.limited, a.limitKnown = d.LimitReached, true
-		a.mu.Unlock()
-		a.P.Alert(ctx, "autoFailoverLimitReached", "critical", "cluster", "The automatic failover limit is reached; fail over by hand or reset the counter.", d.LimitReached)
-		a.mu.Lock()
 	}
 	cur := map[int32]bool{}
 	for _, g := range d.Blocked {
@@ -274,15 +266,7 @@ func (a *Auto) Step(ctx context.Context) (AutoDecision, error) {
 	if d.Start != "" && a.now().Before(a.until[d.Start]) {
 		d.Start, d.Reason = "", "backing off after a failed start"
 	}
-	a.mu.Unlock()
-	for _, g := range raise {
-		a.P.Alert(ctx, "failoverBlocked", "warning", fmt.Sprintf("group:%d", g), fmt.Sprintf("Group %d has no standby to promote.", g), true)
-	}
-	for _, g := range clear {
-		a.P.Alert(ctx, "failoverBlocked", "warning", fmt.Sprintf("group:%d", g), "", false)
-	}
 	// A server that is no longer to be failed over (it was heard again, or the cause went away) ends its alert about the start that did not happen.
-	a.mu.Lock()
 	var ended []string
 	if !a.blockedKnown {
 		a.blockedKnown = true
@@ -299,9 +283,28 @@ func (a *Auto) Step(ctx context.Context) (AutoDecision, error) {
 		}
 	}
 	a.mu.Unlock()
-	for _, s := range ended {
-		a.P.Alert(ctx, "failoverBlocked", "critical", notStartedSubject(s), "", false)
-	}
+	// What this evaluation writes (the alerts, the stale decisions) is written when it returns, after a start: a write of the system database may wait for the
+	// synchronous standby on the lost server until the start has released it (Service.ReleaseStandbys).
+	defer func() {
+		if s, ok := a.P.(interface {
+			Settle(ctx context.Context, unfinished bool)
+		}); ok {
+			// What waits for a decision is a failover that is unfinished: the alert of a decision that nothing waits for ends here (issue 86).
+			s.Settle(ctx, v.Unfinished)
+		}
+		if limitChanged {
+			a.P.Alert(ctx, "autoFailoverLimitReached", "critical", "cluster", "The automatic failover limit is reached; fail over by hand or reset the counter.", limitReached)
+		}
+		for _, g := range raise {
+			a.P.Alert(ctx, "failoverBlocked", "warning", fmt.Sprintf("group:%d", g), fmt.Sprintf("Group %d has no standby to promote.", g), true)
+		}
+		for _, g := range clear {
+			a.P.Alert(ctx, "failoverBlocked", "warning", fmt.Sprintf("group:%d", g), "", false)
+		}
+		for _, s := range ended {
+			a.P.Alert(ctx, "failoverBlocked", "critical", notStartedSubject(s), "", false)
+		}
+	}()
 	if d.Start == "" {
 		return d, nil
 	}

@@ -177,6 +177,11 @@ const metricsUnsupported = computed(() =>
             <h2 class="hero-title">Cluster health</h2>
           </header>
           <div class="hero-value"><StatusBadge :meta="HEALTH[c.health]" /></div>
+          <ul v-if="c.healthReasons?.length" class="muted" data-testid="health-reasons">
+            <li v-for="r in c.healthReasons" :key="r">
+              <SafeName :value="r" kind="text" :max="300" multiline />
+            </li>
+          </ul>
           <SegmentBar
             name="Buckets"
             :segments="[

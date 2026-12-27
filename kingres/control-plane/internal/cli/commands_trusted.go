@@ -172,11 +172,12 @@ func confirmTyped(c *Ctx, roles []string, given string) error {
 func renderClusterSettings(w io.Writer, m map[string]any) {
 	rest := map[string]any{}
 	for k, v := range m {
-		if k != "analytics" {
+		if k != "analytics" && k != "warnings" {
 			rest[k] = v
 		}
 	}
 	renderDetail(w, rest, nil)
+	defer printSentences(w, "warnings", m["warnings"])
 	a, ok := m["analytics"].(map[string]any)
 	if !ok {
 		return
