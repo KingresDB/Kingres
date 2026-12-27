@@ -109,6 +109,10 @@ func TestTheWalBelowTheRootWithTheRealProgramsOfThisMajor(t *testing.T) {
 	if err := m.InitStandby(ctx, spec); err != nil {
 		t.Fatalf("a standby with its WAL below the root: %v", err)
 	}
+	// The agent clears the mark of an unfinished copy when InitStandby has succeeded; an instance that carries it is not started (issue 120).
+	if err := m.ClearCopyUnfinished(sid); err != nil {
+		t.Fatal(err)
+	}
 	sdata, _ := m.DataDir(sid)
 	swant := filepath.Join(root, fmt.Sprint(sid), "pg_wal")
 	if tgt, err := os.Readlink(filepath.Join(sdata, "pg_wal")); err != nil || tgt != swant {
