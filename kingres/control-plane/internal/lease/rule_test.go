@@ -5,6 +5,7 @@ package lease
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -233,5 +234,27 @@ func TestForget(t *testing.T) {
 	}
 	if !g.Blank() || len(g.Epochs()) != 0 || len(g.Told()) != 0 {
 		t.Fatalf("%v %v %v", g.Blank(), g.Epochs(), g.Told())
+	}
+}
+
+// What a grantor answered it still knows after a restart: the epochs, their owners and the members it was told.
+func TestEpochRecordsSurviveARestart(t *testing.T) {
+	dir := t.TempDir()
+	clk := clock.NewFake(time.Unix(0, 0))
+	g, err := NewGrantor(clk, margin, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Learn(nil, []string{"a", "b"}); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := g.Decide("a", Request{Group: mg, DurationMs: dur.Milliseconds(), Epoch: 6, Claim: true}, dur); err != nil || !r.Granted {
+		t.Fatal(r, err)
+	}
+	if g, err = NewGrantor(clk, margin, dir); err != nil {
+		t.Fatal(err)
+	}
+	if got := g.Epochs()[mg]; got != (EpochRecord{Epoch: 6, Owner: "a"}) || !slices.Equal(g.Told(), []string{"a", "b"}) || g.Blank() {
+		t.Fatalf("%+v %v %v", got, g.Told(), g.Blank())
 	}
 }
