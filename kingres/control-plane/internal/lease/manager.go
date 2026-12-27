@@ -209,6 +209,8 @@ type Manager struct {
 	ambWarned map[int32]time.Duration
 	// heldWhy is, per group, why the epochs keep the primary of this server back ("" when they do not).
 	heldWhy map[int32]string
+	// retakeWhy is why a held primary was not given its group back (RetakeUnused).
+	retakeWhy map[int32]string
 	// claimWhy is, per group, why a claim waits or was dropped; it is shown before heldWhy.
 	claimWhy map[int32]string
 	// restored is, per group, since when a claim of a restore is still to be made.

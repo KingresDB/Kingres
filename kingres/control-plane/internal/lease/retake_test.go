@@ -6,6 +6,7 @@ package lease
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -113,6 +114,9 @@ func TestRetakeAfterTwoEpochs(t *testing.T) {
 		return errors.New("no")
 	}
 	_, _ = s0.m.RetakeUnused(ctx, mg, e, refuse)
+	if h := s0.m.HeldReason(); !strings.Contains(h, "Not taken back on its own: no") {
+		t.Fatalf("the held reason: %q", h)
+	}
 	if _, err := s1.m.TakeEpoch(ctx, mg); err != nil {
 		t.Fatal(err)
 	}

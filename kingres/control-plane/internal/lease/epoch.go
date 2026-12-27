@@ -635,6 +635,11 @@ func (m *Manager) Held() []HeldPrimary {
 		why = map[int32]string{}
 	}
 	maps.Copy(why, m.claimWhy)
+	for g, w := range m.retakeWhy {
+		if why[g] != "" {
+			why[g] += ". Not taken back on its own: " + w
+		}
+	}
 	relinquished := maps.Clone(m.relinq)
 	m.mu.Unlock()
 	var out []HeldPrimary
@@ -754,10 +759,19 @@ func (m *Manager) RetakeUnused(ctx context.Context, group int32, expected int64,
 		return false, nil
 	}
 	if err := unused(ctx, top.Owner, expected == m.c.Epoch(group)+1); err != nil {
+		m.mu.Lock()
+		if m.retakeWhy == nil {
+			m.retakeWhy = map[int32]string{}
+		}
+		m.retakeWhy[group] = err.Error()
+		m.mu.Unlock()
 		return false, err
 	}
 	if _, ok, err = look(); err != nil || !ok {
 		return false, err
 	}
+	m.mu.Lock()
+	delete(m.retakeWhy, group)
+	m.mu.Unlock()
 	return true, ClaimEpoch(m.c.Dir, group, Claim{At: expected, Made: m.now()})
 }

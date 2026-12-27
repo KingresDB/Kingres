@@ -112,3 +112,19 @@ func TestNothingPromotedWithASilentThirdServer(t *testing.T) {
 		t.Errorf("distance two, all answer: %v", err)
 	}
 }
+
+// A primary that was promoted shortly before it ended has the new timeline only in the minimum recovery point of its control data.
+func TestControlTimeline(t *testing.T) {
+	for _, c := range []struct {
+		checkpoint, minRecovery string
+		want                    int64
+	}{{"1", "0", 1}, {"1", "2", 2}, {"3", "0", 3}, {"3", "", 3}, {"2", " 2", 2}} {
+		got, err := controlTimeline(map[string]string{"Latest checkpoint's TimeLineID": c.checkpoint, "Min recovery ending loc's timeline": c.minRecovery})
+		if err != nil || got != c.want {
+			t.Errorf("checkpoint %q, minimum recovery %q: %d %v, want %d", c.checkpoint, c.minRecovery, got, err, c.want)
+		}
+	}
+	if _, err := controlTimeline(map[string]string{"Min recovery ending loc's timeline": "2"}); err == nil {
+		t.Error("no checkpoint timeline: accepted")
+	}
+}

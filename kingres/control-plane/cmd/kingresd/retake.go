@@ -113,10 +113,10 @@ func nothingPromoted(owner string, onlyOwner bool, system string, timeline int64
 		a, err := ask(s)
 		if err != nil {
 			if !onlyOwner && s != owner {
-				return fmt.Errorf("%s gives no answer, and more than one epoch was taken since the primary here: it may have been promoted: %w", s, err)
+				return fmt.Errorf("%s gives no answer, and more than one epoch was taken since the primary here, so it may have been promoted: bring it back, or, only if it is lost for good, run kingresd -take-epoch on this server: %w", s, err)
 			}
 			if s == owner {
-				return fmt.Errorf("%s, which asked for the epoch, gives no answer: %w", s, err)
+				return fmt.Errorf("%s, which asked for the epoch, gives no answer: bring it back, or, only if it is lost for good, run kingresd -take-epoch on this server: %w", s, err)
 			}
 			continue
 		}
@@ -163,9 +163,9 @@ func handleFailoverRetake(ctx context.Context, d *haDeps, body []byte) (any, err
 		if err != nil {
 			return err
 		}
-		timeline, err := strconv.ParseInt(strings.TrimSpace(cd["Latest checkpoint's TimeLineID"]), 10, 64)
+		timeline, err := controlTimeline(cd)
 		if err != nil {
-			return fmt.Errorf("the timeline of the primary here cannot be read: %w", err)
+			return err
 		}
 		return nothingPromoted(owner, onlyOwner, strings.TrimSpace(cd["Database system identifier"]), timeline, d.LeaseMgr.Members(), d.ServerHost,
 			func(server string) (failover.UnpromotedAnswer, error) {
@@ -211,4 +211,17 @@ func groupEpochs(fd *failoverDeps) func(context.Context) (map[int32]failover.Gro
 		}
 		return out, nil
 	}
+}
+
+// controlTimeline is the timeline of a primary's data directory from its control data: that of its last checkpoint, or the one its promotion
+// wrote before the first checkpoint on it ("Min recovery ending loc's timeline", 0 otherwise), whichever is higher.
+func controlTimeline(cd map[string]string) (int64, error) {
+	t, err := strconv.ParseInt(strings.TrimSpace(cd["Latest checkpoint's TimeLineID"]), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("the timeline of the primary here cannot be read: %w", err)
+	}
+	if m, err := strconv.ParseInt(strings.TrimSpace(cd["Min recovery ending loc's timeline"]), 10, 64); err == nil {
+		t = max(t, m)
+	}
+	return t, nil
 }
