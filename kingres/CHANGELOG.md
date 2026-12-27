@@ -8,6 +8,10 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
+### Changed (issue 120)
+
+- A failover that pauses because data could be lost names both ways out, cancelling first (`kingres-cli task cancel`, or `failover abandon` for the map group), then `allowDataLoss`.
+
 ### Benchmarks (issue 119)
 
 - **A reproducible comparison with PostgreSQL and PostgreSQL with Patroni** ([issue 119](https://github.com/KingresDB/Kingres/issues/119), [ADR 0090](docs/adr/0090-the-comparison-with-postgresql-and-patroni-of-issue-119-is-run-once-on-the-developer-machine-with-a-transfer-workload-that-checks-every-balance.md)): the package [kingres/bench/comparison-119](bench/comparison-119/README.md), a transfer workload that checks every balance, failover and rebalance cells under that load, and a smoke profile with expected correctness results. The campaign itself has not run yet: no figure is published with this entry.

@@ -77,6 +77,8 @@ The new epoch may be on a majority, or only on some servers, while `pg_promote` 
 
 Two known limits, both ended by `kingresd -take-epoch`: a promotion that is repeated by the same server takes a new epoch every time, so one server that is silent keeps the old primary held after a repeated failover (reusing the epoch is not done); and a claim of the old primary that reached only its own grantor and was then dropped leaves a record that names the old primary itself, which neither the leader nor the server asks about.
 
+A failover that pauses because it could lose data keeps the fence lease, so an old primary that came back cannot start until the operator cancels the task or accepts the loss; the alert and the pause reason name both, cancelling first. Follow-up after 0.6.0, not done: such a paused automatic failover could end by itself when the old primary is back and provably has everything.
+
 ## Activation
 
 The rule of a group is on once its epoch is above 0 on a majority. A running primary that holds its lease takes the first epoch above everything a majority has recorded when the group has a standby and **every member has said that it keeps epochs**; never while a failover or a hand-over of the group is under way, and never for a group whose primary is down. An upgrade that stops half way therefore changes nothing.

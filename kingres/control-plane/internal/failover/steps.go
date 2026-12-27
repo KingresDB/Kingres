@@ -223,6 +223,18 @@ func pausedBeforeAnyPromotion(t task.Task) bool {
 	return true
 }
 
+// decisionWaysOut names what an operator can do about a failover that pauses because it could lose data. Cancelling is named first where the pause can be
+// cancelled (Cancellable): it gives the fence lease up, so the old primary, which may have every write, starts again. The task is judged as it will be once it
+// is paused.
+func decisionWaysOut(t task.Task, group int32, old string) string {
+	t.State = task.Paused
+	if !Cancellable(t) || !pausedBeforeAnyPromotion(t) {
+		return "Repeat the request with allowDataLoss set to true if you accept it."
+	}
+	return fmt.Sprintf("Cancel the failover (kingres-cli task cancel %d) to lose nothing: the old primary of shard group %d on %s starts again once its server is back. "+
+		"Or repeat the request with allowDataLoss set to true: the standby takes over, and the newest writes may be lost.", t.ID, group, old)
+}
+
 // groupStepState is what a group's block has done, read from the step list.
 func inputOf(env *task.Env) (Input, error) {
 	var in Input
@@ -1095,8 +1107,9 @@ func (r *Runner) choose(ctx context.Context, env *task.Env, sc *stepCtx) error {
 		return fail(CodeNoCandidate, true, "no standby of shard group %d can be promoted: %s", sc.group, ch.Message)
 	}
 	if !Accepts(ch.Verdict, sc.in.AllowDataLoss) {
-		r.Plan.Alert(ctx, "failoverNeedsDecision", "critical", subjectOf(sc.group, sc.old()), fmt.Sprintf("The failover of shard group %d could lose data: %s", sc.group, ch.Message), true)
-		return &PauseError{Reason: fmt.Sprintf("The failover of shard group %d could lose data (%s): %s Repeat the request with allowDataLoss set to true if you accept it.", sc.group, ch.Verdict, ch.Message)}
+		ways := decisionWaysOut(env.Task, sc.group, sc.old())
+		r.Plan.Alert(ctx, "failoverNeedsDecision", "critical", subjectOf(sc.group, sc.old()), fmt.Sprintf("The failover of shard group %d could lose data: %s %s", sc.group, ch.Message, ways), true)
+		return &PauseError{Reason: fmt.Sprintf("The failover of shard group %d could lose data (%s): %s %s", sc.group, ch.Verdict, ch.Message, ways)}
 	}
 	var chosen StandbyRec
 	for _, s := range ready {

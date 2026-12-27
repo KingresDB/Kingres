@@ -370,6 +370,11 @@ watch(
           :at="report.data.value?.startedAt ?? null"
         />
       </div>
+      <p v-if="canResume && !cancelBlocked" data-testid="ways-out">
+        <strong>Cancel</strong> loses nothing: the old primaries start again once their servers are
+        back. <strong>Accept data loss and continue</strong> makes the standbys take over, and the
+        newest writes may be lost.
+      </p>
       <p v-if="!canResume" class="muted">
         This run cannot be continued from here: start it again from the
         <PrereqLink :to="{ name: 'servers' }" op="failoverServer">Servers page</PrereqLink>, or
