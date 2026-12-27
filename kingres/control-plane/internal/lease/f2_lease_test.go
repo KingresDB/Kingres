@@ -82,6 +82,7 @@ func TestARoundIsNotSentForAGroupReleasedMeanwhile(t *testing.T) {
 	if _, err := r.m.ReleaseGroup(ctx, 1); err != nil {
 		t.Fatal(err)
 	}
+	r.m.fl.waitAll() // the release returns at a majority; the last vote is still being asked
 	before := len(r.voter.asked)
 	r.m.Renew(ctx)
 	if len(r.voter.asked) != before {

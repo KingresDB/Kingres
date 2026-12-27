@@ -66,6 +66,10 @@ exit 0
 	if err := a.writeMeta(id, have); err != nil {
 		t.Fatal(err)
 	}
+	// A standby that was made has standby.signal; without it the directory would start as a primary and is refused (issue 120).
+	if err := os.WriteFile(filepath.Join(data, "standby.signal"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 
 	// The generation asked for is the one the standby is of: nothing is rebuilt, the instance is only made to run.

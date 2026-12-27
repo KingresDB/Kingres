@@ -310,6 +310,13 @@ func TestAnInterruptedRewindIsRepairedByABaseBackupAndAFinishedOneIsNotRepeated(
 		if err := r.m.WriteRole(1, instance.Role{Group: 1, Role: instance.RoleStandby, Origin: instance.OriginCopy, Term: 3}); err != nil {
 			t.Fatal(err)
 		}
+		if tc.step == instance.CopyRewound {
+			// pg_rewind's step writes standby.signal before the step is recorded as finished (instance.Manager.Rewind)
+			data, _ := r.m.DataDir(1)
+			if err := os.WriteFile(filepath.Join(data, "standby.signal"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 		// the proof is the role file and the mark: no lease or term is asked for
 		r.a.FormerPrimary = func(int32) error { return errors.New("must not be asked") }
 		res, err := r.a.rebuild(ctx, r.e, true, 3)
