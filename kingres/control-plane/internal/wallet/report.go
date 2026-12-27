@@ -16,6 +16,8 @@ type Phase struct {
 	ToNs        int64          `json:"to_ns"`
 	Transfers   int            `json:"transfers"` // transfers that completed in the window
 	OK          int            `json:"ok"`
+	OKDirect    int            `json:"ok_direct"`   // with a direct COMMIT reply
+	OKInferred  int            `json:"ok_inferred"` // inferred from the duplicate-key reply of a retry
 	Failed      int            `json:"failed"`
 	Unknown     int            `json:"unknown"`
 	Retries     int            `json:"retries"` // attempts beyond the first, over the transfers that completed in the window
@@ -41,6 +43,11 @@ func Window(ops []Op, name string, from, to int64) Phase {
 		switch o.Outcome {
 		case OutcomeOK:
 			p.OK++
+			if o.Inferred() {
+				p.OKInferred++
+			} else {
+				p.OKDirect++
+			}
 			lat = append(lat, float64(o.CompleteNs-o.InvokeNs)/1e6)
 			latDue = append(latDue, float64(o.CompleteNs-o.DueNs)/1e6)
 		case OutcomeFail:
@@ -190,7 +197,7 @@ func Recover(ops []Op, beforeFrom, eventNs, endNs int64) Recovery {
 func (p Phase) Lines(prefix string) []string {
 	f := func(n string, v any, u string) string { return fmt.Sprintf("%s%s\t%v\t%s", prefix, n, v, u) }
 	return []string{
-		f("transfers", p.Transfers, "tx"), f("ok", p.OK, "tx"), f("failed", p.Failed, "tx"), f("unknown", p.Unknown, "tx"), f("retries", p.Retries, "attempts"),
+		f("transfers", p.Transfers, "tx"), f("ok", p.OK, "tx"), f("ok_direct", p.OKDirect, "tx"), f("ok_inferred", p.OKInferred, "tx"), f("failed", p.Failed, "tx"), f("unknown", p.Unknown, "tx"), f("retries", p.Retries, "attempts"),
 		f("tps", fmt.Sprintf("%.1f", p.TPS), "tx/s"),
 		f("latency_p50", fmt.Sprintf("%.3f", p.P50Ms), "ms"), f("latency_p95", fmt.Sprintf("%.3f", p.P95Ms), "ms"), f("latency_p99", fmt.Sprintf("%.3f", p.P99Ms), "ms"),
 		f("latency_p99_from_due", fmt.Sprintf("%.3f", p.P99FromDue), "ms"), f("latency_max", fmt.Sprintf("%.3f", p.MaxMs), "ms"),

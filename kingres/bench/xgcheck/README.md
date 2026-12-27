@@ -117,7 +117,7 @@ Fault schedule (spread over the whole run with the repeat syntax `T*P`; `r1`, `r
 so `start-node:r1` restarts the node that `kill-node:r1` killed and `heal:r2` heals the one `cut:r2` cut; `XG_PROXY=1` is needed for `cut`):
 `-faults "origin-kill:after_first_prepare:0.002,origin-kill:after_log:0.001,origin-kill:between_commit_prepared:0.001,kill-node:r1@60s*180s,start-node:r1@100s*180s,cut:r2@130s*300s,heal:r2@145s*300s,restart-all@900s*1800s"`.
 The cluster runs `synchronous_commit = on` (the product's setting; `XG_SYNC_COMMIT=off` makes a killed node lose commits that clients saw, which would
-show as false lost writes). Fault runs refuse without the go-ahead file (`~/.kingres-bench-go`).
+show as false lost writes). A cluster start, `single-node.sh` and every fault run refuse without the go-ahead file (`~/.kingres-bench-go`, `rig/go-ahead.sh`).
 
 Also:
 

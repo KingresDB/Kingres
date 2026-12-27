@@ -21,31 +21,126 @@ import (
 //	cells/<workload>__<system>__<params>/rep<k>/summary.tsv    one "name<TAB>value<TAB>unit" per figure (the output of a workload script)
 //	cells/<...>/rep<k>/meta.json                               {"valid":false,"reason":"..."} when the repetition is invalid (optional)
 //	failover/<system>__<profile>__<fault>/rep<k>/cell.json     the output of failover.sh
-//	label.txt                                                  the hardware description (rig/describe.sh) and the build under test
+//	label.txt                                                  the label of the figures ("label: ..."), the machine (rig/describe.sh) and the build under test
 //
-// Every figure of the report is printed under the label that says what the machine is: nothing here may be read as a result of dedicated hardware.
+// Every figure of the report is printed under the label of label.txt, which says what the machine is: nothing here may be read as a result of dedicated hardware.
 // An invalid repetition is listed and not used. A digest that differs between two systems for the same workload and parameters is listed first.
-const reportLabel = "**One developer machine, a WSL2 virtual machine, not dedicated hardware.** Figures compare systems on this machine under the same conditions; " +
-	"they are not capacity claims. Each row gives the median, the minimum and the maximum over the valid repetitions."
 
-// reportShort is printed under the heading of every cell, so that no table is read without it.
-const reportShort = "_One developer machine (WSL2), not dedicated hardware: figures compare systems under the same conditions and are not capacity claims. Failed and unknown transfers are different failure modes and are not comparable between systems._"
+// machine is what label.txt says about the machine of a result directory.
+type machine struct {
+	label string
+	wsl   bool
+}
+
+func readMachine(dir string) machine {
+	m := machine{label: "one machine that is not described (no label in label.txt), not a production benchmark"}
+	b, err := os.ReadFile(filepath.Join(dir, "label.txt"))
+	if err != nil {
+		return m
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		l = strings.TrimRight(l, "\r")
+		if v, ok := strings.CutPrefix(l, "label: "); ok {
+			m.label = v
+		}
+		if l == "proc_version_wsl=yes" {
+			m.wsl = true
+		}
+	}
+	return m
+}
+
+func (m machine) sentence() string { return strings.ToUpper(m.label[:1]) + m.label[1:] }
+
+// header is printed once at the top of the report.
+func (m machine) header() string {
+	return "**" + m.sentence() + ".** Figures compare systems on this machine under the same conditions; they are not capacity claims. " +
+		"Each row gives the number of valid repetitions that reported the figure (n, of all valid ones), the median, the minimum and the maximum; a yes/no figure says in how many of them it was yes."
+}
+
+// short is printed under the heading of every table, so that no table is read without it.
+func (m machine) short() string {
+	return "_" + m.sentence() + ": figures compare systems under the same conditions and are not capacity claims. Failed and unknown transfers are different failure modes and are not comparable between systems._"
+}
 
 // patroniP4Label is printed with every result of the fault P4 on S2 (and in the findings that name it): the owner decided on 2026-12-22 that the result is published only with it.
-// It is generated here so that no table and no finding can be written without it.
-const patroniP4Label = "Patroni ran without a watchdog because WSL2 has none. Patroni's documentation says a watchdog is needed to prevent this loss. This result says nothing about Patroni with a watchdog."
+// It is generated here so that no table and no finding can be written without it, and it says why there was no watchdog only for the machine where that was established.
+func patroniP4Label(m machine) string {
+	why := ": this harness does not configure one."
+	if m.wsl {
+		why = " because no /dev/watchdog was available in this WSL2 environment and softdog could not be enabled there."
+	}
+	return "Patroni ran without a watchdog" + why + " Patroni's documentation says a watchdog is needed to prevent this loss. This result says nothing about Patroni with a watchdog."
+}
 
-// cellLabel is the fixed text that belongs to a cell whatever its figures are (empty when there is none).
-func cellLabel(system, params string) string {
-	if system == "s2" && strings.HasSuffix(params, "-P4") {
-		return patroniP4Label
+const (
+	clientDirect  = "libpq connection string naming both nodes (target_session_attrs=read-write), no proxy"
+	clientHAProxy = "through HAProxy checking Patroni's REST endpoint /primary (the read-back after the run goes to the nodes directly)"
+)
+
+func clientSetup(params string) string {
+	if strings.Contains(params, "-haproxy") {
+		return clientHAProxy
+	}
+	return clientDirect
+}
+
+func isPatroniP4(system, params string) bool {
+	return system == "s2" && strings.HasSuffix(params, "-P4")
+}
+
+// cellLabel is the text that has to go with every finding of a cell (empty when there is none).
+func cellLabel(m machine, system, params string) string {
+	if isPatroniP4(system, params) {
+		return patroniP4Label(m) + " Client setup: " + clientSetup(params) + "."
 	}
 	return ""
 }
 
+// cellNotes are the differences that belong beside the figures of a cell, whatever they are.
+func cellNotes(workload, system, params string) []string {
+	var n []string
+	failover := workload == "w9fo"
+	switch system {
+	case "s2":
+		if failover {
+			n = append(n, "Client setup: "+clientSetup(params)+".",
+				"The fault hits the server of S2's one primary: all writes depend on it.")
+		}
+	case "s3":
+		n = append(n, "S3 clients connect without TLS (a one-server KingresDB cluster has ssl off); S1, S2 and S4 use TLS 1.3.")
+	case "s4":
+		n = append(n, "S4 has three server containers and S2 two, each with the same limits: S4 is given more total CPU and memory, by design.")
+		if failover {
+			n = append(n, "The fault hits kgb-k2, the server of the primary of one of the three shard groups and of a standby of another; the other two primaries stay. "+
+				"Server 1, where the cluster was set up and which the harness uses for set-up, read-back and the shard catalog, is never faulted: the loss of that server is not measured.")
+		}
+	}
+	return n
+}
+
+const differences = `## How the systems differ (read with every comparison)
+
+- S4 has three data servers, S2 two and S1 and S3 one, with the same limits per server container: S4 is given more total CPU and memory than S2 and S1, by design.
+- S3 serves its clients without TLS; S1, S2 and S4 use TLS 1.3 with SCRAM.
+- In a failover cell S2 loses the server of its one primary. S4 loses one of three servers (the primary of one shard group and a standby of another) and never server 1.
+- S2's failover timers can be set lower than S4's 30 s floor (a limit written in the product, not a measured safe minimum).
+- S4 pays two-phase commit for a transfer between two shard groups.
+- S2 has one etcd container, on the same machine as everything else.
+- The Patroni configuration has not been reviewed by an outside expert.
+- The cells run in the order of the plan (S1, S2, S3, S4) and the repetitions of a cell one after another: a drift of the machine over the hours is not averaged out.
+- An acknowledged transfer is "direct" when the COMMIT reply reached the client and "inferred" when a retry met the duplicate key of its own reference; the two are counted apart.
+`
+
 type figure struct {
 	vals []float64
 	unit string
+}
+
+// violatedRep is a repetition with a violated invariant: its figures enter no median and are listed on their own.
+type violatedRep struct {
+	name string
+	vals map[string]float64
 }
 
 type cellAgg struct {
@@ -53,7 +148,8 @@ type cellAgg struct {
 	reps, invalid            int
 	invalidWhy               []string
 	findings                 []string // violations, failed runs and transient first-read violations, listed first in the report
-	violations               int
+	violated                 []violatedRep
+	checked                  []map[string]float64 // the summaries of the repetitions whose invariants were checked: the valid and the violated ones
 	fig                      map[string]*figure
 	digests                  map[string]string // digest figure name -> value (first repetition; a change inside a cell is refused by the workload)
 }
@@ -76,10 +172,12 @@ func cmdCampaignReport(args []string, out, errw io.Writer) int {
 }
 
 func writeCampaignReport(dir string, w io.Writer) error {
+	m := readMachine(dir)
 	fmt.Fprintln(w, "# Comparison campaign, draft report")
 	fmt.Fprintln(w)
-	fmt.Fprintln(w, reportLabel)
+	fmt.Fprintln(w, m.header())
 	fmt.Fprintln(w)
+	fmt.Fprintf(w, "%s\n", differences)
 	if b, err := os.ReadFile(filepath.Join(dir, "label.txt")); err == nil {
 		fmt.Fprintln(w, "```")
 		fmt.Fprintln(w, strings.TrimRight(string(b), "\n"))
@@ -119,7 +217,7 @@ func writeCampaignReport(dir string, w io.Writer) error {
 	var findings []string
 	for _, c := range cells {
 		for _, why := range c.findings {
-			if l := cellLabel(c.system, c.params); l != "" {
+			if l := cellLabel(m, c.system, c.params); l != "" {
 				why += " [" + l + "]"
 			}
 			findings = append(findings, fmt.Sprintf("- %s | %s | %s: %s", c.workload, c.system, c.params, why))
@@ -128,58 +226,160 @@ func writeCampaignReport(dir string, w io.Writer) error {
 	if len(findings) > 0 {
 		fmt.Fprintln(w, "## Invalid repetitions: failed runs and violations of the invariants (findings, listed first, never part of a median)")
 		fmt.Fprintln(w)
+		fmt.Fprintln(w, m.short())
+		fmt.Fprintln(w)
 		for _, f := range findings {
 			fmt.Fprintln(w, f)
 		}
 		fmt.Fprintln(w)
 	}
+	writePatroniP4(m, cells, w)
 	cur := ""
 	for _, c := range cells {
 		if c.workload != cur {
 			cur = c.workload
 			fmt.Fprintf(w, "## %s\n\n", cur)
 		}
-		hv := ""
-		if c.violations > 0 {
-			hv = fmt.Sprintf(", **%d with violations of the invariants**", c.violations)
+		writeCell(m, c, w)
+	}
+	return writeFailover(m, filepath.Join(dir, "failover"), w)
+}
+
+// writePatroniP4 puts the client setups of S2 P4 side by side.
+func writePatroniP4(m machine, cells []*cellAgg, w io.Writer) {
+	var p4 []*cellAgg
+	for _, c := range cells {
+		if isPatroniP4(c.system, c.params) {
+			p4 = append(p4, c)
 		}
-		fmt.Fprintf(w, "### %s, %s (%d valid repetition(s), %d invalid%s)\n\n", c.system, c.params, c.reps-c.invalid, c.invalid, hv)
-		fmt.Fprintf(w, "%s\n\n", reportShort)
-		if l := cellLabel(c.system, c.params); l != "" {
-			fmt.Fprintf(w, "**%s**\n\n", l)
+	}
+	if len(p4) == 0 {
+		return
+	}
+	fmt.Fprintln(w, "## S2, fault P4 (Patroni of the primary stopped): the client setups side by side")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, m.short())
+	fmt.Fprintln(w)
+	fmt.Fprintf(w, "**%s**\n\n", patroniP4Label(m))
+	fmt.Fprintln(w, "Sums over the repetitions whose invariants were checked. An inferred acknowledgement had no COMMIT reply: a retry met the duplicate key of its own reference.")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "| cell | client setup | checked | with violations | acknowledged, direct | acknowledged, inferred | missing, direct | missing, inferred |")
+	fmt.Fprintln(w, "|---|---|---|---|---|---|---|---|")
+	for _, c := range p4 {
+		sum := func(n string) string {
+			t, seen := 0.0, false
+			for _, s := range c.checked {
+				if v, ok := s[n]; ok {
+					t, seen = t+v, true
+				}
+			}
+			if !seen {
+				return "not recorded"
+			}
+			return num(t)
 		}
-		for _, why := range c.invalidWhy {
-			fmt.Fprintf(w, "- invalid repetition: %s\n", why)
-		}
-		if len(c.invalidWhy) > 0 {
+		fmt.Fprintf(w, "| %s | %s | %d | %d | %s | %s | %s | %s |\n", c.params, clientSetup(c.params), len(c.checked), len(c.violated),
+			sum("check_acknowledged_direct"), sum("check_acknowledged_inferred"), sum("check_missing_acknowledged_direct"), sum("check_missing_acknowledged_inferred"))
+	}
+	fmt.Fprintln(w)
+}
+
+// violatedColumns are the figures shown for a repetition with a violation.
+var violatedColumns = []string{"check_violations", "check_missing_acknowledged_direct", "check_missing_acknowledged_inferred", "check_duplicate_refs", "check_wrong_balances",
+	"check_acknowledged_direct", "check_acknowledged_inferred", "promoted_after_fault", "redundancy_restored_after_fault", "longest_gap_without_ok"}
+
+func writeCell(m machine, c *cellAgg, w io.Writer) {
+	valid := c.reps - c.invalid
+	hv := ""
+	if len(c.violated) > 0 {
+		hv = fmt.Sprintf(", **%d with violations of the invariants**", len(c.violated))
+	}
+	fmt.Fprintf(w, "### %s, %s (%d valid repetition(s), %d invalid%s)\n\n", c.system, c.params, valid, c.invalid, hv)
+	fmt.Fprintf(w, "%s\n\n", m.short())
+	if isPatroniP4(c.system, c.params) {
+		fmt.Fprintf(w, "**%s**\n\n", patroniP4Label(m))
+	}
+	for _, n := range cellNotes(c.workload, c.system, c.params) {
+		fmt.Fprintf(w, "%s\n\n", n)
+	}
+	for _, why := range c.invalidWhy {
+		fmt.Fprintf(w, "- invalid repetition: %s\n", why)
+	}
+	if len(c.invalidWhy) > 0 {
+		fmt.Fprintln(w)
+	}
+	if len(c.violated) > 0 {
+		fmt.Fprintln(w, "Repetitions with violations (their figures are in no median):")
+		fmt.Fprintln(w)
+		fmt.Fprintf(w, "| repetition | %s |\n", strings.Join(violatedColumns, " | "))
+		fmt.Fprintf(w, "|%s\n", strings.Repeat("---|", len(violatedColumns)+1))
+		for _, r := range c.violated {
+			fmt.Fprintf(w, "| %s |", r.name)
+			for _, n := range violatedColumns {
+				if v, ok := r.vals[n]; ok {
+					fmt.Fprintf(w, " %s |", num(v))
+				} else {
+					fmt.Fprint(w, " - |")
+				}
+			}
 			fmt.Fprintln(w)
-		}
-		fmt.Fprintln(w, "| figure | median | min | max | unit |")
-		fmt.Fprintln(w, "|---|---|---|---|---|")
-		names := make([]string, 0, len(c.fig))
-		for n := range c.fig {
-			names = append(names, n)
-		}
-		sort.Strings(names)
-		for _, n := range names {
-			f := c.fig[n]
-			s := append([]float64(nil), f.vals...)
-			sort.Float64s(s)
-			mid := s[len(s)/2]
-			if violationFigure(n) || n == "check_first_read_violations" {
-				mid = s[len(s)-1] // a finding is never averaged: the column shows the maximum
-			}
-			if n == "failover_observed" {
-				mid = s[0] // reported as the minimum: one repetition without a failover (a restart in place) must show
-			}
-			fmt.Fprintf(w, "| %s | %s | %s | %s | %s |\n", n, num(mid), num(s[0]), num(s[len(s)-1]), f.unit)
 		}
 		fmt.Fprintln(w)
 	}
-	return writeFailover(filepath.Join(dir, "failover"), w)
+	fmt.Fprintln(w, "| figure | n | median | min | max | unit |")
+	fmt.Fprintln(w, "|---|---|---|---|---|---|")
+	names := make([]string, 0, len(c.fig))
+	for n := range c.fig {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		f := c.fig[n]
+		s := append([]float64(nil), f.vals...)
+		sort.Float64s(s)
+		mid := num(s[len(s)/2])
+		switch {
+		case violationFigure(n) || n == "check_first_read_violations":
+			mid = num(s[len(s)-1]) // a finding is never averaged: the column shows the maximum
+		case f.unit == "bool":
+			// a median would hide the one repetition of three in which it was so
+			yes := 0
+			for _, v := range s {
+				if v != 0 {
+					yes++
+				}
+			}
+			of := len(s)
+			if n == "redundancy_never_degraded" { // written only when it is so
+				of = valid
+			}
+			mid = fmt.Sprintf("yes in %d of %d", yes, of)
+		}
+		fmt.Fprintf(w, "| %s | %d/%d | %s | %s | %s | %s |\n", n, len(s), valid, mid, num(s[0]), num(s[len(s)-1]), f.unit)
+	}
+	fmt.Fprintln(w)
 }
 
 func num(v float64) string { return strconv.FormatFloat(v, 'f', -1, 64) }
+
+// readSummary returns the numeric figures of a summary.tsv (nil when there is none).
+func readSummary(r string) map[string]float64 {
+	b, err := os.ReadFile(filepath.Join(r, "summary.tsv"))
+	if err != nil {
+		return nil
+	}
+	m := map[string]float64{}
+	for _, l := range strings.Split(string(b), "\n") {
+		f := strings.Split(l, "\t")
+		if len(f) < 2 {
+			continue
+		}
+		if v, err := strconv.ParseFloat(f[1], 64); err == nil {
+			m[f[0]] = v
+		}
+	}
+	return m
+}
 
 func readCells(root string) ([]*cellAgg, error) {
 	ents, err := os.ReadDir(root)
@@ -213,7 +413,9 @@ func readCells(root string) ([]*cellAgg, error) {
 					c.findings = append(c.findings, filepath.Base(r)+": "+why)
 				}
 				if kind == "violation" {
-					c.violations++
+					s := readSummary(r)
+					c.violated = append(c.violated, violatedRep{filepath.Base(r), s})
+					c.checked = append(c.checked, s)
 				}
 				continue
 			}
@@ -226,6 +428,7 @@ func readCells(root string) ([]*cellAgg, error) {
 				c.invalidWhy = append(c.invalidWhy, filepath.Base(r)+": no summary.tsv")
 				continue
 			}
+			c.checked = append(c.checked, readSummary(r))
 			for _, l := range strings.Split(string(b), "\n") {
 				f := strings.Split(l, "\t")
 				if len(f) < 2 {
@@ -288,7 +491,7 @@ type foCell struct {
 	} `json:"m1"`
 }
 
-func writeFailover(root string, w io.Writer) error {
+func writeFailover(m machine, root string, w io.Writer) error {
 	ents, err := os.ReadDir(root)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -297,6 +500,8 @@ func writeFailover(root string, w io.Writer) error {
 		return err
 	}
 	fmt.Fprintln(w, "## Failover (W8): time to recover per injected fault")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, m.short())
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "M1 is read from the history of the register load: from the last acknowledged write before the first failure of a key to its first acknowledged write after it. "+
 		"A cell with unrecovered keys has no valid M1 for the whole database; the count is shown. A lost acknowledged write is a finding whatever the timing.")
@@ -374,6 +579,9 @@ func repInvalid(r string) (why, kind string) {
 			}
 		}
 	}
+	if readSummary(r)["check_read_back_error"] > 0 {
+		return "the read-back failed: the invariants were not checked", "failure"
+	}
 	b, err := os.ReadFile(filepath.Join(r, "meta.json"))
 	if err != nil {
 		return "no meta.json (the run did not finish or was not accepted by the orchestrator)", "failure"
@@ -418,7 +626,8 @@ func transientFinding(r string) string {
 // violationFigure names the figures that count findings; they are never aggregated by a median.
 func violationFigure(n string) bool {
 	switch n {
-	case "check_violations", "check_duplicate_refs", "check_missing_acknowledged", "check_wrong_balances", "check_total_mismatch", "check_read_back_error":
+	case "check_violations", "check_duplicate_refs", "check_missing_acknowledged", "check_missing_acknowledged_direct", "check_missing_acknowledged_inferred",
+		"check_wrong_balances", "check_total_mismatch":
 		return true
 	}
 	return false

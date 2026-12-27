@@ -2,9 +2,9 @@
 # Copyright (c) 2026, RooyeKhat Media Co
 #
 # The comparison campaign of issue 119: KingresDB (S3 one server, S4 three servers) against PostgreSQL (S1) and PostgreSQL with Patroni (S2, 2c: one primary and
-# one synchronous standby, etcd on the third host), on one developer machine under WSL2. Every figure carries the label "one developer machine, WSL2, not dedicated
-# hardware" (ADR 0082, owner decision of 2026-12-22 for this campaign only). It needs the whole machine (campaign-run.sh marks a repetition invalid when another
-# heavy slot is held or the load is above 2). See comparison-119/README.md for the command, the duration and what each cell shows.
+# one synchronous standby, etcd on the third host), on one developer machine under WSL2. Every figure carries the label "one developer machine, WSL2, not a production
+# benchmark" (ADR 0082, owner decision of 2026-12-22 for this campaign only). It needs the whole machine (campaign-run.sh does not run a repetition while another
+# heavy slot is held or the load is 2 or more, and marks it invalid with the reason). See comparison-119/README.md for the command, the duration and what each cell shows.
 #
 # Part A: the transfer workload W9 in steady state, three repetitions. "max" is as fast as 16 clients go (one transfer in flight per client); "r48" paces the clients at 48 transfers a
 # second in all (3 a second for each of 16 clients; a client that waits for a slow transfer starts the next one late), a load every system carries (the pilot showed S4 saturating near 50 transfers a second at 8 clients), for the latency percentiles.
@@ -31,6 +31,8 @@ fw s2 P1 floor    3 -- --seconds 240 --fault-at 60 --max-down 120 --redundancy-w
 fw s2 P2 floor    3 -- --seconds 240 --fault-at 60 --max-down 120 --redundancy-wait 900
 fw s2 P3 floor    3 -- --seconds 240 --fault-at 60 --redundancy-wait 900
 fw s2 P4 floor    3 -- --seconds 240 --fault-at 60 --max-down 120 --redundancy-wait 900
+# The same fault with the clients behind HAProxy, the way Patroni is commonly deployed; both P4 cells are published side by side.
+fw s2 P4 floor    3 -- --client haproxy --seconds 240 --fault-at 60 --max-down 120 --redundancy-wait 900
 fw s2 P1 defaults 3 -- --seconds 240 --fault-at 60 --max-down 120 --redundancy-wait 900
 fw s2 P3 defaults 3 -- --seconds 240 --fault-at 60 --redundancy-wait 900
 fw s4 P1 timeout30 3 -- --seconds 240 --fault-at 60 --max-down 120 --redundancy-wait 900 --failover-timeout 30

@@ -177,7 +177,7 @@ cmd_up() {
     esac
   done
   case "${servers}" in 1 | 3) ;; *) die "--servers is 1 (S3) or 3 (S4)" ;; esac
-  [ -z "$(kgb_names 'kgb-(etcd|pg|k[0-9]|s1)')" ] || [ -n "${KGB_ALLOW_OTHERS:-}" ] || die "kgb-* containers exist: bring the other system down first (one system at a time)"
+  [ -z "$(kgb_names 'kgb-(etcd|haproxy|pg|k[0-9]|s1)')" ] || [ -n "${KGB_ALLOW_OTHERS:-}" ] || die "kgb-* containers exist: bring the other system down first (one system at a time)"
   docker image inspect "${KGB_BASE_IMAGE}" >/dev/null 2>&1 || die "image ${KGB_BASE_IMAGE} is missing"
   kgb_net_up
   rm -rf "${sdir}"

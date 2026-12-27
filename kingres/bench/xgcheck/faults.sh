@@ -19,6 +19,9 @@
 
 set -euo pipefail
 
+# shellcheck source=../rig/go-ahead.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../rig/go-ahead.sh"
+
 : "${XG_PG:?XG_PG is required}"
 : "${XG_DIR:?XG_DIR is required}"
 PORT0="${XG_PORT:-56500}"
@@ -27,10 +30,7 @@ act="${1:?action}"
 n="${2:?node (1-based)}"
 dir="${XG_DIR}/n${n}"
 
-need_go() {
-  local f="${KINGRES_BENCH_GO_FILE:-${HOME}/.kingres-bench-go}"
-  [ -s "${f}" ] || { echo "refused: the owner has not allowed fault runs (no go-ahead file at ${f})" >&2; exit 2; }
-}
+need_go() { bench_require_go; }
 do_() { if [ "${XG_DRY:-0}" = 1 ]; then echo "dry run: $*"; else "$@"; fi; }
 
 case "${act}" in

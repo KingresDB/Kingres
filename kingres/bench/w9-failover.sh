@@ -26,7 +26,9 @@
 #
 # Usage: w9-failover.sh --system s2|s4 --fault P1|P2|P3|P4 --out DIR [--profile defaults|equal|floor] [--topology 2c|3h] [--seconds 240] [--fault-at 60]
 #                       [--max-down 120] [--repair-delay 10] [--redundancy-wait 900] [--failover-timeout 30] [--wallets 1200] [--clients 16]
-#                       [--rate-per-client 3] [--buckets 12] [--keep]
+#                       [--rate-per-client 3] [--buckets 12] [--client multihost|haproxy] [--keep]
+# --client (S2 only): multihost (default) is a libpq connection string that names both nodes (target_session_attrs=read-write); haproxy is the way Patroni is commonly
+# deployed, through HAProxy checking Patroni's REST endpoint /primary (s2-patroni.sh up --proxy). The set-up and the read-back go to the nodes directly in both.
 # Needs KGB_IMAGE, KGB_BENCH_BIN and the owner's go-ahead. Output: DIR/summary.tsv, DIR/cell.json, the raw files of the run (ops.jsonl, events.tsv, ...).
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -36,7 +38,7 @@ bench_require_go
 # shellcheck source=systems/common.sh
 . "${here}/systems/common.sh"
 
-system="" fault="" out="" profile=defaults topo=2c seconds=240 fault_at=60 max_down=120 repair_delay=10 rwait=900 ftimeout=30 wallets=1200 clients=16 rpc=3 buckets=12 keep=0
+system="" fault="" out="" profile=defaults topo=2c seconds=240 fault_at=60 max_down=120 repair_delay=10 rwait=900 ftimeout=30 wallets=1200 clients=16 rpc=3 buckets=12 keep=0 client=multihost
 while [ $# -gt 0 ]; do
   case "$1" in
     --system) system="$2"; shift 2 ;;
@@ -54,12 +56,14 @@ while [ $# -gt 0 ]; do
     --clients) clients="$2"; shift 2 ;;
     --rate-per-client) rpc="$2"; shift 2 ;;
     --buckets) buckets="$2"; shift 2 ;;
+    --client) client="$2"; shift 2 ;;
     --keep) keep=1; shift ;;
     *) die "unknown option $1" ;;
   esac
 done
 case "${system}" in s2 | s4) ;; *) die "--system is s2 or s4" ;; esac
 case "${fault}" in P1 | P2 | P3 | P4) ;; *) die "--fault is P1, P2, P3 or P4" ;; esac
+case "${client}" in multihost) ;; haproxy) [ "${system}" = s2 ] || die "--client haproxy is for --system s2" ;; *) die "--client is multihost or haproxy" ;; esac
 [ -n "${out}" ] || die "--out is required"
 if [ -z "${KGB_BENCH_BIN:-}" ] || [ ! -x "${KGB_BENCH_BIN}" ]; then die "KGB_BENCH_BIN is not set to the kingres-bench binary"; fi
 mkdir -p "${out}"
@@ -72,15 +76,20 @@ event() { printf "%s\t%s\n" "$1" "$(now_ns)" >>"${out}/events.tsv"; printf "%s\t
 down_script=s2-patroni.sh
 [ "${system}" = s4 ] && down_script=kingres-cluster.sh
 sysctl_="${here}/systems/${down_script}"
-save_logs() { local c; mkdir -p "${out}/logs"; for c in $(docker ps -a --format "{{.Names}}" | grep -E "^kgb-(pg|etcd|k)[0-9]*$" || true); do docker logs -t "${c}" >"${out}/logs/${c}.log" 2>&1 || true; done; }
-cleanup() { kgb_client_stop_loads; save_logs; if [ "${keep}" = 0 ]; then "${sysctl_}" down >/dev/null 2>&1 || true; fi; }
+save_logs() { local c; mkdir -p "${out}/logs"; for c in $(docker ps -a --format "{{.Names}}" | grep -E "^kgb-((pg|etcd|k)[0-9]*|haproxy)$" || true); do docker logs -t "${c}" >"${out}/logs/${c}.log" 2>&1 || true; done; }
+cdir=/out/w9fo loaded=0
+# what the load has written is copied out also when the cell stops early: a violation found by the check must never be lost with the client container
+keep_load_files() { [ "${loaded}" = 0 ] || docker cp kgb-client:${cdir}/. "${out}/" >/dev/null 2>&1 || true; }
+cleanup() { kgb_client_stop_loads; keep_load_files; save_logs; if [ "${keep}" = 0 ]; then "${sysctl_}" down >/dev/null 2>&1 || true; fi; }
 "${sysctl_}" down >/dev/null 2>&1 || true
 trap cleanup EXIT
 
 # 1. a fresh system
 if [ "${system}" = s2 ]; then
-  "${sysctl_}" up --topology "${topo}" --profile "${profile}"
-  dsn="$("${sysctl_}" connstr)"; setup_dsn="${dsn}"
+  proxy=(); [ "${client}" != haproxy ] || proxy=(--proxy)
+  "${sysctl_}" up --topology "${topo}" --profile "${profile}" ${proxy[@]+"${proxy[@]}"}
+  setup_dsn="$("${sysctl_}" connstr)"; dsn="${setup_dsn}"
+  [ "${client}" != haproxy ] || dsn="$("${sysctl_}" connstr-proxy)"
   victim="kgb-pg$("${sysctl_}" primary)"
   dist=""
 else
@@ -101,11 +110,11 @@ fi
 note "fault ${fault} on ${victim} of ${system}"
 
 # 2. the load, in the background of the client; the fault clock starts when the load has set up and started
-cdir=/out/w9fo
 docker exec kgb-client sh -c "rm -rf ${cdir}; mkdir -p ${cdir}"
 docker exec -d kgb-client sh -c "kingres-bench wallet-run -dsn '${dsn}' -setup-dsn '${setup_dsn}' ${dist} -wallets ${wallets} -clients ${clients} -rate ${rpc} -seconds ${seconds} -out ${cdir} > ${cdir}/check.stdout.json 2> ${cdir}/wallet-run.stderr"
 for _ in $(seq 1 600); do docker exec kgb-client test -s ${cdir}/start.json 2>/dev/null && break; sleep 1; done
 docker exec kgb-client test -s ${cdir}/start.json || die "the wallet load did not start: $(docker exec kgb-client cat ${cdir}/wallet-run.stderr 2>/dev/null | head -3)"
+loaded=1
 event load_start
 sleep "${fault_at}"
 # who is the primary before the fault (S2: the node number of the leader; S4: the primary of the victim's shard group)
@@ -208,6 +217,7 @@ docker cp "${out}/events.tsv" kgb-client:${cdir}/events.tsv >/dev/null
 docker exec kgb-client kingres-bench wallet-report -dir ${cdir} -events ${cdir}/events.tsv -begin fault -end fault -warmup 10 -settle 15 >/dev/null
 docker cp kgb-client:${cdir}/. "${out}/" >/dev/null
 docker exec kgb-client rm -rf ${cdir}
+loaded=0
 
 # redundancy figures: seconds from the fault and from the repair (an event that never came is reported as not restored)
 ev() { awk -F'\t' -v n="$1" '$1 == n { print $2 }' "${out}/events.tsv" | tail -1; }
@@ -228,7 +238,7 @@ grep -v '^$' "${out}/summary.tsv" >"${out}/summary.whole.tsv" || true
 } >"${out}/summary.tsv"
 rm -f "${out}/summary.whole.tsv"
 {
-  printf '{"image":"%s","system":"%s","fault":"%s","victim":"%s","profile":"%s","topology":"%s","seconds":%s,"fault_at_s":%s,"max_down_s":%s,"repair_delay_s":%s,"primary_before":"%s","primary_after":"%s","failover_observed":%s,' "${KGB_IMAGE_ID}" "${system}" "${fault}" "${victim}" "${profile}" "${topo}" "${seconds}" "${fault_at}" "${max_down}" "${repair_delay}" "${primary_before}" "${primary_after}" "$([ -n "${p_ns}" ] && echo true || echo false)"
+  printf '{"image":"%s","system":"%s","fault":"%s","victim":"%s","profile":"%s","client":"%s","topology":"%s","seconds":%s,"fault_at_s":%s,"max_down_s":%s,"repair_delay_s":%s,"primary_before":"%s","primary_after":"%s","failover_observed":%s,' "${KGB_IMAGE_ID}" "${system}" "${fault}" "${victim}" "${profile}" "${client}" "${topo}" "${seconds}" "${fault_at}" "${max_down}" "${repair_delay}" "${primary_before}" "${primary_after}" "$([ -n "${p_ns}" ] && echo true || echo false)"
   printf '"check":%s,"report":%s}\n' "$([ -s "${out}/check.json" ] && cat "${out}/check.json" || echo null)" "$(cat "${out}/report.json")"
 } >"${out}/cell.json"
 cat "${out}/summary.tsv"

@@ -51,7 +51,10 @@ fig() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >>"${out}/summary.tsv"; }
 # fast against the monotonic clock in a pilot, so a wall-clock event cannot be placed in the load's own time. Durations between events are differences of this clock too.
 now_ns() { local u; u="$(cut -d" " -f1 /proc/uptime)"; printf '%s0000000' "${u//./}"; }
 event() { printf '%s\t%s\n' "$1" "$(now_ns)" >>"${out}/events.tsv"; }
-cleanup() { kgb_client_stop_loads; [ "${keep}" = 1 ] || "${cl}" down >/dev/null 2>&1 || true; }
+loaded=0
+# what the load has written is copied out also when the cell stops early: a violation found by the check must never be lost with the client container
+keep_load_files() { [ "${loaded}" = 0 ] || docker cp kgb-client:/out/w10/. "${out}/" >/dev/null 2>&1 || true; }
+cleanup() { kgb_client_stop_loads; keep_load_files; [ "${keep}" = 1 ] || "${cl}" down >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 : >"${out}/events.tsv"
 kgb_client_stop_loads # a load left by an earlier cell must not write into this system
@@ -87,6 +90,7 @@ maxs=$((before + after + 1800))
 docker exec -d kgb-client sh -c "kingres-bench wallet-run -dsn '${hosts}' -setup-dsn '${sc}' -distributed -buckets ${buckets} -wallets ${wallets} -clients ${clients} -rate ${rpc} -seconds ${maxs} -seed ${seed} -stop-file /out/w10.stop -out /out/w10 > /out/w10/check.stdout.json 2> /out/w10/wallet-run.stderr"
 for _ in $(seq 1 600); do docker exec kgb-client test -s /out/w10/start.json 2>/dev/null && break; sleep 1; done
 docker exec kgb-client test -s /out/w10/start.json || die "the wallet load did not start: $(docker exec kgb-client cat /out/w10/wallet-run.stderr 2>/dev/null | head -3)"
+loaded=1
 event load_start
 placement "${out}/placement-before.tsv"
 sleep $((10 + before))
@@ -121,6 +125,7 @@ if [ "${kind}" = addnode ]; then # the join and the rebalance cut apart
 fi
 docker cp kgb-client:/out/w10/. "${out}/" >/dev/null
 docker exec kgb-client rm -rf /out/w10 /out/w10.stop
+loaded=0
 { cat "${out}/summary-phases.tsv"; [ ! -s "${out}/summary-phases-join.tsv" ] || sed 's/^/join_cut_/' "${out}/summary-phases-join.tsv" | grep -E '^join_cut_(during|first_ok|longest|rate_)'; } >>"${out}/summary.tsv" 2>/dev/null || true
 fig rebalance_state_is_done "${rb_done}" bool
 fig buckets_group_before "$(tr '\t' ':' <"${out}/placement-before.tsv" | tr '\n' ' ')" text

@@ -196,7 +196,7 @@ if [ "${rc}" -ne 2 ] || [[ "${msg}" != *"has not allowed"* ]]; then bad "launch.
 rm -f "${scratch}/root/.kingres-bench-root"
 # Static check: every script under bench that holds a start word must call the gate (bench_require_go or guard_go) or be listed here as a script that only
 # stops, cleans, prints, heals or is run inside a container that a gated script started. A new starting script fails this test until it carries the gate.
-not_starting=" test/scripts-test.sh test/workloads-smoke.sh rig/go-ahead.sh systems/patroni-entry.sh rig/clean.sh rig/budget-fs.sh rig/describe.sh "
+not_starting=" test/scripts-test.sh test/campaign-run-test.sh test/workloads-smoke.sh rig/go-ahead.sh systems/patroni-entry.sh rig/clean.sh rig/budget-fs.sh rig/describe.sh "
 while IFS= read -r f; do
   f="${f#./}"
   case "${not_starting}" in *" ${f} "*) continue ;; esac
@@ -211,6 +211,9 @@ done
 if KINGRES_BENCH_GO_FILE="${nogo}" bash "${bench}/campaign.sh" trial >/dev/null 2>&1; then bad "an empty go-ahead file was accepted"; fi
 KINGRES_BENCH_GO_FILE="${nogo}" bash "${bench}/campaign-run.sh" --dry-run --image x --out "${scratch}/out" "${bench}/campaigns/proof.plan" >/dev/null || bad "the dry run of the orchestrator needs the go-ahead"
 KINGRES_BENCH_GO_FILE="${nogo}" bash "${bench}/campaign.sh" plan >/dev/null || bad "the plan step needs the go-ahead"
+
+# The orchestrator of the comparison campaign: restarts after a violation and the checks of the machine, against stubs (nothing is started).
+bash "${here}/campaign-run-test.sh" || bad "campaign-run-test.sh failed"
 
 # Every script is clean under shellcheck, including the workload runners and the entry script. The check is skipped, and says so, where shellcheck is not
 # installed.

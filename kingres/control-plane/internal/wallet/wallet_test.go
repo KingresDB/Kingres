@@ -6,6 +6,7 @@ package wallet
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -305,5 +306,28 @@ func TestRecoverNoiseBaseline(t *testing.T) {
 	}
 	if r.DisturbedUntilNoiseMs < 5000 || r.DisturbedUntilNoiseMs > 6000 {
 		t.Fatalf("above-noise figure should end near 5 s: %+v", r)
+	}
+}
+
+// A transfer acknowledged only through the duplicate key of its retry is counted apart from one with a COMMIT reply, also when it is missing.
+func TestDirectAndInferredAcknowledgementsAreCountedApart(t *testing.T) {
+	ops := []Op{
+		{Ref: "a", From: 1, To: 2, Amount: 1, Outcome: OutcomeOK, Attempts: 1, CompleteNs: 1},
+		{Ref: "b", From: 1, To: 2, Amount: 1, Outcome: OutcomeOK, Attempts: 2, Cause: CauseEarlierAttempt, CompleteNs: 2},
+		{Ref: "c", From: 1, To: 2, Amount: 1, Outcome: OutcomeOK, Attempts: 2, Cause: CauseEarlierAttempt, CompleteNs: 3},
+		{Ref: "d", From: 1, To: 2, Amount: 1, Outcome: OutcomeOK, Attempts: 2, CompleteNs: 4}, // a retry that committed: direct
+	}
+	rows := []Row{{Ref: "b", From: 1, To: 2, Amount: 1}}
+	r := Check(ops, rows, map[int64]int64{1: 99, 2: 101}, 2, 100)
+	if r.Acknowledged != 4 || r.AckDirect != 2 || r.AckInferred != 2 || r.MissingAcknowledged != 3 || r.MissingDirect != 2 || r.MissingInferred != 1 {
+		t.Errorf("counts: %+v", r)
+	}
+	all := strings.Join(r.Examples, "\n")
+	if !strings.Contains(all, "transfer c is missing (inferred") || !strings.Contains(all, "transfer a is missing (direct") {
+		t.Errorf("examples do not say which: %s", all)
+	}
+	p := Window(ops, "w", 0, 10)
+	if p.OK != 4 || p.OKDirect != 2 || p.OKInferred != 2 {
+		t.Errorf("window: %+v", p)
 	}
 }

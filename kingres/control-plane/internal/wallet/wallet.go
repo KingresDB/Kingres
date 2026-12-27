@@ -23,10 +23,14 @@ import (
 
 // Outcomes of one transfer, after its attempts.
 const (
-	OutcomeOK      = "ok"      // acknowledged: the commit returned, or a retry met the unique reference of an earlier attempt that did commit
+	OutcomeOK      = "ok"      // acknowledged: the COMMIT returned (direct), or a retry met the unique reference of an earlier attempt (inferred, Cause = CauseEarlierAttempt)
 	OutcomeFail    = "fail"    // every attempt was refused by the server before any commit: the transfer must not exist
 	OutcomeUnknown = "unknown" // an attempt ended without an answer (lost connection, timeout) and no later attempt settled it: it may or may not exist
 )
+
+// CauseEarlierAttempt marks an inferred acknowledgement: no COMMIT reply reached the client; a retry met the unique key of its own reference. It says the row existed on
+// the server that answered the retry, not that any client was ever told of a successful COMMIT. Direct and inferred acknowledgements are counted apart everywhere.
+const CauseEarlierAttempt = "committed_by_earlier_attempt"
 
 // Conn is one connection of a client.
 type Conn interface {
@@ -53,6 +57,9 @@ type Op struct {
 	SQLState   string `json:"sqlstate,omitempty"` // of the last attempt that failed
 	Cause      string `json:"cause,omitempty"`
 }
+
+// Inferred says that the acknowledgement was inferred from the duplicate-key reply of a retry; an OK transfer that is not inferred had a direct COMMIT reply.
+func (o Op) Inferred() bool { return o.Outcome == OutcomeOK && o.Cause == CauseEarlierAttempt }
 
 // Config of a run.
 type Config struct {
@@ -177,7 +184,7 @@ func attempt(ctx context.Context, cfg Config, dial Dialer, conn Conn, op *Op) Co
 			return conn
 		case sqlstate == "23505" && sawInfo:
 			// the unique reference of an earlier attempt that ended without an answer: that attempt did commit, this one rolled back
-			op.Outcome, op.SQLState, op.Cause = OutcomeOK, "", "committed_by_earlier_attempt"
+			op.Outcome, op.SQLState, op.Cause = OutcomeOK, "", CauseEarlierAttempt
 			return conn
 		case t == chaos.Fail:
 			op.SQLState, op.Cause = sqlstate, cause
@@ -214,6 +221,8 @@ type Result struct {
 	Wallets             int      `json:"wallets"`
 	TransfersSent       int      `json:"transfers_sent"`
 	Acknowledged        int      `json:"acknowledged"`
+	AckDirect           int      `json:"acknowledged_direct"`   // the COMMIT reply reached the client
+	AckInferred         int      `json:"acknowledged_inferred"` // inferred from the duplicate-key reply of a retry
 	Refused             int      `json:"refused"`
 	Unknown             int      `json:"unknown"`
 	TransferRows        int      `json:"transfer_rows"`
@@ -222,6 +231,8 @@ type Result struct {
 	TotalMismatch       bool     `json:"total_mismatch"`
 	DuplicateRefs       int      `json:"duplicate_refs"`
 	MissingAcknowledged int      `json:"missing_acknowledged"`
+	MissingDirect       int      `json:"missing_acknowledged_direct"`
+	MissingInferred     int      `json:"missing_acknowledged_inferred"`
 	AcknowledgedChanged int      `json:"acknowledged_changed"`
 	RefusedButPresent   int      `json:"refused_but_present"`
 	UnknownPresent      int      `json:"unknown_present"`
@@ -256,6 +267,11 @@ func Check(ops []Op, rows []Row, balances map[int64]int64, wallets int, initial 
 		switch o.Outcome {
 		case OutcomeOK:
 			r.Acknowledged++
+			if o.Inferred() {
+				r.AckInferred++
+			} else {
+				r.AckDirect++
+			}
 		case OutcomeFail:
 			r.Refused++
 		default:
@@ -295,7 +311,13 @@ func Check(ops []Op, rows []Row, balances map[int64]int64, wallets int, initial 
 		switch o.Outcome {
 		case OutcomeOK:
 			r.MissingAcknowledged++
-			ex("acknowledged transfer %s is missing", o.Ref)
+			if o.Inferred() {
+				r.MissingInferred++
+				ex("acknowledged transfer %s is missing (inferred from a duplicate-key reply, no COMMIT reply)", o.Ref)
+			} else {
+				r.MissingDirect++
+				ex("acknowledged transfer %s is missing (direct COMMIT reply)", o.Ref)
+			}
 		case OutcomeUnknown:
 			r.UnknownAbsent++
 		}

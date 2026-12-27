@@ -124,7 +124,8 @@ func cmdWalletRun(args []string, out, errw io.Writer) int {
 	if readErr != nil {
 		fmt.Fprintln(errw, "wallet-run: read-back:", readErr)
 		_ = writeJSON(filepath.Join(*dir, "run.json"), map[string]any{"start_unix_ns": info.StartUnixNs, "end_ns": endNs, "read_back_error": readErr.Error()})
-		_ = os.WriteFile(filepath.Join(*dir, "summary.tsv"), []byte("check_violations\t1\tfindings\ncheck_read_back_error\t1\tbool\n"), 0o644)
+		// no check_violations line: nothing was checked, so this is a failed run and not a violation of an invariant (the orchestrator may run it again)
+		_ = os.WriteFile(filepath.Join(*dir, "summary.tsv"), []byte("check_read_back_error\t1\tbool\n"), 0o644)
 		return exitFinding
 	}
 	res := wallet.Check(ops, rows, bal, *wallets, *initial)
@@ -145,7 +146,9 @@ func cmdWalletRun(args []string, out, errw io.Writer) int {
 	}
 	lines = append(lines, fmt.Sprintf("check_violations\t%d\tfindings", res.Violations()), fmt.Sprintf("check_acknowledged\t%d\ttx", res.Acknowledged),
 		fmt.Sprintf("check_unknown\t%d\ttx", res.Unknown), fmt.Sprintf("check_duplicate_refs\t%d\trefs", res.DuplicateRefs),
-		fmt.Sprintf("check_missing_acknowledged\t%d\ttx", res.MissingAcknowledged), fmt.Sprintf("check_wrong_balances\t%d\twallets", res.WrongBalances),
+		fmt.Sprintf("check_missing_acknowledged\t%d\ttx", res.MissingAcknowledged),
+		fmt.Sprintf("check_acknowledged_direct\t%d\ttx", res.AckDirect), fmt.Sprintf("check_acknowledged_inferred\t%d\ttx", res.AckInferred),
+		fmt.Sprintf("check_missing_acknowledged_direct\t%d\ttx", res.MissingDirect), fmt.Sprintf("check_missing_acknowledged_inferred\t%d\ttx", res.MissingInferred), fmt.Sprintf("check_wrong_balances\t%d\twallets", res.WrongBalances),
 		fmt.Sprintf("check_total_mismatch\t%d\tbool", b2i(res.TotalMismatch)),
 		fmt.Sprintf("check_first_read_violations\t%d\tfindings", firstViolations))
 	if err := os.WriteFile(filepath.Join(*dir, "summary.tsv"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {

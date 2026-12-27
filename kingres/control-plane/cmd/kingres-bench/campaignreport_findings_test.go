@@ -50,30 +50,108 @@ func TestFailedRunsAndTransientFindingsListedFirst(t *testing.T) {
 	if !strings.Contains(s, "**2 with violations of the invariants**") {
 		t.Errorf("the cell heading does not say that it has violations:\n%s", s)
 	}
-	if strings.Contains(s, "| tps | 100 | 100 | 5 ") || strings.Contains(s, " 7 | ") {
+	if strings.Contains(s, "| tps | 3/") || strings.Contains(s, "| 5 | tx/s") || strings.Contains(s, " 7 | ") {
 		t.Error("an invalid repetition entered a figure")
 	}
 }
 
-// The label of the owner's decision of 2026-12-22 belongs to every S2 P4 cell and to the findings of it, and to no other cell.
+// The label of the owner's decision of 2026-12-22 belongs to every S2 P4 cell, to the findings of it and to the comparison of the client setups; it is true for the machine.
 func TestPatroniP4LabelIsAlwaysPrinted(t *testing.T) {
 	d := t.TempDir()
-	ok := "tps\t100\ttx/s\ncheck_violations\t0\tfindings\n"
-	for _, id := range []string{"w9fo__s2__floor-P4", "w9fo__s2__floor-P1", "w9fo__s4__timeout30-P4"} {
+	put(t, filepath.Join(d, "label.txt"), "label: one developer machine, WSL2, not a production benchmark\nproc_version_wsl=yes\n")
+	ok := "tps\t100\ttx/s\ncheck_violations\t0\tfindings\ncheck_acknowledged_direct\t100\ttx\ncheck_acknowledged_inferred\t2\ttx\ncheck_missing_acknowledged_direct\t0\ttx\ncheck_missing_acknowledged_inferred\t0\ttx\n"
+	for _, id := range []string{"w9fo__s2__floor-P4", "w9fo__s2__floor-haproxy-P4", "w9fo__s2__floor-P1", "w9fo__s4__timeout30-P4"} {
 		put(t, filepath.Join(d, "cells", id, "rep1", "summary.tsv"), ok)
 		put(t, filepath.Join(d, "cells", id, "rep1", "meta.json"), `{"valid":true,"reason":""}`)
 	}
-	put(t, filepath.Join(d, "cells", "w9fo__s2__floor-P4", "rep2-failed1", "summary.tsv"), "check_violations\t8\tfindings\n")
+	put(t, filepath.Join(d, "cells", "w9fo__s2__floor-P4", "rep2-failed1", "summary.tsv"),
+		"check_violations\t8\tfindings\ncheck_missing_acknowledged\t8\ttx\ncheck_acknowledged_direct\t200\ttx\ncheck_acknowledged_inferred\t8\ttx\ncheck_missing_acknowledged_direct\t1\ttx\ncheck_missing_acknowledged_inferred\t7\ttx\n")
 	put(t, filepath.Join(d, "cells", "w9fo__s2__floor-P4", "rep2-failed1", "meta.json"), `{"valid":false,"kind":"violation","reason":"x"}`)
 	var b bytes.Buffer
 	if err := writeCampaignReport(d, &b); err != nil {
 		t.Fatal(err)
 	}
 	s := b.String()
-	if n := strings.Count(s, patroniP4Label); n != 2 { // the finding and the cell
-		t.Errorf("the label appears %d times, want 2 (finding and cell):\n%s", n, s)
+	l := patroniP4Label(machine{wsl: true})
+	if n := strings.Count(s, l); n != 4 { // the finding, the comparison and the two cells
+		t.Errorf("the label appears %d times, want 4:\n%s", n, s)
 	}
-	if !strings.Contains(patroniP4Label, "This result says nothing about Patroni with a watchdog.") || !strings.HasPrefix(patroniP4Label, "Patroni ran without a watchdog because WSL2 has none.") {
-		t.Error("the label text is not the owner's")
+	if !strings.HasPrefix(l, "Patroni ran without a watchdog because no /dev/watchdog was available in this WSL2 environment and softdog could not be enabled there.") || strings.Contains(s, "WSL2 has none") {
+		t.Error("the watchdog note is not the agreed one")
+	}
+	for _, want := range []string{
+		"| floor-P4 | " + clientDirect + " | 2 | 1 | 300 | 10 | 1 | 7 |",
+		"| floor-haproxy-P4 | " + clientHAProxy + " | 1 | 0 | 100 | 2 | 0 | 0 |",
+		"Client setup: " + clientHAProxy + ".",
+		"| rep2-failed1 | 8 | 1 | 7 |",
+		"never server 1",
+		"the loss of that server is not measured",
+		"the server of S2's one primary",
+		"S4 is given more total CPU",
+		"has not been reviewed by an outside expert",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %q in\n%s", want, s)
+		}
+	}
+}
+
+// Another machine carries its own label: nothing of WSL2 is claimed of a Linux machine.
+func TestLabelIsTrueForTheMachine(t *testing.T) {
+	d := t.TempDir()
+	put(t, filepath.Join(d, "label.txt"), "label: one machine, Linux (not WSL2), not a production benchmark\nproc_version_wsl=no\n")
+	put(t, filepath.Join(d, "cells", "w9fo__s2__floor-P4", "rep1", "summary.tsv"), "check_violations\t0\tfindings\n")
+	put(t, filepath.Join(d, "cells", "w9fo__s2__floor-P4", "rep1", "meta.json"), `{"valid":true}`)
+	put(t, filepath.Join(d, "cells", "w9__s3__max", "rep1", "summary.tsv"), "tps\t1\ttx/s\n")
+	put(t, filepath.Join(d, "cells", "w9__s3__max", "rep1", "meta.json"), `{"valid":true}`)
+	var b bytes.Buffer
+	if err := writeCampaignReport(d, &b); err != nil {
+		t.Fatal(err)
+	}
+	s := b.String()
+	if strings.Contains(s, "one developer machine") || strings.Contains(s, "this WSL2 environment") {
+		t.Errorf("a WSL2 label on a Linux machine:\n%s", s)
+	}
+	if n := strings.Count(s, "ne machine, Linux (not WSL2), not a production benchmark"); n < 4 {
+		t.Errorf("the label is not beside every table (%d):\n%s", n, s)
+	}
+	if !strings.Contains(s, "S3 clients connect without TLS") || !strings.Contains(s, "this harness does not configure one") {
+		t.Errorf("notes missing:\n%s", s)
+	}
+}
+
+// A yes/no figure and a figure that only some repetitions report are never hidden behind a median; a read-back that failed is a failure, not a violation.
+func TestBooleanAndPartialFiguresShowTheirCounts(t *testing.T) {
+	d := t.TempDir()
+	c := filepath.Join(d, "cells", "w10__s4__weight")
+	for i, l := range []string{
+		"rebalance_state_is_done\t1\tbool\nredundancy_not_restored\t0\tbool\nredundancy_restored_after_fault\t10\ts\n",
+		"rebalance_state_is_done\t1\tbool\nredundancy_not_restored\t0\tbool\nredundancy_restored_after_fault\t30\ts\n",
+		"rebalance_state_is_done\t0\tbool\nredundancy_not_restored\t1\tbool\nredundancy_never_degraded\t1\tbool\n",
+	} {
+		r := filepath.Join(c, "rep"+string(rune('1'+i)))
+		put(t, filepath.Join(r, "summary.tsv"), l)
+		put(t, filepath.Join(r, "meta.json"), `{"valid":true}`)
+	}
+	put(t, filepath.Join(c, "rep4-failed1", "summary.tsv"), "check_read_back_error\t1\tbool\n")
+	put(t, filepath.Join(c, "rep4-failed1", "meta.json"), `{"valid":false,"kind":"failure","reason":"x"}`)
+	var b bytes.Buffer
+	if err := writeCampaignReport(d, &b); err != nil {
+		t.Fatal(err)
+	}
+	s := b.String()
+	for _, want := range []string{
+		"| rebalance_state_is_done | 3/3 | yes in 2 of 3 | 0 | 1 | bool |",
+		"| redundancy_not_restored | 3/3 | yes in 1 of 3 | 0 | 1 | bool |",
+		"| redundancy_never_degraded | 1/3 | yes in 1 of 3 |",
+		"| redundancy_restored_after_fault | 2/3 | 30 | 10 | 30 | s |",
+		"rep4-failed1: the read-back failed",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %q in\n%s", want, s)
+		}
+	}
+	if strings.Contains(s, "with violations of the invariants") {
+		t.Error("a failed read-back was counted as a violation")
 	}
 }

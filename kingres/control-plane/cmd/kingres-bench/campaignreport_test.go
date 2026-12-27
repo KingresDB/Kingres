@@ -46,7 +46,7 @@ func TestCampaignReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := b.String()
-	for _, want := range []string{"not dedicated hardware", "cpu: test", "| tps | 200 | 100 | 300 | tx/s |", "invalid repetition: rep4: foreign load", "digest mismatch in w5|q", "s4__defaults__P1 | abc | 1 |"} {
+	for _, want := range []string{"not a production benchmark", "cpu: test", "| tps | 3/3 | 200 | 100 | 300 | tx/s |", "invalid repetition: rep4: foreign load", "digest mismatch in w5|q", "s4__defaults__P1 | abc | 1 |"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in\n%s", want, s)
 		}
@@ -88,7 +88,7 @@ func TestCampaignReportInvalidRepetitions(t *testing.T) {
 			t.Errorf("an invalid repetition entered a figure (%s):\n%s", bad, s)
 		}
 	}
-	for _, want := range []string{"2 valid repetition(s), 3 invalid", "invariant violation: check_violations = 1; examples: duplicate ref 5-3-17", "rep4: no meta.json", "rep5-failed1: the run of this repetition failed", "Invalid repetitions: failed runs and violations", "| tps | 100 | 100 | 100 | tx/s |"} {
+	for _, want := range []string{"2 valid repetition(s), 3 invalid", "invariant violation: check_violations = 1; examples: duplicate ref 5-3-17", "rep4: no meta.json", "rep5-failed1: the run of this repetition failed", "Invalid repetitions: failed runs and violations", "| tps | 2/2 | 100 | 100 | 100 | tx/s |"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q in\n%s", want, s)
 		}
@@ -96,7 +96,7 @@ func TestCampaignReportInvalidRepetitions(t *testing.T) {
 	if strings.Index(s, "Invalid repetitions: failed runs") > strings.Index(s, "## w9") {
 		t.Error("the invalid repetitions are not listed before the cells")
 	}
-	if strings.Count(s, "not dedicated hardware") < 2 {
+	if strings.Count(s, "not a production benchmark") < 2 {
 		t.Error("the label is not under every cell")
 	}
 }
