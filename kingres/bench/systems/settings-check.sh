@@ -42,7 +42,7 @@ case "${system}" in
   s2) insts="$(docker ps --format '{{.Names}}' | grep -E '^kgb-pg[0-9]+$' | sort)" ;;
   s3 | s4)
     # every instance of the shard catalog (kingres.node): the primaries and the standbys, with the port each runs on
-    first="$(docker ps --format '{{.Names}}' | grep -E '^kgb-k[0-9]+$' | sort | head -1)"
+    first="$(docker ps --format '{{.Names}}' | grep -E '^kgb-k[0-9]+$' | sort | sed -n 1p)"
     [ -n "${first}" ] || die "no server of ${system} runs"
     # shellcheck disable=SC2046
     insts="$($(psql_of "${first}") -c "SELECT n.host || ':' || n.port || ':' || coalesce((SELECT p.host FROM kingres.node p WHERE p.group_id = n.group_id AND p.role = 'primary' LIMIT 1), n.host) FROM kingres.node n ORDER BY n.host, n.port")"

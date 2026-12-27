@@ -17,7 +17,8 @@
 # Needs: docker, the kingres-bench binary at $KINGRES_BENCH_BIN (default: ./kingres-bench in the result directory), and on a machine that has ~/bin/heavy.sh (the
 # project's own) a slot held by the caller under HEAVY_NAME.
 # Environment: KGB_PIN (default 1: the containers of every system are pinned to the CPU sets of systems/common.sh, which needs 24 CPUs; 0 leaves the scheduler free),
-# LOAD_MAX (2), PRECHECK_WAIT (900 s), PRECHECK_INTERVAL (30 s), SWAP_GROW_MAX_KB (1024).
+# LOAD_MAX (2), PRECHECK_WAIT (900 s), PRECHECK_INTERVAL (30 s), SWAP_GROW_MAX_KB (1024), KGB_PROJECT_CAMPAIGN (1 only for the project's own campaign on its own
+# WSL2 machine, where it was checked that no watchdog can be had: the report then says so in the note of S2 P4).
 #
 # The plan, one cell per line (blank lines and # lines are ignored):
 #   wl  SYSTEM WORKLOAD TAG REPS -- ARGS...     a workload script on s1, s2, s3 or s4; ARGS are the arguments of the script (--distributed, the connection strings and
@@ -76,9 +77,15 @@ KGB_DATA_DIR="${KGB_DATA:-${HOME}/kw-p17bench-data}"
 if [ "${dry}" != 1 ]; then
   if [ "${KGB_PIN}" = 1 ] && [ "$(nproc)" -lt 24 ]; then die "the CPU pins of systems/common.sh need 24 CPUs and this machine has $(nproc): set KGB_PIN=0, and say so beside the figures"; fi
   # a proxy image named by a tag only may be other bytes tomorrow: a measured run needs the digest (versions.lock says how to add it)
-  if [ "${PROOF}" != 1 ] && bash "${here}/campaign-run.sh" --dry-run --image "${image}" --out "${out}" ${only:+--only "${only}"} "${plan}" | grep -q -- '--client haproxy'; then
-    grep -Eq '^HAPROXY_IMAGE=[^ ]+@sha256:[0-9a-f]{64}$' "${sys}/versions.lock" || die "HAPROXY_IMAGE in ${sys}/versions.lock has no digest: pin it before a measured run (the step is written in that file)"
+  if [ "${PROOF}" != 1 ]; then
+    # the list is captured first: piped into grep -q it lost the race under pipefail (grep left, the writer died of SIGPIPE and the check never fired)
+    cells="$(bash "${here}/campaign-run.sh" --dry-run --image "${image}" --out "${out}" ${only:+--only "${only}"} "${plan}")" || die "the cells of ${plan} cannot be listed"
+    case "${cells}" in
+      *'--client haproxy'*) grep -Eq '^HAPROXY_IMAGE=[^ ]+@sha256:[0-9a-f]{64}$' "${sys}/versions.lock" || die "HAPROXY_IMAGE in ${sys}/versions.lock has no digest: pin it before a measured run (the step is written in that file)" ;;
+    esac
   fi
+  # the project's own campaign says so itself (KGB_PROJECT_CAMPAIGN=1): the reason given for the missing watchdog is what was checked on that machine only
+  [ "${KGB_PROJECT_CAMPAIGN:-0}" != 1 ] || [ ! -e /dev/watchdog ] || die "KGB_PROJECT_CAMPAIGN=1 but /dev/watchdog exists: the note about the watchdog would be false"
   docker rm -f kgb-client >/dev/null 2>&1 || true # a client left by an earlier run may have other limits or pins: it is made again
 fi
 
@@ -133,6 +140,7 @@ prepare_machine_description() {
   [ -s "${out}/label.txt" ] && return
   {
     echo "label: $(machine_label)"
+    [ "${KGB_PROJECT_CAMPAIGN:-0}" != 1 ] || echo "project_campaign=yes"
     echo "image: ${KGB_IMAGE} id $(docker image inspect -f '{{.Id}}' "${KGB_IMAGE}" | cut -c8-19)"
     echo "docker: $(docker version --format '{{.Server.Version}}' 2>/dev/null || echo unknown)"
     grep -E '^(PATRONI_VERSION|PSYCOPG_VERSION|ETCD_IMAGE|HAPROXY_IMAGE)=' "${sys}/versions.lock"

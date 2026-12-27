@@ -30,6 +30,8 @@ import (
 type machine struct {
 	label string
 	wsl   bool
+	// project is set only by the project's own campaign (KGB_PROJECT_CAMPAIGN=1 of campaign-run.sh), on whose machine it was checked that no watchdog can be had.
+	project bool
 }
 
 func readMachine(dir string) machine {
@@ -45,6 +47,9 @@ func readMachine(dir string) machine {
 		}
 		if l == "proc_version_wsl=yes" {
 			m.wsl = true
+		}
+		if l == "project_campaign=yes" {
+			m.project = true
 		}
 	}
 	return m
@@ -64,10 +69,11 @@ func (m machine) short() string {
 }
 
 // patroniP4Label is printed with every result of the fault P4 on S2 (and in the findings that name it): the owner decided on 2026-12-22 that the result is published only with it.
-// It is generated here so that no table and no finding can be written without it, and it says why there was no watchdog only for the machine where that was established.
+// It is generated here so that no table and no finding can be written without it. What was checked about a watchdog is said only of the project's own machine; any
+// other run says that this harness configures none.
 func patroniP4Label(m machine) string {
-	why := ": this harness does not configure one."
-	if m.wsl {
+	why := " because this harness configures no watchdog."
+	if m.wsl && m.project {
 		why = " because no /dev/watchdog was available in this WSL2 environment and softdog could not be enabled there."
 	}
 	return "Patroni ran without a watchdog" + why + " Patroni's documentation says a watchdog is needed to prevent this loss. This result says nothing about Patroni with a watchdog."
@@ -107,26 +113,38 @@ func cellNotes(workload, system, params string) []string {
 			n = append(n, "Client setup: "+clientSetup(params)+".",
 				"The fault hits the server of S2's one primary: all writes depend on it.")
 		}
+		if isPatroniP4(system, params) {
+			n = append(n, redundancyNote)
+		}
 	case "s3":
 		n = append(n, "S3 clients connect without TLS (a one-server KingresDB cluster has ssl off); S1, S2 and S4 use TLS 1.3.")
 	case "s4":
 		n = append(n, "S4 has three server containers and S2 two, each with the same limits: S4 is given more total CPU and memory, by design.")
 		if failover {
 			n = append(n, "The fault hits kgb-k2, the server of the primary of one of the three shard groups and of a standby of another; the other two primaries stay. "+
-				"Server 1, where the cluster was set up and which the harness uses for set-up, read-back and the shard catalog, is never faulted: the loss of that server is not measured.")
+				server1Note, redundancyNote)
 		}
 	}
 	return n
 }
 
+// server1Note says why it matters which server is never faulted (internal/leader: the manager leader is the server that holds the primary of shard group 0).
+const server1Note = "Server 1 is never faulted. The cluster is set up on it, so at the start it holds the primary of the map group: the control plane's leader, which runs the failovers, " +
+	"and the system database are there. The loss of that server, the leader included, is not measured."
+
+// redundancyNote: the two probes read different things.
+const redundancyNote = "\"Redundancy lost\" of S2 P4 and of S4 are not comparable: on S2 it is the moment Patroni stops answering (replication may still be whole), on S4 the moment a server container " +
+	"is no longer healthy or a standby not ready."
+
 const differences = `## How the systems differ (read with every comparison)
 
 - S4 has three data servers, S2 two and S1 and S3 one, with the same limits per server container: S4 is given more total CPU and memory than S2 and S1, by design.
 - S3 serves its clients without TLS; S1, S2 and S4 use TLS 1.3 with SCRAM.
-- In a failover cell S2 loses the server of its one primary. S4 loses one of three servers (the primary of one shard group and a standby of another) and never server 1.
+- In a failover cell S2 loses the server of its one primary. S4 loses one of three servers (the primary of one shard group and a standby of another) and never server 1, which at the start carries the control plane's leader and the system database: the loss of that server is not measured.
 - S2's failover timers can be set lower than S4's 30 s floor (a limit written in the product, not a measured safe minimum).
 - S4 pays two-phase commit for a transfer between two shard groups.
-- S2 has one etcd container, on the same machine as everything else.
+- S2 has one etcd container, on the same machine as everything else. etcd, and HAProxy in the proxy cell, run on CPUs outside the two server limits of S2.
+- "Redundancy lost" of S2 P4 (Patroni stops answering) and of S4 (a server container not healthy, a standby not ready) are not comparable.
 - The Patroni configuration has not been reviewed by an outside expert.
 - The cells run in the order of the plan (S1, S2, S3, S4) and the repetitions of a cell one after another: a drift of the machine over the hours is not averaged out.
 - An acknowledged transfer is "direct" when the COMMIT reply reached the client and "inferred" when a retry met the duplicate key of its own reference; the two are counted apart.
@@ -333,6 +351,18 @@ func writeCell(m machine, c *cellAgg, w io.Writer) {
 		names = append(names, n)
 	}
 	sort.Strings(names)
+	// every cell says in the table itself how many of its checked repetitions violated an invariant: the figures below are of the others only
+	checked := 0
+	for _, s := range c.checked {
+		if _, ok := s["check_violations"]; ok {
+			checked++
+		}
+	}
+	if checked > 0 {
+		fmt.Fprintf(w, "| repetitions with violations: %d of %d | - | - | - | - | - |\n", len(c.violated), checked)
+	} else {
+		fmt.Fprintln(w, "| repetitions with violations: no invariant was checked | - | - | - | - | - |")
+	}
 	for _, n := range names {
 		f := c.fig[n]
 		s := append([]float64(nil), f.vals...)

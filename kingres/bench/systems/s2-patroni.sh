@@ -198,21 +198,24 @@ cmd_up() {
 
 # every read is bounded: a Patroni that is stopped (fault P4) accepts the connection and never answers, and an unbounded read held the whole redundancy poll until the repair
 patroni_get() { docker exec "kgb-pg$1" curl -s --connect-timeout 1 --max-time 2 --cacert /pgdata/pki/ca.crt "https://pg$1:8008/$2"; }
-role_is() { patroni_get "$1" "" | grep -Eq "\"role\": *\"($2)\""; }
+# the answers are captured before they are searched: under pipefail a grep -q that leaves early can make its writer fail, and the condition with it
+role_is() { local o; o="$(patroni_get "$1" "")" || return 1; grep -Eq "\"role\": *\"($2)\"" <<<"${o}"; }
+replica_running() { local o; o="$(patroni_get "$1" "")" || return 1; grep -q '"role": *"replica"' <<<"${o}" && grep -q '"state": *"running"' <<<"${o}"; }
 cluster_ready() { # one leader, every other node a running replica, the synchronous standby named
   local topo="$1" n lead=0 repl=0 want
   for n in $(nodes_of "${topo}"); do
-    if role_is "${n}" "master|primary"; then lead=$((lead + 1)); elif patroni_get "${n}" "" | grep -q '"role": *"replica"' && patroni_get "${n}" "" | grep -q '"state": *"running"'; then repl=$((repl + 1)); fi
+    if role_is "${n}" "master|primary"; then lead=$((lead + 1)); elif replica_running "${n}"; then repl=$((repl + 1)); fi
   done
   want=$(($(nodes_of "${topo}" | wc -w) - 1))
   [ "${lead}" = 1 ] && [ "${repl}" = "${want}" ] && sync_named
 }
 # sync_named: the cluster record, read from the first running node that answers (never tied to one node: the victim may be pg1), names a synchronous standby
 sync_named() {
-  local n
+  local n o
   for n in 1 2 3; do
     docker inspect "kgb-pg${n}" >/dev/null 2>&1 || continue
-    if patroni_get "${n}" cluster 2>/dev/null | grep -q '"sync_standby"'; then return 0; fi
+    o="$(patroni_get "${n}" cluster 2>/dev/null)" || continue
+    if grep -q '"sync_standby"' <<<"${o}"; then return 0; fi
   done
   return 1
 }

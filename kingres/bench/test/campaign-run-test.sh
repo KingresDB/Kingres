@@ -149,5 +149,30 @@ run m4 'fw s2 P4 floor 1 -- --seconds 1' ok
 pin=0 run m4b 'fw s2 P4 floor 1 -- --seconds 1' ok
 [ "$(calls)" = 1 ] || bad "M4: KGB_PIN=0 did not run: $(cat "${state}/log")"
 
+# N1: the refusal of a proxy image without a digest holds with the real plan of the campaign, and with a line after the proxy line (the first version piped the list
+# into grep -q and never refused unless the proxy line was the last one)
+printf '#!/bin/sh\necho 32\n' >"${stubs}/nproc"
+machine 0.10 8000000
+sed -i 's|^HAPROXY_IMAGE=.*|HAPROXY_IMAGE=docker.io/library/haproxy:3.0|' "${tree}/systems/versions.lock"
+refused() { # refused NAME PLANFILE
+  local name="$1"
+  state="${scratch}/state-${name}" out="${scratch}/out-${name}"
+  mkdir -p "${state}"
+  rc=0
+  PATH="${stubs}:${PATH}" HOME="${home}" STUB_STATE="${state}" KGB_PROC="${proc}" KINGRES_BENCH_GO_FILE="${scratch}/go" KINGRES_BENCH_BIN="${stubs}/kingres-bench" \
+    PRECHECK_WAIT=0 PROOF=0 bash "${tree}/campaign-run.sh" --image stub:1 --out "${out}" "$2" >"${state}/log" 2>&1 || rc=$?
+  [ "${rc}" = 2 ] && grep -q 'has no digest' "${state}/log" && [ ! -e "${out}/label.txt" ] || bad "N1 ${name}: not refused (exit ${rc}): $(sed -n 1,5p "${state}/log")"
+}
+for i in 1 2 3 4 5; do refused "n1real${i}" "${bench}/campaigns/issue119.plan"; done
+{ echo "fw s2 P4 floor 1 -- --client haproxy"; for i in $(seq 1 400); do echo "rb s4 weight-${i} 1 -- --before 1"; done; } >"${scratch}/long.plan"
+refused n1after "${scratch}/long.plan"
+sed -i "s|^HAPROXY_IMAGE=.*|HAPROXY_IMAGE=docker.io/library/haproxy:3.0@sha256:$(printf '0%.0s' $(seq 1 64))|" "${tree}/systems/versions.lock"
+run n1pin 'fw s2 P4 floor 1 -- --client haproxy' ok
+[ "$(calls)" = 1 ] || bad "N1: a pinned proxy image was refused: $(cat "${state}/log")"
+grep -q '^project_campaign=yes$' "${out}/label.txt" && bad "N2: a run that did not say it is the project's campaign is marked as it"
+KGB_PROJECT_CAMPAIGN=1 run n2 'fw s2 P4 floor 1 -- --seconds 1' ok
+if [ -e /dev/watchdog ]; then [ "$(calls)" = 0 ] || bad "N2: the campaign ran with a watchdog device present"
+else grep -q '^project_campaign=yes$' "${out}/label.txt" || bad "N2: the project's campaign is not marked in label.txt: $(cat "${state}/log")"; fi
+
 if [ "${fail}" -ne 0 ]; then echo "campaign-run-test: FAILED" >&2; exit 1; fi
 echo "campaign-run-test: ok"

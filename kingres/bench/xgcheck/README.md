@@ -56,7 +56,7 @@ moves buckets, then reads the final state and infers the dependency graph of the
 atomicity failures, lost writes, the pair game result and the bank-guard invariant. Indeterminate transactions are resolved from the final state.
 `kingres-xgcheck selftest` checks the checker itself on an in-memory serial engine (no findings), an SI engine (G2 found, no G0/G1c) and eleven handmade histories.
 
-`run-seed.sh SEED [flags]` makes a throwaway cluster (`cluster.sh`), runs one seed and removes the cluster. Claim a heavy slot first.
+`run-seed.sh SEED [flags]` makes a throwaway cluster (`cluster.sh`), runs one seed and removes the cluster. It needs the go-ahead file (the cluster start asks for it). Claim a heavy slot first.
 
 ```
 XG_PG=<install with the extension> XG_WORK=<dir> XG_BIN=<binary> XG_NODES=3 XG_MODE=warn XG_EXPECT=anomalies \

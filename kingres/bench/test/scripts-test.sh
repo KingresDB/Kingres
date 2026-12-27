@@ -186,7 +186,7 @@ for c in "systems/s1-postgres.sh up" "systems/s2-patroni.sh up" "systems/kingres
   msg="$(PATH="${stubbin}:${PATH}" STUB_DOCKER_LOG="${stublog}" KGB_IMAGE=stub:1 KGB_DATA="${scratch}/kgbdata" KINGRES_BENCH_GO_FILE="${nogo}" bash "${bench}"/${c} 2>&1)" || rc=$?
   if [ "${rc}" -ne 2 ] || [[ "${msg}" != *"has not allowed"* ]]; then bad "${c%% *} started without the go-ahead file (exit ${rc}): ${msg}"; fi
 done
-if grep -vE '^image inspect' "${stublog}" | grep -q .; then bad "a system script called docker beyond the image check without the go-ahead file: $(grep -vE '^image inspect' "${stublog}" | head -3)"; fi
+if [ -n "$(grep -vE '^image inspect' "${stublog}" || true)" ]; then bad "a system script called docker beyond the image check without the go-ahead file: $(grep -vE '^image inspect' "${stublog}" | head -3)"; fi
 [ ! -e "${scratch}/kgbdata" ] || bad "a system script made its data directory without the go-ahead file"
 # launch.sh refuses without the file too (after the marker and timeout checks, and not in a dry run).
 touch "${scratch}/root/.kingres-bench-root"

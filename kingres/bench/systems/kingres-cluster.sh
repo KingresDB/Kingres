@@ -71,11 +71,12 @@ standbys_ready() {
 # cluster_whole succeeds when every server container of the cluster runs and is healthy and the system database lists one ready standby for every server (the redundancy of
 # the cluster is whole). A killed server fails the first condition at once; a failed-over group fails the second until its standby is rebuilt.
 cluster_whole() {
-  local servers n
+  local servers n nets
   read -r servers _ <"${sdir}/shape"
   for n in $(seq 1 "${servers}"); do
     [ "$(docker inspect --format '{{.State.Health.Status}}' "kgb-k${n}" 2>/dev/null)" = healthy ] || return 1
-    docker inspect --format '{{json .NetworkSettings.Networks}}' "kgb-k${n}" 2>/dev/null | grep -q "\"${KGB_NET}\"" || return 1 # a server cut off from the network is not whole
+    nets="$(docker inspect --format '{{json .NetworkSettings.Networks}}' "kgb-k${n}" 2>/dev/null)" || return 1
+    grep -q "\"${KGB_NET}\"" <<<"${nets}" || return 1 # a server cut off from the network is not whole
   done
   [ "${servers}" = 1 ] || standbys_ready "${servers}"
 }
@@ -133,7 +134,7 @@ apply_common() {
   # was whole) is waited for, up to 5 minutes; any other answer stops the set-up
   for i in $(seq 1 60); do
     out="$(rest 1 POST /config/changes "{\"changes\":${items}}")"
-    if [ "$(code_of "${out}")" = 409 ] && body_of "${out}" | grep -q '"code":"operation_in_progress"'; then sleep 5; else break; fi
+    if [ "$(code_of "${out}")" = 409 ] && grep -q '"code":"operation_in_progress"' <<<"$(body_of "${out}")"; then sleep 5; else break; fi
   done
   [ "$(code_of "${out}")" = 202 ] || die "config apply answered $(code_of "${out}"): $(body_of "${out}" | cut -c1-300)"
   id="$(body_of "${out}" | sed -n 's/^{"id":\([0-9]*\),.*/\1/p')"
