@@ -108,6 +108,7 @@ func startLeases(d *haDeps) error {
 		// The epoch of a primary directory is in its role file; the rule is switched on for a group with a standby once every member keeps epochs (ADR 0091).
 		Epoch:           func(g int32) int64 { return roleEpoch(d.Svc, g) },
 		SetEpoch:        func(g int32, e int64) error { return setRoleEpoch(d.Svc, g, e) },
+		ForgetEpoch:     func(g int32) error { return forgetRoleEpoch(d.Svc, g) },
 		Directories:     func() []int32 { return epochDirectories(d.Svc) },
 		Activate:        func(g int32) bool { return enforced(g) && epochs.all(mgr.Members()) },
 		ActivationWaits: func() []string { return epochs.missing(mgr.Members()) },

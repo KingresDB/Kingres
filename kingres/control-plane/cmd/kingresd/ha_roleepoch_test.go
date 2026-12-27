@@ -14,7 +14,6 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
-	"github.com/KingresDB/Kingres/kingres/control-plane/internal/lease"
 )
 
 // epochService is a cluster service with instance directories and no PostgreSQL.
@@ -79,25 +78,16 @@ func TestEpochWiringOnDirectories(t *testing.T) {
 	}
 }
 
-// After a run without epochs the primaries of the groups that version gave to this server lose their old epoch, and only they.
-func TestVoidEpochsAfterRollbackWiring(t *testing.T) {
-	svc, data := epochService(t, map[int]instance.Role{1: primaryRole(0, 3), 2: primaryRole(1, 4)})
-	dir := filepath.Join(data, leaseDirName)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for p, content := range map[string]string{
-		leaseMarkerPath(data):                "x",
-		filepath.Join(dir, lease.GrantsFile): `{"version":1,"grants":[{"group":0,"holder":"me","durationMs":1},{"group":1,"holder":"other","durationMs":1}]}`,
-	} {
-		if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := voidEpochsAfterRollback(svc, data, "me", slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+// After a run without epochs the epoch of the group's primary directory is taken out, and only that one.
+func TestForgetRoleEpoch(t *testing.T) {
+	svc, _ := epochService(t, map[int]instance.Role{1: primaryRole(0, 3), 2: primaryRole(1, 4)})
+	if err := forgetRoleEpoch(svc, 0); err != nil {
 		t.Fatal(err)
 	}
 	if roleEpoch(svc, 0) != 0 || roleEpoch(svc, 1) != 4 {
 		t.Fatalf("epochs %d %d", roleEpoch(svc, 0), roleEpoch(svc, 1))
+	}
+	if err := forgetRoleEpoch(svc, 7); err == nil {
+		t.Fatal("no primary of that group")
 	}
 }

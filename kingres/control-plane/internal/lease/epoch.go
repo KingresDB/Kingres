@@ -444,6 +444,12 @@ func (m *Manager) refused(ctx context.Context, group int32, req Request, higher 
 	case rolled > 0 && req.Epoch == 0:
 		m.setHeld(group, "the cluster ran a version without epochs, and another server held the lease of this group last: start that server, or run kingresd -take-epoch here only if its data is current")
 		return
+	case rolled > 0 && req.Epoch > 0 && m.c.ForgetEpoch != nil && m.epochsAreVoidHere(ctx, group):
+		m.c.Log.Warn("a majority held the lease of this group last on this server, in a version without epochs: the epoch of the directory from before is void", "group", group, "epoch", req.Epoch)
+		if err := m.c.ForgetEpoch(group); err != nil {
+			m.c.Log.Error("taking the epoch out of the role file", "group", group, "error", err)
+		}
+		return
 	case rolled > 0 && req.Epoch > 0:
 		m.setHeld(group, fmt.Sprintf("the cluster ran a version without epochs after epoch %d of this directory was taken: it may be an old primary. Run kingresd -take-epoch here only if its data is current", req.Epoch))
 		return

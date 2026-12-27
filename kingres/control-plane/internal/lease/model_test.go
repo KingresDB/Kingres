@@ -285,6 +285,7 @@ func (w *world) boot(s *mserver) {
 			s.dir.epoch = e
 			return nil
 		}
+		cfg.ForgetEpoch = func(int32) error { s.dir.epoch = 0; return nil }
 		cfg.Activate = func(int32) bool { return w.allNew() }
 		cfg.AdoptionIdle = 6 * dur
 		cfg.Directories = s.epochGroups

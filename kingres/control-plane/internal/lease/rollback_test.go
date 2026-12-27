@@ -4,6 +4,7 @@
 package lease
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -38,16 +39,9 @@ func TestEpochsAreVoidAfterARollback(t *testing.T) {
 	if !decide(g, "a", Request{Epoch: 1, Claim: true}).Granted {
 		t.Fatal("epoch 1 of a")
 	}
-	if _, rolled, err := RolledBack(dir, marker); err != nil || rolled {
-		t.Fatalf("a file of this version: %t %v", rolled, err)
-	}
 	// 0.5.6 gives the group to b and rewrites the file.
 	if err := os.WriteFile(filepath.Join(dir, GrantsFile), []byte(`{"version":1,"grants":[{"group":1,"holder":"b","durationMs":1000}]}`), 0o600); err != nil {
 		t.Fatal(err)
-	}
-	holders, rolled, err := RolledBack(dir, marker)
-	if err != nil || !rolled || holders[1] != "b" {
-		t.Fatalf("%v %t %v", holders, rolled, err)
 	}
 	clk.Advance(3 * (dur + margin))
 	g = open()
@@ -64,9 +58,6 @@ func TestEpochsAreVoidAfterARollback(t *testing.T) {
 	}
 	g = open() // it stays so over a restart
 	clk.Advance(3 * (dur + margin))
-	if _, rolled, _ := RolledBack(dir, marker); rolled {
-		t.Fatal("found twice")
-	}
 	if decide(g, "a", Request{Epoch: 1}).Granted {
 		t.Fatal("the directory left behind, after a restart")
 	}
@@ -76,5 +67,41 @@ func TestEpochsAreVoidAfterARollback(t *testing.T) {
 	}
 	if r := decide(g, "a", Request{Epoch: 1}); r.Granted || r.Epoch != 2 {
 		t.Fatalf("%+v", r)
+	}
+}
+
+// The epoch of a directory is void only when a majority of the members names its server as the last holder: not on the word of its own
+// files, and also when those were never rewritten.
+func TestForgetTheEpochOnlyOnTheWordOfAMajority(t *testing.T) {
+	for name, c := range map[string]struct {
+		holders []string // whom each of s0, s1, s2 names ("" means its file was not rewritten: it keeps its epochs)
+		forgets bool
+	}{
+		"a majority names this server":     {[]string{"s0", "s0", "s0"}, true},
+		"only its own files name it":       {[]string{"s0", "s1", "s1"}, false},
+		"its own file was never rewritten": {[]string{"", "s0", "s0"}, true},
+		"one of three":                     {[]string{"", "s0", "s1"}, false},
+	} {
+		w := newWorld(t, 1, 3, false, false)
+		w.ticks(10)
+		s0 := w.servers["s0"]
+		had := s0.dir.epoch
+		for i, h := range c.holders {
+			if h == "" {
+				continue
+			}
+			g := w.servers[w.members[i]].g
+			g.mu.Lock()
+			g.rolledBack, g.epochs = true, map[int32]EpochRecord{mg: {Owner: h}}
+			g.mu.Unlock()
+		}
+		w.clk.Advance(3 * (dur + margin))
+		s0.m.Renew(context.Background())
+		s0.m.wg.Wait()
+		s0.m.fl.waitAll()
+		if (s0.dir.epoch == 0) != c.forgets {
+			t.Errorf("%s: epoch %d, had %d, held %q", name, s0.dir.epoch, had, s0.m.HeldReason())
+		}
+		w.drain()
 	}
 }

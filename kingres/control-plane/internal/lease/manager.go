@@ -104,6 +104,8 @@ type Config struct {
 	// Epoch is the epoch in the role file of this server's primary of the group, and SetEpoch writes it there, flushed (epoch.go). Both nil: no epochs.
 	Epoch    func(group int32) int64
 	SetEpoch func(group int32, epoch int64) error
+	// ForgetEpoch takes the epoch out of that role file, after a rollback to a version without epochs (rollback.go).
+	ForgetEpoch func(group int32) error
 	// Directories are the groups of which this server has a primary directory with an epoch: they wait for and renew their lease whatever
 	// the catalog copy says, so that the directory and its epoch decide, and not a cache.
 	Directories func() []int32
