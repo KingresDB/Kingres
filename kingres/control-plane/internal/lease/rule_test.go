@@ -258,3 +258,21 @@ func TestEpochRecordsSurviveARestart(t *testing.T) {
 		t.Fatalf("%+v %v %v", got, g.Told(), g.Blank())
 	}
 }
+
+// The start the manager itself makes after it won a lease has the same guard.
+func TestOwnStartNeedsTheLeaseOfTheEpoch(t *testing.T) {
+	ctx := context.Background()
+	w := newWorld(t, 1, 3, false, false)
+	w.ticks(10)
+	s0 := w.servers["s0"]
+	s0.dir.epoch++
+	s0.dir.running = false
+	if err := writeMarker(s0.m.c.Dir, WaitMarker, mg, "waiting"); err != nil {
+		t.Fatal(err)
+	}
+	s0.m.startPrimary(ctx, mg, false)
+	if s0.dir.running || !markerExists(s0.m.c.Dir, WaitMarker, mg) {
+		t.Fatal("started, or the marker is gone")
+	}
+	w.drain()
+}
