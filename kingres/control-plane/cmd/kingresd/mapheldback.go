@@ -99,14 +99,23 @@ func handleMapBootstrap(ctx context.Context, d *haDeps, caller string, body []by
 	return out, nil
 }
 
-// localStandbyState is the state of the instances of the map group that are not the primary this server holds.
+// localStandbyState is the state of the instances of the map group that are not the primary this server holds. "none" is said only by a
+// server that knows all of its instances: a server that is starting, or cannot read one, says "unknown" (issue 120).
 func (m *mapFailover) localStandbyState(ctx context.Context) string {
-	d := m.fd.d
-	if d == nil || d.Svc == nil {
-		return "none"
+	all := m.localInstances
+	if all == nil {
+		d := m.fd.d
+		if d == nil || d.Svc == nil {
+			return "unknown"
+		}
+		all = d.Svc.AllLocalInstances
+	}
+	instances, err := all()
+	if err != nil {
+		return "unknown"
 	}
 	state := "none"
-	for _, li := range d.Svc.LocalInstances() {
+	for _, li := range instances {
 		if li.Role.Group != 0 {
 			continue
 		}
@@ -397,7 +406,8 @@ func (m *mapFailover) heldStatus() (failover.Status, bool) {
 		return failover.Status{}, false
 	}
 	reason := "The primary of the map group is held back for a switchover that nothing owns, and it cannot be started again yet: " + why + ". abandonMapGroupBootstrap asks every server to try again."
-	return failover.Status{State: "paused", PausedReason: &reason, NeedsDecision: []failover.Blocker{}, Groups: []failover.GroupProgress{}}, true
+	phase := "bootstrap"
+	return failover.Status{State: "paused", Phase: &phase, PausedReason: &reason, NeedsDecision: []failover.Blocker{}, Groups: []failover.GroupProgress{}}, true
 }
 
 // resumeOldLeaderOf asks the old leader's server to resolve its hold (a planned bootstrap that was given up): best effort; the loop of that server does it as well.

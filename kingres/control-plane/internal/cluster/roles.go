@@ -516,3 +516,20 @@ func (s *Service) EachWritableSkippingMissing(ctx context.Context, db string, f 
 	}
 	return skipped, nil
 }
+
+// AllLocalInstances is LocalInstances for a caller that draws a conclusion from what is missing: an error when the list may not be complete
+// (instance.Manager.AllIDs).
+func (s *Service) AllLocalInstances() ([]LocalInstance, error) {
+	if !s.Enabled() {
+		return nil, ErrDisabled
+	}
+	ids, err := s.mgr.AllIDs()
+	if err != nil {
+		return nil, err
+	}
+	var out []LocalInstance
+	for _, id := range ids {
+		out = append(out, LocalInstance{ID: id, Role: s.mgr.MustRole(id), Unfinished: s.mgr.CopyUnfinished(id), StandbySignal: s.mgr.StandbySignal(id)})
+	}
+	return out, nil
+}

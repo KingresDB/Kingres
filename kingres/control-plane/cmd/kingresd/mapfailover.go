@@ -96,6 +96,7 @@ type mapFailover struct {
 	heldBack        func() bool
 	endHold         func(ctx context.Context, unpromoted, without []string) error
 	queryInRec      func(ctx context.Context, id int) (bool, error)
+	localInstances  func() ([]cluster.LocalInstance, error) // every instance of this server (nil: the service's)
 	controlDataOf   func(ctx context.Context, id int) (map[string]string, error)
 	// adoptCA makes this server the holder of the CA from its sealed copy of the key (escrow of the CA key); nil: no escrow.
 	adoptCA func(ctx context.Context) (bool, error)

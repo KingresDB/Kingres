@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover/journal"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
@@ -323,6 +324,7 @@ func TestTheBootstrapStatusIsAnsweredToTheOldServerOnly(t *testing.T) {
 	m, js := abandonRig(t)
 	d := &haDeps{MapFailover: m}
 	m.fd = &failoverDeps{}
+	m.localInstances = func() ([]cluster.LocalInstance, error) { return nil, nil }
 	ask := func(caller, old string) (any, error) {
 		return handleMapBootstrap(ctx, d, caller, []byte(url.Values{"old": {old}}.Encode()))
 	}
@@ -739,5 +741,36 @@ func TestTheEndOfAHoldNamesTheServersWithoutAnInstance(t *testing.T) {
 	r.m.heldBack = func() bool { return true }
 	if ok, why := r.m.resolveHeldBack(context.Background(), false, ""); !ok || len(r.without) != 0 {
 		t.Fatalf("%v %q: without %v", ok, why, r.without)
+	}
+}
+
+// "none" is said only by a server that knows all of its instances: a starting one must not clear itself (issue 120).
+func TestAServerThatDoesNotKnowItsInstancesSaysUnknown(t *testing.T) {
+	ctx := context.Background()
+	m := &mapFailover{fd: &failoverDeps{}}
+	if got := m.localStandbyState(ctx); got != "unknown" {
+		t.Fatalf("no services yet: %q", got)
+	}
+	m.localInstances = func() ([]cluster.LocalInstance, error) { return nil, errors.New("a role file cannot be read") }
+	if got := m.localStandbyState(ctx); got != "unknown" {
+		t.Fatalf("an incomplete list: %q", got)
+	}
+	m.localInstances = func() ([]cluster.LocalInstance, error) { return nil, nil }
+	if got := m.localStandbyState(ctx); got != "none" {
+		t.Fatalf("no instance: %q", got)
+	}
+}
+
+// A member that is not the candidate and says "unknown" does not stop the hold from being looked at, and is in neither list: the lease manager
+// then takes nothing back beyond one epoch of distance.
+func TestAMemberThatSaysUnknownIsInNeitherList(t *testing.T) {
+	r := newResolveRig(t, map[string]any{"s2": mapBootstrapStatus{Standby: "in_recovery"}, "s3": mapBootstrapStatus{Standby: "unknown"}})
+	r.cand = "s2"
+	r.m.heldBack = func() bool { return true }
+	if ok, why := r.m.resolveHeldBack(context.Background(), false, ""); !ok {
+		t.Fatal(why)
+	}
+	if !slices.Equal(r.standbys, []string{"s2"}) || len(r.without) != 0 {
+		t.Fatalf("standbys %v, without %v", r.standbys, r.without)
 	}
 }

@@ -21,6 +21,7 @@ func TestAnswerUnpromoted(t *testing.T) {
 		inRecovery        bool
 		timeline, promote int64
 		adopted, busy     bool
+		unlisted          bool
 	}
 	answer := func(f facts) (failover.UnpromotedAnswer, error) {
 		locked := false
@@ -32,8 +33,11 @@ func TestAnswerUnpromoted(t *testing.T) {
 				locked = true
 				return func() { locked = false }, nil
 			},
-			instances: func(context.Context) []unpromotedInstance {
-				return []unpromotedInstance{{id: 7, standby: true, running: true}}
+			instances: func(context.Context) ([]unpromotedInstance, error) {
+				if f.unlisted {
+					return nil, errors.New("a role file cannot be read")
+				}
+				return []unpromotedInstance{{id: 7, standby: true, running: true}}, nil
 			},
 			query: func(context.Context, int) (bool, int64, int64, string, error) {
 				if !locked {
@@ -64,6 +68,9 @@ func TestAnswerUnpromoted(t *testing.T) {
 	var ce *internalapi.CallError
 	if _, err := answer(facts{busy: true}); !errors.As(err, &ce) || ce.Code != "unavailable" {
 		t.Fatalf("busy: %v", err)
+	}
+	if a, err := answer(facts{unlisted: true}); !errors.As(err, &ce) || ce.Code != "unavailable" || a.Instances != 0 {
+		t.Fatalf("instances that are not all known: %+v %v", a, err)
 	}
 	for _, column := range []string{"pg_is_in_recovery()", "received_tli", "min_recovery_end_timeline", "system_identifier"} {
 		if !strings.Contains(unpromotedQuery, column) {

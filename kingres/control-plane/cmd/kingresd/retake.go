@@ -83,8 +83,8 @@ type unpromotedInstance struct {
 
 // unpromotedSource is what the answer to GET /failover/unpromoted is made from (a test stands in for the server).
 type unpromotedSource struct {
-	lock      func(context.Context) (func(), error) // the lifecycle lock of the standby agent
-	instances func(context.Context) []unpromotedInstance
+	lock      func(context.Context) (func(), error)               // the lifecycle lock of the standby agent
+	instances func(context.Context) ([]unpromotedInstance, error) // all of the group, or an error
 	query     func(ctx context.Context, id int) (inRecovery bool, timeline, promotedTimeline int64, system string, err error)
 	adopted   func() bool
 }
@@ -99,7 +99,11 @@ func answerUnpromoted(ctx context.Context, src unpromotedSource) (failover.Unpro
 	}
 	defer unlock()
 	var facts []unpromotedFacts
-	for _, i := range src.instances(ctx) {
+	instances, err := src.instances(ctx)
+	if err != nil {
+		return failover.UnpromotedAnswer{}, &internalapi.CallError{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "The instances of this server are not all known."}
+	}
+	for _, i := range instances {
 		f := unpromotedFacts{standby: i.standby, running: i.running}
 		if f.running {
 			inRecovery, timeline, promoted, system, err := src.query(ctx, i.id)
@@ -118,16 +122,20 @@ func handleFailoverUnpromoted(ctx context.Context, d *haDeps, group int32) (any,
 	}
 	return answerUnpromoted(ctx, unpromotedSource{
 		lock: d.Standby.agent.LockLifecycle,
-		instances: func(ctx context.Context) []unpromotedInstance {
+		instances: func(ctx context.Context) ([]unpromotedInstance, error) {
+			all, err := d.Svc.AllLocalInstances()
+			if err != nil {
+				return nil, err
+			}
 			var out []unpromotedInstance
-			for _, li := range d.Svc.LocalInstances() {
+			for _, li := range all {
 				if li.Role.Group != group {
 					continue
 				}
 				running, _ := d.Svc.Manager().Running(ctx, li.ID)
 				out = append(out, unpromotedInstance{id: li.ID, standby: li.Role.IsStandby(), running: running})
 			}
-			return out
+			return out, nil
 		},
 		query: func(ctx context.Context, id int) (inRecovery bool, timeline, promoted int64, system string, err error) {
 			c, err := d.Svc.InstanceConn(ctx, id, "postgres")
