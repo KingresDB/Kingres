@@ -1001,6 +1001,7 @@ type fenceLeases interface {
 	RecordCandidate(group int32, server string) error
 	Candidate(group int32) string
 	ForgetCandidate(group int32)
+	HandOver(group int32) func()
 	Relinquish(group int32) error
 	Transfer(ctx context.Context, group int32, to string) (lease.TransferResult, error)
 }
@@ -1011,6 +1012,7 @@ type fenceLeases interface {
 // instance is stopped with an immediate shutdown. (4) Only when it is seen stopped is the lease handed to the server the call names: a primary that is still running
 // keeps a lease that is no longer renewed, which runs out and takes the primary with it (the watchdog), and nobody else holds it before that.
 func fencedStop(ctx context.Context, mgr immediateManager, lm fenceLeases, fh *fault.Hook, log *slog.Logger, id int, r failover.DemoteRequest) (any, error) {
+	defer lm.HandOver(r.Group)()
 	wrote := false
 	if r.Group == 0 && r.Candidate != "" {
 		wrote = lm.Candidate(0) == ""

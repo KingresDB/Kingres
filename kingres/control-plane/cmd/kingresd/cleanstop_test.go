@@ -38,6 +38,7 @@ func (f *fakeStopper) ControlData(context.Context, int) (map[string]string, erro
 
 type fakeLeases struct{ holdBack, relinquish, release int }
 
+func (f *fakeLeases) HandOver(int32) func()  { return func() {} }
 func (f *fakeLeases) HoldBack(int32) error   { f.holdBack++; return nil }
 func (f *fakeLeases) Relinquish(int32) error { f.relinquish++; return nil }
 func (f *fakeLeases) ReleaseGroup(context.Context, int32) (lease.TransferResult, error) {

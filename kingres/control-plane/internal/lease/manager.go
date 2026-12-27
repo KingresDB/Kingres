@@ -211,6 +211,12 @@ type Manager struct {
 	heldWhy map[int32]string
 	// retakeWhy is why a held primary was not given its group back (RetakeUnused).
 	retakeWhy map[int32]string
+	// markMu orders the writers of the hand-over marks with the retake that ends one; markGen tells a mark that was written again from the one that was read.
+	// handing counts the hand-overs of a group that run now (guarded by markMu too).
+	markMu  sync.Mutex
+	markGen map[int32]uint64
+	handing map[int32]int
+	atStep  func(string) // tests only
 	// claimWhy is, per group, why a claim waits or was dropped; it is shown before heldWhy.
 	claimWhy map[int32]string
 	// restored is, per group, since when a claim of a restore is still to be made.

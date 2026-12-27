@@ -353,6 +353,7 @@ type stopManager interface {
 }
 
 type stopLeases interface {
+	HandOver(group int32) func()
 	HoldBack(group int32) error
 	Relinquish(group int32) error
 	ReleaseGroup(ctx context.Context, group int32) (lease.TransferResult, error)
@@ -362,6 +363,7 @@ type stopLeases interface {
 func cleanStop(ctx context.Context, mgr stopManager, lm stopLeases, fh *fault.Hook, log *slog.Logger, id int, group int32) (any, error) {
 	// The primary is held back from starting, but the lease is renewed until the stop is over: a slow clean stop must not run into the end of the lease and
 	// be fenced (it would then not be a clean one). A stop that does not end cleanly stops the renewal below, and the lease lapses and fences as before.
+	defer lm.HandOver(group)()
 	if err := lm.HoldBack(group); err != nil {
 		return nil, err
 	}

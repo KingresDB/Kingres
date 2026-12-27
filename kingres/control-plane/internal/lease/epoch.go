@@ -814,24 +814,41 @@ func (m *Manager) RetakeUnused(ctx context.Context, group int32, expected int64,
 	if err != nil || !ok {
 		return false, err
 	}
-	if c, have := readClaim(m.c.Dir, group); have && c.At >= expected {
+	// A mark of a hand-over keeps the rounds from asking for the group, so a claim alone would wait for ever: the retake ends it, after its own proof.
+	mark, marked := m.readMark(group)
+	claim, have := readClaim(m.c.Dir, group)
+	claimed := have && claim.At >= expected
+	if claimed && !marked {
+		return false, nil
+	}
+	if marked && m.handingOver(group) {
 		return false, nil
 	}
 	onlyOwner := expected == m.c.Epoch(group)+1 && m.majorityRecords(ctx, group, m.memberList(), top)
-	if err := unused(ctx, top.Owner, onlyOwner); err != nil {
-		m.mu.Lock()
-		if m.retakeWhy == nil {
-			m.retakeWhy = map[int32]string{}
+	if marked {
+		// Ending a hand-over takes the full proof: every server answers, and a majority records the owner.
+		if !m.majorityRecords(ctx, group, m.memberList(), top) {
+			return false, m.notTakenBack(group, "lease: epoch %d of shard group %d is not recorded for %s by a majority; the hand-over is not ended", top.Epoch, group, top.Owner)
 		}
-		m.retakeWhy[group] = err.Error()
-		m.mu.Unlock()
+		onlyOwner = false
+	}
+	if err := unused(ctx, top.Owner, onlyOwner); err != nil {
+		m.setRetakeWhy(group, err.Error())
 		return false, err
 	}
 	if _, ok, err = look(); err != nil || !ok {
 		return false, err
 	}
-	m.mu.Lock()
-	delete(m.retakeWhy, group)
-	m.mu.Unlock()
-	return true, ClaimEpoch(m.c.Dir, group, Claim{At: expected, Made: m.now()})
+	m.setRetakeWhy(group, "")
+	if !claimed {
+		// The claim is on disk before anything of the hand-over goes: a kingresd that ends here is held and asked again.
+		if err := ClaimEpoch(m.c.Dir, group, Claim{At: expected, Made: m.now()}); err != nil {
+			return false, err
+		}
+	}
+	m.step("retake:claimed")
+	if marked {
+		return m.endHandOver(ctx, group, mark)
+	}
+	return true, nil
 }

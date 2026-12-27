@@ -175,7 +175,7 @@ func (m *Manager) Attach(group int32) error {
 	}
 	a.attached = true
 	m.mu.Unlock()
-	if err := os.Remove(MarkerPath(m.c.Dir, RelinquishedMarker, group)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err := m.removeMark(group); err != nil {
 		return fmt.Errorf("lease: clearing the relinquished marker of shard group %d: %w", group, err)
 	}
 	if m.writeWatchdogFile(group) {
@@ -208,7 +208,7 @@ func (m *Manager) Unadopt(group int32) bool {
 // primary does not keep acting beyond what it held. It writes the marker that
 // keeps the primary of the group from starting here until Unrelinquish.
 func (m *Manager) Relinquish(group int32) error {
-	if err := pki.WriteFile(MarkerPath(m.c.Dir, RelinquishedMarker, group), []byte("relinquished\n"), 0o600); err != nil {
+	if err := m.writeMark(group, "relinquished"); err != nil {
 		return fmt.Errorf("lease: writing the relinquished marker: %w", err)
 	}
 	m.mu.Lock()
@@ -224,7 +224,7 @@ func (m *Manager) Relinquish(group int32) error {
 // which turns a slow clean stop into an unclean one. The renewal ends with Relinquish (a stop that did not end cleanly: the lease then lapses and the
 // fence stops what still runs) or ReleaseGroup (the clean stop: the lease is handed back at once).
 func (m *Manager) HoldBack(group int32) error {
-	if err := pki.WriteFile(MarkerPath(m.c.Dir, RelinquishedMarker, group), []byte("holding back\n"), 0o600); err != nil {
+	if err := m.writeMark(group, "holding back"); err != nil {
 		return fmt.Errorf("lease: writing the relinquished marker: %w", err)
 	}
 	return nil
@@ -238,10 +238,7 @@ func (m *Manager) Unrelinquish(group int32) error {
 	delete(m.retakeWhy, group)
 	m.mu.Unlock()
 	m.ForgetCandidate(group)
-	if err := os.Remove(MarkerPath(m.c.Dir, RelinquishedMarker, group)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	return nil
+	return m.removeMark(group)
 }
 
 // Relinquished tells whether the group is relinquished.
@@ -305,6 +302,7 @@ type TransferResult struct {
 // moment a majority answered, and this manager then stops renewing the group, drops
 // an adoption and does not hold the lease any more.
 func (m *Manager) Transfer(ctx context.Context, group int32, to string) (TransferResult, error) {
+	defer m.HandOver(group)()
 	if err := m.primaryRunning(ctx, group); err != nil {
 		return TransferResult{}, err
 	}
@@ -318,7 +316,7 @@ func (m *Manager) Transfer(ctx context.Context, group int32, to string) (Transfe
 	// of a majority and the end of this call must not renew, or start a primary, for a group that was handed over. A transfer that fails puts
 	// the state back.
 	markerBefore := markerExists(m.c.Dir, RelinquishedMarker, group)
-	if err := pki.WriteFile(MarkerPath(m.c.Dir, RelinquishedMarker, group), []byte("transferring to "+to+"\n"), 0o600); err != nil {
+	if err := m.writeMark(group, "transferring to "+to); err != nil {
 		return TransferResult{}, fmt.Errorf("lease: writing the relinquished marker: %w", err)
 	}
 	req := Request{Group: group, DurationMs: m.c.Duration.Milliseconds(), TransferTo: to}
@@ -350,13 +348,13 @@ func (m *Manager) Transfer(ctx context.Context, group int32, to string) (Transfe
 	res := TransferResult{Granted: granted, Need: need}
 	if granted < need {
 		if !markerBefore {
-			_ = os.Remove(MarkerPath(m.c.Dir, RelinquishedMarker, group))
+			_ = m.removeMark(group)
 		}
 		return res, fmt.Errorf("lease: only %d of the %d grantors needed moved the lease of shard group %d to %s (a grantor of an older version does not know the call)", granted, need, group, to)
 	}
 	// The lease is `to`'s. This server does not hold it and does not renew it any more. The marker, written before the
 	// requests, makes that survive a restart of kingresd; it now says where the lease went.
-	if err := pki.WriteFile(MarkerPath(m.c.Dir, RelinquishedMarker, group), []byte("transferred to "+to+"\n"), 0o600); err != nil {
+	if err := m.writeMark(group, "transferred to "+to); err != nil {
 		m.c.Log.Warn("rewriting the relinquished marker after a transfer", "group", group, "error", err)
 	}
 	m.mu.Lock()
@@ -373,6 +371,7 @@ func (m *Manager) Transfer(ctx context.Context, group int32, to string) (Transfe
 // under the lease and that the fence marker is on disk: it is how a switchover does
 // not wait for the old lease to run out. It succeeds when a majority did.
 func (m *Manager) ReleaseGroup(ctx context.Context, group int32) (TransferResult, error) {
+	defer m.HandOver(group)()
 	if err := m.primaryRunning(ctx, group); err != nil {
 		return TransferResult{}, err
 	}
@@ -381,7 +380,7 @@ func (m *Manager) ReleaseGroup(ctx context.Context, group int32) (TransferResult
 	// The marker is on disk before the first release request (as Transfer does at its end), so that a restart of
 	// kingresd in the middle of a release does not renew, or start a primary, for a group that was given away (F2-03).
 	markerBefore := markerExists(m.c.Dir, RelinquishedMarker, group)
-	if err := pki.WriteFile(MarkerPath(m.c.Dir, RelinquishedMarker, group), []byte("released\n"), 0o600); err != nil {
+	if err := m.writeMark(group, "released"); err != nil {
 		return TransferResult{}, fmt.Errorf("lease: writing the relinquished marker: %w", err)
 	}
 	m.mu.Lock()
@@ -402,10 +401,10 @@ func (m *Manager) ReleaseGroup(ctx context.Context, group int32) (TransferResult
 			delete(m.relinq, group)
 			delete(m.retakeWhy, group)
 		}
-		if !markerBefore {
-			_ = os.Remove(MarkerPath(m.c.Dir, RelinquishedMarker, group))
-		}
 		m.mu.Unlock()
+		if !markerBefore {
+			_ = m.removeMark(group)
+		}
 		return TransferResult{}, errors.New("lease: the members of the cluster are not known")
 	}
 	members := m.memberList()
@@ -451,10 +450,10 @@ func (m *Manager) ReleaseGroup(ctx context.Context, group int32) (TransferResult
 			delete(m.relinq, group)
 			delete(m.retakeWhy, group)
 		}
-		if !markerBefore {
-			_ = os.Remove(MarkerPath(m.c.Dir, RelinquishedMarker, group))
-		}
 		m.mu.Unlock()
+		if !markerBefore {
+			_ = m.removeMark(group)
+		}
 		sort.Strings(refused)
 		return res, fmt.Errorf("lease: only %d of the %d grantors needed released the lease of shard group %d (%s)", granted, need, group, strings.Join(refused, "; "))
 	}
@@ -569,7 +568,10 @@ func (m *Manager) BecameStandby(group int32, leaseFile string) error {
 	}
 	var first error
 	m.ForgetCandidate(group)
-	for _, base := range []string{RelinquishedMarker, FencedMarker, WaitMarker, ClaimMarker} {
+	if err := m.removeMark(group); err != nil {
+		first = err
+	}
+	for _, base := range []string{FencedMarker, WaitMarker, ClaimMarker} {
 		if err := os.Remove(MarkerPath(m.c.Dir, base, group)); err != nil && !errors.Is(err, os.ErrNotExist) && first == nil {
 			first = err
 		}

@@ -54,6 +54,10 @@ One mechanism serves the activation, the rollback after an epoch was taken, a re
 
 A majority is not always enough: X took epoch `e+1`, and is gone for good with no other usable standby. The old primary is below the record for ever. `kingresd -take-epoch -group <n> -accept-data-loss` (it refuses while the recorded owner holds a lease, unless `-overrule-running-primary` is given; with `kingresd` stopped, on the server whose instance is to be the primary; audited as `takeGroupEpoch`) reads the highest epoch from a majority and writes the claim. The directory then gets a higher epoch than X ever had, so X can never take the group back. It does not lower the majority: a two-server cluster with one server gone for good stays down, as before this decision.
 
+### A retake and the mark of a hand-over
+
+A switchover that stopped the old primary leaves `lease/relinquished.<group>`, and a server with that mark asks for no lease. A retake ends the mark itself, or the claim it writes would wait for ever. It does so only when every other server answers that it promoted nothing and a majority records the owner of the epoch, while no hand-over of the group runs on the server, and only if the mark is the one that was read before those questions. The order on disk is the claim, the wait marker, then the removal of the mark, so a `kingresd` that ends between them is held and asked again. The start still needs the lease of the claimed epoch from a majority.
+
 ### After a promotion that did not finish
 
 The new epoch may be on a majority, or only on some servers, while `pg_promote` has not run. The old primary is then below the record at some grantors; with every server up it may still get a majority, with one more server down it may not.

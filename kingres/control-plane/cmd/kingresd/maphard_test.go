@@ -47,6 +47,7 @@ func (f *fenceWorld) RecordCandidate(_ int32, s string) error {
 	f.calls = append(f.calls, "candidate "+s)
 	return f.candErr
 }
+func (f *fenceWorld) HandOver(int32) func() { return func() {} }
 func (f *fenceWorld) Relinquish(int32) error {
 	f.calls = append(f.calls, "relinquish")
 	return f.relErr
