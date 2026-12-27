@@ -47,8 +47,6 @@
 #include "catalog/pg_class.h"
 #include "executor/executor.h"
 #include "miscadmin.h"
-#include "nodes/parsenodes.h"
-#include "tcop/utility.h"
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
 
@@ -56,23 +54,12 @@
 #include "kingres_shard.h"
 #include "ser_guard.h"
 
-#define KS_SER_SETTING "kingres_shard.serializable_across_groups"
-
-/*
- * "enforce" (issue 99, ADR 0085) is not part of this release.  It is a hidden value of the enum, so that PostgreSQL hands it to the check hook
- * below instead of treating it as an unknown word: an unknown word in postgresql.conf only draws a warning and leaves the default, warn, in force,
- * which is weaker than what was asked for.
- */
-#define KS_SER_ENFORCE_ABSENT 3
-#define KS_SER_ENFORCE_ABSENT_MSG "the value \"enforce\" of " KS_SER_SETTING " is not available in this release"
-
 int			kingres_shard_serializable_across_groups = KS_SER_WARN;
 
 static const struct config_enum_entry ser_options[] = {
 	{"allow", KS_SER_ALLOW, false},
 	{"warn", KS_SER_WARN, false},
 	{"refuse", KS_SER_REFUSE, false},
-	{"enforce", KS_SER_ENFORCE_ABSENT, true},
 	{NULL, 0, false}
 };
 
@@ -83,7 +70,6 @@ static int	first_group = KS_NO_GROUP;
 static bool warned = false;
 
 static ExecutorStart_hook_type prev_ExecutorStart = NULL;
-static ProcessUtility_hook_type prev_ProcessUtility = NULL;
 
 /* The group of a node, or KS_NO_GROUP when the node is not (or no longer) in the catalog. */
 static int
@@ -230,81 +216,19 @@ ser_xact_callback(XactEvent event, void *arg)
 	}
 }
 
-/*
- * Refuse "enforce" where somebody asks for it now (SET, set_config, ALTER ROLE or DATABASE ... SET, the options of a connection).  A value that was
- * stored before (postgresql.conf, postgresql.auto.conf, the command line, pg_db_role_setting) must not stop a server or lock users out: it becomes
- * refuse, the strictest behaviour there is, with a warning.
- */
-static bool
-ser_check(int *newval, void **extra, GucSource source)
-{
-	if (*newval != KS_SER_ENFORCE_ABSENT)
-		return true;
-
-	if (source == PGC_S_CLIENT || source >= PGC_S_INTERACTIVE)
-	{
-		GUC_check_errcode(ERRCODE_FEATURE_NOT_SUPPORTED);
-		GUC_check_errmsg(KS_SER_ENFORCE_ABSENT_MSG);
-		GUC_check_errhint("Use \"refuse\" to stop SERIALIZABLE transactions that work on more than one shard group.");
-		return false;
-	}
-
-	*newval = KS_SER_REFUSE;
-	/* the configuration files are read again by every process: the postmaster logs it once, the others keep quiet */
-	if (!IsUnderPostmaster || source > PGC_S_ARGV)
-		ereport(WARNING,
-				(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-				 errmsg(KS_SER_ENFORCE_ABSENT_MSG ", \"refuse\" is used instead"),
-				 errhint("Remove the value from the configuration, or set it to \"refuse\".")));
-	return true;
-}
-
-/*
- * ALTER SYSTEM checks a value the way the reading of a file does, so the check hook cannot tell the two apart and would let "enforce" be written to
- * postgresql.auto.conf.
- */
-static void
-ser_process_utility(PlannedStmt *pstmt, const char *queryString, bool readOnlyTree,
-					ProcessUtilityContext context, ParamListInfo params,
-					QueryEnvironment *queryEnv, DestReceiver *dest, QueryCompletion *qc)
-{
-	if (IsA(pstmt->utilityStmt, AlterSystemStmt))
-	{
-		VariableSetStmt *set = ((AlterSystemStmt *) pstmt->utilityStmt)->setstmt;
-
-		if (set->kind == VAR_SET_VALUE && set->name != NULL && pg_strcasecmp(set->name, KS_SER_SETTING) == 0)
-		{
-			char	   *value = ExtractSetVariableArgs(set);
-
-			if (value != NULL && pg_strcasecmp(value, "enforce") == 0)
-				ereport(ERROR,
-						(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
-						 errmsg(KS_SER_ENFORCE_ABSENT_MSG),
-						 errhint("Use \"refuse\" to stop SERIALIZABLE transactions that work on more than one shard group.")));
-		}
-	}
-
-	if (prev_ProcessUtility)
-		prev_ProcessUtility(pstmt, queryString, readOnlyTree, context, params, queryEnv, dest, qc);
-	else
-		standard_ProcessUtility(pstmt, queryString, readOnlyTree, context, params, queryEnv, dest, qc);
-}
-
 void
 kingres_shard_ser_guard_init(void)
 {
 	/* SUSET: an application cannot lower what the operator set (ADR 0064). */
-	DefineCustomEnumVariable(KS_SER_SETTING,
+	DefineCustomEnumVariable("kingres_shard.serializable_across_groups",
 							 "What a SERIALIZABLE transaction that works on more than one shard group does.",
 							 "allow: nothing. warn: one WARNING for the transaction when its work reaches a second group. refuse: the statement that reaches the second group fails with SQLSTATE 0A000. Serialization anomalies across groups are not detected by PostgreSQL.",
 							 &kingres_shard_serializable_across_groups,
 							 KS_SER_WARN,
 							 ser_options,
 							 PGC_SUSET, 0,
-							 ser_check, NULL, NULL);
+							 NULL, NULL, NULL);
 	RegisterXactCallback(ser_xact_callback, NULL);
 	prev_ExecutorStart = ExecutorStart_hook;
 	ExecutorStart_hook = ser_executor_start;
-	prev_ProcessUtility = ProcessUtility_hook;
-	ProcessUtility_hook = ser_process_utility;
 }

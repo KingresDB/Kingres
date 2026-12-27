@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # SERIALIZABLE across shard groups (issue 99): group gates with epoch validation
 
-**Not in release 0.6.0** (see "Outcome in 0.6.0" in [ADR 0085](../adr/0085-serializable-across-shard-groups-is-kept-by-group-gates-and-an-epoch-check-in-an-opt-in-mode.md)): the test bound was not reached; the value `enforce` is refused.
+**Not in release 0.6.0** (see "Outcome in 0.6.0" in [ADR 0085](../adr/0085-serializable-across-shard-groups-is-kept-by-group-gates-and-an-epoch-check-in-an-opt-in-mode.md)): the test bound was not reached, and the value `enforce` does not exist in this release.
 
 Status: design, revision 2 (2026-12-20, after an independent review), for release 0.6.0; **decided on 2026-12-22**: the owner accepted every recommendation of section 11 (ADR 0085 is Accepted). The owner decided on 2026-12-20 to design first and then build an **opt-in mode of the existing setting** `kingres_shard.serializable_across_groups`; the default stays `warn` (ADR 0064, cluster-only since 0.5.5). The test plan is [serializable-across-groups-issue99-tests.md](serializable-across-groups-issue99-tests.md); the decision record is the proposed [ADR 0085](../adr/0085-serializable-across-shard-groups-is-kept-by-group-gates-and-an-epoch-check-in-an-opt-in-mode.md). Section 14 lists the review findings and where each is resolved.
 

@@ -17,7 +17,7 @@ The mode is not part of 0.6.0, and issue 99 stays open. Decision 8 below says th
 
 No anomaly was seen with the mode on in the short runs. That is not evidence of correctness: the bound exists because short runs are not.
 
-In the release, `allow`, `warn` and `refuse` behave as in 0.5.6. `enforce` is a hidden value that PostgreSQL hands to a check: a request for it (`SET`, `set_config`, `ALTER ROLE` or `ALTER DATABASE ... SET`, `ALTER SYSTEM`, a connection option, the Configuration API) is refused; a stored one (`postgresql.conf`, `postgresql.auto.conf`, `pg_db_role_setting`) does not stop a server or a login, draws a warning and works as `refuse` (test `t/400_enforce_absent`). `kingres_shard` 0.15 has none of the objects of the mode. The checker, the model and the fault tooling stay in the repository; they are not part of packages or images.
+In the release the code and the objects of the mode are removed, and `allow`, `warn` and `refuse` are the code of 0.5.6. `enforce` is not a value of the setting: SQL and `ALTER SYSTEM` refuse it as PostgreSQL refuses any unknown word, and a configuration file or a stored role setting that holds it (only test builds ever knew the value) draws a warning and leaves the default, `warn`, in force (test `t/400_enforce_absent`). The checker, the model and the fault tooling stay in the repository; they are not part of packages or images.
 
 The rest of this record, and the design, describe the mode as decided. The source files named in the notes of the build are not in the tree of 0.6.0.
 

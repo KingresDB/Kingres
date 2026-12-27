@@ -5,7 +5,7 @@ Copyright (c) 2026, RooyeKhat Media Co
 
 # xgcheck: the independent checkers for SERIALIZABLE across shard groups (issue 99)
 
-**Release 0.6.0 does not include `enforce`** ([ADR 0085](../../docs/adr/0085-serializable-across-shard-groups-is-kept-by-group-gates-and-an-epoch-check-in-an-opt-in-mode.md)): the value is refused. The model (T0), the single-node runs (T2) and runs with `warn` work against it; everything that says `enforce` here needs a build that has the mode.
+**Release 0.6.0 does not include `enforce`** ([ADR 0085](../../docs/adr/0085-serializable-across-shard-groups-is-kept-by-group-gates-and-an-epoch-check-in-an-opt-in-mode.md)): the value does not exist. The model (T0), the single-node runs (T2) and runs with `warn` work against it; everything that says `enforce` here needs a build that has the mode.
 
 These tools test the design `kingres/docs/design/serializable-across-groups-issue99.md` (ADR 0085) from the design and the test plan
 `serializable-across-groups-issue99-tests.md` only. They know nothing of the implementation. They run against any build that exposes the SQL surface of
