@@ -10,7 +10,7 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ### Benchmarks (issue 119)
 
-- **A reproducible comparison with PostgreSQL and PostgreSQL with Patroni** ([issue 119](https://github.com/KingresDB/Kingres/issues/119), [ADR 0090](docs/adr/0090-the-comparison-with-postgresql-and-patroni-of-issue-119-is-run-once-on-the-developer-machine-with-a-transfer-workload-that-checks-every-balance.md)): the package [kingres/bench/comparison-119](bench/comparison-119/README.md), a transfer workload that checks every balance, failover and rebalance cells under that load, and a smoke profile with expected correctness results. The campaign itself has not run yet: no figure is published with this entry.
+- **A reproducible comparison with PostgreSQL and PostgreSQL with Patroni** ([issue 119](https://github.com/KingresDB/Kingres/issues/119), [ADR 0090](docs/adr/0090-the-comparison-of-issue-119-is-a-reproducible-tool-with-a-transfer-workload-that-checks-every-balance-and-the-project-publishes-no-figures.md)): a tool that anybody can run on their own hardware, [kingres/bench/comparison-119](bench/comparison-119/README.md), with a transfer workload that checks every balance, failover and rebalance cells under that load, a smoke profile with expected correctness results and a full plan. The project has published no figures of this comparison.
 
 ### Fixed (issues 123 and 126)
 

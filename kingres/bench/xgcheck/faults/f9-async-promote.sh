@@ -15,6 +15,7 @@
 # 3 immediate stop of node 2 and promotion of the standby; read the counter again
 # 4 print both counters; the caller feeds the history to kingres-xgcheck
 #
+# shellcheck disable=SC2034
 set -euo pipefail
 : "${XG_PG:?XG_PG is required}"
 : "${XG_DIR:?XG_DIR is required (a running cluster of cluster.sh)}"

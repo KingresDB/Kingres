@@ -58,7 +58,7 @@ func TestFailedRunsAndTransientFindingsListedFirst(t *testing.T) {
 // The label of the owner's decision of 2026-12-22 belongs to every S2 P4 cell, to the findings of it and to the comparison of the client setups; it is true for the machine.
 func TestPatroniP4LabelIsAlwaysPrinted(t *testing.T) {
 	d := t.TempDir()
-	put(t, filepath.Join(d, "label.txt"), "label: one developer machine, WSL2, not a production benchmark\nproc_version_wsl=yes\nproject_campaign=yes\n")
+	put(t, filepath.Join(d, "label.txt"), "label: one developer machine, WSL2, not a production benchmark\nproc_version_wsl=yes\n")
 	ok := "tps\t100\ttx/s\ncheck_violations\t0\tfindings\ncheck_acknowledged_direct\t100\ttx\ncheck_acknowledged_inferred\t2\ttx\ncheck_missing_acknowledged_direct\t0\ttx\ncheck_missing_acknowledged_inferred\t0\ttx\n"
 	for _, id := range []string{"w9fo__s2__floor-P4", "w9fo__s2__floor-haproxy-P4", "w9fo__s2__floor-P1", "w9fo__s4__timeout30-P4"} {
 		put(t, filepath.Join(d, "cells", id, "rep1", "summary.tsv"), ok)
@@ -72,18 +72,12 @@ func TestPatroniP4LabelIsAlwaysPrinted(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := b.String()
-	l := patroniP4Label(machine{wsl: true, project: true})
-	// a stranger's run, on WSL2 too, claims nothing about what was not checked there
-	for _, m := range []machine{{wsl: true}, {}, {project: true}} {
-		if got := patroniP4Label(m); got != "Patroni ran without a watchdog because this harness configures no watchdog. Patroni's documentation says a watchdog is needed to prevent this loss. This result says nothing about Patroni with a watchdog." {
-			t.Errorf("the note of another machine: %s", got)
-		}
-	}
+	l := patroniP4Label
 	if n := strings.Count(s, l); n != 4 { // the finding, the comparison and the two cells
 		t.Errorf("the label appears %d times, want 4:\n%s", n, s)
 	}
-	if !strings.HasPrefix(l, "Patroni ran without a watchdog because no /dev/watchdog was available in this WSL2 environment and softdog could not be enabled there.") || strings.Contains(s, "WSL2 has none") {
-		t.Error("the watchdog note is not the agreed one")
+	if l != "Patroni ran without a watchdog because this harness configures no watchdog. Patroni's documentation describes a watchdog as an extra safety layer for a primary whose Patroni no longer works. This result says nothing about Patroni with a watchdog." || strings.Contains(s, "softdog") {
+		t.Error("the watchdog note is not the agreed one: it may claim nothing about the machine")
 	}
 	for _, want := range []string{
 		"| floor-P4 | " + clientDirect + " | 2 | 1 | 300 | 10 | 1 | 7 |",

@@ -59,6 +59,12 @@ elif ! diff -u "${golden}" "${actual}"; then
   bad "dry-run output differs from the golden file"
 fi
 
+# campaign-run.sh and the workloads call scripts by their path: a script that git records without the executable bit fails in a clone on Linux ("Permission denied").
+if git -C "${bench}" rev-parse --git-dir >/dev/null 2>&1; then
+  noexec="$(git -C "${bench}" ls-files -s -- '*.sh' | awk '$1 == "100644" {print $4}')"
+  [ -z "${noexec}" ] || bad "not executable in git: ${noexec}"
+fi
+
 # Refusals.
 for c in "rig/systems.sh --system s2 --connstr x --root /mnt/kb --out /mnt/kb/o" "rig/systems.sh --system s3 --connstr x --root /mnt/kb --out /elsewhere/o" "rig/systems.sh --system s3 --connstr x --root /mnt/kb --out /mnt/kb/../o" "rig/systems.sh --system s3 --connstr x --root /mnt/kb --out /mnt/kb/o --seconds 61" "rig/systems.sh --system s3 --root /mnt/kb --out /mnt/kb/o"; do
   # shellcheck disable=SC2086

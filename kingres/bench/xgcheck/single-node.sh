@@ -13,6 +13,7 @@
 #
 # Environment: XG_PG (a PostgreSQL installation; the extension is not needed), XG_WORK (a directory for the run), XG_BIN (the kingres-xgcheck binary),
 # XG_PORT (default 56800), XG_LOW (extra postgresql.conf lines; default: the low limits below).  The caller claims a heavy slot.
+# shellcheck disable=SC2317
 
 set -uo pipefail
 # shellcheck source=../rig/go-ahead.sh
