@@ -162,7 +162,7 @@ func newMapFailover(dataDir string, svc *cluster.Service, self string, log *slog
 		}
 		rv := m.reverter
 		if rv == nil {
-			d := m.fd.d
+			d := m.fd.get()
 			if d == nil || d.Svc == nil || testInstanceUnreachable.Load() {
 				return false, errors.New("the instance cannot be reached")
 			}
@@ -175,12 +175,16 @@ func newMapFailover(dataDir string, svc *cluster.Service, self string, log *slog
 		if m.releaseFails() {
 			return
 		}
-		if d := m.fd.d; d != nil && d.LeaseMgr != nil {
+		if d := m.fd.get(); d != nil && d.LeaseMgr != nil {
 			d.LeaseMgr.Unadopt(0)
 		}
 	}
 	m.lifecycleLock = func(ctx context.Context) (func(), error) {
-		if d := m.fd.d; d != nil && d.Standby != nil {
+		d := m.fd.get()
+		if d == nil {
+			return nil, errNotReady
+		}
+		if d.Standby != nil {
 			return d.Standby.agent.LockLifecycle(ctx)
 		}
 		return func() {}, nil
@@ -359,7 +363,7 @@ func (m *mapFailover) resumeInBackground() {
 	}
 	m.running, m.pausedFor = true, ""
 	m.mu.Unlock()
-	d := m.fd.d
+	d := m.fd.get()
 	bg := context.Background()
 	if d != nil && d.BG != nil {
 		bg = d.BG
@@ -607,7 +611,7 @@ func (p *mapPorts) Members(ctx context.Context) ([]string, error) {
 		// After a restart the instance of the map group is the promoted one and it is not started until the lease is held again,
 		// which is what B3 obtains: the members are then the servers of the peer directory (the catalog of the cluster adds none that
 		// the directory lacks).
-		if d := p.m.fd.d; d != nil && d.Peers != nil {
+		if d := p.m.fd.get(); d != nil && d.Peers != nil {
 			set := map[string]bool{p.m.self: true}
 			for _, pe := range d.Peers.All() {
 				set[pe.ServerID] = true
@@ -643,7 +647,7 @@ func (p *mapPorts) Live(ctx context.Context, s string) string { return p.m.pl.Li
 // Standbys reads the plan file of this server (what the leader last told it): the system database is not writable, and its
 // copy may be older than the plan.
 func (p *mapPorts) Standbys(context.Context) ([]failover.StandbyRec, error) {
-	d := p.m.fd.d
+	d := p.m.fd.get()
 	if d == nil || d.Standby == nil {
 		return nil, errors.New("the standby agent is not running")
 	}
@@ -670,7 +674,7 @@ func (p *mapPorts) Facts(ctx context.Context) (failover.GroupFacts, error) {
 
 func (p *mapPorts) Position(ctx context.Context, s string) (failover.Position, error) {
 	// A test: the position of this server's own standby cannot be read when the bootstrap ranks the standbys (the verdict is then unknown and the bootstrap pauses).
-	if d := p.m.fd.d; d != nil && s == p.m.self && d.Fault.FailoverInjection("pin:unreadable") == "fail" {
+	if d := p.m.fd.get(); d != nil && s == p.m.self && d.Fault.FailoverInjection("pin:unreadable") == "fail" {
 		return failover.Position{}, errors.New("the position cannot be read (injected)")
 	}
 	return p.m.peers.Position(ctx, s, 0)
@@ -691,7 +695,7 @@ func (p *mapPorts) Promote(ctx context.Context, s string, r failover.PromoteRequ
 }
 
 func (p *mapPorts) FreezeLocal(_ context.Context, ttl time.Duration) error {
-	d := p.m.fd.d
+	d := p.m.fd.get()
 	if d == nil || d.Standby == nil {
 		return errors.New("the standby agent is not running")
 	}
@@ -702,10 +706,17 @@ func (p *mapPorts) UnfreezeLocal(context.Context) error { return p.m.unfreezeLoc
 
 // unfreezeLocal lifts the freeze of group 0 that the bootstrap made on this server.
 func (m *mapFailover) unfreezeLocal() error {
-	if m.fd == nil || m.fd.d == nil || m.fd.d.Standby == nil {
+	if m.fd == nil {
 		return nil
 	}
-	return m.fd.d.Standby.agent.UnfreezeBootstrap(0)
+	d := m.fd.get()
+	if d == nil {
+		return errNotReady
+	}
+	if d.Standby == nil {
+		return nil
+	}
+	return d.Standby.agent.UnfreezeBootstrap(0)
 }
 
 func (p *mapPorts) Continue(ctx context.Context, server string, j journal.Journal) error {

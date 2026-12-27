@@ -1042,7 +1042,6 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	if members != nil {
 		hd.PC = members.Client
 	}
-	foDeps.d = hd
 	hd.UnavailablePrimaries = pg.UnavailablePrimaries
 	hd.MapFailover = foDeps.mf
 	hd.IdentityCheck = newIdentityChecker(authn, serverHost)
@@ -1082,6 +1081,8 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		wg.Wait()
 		return fmt.Errorf("starting high availability: %w", err)
 	}
+	// Only now: startHA filled the rest of hd, and the failover code that runs beside the start reads all of it (failoverDeps.get).
+	foDeps.publish(hd)
 	if bkp != nil {
 		bkp.continueRestore(bgCtx, &wg, log)
 	}

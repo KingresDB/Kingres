@@ -195,7 +195,7 @@ func TestTheWiringOfAGiveUp(t *testing.T) {
 	ctx := context.Background()
 	fail := false
 	mgr := newTestLeaseManager(t)
-	m, err := newMapFailover(tempDir(t), nil, "s1", slog.New(slog.DiscardHandler), &failoverDeps{d: &haDeps{LeaseMgr: mgr}}, nil, nil, nil, nil, func(point string) error {
+	m, err := newMapFailover(tempDir(t), nil, "s1", slog.New(slog.DiscardHandler), publishedDeps(&haDeps{LeaseMgr: mgr}), nil, nil, nil, nil, func(point string) error {
 		if fail && point == "abandonRelease" {
 			return errors.New("injected")
 		}

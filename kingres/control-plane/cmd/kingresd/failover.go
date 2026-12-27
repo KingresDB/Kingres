@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -51,9 +52,18 @@ const (
 // failoverDeps is filled once the high-availability features exist (they are made after the
 // service that needs them).
 type failoverDeps struct {
-	d  *haDeps
-	mf *mapFailover
+	published atomic.Pointer[haDeps]
+	mf        *mapFailover
 }
+
+// get is what the high-availability features have, or nil while they are not all made. A caller takes nil as "not ready, try again", never as "nothing to
+// wait for": some of its readers run before the features do.
+func (fd *failoverDeps) get() *haDeps { return fd.published.Load() }
+
+// publish makes d readable. d is complete: nothing writes it afterwards.
+func (fd *failoverDeps) publish(d *haDeps) { fd.published.Store(d) }
+
+var errNotReady = errors.New("this server is still starting; try again")
 
 // newFailover builds the failover service of the manager leader: the ports of the task over
 // the peer client, the extension's functions and the records of the leader.
@@ -62,7 +72,7 @@ func newFailover(svc *cluster.Service, o *ops.Ops, m *membership.Manager, stby *
 	cat := &foCatalog{svc: svc, log: log, fh: fh}
 	pl := &foPlanner{svc: svc, self: self, reg: reg, stby: stby, cat: cat, log: log, audit: auditFn, calls: calls, client: m.Client}
 	peers := &foPeers{self: self, calls: calls, client: m.Client, top: func(ctx context.Context, group int32) (lease.EpochRecord, error) {
-		if d := fd.d; d != nil && d.LeaseMgr != nil {
+		if d := fd.get(); d != nil && d.LeaseMgr != nil {
 			return d.LeaseMgr.Top(ctx, group)
 		}
 		return lease.EpochRecord{}, errors.New("the lease manager does not run yet")

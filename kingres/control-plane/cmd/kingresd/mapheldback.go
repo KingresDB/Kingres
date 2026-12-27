@@ -106,7 +106,7 @@ func handleMapBootstrap(ctx context.Context, d *haDeps, caller string, body []by
 func (m *mapFailover) localStandbyState(ctx context.Context) string {
 	all := m.localInstances
 	if all == nil {
-		d := m.fd.d
+		d := m.fd.get()
 		if d == nil || d.Svc == nil {
 			return "unknown"
 		}
@@ -241,7 +241,7 @@ func (m *mapFailover) candidateOfTheHold() string {
 	if m.candidateRecord != nil {
 		return m.candidateRecord()
 	}
-	if d := m.fd.d; d != nil && d.LeaseMgr != nil {
+	if d := m.fd.get(); d != nil && d.LeaseMgr != nil {
 		return d.LeaseMgr.Candidate(0)
 	}
 	return ""
@@ -455,7 +455,7 @@ func (m *mapFailover) isEpochHeld() bool {
 	if m.fd == nil {
 		return false
 	}
-	d := m.fd.d
+	d := m.fd.get()
 	return d != nil && d.LeaseMgr != nil && epochsAlone(d.LeaseMgr)
 }
 
@@ -533,7 +533,7 @@ func (m *mapFailover) isHeldBack() bool {
 	if m.heldBack != nil {
 		return m.heldBack()
 	}
-	d := m.fd.d
+	d := m.fd.get()
 	return d != nil && d.LeaseMgr != nil && d.LeaseMgr.HandOverMarked(0)
 }
 

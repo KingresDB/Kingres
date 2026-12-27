@@ -263,8 +263,11 @@ func (p *foPeers) Unpromoted(ctx context.Context, server string, group int32) (f
 // groupEpochs is what the repair on the leader reads: the record of every group as a majority of the members holds it.
 func groupEpochs(fd *failoverDeps) func(context.Context) (map[int32]failover.GroupEpoch, error) {
 	return func(ctx context.Context) (map[int32]failover.GroupEpoch, error) {
-		d := fd.d
-		if d == nil || d.LeaseMgr == nil {
+		d := fd.get()
+		if d == nil {
+			return nil, errNotReady
+		}
+		if d.LeaseMgr == nil {
 			return nil, nil
 		}
 		recs, err := d.LeaseMgr.Records(ctx, d.LeaseMgr.Members())
