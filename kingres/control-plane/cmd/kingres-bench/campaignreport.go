@@ -61,7 +61,7 @@ func (m machine) short() string {
 
 // patroniP4Label is printed with every result of the fault P4 on S2 (and in the findings that name it): it is generated here so that no table and no finding can be
 // written without it. The harness configures no watchdog, and nothing is claimed about what the machine could have had.
-const patroniP4Label = "Patroni ran without a watchdog because this harness configures no watchdog. Patroni's documentation says a watchdog is needed to prevent this loss. This result says nothing about Patroni with a watchdog."
+const patroniP4Label = "Patroni ran without a watchdog because this harness configures no watchdog. Patroni's documentation describes a watchdog as an extra safety layer for a primary whose Patroni no longer works. This result says nothing about Patroni with a watchdog."
 
 const (
 	clientDirect  = "libpq connection string naming both nodes (target_session_attrs=read-write), no proxy"

@@ -76,7 +76,7 @@ func TestPatroniP4LabelIsAlwaysPrinted(t *testing.T) {
 	if n := strings.Count(s, l); n != 4 { // the finding, the comparison and the two cells
 		t.Errorf("the label appears %d times, want 4:\n%s", n, s)
 	}
-	if l != "Patroni ran without a watchdog because this harness configures no watchdog. Patroni's documentation says a watchdog is needed to prevent this loss. This result says nothing about Patroni with a watchdog." || strings.Contains(s, "softdog") {
+	if l != "Patroni ran without a watchdog because this harness configures no watchdog. Patroni's documentation describes a watchdog as an extra safety layer for a primary whose Patroni no longer works. This result says nothing about Patroni with a watchdog." || strings.Contains(s, "softdog") {
 		t.Error("the watchdog note is not the agreed one: it may claim nothing about the machine")
 	}
 	for _, want := range []string{
