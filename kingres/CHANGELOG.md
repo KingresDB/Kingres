@@ -8,6 +8,10 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
+### Benchmarks (issue 119)
+
+- **A reproducible comparison with PostgreSQL and PostgreSQL with Patroni** ([issue 119](https://github.com/KingresDB/Kingres/issues/119), [ADR 0090](docs/adr/0090-the-comparison-with-postgresql-and-patroni-of-issue-119-is-run-once-on-the-developer-machine-with-a-transfer-workload-that-checks-every-balance.md)): the package [kingres/bench/comparison-119](bench/comparison-119/README.md), a transfer workload that checks every balance, failover and rebalance cells under that load, and a smoke profile with expected correctness results. The campaign itself has not run yet: no figure is published with this entry.
+
 ### Fixed (issues 123 and 126)
 
 - **`cluster status` no longer says `healthy` while the topology shows a degraded group ([issue 126](https://github.com/KingresDB/Kingres/issues/126)).** The overview judged the groups from the catalog alone; it now asks the primaries, as the topology does: a standby that does not stream is not counted (`underReplicatedGroups`), and the health is at least `degraded` when a group is not healthy, a critical alert is open, the alerts of some server could not be counted, or a follower could not ask the manager leader. New optional `healthReasons` (REST, `cluster status`, `cluster summary`, the Dashboard). A follower now shows the leader's automatic failover settings and answers `cluster summary` with the leader's. The topology shows a standby that its primary has no connection from as `degraded`, not `running`. The `autoFailoverTriggered` alert of a map group failover no longer says "ended" before the end, and its time moves to the end when the outcome is written.

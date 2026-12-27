@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# Every Python package of the Patroni image of the comparison campaign (issue 119), by exact version: the output of `pip freeze` of the image built on
+# 2026-12-22 from the pins of versions.lock. The Dockerfile installs with `-c` this file, so a rebuild on another day gets the same packages (the pilot of
+# 2026-12-22 found two transitive packages, PyYAML and urllib3, one patch version newer than the freeze that versions.lock recorded on 2026-12-13).
+# Hashes are not pinned: pip does not check them unless every package carries one.
+certifi==2026.11.20
+charset-normalizer==3.5.3
+click==8.5.1
+dnspython==2.9.2
+idna==3.22
+patroni==4.1.5
+prettytable==3.19.0
+psutil==7.2.2
+psycopg==3.3.10
+psycopg-binary==3.3.10
+py-consul==1.9.0
+python-dateutil==4.0.0
+python-etcd==0.4.5
+PyYAML==6.0.5
+requests==2.34.2
+typing_extensions==4.16.0
+tzdata==2026.6
+urllib3==2.8.1
+wcwidth==0.9.6
+ydiff==1.4.2

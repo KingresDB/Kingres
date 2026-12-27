@@ -15,6 +15,10 @@
 # XG_PORT (default 56800), XG_LOW (extra postgresql.conf lines; default: the low limits below).  The caller claims a heavy slot.
 
 set -uo pipefail
+# shellcheck source=../rig/go-ahead.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../rig/go-ahead.sh"
+bench_require_go # the owner's go-ahead: this starts a server and a load
+set +e # go-ahead.sh turns it on; this script handles its own exit codes
 seed="${1:?seed}"
 shift
 : "${XG_PG:?}" "${XG_WORK:?}" "${XG_BIN:?}"

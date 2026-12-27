@@ -55,6 +55,8 @@ Commands that read files and print (no run needed):
 Commands that read the failover workload W8 (against a system that already runs, kingres/bench/systems):
   failover-run -dsn D [-setup-dsn D] [-distributed] [-seconds N] [-history F] [-per-second F]   the register workload, then a read of every key
   m1 -history F -fault-unix-ns N -start-unix-ns N   the time to recover of one fault (design 12.7)
+  wallet-run -dsn D [-setup-dsn D] [-distributed] [-wallets N] [-seconds N] -out DIR   the transfer workload W9 (issue 119): load, read back, invariant checks
+  wallet-report -dir DIR -events F [-begin E] [-end E]   the windows before, during and after an event, and the recovery
 
 Commands that run without a rig, against a simulated store:
   chaos-run -dry-run -seed N [-minutes M] [-mutant] [-history F] [-schedule F]
@@ -102,6 +104,10 @@ func run(args []string, out, errw io.Writer, getenv func(string) string) int {
 		return cmdFailoverRun(rest, out, errw)
 	case "campaign-report":
 		return cmdCampaignReport(rest, out, errw)
+	case "wallet-run":
+		return cmdWalletRun(rest, out, errw)
+	case "wallet-report":
+		return cmdWalletReport(rest, out, errw)
 	case "m1":
 		return cmdM1(rest, out, errw)
 	case "gate":
