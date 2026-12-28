@@ -8,6 +8,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 )
 
@@ -101,36 +103,130 @@ func TestARemovingRecordOfAFixedStandbyIsKept(t *testing.T) {
 	}
 }
 
-// A drain waits neither for the fixed standby of the server nor for more standbys elsewhere than are asked for.
-func TestADrainDoesNotWaitForAFixedStandby(t *testing.T) {
-	ctx := context.Background()
-	c, l := systemDB(t)
+// nodes creates the catalog table of the sharding extension with the columns the leader reads. Group 1 runs on "a"
+// and group 2 on "c".
+func nodes(t *testing.T, c *pgx.Conn) func(sql string, args ...any) {
 	exec := func(sql string, args ...any) {
 		t.Helper()
-		if _, err := c.Exec(ctx, sql, args...); err != nil {
+		if _, err := c.Exec(context.Background(), sql, args...); err != nil {
 			t.Fatal(err)
 		}
 	}
 	exec(`CREATE SCHEMA IF NOT EXISTS kingres`)
-	exec(`CREATE TABLE kingres.node (node_id int, group_id int, host text, role text)`)
-	// Group 1 runs on "a", with the fixed standby on "b" and one on "c"; group 2 runs on "c" with one standby on "d".
-	exec(`INSERT INTO kingres.node VALUES (1, 1, 'a', 'primary'), (2, 1, 'b', 'standby'), (3, 1, 'c', 'standby'), (4, 2, 'c', 'primary'), (5, 2, 'd', 'standby')`)
+	exec(`CREATE TABLE kingres.node (node_id int, group_id int, host text, port int DEFAULT 5432, role text, is_active boolean DEFAULT true, server_group text)`)
+	exec(`INSERT INTO kingres.node (node_id, group_id, host, role) VALUES (1, 1, 'a', 'primary'), (2, 1, 'b', 'standby'), (4, 2, 'c', 'primary'), (5, 2, 'a', 'standby')`)
+	return exec
+}
+
+func setReplicas(exec func(string, ...any), n int) {
+	exec(`INSERT INTO kingres_cp.cluster_setting (key, value) VALUES ('replica.default', to_jsonb($1::int))
+		ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, n)
+}
+
+// A drain waits neither for the fixed standby of the server nor for more standbys elsewhere than there are servers
+// for; it does wait until the replacement is ready, also when no group has a second standby yet.
+func TestADrainDoesNotWaitForAFixedStandby(t *testing.T) {
+	ctx := context.Background()
+	c, l := systemDB(t)
+	exec := nodes(t, c)
+	l.Excluded = func(context.Context) map[string]bool { return map[string]bool{"b": true} }
 	insertOld(t, c, 1, 1, "b", stateReady, false, 0)
 	exec(`UPDATE kingres_cp.standby SET catalog_node_id = 2`)
+	insertOld(t, c, 2, 2, "a", stateReady, false, 0)
 	left := func(replicas, want int) {
 		t.Helper()
-		exec(`INSERT INTO kingres_cp.cluster_setting (key, value) VALUES ('replica.default', to_jsonb($1::int))
-			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`, replicas)
+		setReplicas(exec, replicas)
 		n, err := l.DrainLeft(ctx, c, "b")
 		if err != nil || n != want {
 			t.Errorf("replicas %d: %d left (want %d), %v", replicas, n, want, err)
 		}
 	}
+	left(1, 1) // group 1 has no standby off "b" yet
+	left(0, 0)
+	insertOld(t, c, 3, 1, "c", stateCreating, false, 0)
+	left(1, 1) // not ready
+	exec(`UPDATE kingres_cp.standby SET state = 'ready' WHERE standby_id = 3`)
 	left(1, 0)
-	left(0, 0)
-	exec(`DELETE FROM kingres.node WHERE node_id = 3`) // group 1 has no standby off "b" yet
-	left(1, 1)
-	left(0, 0)
+	left(3, 0) // each group has as many as there are servers for
+}
+
+// The fixed standby of a drained server is still made and rebuilt, its server is told the list, and it stops
+// confirming commits only when the asked number of standbys is ready elsewhere.
+func TestAFixedStandbyOfADrainedServerIsStillLookedAfter(t *testing.T) {
+	ctx := context.Background()
+	c, l := systemDB(t)
+	exec := nodes(t, c)
+	l.Excluded = func(context.Context) map[string]bool { return map[string]bool{"b": true} }
+	for dir, want := range map[int]bool{1: true, instance.StandbyDirID(1): false} {
+		ok, err := l.stable(ctx, nil, Entry{Group: 1, Server: "b", InstanceID: dir})
+		if err != nil || ok != want {
+			t.Errorf("directory %d: wanted %v (want %v), %v", dir, ok, want, err)
+		}
+	}
+	setReplicas(exec, 1)
+	insertOld(t, c, 1, 1, "b", stateReady, false, 0)
+	insertOld(t, c, 2, 1, "c", stateRebuilding, false, 0)
+	exec(`UPDATE kingres_cp.standby SET catalog_node_id = 2`)
+	async := func() map[string]bool {
+		p, _, err := l.buildPlan(ctx, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]bool{}
+		for _, e := range p.Standbys {
+			out[e.Server] = e.Async
+		}
+		return out
+	}
+	if a := async(); a["b"] {
+		t.Error("the only ready standby of the group confirms no commit")
+	}
+	exec(`UPDATE kingres_cp.standby SET state = 'ready' WHERE standby_id = 2`)
+	if a := async(); !a["b"] || a["c"] {
+		t.Errorf("asynchronous: %v", a)
+	}
+	p, top, err := l.buildPlan(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if told := top.told(p.Standbys); !slices.Contains(told, "b") {
+		t.Errorf("told %v", told)
+	}
+}
+
+// One too many goes only when as many ready standbys as are asked for stay.
+func TestAReadyStandbyStaysUntilEnoughOthersAreReady(t *testing.T) {
+	recs := func(fixedState, otherState string) []Record {
+		r := fixedRecords("c")
+		r[0].State, r[1].State = fixedState, otherState
+		return r
+	}
+	check := func(name string, l *Leader, rs []Record, replicas int, want ...string) {
+		t.Helper()
+		if got := entryServers(l.diff(fixedTopology, rs, replicas).Remove); !slices.Equal(got, want) {
+			t.Errorf("%s: removes %v (want %v)", name, got, want)
+		}
+	}
+	check("fixed one rebuilding", &Leader{}, recs(stateRebuilding, stateReady), 1)
+	check("fixed one on a dead server", &Leader{Dead: func(s string) bool { return s == "b" }}, recs(stateReady, stateReady), 1)
+	check("fixed one ready again", &Leader{}, recs(stateReady, stateReady), 1, "c")
+	check("none asked", &Leader{}, recs(stateRebuilding, stateReady), 0, "c")
+	// Without a fixed standby: the preferred one is not ready, the other is.
+	plain := []Record{{ID: 1, Group: 1, Server: "b", PrimaryServer: "a", InstanceID: instance.StandbyDirID(1), State: stateRebuilding},
+		{ID: 2, Group: 1, Server: "c", PrimaryServer: "a", InstanceID: instance.StandbyDirID(1), State: stateReady}}
+	check("preferred one rebuilding", &Leader{}, plain, 1)
+}
+
+// A record of the first instance on the server that runs the primary of the group is not a fixed standby.
+func TestARecordOnThePrimaryServerIsRemoved(t *testing.T) {
+	rs := fixedRecords("c")
+	rs[0].Server = "a"
+	if fixedTopology.fixedIn(rs[0]) {
+		t.Error("taken for a fixed standby: its removal would bring it back")
+	}
+	if got := entryServers((&Leader{}).diff(fixedTopology, rs, 1).Remove); !slices.Equal(got, []string{"a"}) {
+		t.Errorf("removes %v", got)
+	}
 }
 
 // Also when another standby comes before it in the ring order: with the primary on "d", "a" is preferred to "b".

@@ -69,6 +69,12 @@ func (a *Agent) createLocked(ctx context.Context, e Entry) (res CreateResponse, 
 			// A rebuild in place that did not finish: it is finished, the directory is not started as it is.
 			return a.rebuildFormerLocked(ctx, id, e, 0, false, true)
 		case merr == nil && m.ID == e.ID && m.Generation >= e.Generation:
+			// The first instance can have been promoted since: it keeps the metadata of a standby and is none.
+			if id == cluster.NodeID {
+				if err := a.provedStandby(ctx, id, false); err != nil {
+					return CreateResponse{}, err
+				}
+			}
 			return a.startExisting(ctx, id, m)
 		case merr == nil && instance.IsStandbyDirID(id):
 			// A rebuild was asked for (the generation grew) and did not happen: it is done now. The data as they are

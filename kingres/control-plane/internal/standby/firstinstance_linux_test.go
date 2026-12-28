@@ -296,3 +296,12 @@ func TestSuperviseKeepsTheFirstInstanceThatTheListDoesNotName(t *testing.T) {
 	r.a.superviseStandbys(ctx)
 	r.whole(t)
 }
+
+// A first instance that was promoted keeps the metadata of its standby: the create does not answer for it.
+func TestAPromotedFirstInstanceIsNotTakenForAStandby(t *testing.T) {
+	r := standbyInFirstInstance(t)
+	r.a.AskRecovery = func(context.Context, int) (bool, error) { return false, nil }
+	if res, err := r.a.Create(context.Background(), r.e); !errors.Is(err, ErrNotProvedStandby) {
+		t.Fatalf("%+v %v", res, err)
+	}
+}
