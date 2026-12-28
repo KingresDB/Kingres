@@ -92,7 +92,7 @@ func main() {
 // immediately. A failure is retried by the next iteration of the loop.
 func fence(marker, pgctl, data string) {
 	if f, err := os.OpenFile(marker, os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
-		_, _ = f.WriteString("fenced\n")
+		_, _ = f.WriteString("fenced by the watchdog\n") // the text of lease.WatchdogFence: kingresd names the watchdog in its log
 		_ = f.Sync()
 		_ = f.Close()
 	}

@@ -96,6 +96,16 @@ func (m *Manager) writeFile(wf string, f WatchdogFile) error {
 	return err
 }
 
+// WatchdogFence is the text the watchdog writes into the fence marker; kingresd writes another one. Only the log depends on it: any fence marker
+// holds the primary back.
+const WatchdogFence = "fenced by the watchdog\n"
+
+// fencedByWatchdog says whether the fence marker of the group was written by the watchdog.
+func fencedByWatchdog(dir string, group int32) bool {
+	b, err := os.ReadFile(FencedPath(dir, group))
+	return err == nil && string(b) == WatchdogFence
+}
+
 // slowLeaseFile is the time of one write of the lease file above which it is logged.
 const slowLeaseFile = time.Second
 

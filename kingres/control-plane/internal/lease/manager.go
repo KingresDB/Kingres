@@ -664,6 +664,7 @@ func (m *Manager) startPrimary(ctx context.Context, group int32, wasLost bool) {
 	defer func() { m.mu.Lock(); delete(m.starting, group); m.mu.Unlock() }()
 	m.op.Lock()
 	marks := map[string]bool{}
+	byWatchdog := fencedByWatchdog(m.c.Dir, group)
 	for _, n := range []string{FencedMarker, WaitMarker} {
 		if markerExists(m.c.Dir, n, group) {
 			marks[MarkerPath(m.c.Dir, n, group)] = true
@@ -704,8 +705,7 @@ func (m *Manager) startPrimary(ctx context.Context, group int32, wasLost bool) {
 			m.op.Unlock()
 			return
 		}
-		if marks[MarkerPath(m.c.Dir, FencedMarker, group)] && !wasLost {
-			// This kingresd did not lose the lease and did not write the marker: the watchdog did.
+		if byWatchdog {
 			m.c.Log.Warn("the primary instance had been stopped by the lease watchdog and was started again: the lease file was not refreshed in time (a stalled disk or machine, or kingresd was not running)", "group", group)
 		}
 		m.c.Log.Info("the group lease is held: the primary instance was started", "group", group)

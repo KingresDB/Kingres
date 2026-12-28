@@ -42,25 +42,24 @@ func TestTheLeaseFileIsReplacedAsAWhole(t *testing.T) {
 	}
 }
 
-// A fence marker beside a lease that this kingresd never lost was written by the watchdog: the start of the primary says so. After a loss that
-// kingresd saw itself the line does not come.
+// The start of a primary that the watchdog had stopped says so; after a fence by kingresd, of this process or of an earlier one, it does not.
 func TestAStartAfterTheWatchdogStoppedThePrimaryIsLogged(t *testing.T) {
 	const line = "had been stopped by the lease watchdog"
-	for _, lost := range []bool{false, true} {
+	for text, want := range map[string]bool{WatchdogFence: true, "fenced\n": false} {
 		var out bytes.Buffer
 		r := newRig(t, []string{"a"}, true)
 		r.m.c.Log = slog.New(slog.NewTextHandler(&out, nil))
 		ctx := context.Background()
 		r.m.Renew(ctx)
-		if err := os.WriteFile(FencedPath(r.m.c.Dir, 1), []byte("fenced\n"), 0o600); err != nil {
+		if err := os.WriteFile(FencedPath(r.m.c.Dir, 1), []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		r.m.startPrimary(ctx, 1, lost)
+		r.m.startPrimary(ctx, 1, false)
 		if Waiting(r.m.c.Dir, 1) {
-			t.Fatalf("lost=%v: the primary was not started: %s", lost, out.String())
+			t.Fatalf("%q: the primary was not started: %s", text, out.String())
 		}
-		if got := strings.Contains(out.String(), line); got == lost {
-			t.Fatalf("lost=%v: the line of the watchdog is there: %v\n%s", lost, got, out.String())
+		if got := strings.Contains(out.String(), line); got != want {
+			t.Fatalf("%q: the line of the watchdog is there: %v\n%s", text, got, out.String())
 		}
 	}
 }
