@@ -263,15 +263,24 @@ func lostMethods(s api.ServerPackageState, used map[string]bool) []string {
 // package check cover it once it is a member). A server that is already a member is refused only for a package or method it lacks, never for a difference that
 // the cluster has already.
 func (o *Ops) PreflightServer(ctx context.Context, server string) error {
-	st, err := o.serverHostFacts(ctx, server)
+	return o.preflight(ctx, ctx, server)
+}
+
+// preflight is PreflightServer; the servers are read under reads, what this server itself holds under ctx.
+func (o *Ops) preflight(ctx, reads context.Context, server string) error {
+	call, cancel := callContext(reads)
+	st, err := o.serverHostFacts(call, server)
+	cancel()
 	if err != nil {
+		unreadOf(reads).note(server, err)
 		o.Log.Warn("the package state of a server that is to join could not be read; it is not refused", "server", server, "error", err)
 		return nil
 	}
 	st.ServerID = server
-	required, unread := o.requiredPackages(ctx)
+	required, unread := o.requiredPackages(reads)
 	if unread {
-		o.Log.Warn("the extensions of some database could not be read; the package preflight uses what was read", "server", server)
+		o.Log.Warn("the extensions of some database could not be read; the package preflight uses what was read", "server", server,
+			"servers_not_read", unreadOf(reads).names())
 	}
 	var lacks []string
 	for _, p := range required {
