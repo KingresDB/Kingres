@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -203,6 +204,17 @@ func (h *restoreHooks) claimIn(ctx context.Context, c *pgx.Conn, group int, serv
 	var node int32
 	if err := c.QueryRow(ctx, `SELECT node_id FROM kingres.node WHERE group_id = $1 AND host = $2 ORDER BY (role = 'primary') DESC, node_id LIMIT 1`, group, server).Scan(&node); err != nil {
 		return fmt.Errorf("the catalogue has no node of group %d on %s: %w", group, server, err)
+	}
+	// The restored instance has the extensions as its backup had them, which can be a version behind: promote_node would refuse it.
+	var host string
+	var port int
+	if err := c.QueryRow(ctx, `SELECT host, port FROM kingres.node WHERE node_id = $1`, node).Scan(&host, &port); err != nil {
+		return fmt.Errorf("the catalogue has no node %d: %w", node, err)
+	}
+	if _, to, err := ensureShardCurrentAt(ctx, h.svc, c, c.Config().Database, host, port); err != nil {
+		slog.Warn("the extension of the restored instance could not be updated", "database", c.Config().Database, "host", host, "port", port, "error", err)
+	} else if to != "" {
+		slog.Info("the extension of the restored instance is at the version of the package", "database", c.Config().Database, "host", host, "port", port, "version", to)
 	}
 	deadline := time.Now().Add(10 * time.Minute)
 	for {

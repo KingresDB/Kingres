@@ -20,6 +20,7 @@ import (
 // world models three servers: s1 ran the primary of the map group and the leader (it is dead), s2 (this server) and s3 host the
 // standbys 10 and 11 of group 0 (nodes 4 and 5).
 type world struct {
+	lateRefusals              int
 	mu                        sync.Mutex
 	pulls                     int
 	pullCheckpoint, pullState string
@@ -1204,5 +1205,54 @@ func TestTheFreezeIsLiftedOnceTheStandbyIsPromoted(t *testing.T) {
 		if l == "freeze" {
 			t.Fatalf("the group was frozen again after the freeze was lifted: %v", w.log)
 		}
+	}
+}
+
+// lateExt is a promoted instance whose first update of the extension fails; promote_node refuses it while it is not updated.
+type lateExt struct {
+	fcat
+	tries *int
+}
+
+func (c lateExt) EnsureExtensionCurrent(context.Context, string) (string, string, error) {
+	*c.tries++
+	if *c.tries == 1 {
+		return "", "", errors.New("the instance does not accept a connection yet")
+	}
+	return "0.14", "0.15", nil
+}
+
+func (c lateExt) PromoteNode(ctx context.Context, db string, id int32) (failover.PromoteResult, error) {
+	if *c.tries < 2 {
+		c.w.mu.Lock()
+		c.w.lateRefusals++
+		n := c.w.lateRefusals
+		c.w.mu.Unlock()
+		if n > 20 { // without the repeated update this never ends: fail the run and not the test binary
+			return failover.PromoteResult{}, &failover.SQLError{Code: failover.StateNoSuchNode, Text: "refused for good"}
+		}
+		return failover.PromoteResult{}, &failover.SQLError{Code: "55000", Text: "node runs another version of kingres_shard"}
+	}
+	return c.fcat.PromoteNode(ctx, db, id)
+}
+
+type portsLate struct {
+	ports
+	tries *int
+}
+
+func (p portsLate) Catalog() failover.Catalog { return lateExt{fcat{p.w}, p.tries} }
+
+// An update that failed is made again before the next call of promote_node.
+func TestTheExtensionUpdateIsMadeAgainBeforeALaterCallOfPromoteNode(t *testing.T) {
+	w := newWorld()
+	r, js := w.runner(t)
+	r.P = portsLate{ports{w}, new(int)}
+	r.CatalogPause, r.CatalogWait = time.Millisecond, 2*time.Second
+	if _, err := r.Run(context.Background(), req()); err != nil {
+		t.Fatalf("%v\n%s", err, strings.Join(w.log, "\n"))
+	}
+	if !js.Gate() {
+		t.Error("the promotion did not finish")
 	}
 }

@@ -1105,6 +1105,10 @@ var _ ha.Leases = (*Manager)(nil)
 // sign anybody in against it (the window is at most one round, duration minus
 // margin).
 //
+// A group none of whose primary instances runs here counts for nothing: there is nothing the watchdog could fence. Without this a group that was
+// handed to another server, while the catalog (the cached topology) still names this one as its primary, would keep every sign-in out until the
+// catalog followed, and a failover that pauses before that step can only be resumed by someone who is signed in.
+//
 // It is not true while a renewal fails but the lease still holds: the instance
 // runs until the lease ends, and a follower that lost its leader for a few seconds
 // must go on serving. When the lease ends the manager marks the group lost and
@@ -1140,7 +1144,19 @@ func (m *Manager) Confirming() bool {
 		if v.held {
 			continue
 		}
-		if m.enforced(v.g) || (!v.have && slices.Contains(readEnforced(m.c.Dir).Groups, v.g)) {
+		if (m.enforced(v.g) || (!v.have && slices.Contains(readEnforced(m.c.Dir).Groups, v.g))) && m.anyRuns(v.g) {
+			return true
+		}
+	}
+	return false
+}
+
+// anyRuns says that an instance that serves the group, or may, runs on this server. One that cannot be asked counts as running.
+func (m *Manager) anyRuns(group int32) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, inst := range m.instancesOf(group) {
+		if up, err := inst.Running(ctx); err != nil || up {
 			return true
 		}
 	}
