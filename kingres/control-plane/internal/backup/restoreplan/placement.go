@@ -50,8 +50,9 @@ func Placement(point time.Time, primaries []PointNode, registered map[int]Regist
 		then := ""
 		if n, ok := registered[p.NodeID]; ok && n.Group == g {
 			then = n.Host
-			// an id of a removed node can be given out again: promotions that say otherwise leave the question open
-			if after && whole && recorded != then {
+			// an id of a removed node can be given out again: promotions that say otherwise leave the question open, unless both say that the primary ran elsewhere
+			// than now (then it did move, and the host of the node is named)
+			if after && whole && recorded != then && (then == cur || recorded == cur) {
 				then = ""
 			}
 		} else {

@@ -33,13 +33,14 @@ func (h *restartingHooks) RestartSelf(context.Context) error {
 func TestTheManagersAreRestartedAfterTheClaimAndBeforeTheReconciliation(t *testing.T) {
 	f := newRIFixture(t)
 	f.fill()
+	f.storeRules()
 	h := &restartingHooks{}
 	tk, _ := f.startCluster(h)
 	if tk.State != task.Done {
 		t.Fatalf("%s %+v (%s)", tk.State, tk.Error, tk.Detail)
 	}
 	got := strings.Join(h.calls, ",")
-	if !strings.Contains(got, "claim ,restart others,restart self,reconcile,") {
+	if !strings.Contains(got, "claim ,storeNetwork,restart others,restart self,reconcile,") {
 		t.Fatalf("the hooks were called as %q", got)
 	}
 	j, ok, _ := restorestate.ReadJournal(f.dataDir)

@@ -233,7 +233,7 @@ func (r *riRun) marker() *restorestate.Marker {
 // stepReq makes the request of a step for the group.
 func (r *riRun) stepReq(step string, spec RepoSpec) RestoreStepRequest {
 	tgt, _ := r.target()
-	return RestoreStepRequest{Step: step, RestoreID: r.in.RestoreID, Group: r.in.GroupID, Repo: spec, SystemIdentifier: r.gp.SystemIdentifier, Label: r.gp.Backups[len(r.gp.Backups)-1], Target: tgt}
+	return RestoreStepRequest{Step: step, RestoreID: r.in.RestoreID, Group: r.in.GroupID, Repo: spec, SystemIdentifier: r.gp.SystemIdentifier, Label: r.gp.Backups[len(r.gp.Backups)-1], Target: tgt, Network: r.j.Network}
 }
 
 // target is the end of an instance restore: the end of the archive on its timeline, or the point the plan names.
@@ -364,6 +364,11 @@ func (t *Tasks) riPreflight(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return err
 	}
+	if r.j.Network == nil {
+		if r.j.Network, err = t.networkInForce(ctx); err != nil {
+			return err
+		}
+	}
 	req := r.stepReq(restoreinst.StepPreflight, spec)
 	for _, sp := range r.in.Plan.Servers {
 		if sp.DiskNeededBytes > req.NeedBytes {
@@ -385,6 +390,12 @@ func (t *Tasks) riStop(ctx context.Context, env *task.Env) error {
 	r, err := t.riLoad(ctx, env)
 	if err != nil {
 		return err
+	}
+	// a preflight of an earlier build did not read the rules; a restore of one instance keeps the system database, so they can be read at any step before the swap
+	if r.j.Network == nil {
+		if r.j.Network, err = t.networkInForce(ctx); err != nil {
+			return err
+		}
 	}
 	// the point of no return: from the mark on, a failure pauses the task and never fails it
 	if err := env.SetMark(ctx, MarkCommitted); err != nil {

@@ -78,6 +78,8 @@ type StepRequest struct {
 	// Hold puts the hold rules (no client but the service role) on the restored instance as soon as it is the data directory (StepSwap): a restore of a cluster holds the clients
 	// out until it ends, and the restored directory carries the rules that its backup was taken with, which let every client in.
 	Hold bool
+	// Network is the network rules in force when the restore began; they replace those of the backup in the restored directory (nil: left as they are).
+	Network *restorestate.NetworkSnapshot
 }
 
 // StepReply is what a step answers.
@@ -268,6 +270,12 @@ func (s *Server) Run(ctx context.Context, req StepRequest) (StepReply, error) {
 			err = s.Restorer.Prepare(ctx, params(p))
 		case StepSwap:
 			err = s.Restorer.Swap(ctx, params(p), lin)
+			if err == nil {
+				// before the hold, which keeps the rules that it finds and puts them back when the restore ends
+				if aerr := s.applyNetwork(p.ID, req.Network); aerr != nil {
+					err = fmt.Errorf("applying the network access rules to the restored instance %d: %w", p.ID, aerr)
+				}
+			}
 			if err == nil && req.Hold {
 				// the restored directory is the data directory now, with the rules of its backup: the clients are held out of it again before it starts
 				if herr := s.hold(ctx, p.ID); herr != nil {
