@@ -21,10 +21,10 @@ var (
 	standbyNotReadyBound  = 5 * time.Second  // how long one read repeats against a server that answers "not ready"
 )
 
-// PreflightStandbyHost is PreflightServer for the host of a standby that is made or rebuilt. It does not wait for a server: a standby is made or
-// rebuilt also while a server waits for its group lease, and that server may be waiting for exactly this standby (the old primary of the map group is
-// started again only once the standbys of the group follow the new one). The wait of a task step for such a server (peerclient.NotReadyBound, per call)
-// would be spent once for every database. The whole preflight is bounded instead, and a server that could not be read is not asked again in the same
+// PreflightStandbyHost is PreflightServer for the host of a standby that is about to be created (added or resumed). It does not wait for a server: a
+// standby is created also while a server waits for its group lease, and that server may be waiting for exactly this standby (the old primary of the
+// map group is started again only once the standbys of the group follow the new one), or for a rebuild that the same task runs after its creations.
+// The wait of a task step for a server that answers "not ready" (peerclient.NotReadyBound, per call) would be spent once for every database. The whole preflight is bounded instead, and a server that could not be read is not asked again in the same
 // run. What was not read is logged and is not refused; a server that answers is read and checked as by PreflightServer.
 //
 // A server that is added to the cluster is checked by PreflightServer, which keeps the wait: a server that is starting must still be checked there.

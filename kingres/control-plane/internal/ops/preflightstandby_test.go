@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fence"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 )
@@ -84,6 +85,25 @@ func TestPreflightOfAStandbyHostAsksAServerThatDoesNotAnswerOnce(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestPreflightOfAStandbyHostIsBounded(t *testing.T) {
+	o, _, _ := waitingRig(t, peerclient.ErrNotReady)
+	var whole, notReady time.Duration
+	o.databaseNamesOverride = func(ctx context.Context) ([]string, error) {
+		if d, ok := ctx.Deadline(); ok {
+			whole = time.Until(d)
+		}
+		notReady, _ = fence.NotReadyBoundFrom(ctx)
+		return []string{"one"}, nil
+	}
+	wantCode(t, o.PreflightStandbyHost(context.Background(), "n"), problem.ServerRequirementMissing)
+	if whole <= 0 || whole > time.Minute {
+		t.Fatalf("the whole preflight is bounded by %s", whole)
+	}
+	if notReady != 5*time.Second {
+		t.Fatalf("a read waits %s for a server that is not ready", notReady)
 	}
 }
 
