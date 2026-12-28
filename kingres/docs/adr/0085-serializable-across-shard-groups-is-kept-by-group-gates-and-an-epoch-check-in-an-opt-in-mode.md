@@ -9,7 +9,7 @@
 
 ## Outcome in 0.6.0
 
-The mode is not part of 0.6.0, and issue 99 stays open. Decision 8 below says that the value ships only if the full bound of the test plan (T6) passes on PostgreSQL 18 and 19. It was not reached:
+The mode is not part of 0.6.0. Issue 99 is closed as not planned (owner decision of 2026-12-27): no version is named for the mode, and the issue is opened again if the work is taken up again. Decision 8 below says that the value ships only if the full bound of the test plan (T6) passes on PostgreSQL 18 and 19. It was not reached:
 
 - As first built, almost no cross-group transaction committed under concurrency (gates taken in different orders on different nodes ended at the gate timeout), so a seed could not come near 100 000 committed cross-group transactions.
 - A change of the waiting rule (not merged) raised the rate to some tens per second, but the bound still could not be run: in the mixed workload the transactions without the hint were starved, and the history of the number of transactions a seed needs did not fit in the memory of the test machine.
