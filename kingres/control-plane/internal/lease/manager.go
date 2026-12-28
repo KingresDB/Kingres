@@ -704,6 +704,10 @@ func (m *Manager) startPrimary(ctx context.Context, group int32, wasLost bool) {
 			m.op.Unlock()
 			return
 		}
+		if marks[MarkerPath(m.c.Dir, FencedMarker, group)] && !wasLost {
+			// This kingresd did not lose the lease and did not write the marker: the watchdog did.
+			m.c.Log.Warn("the primary instance had been stopped by the lease watchdog and was started again: the lease file was not refreshed in time (a stalled disk or machine, or kingresd was not running)", "group", group)
+		}
 		m.c.Log.Info("the group lease is held: the primary instance was started", "group", group)
 	}
 	m.op.Unlock()

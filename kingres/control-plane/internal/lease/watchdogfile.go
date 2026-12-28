@@ -5,11 +5,10 @@ package lease
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"time"
-
-	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pki"
 )
 
 // WatchdogFile is the lease file next to the instance that the watchdog reads
@@ -86,9 +85,37 @@ func (m *Manager) writeFile(wf string, f WatchdogFile) error {
 	b, _ := json.Marshal(f)
 	// The sequence only has to differ from every earlier one, also across a
 	// restart of kingresd: the process start time in nanoseconds is its base.
-	err := pki.WriteFile(filepath.Clean(wf), b, 0o600)
+	begin := time.Now()
+	err := writeVolatile(filepath.Clean(wf), b)
 	if err != nil {
 		m.c.Log.Warn("writing the watchdog lease file", "error", err)
+	}
+	if took := time.Since(begin); took > slowLeaseFile {
+		m.c.Log.Warn("writing the watchdog lease file took long: a write that takes longer than the lease lets the watchdog stop the primary", "file", wf, "ms", took.Milliseconds())
+	}
+	return err
+}
+
+// slowLeaseFile is the time of one write of the lease file above which it is logged.
+const slowLeaseFile = time.Second
+
+// writeVolatile replaces a file at once and does not flush it. The lease file means something only to a watchdog that
+// runs now: after a crash of the machine the watchdog and the instance are gone too, and kingresd writes a new file
+// before it starts a watchdog. A flush would wait for the disk, and on a busy one (a backup, a base backup) for longer
+// than the lease, so that the watchdog stopped a primary whose lease was held.
+func writeVolatile(path string, b []byte) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".lease-*") // made with mode 0600
+	if err != nil {
+		return err
+	}
+	_, werr := tmp.Write(b)
+	cerr := tmp.Close()
+	err = errors.Join(werr, cerr)
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp.Name())
 	}
 	return err
 }
