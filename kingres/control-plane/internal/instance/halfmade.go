@@ -107,7 +107,7 @@ func (m *Manager) RemoveHalfMadeStandby(id, from int) (bool, error) {
 			return false, fmt.Errorf("%w: %s holds the entry %s, which a creation of a standby does not write", ErrNotHalfMade, dir, filepath.Join(dir, name))
 		}
 	}
-	if err := os.RemoveAll(dir); err != nil {
+	if err := m.removeTree(dir); err != nil {
 		return false, fmt.Errorf("instance: removing %s: %w", dir, err)
 	}
 	if sock, err := m.SocketDir(id); err == nil && m.sockBase != "" {

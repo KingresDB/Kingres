@@ -60,7 +60,7 @@ func (m *Manager) Adopt(_ context.Context, s AdoptSpec) (err error) {
 	defer func() {
 		if err != nil {
 			// only our own fresh directory is removed
-			if rmErr := os.RemoveAll(dir); rmErr != nil {
+			if rmErr := m.removeTree(dir); rmErr != nil {
 				m.log.Error("removing a failed adopted instance directory", "dir", dir, "error", rmErr)
 			}
 			if m.sockBase != "" {

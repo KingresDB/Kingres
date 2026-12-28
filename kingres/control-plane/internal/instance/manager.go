@@ -107,9 +107,11 @@ type Manager struct {
 	// runner replaces the execution of the PostgreSQL programs in a test (nil: run them).
 	runner func(ctx context.Context, prog string, args ...string) (string, error)
 	// fsLstat and fsReadDir replace os.Lstat and os.ReadDir in the proofs of RemoveHalfMadeStandby in a test (nil: the os functions).
-	fsLstat    func(string) (os.FileInfo, error)
-	fsReadDir  func(string) ([]os.DirEntry, error)
-	fsReadlink func(string) (string, error)
+	fsLstat   func(string) (os.FileInfo, error)
+	fsReadDir func(string) ([]os.DirEntry, error)
+	// fsRemoveAll replaces os.RemoveAll in removeTree in a test.
+	fsRemoveAll func(string) error
+	fsReadlink  func(string) (string, error)
 	// secrets and ldapVerified are the render policy of this server (SetRenderPolicy): the secrets of its own store and the verification of the LDAP TLS.
 	secrets      SecretResolver
 	hookLibrary  func() bool // nil: look in the library directory of pg_config (a test sets it)
@@ -282,7 +284,7 @@ func (m *Manager) Init(ctx context.Context, s Spec) (err error) {
 	defer func() {
 		if err != nil {
 			// Only our own fresh directory is removed.
-			if rmErr := os.RemoveAll(dir); rmErr != nil {
+			if rmErr := m.removeTree(dir); rmErr != nil {
 				m.log.Error("removing failed instance directory", "dir", dir, "error", rmErr)
 			}
 		}
