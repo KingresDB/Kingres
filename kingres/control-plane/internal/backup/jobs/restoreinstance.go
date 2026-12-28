@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strconv"
 	"strings"
@@ -479,6 +480,20 @@ func (t *Tasks) riPromote(ctx context.Context, env *task.Env) error {
 	server, err := r.server(ctx)
 	if err != nil {
 		return err
+	}
+	return r.promote(ctx, server, spec)
+}
+
+// promote starts the restored instance and promotes it. The start comes first: the instance may be down since its replay (a kingresd that was started again can have taken
+// it down with it, as in a container), and nothing else starts an instance that a restore holds. One that cannot start stops the run before the promotion mark, so that the
+// rollback stays open; after a mark it may be past its replay (promoted, and the run ended before it noted that) and is left to the promotion to judge.
+func (r *riRun) promote(ctx context.Context, server string, spec RepoSpec) error {
+	t := r.t
+	if _, err := t.restoreStepWait(ctx, server, r.stepReq(restoreinst.StepStart, spec)); err != nil {
+		if !r.j.IsPromoted(r.in.GroupID) {
+			return fmt.Errorf("starting the restored instance on %s: %w", server, err)
+		}
+		slog.Warn("a restored instance did not answer as a paused one when it was started again", "group", r.in.GroupID, "error", err)
 	}
 	// the journal says the group is promoted before the call returns: a rollback is refused from the moment the call is made, not from the moment it is answered, and on every
 	// server: a mark that a server did not take stops the promotion before it is made
