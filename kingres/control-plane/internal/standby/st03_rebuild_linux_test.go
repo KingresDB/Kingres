@@ -101,6 +101,15 @@ exit 0
 	if err := m.Stop(ctx, id); err != nil {
 		t.Fatal(err)
 	}
+	// The server has its first instance: without it nothing is removed, since nothing could be made again.
+	first, _ := m.Dir(1)
+	if err := os.MkdirAll(first, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	one, _ := json.Marshal(instance.Marker{NodeID: 1, Port: 5431, CreatedAt: time.Now(), Magic: "kingresd-instance-v1"})
+	if err := os.WriteFile(filepath.Join(first, instance.MarkerName), one, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	next := have
 	next.Generation = 4
 	_, _ = a.Rebuild(ctx, next, false)

@@ -570,38 +570,28 @@ func (t *Tasks) rcStandbys(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return err
 	}
-	groups := make([]int, len(r.groups))
-	for i, g := range r.groups {
-		groups[i] = g.GroupID
-	}
-	err = releaseThenRebuild(groups, func(i int) error {
-		q := r.req(r.groups[i], restoreinst.StepRelease, spec)
-		q.StandbysOnly = true
-		for _, s := range servers {
-			if _, err := t.restoreStepWait(ctx, s, q); err != nil && !strings.Contains(err.Error(), "no_instance_here") {
-				return fmt.Errorf("releasing the standbys of group %d on %s: %w", r.groups[i].GroupID, s, err)
-			}
-		}
-		return nil
-	}, func(g int) error { return r.hooks.RebuildStandbys(ctx, g) })
-	if err != nil {
+	if err := r.rebuildStandbys(ctx, servers, spec); err != nil {
 		return err
 	}
 	return r.save(ctx, "standbys", "")
 }
 
-// releaseThenRebuild releases the standbys of every group before it rebuilds the first. A server answers for its standbys only while its first instance runs, and that
+// rebuildStandbys releases the standbys of every group before it rebuilds the first. A server answers for its standbys only while its first instance runs, and that
 // instance can be the standby of a group that comes later (after a switchover or a failover): released group by group, the rebuild of an earlier group waited for a server
 // that waited for the release of a later one, and the restore paused.
-func releaseThenRebuild(groups []int, release func(i int) error, rebuild func(group int) error) error {
-	for i := range groups {
-		if err := release(i); err != nil {
-			return err
+func (r *rcRun) rebuildStandbys(ctx context.Context, servers []string, spec RepoSpec) error {
+	for _, g := range r.groups {
+		q := r.req(g, restoreinst.StepRelease, spec)
+		q.StandbysOnly = true
+		for _, s := range servers {
+			if _, err := r.t.restoreStepWait(ctx, s, q); err != nil && !strings.Contains(err.Error(), "no_instance_here") {
+				return fmt.Errorf("releasing the standbys of group %d on %s: %w", g.GroupID, s, err)
+			}
 		}
 	}
-	for _, g := range groups {
-		if err := rebuild(g); err != nil {
-			return fmt.Errorf("rebuilding the standbys of group %d: %w", g, err)
+	for _, g := range r.groups {
+		if err := r.hooks.RebuildStandbys(ctx, g.GroupID); err != nil {
+			return fmt.Errorf("rebuilding the standbys of group %d: %w", g.GroupID, err)
 		}
 	}
 	return nil

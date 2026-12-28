@@ -29,6 +29,17 @@ import (
 // the leader, so that a leader that was overtaken is refused.
 const RestoreEndFenceTask int64 = 1 << 43
 
+// EndFence is that token for the restore of the journal j. Every restore has a number of its own, taken from the time it began: the term of the leader is kept in the
+// system database, a restore of a cluster sets it back, and the servers remember the highest epoch they saw under a number. With one number for all restores, a later
+// restore would be refused as fenced.
+func EndFence(j restorestate.Journal, term int64) fence.Token {
+	task := RestoreEndFenceTask
+	if len(j.Steps) > 0 && j.Steps[0].At.Unix() > 0 {
+		task += j.Steps[0].At.Unix()
+	}
+	return fence.Token{Task: task, Epoch: term}
+}
+
 // ErrEndsOnTheLeader says that the restore that was rolled back is still open and that this server is not the one that ends it: the manager leader does. It is asked for
 // again (the leadership may move here) and is not worth a line in the log.
 var ErrEndsOnTheLeader = errors.New("the restore that was rolled back is ended by the manager leader")
@@ -95,6 +106,12 @@ func (t *Tasks) endRolledBack(ctx context.Context, j restorestate.Journal) (hand
 	}
 	if !found {
 		// the database that answers does not know the restore: it may be the restored one of a server that is not rolled back yet
+		if t.LeaderTerm != nil {
+			if _, leads := t.LeaderTerm(); leads {
+				// Said in the log: a leader that stays silent would leave a restore that never ends without a word.
+				return true, false, fmt.Errorf("restore %d was rolled back with rollback-local on this server, but the system database that answers has no record of its task, so this leader does not end it: run rollback-local on every server that has not had it", j.RestoreID)
+			}
+		}
 		return true, false, ErrEndsOnTheLeader
 	}
 	if !open {
@@ -105,7 +122,7 @@ func (t *Tasks) endRolledBack(ctx context.Context, j restorestate.Journal) (hand
 		if !leads {
 			return true, false, ErrEndsOnTheLeader
 		}
-		ctx = fence.With(ctx, fence.Token{Task: RestoreEndFenceTask, Epoch: term})
+		ctx = fence.With(ctx, EndFence(j, term))
 	}
 	servers, waiting, _ := t.rolledBackServers(ctx, j)
 	if len(waiting) > 0 {

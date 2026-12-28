@@ -33,6 +33,7 @@ type formerRig struct {
 	became []int32
 	holds  error
 	slots  int
+	drops  int
 	// facts is what the new primary says of its timeline and settings (a.PrimaryFacts); factsErr makes it unreadable.
 	facts    PrimaryFacts
 	factsErr error
@@ -52,7 +53,7 @@ pg_ctl)
   while [ $# -gt 0 ]; do if [ "$1" = "-D" ]; then D=$2; fi; shift; done
   pid="$D/postmaster.pid"
   case "$cmd" in
-  status) [ -f "$pid" ] && exit 0; exit 3 ;;
+  status) [ -d "$D" ] || exit 4; [ -f "$pid" ] && exit 0; exit 3 ;;
   start) echo 1 > "$pid"; exit 0 ;;
   stop) rm -f "$pid"; exit 0 ;;
   esac
@@ -73,6 +74,7 @@ pg_basebackup)
   D=""
   while [ $# -gt 0 ]; do if [ "$1" = "-D" ]; then D=$2; fi; shift; done
   mkdir -p "$D"
+  if [ -f "$ROOT/fail-basebackup" ]; then rm -rf "$D"; echo "pg_basebackup: error: could not write: No space left on device"; exit 1; fi
   if [ -f "$ROOT/hold-basebackup" ]; then touch "$ROOT/in-basebackup"; while [ ! -f "$ROOT/go-on-bb" ]; do sleep 0.05; done; fi
   echo 18 > "$D/PG_VERSION"; exit 0 ;;
 pg_controldata)
@@ -103,6 +105,7 @@ exit 0
 		return "host=" + host + " port=" + itoa(port) + " application_name=" + app, nil
 	}
 	a.EnsureSlot = func(context.Context, Entry, string) error { r.mu.Lock(); r.slots++; r.mu.Unlock(); return nil }
+	a.DropSlot = func(context.Context, Entry, string) error { r.mu.Lock(); r.drops++; r.mu.Unlock(); return nil }
 	r.facts = PrimaryFacts{Timeline: 2, Settings: map[string]int64{"max_connections": 100, "max_worker_processes": 8, "max_wal_senders": 10, "max_prepared_transactions": 100, "max_locks_per_transaction": 64}}
 	a.PrimaryFacts = func(context.Context, Entry) (PrimaryFacts, error) { return r.facts, r.factsErr }
 	a.FormerPrimary = func(int32) error { return r.holds }

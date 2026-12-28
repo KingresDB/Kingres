@@ -262,7 +262,7 @@ func (s *Service) TakeOverRestore(ctx context.Context, id int64, confirm, actor 
 		}
 		if s.LeaderTerm != nil {
 			if term, leads := s.LeaderTerm(); leads {
-				ctx = fence.With(ctx, fence.Token{Task: jobs.RestoreEndFenceTask, Epoch: term})
+				ctx = fence.With(ctx, jobs.EndFence(j, term))
 			}
 		}
 		for _, srv := range servers {

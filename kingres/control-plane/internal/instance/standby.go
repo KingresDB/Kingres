@@ -437,7 +437,7 @@ func (m *Manager) RebaseStandby(ctx context.Context, id int, s StandbySpec) erro
 	if err := m.moveGuard(ctx, id, opRebuild); err != nil {
 		return err
 	}
-	if up, err := m.Running(ctx, id); err != nil || up {
+	if up, err := m.RunningOrUnfinishedCopy(ctx, id); err != nil || up {
 		if err != nil {
 			return err
 		}
