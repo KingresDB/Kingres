@@ -263,7 +263,7 @@ If you accept the loss of whatever the other primary wrote, take the epoch **on 
 
 If another server holds the newer data, run the command there instead, or start that server.
 
-**A held primary after a switchover needs every server.** When a planned switchover stopped the old primary and no server promoted, the old primary is given back only after every other server of the cluster has answered that it promoted nothing. One server that does not answer keeps the group held until it is back or removed from the cluster, even if it keeps no copy of the group.
+**A held primary after a switchover can need every server.** When a planned switchover stopped the old primary and the candidate had already taken the next epoch without promoting, the old primary is given back only after every other server of the cluster has answered that it promoted nothing. One server that does not answer keeps the group held until it is back or removed from the cluster, even if it keeps no copy of the group.
 
 **Upgrading from 0.5.x.** The protection starts when every server runs 0.6.0 and each running primary has taken its first epoch. Until then, do not start a failed-over server on its old data while the new primary is down. After it, one server cannot be downgraded to 0.5.x: it gets no lease.
 
