@@ -65,10 +65,13 @@ func retryAfterRoles(bg context.Context, wg *sync.WaitGroup, interval time.Durat
 	}()
 }
 
-// healAndComplete first makes the archive settings of every instance belong to it (switcher.Heal: releases up to 0.5.6 gave an instance that was made again the block of
-// another one; the first call runs at the start of kingresd) and then completes the archives that wait for their group.
-func healAndComplete(s *switcher.Switcher, log *slog.Logger) func(context.Context) ([]int, error) {
-	return func(ctx context.Context) ([]int, error) {
+// healArchiveSettings returns the hook that makes the archive settings of every instance belong to it (switcher.Heal: releases up to 0.5.6 gave an instance that was made
+// again the block of another one). retryAfterRoles runs it at the start of kingresd and then every few minutes; it reads the system identifier of each instance, so it is
+// not tied to the lease round.
+func healArchiveSettings(s *switcher.Switcher, log *slog.Logger) func(context.Context) {
+	return func(bg context.Context) {
+		ctx, cancel := context.WithTimeout(bg, completeGroupsTimeout)
+		defer cancel()
 		healed, err := s.Heal(ctx)
 		if err != nil {
 			log.Warn("the archive settings of an instance could not be checked", "error", err)
@@ -76,6 +79,5 @@ func healAndComplete(s *switcher.Switcher, log *slog.Logger) func(context.Contex
 		if len(healed) > 0 {
 			log.Info("the archive settings of instances were written", "instances", healed)
 		}
-		return s.CompleteGroups(ctx)
 	}
 }
