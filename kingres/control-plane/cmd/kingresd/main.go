@@ -1012,17 +1012,20 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 
 	if opsSvc != nil && node.State() == setup.Clustered {
 		// The stored network rules are the truth; rewrite pg_hba.conf from them.
-		startNetworkRules(bgCtx, &wg, 5*time.Second, func() (bool, error) {
+		startNetworkRules(bgCtx, &wg, 5*time.Second, time.Minute, func() (bool, error) {
 			_, on, err := restorestate.ReadMarker(cfg.DataDir)
 			return on, err
 		}, func(ctx context.Context) error {
 			rctx, rcancel := context.WithTimeout(ctx, 30*time.Second)
 			defer rcancel()
-			if err := opsSvc.ApplyStoredRules(rctx); err != nil {
-				return err
+			applied := opsSvc.ApplyStoredRules(rctx)
+			if errors.Is(applied, ops.ErrNoStoredRules) {
+				return applied
 			}
-			if err := reloadWritable(rctx, svc); err != nil {
-				log.Warn("reloading the instance", "error", err)
+			if applied == nil {
+				if err := reloadWritable(rctx, svc); err != nil {
+					log.Warn("reloading the instance", "error", err)
+				}
 			}
 			// A server of 0.4.0 that never had a second server has no rule for its own node (issue 68): it is given at the start.
 			if cur, gerr := opsSvc.GetNetworkAccess(rctx); gerr != nil {
@@ -1032,7 +1035,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			} else if done {
 				log.Info("the server now reaches its own node (node rule and certificate settings written)")
 			}
-			return nil
+			return applied
 		}, log)
 	}
 
