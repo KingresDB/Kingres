@@ -37,7 +37,9 @@
 #include "postgres.h"
 
 #include "access/htup_details.h"
+#include "access/table.h"
 #include "catalog/pg_class.h"
+#include "catalog/pg_inherits.h"
 #include "catalog/pg_am_d.h"
 #include "catalog/pg_type_d.h"
 #include "executor/spi.h"
@@ -52,6 +54,8 @@
 #include "utils/inval.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/rel.h"
+#include "utils/relcache.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
 #include "utils/typcache.h"
@@ -698,6 +702,33 @@ check_table_for_sharding_mode(Oid relid, bool hash)
 }
 
 /*
+ * The partitions and the indexes, under the table's lock: an index, a trigger
+ * or a NOT NULL of a partition and ALTER INDEX ... SET do not lock the table.
+ */
+static void
+lock_partitions_and_indexes(Oid relid)
+{
+	List	   *tables = find_all_inheritors(relid, ExclusiveLock, NULL);
+	ListCell   *lc;
+
+	foreach(lc, tables)
+	{
+		Relation	rel = try_table_open(lfirst_oid(lc), NoLock);
+		List	   *indexes;
+		ListCell   *ic;
+
+		if (rel == NULL)
+			continue;
+		indexes = RelationGetIndexList(rel);
+		foreach(ic, indexes)
+			LockRelationOid(lfirst_oid(ic), ExclusiveLock);
+		list_free(indexes);
+		table_close(rel, NoLock);
+	}
+	list_free(tables);
+}
+
+/*
  * kingres.create_distributed_table(relation regclass, dist_column name,
  *									 colocate_with regclass, bucket_count int)
  *
@@ -767,6 +798,7 @@ kingres_create_distributed_table_body(PG_FUNCTION_ARGS)
 	 */
 	require_read_committed();
 	LockRelationOid(relid, ExclusiveLock);
+	lock_partitions_and_indexes(relid);
 	relname = get_rel_name(relid);
 	if (relname == NULL)
 		ereport(ERROR,
@@ -786,6 +818,16 @@ kingres_create_distributed_table_body(PG_FUNCTION_ARGS)
 	/* 0. Every node must run this version (review finding S4-05). */
 	kingres_shard_run_spi("SELECT " KINGRES_SHARD_SCHEMA ".internal_require_version('" KINGRES_SHARD_EXT_VERSION "')",
 			0, NULL, NULL);
+
+	/* What GRANT and ALTER INDEX change, which no lock of the table stops: the catalog rows are locked before anything is read. */
+	if (superuser())
+	{
+		Oid			locktype = OIDOID;
+		Datum		lockrel = ObjectIdGetDatum(relid);
+
+		kingres_shard_run_spi("SELECT " KINGRES_SHARD_SCHEMA ".internal_lock_definition($1::pg_catalog.oid::pg_catalog.regclass)",
+							  1, &locktype, &lockrel);
+	}
 
 	/* 1. Validate the table and the column: the blockers of the report. */
 	memset(nulls, ' ', sizeof(nulls));

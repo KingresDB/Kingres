@@ -217,12 +217,11 @@ SELECT severity, code, object FROM kingres.table_change_report('distribute', 'nc
  severity |    code     |   object    
 ----------+-------------+-------------
  warning  | not_carried | nc_t_stat
- warning  | not_carried | id
  warning  | not_carried | v
  warning  | not_carried | public.nc_t
  warning  | not_carried | public.nc_t
  note     | rows        | public.nc_t
-(6 rows)
+(5 rows)
 
 -- foreign keys ------------------------------------------------------------------------------
 CREATE TABLE plain_parent (id int PRIMARY KEY);

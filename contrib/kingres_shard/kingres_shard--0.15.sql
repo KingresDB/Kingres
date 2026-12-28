@@ -25073,6 +25073,14 @@ BEGIN
             stmt := format('COMMENT ON INDEX %I.%I IS %L', nsp, r.relname, r.description);
             RETURN NEXT;
         END LOOP;
+        FOR r IN SELECT a.attname, a.attstattarget FROM pg_attribute a
+                  WHERE a.attrelid = p_relid AND a.attnum > 0 AND NOT a.attisdropped AND a.attstattarget IS NOT NULL
+                  ORDER BY a.attnum
+        LOOP
+            n := n + 1; ord := n; scope := 'post';
+            stmt := format('ALTER TABLE %s ALTER COLUMN %I SET STATISTICS %s', qname, r.attname, r.attstattarget);
+            RETURN NEXT;
+        END LOOP;
     END IF;
 END;
 $$;
@@ -25214,7 +25222,20 @@ $$;
 -- lock is waited for before the definition is read, so the new table is made with what that statement did.  Reads and writes
 -- of rows do not conflict with it.
 
-CREATE FUNCTION kingres.internal_lock_definition(p_relid pg_catalog.regclass)
+-- The table and its partitions (a table that is not partitioned: the table).
+CREATE FUNCTION kingres.internal_tree(p_relid pg_catalog.regclass)
+    RETURNS TABLE (relid pg_catalog.oid)
+    LANGUAGE sql STABLE
+    SET search_path = pg_catalog, pg_temp
+    AS $$
+SELECT p_relid::pg_catalog.oid
+UNION
+SELECT t.relid::pg_catalog.oid FROM pg_catalog.pg_partition_tree(p_relid) t;
+$$;
+REVOKE ALL ON FUNCTION kingres.internal_tree(pg_catalog.regclass) FROM PUBLIC;
+
+CREATE FUNCTION kingres.internal_lock_definition(
+p_relid pg_catalog.regclass)
     RETURNS void
     LANGUAGE plpgsql
     SET search_path = pg_catalog, kingres, pg_temp
@@ -25223,6 +25244,16 @@ BEGIN
     PERFORM kingres.internal_require_superuser();
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_class c WHERE c.oid OPERATOR(pg_catalog.=) p_relid::pg_catalog.oid AND c.relkind IN ('r', 'p')) THEN
         PERFORM kingres.internal_lock_table(p_relid, 'SHARE UPDATE EXCLUSIVE');
+        -- GRANT and ALTER INDEX ... SET take no lock of the table: they update these catalog rows, so the rows are locked too.
+        -- A statement that has not committed is waited for; a later one waits until this transaction ends.
+        PERFORM 1 FROM pg_catalog.pg_class c
+         WHERE c.oid IN (SELECT x.relid FROM kingres.internal_tree(p_relid) x
+                         UNION ALL
+                         SELECT i.indexrelid FROM kingres.internal_tree(p_relid) x JOIN pg_catalog.pg_index i ON i.indrelid OPERATOR(pg_catalog.=) x.relid)
+         ORDER BY c.oid FOR UPDATE;
+        PERFORM 1 FROM pg_catalog.pg_attribute a
+         WHERE a.attrelid IN (SELECT x.relid FROM kingres.internal_tree(p_relid) x) AND a.attnum OPERATOR(pg_catalog.>) 0
+         ORDER BY a.attrelid, a.attnum FOR UPDATE;
     END IF;
 END;
 $$;
@@ -25470,6 +25501,181 @@ SELECT DISTINCT pr.oid::pg_catalog.regprocedure::pg_catalog.text, ro.rolname, w.
  ORDER BY 1;
 $$;
 
+-- The publications that name a table of an undistribute or alter call (broad false), on any node, and those that publish
+-- every table or its schema (broad true).  A publication of the extension (a move) is not one of them.
+CREATE FUNCTION kingres.internal_publications_of(p_kind text, p_relid pg_catalog.regclass, p_options jsonb)
+    RETURNS TABLE (node_id pg_catalog.int4, tbl pg_catalog.text, name pg_catalog.text, broad pg_catalog.bool)
+    LANGUAGE plpgsql
+    SET search_path = pg_catalog, kingres, pg_temp
+    AS $$
+#variable_conflict use_column
+DECLARE
+    v_dt    kingres.dist_table%ROWTYPE;
+    v_names pg_catalog.text[];
+    v_sql   pg_catalog.text;
+    v_res   pg_catalog.text;
+    nd      pg_catalog.record;
+BEGIN
+    SELECT * INTO v_dt FROM kingres.dist_table d WHERE d.relid OPERATOR(pg_catalog.=) p_relid;
+    IF NOT FOUND THEN
+        RETURN;
+    END IF;
+    -- a change of the catalog alone makes no new table
+    IF p_kind OPERATOR(pg_catalog.=) 'alter' AND v_dt.method OPERATOR(pg_catalog.=) 'hash'
+       AND kingres.internal_alter_is_catalog_only(p_relid, (p_options OPERATOR(pg_catalog.->>) 'distribution_column')::pg_catalog.name,
+               (p_options OPERATOR(pg_catalog.->>) 'bucket_count')::pg_catalog.int4, p_options OPERATOR(pg_catalog.->>) 'colocate_with') THEN
+        RETURN;
+    END IF;
+    SELECT pg_catalog.array_agg(pg_catalog.format('%I.%I', n.nspname, c.relname)) INTO v_names
+      FROM (SELECT p_relid::pg_catalog.oid AS relid
+            UNION
+            SELECT comp.relid::pg_catalog.oid FROM kingres.internal_fk_component(p_relid, true) comp
+             WHERE p_kind OPERATOR(pg_catalog.=) 'undistribute' AND COALESCE((p_options OPERATOR(pg_catalog.->>) 'cascade_via_foreign_keys')::pg_catalog.bool, false)
+            UNION
+            SELECT d.relid::pg_catalog.oid FROM kingres.dist_table d
+             WHERE p_kind OPERATOR(pg_catalog.=) 'alter' AND d.colocation_id OPERATOR(pg_catalog.=) v_dt.colocation_id AND d.method OPERATOR(pg_catalog.=) 'hash'
+               AND COALESCE((p_options OPERATOR(pg_catalog.->>) 'cascade_to_colocated')::pg_catalog.bool, false)) m
+      JOIN pg_catalog.pg_class c ON c.oid OPERATOR(pg_catalog.=) m.relid
+      JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace;
+    v_sql := pg_catalog.format($q$
+        WITH RECURSIVE t AS (SELECT q, pg_catalog.to_regclass(q) AS r FROM pg_catalog.unnest(%L::pg_catalog.text[]) q),
+             tree AS (SELECT t.q, t.r::pg_catalog.oid AS relid FROM t WHERE t.r IS NOT NULL
+                      UNION SELECT tree.q, i.inhrelid FROM tree JOIN pg_catalog.pg_inherits i ON i.inhparent OPERATOR(pg_catalog.=) tree.relid)
+        SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('tbl', z.tbl, 'name', z.name, 'broad', z.broad))::pg_catalog.text
+          FROM (SELECT tree.q AS tbl, p.pubname AS name, false AS broad
+                  FROM tree JOIN pg_catalog.pg_publication_rel pr ON pr.prrelid OPERATOR(pg_catalog.=) tree.relid
+                  JOIN pg_catalog.pg_publication p ON p.oid OPERATOR(pg_catalog.=) pr.prpubid
+                 WHERE p.pubname !~ '^ks_'
+                UNION
+                SELECT t.q, p.pubname, true
+                  FROM t JOIN pg_catalog.pg_class c ON c.oid OPERATOR(pg_catalog.=) t.r
+                  JOIN pg_catalog.pg_publication p ON p.puballtables OR EXISTS (SELECT 1 FROM pg_catalog.pg_publication_namespace pn
+                        WHERE pn.pnpubid OPERATOR(pg_catalog.=) p.oid AND pn.pnnspid OPERATOR(pg_catalog.=) c.relnamespace)) z $q$, v_names);
+    -- the partitions are read from pg_inherits: pg_partition_tree() keeps a lock of the table, which the switch of an online
+    -- operation would wait for
+    FOR nd IN SELECT n.node_id FROM kingres.node n WHERE n.role OPERATOR(pg_catalog.=) 'primary' AND n.is_active ORDER BY n.node_id LOOP
+        IF nd.node_id OPERATOR(pg_catalog.=) (SELECT l.node_id FROM kingres.local_node l) THEN
+            EXECUTE v_sql INTO v_res;
+        ELSE
+            v_res := kingres.internal_exec_scalar(nd.node_id, v_sql,
+                (SELECT s.setting::pg_catalog.int4 OPERATOR(pg_catalog.*) 2000 FROM pg_catalog.pg_settings s WHERE s.name OPERATOR(pg_catalog.=) 'kingres_shard.node_timeout'));
+        END IF;
+        RETURN QUERY SELECT nd.node_id, x.tbl, x.name, x.broad
+                       FROM pg_catalog.jsonb_to_recordset(NULLIF(v_res, '')::pg_catalog.jsonb) AS x(tbl pg_catalog.text, name pg_catalog.text, broad pg_catalog.bool)
+                      ORDER BY 2, 3;
+    END LOOP;
+END;
+$$;
+
+-- What the new table does not get and the caller is told, in the report and as a warning of the operation.
+CREATE FUNCTION kingres.internal_not_carried(p_kind text, p_relid pg_catalog.regclass, p_options jsonb)
+    RETURNS TABLE (code pg_catalog.text, name pg_catalog.text, detail pg_catalog.text)
+    LANGUAGE plpgsql
+    SET search_path = pg_catalog, kingres, pg_temp
+    AS $$
+BEGIN
+    IF p_kind OPERATOR(pg_catalog.=) 'distribute' THEN
+        -- the partitions of a table that the user partitioned are not tables of their own afterwards
+        RETURN QUERY
+        SELECT 'not_carried'::pg_catalog.text, c.oid::pg_catalog.regclass::pg_catalog.text,
+               pg_catalog.format('the privileges on partition "%s" are not carried: grant them on the table', c.oid::pg_catalog.regclass)
+          FROM pg_catalog.pg_inherits i JOIN pg_catalog.pg_class p ON p.oid OPERATOR(pg_catalog.=) i.inhparent AND p.relkind OPERATOR(pg_catalog.=) 'p'
+          JOIN pg_catalog.pg_class c ON c.oid OPERATOR(pg_catalog.=) i.inhrelid
+         WHERE i.inhparent OPERATOR(pg_catalog.=) p_relid::pg_catalog.oid
+           AND (EXISTS (SELECT 1 FROM pg_catalog.aclexplode(c.relacl) x WHERE x.grantee OPERATOR(pg_catalog.<>) c.relowner)
+                OR EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a, pg_catalog.aclexplode(a.attacl) x
+                            WHERE a.attrelid OPERATOR(pg_catalog.=) c.oid AND a.attacl IS NOT NULL AND x.grantee OPERATOR(pg_catalog.<>) c.relowner))
+         ORDER BY 2;
+        RETURN QUERY
+        SELECT 'not_carried'::pg_catalog.text, a.attrelid::pg_catalog.regclass::pg_catalog.text,
+               pg_catalog.format('the statistics target of column "%s" of partition "%s" is not carried', a.attname, a.attrelid::pg_catalog.regclass)
+          FROM pg_catalog.pg_inherits i JOIN pg_catalog.pg_attribute a ON a.attrelid OPERATOR(pg_catalog.=) i.inhrelid AND a.attnum OPERATOR(pg_catalog.>) 0 AND NOT a.attisdropped
+          JOIN pg_catalog.pg_attribute pa ON pa.attrelid OPERATOR(pg_catalog.=) i.inhparent AND pa.attname OPERATOR(pg_catalog.=) a.attname
+         WHERE i.inhparent OPERATOR(pg_catalog.=) p_relid::pg_catalog.oid AND a.attstattarget IS NOT NULL AND a.attstattarget IS DISTINCT FROM pa.attstattarget
+         ORDER BY 2, 3;
+    END IF;
+    IF p_kind IN ('undistribute', 'alter') THEN
+        RETURN QUERY SELECT DISTINCT 'publication_of_all'::pg_catalog.text, x.name,
+                            pg_catalog.format('publication "%s" publishes every table or the schema: the new table is in it, but a subscriber needs ALTER SUBSCRIPTION ... REFRESH PUBLICATION and can stop at a temporary table of the copy', x.name)
+                       FROM kingres.internal_publications_of(p_kind, p_relid, p_options) x WHERE x.broad ORDER BY 2;
+    ELSE
+        RETURN QUERY SELECT 'publication_of_all'::pg_catalog.text, p.pubname::pg_catalog.text,
+                            pg_catalog.format('publication "%s" publishes every table or the schema: the new table is in it, but a subscriber needs ALTER SUBSCRIPTION ... REFRESH PUBLICATION and can stop at a temporary table of the copy', p.pubname)
+                       FROM pg_catalog.pg_class c JOIN pg_catalog.pg_publication p ON p.puballtables OR EXISTS (SELECT 1 FROM pg_catalog.pg_publication_namespace pn
+                             WHERE pn.pnpubid OPERATOR(pg_catalog.=) p.oid AND pn.pnnspid OPERATOR(pg_catalog.=) c.relnamespace)
+                      WHERE c.oid OPERATOR(pg_catalog.=) p_relid::pg_catalog.oid ORDER BY 2;
+    END IF;
+END;
+$$;
+REVOKE ALL ON FUNCTION kingres.internal_publications_of(text, pg_catalog.regclass, jsonb), kingres.internal_not_carried(text, pg_catalog.regclass, jsonb) FROM PUBLIC;
+
+-- A publication that was given an old table while an online operation ran: after the swap, in its transaction, the old
+-- tables are in the schema of the extension, on every node.
+CREATE FUNCTION kingres.internal_require_old_unpublished()
+    RETURNS void
+    LANGUAGE plpgsql
+    SET search_path = pg_catalog, kingres, pg_temp
+    AS $$
+DECLARE
+    v_sql pg_catalog.text := $q$SELECT pg_catalog.string_agg(DISTINCT p.pubname::pg_catalog.text, ', ')
+          FROM pg_catalog.pg_publication_rel pr JOIN pg_catalog.pg_publication p ON p.oid OPERATOR(pg_catalog.=) pr.prpubid
+          JOIN pg_catalog.pg_class c ON c.oid OPERATOR(pg_catalog.=) pr.prrelid JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
+         WHERE n.nspname OPERATOR(pg_catalog.=) 'kingres' AND p.pubname !~ '^ks_'$q$;
+    v_res pg_catalog.text;
+    nd    pg_catalog.record;
+BEGIN
+    FOR nd IN SELECT n.node_id FROM kingres.node n WHERE n.role OPERATOR(pg_catalog.=) 'primary' AND n.is_active ORDER BY n.node_id LOOP
+        IF nd.node_id OPERATOR(pg_catalog.=) (SELECT l.node_id FROM kingres.local_node l) THEN
+            EXECUTE v_sql INTO v_res;
+        ELSE
+            v_res := kingres.internal_branch_scalar(nd.node_id, v_sql);
+        END IF;
+        IF NULLIF(v_res, '') IS NOT NULL THEN
+            RAISE EXCEPTION 'publication % publishes the old table on node %: the new table would not be in it', v_res, nd.node_id
+                USING ERRCODE = 'object_not_in_prerequisite_state',
+                      HINT = 'Take the table out of the publication, or cancel the operation with kingres.cancel_table_operation().';
+        END IF;
+    END LOOP;
+END;
+$$;
+REVOKE ALL ON FUNCTION kingres.internal_require_old_unpublished() FROM PUBLIC;
+
+ALTER FUNCTION kingres.internal_switch_attempt(bigint) RENAME TO internal_switch_attempt_body;
+CREATE FUNCTION kingres.internal_switch_attempt(p_op bigint)
+    RETURNS text
+    LANGUAGE plpgsql
+    SET search_path = pg_catalog, kingres, pg_temp
+    AS $$
+DECLARE
+    v_old pg_catalog.text;
+BEGIN
+    PERFORM kingres.internal_require_superuser();
+    v_old := kingres.internal_switch_attempt_body(p_op);
+    PERFORM kingres.internal_require_old_unpublished();
+    RETURN v_old;
+END;
+$$;
+SELECT kingres.internal_copy_function_acl('kingres.internal_switch_attempt_body(bigint)'::regprocedure, 'kingres.internal_switch_attempt(bigint)'::regprocedure);
+REVOKE ALL ON FUNCTION kingres.internal_switch_attempt_body(bigint) FROM PUBLIC;
+
+ALTER FUNCTION kingres.internal_switch_attempt_dist(bigint) RENAME TO internal_switch_attempt_dist_body;
+CREATE FUNCTION kingres.internal_switch_attempt_dist(p_op bigint)
+    RETURNS text
+    LANGUAGE plpgsql
+    SET search_path = pg_catalog, kingres, pg_temp
+    AS $$
+DECLARE
+    v_old pg_catalog.text;
+BEGIN
+    PERFORM kingres.internal_require_superuser();
+    v_old := kingres.internal_switch_attempt_dist_body(p_op);
+    PERFORM kingres.internal_require_old_unpublished();
+    RETURN v_old;
+END;
+$$;
+SELECT kingres.internal_copy_function_acl('kingres.internal_switch_attempt_dist_body(bigint)'::regprocedure, 'kingres.internal_switch_attempt_dist(bigint)'::regprocedure);
+REVOKE ALL ON FUNCTION kingres.internal_switch_attempt_dist_body(bigint) FROM PUBLIC;
+
 -- A trigger on a partition of a table that the user partitioned is refused as one on the table is; extended statistics, which
 -- are not carried to the new table (the report says so as not_carried), are named in a warning by the operation itself.
 ALTER FUNCTION kingres.table_change_report(text, regclass, jsonb) RENAME TO internal_table_change_report_14;
@@ -25480,13 +25686,44 @@ CREATE FUNCTION kingres.table_change_report(kind text, relation regclass,
     SET search_path = pg_catalog, kingres, pg_temp
     AS $$
 BEGIN
-    RETURN QUERY SELECT b.severity, b.code, b.object, b.detail FROM kingres.internal_table_change_report_14(kind, relation, options) b;
+    -- the rows of the report before: the statistics target of a column is carried now
+    RETURN QUERY SELECT b.severity, b.code, b.object,
+                        pg_catalog.replace(b.detail, 'the storage, compression or statistics target of', 'the storage or compression of')
+                   FROM kingres.internal_table_change_report_14(kind, relation, options) b
+                  WHERE b.detail NOT LIKE 'the storage, compression or statistics target of%'
+                     OR EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_type t ON t.oid OPERATOR(pg_catalog.=) a.atttypid
+                                 WHERE a.attrelid OPERATOR(pg_catalog.=) relation::pg_catalog.oid AND a.attname OPERATOR(pg_catalog.=) b.object
+                                   AND (a.attstorage OPERATOR(pg_catalog.<>) t.typstorage OR a.attcompression OPERATOR(pg_catalog.<>) ''));
     IF kind OPERATOR(pg_catalog.=) 'distribute' THEN
         RETURN QUERY SELECT 'blocker'::pg_catalog.text, 'trigger'::pg_catalog.text, pg_catalog.format('%s.%I', t.tgrelid::pg_catalog.regclass, t.tgname),
                             pg_catalog.format('cannot distribute table "%s": trigger "%s" of its partition "%s" is not supported yet', relation, t.tgname, t.tgrelid::pg_catalog.regclass)
                        FROM pg_catalog.pg_inherits i JOIN pg_catalog.pg_trigger t ON t.tgrelid OPERATOR(pg_catalog.=) i.inhrelid
                       WHERE i.inhparent OPERATOR(pg_catalog.=) relation::pg_catalog.oid AND NOT t.tgisinternal AND t.tgparentid OPERATOR(pg_catalog.=) 0
                       ORDER BY 3;
+        RETURN QUERY SELECT 'blocker'::pg_catalog.text, 'partition_local_object'::pg_catalog.text, i.inhrelid::pg_catalog.regclass::pg_catalog.text,
+                            pg_catalog.format('cannot distribute table "%s": column "%s" is NOT NULL on its partition "%s" only', relation, a.attname, i.inhrelid::pg_catalog.regclass)
+                       FROM pg_catalog.pg_inherits i
+                       JOIN pg_catalog.pg_class c ON c.oid OPERATOR(pg_catalog.=) i.inhparent AND c.relkind OPERATOR(pg_catalog.=) 'p'
+                       JOIN pg_catalog.pg_attribute a ON a.attrelid OPERATOR(pg_catalog.=) i.inhrelid AND a.attnum OPERATOR(pg_catalog.>) 0 AND NOT a.attisdropped AND a.attnotnull
+                       JOIN pg_catalog.pg_attribute pa ON pa.attrelid OPERATOR(pg_catalog.=) i.inhparent AND pa.attname OPERATOR(pg_catalog.=) a.attname AND NOT pa.attnotnull
+                      WHERE i.inhparent OPERATOR(pg_catalog.=) relation::pg_catalog.oid
+                      ORDER BY 3;
+        RETURN QUERY SELECT 'blocker'::pg_catalog.text, 'dependent_object'::pg_catalog.text, p.pubname::pg_catalog.text,
+                            pg_catalog.format('cannot distribute table "%s": publication "%s" publishes its partition "%s"', relation, p.pubname, i.inhrelid::pg_catalog.regclass)
+                       FROM pg_catalog.pg_inherits i
+                       JOIN pg_catalog.pg_class c ON c.oid OPERATOR(pg_catalog.=) i.inhparent AND c.relkind OPERATOR(pg_catalog.=) 'p'
+                       JOIN pg_catalog.pg_publication_rel pr ON pr.prrelid OPERATOR(pg_catalog.=) i.inhrelid
+                       JOIN pg_catalog.pg_publication p ON p.oid OPERATOR(pg_catalog.=) pr.prpubid
+                      WHERE i.inhparent OPERATOR(pg_catalog.=) relation::pg_catalog.oid
+                      ORDER BY 3;
+    END IF;
+    IF kind IN ('undistribute', 'alter') THEN
+        RETURN QUERY SELECT 'blocker'::pg_catalog.text, 'dependent_object'::pg_catalog.text, x.name,
+                            pg_catalog.format('cannot change table "%s": publication "%s" publishes %s on node %s, and the new table would not be in it: take the table out of the publication first', relation, x.name, x.tbl, x.node_id)
+                       FROM kingres.internal_publications_of(kind, relation, options) x WHERE NOT x.broad;
+    END IF;
+    IF kind IN ('distribute', 'distribute_reference', 'undistribute', 'alter') THEN
+        RETURN QUERY SELECT 'warning'::pg_catalog.text, x.code, x.name, x.detail FROM kingres.internal_not_carried(kind, relation, options) x;
     END IF;
 END;
 $$;
@@ -25521,6 +25758,9 @@ BEGIN
     PERFORM kingres.internal_raise_blockers_14(p_kind, p_relid, p_options);
     IF p_kind IN ('distribute', 'distribute_reference', 'undistribute', 'alter') THEN
         FOR r IN SELECT x.detail FROM kingres.internal_dropped_statistics(p_relid) x LOOP
+            RAISE WARNING '%', r.detail;
+        END LOOP;
+        FOR r IN SELECT x.detail FROM kingres.internal_not_carried(p_kind, p_relid, p_options) x LOOP
             RAISE WARNING '%', r.detail;
         END LOOP;
     END IF;
