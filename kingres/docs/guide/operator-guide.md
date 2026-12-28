@@ -437,6 +437,20 @@ Releases 0.4.0 to 0.5.6 could give a standby that was made again (a rebuild, a r
 - On a release before 0.6.0, on a standby: `SHOW archive_command` names `--instance 1` although the directory of the standby is `instances/1xx`.
 - A foreign object can also sit in a lineage whose primary has not reached that name yet. Nothing reports it until then.
 
+**On 0.5.x, before the upgrade.** All commands run on every server as the service user (in the images, `docker exec <container> sh -c '...'`). This one only reads and lists what each instance pushes; the number must be the name of the directory:
+
+```
+cd /var/lib/kingres/instances; for i in *; do echo "$i: $(grep -o 'push --instance [0-9]*' $i/pgdata/kingres-managed.conf)"; done
+```
+
+For a directory repository without encryption, this one only reads and lists the segments that another database system wrote (`REPO` is the directory of the repository):
+
+```
+cd REPO/archive && for d in *; do own=${d#*-}; for f in $d/*/*; do n=${f##*/}; n=${n%.gz}; case $n in ????????????????????????|????????????????????????.partial) ;; *) continue;; esac; id=$(case $f in *.gz) gzip -dc $f;; *) cat $f;; esac 2>/dev/null | head -c 32 | od -An -tu8 -j24 -N8 | tr -d ' '); [ "$id" = "$own" ] || echo "$f written by $id"; done; done
+```
+
+A workaround, tried on 0.5.6: for each instance whose number is wrong, set `--instance` in `pgdata/kingres-managed.conf` and `"Instance"` inside `"Backup"` in `kingres-settings.json` to the name of the directory, then reload that PostgreSQL (`SIGHUP` to the process in the first line of `pgdata/postmaster.pid`). The correction survived a restart of the server. It does not last: a standby that is made again later is wrong again, so repeat the listing after every failover, rebuild, change of the replica count and restore. A lineage that already holds foreign objects stays blocked until they are set aside as described below.
+
 **Find the foreign objects.** After **every** server runs 0.6.0 (an instance of an older release would write them again), run on each server, as the service user, the helper that `archive_command` names (`/opt/kingres/bin/kingres-backup` in the images) for every instance number under `<data-dir>/backup/instances`:
 
 ```
