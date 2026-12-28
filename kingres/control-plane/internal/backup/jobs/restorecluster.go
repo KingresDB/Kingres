@@ -325,6 +325,10 @@ func (t *Tasks) rcPreflight(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return err
 	}
+	// again, now that the marker keeps every primary where it is: a switchover may have come after the plan, and nothing is stopped yet
+	if err := r.placement(ctx, prim); err != nil {
+		return err
+	}
 	need := int64(0)
 	for _, sp := range r.in.Plan.Servers {
 		if sp.DiskNeededBytes > need {
@@ -339,6 +343,35 @@ func (t *Tasks) rcPreflight(ctx context.Context, env *task.Env) error {
 		}
 	}
 	return r.save(ctx, "preflight", "")
+}
+
+// placement refuses a restore to a point at which a primary ran on another server than it does now (restoreplan.Placement).
+func (r *rcRun) placement(ctx context.Context, now map[int]string) error {
+	id := r.in.Plan.Request.Target.RestorePointID
+	if id == nil {
+		return nil
+	}
+	var groups []int
+	for _, g := range r.groups {
+		groups = append(groups, g.GroupID)
+	}
+	return r.t.Sys(ctx, func(c *pgx.Conn) error {
+		point, err := catalog.GetRestorePoint(ctx, c, *id)
+		if errors.Is(err, catalog.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		moved, _, members, err := catalog.Placement(ctx, c, point, groups, now)
+		if err != nil {
+			return fmt.Errorf("reading where the primaries ran at the restore point: %w", err)
+		}
+		if len(moved) > 0 {
+			return fail(restoreplan.CodeTopologyChanged, "%s", restoreplan.MovedRefusalText(point.Name, moved, members))
+		}
+		return nil
+	})
 }
 
 // seqFile is where the readings of the sequences are kept beside the journal (a separate file of its own: it can be large and it is not part of the journal's contract).

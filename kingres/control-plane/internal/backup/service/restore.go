@@ -150,6 +150,12 @@ func (s *Service) plan(ctx context.Context, c *pgx.Conn, req restoreplan.Request
 		}
 		sort.Ints(in.LiveGroups)
 	}
+	if req.Kind == restoreplan.KindCluster && in.Point != nil && primaries != nil {
+		at := catalog.RestorePoint{ID: in.Point.ID, TakenAt: in.Point.TakenAt}
+		if in.Moved, in.Uncertain, in.Members, err = catalog.Placement(ctx, c, at, in.LiveGroups, primaries); err != nil {
+			return restoreplan.Plan{}, zero, fmt.Errorf("reading where the primaries ran at the restore point: %w", err)
+		}
+	}
 	over, err := catalog.LoadServerOverrides(ctx, c)
 	if err != nil {
 		return restoreplan.Plan{}, zero, err
