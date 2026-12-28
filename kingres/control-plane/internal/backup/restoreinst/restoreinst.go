@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/archive"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
@@ -46,6 +47,11 @@ type Host interface {
 	StageArchive(ctx context.Context, id int, lin repo.Lineage, state string, summarize bool) error
 }
 
+// accessPreparer is a Host that writes the access rules that a restored directory lacks.
+type accessPreparer interface {
+	PrepareAccess(ctx context.Context, id int) error
+}
+
 // Params are what every step needs; the task keeps them in its input.
 type Params struct {
 	// InstanceID is the instance directory id; RestoreID the id of the restore (the names of the side directories and of the state file of the restore command).
@@ -68,8 +74,10 @@ type Params struct {
 
 // Restorer runs the steps.
 type Restorer struct {
-	Engine engine.Engine
-	Host   Host
+	// AuthWait is how long the wait for the pause bears a refused login before it gives up; 0 means 30 seconds.
+	AuthWait time.Duration
+	Engine   engine.Engine
+	Host     Host
 }
 
 // Errors of the steps.
@@ -243,6 +251,12 @@ func (r *Restorer) StartPaused(ctx context.Context, p Params) (reached string, e
 	if st.Promoted {
 		return "", errors.New("the restored instance was promoted already")
 	}
+	// the restored directory has the access files of the instance as it was when the backup was taken: they are made right before it serves
+	if h, ok := r.Host.(accessPreparer); ok {
+		if err := h.PrepareAccess(ctx, p.InstanceID); err != nil {
+			return "", fmt.Errorf("the access rules of the restored instance %d: %w", p.InstanceID, err)
+		}
+	}
 	if up, err := r.Host.Running(ctx, p.InstanceID); err != nil {
 		return "", err
 	} else if !up {
@@ -259,13 +273,34 @@ func (r *Restorer) StartPaused(ctx context.Context, p Params) (reached string, e
 
 func (r *Restorer) waitPaused(ctx context.Context, id int, want string, timeout time.Duration) (string, error) {
 	end := time.Now().Add(timeout)
+	refuses := r.AuthWait
+	if refuses <= 0 {
+		refuses = 30 * time.Second
+	}
+	var refusedSince time.Time
+	var lastErr error
 	for {
 		if up, err := r.Host.Running(ctx, id); err != nil {
 			return "", err
 		} else if !up {
 			return "", fmt.Errorf("%w: the instance ended while it replayed", ErrShortOfTarget)
 		}
-		if c, err := r.Host.Conn(ctx, id); err == nil {
+		c, err := r.Host.Conn(ctx, id)
+		var pe *pgconn.PgError
+		switch {
+		case errors.As(err, &pe) && (pe.Code == "28P01" || pe.Code == "28000"):
+			if refusedSince.IsZero() {
+				refusedSince = time.Now()
+			} else if time.Since(refusedSince) > refuses {
+				return "", fmt.Errorf("the restored instance %d refuses the login of kingresd (see its pg_hba.conf and pg_ident.conf): %w", id, err)
+			}
+			lastErr = err
+		case err != nil:
+			refusedSince, lastErr = time.Time{}, err
+		default:
+			refusedSince = time.Time{}
+		}
+		if err == nil {
 			var rec, paused bool
 			var lsn string
 			qerr := c.QueryRow(ctx, `SELECT pg_is_in_recovery()`).Scan(&rec)
@@ -291,9 +326,15 @@ func (r *Restorer) waitPaused(ctx context.Context, id int, want string, timeout 
 				}
 				return lsn, nil
 			}
+			if qerr != nil {
+				lastErr = qerr
+			}
 			_ = c.Close(context.WithoutCancel(ctx))
 		}
 		if time.Now().After(end) {
+			if lastErr != nil {
+				return "", fmt.Errorf("%w: no pause within %s; the last error was: %w", ErrShortOfTarget, timeout, lastErr)
+			}
 			return "", fmt.Errorf("%w: no pause within %s", ErrShortOfTarget, timeout)
 		}
 		select {

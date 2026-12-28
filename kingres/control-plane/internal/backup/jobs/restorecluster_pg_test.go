@@ -119,7 +119,7 @@ func TestRestoreOfAClusterToARestorePointThroughTheTask(t *testing.T) {
 	}
 	// the order: the sequences are read, the clients are held, the sequences are read again, then the claim, the reconciliation, the resolution, the third reading and the raise,
 	// the standbys, and at the end the clients are let in, the first point and the first backup
-	if got := strings.Join(h.calls, ","); got != "sequences,hold,sequences,reconcile,claim ,reconcile,resolve,sequences,raise,standbys,release,first point,first backup" {
+	if got := strings.Join(h.calls, ","); got != "sequences,hold,sequences,reconcile,claim ,reconcile,resolve,sequences,raise,standbys,release,first point" {
 		t.Fatalf("the cluster hooks were called as %q", got)
 	}
 	// the restore's own task is handed to the reconciliation twice: when the map group is promoted (the restored system database is writable and has no row of it) and again
@@ -152,10 +152,11 @@ func TestRestoreOfAClusterToARestorePointThroughTheTask(t *testing.T) {
 	}
 	row, _ := catalog.GetRestore(ctx, f.sys, restoreID)
 	var rep clusterReport
-	if row.State != "completed" || json.Unmarshal(row.Result, &rep) != nil || rep.RestorePoint != "rp1" || rep.FirstPoint != "kingres-rp-after-restore" || rep.FirstBackup != 4242 ||
+	if row.State != "completed" || json.Unmarshal(row.Result, &rep) != nil || rep.RestorePoint != "rp1" || rep.FirstPoint != "kingres-rp-after-restore" || rep.FirstBackup != 0 || !rep.FirstBackupPending ||
 		!strings.Contains(rep.Sequences, "1 raised") || len(rep.OldDirs) != 1 || rep.OldDirs[0].Bytes == 0 {
 		t.Fatalf("%s %+v", row.State, rep)
 	}
+	f.wantFirstBackup(restoreID)
 	data, _ := f.in.Manager.DataDir(1)
 	if _, err := os.Stat(data + ".before-restore-" + itoa(restoreID)); err != nil {
 		t.Fatalf("the old data directory was not kept: %v", err)

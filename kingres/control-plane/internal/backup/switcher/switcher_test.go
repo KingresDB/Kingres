@@ -28,6 +28,8 @@ type fakeServer struct {
 	access  map[int]bool
 	reloads map[int]int
 	notUp   map[int]bool
+	// failReload is how many reloads of an instance fail before one succeeds.
+	failReload map[int]int
 }
 
 func newFake() *fakeServer {
@@ -43,6 +45,10 @@ func (f *fakeServer) UpdateManaged(_ context.Context, id int, fn func(*instance.
 }
 func (f *fakeServer) SetBackupAccess(id int, on bool) error { f.access[id] = on; return nil }
 func (f *fakeServer) Reload(_ context.Context, id int) error {
+	if f.failReload[id] > 0 {
+		f.failReload[id]--
+		return errors.New("pg_ctl reload failed")
+	}
 	if f.notUp[id] {
 		return instance.ErrNotRunning
 	}
@@ -317,5 +323,57 @@ func TestPutStateWritesTheFileWithTheHelperOfThisServer(t *testing.T) {
 	s.Stat = func(string) (os.FileInfo, error) { return nil, os.ErrNotExist }
 	if err := s.PutState(context.Background(), in); err == nil {
 		t.Fatal("a server with no helper took the file")
+	}
+}
+
+// Releases up to 0.5.6 gave an instance that was made again the archive block of the server's own instance: Heal corrects it and reloads that instance only.
+func TestHealCorrectsAForeignBlockAndReloads(t *testing.T) {
+	ctx := context.Background()
+	f := newFake()
+	s := newSwitcher(t, f)
+	if _, err := s.Enable(ctx, enableReq()); err != nil {
+		t.Fatal(err)
+	}
+	// the first pass after a start reloads every running instance once, for a reload that the kingresd before did not come to
+	f.reloads = map[int]int{}
+	if done, err := s.Heal(ctx); err != nil || len(done) != 0 || f.reloads[1] != 1 || f.reloads[2] != 1 || f.reloads[3] != 0 {
+		t.Fatalf("the first pass: %v %v %v", done, err, f.reloads)
+	}
+	f.managed[2].Backup = &instance.BackupBlock{Instance: 1, Helper: s.Helper, DataDir: s.DataDir, Summarize: true}
+	f.reloads = map[int]int{}
+	// a reload that fails is owed until one succeeds, although nothing is left to write
+	f.failReload = map[int]int{2: 1}
+	done, err := s.Heal(ctx)
+	if err == nil || len(done) != 1 || done[0] != 2 || f.managed[2].Backup.Instance != 2 || f.reloads[1] != 0 {
+		t.Fatalf("%v %v %+v %v", done, err, f.managed[2].Backup, f.reloads)
+	}
+	f.reloads = map[int]int{}
+	if done, err = s.Heal(ctx); err != nil || len(done) != 0 || f.reloads[2] != 1 {
+		t.Fatalf("%v %v %+v %v", done, err, f.managed[2].Backup, f.reloads)
+	}
+	if done, err = s.Heal(ctx); err != nil || len(done) != 0 {
+		t.Fatalf("a second pass: %v %v", done, err)
+	}
+	s.Busy = func(int) bool { return true }
+	f.managed[2].Backup = &instance.BackupBlock{Instance: 1}
+	if done, _ = s.Heal(ctx); len(done) != 0 {
+		t.Fatalf("a busy instance: %v", done)
+	}
+}
+
+// A switch-on removes what an earlier switch-off left for instance numbers that the server does not have now.
+func TestEnableRemovesTheStatesOfRemovedInstances(t *testing.T) {
+	ctx := context.Background()
+	f := newFake()
+	s := newSwitcher(t, f)
+	orphan := archive.StatePath(s.DataDir, false, 107)
+	if err := archive.WriteState(orphan, archive.State{Instance: 107, State: archive.StateOff, Abandoned: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Enable(ctx, enableReq()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(orphan); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the orphan stayed: %v", err)
 	}
 }

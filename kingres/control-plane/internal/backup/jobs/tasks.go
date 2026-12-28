@@ -478,8 +478,10 @@ func (t *Tasks) startRunStep(ctx context.Context, env *task.Env) error {
 		} else if !errors.Is(err, catalog.ErrNotFound) {
 			return err
 		}
+		// a run is recorded as a schedule's or as one that was asked for (backup_run and the contract know no other): the first backup after a restore is asked for by the
+		// restore, which the actor names
 		trigger := in.Trigger
-		if trigger == "" {
+		if trigger != "schedule" {
 			trigger = "manual"
 		}
 		id := env.Task.ID

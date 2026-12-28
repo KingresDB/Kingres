@@ -332,7 +332,7 @@ func TestRestoreOfAnInstanceThroughTheTask(t *testing.T) {
 	if n := f.count(); n != 2200 {
 		t.Fatalf("the restored group has %d rows, want the 2200 that were archived", n)
 	}
-	if got := f.hooks.list(); got != "claim a,resolve,standbys,first backup" {
+	if got := f.hooks.list(); got != "claim a,resolve,standbys" {
 		t.Fatalf("the cluster hooks were called as %q", got)
 	}
 	if f.adopted.Load() != 0 {
@@ -360,9 +360,10 @@ func TestRestoreOfAnInstanceThroughTheTask(t *testing.T) {
 		t.Fatalf("%+v %v", row, err)
 	}
 	var rep restoreReport
-	if err := json.Unmarshal(row.Result, &rep); err != nil || rep.Timeline < 2 || len(rep.OldDirs) != 1 || rep.OldDirs[0].Bytes == 0 || rep.FirstBackup != 4242 || rep.Resolve == nil || rep.Resolve.PreparedLeft != 1 {
+	if err := json.Unmarshal(row.Result, &rep); err != nil || rep.Timeline < 2 || len(rep.OldDirs) != 1 || rep.OldDirs[0].Bytes == 0 || rep.FirstBackup != 0 || !rep.FirstBackupPending || rep.Resolve == nil || rep.Resolve.PreparedLeft != 1 {
 		t.Fatalf("the report: %+v %v", rep, err)
 	}
+	f.wantFirstBackup(restoreID)
 	if _, err := os.Stat(data + ".before-restore-" + itoa(restoreID)); err != nil {
 		t.Fatalf("the old data directory was not kept: %v", err)
 	}
@@ -528,7 +529,7 @@ func TestRestoreOfAnInstanceOntoAServerWhoseInstanceDirectoryIsGone(t *testing.T
 	if up, err := f.in.Manager.Running(ctx, 1); err != nil || !up {
 		t.Fatalf("the restored instance does not run: %v %v", up, err)
 	}
-	if got := f.hooks.list(); got != "claim a,resolve,standbys,first backup" {
+	if got := f.hooks.list(); got != "claim a,resolve,standbys" {
 		t.Fatalf("the cluster hooks were called as %q", got)
 	}
 	row, err := catalog.GetRestore(ctx, f.sys, restoreID)

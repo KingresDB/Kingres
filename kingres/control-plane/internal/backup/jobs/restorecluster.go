@@ -642,9 +642,11 @@ type clusterReport struct {
 	Resolved     *ResolveReport `json:"resolved,omitempty"`
 	FirstPoint   string         `json:"firstRestorePoint,omitempty"`
 	FirstBackup  int64          `json:"firstBackupTask,omitempty"`
-	OldDirs      []oldDir       `json:"oldDirectories"`
-	Notes        []string       `json:"notes"`
-	LedgerOpen   []string       `json:"ledgerOpen,omitempty"`
+	// FirstBackupPending says that the restore still owes its first full backup (StartFirstBackups).
+	FirstBackupPending bool     `json:"firstBackupPending,omitempty"`
+	OldDirs            []oldDir `json:"oldDirectories"`
+	Notes              []string `json:"notes"`
+	LedgerOpen         []string `json:"ledgerOpen,omitempty"`
 	// Ledger is what each ledger chain recorded after the point (design 16); absent when the hooks cannot read the chains.
 	Ledger *restoreledger.Report `json:"ledger,omitempty"`
 }
@@ -693,11 +695,8 @@ func (t *Tasks) rcFinish(ctx context.Context, env *task.Env) error {
 	} else {
 		rep.FirstPoint = name
 	}
-	if id, err := r.hooks.FirstBackup(ctx, rep.Groups, "restore:"+strconv.FormatInt(r.in.RestoreID, 10)); err != nil {
-		rep.Notes = append(rep.Notes, "The first full backup after the restore did not start: "+err.Error()+". Until a full backup of every group is complete the cluster cannot be restored to a point before this restore.")
-	} else {
-		rep.FirstBackup = id
-	}
+	rep.FirstBackupPending = true // it is refused while this task is active: StartFirstBackups starts it afterwards
+	rep.Notes = append(rep.Notes, fmt.Sprintf(firstBackupNotYet, "the cluster"))
 	for _, g := range r.groups {
 		q := r.req(g, restoreinst.StepRelease, spec)
 		for _, s := range servers {

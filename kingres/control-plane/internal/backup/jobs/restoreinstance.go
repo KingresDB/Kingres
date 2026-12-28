@@ -50,7 +50,8 @@ type RestoreHooks interface {
 	Resolve(ctx context.Context) (ResolveReport, error)
 	// RebuildStandbys makes the standbys of the group again from the restored primary.
 	RebuildStandbys(ctx context.Context, group int) error
-	// FirstBackup starts the full backup of the groups as the last act of the restore (trigger afterRestore) and returns the id of its task.
+	// FirstBackup starts the full backup of the groups after the restore (trigger afterRestore) and returns the id of its task. It is refused while the restore task is
+	// active, so StartFirstBackups calls it afterwards.
 	FirstBackup(ctx context.Context, groups []int, actor string) (int64, error)
 }
 
@@ -83,9 +84,11 @@ type restoreReport struct {
 	Lost        string         `json:"lost"`
 	Resolve     *ResolveReport `json:"resolved,omitempty"`
 	FirstBackup int64          `json:"firstBackupTask,omitempty"`
-	OldDirs     []oldDir       `json:"oldDirectories"`
-	Notes       []string       `json:"notes,omitempty"`
-	LedgerOpen  []string       `json:"ledgerOpen,omitempty"`
+	// FirstBackupPending says that the restore still owes its first full backup (StartFirstBackups).
+	FirstBackupPending bool     `json:"firstBackupPending,omitempty"`
+	OldDirs            []oldDir `json:"oldDirectories"`
+	Notes              []string `json:"notes,omitempty"`
+	LedgerOpen         []string `json:"ledgerOpen,omitempty"`
 	// Ledger is what each ledger chain recorded after the point (design 16); absent when the hooks cannot read the chains.
 	Ledger       *restoreledger.Report `json:"ledger,omitempty"`
 	StepsOmitted []string              `json:"stepsLeftOut,omitempty"`
@@ -628,12 +631,8 @@ func (t *Tasks) riFinish(ctx context.Context, env *task.Env) error {
 		}
 	}
 	if t.Hooks != nil {
-		id, err := t.Hooks.FirstBackup(ctx, []int{r.in.GroupID}, "restore:"+strconv.FormatInt(r.in.RestoreID, 10))
-		if err != nil {
-			rep.Notes = append(rep.Notes, "The first full backup after the restore did not start: "+err.Error()+". Until a full backup of this group is complete the group cannot be restored to a point before this restore.")
-		} else {
-			rep.FirstBackup = id
-		}
+		rep.FirstBackupPending = true // it is refused while this task is active: StartFirstBackups starts it afterwards
+		rep.Notes = append(rep.Notes, fmt.Sprintf(firstBackupNotYet, "this group"))
 	}
 	rep.Ledger, rep.LedgerOpen = ledgerOf(ctx, t.Hooks)
 	rep.OldDirs = []oldDir{{Server: server}}

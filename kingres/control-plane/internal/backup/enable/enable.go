@@ -77,6 +77,8 @@ func reload(ctx context.Context, m Instances, id int) (bool, error) {
 // Enable switches archiving on for the instances. The compression of the state file is the one of the settings; an unsupported one (zstd, lz4) is refused here,
 // before anything is written, so that a cluster cannot be switched on with an archive that the helper would refuse every segment of.
 func Enable(ctx context.Context, m Instances, cfg Config, insts []Instance, pending PendingFunc) ([]Result, error) {
+	switchMu.Lock()
+	defer switchMu.Unlock()
 	if cfg.DataDir == "" || cfg.Helper == "" {
 		return nil, errors.New("backup enable: the helper and the data directory are needed")
 	}
@@ -88,9 +90,12 @@ func Enable(ctx context.Context, m Instances, cfg Config, insts []Instance, pend
 		return nil, fmt.Errorf("%w: %q (use gzip or none)", archive.ErrCompressionUnsupported, comp)
 	}
 	// the file that an instance made later is staged from (design 9.3), written before the instances so that none starts without it
-	if err := WriteServerConfig(cfg.DataDir, ServerConfig{Repository: cfg.Repository, ClusterID: cfg.ClusterID, Compression: comp, CompressionLvl: cfg.Settings.Archive.CompressionLevel,
+	cfgMu.Lock()
+	err := WriteServerConfig(cfg.DataDir, ServerConfig{Repository: cfg.Repository, ClusterID: cfg.ClusterID, Compression: comp, CompressionLvl: cfg.Settings.Archive.CompressionLevel,
 		DeadlineSeconds: cfg.Settings.Archive.HelperDeadlineSecs, TimeoutSeconds: cfg.Settings.Archive.TimeoutSeconds, KeepDays: cfg.Settings.Summaries.KeepDays, Helper: cfg.Helper,
-		Tunables: TunablesOf(cfg.Settings)}); err != nil {
+		Tunables: TunablesOf(cfg.Settings)})
+	cfgMu.Unlock()
+	if err != nil {
 		return nil, fmt.Errorf("backup enable: the file of the server: %w", err)
 	}
 	var out []Result
@@ -100,16 +105,10 @@ func Enable(ctx context.Context, m Instances, cfg Config, insts []Instance, pend
 		}
 		st := archive.State{Instance: in.ID, State: archive.StateActive, Repository: cfg.Repository, ClusterID: cfg.ClusterID, Lineage: in.Lineage,
 			Compression: comp, CompressionLvl: cfg.Settings.Archive.CompressionLevel, DeadlineSeconds: cfg.Settings.Archive.HelperDeadlineSecs, Tunables: TunablesOf(cfg.Settings)}
-		if err := archive.WriteState(archive.StatePath(cfg.DataDir, false, in.ID), st); err != nil {
-			return out, fmt.Errorf("instance %d: the state file: %w", in.ID, err)
-		}
 		blk := &instance.BackupBlock{Instance: in.ID, Helper: cfg.Helper, DataDir: cfg.DataDir, TimeoutSeconds: cfg.Settings.Archive.TimeoutSeconds,
 			KeepDays: cfg.Settings.Summaries.KeepDays, Summarize: in.Primary}
-		if err := m.UpdateManaged(ctx, in.ID, func(s *instance.ManagedSettings) error { s.Backup = blk; return nil }); err != nil {
-			return out, fmt.Errorf("instance %d: the managed settings: %w", in.ID, err)
-		}
-		if err := m.SetBackupAccess(in.ID, true); err != nil {
-			return out, fmt.Errorf("instance %d: the access rule: %w", in.ID, err)
+		if err := stage(ctx, m, cfg.DataDir, in.ID, st, blk); err != nil {
+			return out, err
 		}
 		r := Result{ID: in.ID}
 		var err error
@@ -126,42 +125,72 @@ func Enable(ctx context.Context, m Instances, cfg Config, insts []Instance, pend
 	return out, nil
 }
 
+// stage writes the state file, the block and the access rule of one instance, under its lock.
+func stage(ctx context.Context, m Instances, dataDir string, id int, st archive.State, blk *instance.BackupBlock) error {
+	defer lockInstance(id)()
+	if err := archive.WriteState(archive.StatePath(dataDir, false, id), st); err != nil {
+		return fmt.Errorf("instance %d: the state file: %w", id, err)
+	}
+	if err := m.UpdateManaged(ctx, id, func(s *instance.ManagedSettings) error { s.Backup = blk; return nil }); err != nil {
+		return fmt.Errorf("instance %d: the managed settings: %w", id, err)
+	}
+	if err := m.SetBackupAccess(id, true); err != nil {
+		return fmt.Errorf("instance %d: the access rule: %w", id, err)
+	}
+	return nil
+}
+
+// unstage writes what a switch-off writes for one instance, under its lock.
+func unstage(ctx context.Context, m Instances, dataDir string, id int) error {
+	defer lockInstance(id)()
+	p := archive.StatePath(dataDir, false, id)
+	st, err := archive.ReadState(p)
+	if err != nil {
+		return fmt.Errorf("instance %d: the state file: %w", id, err)
+	}
+	st.State, st.Abandoned = archive.StateOff, true
+	if err := archive.WriteState(p, st); err != nil {
+		return fmt.Errorf("instance %d: the state file: %w", id, err)
+	}
+	err = m.UpdateManaged(ctx, id, func(s *instance.ManagedSettings) error {
+		if s.Backup != nil {
+			b := *s.Backup
+			b.TimeoutSeconds, b.Summarize, b.Off = 0, false, true
+			s.Backup = &b
+		}
+		return nil
+	})
+	if err != nil {
+		return fmt.Errorf("instance %d: the managed settings: %w", id, err)
+	}
+	if err := m.SetBackupAccess(id, false); err != nil {
+		return fmt.Errorf("instance %d: the access rule: %w", id, err)
+	}
+	return nil
+}
+
 // Disable switches archiving off (design 9.6): the state of each instance becomes off with an abandon, which the helper answers for every segment by letting it go
 // and counting it, because a switch-off is the administrator's knowing break of the chain; the neutral values (no archive_timeout, no summarizer) are reloaded at once
 // so that nothing keeps forcing a segment every few minutes; the replication rule goes. The block stays until the next restart of the instance (archive_mode is
 // still always, and an empty archive_command with it would keep every segment); the file says archive_mode off, so PostgreSQL reports it as waiting for a restart, and
 // Manager.restart drops the block (RemoveBlock does the same when called).
 func Disable(ctx context.Context, m Instances, dataDir string, insts []Instance) ([]Result, error) {
+	switchMu.Lock()
+	defer switchMu.Unlock()
 	// an instance made from now on starts without an archive
-	if err := RemoveServerConfig(dataDir); err != nil {
+	cfgMu.Lock()
+	err := RemoveServerConfig(dataDir)
+	cfgMu.Unlock()
+	if err != nil {
 		return nil, fmt.Errorf("backup disable: the file of the server: %w", err)
 	}
 	var out []Result
 	for _, in := range insts {
-		p := archive.StatePath(dataDir, false, in.ID)
-		st, err := archive.ReadState(p)
-		if err != nil {
-			return out, fmt.Errorf("instance %d: the state file: %w", in.ID, err)
-		}
-		st.State, st.Abandoned = archive.StateOff, true
-		if err := archive.WriteState(p, st); err != nil {
-			return out, fmt.Errorf("instance %d: the state file: %w", in.ID, err)
-		}
-		err = m.UpdateManaged(ctx, in.ID, func(s *instance.ManagedSettings) error {
-			if s.Backup != nil {
-				b := *s.Backup
-				b.TimeoutSeconds, b.Summarize, b.Off = 0, false, true
-				s.Backup = &b
-			}
-			return nil
-		})
-		if err != nil {
-			return out, fmt.Errorf("instance %d: the managed settings: %w", in.ID, err)
-		}
-		if err := m.SetBackupAccess(in.ID, false); err != nil {
-			return out, fmt.Errorf("instance %d: the access rule: %w", in.ID, err)
+		if err := unstage(ctx, m, dataDir, in.ID); err != nil {
+			return out, err
 		}
 		r := Result{ID: in.ID}
+		var err error
 		if r.Reloaded, err = reload(ctx, m, in.ID); err != nil {
 			return out, fmt.Errorf("instance %d: reload: %w", in.ID, err)
 		}

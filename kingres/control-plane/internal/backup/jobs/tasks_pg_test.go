@@ -289,6 +289,21 @@ func TestARunBacksUpEveryGroupWhereItsPrimaryRuns(t *testing.T) {
 	}
 }
 
+// The first backup after a restore is asked for with the trigger afterRestore, which the record of a run does not take: the run is recorded as asked for, and runs.
+func TestTheRunAfterARestoreIsRecorded(t *testing.T) {
+	fake := engine.NewFake()
+	fake.Clock = steppingClock()
+	r := newRig(t, fake, fake, fake, map[int]string{0: "a"})
+	initFake(t, r, fake)
+	tk := r.run(KindRun, SubjectRun, RunSubjectID, RunInput{RepositoryID: r.repoID, Kind: "full", Groups: []int{0}, Trigger: "afterRestore"})
+	if tk.State != task.Done {
+		t.Fatalf("%s %+v", tk.State, tk.Error)
+	}
+	if run, err := catalog.RunOfTask(context.Background(), r.sys, tk.ID); err != nil || run.Trigger != "manual" || run.State != "complete" {
+		t.Fatalf("%+v %v", run, err)
+	}
+}
+
 // A group whose backup fails does not stop the others: the run is partial, the task fails and names the group, and what finished stays usable (design 20).
 func TestARunWhereOneGroupFailsIsPartial(t *testing.T) {
 	fake := engine.NewFake()
