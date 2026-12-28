@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/abandon"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/archive"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/enable"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
@@ -420,6 +421,10 @@ func TestAnInstanceMadeAfterTheSwitchOnStartsWithItsArchive(t *testing.T) {
 	// an abandoned instance stays abandoned: the state file says off and no start stages it again
 	st.State, st.Abandoned = archive.StateOff, true
 	if err := archive.WriteState(statePath, st); err != nil {
+		t.Fatal(err)
+	}
+	// the journal line is what tells an abandon from what a switch-off left behind
+	if err := abandon.Append(dataDir, abandon.Entry{Instance: 1, Kind: abandon.KindArchive, At: time.Now(), Lineage: st.Lineage}); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.Restart(ctx, 1); err != nil {

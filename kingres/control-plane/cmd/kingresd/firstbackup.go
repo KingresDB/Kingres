@@ -15,6 +15,7 @@ const firstBackupEvery = 15 * time.Second
 
 // startFirstBackups starts, on the manager leader, the full backup that a restore owes once its task has ended (jobs.StartFirstBackups).
 func (p *backupParts) startFirstBackups(ctx context.Context, wg *sync.WaitGroup, isLeader func(ctx context.Context) bool, log *slog.Logger) {
+	refused := "" // the refusal that was logged: it is said once, not at every try
 	retryAfterRoles(ctx, wg, firstBackupEvery, func(bg context.Context) {
 		if !isLeader(bg) {
 			return
@@ -25,8 +26,12 @@ func (p *backupParts) startFirstBackups(ctx context.Context, wg *sync.WaitGroup,
 		if len(ids) > 0 {
 			log.Info("started the first full backup after a restore", "tasks", ids)
 		}
-		if err != nil {
-			log.Debug("the first full backup after a restore is not started yet", "error", err)
+		switch {
+		case err == nil:
+			refused = ""
+		case err.Error() != refused:
+			refused = err.Error()
+			log.Warn("the first full backup after a restore is not started yet; it is tried again", "error", err)
 		}
 	})
 }

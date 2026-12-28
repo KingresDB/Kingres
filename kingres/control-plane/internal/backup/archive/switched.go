@@ -22,11 +22,18 @@ import (
 // timeline starts. What such copies hold after the switch point is not the same from server to server (records that no other server received, or what the file held before it
 // was used again), while the archive takes one object for one name. So the archiver of every server but the first stayed on that segment for ever.
 
-// CoveredUpToSwitch reports whether the archive holds all that a timeline history takes from the segment at path: the timeline of the segment was left inside this very
-// segment, and the object of the same name equals the file up to the switch point. Then the differing rest belongs to no recorded timeline and the file need not be kept.
+// CoveredUpToSwitch reports whether the archive holds all that a timeline history takes from the segment at path: this server has left the timeline of the segment,
+// the timeline was left inside this very segment, and the object of the same name equals the file up to the switch point. Then the differing rest belongs to no
+// recorded timeline and the file need not be kept.
 //
 // The switch point is the latest one that any history file, in the archive or beside the segment, records for that timeline, and at least one history in the archive
 // has to record it. A segment that a history takes to its end or beyond is not covered: it must be equal whole. Nothing is written or removed here.
+//
+// That this server has left the timeline takes two things from its own pg_wal, the directory of the segment. A history file there records the switch: a primary that
+// is still on the timeline has none (it fetches no history, and a server that was promoted never returns to an earlier timeline), while the archive may well hold the
+// history of a promotion that was rejected. And a segment of a later timeline, at this position or after it, lies there: a standby fetches the history of its upstream
+// also when it does not follow that timeline, but it receives no WAL of it. PostgreSQL never removes a history file from pg_wal, and a server that has followed
+// keeps writing segments of its new timeline; until the first one is there the archiver is refused and tries again.
 func (a Archive) CoveredUpToSwitch(ctx context.Context, path, name, tmpDir string) (switchLSN uint64, covered bool, err error) {
 	w, err := repo.ParseWALName(name)
 	if err != nil || w.Kind != repo.WALSegment {
@@ -47,7 +54,7 @@ func (a Archive) CoveredUpToSwitch(ctx context.Context, path, name, tmpDir strin
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 
-	latest, archived := uint64(0), false
+	latest, archived, here := uint64(0), false, false
 	consider := func(p string, inArchive bool) error {
 		b, err := os.ReadFile(p) //nolint:gosec // a history file of the archive or of pg_wal
 		if err != nil {
@@ -58,7 +65,7 @@ func (a Archive) CoveredUpToSwitch(ctx context.Context, path, name, tmpDir strin
 			return fmt.Errorf("%s: %w", filepath.Base(p), err)
 		}
 		if ok {
-			latest, archived = max(latest, lsn), archived || inArchive
+			latest, archived, here = max(latest, lsn), archived || inArchive, here || !inArchive
 		}
 		return nil
 	}
@@ -91,8 +98,11 @@ func (a Archive) CoveredUpToSwitch(ctx context.Context, path, name, tmpDir strin
 			return 0, false, err
 		}
 	}
-	if !archived || latest <= start || latest >= start+seg {
+	if !archived || !here || latest <= start || latest >= start+seg {
 		return 0, false, nil
+	}
+	if later, err := holdsLaterTimeline(filepath.Dir(path), w); err != nil || !later {
+		return 0, false, err
 	}
 	dest := filepath.Join(tmp, name)
 	if err := a.Fetch(ctx, name, dest); err != nil {
@@ -103,6 +113,24 @@ func (a Archive) CoveredUpToSwitch(ctx context.Context, path, name, tmpDir strin
 		return 0, false, err
 	}
 	return latest, true, nil
+}
+
+// holdsLaterTimeline reports whether dir holds a segment of a later timeline than w at the position of w or after it.
+func holdsLaterTimeline(dir string, w repo.WALName) (bool, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false, err
+	}
+	for _, e := range entries {
+		o, err := repo.ParseWALName(e.Name())
+		if err != nil || o.Kind != repo.WALSegment || o.Timeline <= w.Timeline {
+			continue
+		}
+		if o.LogID > w.LogID || (o.LogID == w.LogID && o.SegID >= w.SegID) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // switchPoint reads the point at which a timeline history (the lines "parent timeline, switch point, reason") leaves the timeline tli.

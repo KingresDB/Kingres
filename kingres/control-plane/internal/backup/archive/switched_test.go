@@ -21,24 +21,35 @@ func switched(before, after byte) []byte {
 const seg3 = "000000010000000000000003"
 
 func TestPushLetsGoTheEndOfATimelineThatTheArchiveHolds(t *testing.T) {
+	at := func(lsn string) map[string]string {
+		return map[string]string{"00000002.history": "1\t" + lsn + "\tx\n"}
+	}
+	const followed = "000000020000000000000003"
 	for _, c := range []struct {
 		name string
 		// histories of the archive and of pg_wal
 		archived, local map[string]string
-		file            []byte
-		code            int
+		// the segment of a later timeline that pg_wal holds ("" none)
+		later string
+		file  []byte
+		code  int
 	}{
-		{name: "what differs is after the switch point", archived: map[string]string{"00000002.history": "1\t0/380000\tx\n"}, file: switched(1, 3), code: 0},
-		{name: "what differs is before the switch point", archived: map[string]string{"00000002.history": "1\t0/380000\tx\n"}, file: switched(4, 2), code: 1},
-		{name: "no history", file: switched(1, 3), code: 1},
-		{name: "the history is only in pg_wal", local: map[string]string{"00000002.history": "1\t0/380000\tx\n"}, file: switched(1, 3), code: 1},
-		{name: "the timeline is left in a later segment", archived: map[string]string{"00000002.history": "1\t0/500000\tx\n"}, file: switched(1, 3), code: 1},
+		{name: "what differs is after the switch point", archived: at("0/380000"), local: at("0/380000"), later: followed, file: switched(1, 3), code: 0},
+		{name: "the later timeline has gone on", archived: at("0/380000"), local: at("0/380000"), later: "000000020000000000000007", file: switched(1, 3), code: 0},
+		{name: "what differs is before the switch point", archived: at("0/380000"), local: at("0/380000"), later: followed, file: switched(4, 2), code: 1},
+		{name: "a primary that is still on the timeline, a rejected promotion in the archive", archived: at("0/380000"), file: switched(1, 3), code: 1},
+		{name: "a standby that fetched the history and did not follow", archived: at("0/380000"), local: at("0/380000"), file: switched(1, 3), code: 1},
+		{name: "only an earlier segment of the later timeline", archived: at("0/380000"), local: at("0/380000"), later: "000000020000000000000002", file: switched(1, 3), code: 1},
+		{name: "no history", later: followed, file: switched(1, 3), code: 1},
+		{name: "the history is only in pg_wal", local: at("0/380000"), later: followed, file: switched(1, 3), code: 1},
+		{name: "the timeline is left in a later segment", archived: at("0/500000"), local: at("0/500000"), later: followed, file: switched(1, 3), code: 1},
 		{name: "another branch leaves the timeline later", archived: map[string]string{"00000002.history": "1\t0/380000\tx\n", "00000003.history": "1\t0/500000\tx\n"},
+			local: at("0/380000"), later: followed, file: switched(1, 3), code: 1},
+		{name: "pg_wal knows a later branch", archived: at("0/380000"), local: map[string]string{"00000003.history": "1\t0/500000\tx\n"}, later: followed,
 			file: switched(1, 3), code: 1},
-		{name: "pg_wal knows a later branch", archived: map[string]string{"00000002.history": "1\t0/380000\tx\n"}, local: map[string]string{"00000003.history": "1\t0/500000\tx\n"},
-			file: switched(1, 3), code: 1},
-		{name: "the timeline is left where the segment begins", archived: map[string]string{"00000002.history": "1\t0/300000\tx\n"}, file: switched(1, 3), code: 1},
-		{name: "a history that leaves another timeline", archived: map[string]string{"00000003.history": "1\t0/200000\tx\n2\t0/380000\tx\n"}, file: switched(1, 3), code: 1},
+		{name: "the timeline is left where the segment begins", archived: at("0/300000"), local: at("0/300000"), later: followed, file: switched(1, 3), code: 1},
+		{name: "a history that leaves another timeline", archived: map[string]string{"00000003.history": "1\t0/200000\tx\n2\t0/380000\tx\n"},
+			local: map[string]string{"00000003.history": "1\t0/200000\tx\n2\t0/380000\tx\n"}, later: "000000030000000000000003", file: switched(1, 3), code: 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			r := newRig(t, StateActive)
@@ -57,6 +68,9 @@ func TestPushLetsGoTheEndOfATimelineThatTheArchiveHolds(t *testing.T) {
 			wal := t.TempDir()
 			for name, h := range c.local {
 				writeSeg(t, wal, name, []byte(h))
+			}
+			if c.later != "" {
+				writeSeg(t, wal, c.later, []byte("a"))
 			}
 			if code := push(seg3, c.file, wal); code != c.code {
 				t.Fatalf("exit %d, want %d: %s", code, c.code, r.stderr.String())

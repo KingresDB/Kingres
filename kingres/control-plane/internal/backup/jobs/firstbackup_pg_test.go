@@ -7,6 +7,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
+	"strings"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
 )
@@ -33,6 +35,13 @@ func (f *riFixture) wantFirstBackup(restoreID int64) {
 		}
 		return n
 	}
+	note := func() bool {
+		row, err := catalog.GetRestore(ctx, f.sys, restoreID)
+		return err == nil && strings.Contains(string(row.Result), firstBackupAwaited)
+	}
+	if !note() {
+		t.Fatal("the report does not say that the backup is owed")
+	}
 	hooks := f.tasks.Hooks
 	f.tasks.Hooks = refusingHooks{hooks}
 	if ids, err := f.tasks.StartFirstBackups(ctx); err == nil || len(ids) != 0 || !read().Pending {
@@ -42,10 +51,28 @@ func (f *riFixture) wantFirstBackup(restoreID int64) {
 	if ids, err := f.tasks.StartFirstBackups(ctx); err != nil || len(ids) != 1 || ids[0] != 4242 {
 		t.Fatalf("the start: %v %v", ids, err)
 	}
-	if n := read(); n.Task != 4242 || n.Pending {
-		t.Fatalf("the report: %+v", n)
+	if n := read(); n.Task != 4242 || n.Pending || note() {
+		t.Fatalf("the report: %+v, note %v", n, note())
 	}
 	if ids, err := f.tasks.StartFirstBackups(ctx); err != nil || len(ids) != 0 {
 		t.Fatalf("it was started again: %v %v", ids, err)
+	}
+	// the record of the task in the report failed: the task is there, and no second backup is started
+	var id int64
+	if err := f.sys.QueryRow(ctx, `INSERT INTO kingres_cp.task (kind, state, subject_type, subject_id, created_by) VALUES ($1, 'done', 'backup.run', 'first', $2) RETURNING id`,
+		KindRun, "restore:"+strconv.FormatInt(restoreID, 10)).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.sys.Exec(ctx, `UPDATE kingres_cp.backup_restore SET result = (result - 'firstBackupTask') || '{"firstBackupPending": true, "big": 9007199254740993}' WHERE id = $1`, restoreID); err != nil {
+		t.Fatal(err)
+	}
+	f.tasks.Hooks = refusingHooks{hooks}
+	defer func() { f.tasks.Hooks = hooks }()
+	if ids, err := f.tasks.StartFirstBackups(ctx); err != nil || len(ids) != 1 || ids[0] != id {
+		t.Fatalf("a second backup was asked for: %v %v", ids, err)
+	}
+	row, err := catalog.GetRestore(ctx, f.sys, restoreID)
+	if err != nil || !strings.Contains(string(row.Result), "9007199254740993") {
+		t.Fatalf("a number of the report changed: %s %v", row.Result, err)
 	}
 }

@@ -91,3 +91,32 @@ func TestCheckArchiveListsForeignObjectsAndAConflictSaysWhy(t *testing.T) {
 		t.Fatalf("%d %q", code, ReadConflict(r.dataDir, 1))
 	}
 }
+
+// What a refused push says about the object in its way.
+func TestAConflictSaysWhoWroteTheObject(t *testing.T) {
+	r := newRig(t, StateActive)
+	ctx := context.Background()
+	own, _ := strconv.ParseUint(lin.SystemIdentifier, 10, 64)
+	push := func(name string, content []byte) int {
+		return r.h.Main(ctx, []string{"push", "--instance", "1", writeSeg(t, t.TempDir(), name, content)})
+	}
+	conflict := func(name string, first, second []byte, want string) {
+		t.Helper()
+		if first != nil && push(name, first) != 0 {
+			t.Fatal(name, r.stderr.String())
+		}
+		if code := push(name, second); code != 1 {
+			t.Fatalf("%s: exit %d", name, code)
+		}
+		if c := ReadConflict(r.dataDir, 1); !strings.Contains(c, want) {
+			t.Fatalf("%s: the note %q, want %q", name, c, want)
+		}
+	}
+	changed := walPage(own)
+	changed = append(changed, 1)
+	conflict(seg1, walPage(own), changed, "the same database system wrote both")
+	conflict("00000002.history", []byte("1\t0/3000000\tx\n"), []byte("1\t0/4000000\tx\n"), "A history file names no writer")
+	// an object that cannot be read as a WAL file is not called the file of this system, nor a foreign one
+	const next = "000000010000000000000002"
+	conflict(next, []byte("abc"), walPage(own), "it could not be read to tell which database system wrote it")
+}
