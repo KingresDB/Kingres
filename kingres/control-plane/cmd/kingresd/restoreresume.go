@@ -15,12 +15,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/jobs"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorestate"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/config"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgconninfo"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
-	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
 // A paused restore of a cluster holds the clients out, and a sign-in is a session of a client: after the groups were promoted nobody can sign in to resume it, and the
@@ -38,6 +39,11 @@ func restoreResumeLocal(cfg config.Config, m *instance.Manager, x backupExitArgs
 	if strings.TrimSpace(x.reason) == "" {
 		return errors.New("give a reason with -reason")
 	}
+	if err := windowRefusal(cfg.DataDir, int64(x.instance)); err != nil {
+		return err
+	}
+	// the other ways on, when this one finds nothing to resume or no system database
+	hint := restartHint(cfg.DataDir, int64(x.instance))
 	located, err := locateGroup(m, 0)
 	if err != nil {
 		return err
@@ -49,7 +55,7 @@ func restoreResumeLocal(cfg config.Config, m *instance.Manager, x backupExitArgs
 		}
 	}
 	if id == 0 {
-		return errors.New("this server does not run the primary of the map group: run the command on the server that does")
+		return errors.New("this server does not run the primary of the map group: run the command on the server that does" + hint)
 	}
 	managed, err := m.Managed(id)
 	if err != nil {
@@ -79,30 +85,50 @@ func restoreResumeLocal(cfg config.Config, m *instance.Manager, x backupExitArgs
 	defer cancel()
 	c, err := pgx.Connect(ctx, dsn)
 	if err != nil {
-		return fmt.Errorf("connecting to the system database: %w", err)
+		return fmt.Errorf("connecting to the system database: %w%s", err, hint)
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
-	taskID, err := resumeRestoreTask(ctx, c, int64(x.instance), "resumed on the server by "+actor+": "+x.reason)
+	taskID, err := resumeRestoreTask(ctx, c, int64(x.instance), jobs.LocalResumeNote+actor+": "+x.reason)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w%s", err, hint)
 	}
 	fmt.Fprintf(out, "restore %d: its task %d is pending again; the kingresd that leads runs it from the step that failed\n", x.instance, taskID)
 	return nil
 }
 
-// resumeRestoreTask makes the paused task of the restore pending, with note as its detail until a step says something else.
+// windowRefusal refuses to resume a restore that has no task to resume (jobs.WindowOpen), and says what goes on with it. The journal is mirrored to every server.
+func windowRefusal(dataDir string, restoreID int64) error {
+	j, ok, err := restorestate.ReadJournal(dataDir)
+	if err != nil {
+		return err
+	}
+	if !ok || j.RestoreID != restoreID || !jobs.WindowOpen(j) {
+		return nil
+	}
+	return fmt.Errorf("restore %d has not written its task into the restored system database yet (its groups are not all promoted): there is nothing to resume. "+
+		"Deal with the cause, then restart kingresd on %s, which ran the restore: it goes on from its journal", restoreID, j.Executor)
+}
+
+// restartHint is what an error of the local resume adds when the journal of this server is that of the restore: where the system database has no task of the restore, the way
+// on is the kingresd of the executor.
+func restartHint(dataDir string, restoreID int64) string {
+	j, ok, err := restorestate.ReadJournal(dataDir)
+	if err != nil || !ok || j.RestoreID != restoreID || j.Executor == "" {
+		return ""
+	}
+	return fmt.Sprintf(". If the system database does not know the restore yet (from the first promotion until the step 'reconciled' of the journal), restart kingresd on %s, "+
+		"which ran the restore: it goes on from its journal", j.Executor)
+}
+
+// resumeRestoreTask makes the paused task of the restore pending, with note as its detail until a step says something else. State and detail are one statement: what
+// refuses it leaves the reason of the pause.
 func resumeRestoreTask(ctx context.Context, c *pgx.Conn, restoreID int64, note string) (int64, error) {
 	var taskID int64
-	err := c.QueryRow(ctx, `SELECT id FROM kingres_cp.task WHERE kind IN ('backup.restore.cluster', 'backup.restore.instance') AND state = 'paused'
-		AND input->>'restoreId' = $1::text ORDER BY id DESC LIMIT 1`, fmt.Sprint(restoreID)).Scan(&taskID)
+	err := c.QueryRow(ctx, `UPDATE kingres_cp.task SET state = 'pending', cancel_requested = false, updated_at = clock_timestamp(), progress = jsonb_set(progress, '{detail}', to_jsonb($2::text))
+		WHERE id = (SELECT id FROM kingres_cp.task WHERE kind IN ('backup.restore.cluster', 'backup.restore.instance') AND state = 'paused' AND input->>'restoreId' = $1::text ORDER BY id DESC LIMIT 1)
+		AND state = 'paused' RETURNING id`, fmt.Sprint(restoreID), note).Scan(&taskID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, fmt.Errorf("restore %d has no paused task", restoreID)
 	}
-	if err != nil {
-		return 0, err
-	}
-	if _, err := c.Exec(ctx, `UPDATE kingres_cp.task SET progress = jsonb_set(progress, '{detail}', to_jsonb($2::text)) WHERE id = $1 AND state = 'paused'`, taskID, note); err != nil {
-		return 0, err
-	}
-	return taskID, task.NewPGStore(c).Resume(ctx, taskID)
+	return taskID, err
 }

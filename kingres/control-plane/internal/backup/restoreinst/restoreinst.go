@@ -249,7 +249,12 @@ func (r *Restorer) StartPaused(ctx context.Context, p Params) (reached string, e
 		return "", fmt.Errorf("the state of restore %d: %w", p.RestoreID, err)
 	}
 	if st.Promoted {
-		return "", errors.New("the restored instance was promoted already")
+		// a run that goes on after a kingresd was started again: the instance is the restored primary and only has to run
+		up, err := r.Host.Running(ctx, p.InstanceID)
+		if err == nil && !up {
+			err = r.Host.Start(ctx, p.InstanceID, st.Options)
+		}
+		return "promoted", err
 	}
 	// the restored directory has the access files of the instance as it was when the backup was taken: they are made right before it serves
 	if h, ok := r.Host.(accessPreparer); ok {

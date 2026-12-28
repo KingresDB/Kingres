@@ -141,6 +141,8 @@ type riRun struct {
 }
 
 func (t *Tasks) riLoad(ctx context.Context, env *task.Env) (*riRun, error) {
+	// before anything: the claim by the poll loop writes its own detail over the note
+	logLocalResume(env)
 	if err := checkHeld(ctx); err != nil {
 		return nil, err
 	}

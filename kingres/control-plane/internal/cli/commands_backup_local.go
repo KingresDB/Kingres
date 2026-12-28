@@ -195,13 +195,13 @@ func localRestoreResumeCommand() *Command {
 		Name:  "backup restore resume-local",
 		Short: "resume a paused restore on the server of the map group's primary, with no sign-in",
 		Usage: "--restore N --reason TEXT [--confirm \"N resume\"]",
-		Long: "A restore that pauses after its groups were promoted keeps the clients held out, and a sign-in is a session of a client: 'backup restore resume' cannot be asked then,\n" +
-			"and 'backup restore rollback-local' refuses. Deal with the cause that the task names (the log of kingresd says it), then run this as the service user on the server that runs\n" +
+		Long: "A restore that pauses after the map group was promoted keeps the clients held out, and a sign-in is a session of a client: 'backup restore resume' cannot be asked then,\n" +
+			"and 'backup restore rollback-local' refuses. (Before the map group is promoted there is no task to resume: restart kingresd on the server that ran the restore.) Deal with the cause that the task names (the log of kingresd says it), then run this as the service user on the server that runs\n" +
 			"the primary of the map group, beside the running kingresd: the paused task becomes pending and runs again from the step that failed.",
 		Flags: func(fs *flag.FlagSet) {
 			restore, reason, typed, kingresd, dir = 0, "", "", "", ""
 			fs.Int64Var(&restore, "restore", 0, "the id of the restore (required)")
-			fs.StringVar(&reason, "reason", "", "why (required; it shows on the task)")
+			fs.StringVar(&reason, "reason", "", "why (required; recorded in the log of kingresd)")
 			fs.StringVar(&typed, "confirm", "", "the typed confirmation, \"N resume\" (asked for on a terminal when left out)")
 			fs.StringVar(&kingresd, "kingresd", "", "the kingresd binary (default: beside kingres-cli or on the path)")
 			fs.StringVar(&dir, "data-dir", "", "the data directory of kingresd (default: its own default or setting)")

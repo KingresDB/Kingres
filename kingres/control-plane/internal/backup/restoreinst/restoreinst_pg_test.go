@@ -315,6 +315,16 @@ func TestRestoreToTheEndOfTheArchive(t *testing.T) {
 	if _, err := r.rs.Promote(ctx, p); err != nil {
 		t.Fatal(err)
 	}
+	// a restore that goes on after a kingresd was started again asks for the start once more: the promoted instance, which went down with it, runs again
+	if err := r.host.Stop(ctx, p.InstanceID); err != nil {
+		t.Fatal(err)
+	}
+	if reached, err := r.rs.StartPaused(ctx, p); err != nil || reached != "promoted" {
+		t.Fatalf("%q %v", reached, err)
+	}
+	if up, err := r.host.Running(ctx, p.InstanceID); err != nil || !up {
+		t.Fatalf("the promoted instance does not run: %v %v", up, err)
+	}
 	c := r.conn()
 	// everything archived is back (rows up to 2200), what was not archived (the last 100) is the bound of an instance restore
 	if n := r.count(c); n != 2200 {

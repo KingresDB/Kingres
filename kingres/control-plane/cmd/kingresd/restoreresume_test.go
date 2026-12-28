@@ -5,8 +5,11 @@ package main
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorestate"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgtest"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 )
@@ -47,5 +50,37 @@ func TestResumeRestoreTask(t *testing.T) {
 	}
 	if state != "pending" || detail != "why" || other != "done" {
 		t.Fatalf("%s %s %s", state, detail, other)
+	}
+}
+
+// A restore that has no task yet is not resumed; the refusal names the server whose kingresd goes on with it.
+func TestResumeRefusedInTheWindow(t *testing.T) {
+	dir := t.TempDir()
+	j := restorestate.Journal{RestoreID: 7, Kind: "cluster", Executor: "server-a"}
+	write := func(step string) {
+		j.Mark(step, "", time.Now())
+		if err := restorestate.WriteJournal(dir, &j, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := windowRefusal(dir, 7); err != nil {
+		t.Fatal(err)
+	}
+	write("stop")
+	if err := windowRefusal(dir, 7); err == nil || !strings.Contains(err.Error(), "restart kingresd on server-a") {
+		t.Fatal(err)
+	}
+	if h := restartHint(dir, 7); !strings.Contains(h, "restart kingresd on server-a") {
+		t.Fatal(h)
+	}
+	if h := restartHint(dir, 8); h != "" {
+		t.Fatal(h)
+	}
+	if err := windowRefusal(dir, 8); err != nil {
+		t.Fatal(err)
+	}
+	write("reconciled")
+	if err := windowRefusal(dir, 7); err != nil {
+		t.Fatal(err)
 	}
 }
