@@ -240,7 +240,7 @@ func (m *Manager) Remove(ctx context.Context, id int) error {
 		}
 	}
 	dir, _ := m.Dir(id)
-	if err := os.RemoveAll(dir); err != nil {
+	if err := m.removeTree(dir); err != nil {
 		return fmt.Errorf("instance: removing %s: %w", dir, err)
 	}
 	if sock, err := m.SocketDir(id); err == nil && m.sockBase != "" {

@@ -135,7 +135,7 @@ func (m *Manager) InitStandby(ctx context.Context, s StandbySpec) (err error) {
 	}
 	defer func() {
 		if err != nil {
-			if rmErr := os.RemoveAll(dir); rmErr != nil {
+			if rmErr := m.removeTree(dir); rmErr != nil {
 				m.log.Error("removing failed standby directory", "dir", dir, "error", rmErr)
 			}
 			_ = os.RemoveAll(sock)
