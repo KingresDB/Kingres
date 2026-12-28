@@ -37,7 +37,7 @@ See the `[0.6.0]` section of the [CHANGELOG](../../CHANGELOG.md) for the whole r
 
 **Going back.** Once every server has run 0.6.0, one server set back to 0.5.6 does not start its primaries and no failover takes over: its groups are down until 0.6.0 runs there again. After a restore of the cluster from a backup made on 0.5.6 the extensions are at 0.14 again: update them again, in `kingres_system` too.
 
-**Measured** in one trial with three servers in Docker on one machine; your times will differ. Replacing a server that held a primary stopped the writes of its group for about 3 to 6 seconds. A planned switchover while the cluster was mixed stopped them for about 7 seconds. A server killed while the cluster was mixed: the map group failed over in 40 seconds; another group was without a primary for 230 seconds, of which 3 minutes 46 seconds were the wait after a switchover made shortly before. A restore of the cluster took 129 seconds.
+**Measured** in one trial with three servers in Docker on one machine; your times will differ. Replacing a server that held a primary stopped the writes of its group for about 6 to 8 seconds, once for 25 seconds. A planned switchover while the cluster was mixed stopped them for about 7 seconds. A server killed while the cluster was mixed: the map group failed over in 40 seconds; another group was without a primary for 230 seconds, of which 3 minutes 46 seconds were the wait after a switchover made shortly before. A restore of the cluster took 129 seconds.
 
 Two things change for scripts, and one for the order of the update, whatever else the release brings:
 
