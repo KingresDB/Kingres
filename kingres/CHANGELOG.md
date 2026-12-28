@@ -10,7 +10,7 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ### Changed (issue 120)
 
-- An old primary that a planned switchover had stopped comes back by itself after a promotion that did not happen: the retake ends the mark of the hand-over, after proof from every server.
+- An old primary that a planned switchover had stopped comes back by itself after a promotion that did not happen: the retake ends the mark of the hand-over. When the candidate had taken no epoch, the records of a majority are proof enough, so the group comes back while the candidate is still down; otherwise every server has to answer.
 - The repair of a held primary waits only for an unfinished failover of its own group. A failover of another group that waited for an operator kept it from coming back (a failover with the map group and a restore of the preferred primaries still count for every group).
 - The same repair leaves a group alone that a restore of the cluster or of its instance holds. It could let the clients in again while a restore of the cluster still held them, and what they wrote then was lost with the restore.
 - A failover that pauses because data could be lost names both ways out, cancelling first (`kingres-cli task cancel`, or `failover abandon` for the map group), then `allowDataLoss`.
