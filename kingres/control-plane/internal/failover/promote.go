@@ -60,6 +60,9 @@ type PromoteOptions struct {
 	// KS007, which is never repeated against a node that did not answer before it
 	// has been asked (the node may be healthy and slow, or stuck).
 	Probe func(ctx context.Context) bool
+	// BeforeCall is run before every call of kingres.promote_node, so that a preparation of the new primary that could not be made before (it did not accept a
+	// connection yet) is made before the call that needs it. It reports nothing: promote_node's own answer decides.
+	BeforeCall func(ctx context.Context)
 	// ReapplyList re-applies the empty list on NEW (a KS009 for NEW's own list).
 	ReapplyList func(ctx context.Context) error
 	// Detail receives a line for the step detail.
@@ -141,6 +144,9 @@ func RunPromoteNode(ctx context.Context, cat Catalog, o PromoteOptions) (Promote
 		}
 		if out.Calls >= o.MaxCalls {
 			return out, &PauseError{Reason: fmt.Sprintf("kingres.promote_node did not answer \"already\" in %d calls; read the answers in the report, then repeat the request", o.MaxCalls)}
+		}
+		if o.BeforeCall != nil {
+			o.BeforeCall(ctx)
 		}
 		res, err := cat.PromoteNode(ctx, o.DB, o.NewNode)
 		if err != nil {

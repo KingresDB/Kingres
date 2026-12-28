@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -20,6 +21,12 @@ type remoteConnector interface {
 	RemoteConn(ctx context.Context, host string, port int, db string) (*pgx.Conn, error)
 }
 
+// The bounds of SystemExtensionsBehind: of the whole pass, and of one primary.
+const (
+	systemBehindWait       = time.Minute
+	systemBehindPerPrimary = 10 * time.Second
+)
+
 // SystemExtensionsBehind reads the system database of the primary of every shard group and says, by extension, where it is not at the version of the package of that
 // primary's server ("group 1 (b:6433) has 0.14, the package has 0.15"). unread says that a primary could not be read, so that the absence of a finding says nothing.
 // A cluster with no catalog, and a connector that cannot reach other instances, give nothing.
@@ -28,6 +35,8 @@ func (o *Ops) SystemExtensionsBehind(ctx context.Context) (behind map[string][]s
 	if !ok {
 		return nil, false, nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, systemBehindWait)
+	defer cancel()
 	c, err := o.Service.ServiceConn(ctx, sysdb.Database)
 	if err != nil {
 		return nil, true, err
@@ -57,6 +66,8 @@ func (o *Ops) SystemExtensionsBehind(ctx context.Context) (behind map[string][]s
 	var bad []error
 	for _, p := range primaries {
 		err := func() error {
+			ctx, cancel := context.WithTimeout(ctx, systemBehindPerPrimary) // one primary that does not answer does not use up the time of the others
+			defer cancel()
 			pc, err := rc.RemoteConn(ctx, p.host, p.port, sysdb.Database)
 			if err != nil {
 				return err

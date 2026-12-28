@@ -1543,11 +1543,14 @@ func (r *Runner) catalogFollows(ctx context.Context, env *task.Env, sc *stepCtx)
 	for _, t := range targets {
 		o := r.promoteOptions(ctx, sc, gr, nw, run.ExpectedTerm)
 		o.NewNode, o.DB = t.newID, t.db
-		r.updatePromoted(ctx, sc, t)
+		updateFailure := r.updatePromoted(sc, t, &o)
 		out, err := r.promoteNodePastPromotion(ctx, sc, nw, run.ExpectedTerm, o)
 		if err != nil {
 			var pe *PauseError
 			if errors.As(err, &pe) {
+				if why := updateFailure(); why != "" {
+					pe.Reason += "; kingres_shard on the new primary could not be updated: " + why
+				}
 				r.Plan.Alert(ctx, "failoverBlocked", "critical", subjectOf(sc.group, sc.old()), "database "+t.db+": "+pe.Reason, true)
 			}
 			return err
@@ -1579,25 +1582,41 @@ func (r *Runner) catalogFollows(ctx context.Context, env *task.Env, sc *stepCtx)
 	return nil
 }
 
-// updatePromoted brings the sharding extension of database t.db on the new primary to the version that promote_node expects, so that the promotion of a group never
-// depends on the job that updates the system databases having run. A failure is told and left to the answer of promote_node; the repeated request asks again.
-func (r *Runner) updatePromoted(ctx context.Context, sc *stepCtx, t dbTarget) {
+// updatePromoted sets o.BeforeCall so that the sharding extension of database t.db on the new primary is brought to the version that promote_node expects before each
+// call, until that has succeeded once: the promotion of a group never depends on the job that updates the system databases having run, and a new primary that does not
+// accept a connection at the first call is updated before a later one. A failure is told (once per cause) and left to the answer of promote_node; the returned function
+// gives the cause of the last attempt that failed, "" when the last one did not.
+func (r *Runner) updatePromoted(sc *stepCtx, t dbTarget, o *PromoteOptions) (failure func() string) {
+	var why string
+	failure = func() string { return why }
 	u, ok := r.Cat.(PromotedUpdater)
 	if !ok {
-		return
+		return failure
 	}
-	for _, n := range t.nodes {
-		if n.ID != t.newID {
-			continue
+	done := false
+	o.BeforeCall = func(ctx context.Context) {
+		if done {
+			return
 		}
-		from, to, err := u.EnsureExtensionCurrentAt(ctx, t.db, n.Host, n.Port)
-		switch {
-		case err != nil:
-			sc.event(ctx, "extensionUpdateFailed", map[string]any{"database": t.db, "error": err.Error()})
-		case to != "":
-			sc.event(ctx, "extensionUpdated", map[string]any{"database": t.db, "extension": "kingres_shard", "from": from, "to": to})
+		for _, n := range t.nodes {
+			if n.ID != t.newID {
+				continue
+			}
+			from, to, err := u.EnsureExtensionCurrentAt(ctx, t.db, n.Host, n.Port)
+			if err != nil {
+				if err.Error() != why {
+					why = err.Error()
+					sc.event(ctx, "extensionUpdateFailed", map[string]any{"database": t.db, "error": why})
+				}
+				continue
+			}
+			why, done = "", true
+			if to != "" {
+				sc.event(ctx, "extensionUpdated", map[string]any{"database": t.db, "extension": "kingres_shard", "from": from, "to": to})
+			}
 		}
 	}
+	return failure
 }
 
 // checkCatalog reads the result back: promote_node can report success although a node
@@ -1657,6 +1676,7 @@ func (r *Runner) checkCatalogRun(ctx context.Context, env *task.Env, sc *stepCtx
 			}
 			o := r.promoteOptions(ctx, sc, gr, nw, run.ExpectedTerm)
 			o.NewNode, o.DB = t.newID, t.db
+			r.updatePromoted(sc, t, &o)
 			if _, err := r.promoteNodePastPromotion(ctx, sc, nw, run.ExpectedTerm, o); err != nil {
 				return err
 			}

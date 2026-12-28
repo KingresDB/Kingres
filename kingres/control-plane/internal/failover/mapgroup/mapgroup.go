@@ -776,22 +776,34 @@ func (r *Runner) catalogFollows(ctx context.Context, j journal.Journal) (bool, e
 		if id == 0 {
 			return false, failover.Fail(failover.CodeBadPromoteTarget, false, "the catalog of database %s does not have the standby of the map group (%s:%d)", db, newN.Host, newN.Port)
 		}
-		if u, ok := cat.(catalogExtensionUpdater); ok {
-			// the version of the extension of the promoted instance must be the library's before promote_node; a failure (a time-out included: the update must not hold the
-			// failover while a session of the new primary holds a lock that promote_node itself would release) is told and left to promote_node's own answer
+		// the version of the extension of the promoted instance must be the library's before promote_node: asked before each call until it has succeeded once. A failure
+		// (a time-out included: the update must not hold the failover while a session of the new primary holds a lock that promote_node itself would release) is told,
+		// once per cause, and left to promote_node's own answer.
+		updated, why := false, ""
+		update := func(ctx context.Context) {
+			u, ok := cat.(catalogExtensionUpdater)
+			if !ok || updated {
+				return
+			}
 			uctx, ucancel := context.WithTimeout(ctx, dur(r.ExtensionWait, 90*time.Second))
+			defer ucancel()
 			from, to, uerr := u.EnsureExtensionCurrent(uctx, db)
-			ucancel()
-			switch {
-			case uerr != nil:
-				_ = r.Journal.Event(journal.StepCatalog, "extensionUpdateFailed", map[string]any{"database": db, "error": uerr.Error()})
-			case to != "":
+			if uerr != nil {
+				if uerr.Error() != why {
+					why = uerr.Error()
+					_ = r.Journal.Event(journal.StepCatalog, "extensionUpdateFailed", map[string]any{"database": db, "error": why})
+				}
+				return
+			}
+			updated, why = true, ""
+			if to != "" {
 				_ = r.Journal.Event(journal.StepCatalog, "extensionUpdated", map[string]any{"database": db, "extension": "kingres_shard", "from": from, "to": to})
 			}
 		}
 		for {
 			o := r.PromoteNodeOp
 			o.NewNode, o.Group, o.DB = id, Group, db
+			o.BeforeCall = update
 			o.Event = func(kind string, d map[string]any) { _ = r.Journal.Event(journal.StepCatalog, kind, d) }
 			out, err := failover.RunPromoteNode(ctx, cat, o)
 			if err == nil {
@@ -801,6 +813,9 @@ func (r *Runner) catalogFollows(ctx context.Context, j journal.Journal) (bool, e
 			var pe *failover.PauseError
 			if !errors.As(err, &pe) {
 				return false, err
+			}
+			if why != "" {
+				pe.Reason += "; kingres_shard on the new primary could not be updated: " + why
 			}
 			if r.now().Sub(started) > dur(r.CatalogWait, 10*time.Minute) {
 				return false, err

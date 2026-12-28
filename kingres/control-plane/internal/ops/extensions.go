@@ -378,8 +378,13 @@ func (p pgExt) Install(ctx context.Context, db, ext string) error {
 	}
 	defer release()
 	// The check and the create are one transaction under the advisory lock of the extension: a second run waits and then finds it installed.
-	return inExtTx(ctx, c, ext, func(tx pgx.Tx) error { return p.installIn(ctx, tx, ext) })
+	bounded, _ := ctx.Value(extBoundedKey{}).(bool)
+	return inExtTxBounded(ctx, c, ext, bounded, func(tx pgx.Tx) error { return p.installIn(ctx, tx, ext) })
 }
+
+// extBoundedKey marks a context whose extension steps wait at most as long as inExtTxBounded allows: the job that updates the system databases, which must not wait
+// for a session that holds a lock, nor keep every other session waiting behind its own request for one.
+type extBoundedKey struct{}
 
 func (p pgExt) installIn(ctx context.Context, c pgx.Tx, ext string) error {
 	var err error

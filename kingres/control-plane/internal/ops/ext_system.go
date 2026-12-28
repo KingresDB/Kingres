@@ -100,7 +100,7 @@ func (o *Ops) updateSystemExtensionsLocal(ctx context.Context) (res SystemExtens
 				res.Waiting = append(res.Waiting, fmt.Sprintf("%s %s -> %s: %s", ext, cur, def, why))
 				continue
 			}
-			if err := b.Install(ctx, sysdb.Database, ext); err != nil {
+			if err := b.Install(context.WithValue(ctx, extBoundedKey{}, true), sysdb.Database, ext); err != nil {
 				bad = append(bad, fmt.Sprintf("%s %s -> %s: %v", ext, cur, def, err))
 				continue
 			}

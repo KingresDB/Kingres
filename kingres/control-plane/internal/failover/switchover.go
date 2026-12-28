@@ -111,9 +111,11 @@ func (r *Runner) chooseGraceful(ctx context.Context, env *task.Env, sc *stepCtx)
 			// A standby that does not stream from the old primary cannot be proven to hold what the primary wrote.
 			cd.Readable, cd.Err = false, "it does not stream from the primary"
 		}
-		if why := r.promotionBlocker(ctx, sc.group, c.rec); why != "" && cd.Readable {
-			cd.Readable, cd.Err = false, why
-			blocked = append(blocked, why)
+		if cd.Readable {
+			if why := r.promotionBlocker(ctx, sc.group, c.rec); why != "" {
+				cd.Readable, cd.Err = false, why
+				blocked = append(blocked, why)
+			}
 		}
 		cands = append(cands, cd)
 	}
