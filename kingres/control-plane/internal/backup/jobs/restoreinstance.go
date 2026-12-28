@@ -382,6 +382,12 @@ func (t *Tasks) riStop(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return err
 	}
+	// a preflight of an earlier build did not read the rules; a restore of one instance keeps the system database, so they can be read at any step before the swap
+	if r.j.Network == nil {
+		if r.j.Network, err = t.networkInForce(ctx); err != nil {
+			return err
+		}
+	}
 	// the point of no return: from the mark on, a failure pauses the task and never fails it
 	if err := env.SetMark(ctx, MarkCommitted); err != nil {
 		return err

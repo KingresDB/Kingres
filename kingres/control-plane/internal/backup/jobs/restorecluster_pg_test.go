@@ -55,6 +55,13 @@ func (h *clusterHooks) RaiseSequences(_ context.Context, r []seqmargin.Raise) er
 	h.raised = r
 	return nil
 }
+func (h *clusterHooks) StoreNetwork(_ context.Context, n *restorestate.NetworkSnapshot) error {
+	if n != nil {
+		h.note("storeNetwork")
+	}
+	return nil
+}
+
 func (h *clusterHooks) Reconcile(_ context.Context, id int64, own *clusterhooks.OwnTask) error {
 	h.note("reconcile")
 	if h.atReconcile != nil {

@@ -47,6 +47,9 @@ type ClusterHooks interface {
 	// restore itself), moves the schedules to the future, records this restore (with the id announced at the start) in the restored system database, and writes the row of the
 	// restore's own task there (the database is the one of the restore point, which was written before the task existed). It is repeatable.
 	Reconcile(ctx context.Context, restoreID int64, own *clusterhooks.OwnTask) error
+	// StoreNetwork stores the network access rules in force when the restore began in the restored system database, before any kingresd restarts and writes the
+	// stored rules to its instances (nil: nothing). It is repeatable.
+	StoreNetwork(ctx context.Context, n *restorestate.NetworkSnapshot) error
 	// FirstPoint takes a restore point inline and returns its name.
 	FirstPoint(ctx context.Context) (string, error)
 }
@@ -464,6 +467,12 @@ func (t *Tasks) rcHold(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return fmt.Errorf("reading the sequences: %w", err)
 	}
+	// a preflight of an earlier build did not read the rules: the system database is still that of now
+	if r.j.Network == nil {
+		if r.j.Network, err = t.networkInForce(ctx); err != nil {
+			return err
+		}
+	}
 	if err := t.writeSeq(r.in.RestoreID, "first", first); err != nil {
 		return err
 	}
@@ -520,6 +529,9 @@ func (t *Tasks) rcClaim(ctx context.Context, env *task.Env) error {
 	}
 	if err := r.hooks.Claim(ctx, mapGroup, prim[mapGroup]); err != nil {
 		return fmt.Errorf("claiming the map group in the catalogue: %w", err)
+	}
+	if err := r.hooks.StoreNetwork(ctx, r.j.Network); err != nil {
+		return fmt.Errorf("storing the network access rules in the restored system database: %w", err)
 	}
 	if mr, ok := r.hooks.(ManagerRestarter); ok {
 		if !r.j.Done(stepOthersRestarted) {
@@ -742,6 +754,9 @@ func (t *Tasks) rcFinish(ctx context.Context, env *task.Env) error {
 		"The sequences were raised above what the clients had been given; in an empty cluster the values after the point would be issued again.",
 		"The ledger chains went back to the point: the publisher refuses to sign until an administrator accepts the restore (see the ledger alert); this restore does not write that acceptance.",
 		"The old data directories are kept until backup.restore.cleanup removes them."}
+	if r.j.Network == nil {
+		rep.Notes = append(rep.Notes, "The network access rules in force are those of the restore point: check them and save the rules that you want again.")
+	}
 	rep.Ledger, rep.LedgerOpen = ledgerOf(ctx, r.hooks)
 	// the clients come back before the fence ends, and the first point and the first backup are the last acts
 	if err := r.hooks.Release(ctx); err != nil {

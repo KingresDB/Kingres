@@ -202,6 +202,18 @@ func (h *restoreHooks) RestartSelf(ctx context.Context) error {
 	return h.cluster.RestartSelf(ctx)
 }
 
+func (h *restoreHooks) StoreNetwork(ctx context.Context, n *restorestate.NetworkSnapshot) error {
+	if n == nil {
+		return nil
+	}
+	c, err := mapSession(ctx, h.svc)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	return clusterhooks.StoreNetwork(ctx, c, n)
+}
+
 // restoreInput reads the input of the cluster restore that this server is the executor of, from its journal (the system database it would be read from is the one that was
 // replaced).
 func (h *restoreHooks) restoreInput(restoreID int64) (jobs.RestoreClusterInput, error) {
