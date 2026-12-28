@@ -351,10 +351,6 @@ func (r *rcRun) placement(ctx context.Context, now map[int]string) error {
 	if id == nil {
 		return nil
 	}
-	var groups []int
-	for _, g := range r.groups {
-		groups = append(groups, g.GroupID)
-	}
 	return r.t.Sys(ctx, func(c *pgx.Conn) error {
 		point, err := catalog.GetRestorePoint(ctx, c, *id)
 		if errors.Is(err, catalog.ErrNotFound) {
@@ -363,12 +359,22 @@ func (r *rcRun) placement(ctx context.Context, now map[int]string) error {
 		if err != nil {
 			return err
 		}
-		moved, _, members, err := catalog.Placement(ctx, c, point, groups, now)
+		var nodes []restoreplan.PointNode
+		if len(point.Nodes) > 0 {
+			if err := json.Unmarshal(point.Nodes, &nodes); err != nil {
+				return fmt.Errorf("the nodes of restore point %d cannot be read: %w", point.ID, err)
+			}
+		}
+		moved, uncertain, members, err := catalog.Placement(ctx, c, point.TakenAt, nodes, now)
 		if err != nil {
 			return fmt.Errorf("reading where the primaries ran at the restore point: %w", err)
 		}
 		if len(moved) > 0 {
 			return fail(restoreplan.CodeTopologyChanged, "%s", restoreplan.MovedRefusalText(point.Name, moved, members))
+		}
+		if len(uncertain) > 0 {
+			// not a refusal, and not silent: the last thing that is said before the clients are held
+			_ = r.env.SetDetail(ctx, restoreplan.UncertainPlacementNote(uncertain))
 		}
 		return nil
 	})

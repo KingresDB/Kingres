@@ -12,8 +12,7 @@ import (
 )
 
 // A restore of a cluster puts each primary back on the server where it runs now, while the restored system database names the server that held it at the restore point.
-// When the two differ the rebuild of the standbys is refused and the restore stops with the clients held. Placement finds that out before anything is stopped, from the
-// recorded switchovers and failovers read backwards from where the primaries run now.
+// When the two differ the rebuild of the standbys is refused and the restore stops with the clients held. Placement finds that out before anything is stopped.
 
 // PrimaryMove is one recorded promotion that moved the primary of a group from one server to another.
 type PrimaryMove struct {
@@ -22,55 +21,74 @@ type PrimaryMove struct {
 	From, To string
 }
 
+// RegisteredNode is a row of the node catalogue of the sharding extension. A promotion swaps the roles of two rows and leaves their ids on their hosts.
+type RegisteredNode struct {
+	Group int
+	Host  string
+}
+
 // MovedPrimary is a group whose primary ran at the restore point on another server than it does now.
 type MovedPrimary struct {
 	Group     int
 	Then, Now string
 }
 
-// Placement compares, for every group, where its primary ran at the time point with now. moved lists the groups that differ; uncertain lists those for which the records
-// do not agree with each other or with the present, so that nothing is claimed about them. A group with no server now is left to the check of the topology.
-func Placement(point time.Time, groups []int, moves []PrimaryMove, now map[int]string) (moved []MovedPrimary, uncertain []int) {
+// Placement says, for every primary of a restore point, whether it ran on another server than now. The first source is the node that the point recorded: while the
+// catalogue still has it, its host is the server of the point. When it is gone (a standby that was made again under another id, a removed server) the recorded promotions
+// are read back from where the primary runs now. moved lists the groups that differ; uncertain lists those of which neither source says for certain. A group with no
+// server now is left to the check of the topology.
+func Placement(point time.Time, primaries []PointNode, registered map[int]RegisteredNode, moves []PrimaryMove, now map[int]string) (moved []MovedPrimary, uncertain []int) {
 	ms := slices.Clone(moves)
 	sort.SliceStable(ms, func(i, j int) bool { return ms[i].At.Before(ms[j].At) })
-	for _, g := range groups {
+	for _, p := range primaries {
+		g := p.GroupID
 		cur := now[g]
 		if cur == "" {
 			continue
 		}
-		var before, after []PrimaryMove
-		for _, m := range ms {
+		recorded, after, whole := readBack(point, g, ms, cur)
+		then := ""
+		if n, ok := registered[p.NodeID]; ok && n.Group == g {
+			then = n.Host
+			// an id of a removed node can be given out again: promotions that say otherwise leave the question open
+			if after && whole && recorded != then {
+				then = ""
+			}
+		} else {
 			switch {
-			case m.Group != g:
-			case m.At.After(point):
-				after = append(after, m)
-			default:
-				before = append(before, m)
+			case after && whole:
+				then = recorded
+			case after && recorded != cur:
+				then = recorded // the first move after the point left another server than the one of now
 			}
 		}
-		then := cur
-		if len(after) > 0 {
-			then = after[0].From
-		}
-		// every record starts where the one before it ended, and the last ends where the primary runs now
-		whole := true
-		at := then
-		if len(before) > 0 {
-			whole = before[len(before)-1].To == then
-		}
-		for _, m := range after {
-			whole = whole && m.From == at
-			at = m.To
-		}
-		whole = whole && at == cur
 		switch {
-		case !whole:
+		case then == "":
 			uncertain = append(uncertain, g)
 		case then != cur:
 			moved = append(moved, MovedPrimary{Group: g, Then: then, Now: cur})
 		}
 	}
 	return moved, uncertain
+}
+
+// readBack reads the recorded promotions of a group (ordered by time) against its server now: then is the server that the first promotion after the point left (cur when
+// there is none), after says that there is one, whole that every record starts where the one before it ended and the last one ends where the primary runs now.
+func readBack(point time.Time, group int, moves []PrimaryMove, cur string) (then string, after, whole bool) {
+	then, whole = cur, true
+	at := ""
+	for _, m := range moves {
+		if m.Group != group {
+			continue
+		}
+		if m.At.After(point) && !after {
+			then, after = m.From, true
+		}
+		whole = whole && (at == "" || m.From == at)
+		at = m.To
+	}
+	whole = whole && (at == "" || at == cur)
+	return then, after, whole
 }
 
 // MovedRefusalText names every moved group with both servers and says what to do. members are the ids of the servers of the cluster now.
@@ -103,7 +121,8 @@ func MovedRefusalText(pointName string, moved []MovedPrimary, members []string) 
 			}
 			cmds = append(cmds, fmt.Sprintf("kingres-cli server failover %s --mode graceful --groups %s --targets '[%s]'", s, strings.Join(groups, ","), strings.Join(targets, ",")))
 		}
-		text += " Switch over first, then ask for the plan again: " + strings.Join(cmds, " ; ")
+		text += " Switch over first, then ask for the plan again: " + strings.Join(cmds, " and, after that has ended, ") +
+			". The target needs a ready standby of the group (where it has none, raise the replica count first)."
 	}
 	if len(gone) > 0 {
 		text += fmt.Sprintf(" No server %s is in the cluster now: add a server under that address again and switch over to it when its standby is ready, or choose a restore point taken after the move.", strings.Join(gone, ", "))
@@ -113,12 +132,13 @@ func MovedRefusalText(pointName string, moved []MovedPrimary, members []string) 
 	return text
 }
 
-// UncertainPlacementNote is the note of a plan for groups whose place at the restore point the records do not settle.
+// UncertainPlacementNote is the note of a plan for groups whose place at the restore point is not known for certain.
 func UncertainPlacementNote(groups []int) string {
 	var n []string
 	for _, g := range groups {
 		n = append(n, fmt.Sprint(g))
 	}
-	return "the records of switchovers and failovers do not settle on which server the primary of shard group " + strings.Join(n, ", ") +
-		" ran at this restore point. A restore of a cluster to a point at which a primary ran on another server than it does now stops at the rebuild of the standbys with the clients held: make sure of it before you start"
+	return "it is not known for certain on which server the primary of shard group " + strings.Join(n, ", ") +
+		" ran at this restore point: its node is not in the catalogue any more, or the records of switchovers and failovers do not agree with it. A restore of a cluster to a point " +
+		"at which a primary ran on another server than it does now stops at the rebuild of the standbys with the clients held: make sure of it before you start"
 }

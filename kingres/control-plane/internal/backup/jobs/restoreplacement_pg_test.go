@@ -24,7 +24,7 @@ func TestAClusterRestoreStopsBeforeAnythingWhenAPrimaryRanElsewhereAtThePoint(t 
 			t.Fatal(err)
 		}
 	}
-	exec(`INSERT INTO kingres_cp.backup_restore_point (name, taken_at, trigger, nodes, state, actor) VALUES ('rp1', now() - interval '1 hour', 'manual', '[]', 'taken', 'alice')`)
+	exec(`INSERT INTO kingres_cp.backup_restore_point (name, taken_at, trigger, nodes, state, actor) VALUES ('rp1', now() - interval '1 hour', 'manual', '[{"nodeId":7,"groupId":1}]', 'taken', 'alice')`)
 	var id int64
 	if err := f.sys.QueryRow(ctx, `INSERT INTO kingres_cp.task (kind, state, subject_type, subject_id, input, progress, created_by) VALUES ('server.failover', 'done', 'server', 'z', '{}', '{}', 'test') RETURNING id`).Scan(&id); err != nil {
 		t.Fatal(err)

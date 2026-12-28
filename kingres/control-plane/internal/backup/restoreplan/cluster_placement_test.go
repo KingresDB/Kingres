@@ -25,7 +25,7 @@ func TestAClusterRestoreRefusesAPointWhereAPrimaryRanElsewhere(t *testing.T) {
 	}
 	in.Moved, in.Uncertain = nil, []int{0}
 	plan, err := Build(context.Background(), in)
-	if err != nil || len(plan.Notes) == 0 || !strings.Contains(strings.Join(plan.Notes, " "), "do not settle") {
+	if err != nil || len(plan.Notes) == 0 || !strings.Contains(strings.Join(plan.Notes, " "), "not known for certain") {
 		t.Fatalf("an unsettled record: %v %v", err, plan.Notes)
 	}
 }

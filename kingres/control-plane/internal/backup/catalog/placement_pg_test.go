@@ -13,16 +13,19 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreplan"
 )
 
-// The placement at a restore point is read from the recorded promotions: a switchover moves it, the move back undoes it, and a run that promoted nothing does not count.
-func TestPlacementReadsTheRecordedPromotions(t *testing.T) {
+// The placement at a restore point comes from the node catalogue, and from the recorded promotions for a node that is gone: a run that promoted nothing does not count,
+// and a move of the map group counts from the start of its run.
+func TestPlacementReadsTheNodesAndTheRecordedPromotions(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	base := time.Now().Add(-time.Hour)
+	min := func(m int) time.Time { return base.Add(time.Duration(m) * time.Minute) }
 	for _, s := range []string{"s1", "s2", "s3"} {
 		if _, err := e.sys.Exec(ctx, `INSERT INTO kingres_cp.server (server_id) VALUES ($1)`, s); err != nil {
 			t.Fatal(err)
 		}
 	}
+	// a promotion that started a minute before it happened
 	run := func(group, minute int, from, to string, promoted bool) {
 		t.Helper()
 		var id int64
@@ -32,31 +35,39 @@ func TestPlacementReadsTheRecordedPromotions(t *testing.T) {
 		if _, err := e.sys.Exec(ctx, `INSERT INTO kingres_cp.failover_run (task_id, kind, trigger) VALUES ($1, 'failover', 'manual')`, id); err != nil {
 			t.Fatal(err)
 		}
-		at := base.Add(time.Duration(minute) * time.Minute)
 		var when *time.Time
 		if promoted {
-			when = &at
+			w := min(minute + 1)
+			when = &w
 		}
 		if _, err := e.sys.Exec(ctx, `INSERT INTO kingres_cp.failover_group (task_id, group_id, seq, old_server, new_server, started_at, promoted_at) VALUES ($1, $2, 0, $3, $4, $5, $6)`,
-			id, group, from, to, at, when); err != nil {
+			id, group, from, to, min(minute), when); err != nil {
 			t.Fatal(err)
 		}
 	}
-	check := func(minute int, now map[int]string, want []restoreplan.MovedPrimary) {
+	point := []restoreplan.PointNode{{NodeID: 1, GroupID: 0}, {NodeID: 2, GroupID: 1}}
+	now := map[int]string{0: "s3", 1: "s3"}
+	check := func(at time.Time, want []restoreplan.MovedPrimary, unsure []int) {
 		t.Helper()
-		moved, uncertain, members, err := catalog.Placement(ctx, e.sys, catalog.RestorePoint{TakenAt: base.Add(time.Duration(minute) * time.Minute)}, []int{0, 1}, now)
-		if err != nil || uncertain != nil || !reflect.DeepEqual(moved, want) || len(members) != 3 {
-			t.Fatalf("point at %d: moved %v uncertain %v members %v: %v", minute, moved, uncertain, members, err)
+		moved, uncertain, members, err := catalog.Placement(ctx, e.sys, at, point, now)
+		if err != nil || !reflect.DeepEqual(uncertain, unsure) || !reflect.DeepEqual(moved, want) || len(members) != 3 {
+			t.Fatalf("point at %v: moved %v uncertain %v members %v: %v", at.Sub(base), moved, uncertain, members, err)
 		}
 	}
 	run(0, 10, "s1", "s3", true)
-	run(1, 12, "s2", "s3", true)
+	run(1, 10, "s2", "s3", true)
 	run(1, 14, "s3", "s1", false) // given up before the promotion
-	now := map[int]string{0: "s3", 1: "s3"}
-	check(5, now, []restoreplan.MovedPrimary{{Group: 0, Then: "s1", Now: "s3"}, {Group: 1, Then: "s2", Now: "s3"}})
-	check(11, now, []restoreplan.MovedPrimary{{Group: 1, Then: "s2", Now: "s3"}})
-	check(20, now, nil)
-	run(0, 30, "s3", "s1", true)
-	run(1, 31, "s3", "s2", true)
-	check(5, map[int]string{0: "s1", 1: "s2"}, nil)
+	// no node catalogue: the records alone. Between the start and the promotion, the map group counts as moved already, another group does not
+	half := min(10).Add(30 * time.Second)
+	check(half, []restoreplan.MovedPrimary{{Group: 1, Then: "s2", Now: "s3"}}, []int{0})
+	check(min(5), []restoreplan.MovedPrimary{{Group: 0, Then: "s1", Now: "s3"}, {Group: 1, Then: "s2", Now: "s3"}}, nil)
+	check(min(20), nil, []int{0, 1})
+	// with the nodes of the point in the catalogue, their hosts say it
+	for _, q := range []string{`CREATE SCHEMA kingres`, `CREATE TABLE kingres.node (node_id int PRIMARY KEY, group_id int NOT NULL, host text NOT NULL)`,
+		`INSERT INTO kingres.node VALUES (1, 0, 's1'), (2, 1, 's2')`} {
+		if _, err := e.sys.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(min(20), []restoreplan.MovedPrimary{{Group: 0, Then: "s1", Now: "s3"}, {Group: 1, Then: "s2", Now: "s3"}}, nil)
 }
