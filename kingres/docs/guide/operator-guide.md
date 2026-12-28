@@ -437,10 +437,10 @@ Releases 0.4.0 to 0.5.6 could give a standby that was made again (a rebuild, a r
 - On a release before 0.6.0, on a standby: `SHOW archive_command` names `--instance 1` although the directory of the standby is `instances/1xx`.
 - A foreign object can also sit in a lineage whose primary has not reached that name yet. Nothing reports it until then.
 
-**Find the foreign objects.** After **every** server runs 0.6.0 (an instance of an older release would write them again), run on each server, as the service user, for every instance number under `<data-dir>/backup/instances`:
+**Find the foreign objects.** After **every** server runs 0.6.0 (an instance of an older release would write them again), run on each server, as the service user, the helper that `archive_command` names (`/opt/kingres/bin/kingres-backup` in the images) for every instance number under `<data-dir>/backup/instances`:
 
 ```
-kingres-backup check-archive --instance 1 --data-dir /var/lib/kingres
+/opt/kingres/bin/kingres-backup check-archive --instance 1 --data-dir /var/lib/kingres
 ```
 
 It only reads. It prints `foreign <key> written by <system identifier>` for a segment of another database system, `unread <key>` for a segment whose first page it could not read, and `history <key>` for every timeline history file, and exits 0 when there is no foreign or unreadable segment, 3 when there is one and 1 when the archive cannot be read. It reads the start of every segment of the lineage, which takes time on a large archive in a bucket. A server cannot read a repository that is encrypted to a public key; the check does not work there.
