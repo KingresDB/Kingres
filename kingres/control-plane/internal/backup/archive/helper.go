@@ -483,7 +483,7 @@ func (h *Helper) noteConflict(ctx context.Context, a Archive, st State, id int, 
 			if sid, ok, err := a.ObjectSystemIdentifier(ctx, oi.Key); err == nil && ok && sid != st.Lineage.SystemIdentifier {
 				text = fmt.Sprintf("The object %s of the archive was written by the database system %s, not by %s: it is foreign to this lineage and blocks the archive (see the backup guide, \"WAL of another database system in an archive\").", oi.Key, sid, st.Lineage.SystemIdentifier)
 			} else {
-				text = fmt.Sprintf("The object %s of the archive differs from the file of this server (see the backup guide, \"WAL of another database system in an archive\").", oi.Key)
+				text = fmt.Sprintf("The object %s of the archive differs from the file of this server, and it was not found to be written by another database system (see the backup guide, \"An archive object with other content\").", oi.Key)
 			}
 		}
 	}

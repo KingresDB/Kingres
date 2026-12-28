@@ -451,6 +451,10 @@ It only reads. It prints `foreign <key> written by <system identifier>` for a se
 
 **What a restore does with foreign segments.** PostgreSQL checks the system identifier of the pages it replays. It writes `WAL file is from different database system` and treats that place as the end of the WAL. A restore of this product always names its end (a restore point, a time, a position, or the last complete record of the archive), so it fails with `recovery ended before configured recovery target was reached` instead of stopping early (checked on PostgreSQL 19.0 with two clusters and a target after the foreign segment). It cannot reach a point after the first foreign segment until that segment is moved aside and the group's own segment of that name is archived. If the primary has removed that segment (the archive was abandoned, or the archive still held the foreign object when the WAL was recycled), the WAL of that position is lost and only restore points before it, or after the next full backup, can be restored. A restore plan checks names and not contents: `archiveComplete` can be true for a lineage that holds foreign segments.
 
+### An archive object with other content
+
+The same alert and the same refusal can come from a file that this database system wrote itself. Seen after an automatic failover: the server that had been killed came back, was made a standby, and kept its own version of the last segment of the old timeline, with records after the point where the new timeline starts. The archive holds that segment as the new primary's side had it. `check-archive` reports nothing foreign, and the primary of the group goes on archiving. On that server the archiver stays on this segment, its `pg_wal` grows, and it would not archive as a primary either. Do not delete or replace the object in the repository: a restore uses it. Making the standby again from the primary gives the server a new `pg_wal` (this way out was not tried for this case).
+
 ### The alerts
 
 All are in the alert list and the Overview; the thresholds are settings (`archive.*`, `summarizer.*`, `alerts.*`).
