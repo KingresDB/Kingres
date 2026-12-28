@@ -1071,6 +1071,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		isLeader := func(ctx context.Context) bool { id, err := leaders.Get(ctx); return err == nil && id == serverHost }
 		bkp.startResumer(bgCtx, &wg, isLeader)
 		bkp.startScheduler(bgCtx, &wg, isLeader, log)
+		bkp.startFirstBackups(bgCtx, &wg, isLeader, log)
 	}
 	err = startHA(hd)
 	if hd.LeaseMgr != nil {
