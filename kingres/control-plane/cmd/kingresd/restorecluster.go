@@ -226,6 +226,10 @@ func (h *restoreHooks) Reconcile(ctx context.Context, restoreID int64, own *clus
 	if err != nil {
 		return err
 	}
+	j, _, err := restorestate.ReadJournal(h.parts.tasks.DataDir)
+	if err != nil {
+		return err
+	}
 	c, err := h.svc.SystemConn(ctx)
 	if err != nil {
 		return fmt.Errorf("connecting to the restored system database: %w", err)
@@ -233,7 +237,7 @@ func (h *restoreHooks) Reconcile(ctx context.Context, restoreID int64, own *clus
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
 	target, _ := json.Marshal(in.Plan.Request)
 	plan, _ := json.Marshal(in.Plan)
-	_, err = clusterhooks.Reconcile(ctx, c, clusterhooks.ReconcileInput{RestoreID: restoreID, Kind: "cluster", Target: target, Plan: plan, Digest: in.Plan.Digest, Actor: in.Role, Own: own})
+	_, err = clusterhooks.Reconcile(ctx, c, clusterhooks.ReconcileInput{RestoreID: restoreID, Kind: "cluster", Target: target, Plan: plan, Digest: in.Plan.Digest, Actor: in.Role, Own: own, Network: j.Network})
 	return err
 }
 

@@ -186,7 +186,9 @@ type Journal struct {
 	// database is one of the stopped instances (the map group), so the steps that follow read them here and not there.
 	Repo      json.RawMessage `json:"repo,omitempty"`
 	Primaries map[int]string  `json:"primaries,omitempty"`
-	UpdatedAt time.Time       `json:"updatedAt"`
+	// Network is the network rules in force before the restore stopped anything.
+	Network   *NetworkSnapshot `json:"network,omitempty"`
+	UpdatedAt time.Time        `json:"updatedAt"`
 }
 
 // Mark records a step as done (or repeats the record of a step that is done) and returns the journal.

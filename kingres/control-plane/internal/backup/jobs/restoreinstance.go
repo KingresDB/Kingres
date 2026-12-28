@@ -232,7 +232,7 @@ func (r *riRun) marker() *restorestate.Marker {
 // stepReq makes the request of a step for the group.
 func (r *riRun) stepReq(step string, spec RepoSpec) RestoreStepRequest {
 	tgt, _ := r.target()
-	return RestoreStepRequest{Step: step, RestoreID: r.in.RestoreID, Group: r.in.GroupID, Repo: spec, SystemIdentifier: r.gp.SystemIdentifier, Label: r.gp.Backups[len(r.gp.Backups)-1], Target: tgt}
+	return RestoreStepRequest{Step: step, RestoreID: r.in.RestoreID, Group: r.in.GroupID, Repo: spec, SystemIdentifier: r.gp.SystemIdentifier, Label: r.gp.Backups[len(r.gp.Backups)-1], Target: tgt, Network: r.j.Network}
 }
 
 // target is the end of an instance restore: the end of the archive on its timeline, or the point the plan names.
@@ -357,6 +357,11 @@ func (t *Tasks) riPreflight(ctx context.Context, env *task.Env) error {
 	server, err := r.server(ctx)
 	if err != nil {
 		return err
+	}
+	if r.j.Network == nil {
+		if r.j.Network, err = t.networkInForce(ctx); err != nil {
+			return err
+		}
 	}
 	req := r.stepReq(restoreinst.StepPreflight, spec)
 	for _, sp := range r.in.Plan.Servers {

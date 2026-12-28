@@ -231,7 +231,7 @@ func (r *rcRun) saveStrict(ctx context.Context) error {
 // req makes the request of a step for one group: the chain, the named point on its timeline, and the LSN that the replay must reach.
 func (r *rcRun) req(g restoreplan.GroupPlan, step string, spec RepoSpec) RestoreStepRequest {
 	return RestoreStepRequest{Step: step, RestoreID: r.in.RestoreID, Group: g.GroupID, Repo: spec, SystemIdentifier: g.SystemIdentifier, Label: g.Backups[len(g.Backups)-1],
-		Target: RestoreTarget{Kind: g.Target.Kind, Value: g.Target.Value, Timeline: g.Target.Timeline}, WantLSN: g.RestoreLSN, Hold: step == restoreinst.StepSwap}
+		Target: RestoreTarget{Kind: g.Target.Kind, Value: g.Target.Value, Timeline: g.Target.Timeline}, WantLSN: g.RestoreLSN, Hold: step == restoreinst.StepSwap, Network: r.j.Network}
 }
 
 func (r *rcRun) servers(ctx context.Context) (map[int]string, error) {
@@ -329,6 +329,12 @@ func (t *Tasks) rcPreflight(ctx context.Context, env *task.Env) error {
 	if err := r.placement(ctx, prim); err != nil {
 		return err
 	}
+	// the rules of now, read while the system database is that of now: the restored one and the restored directories carry older ones
+	if r.j.Network == nil {
+		if r.j.Network, err = t.networkInForce(ctx); err != nil {
+			return err
+		}
+	}
 	need := int64(0)
 	for _, sp := range r.in.Plan.Servers {
 		if sp.DiskNeededBytes > need {
@@ -378,6 +384,18 @@ func (r *rcRun) placement(ctx context.Context, now map[int]string) error {
 		}
 		return nil
 	})
+}
+
+// networkInForce reads the network access rules of the system database.
+func (t *Tasks) networkInForce(ctx context.Context) (n *restorestate.NetworkSnapshot, err error) {
+	err = t.Sys(ctx, func(c *pgx.Conn) error {
+		n, err = catalog.NetworkInForce(ctx, c)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("reading the network access rules: %w", err)
+	}
+	return n, nil
 }
 
 // seqFile is where the readings of the sequences are kept beside the journal (a separate file of its own: it can be large and it is not part of the journal's contract).

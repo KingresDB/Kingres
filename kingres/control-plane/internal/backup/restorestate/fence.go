@@ -15,7 +15,7 @@ var (
 	// serverChanging are the kinds that a restore of an instance or of a cluster refuses whatever their input says (KX014).
 	serverChanging = map[string]bool{
 		"server.add": true, "server.remove": true, "server.leave": true, "config.restart": true, "config.apply": true, "preload.update": true, "preload.check": true,
-		"rebalance": true, "bucket.split": true, "schema.move": true, "wal.move": true, "cluster.upgrade": true, "cluster.upgrade.image": true,
+		"rebalance": true, "bucket.split": true, "networkAccess.apply": true, "schema.move": true, "wal.move": true, "cluster.upgrade": true, "cluster.upgrade.image": true,
 	}
 	// failoverKinds are refused while a cluster restore is under way, and while an instance restore is under way when the groups they concern include its group (KX016).
 	failoverKinds = map[string]bool{"server.failover": true, "replication.restorePreferredPrimaries": true}

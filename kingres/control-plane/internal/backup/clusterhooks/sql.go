@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorestate"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
@@ -149,6 +150,9 @@ type ReconcileInput struct {
 	// Own is the task that runs the restore. It is not ended with the others, and its row is written into the restored system database (which was made before the task
 	// existed) with the lease the run holds, so that the run and the leader that comes after the managers were restarted go on with it; nil writes none.
 	Own *OwnTask
+	// Network is the network access rules that were in force before the restore; they are stored in place of those of the restore point, so that nothing that writes
+	// the stored rules to a server brings the old ones back (nil: left as they are).
+	Network *restorestate.NetworkSnapshot
 }
 
 // OwnTask is the restore's own task as the run holds it.
@@ -205,6 +209,9 @@ func Reconcile(ctx context.Context, db catalog.DB, in ReconcileInput) (Reconcile
 			return res, fmt.Errorf("recording the task of the restore: %w", err)
 		}
 	}
+	if err := storeNetwork(ctx, db, in.Network); err != nil {
+		return res, fmt.Errorf("storing the network access rules: %w", err)
+	}
 	tag, err = db.Exec(ctx, `UPDATE kingres_cp.backup_schedule SET next_run_at = $1, updated_at = now() WHERE enabled`, now.Add(grace))
 	if err != nil {
 		return res, fmt.Errorf("moving the schedules: %w", err)
@@ -231,6 +238,30 @@ func Reconcile(ctx context.Context, db catalog.DB, in ReconcileInput) (Reconcile
 		}
 	}
 	return res, nil
+}
+
+// storeNetwork puts the rules of n in the place of older ones; the revision only goes up, and a second call changes nothing.
+func storeNetwork(ctx context.Context, db catalog.DB, n *restorestate.NetworkSnapshot) error {
+	if n == nil {
+		return nil
+	}
+	var cur int64
+	if err := db.QueryRow(ctx, `SELECT revision FROM kingres_cp.network_revision`).Scan(&cur); err != nil {
+		return err
+	}
+	if cur >= n.Revision {
+		return nil
+	}
+	if _, err := db.Exec(ctx, `DELETE FROM kingres_cp.network_rule WHERE revision = $1`, n.Revision); err != nil {
+		return err
+	}
+	for i, r := range n.Rules {
+		if _, err := db.Exec(ctx, `INSERT INTO kingres_cp.network_rule (revision, position, rule) VALUES ($1, $2, $3)`, n.Revision, i, string(r)); err != nil {
+			return err
+		}
+	}
+	_, err := db.Exec(ctx, `UPDATE kingres_cp.network_revision SET revision = $1, tls_required = $2, updated_at = now(), updated_by = $3`, n.Revision, n.TLSRequired, n.UpdatedBy)
+	return err
 }
 
 func nonNull(b json.RawMessage) json.RawMessage {
