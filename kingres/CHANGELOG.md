@@ -41,6 +41,7 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ### Fixed
 
+- **A restore of a cluster or of an instance no longer hangs after a failover.** When the primary of a group was a copy (a standby that was promoted) and the base backup was taken while that instance was an original, the restored directory had no rule that let kingresd log in; the restore waited for 30 minutes at the replay and failed. The rule is written before the restored instance is started, and a login that stays refused now ends the wait after 30 seconds with its cause.
 - **The first full backup after a restore of a cluster or of an instance starts by itself** once the restore has ended. It was asked for inside the restore, where a backup is refused, so none was taken and the report said so.
 - **A server that was on a timeline before a switchover or a failover no longer stops archiving on its last segment.** On a server that has left that timeline, when the archive holds that segment with the same content up to the point where it was left, the push succeeds without writing. Before, the archiver of such a server failed for ever and its `pg_wal` grew.
 - **The corrected archive settings are reloaded until the reload succeeds**, an archive abandoned while the group of an instance was not known yet stays abandoned, and the check of one instance no longer waits for a switch-on that is working on the others.
