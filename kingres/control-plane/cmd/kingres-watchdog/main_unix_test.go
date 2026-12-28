@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	leasepkg "github.com/KingresDB/Kingres/kingres/control-plane/internal/lease"
 )
 
 // The test binary doubles as the watchdog: a child started with this variable runs main.
@@ -85,6 +87,9 @@ func TestWatchdogFencesAnExpiredLease(t *testing.T) {
 	r.start(t)
 	if !waitFor(5*time.Second, func() bool { return exists(r.marker) && exists(r.calls) }) {
 		t.Fatal("an expired lease must be fenced: the marker and the immediate stop are expected")
+	}
+	if b, err := os.ReadFile(r.marker); err != nil || string(b) != leasepkg.WatchdogFence {
+		t.Fatalf("%q %v: kingresd must recognize the marker of the watchdog", b, err)
 	}
 }
 

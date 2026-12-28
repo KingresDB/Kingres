@@ -9,6 +9,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/abandon"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/archive"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/enable"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
@@ -100,15 +101,20 @@ func TestProvisionStagesAnInstanceFromTheFileOfTheServer(t *testing.T) {
 		t.Fatalf("a repeated start: %v %v %+v", ok, err, m.blocks[5])
 	}
 
-	// an abandoned instance is not staged again
+	// an abandoned instance stays abandoned
 	st, _ := archive.ReadState(archive.StatePath(cfg.DataDir, false, 6))
 	st.State, st.Abandoned = archive.StateOff, true
 	if err := archive.WriteState(archive.StatePath(cfg.DataDir, false, 6), st); err != nil {
 		t.Fatal(err)
 	}
-	m.blocks[6] = nil
-	if ok, err := prov(6, false); ok || err != nil || m.blocks[6] != nil {
-		t.Fatalf("an abandoned instance: %v %v %+v", ok, err, m.blocks[6])
+	if err := abandon.Append(cfg.DataDir, abandon.Entry{Instance: 6, Kind: abandon.KindArchive, Lineage: lin}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := prov(6, false); ok || err != nil {
+		t.Fatalf("an abandoned instance: %v %v", ok, err)
+	}
+	if st, _ = archive.ReadState(archive.StatePath(cfg.DataDir, false, 6)); st.State != archive.StateOff || !st.Abandoned {
+		t.Fatalf("%+v", st)
 	}
 
 	// after the switch-off an instance made later is not staged

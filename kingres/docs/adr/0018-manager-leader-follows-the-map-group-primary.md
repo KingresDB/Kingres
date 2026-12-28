@@ -23,6 +23,8 @@ Until the high-availability phase, the manager leader is the `kingresd` on the s
 - While the map group has no primary, nothing that changes the cluster can run. Reads and ordinary queries keep working. This is the cost already accepted in ADR 0008.
 - Automatic failover of the map group needs an external decision maker, so this rule is revisited in the high-availability phase; the task engine uses leases on task rows, which keep working when leadership moves.
 
+- A server whose copy of the catalog can be old (a standby of the map group) also follows the leader that the leases of the map group prove: a majority of the members names one server as the holder of the lease and the owner of the epoch (ADR 0091; `kingres/control-plane/internal-api.md`, "Who the leader is").
+
 ## Alternatives considered
 
 - **Embedded etcd in every `kingresd` now.** It gives an election independent of PostgreSQL, but adds membership management and a failure mode before anything needs it.

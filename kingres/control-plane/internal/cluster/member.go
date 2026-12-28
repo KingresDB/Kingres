@@ -527,6 +527,12 @@ func (s *Service) ResetMember(ctx context.Context) error {
 	if err := os.RemoveAll(s.PKIDir()); err != nil {
 		return err
 	}
+	// The archive settings of the cluster it leaves: the next instance gets an instance number that had a state file before.
+	for _, p := range []string{"backup/server.json", "backup/instances"} {
+		if err := os.RemoveAll(filepath.Join(s.cfg.DataDir, filepath.FromSlash(p))); err != nil {
+			return err
+		}
+	}
 	if err := os.Remove(filepath.Join(s.cfg.DataDir, filepath.FromSlash(AdminKeysCacheFile))); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

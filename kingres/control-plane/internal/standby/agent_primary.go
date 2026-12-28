@@ -330,4 +330,4 @@ func (a *Agent) nameMatchesInDatabase(ctx context.Context, dir int, name string)
 // isMember says whether a standby has been part of its group: it was registered in the catalog, or it was rebuilt (the record of an old primary starts there).
 // A standby that is ready and not yet registered is still being created: the registration is the last step of the task that creates the standbys of every
 // group, and the group had no synchronous standby before it either.
-func isMember(e Entry) bool { return e.CatalogNode != 0 || e.Generation > 0 }
+func isMember(e Entry) bool { return !e.Async && (e.CatalogNode != 0 || e.Generation > 0) }

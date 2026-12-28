@@ -516,6 +516,14 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	} else if n > 0 {
 		log.Info("the state files of the archive helper now name the key file of the store of the secrets", "files", n)
 	}
+	// what restores left behind (a crash, or a release up to 0.5.6, which never removed these files): only the files of a restore that is under way stay (it has its marker)
+	if _, underWay, merr := restorestate.ReadMarker(cfg.DataDir); merr == nil {
+		if n, serr := archive.SweepRestoreStates(cfg.DataDir, underWay); serr != nil {
+			log.Warn("old state files of restores could not be removed", "error", serr.Error())
+		} else if n > 0 {
+			log.Info("removed old state files of restores", "files", n)
+		}
+	}
 	if svc.Enabled() && svc.Manager() != nil {
 		bs := newBackupService(svc, node, cfg.DataDir, binDir, credSource)
 		bsvc = bs
@@ -523,6 +531,8 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			bkp = newBackupParts(svc, node, opsSvc, bs.Engine, serverHost, cfg.DataDir, binDir, log)
 			bs.Tasks, bs.Topology, bs.Switch = bkp.starter, bkp.topology, bkp.dispatcher
 			bs.RestorePeers, bs.ServerID = bkp.dispatcher, serverHost
+			bs.LeaderTerm = leaderTerm(opsSvc)
+			bkp.tasks.LeaderTerm = bs.LeaderTerm
 			bs.ClusterName = func() string { return node.Snapshot().ClusterName }
 			bkp.pusher = bkp.settingsPusher(cfg.DataDir, log)
 			bs.OnSettings = func(ctx context.Context, _ backupsettings.Settings) { bkp.pusher.Changed(ctx) }
@@ -884,6 +894,10 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			go func() { defer wg.Done(); run.Run(bgCtx) }()
 			if opsSvc != nil {
 				// every server, not only the leader: the reconcile of the sealed store and the 60-second re-check of the LDAP TLS setting (phase 16)
+				opsSvc.RestoreUnderWay = func() (bool, error) {
+					_, on, err := restorestate.ReadMarker(cfg.DataDir)
+					return on, err
+				}
 				wg.Add(1)
 				go func() { defer wg.Done(); opsSvc.RunSecretLoops(bgCtx, 30*time.Second, 60*time.Second) }()
 			}
@@ -1012,21 +1026,31 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 
 	if opsSvc != nil && node.State() == setup.Clustered {
 		// The stored network rules are the truth; rewrite pg_hba.conf from them.
-		rctx, rcancel := context.WithTimeout(bgCtx, 30*time.Second)
-		if err := opsSvc.ApplyStoredRules(rctx); err != nil {
-			log.Warn("applying the stored network rules", "error", err)
-		} else if err := reloadWritable(rctx, svc); err != nil {
-			log.Warn("reloading the instance", "error", err)
-		}
-		// A server of 0.4.0 that never had a second server has no rule for its own node (issue 68): it is given at the start.
-		if cur, gerr := opsSvc.GetNetworkAccess(rctx); gerr != nil {
-			log.Warn("reading the network rules for the rule of the own node", "error", gerr)
-		} else if done, oerr := svc.EnsureOwnTrust(rctx, cur.Rules, cur.TLSRequired); oerr != nil {
-			log.Warn("letting the server reach its own node", "error", oerr)
-		} else if done {
-			log.Info("the server now reaches its own node (node rule and certificate settings written)")
-		}
-		rcancel()
+		startNetworkRules(bgCtx, &wg, 5*time.Second, time.Minute, func() (bool, error) {
+			_, on, err := restorestate.ReadMarker(cfg.DataDir)
+			return on, err
+		}, func(ctx context.Context) error {
+			rctx, rcancel := context.WithTimeout(ctx, 30*time.Second)
+			defer rcancel()
+			applied := opsSvc.ApplyStoredRules(rctx)
+			if errors.Is(applied, ops.ErrNoStoredRules) {
+				return applied
+			}
+			if applied == nil {
+				if err := reloadWritable(rctx, svc); err != nil {
+					log.Warn("reloading the instance", "error", err)
+				}
+			}
+			// A server of 0.4.0 that never had a second server has no rule for its own node (issue 68): it is given at the start.
+			if cur, gerr := opsSvc.GetNetworkAccess(rctx); gerr != nil {
+				log.Warn("reading the network rules for the rule of the own node", "error", gerr)
+			} else if done, oerr := svc.EnsureOwnTrust(rctx, cur.Rules, cur.TLSRequired); oerr != nil {
+				log.Warn("letting the server reach its own node", "error", oerr)
+			} else if done {
+				log.Info("the server now reaches its own node (node rule and certificate settings written)")
+			}
+			return applied
+		}, log)
 	}
 
 	hd := &haDeps{Cfg: cfg, Log: log, Svc: svc, Node: node, ServerHost: serverHost, Peers: peerDir, Leaders: leaders, Members: members, Ops: opsSvc, Ring: ring,
@@ -1038,6 +1062,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	if bkp != nil {
 		hd.AfterRoles = afterRolesRunner(bgCtx, &wg, completeGroupsTimeout, bkp.switcher.CompleteGroups, log)
 		retryAfterRoles(bgCtx, &wg, completeGroupsRetryEvery, hd.AfterRoles)
+		retryAfterRoles(bgCtx, &wg, completeGroupsRetryEvery, healArchiveSettings(bkp.switcher, log))
 	}
 	if members != nil {
 		hd.PC = members.Client
@@ -1070,6 +1095,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		isLeader := func(ctx context.Context) bool { id, err := leaders.Get(ctx); return err == nil && id == serverHost }
 		bkp.startResumer(bgCtx, &wg, isLeader)
 		bkp.startScheduler(bgCtx, &wg, isLeader, log)
+		bkp.startFirstBackups(bgCtx, &wg, isLeader, log)
 	}
 	err = startHA(hd)
 	if hd.LeaseMgr != nil {
@@ -1095,10 +1121,14 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	}
 
 	if cfg.InternalListen != "" && svc.Enabled() {
+		var proof *leaderProof
+		if hd.LeaseMgr != nil {
+			proof = newLeaderProof(hd.LeaseMgr, serverHost, log)
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			serveInternal(bgCtx, internalDeps{addr: cfg.InternalListen, refreshPeers: func() {
+			serveInternal(bgCtx, internalDeps{proof: proof, addr: cfg.InternalListen, refreshPeers: func() {
 				select {
 				case peerRefresh <- struct{}{}:
 				default:

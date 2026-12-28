@@ -74,7 +74,7 @@ These are procedures for you; the operator will do them.
   While the pods differ the cluster is mixed: see the mixed-version rules of [upgrade.md](upgrade.md) (distributed scans fail until the extensions are updated; no server is added or removed; no switchover). There is no rollback; the backup is the way back. The test `kingres/deploy/test/upgrade/test-upgrade.sh` runs exactly these steps on a cluster of pods (on kind with `run-kind.sh`).
 - **A change of the memory limit** is restarted the same way.
 - **A lost node.** A pod on an unreachable node stays `Terminating`; the chart never force-deletes it. Once you know the node is gone, taint it `node.kubernetes.io/out-of-service` (Kubernetes 1.28 and newer), or delete the node object. Failover is `kingresd`'s: it is off by default, so fail the groups over by hand or switch it on in the console.
-- **Backup.** Release 0.4.0 has a managed backup and restore ([operator-guide.md](operator-guide.md), section 7a), off until switched on; it was not run on Kubernetes for the release, and a restore of a cluster is not available in a container. A snapshot of the volumes is not a backup of a cluster of several groups. A namespace is not a backup either: deleting it deletes the claims.
+- **Backup.** Release 0.4.0 has a managed backup and restore ([operator-guide.md](operator-guide.md), section 7a), off until switched on; it was not run on Kubernetes. A restore of a cluster works in containers (run on plain Docker servers with a restart policy, which it needs: every `kingresd` exits once during the restore); it has not been run on Kubernetes. A snapshot of the volumes is not a backup of a cluster of several groups. A namespace is not a backup either: deleting it deletes the claims.
 
 `helm uninstall` leaves the volume claims and the Secrets. Installing again with the same name in the same namespace adopts the cluster.
 
@@ -121,7 +121,7 @@ The design is [design/kubernetes-upgrade-image-run.md](../design/kubernetes-upgr
 
 **What was run.** The flow is tested with fakes of `kingresd` and of Kubernetes (unit tests of the operator, of the run, of the preflight and of the image check) and on kind: the kind test `deploy/test/upgrade/test-operator-upgrade.sh` (the refusals, the approval, a pod deleted once and only once with the operator killed after each deletion, a pod deleted by hand, on PostgreSQL 19 only) ran on kind (kind v0.33.0, node image Kubernetes v1.37.0) on PostgreSQL 18 and 19 on 2026-12-10 and passed, and so did the manual step from 0.3.1 into 0.4.0; the image check pod and its reasons were run on kind on PostgreSQL 18 only. The operator's Role gains the verb `delete` on `pods` (a Role cannot name a pod by a pattern).
 
-**If the upgrade fails, roll forward.** There is no operator rollback and no restore of the cluster as the exit of a failed image upgrade (a restore of a cluster is not available in a container). Fix the image or the cause and approve the upgrade again for the same target.
+**If the upgrade fails, roll forward.** There is no operator rollback, and a restore of the cluster is not offered as the exit of a failed image upgrade (it has not been run on Kubernetes, and a restore is refused beside an unfinished image run). Fix the image or the cause and approve the upgrade again for the same target.
 
 ## Change data capture on Kubernetes
 

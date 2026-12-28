@@ -156,6 +156,14 @@ func (s store) markRemoving(ctx context.Context, id int64) error {
 	}))
 }
 
+// revive ends the removal of a standby that is kept after all.
+func (s store) revive(ctx context.Context, id int64) error {
+	return wrapErr("keeping a standby", s.sys(ctx, func(c *pgx.Conn) error {
+		_, err := c.Exec(ctx, `UPDATE kingres_cp.standby SET state = 'rebuilding', updated_at = now() WHERE standby_id = $1 AND state = 'removing'`, id)
+		return err
+	}))
+}
+
 func (s store) delete(ctx context.Context, id int64) error {
 	return wrapErr("deleting a standby record", s.sys(ctx, func(c *pgx.Conn) error {
 		_, err := c.Exec(ctx, `DELETE FROM kingres_cp.standby WHERE standby_id = $1`, id)

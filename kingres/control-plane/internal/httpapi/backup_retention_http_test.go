@@ -81,8 +81,8 @@ func TestRetentionAndTheNewRefusalsMatchTheContract(t *testing.T) {
 	if fake.policy.FullCount != 4 || fake.policy.IncrementalPerFull != 3 || fake.policy.KeepRestorePoints != 10 {
 		t.Fatalf("what the handler passed on: %+v", fake.policy)
 	}
-	if !forwardsToLeader(operationOf(t, "setBackupRetention")) || forwardsToLeader(operationOf(t, "getBackupRetention")) {
-		t.Error("the change must be forwarded to the leader and the read must not")
+	if !forwardsToLeader(operationOf(t, "setBackupRetention")) || !forwardsToLeader(operationOf(t, "getBackupRetention")) {
+		t.Error("the change and the read must be forwarded to the leader, which has the records")
 	}
 	var audited bool
 	for _, ev := range e.audit.Events() {

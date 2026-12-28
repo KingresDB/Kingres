@@ -210,9 +210,18 @@ func (o *Ops) gather(ctx context.Context, db string, paths []string) gathered {
 		return g
 	}
 	rd := o.extReaderOrDefault()
+	skip := unreadOf(ctx)
 	for _, s := range servers {
-		st, err := rd.ServerState(ctx, s, db, paths)
+		if skip.has(s) {
+			g.states = append(g.states, extServerState{Server: s})
+			g.missing = append(g.missing, api.MissingServer{ServerID: s, Reason: "unreachable"})
+			continue
+		}
+		call, cancel := callContext(ctx)
+		st, err := rd.ServerState(call, s, db, paths)
+		cancel()
 		if err != nil {
+			skip.note(s, err)
 			g.states = append(g.states, extServerState{Server: s})
 			g.missing = append(g.missing, api.MissingServer{ServerID: s, Reason: missingReason(err)})
 			continue

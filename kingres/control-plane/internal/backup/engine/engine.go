@@ -14,6 +14,7 @@ import (
 	"io"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
@@ -240,8 +241,11 @@ type (
 	RestoreOpts struct {
 		// BinDir holds pg_combinebackup, pg_verifybackup and pg_waldump of the major of the backup (required).
 		BinDir string
-		// RestoreID is the id of the state file that the restore command of the helper reads (<data-dir>/backup/restores/<id>.json), which the restore writes.
-		RestoreID int
+		// RestoreID is the restore and StateInstance the instance that is restored: together they name the state file that the restore command of the helper reads
+		// (archive.RestoreStatePath), which the restore writes, so that every restored instance has its own lineage. A scratch restore takes a number of its own and
+		// ignores both.
+		RestoreID     int
+		StateInstance int
 		// WorkDir is where the downloaded chain is put (default: beside dir); it is removed when the restore ends.
 		WorkDir string
 		// Scratch makes the directory a scratch instance (design 15.3): its configuration is replaced, not added to.
@@ -321,6 +325,19 @@ func ArchiveCommandLines(helper, dataDir string, instanceID int) (archive, resto
 	}
 	id := strconv.Itoa(instanceID)
 	return helper + " push --instance " + id + dd + " %p", helper + " fetch --restore " + id + dd + " %f %p", true
+}
+
+// RestoreCommandLine is the restore_command of the restored instance instanceID of the restore restoreID (instanceID 0: a scratch restore, which has its number only).
+func RestoreCommandLine(helper, dataDir string, restoreID, instanceID int) (string, bool) {
+	_, restore, ok := ArchiveCommandLines(helper, dataDir, restoreID)
+	if !ok || instanceID < 0 {
+		return "", false
+	}
+	if instanceID > 0 {
+		id := " fetch --restore " + strconv.Itoa(restoreID)
+		restore = strings.Replace(restore, id, id+" --instance "+strconv.Itoa(instanceID), 1)
+	}
+	return restore, true
 }
 
 // The kinds of a recovery target.

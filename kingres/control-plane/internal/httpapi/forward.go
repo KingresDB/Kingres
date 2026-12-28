@@ -107,6 +107,12 @@ var leaderBoundReads = map[string]bool{
 	// The extensions of a database on EVERY server are read through the leader (the internal call exec is leader-only): a follower listed only its own server, and the
 	// catalogue shows the state of the extensions of every server.
 	"listDatabaseExtensions": true, "getDatabaseExtensionCatalogue": true,
+	// The catalogue of backup and restore is in the leader's system database. Another server has its own system database, which has none of the records, so
+	// it would say that backup is off, or show records that are out of date.
+	"getBackupOverview": true, "getBackupSettings": true, "getServerBackupSettings": true, "getBackupArchive": true, "listBackupLineages": true,
+	"listBackups": true, "getBackup": true, "listBackupRuns": true, "getBackupRun": true, "listBackupSchedules": true, "getBackupSchedule": true,
+	"listBackupRepositories": true, "getBackupRepository": true, "getBackupRetention": true,
+	"listRestorePoints": true, "getRestorePoint": true, "listRestores": true, "getRestore": true,
 }
 
 // forwardsToLeader tells whether an operation is run by the leader. Mutating

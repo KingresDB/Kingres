@@ -6,6 +6,7 @@ package ops
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"strconv"
@@ -272,8 +273,20 @@ func (o *Ops) stepApplyRules(ctx context.Context, env *task.Env) error {
 	return nil
 }
 
+// ErrNoStoredRules: the system database that this server reads holds no network rules, so there is nothing to write.
+var ErrNoStoredRules = errors.New("no network access rules are stored")
+
 // ApplyStoredRules rewrites pg_hba.conf from the stored revision (start-up).
 func (o *Ops) ApplyStoredRules(ctx context.Context) error {
+	var stored int
+	if err := o.asService(ctx, sysdb.Database, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, "SELECT count(*) FROM kingres_cp.network_revision").Scan(&stored)
+	}); err != nil {
+		return wrap(err)
+	}
+	if stored == 0 {
+		return ErrNoStoredRules
+	}
 	cur, err := o.GetNetworkAccess(ctx)
 	if err != nil {
 		return err

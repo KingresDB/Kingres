@@ -146,3 +146,27 @@ func TestTheLocalRestoreRollbackAsksForWhatItNeeds(t *testing.T) {
 		t.Fatalf("%d %q %d", code, errs, len(*ran))
 	}
 }
+
+// resume-local starts kingresd with the confirmation of a resume, and nothing without it.
+func TestBackupRestoreResumeLocal(t *testing.T) {
+	ran := captureKingresd(t)
+	e := newEnv(t, newFake(t, nil))
+	code, _, errs := e.run("backup", "restore", "resume-local", "--restore", "12", "--reason", "the server is back", "--confirm", "12 resume", "--kingresd", "/opt/kingres/bin/kingresd", "--data-dir", "/var/lib/kingres")
+	if code != 0 || len(*ran) != 1 {
+		t.Fatalf("%d %s %v", code, errs, *ran)
+	}
+	want := "-resume-restore 12 -confirm 12 resume -reason the server is back -data-dir /var/lib/kingres"
+	if got := strings.Join((*ran)[0].args, " "); got != want {
+		t.Fatalf("%q", got)
+	}
+	for name, args := range map[string][]string{
+		"no confirm":    {"--restore", "12", "--reason", "x"},
+		"wrong confirm": {"--restore", "12", "--reason", "x", "--confirm", "12 rollback"},
+		"no reason":     {"--restore", "12", "--confirm", "12 resume"},
+	} {
+		a := append([]string{"backup", "restore", "resume-local", "--kingresd", "k"}, args...)
+		if code, _, _ := e.run(a...); code == 0 || len(*ran) != 1 {
+			t.Fatalf("%s: kingresd was run", name)
+		}
+	}
+}

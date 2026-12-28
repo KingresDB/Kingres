@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/archive"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
 )
@@ -116,6 +117,7 @@ func (e *Engine) Verify(ctx context.Context, lin engine.Lineage, ref engine.Back
 			return
 		}
 		_ = os.RemoveAll(scratchDir)
+		_, _ = archive.SweepRestoreStates(e.opts.DataDir, true)
 	}()
 	var sc *Scratch
 	defer func() {
@@ -124,8 +126,7 @@ func (e *Engine) Verify(ctx context.Context, lin engine.Lineage, ref engine.Back
 		}
 	}()
 	if !step("restore into a scratch directory", func() (string, error) {
-		err := e.Restore(ctx, lin, ref, engine.RecoveryTarget{Kind: engine.TargetImmediate}, dir, engine.RestoreOpts{BinDir: e.opts.BinDir, RestoreID: scratchRestoreID(scratchDir),
-			Scratch: true, SkipVerify: level < engine.VerifyCombined, WorkDir: filepath.Join(scratchDir, "chain")})
+		err := e.Restore(ctx, lin, ref, engine.RecoveryTarget{Kind: engine.TargetImmediate}, dir, engine.RestoreOpts{BinDir: e.opts.BinDir, Scratch: true, SkipVerify: level < engine.VerifyCombined, WorkDir: filepath.Join(scratchDir, "chain")})
 		if err != nil {
 			return "", err
 		}
@@ -236,12 +237,6 @@ func amcheck(ctx context.Context, sc *Scratch, bin string, n int) (string, error
 		return fmt.Sprintf("the system catalogs and %d relation(s) of %s are sound; not checked, the extension amcheck is not installed in: %s", relations, strings.Join(checked, ", "), strings.Join(without, ", ")), nil
 	}
 	return fmt.Sprintf("the system catalogs and %d relation(s) of %s are sound", relations, strings.Join(checked, ", ")), nil
-}
-
-// scratchRestoreID is the id of the state file of the restore of a scratch directory: a number made from the directory name, above the instance ids.
-func scratchRestoreID(dir string) int {
-	h := sha256.Sum256([]byte(dir))
-	return 1000000 + int(h[0])<<16 + int(h[1])<<8 + int(h[2])
 }
 
 func verifyObjects(ctx context.Context, st repo.Store, l repo.Lineage, rec repo.BackupRecord) (string, error) {

@@ -300,8 +300,9 @@ func superseded(newest, own int64, anothers bool, term, ownTerm int64) error {
 }
 
 // rebuildFormerLocked turns the directory of the former primary of e.Group into the standby e. The caller holds opMu and
-// has proved the directory (enterFormer).
-func (a *Agent) rebuildFormerLocked(ctx context.Context, id int, e Entry, term int64, switchoverProved bool) (CreateResponse, error) {
+// has proved the directory (enterFormer). With copyOnly the data are replaced by a base backup without a try of
+// pg_rewind: the rebuild of a standby that lost its slot, or one that a cut off copy left.
+func (a *Agent) rebuildFormerLocked(ctx context.Context, id int, e Entry, term int64, switchoverProved, copyOnly bool) (CreateResponse, error) {
 	mgr := a.mgr()
 	mk, err := mgr.Managed(id)
 	if err != nil {
@@ -316,12 +317,26 @@ func (a *Agent) rebuildFormerLocked(ctx context.Context, id int, e Entry, term i
 	if err != nil {
 		return CreateResponse{}, fmt.Errorf("standby: building the rewind connection: %w", err)
 	}
+	if copyOnly {
+		// What can fail without a change is asked first: a standby that runs stays as it is then. The slot is made
+		// anew, a lost one never serves again.
+		if err := a.refuseMovingSource(ctx, e); err != nil {
+			return CreateResponse{}, err
+		}
+		if err := a.dropSlotOnPrimary(ctx, e, slot); err != nil {
+			return CreateResponse{}, err
+		}
+	}
 	// 1. The mark first, the role file second: from here on the directory is a standby that is being made, and nothing
 	//    but this rebuild may delete or rewrite it. A mark that exists is an earlier attempt: its step stays.
 	if !mgr.CopyUnfinished(id) {
 		if err := mgr.MarkCopyUnfinished(id); err != nil {
 			return CreateResponse{}, fmt.Errorf("standby: marking the directory as an unfinished copy: %w", err)
 		}
+	}
+	// The server-level values of this instance are kept aside: pg_rewind and a base backup bring the primary's.
+	if err := mgr.KeepOwnConfig(id); err != nil {
+		return CreateResponse{}, fmt.Errorf("standby: keeping the configuration of the instance: %w", err)
 	}
 	role := instance.Role{Group: e.Group, Role: instance.RoleStandby, Origin: instance.OriginCopy, Term: term}
 	if cur, exists, rerr := mgr.RoleOf(id); rerr == nil && exists && cur.Term > role.Term {
@@ -338,6 +353,11 @@ func (a *Agent) rebuildFormerLocked(ctx context.Context, id int, e Entry, term i
 	}
 	if err := a.slotOnPrimary(ctx, e, slot); err != nil {
 		return CreateResponse{}, err
+	}
+	if copyOnly && mgr.CopyStep(id) == instance.CopyStarted {
+		if err := mgr.SetCopyStep(id, instance.CopyBackup); err != nil {
+			return CreateResponse{}, err
+		}
 	}
 	info := OldPrimaryInfo{}
 	method := "pgRewind"
@@ -410,6 +430,9 @@ func (a *Agent) rebuildFormerLocked(ctx context.Context, id int, e Entry, term i
 	}); err != nil {
 		return CreateResponse{}, fmt.Errorf("standby: writing the managed settings of the old primary: %w", err)
 	}
+	if err := mgr.RestoreOwnConfig(id); err != nil {
+		return CreateResponse{}, fmt.Errorf("standby: writing the configuration of the instance back: %w", err)
+	}
 	if _, err := a.syncAccess(ctx, id); err != nil {
 		return CreateResponse{}, fmt.Errorf("standby: writing the access rules of the old primary: %w", err)
 	}
@@ -433,6 +456,15 @@ func (a *Agent) rebuildFormerLocked(ctx context.Context, id int, e Entry, term i
 		info.Message += "The old primary was stopped cleanly and the history of the new primary starts where its WAL ends: it was started as a standby without a rebuild."
 	} else {
 		info.Message += "The old primary was rebuilt as a standby by " + map[string]string{"pgRewind": "pg_rewind", "baseBackup": "a new base backup"}[method] + "."
+	}
+	if copyOnly {
+		res, err := a.startExisting(ctx, id, e)
+		if err != nil {
+			return res, err
+		}
+		a.audit(ctx, "standbyInstanceRebuilt", strconv.FormatInt(e.ID, 10), audit.OutcomeSuccess, map[string]any{"group": e.Group, "server": a.Self, "method": "base backup"})
+		res.InstanceID = id
+		return res, nil
 	}
 	a.audit(ctx, "oldPrimaryRebuilt", strconv.FormatInt(e.ID, 10), audit.OutcomeSuccess, map[string]any{"group": e.Group, "server": a.Self, "method": info.Method})
 	res, err := a.startExisting(ctx, id, e)
@@ -570,4 +602,20 @@ func completeFromRewind(info *OldPrimaryInfo, out, lastCheckpoint string, shutDo
 // its crash recovery, so only then is the checkpoint the end and not just one that the directory had before.
 func endOfOldWal(controlData map[string]string) (checkpoint string, shutDown bool) {
 	return controlData["Latest checkpoint location"], controlData["Database cluster state"] == "shut down"
+}
+
+// dropSlotOnPrimary drops the slot of a standby on its primary before a new copy (a test sets Agent.DropSlot).
+func (a *Agent) dropSlotOnPrimary(ctx context.Context, e Entry, slot string) error {
+	if a.DropSlot != nil {
+		return a.DropSlot(ctx, e, slot)
+	}
+	c, err := a.Svc.RemoteConn(ctx, e.PrimaryServer, e.PrimaryPort, "postgres")
+	if err != nil {
+		return connectError(e, err)
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	if err := a.dropSlot(ctx, c, slot); err != nil {
+		return fmt.Errorf("standby: dropping the old replication slot: %w", err)
+	}
+	return nil
 }
