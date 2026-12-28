@@ -69,6 +69,10 @@ exit 0
 	if err := os.WriteFile(filepath.Join(dir, instance.MarkerName), mk, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// instance 101 is a standby: without standby.signal its start is refused (issue 120)
+	if err := os.WriteFile(filepath.Join(data, "standby.signal"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(data, "postmaster.pid"), []byte("1\n"), 0o600); err != nil { // running
 		t.Fatal(err)
 	}
