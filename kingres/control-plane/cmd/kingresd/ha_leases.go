@@ -38,6 +38,22 @@ const leaseDirName = "lease"
 // watchdogBinary is the name of the watchdog program.
 const watchdogBinary = "kingres-watchdog"
 
+// unpromotedInstances are the instances that a fence of a group also stops: those whose directory says primary and is a standby.
+func unpromotedInstances(svc *cluster.Service) func(int32) []lease.Instance {
+	return func(g int32) []lease.Instance {
+		var out []lease.Instance
+		for _, li := range svc.UnpromotedOf(g) {
+			out = append(out, localInstance{svc, li.ID})
+		}
+		return out
+	}
+}
+
+// activationRule says when the first epoch of a group is taken (the group has a standby and every member keeps epochs), and whom it waits for.
+func activationRule(enforced func(int32) bool, epochs *epochPeers, members func() []string) (func(int32) bool, func() []string) {
+	return func(g int32) bool { return enforced(g) && epochs.all(members()) }, func() []string { return epochs.missing(members()) }
+}
+
 // startLeases starts the lease manager and the grantor, and registers the
 // internal calls POST /lease/grant and GET /lease/state. Without an internal
 // API or a managed instance there is nothing to protect and nothing starts.
@@ -50,7 +66,7 @@ func startLeases(d *haDeps) error {
 	}
 	leaseDir := filepath.Join(d.Cfg.DataDir, leaseDirName)
 	clk := clock.Stepped{Base: clock.NewReal(), Offset: d.Fault.ClockOffset}
-	grantor, err := lease.NewGrantor(clk, d.Cfg.HA.LeaseMargin, leaseDir)
+	grantor, err := lease.OpenGrantor(clk, d.Cfg.HA.LeaseMargin, leaseDir, leaseMarkerPath(d.Cfg.DataDir), d.Node.State() == setup.Clustered)
 	if err != nil {
 		return fmt.Errorf("opening the lease grantor: %w", err)
 	}
@@ -67,9 +83,19 @@ func startLeases(d *haDeps) error {
 		}
 		return out.Leases, nil
 	})
+	epochs := newEpochPeers(d.ServerHost, func(ctx context.Context, server string) (bool, error) {
+		var out leaseState
+		if err := pc.Do(ctx, server, http.MethodGet, "/lease/state", nil, &out); err != nil {
+			return false, err
+		}
+		return out.Epochs, nil
+	})
+	enforced := func(g int32) bool { return d.Fault.ForceEnforce() || d.Registry.Standbys().HasStandby(g) }
+	var mgr *lease.Manager
+	activate, activationWaits := activationRule(enforced, epochs, func() []string { return mgr.Members() })
 	wd := &watchdogs{d: d, leaseDir: leaseDir, byInstance: map[int]*watchdogRunner{}}
 	d.Watchdogs = wd
-	mgr, err := lease.New(lease.Config{
+	mgr, err = lease.New(lease.Config{
 		Self: d.ServerHost, Clock: clk, Duration: d.Cfg.HA.LeaseDuration, Renew: d.Cfg.HA.LeaseRenew, Margin: d.Cfg.HA.LeaseMargin,
 		Grantor: grantor, Voter: peerVoter{pc: pc, fault: d.Fault}, Source: catalogTopology{d: d},
 		InstanceFor: func(g int32) (lease.Instance, bool) {
@@ -84,11 +110,20 @@ func startLeases(d *haDeps) error {
 			}
 			return out
 		},
+		// A directory whose promotion did not happen, or is still running.
+		FenceAlso: unpromotedInstances(d.Svc),
 		// Self-fencing is enforced only for a group that has a standby: with none,
 		// nothing could be promoted, and stopping the only copy would only cost
 		// availability. The standby manager answers from local knowledge.
-		Enforced: func(g int32) bool { return d.Fault.ForceEnforce() || d.Registry.Standbys().HasStandby(g) },
-		Dir:      leaseDir, WatchdogFileFor: wd.leaseFile, EnsureWatchdogFor: wd.ensure, Log: d.Log,
+		Enforced: enforced,
+		// The epoch of a primary directory is in its role file; the rule is switched on for a group with a standby once every member keeps epochs (ADR 0091).
+		Epoch:           func(g int32) int64 { return roleEpoch(d.Svc, g) },
+		SetEpoch:        func(g int32, e int64) error { return setRoleEpoch(d.Svc, g, e) },
+		ForgetEpoch:     func(g int32) error { return forgetRoleEpoch(d.Svc, g) },
+		Directories:     func() []int32 { return epochDirectories(d.Svc) },
+		Activate:        activate,
+		ActivationWaits: activationWaits,
+		Dir:             leaseDir, WatchdogFileFor: wd.leaseFile, EnsureWatchdogFor: wd.ensure, Log: d.Log,
 		Audit: func(ctx context.Context, action string, group int32, detail string) {
 			d.Audit(ctx, audit.Event{Actor: "system", Source: "system", Action: action, ResourceType: "shardGroup", ResourceID: fmt.Sprint(group),
 				Outcome: audit.OutcomeSuccess, Details: map[string]any{"detail": detail}})
@@ -98,6 +133,13 @@ func startLeases(d *haDeps) error {
 		return err
 	}
 	d.Registry.SetLeases(mgr)
+	startHeldAlerts(d, mgr, func(ctx context.Context, server string) ([]lease.HeldPrimary, error) {
+		var out leaseState
+		if err := pc.Do(ctx, server, http.MethodGet, "/lease/state", nil, &out); err != nil {
+			return nil, err
+		}
+		return out.Held, nil
+	})
 	// The watchdog of a primary ends with its instance: a planned restart starts it again at once (lease.Manager.InstanceStarted).
 	// The hook runs under the lifecycle lock of the instance: it takes no lock of the instance manager (it only reads roles, writes a file and starts a process)
 	// and never starts, stops or restarts an instance.
@@ -110,6 +152,10 @@ func startLeases(d *haDeps) error {
 		// group and is not adopting it, and a marker of a hand-over, a fence or a wait is on disk. After it is a standby the
 		// markers and the lease manager's memory of it are cleared.
 		d.Standby.agent.FormerPrimary = formerPrimaryProof(mgr)
+		d.Standby.agent.GroupEpoch = func(g int32) (int64, string) {
+			r := grantor.Epochs()[g]
+			return r.Epoch, r.Owner
+		}
 		d.Standby.agent.BecameStandby = func(group int32, id int) {
 			leaseFile := ""
 			if dir, err := d.Svc.Manager().Dir(id); err == nil {
@@ -153,7 +199,7 @@ func startLeases(d *haDeps) error {
 			}
 			rep, err = grantor.Transfer(req.Group, peer, req.TransferTo, dur)
 		default:
-			rep, err = grantor.Grant(req.Group, peer, dur, req.DryRun)
+			rep, err = grantor.Decide(peer, req, dur)
 		}
 		if err != nil {
 			// The grant could not be recorded: it is not granted.
@@ -162,13 +208,39 @@ func startLeases(d *haDeps) error {
 		}
 		return rep, nil
 	})
+	d.Calls.Register("POST /lease/learn", learnCall(grantor, d.Log))
+	if d.Members != nil {
+		d.Members.Epochs = epochKeeper{mgr, grantor}
+	}
 	d.Calls.Register("GET /lease/state", func(context.Context, string, []byte) (any, error) {
 		return leaseState{Server: d.ServerHost, Grants: grantor.Snapshot(), Leases: mgr.Info(),
-			DurationMs: d.Cfg.HA.LeaseDuration.Milliseconds(), MarginMs: grantor.Margin().Milliseconds()}, nil
+			DurationMs: d.Cfg.HA.LeaseDuration.Milliseconds(), MarginMs: grantor.Margin().Milliseconds(), Held: mgr.Held(), Epochs: true}, nil
 	})
 
 	d.WG.Add(1)
 	go func() { defer d.WG.Done(); mgr.Run(d.BG) }()
+	d.WG.Add(1)
+	go func() {
+		defer d.WG.Done()
+		t := time.NewTicker(d.Cfg.HA.LeaseDuration)
+		defer t.Stop()
+		for {
+			select {
+			case <-d.BG.Done():
+				return
+			case <-t.C:
+				mgr.RevertUnpromoted(d.BG, unpromotedDirs{d})
+			}
+		}
+	}()
+	d.WG.Add(1)
+	go func() {
+		defer d.WG.Done()
+		epochs.run(d.BG, d.Cfg.HA.LeaseRenew, mgr.Members, func(ctx context.Context) {
+			mgr.Heal(ctx)
+			mgr.RetryRestored(ctx)
+		}, d.Log)
+	}()
 	d.WG.Add(1)
 	go fenceStandbyPrimaries(d)
 	return nil
@@ -183,6 +255,10 @@ type leaseState struct {
 	// safety argument needs them equal on every server, so a failover compares them first.
 	DurationMs int64 `json:"durationMs"`
 	MarginMs   int64 `json:"marginMs"`
+	// Held are the primaries the server holds back: the leader raises the alert primaryHeldBack from it.
+	Held []lease.HeldPrimary `json:"held,omitempty"`
+	// Epochs says that this server keeps the epoch of every group (0.6.0 and later).
+	Epochs bool `json:"epochs,omitempty"`
 }
 
 // peerVoter asks another server's grantor over the internal API.
@@ -247,6 +323,11 @@ func (c catalogTopology) Topology(ctx context.Context) (lease.Topology, error) {
 	// group was not known gets it), and the groups this server holds the lease of are the catalog's
 	// primaries on a port of one of its primary instances.
 	c.d.Svc.SyncRoles(c.d.ServerHost, catalog)
+	if c.d.Members != nil {
+		if err := c.d.Members.ReconcileEpochMembers(ctx); err != nil {
+			c.d.Log.Warn("the member list of the lease could not be compared with the servers", "error", err)
+		}
+	}
 	if c.d.AfterRoles != nil {
 		c.d.AfterRoles(ctx)
 	}

@@ -180,6 +180,7 @@ describe('a run that waits for a decision', () => {
     expect(within(panel).getByTestId('needs-decision')).toHaveTextContent(
       /needs your decision \(group 2\)/i,
     )
+    expect(within(panel).getByTestId('ways-out')).toHaveTextContent(/cancel loses nothing/i)
     const loss = await within(panel).findByTestId('decision-loss-2')
     expect(loss).toHaveTextContent(/can be lost/i)
     expect(screen.getByTestId('failover-state')).toHaveTextContent(/waiting for you/i)

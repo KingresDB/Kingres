@@ -62,6 +62,8 @@ type Role struct {
 	Origin string `json:"origin"`
 	// Term is the catalog term the role was written under (0 when unknown).
 	Term int64 `json:"term"`
+	// Epoch is the epoch of the group this directory has, for a primary (ADR 0091; 0: none yet).
+	Epoch int64 `json:"epoch,omitempty"`
 }
 
 // Writable reports whether the instance is a primary: the only kind a statement
@@ -135,7 +137,8 @@ func (m *Manager) MustRole(id int) Role {
 }
 
 // WriteRole writes the role file atomically (a crash leaves the old file or the
-// new one) and makes it durable before it returns.
+// new one) and makes it durable before it returns. The epoch of a primary directory is never lowered: a write of the same group's primary
+// role that carries none, or an older one, keeps what the file has (ADR 0091).
 func (m *Manager) WriteRole(id int, r Role) error {
 	if err := r.Valid(); err != nil {
 		return err
@@ -144,6 +147,30 @@ func (m *Manager) WriteRole(id int, r Role) error {
 	if err != nil {
 		return err
 	}
+	m.roleMu.Lock()
+	defer m.roleMu.Unlock()
+	if r.Writable() {
+		if cur, exists, err := m.RoleOf(id); err == nil && exists && cur.Writable() && (cur.Group == r.Group || cur.Group == GroupUnknown || r.Group == GroupUnknown) {
+			r.Epoch = max(r.Epoch, cur.Epoch)
+		}
+	}
+	b, _ := json.Marshal(r)
+	return pki.WriteFile(filepath.Join(dir, RoleFileName), append(b, '\n'), 0o600)
+}
+
+// ForgetEpoch removes the epoch from the role file: the epochs of a cluster that was rolled back to a version without them are void.
+func (m *Manager) ForgetEpoch(id int) error {
+	r, exists, err := m.RoleOf(id)
+	if err != nil || !exists || r.Epoch == 0 {
+		return err
+	}
+	dir, err := m.Dir(id)
+	if err != nil {
+		return err
+	}
+	m.roleMu.Lock()
+	defer m.roleMu.Unlock()
+	r.Epoch = 0
 	b, _ := json.Marshal(r)
 	return pki.WriteFile(filepath.Join(dir, RoleFileName), append(b, '\n'), 0o600)
 }
@@ -225,3 +252,18 @@ const (
 	CopyRewound   = "rewound"
 	CopyBackup    = "basebackup"
 )
+
+// ActsAsPrimary says whether a directory is a primary for epochs, leases and the start of the instance: its role file says primary and it
+// would not start as a standby. A directory with standby.signal whose role file says primary is one whose promotion did not happen
+// (ADR 0091); it is in recovery, writes nothing and must not take part as a primary. A fence still reaches it.
+func ActsAsPrimary(r Role, standbySignal bool) bool { return r.Writable() && !standbySignal }
+
+// StandbySignal says whether the data directory holds standby.signal.
+func (m *Manager) StandbySignal(id int) bool {
+	data, err := m.DataDir(id)
+	if err != nil {
+		return false
+	}
+	_, err = os.Lstat(filepath.Join(data, "standby.signal"))
+	return err == nil
+}

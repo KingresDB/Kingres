@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -144,6 +145,7 @@ func TestTheReleaseCommandRefusesWhatIsNotSafe(t *testing.T) {
 // With both words the command ends the hold, leaves the start waiting for the lease, writes an audit record that the audit log keeps, and the lock is free again.
 func TestTheReleaseCommandEndsTheHoldAndRecordsIt(t *testing.T) {
 	dir, args := holdRig(t, "s3")
+	rules := quiescedPrimary(t, dir, 0)
 	freeze := filepath.Join(dir, "failover-freeze.json")
 	if err := os.WriteFile(freeze, []byte(`{"frozen":{"0":99999999999999},"owners":{"0":{"Task":16,"Epoch":3}}}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -164,6 +166,7 @@ func TestTheReleaseCommandEndsTheHoldAndRecordsIt(t *testing.T) {
 	if b, _ := os.ReadFile(freeze); strings.Contains(string(b), "99999999999999") {
 		t.Errorf("the freeze of the list of the map group is still on disk: %s", b)
 	}
+	rules()
 	if !strings.Contains(out, "released") {
 		t.Errorf("the log line is missing: %s", out)
 	}
@@ -218,5 +221,29 @@ func TestTheReleaseCommandCreatesNothingForAWrongDataDirectory(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(other); len(entries) != 0 {
 		t.Fatalf("the command wrote into a directory that is none: %v", entries)
+	}
+}
+
+// quiescedPrimary makes a primary of the group whose access rules are those of a switchover's hold, and returns the check that they are back.
+func quiescedPrimary(t *testing.T, dir string, group int) func() {
+	t.Helper()
+	data := filepath.Join(dir, "instances", "1", "pgdata")
+	if err := os.MkdirAll(data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{
+		"../kingres-role.json":         fmt.Sprintf(`{"group":%d,"role":"primary","origin":"own","term":1,"epoch":1}`, group),
+		"pg_hba.conf":                  "held\n",
+		"pg_hba.conf.kingres-quiesced": "rules\n",
+	} {
+		if err := os.WriteFile(filepath.Join(data, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return func() {
+		t.Helper()
+		if b, _ := os.ReadFile(filepath.Join(data, "pg_hba.conf")); string(b) != "rules\n" {
+			t.Errorf("the access rules of the hold are still there: %q", b)
+		}
 	}
 }

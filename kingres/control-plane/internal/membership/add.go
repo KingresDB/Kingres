@@ -83,9 +83,13 @@ type Manager struct {
 	BackupJoin func(ctx context.Context, server string) error
 	// WalAllowance reads the WAL allowance of other features per instance (backup, live transfer), sent to the new server so that the size check of its WAL root counts it; nil: none.
 	WalAllowance func(ctx context.Context) walcheck.AllowanceFunc
+	// Epochs is this server's part of the epochs of the shard groups, given to the new set before the members change (nil: no lease manager).
+	Epochs EpochKeeper
 	// Standbys removes the standbys that go with a server that is removed or leaves
 	// (nil: none are managed).
-	Standbys interface {
+	// serverRows replaces the read of the server rows for the epochs in a test.
+	serverRows func(context.Context) ([]serverRow, error)
+	Standbys   interface {
 		PurgeServer(ctx context.Context, server string) error
 	}
 
@@ -754,7 +758,8 @@ func (m *Manager) stepAddGlobals(ctx context.Context, env *task.Env) error {
 	if err := m.do(ctx, in.ServerID, "POST", "/globals/apply", g, nil); err != nil {
 		return fmt.Errorf("copying the roles and databases to the new server: %w", err)
 	}
-	return nil
+	// Before the new server counts for a majority, it and the others have every record of the epochs (ADR 0091). Still before the step that cannot be undone.
+	return m.changeEpochs(ctx, in.ServerID, "")
 }
 
 // shardedDatabases lists the databases of this server that use kingres_shard.
@@ -1007,6 +1012,9 @@ func (m *Manager) addFailed(ctx context.Context, t task.Task) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	row, err := m.getServer(ctx, in.ServerID)
+	if err != nil || row.Status == StatusPending && !row.Registering {
+		m.forgetFailedAdd(in.ServerID)
+	}
 	if err != nil || row.Status != StatusPending {
 		return
 	}
@@ -1033,6 +1041,10 @@ func (m *Manager) addFailed(ctx context.Context, t task.Task) {
 	}
 	// 3. What was signed for it is revoked.
 	m.discardPending(ctx, in.ServerID)
+	// 4. The others count the members as before.
+	if err := m.changeEpochs(ctx, "", ""); err != nil {
+		m.log().Warn("the other servers may still count the failed server for the lease", "server", in.ServerID, "error", err)
+	}
 }
 
 // recordDirectory writes the leader's own copy of the peer directory. It adds and

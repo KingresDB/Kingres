@@ -203,3 +203,37 @@ func TestLeaderAnswerSaysWhetherTheServerIsHeldBack(t *testing.T) {
 		}
 	}
 }
+
+// The retake of a held-back primary (ADR 0091) is taken from the leader the others name, without a fence header, and from nobody else; it opens
+// neither the state of such a server without a header nor its resume.
+func TestAHeldBackServerAcceptsTheRetakeOfTheLeader(t *testing.T) {
+	handled := ""
+	be := Backend{
+		Leader:      func() string { return "" },
+		Unavailable: func() bool { return true },
+		PeerLeader:  func(context.Context) string { return "s1" },
+		Fence:       fence.NewRegistry(),
+		Handle: func(_ context.Context, key, _ string, _ []byte) (any, error) {
+			handled = key
+			return map[string]any{}, nil
+		},
+	}
+	leader := New(fakeVerifier{peer: "s1"}, be, nil, nil)
+	if w := heldBackRequest(leader, http.MethodPost, "/failover/retake"); w.Code != 200 || handled != "POST /failover/retake" {
+		t.Fatalf("from the leader: %d %s (handled %q)", w.Code, w.Body.String(), handled)
+	}
+	handled = ""
+	if w := heldBackRequest(New(fakeVerifier{peer: "s2"}, be, nil, nil), http.MethodPost, "/failover/retake"); w.Code != 503 || handled != "" {
+		t.Fatalf("from another server: %d (handled %q)", w.Code, handled)
+	}
+	if w := heldBackRequest(leader, http.MethodGet, "/failover/state"); w.Code != 409 || handled != "" {
+		t.Fatalf("state without a fence: %d (handled %q)", w.Code, handled)
+	}
+	if w := heldBackRequest(leader, http.MethodPost, "/failover/resume"); w.Code != 503 || handled != "" {
+		t.Fatalf("resume: %d (handled %q)", w.Code, handled)
+	}
+	be.Unavailable, be.Leader = func() bool { return false }, func() string { return "s9" }
+	if w := heldBackRequest(New(fakeVerifier{peer: "s1"}, be, nil, nil), http.MethodPost, "/failover/retake"); w.Code != 403 || handled != "" {
+		t.Fatalf("a server that is not held back, from a server that is not its leader: %d (handled %q)", w.Code, handled)
+	}
+}

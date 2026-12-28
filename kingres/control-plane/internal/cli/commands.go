@@ -89,7 +89,7 @@ var specs = []Spec{
 	{Name: "server remove", Short: "remove an empty server from the cluster", Op: "removeServer", Async: true, Args: []ArgSpec{serverArg}, Confirm: "remove the server %s from the cluster"},
 	{Name: "server failover", Short: "fail over the groups a server leads: graceful is a switchover, hard is for a dead server", Op: "failoverServer", Confirm: "fail over the groups the server %s leads (a hard failover can lose the last commits)", Async: true, Args: []ArgSpec{serverArg},
 		Long: "--mode graceful hands the leadership to a standby with no loss (a switchover); --mode hard promotes a standby of a server\n" +
-			"that is down and may lose the last commits that no standby has: it is refused unless you accept that with --allow-data-loss. --dry-run shows the plan and changes nothing.",
+			"that is down and may lose the last commits that no standby has: it is refused unless you accept that with --allow-data-loss. --dry-run shows the plan and changes nothing. A failover that pauses because data could be lost can be given up with `kingres-cli task cancel TASK-ID` while nothing is promoted (hard mode, without the map group): the old primary starts again once its server is back and nothing is lost. A paused move of the map group is given up with `kingres-cli failover abandon --reason TEXT`.",
 		Flags: []FlagSpec{{Name: "mode", Body: "mode", Kind: "string", Help: "graceful or hard", Required: true}, bf("dry-run", "dryRun", "bool", "only show the plan"),
 			bf("allow-data-loss", "allowDataLoss", "bool", "accept the loss of commits that no standby has"), bf("groups", "shardGroupIds", "intlist", "only these shard groups (numbers, comma separated)"), bf("targets", "targets", "json", `the standby to promote per group: [{"shardGroupId":1,"serverId":"s2"}] or @file (default the standby that holds the most WAL)`), bf("comment", "comment", "string", "note for the report and the audit log")}},
 	{Name: "server-group list", Short: "server groups (racks or zones)", Op: "listServerGroups", Cols: []Col{{Head: "name", Path: "name"}, {Head: "servers", Path: "serverIds"}, {Head: "description", Path: "description"}}},
@@ -233,7 +233,7 @@ var specs = []Spec{
 			bf("detail", "detail", "string", "free text, at most 500 characters, never a secret")}},
 	{Name: "failover restore-primaries", Short: "hand the leadership back to the preferred primaries (a switchover per group)", Op: "restorePreferredPrimaries", Confirm: "hand the leadership back to the preferred primaries (a switchover per group)", Async: true, SendBody: true,
 		Flags: []FlagSpec{bf("dry-run", "dryRun", "bool", "only show what would move"), bf("groups", "shardGroupIds", "intlist", "only these shard groups")}},
-	{Name: "failover abandon", Short: "give up a failover of the map group that cannot finish (the reason goes to the audit log)", Op: "abandonMapGroupBootstrap",
+	{Name: "failover abandon", Short: "give up a failover of the map group that cannot finish or waits for a decision, losing nothing while none is promoted (the reason goes to the audit log)", Op: "abandonMapGroupBootstrap",
 		Flags: []FlagSpec{{Name: "reason", Body: "reason", Kind: "string", Help: "why the bootstrap is given up", Required: true}, bf("lost-server", "lostServerId", "string", "the server that is lost for good")}, Confirm: "abandon the failover of the map group"},
 	{Name: "failover reset-counter", Short: "reset the counter that limits automatic failovers", Op: "resetAutoFailoverCounter"},
 

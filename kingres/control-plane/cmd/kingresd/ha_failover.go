@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ha"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/lease"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/standby"
 )
 
@@ -34,6 +36,13 @@ func startFailoverCalls(d *haDeps) error {
 	if d.Calls == nil || !d.Svc.Enabled() {
 		return nil
 	}
+	d.Calls.Register(callFailoverUnpromoted, func(ctx context.Context, _ string, body []byte) (any, error) {
+		g, err := groupOfQuery(body)
+		if err != nil {
+			return nil, err
+		}
+		return handleFailoverUnpromoted(ctx, d, g)
+	})
 	d.Calls.Register(callPosition, func(ctx context.Context, _ string, body []byte) (any, error) {
 		g, err := groupOfQuery(body)
 		if err != nil {
@@ -233,11 +242,13 @@ type StateAnswer struct {
 	Adopted      string          `json:"adopted,omitempty"`
 	Attached     bool            `json:"attached,omitempty"`
 	Relinquished bool            `json:"relinquished"`
-	Quiesced     bool            `json:"quiesced"`
-	Frozen       bool            `json:"frozen"`
-	CatalogTerm  *int64          `json:"catalogTerm"`
-	Prepared     *int            `json:"preparedTransactions"`
-	Destination  string          `json:"destination,omitempty"`
+	// EpochHeld: the primary of the group is held back here because of the epochs of the group (ADR 0091).
+	EpochHeld   bool   `json:"epochHeld,omitempty"`
+	Quiesced    bool   `json:"quiesced"`
+	Frozen      bool   `json:"frozen"`
+	CatalogTerm *int64 `json:"catalogTerm"`
+	Prepared    *int   `json:"preparedTransactions"`
+	Destination string `json:"destination,omitempty"`
 	// Watchdog says whether a watchdog of the group's primary instance runs here (nil: this server runs no primary of the
 	// group, or does not know). A failover reads it before it counts the primary as fenceable by a lease alone.
 	Watchdog *bool `json:"watchdog"`
@@ -282,6 +293,7 @@ func failoverState(ctx context.Context, d *haDeps, group int32) StateAnswer {
 	if d.LeaseMgr != nil {
 		out.Adopted, out.Attached, _ = d.LeaseMgr.Adopted(group)
 		out.Relinquished = d.LeaseMgr.Relinquished(group)
+		out.EpochHeld = slices.ContainsFunc(d.LeaseMgr.Held(), func(h lease.HeldPrimary) bool { return h.Group == group })
 	}
 	out.Quiesced = quiescedNow(d, group)
 	if d.Standby != nil {

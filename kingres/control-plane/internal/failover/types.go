@@ -260,10 +260,12 @@ type State struct {
 	Adopted      string          `json:"adopted,omitempty"`
 	Attached     bool            `json:"attached,omitempty"`
 	Relinquished bool            `json:"relinquished"`
-	Frozen       bool            `json:"frozen"`
-	CatalogTerm  *int64          `json:"catalogTerm"`
-	Prepared     *int            `json:"preparedTransactions"`
-	Destination  string          `json:"destination,omitempty"`
+	// EpochHeld says that this server holds its primary of the group back because of the epochs of the group (ADR 0091).
+	EpochHeld   bool   `json:"epochHeld,omitempty"`
+	Frozen      bool   `json:"frozen"`
+	CatalogTerm *int64 `json:"catalogTerm"`
+	Prepared    *int   `json:"preparedTransactions"`
+	Destination string `json:"destination,omitempty"`
 	// Watchdog says whether a watchdog of the group's primary instance runs on the server (nil: unknown).
 	Watchdog *bool `json:"watchdog"`
 	// Quiesced says that the writes of the group are stopped on this server (a switchover is under way).
@@ -286,6 +288,17 @@ func (s State) OutOfRecovery() []StateInstance {
 		}
 	}
 	return out
+}
+
+// ShowsStandby says that the server runs an instance of the group that is in recovery.
+func (s State) ShowsStandby() bool {
+	for _, i := range s.Instances {
+		// A directory whose role file says primary may hold a pg_promote that is still pending: it is no standby until it was stopped and made one.
+		if i.Group == s.Group && i.Running && i.InRecovery != nil && *i.InRecovery && i.Role != "primary" {
+			return true
+		}
+	}
+	return false
 }
 
 // LeaseSettings are the durations a server's grantor and manager use.
@@ -371,6 +384,15 @@ type VerifyAnswer struct {
 type ResumeRequest struct {
 	Group        int32 `json:"group"`
 	ExpectedTerm int64 `json:"expectedTerm"`
+	// Unpromoted are the servers the leader has seen to hold a standby of the group that is still in recovery. When one of them owns a
+	// newer epoch than the old primary (a promotion that took the epoch and did not promote), the old primary takes the group back (ADR 0091).
+	Unpromoted []string `json:"unpromoted,omitempty"`
+	// ProvenEpoch and ProvenOwner are the highest epoch of the group and its owner as they were before Unpromoted and NoInstance were asked. A newer
+	// epoch is not taken back on a request that names another, or none.
+	ProvenEpoch int64  `json:"provenEpoch,omitempty"`
+	ProvenOwner string `json:"provenOwner,omitempty"`
+	// NoInstance are the servers that say they keep no instance of the group: they do not stand in the way of taking it back.
+	NoInstance []string `json:"noInstance,omitempty"`
 }
 
 // Lease roles of POST /failover/lease.
@@ -448,6 +470,8 @@ type RepointAnswer struct {
 type Peers interface {
 	Position(ctx context.Context, server string, group int32) (Position, error)
 	State(ctx context.Context, server string, group int32) (State, error)
+	// TopEpoch is the highest epoch of the group and its owner as a majority of the servers records it, read by this server.
+	TopEpoch(ctx context.Context, group int32) (int64, string, error)
 	LeaseSettings(ctx context.Context, server string) (LeaseSettings, error)
 	Freeze(ctx context.Context, server string, group int32, ttl time.Duration) error
 	Unfreeze(ctx context.Context, server string, group int32) error
@@ -798,4 +822,32 @@ func (s State) RunningUnknown() bool {
 		}
 	}
 	return false
+}
+
+// RetakeRequest is the body of POST /failover/retake: the leader found that a majority records Epoch of the group for another server than the
+// one the catalog names its primary. Task is the last failover task of the group (0: none), for the log. The epoch is what makes a late or
+// repeated request do nothing.
+type RetakeRequest struct {
+	Group        int32 `json:"group"`
+	Task         int64 `json:"task"`
+	Epoch        int64 `json:"epoch"`
+	ExpectedTerm int64 `json:"expectedTerm"`
+}
+
+// UnpromotedAnswer is the answer of GET /failover/unpromoted: what this server's directories of the group are, read while no create, remove,
+// rebuild or promotion of a standby runs here.
+type UnpromotedAnswer struct {
+	// Instances is how many instances of the group this server runs or keeps.
+	Instances int `json:"instances"`
+	// Unpromoted: every one of them is a standby by its role file, runs, is in recovery, and no promotion is under way.
+	Unpromoted       bool   `json:"unpromoted"`
+	Reason           string `json:"reason,omitempty"`
+	Timeline         int64  `json:"timeline"`
+	SystemIdentifier string `json:"systemIdentifier"`
+}
+
+// GroupEpoch is the highest epoch of a group that a majority records, and its owner.
+type GroupEpoch struct {
+	Epoch int64
+	Owner string
 }

@@ -121,6 +121,14 @@ func (s *Server) getFailoverStatus(_ *call, w http.ResponseWriter, r *http.Reque
 	}
 	st, err := fo.Status(r.Context())
 	if err != nil {
+		// The map group may not serve because its failover waits for a decision, and the leader that is asked here may not be the server that runs it
+		// (issue 120): its state is answered then instead of the error.
+		if mf := s.deps.MapFailover; mf != nil {
+			if remote, ok := mf.RemoteStatus(r.Context()); ok {
+				s.writeJSON(w, r, http.StatusOK, remote)
+				return nil
+			}
+		}
 		return s.failoverProblem(r, err)
 	}
 	s.writeJSON(w, r, http.StatusOK, st)

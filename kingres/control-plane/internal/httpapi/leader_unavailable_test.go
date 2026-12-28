@@ -5,7 +5,11 @@ package httpapi
 
 import (
 	"context"
+	"errors"
+	"io"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -165,5 +169,26 @@ func TestLeaderLostWithAStoppedInstanceSaysWhatHappened(t *testing.T) {
 	// Every other call keeps its text, and no call is authorized from a stale role.
 	if w := ie.do(req{method: "GET", path: "/api/v1/cluster", bearer: tok}); w.Code != http.StatusServiceUnavailable || strings.Contains(w.Body.String(), "lease watchdog") {
 		t.Errorf("another call: %d %s", w.Code, w.Body.String())
+	}
+}
+
+type pausedElsewhere struct{ fakeMapFailover }
+
+func (f *pausedElsewhere) Status() (failover.Status, bool) { return failover.Status{}, false }
+func (f *pausedElsewhere) RemoteStatus(context.Context) (failover.Status, bool) {
+	return f.status, true
+}
+
+// Issue 120: the leader may not be able to read the failover state because the map group waits for a decision on another server: that state is answered, not
+// the error, so that the console can offer to give the move up.
+func TestFailoverStatusAnswersAPauseOfAnotherServerWhenTheStateCannotBeRead(t *testing.T) {
+	mf := &pausedElsewhere{fakeMapFailover{status: failover.Status{State: "paused"}}}
+	s := &Server{deps: Deps{Failover: &fakeFailover{statusErr: errors.New("the database is down")}, MapFailover: mf}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	w := httptest.NewRecorder()
+	if err := s.getFailoverStatus(nil, w, httptest.NewRequest(http.MethodGet, "/api/v1/failover", nil)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(w.Body.String(), `"paused"`) {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
 }

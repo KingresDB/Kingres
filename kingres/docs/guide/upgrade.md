@@ -8,7 +8,15 @@ Before you begin: back up ([operator-guide.md](operator-guide.md), section 7), a
 
 ## From 0.5.6 to 0.6.0
 
-See the `[0.6.0]` section of the [CHANGELOG](../../CHANGELOG.md) for the whole release (until it is released, the `[Unreleased]` section). Two things change for scripts, whatever else the release brings:
+See the `[0.6.0]` section of the [CHANGELOG](../../CHANGELOG.md) for the whole release (until it is released, the `[Unreleased]` section).
+
+**Primaries and epochs** ([ADR 0091](../adr/0091-a-primary-runs-only-under-a-lease-of-its-epoch.md), issue 120).
+
+- Finish the upgrade of all servers in one session. The protection of a shard group starts when every server runs 0.6.0 and the group has a standby; until then, do not start a failed-over server on its old data while the new primary is down.
+- Once it has started, **one server cannot be put back to 0.5.x**: it gets no lease and its primaries stay stopped. A server of 0.5.x also cannot be added to the cluster any more.
+- If the images of the **whole** cluster are rolled back to 0.5.6, it runs as 0.5.6 does. After the next upgrade the epochs from before the rollback are set aside (a server drops the epoch of its directory only when a majority of the servers names it as the last holder) and taken again; a group waits for the server that held its lease last under 0.5.6 (an older primary that starts first stays held), and a primary that 0.5.6 did not make the owner of its group stays held (alert `primaryHeldBack`); see "A primary that stays held" in section 6 of the [operator guide](operator-guide.md).
+
+Two things change for scripts, whatever else the release brings:
 
 - **Add `--yes` to the nine commands that warned in 0.5.2 to 0.5.6** (`backup expire`, `schema undistribute`, `export delete`, `upload delete`, `upgrade upload delete`, `server failover`, `server drain`, `failover restore-primaries`, `upgrade state restore-primaries`) and to `kingres-cli api call` of an operation that may change the cluster. From 0.6.0 they refuse without a terminal and without `--yes` (exit 2, nothing is sent) instead of running with a warning. `--yes` is accepted by every release, so add it before you upgrade. The MCP server does not use these commands and is unchanged.
 - **`config apply --set LEVEL:NAME=` (empty value) now removes the setting** also for an enum parameter, as documented.

@@ -97,6 +97,7 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0088](0088-a-configuration-change-has-a-read-only-readiness-result-that-never-certifies-from-a-stale-observation.md) | A configuration change has a read-only readiness result that never certifies from a stale observation | Accepted | 2026-12-22 | issue 117 |
 | [0089](0089-a-recovery-drill-report-keeps-service-recovery-restored-redundancy-and-data-verification-apart.md) | A recovery drill report keeps service recovery, restored redundancy and data verification apart | Accepted | 2026-12-22 | issue 118 |
 | [0090](0090-the-comparison-of-issue-119-is-a-reproducible-tool-with-a-transfer-workload-that-checks-every-balance-and-the-project-publishes-no-figures.md) | The comparison of issue 119 is a reproducible tool with a transfer workload that checks every balance, and the project publishes no figures | Proposed | 2026-12-22 | phase 17; issue 119; builds on 0082 |
+| [0091](0091-a-primary-runs-only-under-a-lease-of-its-epoch.md) | A primary runs only under a lease of its epoch | Proposed |
 "Open decision #" refers to the table "Open decisions" in architecture.md.
 
 ## Statuses

@@ -210,3 +210,26 @@ func (m *Manager) Quiesced(id int) bool {
 	_, err = os.Stat(filepath.Join(data, hbaBackupName))
 	return err == nil
 }
+
+// RestoreHeldRules puts the access rules of a primary back in the instance directory dir while nothing serves it: the operator's commands
+// that end the hold of a primary do it, because no switchover is left that would. It reports whether there was anything to put back. The
+// instance reads the rules when it starts.
+func RestoreHeldRules(dir string) (bool, error) {
+	data := filepath.Join(dir, "pgdata")
+	defer hbaLock(data)()
+	backup := filepath.Join(data, hbaBackupName)
+	cur, err := os.ReadFile(backup) //nolint:gosec // fixed names below the instance directory
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := writeAtomic(filepath.Join(data, "pg_hba.conf"), cur); err != nil {
+		return false, err
+	}
+	if err := os.Remove(backup); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	return true, nil
+}

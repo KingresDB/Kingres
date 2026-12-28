@@ -112,6 +112,10 @@ func (m *Manager) stepRemoveUnregister(ctx context.Context, env *task.Env) error
 	if err != nil {
 		return err
 	}
+	// The smaller set has every record of the epochs before the server stops counting (ADR 0091).
+	if err := m.changeEpochs(ctx, "", in.ServerID); err != nil {
+		return err
+	}
 	dbs, err := m.shardedDatabases(ctx)
 	if err != nil {
 		return err

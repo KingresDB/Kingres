@@ -11,14 +11,18 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover/journal"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/lease"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 )
 
@@ -186,10 +190,12 @@ type resolveRig struct {
 	m       *mapFailover
 	answers map[string]any // mapBootstrapStatus, or an error
 	// mu guards ended: the loop of a watch ends the hold on its own goroutine while the test reads the count
-	mu     sync.Mutex
-	ended  int
-	endErr error
-	cand   string // the server that the hold was made for ("": no record)
+	mu                sync.Mutex
+	ended             int
+	proven            lease.EpochRecord
+	endErr            error
+	without, standbys []string // what the hold was ended with
+	cand              string   // the server that the hold was made for ("": no record)
 }
 
 // endedNow reads the count of ended holds while a loop may still run.
@@ -217,7 +223,14 @@ func newResolveRig(t *testing.T, answers map[string]any) *resolveRig {
 		}
 		return errors.New("no answer")
 	}
-	m.endHold = func(context.Context) error { r.mu.Lock(); defer r.mu.Unlock(); r.ended++; return r.endErr }
+	m.endHold = func(_ context.Context, proven lease.EpochRecord, unpromoted, without []string) error {
+		r.proven = proven
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.ended++
+		r.standbys, r.without = unpromoted, without
+		return r.endErr
+	}
 	return r
 }
 
@@ -315,6 +328,7 @@ func TestTheBootstrapStatusIsAnsweredToTheOldServerOnly(t *testing.T) {
 	m, js := abandonRig(t)
 	d := &haDeps{MapFailover: m}
 	m.fd = &failoverDeps{}
+	m.localInstances = func() ([]cluster.LocalInstance, error) { return nil, nil }
 	ask := func(caller, old string) (any, error) {
 		return handleMapBootstrap(ctx, d, caller, []byte(url.Values{"old": {old}}.Encode()))
 	}
@@ -712,5 +726,71 @@ func TestARepeatedAbandonDoesNotTakeAHeldLeaseForReleased(t *testing.T) {
 	ans, err := m.abandonLocalFull(ctx, "operator again")
 	if err != nil || !ans.Abandoned || ans.ResumedServer != "s1" || resumed != 1 || m.releasePending.Load() {
 		t.Fatalf("the repeat after the lease was let go of: %+v %v (resumed %d)", ans, err, resumed)
+	}
+}
+
+// The hold is ended with the servers that show a standby and with those that say they keep no instance of the group, and with no silent one.
+func TestTheEndOfAHoldNamesTheServersWithoutAnInstance(t *testing.T) {
+	r := newResolveRig(t, map[string]any{"s2": mapBootstrapStatus{Standby: "in_recovery"}, "s3": mapBootstrapStatus{Standby: "none"}})
+	r.cand = "s2"
+	r.m.heldBack = func() bool { return true }
+	if ok, why := r.m.resolveHeldBack(context.Background(), false, ""); !ok {
+		t.Fatal(why)
+	}
+	if !slices.Equal(r.standbys, []string{"s2"}) || !slices.Equal(r.without, []string{"s3"}) {
+		t.Fatalf("standbys %v, without %v", r.standbys, r.without)
+	}
+	r = newResolveRig(t, map[string]any{"s2": mapBootstrapStatus{Standby: "in_recovery"}, "s3": errors.New("down")})
+	r.cand = "s2"
+	r.m.heldBack = func() bool { return true }
+	if ok, why := r.m.resolveHeldBack(context.Background(), false, ""); !ok || len(r.without) != 0 {
+		t.Fatalf("%v %q: without %v", ok, why, r.without)
+	}
+}
+
+// "none" is said only by a server that knows all of its instances: a starting one must not clear itself (issue 120).
+func TestAServerThatDoesNotKnowItsInstancesSaysUnknown(t *testing.T) {
+	ctx := context.Background()
+	m := &mapFailover{fd: &failoverDeps{}}
+	if got := m.localStandbyState(ctx); got != "unknown" {
+		t.Fatalf("no services yet: %q", got)
+	}
+	m.localInstances = func() ([]cluster.LocalInstance, error) { return nil, errors.New("a role file cannot be read") }
+	if got := m.localStandbyState(ctx); got != "unknown" {
+		t.Fatalf("an incomplete list: %q", got)
+	}
+	m.localInstances = func() ([]cluster.LocalInstance, error) { return nil, nil }
+	if got := m.localStandbyState(ctx); got != "none" {
+		t.Fatalf("no instance: %q", got)
+	}
+}
+
+// A member that is not the candidate and says "unknown" does not stop the hold from being looked at, and is in neither list: the lease manager
+// then takes nothing back beyond one epoch of distance.
+func TestAMemberThatSaysUnknownIsInNeitherList(t *testing.T) {
+	r := newResolveRig(t, map[string]any{"s2": mapBootstrapStatus{Standby: "in_recovery"}, "s3": mapBootstrapStatus{Standby: "unknown"}})
+	r.cand = "s2"
+	r.m.heldBack = func() bool { return true }
+	if ok, why := r.m.resolveHeldBack(context.Background(), false, ""); !ok {
+		t.Fatal(why)
+	}
+	if !slices.Equal(r.standbys, []string{"s2"}) || len(r.without) != 0 {
+		t.Fatalf("standbys %v, without %v", r.standbys, r.without)
+	}
+}
+
+// An instance of the map group whose role file says primary and that is still in recovery may have a pg_promote pending: "unknown".
+func TestAStandbyWithAPendingPromotionIsUnknown(t *testing.T) {
+	m := &mapFailover{fd: &failoverDeps{}, queryInRec: func(context.Context, int) (bool, error) { return true, nil }}
+	role := instance.RolePrimary
+	m.localInstances = func() ([]cluster.LocalInstance, error) {
+		return []cluster.LocalInstance{{ID: 101, Role: instance.Role{Group: 0, Role: role}}}, nil
+	}
+	if got := m.localStandbyState(context.Background()); got != "unknown" {
+		t.Fatalf("pending: %q", got)
+	}
+	role = instance.RoleStandby
+	if got := m.localStandbyState(context.Background()); got != "in_recovery" {
+		t.Fatalf("a standby: %q", got)
 	}
 }

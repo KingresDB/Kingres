@@ -30,6 +30,8 @@ type fenceWorld struct {
 	transErr  error
 	granted   int
 	cand      string
+	// handing is how many hand-overs are said to run; outside counts the calls made without one.
+	handing, outside int
 }
 
 func (f *fenceWorld) StopImmediate(context.Context, int) error {
@@ -47,11 +49,21 @@ func (f *fenceWorld) RecordCandidate(_ int32, s string) error {
 	f.calls = append(f.calls, "candidate "+s)
 	return f.candErr
 }
+func (f *fenceWorld) HandOver(int32) func() {
+	f.handing++
+	return func() { f.handing-- }
+}
 func (f *fenceWorld) Relinquish(int32) error {
+	if f.handing == 0 {
+		f.outside++
+	}
 	f.calls = append(f.calls, "relinquish")
 	return f.relErr
 }
 func (f *fenceWorld) Transfer(_ context.Context, _ int32, to string) (lease.TransferResult, error) {
+	if f.handing == 0 {
+		f.outside++
+	}
 	f.calls = append(f.calls, "transfer "+to)
 	if f.transErr != nil {
 		return lease.TransferResult{}, f.transErr
@@ -74,6 +86,9 @@ func TestTheFencedStopOfTheMapGroupNamesTheCandidateEndsTheRenewalStopsAndThenHa
 	ans, err := runFence(t, w, failover.DemoteRequest{Group: 0, Mode: "immediate", TransferTo: "s2", Candidate: "s2"})
 	if err != nil || !ans.Stopped || !ans.Transferred {
 		t.Fatalf("%+v %v", ans, err)
+	}
+	if w.outside != 0 || w.handing != 0 {
+		t.Fatalf("%d calls outside a hand-over, %d still running", w.outside, w.handing)
 	}
 	if got := strings.Join(w.calls, ","); got != "candidate s2,relinquish,stop,transfer s2" {
 		t.Fatalf("the order: %s", got)

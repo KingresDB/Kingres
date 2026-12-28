@@ -453,7 +453,7 @@ Tag `Atomic visibility`: four operations for phase 8 (`kingres/docs/design/phase
 
 ### 0.61.0
 
-Revision for the patch release 0.5.6 (the fixes of the GitHub issues 101 to 114 and 116): one operation, one optional field on each of two answers, two problem codes, and texts. 1 operation added (399 operations, 313 paths). The revision is additive; a client built for 0.60.0 keeps working.
+Revision for the patch release 0.5.6 (the fixes of the GitHub issues 101 to 114 and 116): one operation, one optional field on each of two answers, two problem codes, and texts. With the other work of 0.6.0: 8 operations added (406 operations, 320 paths). The revision is additive; a client built for 0.60.0 keeps working.
 
 #### Breaking
 
@@ -464,6 +464,7 @@ None.
 - **`repairRestoredTableLedger`** (`POST /databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/ledger/repair-restored`, role `kingres_admin`; issue 105), with the schema `RepairRestoredTableLedgerRequest` (`mode`, `history` `rename|drop`, `acknowledgeLedgerRestart`), the new value `repairRestoredTableLedger` of `AuditAction`, and 409 `conflict` for a table that is registered or has no orphaned ledger triggers. It puts a table of a database restored from `pg_dump` under a new ledger chain.
 - `FailoverPlan.warnings` (optional, a list of strings; issue 111): things to know that do not stop a failover. A cluster of two servers says so there.
 - `BackupOverview.runReadiness` (optional; `BackupRunReadiness`: `ready`, `reason` `archiveWaitingForRestart`, `detail` and the `instances` that still wait for the restart; issue 114): whether a backup run can be started now.
+- Since KingresDB 0.6.0, under the same revision: the value `primaryHeldBack` of `AlertKind` (a primary that is held back by the epoch of its group; issue 120) and the value `takeGroupEpoch` of `AuditAction` (the local command `kingresd -take-epoch`).
 - `ProblemCode` has `backup_archive_waiting` (409; `startBackupRun` while an instance still waits for the restart that switches `archive_mode` on; `Problem.instances` names them) and `mirror_targets_database` (409; `dropDatabase` while any mirror of change data capture targets the database).
 
 #### Behaviour

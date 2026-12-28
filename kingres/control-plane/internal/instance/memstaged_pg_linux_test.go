@@ -86,8 +86,9 @@ func TestAStagedChangeThatDoesNotStartIsRolledBack(t *testing.T) {
 	if err := m.WriteManaged(1, cur); err != nil {
 		t.Fatal(err)
 	}
-	// Four terabytes of shared buffers cannot be allocated.
-	if err := m.Stage(1, instance.MemoryState{MemoryMegabytes: 1 << 24}, 8, "rev", time.Now()); err != nil {
+	// A value that PostgreSQL refuses while it reads its configuration (work_mem has a minimum of 64kB), so the start fails before any memory
+	// is allocated. Never ask here for more memory than a machine has: with vm.overcommit_memory = 1 the kernel grants it and the server takes it.
+	if err := m.Stage(1, instance.MemoryState{MemoryMegabytes: 2048, Extra: map[string]string{"work_mem": "1kB"}}, 8, "rev", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	res, err := m.RestartAdoptStaged(ctx, 1)
@@ -102,7 +103,7 @@ func TestAStagedChangeThatDoesNotStartIsRolledBack(t *testing.T) {
 	if !up {
 		t.Fatal("the instance is not running after the rollback")
 	}
-	if !strings.Contains(managedText(t, m, 1), "shared_buffers = '256MB'") {
+	if strings.Contains(managedText(t, m, 1), "'1kB'") || !strings.Contains(managedText(t, m, 1), "shared_buffers = '256MB'") {
 		t.Fatalf("the file is not the one in force:\n%s", managedText(t, m, 1))
 	}
 }

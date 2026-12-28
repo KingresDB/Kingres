@@ -21,6 +21,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/service"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extguard"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ha"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/standby"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
@@ -29,7 +30,7 @@ import (
 
 // wireRestore gives this server what the restore of an instance needs (design 14): the steps on the instances that run here, the call that reaches the other servers, and
 // the hooks into the catalogue, the standby service and the backup of the cluster. It is called when the backup parts are made.
-func (p *backupParts) wireRestore(svc *cluster.Service, eng *native.Engine, serverHost, dataDir, binDir string, taskEngine func() *task.Engine) {
+func (p *backupParts) wireRestore(svc *cluster.Service, eng *native.Engine, serverHost, dataDir, binDir string, taskEngine func() *task.Engine, leases *ha.Registry) {
 	mgr := svc.Manager()
 	host := &restoreinst.ManagerHost{Manager: mgr, StateDir: dataDir, Dial: func(ctx context.Context, id int) (*pgx.Conn, error) {
 		mk, err := mgr.Managed(id)
@@ -39,7 +40,8 @@ func (p *backupParts) wireRestore(svc *cluster.Service, eng *native.Engine, serv
 		return svc.ServiceConnAt(ctx, id, mk.Port, "postgres")
 	}}
 	p.worker.Restore = &restoreinst.Server{Restorer: &restoreinst.Restorer{Engine: eng, Host: host}, Manager: mgr, DataDir: dataDir, Name: serverHost, BinDir: binDir,
-		Locate: func(group int) ([]restoreinst.Located, error) { return locateGroup(mgr, group) }, AdoptDefaults: svc.AdoptSettings}
+		Locate: func(group int) ([]restoreinst.Located, error) { return locateGroup(mgr, group) }, AdoptDefaults: svc.AdoptSettings,
+		Adopted: restoredClaim(func() any { return leases.Leases() })}
 	p.tasks.Restore, p.tasks.Self = p.dispatcher, serverHost
 	p.tasks.Hooks = &restoreHooks{svc: svc, parts: p}
 	p.tasks.CancelTask = func(ctx context.Context, id int64) error {

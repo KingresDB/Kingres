@@ -1428,6 +1428,10 @@ preferred server's standby as NEW.
 
 ### 6.1 It comes back by itself after a failover
 
+**The epoch of a group (issue 120, [ADR 0091](../adr/0091-a-primary-runs-only-under-a-lease-of-its-epoch.md)).** A won lease alone does not prove that the group stayed: a grantor grants any caller once the lease of the current holder has run out. Every lease for a data directory therefore names the epoch of the directory, and a grantor refuses one that is below its record. The rule, its safety argument and its limits are in the ADR.
+
+**What the instance manager refuses (issue 120).** It never starts a directory with the mark of an unfinished copy, nor a standby by its role file that has neither `standby.signal` nor `recovery.signal`. The rebuild writes the mark first, the role file second, `standby.signal` only when the data are a standby's, and removes the mark last, so a crash at any point leaves a directory that cannot start writable.
+
 What the fenced server does when it starts (part 1's rules, per group after 3.7): its `kingresd` reads the
 marker files: `fenced.<g>` and `relinquished.<g>` exist (or the instance was stopped by the watchdog, which
 writes the same marker), so the start gate refuses to start the instance as a primary; if the instance was

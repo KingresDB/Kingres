@@ -64,6 +64,8 @@ type Deps struct {
 	// that change the cluster (nil makes them answer "not supported").
 	Proxy RoleConnector
 	Ops   *ops.Ops
+	// HeldBack says why the primary of a shard group is held back on this server ("" when none is; nil: never): /readyz names it.
+	HeldBack func() string
 	// Upgrade is the service of the tag Upgrade (phase 19); nil makes its operations answer "not supported".
 	Upgrade *upgradesvc.Service
 	// ImageServer is this server when it runs from the container image and has no Upgrade service (no internal API): getUpgradeStatus then answers

@@ -50,6 +50,20 @@ func TestHealthAndReadiness(t *testing.T) {
 	}
 }
 
+// A server whose primary is held back says so where it says it is not ready (issue 120), without naming servers to a caller without a session.
+func TestReadinessSaysThatAPrimaryIsHeldBack(t *testing.T) {
+	why := ""
+	e := newEnv(t, func(d *Deps) { d.HeldBack = func() string { return why } })
+	e.initialize()
+	e.mem.Err = store.ErrUnavailable
+	why = "shard group 0: db-2 does not answer"
+	w := e.do(req{method: "GET", path: "/api/v1/readyz"})
+	wantProblem(t, w, 503, "service_unavailable")
+	if b := w.Body.String(); !strings.Contains(b, "held back") || strings.Contains(b, "db-2") {
+		t.Errorf("readyz: %s", b)
+	}
+}
+
 func TestPublicEndpointsAreRateLimited(t *testing.T) {
 	e := newEnv(t)
 	for i := 0; i < publicRateLimit; i++ {

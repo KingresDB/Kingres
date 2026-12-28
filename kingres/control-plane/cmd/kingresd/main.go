@@ -129,6 +129,10 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			rest = append(rest, a)
 		}
 	}
+	rest, te, err := splitTakeEpoch(rest)
+	if err != nil {
+		return err
+	}
 	args, rh, err := splitReleaseHold(rest)
 	if err != nil {
 		return err
@@ -150,6 +154,11 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		var lvl slog.LevelVar
 		lvl.Set(cfg.SlogLevel())
 		return releaseMapHold(cfg, rh, newLogger(cfg, stderr, &lvl), stderr)
+	}
+	if te.requested {
+		var lvl slog.LevelVar
+		lvl.Set(cfg.SlogLevel())
+		return takeGroupEpoch(cfg, te, newLogger(cfg, stderr, &lvl), stderr)
 	}
 	if !stopOnly {
 		// One kingresd owns a data directory (the local commands refuse while it runs). A restart by the service manager may start before the old process is gone.
@@ -381,7 +390,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		if serr != nil {
 			log.Warn("the standby list of this server cannot be read: every primary waits for its group lease before it starts", "error", serr)
 		}
-		if wait, perr := lease.PrepareStart(filepath.Join(cfg.DataDir, leaseDirName), running, standbyEnforced); perr != nil {
+		if wait, perr := lease.PrepareStart(filepath.Join(cfg.DataDir, leaseDirName), running, standbyEnforced, epochDirectories(svc)...); perr != nil {
 			return fmt.Errorf("preparing the lease directory: %w", perr)
 		} else if wait {
 			log.Info("the local instance is not running and the lease of its group is enforced: it starts once the lease is held")
@@ -518,7 +527,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			bkp.pusher = bkp.settingsPusher(cfg.DataDir, log)
 			bs.OnSettings = func(ctx context.Context, _ backupsettings.Settings) { bkp.pusher.Changed(ctx) }
 			bkp.service = bs
-			bkp.wireRestore(svc, bs.Engine, serverHost, cfg.DataDir, binDir, opsSvc.Engine)
+			bkp.wireRestore(svc, bs.Engine, serverHost, cfg.DataDir, binDir, opsSvc.Engine, haReg)
 			svc.Manager().SetBeforeStart(bkp.switcher.Provision)
 		}
 		deps.Backup = bs
@@ -762,6 +771,13 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	if deps.Upgrade == nil {
 		deps.ImageServer = imageServer(serverHost, version, cfg.Orchestrator, upgradepeer.ImageBuild(upgradepeer.ImageMarker, upgradepeer.HelperPath, nil))
 	}
+	var heldReason atomic.Pointer[func() string]
+	deps.HeldBack = func() string {
+		if f := heldReason.Load(); f != nil {
+			return (*f)()
+		}
+		return ""
+	}
 	deps.LeaderTrusted = leaderTrusted(haReg, lastLeader, serverHost, cfg.HA.LeaderLossBound)
 	api, err := httpapi.New(deps)
 	if err != nil {
@@ -906,7 +922,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 				mm := newMapMonitor(foDeps.mf, cfg.HA.FailureTimeout)
 				wg.Add(1)
 				go func() { defer wg.Done(); mm.Run(bgCtx) }()
-				rep := newSwitchoverRepair(foDeps.mf, fos, leaders, serverHost, log)
+				rep := newSwitchoverRepair(foDeps.mf, fos, leaders, serverHost, log, groupEpochs(foDeps), cfg.DataDir)
 				wg.Add(1)
 				go func() { defer wg.Done(); rep.Run(bgCtx) }()
 			}
@@ -1026,7 +1042,6 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	if members != nil {
 		hd.PC = members.Client
 	}
-	foDeps.d = hd
 	hd.UnavailablePrimaries = pg.UnavailablePrimaries
 	hd.MapFailover = foDeps.mf
 	hd.IdentityCheck = newIdentityChecker(authn, serverHost)
@@ -1056,11 +1071,18 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 		bkp.startResumer(bgCtx, &wg, isLeader)
 		bkp.startScheduler(bgCtx, &wg, isLeader, log)
 	}
-	if err := startHA(hd); err != nil {
+	err = startHA(hd)
+	if hd.LeaseMgr != nil {
+		why := hd.LeaseMgr.HeldReason
+		heldReason.Store(&why)
+	}
+	if err != nil {
 		cancelBG()
 		wg.Wait()
 		return fmt.Errorf("starting high availability: %w", err)
 	}
+	// Only now: startHA filled the rest of hd, and the failover code that runs beside the start reads all of it (failoverDeps.get).
+	foDeps.publish(hd)
 	if bkp != nil {
 		bkp.continueRestore(bgCtx, &wg, log)
 	}

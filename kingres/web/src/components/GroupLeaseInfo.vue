@@ -105,6 +105,15 @@ const unknown = computed(() => props.lease !== undefined && props.lease.enforced
           stopped.</template
         >
       </p>
+      <p v-if="lease.oldPrimaryRefused === false" data-testid="lease-old-primary">
+        <strong>A returning old primary is not refused yet.</strong>
+        <template v-if="lease.oldPrimaryWaitsFor?.length">
+          It waits for these servers to run 0.6.0 or newer and to answer:
+          <template v-for="(s, i) in lease.oldPrimaryWaitsFor" :key="s"
+            ><template v-if="i">, </template><SafeName :value="s" kind="text" :max="60" /></template
+          >. A server that is lost has to be removed first.
+        </template>
+      </p>
     </template>
   </div>
 </template>
