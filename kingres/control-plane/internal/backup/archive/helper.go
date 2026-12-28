@@ -457,6 +457,16 @@ func (h *Helper) Push(ctx context.Context, id int, path string) int {
 	if err != nil {
 		h.logf(id, "push %s: %v", name, err)
 		if errors.Is(err, repo.ErrConflict) {
+			// the last segment of a timeline that was left: what the archive holds may be all that any history takes from it
+			at, covered, cerr := a.CoveredUpToSwitch(c, path, name, filepath.Join(h.DataDir, "backup"))
+			if cerr != nil {
+				h.logf(id, "push %s: comparing with the archive up to the switch of its timeline: %v", name, cerr)
+			}
+			if covered {
+				h.clearConflict(id)
+				h.logf(id, "push %s: not stored: the archive holds the segment with the same content up to %s, where its timeline was left; what differs after it belongs to no recorded timeline", name, repo.FormatLSN(at))
+				return 0
+			}
 			h.noteConflict(c, a, st, id, name)
 		}
 		return 1
