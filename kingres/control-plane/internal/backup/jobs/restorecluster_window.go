@@ -157,10 +157,16 @@ func (r *rcRun) promote(ctx context.Context) error {
 // that there is no such part to go on with: no restore, a restore of another kind, one that was not stopped yet (the task engine goes on with it from the system database,
 // which answers), one that is past the part, or one whose executor is another server. When it has written the task of the restore into the restored system database, the
 // leader that takes the task over after the lease goes on with the steps that follow.
+//
+// A restore that was rolled back with rollback-local is never continued: it is ended instead, once every server is rolled back (endRolledBack), and true then says that this
+// call ended it.
 func (t *Tasks) ContinueWindow(ctx context.Context) (bool, error) {
 	j, ok, err := restorestate.ReadJournal(t.DataDir)
 	if err != nil || !ok {
 		return false, err
+	}
+	if handled, ended, err := t.endRolledBack(ctx, j); handled || err != nil {
+		return ended, err
 	}
 	if j.Kind != "cluster" || j.TaskID == 0 || j.Executor != t.Self || !j.Done(stepStopped) || j.Done(stepReconciled) {
 		return false, nil

@@ -104,8 +104,39 @@ func TestJournalSequenceAndMirror(t *testing.T) {
 	}
 	other := got
 	other.RestoreID = 9
+	// the restore of the journal that is there still holds this server: the journal of another restore is refused
+	if err := WriteMarker(e, Marker{RestoreID: 8, Scope: ScopeCluster}); err != nil {
+		t.Fatal(err)
+	}
 	if err := StoreMirror(e, other); !errors.Is(err, ErrOtherRestore) {
-		t.Fatalf("a mirror of another restore is refused: %v", err)
+		t.Fatalf("a mirror of another restore is refused while the first one holds the server: %v", err)
+	}
+	// it has ended (its marker is gone, the journal was kept): the next restore's journal takes its place
+	if err := RemoveMarker(e, 8); err != nil {
+		t.Fatal(err)
+	}
+	if err := StoreMirror(e, other); err != nil {
+		t.Fatalf("the journal of an ended restore gives way: %v", err)
+	}
+	if cur, _, err := ReadJournal(e); err != nil || cur.RestoreID != 9 {
+		t.Fatalf("%+v %v", cur, err)
+	}
+	// a late copy of the earlier restore's journal does not take the newer one's place; a lower number that is newer does
+	late := got
+	late.UpdatedAt = got.UpdatedAt.Add(-time.Hour)
+	if err := StoreMirror(e, late); !errors.Is(err, ErrOlderJournal) {
+		t.Fatalf("a late mirror of an older restore: %v", err)
+	}
+	again := got
+	again.RestoreID, again.UpdatedAt = 7, got.UpdatedAt.Add(time.Hour)
+	if err := StoreMirror(e, again); err != nil {
+		t.Fatalf("a lower number that is newer: %v", err)
+	}
+	if err := RemoveJournal(e, 7); err != nil {
+		t.Fatal(err)
+	}
+	if err := StoreMirror(e, got); err != nil {
+		t.Fatal(err)
 	}
 	if err := RemoveJournal(e, 9); err != nil {
 		t.Fatal(err)

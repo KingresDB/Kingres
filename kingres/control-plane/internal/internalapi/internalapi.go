@@ -202,7 +202,7 @@ var Calls = map[string]Policy{
 	"POST /lease/learn":     LeaderOrJoining,
 	"GET /lease/state":      AnyPeer,
 	"POST /standby/plan":    LeaderOrHeldBack,
-	"POST /standby/create":  LeaderOnly,
+	"POST /standby/create":  LeaderOrHeldBack,
 	"POST /standby/remove":  LeaderOnly,
 	"POST /standby/rebuild": LeaderOrHeldBack,
 	"GET /standby/status":   LeaderOrHeldBack,

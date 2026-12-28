@@ -13,6 +13,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorestate"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 )
 
@@ -99,8 +100,16 @@ type StepReply struct {
 // ErrNoInstance is returned for a group that has no instance of the right role on this server.
 var ErrNoInstance = errors.New("no instance of this group runs on this server")
 
+// ErrRolledBack refuses a step of a restore that was rolled back on this server with the local rollback: it would touch the data directory that the rollback put back.
+var ErrRolledBack = errors.New("this restore was rolled back on this server with rollback-local and is not continued")
+
 // ErrNoRoom is returned by the preflight for a file system that cannot hold what the plan counted.
 var ErrNoRoom = errors.New("not enough free space for the restore")
+
+// walChecker is an engine that can say, without restoring anything, whether the first WAL segment that a backup needs is in the archive of its own lineage.
+type walChecker interface {
+	CheckFirstWAL(ctx context.Context, lin engine.Lineage, label string) error
+}
 
 // Server runs the steps on one server.
 type Server struct {
@@ -152,6 +161,16 @@ func primaryOf(all []Located) (Located, bool) {
 // Run runs one step.
 func (s *Server) Run(ctx context.Context, req StepRequest) (StepReply, error) {
 	rep := StepReply{Server: s.Name}
+	switch req.Step {
+	case StepAdopt, StepStop, StepPrepare, StepSwap, StepStart, StepPromote, StepSettle:
+		j, ok, err := restorestate.ReadJournal(s.DataDir)
+		if err != nil {
+			return rep, err
+		}
+		if ok && j.RestoreID == req.RestoreID && j.RolledBack() {
+			return rep, fmt.Errorf("%w (restore %d, step %s)", ErrRolledBack, req.RestoreID, req.Step)
+		}
+	}
 	all, err := s.group(req)
 	if err != nil {
 		return rep, err
@@ -189,6 +208,11 @@ func (s *Server) Run(ctx context.Context, req StepRequest) (StepReply, error) {
 		}
 		rep.FreeBytes = int64(fi.FreeBytes) //nolint:gosec // a file system is smaller than 8 EiB
 		rep.Instances = []int{p.ID}
+		if c, ok := s.Restorer.Engine.(walChecker); ok && req.Label != "" {
+			if err := c.CheckFirstWAL(ctx, req.Lineage, req.Label); err != nil {
+				return rep, fmt.Errorf("group %d: %w", req.Group, err)
+			}
+		}
 		if req.NeedBytes > 0 && rep.FreeBytes < req.NeedBytes {
 			return rep, fmt.Errorf("%w: the plan counted %d bytes and %d are free", ErrNoRoom, req.NeedBytes, rep.FreeBytes)
 		}

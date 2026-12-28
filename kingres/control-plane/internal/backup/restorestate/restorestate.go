@@ -200,6 +200,18 @@ func (j *Journal) Mark(name, detail string, now time.Time) {
 	j.Steps = append(j.Steps, Step{Name: name, Done: true, At: now, Detail: detail})
 }
 
+// The steps that the local rollback of a restore records in the journal of its server (restoreinst.LocalRollback): the first before it touches anything, the second when the
+// old instances run again. A journal with either of them belongs to a restore that is never continued on that server.
+const (
+	StepRollingBackLocally = "rolling-back-locally"
+	StepRolledBackLocally  = "rolled-back-locally"
+)
+
+// RolledBack says whether a local rollback of the restore was started on this server.
+func (j *Journal) RolledBack() bool {
+	return j.Done(StepRollingBackLocally) || j.Done(StepRolledBackLocally)
+}
+
 // Done says whether a step is recorded as done.
 func (j *Journal) Done(name string) bool {
 	for _, s := range j.Steps {
@@ -259,18 +271,34 @@ func ReadJournal(dataDir string) (j Journal, ok bool, err error) {
 	return j, true, nil
 }
 
-// StoreMirror writes a copy that another server sent: it never replaces a newer journal (ErrOlderJournal), and never one of another restore.
+// StoreMirror writes a copy that another server sent: it never replaces a newer journal (ErrOlderJournal), and never one of another restore that still holds this server
+// (the journal of a restore that ended, without its marker, gives way: the next restore writes its own). What a local rollback recorded here stays.
 func StoreMirror(dataDir string, j Journal) error {
 	cur, ok, err := ReadJournal(dataDir)
 	if err != nil {
 		return err
 	}
 	if ok {
-		if cur.RestoreID != j.RestoreID {
-			return fmt.Errorf("%w: the journal on this server is restore %d's", ErrOtherRestore, cur.RestoreID)
-		}
-		if cur.Seq > j.Seq {
+		if j.RestoreID < cur.RestoreID && j.UpdatedAt.Before(cur.UpdatedAt) {
+			// a late copy of the journal of an earlier restore. The time is asked too: a database that was restored to an earlier state can hand out a lower number again.
 			return ErrOlderJournal
+		}
+		if cur.RestoreID != j.RestoreID {
+			m, held, err := ReadMarker(dataDir)
+			if err != nil {
+				return err
+			}
+			if held && m.RestoreID == cur.RestoreID {
+				return fmt.Errorf("%w: the journal on this server is restore %d's", ErrOtherRestore, cur.RestoreID)
+			}
+		} else if cur.Seq > j.Seq {
+			return ErrOlderJournal
+		} else {
+			for _, s := range cur.Steps {
+				if (s.Name == StepRollingBackLocally || s.Name == StepRolledBackLocally) && !j.Done(s.Name) {
+					j.Steps = append(j.Steps, s)
+				}
+			}
 		}
 	}
 	return writeFile(JournalPath(dataDir), j)

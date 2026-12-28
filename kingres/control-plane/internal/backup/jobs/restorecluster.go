@@ -19,6 +19,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/clusterhooks"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreinst"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreledger"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreplan"
@@ -339,6 +340,9 @@ func (t *Tasks) rcPreflight(ctx context.Context, env *task.Env) error {
 		q := r.req(g, restoreinst.StepPreflight, spec)
 		q.NeedBytes = need
 		if _, err := t.Restore.RestoreStep(ctx, prim[g.GroupID], q); err != nil {
+			if isFirstWAL(err) {
+				return fail(engine.CodeWALMissing, "server %s cannot restore group %d, and nothing was stopped: %s", prim[g.GroupID], g.GroupID, err.Error())
+			}
 			return fail("scratch_no_room", "server %s cannot take the restore of group %d: %s", prim[g.GroupID], g.GroupID, err.Error())
 		}
 	}
@@ -605,19 +609,31 @@ func (t *Tasks) rcStandbys(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return err
 	}
+	if err := r.rebuildStandbys(ctx, servers, spec); err != nil {
+		return err
+	}
+	return r.save(ctx, "standbys", "")
+}
+
+// rebuildStandbys releases the standbys of every group before it rebuilds the first. A server answers for its standbys only while its first instance runs, and that
+// instance can be the standby of a group that comes later (after a switchover or a failover): released group by group, the rebuild of an earlier group waited for a server
+// that waited for the release of a later one, and the restore paused.
+func (r *rcRun) rebuildStandbys(ctx context.Context, servers []string, spec RepoSpec) error {
 	for _, g := range r.groups {
 		q := r.req(g, restoreinst.StepRelease, spec)
 		q.StandbysOnly = true
 		for _, s := range servers {
-			if _, err := t.restoreStepWait(ctx, s, q); err != nil && !strings.Contains(err.Error(), "no_instance_here") {
+			if _, err := r.t.restoreStepWait(ctx, s, q); err != nil && !strings.Contains(err.Error(), "no_instance_here") {
 				return fmt.Errorf("releasing the standbys of group %d on %s: %w", g.GroupID, s, err)
 			}
 		}
+	}
+	for _, g := range r.groups {
 		if err := r.hooks.RebuildStandbys(ctx, g.GroupID); err != nil {
 			return fmt.Errorf("rebuilding the standbys of group %d: %w", g.GroupID, err)
 		}
 	}
-	return r.save(ctx, "standbys", "")
+	return nil
 }
 
 func (t *Tasks) rcArchive(ctx context.Context, env *task.Env) error {

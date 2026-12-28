@@ -41,6 +41,8 @@ type Entry struct {
 	// directory of the standby of the group, instance.StandbyDirID). A directory keeps its
 	// id for life; the role file says what it serves.
 	InstanceID int `json:"instanceId,omitempty"`
+	// Async keeps the standby out of synchronous_standby_names: it is one more than the replica count asks for.
+	Async bool `json:"async,omitempty"`
 }
 
 // SlotName is the physical slot of a standby on its primary; AppName the

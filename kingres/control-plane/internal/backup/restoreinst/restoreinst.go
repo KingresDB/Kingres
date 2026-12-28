@@ -162,7 +162,7 @@ func (r *Restorer) Prepare(ctx context.Context, p Params) error {
 		}
 	}
 	var opts []string
-	ro := engine.RestoreOpts{BinDir: p.BinDir, RestoreID: p.RestoreID, Instance: true, StartOptions: &opts}
+	ro := engine.RestoreOpts{BinDir: p.BinDir, RestoreID: p.RestoreID, StateInstance: p.InstanceID, Instance: true, StartOptions: &opts}
 	if err := r.Engine.Restore(ctx, p.Backup.Lineage, p.Backup, p.Target, restoring, ro); err != nil {
 		return err
 	}

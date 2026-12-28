@@ -496,7 +496,7 @@ func (m *Manager) RebaseStandby(ctx context.Context, id int, s StandbySpec) erro
 	if err := m.moveGuard(ctx, id, opRebuild); err != nil {
 		return err
 	}
-	if up, err := m.Running(ctx, id); err != nil || up {
+	if up, err := m.RunningOrUnfinishedCopy(ctx, id); err != nil || up {
 		if err != nil {
 			return err
 		}
@@ -624,4 +624,55 @@ func (m *Manager) seedStandbyOverride(data string) error {
 		_ = os.Remove(filepath.Join(data, ConfigFileName+suffix))
 	}
 	return nil
+}
+
+// keptConfigName is the copy of the override file of an instance that is rebuilt, next to its data directory.
+const keptConfigName = "kingres-config.kept"
+
+// KeepOwnConfig puts the override file of instance id aside before its data directory is rewound or replaced. A copy
+// that is there already stays: it is the one of an attempt that did not finish, and the data directory may hold the
+// primary's file by now.
+func (m *Manager) KeepOwnConfig(id int) error {
+	dir, err := m.Dir(id)
+	if err != nil {
+		return err
+	}
+	kept := filepath.Join(dir, keptConfigName)
+	if _, err := os.Stat(kept); err == nil || !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	text := []byte(EmptyConfigText)
+	b, err := os.ReadFile(filepath.Join(dir, "pgdata", ConfigFileName)) //nolint:gosec // fixed names below the manager root
+	switch {
+	case err == nil:
+		text = b
+	case !errors.Is(err, os.ErrNotExist):
+		return err
+	}
+	return writeAtomic(kept, text)
+}
+
+// RestoreOwnConfig writes the file that KeepOwnConfig put aside into the data directory, and removes the files that
+// belong to the instance that was copied.
+func (m *Manager) RestoreOwnConfig(id int) error {
+	dir, err := m.Dir(id)
+	if err != nil {
+		return err
+	}
+	kept := filepath.Join(dir, keptConfigName)
+	b, err := os.ReadFile(kept) //nolint:gosec // fixed name below the manager root
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	data := filepath.Join(dir, "pgdata")
+	if err := writeAtomic(filepath.Join(data, ConfigFileName), b); err != nil {
+		return err
+	}
+	for _, suffix := range []string{".good", ".prev", ".rolledback"} {
+		_ = os.Remove(filepath.Join(data, ConfigFileName+suffix))
+	}
+	return os.Remove(kept)
 }

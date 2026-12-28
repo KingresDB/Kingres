@@ -6,9 +6,12 @@ package jobs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/archive"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/native"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreinst"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorestate"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
@@ -89,6 +92,12 @@ func (w *Worker) RestoreFence(_ context.Context, req RestoreFenceRequest) (Resto
 		if req.Marker == nil {
 			return rep, errors.New("a fence needs its marker")
 		}
+		// a restore that was rolled back here does not hold this server again
+		if cur, ok, err := restorestate.ReadJournal(w.DataDir); err != nil {
+			return rep, err
+		} else if ok && cur.RestoreID == req.RestoreID && cur.RolledBack() {
+			return rep, fmt.Errorf("%w (restore %d)", restoreinst.ErrRolledBack, req.RestoreID)
+		}
 		if req.Journal != nil {
 			if err := restorestate.StoreMirror(w.DataDir, *req.Journal); err != nil && !errors.Is(err, restorestate.ErrOlderJournal) {
 				return rep, err
@@ -100,6 +109,10 @@ func (w *Worker) RestoreFence(_ context.Context, req RestoreFenceRequest) (Resto
 		rep.Held = true
 	case FenceDelete:
 		if err := restorestate.RemoveMarker(w.DataDir, req.RestoreID); err != nil {
+			return rep, err
+		}
+		// the restore has ended on this server: the state files of its restore commands go (nothing starts with them any more)
+		if err := archive.RemoveRestoreStates(w.DataDir, req.RestoreID); err != nil {
 			return rep, err
 		}
 		if !req.KeepJournal {
@@ -148,6 +161,9 @@ func (w *Worker) handleRestore(ctx context.Context, key string, body []byte) (an
 		if errors.Is(err, restorestate.ErrOtherRestore) {
 			return nil, &internalapi.CallError{Status: http.StatusConflict, Code: "restore_in_progress", Message: err.Error()}
 		}
+		if errors.Is(err, restoreinst.ErrRolledBack) {
+			return nil, &internalapi.CallError{Status: http.StatusConflict, Code: "restore_rolled_back", Message: err.Error()}
+		}
 		return out, err
 	default:
 		var req RestoreStepRequest
@@ -162,6 +178,10 @@ func (w *Worker) handleRestore(ctx context.Context, key string, body []byte) (an
 			return nil, &internalapi.CallError{Status: http.StatusConflict, Code: "scratch_no_room", Message: err.Error()}
 		case errors.Is(err, restoreinst.ErrPromoted):
 			return nil, &internalapi.CallError{Status: http.StatusConflict, Code: "restore_promoted", Message: err.Error()}
+		case errors.Is(err, native.ErrFirstWAL):
+			return nil, &internalapi.CallError{Status: http.StatusConflict, Code: "wal_missing", Message: err.Error()}
+		case errors.Is(err, restoreinst.ErrRolledBack):
+			return nil, &internalapi.CallError{Status: http.StatusConflict, Code: "restore_rolled_back", Message: err.Error()}
 		}
 		return out, err
 	}

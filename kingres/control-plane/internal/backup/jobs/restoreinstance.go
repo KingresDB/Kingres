@@ -17,6 +17,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/native"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreinst"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreledger"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreplan"
@@ -345,6 +346,11 @@ func (t *Tasks) riAdopt(ctx context.Context, env *task.Env) error {
 	return r.save(ctx, "adopt", detail)
 }
 
+// isFirstWAL says whether a preflight refused because of the first WAL segment (the answer of a peer is text).
+func isFirstWAL(err error) bool {
+	return errors.Is(err, native.ErrFirstWAL) || strings.Contains(err.Error(), native.ErrFirstWAL.Error())
+}
+
 func (t *Tasks) riPreflight(ctx context.Context, env *task.Env) error {
 	r, err := t.riLoad(ctx, env)
 	if err != nil {
@@ -366,6 +372,9 @@ func (t *Tasks) riPreflight(ctx context.Context, env *task.Env) error {
 	}
 	rep, err := t.Restore.RestoreStep(ctx, server, req)
 	if err != nil {
+		if isFirstWAL(err) {
+			return fail(engine.CodeWALMissing, "server %s cannot restore, and nothing was stopped: %s", server, err.Error())
+		}
 		return fail("scratch_no_room", "server %s cannot take the restore: %s", server, err.Error())
 	}
 	_ = env.SetDetail(ctx, fmt.Sprintf("server %s has %d bytes free", server, rep.FreeBytes))
@@ -694,8 +703,6 @@ func (t *Tasks) restoreInstanceOnFail(ctx context.Context, tk task.Task) {
 		return catalog.FinishRestore(ctx, c, in.RestoreID, state, map[string]any{"error": reason})
 	})
 }
-
-var _ = errors.New
 
 // ---------------------------------------------------------------- backup.restore.rollback and backup.restore.cleanup
 

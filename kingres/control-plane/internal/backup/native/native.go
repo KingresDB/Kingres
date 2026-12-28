@@ -153,3 +153,6 @@ func (e *Engine) List(ctx context.Context, lin engine.Lineage) ([]repo.BackupRec
 
 // Helper is the path of kingres-backup that the archive line names.
 func (e *Engine) Helper() string { return e.opts.Helper }
+
+// DataDir is the data directory of kingresd, below which the state files of the restores are.
+func (e *Engine) DataDir() string { return e.opts.DataDir }
