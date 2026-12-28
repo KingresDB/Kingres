@@ -22,8 +22,23 @@ import (
 // (design 9.3): the switch-on leaves on every server the file of what the archive of an instance is made of, and the start of an instance that has no state file yet
 // stages it from that file. The file is removed by the switch-off, so an instance made after it starts without an archive.
 
-// mu lets one of the switch-on, the switch-off and the care for one instance at a time write state files and blocks.
-var mu sync.Mutex
+// Writing the state file and the block of an instance is one at a time per instance, never across instances: the care for one instance runs before every start, and a
+// failover must not wait for the reload and the queries that a switch-on makes on the others. cfgMu keeps the file of the switch-on the same while an instance is
+// cared for; switchMu lets one switch-on or switch-off run at a time.
+var (
+	switchMu sync.Mutex
+	cfgMu    sync.RWMutex
+	instMu   sync.Map // instance id -> *sync.Mutex
+	// accessOwed holds the instances whose access rule could not be written after their block: the next Ensure writes it.
+	accessOwed sync.Map // data directory and instance id -> true
+)
+
+func lockInstance(id int) (unlock func()) {
+	l, _ := instMu.LoadOrStore(id, &sync.Mutex{})
+	m := l.(*sync.Mutex)
+	m.Lock()
+	return m.Unlock
+}
 
 // ServerConfig is the file <data-dir>/backup/server.json: the part of the switch-on that every instance of the server shares. It holds no secret (a directory repository
 // has none).
@@ -152,8 +167,9 @@ func Provision(ctx context.Context, m Instances, dataDir string, in Instance) (b
 // Without the file (the feature is off) nothing is staged; a block that names another instance is given the instance's own number, so that the instance can never
 // push into another's lineage.
 func Ensure(ctx context.Context, m Instances, dataDir string, in Instance) (Change, error) {
-	mu.Lock()
-	defer mu.Unlock()
+	cfgMu.RLock()
+	defer cfgMu.RUnlock()
+	defer lockInstance(in.ID)()
 	none := Change{WasInstance: -1}
 	cfg, err := ReadServerConfig(dataDir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -204,10 +220,14 @@ func Ensure(ctx context.Context, m Instances, dataDir string, in Instance) (Chan
 	default:
 		out.Block = true
 	}
-	if out.Any() {
+	owed := fmt.Sprintf("%s#%d", dataDir, in.ID)
+	if _, was := accessOwed.Load(owed); was || out.Any() {
 		if err := m.SetBackupAccess(in.ID, true); err != nil {
-			return none, fmt.Errorf("instance %d: the access rule: %w", in.ID, err)
+			// what was written is reported all the same: a running instance still has to be reloaded
+			accessOwed.Store(owed, true)
+			return out, fmt.Errorf("instance %d: the access rule: %w", in.ID, err)
 		}
+		accessOwed.Delete(owed)
 	}
 	return out, nil
 }
@@ -222,12 +242,13 @@ func ofAnotherLife(dataDir string, st archive.State, cfg ServerConfig, in Instan
 		return false
 	case st.Lineage.SystemIdentifier != in.Lineage.SystemIdentifier:
 		return true
+	case st.ClusterID == cfg.ClusterID && st.Repository.RepositoryID == cfg.Repository.RepositoryID && st.State == archive.StateOff && st.Abandoned:
+		// an abandon that the journal records stays, whatever the group says: one made while the group was not known yet records group 0
+		return !abandonJournalled(dataDir, in.ID, st.Lineage)
 	case !in.GroupUnknown && st.State != archive.StateAwaitGroup && st.Lineage.GroupID != in.Lineage.GroupID:
 		return true
 	case st.ClusterID != cfg.ClusterID || st.Repository.RepositoryID != cfg.Repository.RepositoryID:
 		return true
-	case st.State == archive.StateOff && st.Abandoned:
-		return !abandonJournalled(dataDir, in.ID, st.Lineage)
 	}
 	return false
 }
@@ -250,7 +271,7 @@ func abandonJournalled(dataDir string, id int, lin repo.Lineage) bool {
 // repairWithoutFile is Ensure for a server that has no file of the switch-on: a block that names another instance (releases up to 0.5.6 copied it into a new one) gets
 // the instance's own number. For the block of a switch-off the instance also gets the off state of the switch-off when it has none, so that the helper lets its
 // segments go as it does for the others. A live block keeps everything else: without a state file of its own the helper refuses, and the WAL stays.
-func repairWithoutFile(ctx context.Context, m Instances, dataDir string, in Instance) (Change, error) {
+func repairWithoutFile(ctx context.Context, m Instances, dataDir string, in Instance) (Change, error) { // under the locks of Ensure
 	out := Change{WasInstance: -1}
 	off := false
 	err := m.UpdateManaged(ctx, in.ID, func(s *instance.ManagedSettings) error {
@@ -291,8 +312,7 @@ func repairWithoutFile(ctx context.Context, m Instances, dataDir string, in Inst
 // lineage and the helper pushes what waited. It returns true when it changed the file. An instance with no state file, or whose state is another, is left alone, and so is an
 // instance whose system identifier differs from the one that was recorded (it was made again).
 func CompleteGroup(dataDir string, in Instance) (bool, error) {
-	mu.Lock()
-	defer mu.Unlock()
+	defer lockInstance(in.ID)()
 	p := archive.StatePath(dataDir, false, in.ID)
 	st, err := archive.ReadState(p)
 	if errors.Is(err, os.ErrNotExist) {

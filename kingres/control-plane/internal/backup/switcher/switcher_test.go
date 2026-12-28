@@ -28,6 +28,8 @@ type fakeServer struct {
 	access  map[int]bool
 	reloads map[int]int
 	notUp   map[int]bool
+	// failReload is how many reloads of an instance fail before one succeeds.
+	failReload map[int]int
 }
 
 func newFake() *fakeServer {
@@ -43,6 +45,10 @@ func (f *fakeServer) UpdateManaged(_ context.Context, id int, fn func(*instance.
 }
 func (f *fakeServer) SetBackupAccess(id int, on bool) error { f.access[id] = on; return nil }
 func (f *fakeServer) Reload(_ context.Context, id int) error {
+	if f.failReload[id] > 0 {
+		f.failReload[id]--
+		return errors.New("pg_ctl reload failed")
+	}
 	if f.notUp[id] {
 		return instance.ErrNotRunning
 	}
@@ -328,10 +334,21 @@ func TestHealCorrectsAForeignBlockAndReloads(t *testing.T) {
 	if _, err := s.Enable(ctx, enableReq()); err != nil {
 		t.Fatal(err)
 	}
+	// the first pass after a start reloads every running instance once, for a reload that the kingresd before did not come to
+	f.reloads = map[int]int{}
+	if done, err := s.Heal(ctx); err != nil || len(done) != 0 || f.reloads[1] != 1 || f.reloads[2] != 1 || f.reloads[3] != 0 {
+		t.Fatalf("the first pass: %v %v %v", done, err, f.reloads)
+	}
 	f.managed[2].Backup = &instance.BackupBlock{Instance: 1, Helper: s.Helper, DataDir: s.DataDir, Summarize: true}
 	f.reloads = map[int]int{}
+	// a reload that fails is owed until one succeeds, although nothing is left to write
+	f.failReload = map[int]int{2: 1}
 	done, err := s.Heal(ctx)
-	if err != nil || len(done) != 1 || done[0] != 2 || f.managed[2].Backup.Instance != 2 || f.reloads[2] != 1 || f.reloads[1] != 0 {
+	if err == nil || len(done) != 1 || done[0] != 2 || f.managed[2].Backup.Instance != 2 || f.reloads[1] != 0 {
+		t.Fatalf("%v %v %+v %v", done, err, f.managed[2].Backup, f.reloads)
+	}
+	f.reloads = map[int]int{}
+	if done, err = s.Heal(ctx); err != nil || len(done) != 0 || f.reloads[2] != 1 {
 		t.Fatalf("%v %v %+v %v", done, err, f.managed[2].Backup, f.reloads)
 	}
 	if done, err = s.Heal(ctx); err != nil || len(done) != 0 {

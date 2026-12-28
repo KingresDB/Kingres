@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/archive"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/enable"
@@ -57,7 +59,9 @@ type Switcher struct {
 	// the allowance of backup. nil means the room is not read (the leader then cannot judge the allowance and does not refuse for it).
 	WalSpace func(ctx context.Context, onDevice []Local) (WalSpace, error)
 	// Stat is os.Stat (a test replaces it).
-	Stat func(string) (os.FileInfo, error)
+	Stat   func(string) (os.FileInfo, error)
+	owed   sync.Map    // instance id -> true: its block was written and the reload is owed (Heal)
+	healed atomic.Bool // the first pass of Heal has run
 	// Busy says whether something else is at work on the instance (a restore, a move of its WAL), so that Heal leaves it alone; nil means never.
 	Busy func(id int) bool
 	// Log gets a line for every block that named another instance; nil means none is written.
@@ -296,7 +300,10 @@ func (s *Switcher) ensure(ctx context.Context, l Local) (enable.Change, error) {
 		sid = "" // the feature is off: the identifier is only needed for the state of a switch-off
 	}
 	c, err := enable.Ensure(ctx, s.S, s.DataDir, enable.Instance{ID: l.ID, Primary: l.Primary, GroupUnknown: l.Group < 0, Lineage: repo.Lineage{GroupID: max(l.Group, 0), SystemIdentifier: sid}})
-	if err == nil && c.WasInstance >= 0 && s.Log != nil {
+	if c.Block {
+		s.owed.Store(l.ID, true)
+	}
+	if c.WasInstance >= 0 && s.Log != nil {
 		s.Log.Warn("the archive settings of an instance named another instance, so its WAL went into the other's archive; they were corrected", "instance", l.ID, "namedInstance", c.WasInstance, "group", l.Group)
 	}
 	return c, err
@@ -307,14 +314,27 @@ func (s *Switcher) ensure(ctx context.Context, l Local) (enable.Change, error) {
 func (s *Switcher) Heal(ctx context.Context) ([]int, error) {
 	var done []int
 	var first error
+	// The first pass after a start reloads every running instance once: the kingresd before may have written a block and not come to the reload.
+	if !s.healed.Swap(true) {
+		for _, l := range s.S.Locals() {
+			if !l.Unfinished {
+				s.owed.Store(l.ID, true)
+			}
+		}
+	}
 	for _, l := range s.S.Locals() {
 		if l.Unfinished || s.Busy != nil && s.Busy(l.ID) {
 			continue
 		}
 		c, err := s.ensure(ctx, l)
-		if err == nil && c.Block {
+		// a reload stays owed until it succeeds or the instance is not running (a start reads the settings anew)
+		if _, owed := s.owed.Load(l.ID); owed {
 			if rerr := s.S.Reload(ctx, l.ID); rerr != nil && !errors.Is(rerr, instance.ErrNotRunning) {
-				err = fmt.Errorf("instance %d: reload: %w", l.ID, rerr)
+				if err == nil {
+					err = fmt.Errorf("instance %d: reload: %w", l.ID, rerr)
+				}
+			} else {
+				s.owed.Delete(l.ID)
 			}
 		}
 		if c.Any() {

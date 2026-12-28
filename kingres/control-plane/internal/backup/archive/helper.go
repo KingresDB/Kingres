@@ -416,7 +416,7 @@ func (h *Helper) Push(ctx context.Context, id int, path string) int {
 	// A segment of another database system must never reach the archive of this lineage (a restore would end there, and the lineage's own segment of that name could never
 	// be archived). The first page names its writer; history files name none and are not judged here.
 	if sid, ok := FileSystemIdentifier(path, name); ok && sid != st.Lineage.SystemIdentifier {
-		h.logf(id, "push %s: refused: the segment was written by the database system %s and this instance archives into the lineage of %s (shard group %d): the archive settings of the instance are wrong; restart kingresd on this server", name, sid, st.Lineage.SystemIdentifier, st.Lineage.GroupID)
+		h.logf(id, "push %s: refused: the segment was written by the database system %s and this instance archives into the lineage of %s (shard group %d): the archive settings of the instance are wrong; kingresd corrects them when it starts and every five minutes", name, sid, st.Lineage.SystemIdentifier, st.Lineage.GroupID)
 		return 1
 	}
 	a, _, err := st.OpenIn(h.DataDir)
@@ -478,12 +478,16 @@ func ConflictPath(dataDir string, id int) string {
 // noteConflict writes what stands in the way of a segment or history file, for the alert of the archiver (package archmon) and the log.
 func (h *Helper) noteConflict(ctx context.Context, a Archive, st State, id int, name string) {
 	text := fmt.Sprintf("The archive of the lineage %s already holds %s with other content, so this server cannot archive past it.", st.Lineage.Dir(), name)
-	if w, err := repo.ParseWALName(name); err == nil {
+	if w, err := repo.ParseWALName(name); err == nil && w.Kind == repo.WALHistory {
+		text = fmt.Sprintf("The archive of the lineage %s already holds the timeline history file %s with other content, so this server cannot archive past it. A history file names no writer, so it cannot be told here which database system wrote the one in the archive (see the backup guide, \"WAL of another database system in an archive\").", st.Lineage.Dir(), name)
+	} else if w, err := repo.ParseWALName(name); err == nil {
 		if oi, err := a.existing(ctx, w); err == nil {
 			if sid, ok, err := a.ObjectSystemIdentifier(ctx, oi.Key); err == nil && ok && sid != st.Lineage.SystemIdentifier {
 				text = fmt.Sprintf("The object %s of the archive was written by the database system %s, not by %s: it is foreign to this lineage and blocks the archive (see the backup guide, \"WAL of another database system in an archive\").", oi.Key, sid, st.Lineage.SystemIdentifier)
+			} else if err == nil && ok {
+				text = fmt.Sprintf("The object %s of the archive differs from the file of this server, and the same database system wrote both (see the backup guide, \"An archive object with other content\").", oi.Key)
 			} else {
-				text = fmt.Sprintf("The object %s of the archive differs from the file of this server, and it was not found to be written by another database system (see the backup guide, \"An archive object with other content\").", oi.Key)
+				text = fmt.Sprintf("The object %s of the archive differs from the file of this server, and it could not be read to tell which database system wrote it (a server cannot read a repository that is encrypted to a public key; see the backup guide, \"An archive object with other content\").", oi.Key)
 			}
 		}
 	}
@@ -553,6 +557,16 @@ func (h *Helper) CheckArchive(ctx context.Context, id int) int {
 		default:
 			fmt.Fprintf(h.out(), "foreign  %s  written by %s\n", f.Key, f.SystemIdentifier)
 			code = 3
+		}
+	}
+	if st.Repository.Kind == "directory" {
+		left, err := repo.OrphanSidecars(st.Repository.Path, repo.ArchivePrefix(st.Lineage))
+		if err != nil {
+			fmt.Fprintf(h.Stderr, "check-archive: %v\n", err)
+			return 1
+		}
+		for _, k := range left {
+			fmt.Fprintf(h.out(), "sidecar  %s  has no object\n", k)
 		}
 	}
 	fmt.Fprintf(h.out(), "lineage %s: %d segments read\n", st.Lineage.Dir(), n)
