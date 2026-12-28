@@ -121,7 +121,18 @@ func TestJournalSequenceAndMirror(t *testing.T) {
 	if cur, _, err := ReadJournal(e); err != nil || cur.RestoreID != 9 {
 		t.Fatalf("%+v %v", cur, err)
 	}
-	if err := RemoveJournal(e, 9); err != nil {
+	// a late copy of the earlier restore's journal does not take the newer one's place; a lower number that is newer does
+	late := got
+	late.UpdatedAt = got.UpdatedAt.Add(-time.Hour)
+	if err := StoreMirror(e, late); !errors.Is(err, ErrOlderJournal) {
+		t.Fatalf("a late mirror of an older restore: %v", err)
+	}
+	again := got
+	again.RestoreID, again.UpdatedAt = 7, got.UpdatedAt.Add(time.Hour)
+	if err := StoreMirror(e, again); err != nil {
+		t.Fatalf("a lower number that is newer: %v", err)
+	}
+	if err := RemoveJournal(e, 7); err != nil {
 		t.Fatal(err)
 	}
 	if err := StoreMirror(e, got); err != nil {

@@ -279,6 +279,10 @@ func StoreMirror(dataDir string, j Journal) error {
 		return err
 	}
 	if ok {
+		if j.RestoreID < cur.RestoreID && j.UpdatedAt.Before(cur.UpdatedAt) {
+			// a late copy of the journal of an earlier restore. The time is asked too: a database that was restored to an earlier state can hand out a lower number again.
+			return ErrOlderJournal
+		}
 		if cur.RestoreID != j.RestoreID {
 			m, held, err := ReadMarker(dataDir)
 			if err != nil {

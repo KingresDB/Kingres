@@ -16,6 +16,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/jobs"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreplan"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorestate"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fence"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
@@ -258,6 +259,11 @@ func (s *Service) TakeOverRestore(ctx context.Context, id int64, confirm, actor 
 		servers, err := s.Topology.Servers(ctx)
 		if err != nil {
 			return err
+		}
+		if s.LeaderTerm != nil {
+			if term, leads := s.LeaderTerm(); leads {
+				ctx = fence.With(ctx, fence.Token{Task: jobs.RestoreEndFenceTask, Epoch: term})
+			}
 		}
 		for _, srv := range servers {
 			if srv == s.ServerID {

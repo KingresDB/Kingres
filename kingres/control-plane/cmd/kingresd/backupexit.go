@@ -181,6 +181,6 @@ func restoreRollbackLocal(cfg config.Config, m *instance.Manager, x backupExitAr
 	}
 	fmt.Fprintf(out, "restore %d: the old data directories of the instances %v were put back, the instances %v run again, the marker and the restoring marks are lifted and the journal records it\n",
 		rep.RestoreID, rep.PutBack, rep.Instances)
-	fmt.Fprintf(out, "Run the command on every other server of the cluster too (the restore was run by %q, whose journal is the newest), then start kingresd. When the system database is back, end the paused restore with the rollback operation (it finds nothing to put back) and clean up what the restore kept.\n", rep.Executor)
+	fmt.Fprintf(out, "Run the command on every other server of the cluster too (the restore was run by %q, whose journal is the newest), then start kingresd. Once every server is rolled back the restore ends by itself and is recorded as rolled back; until then the log of kingresd says which servers are missing.\n", rep.Executor)
 	return nil
 }

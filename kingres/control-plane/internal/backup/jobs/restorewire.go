@@ -11,6 +11,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/archive"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/native"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreinst"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorestate"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
@@ -160,6 +161,9 @@ func (w *Worker) handleRestore(ctx context.Context, key string, body []byte) (an
 		if errors.Is(err, restorestate.ErrOtherRestore) {
 			return nil, &internalapi.CallError{Status: http.StatusConflict, Code: "restore_in_progress", Message: err.Error()}
 		}
+		if errors.Is(err, restoreinst.ErrRolledBack) {
+			return nil, &internalapi.CallError{Status: http.StatusConflict, Code: "restore_rolled_back", Message: err.Error()}
+		}
 		return out, err
 	default:
 		var req RestoreStepRequest
@@ -174,6 +178,10 @@ func (w *Worker) handleRestore(ctx context.Context, key string, body []byte) (an
 			return nil, &internalapi.CallError{Status: http.StatusConflict, Code: "scratch_no_room", Message: err.Error()}
 		case errors.Is(err, restoreinst.ErrPromoted):
 			return nil, &internalapi.CallError{Status: http.StatusConflict, Code: "restore_promoted", Message: err.Error()}
+		case errors.Is(err, native.ErrFirstWAL):
+			return nil, &internalapi.CallError{Status: http.StatusConflict, Code: "wal_missing", Message: err.Error()}
+		case errors.Is(err, restoreinst.ErrRolledBack):
+			return nil, &internalapi.CallError{Status: http.StatusConflict, Code: "restore_rolled_back", Message: err.Error()}
 		}
 		return out, err
 	}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorestate"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fence"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
@@ -22,6 +23,15 @@ import (
 // it cannot end the restore there: the task of the restore stayed running and the restore stayed open in the old system database that came back, the executor went on
 // "continuing" the restore from its journal for ever, and backups and restore points were refused. The journal of a server that was rolled back says so; from it the restore
 // is ended as rolled back once every server is rolled back, and it is never continued before that.
+
+// RestoreEndFenceTask is the number under which the manager leader fences the calls that it makes about a restore outside a run of its task: ending a restore that was
+// rolled back and reading the journals before a takeover (the same convention as credsvc.ReconcileFenceTask, 1<<40, and the ones that follow it). The epoch is the term of
+// the leader, so that a leader that was overtaken is refused.
+const RestoreEndFenceTask int64 = 1 << 43
+
+// ErrEndsOnTheLeader says that the restore that was rolled back is still open and that this server is not the one that ends it: the manager leader does. It is asked for
+// again (the leadership may move here) and is not worth a line in the log.
+var ErrEndsOnTheLeader = errors.New("the restore that was rolled back is ended by the manager leader")
 
 // rolledBackServers asks every server about the restore of the journal j: waiting are the servers that the restore still holds (or that do not answer), and seen says that
 // the journal of one of them records a local rollback.
@@ -57,51 +67,49 @@ func (t *Tasks) rolledBackServers(ctx context.Context, j restorestate.Journal) (
 }
 
 // endRolledBack ends the restore of the journal j when a local rollback was made for it: handled says that one was (the restore must not be continued then) and ended that
-// this call ended it. An error means that the end is not finished (servers that are not rolled back yet, or a system database that does not answer) and is asked for again.
+// this call ended it. An error means that the end is not finished (servers that are not rolled back yet, a system database that does not answer, or another server is the
+// leader) and is asked for again.
+//
+// The system database is read first: a restore that is no longer open there is finished, on every server. Only the manager leader then asks the servers and ends the
+// restore: the calls that hold and release a server are taken from the leader, with its fence (a server that was rolled back holds no marker any more and so knows no
+// executor of the restore).
 func (t *Tasks) endRolledBack(ctx context.Context, j restorestate.Journal) (handled, ended bool, err error) {
 	if (j.Kind != "cluster" && j.Kind != "instance") || t.Restore == nil || t.Peers == nil || t.Sys == nil {
 		return false, false, nil
 	}
-	// a restore that has ended has no marker here: ask only about one that may be open (rolled back here, or a part of a cluster restore that would be continued)
-	continuing := j.Kind == "cluster" && j.TaskID != 0 && j.Executor == t.Self && j.Done(stepStopped) && !j.Done(stepReconciled)
-	if !j.RolledBack() && !continuing {
-		return false, false, nil
+	if !j.RolledBack() {
+		// not rolled back here: only the part of a cluster restore that would be continued has to know whether the other servers were (they accept the executor of a
+		// restore while they are held by it, and a server that was rolled back refuses it)
+		if j.Kind != "cluster" || j.TaskID == 0 || j.Executor != t.Self || !j.Done(stepStopped) || j.Done(stepReconciled) {
+			return false, false, nil
+		}
+		_, waiting, seen := t.rolledBackServers(ctx, j)
+		if !seen {
+			return false, false, nil
+		}
+		return true, false, rollbackWanted(j.RestoreID, waiting)
 	}
-	servers, waiting, seen := t.rolledBackServers(ctx, j)
-	if !seen {
-		return false, false, nil
+	open, taskID, found, err := t.openRestore(ctx, j.RestoreID)
+	if err != nil {
+		return true, false, fmt.Errorf("restore %d was rolled back with rollback-local on this server and is not continued; it ends when rollback-local has been run on every server and the system database answers: %w", j.RestoreID, err)
 	}
-	if len(waiting) > 0 {
-		return true, false, fmt.Errorf("restore %d was rolled back with rollback-local and is not continued; it ends when every server is rolled back: run `kingres-cli backup restore rollback-local --restore %d` on %s", j.RestoreID, j.RestoreID, strings.Join(waiting, ", "))
-	}
-	var open bool
-	var taskID int64
-	if err := t.Sys(ctx, func(c *pgx.Conn) error {
-		r, err := catalog.GetRestore(ctx, c, j.RestoreID)
-		if errors.Is(err, catalog.ErrNotFound) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if r.TaskID != nil {
-			taskID = *r.TaskID
-		}
-		open = r.State == "planned" || r.State == "running"
-		if taskID == 0 {
-			return nil
-		}
-		var live bool
-		if err := c.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM kingres_cp.task WHERE id = $1 AND state IN ('pending', 'running', 'paused'))`, taskID).Scan(&live); err != nil {
-			return err
-		}
-		open = open || live
-		return nil
-	}); err != nil {
-		return true, false, fmt.Errorf("restore %d is rolled back on every server; reading it in the system database: %w", j.RestoreID, err)
+	if !found {
+		// the database that answers does not know the restore: it may be the restored one of a server that is not rolled back yet
+		return true, false, ErrEndsOnTheLeader
 	}
 	if !open {
 		return true, false, nil
+	}
+	if t.LeaderTerm != nil {
+		term, leads := t.LeaderTerm()
+		if !leads {
+			return true, false, ErrEndsOnTheLeader
+		}
+		ctx = fence.With(ctx, fence.Token{Task: RestoreEndFenceTask, Epoch: term})
+	}
+	servers, waiting, _ := t.rolledBackServers(ctx, j)
+	if len(waiting) > 0 {
+		return true, false, rollbackWanted(j.RestoreID, waiting)
 	}
 	if h, ok := t.Hooks.(ClusterHooks); ok && j.Kind == "cluster" {
 		if err := h.Release(ctx); err != nil {
@@ -131,4 +139,34 @@ func (t *Tasks) endRolledBack(ctx context.Context, j restorestate.Journal) (hand
 		_, _ = t.Restore.Fence(ctx, s, RestoreFenceRequest{Op: FenceDelete, RestoreID: j.RestoreID, KeepJournal: true})
 	}
 	return true, true, nil
+}
+
+func rollbackWanted(restoreID int64, waiting []string) error {
+	return fmt.Errorf("restore %d was rolled back with rollback-local and is not continued; it ends when every server is rolled back: run `kingres-cli backup restore rollback-local --restore %d` on %s", restoreID, restoreID, strings.Join(waiting, ", "))
+}
+
+// openRestore reads in the system database whether the restore or its task is still open.
+func (t *Tasks) openRestore(ctx context.Context, restoreID int64) (open bool, taskID int64, found bool, err error) {
+	err = t.Sys(ctx, func(c *pgx.Conn) error {
+		r, err := catalog.GetRestore(ctx, c, restoreID)
+		if errors.Is(err, catalog.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		found = true
+		open = r.State == "planned" || r.State == "running"
+		if r.TaskID == nil {
+			return nil
+		}
+		taskID = *r.TaskID
+		var live bool
+		if err := c.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM kingres_cp.task WHERE id = $1 AND state IN ('pending', 'running', 'paused'))`, taskID).Scan(&live); err != nil {
+			return err
+		}
+		open = open || live
+		return nil
+	})
+	return open, taskID, found, err
 }

@@ -383,7 +383,10 @@ func (p *backupParts) continueRestore(ctx context.Context, wg *sync.WaitGroup, l
 				}
 				return
 			}
-			log.Error("continuing a cluster restore from its journal", "error", err)
+			// another server ends a restore that was rolled back: this one asks again, in silence, in case it becomes the leader
+			if !errors.Is(err, jobs.ErrEndsOnTheLeader) {
+				log.Error("continuing a cluster restore from its journal", "error", err)
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -391,6 +394,17 @@ func (p *backupParts) continueRestore(ctx context.Context, wg *sync.WaitGroup, l
 			}
 		}
 	}()
+}
+
+// leaderTerm is the term of this server as the manager leader, from the scheduler that is wired later (false while there is none).
+func leaderTerm(o *ops.Ops) func() (int64, bool) {
+	return func() (int64, bool) {
+		if o == nil || o.LedgerTerm == nil {
+			return 0, false
+		}
+		t, ok := o.LedgerTerm()
+		return int64(t), ok
+	}
 }
 
 // secretServers reads which servers hold the active generation of a secret of the shared credential store, for the task backup.repository.credentials.

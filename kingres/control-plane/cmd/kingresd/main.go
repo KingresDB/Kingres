@@ -531,6 +531,8 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			bkp = newBackupParts(svc, node, opsSvc, bs.Engine, serverHost, cfg.DataDir, binDir, log)
 			bs.Tasks, bs.Topology, bs.Switch = bkp.starter, bkp.topology, bkp.dispatcher
 			bs.RestorePeers, bs.ServerID = bkp.dispatcher, serverHost
+			bs.LeaderTerm = leaderTerm(opsSvc)
+			bkp.tasks.LeaderTerm = bs.LeaderTerm
 			bs.ClusterName = func() string { return node.Snapshot().ClusterName }
 			bkp.pusher = bkp.settingsPusher(cfg.DataDir, log)
 			bs.OnSettings = func(ctx context.Context, _ backupsettings.Settings) { bkp.pusher.Changed(ctx) }
