@@ -334,6 +334,10 @@ func (a *Agent) rebuildFormerLocked(ctx context.Context, id int, e Entry, term i
 			return CreateResponse{}, fmt.Errorf("standby: marking the directory as an unfinished copy: %w", err)
 		}
 	}
+	// The server-level values of this instance are kept aside: pg_rewind and a base backup bring the primary's.
+	if err := mgr.KeepOwnConfig(id); err != nil {
+		return CreateResponse{}, fmt.Errorf("standby: keeping the configuration of the instance: %w", err)
+	}
 	role := instance.Role{Group: e.Group, Role: instance.RoleStandby, Origin: instance.OriginCopy, Term: term}
 	if cur, exists, rerr := mgr.RoleOf(id); rerr == nil && exists && cur.Term > role.Term {
 		role.Term = cur.Term
@@ -425,6 +429,9 @@ func (a *Agent) rebuildFormerLocked(ctx context.Context, id int, e Entry, term i
 		return nil
 	}); err != nil {
 		return CreateResponse{}, fmt.Errorf("standby: writing the managed settings of the old primary: %w", err)
+	}
+	if err := mgr.RestoreOwnConfig(id); err != nil {
+		return CreateResponse{}, fmt.Errorf("standby: writing the configuration of the instance back: %w", err)
 	}
 	if _, err := a.syncAccess(ctx, id); err != nil {
 		return CreateResponse{}, fmt.Errorf("standby: writing the access rules of the old primary: %w", err)

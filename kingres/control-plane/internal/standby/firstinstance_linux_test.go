@@ -111,32 +111,125 @@ func TestACutOffCopyOfTheFirstInstanceIsFinishedByTheNextCall(t *testing.T) {
 	}
 }
 
-// A standby that the list no longer names is released from the first instance, not deleted with it.
+// A standby that the list no longer names stays as it is in the first instance, also with a cut off copy: the removal
+// succeeds, so that the task of the other groups goes on, and nothing of the instance changes.
 func TestRemovingTheStandbyOfTheFirstInstanceKeepsTheInstance(t *testing.T) {
+	for name, cut := range map[string]bool{"complete": false, "cut off": true} {
+		t.Run(name, func(t *testing.T) {
+			r := standbyInFirstInstance(t)
+			if cut {
+				writeRoot(t, r, "fail-basebackup", "")
+				r.e.Generation = 2
+				if _, err := r.a.rebuild(context.Background(), r.e, false, 0); err == nil {
+					t.Fatal("the failing copy succeeded")
+				}
+				r.drops = 0
+				if err := os.Remove(filepath.Join(r.root, "fail-basebackup")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := r.m.Settings(1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.a.Remove(context.Background(), r.e); err != nil {
+				t.Fatal(err)
+			}
+			after, err := r.m.Settings(1)
+			if err != nil || !r.m.Exists(1) || r.drops != 0 || after.Extra["primary_conninfo"] != before.Extra["primary_conninfo"] || after.Extra["primary_slot_name"] == "" {
+				t.Fatalf("instance 1 exists %v, drops %d, settings %+v, %v", r.m.Exists(1), r.drops, after.Extra, err)
+			}
+			// The group gets a standby on this server again, under a new record: the first instance is used.
+			r.e = Entry{ID: 99, Group: 1, Server: "s1", PrimaryServer: "s2", PrimaryPort: 5434}
+			if _, err := r.a.Create(context.Background(), r.e); err != nil {
+				t.Fatal(err)
+			}
+			r.whole(t)
+		})
+	}
+}
+
+// A rebuild that failed before anything was changed is done by the create with which the leader resumes: the data as
+// they were are not reported as the new standby.
+func TestACreateAfterARebuildThatDidNotHappenCopies(t *testing.T) {
+	ctx := context.Background()
 	r := standbyInFirstInstance(t)
-	if err := r.a.Remove(context.Background(), r.e); err != nil {
+	r.e.Generation = 2
+	drop := r.a.DropSlot
+	r.a.DropSlot = func(context.Context, Entry, string) error { return errors.New("the primary cannot be reached") }
+	if _, err := r.a.rebuild(ctx, r.e, false, 0); err == nil {
+		t.Fatal("the rebuild succeeded without its slot")
+	}
+	if r.m.CopyUnfinished(1) {
+		t.Fatal("the mark was written although nothing was changed")
+	}
+	r.a.DropSlot = drop
+	if _, err := r.a.Create(ctx, r.e); err != nil {
 		t.Fatal(err)
 	}
-	if !r.m.Exists(1) {
-		t.Fatal("instance 1 was deleted")
+	if !strings.Contains(r.calls(), "pg_basebackup") {
+		t.Errorf("no copy:\n%s", r.calls())
 	}
-	data, _ := r.m.DataDir(1)
-	if _, err := os.Stat(filepath.Join(data, "standby.signal")); err != nil {
-		t.Error("the data are gone")
+	r.whole(t)
+}
+
+// The mark alone (kingresd killed right after it) keeps the first instance from being started as it is.
+func TestTheMarkAloneOnTheFirstInstanceIsACutOffCopy(t *testing.T) {
+	r := standbyInFirstInstance(t)
+	if err := r.m.MarkCopyUnfinished(1); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := r.a.metaOf(1); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("the record of the standby is still there: %v", err)
-	}
-	s, err := r.m.Settings(1)
-	if err != nil || s.Extra["primary_conninfo"] != "" {
-		t.Errorf("settings %+v %v", s.Extra, err)
-	}
-	// The group gets a standby on this server again: the first instance is copied in place.
-	r.e.InstanceID = 1
 	if _, err := r.a.Create(context.Background(), r.e); err != nil {
 		t.Fatal(err)
 	}
+	if !strings.Contains(r.calls(), "pg_basebackup") {
+		t.Errorf("no copy:\n%s", r.calls())
+	}
 	r.whole(t)
+}
+
+// A former primary that is asked for without "diverged" is copied, not rewound.
+func TestAFormerPrimaryThatOnlyFellBehindIsCopied(t *testing.T) {
+	r := newFormerRig(t)
+	if _, err := r.a.rebuild(context.Background(), r.e, false, 3); err != nil {
+		t.Fatal(err)
+	}
+	if c := r.calls(); !strings.Contains(c, "pg_basebackup") || strings.Contains(c, "pg_rewind") {
+		t.Errorf("calls:\n%s", c)
+	}
+}
+
+// The server-level values of the instance are its own after a copy in place, also when the first attempt failed after
+// the data directory was gone.
+func TestTheCopyInPlaceKeepsTheConfigurationOfTheInstance(t *testing.T) {
+	ctx := context.Background()
+	for name, fails := range map[string]bool{"at once": false, "after a failed copy": true} {
+		t.Run(name, func(t *testing.T) {
+			r := standbyInFirstInstance(t)
+			data, _ := r.m.DataDir(1)
+			conf := filepath.Join(data, instance.ConfigFileName)
+			if err := os.WriteFile(conf, []byte("work_mem = '7MB'\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			writeRoot(t, r, "primary-config", "work_mem = '99MB'\n")
+			r.e.Generation = 2
+			if fails {
+				writeRoot(t, r, "fail-basebackup", "")
+				if _, err := r.a.rebuild(ctx, r.e, false, 0); err == nil {
+					t.Fatal("the failing copy succeeded")
+				}
+				if err := os.Remove(filepath.Join(r.root, "fail-basebackup")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := r.a.rebuild(ctx, r.e, false, 0); err != nil {
+				t.Fatal(err)
+			}
+			if b, err := os.ReadFile(conf); err != nil || string(b) != "work_mem = '7MB'\n" {
+				t.Errorf("configuration %q, %v", b, err)
+			}
+		})
+	}
 }
 
 // A server that lost its first instance (possible up to 0.5.6) is told the way out, and no other standby of it is
@@ -173,6 +266,10 @@ func TestWithoutItsFirstInstanceAServerDeletesNothing(t *testing.T) {
 		"rebuild of another standby":   func() error { _, err := r.a.rebuild(ctx, other, false, 0); return err },
 		"rebuild of the lost instance": func() error { _, err := r.a.rebuild(ctx, r.e, false, 0); return err },
 		"create":                       func() error { _, err := r.a.Create(ctx, r.e); return err },
+		"create of a new standby": func() error {
+			_, err := r.a.Create(ctx, Entry{ID: 30, Group: 3, Server: "s1", PrimaryServer: "s3", PrimaryPort: 5434})
+			return err
+		},
 	} {
 		if err := call(); !errors.Is(err, ErrNoFirstInstance) {
 			t.Errorf("%s: %v", name, err)

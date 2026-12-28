@@ -76,7 +76,9 @@ pg_basebackup)
   mkdir -p "$D"
   if [ -f "$ROOT/fail-basebackup" ]; then rm -rf "$D"; echo "pg_basebackup: error: could not write: No space left on device"; exit 1; fi
   if [ -f "$ROOT/hold-basebackup" ]; then touch "$ROOT/in-basebackup"; while [ ! -f "$ROOT/go-on-bb" ]; do sleep 0.05; done; fi
-  echo 18 > "$D/PG_VERSION"; exit 0 ;;
+  echo 18 > "$D/PG_VERSION"
+  [ -f "$ROOT/primary-config" ] && cp "$ROOT/primary-config" "$D/kingres-config.conf"
+  exit 0 ;;
 pg_controldata)
   echo "Latest checkpoint location:           0/3100000"; echo "Database cluster state:               $(cat "$ROOT/cluster-state" 2>/dev/null || echo "shut down")"
   echo "Latest checkpoint's TimeLineID:       $(cat "$ROOT/old-tli" 2>/dev/null || echo 1)"

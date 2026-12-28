@@ -48,35 +48,48 @@ func (a *Agent) createLocked(ctx context.Context, e Entry) (CreateResponse, erro
 		return CreateResponse{}, err
 	}
 	id := a.dirFor(e, false)
+	if e.InstanceID == 0 && id != cluster.NodeID && !a.mgr().Exists(id) && a.firstInstanceStandbyOf(e.Group) {
+		// The first instance is a standby of this group already (released when the list stopped naming it): it is
+		// used again, not left behind next to a second copy.
+		id = cluster.NodeID
+	}
 	if a.mgr().Exists(id) {
-		if m, err := a.metaOf(id); err == nil {
-			if m.ID != e.ID {
-				return CreateResponse{}, ErrConflict
-			}
-			if a.cutOffCopy(id) {
-				// A rebuild in place that did not finish: it is finished, the directory is not started as it is.
-				return a.rebuildFormerLocked(ctx, id, e, 0, false, true)
-			}
-			return a.startExisting(ctx, id, m)
+		m, merr := a.metaOf(id)
+		// The record of an earlier standby of this group in the first instance is over: the directory is taken for the new one.
+		if merr == nil && m.ID != e.ID && !(id == cluster.NodeID && e.InstanceID == 0 && a.firstInstanceStandbyOf(e.Group)) {
+			return CreateResponse{}, ErrConflict
 		}
-		if !instance.IsStandbyDirID(id) {
+		switch {
+		case merr == nil && m.ID == e.ID && a.cutOffCopy(id):
+			// A rebuild in place that did not finish: it is finished, the directory is not started as it is.
+			return a.rebuildFormerLocked(ctx, id, e, 0, false, true)
+		case merr == nil && m.ID == e.ID && m.Generation >= e.Generation:
+			return a.startExisting(ctx, id, m)
+		case merr == nil && instance.IsStandbyDirID(id):
+			// A rebuild was asked for (the generation grew) and did not happen: it is done now. The data as they are
+			// must not be reported as the new standby.
+			if err := a.removeLocked(ctx, e); err != nil {
+				return CreateResponse{}, err
+			}
+		case !instance.IsStandbyDirID(id):
 			// The first instance of a server cannot be made again, so it is never removed: it is copied in place.
 			if err := a.standbyOfGroup(ctx, id, e); err != nil {
 				return CreateResponse{}, err
 			}
 			return a.rebuildFormerLocked(ctx, id, e, 0, false, true)
-		}
-		// Not a complete standby: remove it (the slot stays, it is reused below) when it is an unfinished copy by the
-		// positive mark of InitStandby (F2-08) or a standby proved by its role file and standby.signal (FO-04); anything else stays.
-		if err := a.provedStandby(ctx, id, a.mgr().CopyUnfinished(id)); err != nil {
-			return CreateResponse{}, err
-		}
-		// The instance that is made again keeps its own memory fields (phase 20, design 13.3): its share, profile and staged record.
-		if o, err := a.mgr().Settings(id); err == nil {
-			replaced = &o
-		}
-		if err := a.mgr().Remove(ctx, id); err != nil {
-			return CreateResponse{}, fmt.Errorf("standby: removing an unfinished copy: %w", err)
+		default:
+			// Not a complete standby: remove it (the slot stays, it is reused below) when it is an unfinished copy by the
+			// positive mark of InitStandby (F2-08) or a standby proved by its role file and standby.signal (FO-04); anything else stays.
+			if err := a.provedStandby(ctx, id, a.mgr().CopyUnfinished(id)); err != nil {
+				return CreateResponse{}, err
+			}
+			// The instance that is made again keeps its own memory fields (phase 20, design 13.3): its share, profile and staged record.
+			if o, err := a.mgr().Settings(id); err == nil {
+				replaced = &o
+			}
+			if err := a.mgr().Remove(ctx, id); err != nil {
+				return CreateResponse{}, fmt.Errorf("standby: removing an unfinished copy: %w", err)
+			}
 		}
 	} else if !instance.IsStandbyDirID(id) {
 		return CreateResponse{}, fmt.Errorf("%w (instance %d)", ErrNoFirstInstance, id)
@@ -243,9 +256,13 @@ func (a *Agent) Remove(ctx context.Context, e Entry) error {
 func (a *Agent) removeLocked(ctx context.Context, e Entry) error {
 	id := a.dirFor(e, false)
 	if a.mgr().Exists(id) && !instance.IsStandbyDirID(id) {
-		if err := a.releaseFirstInstance(ctx, id, e); err != nil {
-			return err
+		// The first instance of the server is never deleted, and it is left as it is: its catalog copy is what the
+		// server reads the leader from, so it goes on following its primary. It goes when the server is removed.
+		if m, err := a.metaOf(id); err == nil && m.ID != e.ID {
+			return ErrConflict
 		}
+		a.Log.Warn("standby: the standby is in the first instance of this server, which is kept", "standby", e.ID, "group", e.Group)
+		return nil
 	} else if a.mgr().Exists(id) {
 		m, merr := a.metaOf(id)
 		if merr == nil && m.ID != e.ID {
@@ -366,7 +383,7 @@ func (a *Agent) superviseStandbys(ctx context.Context) {
 		}
 		// A standby the list does not name was removed while this server could not be
 		// reached (or by an administrator's task that this server missed): it goes.
-		if plan.Version > 0 && !in[e.ID] {
+		if plan.Version > 0 && !in[e.ID] && instance.IsStandbyDirID(id) {
 			if err := a.removeLocked(ctx, e); err != nil {
 				a.Log.Warn("standby: removing a standby that is not in the list", "standby", e.ID, "error", err)
 			}
@@ -733,46 +750,11 @@ func (a *Agent) standbyOfGroup(ctx context.Context, id int, e Entry) error {
 	return a.provedStandby(ctx, id, a.mgr().CopyUnfinished(id))
 }
 
-// releaseFirstInstance ends the standby that is in the first instance of this server without deleting the directory:
-// the server cannot make it again. The directory keeps its data, loses the record of the standby and its connection to
-// the primary; it goes when the server is removed from the cluster.
-func (a *Agent) releaseFirstInstance(ctx context.Context, id int, e Entry) error {
-	m, err := a.metaOf(id)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil // released already
+// firstInstanceStandbyOf says whether the first instance of this server is a standby of the group.
+func (a *Agent) firstInstanceStandbyOf(group int32) bool {
+	if !a.mgr().Exists(cluster.NodeID) {
+		return false
 	}
-	if err != nil {
-		return err
-	}
-	if m.ID != e.ID {
-		return ErrConflict
-	}
-	if a.cutOffCopy(id) {
-		return fmt.Errorf("%w: its copy is not finished", ErrNotProvedStandby)
-	}
-	if err := a.provedStandby(ctx, id, false); err != nil {
-		return err
-	}
-	if err := a.mgr().Modify(id, func(s *instance.ManagedSettings) error {
-		s.Extra = maps.Clone(s.Extra)
-		delete(s.Extra, "primary_conninfo")
-		delete(s.Extra, "primary_slot_name")
-		return nil
-	}); err != nil {
-		return fmt.Errorf("standby: writing the managed settings of the released standby: %w", err)
-	}
-	if up, err := a.mgr().Running(ctx, id); err == nil && up {
-		if err := a.mgr().Reload(ctx, id); err != nil {
-			a.Log.Warn("standby: reloading the released standby", "standby", e.ID, "error", err)
-		}
-	}
-	dir, err := a.mgr().Dir(id)
-	if err != nil {
-		return err
-	}
-	if err := os.Remove(filepath.Join(dir, metaFile)); err != nil {
-		return err
-	}
-	a.Log.Warn("standby: the standby was in the first instance of this server, which is kept: its data stay until the server is removed", "standby", e.ID, "group", e.Group)
-	return nil
+	r, exists, err := a.mgr().RoleOf(cluster.NodeID)
+	return err == nil && exists && r.IsStandby() && r.Group == group
 }

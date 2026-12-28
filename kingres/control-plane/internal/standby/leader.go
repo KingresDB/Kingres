@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/monitor"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/peerclient"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/recovery"
@@ -321,7 +322,9 @@ func (l *Leader) diff(t topology, recs []Record, replicas int) work {
 		for _, r := range byGroup[g.ID] {
 			switch {
 			case r.State == stateRemoving:
-			case rm[r.Server]:
+			case rm[r.Server] && (r.InstanceID != cluster.NodeID || !slices.Contains(Candidates(t.ring, g.Primary), r.Server)):
+				// A standby in the first instance of a server that stays is not removed for a smaller replica count: the
+				// server cannot do without that instance, and it must go on following its primary.
 				w.Remove = append(w.Remove, r.Entry(g.Port))
 			case r.Diverged && r.State != stateReady:
 				// The old primary of a group (or a standby that is ahead of its primary): rebuilt with pg_rewind, never made
