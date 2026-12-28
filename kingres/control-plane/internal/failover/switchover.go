@@ -100,6 +100,7 @@ func (r *Runner) chooseGraceful(ctx context.Context, env *task.Env, sc *stepCtx)
 	}
 	reads := r.readPositionsOnce(ctx, sc.group, ready)
 	cands := make([]Candidate, 0, len(reads))
+	var blocked []string
 	for _, c := range reads {
 		cd := Candidate{StandbyID: c.rec.ID, Server: c.rec.Server, Readable: c.err == nil, Pos: c.pos,
 			Preferred: r.Plan.Preferred(ctx, sc.group, c.rec.Server), RingDist: r.Plan.Ring(sc.old(), c.rec.Server)}
@@ -110,11 +111,20 @@ func (r *Runner) chooseGraceful(ctx context.Context, env *task.Env, sc *stepCtx)
 			// A standby that does not stream from the old primary cannot be proven to hold what the primary wrote.
 			cd.Readable, cd.Err = false, "it does not stream from the primary"
 		}
+		if cd.Readable {
+			if why := r.promotionBlocker(ctx, sc.group, c.rec); why != "" {
+				cd.Readable, cd.Err = false, why
+				blocked = append(blocked, why)
+			}
+		}
 		cands = append(cands, cd)
 	}
 	ch := Choose(ChooseInput{Candidates: cands, Target: sc.in.Targets[sc.group]})
 	decision, _ := marshalDecision(ch, GroupFacts{SyncStreaming: true}, cands)
 	if ch.Chosen == nil {
+		if len(blocked) > 0 {
+			return fail(CodeNoCandidate, true, "no standby of shard group %d can take over, and nothing was stopped: %s; %s", sc.group, strings.Join(blocked, "; "), ch.Message)
+		}
 		return fail(CodeNoCandidate, true, "no standby of shard group %d streams from its primary and can take over: %s", sc.group, ch.Message)
 	}
 	dl, _ := json.Marshal(DataLoss{Verdict: VerdictNone, Message: "A switchover loses nothing: the new primary is proven to hold everything the old one wrote, or the switchover does not happen.",
@@ -130,6 +140,21 @@ func (r *Runner) chooseGraceful(ctx context.Context, env *task.Env, sc *stepCtx)
 		return err
 	}
 	return sc.afterPin(ctx, pinned)
+}
+
+// promotionBlocker says why the standby could not be recorded as the primary after it was promoted, so that a switchover does not stop the old primary for nothing.
+// The map group is not asked (its promote_node runs on the promoted instance itself), and a question that cannot be answered blocks nothing.
+func (r *Runner) promotionBlocker(ctx context.Context, group int32, s StandbyRec) string {
+	pc, ok := r.Cat.(PromotionChecker)
+	if !ok || group == 0 {
+		return ""
+	}
+	why, err := pc.PromotionBlocker(ctx, s.Server, s.Port)
+	if err != nil {
+		r.log().Warn("failover: whether a standby can be made a primary could not be asked", "group", group, "server", s.Server, "error", err)
+		return ""
+	}
+	return why
 }
 
 // rollbackSwitchover undoes what a switchover did to the old primary, as far as the promotion has not happened (design 5.3). Every part

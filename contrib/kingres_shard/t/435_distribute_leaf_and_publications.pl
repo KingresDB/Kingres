@@ -176,4 +176,144 @@ q1("SELECT kingres.create_distributed_table('ps.s', 'id', bucket_count => 2)");
 is($rc, 0, 'a table of a published schema is altered') or diag($err);
 like($err, qr/WARNING: .*publication "schemapub" publishes every table or the schema/, 'with a warning');
 ok(q1("SELECT count(*) FROM pg_publication_tables WHERE pubname = 'schemapub' AND schemaname = 'ps'") > 0, 'and the new table is published');
+
+# ---- a reference table stays as it is on the node that keeps it, and so does a publication of it there
+my $n2 = $nodes[1];
+$n2->safe_psql('postgres', 'CREATE PUBLICATION userpub');
+sub reference
+{
+	my ($t) = @_;
+	q1("CREATE TABLE public.$t (id int PRIMARY KEY, v int); INSERT INTO public.$t SELECT g, g FROM generate_series(1, 40) g;
+		SELECT kingres.create_reference_table('public.$t')");
+	return;
+}
+my $undist = "SELECT kingres.undistribute_table('public.\@T'\@A)";
+sub undist_of { my ($t, $args) = @_; (my $c = $undist) =~ s/\@T/$t/; $c =~ s/\@A/$args \/\/ ''/e; return $c; }
+
+reference('rk');
+q1('ALTER PUBLICATION userpub ADD TABLE public.rk');
+($rc, $out, $err) = run_sql($n1, undist_of('rk'));
+is($rc, 0, 'a reference table published on the node that keeps it is undistributed') or diag($err);
+is(published('rk'), '1', 'and is still published');
+reference('rd2');
+$n2->safe_psql('postgres', 'ALTER PUBLICATION userpub ADD TABLE public.rd2');
+($rc, $out, $err) = run_sql($n1, undist_of('rd2'));
+like($err, qr/publication "userpub" publishes public.rd2 on node 2/, 'a publication on a node that loses the table is refused');
+($rc, $out, $err) = run_sql($n1, undist_of('rd2', ', target_group => 1'));
+is($rc, 0, 'and not when that node keeps it') or diag($err);
+reference('rt');
+q1('ALTER PUBLICATION userpub ADD TABLE public.rt');
+($rc, $out, $err) = run_sql($n1, undist_of('rt', ', target_group => 1'));
+like($err, qr/publication "userpub" publishes public.rt on node 1/, 'the map node that loses it is refused');
+
+# the members of a foreign key component: each by its own method
+reference('fr');
+q1("CREATE TABLE public.fh (id int PRIMARY KEY, r int REFERENCES public.fr); INSERT INTO public.fh SELECT g, g FROM generate_series(1, 40) g;
+	SELECT kingres.create_distributed_table('public.fh', 'id', bucket_count => 2); ALTER PUBLICATION userpub ADD TABLE public.fh");
+my $casc = ', cascade_via_foreign_keys => true';
+($rc, $out, $err) = run_sql($n1, undist_of('fr', $casc));
+like($err, qr/publication "userpub" publishes public.fh/, 'a distributed member of the component is refused');
+q1('ALTER PUBLICATION userpub DROP TABLE public.fh; ALTER PUBLICATION userpub ADD TABLE public.fr');
+($rc, $out, $err) = run_sql($n1, undist_of('fh', $casc));
+is($rc, 0, 'a reference member published on the node that keeps it is not') or diag($err);
+is(published('fr'), '1', 'and is still published');
+
+# ---- an online operation does not wait without limit for a transaction that changed the privileges of the table
+# (GRANT on a distributed table holds the cluster lock itself, so this is about a table that is not distributed yet)
+q1('CREATE TABLE public.other (id int)');
+my $col = 0;
+for my $c ([ 'gw_table', 'GRANT SELECT ON public.gw_table TO rd' ], [ 'gw_column', 'GRANT SELECT (v) ON public.gw_column TO rd' ])
+{
+	my ($t, $grant) = @$c;
+	setup($t, 0);
+	my $holder = $n1->background_psql('postgres', on_error_stop => 1);
+	$holder->query_safe('BEGIN');
+	$holder->query_safe($grant);
+	($rc, $out, $err) = run_sql($n1, "SET statement_timeout = '40s'; " . ($change{odist} =~ s/\@T/$t/r));
+	like($err, qr/could not lock the definition of table/, "$t: ends with a clear error while the GRANT is open");
+	$col++;
+	($rc, $out, $err) = run_sql($n1, "SET statement_timeout = '5s'; ALTER TABLE public.other ADD COLUMN c$col int");
+	is($rc, 0, "$t: and another statement is not blocked behind it") or diag($err);
+	$holder->query_safe('COMMIT');
+	$holder->quit;
+}
+# the same when the GRANT comes between the start of the operation and the statements of the new table
+{
+	setup('gw_step', 0);
+	my $id = q1("SELECT kingres.begin_table_operation('distribute', 'public.gw_step', '{\"column\":\"id\", \"bucket_count\": 2}')");
+	my $holder = $n1->background_psql('postgres', on_error_stop => 1);
+	$holder->query_safe('BEGIN');
+	$holder->query_safe('GRANT SELECT ON public.gw_step TO rd');
+	($rc, $out, $err) = run_sql($n1, "SET statement_timeout = '40s'; SELECT kingres.table_operation_advance($id, 'cleaning')");
+	like($err, qr/could not lock the definition of table/, 'gw_step: the statements of the new table do not wait without limit either');
+	$holder->query_safe('COMMIT');
+	$holder->quit;
+	($rc, $out, $err) = run_sql($n1, "SELECT kingres.table_operation_advance($id, 'cleaning')");
+	is($out, 'done', 'gw_step: and the operation goes on after the commit') or diag($err);
+}
+# a blocking call waits for it as before
+{
+	setup('gb', 0);
+	my $holder = $n1->background_psql('postgres', on_error_stop => 1);
+	$holder->query_safe('BEGIN');
+	$holder->query_safe('GRANT SELECT ON public.gb TO rd');
+	my $run = background(distribute('gb'));
+	ok($n1->poll_query_until('postgres', 'SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted)'), 'blocking: waits');
+	sleep(5);
+	$holder->query_safe('COMMIT');
+	$holder->quit;
+	$run->{h}->finish;
+	unlike($run->{err}, qr/ERROR/, 'blocking: and is done after the commit') or diag($run->{err});
+	is(q1("SELECT has_table_privilege('rd', 'public.gb', 'SELECT')"), 't', 'blocking: with the privilege');
+}
+# the lock_timeout of the session is what it was
+{
+	setup('glt', 1);
+	my $holder = $n1->background_psql('postgres', on_error_stop => 1);
+	$holder->query_safe('BEGIN');
+	$holder->query_safe('GRANT SELECT ON public.glt TO rd');
+	my $run = background("SET lock_timeout = '7s'", "SET kingres_shard.rebuild_switch_timeout = '4ms'", "SET kingres_shard.rebuild_lock_timeout = '30s'",
+		"BEGIN; SELECT kingres.internal_lock_definition('public.glt', true); SHOW lock_timeout; COMMIT");
+	ok($n1->poll_query_until('postgres', "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event = 'transactionid')"), 'the queued wait');
+	$holder->query_safe('COMMIT');
+	$holder->quit;
+	$run->{h}->finish;
+	like($run->{out}, qr/^7s$/m, 'the lock_timeout is restored') or diag($run->{err});
+}
+
+# ---- only the old tables of the operation are looked at, with their partitions, on every node
+q1('CREATE TABLE kingres.leftover_x (id int PRIMARY KEY); CREATE PUBLICATION leftpub FOR TABLE kingres.leftover_x');
+setup('unrel', 0);
+($rc, $out, $err) = run_sql($n1, $change{odist} =~ s/\@T/unrel/r);
+is($rc, 0, 'a published table that is not of the operation does not stop it') or diag($err);
+($rc, $out, $err) = run_sql($n1, $change{oalter} =~ s/\@T/unrel/r);
+is($rc, 0, 'nor an operation on a distributed table') or diag($err);
+q1('DROP PUBLICATION leftpub; DROP TABLE kingres.leftover_x');
+for my $c ([ 'pp_local', $n1, '_b0000', 1 ], [ 'pp_remote', $n2, '', 2 ])
+{
+	my ($t, $node, $suffix, $id) = @$c;
+	setup($t, 1);
+	$suffix = '_' . (split /_/, $node->safe_psql('postgres', "SELECT inhrelid::regclass FROM pg_inherits WHERE inhparent = 'public.$t'::regclass ORDER BY 1 LIMIT 1"))[-1] if $suffix;
+	my $gate = "$PostgreSQL::Test::Utils::tmp_check/gate_$t";
+	append_to_file($gate, 'x');
+	my $run = background("SET kingres_shard.fault_injection = 'rebuild_after_copy:wait:$gate'", $change{oalter} =~ s/\@T/$t/r);
+	ok(wait_for_fault_file("$gate.reached", 60), "$t: held after the copy");
+	$node->safe_psql('postgres', "ALTER PUBLICATION userpub ADD TABLE public.$t$suffix");
+	unlink $gate;
+	$run->{h}->finish;
+	like($run->{err}, qr/publication userpub publishes the old table of "$t" \(or a partition of it\) on node $id/, "$t: the switch stops");
+	like($run->{err}, qr/HINT: .*start the operation again/, "$t: and says what to do");
+	is(q1("SELECT phase FROM kingres.table_operation ORDER BY op_id DESC LIMIT 1"), 'failed', "$t: the operation has failed");
+}
+# an operation that is run step by step stays, and goes on once the table is out of the publication
+{
+	setup('ps_step', 1);
+	my $id = q1("SELECT kingres.begin_table_operation('alter', 'public.ps_step', '{\"bucket_count\": 3}')");
+	q1('ALTER PUBLICATION userpub ADD TABLE public.ps_step');
+	($rc, $out, $err) = run_sql($n1, "SELECT kingres.table_operation_advance($id, 'cleaning')");
+	like($err, qr/publication userpub publishes the old table/, 'the step by step operation stops');
+	q1('ALTER PUBLICATION userpub DROP TABLE public.ps_step');
+	($rc, $out, $err) = run_sql($n1, "SELECT kingres.table_operation_advance($id, 'cleaning')");
+	is($out, 'done', 'and is finished by advancing it again') or diag($err);
+}
 done_testing();

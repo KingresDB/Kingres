@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # ADR 0091: A primary runs only under a lease of its epoch
 
-- Status: Proposed. Built: the grantor, the lease manager, the model test and the wiring in `kingresd` (role files, activation, promotion, rollback, rebuild, restore, changes of the members, the operator's command). Run on a cluster of three servers in Docker with a killed, a frozen and a restarted server. The operator's command was run on a Kubernetes test cluster (kind, three servers, local storage, PostgreSQL 19) by the procedure of the operator guide, with the chart (an ordinary group and the map group, including a refusal and a claim that ran out) and with the operator (an ordinary group); not with network storage.
+- Status: Accepted (owner decision of 2026-12-28). Built: the grantor, the lease manager, the model test and the wiring in `kingresd` (role files, activation, promotion, rollback, rebuild, restore, changes of the members, the operator's command). Run on a cluster of three servers in Docker with a killed, a frozen and a restarted server. The operator's command was run on a Kubernetes test cluster (kind, three servers, local storage, PostgreSQL 19) by the procedure of the operator guide, with the chart (an ordinary group and the map group, including a refusal and a claim that ran out) and with the operator (an ordinary group); not with network storage.
 - Date: 2026-12-27
 - Source: GitHub issue 120 and three reviews of earlier fixes; changes the lease protocol of [ha-phase5-part2.md](../design/ha-phase5-part2.md) and [ADR 0021](0021-failover-in-kingresd.md).
 

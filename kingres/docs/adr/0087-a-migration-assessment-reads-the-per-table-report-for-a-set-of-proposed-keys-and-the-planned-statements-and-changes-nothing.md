@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # ADR 0087: A migration assessment reads the per-table report for a set of proposed keys and the planned statements, and changes nothing
 
-- Status: Proposed
+- Status: Accepted (owner decision of 2026-12-28)
 - Date: 2026-12-22
 - Source: [../design/migration-assessment-issue115.md](../design/migration-assessment-issue115.md), issue 115, the per-table preview `previewTableChange` (contract 0.14.0, design `shard-phase9.md`).
 

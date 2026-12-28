@@ -567,6 +567,18 @@ type Catalog interface {
 	CheckCluster(ctx context.Context, db string) ([]Incident, error)
 }
 
+// PromotedUpdater is what a Catalog may offer besides: it brings the sharding extension of database db on the promoted primary at host:port to the version that
+// kingres.promote_node expects (from and to are empty when nothing was done). A promoted standby has the extension as its old primary had it.
+type PromotedUpdater interface {
+	EnsureExtensionCurrentAt(ctx context.Context, db, host string, port int) (from, to string, err error)
+}
+
+// PromotionChecker is what a Catalog may offer besides: why kingres.promote_node would refuse the standby at host:port ("" when nothing is known to stand in the way).
+// A planned switchover asks it before it stops anything.
+type PromotionChecker interface {
+	PromotionBlocker(ctx context.Context, host string, port int) (string, error)
+}
+
 // StandbyRec is a standby as the leader records it (kingres_cp.standby).
 type StandbyRec struct {
 	ID          int64

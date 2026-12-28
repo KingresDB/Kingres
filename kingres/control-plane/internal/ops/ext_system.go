@@ -8,8 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 )
@@ -26,31 +28,41 @@ type SystemExtensionUpdate struct {
 	Waiting []string
 }
 
-// UpdateSystemExtensions brings the extensions of KingresDB in the system database (kingres_system) to the default version of the package of this server. After an
-// image-only roll (the servers started from a newer image, no upgrade run) the databases of the users are updated by the request of the operator or by the upgrade, and
-// the system database by nothing: it kept kingres_shard at the old version, and kingres.promote_node then refused the standby of the map group (it checks that the
-// extension of the node it promotes has the version of the library). It is made on the system database of this server when that is the primary (a standby has the
-// change by replication), under the advisory lock of the extension steps, and only when every other server offers the same version: a server that still has the old
-// package would get an extension that its library does not know. A server that cannot be read, or has another package, leaves the extension for the next pass.
-//
-// The job runs on the manager leader, which need not sit on the server that holds the primary of the map group. When the system database of this server is a standby (or
-// there is none), the other servers are asked (ApplySystemExtensions): the one that holds the primary does the update, the others find a standby and do nothing.
+// UpdateSystemExtensions brings the extensions of KingresDB in the system database (kingres_system) of EVERY primary of EVERY shard group to the default version of the package.
+// Each group has its own copy of that database: after an image-only roll (the servers started from a newer image, no upgrade run) the databases of the users are updated by the
+// request of the operator or by the upgrade, and the system databases by nothing, and kingres.promote_node then refuses the standby of a group whose copy is behind (it checks
+// that the extension of the node it promotes has the version of the library). The job makes the pass on the primaries of this server and asks every other server, on every pass,
+// to do the same (ApplySystemExtensions); a standby has the change by replication. A server makes the update only when every other server offers the same version: a server that
+// still has the old package would get an extension that its library does not know. A server that cannot be read, or has another package, leaves the extension for the next pass.
+// The servers are asked side by side, so that one that does not answer does not hold up the others.
 func (o *Ops) UpdateSystemExtensions(ctx context.Context) (SystemExtensionUpdate, error) {
-	res, ran, err := o.updateSystemExtensionsLocal(ctx)
-	if ran || o.Fanout == nil {
-		return res, err
-	}
+	res, err := o.updateSystemExtensionsLocal(ctx)
 	var bad []string
 	if err != nil {
 		bad = append(bad, err.Error())
 	}
-	servers, serr := o.Fanout.Others(ctx)
-	if serr != nil {
-		bad = append(bad, fmt.Sprintf("the other servers cannot be listed: %v", serr))
-	}
-	for _, s := range servers {
-		if aerr := o.Fanout.Apply(ctx, s.ID, ApplySystemExtensions, struct{}{}); aerr != nil {
-			bad = append(bad, fmt.Sprintf("server %s: %v", s.ID, aerr))
+	if o.Fanout != nil {
+		servers, serr := o.Fanout.Others(ctx)
+		if serr != nil {
+			o.Log.Warn("reading the other servers failed", "error", serr)
+			if len(res.Waiting) == 0 {
+				res.Waiting = append(res.Waiting, "the other servers cannot be listed")
+			}
+		}
+		errs := make([]error, len(servers))
+		var wg sync.WaitGroup
+		for i, s := range servers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				errs[i] = o.Fanout.Apply(ctx, s.ID, ApplySystemExtensions, struct{}{})
+			}()
+		}
+		wg.Wait()
+		for i, aerr := range errs {
+			if aerr != nil {
+				bad = append(bad, fmt.Sprintf("server %s: %v", servers[i].ID, aerr))
+			}
 		}
 	}
 	if len(bad) > 0 {
@@ -59,15 +71,13 @@ func (o *Ops) UpdateSystemExtensions(ctx context.Context) (SystemExtensionUpdate
 	return res, nil
 }
 
-// updateSystemExtensionsLocal is the update on this server (ApplySystemExtensions): ran says that the system database of this server is a primary, so that the pass was made
-// (or had nothing to do) here and no other server has to be asked.
-func (o *Ops) updateSystemExtensionsLocal(ctx context.Context) (res SystemExtensionUpdate, ran bool, _ error) {
+// updateSystemExtensionsLocal is the update on the primaries that this server runs (ApplySystemExtensions).
+func (o *Ops) updateSystemExtensionsLocal(ctx context.Context) (res SystemExtensionUpdate, _ error) {
 	if o.Service == nil && o.extBackendOverride == nil {
-		return res, true, nil
+		return res, nil
 	}
 	var bad []string
-	err := o.onPrimaryInstances(ctx, sysdb.Database, func(ctx context.Context) error {
-		ran = true
+	err := o.onSystemPrimaries(ctx, func(ctx context.Context) error {
 		b := o.ext()
 		for _, ext := range systemExtensionOrder {
 			cur, err := b.Installed(ctx, sysdb.Database, ext)
@@ -90,7 +100,7 @@ func (o *Ops) updateSystemExtensionsLocal(ctx context.Context) (res SystemExtens
 				res.Waiting = append(res.Waiting, fmt.Sprintf("%s %s -> %s: %s", ext, cur, def, why))
 				continue
 			}
-			if err := b.Install(ctx, sysdb.Database, ext); err != nil {
+			if err := b.Install(context.WithValue(ctx, extBoundedKey{}, true), sysdb.Database, ext); err != nil {
 				bad = append(bad, fmt.Sprintf("%s %s -> %s: %v", ext, cur, def, err))
 				continue
 			}
@@ -102,9 +112,40 @@ func (o *Ops) updateSystemExtensionsLocal(ctx context.Context) (res SystemExtens
 		bad = append(bad, err.Error())
 	}
 	if len(bad) > 0 {
-		return res, ran, fmt.Errorf("updating the extensions of database %s: %s", sysdb.Database, strings.Join(bad, "; "))
+		return res, fmt.Errorf("updating the extensions of database %s: %s", sysdb.Database, strings.Join(bad, "; "))
 	}
-	return res, ran, nil
+	return res, nil
+}
+
+// instanceConnector is what cluster.Service has for a step that acts on each primary of this server by itself.
+type instanceConnector interface {
+	WritableIDs() []int
+	InstanceConn(ctx context.Context, id int, db string) (*pgx.Conn, error)
+}
+
+// onSystemPrimaries calls f once for the system database of every primary that this server runs, of whatever shard group. A failure on one instance does not keep f from
+// the others. An instance whose system database is a standby, and one that has none, are left alone. A connector that does not know the instances is used as
+// onPrimaryInstances uses it.
+func (o *Ops) onSystemPrimaries(ctx context.Context, f func(ctx context.Context) error) error {
+	l, ok := o.Service.(instanceConnector)
+	if e, has := o.Service.(interface{ Enabled() bool }); ok && has && !e.Enabled() {
+		ok = false
+	}
+	if !ok {
+		return o.onPrimaryInstances(ctx, sysdb.Database, f)
+	}
+	var bad []error
+	for _, id := range l.WritableIDs() {
+		err := onSystemDatabase(ctx, sysdb.Database, func(ctx context.Context) (*pgx.Conn, error) { return l.InstanceConn(ctx, id, sysdb.Database) }, f)
+		var pe *pgconn.PgError
+		if errors.As(err, &pe) && pe.Code == "3D000" {
+			continue
+		}
+		if err != nil {
+			bad = append(bad, fmt.Errorf("instance %d: %w", id, err))
+		}
+	}
+	return errors.Join(bad...)
 }
 
 // othersLackVersion returns why the other servers do not all offer version def of extension ext ("" when they do, or when there are no other servers). A list of the

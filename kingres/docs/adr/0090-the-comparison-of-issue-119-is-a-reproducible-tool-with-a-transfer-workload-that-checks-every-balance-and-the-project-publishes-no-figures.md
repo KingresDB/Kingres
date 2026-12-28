@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # ADR 0090: The comparison of issue 119 is a reproducible tool with a transfer workload that checks every balance, and the project publishes no figures
 
-- Status: Proposed
+- Status: Accepted (owner decision of 2026-12-28)
 - Date: 2026-12-22, changed 2026-12-27
 - Source in architecture.md: "Phase 17: benchmarking, chaos testing and performance"; owner decisions for release 0.6.0 of 2026-12-22 (the comparison of issue 119) and of 2026-12-27 (0.6.0 ships the tool and no figures); changes [ADR 0082](0082-the-comparison-campaign-of-0-5-0-runs-on-the-developer-machine-and-every-figure-says-so.md) for this comparison
 - Number: 0090
