@@ -61,8 +61,8 @@ type Tunables struct {
 	HardFloorPercent int `json:"hardFloorPercentFree,omitempty"`
 }
 
-// State is the state file of one instance (<data-dir>/backup/instances/<id>.json) or of one restore (<data-dir>/backup/restores/<id>.json), written by kingresd with a
-// rename. The helper takes everything it needs from it and nothing from its command line but the instance id and the file.
+// State is the state file of one instance (<data-dir>/backup/instances/<id>.json) or of one restored instance (<data-dir>/backup/restores/<restore>-<instance>.json, see
+// RestoreStatePath), written by kingresd with a rename. The helper takes everything it needs from it and nothing from its command line but the ids and the file.
 type State struct {
 	Format          int          `json:"format"`
 	Instance        int          `json:"instance"`
@@ -82,6 +82,8 @@ type State struct {
 	// SummariesOff is set by the local exit for a summarizer that holds WAL back (design 9.5, exit 2a): the monitor then leaves summarize_wal off in the primary,
 	// whatever its role says, until the next full backup (or a new switch-on) clears it.
 	SummariesOff bool `json:"summariesOff,omitempty"`
+	// ScratchDir is set in the state file of a scratch restore: the directory that it restores into, so that the file goes when the directory does (SweepRestoreStates).
+	ScratchDir string `json:"scratchDir,omitempty"`
 }
 
 // DroppedPath is the file that keeps what an off state let go, one segment name a line, only ever appended to: the helper that drops a segment and the abandon that writes the
@@ -317,7 +319,7 @@ func (h *Helper) now() time.Time {
 // Main runs the helper with the arguments after the program name and returns its exit status:
 //
 //	push  --instance N [--data-dir D] PATH       the archive_command (PATH is PostgreSQL's %p, relative to the data directory the archiver runs in)
-//	fetch --restore N  [--data-dir D] NAME DEST  the restore_command (NAME is %f and DEST is %p); only ever given as a start option of a restore
+//	fetch --restore N [--instance M] [--data-dir D] NAME DEST  the restore_command (NAME is %f and DEST is %p) of the restored instance M; only given by a restore
 //
 // A push exits 0 only after the repository confirmed the object, and 1 otherwise (PostgreSQL retries it). A fetch exits 0 for a file it fetched and checked, 1 only
 // when the repository answered authoritatively that the file does not exist, and 126 for everything else (design 9.2, P14).
@@ -332,7 +334,7 @@ func (h *Helper) Main(ctx context.Context, args []string) int {
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	fs.SetOutput(h.Stderr)
 	dataDir := fs.String("data-dir", "", "the data directory of kingresd")
-	inst := fs.Int("instance", -1, "the instance id (push)")
+	inst := fs.Int("instance", -1, "the instance id (push; fetch: the restored instance)")
 	rst := fs.Int("restore", -1, "the restore id (fetch)")
 	pkf := fs.String("private-key-file", "", "the file of the private key of a public-key repository (fetch)")
 	if err := fs.Parse(args[1:]); err != nil {
@@ -362,7 +364,7 @@ func (h *Helper) Main(ctx context.Context, args []string) int {
 			fmt.Fprintln(h.Stderr, "usage: kingres-backup fetch --restore N NAME DEST")
 			return ExitFatal
 		}
-		return h.Fetch(ctx, *rst, fs.Arg(0), fs.Arg(1))
+		return h.FetchFor(ctx, *rst, max(*inst, 0), fs.Arg(0), fs.Arg(1))
 	}
 	fmt.Fprintf(h.Stderr, "unknown command %q\n", args[0])
 	return 2
@@ -473,9 +475,15 @@ func (h *Helper) belowFloor(st State) string {
 	return fmt.Sprintf("the repository shares the file system of the instances and only %.1f percent of it is free (repository.hardFloorPercentFree is %d)", pct, st.HardFloorPercent)
 }
 
-// Fetch is the restore command of restore id for the file name, to be written at dest.
+// Fetch is FetchFor without an instance: a scratch restore, or a restore that was started by a release up to 0.5.6.
 func (h *Helper) Fetch(ctx context.Context, id int, name, dest string) int {
-	st, err := ReadState(StatePath(h.DataDir, true, id))
+	return h.FetchFor(ctx, id, 0, name, dest)
+}
+
+// FetchFor is the restore command of restore id, for its restored instance, for the file name, to be written at dest. A segment that another database system than that of
+// the lineage wrote is never handed to PostgreSQL: the fetch fails and recovery stops.
+func (h *Helper) FetchFor(ctx context.Context, id, instance int, name, dest string) int {
+	st, err := ReadState(RestoreStatePath(h.DataDir, id, instance))
 	if err != nil {
 		h.logf(id, "fetch %s: %v", name, err)
 		return ExitFatal
@@ -497,6 +505,14 @@ func (h *Helper) Fetch(ctx context.Context, id int, name, dest string) int {
 		}
 	}
 	code := FetchExit(err)
+	if code == ExitOK && st.Lineage.SystemIdentifier != "" {
+		// history files name no writer and are not judged; neither is a file whose first bytes are not the first page of a segment
+		if sid, ok := FileSystemIdentifier(dest, name); ok && sid != st.Lineage.SystemIdentifier {
+			_ = os.Remove(dest)
+			h.logf(id, "fetch %s: refused: the segment in the archive of the lineage %s (shard group %d) was written by the database system %s, not by %s: the archive or the state file of this restore is wrong; roll the restore back", name, st.Lineage.Dir(), st.Lineage.GroupID, sid, st.Lineage.SystemIdentifier)
+			return ExitFatal
+		}
+	}
 	switch code {
 	case ExitOK:
 		h.logf(id, "fetch %s: ok", name)

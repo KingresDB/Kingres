@@ -6,8 +6,10 @@ package jobs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/archive"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreinst"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorestate"
@@ -89,6 +91,12 @@ func (w *Worker) RestoreFence(_ context.Context, req RestoreFenceRequest) (Resto
 		if req.Marker == nil {
 			return rep, errors.New("a fence needs its marker")
 		}
+		// a restore that was rolled back here does not hold this server again
+		if cur, ok, err := restorestate.ReadJournal(w.DataDir); err != nil {
+			return rep, err
+		} else if ok && cur.RestoreID == req.RestoreID && cur.RolledBack() {
+			return rep, fmt.Errorf("%w (restore %d)", restoreinst.ErrRolledBack, req.RestoreID)
+		}
 		if req.Journal != nil {
 			if err := restorestate.StoreMirror(w.DataDir, *req.Journal); err != nil && !errors.Is(err, restorestate.ErrOlderJournal) {
 				return rep, err
@@ -100,6 +108,10 @@ func (w *Worker) RestoreFence(_ context.Context, req RestoreFenceRequest) (Resto
 		rep.Held = true
 	case FenceDelete:
 		if err := restorestate.RemoveMarker(w.DataDir, req.RestoreID); err != nil {
+			return rep, err
+		}
+		// the restore has ended on this server: the state files of its restore commands go (nothing starts with them any more)
+		if err := archive.RemoveRestoreStates(w.DataDir, req.RestoreID); err != nil {
 			return rep, err
 		}
 		if !req.KeepJournal {

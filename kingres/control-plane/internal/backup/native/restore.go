@@ -236,10 +236,16 @@ func (e *Engine) Restore(ctx context.Context, lin engine.Lineage, ref engine.Bac
 	st := archive.State{Instance: o.RestoreID, State: archive.StateActive, Repository: archive.RepoRef{Kind: lin.Repository.Kind, Path: lin.Repository.Directory, Base: lin.Repository.Base, S3: lin.Repository.S3, RepositoryID: lin.Repository.ID,
 		Encryption: lin.Repository.Encryption, Refs: lin.Repository.Refs},
 		ClusterID: lin.Repository.ClusterID, Lineage: lin.Ref()}
-	if err := archive.WriteState(archive.StatePath(e.opts.DataDir, true, o.RestoreID), st); err != nil {
+	id, instance := o.RestoreID, o.StateInstance
+	if o.Scratch {
+		instance, st.ScratchDir = 0, dir
+		if id, err = archive.ClaimScratchState(e.opts.DataDir, st); err != nil {
+			return fail(fmt.Errorf("the state file of the restore: %w", err))
+		}
+	} else if err := archive.WriteState(archive.RestoreStatePath(e.opts.DataDir, id, instance), st); err != nil {
 		return fail(fmt.Errorf("the state file of the restore: %w", err))
 	}
-	_, restoreLine, ok := engine.ArchiveCommandLines(e.opts.Helper, e.opts.DataDir, o.RestoreID)
+	restoreLine, ok := engine.RestoreCommandLine(e.opts.Helper, e.opts.DataDir, id, instance)
 	if !ok {
 		return fail(errors.New("the helper or the data directory is not a plain path: no restore command can be made"))
 	}

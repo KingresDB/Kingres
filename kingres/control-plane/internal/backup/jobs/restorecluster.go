@@ -19,6 +19,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/clusterhooks"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreinst"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreledger"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreplan"
@@ -335,6 +336,9 @@ func (t *Tasks) rcPreflight(ctx context.Context, env *task.Env) error {
 		q := r.req(g, restoreinst.StepPreflight, spec)
 		q.NeedBytes = need
 		if _, err := t.Restore.RestoreStep(ctx, prim[g.GroupID], q); err != nil {
+			if isFirstWAL(err) {
+				return fail(engine.CodeWALMissing, "server %s cannot restore group %d, and nothing was stopped: %s", prim[g.GroupID], g.GroupID, err.Error())
+			}
 			return fail("scratch_no_room", "server %s cannot take the restore of group %d: %s", prim[g.GroupID], g.GroupID, err.Error())
 		}
 	}

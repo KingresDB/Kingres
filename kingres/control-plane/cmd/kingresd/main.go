@@ -516,6 +516,14 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	} else if n > 0 {
 		log.Info("the state files of the archive helper now name the key file of the store of the secrets", "files", n)
 	}
+	// what restores left behind (a crash, or a release up to 0.5.6, which never removed these files): only the files of a restore that is under way stay (it has its marker)
+	if _, underWay, merr := restorestate.ReadMarker(cfg.DataDir); merr == nil {
+		if n, serr := archive.SweepRestoreStates(cfg.DataDir, underWay); serr != nil {
+			log.Warn("old state files of restores could not be removed", "error", serr.Error())
+		} else if n > 0 {
+			log.Info("removed old state files of restores", "files", n)
+		}
+	}
 	if svc.Enabled() && svc.Manager() != nil {
 		bs := newBackupService(svc, node, cfg.DataDir, binDir, credSource)
 		bsvc = bs

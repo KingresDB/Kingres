@@ -375,7 +375,7 @@ func (p *backupParts) continueRestore(ctx context.Context, wg *sync.WaitGroup, l
 			ran, err := p.tasks.ContinueWindow(jobs.WithHeld(ctx))
 			if err == nil {
 				if ran {
-					log.Info("a cluster restore was continued from its journal")
+					log.Info("a restore was continued from its journal, or ended because it was rolled back")
 				}
 				return
 			}

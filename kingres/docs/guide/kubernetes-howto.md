@@ -825,7 +825,7 @@ The Deployment runs `manager --leader-elect=true --leader-election-namespace=<re
 
 - **The charts are not in a chart repository:** install them from the source tree of the tag, or from the OCI artifacts on GitHub Packages (from 0.3.1: `oci://ghcr.io/kingresdb/charts/kingres-cluster` and `.../kingres-operator`). (The operator image is on Docker Hub and GitHub Packages: `kingres/operator:0.3.0` and every release from 0.3.1.)
 - **The step into 0.4.0 is manual.** The operator of 0.3.x reports `UpgradeUnsupported` and a cluster that runs 0.3.x has no image run; from 0.4.0 the operator upgrades by an image run, and the console upgrade still does not offer a cluster of pods. There is no rollback.
-- **A restore of a cluster is not available in a container.** Managed backup is in 0.4.0, but the restore of a cluster is not available in a container and the backup was not run on pods; a snapshot of the volumes is not a backup of a cluster of several groups.
+- **Backup and restore have not been run on Kubernetes.** A restore of a cluster works on plain Docker servers with a restart policy, but it has not been run on pods; a snapshot of the volumes is not a backup of a cluster of several groups.
 - **The chart alone does not drain on scale-down, and does not restart pods** after a template change; you do both by hand (the operator drains, and restarts nothing either).
 - **Not proved on a cluster:** storage classes other than the local provisioner, managed Kubernetes services, an ARM image (there is none), Pod Security with the chart on PostgreSQL 19. The node drain (6.5) ran on kind on 2026-12-06.
 - **One cluster per namespace**; a cluster cannot be renamed; the PostgreSQL major cannot change; `initial.*` and `replication` are applied once.
