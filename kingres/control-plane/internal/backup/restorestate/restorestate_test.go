@@ -220,3 +220,41 @@ func TestTheMarkerForbidsTheKindsOfTheExclusionRows(t *testing.T) {
 		t.Errorf("a marker that cannot be read refuses a kind that is in no set: %+v", r)
 	}
 }
+
+// The server that may make the calls of the restore under way without being known as the leader: the executor of the journal, only while the marker of the same restore
+// is here, and for the calls of a cluster restore only while the marker is one of the cluster.
+func TestTheExecutorOfTheRestoreUnderWay(t *testing.T) {
+	d := t.TempDir()
+	check := func(name, group, cluster string) {
+		t.Helper()
+		if g, c := Executor(d, false), Executor(d, true); g != group || c != cluster {
+			t.Errorf("%s: %q and %q (want %q and %q)", name, g, c, group, cluster)
+		}
+	}
+	check("nothing", "", "")
+	if err := WriteJournal(d, &Journal{RestoreID: 1, Kind: "cluster", Executor: "s1"}, time.Unix(100, 0)); err != nil {
+		t.Fatal(err)
+	}
+	check("a journal that was left behind", "", "")
+	m := Marker{RestoreID: 2, Scope: ScopeCluster, Since: time.Unix(100, 0)}
+	if err := WriteMarker(d, m); err != nil {
+		t.Fatal(err)
+	}
+	check("the journal of another restore", "", "")
+	if err := os.Remove(MarkerPath(d)); err != nil {
+		t.Fatal(err)
+	}
+	m.RestoreID = 1
+	if err := WriteMarker(d, m); err != nil {
+		t.Fatal(err)
+	}
+	check("cluster", "s1", "s1")
+	if err := os.Remove(MarkerPath(d)); err != nil {
+		t.Fatal(err)
+	}
+	m.Scope, m.GroupID = ScopeGroup, 1
+	if err := WriteMarker(d, m); err != nil {
+		t.Fatal(err)
+	}
+	check("one group", "s1", "")
+}
