@@ -306,7 +306,9 @@ type Helper struct {
 	// PrivateKeyFile is the file that holds the private key of a public-key repository for a fetch (--private-key-file); never an environment value.
 	PrivateKeyFile string
 	Stderr         io.Writer
-	Now            func() time.Time
+	// Stdout is where check-archive writes its list (nil: os.Stdout).
+	Stdout io.Writer
+	Now    func() time.Time
 }
 
 func (h *Helper) now() time.Time {
@@ -328,7 +330,7 @@ func (h *Helper) Main(ctx context.Context, args []string) int {
 		h.Stderr = io.Discard
 	}
 	if len(args) == 0 {
-		fmt.Fprintln(h.Stderr, "usage: kingres-backup push --instance N PATH | fetch --restore N NAME DEST")
+		fmt.Fprintln(h.Stderr, "usage: kingres-backup push --instance N PATH | fetch --restore N NAME DEST | check-archive --instance N")
 		return 2
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
@@ -365,6 +367,13 @@ func (h *Helper) Main(ctx context.Context, args []string) int {
 			return ExitFatal
 		}
 		return h.FetchFor(ctx, *rst, max(*inst, 0), fs.Arg(0), fs.Arg(1))
+	}
+	if args[0] == "check-archive" {
+		if *inst < 0 || fs.NArg() != 0 {
+			fmt.Fprintln(h.Stderr, "usage: kingres-backup check-archive --instance N [--data-dir D]")
+			return 2
+		}
+		return h.CheckArchive(ctx, *inst)
 	}
 	fmt.Fprintf(h.Stderr, "unknown command %q\n", args[0])
 	return 2
@@ -406,6 +415,12 @@ func (h *Helper) Push(ctx context.Context, id int, path string) int {
 		h.logf(id, "push %s: dropped (the archive was abandoned)", name)
 		return 0
 	}
+	// A segment of another database system must never reach the archive of this lineage (a restore would end there, and the lineage's own segment of that name could never
+	// be archived). The first page names its writer; history files name none and are not judged here.
+	if sid, ok := FileSystemIdentifier(path, name); ok && sid != st.Lineage.SystemIdentifier {
+		h.logf(id, "push %s: refused: the segment was written by the database system %s and this instance archives into the lineage of %s (shard group %d): the archive settings of the instance are wrong; restart kingresd on this server", name, sid, st.Lineage.SystemIdentifier, st.Lineage.GroupID)
+		return 1
+	}
 	a, _, err := st.OpenIn(h.DataDir)
 	if err != nil {
 		h.logf(id, "push %s: %v", name, err)
@@ -443,14 +458,50 @@ func (h *Helper) Push(ctx context.Context, id int, path string) int {
 	res, err := a.Push(c, path, name)
 	if err != nil {
 		h.logf(id, "push %s: %v", name, err)
+		if errors.Is(err, repo.ErrConflict) {
+			h.noteConflict(c, a, st, id, name)
+		}
 		return 1
 	}
+	h.clearConflict(id)
 	if res.AlreadyThere {
 		h.logf(id, "push %s: already in the repository with the same content", name)
 	} else {
 		h.logf(id, "push %s: stored %d bytes as %s", name, res.Bytes, res.Key)
 	}
 	return 0
+}
+
+// ConflictPath is the file that says why the last push of an instance met an object of its name with other content.
+func ConflictPath(dataDir string, id int) string {
+	return filepath.Join(dataDir, "backup", "instances", fmt.Sprintf("%d.conflict", id))
+}
+
+// noteConflict writes what stands in the way of a segment or history file, for the alert of the archiver (package archmon) and the log.
+func (h *Helper) noteConflict(ctx context.Context, a Archive, st State, id int, name string) {
+	text := fmt.Sprintf("The archive of the lineage %s already holds %s with other content, so this server cannot archive past it.", st.Lineage.Dir(), name)
+	if w, err := repo.ParseWALName(name); err == nil {
+		if oi, err := a.existing(ctx, w); err == nil {
+			if sid, ok, err := a.ObjectSystemIdentifier(ctx, oi.Key); err == nil && ok && sid != st.Lineage.SystemIdentifier {
+				text = fmt.Sprintf("The object %s of the archive was written by the database system %s, not by %s: it is foreign to this lineage and blocks the archive (see the backup guide, \"WAL of another database system in an archive\").", oi.Key, sid, st.Lineage.SystemIdentifier)
+			} else {
+				text = fmt.Sprintf("The object %s of the archive differs from the file of this server, and it was not found to be written by another database system (see the backup guide, \"An archive object with other content\").", oi.Key)
+			}
+		}
+	}
+	h.logf(id, "push %s: %s", name, text)
+	_ = os.WriteFile(ConflictPath(h.DataDir, id), []byte(text), 0o600)
+}
+
+func (h *Helper) clearConflict(id int) { _ = os.Remove(ConflictPath(h.DataDir, id)) }
+
+// ReadConflict is the text of the last unresolved conflict of an instance, "" when there is none.
+func ReadConflict(dataDir string, id int) string {
+	b, err := os.ReadFile(ConflictPath(dataDir, id)) //nolint:gosec // below the data directory of kingresd
+	if err != nil {
+		return ""
+	}
+	return string(b)
 }
 
 // belowFloor says, in words, why a push is refused for lack of room: the repository is a directory on the file system of this server's data directory (the instances) and
@@ -473,6 +524,48 @@ func (h *Helper) belowFloor(st State) string {
 		return ""
 	}
 	return fmt.Sprintf("the repository shares the file system of the instances and only %.1f percent of it is free (repository.hardFloorPercentFree is %d)", pct, st.HardFloorPercent)
+}
+
+// CheckArchive lists the objects of the lineage of instance id that another database system wrote, and its history files. It only reads. It exits 0 when no segment is
+// foreign or unreadable, 3 when one is and 1 when the archive cannot be read.
+func (h *Helper) CheckArchive(ctx context.Context, id int) int {
+	st, err := ReadState(StatePath(h.DataDir, false, id))
+	if err != nil {
+		fmt.Fprintf(h.Stderr, "check-archive: %v\n", err)
+		return 1
+	}
+	a, _, err := st.OpenIn(h.DataDir)
+	if err != nil {
+		fmt.Fprintf(h.Stderr, "check-archive: %v\n", err)
+		return 1
+	}
+	found, n, err := a.Foreigners(ctx)
+	if err != nil {
+		fmt.Fprintf(h.Stderr, "check-archive: %v\n", err)
+		return 1
+	}
+	code := 0
+	for _, f := range found {
+		switch {
+		case f.History:
+			fmt.Fprintf(h.out(), "history  %s\n", f.Key)
+		case f.Unread:
+			fmt.Fprintf(h.out(), "unread   %s\n", f.Key)
+			code = 3
+		default:
+			fmt.Fprintf(h.out(), "foreign  %s  written by %s\n", f.Key, f.SystemIdentifier)
+			code = 3
+		}
+	}
+	fmt.Fprintf(h.out(), "lineage %s: %d segments read\n", st.Lineage.Dir(), n)
+	return code
+}
+
+func (h *Helper) out() io.Writer {
+	if h.Stdout != nil {
+		return h.Stdout
+	}
+	return os.Stdout
 }
 
 // Fetch is FetchFor without an instance: a scratch restore, or a restore that was started by a release up to 0.5.6.

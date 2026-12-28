@@ -318,7 +318,7 @@ func (mo *Monitor) instance(ctx context.Context, cfg settings.Settings, id int, 
 			sev = "critical"
 		}
 		rep.Findings = append(rep.Findings, Finding{AlertArchiveFailing, sev, subj,
-			fmt.Sprintf("The archiver of instance %d on server %s is failing (%d failures so far). %s", id, mo.Host, rd.Archiver.FailedCount, failureText(rd.Archiver))})
+			strings.TrimSpace(fmt.Sprintf("The archiver of instance %d on server %s is failing (%d failures so far). %s %s", id, mo.Host, rd.Archiver.FailedCount, failureText(rd.Archiver), archive.ReadConflict(mo.DataDir, id)))})
 	} else {
 		mm.failStreak = 0
 	}

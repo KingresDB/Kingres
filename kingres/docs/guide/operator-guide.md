@@ -431,6 +431,48 @@ From the first step of a restore every server holds a **marker** (`<data-dir>/re
 
 An archive that cannot be drained (a repository that does not answer) fills `pg_wal` and then stops the instance. Before it does, the alerts below warn you, and you should repair the repository (credentials, a full bucket, the network): the backlog then drains by itself. If you cannot, two commands run **on the server, as the service user, with no sign-in and no system database**: `kingres-cli backup archive abandon --local` drops what the archive could not push and breaks the chain of that instance's lineage (a new full backup is needed; older backups restore to their own end only), and `kingres-cli backup summaries off --local` switches the WAL summaries off when the summarizer holds WAL back (the next backup of the group is a full one). The control plane reads the journal of the exit when it is back, raises the critical alert and audits the act with the reason. `backup status --local` reads the alarm file that the monitor writes when the control plane could not. An automatic exit is possible and off by default; it needs a typed acknowledgement.
 
+### WAL of another database system in an archive
+
+Releases 0.4.0 to 0.5.6 could give a standby that was made again (a rebuild, a replica added again, a restore of the cluster) the archive settings of the server's own instance. That standby pushed the WAL of its shard group into the lineage (`archive/<group>-<system identifier>/`) of another group.
+
+**How you recognise it.**
+
+- The alert `archiveFailing` stays on a primary, `pg_wal` grows, backups of the group end as `wal_missing` and restore points fail. The log of the helper (`<data-dir>/backup/log/<instance>.log`) says `is in the archive with other content`; 0.6.0 adds which database system wrote the object, in the log and in the alert.
+- On a release before 0.6.0, on a standby: `SHOW archive_command` names `--instance 1` although the directory of the standby is `instances/1xx`.
+- A foreign object can also sit in a lineage whose primary has not reached that name yet. Nothing reports it until then.
+
+**On 0.5.x, before the upgrade.** All commands run on every server as the service user (in the images, `docker exec <container> sh -c '...'`). This one only reads and lists what each instance pushes; the number must be the name of the directory:
+
+```
+cd /var/lib/kingres/instances; for i in *; do echo "$i: $(grep -o 'push --instance [0-9]*' $i/pgdata/kingres-managed.conf)"; done
+```
+
+For a directory repository without encryption, this one only reads and lists the segments that another database system wrote (`REPO` is the directory of the repository):
+
+```
+cd REPO/archive && for d in *; do own=${d#*-}; for f in $d/*/*; do n=${f##*/}; n=${n%.gz}; case $n in ????????????????????????|????????????????????????.partial) ;; *) continue;; esac; id=$(case $f in *.gz) gzip -dc $f;; *) cat $f;; esac 2>/dev/null | head -c 32 | od -An -tu8 -j24 -N8 | tr -d ' '); [ "$id" = "$own" ] || echo "$f written by $id"; done; done
+```
+
+A workaround, tried on 0.5.6: for each instance whose number is wrong, set `--instance` in `pgdata/kingres-managed.conf` and `"Instance"` inside `"Backup"` in `kingres-settings.json` to the name of the directory, then reload that PostgreSQL (`SIGHUP` to the process in the first line of `pgdata/postmaster.pid`). The correction survived a restart of the server. It does not last: a standby that is made again later is wrong again, so repeat the listing after every failover, rebuild, change of the replica count and restore. A lineage that already holds foreign objects stays blocked until they are set aside as described below.
+
+**Find the foreign objects.** After **every** server runs 0.6.0 (an instance of an older release would write them again), run on each server, as the service user, the helper that `archive_command` names (`/opt/kingres/bin/kingres-backup` in the images) for every instance number under `<data-dir>/backup/instances`:
+
+```
+/opt/kingres/bin/kingres-backup check-archive --instance 1 --data-dir /var/lib/kingres
+```
+
+It only reads. It prints `foreign <key> written by <system identifier>` for a segment of another database system, `unread <key>` for a segment whose first page it could not read, and `history <key>` for every timeline history file, and exits 0 when there is no foreign or unreadable segment, 3 when there is one and 1 when the archive cannot be read. It reads the start of every segment of the lineage, which takes time on a large archive in a bucket. A server cannot read a repository that is encrypted to a public key; the check does not work there.
+
+**Set them aside; do not delete them.** Move each `foreign` object, and its `.meta` file in a directory repository, out of `archive/` to a place of your own in the same repository or outside it (for example `set-aside/<lineage>/<timeline>/`), with the tools of the file system or of the bucket. Move only what the check named as `foreign`. The archiver of the true primary retries by itself and goes on within about a minute; the segments it could not push are still in its `pg_wal` (unless the archive was abandoned). Then take a **full backup** of the cluster and a new restore point, and try a restore before you rely on the archive.
+
+**History files** name no writer, so the check cannot judge them. When the archiver of a primary fails on a `.history` file, compare the object with the file of the same name in the `pg_wal` of that primary. If they differ, move the object aside in the same way. A history file that another group wrote and that the primary has no file of its own for stays unnoticed; a restore that follows such a timeline has not been tested.
+
+**What a restore does with foreign segments.** PostgreSQL checks the system identifier of the pages it replays. It writes `WAL file is from different database system` and treats that place as the end of the WAL. A restore of this product always names its end (a restore point, a time, a position, or the last complete record of the archive), so it fails with `recovery ended before configured recovery target was reached` instead of stopping early (checked on PostgreSQL 19.0 with two clusters and a target after the foreign segment). It cannot reach a point after the first foreign segment until that segment is moved aside and the group's own segment of that name is archived. If the primary has removed that segment (the archive was abandoned, or the archive still held the foreign object when the WAL was recycled), the WAL of that position is lost and only restore points before it, or after the next full backup, can be restored. A restore plan checks names and not contents: `archiveComplete` can be true for a lineage that holds foreign segments.
+
+### An archive object with other content
+
+The same alert and the same refusal can come from a file that this database system wrote itself. Seen after an automatic failover: the server that had been killed came back, was made a standby, and kept its own version of the last segment of the old timeline, with records after the point where the new timeline starts. The archive holds that segment as the new primary's side had it. `check-archive` reports nothing foreign, and the primary of the group goes on archiving. On that server the archiver stays on this segment, its `pg_wal` grows, and it would not archive as a primary either. Do not delete or replace the object in the repository: a restore uses it. Making the standby again from the primary gives the server a new `pg_wal` (this way out was not tried for this case).
+
 ### The alerts
 
 All are in the alert list and the Overview; the thresholds are settings (`archive.*`, `summarizer.*`, `alerts.*`).

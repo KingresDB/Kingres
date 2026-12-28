@@ -77,6 +77,8 @@ func reload(ctx context.Context, m Instances, id int) (bool, error) {
 // Enable switches archiving on for the instances. The compression of the state file is the one of the settings; an unsupported one (zstd, lz4) is refused here,
 // before anything is written, so that a cluster cannot be switched on with an archive that the helper would refuse every segment of.
 func Enable(ctx context.Context, m Instances, cfg Config, insts []Instance, pending PendingFunc) ([]Result, error) {
+	mu.Lock()
+	defer mu.Unlock()
 	if cfg.DataDir == "" || cfg.Helper == "" {
 		return nil, errors.New("backup enable: the helper and the data directory are needed")
 	}
@@ -132,6 +134,8 @@ func Enable(ctx context.Context, m Instances, cfg Config, insts []Instance, pend
 // still always, and an empty archive_command with it would keep every segment); the file says archive_mode off, so PostgreSQL reports it as waiting for a restart, and
 // Manager.restart drops the block (RemoveBlock does the same when called).
 func Disable(ctx context.Context, m Instances, dataDir string, insts []Instance) ([]Result, error) {
+	mu.Lock()
+	defer mu.Unlock()
 	// an instance made from now on starts without an archive
 	if err := RemoveServerConfig(dataDir); err != nil {
 		return nil, fmt.Errorf("backup disable: the file of the server: %w", err)

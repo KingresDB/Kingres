@@ -75,7 +75,9 @@ func TestTwoGroupsOfOneServerAreRestoredEachFromItsOwnLineage(t *testing.T) {
 			lb, _ := os.ReadFile(log)
 			t.Fatalf("group %d: starting the restored instance: %v\n%s\n%s", i, err, b, lb)
 		}
-		t.Cleanup(func() { _ = exec.Command(filepath.Join(pgtest.BinDir(), "pg_ctl"), "-D", dir, "-m", "immediate", "-w", "stop").Run() })
+		t.Cleanup(func() {
+			_ = exec.Command(filepath.Join(pgtest.BinDir(), "pg_ctl"), "-D", dir, "-m", "immediate", "-w", "stop").Run()
+		})
 		dsn, _ := pgconninfo.Format(pgconninfo.Pair{Key: "host", Value: "127.0.0.1"}, pgconninfo.Pair{Key: "port", Value: strconv.Itoa(port)}, pgconninfo.Pair{Key: "dbname", Value: "postgres"},
 			pgconninfo.Pair{Key: "user", Value: instance.ServiceRole}, pgconninfo.Pair{Key: "password", Value: pgtest.Password}, pgconninfo.Pair{Key: "sslmode", Value: "disable"})
 		var c *pgx.Conn

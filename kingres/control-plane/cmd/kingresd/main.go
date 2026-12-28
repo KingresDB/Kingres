@@ -1046,6 +1046,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	if bkp != nil {
 		hd.AfterRoles = afterRolesRunner(bgCtx, &wg, completeGroupsTimeout, bkp.switcher.CompleteGroups, log)
 		retryAfterRoles(bgCtx, &wg, completeGroupsRetryEvery, hd.AfterRoles)
+		retryAfterRoles(bgCtx, &wg, completeGroupsRetryEvery, healArchiveSettings(bkp.switcher, log))
 	}
 	if members != nil {
 		hd.PC = members.Client
