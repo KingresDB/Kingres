@@ -268,12 +268,15 @@ type Ops struct {
 	// its secrets to a new root key (this server or another one over the internal API).
 	Creds *credsvc.Service
 	// CredOwners is the registry that the owners of the secrets (phases 22, 24 and 16) register their providers in.
-	CredOwners            *credsvc.OwnerRegistry
-	CredRekey             func(ctx context.Context, server string) error
-	Alerts                partsched.Alerts
-	secretMu              sync.Mutex
-	ldap                  ldapTLS
-	ldapGuardOverride     LdapGuard
+	CredOwners        *credsvc.OwnerRegistry
+	CredRekey         func(ctx context.Context, server string) error
+	Alerts            partsched.Alerts
+	secretMu          sync.Mutex
+	ldap              ldapTLS
+	ldapGuardOverride LdapGuard
+	// RestoreUnderWay says that a restore holds this server (its marker): the rules of the stored record are then not written back into pg_hba.conf, since the record
+	// that answers may be the one of the restore point. nil: never.
+	RestoreUnderWay       func() (bool, error)
 	refUsedOverride       func(ref string) bool
 	loginRolesOverride    func(ctx context.Context) ([]string, error)
 	secretRecordsOverride secretRecords
