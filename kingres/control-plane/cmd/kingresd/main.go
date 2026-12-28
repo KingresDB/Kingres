@@ -894,6 +894,10 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			go func() { defer wg.Done(); run.Run(bgCtx) }()
 			if opsSvc != nil {
 				// every server, not only the leader: the reconcile of the sealed store and the 60-second re-check of the LDAP TLS setting (phase 16)
+				opsSvc.RestoreUnderWay = func() (bool, error) {
+					_, on, err := restorestate.ReadMarker(cfg.DataDir)
+					return on, err
+				}
 				wg.Add(1)
 				go func() { defer wg.Done(); opsSvc.RunSecretLoops(bgCtx, 30*time.Second, 60*time.Second) }()
 			}

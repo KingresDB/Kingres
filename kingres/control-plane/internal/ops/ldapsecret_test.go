@@ -737,6 +737,12 @@ func TestLdapTlsRecheck(t *testing.T) {
 		t.Fatal("two failed reads in a row must reject")
 	}
 	tls = api.LdapTLSState{Verified: true, Request: "demand"}
+	// while a restore holds the server the stored rules are not written back; the file stays reject
+	o.RestoreUnderWay = func() (bool, error) { return true, nil }
+	if ch, err := o.RecheckLdapTLS(ctx); ch || err != nil || g.applied != 0 || !g.hasReject {
+		t.Fatalf("a restore was not waited for: %v %v %+v", ch, err, g)
+	}
+	o.RestoreUnderWay = nil
 	if _, _ = o.RecheckLdapTLS(ctx); !o.LdapVerified() || g.applied != 1 {
 		t.Fatalf("restore: %+v", g)
 	}

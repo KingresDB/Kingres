@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -84,6 +85,8 @@ type rcRun struct {
 	j      restorestate.Journal
 	hooks  ClusterHooks
 	env    *task.Env
+	// resumed says that the run goes on from the journal after kingresd was started again (ContinueWindow).
+	resumed bool
 }
 
 const mapGroup = 0
@@ -137,6 +140,8 @@ func (r *rcRun) own(current string) *clusterhooks.OwnTask {
 }
 
 func (t *Tasks) rcLoad(ctx context.Context, env *task.Env) (*rcRun, error) {
+	// before anything: the claim by the poll loop writes its own detail over the note
+	logLocalResume(env)
 	if err := checkHeld(ctx); err != nil {
 		return nil, err
 	}
@@ -171,6 +176,21 @@ func (t *Tasks) rcLoad(ctx context.Context, env *task.Env) (*rcRun, error) {
 		r.j = restorestate.Journal{RestoreID: in.RestoreID, TaskID: env.Task.ID, Kind: "cluster", Executor: t.Self, Input: env.Task.Input}
 	}
 	return r, nil
+}
+
+// LocalResumeNote starts the detail of a restore task that was resumed on a server without a sign-in (kingresd -resume-restore); who and why follow.
+const LocalResumeNote = "resumed on the server by "
+
+// logLocalResume writes into the log of the kingresd that runs the task that it was resumed on a server: there was no sign-in and no audit event.
+func logLocalResume(env *task.Env) {
+	if !strings.HasPrefix(env.Task.Detail, LocalResumeNote) {
+		return
+	}
+	var in struct {
+		RestoreID int64 `json:"restoreId"`
+	}
+	_ = json.Unmarshal(env.Task.Input, &in)
+	slog.Warn("a paused restore was resumed on a server, without a sign-in", "restore", in.RestoreID, "task", env.Task.ID, "note", env.Task.Detail)
 }
 
 func (r *rcRun) marker() *restorestate.Marker {

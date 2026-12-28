@@ -295,6 +295,11 @@ func (o *Ops) RecheckLdapTLS(ctx context.Context) (bool, error) {
 	if !g.HasLdapReject() {
 		return false, nil
 	}
+	if o.RestoreUnderWay != nil {
+		if on, err := o.RestoreUnderWay(); err != nil || on {
+			return false, err // the file stays reject until the restore has ended
+		}
+	}
 	cur, err := o.currentRules(ctx)
 	if err != nil {
 		return false, err // fail closed wins: the file stays reject until the record is back

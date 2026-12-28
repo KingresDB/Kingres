@@ -70,17 +70,17 @@ func splitBackupExit(args []string) (rest []string, x backupExitArgs, err error)
 		}
 		n := name(a)
 		switch n {
-		case "abandon-archive", "summaries-off", "rollback-restore":
+		case "abandon-archive", "summaries-off", "rollback-restore", "resume-restore":
 			v, err := value(&i, n)
 			if err != nil {
 				return nil, x, err
 			}
 			id, err := strconv.Atoi(v)
 			if err != nil || id < 0 {
-				return nil, x, fmt.Errorf("-%s needs the id of an instance of this server (of a restore for -rollback-restore)", n)
+				return nil, x, fmt.Errorf("-%s needs the id of an instance of this server (of a restore for -rollback-restore and -resume-restore)", n)
 			}
 			if x.kind != "" {
-				return nil, x, errors.New("-abandon-archive, -summaries-off and -rollback-restore are three commands: give one")
+				return nil, x, errors.New("-abandon-archive, -summaries-off, -rollback-restore and -resume-restore are four commands: give one")
 			}
 			x.kind, x.instance = abandon.KindArchive, id
 			switch n {
@@ -88,6 +88,8 @@ func splitBackupExit(args []string) (rest []string, x backupExitArgs, err error)
 				x.kind = abandon.KindSummaries
 			case "rollback-restore":
 				x.kind = kindRestoreRollback
+			case "resume-restore":
+				x.kind = kindRestoreResume
 			}
 		case "confirm", "reason":
 			v, err := value(&i, n)
@@ -104,7 +106,7 @@ func splitBackupExit(args []string) (rest []string, x backupExitArgs, err error)
 		}
 	}
 	if x.kind == "" && (x.confirm != "" || x.reason != "") {
-		return nil, x, errors.New("-confirm and -reason belong to -abandon-archive, -summaries-off and -rollback-restore")
+		return nil, x, errors.New("-confirm and -reason belong to -abandon-archive, -summaries-off, -rollback-restore and -resume-restore")
 	}
 	return rest, x, nil
 }
@@ -132,6 +134,9 @@ func backupExit(cfg config.Config, x backupExitArgs, out io.Writer) error {
 	}
 	if x.kind == kindRestoreRollback {
 		return restoreRollbackLocal(cfg, m, x, actor, out)
+	}
+	if x.kind == kindRestoreResume {
+		return restoreResumeLocal(cfg, m, x, actor, out)
 	}
 	req := abandon.Request{Instance: x.instance, Confirm: x.confirm, Reason: x.reason, Actor: actor}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
