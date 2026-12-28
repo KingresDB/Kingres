@@ -1324,8 +1324,8 @@ first, does it at once); on a plain PostgreSQL server nothing happens by itself 
 Earlier versions: the scripts of the directory are `kingres_timepart--0.1.sql`,
 `kingres_timepart--0.2.sql`, `kingres_timepart--0.3.sql` and `kingres_timepart--0.4.sql` (install scripts) and
 `kingres_timepart--0.1--0.2.sql`, `kingres_timepart--0.2--0.3.sql` and `kingres_timepart--0.3--0.4.sql` (upgrade
-scripts). The default version is 0.4, and `ALTER EXTENSION kingres_timepart
-UPDATE` from 0.1 goes through 0.2 and 0.3 to 0.4. There is no direct `0.1--0.3` script.
+scripts). The default version is 0.6, and `ALTER EXTENSION kingres_timepart
+UPDATE` from 0.1 goes through 0.2, 0.3, 0.4 and 0.5 to 0.6. There is no direct `0.1--0.3` script.
 
 Version 0.4 adds the feature lock of phase 15: `kingres_timepart--0.3--0.4.sql` and the install script
 `kingres_timepart--0.4.sql` (made by `mk-install-script.sh` from the 0.3 install script and the 0.3--0.4 script;

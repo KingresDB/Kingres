@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: KingresDB Management API
-  version: 0.61.0
+  version: 0.62.0
   summary: REST API of the KingresDB management panel, CLI and manager.
   description: |
     The single REST API served by `kingresd` on every KingresDB server. The web panel
@@ -17177,12 +17177,12 @@ components:
         oldPrimaryRefused:
           type: boolean
           description: |
-            Added in 0.61.0, optional. Whether an old primary of the group that comes back after a failover stays stopped, as the server that runs the primary says it: the primary has an epoch that a majority of
+            Added in 0.62.0, optional. Whether an old primary of the group that comes back after a failover stays stopped, as the server that runs the primary says it: the primary has an epoch that a majority of
             the servers records. `false`: the protection is not switched on yet (a server still runs an older version or has not answered; see `oldPrimaryWaitsFor`). Absent when that server could not be asked.
         oldPrimaryWaitsFor:
           type: array
           items: { $ref: '#/components/schemas/ServerId' }
-          description: Added in 0.61.0, optional. While `oldPrimaryRefused` is false, the servers that do not answer as 0.6.0 or newer. A dead server has to be removed, or repaired, before the protection switches on.
+          description: Added in 0.62.0, optional. While `oldPrimaryRefused` is false, the servers that do not answer as 0.6.0 or newer. A dead server has to be removed, or repaired, before the protection switches on.
     ReplicationTopology:
       type: object
       description: Replication state of the whole cluster.

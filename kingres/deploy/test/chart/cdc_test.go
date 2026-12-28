@@ -87,7 +87,7 @@ func TestCdcSidecar(t *testing.T) {
 	if at(spec, "shareProcessNamespace") != nil {
 		t.Error("shareProcessNamespace is set")
 	}
-	if !strings.Contains(str(sc, "image"), "kingres/cdc-runner:0.5.6@sha256:") {
+	if !strings.Contains(str(sc, "image"), "kingres/cdc-runner:0.6.0@sha256:") {
 		t.Errorf("the runner image %q", str(sc, "image"))
 	}
 	if !mountNames(namedContainer(spec, "kingresd"))["cdc-run"] {
@@ -188,7 +188,7 @@ func TestCdcRefusals(t *testing.T) {
 		want       string
 	}{
 		{"enabled without a digest", "cdc-minimal.yaml", []string{"--set", "cdc.runner.digest="}, "cdc.runner.digest is required"},
-		{"a tag as the digest", "cdc-minimal.yaml", []string{"--set", "cdc.runner.digest=0.5.6"}, "/cdc/runner/digest"},
+		{"a tag as the digest", "cdc-minimal.yaml", []string{"--set", "cdc.runner.digest=0.6.0"}, "/cdc/runner/digest"},
 		{"memory below the floor", "cdc-minimal.yaml", []string{"--set", "cdc.runner.resources.memory=2Gi"}, "below the floor"},
 		{"the floor grows with the runners", "cdc-minimal.yaml", []string{"--set", "cdc.runner.maxRunners=4,cdc.runner.resources.memory=4Gi"}, "below the floor"},
 		{"a heap of 2048", "cdc-minimal.yaml", []string{"--set", "cdc.runner.heapMB=2048"}, "heapMB"},

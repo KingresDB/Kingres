@@ -11,7 +11,7 @@ metadata:
     app.kubernetes.io/component: server
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-cluster-0.5.6"
+    helm.sh/chart: "kingres-cluster-0.6.0"
 spec:
   podSelector:
     matchLabels:
@@ -96,7 +96,7 @@ metadata:
     app.kubernetes.io/component: server
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-cluster-0.5.6"
+    helm.sh/chart: "kingres-cluster-0.6.0"
 spec:
   maxUnavailable: 1
   unhealthyPodEvictionPolicy: IfHealthyBudget
@@ -118,7 +118,7 @@ metadata:
     app.kubernetes.io/component: server
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-cluster-0.5.6"
+    helm.sh/chart: "kingres-cluster-0.6.0"
 automountServiceAccountToken: false
 ---
 # Source: kingres-cluster/templates/services.yaml
@@ -133,7 +133,7 @@ metadata:
     app.kubernetes.io/component: server
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-cluster-0.5.6"
+    helm.sh/chart: "kingres-cluster-0.6.0"
 spec:
   clusterIP: None
   publishNotReadyAddresses: true
@@ -158,7 +158,7 @@ metadata:
     app.kubernetes.io/component: server
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-cluster-0.5.6"
+    helm.sh/chart: "kingres-cluster-0.6.0"
 spec:
   type: ClusterIP
   selector:
@@ -180,7 +180,7 @@ metadata:
     app.kubernetes.io/component: server
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-cluster-0.5.6"
+    helm.sh/chart: "kingres-cluster-0.6.0"
     kingres.db/service: console
 spec:
   type: ClusterIP
@@ -205,7 +205,7 @@ metadata:
     app.kubernetes.io/component: server
     app.kubernetes.io/part-of: kingresdb
     app.kubernetes.io/managed-by: "Helm"
-    helm.sh/chart: "kingres-cluster-0.5.6"
+    helm.sh/chart: "kingres-cluster-0.6.0"
 spec:
   replicas: 3
   serviceName: kingres-hl
@@ -229,7 +229,7 @@ spec:
         app.kubernetes.io/component: server
         app.kubernetes.io/part-of: kingresdb
         app.kubernetes.io/managed-by: "Helm"
-        helm.sh/chart: "kingres-cluster-0.5.6"
+        helm.sh/chart: "kingres-cluster-0.6.0"
         kingres.db/postgres-major: "19"
         kingres.db/image-variant: "plain"
       annotations:
@@ -279,7 +279,7 @@ spec:
         # formation key and the server id, written only while the server is
         # uninitialized. The key is mounted here and not in the main container.
         - name: seed-setup-token
-          image: "kingres/kingres:0.5.6-pg19"
+          image: "kingres/kingres:0.6.0-pg19"
           imagePullPolicy: IfNotPresent
           command: ["/bin/sh", "-c"]
           args:
@@ -334,7 +334,7 @@ spec:
         # Downloads the JDBC drivers of cdc.drivers into the drivers volume and refuses a file whose SHA-256 differs from the one given (design cdc-kubernetes.md, section 4):
         # the pod does not start with a driver that is not the one the values name.
         - name: fetch-cdc-drivers
-          image: "registry.example/kingres/cdc-runner:0.5.6@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+          image: "registry.example/kingres/cdc-runner:0.6.0@sha256:2222222222222222222222222222222222222222222222222222222222222222"
           imagePullPolicy: IfNotPresent
           command: ["/opt/kingres-cdc/bin/kingres-cdc-fetch-drivers"]
           env:
@@ -368,7 +368,7 @@ spec:
               readOnly: true
       containers:
         - name: kingresd
-          image: "kingres/kingres:0.5.6-pg19"
+          image: "kingres/kingres:0.6.0-pg19"
           imagePullPolicy: IfNotPresent
           ports:
             - {name: rest, containerPort: 8091, protocol: TCP}
@@ -474,7 +474,7 @@ spec:
         # The runner of the Debezium sources (design cdc-kubernetes.md, section 3): its own image, its own user, no capability, no volume of the data. It listens on a socket in the
         # volume cdc-run that kingresd connects to, and writes the report that kingresd reads beside it.
         - name: cdc-runner
-          image: "registry.example/kingres/cdc-runner:0.5.6@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+          image: "registry.example/kingres/cdc-runner:0.6.0@sha256:2222222222222222222222222222222222222222222222222222222222222222"
           imagePullPolicy: IfNotPresent
           args: ["-max-runners", "3"]
           env:
@@ -765,7 +765,7 @@ spec:
         kubernetes.io/os: linux
       containers:
         - name: form
-          image: "kingres/operator:0.5.6"
+          image: "kingres/operator:0.6.0"
           imagePullPolicy: IfNotPresent
           args:
             - form

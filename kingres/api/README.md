@@ -2,7 +2,7 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # KingresDB management REST API
 
-`openapi.yaml` (OpenAPI 3.1, version 0.61.0) is the contract between the Go backend (`kingresd`) and the
+`openapi.yaml` (OpenAPI 3.1, version 0.62.0) is the contract between the Go backend (`kingresd`) and the
 Vue/TypeScript panel and `kingres-cli` (`kingres/control-plane/cmd/kingres-cli`). A running server serves the document of its own build at `GET /api/v1/openapi.yaml` and `/api/v1/openapi.json` (signed in, any role; the release page of a version carries the same file, and `kingres-cli openapi` fetches it). `go generate ./internal/contract` (in `kingres/control-plane`) also writes the compressed copy that `kingresd` embeds, so a change of this file is followed by that command. Lint it and run the mechanical rule check with:
 
 ```
@@ -451,9 +451,37 @@ Tag `Atomic visibility`: four operations for phase 8 (`kingres/docs/design/phase
 
 ## Changelog
 
+### 0.62.0
+
+Revision for release 0.6.0. 7 operations added (406 operations, 320 paths), new optional fields, enum values and texts. The revision is additive; a client built for 0.61.0 keeps working.
+
+#### Breaking
+
+None.
+
+#### Additive
+
+- **`assessDistribution`** (`POST /databases/{databaseName}/distribution/assessment`, `kingres_admin`; issue 115): one read-only report for a set of proposed distribution keys and planned statements.
+- **`getConfigReadiness`** (`GET /config/readiness`, `kingres_readonly`; issue 117): whether a configuration change is effective on every server.
+- **`getFailoverRecoveryReport`** (`GET /failover/reports/{reportId}/recovery`), **`listRedundancyEpisodes`** (`GET /replication/redundancy-episodes`), **`recordRecoveryObservation`** (`POST /recovery/observations`, `kingres_ops`), **`getRestoreDrill`** (`GET /backup/restores/{restoreId}/drill`) and **`listRestoreDrills`** (`GET /backup/restore-drills`) (issue 118).
+- The value `primaryHeldBack` of `AlertKind` (a primary that is held back by the epoch of its group; issue 120), the value `certificateAuthorityNotEscrowed` (issue 123), and the value `takeGroupEpoch` of `AuditAction` (the local command `kingresd -take-epoch`).
+- `oldPrimaryRefused` and `oldPrimaryWaitsFor` on a shard group's lease (issue 120); `ClusterSettings.warnings` (issue 123); `healthReasons` on the cluster overview and summary (issue 126); `UpgradeStatus.method` (issue 127).
+- Change data capture: `maxRunners`, `runnerFailures`, `runnerFailing`, `lastRunnerExit` and `lastRunnerExitAt` on the servers of `listCdcServers`, `notes` on the test of a source, and `columnDefaults` in the cutover plan (issue 121).
+
+#### Behaviour
+
+- A copy again of a table of a mirror of a MySQL, MariaDB, SQL Server, Oracle or Db2 source is refused with 503 `runner_unavailable` and no task is made.
+- The start of a Debezium mirror and the test of such a source answer 503 `runner_memory_unavailable` when the runner has too little free memory.
+- The audit event of every operation that starts a task names it in `taskId` (issue 132).
+- `health` of the cluster overview is at least `degraded` when a group is not healthy, a critical alert is open, or the alerts of a server could not be counted (issue 126).
+
+#### Documentation
+
+- The warm-up list operations declare the `409 warmup_disabled` they already answered (issue 133), and the descriptions of the changed operations follow the behaviour above.
+
 ### 0.61.0
 
-Revision for the patch release 0.5.6 (the fixes of the GitHub issues 101 to 114 and 116): one operation, one optional field on each of two answers, two problem codes, and texts. With the other work of 0.6.0: 8 operations added (406 operations, 320 paths). The revision is additive; a client built for 0.60.0 keeps working.
+Revision for the patch release 0.5.6 (the fixes of the GitHub issues 101 to 114 and 116): one operation, one optional field on each of two answers, two problem codes, and texts. 1 operation added (399 operations, 313 paths). The revision is additive; a client built for 0.60.0 keeps working.
 
 #### Breaking
 
@@ -464,7 +492,6 @@ None.
 - **`repairRestoredTableLedger`** (`POST /databases/{databaseName}/schemas/{schemaName}/tables/{tableName}/ledger/repair-restored`, role `kingres_admin`; issue 105), with the schema `RepairRestoredTableLedgerRequest` (`mode`, `history` `rename|drop`, `acknowledgeLedgerRestart`), the new value `repairRestoredTableLedger` of `AuditAction`, and 409 `conflict` for a table that is registered or has no orphaned ledger triggers. It puts a table of a database restored from `pg_dump` under a new ledger chain.
 - `FailoverPlan.warnings` (optional, a list of strings; issue 111): things to know that do not stop a failover. A cluster of two servers says so there.
 - `BackupOverview.runReadiness` (optional; `BackupRunReadiness`: `ready`, `reason` `archiveWaitingForRestart`, `detail` and the `instances` that still wait for the restart; issue 114): whether a backup run can be started now.
-- Since KingresDB 0.6.0, under the same revision: the value `primaryHeldBack` of `AlertKind` (a primary that is held back by the epoch of its group; issue 120) and the value `takeGroupEpoch` of `AuditAction` (the local command `kingresd -take-epoch`).
 - `ProblemCode` has `backup_archive_waiting` (409; `startBackupRun` while an instance still waits for the restart that switches `archive_mode` on; `Problem.instances` names them) and `mirror_targets_database` (409; `dropDatabase` while any mirror of change data capture targets the database).
 
 #### Behaviour

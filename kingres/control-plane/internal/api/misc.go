@@ -478,7 +478,7 @@ type GroupLease struct {
 	// EnforcedBy is the server whose answer Enforced is: the server that runs the primary of the group (contract 0.56.0).
 	// null when that server could not be asked, then Enforced is false and means "not known".
 	EnforcedBy *string `json:"enforcedBy"`
-	// OldPrimaryRefused says that an old primary of the group that comes back stays stopped (contract 0.61.0, ADR 0091); absent when the
+	// OldPrimaryRefused says that an old primary of the group that comes back stays stopped (contract 0.62.0, ADR 0091); absent when the
 	// server that runs the primary could not be asked. OldPrimaryWaitsFor names, while it is false, the servers it waits for.
 	OldPrimaryRefused  *bool    `json:"oldPrimaryRefused,omitempty"`
 	OldPrimaryWaitsFor []string `json:"oldPrimaryWaitsFor,omitempty"`

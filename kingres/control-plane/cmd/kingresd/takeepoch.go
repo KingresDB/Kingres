@@ -89,7 +89,7 @@ func splitTakeEpoch(args []string) (rest []string, r takeEpochArgs, err error) {
 	return rest, r, nil
 }
 
-// auditActionTakeGroupEpoch is the action of the audit event of the command (contract 0.61.0).
+// auditActionTakeGroupEpoch is the action of the audit event of the command (contract 0.62.0).
 const auditActionTakeGroupEpoch = "takeGroupEpoch"
 
 // takeEpochEnv is what the command needs of the cluster (a test stands in).

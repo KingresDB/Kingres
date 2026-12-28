@@ -11,7 +11,7 @@ it, and a statement that spans groups is answered by reading the other groups
 (the distributed scan, which stays the fallback of every read, ADR 0022) or, when
 that is cheaper, by running it on the groups (pushdown).
 
-This is version 0.9 (`default_version` of `kingres_shard.control`). It builds on
+This is version 0.15 (`default_version` of `kingres_shard.control`). It builds on
 PostgreSQL 18.7 and 19.0 from one source (ADR 0023; the differences are in
 `src/pg_compat.h`). What it provides:
 
@@ -242,12 +242,12 @@ each of them says so at its start and the wording of its time is kept.
   database, so every node needs a role of that name, and `pg_hba.conf` (and the
   password file, if used) must let the nodes in. Credentials are never stored
   in the catalog. SSL options are set with `kingres_shard.node_conninfo`.
-- `CREATE EXTENSION kingres_shard` installs version 0.9 (the `default_version` of the control file);
-  `ALTER EXTENSION kingres_shard UPDATE` upgrades a 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7 or 0.8 installation
-  (the files are `kingres_shard--0.1.sql` to `kingres_shard--0.9.sql`, the install scripts of each version, and
-  `kingres_shard--0.1--0.2.sql` to `kingres_shard--0.8--0.9.sql`, one upgrade script for each step; the chain is
-  0.1 -> 0.2 -> 0.3 -> 0.4 -> 0.5 -> 0.6 -> 0.7 -> 0.8 -> 0.9, and the catalog is identical to a
-  fresh 0.9 one; the `upgrade` regression test compares the two). Earlier versions were never released: 0.1.0 is the
+- `CREATE EXTENSION kingres_shard` installs version 0.15 (the `default_version` of the control file);
+  `ALTER EXTENSION kingres_shard UPDATE` upgrades an installation of any version from 0.1 to 0.14
+  (the files are `kingres_shard--0.1.sql` to `kingres_shard--0.15.sql`, the install scripts of each version, and
+  `kingres_shard--0.1--0.2.sql` to `kingres_shard--0.14--0.15.sql`, one upgrade script for each step; the chain is
+  0.1 -> 0.2 -> ... -> 0.14 -> 0.15, and the catalog is identical to a
+  fresh 0.15 one; the `upgrade` regression test compares the two). Earlier versions were never released: 0.1.0 is the
   first release of KingresDB and ships 0.9, so a new installation starts at 0.9 and the older scripts
   exist for the chain and for the test. Transactions that 0.4
   prepared and that are pending at the upgrade are resolved in the old identifier format
