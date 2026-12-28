@@ -69,6 +69,10 @@ const (
 	// system database stopped nobody can read the catalog, so no server knows the leader, and the executor that was started again in the middle of the restore (it goes on from
 	// its journal) is the only server that can make the calls of the restore.
 	LeaderOrRestoreExecutor
+	// LeaderOrClusterRestoreExecutor: as LeaderOrRestoreExecutor, for a restore of the cluster only. These are the calls that the restore makes to every server after
+	// it has started the managers again, when the first instance of a server can still be a standby that the restore holds until it rebuilds the standbys: that server
+	// cannot read its catalog and answers every other leader call "not yet".
+	LeaderOrClusterRestoreExecutor
 	// Bootstrap: no client certificate. The first contact of a join, before
 	// the two sides share a CA: authenticated by the new server's setup token
 	// or by administrator credentials, over TLS whose certificate the caller
@@ -293,8 +297,8 @@ var Calls = map[string]Policy{
 	"POST /backup/state/put": LeaderOrJoining,
 	// The keys of a repository: the leader gives each server the sealed file of the access keys and of the key of an encrypted repository, and asks which generation it holds.
 	// The restore of a cluster: the sequences of a primary, and the exit of a kingresd (step 10). Both carry the fence header of the task run.
-	"POST /backup/restore/sequences":      LeaderOnly,
-	"POST /backup/restore/exit":           LeaderOnly,
+	"POST /backup/restore/sequences":      LeaderOrClusterRestoreExecutor,
+	"POST /backup/restore/exit":           LeaderOrClusterRestoreExecutor,
 	"POST /backup/credentials/put":        LeaderOnly,
 	"POST /backup/credentials/generation": LeaderOnly,
 	// What the archive monitor of a server found, to the leader, which alone can write the alerts and the readings of the system database.
@@ -567,6 +571,8 @@ type Backend struct {
 	// RestoreExecutor is the server that the journal of a restore on this server names as its executor, "" without a restore (nil: no restore). Only the calls of policy
 	// LeaderOrRestoreExecutor use it.
 	RestoreExecutor func() string
+	// ClusterRestoreExecutor is RestoreExecutor for a restore of the cluster only (LeaderOrClusterRestoreExecutor).
+	ClusterRestoreExecutor func() string
 	// Diagnose describes, for the log line of a not_leader refusal, what this server knows about the leader and about its instance
 	// (the leader remembered, how old it is, whether the instance is down or waits for its lease); nil: nothing is added. It must be cheap.
 	Diagnose func() string
@@ -673,8 +679,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	executorCalls := policy == LeaderOrRestoreExecutor && s.be.RestoreExecutor != nil && s.be.RestoreExecutor() == peer && peer != ""
-	if (policy == LeaderOnly || policy == LeaderOrJoining || policy == LeaderOrHeldBack || policy == LeaderOrRestoreExecutor) && !executorCalls {
+	var executor func() string
+	switch policy {
+	case LeaderOrRestoreExecutor:
+		executor = s.be.RestoreExecutor
+	case LeaderOrClusterRestoreExecutor:
+		executor = s.be.ClusterRestoreExecutor
+	}
+	executorCalls := executor != nil && peer != "" && executor() == peer
+	// The fence of the run is not compared for the executor (it goes on from its journal under a new run), but a call that needs a run still has to name one.
+	if executorCalls && r.Header.Get(fence.Header) == "" && fenceRequired[key] && s.be.Fence != nil && policy == LeaderOrClusterRestoreExecutor {
+		fail(w, http.StatusBadRequest, "bad_request", "The call must carry the fence header of the task run it is made for.")
+		return
+	}
+	if (policy == LeaderOnly || policy == LeaderOrJoining || policy == LeaderOrHeldBack || policy == LeaderOrRestoreExecutor || policy == LeaderOrClusterRestoreExecutor) && !executorCalls {
 		joining := policy == LeaderOrJoining && s.be.Joining != nil && s.be.Joining()
 		heldBack := policy == LeaderOrHeldBack && s.be.PeerLeader != nil && s.notReady(r.Context())
 		// A joining server has no catalog and knows no leader: it is not asked (and not waited for).

@@ -149,25 +149,18 @@ func serveInternal(ctx context.Context, d internalDeps) {
 		// The leader is the server holding the primary of shard group 0.
 		Leader:     leaderOf(d),
 		PeerLeader: peerLeaderOf(d),
-		RestoreExecutor: func() string {
-			// the executor of the restore that this server holds the marker and the journal of (a cluster restore with the system database stopped: nobody can read the catalog)
-			if _, ok, _ := restorestate.ReadMarker(d.dataDir); !ok {
-				return ""
-			}
-			if j, ok, _ := restorestate.ReadJournal(d.dataDir); ok {
-				return j.Executor
-			}
-			return ""
-		},
-		Diagnose:       diagnoseLeader(d),
-		Self:           me,
-		Gather:         d.gather,
-		Revoked:        d.svc.RevokedSerials,
-		CRLNumber:      func() int64 { return pki.HeldCRLNumber(d.svc.PKIDir()) },
-		Handle:         handleCall(d),
-		UpgradeReceive: d.upgradeReceive,
-		Bootstrap:      d.receiver.Bootstrap,
-		Joining:        d.svc.Joining,
+		// the executor of the restore that this server holds the marker and the journal of (a restore with instances stopped: the catalog may not be readable)
+		RestoreExecutor:        func() string { return restorestate.Executor(d.dataDir, false) },
+		ClusterRestoreExecutor: func() string { return restorestate.Executor(d.dataDir, true) },
+		Diagnose:               diagnoseLeader(d),
+		Self:                   me,
+		Gather:                 d.gather,
+		Revoked:                d.svc.RevokedSerials,
+		CRLNumber:              func() int64 { return pki.HeldCRLNumber(d.svc.PKIDir()) },
+		Handle:                 handleCall(d),
+		UpgradeReceive:         d.upgradeReceive,
+		Bootstrap:              d.receiver.Bootstrap,
+		Joining:                d.svc.Joining,
 		// An instance held back until its group lease is won (the fence marker, or the wait marker
 		// of an instance that was not running when kingresd started) cannot read the catalog: its
 		// callers get 503 service_unavailable and wait, not 403 not_leader.

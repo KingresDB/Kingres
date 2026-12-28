@@ -40,6 +40,21 @@ func (m Marker) Holds(group int) bool {
 	return m.Scope == ScopeCluster || (m.Scope == ScopeGroup && m.GroupID == group)
 }
 
+// Executor is the server that makes the calls of the restore under way on this server: the one that the journal names, while the marker of the same restore is here; ""
+// otherwise. With clusterOnly only a restore of the cluster counts. While such a restore has instances stopped, a server that cannot read its catalog accepts its calls from
+// that server without knowing the leader.
+func Executor(dataDir string, clusterOnly bool) string {
+	m, ok, err := ReadMarker(dataDir)
+	if err != nil || !ok || clusterOnly && m.Scope != ScopeCluster {
+		return ""
+	}
+	j, ok, err := ReadJournal(dataDir)
+	if err != nil || !ok || j.RestoreID != m.RestoreID {
+		return ""
+	}
+	return j.Executor
+}
+
 // Validate checks the fields.
 func (m Marker) Validate() error {
 	switch m.Scope {
