@@ -184,6 +184,9 @@ func (m *Manager) InitStandby(ctx context.Context, s StandbySpec) (err error) {
 	if err := removeMovedWalDirs(data); err != nil {
 		return err
 	}
+	if err := endCopiedHold(data); err != nil {
+		return err
+	}
 	if s.PickPort != nil {
 		// The port is chosen now, after the copy that took the time, so that the time between the choice and the first start
 		// is short. The marker is written again with it: until then it said 0.
@@ -312,6 +315,9 @@ func (m *Manager) syncAccessLocked(from, to int, osUser, src, dst string) (bool,
 		}
 		changed = true
 	}
+	if !m.IsWritable(to) {
+		dropHold(dst) // a standby has no hold; copies made by releases up to 0.5.6 can have the file of a held primary
+	}
 	// The record of the transfer rules goes with the text: a standby that is promoted writes pg_hba.conf from its own record, and a record that it never had would
 	// drop the rules of the transfers at the first write.
 	if from != to {
@@ -346,6 +352,9 @@ func (m *Manager) Rewind(ctx context.Context, id int, conninfo string) (string, 
 	out, err := m.run(ctx, "pg_rewind", "--progress", "--target-pgdata="+data, "--source-server="+conninfo)
 	if err != nil {
 		return out, fmt.Errorf("instance: pg_rewind: %w: %s", err, out)
+	}
+	if err := endCopiedHold(data); err != nil {
+		return out, err
 	}
 	return out, os.WriteFile(filepath.Join(data, "standby.signal"), nil, 0o600)
 }
@@ -473,6 +482,9 @@ func (m *Manager) RebaseStandby(ctx context.Context, id int, s StandbySpec) erro
 		return fmt.Errorf("instance: pg_basebackup: %w: %s", runErr, out)
 	}
 	if err := removeMovedWalDirs(data); err != nil {
+		return err
+	}
+	if err := endCopiedHold(data); err != nil {
 		return err
 	}
 	// The list is read after the copy (see InitStandby): a change during the copy must reach the standby.
