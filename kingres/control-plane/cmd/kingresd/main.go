@@ -1095,10 +1095,14 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 	}
 
 	if cfg.InternalListen != "" && svc.Enabled() {
+		var proof *leaderProof
+		if hd.LeaseMgr != nil {
+			proof = newLeaderProof(hd.LeaseMgr, serverHost, log)
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			serveInternal(bgCtx, internalDeps{addr: cfg.InternalListen, refreshPeers: func() {
+			serveInternal(bgCtx, internalDeps{proof: proof, addr: cfg.InternalListen, refreshPeers: func() {
 				select {
 				case peerRefresh <- struct{}{}:
 				default:

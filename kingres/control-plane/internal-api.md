@@ -45,7 +45,7 @@ version 1, the caller \"2\"."}` when the number is missing or different.
 | Call | Policy | Meaning |
 |---|---|---|
 | `GET /internal/v1/state` | any peer | server id, node state, versions (kingresd, internal protocol, the PostgreSQL version and the version of each KingresDB extension its instance offers, for the leader's check `versionMismatch`), uptime |
-| `GET /internal/v1/leader` | any peer | the server id this server believes to be the manager leader |
+| `GET /internal/v1/leader` | any peer | the server id this server believes to be the manager leader: the one of its copy of the catalog, or the one the leases of the map group prove (see "Who the leader is") |
 | `GET /internal/v1/revoked` | any peer | revoked certificate serial numbers (hex) and `crlNumber`, the number of the revocation list the server holds (0 when none); a leader that distributes merges only the serials this CA issued and raises its next list number above the numbers it learns here |
 | `GET /internal/v1/resources` | leader | CPU, memory and disks of the server |
 | `GET /internal/v1/logs` | leader | local log entries (query: `level`, `from`, `to`, `limit`, `cursor`) |
@@ -186,6 +186,11 @@ read its term only when the primary of the group does not run here (or there is 
 writes are never let in again onto a running primary on the word of the peers. `POST /failover/resume` stays leader-only: it starts a primary. `POST /failover/retake` is also "leader or held back", and needs no fence header: it only claims, after the server has asked the owner of the epoch itself. The rebuild
 of an old primary proves what it needs itself (internal-api.md, "Standbys"), so the standby calls widen nothing a member could not already do to its own
 instance. Without an accepted answer a call stays `503`.
+
+## Who the leader is
+
+A call marked "leader" is accepted from the server that the callee's copy of the catalog names as the primary of the map group. That copy can be old: a server that keeps a standby of the map group as its own copy follows one primary, and after the group moved between two other servers only the new leader can point it at itself. A server therefore also follows another server when a majority of the members (`/lease/grant` as a dry run) names it both as the running holder of the lease of the map group and as the owner of its highest epoch, all at the same epoch ([ADR 0091](../docs/adr/0091-a-primary-runs-only-under-a-lease-of-its-epoch.md)). The word of the caller alone proves nothing, and the members are asked only when the callee's own grantor already names another holder than its catalog; one answer is used for 2 seconds. A holder that took no epoch yet (the server a failover or a switchover is about to promote) is not followed, and without the epoch rule (a member before 0.6.0) the catalog alone decides.
+
 ## Forwarding an operation to the leader
 
 `POST /internal/v1/forward` is how a server that is not the manager leader hands a cluster operation to

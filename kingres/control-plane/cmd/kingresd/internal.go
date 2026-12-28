@@ -71,6 +71,8 @@ type internalDeps struct {
 	// the leader known last, used while this server's instance is stopped.
 	ops        *ops.Ops
 	lastLeader *leaderMemory
+	// proof corrects the leader of the catalog by what the leases of the map group prove (nil without the lease manager).
+	proof *leaderProof
 	// calls dispatches the internal calls of the features of high availability.
 	calls *callTable
 	// refreshPeers asks for a pass of the refresh of the peer addresses (nil: the
@@ -342,10 +344,20 @@ func runKindLoop(ctx context.Context, eng *task.Engine, f task.KindFilter, name 
 	}
 }
 
-// leaderOf is the leader the internal API authorizes with: the catalog's, and
-// while this server's instance is stopped on purpose (the catalog cannot be
-// read) the last one known.
+// leaderOf is the leader the internal API authorizes with and names to a member that asks: the one of catalogLeaderOf, unless the leases of the
+// map group prove another one (leaderProof).
 func leaderOf(d internalDeps) func() string {
+	catalog := catalogLeaderOf(d)
+	return func() string {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		return d.proof.over(ctx, catalog())
+	}
+}
+
+// catalogLeaderOf is the leader as this server's copy of the catalog names it, and while this server's instance is stopped on purpose (the
+// catalog cannot be read) the last one known.
+func catalogLeaderOf(d internalDeps) func() string {
 	return func() string {
 		if id := d.leaders.Current(); id != "" {
 			d.lastLeader.set(id)
