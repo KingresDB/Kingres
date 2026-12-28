@@ -184,10 +184,74 @@ func localRestoreRollbackCommand() *Command {
 	}
 }
 
+// localRestoreResumeCommand is "backup restore resume-local": the way on for a paused restore that holds the clients out, so that nobody can sign in to resume it.
+func localRestoreResumeCommand() *Command {
+	var (
+		restore       int64
+		reason, typed string
+		kingresd, dir string
+	)
+	return &Command{
+		Name:  "backup restore resume-local",
+		Short: "resume a paused restore on the server of the map group's primary, with no sign-in",
+		Usage: "--restore N --reason TEXT [--confirm \"N resume\"]",
+		Long: "A restore that pauses after its groups were promoted keeps the clients held out, and a sign-in is a session of a client: 'backup restore resume' cannot be asked then,\n" +
+			"and 'backup restore rollback-local' refuses. Deal with the cause that the task names (the log of kingresd says it), then run this as the service user on the server that runs\n" +
+			"the primary of the map group, beside the running kingresd: the paused task becomes pending and runs again from the step that failed.",
+		Flags: func(fs *flag.FlagSet) {
+			restore, reason, typed, kingresd, dir = 0, "", "", "", ""
+			fs.Int64Var(&restore, "restore", 0, "the id of the restore (required)")
+			fs.StringVar(&reason, "reason", "", "why (required; it shows on the task)")
+			fs.StringVar(&typed, "confirm", "", "the typed confirmation, \"N resume\" (asked for on a terminal when left out)")
+			fs.StringVar(&kingresd, "kingresd", "", "the kingresd binary (default: beside kingres-cli or on the path)")
+			fs.StringVar(&dir, "data-dir", "", "the data directory of kingresd (default: its own default or setting)")
+		},
+		Run: func(c *Ctx, args []string) error {
+			if len(args) != 0 {
+				return usagef("backup restore resume-local takes no arguments")
+			}
+			if restore <= 0 {
+				return usagef("backup restore resume-local needs --restore")
+			}
+			if strings.TrimSpace(reason) == "" {
+				return usagef("backup restore resume-local needs --reason")
+			}
+			want := fmt.Sprintf("%d resume", restore)
+			if typed == "" {
+				if !c.App.terminal() {
+					return usagef("backup restore resume-local needs --confirm %q", want)
+				}
+				fmt.Fprintf(c.App.Stderr, "This runs the paused restore again from the step that failed.\nType %q to continue: ", want)
+				line, err := c.readLine()
+				if err != nil {
+					return exitf(ExitCanceled, "interrupted")
+				}
+				typed = strings.TrimSpace(line)
+			}
+			if typed != want {
+				return exitf(ExitCanceled, "not confirmed: the confirmation is %q", want)
+			}
+			bin, err := findKingresd(kingresd)
+			if err != nil {
+				return err
+			}
+			a := []string{"-resume-restore", fmt.Sprint(restore), "-confirm", typed, "-reason", reason}
+			if dir != "" {
+				a = append(a, "-data-dir", dir)
+			}
+			if err := kingresdRun(bin, a, c.App.Stdout, c.App.Stderr, os.Environ()); err != nil {
+				return exitf(ExitFailure, "%s: %v", filepath.Base(bin), err)
+			}
+			return nil
+		},
+	}
+}
+
 func backupLocalCommands() []*Command {
 	return []*Command{
 		backupKeyCommand(),
 		localRestoreRollbackCommand(),
+		localRestoreResumeCommand(),
 		localExitCommand("backup archive abandon",
 			"abandon the WAL archive of one instance of this server: the exit for an archive that cannot be drained",
 			"A full pg_wal stops a primary, so an archive that cannot be drained threatens the database it protects. This command, run as the service user on the server of the\n"+
