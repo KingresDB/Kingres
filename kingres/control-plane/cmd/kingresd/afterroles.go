@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/switcher"
 )
 
 // completeGroupsTimeout bounds one completion of the archives that wait for their group.
@@ -61,4 +63,19 @@ func retryAfterRoles(bg context.Context, wg *sync.WaitGroup, interval time.Durat
 			}
 		}
 	}()
+}
+
+// healAndComplete first makes the archive settings of every instance belong to it (switcher.Heal: releases up to 0.5.6 gave an instance that was made again the block of
+// another one; the first call runs at the start of kingresd) and then completes the archives that wait for their group.
+func healAndComplete(s *switcher.Switcher, log *slog.Logger) func(context.Context) ([]int, error) {
+	return func(ctx context.Context) ([]int, error) {
+		healed, err := s.Heal(ctx)
+		if err != nil {
+			log.Warn("the archive settings of an instance could not be checked", "error", err)
+		}
+		if len(healed) > 0 {
+			log.Info("the archive settings of instances were written", "instances", healed)
+		}
+		return s.CompleteGroups(ctx)
+	}
 }

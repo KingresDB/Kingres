@@ -1036,7 +1036,7 @@ func run(ctx context.Context, args []string, env config.Env, stderr io.Writer, r
 			}
 		}}
 	if bkp != nil {
-		hd.AfterRoles = afterRolesRunner(bgCtx, &wg, completeGroupsTimeout, bkp.switcher.CompleteGroups, log)
+		hd.AfterRoles = afterRolesRunner(bgCtx, &wg, completeGroupsTimeout, healAndComplete(bkp.switcher, log), log)
 		retryAfterRoles(bgCtx, &wg, completeGroupsRetryEvery, hd.AfterRoles)
 	}
 	if members != nil {

@@ -319,3 +319,44 @@ func TestPutStateWritesTheFileWithTheHelperOfThisServer(t *testing.T) {
 		t.Fatal("a server with no helper took the file")
 	}
 }
+
+// Releases up to 0.5.6 gave an instance that was made again the archive block of the server's own instance: Heal corrects it and reloads that instance only.
+func TestHealCorrectsAForeignBlockAndReloads(t *testing.T) {
+	ctx := context.Background()
+	f := newFake()
+	s := newSwitcher(t, f)
+	if _, err := s.Enable(ctx, enableReq()); err != nil {
+		t.Fatal(err)
+	}
+	f.managed[2].Backup = &instance.BackupBlock{Instance: 1, Helper: s.Helper, DataDir: s.DataDir, Summarize: true}
+	f.reloads = map[int]int{}
+	done, err := s.Heal(ctx)
+	if err != nil || len(done) != 1 || done[0] != 2 || f.managed[2].Backup.Instance != 2 || f.reloads[2] != 1 || f.reloads[1] != 0 {
+		t.Fatalf("%v %v %+v %v", done, err, f.managed[2].Backup, f.reloads)
+	}
+	if done, err = s.Heal(ctx); err != nil || len(done) != 0 {
+		t.Fatalf("a second pass: %v %v", done, err)
+	}
+	s.Busy = func(int) bool { return true }
+	f.managed[2].Backup = &instance.BackupBlock{Instance: 1}
+	if done, _ = s.Heal(ctx); len(done) != 0 {
+		t.Fatalf("a busy instance: %v", done)
+	}
+}
+
+// A switch-on removes what an earlier switch-off left for instance numbers that the server does not have now.
+func TestEnableRemovesTheStatesOfRemovedInstances(t *testing.T) {
+	ctx := context.Background()
+	f := newFake()
+	s := newSwitcher(t, f)
+	orphan := archive.StatePath(s.DataDir, false, 107)
+	if err := archive.WriteState(orphan, archive.State{Instance: 107, State: archive.StateOff, Abandoned: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Enable(ctx, enableReq()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(orphan); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the orphan stayed: %v", err)
+	}
+}
