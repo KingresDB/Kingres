@@ -564,6 +564,10 @@ type Backend struct {
 	// know the leader (nil: never). Such a server answers 503 service_unavailable with Retry-After,
 	// not 403 not_leader, and task steps wait for it.
 	Unavailable func() bool
+	// CatalogLeader is the leader as this server's own catalog (or its memory of it) names it, without what other servers or the
+	// leases say (nil: Leader). Whether this server is held back is judged by it: a held-back server stays one, with the rules for
+	// it, whatever leader is known from elsewhere.
+	CatalogLeader func() string
 	// PeerLeader asks the other members of the cluster who the manager leader is, for a server that cannot read its own
 	// catalog (nil: it cannot); "" when they do not agree or do not answer. Only the calls of policy LeaderOrHeldBack
 	// use it, and only while the server is held back.
@@ -962,7 +966,11 @@ func (s *Server) leader(ctx context.Context) string {
 // notReady tells whether the server cannot know the leader because it is held back (see
 // Backend.Unavailable): only then is an unknown leader "not yet" instead of "not you".
 func (s *Server) notReady(ctx context.Context) bool {
-	if s.be.Unavailable == nil || s.be.Leader() != "" {
+	known := s.be.Leader
+	if s.be.CatalogLeader != nil {
+		known = s.be.CatalogLeader
+	}
+	if s.be.Unavailable == nil || known() != "" {
 		return false
 	}
 	return s.be.Unavailable()
