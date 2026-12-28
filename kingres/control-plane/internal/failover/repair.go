@@ -37,12 +37,12 @@ type RepairPorts interface {
 	// Servers lists the servers of the cluster.
 	Servers(ctx context.Context) ([]string, error)
 	Unquiesce(ctx context.Context, server string, group int32, term int64) error
-	// Busy says which groups the failover and restore tasks have that are pending, running or paused.
+	// Busy says which groups an unfinished failover, restore of the preferred primaries or restore of a backup has.
 	Busy(ctx context.Context) (BusyGroups, error)
 	Log(msg string, kv ...any)
 }
 
-// BusyGroups are the groups that unfinished failover and restore tasks have.
+// BusyGroups are the groups that unfinished tasks have which hold a primary on purpose.
 type BusyGroups struct {
 	// All: a task has the map group, or its groups are not known.
 	All    bool
@@ -61,15 +61,20 @@ func (b *BusyGroups) add(kind string, input []byte) {
 		return
 	}
 	for _, g := range in.Groups {
-		if g == 0 {
-			b.All = true
-			return
-		}
-		if b.groups == nil {
-			b.groups = map[int32]bool{}
-		}
-		b.groups[g] = true
+		b.Add(g)
 	}
+}
+
+// Add marks one group; the map group counts for all.
+func (b *BusyGroups) Add(g int32) {
+	if g == 0 {
+		b.All = true
+		return
+	}
+	if b.groups == nil {
+		b.groups = map[int32]bool{}
+	}
+	b.groups[g] = true
 }
 
 // Repair is the loop on the manager leader.
