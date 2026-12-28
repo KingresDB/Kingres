@@ -112,7 +112,8 @@ exit 0
 	}
 	next := have
 	next.Generation = 4
-	_, _ = a.Rebuild(ctx, next, false)
+	// The create with which the leader resumes a rebuild that did not happen does not take the old data for the new ones.
+	_, _ = a.Create(ctx, next)
 	if m.Exists(id) {
 		t.Fatal("a standby of an older generation was not rebuilt")
 	}

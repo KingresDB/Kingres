@@ -149,6 +149,21 @@ func (l *Leader) Definitions() []task.Definition {
 type topology struct {
 	ring   []Server
 	groups []groupInfo
+	// drained are the servers of the cluster that are taken out of the ring by a drain.
+	drained []string
+}
+
+// member says whether the server is one of the cluster: in the ring, or taken out of it by a drain.
+func (t topology) member(id string) bool {
+	return slices.Contains(t.drained, id) || slices.ContainsFunc(t.ring, func(s Server) bool { return s.ID == id })
+}
+
+// fixedIn says whether the record is the standby in the first instance of a server of the cluster. A server cannot
+// make that instance again and reads the leader from it, so the standby keeps its record, and with it its slot, its
+// place in the list and its rebuilds, as long as the server is in the cluster. (The record of an old primary that is
+// given up, diverged and removing, is not one: a replacement is made for it.)
+func (t topology) fixedIn(r Record) bool {
+	return r.InstanceID == cluster.NodeID && t.member(r.Server) && !(r.Diverged && r.State == stateRemoving)
 }
 
 type groupInfo struct {
@@ -218,7 +233,13 @@ func (l *Leader) readTopology(ctx context.Context) (topology, error) {
 		return t, err
 	}
 	if l.Excluded != nil {
-		t.ring = WithoutServers(t.ring, l.Excluded(ctx))
+		excluded := l.Excluded(ctx)
+		for _, s := range t.ring {
+			if excluded[s.ID] {
+				t.drained = append(t.drained, s.ID)
+			}
+		}
+		t.ring = WithoutServers(t.ring, excluded)
 	}
 	return t, nil
 }
@@ -291,11 +312,17 @@ func (l *Leader) diff(t topology, recs []Record, replicas int) work {
 	for _, g := range t.groups {
 		known[g.ID] = true
 		cand := Candidates(t.ring, g.Primary)
-		var existing []string
+		var existing, fixed []string
 		for _, r := range byGroup[g.ID] {
 			if r.State == stateRemoving {
 				w.Remove = append(w.Remove, r.Entry(g.Port))
 				continue
+			}
+			if t.fixedIn(r) {
+				if !slices.Contains(cand, r.Server) {
+					continue // on a server that is being drained: it stays, and is not counted
+				}
+				fixed = append(fixed, r.Server)
 			}
 			existing = append(existing, r.Server)
 		}
@@ -311,7 +338,7 @@ func (l *Leader) diff(t topology, recs []Record, replicas int) work {
 			}
 			cand = alive
 		}
-		add, remove := Plan(cand, existing, replicas)
+		add, remove := Plan(cand, existing, replicas, fixed...)
 		for _, s := range add {
 			w.Add = append(w.Add, Entry{Group: g.ID, Server: s, PrimaryServer: g.Primary, PrimaryPort: g.Port})
 		}
@@ -322,9 +349,7 @@ func (l *Leader) diff(t topology, recs []Record, replicas int) work {
 		for _, r := range byGroup[g.ID] {
 			switch {
 			case r.State == stateRemoving:
-			case rm[r.Server] && (r.InstanceID != cluster.NodeID || !slices.Contains(Candidates(t.ring, g.Primary), r.Server)):
-				// A standby in the first instance of a server that stays is not removed for a smaller replica count: the
-				// server cannot do without that instance, and it must go on following its primary.
+			case rm[r.Server]:
 				w.Remove = append(w.Remove, r.Entry(g.Port))
 			case r.Diverged && r.State != stateReady:
 				// The old primary of a group (or a standby that is ahead of its primary): rebuilt with pg_rewind, never made
@@ -468,6 +493,9 @@ func (l *Leader) round(ctx context.Context) error {
 		return err
 	}
 	recs = withoutGroups(recs, inFailover)
+	if err := l.keepFixed(ctx, t, recs); err != nil {
+		return err
+	}
 	w := l.diff(t, recs, replicas)
 	w = l.throttle(w)
 	busy := false
@@ -668,6 +696,9 @@ func (l *Leader) buildPlan(ctx context.Context, version int64) (PlanRequest, top
 		}
 		if g, ok := t.group(r.Group); ok {
 			e := r.Entry(g.Port)
+			// With no replicas asked for, a standby that is kept only because its server cannot do without it confirms
+			// no commit.
+			e.Async = replicas == 0 && r.InstanceID == cluster.NodeID
 			l.mu.Lock()
 			if l.early[r.ID] {
 				e.Ready = true
@@ -811,6 +842,13 @@ func (l *Leader) createStandby(ctx context.Context, env *task.Env, e Entry) erro
 		l.audit(ctx, env, "standbyCreated", entry, audit.OutcomeFailure, map[string]any{"phase": "create"})
 		return fmt.Errorf("creating the standby of shard group %d on %s: %w", e.Group, e.Server, err)
 	}
+	if res.InstanceID > 0 && res.InstanceID != rec.InstanceID {
+		// The server used another directory than the one of the record: the first instance, a standby of the group already.
+		if err := l.st.setInstance(ctx, rec.ID, res.InstanceID); err != nil {
+			return err
+		}
+		rec.InstanceID = res.InstanceID
+	}
 	if gone, err := l.removedMeanwhile(ctx, rec.ID); err != nil {
 		return err
 	} else if gone {
@@ -861,6 +899,14 @@ func (l *Leader) removeStandby(ctx context.Context, env *task.Env, e Entry) erro
 	if !found {
 		return nil
 	}
+	t, err := l.readTopology(ctx)
+	if err != nil {
+		return err
+	}
+	if _, known := t.group(rec.Group); known && t.fixedIn(rec) {
+		// A task made before this rule, or a removal that an earlier release left unfinished: the record stays.
+		return l.keepFixed(ctx, t, []Record{rec})
+	}
 	if err := l.st.markRemoving(ctx, rec.ID); err != nil {
 		return err
 	}
@@ -888,6 +934,40 @@ func (l *Leader) removeStandby(ctx context.Context, env *task.Env, e Entry) erro
 	}
 	l.audit(ctx, env, "standbyRemoved", entry, audit.OutcomeSuccess, nil)
 	return l.publish(ctx)
+}
+
+// DrainLeft counts what a drain of server still waits for: the standbys on the server, and the groups with fewer
+// standbys on the other servers than the replica count asks for (or than the best group has, when there are not enough
+// servers). A standby in the first instance of the server is not waited for: it stays until the server is removed.
+func (l *Leader) DrainLeft(ctx context.Context, c *pgx.Conn, server string) (int, error) {
+	replicas, err := l.replicas(ctx)
+	if err != nil {
+		return 0, err
+	}
+	var n int
+	err = c.QueryRow(ctx, `WITH fixed AS (
+			SELECT catalog_node_id FROM kingres_cp.standby WHERE server_id = $1 AND instance_id = $3 AND catalog_node_id IS NOT NULL),
+		per AS (
+			SELECT group_id, count(*) FILTER (WHERE role = 'standby' AND host <> $1) AS c FROM kingres.node GROUP BY group_id)
+		SELECT (SELECT count(*) FROM kingres.node WHERE host = $1 AND role = 'standby' AND node_id NOT IN (SELECT catalog_node_id FROM fixed))::int
+		     + (SELECT count(*) FROM per WHERE c < LEAST($2::bigint, (SELECT max(c) FROM per)))::int`, server, replicas, cluster.NodeID).Scan(&n)
+	return n, err
+}
+
+// keepFixed brings back a fixed standby (topology.fixedIn) whose record says it is being removed: it is made again in
+// place, which proves it, and the records are changed to what is stored.
+func (l *Leader) keepFixed(ctx context.Context, t topology, recs []Record) error {
+	for i, r := range recs {
+		if _, known := t.group(r.Group); !known || r.State != stateRemoving || !t.fixedIn(r) {
+			continue
+		}
+		if err := l.st.revive(ctx, r.ID); err != nil {
+			return err
+		}
+		recs[i].State = stateRebuilding
+		l.Log.Info("standby: a standby in the first instance of its server keeps its record", "standby", r.ID, "group", r.Group, "server", r.Server)
+	}
+	return nil
 }
 
 func (l *Leader) rebuildStandby(ctx context.Context, env *task.Env, e Entry) error {

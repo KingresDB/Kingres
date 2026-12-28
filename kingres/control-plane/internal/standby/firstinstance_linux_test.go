@@ -139,10 +139,12 @@ func TestRemovingTheStandbyOfTheFirstInstanceKeepsTheInstance(t *testing.T) {
 			if err != nil || !r.m.Exists(1) || r.drops != 0 || after.Extra["primary_conninfo"] != before.Extra["primary_conninfo"] || after.Extra["primary_slot_name"] == "" {
 				t.Fatalf("instance 1 exists %v, drops %d, settings %+v, %v", r.m.Exists(1), r.drops, after.Extra, err)
 			}
-			// The group gets a standby on this server again, under a new record: the first instance is used.
-			r.e = Entry{ID: 99, Group: 1, Server: "s1", PrimaryServer: "s2", PrimaryPort: 5434}
-			if _, err := r.a.Create(context.Background(), r.e); err != nil {
-				t.Fatal(err)
+			// The group gets a standby on this server again, under a new record as the leader writes it: the first instance
+			// is used and the answer says so.
+			r.e = Entry{ID: 99, Group: 1, Server: "s1", PrimaryServer: "s2", PrimaryPort: 5434, InstanceID: instance.StandbyDirID(1)}
+			res, err := r.a.Create(context.Background(), r.e)
+			if err != nil || res.InstanceID != 1 {
+				t.Fatalf("%+v %v", res, err)
 			}
 			r.whole(t)
 		})
@@ -278,4 +280,19 @@ func TestWithoutItsFirstInstanceAServerDeletesNothing(t *testing.T) {
 	if !r.m.Exists(id) {
 		t.Error("the other standby was deleted")
 	}
+}
+
+// The list that does not name the standby of the first instance removes nothing: it goes on being looked after.
+func TestSuperviseKeepsTheFirstInstanceThatTheListDoesNotName(t *testing.T) {
+	ctx := context.Background()
+	r := standbyInFirstInstance(t)
+	if err := r.a.Plan(ctx, PlanRequest{Version: 7}); err != nil {
+		t.Fatal(err)
+	}
+	// It is down (a restart of the server): it is started like every standby.
+	if err := r.m.Stop(ctx, 1); err != nil {
+		t.Fatal(err)
+	}
+	r.a.superviseStandbys(ctx)
+	r.whole(t)
 }

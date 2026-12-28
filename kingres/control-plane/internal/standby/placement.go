@@ -14,7 +14,10 @@
 // says so in the task detail.
 package standby
 
-import "sort"
+import (
+	"slices"
+	"sort"
+)
 
 // Server is a member of the ring: its id and its server group (rack or zone;
 // empty when the server has none).
@@ -92,7 +95,7 @@ func Candidates(ring []Server, primary string) []string {
 // taken from the front of the preference list. With fewer candidates than
 // replicas the group simply gets fewer standbys (it is under-replicated, never a
 // second instance on one server).
-func Plan(candidates, existing []string, replicas int) (add, remove []string) {
+func Plan(candidates, existing []string, replicas int, fixed ...string) (add, remove []string) {
 	rank := map[string]int{}
 	for i, c := range candidates {
 		rank[c] = i
@@ -105,10 +108,17 @@ func Plan(candidates, existing []string, replicas int) (add, remove []string) {
 			remove = append(remove, e)
 		}
 	}
-	sort.SliceStable(valid, func(i, j int) bool { return rank[valid[i]] < rank[valid[j]] })
+	// A fixed standby (in the first instance of its server) is counted first and is never removed.
+	isFixed := func(s string) bool { return slices.Contains(fixed, s) }
+	sort.SliceStable(valid, func(i, j int) bool {
+		if isFixed(valid[i]) != isFixed(valid[j]) {
+			return isFixed(valid[i])
+		}
+		return rank[valid[i]] < rank[valid[j]]
+	})
 	keep := map[string]bool{}
 	for i, v := range valid {
-		if i < replicas {
+		if i < replicas || isFixed(v) {
 			keep[v] = true
 		} else {
 			remove = append(remove, v)

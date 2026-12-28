@@ -42,21 +42,26 @@ func (a *Agent) Create(ctx context.Context, e Entry) (CreateResponse, error) {
 	return a.createLocked(ctx, e)
 }
 
-func (a *Agent) createLocked(ctx context.Context, e Entry) (CreateResponse, error) {
+func (a *Agent) createLocked(ctx context.Context, e Entry) (res CreateResponse, err error) {
 	var replaced *instance.ManagedSettings
 	if err := a.firstInstance(); err != nil {
 		return CreateResponse{}, err
 	}
 	id := a.dirFor(e, false)
-	if e.InstanceID == 0 && id != cluster.NodeID && !a.mgr().Exists(id) && a.firstInstanceStandbyOf(e.Group) {
-		// The first instance is a standby of this group already (released when the list stopped naming it): it is
-		// used again, not left behind next to a second copy.
+	if id != cluster.NodeID && !a.mgr().Exists(id) && a.firstInstanceStandbyOf(e.Group) {
+		// The first instance is a standby of this group already: it is used, not left behind next to a second copy. The
+		// answer names it, and the leader stores it in the record.
 		id = cluster.NodeID
 	}
+	defer func() {
+		if err == nil && id == cluster.NodeID {
+			res.InstanceID = id
+		}
+	}()
 	if a.mgr().Exists(id) {
 		m, merr := a.metaOf(id)
 		// The record of an earlier standby of this group in the first instance is over: the directory is taken for the new one.
-		if merr == nil && m.ID != e.ID && !(id == cluster.NodeID && e.InstanceID == 0 && a.firstInstanceStandbyOf(e.Group)) {
+		if merr == nil && m.ID != e.ID && !(id == cluster.NodeID && a.firstInstanceStandbyOf(e.Group)) {
 			return CreateResponse{}, ErrConflict
 		}
 		switch {
@@ -257,10 +262,8 @@ func (a *Agent) removeLocked(ctx context.Context, e Entry) error {
 	id := a.dirFor(e, false)
 	if a.mgr().Exists(id) && !instance.IsStandbyDirID(id) {
 		// The first instance of the server is never deleted, and it is left as it is: its catalog copy is what the
-		// server reads the leader from, so it goes on following its primary. It goes when the server is removed.
-		if m, err := a.metaOf(id); err == nil && m.ID != e.ID {
-			return ErrConflict
-		}
+		// server reads the leader from, so it goes on following its primary. It goes when the server is removed, and the
+		// leader asks for this only then, so the call never fails and never holds up the other work of the leader.
 		a.Log.Warn("standby: the standby is in the first instance of this server, which is kept", "standby", e.ID, "group", e.Group)
 		return nil
 	} else if a.mgr().Exists(id) {
