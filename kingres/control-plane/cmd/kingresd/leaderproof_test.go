@@ -7,6 +7,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,10 +42,92 @@ func TestLeaderOfFollowsTheProofOverAnOldCopy(t *testing.T) {
 	if got := of(); got != "s3" || f.asked != 1 {
 		t.Fatalf("%q, asked %d times", got, f.asked)
 	}
+	// The proof lapses: the overridden leader of the catalog is not followed again, nobody is.
 	now = now.Add(proofTTL)
 	f.proven = ""
-	if got := of(); got != "s2" || f.asked != 2 {
+	if got := of(); got != "" || f.asked != 2 {
 		t.Fatalf("a proof that is gone: %q, asked %d times", got, f.asked)
+	}
+	// So too when the own grant ran out and nothing can be asked.
+	f.recorded = ""
+	if got := of(); got != "" {
+		t.Fatalf("without a running holder: %q", got)
+	}
+}
+
+func TestLeaderProofForgetsTheOverriddenLeader(t *testing.T) {
+	ctx := context.Background()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	lapsed := func() (*leaderProof, *fakeProofs) {
+		f := &fakeProofs{recorded: "s3", proven: "s3"}
+		p := newLeaderProof(f, "s1", log)
+		if got := p.over(ctx, "s2"); got != "s3" {
+			t.Fatalf("the proof: %q", got)
+		}
+		f.recorded, f.proven = "", ""
+		return p, f
+	}
+	// The catalog names another server: it is followed again, and stays so.
+	p, _ := lapsed()
+	for _, c := range []string{"", "s3", "s2"} {
+		want := c
+		if got := p.over(ctx, c); got != want {
+			t.Fatalf("catalog %q after the lapse: %q", c, got)
+		}
+	}
+	// The own grantor names the overridden leader as the holder again: the group went back to it.
+	p, f := lapsed()
+	if got := p.over(ctx, "s2"); got != "" {
+		t.Fatalf("lapsed: %q", got)
+	}
+	f.recorded = "s2"
+	if got := p.over(ctx, "s2"); got != "s2" || f.asked != 1 {
+		t.Fatalf("held again: %q (asked %d)", got, f.asked)
+	}
+}
+
+// slowProofs answers when released.
+type slowProofs struct {
+	release chan struct{}
+	asked   atomic.Int32
+}
+
+func (s *slowProofs) RecordedHolder(int32) string { return "s3" }
+func (s *slowProofs) ProveHolder(ctx context.Context, _ int32) string {
+	s.asked.Add(1)
+	if d, ok := ctx.Deadline(); !ok || time.Until(d) >= 2*time.Second {
+		return "unbounded"
+	}
+	<-s.release
+	return "s3"
+}
+
+func TestOneQuestionForTheCallersThatWaitAndNoLockWhileItRuns(t *testing.T) {
+	s := &slowProofs{release: make(chan struct{})}
+	p := newLeaderProof(s, "s1", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	got := make(chan string, 5)
+	for range 5 {
+		go func() { got <- p.over(context.Background(), "s2") }()
+	}
+	for s.asked.Load() == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	// A caller whose catalog needs no proof is not held up, and the lock is free.
+	if !p.mu.TryLock() {
+		time.Sleep(20 * time.Millisecond)
+		if !p.mu.TryLock() {
+			t.Fatal("the lock is held while the members are asked")
+		}
+	}
+	p.mu.Unlock()
+	close(s.release)
+	for range 5 {
+		if g := <-got; g != "s3" {
+			t.Fatalf("%q", g)
+		}
+	}
+	if n := s.asked.Load(); n != 1 {
+		t.Fatalf("asked %d times", n)
 	}
 }
 

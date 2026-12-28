@@ -81,6 +81,27 @@ func TestProveHolder(t *testing.T) {
 		}
 		w.drain()
 	})
+	t.Run("an old list of the catalog and an old list of the grantor need a majority each", func(t *testing.T) {
+		w := newWorld(t, 1, 3, false, false)
+		w.ticks(10)
+		s2 := w.servers["s2"]
+		// s2 was told of a larger cluster than its catalog names: two of three are no majority of five.
+		if err := s2.g.Learn(nil, []string{"s0", "s1", "s2", "s3", "s4"}); err != nil {
+			t.Fatal(err)
+		}
+		w.cuts[[2]string{"s2", "s1"}] = true
+		if h := s2.m.ProveHolder(ctx, mg); h != "" {
+			t.Fatalf("a minority of the told list proved %q", h)
+		}
+		clear(w.cuts)
+		if err := s2.g.Learn(nil, []string{"s0", "s1", "s2"}); err != nil {
+			t.Fatal(err)
+		}
+		if h := s2.m.ProveHolder(ctx, mg); h != "s0" {
+			t.Fatalf("both lists agree: %q", h)
+		}
+		w.drain()
+	})
 	t.Run("a holder without the epoch is no primary", func(t *testing.T) {
 		w := newWorld(t, 1, 3, false, false)
 		w.ticks(10)

@@ -237,3 +237,29 @@ func TestAHeldBackServerAcceptsTheRetakeOfTheLeader(t *testing.T) {
 		t.Fatalf("a server that is not held back, from a server that is not its leader: %d (handled %q)", w.Code, handled)
 	}
 }
+
+// A leader known from elsewhere (the leases of the map group) does not make a held-back server one that reads its catalog: the rules for a held-back
+// server stay.
+func TestAProvenLeaderDoesNotEndTheHeldBackRules(t *testing.T) {
+	handled := ""
+	be := Backend{
+		Leader:        func() string { return "s1" },
+		CatalogLeader: func() string { return "" },
+		Unavailable:   func() bool { return true },
+		PeerLeader:    func(context.Context) string { return "s1" },
+		Handle: func(_ context.Context, key, _ string, _ []byte) (any, error) {
+			handled = key
+			return map[string]any{}, nil
+		},
+	}
+	s := New(fakeVerifier{peer: "s1"}, be, nil, nil)
+	if w := heldBackRequest(s, http.MethodPost, "/instance/start"); w.Code != 503 || handled != "" {
+		t.Errorf("a leader call of a held-back server with a proven leader: %d (handled %q)", w.Code, handled)
+	}
+	if w := heldBackRequest(s, http.MethodPost, "/failover/unfreeze"); w.Code != 409 || handled != "" {
+		t.Errorf("a fenced call without the header: %d (handled %q)", w.Code, handled)
+	}
+	if w := heldBackRequestFenced(s, http.MethodPost, "/failover/unfreeze", "5:1"); w.Code != 200 {
+		t.Errorf("with the header: %d %s", w.Code, w.Body.String())
+	}
+}

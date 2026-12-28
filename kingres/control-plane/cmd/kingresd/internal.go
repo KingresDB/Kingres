@@ -149,8 +149,9 @@ func serveInternal(ctx context.Context, d internalDeps) {
 			return st
 		},
 		// The leader is the server holding the primary of shard group 0.
-		Leader:     leaderOf(d),
-		PeerLeader: peerLeaderOf(d),
+		Leader:        leaderOf(d),
+		CatalogLeader: catalogLeaderOf(d),
+		PeerLeader:    peerLeaderOf(d),
 		RestoreExecutor: func() string {
 			// the executor of the restore that this server holds the marker and the journal of (a cluster restore with the system database stopped: nobody can read the catalog)
 			if _, ok, _ := restorestate.ReadMarker(d.dataDir); !ok {
