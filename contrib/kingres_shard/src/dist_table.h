@@ -45,11 +45,13 @@ extern void kingres_shard_fetch_ddl(Oid relid, const char *column, bool shadow, 
 /* The same for a table the user partitioned: each bucket partition is itself PARTITION BY <partby> with one leaf per user partition. */
 extern void kingres_shard_append_partition_tree(StringInfo buf, const char *nsp, const char *prefix, const char *parent,
 								  const KsColocation *coloc, int group, const char *partby,
-								  List *leafnames, List *leafbounds, List *leafams, List *leafopts);
+								  List *leafnames, List *leafbounds, List *leafams, List *leafopts, const char *owner);
 /* replica_full: the partitions have a storage that is not heap, whose changes a move must be able to name: REPLICA IDENTITY FULL (design 9.3) */
 extern void kingres_shard_append_partitions(StringInfo buf, const char *nsp, const char *prefix,
 											const char *parent, const KsColocation *coloc, int group, const char *with_clause,
-											bool replica_full, const char *columnar_args);
+											bool replica_full, const char *columnar_args, const char *owner);
+/* the name of the owner of a table (the owner that its bucket partitions get) */
+extern char *kingres_shard_table_owner(Oid relid);
 /* the arguments of columnar_set_options() that carry the options of a columnar table (NULL when it has none); needs an SPI connection */
 extern char *kingres_shard_columnar_args(Oid relid, MemoryContext cxt);
 /* true when the table (or the partitioned parent) has an access method other than heap */

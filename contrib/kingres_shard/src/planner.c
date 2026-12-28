@@ -118,6 +118,7 @@
 #include "row_router.h"
 #include "schema_ddl.h"
 #include "shippable.h"
+#include "user_code.h"
 #include "utility.h"
 
 static planner_hook_type prev_planner_hook = NULL;
@@ -3629,6 +3630,8 @@ kingres_shard_planner_hook(Query *parse, const char *query_string,
 	KsPushdownInfo *old_pushdown = kingres_shard_pushdown_info_set(NULL);
 	const char *old_reason = kingres_shard_pushdown_reason_swap(NULL);
 
+	if (kingres_shard_user_code_needs_leader())
+		cursorOptions &= ~CURSOR_OPT_PARALLEL_OK;
 	current_explain = (void *) KS_PLANNER_ES_VALUE;
 	/* consumed first of all: nothing this hook runs can see the mark (fanout.c, P2B-01) */
 	this_is_local_part = kingres_shard_local_part_take(query_string);

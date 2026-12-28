@@ -660,14 +660,14 @@ kingres_rotate_secret(PG_FUNCTION_ARGS)
 	"WITH obj AS (" \
 	"SELECT c.oid, 'TABLE' AS kind, " \
 	"       pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname) AS q, " \
-	"       c.relacl, c.relowner " \
+	"       c.relacl, c.relowner, n.oid AS nsp " \
 	"  FROM " KINGRES_SHARD_SCHEMA ".dist_table d " \
 	"  JOIN pg_class c ON c.oid = d.relid::pg_catalog.oid " \
 	"  JOIN pg_namespace n ON n.oid = c.relnamespace " \
 	" UNION ALL " \
 	"SELECT s.oid, 'SEQUENCE', " \
 	"       pg_catalog.quote_ident(sn.nspname) || '.' || pg_catalog.quote_ident(s.relname), " \
-	"       s.relacl, s.relowner " \
+	"       s.relacl, s.relowner, sn.oid AS nsp " \
 	"  FROM pg_depend dp " \
 	"  JOIN pg_class s ON s.oid = dp.objid AND s.relkind = 'S' " \
 	"  JOIN pg_namespace sn ON sn.oid = s.relnamespace " \
@@ -676,7 +676,7 @@ kingres_rotate_secret(PG_FUNCTION_ARGS)
 	"   AND dp.deptype IN ('a', 'i') " \
 	"   AND dp.refobjid IN (SELECT d2.relid::pg_catalog.oid FROM " KINGRES_SHARD_SCHEMA ".dist_table d2) " \
 	" UNION ALL " \
-	"SELECT ns.oid, 'SCHEMA', pg_catalog.quote_ident(ns.nspname), ns.nspacl, ns.nspowner " \
+	"SELECT ns.oid, 'SCHEMA', pg_catalog.quote_ident(ns.nspname), ns.nspacl, ns.nspowner, ns.oid " \
 	"  FROM pg_namespace ns " \
 	" WHERE ns.oid IN (SELECT c3.relnamespace FROM " KINGRES_SHARD_SCHEMA ".dist_table d3 " \
 	"                   JOIN pg_class c3 ON c3.oid = d3.relid::pg_catalog.oid)) "
@@ -685,43 +685,64 @@ kingres_rotate_secret(PG_FUNCTION_ARGS)
  * The statements, in order, that give the new node the privileges of the
  * objects.  The ACL of an object that has one is rebuilt from nothing (the
  * default privileges of a new object are not the ones the object has), then
- * granted entry by entry, with grant options.  The grantor is not kept: the
- * statements run as a superuser, so the grantor is the owner, which is what
- * the effective rights depend on.
+ * granted entry by entry in the order of the ACL (a role that granted with a
+ * grant option has its own entry before the ones it made), with grant options
+ * and by the same grantor.  A grantor that may no longer use the schema cannot
+ * name the object: the owner grants in its place.
  */
-#define ACL_STATEMENTS_SQL \
+#define ACL_GRANTOR_BEFORE \
+	"CASE WHEN x.grantor <> o.relowner AND pg_catalog.has_schema_privilege(x.grantor, o.nsp, 'USAGE') " \
+	"     THEN pg_catalog.format('SET LOCAL ROLE %I; ', pg_catalog.pg_get_userbyid(x.grantor)) ELSE '' END"
+#define ACL_GRANTOR_AFTER \
+	"CASE WHEN x.grantor <> o.relowner AND pg_catalog.has_schema_privilege(x.grantor, o.nsp, 'USAGE') " \
+	"     THEN '; RESET ROLE' ELSE '' END"
+
+#define ACL_STATEMENTS(objects) \
 	ACL_OBJECTS_CTE \
 	"SELECT stmt FROM (" \
-	" SELECT o.oid AS oid, 0 AS ord, '' AS k, " \
+	" SELECT o.oid AS oid, o.kind, 0 AS ord, 0::pg_catalog.int8 AS pos, '' AS k, " \
 	"        pg_catalog.format('ALTER SCHEMA %s OWNER TO %I', o.q, r0.rolname) AS stmt " \
 	"   FROM obj o JOIN pg_roles r0 ON r0.oid = o.relowner WHERE o.kind = 'SCHEMA' " \
 	" UNION ALL " \
-	" SELECT o.oid, 1, '', pg_catalog.format('REVOKE ALL ON %s %s FROM PUBLIC', o.kind, o.q) " \
+	" SELECT o.oid, o.kind, 1, 0, '', pg_catalog.format('REVOKE ALL ON %s %s FROM PUBLIC', o.kind, o.q) " \
 	"   FROM obj o WHERE o.relacl IS NOT NULL " \
 	" UNION ALL " \
-	" SELECT o.oid, 2, '', pg_catalog.format('REVOKE ALL ON %s %s FROM %I', o.kind, o.q, r.rolname) " \
+	" SELECT o.oid, o.kind, 2, 0, '', pg_catalog.format('REVOKE ALL ON %s %s FROM %I', o.kind, o.q, r.rolname) " \
 	"   FROM obj o JOIN pg_roles r ON r.oid = o.relowner WHERE o.relacl IS NOT NULL " \
 	" UNION ALL " \
-	" SELECT o.oid, 3, '', pg_catalog.format('GRANT %s ON %s %s TO %s%s', " \
+	" SELECT o.oid, o.kind, 3, pg_catalog.min(i.pos), '', " ACL_GRANTOR_BEFORE " || pg_catalog.format('GRANT %s ON %s %s TO %s%s', " \
 	"          pg_catalog.string_agg(x.privilege_type, ', ' ORDER BY x.privilege_type), o.kind, o.q, " \
 	"          CASE WHEN x.grantee = 0 THEN 'PUBLIC' ELSE pg_catalog.quote_ident(g.rolname) END, " \
-	"          CASE WHEN x.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END) " \
-	"   FROM obj o CROSS JOIN LATERAL pg_catalog.aclexplode(o.relacl) x " \
+	"          CASE WHEN x.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END) || " ACL_GRANTOR_AFTER " " \
+	"   FROM obj o CROSS JOIN LATERAL pg_catalog.unnest(o.relacl) WITH ORDINALITY i(item, pos) " \
+	"   CROSS JOIN LATERAL pg_catalog.aclexplode(ARRAY[i.item]) x " \
 	"   LEFT JOIN pg_roles g ON g.oid = x.grantee " \
 	"  WHERE o.relacl IS NOT NULL " \
-	"  GROUP BY o.oid, o.kind, o.q, x.grantee, g.rolname, x.is_grantable " \
+	"  GROUP BY o.oid, o.kind, o.q, o.nsp, o.relowner, x.grantor, x.grantee, g.rolname, x.is_grantable " \
 	" UNION ALL " \
-	" SELECT o.oid, 4, a.attname::pg_catalog.text, " \
-	"          pg_catalog.format('GRANT %s (%I) ON TABLE %s TO %s%s', " \
-	"          pg_catalog.string_agg(x.privilege_type, ', ' ORDER BY x.privilege_type), a.attname, o.q, " \
+	" SELECT o.oid, o.kind, 4, pg_catalog.min(i.pos), a.attname::pg_catalog.text, " ACL_GRANTOR_BEFORE " || " \
+	"          pg_catalog.format('GRANT %s ON TABLE %s TO %s%s', " \
+	"          pg_catalog.string_agg(pg_catalog.format('%s (%I)', x.privilege_type, a.attname), ', ' ORDER BY x.privilege_type), o.q, " \
 	"          CASE WHEN x.grantee = 0 THEN 'PUBLIC' ELSE pg_catalog.quote_ident(g.rolname) END, " \
-	"          CASE WHEN x.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END) " \
+	"          CASE WHEN x.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END) || " ACL_GRANTOR_AFTER " " \
 	"   FROM obj o JOIN pg_attribute a ON a.attrelid = o.oid AND a.attacl IS NOT NULL AND NOT a.attisdropped " \
-	"   CROSS JOIN LATERAL pg_catalog.aclexplode(a.attacl) x " \
+	"   CROSS JOIN LATERAL pg_catalog.unnest(a.attacl) WITH ORDINALITY i(item, pos) " \
+	"   CROSS JOIN LATERAL pg_catalog.aclexplode(ARRAY[i.item]) x " \
 	"   LEFT JOIN pg_roles g ON g.oid = x.grantee " \
 	"  WHERE o.kind = 'TABLE' " \
-	"  GROUP BY o.oid, a.attname, o.q, x.grantee, g.rolname, x.is_grantable) s " \
-	"ORDER BY oid, ord, k, stmt"
+	"  GROUP BY o.oid, o.kind, o.nsp, o.relowner, a.attname, o.q, x.grantor, x.grantee, g.rolname, x.is_grantable) s " \
+	objects \
+	"ORDER BY oid, ord, k, pos, stmt"
+
+#define ACL_STATEMENTS_SQL ACL_STATEMENTS("")
+/* A distributed schema is made whole, with its privileges, by its own statements (stage_schemas_on_node). */
+#define NOT_DISTRIBUTED_SCHEMA " NOT IN (SELECT ds.nsp::pg_catalog.oid FROM " KINGRES_SHARD_SCHEMA ".dist_schema ds) "
+#define SCHEMA_ACL_STATEMENTS_SQL ACL_STATEMENTS("WHERE s.kind = 'SCHEMA' AND s.oid" NOT_DISTRIBUTED_SCHEMA)
+
+/* The schemas of the distributed tables: they are made on a node that joins before the tables, with their owners and privileges. */
+#define TABLE_SCHEMAS_SQL \
+	ACL_OBJECTS_CTE \
+	"SELECT pg_catalog.format('CREATE SCHEMA IF NOT EXISTS %s', o.q) FROM obj o WHERE o.kind = 'SCHEMA' AND o.oid" NOT_DISTRIBUTED_SCHEMA "ORDER BY o.oid"
 
 /* The names of the roles those statements and the owners of the tables need. */
 #define ACL_ROLES_SQL \
@@ -936,9 +957,9 @@ precheck_new_node(const char *host, int port)
  * by the script that creates them.
  */
 static void
-copy_acls_to_node(KsConn *kc)
+copy_acls_to_node(KsConn *kc, const char *statements)
 {
-	List	   *stmts = acl_query(ACL_STATEMENTS_SQL);
+	List	   *stmts = acl_query(statements);
 	StringInfoData script;
 	ListCell   *lc;
 
@@ -1315,6 +1336,24 @@ create_tables_on_node(KsConn *kc, List *late_scripts)
 
 	if (SPI_connect() != SPI_OK_CONNECT)
 		elog(ERROR, "SPI_connect failed");
+	/*
+	 * The schemas first, with their owners and privileges: the table of a role
+	 * that is not a superuser is made by the statements of that role, which
+	 * needs them as it has them here.
+	 */
+	{
+		List	   *schemas = acl_query(TABLE_SCHEMAS_SQL);
+		StringInfoData script;
+		ListCell   *lc;
+
+		initStringInfo(&script);
+		foreach(lc, schemas)
+			appendStringInfo(&script, "%s;\n", (char *) lfirst(lc));
+		if (schemas != NIL)
+			PQclear(kingres_shard_exec(kc, script.data));
+		copy_acls_to_node(kc, SCHEMA_ACL_STATEMENTS_SQL);
+	}
+
 	/* Reference tables have no column: hash tables first, in colocation order. */
 	spi_run("SELECT relid::pg_catalog.oid, dist_column::pg_catalog.text FROM "
 			KINGRES_SHARD_SCHEMA ".dist_table WHERE method OPERATOR(pg_catalog.<>) 'schema' ORDER BY colocation_id NULLS LAST, relid::pg_catalog.oid",
@@ -1367,7 +1406,7 @@ create_tables_on_node(KsConn *kc, List *late_scripts)
 		PQclear(kingres_shard_exec(kc, (char *) lfirst(lc1)));
 
 	/* Owners were set with the tables; the privileges follow now that every table exists. */
-	copy_acls_to_node(kc);
+	copy_acls_to_node(kc, ACL_STATEMENTS_SQL);
 }
 
 /* The SQLSTATE the node gave to the last refused ask_node(), or 0 (S12-05). */

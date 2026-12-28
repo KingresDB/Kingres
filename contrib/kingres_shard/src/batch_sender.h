@@ -57,6 +57,7 @@ typedef struct KsDestination
 	int64		expect_placement;	/* the placement number the caller decided with; 0: no check */
 	bool		check_identity;	/* a table that is not in the catalog: check its partitions */
 	const char *search_path;	/* the owner runs the batches under this search_path (triggers and defaults with unqualified names), or NULL */
+	bool		as_owner;		/* a copy of rows by the extension: every batch runs as the owner of the table it writes (owner_exec.c) */
 } KsDestination;
 
 /*

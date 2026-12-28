@@ -18,7 +18,8 @@ use Exporter 'import';
 our @EXPORT_OK = qw(not_shipped_ok make_node make_cluster keys_of_group run_sql group_of_key
   prepared_count wait_prepared_count logical_settings move_state wait_for_fault_file
   make_standby register_standby wait_catchup set_sync promote_standby wait_waiter
-  start_psql finish_psql release_node);
+  start_psql finish_psql release_node
+  owner_code_setup owner_code_table owner_code_add owner_code_runs);
 
 # Stop a node, remove its data and give its port back to the reservation of the harness (which keeps a port
 # until the test ends): a test that builds a cluster for every case would run out of ports and of disk.
@@ -283,6 +284,73 @@ sub finish_psql
 	my ($p) = @_;
 	$p->{h}->finish;
 	return (${ $p->{out} }, ${ $p->{err} });
+}
+
+# Code of a table owner that records who runs it.  owner_code_setup() makes the role own_u, the functions and a domain on every node;
+# The table of owner_code_add() uses them in an index predicate, an index expression, a CHECK constraint, a generated
+# column, a default and a domain; owner_code_runs() lists what ran as another user since the last call.
+sub owner_code_setup
+{
+	my (@nodes) = @_;
+	my %body = (
+		oc_pred => [ 'int', 'boolean', 'true' ],
+		oc_expr => [ 'int', 'int', '$1' ],
+		oc_check => [ 'int', 'boolean', 'true' ],
+		oc_gen => [ 'int', 'int', '$1 + 1' ],
+		oc_dom => [ 'int', 'boolean', 'true' ],
+		oc_def => [ '', 'int', '5' ]);
+	for my $n (@nodes)
+	{
+		my $sql = "CREATE ROLE own_u LOGIN; GRANT CREATE ON SCHEMA public TO own_u; SET ROLE own_u;";
+		for my $f (sort keys %body)
+		{
+			my ($args, $ret, $val) = @{ $body{$f} };
+			$sql .= qq{ CREATE FUNCTION public.$f($args) RETURNS $ret IMMUTABLE LANGUAGE plpgsql AS 'BEGIN
+				IF current_user <> ''own_u'' THEN RAISE LOG ''OWNERCODE $f ran as %'', current_user; END IF; RETURN $val; END';};
+		}
+		$sql .= " CREATE DOMAIN public.oc_int AS int CHECK (public.oc_dom(VALUE));";
+		$n->safe_psql('postgres', $sql);
+	}
+	return;
+}
+
+# owner_code_table() makes the table without the code, owner_code_add() adds it as the owner (a table with such code is not distributed,
+# the code is added to a table that already is).
+sub owner_code_table
+{
+	my ($node, $name, $rows) = @_;
+	$node->safe_psql('postgres', qq{SET ROLE own_u;
+		CREATE TABLE public.$name (id int PRIMARY KEY, v int);
+		INSERT INTO public.$name SELECT x, x FROM generate_series(1, $rows) x;});
+	return;
+}
+
+sub owner_code_add
+{
+	my ($node, $name) = @_;
+	$node->safe_psql('postgres', qq{SET ROLE own_u;
+		ALTER TABLE public.$name ALTER COLUMN v SET DEFAULT public.oc_def();
+		ALTER TABLE public.$name ADD CONSTRAINT ${name}_c CHECK (public.oc_check(v));
+		ALTER TABLE public.$name ADD COLUMN d public.oc_int;
+		ALTER TABLE public.$name ADD COLUMN g int GENERATED ALWAYS AS (public.oc_gen(v)) STORED;
+		CREATE INDEX ${name}_p ON public.$name (v) WHERE public.oc_pred(1);
+		CREATE INDEX ${name}_e ON public.$name ((public.oc_expr(1) + public.oc_expr(v)));});
+	return;
+}
+
+my %owner_code_offset;
+
+sub owner_code_runs
+{
+	my (@nodes) = @_;
+	my %seen;
+	for my $n (@nodes)
+	{
+		my $log = PostgreSQL::Test::Utils::slurp_file($n->logfile, $owner_code_offset{ $n->name } // 0);
+		$owner_code_offset{ $n->name } = -s $n->logfile;
+		$seen{ $n->name . ": $1" } = 1 while $log =~ /(OWNERCODE \w+ ran as \w+)/g;
+	}
+	return join("\n", sort keys %seen);
 }
 
 1;

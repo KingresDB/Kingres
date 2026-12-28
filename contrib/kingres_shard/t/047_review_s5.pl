@@ -142,7 +142,7 @@ sub as_role
 	# S5-06: the wording.
 	($rc, $out, $err) = run_sql($n1, q{ALTER TABLE public.r ADD COLUMN c timestamptz DEFAULT 'now'});
 	like($err, qr/ALTER TABLE is not supported on reference tables yet/, 'S5-06: the refusal on a reference table says so');
-	($rc, $out, $err) = run_sql($n1, q{ALTER TABLE public.d ALTER COLUMN v TYPE bigint});
+	($rc, $out, $err) = run_sql($n1, q{ALTER TABLE public.d ALTER COLUMN v SET STATISTICS 10});
 	like($err, qr/ALTER TABLE is not supported on distributed tables yet/, 'and the one on a distributed table too');
 
 	# S5-06: a node without the secret is named.

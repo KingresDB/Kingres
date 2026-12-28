@@ -43,6 +43,11 @@
  * of a table make it differ between nodes, which is an inconsistency the owner
  * can cause with enable_routing off, as a superuser, too.
  *
+ * The bucket partitions belong to the owner of their table.  Tables distributed
+ * by a release before 0.6.0 have partitions with another owner; the first ALTER
+ * TABLE, RENAME or CREATE INDEX of an owner of the table gives the partitions to
+ * the owner, on every node (align_bucket_owners()).
+ *
  * The text of the statement is sent as written, so a query string with several
  * statements is refused (the statement text cannot be told apart).  Names
  * resolve identically because the remote transaction runs with the search_path
@@ -70,7 +75,9 @@
 #include "catalog/namespace.h"
 #include "catalog/partition.h"
 #include "catalog/pg_class.h"
+#include "catalog/dependency.h"
 #include "catalog/pg_authid.h"
+#include "catalog/pg_proc.h"
 #include "catalog/pg_inherits.h"
 #include "catalog/pg_namespace.h"
 #include "catalog/pg_type.h"
@@ -83,6 +90,11 @@
 #include "nodes/nodeFuncs.h"
 #include "nodes/parsenodes.h"
 #include "nodes/value.h"
+#include "parser/parse_coerce.h"
+#include "parser/parse_collate.h"
+#include "parser/parse_expr.h"
+#include "parser/parse_node.h"
+#include "parser/parse_relation.h"
 #include "parser/parse_type.h"
 #include "storage/lmgr.h"
 #include "storage/lockdefs.h"
@@ -107,6 +119,7 @@
 #include "node_conn.h"
 #include "row_router.h"
 #include "schema_ddl.h"
+#include "shippable.h"
 #include "utility.h"
 
 static ProcessUtility_hook_type prev_ProcessUtility = NULL;
@@ -158,6 +171,7 @@ typedef struct UtilDecision
 	Oid			rename_relid;	/* a hash table renamed: rename its partitions */
 	Oid			owner_relid;	/* a hash table whose owner changes: change its partitions' owner too */
 	Oid			owner_role;
+	Oid			align_relid;	/* a hash table that a statement of its owner reaches down to the bucket partitions of */
 	List	   *colocations;	/* of int: colocation groups of the hash tables concerned */
 	Node	   *replacement;	/* the statement to run instead of the one that came */
 	bool		copy_route;		/* COPY FROM into a distributed table: the row router loads it */
@@ -686,6 +700,190 @@ is_serial_type(TypeName *tn)
 }
 
 /*
+ * ALTER COLUMN ... TYPE (issue 130).  Every node rewrites its own partitions
+ * with the text of the statement, in one transaction, so the new values must be
+ * the same on every node, and on every copy of a reference table.
+ *
+ * With USING, the expression must pass the test of a clause that is sent to
+ * another node (shippable.c): built-in immutable functions and operators on
+ * built-in types.  A string literal that the parser turned into a constant of a
+ * date, time or object-name type is read again on every node, so it must not be
+ * one of the words that mean another value there ('now', a table name).
+ *
+ * Without USING the value is converted by the assignment cast of PostgreSQL.
+ * It may depend on the settings that are sent with the statement (DateStyle,
+ * TimeZone, IntervalStyle: timestamp to timestamptz, say), but not on anything
+ * else: no money (lc_monetary) and no function of a user that no extension owns.
+ */
+typedef struct TypeChangeCtx
+{
+	bool		clock_const;
+	bool		object_const;
+	bool		bad_function;
+} TypeChangeCtx;
+
+static bool
+user_function(Oid funcid, void *context)
+{
+	return funcid >= FirstNormalObjectId &&
+		!OidIsValid(getExtensionOfObject(ProcedureRelationId, funcid));
+}
+
+static bool
+type_change_walker(Node *node, TypeChangeCtx *ctx)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, Const))
+	{
+		int			flags = type_text_meaning(((Const *) node)->consttype, 0);
+
+		if (!((Const *) node)->constisnull)
+		{
+			ctx->clock_const |= (flags & TS_CLOCK) != 0;
+			ctx->object_const |= (flags & TS_OBJECT) != 0;
+		}
+	}
+	if (check_functions_in_node(node, user_function, NULL))
+		ctx->bad_function = true;
+	return expression_tree_walker(node, type_change_walker, ctx);
+}
+
+/* Is there a string literal in the raw expression that is not a date or time written numerically? */
+static bool
+has_loose_string(Node *node, void *context)
+{
+	if (node == NULL)
+		return false;
+	if (IsA(node, A_Const))
+	{
+		A_Const    *c = (A_Const *) node;
+
+		return !c->isnull && nodeTag(&c->val) == T_String && !is_fixed_datetime_text(c->val.sval.sval);
+	}
+	return raw_expression_tree_walker(node, has_loose_string, context);
+}
+
+static bool
+is_money(Oid type)
+{
+	type = getBaseType(type);
+	return type == CASHOID || get_element_type(type) == CASHOID;
+}
+
+/*
+ * A clause that is sent to another node is not allowed to convert a value through its text form, because the nodes may have other session
+ * settings.  A statement of DDL carries the settings (kingres_shard_exec_ddl(), TimeZone), so here such a conversion is as good as the
+ * value, except into a date, time or object-name type, whose input reads words ('now', a table name) that mean another value on each node.
+ * The other ones are replaced by a relabelling for the test.
+ */
+static Node *
+settled_io_mutator(Node *node, void *context)
+{
+	if (node == NULL)
+		return NULL;
+	if (IsA(node, CoerceViaIO))
+	{
+		CoerceViaIO *io = (CoerceViaIO *) node;
+		Oid			source = exprType((Node *) io->arg);
+
+		if (source < FirstNormalObjectId && io->resulttype < FirstNormalObjectId &&
+			!is_money(source) && !is_money(io->resulttype) &&
+			type_text_meaning(io->resulttype, 0) == 0)
+		{
+			RelabelType *r = makeNode(RelabelType);
+
+			r->arg = (Expr *) settled_io_mutator((Node *) io->arg, context);
+			r->resulttype = io->resulttype;
+			r->resulttypmod = -1;
+			r->resultcollid = io->resultcollid;
+			r->relabelformat = COERCE_EXPLICIT_CAST;
+			r->location = io->location;
+			return (Node *) r;
+		}
+	}
+	return expression_tree_mutator(node, settled_io_mutator, context);
+}
+
+static void
+refuse_type_change(const KsDistTable *dt, const char *column, const char *detail, const char *hint)
+{
+	ereport(ERROR,
+			(errcode(ERRCODE_FEATURE_NOT_SUPPORTED),
+			 errmsg("this change of the type of column \"%s\" is not supported on %s table \"%s\"",
+					column, dt->is_reference ? "reference" : "distributed", get_rel_name(dt->relid)),
+			 errdetail("%s", detail),
+			 errhint("%s", hint)));
+}
+
+static void
+check_type_change(const KsDistTable *dt, AlterTableCmd *cmd)
+{
+	ColumnDef  *def = (ColumnDef *) cmd->def;
+	Relation	rel;
+	ParseState *pstate;
+	ParseNamespaceItem *nsitem;
+	Form_pg_attribute att;
+	AttrNumber	attnum;
+	Oid			typid;
+	int32		typmod;
+	Node	   *expr;
+	TypeChangeCtx ctx = {0};
+
+	/* Anybody else gets PostgreSQL's own error, and nothing of the expression is looked at for them. */
+	if (!object_ownercheck(RelationRelationId, dt->relid, GetUserId()))
+		return;
+	rel = table_open(dt->relid, AccessShareLock);
+	attnum = get_attnum(dt->relid, cmd->name);
+	/* a column that does not exist, a system column and a generated column: PostgreSQL reports or recomputes */
+	if (attnum <= 0 ||
+		TupleDescAttr(RelationGetDescr(rel), attnum - 1)->attgenerated != '\0')
+	{
+		table_close(rel, AccessShareLock);
+		return;
+	}
+	att = TupleDescAttr(RelationGetDescr(rel), attnum - 1);
+	typenameTypeIdAndMod(NULL, def->typeName, &typid, &typmod);
+
+	pstate = make_parsestate(NULL);
+	nsitem = addRangeTableEntryForRelation(pstate, rel, AccessShareLock, NULL, false, true);
+	addNSItemToQuery(pstate, nsitem, false, true, true);
+	if (def->raw_default != NULL)
+		expr = transformExpr(pstate, copyObject(def->raw_default), EXPR_KIND_ALTER_COL_TRANSFORM);
+	else
+		expr = (Node *) makeVar(1, attnum, att->atttypid, att->atttypmod, att->attcollation, 0);
+	expr = coerce_to_target_type(pstate, expr, exprType(expr), typid, typmod,
+								 COERCION_ASSIGNMENT, COERCE_IMPLICIT_CAST, -1);
+	/* a cast that does not exist: PostgreSQL says so */
+	if (expr == NULL)
+	{
+		table_close(rel, AccessShareLock);
+		return;
+	}
+	assign_expr_collations(pstate, expr);
+
+	if (def->raw_default != NULL)
+	{
+		type_change_walker(expr, &ctx);
+		if (!kingres_shard_clause_shippable(settled_io_mutator(expr, NULL), 1) || ctx.object_const ||
+			(ctx.clock_const && has_loose_string(def->raw_default, NULL)))
+			refuse_type_change(dt, cmd->name,
+							   "Every node evaluates the USING expression for its own rows, so it may use only the columns of the table, constants, and built-in immutable functions and operators on built-in types (a conversion through text into a date, time or object-name type is refused); a text such as 'now' or a table name is not the same value on every node.",
+							   "Add a column of the new type, fill it with UPDATE, then drop the old column.");
+	}
+	else
+	{
+		type_change_walker(expr, &ctx);
+		if (ctx.bad_function || is_money(att->atttypid) || is_money(typid))
+			refuse_type_change(dt, cmd->name,
+							   "The conversion can give another value on another node (money follows lc_monetary of the node; a cast function of a user exists on each node on its own).",
+							   "Add a column of the new type, fill it with UPDATE, then drop the old column.");
+	}
+	free_parsestate(pstate);
+	table_close(rel, AccessShareLock);
+}
+
+/*
  * The supported forms of ALTER TABLE.  Sets *structural for a statement that
  * damages the distribution; calls reject() for a form that is not supported.
  */
@@ -803,7 +1001,7 @@ check_alter_table(AlterTableStmt *stmt, const KsCatalog *cat,
 				break;
 
 			case AT_AlterColumnType:
-				reject((Node *) stmt, dt, false, "ALTER COLUMN ... TYPE would rewrite the table on every node.");
+				check_type_change(dt, cmd);
 				break;
 
 			default:
@@ -1003,6 +1201,8 @@ decide(Node *parsetree, const KsCatalog *cat, UtilDecision *d)
 				{
 					ListCell   *lcc;
 
+					d->align_relid = dt->relid;
+
 					foreach(lcc, stmt->cmds)
 					{
 						AlterTableCmd *oc = lfirst_node(AlterTableCmd, lcc);
@@ -1076,6 +1276,8 @@ decide(Node *parsetree, const KsCatalog *cat, UtilDecision *d)
 				}
 				else if (multi)
 					reject(parsetree, dt, false, NULL);
+				if (!dt->is_reference)
+					d->align_relid = relid;
 				if (multi)
 				{
 					note_colocation(d, dt);
@@ -1115,6 +1317,8 @@ decide(Node *parsetree, const KsCatalog *cat, UtilDecision *d)
 						reject(parsetree, any, true, NULL);
 					break;
 				}
+				if (!dt->is_reference)
+					d->align_relid = relid;
 				if (multi)
 				{
 					if (stmt->concurrent)
@@ -1480,6 +1684,64 @@ rename_partitions(Oid relid)
 }
 
 /*
+ * The bucket partitions belong to the owner of their table.  A table distributed
+ * before 0.6.0 may have partitions with another owner: before a statement of the
+ * owner of the table reaches them, give them to the owner.  Only a role that may
+ * run the statement anyway (the ownership check of PostgreSQL) causes it, nothing
+ * of the user runs meanwhile, and the result is the state the extension keeps
+ * everywhere else.  The hook runs it on every node.
+ */
+static void
+align_bucket_owners(Oid relid)
+{
+	Oid			owner;
+	Oid			save_userid;
+	int			save_sec;
+	List	   *children;
+	ListCell   *lc;
+	HeapTuple	tp;
+	bool		differs = false;
+	int			pass;
+
+	if (!object_ownercheck(RelationRelationId, relid, GetUserId()))
+		return;					/* the statement reports it */
+
+	for (pass = 0; pass < 2; pass++)
+	{
+		/* the second pass locks the table first and then its partitions, in the order of every other statement */
+		if (pass == 1)
+			LockRelationOid(relid, AccessExclusiveLock);
+		tp = SearchSysCache1(RELOID, ObjectIdGetDatum(relid));
+		if (!HeapTupleIsValid(tp))
+			return;
+		owner = ((Form_pg_class) GETSTRUCT(tp))->relowner;
+		ReleaseSysCache(tp);
+		children = find_all_inheritors(relid, pass == 0 ? NoLock : AccessExclusiveLock, NULL);
+		differs = false;
+		foreach(lc, children)
+		{
+			tp = SearchSysCache1(RELOID, ObjectIdGetDatum(lfirst_oid(lc)));
+			if (HeapTupleIsValid(tp))
+			{
+				differs |= ((Form_pg_class) GETSTRUCT(tp))->relowner != owner;
+				ReleaseSysCache(tp);
+			}
+		}
+		if (!differs)
+			return;
+	}
+	GetUserIdAndSecContext(&save_userid, &save_sec);
+	SetUserIdAndSecContext(BOOTSTRAP_SUPERUSERID, save_sec | SECURITY_LOCAL_USERID_CHANGE);
+	foreach(lc, children)
+	{
+		if (lfirst_oid(lc) != relid)
+			ATExecChangeOwner(lfirst_oid(lc), owner, false, AccessExclusiveLock);
+	}
+	CommandCounterIncrement();
+	SetUserIdAndSecContext(save_userid, save_sec);
+}
+
+/*
  * After the owner of a distributed table changed, change the owner of its
  * bucket partitions (and their indexes) on this node: PostgreSQL does not
  * recurse OWNER TO to partitions, and the owner of the table could otherwise
@@ -1489,12 +1751,16 @@ rename_partitions(Oid relid)
 static void
 change_partition_owners(Oid relid, Oid newowner)
 {
-	List	   *children = find_inheritance_children(relid, AccessExclusiveLock);
+	/* every level: a user-partitioned table has leaves below the bucket partitions */
+	List	   *children = find_all_inheritors(relid, AccessExclusiveLock, NULL);
 	ListCell   *lc;
 
 	CommandCounterIncrement();
 	foreach(lc, children)
-		ATExecChangeOwner(lfirst_oid(lc), newowner, false, AccessExclusiveLock);
+	{
+		if (lfirst_oid(lc) != relid)
+			ATExecChangeOwner(lfirst_oid(lc), newowner, false, AccessExclusiveLock);
+	}
 }
 
 /*
@@ -2509,6 +2775,8 @@ process_utility_body(PlannedStmt *pstmt, const char *queryString,
 		ddl_authorized_depth++;
 	PG_TRY();
 	{
+		if (OidIsValid(d.align_relid))
+			align_bucket_owners(d.align_relid);
 		if (set_skip_local)
 		{
 			if (qc != NULL)

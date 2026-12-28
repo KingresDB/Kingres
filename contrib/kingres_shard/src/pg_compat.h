@@ -62,6 +62,17 @@
  */
 
 /*
+ * KS_JUMBLE_STATE
+ *		The type of the third argument of post_parse_analyze_hook: const from
+ *		PostgreSQL 19 on.
+ */
+#if PG_VERSION_NUM >= 190000
+#define KS_JUMBLE_STATE const JumbleState
+#else
+#define KS_JUMBLE_STATE JumbleState
+#endif
+
+/*
  * KS_SERVER_MAJOR
  *		The major version of PostgreSQL this library was built for (18, 19, ...),
  *		the number that the checks which keep one major in a cluster compare

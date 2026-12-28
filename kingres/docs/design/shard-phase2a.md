@@ -174,6 +174,14 @@ Supported in phase 2a:
 - `TRUNCATE`.
 - `GRANT` and `REVOKE` on the table.
 
+Since 0.6.0 (issues 124 and 130): `ALTER COLUMN ... TYPE` is supported (not of the
+distribution column, and only with a conversion that gives the same value on
+every node; `check_type_change()` in `utility.c`), and the bucket partitions
+belong to the owner of their table; a table of an earlier release is repaired by
+the first `ALTER TABLE`, `RENAME` or `CREATE INDEX` of its owner
+(`align_bucket_owners()`). The statement itself never runs with another
+identity than the session's.
+
 For a distributed table the statement is applied to the parent; PostgreSQL
 applies it to the bucket partitions that exist on each node.
 

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover"
@@ -73,6 +75,64 @@ func (u upgradeDatabases) CheckCluster(ctx context.Context, db string) ([]string
 			line += ": " + detail
 		}
 		out = append(out, line)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	locks, err := ownerRepairLocks(ctx, c)
+	return append(out, locks...), err
+}
+
+// ownerRepairLocksSQL is asked of each primary before anything is replaced: the update of kingres_shard to 0.15 changes the owner of the bucket partitions in one transaction,
+// which keeps a lock on each relation it changes. The answer is empty, or the value that max_locks_per_transaction must have at least. The count is the one of the update script
+// (contrib/kingres_shard, kingres_shard--0.14--0.15.sql).
+const ownerRepairLocksSQL = `WITH RECURSIVE t(oid, owner) AS (
+    (SELECT i.inhrelid, p.relowner
+       FROM kingres.dist_table d
+       JOIN pg_catalog.pg_class p ON p.oid = d.relid::pg_catalog.oid
+       JOIN pg_catalog.pg_inherits i ON i.inhparent = p.oid
+      WHERE d.method = 'hash'
+     UNION
+     SELECT i.inhrelid, p.relowner
+       FROM pg_catalog.pg_class p
+       JOIN pg_catalog.pg_inherits i ON i.inhparent = p.oid
+       JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid
+       JOIN pg_catalog.pg_roles o ON o.oid = c.relowner
+      WHERE p.relkind = 'p' AND p.relname ~ '^kingres_shadow_[0-9]+$' AND c.relname ~ '_b[0-9]{4}$' AND o.rolsuper)
+    UNION ALL
+    SELECT i.inhrelid, t.owner FROM t JOIN pg_catalog.pg_inherits i ON i.inhparent = t.oid),
+w AS (
+    SELECT COALESCE(pg_catalog.sum(1 + (SELECT pg_catalog.count(*) FROM pg_catalog.pg_index x WHERE x.indrelid = c.oid)
+                                   + CASE WHEN c.reltoastrelid <> 0 THEN 2 ELSE 0 END), 0)::pg_catalog.int8 AS need
+      FROM t JOIN pg_catalog.pg_class c ON c.oid = t.oid
+     WHERE c.relowner <> t.owner
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_extension e WHERE e.extname = 'kingres_shard' AND e.extversion = '0.15')),
+s AS (
+    SELECT pg_catalog.current_setting('max_connections')::pg_catalog.int8 + pg_catalog.current_setting('max_prepared_transactions')::pg_catalog.int8 AS sessions,
+           pg_catalog.current_setting('max_locks_per_transaction')::pg_catalog.int8 AS per)
+SELECT CASE WHEN w.need * 2 > s.per * s.sessions THEN ((w.need * 2 + s.sessions - 1) / s.sessions)::pg_catalog.text ELSE '' END FROM w, s`
+
+// ownerRepairLocks names the primaries on which the update of kingres_shard in the database of c would run out of locks.
+func ownerRepairLocks(ctx context.Context, c *pgx.Conn) ([]string, error) {
+	rows, err := c.Query(ctx, `SELECT n.node_id::text, coalesce(kingres.internal_exec_scalar(n.node_id, $1, 20000), '')
+	                             FROM kingres.node n
+	                            WHERE n.is_active AND n.role = 'primary'
+	                              AND EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'kingres_shard' AND extversion <> '0.15')
+	                            ORDER BY n.node_id`, ownerRepairLocksSQL)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var node, need string
+		if err := rows.Scan(&node, &need); err != nil {
+			return nil, err
+		}
+		if need != "" {
+			out = append(out, "the update of kingres_shard needs more locks on node "+node+": set max_locks_per_transaction to at least "+need+", on its standbys first and then on the server itself, and restart them before the upgrade")
+		}
 	}
 	return out, rows.Err()
 }

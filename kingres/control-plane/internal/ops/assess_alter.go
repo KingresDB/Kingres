@@ -123,8 +123,7 @@ func (c *classifier) alterAction(a []sqlTok, k tableKey, e scopeEntry) stmtResul
 		rest := a[i+1:]
 		switch {
 		case startsWith(rest, "type"), startsWith(rest, "set", "data", "type"):
-			return refused("alter_column_type", "ALTER COLUMN ... TYPE would rewrite the table on every node and is not supported on distributed tables yet.",
-				"Run the change before the table is distributed; or add a new column, copy the values, and drop the old column in steps.")
+			return columnTypeVerdict(rest, a[i].text, e)
 		case startsWith(rest, "set", "default"), startsWith(rest, "drop", "default"), startsWith(rest, "set", "not", "null"), startsWith(rest, "drop", "not", "null"):
 			return res(verdictSupported, "alter_column_default_null", "SET and DROP of a default or NOT NULL are propagated to every node.", "")
 		}
@@ -167,6 +166,23 @@ func (c *classifier) alterAction(a []sqlTok, k tableKey, e scopeEntry) stmtResul
 		return notSupportedForm("Storage parameters and SET")
 	}
 	return notSupportedForm("This form of ALTER TABLE")
+}
+
+// columnTypeVerdict is ALTER COLUMN ... TYPE (check_type_change in utility.c): the distribution column cannot change; a USING expression must be built-in
+// immutable, which this check does not read; a conversion to money is refused.
+func columnTypeVerdict(rest []sqlTok, col string, e scopeEntry) stmtResult {
+	if !e.Reference && col == e.Column {
+		return refused("alter_distribution_column_type", fmt.Sprintf("The type of the distribution column %q cannot be changed (the rows would belong to other buckets).", col),
+			"Change the type before the table is distributed.")
+	}
+	if containsWord(rest, "money") {
+		return refused("alter_column_type_money", "A conversion to money is refused: it follows lc_monetary of the node.", "Use numeric.")
+	}
+	if containsWord(rest, "using") {
+		return unknown("alter_column_type_using", "ALTER COLUMN ... TYPE with USING is accepted only when the expression uses the columns of the table, constants and built-in immutable functions; this check does not read it.")
+	}
+	return res(verdictSupported, "alter_column_type", "ALTER COLUMN ... TYPE rewrites the table on every node in one transaction.",
+		"The table is locked for the time of the rewrite on every node. A conversion from money, and one through a cast function of a user, are refused.")
 }
 
 // addAction is ADD COLUMN or ADD constraint. Every part of a column definition is judged and the worst verdict is the answer.

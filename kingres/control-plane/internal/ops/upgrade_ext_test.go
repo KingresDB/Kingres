@@ -5,6 +5,7 @@ package ops
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -97,6 +98,14 @@ func TestUpgradeExtensionsUpdatesEveryDatabaseOnEveryServer(t *testing.T) {
 	if c.ext["a"].installed[ExtShard] != "0.3" || c.ext["c"].installed[ExtLedger] != "0.3" || c.ext["b"].installed[ExtShard] != "0.2" {
 		t.Errorf("versions: a %v, b %v, c %v", c.ext["a"].installed, c.ext["b"].installed, c.ext["c"].installed)
 	}
+	// the list of the servers cannot be read: the step fails, it does not update this server only and succeed
+	c.down["b"] = false
+	fan := c.ops["a"].Fanout
+	c.ops["a"].Fanout = listFanout{err: errors.New("no quorum")}
+	if err := c.ops["a"].UpgradeExtensions(ctx, []string{"shop"}, UpgradeExtensionOrder); err == nil || !strings.Contains(err.Error(), "cannot be listed") {
+		t.Errorf("a list of servers that cannot be read: %v", err)
+	}
+	c.ops["a"].Fanout = fan
 	// an extension that is not of the project is refused on the receiving side
 	if err := c.ops["a"].extUpgradeLocal(ctx, extensionOp{Database: "shop", Extension: "pg_stat_statements"}); err == nil {
 		t.Error("an extension of PostgreSQL was handled by the upgrade path")

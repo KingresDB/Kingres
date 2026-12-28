@@ -120,7 +120,7 @@ func TestAssessmentOnARealCatalog(t *testing.T) {
 		Statements: []api.AssessedStatementInput{
 			{SQL: "CREATE INDEX CONCURRENTLY wbal2 ON wallets(balance)"},
 			{SQL: "ALTER TABLE wallets ENABLE ROW LEVEL SECURITY"},
-			{SQL: "ALTER TABLE wallets ALTER COLUMN balance TYPE numeric"},
+			{SQL: "ALTER TABLE wallets SET SCHEMA other"},
 			{SQL: "DROP INDEX wbal"},
 		},
 	})

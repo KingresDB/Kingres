@@ -188,7 +188,7 @@ for my $point (qw(move_after_target_tables move_after_publication move_after_slo
 	same_everywhere("D $point", $want);
 }
 # ---------------------------------------------------------------------------
-# E. the publication carries the tree through its root, so the number of table-sync workers does not grow with the number of leaves
+# E. the publication of a move names the leaves, each copied as a table of its own
 # ---------------------------------------------------------------------------
 {
 	my $b = q1($n1, "SELECT kingres.bucket_for($coloc, 3)");
@@ -200,8 +200,12 @@ for my $point (qw(move_after_target_tables move_after_publication move_after_slo
 	my $hh = IPC::Run::start([ 'psql', '-X', '-At', '-h', $n1->host, '-p', $n1->port, '-d', 'postgres',
 		'-c', "SET kingres_shard.fault_injection = 'move_after_slot:wait:$gate'", '-c', "SELECT kingres.move_bucket($coloc, $b, $t)" ], '>', \$o, '2>', \$e);
 	ok(KingresShardTest::wait_for_fault_file("$gate.reached", 60), 'E: the move is held after the slot');
-	is(q1($nodes[$g], q{SELECT pubviaroot FROM pg_publication WHERE pubname ~ '^ks_move_'}), 't', 'E: the publication of the source publishes through the root of the tree');
-	is(q1($nodes[$g], q{SELECT count(*) FROM pg_publication_tables WHERE pubname ~ '^ks_move_' AND tablename ~ '^pm_b'}), '1', 'E: and names the bucket partition once, not its leaves');
+	is(q1($nodes[$g], q{SELECT pubviaroot FROM pg_publication WHERE pubname ~ '^ks_move_'}), 'f', 'E: the publication of the source does not publish through the root of the tree');
+	my $bp = sprintf('public.pm_b%04d', $b);
+	is(q1($nodes[$g], qq{SELECT count(*) FILTER (WHERE p.pubname IS NULL) || ' ' || (count(*) > 0)::text
+		FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+		LEFT JOIN pg_publication_tables p ON p.schemaname = n.nspname AND p.tablename = c.relname AND p.pubname ~ '^ks_move_'
+		WHERE i.inhparent = '$bp'::regclass}), '0 true', 'E: and names every leaf of the bucket partition');
 	unlink $gate;
 	IPC::Run::finish($hh);
 	is($e, '', 'E: the held move ends') or diag($e);

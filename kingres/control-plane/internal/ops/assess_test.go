@@ -51,7 +51,7 @@ func TestClassifyStatements(t *testing.T) {
 		// the three statements of issue 115
 		{"CREATE INDEX CONCURRENTLY wbal ON wallets(balance);", verdictRefused, "create_index_concurrently"},
 		{"ALTER TABLE wallets ENABLE ROW LEVEL SECURITY;", verdictRefused, "row_level_security"},
-		{"ALTER TABLE wallets ALTER COLUMN balance TYPE numeric;", verdictRefused, "alter_column_type"},
+		{"ALTER TABLE wallets ALTER COLUMN balance SET STATISTICS 5;", verdictRefused, "form_not_supported"},
 		// supported
 		{"CREATE INDEX wbal ON public.wallets (balance)", verdictSupported, "create_index"},
 		{"CREATE UNIQUE INDEX u ON wallets (customer_id, ref)", verdictSupported, "create_index"},
@@ -90,7 +90,11 @@ func TestClassifyStatements(t *testing.T) {
 		{"ALTER TABLE wallets ATTACH PARTITION p FOR VALUES IN (1)", verdictUnknown, "attach_detach_partition"},
 		{"ALTER TABLE wallets DISABLE TRIGGER ALL", verdictRefused, "form_not_supported"},
 		{"ALTER TABLE wallets ADD COLUMN a int, DROP COLUMN balance", verdictSupported, "add_column"},
-		{"ALTER TABLE wallets ADD COLUMN a int, ALTER COLUMN balance TYPE numeric", verdictRefused, "alter_column_type"},
+		{"ALTER TABLE wallets ADD COLUMN a int, ALTER COLUMN balance SET STATISTICS 5", verdictRefused, "form_not_supported"},
+		{"ALTER TABLE wallets ALTER COLUMN balance TYPE numeric", verdictSupported, "alter_column_type"},
+		{"ALTER TABLE wallets ALTER COLUMN balance SET DATA TYPE bigint USING balance::bigint", verdictUnknown, "alter_column_type_using"},
+		{"ALTER TABLE wallets ALTER COLUMN balance TYPE money", verdictRefused, "alter_column_type_money"},
+		{"ALTER TABLE wallets ALTER COLUMN customer_id TYPE bigint", verdictRefused, "alter_distribution_column_type"},
 		{"ALTER TABLE plain ENABLE ROW LEVEL SECURITY", verdictNotAffected, "table_not_in_the_migration"},
 		{"ALTER TABLE ONLY IF EXISTS public.\"wallets\" ADD COLUMN a int", verdictSupported, "add_column"},
 		// indexes
@@ -190,7 +194,7 @@ func TestBuildAssessmentIssue115(t *testing.T) {
 	reports := map[tableKey]assessReport{{"public", "payments"}: {Blockers: []api.TableBlocker{
 		{Code: "unique_without_distribution_column", Object: "payments_ref_key", Message: "unique index payments_ref_key does not include the distribution column"}}}}
 	stmts := []api.AssessedStatementInput{{ID: "m1", SQL: "CREATE INDEX CONCURRENTLY wbal ON wallets(balance)"}, {SQL: "ALTER TABLE wallets ENABLE ROW LEVEL SECURITY"},
-		{SQL: "ALTER TABLE wallets ALTER COLUMN balance TYPE numeric"}}
+		{SQL: "ALTER TABLE wallets SET SCHEMA other"}}
 	scope := newPlannedScope(cat, props)
 	var results []stmtResult
 	for _, s := range stmts {
@@ -420,7 +424,7 @@ func TestAssessDistributionOperation(t *testing.T) {
 	out, err := o.AssessDistribution(context.Background(), "shop", api.DistributionAssessmentRequest{
 		Tables: []api.AssessedTableProposal{{Schema: "public", Table: "payments", DistributionColumn: "customer_id"}},
 		Statements: []api.AssessedStatementInput{{SQL: "CREATE INDEX CONCURRENTLY wbal ON wallets(balance)"}, {SQL: "ALTER TABLE wallets ENABLE ROW LEVEL SECURITY"},
-			{SQL: "ALTER TABLE wallets ALTER COLUMN balance TYPE numeric"}, {SQL: "DROP INDEX CONCURRENTLY wbal"}},
+			{SQL: "ALTER TABLE wallets SET SCHEMA other"}, {SQL: "DROP INDEX CONCURRENTLY wbal"}},
 	})
 	if err != nil {
 		t.Fatal(err)
