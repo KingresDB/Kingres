@@ -158,9 +158,7 @@ func TestARollbackResumeAndTakeoverActOnlyOnAPausedTask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := sys.Exec(ctx, `UPDATE kingres_cp.backup_restore SET state = 'running' WHERE id = $1`, r.ID); err != nil {
-		t.Fatal(err)
-	}
+	// the row is as the task of an instance restore leaves it: planned
 	if err := catalog.SetRestoreTask(ctx, sys, r.ID, 9); err != nil {
 		t.Fatal(err)
 	}
