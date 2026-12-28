@@ -283,6 +283,15 @@ func updateExtensions(o *ops.Ops) func(ctx context.Context, in clusterupgrade.In
 		if err := o.UpgradeExtensions(ctx, dbs, ops.UpgradeExtensionOrder); err != nil {
 			return err
 		}
+		// the system database of every primary is not among dbs; the run does not end before it is at the version too (the next switchover promotes by it)
+		if _, err := o.UpdateSystemExtensions(ctx); err != nil {
+			o.Log.Warn("updating the extensions of the system database failed", "error", err)
+		}
+		if behind, _, err := o.SystemExtensionsBehind(ctx); err != nil {
+			return fmt.Errorf("the system database of a primary cannot be read: %w", err)
+		} else if len(behind) > 0 {
+			return fmt.Errorf("the extensions of the system database are not at the version of the package: %v", behind)
+		}
 		return o.UpgradeThirdParty(ctx, dbs)
 	}
 }

@@ -50,7 +50,7 @@ const (
 	ApplyExtensionUpgrade = "extension.upgrade"
 	// ApplyExtensionVerify: the installed version equals Version and, for kingres_sketch, self_test() equals Hash.
 	ApplyExtensionVerify = "extension.verify"
-	// ApplySystemExtensions: the update of the extensions of KingresDB in the system database, on the server that holds the primary of the map group (a server whose system
+	// ApplySystemExtensions: the update of the extensions of KingresDB in the system database, on every primary that the called server runs (a server whose system
 	// database is a standby does nothing). The manager leader asks the other servers for it when its own system database is a standby.
 	ApplySystemExtensions = "extension.system"
 	// ApplyDatabaseSettings: ALTER DATABASE ... SET (or RESET, for an empty value) of the settings of the closed list.
@@ -687,7 +687,10 @@ func (o *Ops) applyExtensionKind(ctx context.Context, kind string, raw []byte) (
 		if err := strictJSON(raw, &p); err != nil {
 			return true, err
 		}
-		_, _, err := o.updateSystemExtensionsLocal(ctx)
+		res, err := o.updateSystemExtensionsLocal(ctx)
+		if len(res.Updated) > 0 {
+			o.Log.Info("the extensions of the system database are at the version of the package", "updated", res.Updated)
+		}
 		return true, err
 	case ApplyDatabaseSettings:
 		var p settingsOp

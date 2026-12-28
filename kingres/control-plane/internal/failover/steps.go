@@ -1543,6 +1543,7 @@ func (r *Runner) catalogFollows(ctx context.Context, env *task.Env, sc *stepCtx)
 	for _, t := range targets {
 		o := r.promoteOptions(ctx, sc, gr, nw, run.ExpectedTerm)
 		o.NewNode, o.DB = t.newID, t.db
+		r.updatePromoted(ctx, sc, t)
 		out, err := r.promoteNodePastPromotion(ctx, sc, nw, run.ExpectedTerm, o)
 		if err != nil {
 			var pe *PauseError
@@ -1576,6 +1577,27 @@ func (r *Runner) catalogFollows(ctx context.Context, env *task.Env, sc *stepCtx)
 	}
 	r.Plan.Alert(ctx, "failoverBlocked", "critical", subjectOf(sc.group, sc.old()), "", false)
 	return nil
+}
+
+// updatePromoted brings the sharding extension of database t.db on the new primary to the version that promote_node expects, so that the promotion of a group never
+// depends on the job that updates the system databases having run. A failure is told and left to the answer of promote_node; the repeated request asks again.
+func (r *Runner) updatePromoted(ctx context.Context, sc *stepCtx, t dbTarget) {
+	u, ok := r.Cat.(PromotedUpdater)
+	if !ok {
+		return
+	}
+	for _, n := range t.nodes {
+		if n.ID != t.newID {
+			continue
+		}
+		from, to, err := u.EnsureExtensionCurrentAt(ctx, t.db, n.Host, n.Port)
+		switch {
+		case err != nil:
+			sc.event(ctx, "extensionUpdateFailed", map[string]any{"database": t.db, "error": err.Error()})
+		case to != "":
+			sc.event(ctx, "extensionUpdated", map[string]any{"database": t.db, "extension": "kingres_shard", "from": from, "to": to})
+		}
+	}
 }
 
 // checkCatalog reads the result back: promote_node can report success although a node
