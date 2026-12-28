@@ -5,6 +5,7 @@ package failover
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -14,8 +15,8 @@ import (
 // The repair of what a switchover leaves behind (review F4-02). A switchover changes three things on the server of the old primary that
 // are files and survive its restart: the hold rules (and the backup of the real ones), the relinquished marker, and the wait marker. The task
 // undoes them in one pass (rollbackSwitchover), which cannot reach a server that is down, and a leader that changes or a task that ends
-// in an odd way does not undo them at all. Repair is the loop that does, whatever happened to the task: when no failover is unfinished, a
-// group whose catalog primary is held (the writes are stopped, or its primary was given up) for longer than Grace is resumed.
+// in an odd way does not undo them at all. Repair is the loop that does, whatever happened to the task: a group that no unfinished failover has
+// and whose catalog primary is held (the writes are stopped, or its primary was given up) for longer than Grace is resumed.
 
 // RepairPorts is what the loop reads and does.
 type RepairPorts interface {
@@ -36,9 +37,39 @@ type RepairPorts interface {
 	// Servers lists the servers of the cluster.
 	Servers(ctx context.Context) ([]string, error)
 	Unquiesce(ctx context.Context, server string, group int32, term int64) error
-	// Unfinished says that a failover or restore task is pending, running or paused.
-	Unfinished(ctx context.Context) (bool, error)
+	// Busy says which groups the failover and restore tasks have that are pending, running or paused.
+	Busy(ctx context.Context) (BusyGroups, error)
 	Log(msg string, kv ...any)
+}
+
+// BusyGroups are the groups that unfinished failover and restore tasks have.
+type BusyGroups struct {
+	// All: a task has the map group, or its groups are not known.
+	All    bool
+	groups map[int32]bool
+}
+
+// Has says that an unfinished task has the group.
+func (b BusyGroups) Has(g int32) bool { return b.All || b.groups[g] }
+
+// add takes the groups of an unfinished task from its input. A restore spans servers and groups in turn, the map group carries the catalog that every
+// repair reads, and a task that does not say its groups may have any: each of them has all.
+func (b *BusyGroups) add(kind string, input []byte) {
+	var in Input
+	if kind != KindFailover || json.Unmarshal(input, &in) != nil || len(in.Groups) == 0 {
+		b.All = true
+		return
+	}
+	for _, g := range in.Groups {
+		if g == 0 {
+			b.All = true
+			return
+		}
+		if b.groups == nil {
+			b.groups = map[int32]bool{}
+		}
+		b.groups[g] = true
+	}
 }
 
 // Repair is the loop on the manager leader.
@@ -68,21 +99,34 @@ func (r *Repair) Step(ctx context.Context) ([]int32, error) {
 		r.since, r.superseded = map[int32]time.Time{}, nil
 	}
 	r.mu.Unlock()
-	busy, err := r.P.Unfinished(ctx)
+	busy, err := r.P.Busy(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if busy {
+	if busy.All {
 		// A task owns the holds; what it leaves is repaired when it has ended.
 		r.mu.Lock()
 		r.since, r.superseded = map[int32]time.Time{}, nil
 		r.mu.Unlock()
 		return nil, nil
 	}
-	prim, err := r.P.Primaries(ctx)
+	catalog, err := r.P.Primaries(ctx)
 	if err != nil {
 		return nil, err
 	}
+	// The same for the groups of a task. The others go on: a failover that waits for an operator, or that is started again and again for a server that
+	// does not answer, must not keep a group down that it does not touch.
+	prim := map[int32]string{}
+	r.mu.Lock()
+	for g, server := range catalog {
+		if busy.Has(g) {
+			delete(r.since, g)
+			delete(r.superseded, g)
+			continue
+		}
+		prim[g] = server
+	}
+	r.mu.Unlock()
 	done := r.retake(ctx, prim)
 	for g, server := range prim {
 		st, serr := r.P.State(ctx, server, g)
@@ -107,7 +151,7 @@ func (r *Repair) Step(ctx context.Context) ([]int32, error) {
 			continue
 		}
 		// Look at the tasks again just before: a task that began meanwhile owns the hold.
-		if busy, err := r.P.Unfinished(ctx); err != nil || busy {
+		if busy, err := r.P.Busy(ctx); err != nil || busy.Has(g) {
 			continue
 		}
 		r.P.Log("repairing a group that a switchover left held", "group", g, "server", server, "quiesced", st.Quiesced, "relinquished", st.Relinquished)
@@ -174,7 +218,7 @@ func (r *Repair) Run(ctx context.Context) {
 	}
 }
 
-// retake looks for groups whose epoch a majority records for another server than the catalog primary while no failover is unfinished: a
+// retake looks for groups whose epoch a majority records for another server than the catalog primary while no failover of the group is unfinished: a
 // promotion took the epoch and did not happen, or the catalog did not follow. After Grace the primary's server is told to look (it decides
 // itself, after asking the owner of the epoch). Its server is held back then and takes neither the state nor the resume call.
 func (r *Repair) retake(ctx context.Context, prim map[int32]string) []int32 {
@@ -218,7 +262,7 @@ func (r *Repair) retake(ctx context.Context, prim map[int32]string) []int32 {
 		if !seen || r.now().Sub(first) < orDur(r.Grace, time.Minute) {
 			continue
 		}
-		if busy, err := r.P.Unfinished(ctx); err != nil || busy {
+		if busy, err := r.P.Busy(ctx); err != nil || busy.Has(g) {
 			continue
 		}
 		term, terr := r.P.Term(ctx)

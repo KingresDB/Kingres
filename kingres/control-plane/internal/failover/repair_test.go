@@ -5,6 +5,7 @@ package failover
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
@@ -17,7 +18,8 @@ type repairFake struct {
 	prim       map[int32]string
 	states     map[int32]State
 	stateErr   map[int32]error
-	busy       []bool // the answers of Unfinished in order (the last repeats)
+	busy       []bool  // the answers of Busy in order (the last repeats): a task that has all groups
+	busyOf     []int32 // the groups of an unfinished task
 	busyN      int
 	resumeErr  error
 	resumed    []int32
@@ -68,16 +70,22 @@ func (f *repairFake) Unquiesce(_ context.Context, _ string, g int32, term int64)
 	f.unquiesced = append(f.unquiesced, g)
 	return nil
 }
-func (f *repairFake) Unfinished(context.Context) (bool, error) {
+func (f *repairFake) Busy(context.Context) (BusyGroups, error) {
+	if len(f.busyOf) != 0 {
+		var b BusyGroups
+		in, _ := json.Marshal(Input{Mode: ModeHard, Groups: f.busyOf})
+		b.add(KindFailover, in)
+		return b, nil
+	}
 	if len(f.busy) == 0 {
-		return false, nil
+		return BusyGroups{}, nil
 	}
 	n := f.busyN
 	f.busyN++
 	if n >= len(f.busy) {
 		n = len(f.busy) - 1
 	}
-	return f.busy[n], nil
+	return BusyGroups{All: f.busy[n]}, nil
 }
 func (f *repairFake) Log(string, ...any) {}
 
@@ -346,5 +354,76 @@ func TestRepairAsksAPrimaryThatRefusesItsStateToEndAHandOver(t *testing.T) {
 				t.Fatalf("asked %v", f.retakes)
 			}
 		})
+	}
+}
+
+// An unfinished failover keeps the repair from its own groups only: a paused one of another group does not keep this one down.
+func TestRepairLeavesOnlyTheGroupsOfATaskAlone(t *testing.T) {
+	ctx := context.Background()
+	refused := &CallError{Status: 409, Code: "fenced"}
+	run := func(busy []int32) (retaken, resumed []int32) {
+		f := &repairFake{prim: map[int32]string{1: "a", 2: "c", 3: "b"}, busyOf: busy,
+			epochs:   map[int32]GroupEpoch{1: {Epoch: 1, Owner: "a"}, 2: {Epoch: 1, Owner: "c"}},
+			states:   map[int32]State{3: {Relinquished: true}},
+			stateErr: map[int32]error{1: refused, 2: refused}}
+		r, now := newRepair(f)
+		for range 2 {
+			if _, err := r.Step(ctx); err != nil {
+				t.Fatal(err)
+			}
+			*now = now.Add(2 * time.Minute)
+		}
+		for _, x := range f.retakes {
+			retaken = append(retaken, x.Group)
+		}
+		slices.Sort(retaken)
+		return retaken, f.resumed
+	}
+	for _, c := range []struct{ busy, retaken, resumed []int32 }{
+		{nil, []int32{1, 2}, []int32{3}},
+		{[]int32{2}, []int32{1}, []int32{3}},
+		{[]int32{1, 3}, []int32{2}, nil},
+		{[]int32{2, 0}, nil, nil},
+	} {
+		if a, b := run(c.busy); !slices.Equal(a, c.retaken) || !slices.Equal(b, c.resumed) {
+			t.Errorf("a task of %v: retaken %v, resumed %v", c.busy, a, b)
+		}
+	}
+}
+
+// The grace starts again when a task had the group meanwhile.
+func TestRepairCountsTheGraceFromTheEndOfATask(t *testing.T) {
+	f := &repairFake{prim: map[int32]string{1: "a"}, epochs: map[int32]GroupEpoch{1: {Epoch: 1, Owner: "a"}},
+		stateErr: map[int32]error{1: &CallError{Status: 409, Code: "fenced"}}}
+	r, now := newRepair(f)
+	for i, busy := range [][]int32{nil, {1}, nil, nil} {
+		f.busyOf = busy
+		if _, err := r.Step(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if want := i == 3; (len(f.retakes) != 0) != want {
+			t.Fatalf("look %d: asked %v", i, f.retakes)
+		}
+		*now = now.Add(2 * time.Minute)
+	}
+}
+
+func TestBusyGroupsOfATask(t *testing.T) {
+	for name, c := range map[string]struct {
+		kind, input string
+		all, one    bool
+	}{
+		"its groups":       {KindFailover, `{"mode":"hard","groups":[2]}`, false, true},
+		"another group":    {KindFailover, `{"mode":"hard","groups":[3]}`, false, false},
+		"the map group":    {KindFailover, `{"mode":"hard","groups":[3,0]}`, true, true},
+		"no groups":        {KindFailover, `{"mode":"hard"}`, true, true},
+		"unreadable input": {KindFailover, `{`, true, true},
+		"a restore":        {KindRestore, `{"mode":"restore","groups":[3]}`, true, true},
+	} {
+		var b BusyGroups
+		b.add(c.kind, []byte(c.input))
+		if b.All != c.all || b.Has(2) != c.one {
+			t.Errorf("%s: %+v", name, b)
+		}
 	}
 }

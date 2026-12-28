@@ -81,4 +81,4 @@ func (p *repairPorts) Unquiesce(ctx context.Context, server string, group int32,
 	return p.mf.peers.Unquiesce(ctx, server, failover.QuiesceRequest{Group: group, ExpectedTerm: term})
 }
 
-func (p *repairPorts) Unfinished(ctx context.Context) (bool, error) { return p.fos.Unfinished(ctx) }
+func (p *repairPorts) Busy(ctx context.Context) (failover.BusyGroups, error) { return p.fos.Busy(ctx) }

@@ -11,6 +11,7 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 ### Changed (issue 120)
 
 - An old primary that a planned switchover had stopped comes back by itself after a promotion that did not happen: the retake ends the mark of the hand-over, after proof from every server.
+- The repair of a held primary waits only for an unfinished failover of its own group. A failover of another group that waited for an operator kept it from coming back (a failover with the map group and a restore of the preferred primaries still count for every group).
 - A failover that pauses because data could be lost names both ways out, cancelling first (`kingres-cli task cancel`, or `failover abandon` for the map group), then `allowDataLoss`.
 
 ### Benchmarks (issue 119)

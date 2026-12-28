@@ -1053,6 +1053,29 @@ func (s *Service) Unfinished(ctx context.Context) (bool, error) {
 	return a != nil, err
 }
 
+// Busy says which groups the unfinished tasks of the failover class have (the repair leaves those alone).
+func (s *Service) Busy(ctx context.Context) (BusyGroups, error) {
+	var out BusyGroups
+	err := s.sys(ctx, func(c *pgx.Conn) error {
+		out = BusyGroups{}
+		rows, err := c.Query(ctx, `SELECT kind, input FROM kingres_cp.task WHERE kind IN ($1, $2) AND state IN ('pending', 'running', 'paused')`, KindFailover, KindRestore)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var kind string
+			var input []byte
+			if err := rows.Scan(&kind, &input); err != nil {
+				return err
+			}
+			out.add(kind, input)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
 // LastTaskOf is the last failover task that had the group (0: none, or it cannot be read).
 func (s *Service) LastTaskOf(ctx context.Context, group int32) int64 {
 	var id int64
