@@ -122,3 +122,89 @@ func TestUnquiesceDoesNotRestoreOverAStandby(t *testing.T) {
 		t.Fatalf("a primary: %q, held %v", got, m.Quiesced(1))
 	}
 }
+
+// A base backup and pg_rewind copy the files of a held primary, the backup of its rules included. The copy is not held and has the rules in force.
+func TestACopyOfAHeldPrimaryIsNotHeld(t *testing.T) {
+	const real = "hostssl all app 0.0.0.0/0 scram-sha-256\nlocal all all peer\n"
+	held := func(m *Manager, fs *fakeServer, id int) {
+		m.runner = func(ctx context.Context, prog string, args ...string) (string, error) {
+			if prog == "pg_rewind" {
+				prog = "true"
+			}
+			out, err := "", error(nil)
+			if prog != "true" {
+				out, err = fs.run(ctx, prog, args...)
+			}
+			if prog == "pg_basebackup" || prog == "true" {
+				data, _ := m.DataDir(id)
+				for name, text := range map[string]string{"pg_hba.conf": HoldRules(real), hbaBackupName: real} {
+					if werr := os.WriteFile(filepath.Join(data, name), []byte(text), 0o600); werr != nil {
+						t.Fatal(werr)
+					}
+				}
+			}
+			return out, err
+		}
+	}
+	check := func(what string, m *Manager, id int) {
+		t.Helper()
+		data, _ := m.DataDir(id)
+		if got, _ := os.ReadFile(filepath.Join(data, "pg_hba.conf")); string(got) != real || m.Quiesced(id) {
+			t.Errorf("%s: rules %q, held %v", what, got, m.Quiesced(id))
+		}
+	}
+	ctx := context.Background()
+	fs := &fakeServer{}
+	m := newFakeManager(t, fs)
+	held(m, fs, 101)
+	if err := m.InitStandby(ctx, StandbySpec{ID: 101, Settings: standbySettings(57011), Conninfo: "host=x", Slot: "s"}); err != nil {
+		t.Fatal(err)
+	}
+	check("a new standby", m, 101)
+
+	fs = &fakeServer{}
+	m = newFakeManager(t, fs)
+	id := newStandbyDir(t, m, 57012, false)
+	held(m, fs, id)
+	if err := m.RebaseStandby(ctx, id, StandbySpec{ID: id, Settings: standbySettings(57012), Conninfo: "host=x", Slot: "s"}); err != nil {
+		t.Fatal(err)
+	}
+	check("a standby that is copied again", m, id)
+	if _, err := m.Rewind(ctx, id, "host=x"); err != nil {
+		t.Fatal(err)
+	}
+	check("a rewound primary", m, id)
+}
+
+// A standby made by an older release while its primary was held loses the file at the next look, and a promoted one keeps the rule that lets kingresd in.
+func TestAHoldThatCameWithACopyIsHealed(t *testing.T) {
+	m := accessRig(t, 1, 101)
+	ctx := context.Background()
+	d101, _ := m.DataDir(101)
+	stale := func() {
+		if err := os.WriteFile(filepath.Join(d101, hbaBackupName), []byte("host all all 10.0.0.0/8 scram-sha-256\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := m.SyncAccess(ctx, 1, 101, "kingres"); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := os.ReadFile(filepath.Join(d101, "pg_hba.conf"))
+	stale()
+	if _, err := m.SyncAccess(ctx, 1, 101, "kingres"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(d101, "pg_hba.conf")); string(got) != string(want) || m.Quiesced(101) {
+		t.Fatalf("a standby: %q, held %v", got, m.Quiesced(101))
+	}
+	stale()
+	if err := m.WriteRole(101, Role{Group: 1, Role: RolePrimary, Origin: OriginCopy}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Unquiesce(ctx, 101); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(d101, "pg_hba.conf")); !strings.Contains(string(got), "peer map="+StandbyIdentMap) || m.Quiesced(101) {
+		t.Fatalf("a promoted copy: %q, held %v", got, m.Quiesced(101))
+	}
+}
