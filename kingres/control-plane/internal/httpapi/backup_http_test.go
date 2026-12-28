@@ -124,16 +124,16 @@ func TestBackupOperationsMatchTheContract(t *testing.T) {
 		body                          any
 		leader                        bool
 	}{
-		{"getBackupOverview", "GET", "/api/v1/backup", ro, "200", 200, nil, false},
-		{"getBackupSettings", "GET", "/api/v1/backup/settings", ro, "200", 200, nil, false},
+		{"getBackupOverview", "GET", "/api/v1/backup", ro, "200", 200, nil, true},
+		{"getBackupSettings", "GET", "/api/v1/backup/settings", ro, "200", 200, nil, true},
 		{"updateBackupSettings", "PATCH", "/api/v1/backup/settings", admin, "200", 200, map[string]any{"archive": map[string]any{"timeoutSeconds": 600}}, true},
-		{"listBackupRepositories", "GET", "/api/v1/backup/repositories", ro, "200", 200, nil, false},
+		{"listBackupRepositories", "GET", "/api/v1/backup/repositories", ro, "200", 200, nil, true},
 		{"createBackupRepository", "POST", "/api/v1/backup/repositories", admin, "201", 201, map[string]any{"name": "second", "kind": "directory", "directory": "/var/lib/kingres/r2"}, true},
-		{"getBackupRepository", "GET", "/api/v1/backup/repositories/1", ro, "200", 200, nil, false},
-		{"getBackupArchive", "GET", "/api/v1/backup/archive", ro, "200", 200, nil, false},
-		{"listBackupLineages", "GET", "/api/v1/backup/lineages", ro, "200", 200, nil, false},
-		{"listBackups", "GET", "/api/v1/backup/backups?kind=full&state=complete&lineageId=1", ro, "200", 200, nil, false},
-		{"getBackup", "GET", "/api/v1/backup/backups/1", ro, "200", 200, nil, false},
+		{"getBackupRepository", "GET", "/api/v1/backup/repositories/1", ro, "200", 200, nil, true},
+		{"getBackupArchive", "GET", "/api/v1/backup/archive", ro, "200", 200, nil, true},
+		{"listBackupLineages", "GET", "/api/v1/backup/lineages", ro, "200", 200, nil, true},
+		{"listBackups", "GET", "/api/v1/backup/backups?kind=full&state=complete&lineageId=1", ro, "200", 200, nil, true},
+		{"getBackup", "GET", "/api/v1/backup/backups/1", ro, "200", 200, nil, true},
 	} {
 		w := e.do(req{method: c.method, path: c.path, bearer: c.tok, body: c.body})
 		if w.Code != c.code {

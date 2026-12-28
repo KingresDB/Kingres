@@ -127,8 +127,8 @@ func TestVerifyAndScheduleOperationsMatchTheContract(t *testing.T) {
 		forwarded                bool
 	}{
 		{"verifyBackup", "POST", "/api/v1/backup/backups/7/verify", "202", 202, opsTok, map[string]any{"level": "restore"}, true},
-		{"listBackupSchedules", "GET", "/api/v1/backup/schedules", "200", 200, ro, nil, false},
-		{"getBackupSchedule", "GET", "/api/v1/backup/schedules/1", "200", 200, ro, nil, false},
+		{"listBackupSchedules", "GET", "/api/v1/backup/schedules", "200", 200, ro, nil, true},
+		{"getBackupSchedule", "GET", "/api/v1/backup/schedules/1", "200", 200, ro, nil, true},
 		{"createBackupSchedule", "POST", "/api/v1/backup/schedules", "201", 201, admin, body, true},
 		{"updateBackupSchedule", "PUT", "/api/v1/backup/schedules/1", "200", 200, admin, body, true},
 		{"deleteBackupSchedule", "DELETE", "/api/v1/backup/schedules/1", "204", 204, admin, nil, true},
