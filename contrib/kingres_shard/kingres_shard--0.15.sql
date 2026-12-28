@@ -25235,25 +25235,57 @@ $$;
 REVOKE ALL ON FUNCTION kingres.internal_tree(pg_catalog.regclass) FROM PUBLIC;
 
 CREATE FUNCTION kingres.internal_lock_definition(
-p_relid pg_catalog.regclass)
+p_relid pg_catalog.regclass, p_bounded pg_catalog.bool DEFAULT false)
     RETURNS void
     LANGUAGE plpgsql
     SET search_path = pg_catalog, kingres, pg_temp
     AS $$
+DECLARE
+    v_lt     pg_catalog.text := pg_catalog.current_setting('lock_timeout');
+    v_rows   pg_catalog.text := $q$SELECT 1 FROM pg_catalog.pg_class c
+         WHERE c.oid IN (SELECT x.relid FROM kingres.internal_tree($1) x
+                         UNION ALL
+                         SELECT i.indexrelid FROM kingres.internal_tree($1) x JOIN pg_catalog.pg_index i ON i.indrelid OPERATOR(pg_catalog.=) x.relid)
+         ORDER BY c.oid FOR UPDATE$q$;
+    v_cols   pg_catalog.text := $q$SELECT 1 FROM pg_catalog.pg_attribute a
+         WHERE a.attrelid IN (SELECT x.relid FROM kingres.internal_tree($1) x) AND a.attnum OPERATOR(pg_catalog.>) 0
+         ORDER BY a.attrelid, a.attnum FOR UPDATE$q$;
+    v_nowait pg_catalog.text := CASE WHEN p_bounded THEN ' NOWAIT' ELSE '' END;
+    v_end    pg_catalog.timestamptz;
 BEGIN
     PERFORM kingres.internal_require_superuser();
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_class c WHERE c.oid OPERATOR(pg_catalog.=) p_relid::pg_catalog.oid AND c.relkind IN ('r', 'p')) THEN
         PERFORM kingres.internal_lock_table(p_relid, 'SHARE UPDATE EXCLUSIVE');
+        -- a wait for the table may have left its own lock_timeout behind
+        PERFORM pg_catalog.set_config('lock_timeout', v_lt, true);
         -- GRANT and ALTER INDEX ... SET take no lock of the table: they update these catalog rows, so the rows are locked too.
-        -- A statement that has not committed is waited for; a later one waits until this transaction ends.
-        PERFORM 1 FROM pg_catalog.pg_class c
-         WHERE c.oid IN (SELECT x.relid FROM kingres.internal_tree(p_relid) x
-                         UNION ALL
-                         SELECT i.indexrelid FROM kingres.internal_tree(p_relid) x JOIN pg_catalog.pg_index i ON i.indrelid OPERATOR(pg_catalog.=) x.relid)
-         ORDER BY c.oid FOR UPDATE;
-        PERFORM 1 FROM pg_catalog.pg_attribute a
-         WHERE a.attrelid IN (SELECT x.relid FROM kingres.internal_tree(p_relid) x) AND a.attnum OPERATOR(pg_catalog.>) 0
-         ORDER BY a.attrelid, a.attnum FOR UPDATE;
+        -- A statement that has not committed is waited for; a later one waits until this transaction ends.  A blocking call waits
+        -- as its session says.  An online operation (p_bounded) holds the cluster lock, so it waits as for a lock of the table:
+        -- it tries without waiting for a while, then queues once for at most kingres_shard.rebuild_lock_timeout.
+        v_end := pg_catalog.clock_timestamp() OPERATOR(pg_catalog.+)
+                 pg_catalog.make_interval(secs => (kingres.internal_setting('kingres_shard.rebuild_switch_timeout')::pg_catalog.int4 OPERATOR(pg_catalog./) 4) OPERATOR(pg_catalog./) 1000.0);
+        LOOP
+            BEGIN
+                EXECUTE v_rows OPERATOR(pg_catalog.||) v_nowait USING p_relid;
+                EXECUTE v_cols OPERATOR(pg_catalog.||) v_nowait USING p_relid;
+                EXIT;
+            EXCEPTION WHEN lock_not_available THEN
+                IF NOT p_bounded THEN
+                    RAISE;
+                END IF;
+                IF v_nowait OPERATOR(pg_catalog.=) '' THEN
+                    RAISE EXCEPTION 'could not lock the definition of table %: a transaction that has not ended changes its privileges, its columns or an index of it', p_relid
+                        USING ERRCODE = 'lock_not_available', HINT = 'End that transaction and start the operation again.';
+                END IF;
+            END;
+            IF pg_catalog.clock_timestamp() OPERATOR(pg_catalog.>=) v_end THEN
+                PERFORM pg_catalog.set_config('lock_timeout', pg_catalog.current_setting('kingres_shard.rebuild_lock_timeout'), true);
+                v_nowait := '';
+            ELSE
+                PERFORM pg_catalog.pg_sleep(0.005 OPERATOR(pg_catalog.+) pg_catalog.random() OPERATOR(pg_catalog.*) 0.015);
+            END IF;
+        END LOOP;
+        PERFORM pg_catalog.set_config('lock_timeout', v_lt, true);
     END IF;
 END;
 $$;
@@ -25340,7 +25372,7 @@ BEGIN
     PERFORM kingres.internal_require_superuser();
     PERFORM kingres.internal_require_map_group();
     LOCK TABLE kingres.map_version IN EXCLUSIVE MODE;
-    PERFORM kingres.internal_lock_definition(p_relid);
+    PERFORM kingres.internal_lock_definition(p_relid, true);
     RETURN kingres.internal_begin_table_operation_body(p_kind, p_relid, p_options);
 END;
 $$;
@@ -25355,7 +25387,7 @@ BEGIN
     PERFORM kingres.internal_require_superuser();
     PERFORM kingres.internal_require_map_group();
     LOCK TABLE kingres.map_version IN EXCLUSIVE MODE;
-    PERFORM kingres.internal_lock_definition(p_relid);
+    PERFORM kingres.internal_lock_definition(p_relid, true);
     RETURN kingres.internal_begin_dist_operation_body(p_kind, p_relid, p_options);
 END;
 $$;
@@ -25378,7 +25410,7 @@ BEGIN
      WHERE (o.spec OPERATOR(pg_catalog.->>) 'relid')::pg_catalog.oid OPERATOR(pg_catalog.=) p_relid::pg_catalog.oid
        AND o.phase OPERATOR(pg_catalog.=) 'shadow' AND NOT (o.spec OPERATOR(pg_catalog.?) 'mirror');
     IF v_op IS NOT NULL THEN
-        PERFORM kingres.internal_lock_definition(p_relid);
+        PERFORM kingres.internal_lock_definition(p_relid, true);
         SELECT u.func AS name, u.owner AS owner, u.via AS via INTO r FROM kingres.internal_untrusted_functions(p_relid) u ORDER BY 1 LIMIT 1;
         IF FOUND THEN
             RAISE EXCEPTION 'function %, reached from %, belongs to the role "%", who is not a superuser; the copy would run it with the rights of the caller on every node', r.name, r.via, r.owner
@@ -25425,7 +25457,7 @@ SELECT kingres.internal_copy_function_acl('kingres.internal_shadow_script_body(r
 REVOKE ALL ON FUNCTION kingres.internal_shadow_script_body(regclass, name, int, int, text) FROM PUBLIC;
 SELECT kingres.internal_copy_function_acl('kingres.internal_retire_table_body(regclass, bigint)'::regprocedure, 'kingres.internal_retire_table(regclass, bigint)'::regprocedure);
 REVOKE ALL ON FUNCTION kingres.internal_retire_table_body(regclass, bigint) FROM PUBLIC;
-REVOKE ALL ON FUNCTION kingres.internal_lock_definition(pg_catalog.regclass), kingres.internal_table_definition(pg_catalog.regclass) FROM PUBLIC;
+REVOKE ALL ON FUNCTION kingres.internal_lock_definition(pg_catalog.regclass, pg_catalog.bool), kingres.internal_table_definition(pg_catalog.regclass) FROM PUBLIC;
 COMMENT ON FUNCTION kingres.undistribute_table(regclass, bool, int) IS
     'Turn a distributed or reference table back into a plain table on one node; writers wait for the copy';
 COMMENT ON FUNCTION kingres.alter_distributed_table(regclass, name, int, text, bool) IS
@@ -25512,7 +25544,10 @@ CREATE FUNCTION kingres.internal_publications_of(p_kind text, p_relid pg_catalog
 DECLARE
     v_dt    kingres.dist_table%ROWTYPE;
     v_names pg_catalog.text[];
+    v_kept  pg_catalog.text[];
+    v_keeper pg_catalog.int4;
     v_sql   pg_catalog.text;
+    v_node_sql pg_catalog.text;
     v_res   pg_catalog.text;
     nd      pg_catalog.record;
 BEGIN
@@ -25526,18 +25561,27 @@ BEGIN
                (p_options OPERATOR(pg_catalog.->>) 'bucket_count')::pg_catalog.int4, p_options OPERATOR(pg_catalog.->>) 'colocate_with') THEN
         RETURN;
     END IF;
-    SELECT pg_catalog.array_agg(pg_catalog.format('%I.%I', n.nspname, c.relname)) INTO v_names
+    -- undistribute keeps a reference table as it is on the target node (no new table there), and drops it on every other node
+    IF p_kind OPERATOR(pg_catalog.=) 'undistribute' THEN
+        v_keeper := kingres.internal_group_node(COALESCE((p_options OPERATOR(pg_catalog.->>) 'target_group')::pg_catalog.int4, 0));
+    END IF;
+    SELECT pg_catalog.array_agg(pg_catalog.format('%I.%I', n.nspname, c.relname)),
+           pg_catalog.array_agg(pg_catalog.format('%I.%I', n.nspname, c.relname)) FILTER (WHERE EXISTS
+               (SELECT 1 FROM kingres.dist_table r WHERE r.relid::pg_catalog.oid OPERATOR(pg_catalog.=) c.oid AND r.method OPERATOR(pg_catalog.=) 'reference'))
+      INTO v_names, v_kept
       FROM (SELECT p_relid::pg_catalog.oid AS relid
             UNION
             SELECT comp.relid::pg_catalog.oid FROM kingres.internal_fk_component(p_relid, true) comp
              WHERE p_kind OPERATOR(pg_catalog.=) 'undistribute' AND COALESCE((p_options OPERATOR(pg_catalog.->>) 'cascade_via_foreign_keys')::pg_catalog.bool, false)
+               -- (the online form changes the named table only)
+               AND (p_options OPERATOR(pg_catalog.->>) 'mode') IS DISTINCT FROM 'online'
             UNION
             SELECT d.relid::pg_catalog.oid FROM kingres.dist_table d
              WHERE p_kind OPERATOR(pg_catalog.=) 'alter' AND d.colocation_id OPERATOR(pg_catalog.=) v_dt.colocation_id AND d.method OPERATOR(pg_catalog.=) 'hash'
                AND COALESCE((p_options OPERATOR(pg_catalog.->>) 'cascade_to_colocated')::pg_catalog.bool, false)) m
       JOIN pg_catalog.pg_class c ON c.oid OPERATOR(pg_catalog.=) m.relid
       JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace;
-    v_sql := pg_catalog.format($q$
+    v_sql := $q$
         WITH RECURSIVE t AS (SELECT q, pg_catalog.to_regclass(q) AS r FROM pg_catalog.unnest(%L::pg_catalog.text[]) q),
              tree AS (SELECT t.q, t.r::pg_catalog.oid AS relid FROM t WHERE t.r IS NOT NULL
                       UNION SELECT tree.q, i.inhrelid FROM tree JOIN pg_catalog.pg_inherits i ON i.inhparent OPERATOR(pg_catalog.=) tree.relid)
@@ -25550,14 +25594,17 @@ BEGIN
                 SELECT t.q, p.pubname, true
                   FROM t JOIN pg_catalog.pg_class c ON c.oid OPERATOR(pg_catalog.=) t.r
                   JOIN pg_catalog.pg_publication p ON p.puballtables OR EXISTS (SELECT 1 FROM pg_catalog.pg_publication_namespace pn
-                        WHERE pn.pnpubid OPERATOR(pg_catalog.=) p.oid AND pn.pnnspid OPERATOR(pg_catalog.=) c.relnamespace)) z $q$, v_names);
+                        WHERE pn.pnpubid OPERATOR(pg_catalog.=) p.oid AND pn.pnnspid OPERATOR(pg_catalog.=) c.relnamespace)) z $q$;
     -- the partitions are read from pg_inherits: pg_partition_tree() keeps a lock of the table, which the switch of an online
     -- operation would wait for
     FOR nd IN SELECT n.node_id FROM kingres.node n WHERE n.role OPERATOR(pg_catalog.=) 'primary' AND n.is_active ORDER BY n.node_id LOOP
+        v_node_sql := pg_catalog.format(v_sql, CASE WHEN nd.node_id OPERATOR(pg_catalog.=) v_keeper
+            THEN ARRAY(SELECT u.q FROM pg_catalog.unnest(v_names) u(q) WHERE u.q OPERATOR(pg_catalog.<>) ALL (COALESCE(v_kept, '{}'::pg_catalog.text[])))
+            ELSE v_names END);
         IF nd.node_id OPERATOR(pg_catalog.=) (SELECT l.node_id FROM kingres.local_node l) THEN
-            EXECUTE v_sql INTO v_res;
+            EXECUTE v_node_sql INTO v_res;
         ELSE
-            v_res := kingres.internal_exec_scalar(nd.node_id, v_sql,
+            v_res := kingres.internal_exec_scalar(nd.node_id, v_node_sql,
                 (SELECT s.setting::pg_catalog.int4 OPERATOR(pg_catalog.*) 2000 FROM pg_catalog.pg_settings s WHERE s.name OPERATOR(pg_catalog.=) 'kingres_shard.node_timeout'));
         END IF;
         RETURN QUERY SELECT nd.node_id, x.tbl, x.name, x.broad
@@ -25596,11 +25643,11 @@ BEGIN
     END IF;
     IF p_kind IN ('undistribute', 'alter') THEN
         RETURN QUERY SELECT DISTINCT 'publication_of_all'::pg_catalog.text, x.name,
-                            pg_catalog.format('publication "%s" publishes every table or the schema: the new table is in it, but a subscriber needs ALTER SUBSCRIPTION ... REFRESH PUBLICATION and can stop at a temporary table of the copy', x.name)
+                            pg_catalog.format('publication "%s" publishes every table or the schema: the new table is in it, but a running subscription can stop at a temporary table of the copy and then has to be dropped and created again, with a new copy of its tables', x.name)
                        FROM kingres.internal_publications_of(p_kind, p_relid, p_options) x WHERE x.broad ORDER BY 2;
     ELSE
         RETURN QUERY SELECT 'publication_of_all'::pg_catalog.text, p.pubname::pg_catalog.text,
-                            pg_catalog.format('publication "%s" publishes every table or the schema: the new table is in it, but a subscriber needs ALTER SUBSCRIPTION ... REFRESH PUBLICATION and can stop at a temporary table of the copy', p.pubname)
+                            pg_catalog.format('publication "%s" publishes every table or the schema: the new table is in it, but a running subscription can stop at a temporary table of the copy and then has to be dropped and created again, with a new copy of its tables', p.pubname)
                        FROM pg_catalog.pg_class c JOIN pg_catalog.pg_publication p ON p.puballtables OR EXISTS (SELECT 1 FROM pg_catalog.pg_publication_namespace pn
                              WHERE pn.pnpubid OPERATOR(pg_catalog.=) p.oid AND pn.pnnspid OPERATOR(pg_catalog.=) c.relnamespace)
                       WHERE c.oid OPERATOR(pg_catalog.=) p_relid::pg_catalog.oid ORDER BY 2;
@@ -25609,36 +25656,47 @@ END;
 $$;
 REVOKE ALL ON FUNCTION kingres.internal_publications_of(text, pg_catalog.regclass, jsonb), kingres.internal_not_carried(text, pg_catalog.regclass, jsonb) FROM PUBLIC;
 
--- A publication that was given an old table while an online operation ran: after the swap, in its transaction, the old
--- tables are in the schema of the extension, on every node.
-CREATE FUNCTION kingres.internal_require_old_unpublished()
+-- A publication that was given a table of an online operation while it ran: after the swap, in its transaction, the old table
+-- and its partitions have the names that the swap recorded (other tables of the schema of the extension are not looked at).
+CREATE FUNCTION kingres.internal_require_old_unpublished(p_op pg_catalog.int8)
     RETURNS void
     LANGUAGE plpgsql
     SET search_path = pg_catalog, kingres, pg_temp
     AS $$
 DECLARE
-    v_sql pg_catalog.text := $q$SELECT pg_catalog.string_agg(DISTINCT p.pubname::pg_catalog.text, ', ')
-          FROM pg_catalog.pg_publication_rel pr JOIN pg_catalog.pg_publication p ON p.oid OPERATOR(pg_catalog.=) pr.prpubid
-          JOIN pg_catalog.pg_class c ON c.oid OPERATOR(pg_catalog.=) pr.prrelid JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) c.relnamespace
-         WHERE n.nspname OPERATOR(pg_catalog.=) 'kingres' AND p.pubname !~ '^ks_'$q$;
+    v_sql pg_catalog.text := $q$WITH RECURSIVE tree AS (
+            SELECT pg_catalog.to_regclass(%L)::pg_catalog.oid AS relid
+            UNION SELECT i.inhrelid FROM tree JOIN pg_catalog.pg_inherits i ON i.inhparent OPERATOR(pg_catalog.=) tree.relid)
+        SELECT pg_catalog.string_agg(DISTINCT p.pubname::pg_catalog.text, ', ')
+          FROM tree JOIN pg_catalog.pg_publication_rel pr ON pr.prrelid OPERATOR(pg_catalog.=) tree.relid
+          JOIN pg_catalog.pg_publication p ON p.oid OPERATOR(pg_catalog.=) pr.prpubid
+         WHERE p.pubname !~ '^ks_'$q$;
     v_res pg_catalog.text;
-    nd    pg_catalog.record;
+    r     pg_catalog.record;
 BEGIN
-    FOR nd IN SELECT n.node_id FROM kingres.node n WHERE n.role OPERATOR(pg_catalog.=) 'primary' AND n.is_active ORDER BY n.node_id LOOP
-        IF nd.node_id OPERATOR(pg_catalog.=) (SELECT l.node_id FROM kingres.local_node l) THEN
-            EXECUTE v_sql INTO v_res;
+    -- an operation on a distributed table records the old table of every node; any other has it on this node only
+    FOR r IN SELECT e.key::pg_catalog.int4 AS node_id, e.value AS name, o.spec OPERATOR(pg_catalog.->>) 'table' AS tbl
+                 FROM kingres.table_operation o, pg_catalog.jsonb_each_text(o.spec OPERATOR(pg_catalog.->) 'old_copies') e
+                WHERE o.op_id OPERATOR(pg_catalog.=) p_op
+                UNION ALL
+               SELECT l.node_id, pg_catalog.format('kingres.%I', i.old_name), o.spec OPERATOR(pg_catalog.->>) 'table'
+                 FROM kingres.table_operation o JOIN kingres.table_operation_item i ON i.op_id OPERATOR(pg_catalog.=) o.op_id, kingres.local_node l
+                WHERE o.op_id OPERATOR(pg_catalog.=) p_op AND NOT (o.spec OPERATOR(pg_catalog.?) 'old_copies') AND i.old_name IS NOT NULL
+                ORDER BY 1 LOOP
+        IF r.node_id OPERATOR(pg_catalog.=) (SELECT l.node_id FROM kingres.local_node l) THEN
+            EXECUTE pg_catalog.format(v_sql, r.name) INTO v_res;
         ELSE
-            v_res := kingres.internal_branch_scalar(nd.node_id, v_sql);
+            v_res := kingres.internal_branch_scalar(r.node_id, pg_catalog.format(v_sql, r.name));
         END IF;
         IF NULLIF(v_res, '') IS NOT NULL THEN
-            RAISE EXCEPTION 'publication % publishes the old table on node %: the new table would not be in it', v_res, nd.node_id
+            RAISE EXCEPTION 'publication % publishes the old table of "%" (or a partition of it) on node %: the new table would not be in it', v_res, r.tbl, r.node_id
                 USING ERRCODE = 'object_not_in_prerequisite_state',
-                      HINT = 'Take the table out of the publication, or cancel the operation with kingres.cancel_table_operation().';
+                      HINT = 'Take the table out of the publication on that node and start the operation again (an operation run step by step with kingres.table_operation_advance() can be advanced again, or cancelled).';
         END IF;
     END LOOP;
 END;
 $$;
-REVOKE ALL ON FUNCTION kingres.internal_require_old_unpublished() FROM PUBLIC;
+REVOKE ALL ON FUNCTION kingres.internal_require_old_unpublished(pg_catalog.int8) FROM PUBLIC;
 
 ALTER FUNCTION kingres.internal_switch_attempt(bigint) RENAME TO internal_switch_attempt_body;
 CREATE FUNCTION kingres.internal_switch_attempt(p_op bigint)
@@ -25651,7 +25709,7 @@ DECLARE
 BEGIN
     PERFORM kingres.internal_require_superuser();
     v_old := kingres.internal_switch_attempt_body(p_op);
-    PERFORM kingres.internal_require_old_unpublished();
+    PERFORM kingres.internal_require_old_unpublished(p_op);
     RETURN v_old;
 END;
 $$;
@@ -25669,7 +25727,7 @@ DECLARE
 BEGIN
     PERFORM kingres.internal_require_superuser();
     v_old := kingres.internal_switch_attempt_dist_body(p_op);
-    PERFORM kingres.internal_require_old_unpublished();
+    PERFORM kingres.internal_require_old_unpublished(p_op);
     RETURN v_old;
 END;
 $$;
