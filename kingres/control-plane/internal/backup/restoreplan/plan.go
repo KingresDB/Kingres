@@ -219,9 +219,13 @@ type Inputs struct {
 	Groups map[int]Group
 	// LiveGroups are the groups that have an active primary now; nil means "not read" (the check of the topology is then left out).
 	LiveGroups []int
-	Store      repo.Store
-	Servers    []Server
-	Now        time.Time
+	// Moved, Uncertain and Members say for a restore of a cluster which primaries ran on another server at the restore point (Placement), and which servers there are.
+	Moved     []MovedPrimary
+	Uncertain []int
+	Members   []string
+	Store     repo.Store
+	Servers   []Server
+	Now       time.Time
 	// ReservePercent is restore.scratchReservePercent; ReplayMBps is restore.assumedReplayMegabytesPerSecond; ReadMBps the read rate of the probe (0: not measured).
 	ReservePercent int
 	ReplayMBps     float64
@@ -520,6 +524,13 @@ func Build(ctx context.Context, in Inputs) (Plan, error) {
 				return plan, &Refusal{CodeTopologyChanged, fmt.Sprintf("group %d has no server now: there is nowhere to restore it", g)}
 			}
 		}
+	}
+
+	if req.Kind == KindCluster && len(in.Moved) > 0 {
+		return plan, &Refusal{CodeTopologyChanged, MovedRefusalText(point.Name, in.Moved, in.Members)}
+	}
+	if req.Kind == KindCluster && len(in.Uncertain) > 0 {
+		plan.Notes = append(plan.Notes, UncertainPlacementNote(in.Uncertain))
 	}
 
 	for _, gid := range groupIDs {
