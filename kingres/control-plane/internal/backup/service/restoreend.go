@@ -28,7 +28,7 @@ type RestoreResumer interface {
 }
 
 // RestoreTasks lets the operations that end a restore see the task of a restore and end a paused one (jobs.Starter). A rollback, a resume and a takeover act only on a task
-// that is paused: the state of the row of the catalogue is "running" while the executor works too.
+// that is paused: the state of the row of the catalogue says nothing of that ("running", or "planned" for an instance, while the executor works too).
 type RestoreTasks interface {
 	TaskOf(ctx context.Context, id int64) (task.Task, error)
 	CancelPaused(ctx context.Context, id int64) error
@@ -175,7 +175,8 @@ func (s *Service) RollbackRestore(ctx context.Context, id int64, confirm, actor 
 	if err := s.needEndable(row); err != nil {
 		return task.Task{}, err
 	}
-	if row.State != "running" {
+	// The row of an instance restore stays "planned" while its task works and while it is paused: only the task says which.
+	if row.State != "running" && row.State != "planned" {
 		return task.Task{}, fmt.Errorf("%w: the restore is %s", ErrNotPaused, row.State)
 	}
 	// The restore is paused: a task that works (the row says running then too) is not rolled back under its feet. A task that an earlier rollback cancelled may be rolled back again.

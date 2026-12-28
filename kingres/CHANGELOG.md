@@ -41,6 +41,7 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ### Fixed
 
+- A paused restore of one instance could not be rolled back through the REST API, the console or `kingres-cli backup restore rollback`: the answer was 409 "the restore is planned".
 - A restore of one instance whose restored instance went down between the replay and the promotion (a kingresd started again in a container) failed at every resume and could not be rolled back: nothing started the instance. The promotion now starts it first.
 - A cluster restore that stopped between the promotion of its groups and the writing of its task could not go on after kingresd was started again where that also stops the PostgreSQL instances (containers): the restored instances were not started again. They are now.
 - A restore that paused while it held the clients out could not be resumed, because nobody can sign in then. `kingres-cli backup restore resume-local` (`kingresd -resume-restore`), run on the server of the primary of the map group, resumes it. Before the map group is promoted there is no task to resume, and restarting kingresd on the server that ran the restore goes on with it (operator guide).
