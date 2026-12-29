@@ -10,7 +10,7 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [0.6.0] - 2026-12-29
 
-Released 2026-12-29, for PostgreSQL 18.7 and PostgreSQL 19.0, tagged `kingres-0.6.0-pg18` and `kingres-0.6.0-pg19`. It is the first release of the 0.6 line, made from the main branches `kingres-19` and `kingres-18`. It carries change data capture on Kubernetes (with the new image `kingres/cdc-runner:<version>`), the protection of a group against a returning old primary (epochs, [issue 120](https://github.com/KingresDB/Kingres/issues/120)), the readiness result of a configuration change, the recovery drill reports, the migration assessment, the comparison tool of issue 119, a locale choice when a database is made, and the fixes listed below. **REST contract:** 0.61.0 to 0.62.0, additive (7 operations, and fields, values and texts): a client built for 0.61.0 keeps working. See [api/README.md](api/README.md). **System database:** the migrations 0063, 0065 and 0066 are new; 0050 to 0062 are unchanged. **Extensions:** `kingres_shard` 0.15 (was 0.14) and `kingres_timepart` 0.6 (was 0.5); `kingres_ledger` 0.3, `kingres_columnar` 0.2 and `kingres_sketch` 1.0 are unchanged. It has a Breaking list: read it before you upgrade.
+Released 2026-12-29, for PostgreSQL 18.7 and PostgreSQL 19.0, tagged `kingres-0.6.0-pg18` and `kingres-0.6.0-pg19`. It is the first release of the 0.6 line, made from the main branches `kingres-19` and `kingres-18`. It carries change data capture on Kubernetes (with the new image `kingres/cdc-runner:<version>`), the protection of a group against a returning old primary (epochs, [issue 120](https://github.com/KingresDB/Kingres/issues/120)), the readiness result of a configuration change, the recovery drill reports, the migration assessment, the comparison tool of issue 119, a locale choice when a database is made, and the fixes listed below. **REST contract:** 0.61.0 to 0.62.0, additive (7 operations, and fields, values and texts): a client built for 0.61.0 keeps working. See [api/README.md](api/README.md). **System database:** the migrations 0063, 0065, 0066 and 0071 are new; 0050 to 0062 are unchanged. **Extensions:** `kingres_shard` 0.15 (was 0.14) and `kingres_timepart` 0.6 (was 0.5); `kingres_ledger` 0.3, `kingres_columnar` 0.2 and `kingres_sketch` 1.0 are unchanged. It has a Breaking list: read it before you upgrade.
 
 ### Breaking
 
@@ -132,11 +132,12 @@ How a 0.5.6 installation moves to 0.6.0 is in [docs/guide/upgrade.md](docs/guide
 
 - Back up first; there is no rollback of a package.
 - Add `--yes` to scripts that run the commands of the Breaking list.
-- Replace the package (or the image) of the same major on every server, one at a time, the manager leader last, and finish the upgrade of all servers in one session. `kingresd` applies the migrations 0063, 0065 and 0066.
+- Replace the package (or the image) of the same major on every server, one at a time, the manager leader last, and finish the upgrade of all servers in one session. `kingresd` applies the migrations 0063, 0065, 0066 and 0071.
+- **Not by the Upgrade page, `kingres-cli upgrade start` or the operator:** this release has new migrations of the system database, and the preflight of 0.5.6 refuses it (check P4: "the schema of the system database of the release (71) is newer than the installed code reads (62)"), before anything is changed. Upgrade by hand, as the guide says.
 - After every server runs 0.6.0, one server cannot be put back to 0.5.x ([ADR 0091](docs/adr/0091-a-primary-runs-only-under-a-lease-of-its-epoch.md)).
 - Then update `kingres_shard` to 0.15 in every database that has it, on every server. `kingres_timepart` needs no step: the job `extension.update` brings it to 0.6.
 - The REST contract goes to 0.62.0 and is additive.
-- On Kubernetes upgrade the operator chart first (the CRD changes), then change `spec.version` and `spec.image.digest` and approve the staged revision; with `cdc.enabled` the approval also needs `runnerImageDigest`.
+- On Kubernetes upgrade the operator chart first (the CRD changes), then replace the pods by the manual procedure of the [Kubernetes guide](docs/guide/kubernetes.md) (the image of the StatefulSet, then one pod at a time), and set `spec.version` and `spec.image` to match afterwards.
 
 ## [0.5.6] - 2026-12-21
 
