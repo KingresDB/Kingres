@@ -86,6 +86,10 @@ func (d *Driver) sourceReport(ctx context.Context, m cdcstore.Mirror, acks map[s
 	if err != nil {
 		return cdcnative.Report{}, err
 	}
+	insertOnly := map[string]bool{}
+	for _, t := range recs {
+		insertOnly[t.SourceSchema+"."+t.SourceTable] = t.InsertOnly
+	}
 	var sel []string
 	for _, t := range tableSources(recs) {
 		sel = append(sel, t[0]+"."+t[1])
@@ -110,7 +114,7 @@ func (d *Driver) sourceReport(ctx context.Context, m cdcstore.Mirror, acks map[s
 	if err := q.QueryRow(ctx, cdcnative.CanEmitMessageQuery).Scan(&emit); err != nil {
 		return cdcnative.Report{}, err
 	}
-	return cdcnative.PGPreflight(facts, cdcnative.PreflightRequest{Acknowledged: acks, SnapshotMode: preflightMode, CanEmitMessage: emit}), nil
+	return cdcnative.PGPreflight(facts, cdcnative.PreflightRequest{Acknowledged: acks, SnapshotMode: preflightMode, CanEmitMessage: emit, InsertOnly: insertOnly}), nil
 }
 
 // preflightBegin moves the mirror to preflight (the request's edge) and refuses a source this reader does not run.

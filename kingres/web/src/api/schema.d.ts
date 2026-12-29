@@ -8201,7 +8201,7 @@ export interface paths {
          * Create a mirror (draft)
          * @description Added in 0.56.0 (phase 25, change data capture). Records a mirror in the state `draft`: the source, the target database, the tables and their targets,
          *     `nameCase`, `onTruncate` (default `block`, with a per-table override), `onBlockedTable` (default `pause`) and `snapshotMode`. Nothing is connected or
-         *     made. A table of a PostgreSQL source without a primary key or a replica identity index is refused (400 `validation_failed` on `/tables/<n>`, code `tables_without_key`), also with `insertOnly`; a source that cannot be read at that moment leaves this to the preflight. 409 `already_exists`: the name is taken. 400 `validation_failed`. A Db2 mirror names its heartbeat table in `options` (`heartbeatTable`, `heartbeatTableSeconds`, see `CdcMirrorOptions`); the members are checked here (400 on the member `/options/heartbeatTable`, a table for a source that is not Db2 included) and the table is checked at the source by the preflight. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over
+         *     made. A table of a PostgreSQL source is refused (400 `validation_failed` on `/tables/<n>`) without a primary key or a replica identity index (code `tables_without_key`, also with `insertOnly`), with a replica identity index and no primary key unless `insertOnly` (`tables_without_key`), and with a deferrable primary key as its replica identity (`type_refused:deferrable_key`); a source that cannot be read at that moment leaves this to the preflight. 409 `already_exists`: the name is taken. 400 `validation_failed`. A Db2 mirror names its heartbeat table in `options` (`heartbeatTable`, `heartbeatTableSeconds`, see `CdcMirrorOptions`); the members are checked here (400 on the member `/options/heartbeatTable`, a table for a source that is not Db2 included) and the table is checked at the source by the preflight. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over
          *     TLS.
          */
         post: operations["createCdcMirror"];
@@ -20422,7 +20422,7 @@ export interface components {
                 [key: string]: unknown;
             };
             /**
-             * @description The table is append-only. It does not let a table of a PostgreSQL source without a primary key or a replica identity index in: such a table is refused.
+             * @description The table is append-only. A table of a PostgreSQL source with a replica identity index and no primary key is accepted only so, and its updates and deletes are left out. A table without any such key is refused also with it.
              * @default false
              */
             insertOnly?: boolean;

@@ -50,7 +50,9 @@ type Session struct {
 	Level  *LevelTracker
 	// NotCarried are the generated columns (schema.table.column) of the tables of the mirror whose values the stream does not bring.
 	NotCarried []string
-	closes     []func()
+	// InsertsOnly are the tables with a replica identity index and no primary key: their updates and deletes are not published.
+	InsertsOnly []string
+	closes      []func()
 }
 
 // Close ends the connections.
@@ -93,6 +95,9 @@ func Open(ctx context.Context, d Dialer, o SessionOptions) (*Session, error) {
 	}
 	for _, name := range o.Tables {
 		tf, _ := facts.Table(name)
+		if tf.Identity == 'i' && tf.HasKey && !tf.PrimaryKey {
+			s.InsertsOnly = append(s.InsertsOnly, name)
+		}
 		for _, c := range tf.Columns {
 			if c.Generated && !(c.Stored && facts.PublishesGenerated) {
 				s.NotCarried = append(s.NotCarried, name+"."+c.Name)

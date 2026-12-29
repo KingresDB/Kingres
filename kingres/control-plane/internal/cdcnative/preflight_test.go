@@ -52,12 +52,29 @@ func TestPGPreflight(t *testing.T) {
 	if b, _ := r.Blockers(); b != 3 || ids(r)[ItemInsertOnly+"|public.nokey"] != "" {
 		t.Errorf("the acknowledgement removed the blocker: %v", r.Items)
 	}
-	// the key of REPLICA IDENTITY USING INDEX is a key, also without a primary key
+	// a replica identity index without a primary key: refused unless insertOnly, then acknowledged
 	ri := goodFacts()
 	ri.Tables = append(ri.Tables, intransfer.SourceTableFacts{Schema: "public", Name: "ri", Persistence: 'p', Identity: 'i', HasKey: true, KeyColumns: []string{"id"}})
 	ri.Selected = []string{"public.ri"}
+	if got := PGPreflight(ri, PreflightRequest{CanEmitMessage: true}); ids(got)[ItemNoKey+"|public.ri"] != SevBlocker {
+		t.Errorf("without insertOnly the start always fails: %v", got.Items)
+	}
+	only := PreflightRequest{CanEmitMessage: true, InsertOnly: map[string]bool{"public.ri": true}}
+	got := PGPreflight(ri, only)
+	if b, o := got.Blockers(); b != 0 || o != 1 || ids(got)[ItemInsertOnly+"|public.ri"] != SevAcknowledge {
+		t.Errorf("insertOnly asks for the acknowledgement: %v", got.Items)
+	}
+	// a primary key beside another replica identity index is an ordinary table
+	ri.Tables[len(ri.Tables)-1].PrimaryKey = true
 	if got := PGPreflight(ri, PreflightRequest{CanEmitMessage: true}); ids(got)[ItemNoKey+"|public.ri"] != "" {
-		t.Errorf("a replica identity index is refused: %v", got.Items)
+		t.Errorf("%v", got.Items)
+	}
+	// a deferrable primary key is refused, and only with the default identity is it one
+	def := goodFacts()
+	def.Tables = append(def.Tables, intransfer.SourceTableFacts{Schema: "public", Name: "d", Persistence: 'p', Identity: 'd', PrimaryKey: true, DeferrableKey: true})
+	def.Selected = []string{"public.d"}
+	if got := PGPreflight(def, PreflightRequest{CanEmitMessage: true, InsertOnly: map[string]bool{"public.d": true}}); ids(got)[ItemDeferrableKey+"|public.d"] != SevBlocker {
+		t.Errorf("a deferrable key: %v", got.Items)
 	}
 	// a large table: incremental needs the privilege and the acknowledgement; without it the initial copy
 	f = goodFacts()

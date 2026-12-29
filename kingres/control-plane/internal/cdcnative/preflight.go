@@ -104,6 +104,12 @@ func NoKeyText(table string) string {
 		"Add a primary key at the source (with the default replica identity) and run the preflight again, or leave the table out of the mirror."
 }
 
+// NoPrimaryKeyText refuses a table that has a replica identity index and no primary key and is not declared append-only: its start would fail.
+func NoPrimaryKeyText(table string) string {
+	return "The table " + table + " has a replica identity index and no primary key: it can be mirrored only as append-only (insertOnly), and its UPDATE and DELETE are then left out. " +
+		"Add a primary key at the source, declare the table insertOnly, or leave it out of the mirror."
+}
+
 // DeferrableKeyText refuses a table whose primary key is deferrable.
 func DeferrableKeyText(table string) string {
 	return "The primary key of the table " + table + " is deferrable, and the source does not identify changed rows by such a key: publishing the table would make the application's own UPDATE and DELETE on it fail. " +
@@ -200,6 +206,14 @@ func PGPreflight(f intransfer.SourceFacts, req PreflightRequest) Report {
 			// key the reader uses: the primary key under the default replica identity, or the index named by REPLICA IDENTITY USING INDEX.
 			add(ItemNoKey, SevBlocker, q, NoKeyText(q))
 			continue
+		}
+		// a replica identity index without a primary key: the table of the target has no key to match an update or a delete by, so only inserts are carried
+		if t.Identity == 'i' && !t.PrimaryKey {
+			if !req.InsertOnly[q] {
+				add(ItemNoKey, SevBlocker, q, NoPrimaryKeyText(q))
+				continue
+			}
+			add(ItemInsertOnly, SevAcknowledge, q, "The table "+q+" has no primary key, only a replica identity index: its inserts are mirrored, and its UPDATE and DELETE are left out of the target.")
 		}
 		for _, k := range t.KeyColumns {
 			if slices.Contains(lost, k) {

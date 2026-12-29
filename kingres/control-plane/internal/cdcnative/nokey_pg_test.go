@@ -62,6 +62,9 @@ func TestPreflightRefusesExactlyTheTablesTheCopyCannotRead(t *testing.T) {
 			}
 		}
 	}
+	if len(cdcnative.KeyRefusals(facts, nil)) != len(refused)+1 {
+		t.Errorf("ri without insertOnly is refused too")
+	}
 	reader := &cdcnative.PGChunks{C: c, Facts: facts}
 	for _, k := range cases {
 		q := "public." + k.name

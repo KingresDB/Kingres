@@ -44,6 +44,7 @@ type Store interface {
 	ResetRowsCopied(ctx context.Context, id int64, schema, table string) error
 	SystemTransition(ctx context.Context, id int64, to cdcmirror.State, code, detail string) (cdcstore.Mirror, error)
 	AppendEvent(ctx context.Context, id int64, code, table string, detail any) error
+	HasEvent(ctx context.Context, id int64, code string) (bool, error)
 	RecordStructure(ctx context.Context, id int64, schema, table, digest string, columns json.RawMessage) (changed bool, old string, err error)
 	SetSummary(ctx context.Context, id int64, lagSeconds *float64, position string) error
 }
@@ -317,6 +318,9 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 		if sess, err = cdcnative.Open(ctx, r.Dial, cdcnative.SessionOptions{MirrorID: r.MirrorID, Tables: all, Copy: copy, Start: start, Resume: resume, ChunkRows: r.ChunkRows,
 			HeartbeatEvery: r.HeartbeatEvery, Log: log}); err == nil {
 			op = nativeOpened(sess)
+			if len(sess.InsertsOnly) > 0 {
+				r.journalLeftOut(ctx, sess.InsertsOnly)
+			}
 			if len(sess.NotCarried) > 0 {
 				// a mirror that an older release started, or one that the person acknowledged: said again at each start, so that nobody takes the NULLs for data
 				r.Log.Warn("the values of generated columns are not carried", "mirror", r.MirrorID, "columns", sess.NotCarried)
@@ -526,6 +530,19 @@ func (r *Runner) onAnomaly(ctx context.Context, s *state, table, code string) er
 	}
 	_, err := r.Store.SystemTransition(ctx, r.MirrorID, cdcmirror.Paused, "table_blocked", table+" "+code)
 	return err
+}
+
+// codeLeftOut is the journal code of the tables whose updates and deletes are not mirrored.
+const codeLeftOut = "updates_deletes_left_out"
+
+// journalLeftOut says once for a mirror that the updates and deletes of its tables without a primary key are left out: a mirror that 0.6.0 started said nothing.
+func (r *Runner) journalLeftOut(ctx context.Context, tables []string) {
+	r.Log.Warn("updates and deletes of tables without a primary key are not mirrored", "mirror", r.MirrorID, "tables", tables)
+	if has, err := r.Store.HasEvent(ctx, r.MirrorID, codeLeftOut); err != nil || has {
+		return
+	}
+	_ = r.Store.AppendEvent(ctx, r.MirrorID, codeLeftOut, "", map[string]any{"tables": tables,
+		"text": "These tables have no primary key: their inserts are mirrored, and their UPDATE and DELETE are left out of the target."})
 }
 
 // CodeNoKey is the code of a table that cannot be copied because it has no key (a mirror that an older release started; the preflight refuses such a table now).
