@@ -43,6 +43,8 @@ func TestCutoverNamesGeneratedColumnsThatAreNotCarried(t *testing.T) {
 	}
 	d, rr, _ := nativeDriver("cutover")
 	d.CutSource = open
+	// the target of this test is the source's own database: it has the column
+	d.Target = func(context.Context, string) (*pgx.Conn, error) { return pgx.Connect(ctx, src.DSN("postgres")) }
 	fc := &fakeCutRecs{}
 	d.Cut = fc
 	m, s := rr.recs.m[4], rr.src
@@ -103,5 +105,52 @@ func TestRunnerGeneratedReadsTheLinesOfTheRunner(t *testing.T) {
 	})
 	if len(got) != 1 || got[0].Table != "dbo.orders" || got[0].Column != "total" {
 		t.Fatalf("%+v", got)
+	}
+}
+
+// A generated column made at the source after the mirror began is not on the target and changes nothing the reader watches: the verification and the finish refuse and
+// name it, though the plan of the cutover names its values as not carried.
+func TestCutoverRefusesAGeneratedColumnThatTheTargetDoesNotHave(t *testing.T) {
+	if !pgtest.Available() {
+		t.Skip("KINGRES_PG_BIN is not set")
+	}
+	ctx := context.Background()
+	src := pgtest.Start(t, nil)
+	sc := src.Connect(t, "postgres")
+	if _, err := sc.Exec(ctx, "CREATE DATABASE target"); err != nil {
+		t.Fatal(err)
+	}
+	tg := src.Connect(t, "target")
+	for c, qs := range map[*pgx.Conn][]string{
+		sc: {"CREATE SCHEMA app", "CREATE TABLE app.a (id int PRIMARY KEY, v text)", "CREATE PUBLICATION " + cdcnative.SlotName(4) + " FOR TABLE app.a",
+			"ALTER TABLE app.a ADD COLUMN g int GENERATED ALWAYS AS (length(v)) STORED"},
+		tg: {"CREATE SCHEMA app", "CREATE TABLE app.a (id int PRIMARY KEY, v text)"},
+	} {
+		for _, q := range qs {
+			if _, err := c.Exec(ctx, q); err != nil {
+				t.Fatal(q, ": ", err)
+			}
+		}
+	}
+	d, _, _ := nativeDriver("cutover")
+	d.CutSource = func(context.Context, cdcstore.Mirror, cdcstore.Source) (CutoverSource, error) {
+		c, err := pgx.Connect(ctx, src.DSN("postgres"))
+		return &pgCutoverSource{c: c, mirror: 4}, err
+	}
+	d.Target = func(context.Context, string) (*pgx.Conn, error) { return pgx.Connect(ctx, src.DSN("target")) }
+	plan, _ := json.Marshal(cdccutover.Plan{DefaultsPlanned: true, GeneratedPlanned: true, GeneratedNotCarried: []cdccutover.PlanGenerated{{Table: "app.a", Column: "g"}}})
+	opts, _ := json.Marshal(cutOptions{Verification: "checksums"})
+	cut := cdcstore.Cutover{Plan: plan, Options: opts}
+	d.Cut = &fakeCutRecs{cut: cut}
+	refused := func(err error) bool { return err != nil && strings.Contains(err.Error(), "has no column g") }
+	if err := d.cutoverVerify(ctx, TaskInput{MirrorID: 4}); !refused(err) {
+		t.Errorf("the verification: %v", err)
+	}
+	m, s, err := d.cutMirror(ctx, TaskInput{MirrorID: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.finishGenerated(ctx, m, s, cut); !refused(err) {
+		t.Errorf("the finish: %v", err)
 	}
 }

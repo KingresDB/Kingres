@@ -242,6 +242,9 @@ func (d *Driver) cutoverPlan(ctx context.Context, in TaskInput) error {
 	if err != nil {
 		return err
 	}
+	if err := d.missingOnTarget(ctx, m, p.Recs, p.Cat); err != nil {
+		return err
+	}
 	dg, err := p.Plan.Digest()
 	if err != nil {
 		return err
@@ -651,6 +654,9 @@ func (d *Driver) cutoverVerify(ctx context.Context, in TaskInput) error {
 	// a column that does not come and that the confirmed plan does not name (made at the source after the plan, or a cutover that an older release began)
 	if g, ok := unnamedGenerated(plan, cat); ok {
 		return d.failCut(ctx, m.ID, problem.New(problem.CutoverNotReady, "The values of the generated column "+g.Table+"."+g.Column+" are not carried and the plan does not say so: cancel the cutover and make a new plan."))
+	}
+	if err := d.missingOnTarget(ctx, m, recs, cat); err != nil {
+		return d.failCut(ctx, m.ID, err)
 	}
 	tc, err := d.Target(ctx, m.Database)
 	if err != nil {
@@ -1092,17 +1098,14 @@ func unnamedGenerated(plan cdccutover.Plan, cat SourceCatalog) (cdccutover.PlanG
 	return cdccutover.PlanGenerated{}, false
 }
 
-// finishGenerated holds the finish of a cutover that was confirmed by a plan of an older release, which did not name the generated columns whose values are missing:
-// when the source has such a column, nothing is removed. A plan of this release was checked at the cutover.
+// finishGenerated holds the finish of a cutover when nothing may be removed yet: the source has a generated column whose values are missing and that the confirmed plan does
+// not name (a plan of an older release, or a column made after the plan), or one that the target does not have.
 func (d *Driver) finishGenerated(ctx context.Context, m cdcstore.Mirror, s cdcstore.Source, cut cdcstore.Cutover) error {
 	var plan cdccutover.Plan
 	if len(cut.Plan) > 0 {
 		if err := json.Unmarshal(cut.Plan, &plan); err != nil {
 			return err
 		}
-	}
-	if plan.GeneratedPlanned {
-		return nil
 	}
 	src, err := d.openCutSource(ctx, m, s)
 	if err != nil {
@@ -1118,7 +1121,42 @@ func (d *Driver) finishGenerated(ctx context.Context, m cdcstore.Mirror, s cdcst
 		return err
 	}
 	if g, ok := unnamedGenerated(plan, cat); ok {
-		return d.failCut(ctx, m.ID, problem.New(problem.CutoverNotReady, "This cutover was confirmed with a plan of an older release, and the values of the generated column "+g.Table+"."+g.Column+" are not carried: nothing was removed. Cancel the cutover and make a new plan."))
+		return d.failCut(ctx, m.ID, problem.New(problem.CutoverNotReady, "The values of the generated column "+g.Table+"."+g.Column+" are not carried and the plan of this cutover does not say so: nothing was removed. Cancel the cutover and make a new plan."))
+	}
+	if err := d.missingOnTarget(ctx, m, recs, cat); err != nil {
+		return d.failCut(ctx, m.ID, err)
+	}
+	return nil
+}
+
+// missingOnTarget refuses a column whose values are not carried and that the target table does not have at all: it was made at the source after the mirror began, and
+// a generated column does not change the structure that the reader watches, so nothing else would notice that the column is lost.
+func (d *Driver) missingOnTarget(ctx context.Context, m cdcstore.Mirror, recs []cdcstore.TableRecord, cat SourceCatalog) error {
+	if len(cat.Generated) == 0 {
+		return nil
+	}
+	tc, err := d.Target(ctx, m.Database)
+	if err != nil {
+		return fmt.Errorf("the target: %w", err)
+	}
+	defer func() { _ = tc.Close(context.WithoutCancel(ctx)) }()
+	for _, g := range cat.Generated {
+		i := slices.IndexFunc(recs, func(r cdcstore.TableRecord) bool { return srcName(r) == g.Table })
+		if i < 0 {
+			continue
+		}
+		q, err := sqlx.QualifiedIdent(recs[i].TargetSchema, recs[i].TargetTable)
+		if err != nil {
+			return err
+		}
+		var there bool
+		if err := tc.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = pg_catalog.to_regclass($1) AND attname = $2 AND NOT attisdropped)`, q.String(), g.Column).Scan(&there); err != nil {
+			return fmt.Errorf("the columns of the target: %w", err)
+		}
+		if !there {
+			return problem.New(problem.CutoverNotReady, "The target table "+recs[i].TargetSchema+"."+recs[i].TargetTable+" has no column "+g.Column+": the generated column was made at the source after the mirror began, "+
+				"and the column and its values would be lost. Cancel the cutover, stop the mirror and start a new one.")
+		}
 	}
 	return nil
 }
