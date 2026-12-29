@@ -6,6 +6,10 @@ Three things change when you upgrade: the package (the programs, including `king
 
 Before you begin: back up ([operator-guide.md](operator-guide.md), section 7), and read the release notes and the [CHANGELOG](../../CHANGELOG.md) for the version. The first release was 0.1.0, and 0.1.1, 0.2.0, 0.2.1, 0.2.2 and 0.2.3 followed, then 0.3.0, 0.3.1, 0.4.0, 0.4.1, 0.5.0, 0.5.1, 0.5.2, 0.5.3, 0.5.4, 0.5.5, 0.5.6 and 0.6.0: the paths below are the ones the code and the tests support for the steps between versions, including 0.1.x to 0.2.0 (see the `[0.2.0]` section "Upgrade" of the CHANGELOG) and [0.2.0 to 0.2.1](#from-020-to-021), [0.2.1 to 0.2.2](#from-021-to-022), [0.2.2 to 0.2.3](#from-022-to-023) [0.2.x to 0.3.0](#from-02x-to-030), [0.3.0 to 0.3.1](#from-030-to-031) [0.3.1 to 0.4.0](#from-031-to-040) and [0.4.0 to 0.4.1](#from-040-to-041) and [0.4.1 to 0.5.0](#from-041-to-050) and [0.5.0 to 0.5.1](#from-050-to-051) and [0.5.1 to 0.5.2](#from-051-to-052) and [0.5.2 to 0.5.3](#from-052-to-053) and [0.5.3 to 0.5.4](#from-053-to-054) and [0.5.4 to 0.5.5](#from-054-to-055) and [0.5.5 to 0.5.6](#from-055-to-056) and [0.5.6 to 0.6.0](#from-056-to-060).
 
+## From 0.6.0 to 0.6.1
+
+**Do not create or start mirrors (change data capture) while the servers run different releases.** A mirror that a 0.6.1 leader made and a 0.6.0 leader then runs pauses with `structure_changed`. Upgrade every server first.
+
 ## From 0.5.6 to 0.6.0
 
 0.6.0 is the first release of the 0.6 line. What it changes is in the `[0.6.0]` section of the [CHANGELOG](../../CHANGELOG.md). Two extensions have a new version, `kingres_shard` 0.15 (was 0.14) and `kingres_timepart` 0.6 (was 0.5); `kingres_ledger` 0.3, `kingres_columnar` 0.2 and `kingres_sketch` 1.0 are unchanged. It adds the migrations 0063, 0065, 0066 and 0071 of the system database (0050 to 0062 are unchanged), which `kingresd` applies by itself. The REST contract goes from 0.61.0 to 0.62.0 and is additive.
