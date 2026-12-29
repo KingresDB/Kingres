@@ -495,6 +495,7 @@ func (s *Server) createCdcMirror(c *call, w http.ResponseWriter, r *http.Request
 	if errs := validateMirrorCreate(req); len(errs) > 0 {
 		return problem.Validation("The mirror is not valid.", errs...)
 	}
+	c.addDetails(map[string]any{"name": req.Name, "sourceId": req.SourceID, "databaseName": req.DatabaseName})
 	rec, err := s.cdcRecords()
 	if err != nil {
 		return err
@@ -520,7 +521,6 @@ func (s *Server) createCdcMirror(c *call, w http.ResponseWriter, r *http.Request
 	if len(req.Options) > 0 {
 		opts, _ = json.Marshal(req.Options)
 	}
-	c.addDetails(map[string]any{"name": req.Name, "sourceId": req.SourceID, "databaseName": req.DatabaseName})
 	m, err := rec.CreateMirror(r.Context(), cdcstore.MirrorInput{Name: req.Name, SourceID: req.SourceID, Database: req.DatabaseName, NameCase: req.NameCase, OnTruncate: req.OnTruncate,
 		OnBlockedTable: req.OnBlockedTable, SnapshotMode: req.SnapshotMode, Options: opts}, by)
 	if err != nil {
@@ -580,6 +580,10 @@ func (s *Server) updateCdcMirror(c *call, w http.ResponseWriter, r *http.Request
 		nc := cur.NameCase
 		if req.NameCase != nil {
 			nc = *req.NameCase
+		}
+		// before the source is asked: the tables of a mirror that runs are not replaced
+		if st := cdcmirror.State(cur.State); !cdcmirror.OtherSettingsApplicable(st) || st == cdcmirror.Paused {
+			return problem.New(problem.MirrorActive, "The tables of a "+cur.State+" mirror cannot be replaced.")
 		}
 		if tabs, err = tableInputs(*req.Tables, nc); err != nil {
 			return err
