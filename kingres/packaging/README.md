@@ -94,7 +94,7 @@ Target: Ubuntu 24.04, amd64. Everything below was run on Windows 11 with WSL2
   their versions; the build stops when an extension of the source tree is not
   in the staged tree, or when a `--x.y.sql` or `--x--y.sql` script of it is
   missing from the staged tree or from the `DATA` list of its Makefile). This
-  release carries `kingres_shard` 0.15, `kingres_ledger` 0.3, `kingres_sketch`
+  release carries `kingres_shard` 0.16, `kingres_ledger` 0.3, `kingres_sketch`
   1.0, `kingres_timepart` 0.6 and `kingres_columnar` 0.2, with every install
   and update script of each (an instance made by an earlier package updates
   with `ALTER EXTENSION ... UPDATE`: tested from `kingres_shard` 0.6 and 0.7,

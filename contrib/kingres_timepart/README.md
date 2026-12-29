@@ -1186,6 +1186,10 @@ extension must be installed there and, for the conversion, on every node. Only
 the node that runs the policy needs `kingres_shard`; a database without it has
 no distributed table and the functions below see none.
 
+With `kingres_shard` 0.16 a policy and `drop_old_time_partitions()` drop or detach a partition of a distributed table only when the bound in `kingres.dist_partition` equals the
+bound that the leaves have on every server. Otherwise the run records the action as failed with `partition_bound_unverified` and keeps the partition;
+see `kingres.repair_partition_bounds()` and the finding `dist_partition_bound` of `kingres.check_cluster()`.
+
 * **The policy** is set with `timepart_set_policy` as for any table: the key is
   the partition key of the partitions of the user (one column, not an
   expression; `list` partitions and a DEFAULT partition are refused). The

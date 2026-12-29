@@ -198,7 +198,7 @@ is(q1($n1, q{SELECT count(*) FROM pg_class WHERE relname LIKE 'pa\_iso%'}), '0',
 	like($err, qr/permanent table/, 'D: with the reason');
 	is(q1($n1, q{SELECT count(*) FROM kingres.dist_partition WHERE partition_name = 'pa_u'}), '0', 'D: and it was not made');
 
-	# a cast with a modifier is written with it: 5.7::numeric(3,0) is 6
+	# a cast with a modifier: 5.7::numeric(3,0) is 6, and the catalog has what the leaves have
 	$n1->safe_psql('postgres', q{
 		CREATE TABLE public.nm (k int NOT NULL, amount numeric(10,2) NOT NULL, PRIMARY KEY (k, amount)) PARTITION BY RANGE (amount);
 		CREATE TABLE public.nm_0 PARTITION OF public.nm FOR VALUES FROM (0) TO (1);
@@ -209,7 +209,7 @@ is(q1($n1, q{SELECT count(*) FROM pg_class WHERE relname LIKE 'pa\_iso%'}), '0',
 	my %b;
 	for my $n (@nodes) { $b{$_} = 1 for split /\n/, q1($n, q{SELECT pg_get_expr(relpartbound, oid) FROM pg_class WHERE relname ~ '^nm_a_b[0-9]{4}$'}); }
 	like(join('|', sort keys %b), qr/^FOR VALUES FROM \(6(\.00)?\) TO \(100(\.00)?\)$/, 'D: the leaves have the bound that PostgreSQL gives the cast (5.7 rounded to 6)');
-	like(q1($n1, q{SELECT bound FROM kingres.dist_partition WHERE partition_name = 'nm_a'}), qr/numeric\(3,0\)/, 'D: the catalog keeps the modifier');
+	is(q1($n1, q{SELECT bound FROM kingres.dist_partition WHERE partition_name = 'nm_a'}), 'FROM (6.00) TO (100.00)', 'D: the catalog has the bound of the leaves');
 
 	# C01: a negative number in a bound
 	$n1->safe_psql('postgres', q{
@@ -219,11 +219,11 @@ is(q1($n1, q{SELECT count(*) FROM pg_class WHERE relname LIKE 'pa\_iso%'}), '0',
 	});
 	($rc, $out, $err) = run_sql($n1, q{CREATE TABLE public.ng_neg PARTITION OF public.ng FOR VALUES FROM (-100) TO (0)});
 	is($rc, 0, 'D: a partition with negative numbers in its bound') or diag($err);
-	is(q1($n1, q{SELECT bound FROM kingres.dist_partition WHERE partition_name = 'ng_neg'}), 'FROM (-100) TO (0)', 'D: the bound is written with its sign');
+	is(q1($n1, q{SELECT bound FROM kingres.dist_partition WHERE partition_name = 'ng_neg'}), q{FROM ('-100') TO (0)}, 'D: the bound is written with its sign');
 	# a minus in front of a cast is an operator in the parse tree, not a negative constant
 	($rc, $out, $err) = run_sql($n1, q{CREATE TABLE public.ng_neg2 PARTITION OF public.ng FOR VALUES FROM (-200::int) TO (-100)});
 	is($rc, 0, 'D: a bound with a minus in front of a cast') or diag($err);
-	is(q1($n1, q{SELECT bound FROM kingres.dist_partition WHERE partition_name = 'ng_neg2'}), 'FROM (-200::integer) TO (-100)', 'D: the minus is written back');
+	is(q1($n1, q{SELECT bound FROM kingres.dist_partition WHERE partition_name = 'ng_neg2'}), q{FROM ('-200') TO ('-100')}, 'D: the minus is written back');
 	my %nb;
 	for my $n (@nodes) { $nb{$_} = 1 for split /\n/, q1($n, q{SELECT pg_get_expr(relpartbound, oid) FROM pg_class WHERE relname ~ '^ng_neg2_b[0-9]{4}$'}); }
 	is(join('|', sort keys %nb), "FOR VALUES FROM ('-200') TO ('-100')", 'D: the leaves have the negative bounds');
@@ -355,7 +355,8 @@ attach_candidate('tg_none', '', '', '', undef, undef, 'public.pg');
 }
 
 # ---------------------------------------------------------------------------
-# J. P9F-01: a cast to a type of a user schema in a bound, on and off the search_path of the caller
+# J. P9F-01: a cast to a type of a user schema in a bound, on and off the search_path of the caller (the catalog holds the
+#    value as a leaf has it, which every node reads against the type of the key)
 # ---------------------------------------------------------------------------
 $_->safe_psql('postgres', q{CREATE TYPE public.shade AS ENUM ('a', 'b', 'c')}) for @nodes;
 $n1->safe_psql('postgres', q{
@@ -375,18 +376,18 @@ $n1->safe_psql('postgres', q{
 {
 	my $leaves = sub { my ($re) = @_; my $n = 0; $n += q1($_, "SELECT count(*) FROM pg_class WHERE relname ~ '$re'") for @nodes; return $n; };
 	my @cases = (
-		['a type of the public schema, written with it', q{CREATE TABLE public.st_b PARTITION OF public.st FOR VALUES IN ('b'::public.shade)}, 'st_b', q{IN ('b'::public.shade)}],
-		['an enum, off the search_path', q{CREATE TABLE public.lt_b PARTITION OF public.lt FOR VALUES IN ('blue'::pc_ty.color)}, 'lt_b', q{IN ('blue'::pc_ty.color)}],
-		['an enum, on the search_path',  q{SET search_path = public, pc_ty; CREATE TABLE public.lt_c PARTITION OF public.lt FOR VALUES IN ('green'::color)}, 'lt_c', q{IN ('green'::pc_ty.color)}],
-		['a domain, off the search_path', q{CREATE TABLE public.dm_b PARTITION OF public.dm FOR VALUES FROM (10::pc_ty.pos) TO (20::pc_ty.pos)}, 'dm_b', q{FROM (10::pc_ty.pos) TO (20::pc_ty.pos)}],
-		['a domain, on the search_path',  q{SET search_path = public, pc_ty; CREATE TABLE public.dm_c PARTITION OF public.dm FOR VALUES FROM (20::pos) TO (30::pos)}, 'dm_c', q{FROM (20::pc_ty.pos) TO (30::pc_ty.pos)}],
+		['a type of the public schema, written with it', q{CREATE TABLE public.st_b PARTITION OF public.st FOR VALUES IN ('b'::public.shade)}, 'st_b', q{IN ('b')}],
+		['an enum, off the search_path', q{CREATE TABLE public.lt_b PARTITION OF public.lt FOR VALUES IN ('blue'::pc_ty.color)}, 'lt_b', q{IN ('blue')}],
+		['an enum, on the search_path',  q{SET search_path = public, pc_ty; CREATE TABLE public.lt_c PARTITION OF public.lt FOR VALUES IN ('green'::color)}, 'lt_c', q{IN ('green')}],
+		['a domain, off the search_path', q{CREATE TABLE public.dm_b PARTITION OF public.dm FOR VALUES FROM (10::pc_ty.pos) TO (20::pc_ty.pos)}, 'dm_b', q{FROM ('10') TO ('20')}],
+		['a domain, on the search_path',  q{SET search_path = public, pc_ty; CREATE TABLE public.dm_c PARTITION OF public.dm FOR VALUES FROM (20::pos) TO (30::pos)}, 'dm_c', q{FROM ('20') TO ('30')}],
 	);
 	for my $c (@cases)
 	{
 		my ($what, $sql, $part, $bound) = @$c;
 		my ($rc, $out, $err) = run_sql($n1, $sql);
 		is($rc, 0, "J: a bound with a cast to $what") or diag($err);
-		is(q1($n1, "SELECT bound FROM kingres.dist_partition WHERE partition_name = '$part'"), $bound, "J: $what: the type is written with its schema");
+		is(q1($n1, "SELECT bound FROM kingres.dist_partition WHERE partition_name = '$part'"), $bound, "J: $what: the catalog has the bound of the leaves");
 		is($leaves->("^${part}_b[0-9]{4}\$"), 3, "J: $what: the three leaves are made");
 	}
 	my ($rc, $out, $err) = run_sql($n1, q{INSERT INTO public.lt SELECT g, (ARRAY['red', 'green', 'blue'])[1 + g % 3]::pc_ty.color FROM generate_series(1, 30) g});
