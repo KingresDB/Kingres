@@ -142,19 +142,7 @@ func PGPreflight(f intransfer.SourceFacts, req PreflightRequest) Report {
 			// CREATE PUBLICATION ... FOR TABLE needs the owner of the table (or a member of its owner role)
 			add(ItemNotOwner, SevBlocker, q, "The login of the source does not own the table, and the start makes a publication for it: ALTER TABLE "+q+" OWNER TO <login>; or make the login a member of the owner role.")
 		}
-		switch {
-		case t.Persistence == 'u':
-			add(ItemUnlogged, SevBlocker, q, "An unlogged table is not in the log, so it cannot be mirrored.")
-			continue
-		case t.Identity == 'f':
-			add(ItemIdentityFull, SevBlocker, q, "REPLICA IDENTITY FULL is not supported (the key of a row is the key of the table).")
-			continue
-		case !t.HasKey:
-			// rule T-key: no key, no update or delete can be matched; the table can only be mirrored insert-only, by a named acknowledgement
-			add(ItemInsertOnly, SevAcknowledge, q, "The table has no key: only its inserts can be mirrored, and its updates and deletes would be left out.")
-			r.Methods[q] = "initial"
-			continue
-		}
+		// before the switch: a table without a key is mirrored insert-only and leaves the loop there; its generated columns are asked for too
 		var lost []string
 		for _, c := range t.Columns {
 			if !c.Generated || c.Stored && f.Major >= GeneratedPublishedMajor {
@@ -167,6 +155,19 @@ func PGPreflight(f intransfer.SourceFacts, req PreflightRequest) Report {
 			}
 			add(ItemGenerated, SevAcknowledge, q+"."+c.Name, "The values of the generated column "+c.Name+" of "+q+" are not carried: "+why+
 				". The column of the target is made as an ordinary column and stays NULL; compute it on the target after the finish.")
+		}
+		switch {
+		case t.Persistence == 'u':
+			add(ItemUnlogged, SevBlocker, q, "An unlogged table is not in the log, so it cannot be mirrored.")
+			continue
+		case t.Identity == 'f':
+			add(ItemIdentityFull, SevBlocker, q, "REPLICA IDENTITY FULL is not supported (the key of a row is the key of the table).")
+			continue
+		case !t.HasKey:
+			// rule T-key: no key, no update or delete can be matched; the table can only be mirrored insert-only, by a named acknowledgement
+			add(ItemInsertOnly, SevAcknowledge, q, "The table has no key: only its inserts can be mirrored, and its updates and deletes would be left out.")
+			r.Methods[q] = "initial"
+			continue
 		}
 		for _, k := range t.KeyColumns {
 			if slices.Contains(lost, k) {

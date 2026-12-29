@@ -50,3 +50,18 @@ func TestPreflightAsksForGeneratedColumnsThatAreNotCarried(t *testing.T) {
 		}
 	}
 }
+
+// A table without a key is mirrored insert-only; its generated columns are asked for all the same.
+func TestPreflightAsksForGeneratedColumnsOfATableWithoutAKey(t *testing.T) {
+	tb := intransfer.SourceTableFacts{Schema: "public", Name: "log", Persistence: 'p', Identity: 'd',
+		Columns: []intransfer.SourceColumn{{Name: "v"}, {Name: "g", Generated: true, Stored: true}}}
+	r := PGPreflight(intransfer.SourceFacts{Major: 17, WALLevel: "logical", Replication: true, MaxSlots: 10, MaxSenders: 10,
+		Tables: []intransfer.SourceTableFacts{tb}, Selected: []string{"public.log"}}, PreflightRequest{CanEmitMessage: true})
+	got := map[string]string{}
+	for _, it := range r.Items {
+		got[it.ID] = it.Subject
+	}
+	if got[ItemGenerated] != "public.log.g" || got[ItemInsertOnly] != "public.log" {
+		t.Errorf("%+v", r.Items)
+	}
+}
