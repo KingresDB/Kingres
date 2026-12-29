@@ -141,6 +141,9 @@ type ApplyRequest struct {
 	// parameters that were set for a database and must be reset.
 	Databases map[string]map[string]string `json:"databases"`
 	Removed   map[string][]string          `json:"removed"`
+	// Leftover are the values that were stored for the removed parameters: only one of them is reset (leftOver). No omitempty:
+	// an empty map is an answer, and its absence means a leader of an older release.
+	Leftover map[string]map[string][]string `json:"leftover"`
 	// Replicas is the cluster's replica count (for the floors).
 	Replicas int `json:"replicas"`
 }
@@ -918,6 +921,14 @@ func applyDatabaseValues(ctx context.Context, c *pgx.Conn, req ApplyRequest, met
 		}
 		for _, name := range names {
 			if !configNameOK(name) {
+				continue
+			}
+			have := databaseValues(ctx, c, []string{db}, []string{name})
+			if have == nil {
+				errs[name] = "the value of the database could not be read"
+				continue
+			}
+			if got, set := have[db][strings.ToLower(name)]; !set || !leftOver(req, db, name, got) {
 				continue
 			}
 			if err := run(`'ALTER DATABASE %I RESET %I'`, db, name); err != nil {

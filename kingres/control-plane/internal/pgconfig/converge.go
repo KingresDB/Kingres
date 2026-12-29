@@ -6,6 +6,7 @@ package pgconfig
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -105,7 +106,7 @@ func (l *Leader) databaseNames(ctx context.Context) (names, dbs []string, err er
 	if err != nil {
 		return nil, nil, err
 	}
-	removed, err := l.st.removedDatabaseNames(ctx)
+	removed, err := l.st.removedDatabaseValues(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -117,7 +118,7 @@ func (l *Leader) databaseNames(ctx context.Context) (names, dbs []string, err er
 	}
 	for db, ns := range removed {
 		dbSet[db] = true
-		for _, n := range ns {
+		for n := range ns {
 			nameSet[strings.ToLower(n)] = true
 		}
 	}
@@ -147,13 +148,23 @@ func databaseBehind(st *StateResponse, req ApplyRequest) bool {
 				if _, stored := req.Databases[db][n]; stored {
 					continue
 				}
-				if _, set := in.DatabaseValues[db][strings.ToLower(n)]; set {
+				if got, set := in.DatabaseValues[db][strings.ToLower(n)]; set && leftOver(req, db, n, got) {
 					return true
 				}
 			}
 		}
 	}
 	return false
+}
+
+// leftOver says whether the value that an instance holds for a removed parameter is what the removed setting left there:
+// one of the values that were stored for it. Another value was set by somebody else and is not reset. A request of a leader
+// of an older release does not say what was stored, and its removals are reset as before.
+func leftOver(req ApplyRequest, db, name, got string) bool {
+	if req.Leftover == nil {
+		return true
+	}
+	return slices.ContainsFunc(req.Leftover[db][name], func(v string) bool { return sameDatabaseValue(got, v) })
 }
 
 // sameDatabaseValue compares a value of pg_db_role_setting with a stored one. PostgreSQL keeps the text as it was

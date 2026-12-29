@@ -251,29 +251,42 @@ func (s store) saveState(ctx context.Context, st serverState) error {
 	})
 }
 
-// removedDatabaseNames are the parameters that were set for a database once and have no value now:
-// every apply resets them (RESET of a parameter that is not set is harmless), so a server that was
-// away when a value was removed catches up.
-func (s store) removedDatabaseNames(ctx context.Context) (map[string][]string, error) {
-	out := map[string][]string{}
+// removedDatabaseValues are the parameters that were set for a database once and have no value now, each with the values that were
+// stored for it. A server that was away when a value was removed still holds one of them; it is reset there (leftOver). A value that
+// was never stored is somebody's own and stays.
+func (s store) removedDatabaseValues(ctx context.Context) (map[string]map[string][]string, error) {
+	out := map[string]map[string][]string{}
 	err := s.sys(ctx, func(c *pgx.Conn) error {
-		rows, err := c.Query(ctx, `SELECT DISTINCT h.scope_id, h.name FROM kingres_cp.config_change h
-			WHERE h.level = 'database' AND h.new_value IS NULL
+		rows, err := c.Query(ctx, `SELECT DISTINCT h.scope_id, h.name, w.value FROM kingres_cp.config_change h
+			CROSS JOIN LATERAL (VALUES (h.old_value), (h.new_value)) w(value)
+			WHERE h.level = 'database' AND w.value IS NOT NULL
 			AND NOT EXISTS (SELECT 1 FROM kingres_cp.config_value v WHERE v.level = 'database' AND v.scope_id = h.scope_id AND v.name = h.name)`)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var db, n string
-			if err := rows.Scan(&db, &n); err != nil {
+			var db, n, v string
+			if err := rows.Scan(&db, &n, &v); err != nil {
 				return err
 			}
-			out[db] = append(out[db], n)
+			if out[db] == nil {
+				out[db] = map[string][]string{}
+			}
+			out[db][n] = append(out[db][n], v)
 		}
 		return rows.Err()
 	})
 	return out, err
+}
+
+// namesOfRemoved is the list of the parameters of each database of removedDatabaseValues.
+func namesOfRemoved(removed map[string]map[string][]string) map[string][]string {
+	out := map[string][]string{}
+	for db, names := range removed {
+		out[db] = sortedKeys(names)
+	}
+	return out
 }
 
 // changeRow is a row of kingres_cp.config_change joined with its task.

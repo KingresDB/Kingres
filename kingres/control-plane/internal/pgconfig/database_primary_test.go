@@ -70,3 +70,21 @@ func TestReadinessOfADatabaseValueByInstance(t *testing.T) {
 		t.Errorf("the primary is not running: %s", got)
 	}
 }
+
+// A removed setting is reset only where its own value is left: a value that somebody set by hand afterwards stays.
+func TestRemovedDatabaseValueIsResetOnlyWhereItIsLeftOver(t *testing.T) {
+	req := ApplyRequest{Removed: map[string][]string{"app": {"work_mem"}}, Leftover: map[string]map[string][]string{"app": {"work_mem": {"4MB", "7MB"}}}}
+	st := func(v string) *StateResponse {
+		return &StateResponse{Instances: []InstanceInfo{{ID: 1, Role: "primary", Running: true, DatabaseValues: map[string]map[string]string{"app": {"work_mem": v}}}}}
+	}
+	for v, want := range map[string]bool{"4MB": true, "7MB": true, "9MB": false} {
+		if got := databaseBehind(st(v), req); got != want {
+			t.Errorf("%s: %v, want %v", v, got, want)
+		}
+	}
+	// what the servers of an older leader send
+	req.Leftover = nil
+	if !databaseBehind(st("9MB"), req) {
+		t.Error("a request without the stored values resets as before")
+	}
+}

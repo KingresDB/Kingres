@@ -269,7 +269,7 @@ func (l *Leader) buildRequest(ctx context.Context, server string) (ApplyRequest,
 	if err != nil {
 		return ApplyRequest{}, err
 	}
-	removed, err := l.st.removedDatabaseNames(ctx)
+	removed, err := l.st.removedDatabaseValues(ctx)
 	if err != nil {
 		return ApplyRequest{}, err
 	}
@@ -279,7 +279,7 @@ func (l *Leader) buildRequest(ctx context.Context, server string) (ApplyRequest,
 			group = s.Group
 		}
 	}
-	req := ApplyRequest{Revision: rev, Values: map[string]string{}, Databases: map[string]map[string]string{}, Removed: removed,
+	req := ApplyRequest{Revision: rev, Values: map[string]string{}, Databases: map[string]map[string]string{}, Removed: namesOfRemoved(removed), Leftover: removed,
 		Replicas: l.st.setting(ctx, "replica.default", 1)}
 	byName := map[string][]Override{}
 	for _, v := range vals {
