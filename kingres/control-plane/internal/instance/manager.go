@@ -957,6 +957,11 @@ func (m *Manager) writeHBA(id int, current func() ([]HBARule, bool, error), reco
 	if !m.IsWritable(id) {
 		dropHold(data) // a standby has no hold: the rules written for it are the rules
 	}
+	// The rules of the transfers are written again at every step of a transfer and on a timer. A file that says so already is left as it is: its time tells what
+	// the postmaster can have loaded (DoorStamp).
+	if !record && rulesUnchanged(data, text) {
+		return nil
+	}
 	// While the instance is held the rules are written behind the hold, not over it (F4-10).
 	return writeRulesAt(data, text)
 }
