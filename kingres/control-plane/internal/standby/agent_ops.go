@@ -407,34 +407,43 @@ func (a *Agent) stuckForGood(ctx context.Context, id int, e Entry) bool {
 	return a.notConsistent(ctx, id) && a.lostItsWAL(ctx, id, e)
 }
 
-// lostItsWAL says whether the standby of directory id can never become consistent: its primary does not hold the WAL
-// segment of the checkpoint its recovery starts from, on any timeline (after a failover the new primary recycles the
-// segment of the fork at its first checkpoints, and no slot keeps it for a server that was down). Anything that cannot
-// be read or asked means "not proved", and nothing is done.
+// lostItsWAL says whether the recovery of the standby of directory id can never get past a hole in the WAL: the first
+// segment from where the recovery starts that its own pg_wal does not hold is one that its primary has removed (after a
+// failover the new primary recycles the segment of the fork at its first checkpoints, and no slot keeps it for a server
+// that was down). A healthy standby that replays its own WAL after a crash is not consistent either, and its primary has
+// usually removed the segment the replay starts from: that alone proves nothing. Anything that cannot be read or asked
+// means "not proved", and nothing is done.
 func (a *Agent) lostItsWAL(ctx context.Context, id int, e Entry) bool {
-	file, err := a.recoveryStartFile(ctx, id)
+	missing, err := a.firstSegmentNotHeld(ctx, id)
 	if err != nil {
-		a.Log.Warn("standby: reading where the recovery of a standby that is not consistent starts", "group", e.Group, "error", err)
+		a.Log.Warn("standby: reading the WAL of a standby that is not consistent", "group", e.Group, "error", err)
 		return false
 	}
-	if len(file) != 24 {
-		return false
-	}
-	has, err := a.primaryHasSegment(ctx, e, file[8:])
+	gone, err := a.primaryRemoved(ctx, e, missing)
 	if err != nil {
 		a.Log.Warn("standby: asking the primary for the WAL of a standby that is not consistent", "group", e.Group, "error", err)
 		return false
 	}
-	return !has
+	if gone {
+		a.Log.Warn("standby: neither the standby nor its primary holds a WAL segment that the recovery needs", "group", e.Group, "standby", e.ID, "segment", missing)
+	}
+	return gone
 }
 
-// recoveryStartFile is the WAL file the recovery of directory id starts from: the one its backup_label names while there is
-// one (pg_rewind leaves the control file of the source, whose checkpoint is newer), else the one of the control file.
-func (a *Agent) recoveryStartFile(ctx context.Context, id int) (string, error) {
+// firstSegmentNotHeld is the first segment (the last 16 characters of the file name) from the start of the recovery of
+// directory id that its pg_wal does not hold.
+func (a *Agent) firstSegmentNotHeld(ctx context.Context, id int) (string, error) {
 	data, err := a.mgr().DataDir(id)
 	if err != nil {
 		return "", err
 	}
+	cd, err := a.mgr().ControlData(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	start := cd["Latest checkpoint's REDO WAL file"]
+	// While there is a backup_label the recovery starts where it says: pg_rewind leaves the control file of the source,
+	// whose checkpoint is newer.
 	label, err := os.ReadFile(filepath.Join(data, "backup_label")) //nolint:gosec // fixed name below the manager root
 	switch {
 	case err == nil:
@@ -444,31 +453,123 @@ func (a *Agent) recoveryStartFile(ctx context.Context, id int) (string, error) {
 		if !ok || !strings.HasPrefix(first, "START WAL LOCATION:") {
 			return "", errors.New("standby: backup_label does not name its first WAL file")
 		}
-		return strings.TrimSuffix(strings.TrimSpace(file), ")"), nil
+		start = strings.TrimSuffix(strings.TrimSpace(file), ")")
 	case !errors.Is(err, os.ErrNotExist):
 		return "", err
 	}
-	cd, err := a.mgr().ControlData(ctx, id)
+	size, err := strconv.ParseUint(cd["Bytes per WAL segment"], 10, 64)
+	if err != nil {
+		return "", fmt.Errorf("standby: the size of a WAL segment: %w", err)
+	}
+	return firstMissingSegment(filepath.Join(data, "pg_wal"), start, size)
+}
+
+// firstMissingSegment walks from the segment of the file start through the files of walDir to the first segment that is
+// not there. A file counts when its timeline is the one that the newest history file of walDir gives for the end of the
+// segment, or a later one: the older file of a segment in which the timeline changed ends where it changed. A recycled
+// file that waits for WAL still to come counts too, which can only hide a hole.
+func firstMissingSegment(walDir, start string, size uint64) (string, error) {
+	if size < 1<<20 || size > 1<<30 || size&(size-1) != 0 || len(start) != 24 {
+		return "", fmt.Errorf("standby: no WAL position: file %q, segment size %d", start, size)
+	}
+	perLog := uint64(1<<32) / size
+	number := func(name string) (uint64, error) {
+		hi, err := strconv.ParseUint(name[8:16], 16, 32)
+		if err != nil {
+			return 0, err
+		}
+		lo, err := strconv.ParseUint(name[16:24], 16, 32)
+		return hi*perLog + lo, err
+	}
+	n, err := number(start)
+	if err != nil {
+		return "", fmt.Errorf("standby: the WAL file name %q: %w", start, err)
+	}
+	entries, err := os.ReadDir(walDir)
 	if err != nil {
 		return "", err
 	}
-	return cd["Latest checkpoint's REDO WAL file"], nil
+	held := map[uint64]uint64{} // segment number: the latest timeline of a file of it
+	newest := ""
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasSuffix(name, ".history") {
+			newest = max(newest, name) // the timeline in the name is of fixed width
+			continue
+		}
+		if len(name) != 24 {
+			continue
+		}
+		tli, terr := strconv.ParseUint(name[:8], 16, 32)
+		at, serr := number(name)
+		if terr != nil || serr != nil {
+			continue
+		}
+		held[at] = max(held[at], tli)
+	}
+	type change struct{ tli, at uint64 }
+	var changes []change
+	last := uint64(1)
+	if newest != "" {
+		if last, err = strconv.ParseUint(strings.TrimSuffix(newest, ".history"), 16, 32); err != nil {
+			return "", fmt.Errorf("standby: the history file %q: %w", newest, err)
+		}
+		b, err := os.ReadFile(filepath.Join(walDir, newest)) //nolint:gosec // a name read from the directory
+		if err != nil {
+			return "", err
+		}
+		for line := range strings.Lines(string(b)) {
+			f := strings.Fields(line)
+			if len(f) < 2 || strings.HasPrefix(f[0], "#") {
+				continue
+			}
+			tli, terr := strconv.ParseUint(f[0], 10, 32)
+			hi, lo, ok := strings.Cut(f[1], "/")
+			h, herr := strconv.ParseUint(hi, 16, 32)
+			l, lerr := strconv.ParseUint(lo, 16, 32)
+			if terr != nil || !ok || herr != nil || lerr != nil {
+				return "", fmt.Errorf("standby: the history file %q has a line that cannot be read", newest)
+			}
+			changes = append(changes, change{tli, h<<32 | l})
+		}
+	}
+	for ; ; n++ {
+		need := last
+		for _, c := range changes {
+			if c.at >= (n+1)*size {
+				need = c.tli
+				break
+			}
+		}
+		if tli, ok := held[n]; !ok || tli < need {
+			return fmt.Sprintf("%08X%08X", n/perLog, n%perLog), nil
+		}
+	}
 }
 
-// primaryHasSegment asks the primary whether its pg_wal holds the segment (the last 16 characters of the file name) on
-// any timeline (a test sets Agent.PrimaryHasSegment).
-func (a *Agent) primaryHasSegment(ctx context.Context, e Entry, segment string) (bool, error) {
-	if a.PrimaryHasSegment != nil {
-		return a.PrimaryHasSegment(ctx, e, segment)
+// primaryRemoved says whether the primary no longer holds the segment (the last 16 characters of the file name) on any
+// timeline, and has written past it: a segment that is not written yet is not lost. A server that is in recovery proves
+// nothing (a test sets Agent.PrimaryRemoved or Agent.PrimaryConn).
+func (a *Agent) primaryRemoved(ctx context.Context, e Entry, segment string) (bool, error) {
+	if a.PrimaryRemoved != nil {
+		return a.PrimaryRemoved(ctx, e, segment)
 	}
-	c, err := a.Svc.RemoteConn(ctx, e.PrimaryServer, e.PrimaryPort, "postgres")
+	dial := a.PrimaryConn
+	if dial == nil {
+		dial = func(ctx context.Context, e Entry) (*pgx.Conn, error) {
+			return a.Svc.RemoteConn(ctx, e.PrimaryServer, e.PrimaryPort, "postgres")
+		}
+	}
+	c, err := dial(ctx, e)
 	if err != nil {
 		return false, connectError(e, err)
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
-	var has bool
-	err = c.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_ls_waldir() WHERE length(name) = 24 AND substr(name, 9) = $1)`, segment).Scan(&has)
-	return has, err
+	var gone bool
+	err = c.QueryRow(ctx, `SELECT CASE WHEN pg_catalog.pg_is_in_recovery() THEN false ELSE
+		NOT EXISTS (SELECT 1 FROM pg_catalog.pg_ls_waldir() WHERE length(name) = 24 AND substr(name, 9) = $1::text)
+		AND $1::text COLLATE "C" < substr(pg_catalog.pg_walfile_name(pg_catalog.pg_current_wal_lsn()), 9) END`, segment).Scan(&gone)
+	return gone, err
 }
 
 // copyAgain replaces the data of a standby that lost the WAL it needs by a new base backup, inside a rebuild that the

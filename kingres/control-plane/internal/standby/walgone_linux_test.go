@@ -20,12 +20,16 @@ import (
 func rewoundAndStuck(t *testing.T, primaryHas bool, asked *[]string) *formerRig {
 	t.Helper()
 	r := standbyInFirstInstance(t)
+	data, _ := r.m.DataDir(1)
+	if err := os.MkdirAll(filepath.Join(data, "pg_wal"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	r.a.AskRecovery = func(context.Context, int) (bool, error) {
 		return false, &pgconn.PgError{Code: "57P03", Message: "the database system is not yet accepting connections"}
 	}
-	r.a.PrimaryHasSegment = func(_ context.Context, _ Entry, segment string) (bool, error) {
+	r.a.PrimaryRemoved = func(_ context.Context, _ Entry, segment string) (bool, error) {
 		*asked = append(*asked, segment)
-		return primaryHas, nil
+		return !primaryHas, nil
 	}
 	return r
 }
@@ -154,5 +158,94 @@ func TestTheWALOfTheBackupLabelIsAskedFor(t *testing.T) {
 	}
 	if len(asked) != 1 || asked[0] != "0000000000000004" {
 		t.Errorf("asked for %v", asked)
+	}
+}
+
+// The walk through pg_wal: from where recovery starts to the first segment that is not there.
+func TestTheFirstMissingSegment(t *testing.T) {
+	const mb = 1 << 20
+	for _, tc := range []struct {
+		name, start, history, want string
+		size                       uint64
+		files                      []string
+	}{
+		{name: "nothing", start: "000000010000000000000005", size: 16 * mb, want: "0000000000000005"},
+		{name: "a run", start: "000000010000000000000005", size: 16 * mb, want: "0000000000000007",
+			files: []string{"000000010000000000000005", "000000010000000000000006", "000000010000000000000007.partial", "000000010000000000000009"}},
+		{name: "over the end of a log file", start: "0000000100000000000000FF", size: 16 * mb, want: "0000000100000001",
+			files: []string{"0000000100000000000000FF", "000000010000000100000000"}},
+		{name: "small segments", start: "000000010000000000000FFF", size: mb, want: "0000000100000000",
+			files: []string{"000000010000000000000FFF"}},
+		// Timeline 2 begins inside segment 6: the file of timeline 1 ends there.
+		{name: "the older file of the fork", start: "000000010000000000000005", size: 16 * mb, history: "1\t0/6000100\treason\n", want: "0000000000000006",
+			files: []string{"000000010000000000000005", "000000010000000000000006", "000000020000000000000007"}},
+		{name: "the newer file of the fork", start: "000000010000000000000005", size: 16 * mb, history: "1\t0/6000100\treason\n", want: "0000000000000008",
+			files: []string{"000000010000000000000005", "000000020000000000000006", "000000020000000000000007"}},
+		{name: "a change at a boundary", start: "000000010000000000000005", size: 16 * mb, history: "1\t0/6000000\treason\n", want: "0000000000000007",
+			files: []string{"000000010000000000000005", "000000020000000000000006"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for _, f := range tc.files {
+				if err := os.WriteFile(filepath.Join(dir, f), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.history != "" {
+				if err := os.WriteFile(filepath.Join(dir, "00000002.history"), []byte(tc.history), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := firstMissingSegment(dir, tc.start, tc.size)
+			if err != nil || got != tc.want {
+				t.Errorf("got %q %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// A standby that replays its own WAL after a crash is not consistent, and its primary has removed where the replay
+// starts. What it does not hold itself the primary still has: it is left alone. With a hole on both sides it is copied.
+func TestAStandbyThatReplaysItsOwnWALIsLeftAlone(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		oldest string // the oldest segment of the primary
+		copied bool
+	}{
+		{"the primary has what follows", "0000000000000008", false},
+		{"the primary has removed it too", "000000000000000A", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var asked []string
+			r := rewoundAndStuck(t, true, &asked)
+			r.a.PrimaryRemoved = func(_ context.Context, _ Entry, segment string) (bool, error) {
+				asked = append(asked, segment)
+				return segment < tc.oldest, nil
+			}
+			stuck := r.a.AskRecovery
+			r.a.AskRecovery = func(ctx context.Context, id int) (bool, error) {
+				if strings.Contains(r.calls(), "pg_basebackup") {
+					return true, nil
+				}
+				return stuck(ctx, id)
+			}
+			data, _ := r.m.DataDir(1)
+			if err := os.MkdirAll(filepath.Join(data, "pg_wal"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range []string{"000000020000000000000006", "000000020000000000000007"} {
+				if err := os.WriteFile(filepath.Join(data, "pg_wal", f), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := r.a.rebuild(context.Background(), r.e, true, 3)
+			copied := strings.Contains(r.calls(), "pg_basebackup")
+			if copied != tc.copied || (err == nil) != tc.copied {
+				t.Errorf("copied %v, error %v", copied, err)
+			}
+			if len(asked) == 0 || asked[0] != "0000000000000008" {
+				t.Errorf("asked for %v", asked)
+			}
+		})
 	}
 }
