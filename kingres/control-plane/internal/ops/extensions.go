@@ -688,13 +688,16 @@ func (o *Ops) applyExtensionKind(ctx context.Context, kind string, raw []byte) (
 		}
 		return true, err
 	case ApplySystemExtensions:
-		var p struct{}
+		var p systemExtOp
 		if err := strictJSON(raw, &p); err != nil {
 			return true, err
 		}
-		res, err := o.updateSystemExtensionsLocal(ctx)
+		res, err := o.updateSystemExtensionsLocal(ctx, p.Versions, "")
 		if len(res.Updated) > 0 {
 			o.Log.Info("the extensions of the system database are at the version of the package", "updated", res.Updated)
+		}
+		if len(res.Waiting) > 0 {
+			o.Log.Info("the extensions of the system database wait until every server has the same package", "waiting", res.Waiting)
 		}
 		return true, err
 	case ApplyDatabaseSettings:
