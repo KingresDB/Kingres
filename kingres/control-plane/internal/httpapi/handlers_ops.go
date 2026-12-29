@@ -440,6 +440,7 @@ func (s *Server) createDatabase(c *call, w http.ResponseWriter, r *http.Request)
 	if err := s.body(w, r, &req); err != nil {
 		return err
 	}
+	c.resourceType, c.resourceID = "database", req.Name
 	in, err := o.PrepareCreateDatabase(r.Context(), c.session.Username, req)
 	if err != nil {
 		return err

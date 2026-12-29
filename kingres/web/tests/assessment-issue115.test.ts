@@ -2,7 +2,7 @@
 // Copyright (c) 2026, RooyeKhat Media Co
 //
 // The migration assessment (issue 115): the mock of `assessDistribution`, the splitter of the statements box, and the dialog on the page of a database.
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { screen, waitFor, within } from '@testing-library/vue'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'vitest-axe'
@@ -93,6 +93,37 @@ describe('the dialog "Assess a migration"', () => {
     expect(within(result).getByTestId('assess-statement-table')).toBeInTheDocument()
     expect(dlg.getByTestId('assess-download')).toBeEnabled()
     expect(await axe(document.body)).toHaveNoViolations()
+  })
+
+  it('does not say "Weakens" of an option that weakens nothing that is known', async () => {
+    await signInAs(createPinia())
+    const real = await endpoints.assessDistribution('shop', {
+      tables: [{ schema: 'public', table: 'gone', distributionColumn: 'id' }],
+    })
+    real.tables[0]!.alternatives = [
+      {
+        kind: 'referenceTable',
+        resolves: [],
+        distributionColumn: null,
+        preservesGuarantees: false,
+        weakens: [],
+        needsReview: true,
+        description: 'the size of the table is not known',
+      },
+    ]
+    const spy = vi.spyOn(endpoints, 'assessDistribution').mockResolvedValue(real)
+    const user = userEvent.setup()
+    await renderApp('/databases/shop')
+    await user.click(await screen.findByTestId('assess-open'))
+    const dlg = within(await screen.findByRole('dialog', { name: /Assess a migration/ }))
+    await user.type(dlg.getByLabelText('Table (schema.table)'), 'public.gone')
+    await user.type(dlg.getByLabelText('Distribution column'), 'id')
+    await waitFor(() => expect(dlg.getByTestId('assess-run')).toBeEnabled())
+    await user.click(dlg.getByTestId('assess-run'))
+    const option = await dlg.findByTestId('assess-weakens')
+    expect(option).toHaveTextContent('Needs a manual review:')
+    expect(option).not.toHaveTextContent('Weakens')
+    spy.mockRestore()
   })
 })
 
