@@ -47,7 +47,7 @@ either from **the source it is given**; the major is never typed a second time:
 
 `kingres:<version>` without a suffix is not produced.
 
-`<version>` is `kingres_version` in the top-level `meson.build`, set in the commit that is tagged (0.6.0, 0.5.6, 0.5.5, 0.5.4, 0.5.3, 0.5.2, 0.5.1 and 0.5.0 were set on the main branches `kingres-18` and `kingres-19`; 0.4.1 was set on the maintenance branches `kingres-18-0.4` and `kingres-19-0.4`; 0.4.0 was set on the main branches `kingres-18` and `kingres-19`, and the maintenance branches `kingres-18-0.4` and `kingres-19-0.4` are at its tag commits; 0.3.1 was set on the maintenance branches `kingres-18-0.3` and `kingres-19-0.3`, which are the source of the 0.3 patch releases; 0.3.0 was set on the main branches `kingres-18` and `kingres-19`, and the maintenance branches were made at its tag commits; 0.2.3 was set on the 0.2 maintenance branches; 0.1.0 was the first release). If it changes, every file name, tag, label and command below that names `0.1.0` stands for the new value; the numbers of the runs further down are the versions that were built then.
+`<version>` is `kingres_version` in the top-level `meson.build`, set in the commit that is tagged (0.6.1 was set on the maintenance branches `kingres-18-0.6` and `kingres-19-0.6`; 0.6.0, 0.5.6, 0.5.5, 0.5.4, 0.5.3, 0.5.2, 0.5.1 and 0.5.0 were set on the main branches `kingres-18` and `kingres-19`; 0.4.1 was set on the maintenance branches `kingres-18-0.4` and `kingres-19-0.4`; 0.4.0 was set on the main branches `kingres-18` and `kingres-19`, and the maintenance branches `kingres-18-0.4` and `kingres-19-0.4` are at its tag commits; 0.3.1 was set on the maintenance branches `kingres-18-0.3` and `kingres-19-0.3`, which are the source of the 0.3 patch releases; 0.3.0 was set on the main branches `kingres-18` and `kingres-19`, and the maintenance branches were made at its tag commits; 0.2.3 was set on the 0.2 maintenance branches; 0.1.0 was the first release). If it changes, every file name, tag, label and command below that names `0.1.0` stands for the new value; the numbers of the runs further down are the versions that were built then.
 
 ### Checking the files of a release
 
@@ -71,7 +71,7 @@ from the download, against the part that lists it:
 
 ```
 kingres-verify release verify --sums kingres-SHA256SUMS-pg18-deb --note kingres-SHA256SUMS-pg18-deb.note \
-    --key <release key> --binary kingres_0.6.0+pg18-1_amd64.deb
+    --key <release key> --binary kingres_0.6.1+pg18-1_amd64.deb
 ```
 
 The loop that checks every part with every file you have is in [../verifier/README.md](../verifier/README.md) ("The files of the product use the same key and the same command").
@@ -713,7 +713,7 @@ of a release (see [Checking the files of a release](#checking-the-files-of-a-rel
 
 ```
 kingres-verify release verify --sums kingres-SHA256SUMS-pg18-rpm --note kingres-SHA256SUMS-pg18-rpm.note \
-    --key <release key> --binary kingres-pg18-0.6.0-1.el9.x86_64.rpm
+    --key <release key> --binary kingres-pg18-0.6.1-1.el9.x86_64.rpm
 ```
 
 `rpmlint` runs in the build and reports no error on any target; the accepted messages are filtered in `rpm/rpmlintrc` with their reasons (the

@@ -8,6 +8,20 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 
 ## [Unreleased]
 
+## [0.6.1] - @DATE@
+
+Released @DATE@, for PostgreSQL 18.7 and PostgreSQL 19.0, tagged `kingres-0.6.1-pg18` and `kingres-0.6.1-pg19`. It is the second release and the first patch release of the 0.6 line, made from the maintenance branches `kingres-18-0.6` and `kingres-19-0.6`. It fixes faults of 0.6.0, most of them older: change data capture from PostgreSQL lost the values of generated columns without a word, a configuration change ended failed after a switchover or a failover while a value was set for a database, a healthy cluster was shown as degraded, alerts were listed twice after a failover of the map group, the report of such a failover had wrong values, and smaller ones (below). It changes the control plane, the console and the documents only: every extension keeps its version (`kingres_shard` 0.15, `kingres_timepart` 0.6), there is no new migration of the system database, and the REST contract stays 0.62.0 (the description of the cutover plan of a mirror names two new fields, `generatedNotCarried` and `generatedPlanned`).
+
+### Upgrade
+
+How a 0.6.0 installation moves to 0.6.1 is in [docs/guide/upgrade.md](docs/guide/upgrade.md), "From 0.6.0 to 0.6.1". In short:
+
+- Back up first; there is no rollback of a package.
+- Replace the package (or the image) of the same major on every server, one at a time, the manager leader last. No migration is needed and no extension has to be updated.
+- Do not create or start mirrors (change data capture) while the servers run different releases.
+- A mirror from PostgreSQL that 0.6.0 or older started has no values of generated columns on the target. From a PostgreSQL 18 or 19 source, start such a mirror over to carry the stored ones; for every column whose values are not carried the cutover asks for the acknowledgement `generated_not_carried:<schema.table>.<column>`.
+- A value stored for a database is written again on the primaries where it is missing or different, also where it was changed by hand with `ALTER DATABASE`.
+
 ### Fixed
 
 - **Change data capture lost the values of generated columns of a PostgreSQL source without a word** (present in 0.5.x and 0.6.0). A stored generated column arrived as `NULL`, in the first copy and in the stream, while the cutover with the level `keys` or `counts` succeeded and `cdc finish` left the values missing. From a PostgreSQL 18 or 19 source a stored generated column is now carried (the mirror's publications publish it). Where it cannot be (PostgreSQL 15 to 17, virtual columns, a mirror started by an older release, and the generated and computed columns of the other source kinds, which are not shown to be carried) the preflight and the cutover ask for an acknowledgement that names each column (`generated_not_carried:<schema.table>.<column>`), at every verification level. **A mirror that already runs** keeps its publications and stays without these values: start over to get them; a finished migration has `NULL` there and the values must be computed on the target ([guide](docs/guide/change-data-capture.md#generated-columns)). A generated column that was added at the source while the mirror ran and that the target table does not have is refused by the cutover plan, the verification and the finish, which name it.

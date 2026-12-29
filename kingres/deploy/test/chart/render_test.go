@@ -539,7 +539,7 @@ func TestMajorIsTheSameEverywhere(t *testing.T) {
 			for _, c := range containers(spec) {
 				img := str(c, "image")
 				if n := str(c, "name"); n == "cdc-runner" || n == "fetch-cdc-drivers" {
-					if !strings.Contains(img, "/kingres/cdc-runner:0.6.0") && !strings.Contains(img, "kingres/cdc-runner:0.6.0") {
+					if !strings.Contains(img, "/kingres/cdc-runner:0.6.1") && !strings.Contains(img, "kingres/cdc-runner:0.6.1") {
 						t.Errorf("the runner image %q is not of the version of the chart", img)
 					}
 					continue
@@ -567,8 +567,8 @@ func TestMajorIsTheSameEverywhere(t *testing.T) {
 				t.Errorf("the output mentions -pg%s", other)
 			}
 			// The default tag is the app version with the major.
-			if !strings.Contains(raw2, "kingres/kingres:0.6.0-pg"+major) && !strings.Contains(name, "variant") {
-				t.Errorf("the default image tag is not 0.6.0-pg%s", major)
+			if !strings.Contains(raw2, "kingres/kingres:0.6.1-pg"+major) && !strings.Contains(name, "variant") {
+				t.Errorf("the default image tag is not 0.6.1-pg%s", major)
 			}
 		})
 	}
