@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
 )
@@ -75,5 +77,41 @@ func TestAbandonDropsTheRolesOfAStartThatMadeNoTable(t *testing.T) {
 	}
 	if got := strings.Join(n.execs["s1"], "\n"); !strings.Contains(got, "DROP ROLE IF EXISTS") || strings.Contains(got, "REVOKE") {
 		t.Errorf("the roles of the mirror: %s", got)
+	}
+}
+
+func TestAbandonSaysWhatToDoWhenATableCannotBeDropped(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{&pgconn.PgError{Code: "2BP01", Detail: "view app.v depends on table app.t"}, "view app.v"},
+		{&pgconn.PgError{Code: "55P03"}, "in use"},
+		{errors.New(tableChanged), "owner"},
+	} {
+		d, rr, n := nativeDriver("failed")
+		d.Cut = &cutObjects{objs: tableObjects("app.t")}
+		n.owners = map[string]string{"app.t": cdcguard.OwnerRole(4)}
+		n.routeErr = c.err
+		if err := d.clearTargetTables(context.Background(), 4); err == nil || !strings.Contains(err.Error(), c.want) || len(rr.objects) != 0 {
+			t.Errorf("%s: %v %v", c.want, err, rr.objects)
+		}
+	}
+}
+
+// A table that the start made and could not guard (the distribution failed) is named, not left without a word and not dropped.
+func TestAbandonNamesATableThatWasMadeAndNotGuarded(t *testing.T) {
+	d, rr, n := nativeDriver("failed")
+	d.ServiceRole = "svc"
+	d.Cut = &cutObjects{objs: []cdcstore.Object{{Side: "target", Kind: "table", Name: "app.t", State: "planned"}}}
+	n.owners = map[string]string{"app.t": "svc"}
+	err := d.clearTargetTables(context.Background(), 4)
+	if err == nil || !strings.Contains(err.Error(), "app.t") || len(rr.objects) != 0 || len(n.routed) != 0 || !slices.Contains(rr.events, codeTableLeft) {
+		t.Fatalf("%v %v %v %v", err, rr.objects, n.routed, rr.events)
+	}
+	// once it is gone the record closes
+	n.owners = nil
+	if err := d.clearTargetTables(context.Background(), 4); err != nil || !slices.Contains(rr.objects, "target table app.t dropped") {
+		t.Fatalf("%v %v", err, rr.objects)
 	}
 }

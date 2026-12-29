@@ -8618,8 +8618,8 @@ export interface paths {
         put?: never;
         /**
          * Release orphan tables
-         * @description Added in 0.56.0 (phase 25, change data capture). Starts the task `cdc.release`: removes the guard of tables whose mirror no longer exists (an orphan
-         *     guard after a restore or a deleted record). Body: the database and the tables. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request
+         * @description Added in 0.56.0 (phase 25, change data capture). Starts the task `cdc.release`: removes the guard of tables that no active mirror uses: a mirror that is gone (an orphan
+         *     guard after a restore or a deleted record), or one that failed or stopped. The tables keep their rows and go to the requesting role. Body: the database and the tables. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request
          *     over TLS.
          */
         post: operations["releaseCdcMirrorTables"];

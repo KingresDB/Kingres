@@ -152,7 +152,7 @@ func init() {
 		Spec{Name: "cdc mirror repair-guard", Short: "remake a missing guard function, trigger or privilege of a mirror", Op: "repairCdcMirrorGuard", Async: true, Args: []ArgSpec{cdcMirrorArg},
 			Fixed: map[string]any{"confirm": "repair the guard"}, Confirm: "repair the guard of the mirror %s"},
 		Spec{Name: "cdc mirror resume-after-restore", Short: "continue a mirror of a kind whose log holds the position after a restore (not PostgreSQL)", Op: "resumeCdcMirrorAfterRestore", Async: true, Args: []ArgSpec{cdcMirrorArg}},
-		Spec{Name: "cdc mirror release", Short: "remove the guard of tables whose mirror no longer exists", Op: "releaseCdcMirrorTables", Async: true, Args: []ArgSpec{{Name: "DATABASE", Body: "databaseName"}},
+		Spec{Name: "cdc mirror release", Short: "remove the guard of tables that no running mirror uses (the mirror is gone, failed or stopped); the rows stay", Op: "releaseCdcMirrorTables", Async: true, Args: []ArgSpec{{Name: "DATABASE", Body: "databaseName"}},
 			Flags:   []FlagSpec{{Name: "table", Body: "tables", Kind: "list", Help: "tables, SCHEMA.TABLE, comma separated", Required: true}},
 			Fixed:   map[string]any{"confirm": "release the tables"},
 			Confirm: "release the tables of the database %s"},

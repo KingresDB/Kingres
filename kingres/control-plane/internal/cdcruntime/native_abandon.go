@@ -18,8 +18,17 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 )
 
-// tableNotEmpty marks the refusal of the statement that drops a table only while it holds no row.
-const tableNotEmpty = "kingres_mirror_table_not_empty"
+// tableNotEmpty and tableChanged mark the refusals of the statement that drops a table only while the mirror guards it and it holds no row.
+const (
+	tableNotEmpty = "kingres_mirror_table_not_empty"
+	tableChanged  = "kingres_mirror_table_changed"
+)
+
+// dropLockTimeout bounds the wait for the lock of a table that is dropped, so that the removal does not stand behind a long transaction of somebody else.
+const dropLockTimeout = "10s"
+
+// codeTableLeft is the journal code of a table that a failed start made and the mirror never guarded.
+const codeTableLeft = "target_table_not_guarded"
 
 // clearTargetTables closes the records of the target tables of a mirror that is being removed, and of their triggers, after looking at what is there. A start that failed
 // in the middle (a later table refused, a statement of the preparation that failed) leaves the tables it had made, guarded by the mirror, and nothing else can stop or
@@ -49,6 +58,12 @@ func (d *Driver) clearTargetTables(ctx context.Context, mirrorID int64) error {
 		}
 		return nil
 	}
+	planned := map[string]bool{}
+	for _, o := range left {
+		if o.Kind == "table" && o.State == "planned" {
+			planned[o.Name] = true
+		}
+	}
 	m, err := d.Records.GetMirror(ctx, mirrorID)
 	if err != nil {
 		return err
@@ -68,7 +83,7 @@ func (d *Driver) clearTargetTables(ctx context.Context, mirrorID int64) error {
 		names[r.TargetSchema+"."+r.TargetTable] = [2]string{r.TargetSchema, r.TargetTable}
 	}
 	fate := map[string]string{} // "dropped", "left" or "" (kept)
-	var held []string
+	var held, unguarded []string
 	noDatabase := false
 	for _, o := range left {
 		if _, done := fate[o.Name]; done {
@@ -90,6 +105,10 @@ func (d *Driver) clearTargetTables(ctx context.Context, mirrorID int64) error {
 			return fmt.Errorf("the table %s: %w", o.Name, err)
 		case owner == "":
 			fate[o.Name] = "dropped"
+		case owner != cdcguard.OwnerRole(m.ID) && owner == d.ServiceRole && planned[o.Name]:
+			// the start made the table and failed before it was guarded (the distribution was refused): it is not the mirror's to drop, and it is not left behind unsaid
+			fate[o.Name] = ""
+			unguarded = append(unguarded, o.Name)
 		case owner != cdcguard.OwnerRole(m.ID):
 			fate[o.Name] = "left"
 		default:
@@ -97,9 +116,7 @@ func (d *Driver) clearTargetTables(ctx context.Context, mirrorID int64) error {
 			if err != nil {
 				return err
 			}
-			err = d.Nodes.Router(ctx, m.Database, []string{"BEGIN", "LOCK TABLE " + q.String() + " IN ACCESS EXCLUSIVE MODE",
-				"DO $kg$ BEGIN IF EXISTS (SELECT 1 FROM " + q.String() + ") THEN RAISE EXCEPTION '" + tableNotEmpty + "'; END IF; END $kg$",
-				"DROP TABLE " + q.String(), "COMMIT"})
+			err = d.dropEmptyGuarded(ctx, m, q.String())
 			switch {
 			case err == nil:
 				fate[o.Name] = "dropped"
@@ -107,7 +124,7 @@ func (d *Driver) clearTargetTables(ctx context.Context, mirrorID int64) error {
 				fate[o.Name] = ""
 				held = append(held, o.Name)
 			default:
-				return fmt.Errorf("dropping %s: %w", o.Name, err)
+				return dropProblem(o.Name, err)
 			}
 		}
 	}
@@ -118,13 +135,57 @@ func (d *Driver) clearTargetTables(ctx context.Context, mirrorID int64) error {
 			}
 		}
 	}
+	var said []string
 	if len(held) > 0 {
-		return problem.New(problem.Conflict, "The mirror still guards tables that hold rows: "+strings.Join(held, ", ")+". Release the tables of the mirror (they keep their rows), then remove it again.")
+		said = append(said, "The mirror still guards tables that hold rows: "+strings.Join(held, ", ")+". Release them (kingres-cli cdc mirror release "+m.Database+" --table "+strings.Join(held, ",")+
+			" --yes); they keep their rows. Then remove the mirror again.")
+	}
+	if len(unguarded) > 0 {
+		if err := d.Records.AppendEvent(ctx, mirrorID, codeTableLeft, "", map[string]any{"tables": unguarded}); err != nil {
+			return err
+		}
+		said = append(said, "The failed start made these tables and did not guard them: "+strings.Join(unguarded, ", ")+" (database "+m.Database+
+			"). They are not dropped by the removal. Drop them, or give them another owner to keep them (ALTER TABLE ... OWNER TO ...), then remove the mirror again.")
+	}
+	if len(said) > 0 {
+		return problem.New(problem.Conflict, strings.Join(said, " "))
 	}
 	if !noDatabase {
 		d.dropMirrorRoles(ctx, m)
 	}
 	return nil
+}
+
+// dropEmptyGuarded drops a table in one transaction that holds its lock, only while the mirror still guards it and it holds no row. row_security is off so that a policy
+// cannot hide rows from the test: the statement fails instead.
+func (d *Driver) dropEmptyGuarded(ctx context.Context, m cdcstore.Mirror, table string) error {
+	lit, err := sqlx.QuoteLiteral(table)
+	if err != nil {
+		return err
+	}
+	owner, err := sqlx.QuoteLiteral(cdcguard.OwnerRole(m.ID))
+	if err != nil {
+		return err
+	}
+	return d.Nodes.Router(ctx, m.Database, []string{"BEGIN", "SET LOCAL lock_timeout = '" + dropLockTimeout + "'", "SET LOCAL row_security = off",
+		"LOCK TABLE " + table + " IN ACCESS EXCLUSIVE MODE",
+		"DO $kg$ BEGIN IF (SELECT pg_catalog.pg_get_userbyid(relowner)::text FROM pg_catalog.pg_class WHERE oid = pg_catalog.to_regclass(" + lit + ")) IS DISTINCT FROM " + owner +
+			" THEN RAISE EXCEPTION '" + tableChanged + "'; END IF; IF EXISTS (SELECT 1 FROM " + table + ") THEN RAISE EXCEPTION '" + tableNotEmpty + "'; END IF; END $kg$",
+		"DROP TABLE " + table, "COMMIT"})
+}
+
+// dropProblem says what to do about a table that could not be dropped.
+func dropProblem(table string, err error) error {
+	var pe *pgconn.PgError
+	switch {
+	case strings.Contains(err.Error(), tableChanged):
+		return problem.New(problem.Conflict, "The owner of the table "+table+" changed while the mirror was removed; remove it again.")
+	case errors.As(err, &pe) && pe.Code == "55P03":
+		return problem.New(problem.Conflict, "The table "+table+" is in use and could not be locked in "+dropLockTimeout+"; end the transactions that use it and remove the mirror again.")
+	case errors.As(err, &pe) && pe.Code == "2BP01":
+		return problem.New(problem.Conflict, "Other objects depend on the table "+table+" ("+clipText(pe.Detail)+"). Drop or change them, or release the table (kingres-cli cdc mirror release), then remove the mirror again.")
+	}
+	return fmt.Errorf("dropping %s: %w", table, err)
 }
 
 // dropMirrorRoles removes the roles of a mirror that guards no table any more. It is best effort: the roles are not recorded objects, and a role that cannot be dropped
