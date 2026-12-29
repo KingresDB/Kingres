@@ -35,6 +35,7 @@ const (
 	ItemInsertOnly     = "insert_only"
 	ItemUnlogged       = "type_refused:unlogged_table"
 	ItemIdentityFull   = "type_refused:replica_identity_full"
+	ItemDeferrableKey  = "type_refused:deferrable_key"
 	ItemReservedSchema = "name_refused:reserved_schema"
 	ItemLogMessage     = "source_log_message"
 	ItemNoEmit         = "source_not_ready:emit_message_privilege"
@@ -87,6 +88,8 @@ type PreflightRequest struct {
 	IncrementalMinBytes int64
 	// CanEmitMessage is whether the source's role has EXECUTE on pg_logical_emit_message (read from the catalog, never by trying: trial X8).
 	CanEmitMessage bool
+	// InsertOnly are the tables ("schema.table") that the request declares append-only.
+	InsertOnly map[string]bool
 }
 
 // MinMajor and MaxMajor are the supported majors of a PostgreSQL source.
@@ -99,6 +102,26 @@ const (
 func NoKeyText(table string) string {
 	return "The table " + table + " has no primary key that the copy and the changes can use, and a table without one cannot be mirrored (also not as insert-only). " +
 		"Add a primary key at the source (with the default replica identity) and run the preflight again, or leave the table out of the mirror."
+}
+
+// DeferrableKeyText refuses a table whose primary key is deferrable.
+func DeferrableKeyText(table string) string {
+	return "The primary key of the table " + table + " is deferrable, and the source does not identify changed rows by such a key: publishing the table would make the application's own UPDATE and DELETE on it fail. " +
+		"Make the key NOT DEFERRABLE (drop the constraint and add it again) or leave the table out of the mirror."
+}
+
+// TableRefusal is a blocker about the key of one table.
+type TableRefusal struct{ Table, Code, Text string }
+
+// KeyRefusals returns the blockers that the preflight has about the keys of the tables of the facts; insertOnly is by table ("schema.table").
+func KeyRefusals(f intransfer.SourceFacts, insertOnly map[string]bool) []TableRefusal {
+	var out []TableRefusal
+	for _, it := range PGPreflight(f, PreflightRequest{CanEmitMessage: true, InsertOnly: insertOnly}).Items {
+		if it.Severity == SevBlocker && (it.ID == ItemNoKey || it.ID == ItemDeferrableKey) {
+			out = append(out, TableRefusal{it.Subject, it.ID, it.Text})
+		}
+	}
+	return out
 }
 
 // PGPreflight makes the report. The tables are the selected ones of the facts (f.Selected).
@@ -168,6 +191,9 @@ func PGPreflight(f intransfer.SourceFacts, req PreflightRequest) Report {
 			continue
 		case t.Identity == 'f':
 			add(ItemIdentityFull, SevBlocker, q, "REPLICA IDENTITY FULL is not supported (the key of a row is the key of the table).")
+			continue
+		case t.DeferrableKey:
+			add(ItemDeferrableKey, SevBlocker, q, DeferrableKeyText(q))
 			continue
 		case !t.HasKey:
 			// rule T-key: the first copy reads a table in chunks in the order of its key, so a table without one cannot be copied, not even as insert-only. HasKey is the

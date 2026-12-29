@@ -31,6 +31,7 @@ const (
 	ItemSpace           = "not_enough_space"
 	ItemLedgerRestart   = "ledger_restart"
 	ItemSchemaRefused   = "schema_unrecognised"
+	ItemDeferrableKey   = "deferrable_key"
 	insertOnlyPrefix    = "insert_only:"
 	maxKeylessTableSize = int64(2) << 30
 )
@@ -39,8 +40,10 @@ const (
 type SourceTable struct {
 	Schema, Name string
 	HasKey       bool // a primary key, or a unique index usable as the replica identity
-	Persistence  byte // pg_class.relpersistence: p permanent, u unlogged, t temporary
-	SizeBytes    int64
+	// DeferrableKey: the primary key is deferrable, so a publication that publishes updates would make the source's own UPDATE and DELETE fail.
+	DeferrableKey bool
+	Persistence   byte // pg_class.relpersistence: p permanent, u unlogged, t temporary
+	SizeBytes     int64
 	// NotOwned: the role of the session neither owns the table nor is a member of its owner (CREATE PUBLICATION needs ownership of every table it names).
 	NotOwned bool
 }
@@ -126,7 +129,9 @@ func PreflightIn(in InInput, acks []string) Report {
 		if t.Persistence != 'p' {
 			add(Item{ID: ItemUnloggedTable, Severity: Blocker, Subject: name, Detail: "an unlogged or temporary table is not on a stream"})
 		}
-		if !t.HasKey {
+		if t.DeferrableKey && in.Publication == nil {
+			add(Item{ID: ItemDeferrableKey, Severity: Blocker, Subject: name, Detail: "the primary key is deferrable: publishing the table would make the application's own UPDATE and DELETE on the source fail; make the key NOT DEFERRABLE or leave the table out"})
+		} else if !t.HasKey {
 			switch {
 			case t.SizeBytes > maxKeylessTableSize:
 				add(Item{ID: ItemTableTooBig, Severity: Blocker, Subject: name, Detail: "a table without a key above 2 GiB is copied as one chunk and is refused"})

@@ -6,6 +6,7 @@ package cdcnative_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcnative"
@@ -33,6 +34,9 @@ func TestPreflightRefusesExactlyTheTablesTheCopyCannotRead(t *testing.T) {
 		{"uniqnull", "CREATE TABLE public.uniqnull (id int UNIQUE, v text)", false},
 		{"pknothing", "CREATE TABLE public.pknothing (id int PRIMARY KEY, v text); ALTER TABLE public.pknothing REPLICA IDENTITY NOTHING", false},
 		{"nokey", "CREATE TABLE public.nokey (id int, v text)", false},
+		{"deferrable", "CREATE TABLE public.deferrable (id int PRIMARY KEY DEFERRABLE, v text)", false},
+		{"deferred", "CREATE TABLE public.deferred (id int PRIMARY KEY DEFERRABLE INITIALLY DEFERRED, v text)", false},
+		{"deferri", "CREATE TABLE public.deferri (id int PRIMARY KEY DEFERRABLE, u int NOT NULL DEFAULT 1, v text); CREATE UNIQUE INDEX deferri_u ON public.deferri (u); ALTER TABLE public.deferri REPLICA IDENTITY USING INDEX deferri_u", true},
 	}
 	var names []string
 	for _, k := range cases {
@@ -47,10 +51,15 @@ func TestPreflightRefusesExactlyTheTablesTheCopyCannotRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// ri has no primary key: declared insert-only, so that only the key of the reader decides
 	refused := map[string]bool{}
-	for _, it := range cdcnative.PGPreflight(facts, cdcnative.PreflightRequest{CanEmitMessage: true}).Items {
-		if it.ID == cdcnative.ItemNoKey {
-			refused[it.Subject] = it.Severity == cdcnative.SevBlocker
+	for _, r := range cdcnative.KeyRefusals(facts, map[string]bool{"public.ri": true}) {
+		refused[r.Table] = true
+		if want := cdcnative.ItemNoKey; strings.HasPrefix(r.Table, "public.defer") {
+			want = cdcnative.ItemDeferrableKey
+			if r.Code != want {
+				t.Errorf("%s: %s, want %s", r.Table, r.Code, want)
+			}
 		}
 	}
 	reader := &cdcnative.PGChunks{C: c, Facts: facts}
@@ -64,6 +73,18 @@ func TestPreflightRefusesExactlyTheTablesTheCopyCannotRead(t *testing.T) {
 		}
 		if readable != k.key || refused[q] == k.key {
 			t.Errorf("%s: a key is expected %v, the copy reads it %v, the preflight refuses it %v", q, k.key, readable, refused[q])
+		}
+		// the refusal of a deferrable key is what keeps the application working: in a publication that publishes updates its own UPDATE fails
+		if strings.HasPrefix(k.name, "deferr") {
+			for _, s := range []string{"CREATE PUBLICATION p_" + k.name + " FOR TABLE " + q} {
+				if _, err := c.Exec(ctx, s); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := c.Exec(ctx, "UPDATE "+q+" SET v = 'x'")
+			if (err != nil) == k.key {
+				t.Errorf("%s: the application's update: %v", q, err)
+			}
 		}
 	}
 }

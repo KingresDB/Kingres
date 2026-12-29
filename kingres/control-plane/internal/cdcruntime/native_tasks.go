@@ -194,6 +194,10 @@ func (d *Driver) prepareSource(ctx context.Context, in TaskInput) (err error) {
 		return err
 	}
 	if !have {
+		// checked again where the publication is made: a mirror that was preparing during an upgrade, or a key changed since the start's check
+		if err := refuseDeferrableKeys(ctx, q, tableSources(recs)); err != nil {
+			return err
+		}
 		if err := execAll(ctx, q, pubs); err != nil {
 			return fmt.Errorf("the publication: %w", err)
 		}

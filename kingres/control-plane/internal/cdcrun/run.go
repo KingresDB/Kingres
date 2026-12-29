@@ -534,7 +534,7 @@ const CodeNoKey = "tables_without_key"
 // blockNoKey blocks a table without a key: no restart can copy it, so the run must not repeat for ever. The mirror pauses (or goes on without the table under
 // onBlockedTable = skip); the table can be excluded, and the mirror can be stopped and removed.
 func (r *Runner) blockNoKey(ctx context.Context, st *state, table string) error {
-	_ = r.Store.AppendEvent(ctx, r.MirrorID, CodeNoKey, table, map[string]string{"error": "The table " + table + " has no primary key, so it cannot be copied. Exclude the table and resume the mirror, " +
+	_ = r.Store.AppendEvent(ctx, r.MirrorID, CodeNoKey, table, map[string]string{"error": "The table " + table + " has no key that the copy can use (no primary key, or a deferrable one), so it cannot be copied. Exclude the table and resume the mirror, " +
 		"or stop the mirror, add a primary key at the source and start a new mirror."})
 	return r.onAnomaly(ctx, st, table, CodeNoKey)
 }
