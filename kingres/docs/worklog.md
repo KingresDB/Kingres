@@ -6,6 +6,28 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 ---
+## 2026-12-29 (branch ds61): kingres_shard 0.16, the bounds of distributed partitions (0.6.1)
+
+- **Fault** (found by the independent review): `kingres.dist_partition.bound` held the user's text, which a time partition policy read month first; with a day-first `DateStyle` retention dropped a partition that was inside it.
+- **Fix.** Bounds are recorded from a leaf in ISO form; `check_cluster()` compares them with every leaf; `repair_partition_bounds()` (run by the control plane after the extension update) writes what every node agrees on; a policy drops or detaches only a verified partition. Also: `DateStyle` and `IntervalStyle` set in the functions that make text for other nodes, and moves refuse a deferrable primary key. 0.6.1 therefore ships a new SQL version of `kingres_shard`.
+
+## 2026-12-29 (branch ds61): recovery of distributed transactions with a day-first DateStyle (0.6.1)
+
+- **Fault** (present since 0.1.0, found by the trial of the 0.6.1 fixes). `src/recovery.c` of `kingres_shard` read `kingres.dtx_epoch.old_format_until` as text under the local `DateStyle` and sent it to the other nodes, whose sessions read `ISO, MDY`: with `German, DMY` or `SQL, DMY` no node could be listed and in-doubt transactions stayed prepared.
+- **Fix.** The text is made with `pg_catalog.to_json()`, which writes ISO 8601 whatever the settings are and keeps `infinity` and `-infinity`. No SQL script of the extension changes. The release step of 0.6.1 had said that no C changes: corrected in the CHANGELOG, the upgrade guide and `dev/releases.md`.
+- **Test.** `t/440_recovery_datestyle.pl`.
+- **A second fault of the same kind, found by the sweep.** The text of defaults, `CHECK` constraints and partition bounds that `create_distributed_table()`, `create_reference_table()` and `add_node()` run on other nodes was made under the local `DateStyle`: dates arrived with day and month swapped, without an error, and a table of a distributed schema was refused. The C reads of that text now use the transmission modes. Test: `t/441_ddl_datestyle.pl`.
+- **Bounds that the user writes, and the export.** `kingres.internal_branch_exec()` (C) now runs its statement with the `DateStyle` order (output stays ISO) and `IntervalStyle` of the sending session and restores the connection's settings after it: `create_partition()`, `attach_partition()`, `PARTITION OF` and `ATTACH PARTITION` make the same bound on every node, without a change of SQL. The database export reads the catalogs with `datestyle = ISO`, `intervalstyle = postgres`. Tests: `t/442_partition_bounds_datestyle.pl`, `TestFactsAreWrittenInOneDateAndIntervalStyle`. Left: the digest of the partition bounds in a table snapshot and the choice of the newest partitions in the warm-up of tables read bounds under the database's `DateStyle`.
+
+## 2026-12-29 (branch relstep61): the release step of 0.6.1 (versions, texts, goldens; contract stays 0.62.0)
+
+- **What the release commit changes.** `kingres_version` 0.6.1 (`meson.build`); `version` and `appVersion` 0.6.1 of both Helm charts and the golden renderings of the chart tests (made again with the tests' own `-update` flag); the default image tags of the chart tests, the operator builder test and the scripts of the upgrade test; the CHANGELOG section `[0.6.1]` (the former `[Unreleased]`, with a lead and an Upgrade part, and a new empty `[Unreleased]` above it); the READMEs, the guide (with "From 0.6.0 to 0.6.1"), `docs/dev/releases.md` and the packaging READMEs.
+- **Scope.** Go control plane, console and documents on this branch; the merge of branch ds61 adds C and SQL of `kingres_shard`, which goes to 0.16. No new migration of the system database; `kingres_timepart` stays at 0.6 and the contract at 0.62.0.
+- **Generated files.** The fix of the generated columns changed a description of `openapi.yaml` but had not made the MCP catalog (`control-plane/internal/mcpserver/catalog.json.gz`) again; it is made again with `go generate`. The other generated files were current (`go generate` of the contract, `check-contract.mjs`, `gen-api.mjs --check`).
+- **The Fedora builder pins** are not renewed: on 2026-12-29 the pinned sets of fc44, fc45, el9 and el10 were each installed exactly in a fresh container.
+- **Not changed on purpose.** No released migration, no extension version script, the upgrade manifest template and the release script.
+- Not done here: the date, the signing, the push, the tags, the release pages and the registries (the coordinator).
+
 ## 2026-12-28 (branch relstep60): the release step of 0.6.0 (versions, texts, goldens; contract 0.62.0)
 
 - **What the release commit changes.** `kingres_version` 0.6.0 (`meson.build`); `version` and `appVersion` 0.6.0 of both Helm charts and the golden renderings of the chart tests (made again with the tests' own `-update` flag); the default image tags of the chart tests, the operator builder test and the scripts of the upgrade test; the CHANGELOG section `[0.6.0]` (the former `[Unreleased]`, with a lead and an Upgrade part added, and a new empty `[Unreleased]` above it); the READMEs of the product and of `kingres_shard` and `kingres_timepart`, the guide (with "From 0.5.6 to 0.6.0") and `dev/releases.md`. The release date is left as a placeholder and is set in the commit that is tagged.

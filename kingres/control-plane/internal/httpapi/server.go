@@ -97,6 +97,8 @@ type Deps struct {
 	GatherTimeout time.Duration
 	// OpenAlertCounter counts the open alerts of this server for the overview (nil: from the alert store through Ops, zero without Ops). Tests set it.
 	OpenAlertCounter func(ctx context.Context) (api.OpenAlerts, error)
+	// OpenAlertLister lists the open alerts of this server for the same count (nil: from the alert store through Ops). Tests set it.
+	OpenAlertLister func(ctx context.Context) ([]api.Alert, error)
 	// PeerUptime asks another server how long its kingresd has run (nil: the
 	// uptime of other servers is not known, null in a Server).
 	PeerUptime func(ctx context.Context, serverID string) (seconds int64, err error)

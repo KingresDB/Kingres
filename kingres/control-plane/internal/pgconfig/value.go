@@ -227,6 +227,8 @@ func has(l []string, x string) bool {
 	return false
 }
 
+func isLetter(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+
 // Format shows a pg_settings.setting (a number in the base unit) the way SHOW does: the largest unit
 // that divides it evenly, "128MB", "10min". Other types are returned as they are.
 func Format(s Setting, setting string) string {
@@ -235,7 +237,14 @@ func Format(s Setting, setting string) string {
 	}
 	n, ok := new(big.Int).SetString(setting, 10)
 	if !ok {
-		return setting + s.Unit
+		if setting == "" || !isLetter(setting[len(setting)-1]) {
+			return setting + s.Unit
+		}
+		// A value of the stored configuration carries its own unit ("8MB"): it is shown in the same form as the value that the instance reports.
+		if r, err := Check(s, setting); err == nil && r.BaseOK && r.Base.IsInt() {
+			return Format(s, r.Base.Num().String())
+		}
+		return setting
 	}
 	family, mult, ok := baseUnit(s.Unit)
 	if !ok || !mult.IsInt() {

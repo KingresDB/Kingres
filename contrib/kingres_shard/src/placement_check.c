@@ -224,6 +224,21 @@ probe_shape(KsConn *kc, PGresult *res, int ncols)
 	}
 }
 
+
+/* See kingres_shard.h */
+bool
+kingres_shard_ext_version_compatible(const char *version)
+{
+	/* 0.16 (release 0.6.1) changed no statement protocol of 0.15 */
+	static const char *const listed[] = {KINGRES_SHARD_EXT_VERSION, "0.15", NULL};
+
+	if (version != NULL)
+		for (int i = 0; listed[i] != NULL; i++)
+			if (strcmp(version, listed[i]) == 0)
+				return true;
+	return false;
+}
+
 void
 kingres_shard_probe_read_before(KsConn *kc, PGresult *res, int ntables,
 								int64 plan_placement, int64 *identities, const char *ext)
@@ -244,7 +259,7 @@ kingres_shard_probe_read_before(KsConn *kc, PGresult *res, int ntables,
 	 * numbers, which another version may not compute the same way.
 	 */
 	version = PQgetisnull(res, 0, ntables + nid) ? pstrdup("") : pstrdup(PQgetvalue(res, 0, ntables + nid));
-	if (strcmp(version, KINGRES_SHARD_EXT_VERSION) != 0)
+	if (!kingres_shard_ext_version_compatible(version))
 	{
 		char	   *host = pstrdup(kc->host);
 		int			port = kc->port;
@@ -254,7 +269,7 @@ kingres_shard_probe_read_before(KsConn *kc, PGresult *res, int ntables,
 				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
 				 errmsg("node %s:%d runs kingres_shard %s, this node runs %s", host, port,
 						version[0] ? version : "(none)", KINGRES_SHARD_EXT_VERSION),
-				 errdetail("A statement that reads several shard groups needs every node at the same version of the extension."),
+				 errdetail("A statement that reads several shard groups needs every node at a version of the extension that this library can work with."),
 				 errhint("Finish the upgrade (ALTER EXTENSION kingres_shard UPDATE on every node); repeating the statement does not help until then.")));
 	}
 

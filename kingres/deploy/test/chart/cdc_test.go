@@ -87,7 +87,7 @@ func TestCdcSidecar(t *testing.T) {
 	if at(spec, "shareProcessNamespace") != nil {
 		t.Error("shareProcessNamespace is set")
 	}
-	if !strings.Contains(str(sc, "image"), "kingres/cdc-runner:0.6.0@sha256:") {
+	if !strings.Contains(str(sc, "image"), "kingres/cdc-runner:0.6.1@sha256:") {
 		t.Errorf("the runner image %q", str(sc, "image"))
 	}
 	if !mountNames(namedContainer(spec, "kingresd"))["cdc-run"] {

@@ -177,6 +177,11 @@ func TestCLIEndToEnd(t *testing.T) {
 		}
 		r.ok("task", "list", "--limit", "5")
 		r.ok("audit", "list", "--action", "createDatabase")
+		for _, it := range r.json("audit", "list", "--action", "createDatabase")["items"].([]any) {
+			if ev := it.(map[string]any); ev["resourceType"] != "database" || ev["resourceId"] == "" || ev["resourceId"] == nil {
+				t.Errorf("the audit record of createDatabase names %v %v", ev["resourceType"], ev["resourceId"])
+			}
+		}
 		if m := r.json("audit", "list", "--action", "createDatabase")["items"].([]any); len(m) == 0 {
 			t.Fatal("the audit log does not show createDatabase")
 		}

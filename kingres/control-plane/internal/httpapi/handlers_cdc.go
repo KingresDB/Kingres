@@ -6,7 +6,9 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcmirror"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcnative"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcruntime"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsource"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
@@ -43,6 +46,8 @@ type CdcRuntime interface {
 	// RequireHost refuses a source kind that needs a runner where none can run (422 not_available_in_container: a cluster of the Kubernetes chart or operator without the sidecar) or where the
 	// runner has no memory for one more (503 runner_memory_unavailable); a postgres source is never refused. Asked where a mirror is started and a source is tested.
 	RequireHost(ctx context.Context, sourceKind string, runnerRunning bool) error
+	// KeyRefusals returns the tables of a PostgreSQL source (by "schema.table", with their insertOnly) that cannot be mirrored because of their key; empty when the source cannot be read now.
+	KeyRefusals(ctx context.Context, sourceID int64, insertOnly map[string]bool) []cdcnative.TableRefusal
 	// CheckStart makes the check of the start in the request: 409 preflight_stale, 422 preflight_failed (with the blockers) or ack_required (with every open acknowledgement).
 	CheckStart(ctx context.Context, mirrorID int64, req map[string]any) error
 }
@@ -490,6 +495,7 @@ func (s *Server) createCdcMirror(c *call, w http.ResponseWriter, r *http.Request
 	if errs := validateMirrorCreate(req); len(errs) > 0 {
 		return problem.Validation("The mirror is not valid.", errs...)
 	}
+	c.addDetails(map[string]any{"name": req.Name, "sourceId": req.SourceID, "databaseName": req.DatabaseName})
 	rec, err := s.cdcRecords()
 	if err != nil {
 		return err
@@ -508,11 +514,13 @@ func (s *Server) createCdcMirror(c *call, w http.ResponseWriter, r *http.Request
 	if err := s.checkMirrorOptions(r.Context(), rec, req.SourceID, req.Options); err != nil {
 		return err
 	}
+	if err := s.checkTableKeys(r.Context(), req.SourceID, req.Tables); err != nil {
+		return err
+	}
 	var opts json.RawMessage
 	if len(req.Options) > 0 {
 		opts, _ = json.Marshal(req.Options)
 	}
-	c.addDetails(map[string]any{"name": req.Name, "sourceId": req.SourceID, "databaseName": req.DatabaseName})
 	m, err := rec.CreateMirror(r.Context(), cdcstore.MirrorInput{Name: req.Name, SourceID: req.SourceID, Database: req.DatabaseName, NameCase: req.NameCase, OnTruncate: req.OnTruncate,
 		OnBlockedTable: req.OnBlockedTable, SnapshotMode: req.SnapshotMode, Options: opts}, by)
 	if err != nil {
@@ -573,7 +581,14 @@ func (s *Server) updateCdcMirror(c *call, w http.ResponseWriter, r *http.Request
 		if req.NameCase != nil {
 			nc = *req.NameCase
 		}
+		// before the source is asked: the tables of a mirror that runs are not replaced
+		if st := cdcmirror.State(cur.State); !cdcmirror.OtherSettingsApplicable(st) || st == cdcmirror.Paused {
+			return problem.New(problem.MirrorActive, "The tables of a "+cur.State+" mirror cannot be replaced.")
+		}
 		if tabs, err = tableInputs(*req.Tables, nc); err != nil {
+			return err
+		}
+		if err := s.checkTableKeys(r.Context(), cur.SourceID, *req.Tables); err != nil {
 			return err
 		}
 	}
@@ -1205,6 +1220,29 @@ func (s *Server) requireCdcCapability(ctx context.Context, rec cdcstore.Records,
 		return cdcsource.Problem(err)
 	}
 	return s.deps.Cdc.RequireCapability(ctx, src.Kind)
+}
+
+// checkTableKeys refuses a list of tables that holds a table of a PostgreSQL source whose key does not allow a mirror, before the mirror is recorded or changed.
+func (s *Server) checkTableKeys(ctx context.Context, sourceID int64, tables []api.CdcMirrorTableSpec) error {
+	if s.deps.Cdc == nil {
+		return nil
+	}
+	names := make([]string, len(tables))
+	insertOnly := map[string]bool{}
+	for i, t := range tables {
+		names[i] = t.SourceSchema + "." + t.SourceTable
+		insertOnly[names[i]] = t.InsertOnly
+	}
+	var errs []problem.FieldError
+	for _, r := range s.deps.Cdc.KeyRefusals(ctx, sourceID, insertOnly) {
+		if i := slices.Index(names, r.Table); i >= 0 {
+			errs = append(errs, problem.FieldError{Field: fmt.Sprintf("/tables/%d", i), Message: r.Text, Code: r.Code})
+		}
+	}
+	if len(errs) == 0 {
+		return nil
+	}
+	return problem.Validation("The mirror is not valid: the key of a table does not allow it to be mirrored.", errs...)
 }
 
 // reservedTargetSchema says whether a target schema is one of the control schemas of the cluster or of PostgreSQL: a mirror table must never land in them (review of phase 25 L1).

@@ -4,7 +4,9 @@
 package clustertest_test
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -44,4 +46,33 @@ func TestLeaderBoundReadsAnswerAlikeOnEveryServer(t *testing.T) {
 			}
 		}
 	}
+}
+
+// The summary of a healthy cluster reads the same on every server: a follower answers with the leader's, so the leader has to accept the forwarded read (found on the
+// released 0.6.0: every follower said degraded, "the manager leader did not answer").
+func TestClusterSummaryAnswersAlikeOnEveryServer(t *testing.T) {
+	c := clustertest.Form(t, 3)
+	summary := func(i int) []byte {
+		st, body := c.Nodes[i].Do("GET", "/cluster/summary", nil, nil)
+		if st != 200 {
+			t.Fatalf("GET /cluster/summary on node %d: %d %v", i, st, body)
+		}
+		delete(body, "requestId")
+		b, _ := json.Marshal(body)
+		return b
+	}
+	var diff string
+	for end := time.Now().Add(2 * time.Minute); time.Now().Before(end); time.Sleep(2 * time.Second) {
+		want := summary(0)
+		diff = ""
+		for _, n := range c.Nodes[1:] {
+			if got := summary(n.Index); !bytes.Equal(got, want) || bytes.Contains(got, []byte("did not answer")) {
+				diff = fmt.Sprintf("node 0 answers %s, node %d answers %s", want, n.Index, got)
+			}
+		}
+		if diff == "" {
+			return
+		}
+	}
+	t.Error(diff)
 }

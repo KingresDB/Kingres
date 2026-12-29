@@ -5,6 +5,7 @@ package ops
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -231,5 +232,57 @@ func TestFactsSkipTheSchemaOfTheTableSnapshots(t *testing.T) {
 	f := pgFacts(t, in.Connect(t, "dbx_snap"))
 	if len(f.Tables) != 1 || f.Tables[0].Name != "t" {
 		t.Errorf("the export sees the table snapshots: %+v", f.Tables)
+	}
+}
+
+// The text of a date or an interval that the facts carry into an archive does not follow the DateStyle and IntervalStyle of the database: a day written first or an
+// interval of the sql_standard style would be read as another value, or not at all, where the archive is imported.
+func TestFactsAreWrittenInOneDateAndIntervalStyle(t *testing.T) {
+	if !pgtest.Available() {
+		t.Skip("KINGRES_PG_BIN is not set; skipping the PostgreSQL integration test")
+	}
+	in := pgtest.Start(t, nil)
+	ctx := context.Background()
+	c := in.Connect(t, "postgres")
+	run := func(c *pgx.Conn, qs ...string) {
+		t.Helper()
+		for _, q := range qs {
+			if _, err := c.Exec(ctx, q); err != nil {
+				t.Fatalf("%s: %v", q, err)
+			}
+		}
+	}
+	run(c, "create database dbx_style")
+	d := in.Connect(t, "dbx_style")
+	run(d,
+		"create extension kingres_shard schema pg_catalog",
+		"create extension kingres_timepart",
+		fmt.Sprintf("select kingres.init_cluster('127.0.0.1', %d)", in.Port),
+		"create table public.ev (id int, d date, primary key (id, d)) partition by range (d)",
+		"create table public.ev_a partition of public.ev for values from ('2027-03-01') to ('2027-04-01')",
+		"select kingres.create_distributed_table('public.ev', 'id', bucket_count => 2)",
+		"insert into kingres.timepart_policy_data (schema_name, table_name, parent_oid, partition_every, create_ahead, retention, run_every, table_owner, created_by) "+
+			"values ('public', 'ev', 'public.ev'::regclass, '1 month', '-1 days -02:00:00', '1 year 2 months', '1 hour', current_user, current_user)",
+	)
+	run(c,
+		"alter database dbx_style set datestyle = 'German, DMY'",
+		"alter database dbx_style set intervalstyle = 'sql_standard'",
+	)
+	f := pgFacts(t, in.Connect(t, "dbx_style"))
+	var bounds []string
+	for _, ps := range f.UserPart {
+		for _, p := range ps {
+			bounds = append(bounds, p.Bound)
+		}
+	}
+	if got, want := strings.Join(bounds, "; "), "FROM ('2027-03-01') TO ('2027-04-01')"; got != want {
+		t.Errorf("the bound of the partition: %q, want %q", got, want)
+	}
+	if len(f.Policies) != 1 {
+		t.Fatalf("policies: %+v", f.Policies)
+	}
+	p := f.Policies[0]
+	if got, want := strings.Join([]string{p.Every, p.Ahead, p.Retention, p.Run}, "; "), "1 mon; -1 days -02:00:00; 1 year 2 mons; 01:00:00"; got != want {
+		t.Errorf("the intervals of the policy: %q, want %q", got, want)
 	}
 }

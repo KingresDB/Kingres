@@ -229,7 +229,7 @@ check_target_node(const KsNode *tgt)
 		libver = pstrdup(PQgetvalue(res, 0, 0));
 	PQclear(res);
 
-	if (strcmp(extver, KINGRES_SHARD_EXT_VERSION) != 0 || strcmp(libver, KINGRES_VERSION) != 0)
+	if (!kingres_shard_ext_version_compatible(extver) || strcmp(libver, KINGRES_VERSION) != 0)
 	{
 		PQfinish(conn);
 		ereport(ERROR,

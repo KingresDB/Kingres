@@ -15,6 +15,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcnative"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcruntime"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgtest"
@@ -42,6 +43,9 @@ func (f *fakeCdc) TestSource(context.Context, cdcstore.Source) (api.CdcSourceTes
 func (f *fakeCdc) RequireCapability(context.Context, string) error         { return nil }
 func (f *fakeCdc) RequireHost(context.Context, string, bool) error         { return f.host }
 func (f *fakeCdc) CheckStart(context.Context, int64, map[string]any) error { return nil }
+func (f *fakeCdc) KeyRefusals(context.Context, int64, map[string]bool) []cdcnative.TableRefusal {
+	return nil
+}
 
 // reports sets the report of the servers: one server per digest given for a driver of kind mysql ("" : the server reports no driver).
 func (f *fakeCdc) reports(t *testing.T, digests ...string) {

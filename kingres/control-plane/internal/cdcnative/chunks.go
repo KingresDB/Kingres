@@ -86,7 +86,7 @@ func (p *PGChunks) table(name string) (*tableQ, error) {
 		q.types = append(q.types, typeOf[c.Name])
 	}
 	if len(q.key) == 0 {
-		return nil, fmt.Errorf("%w: %s", ErrNoKey, name)
+		return nil, &NoKeyError{Table: name}
 	}
 	return q, nil
 }

@@ -220,7 +220,10 @@ function download(): void {
             :data-testid="a.preservesGuarantees ? 'assess-keeps' : 'assess-weakens'"
           >
             <strong v-if="a.preservesGuarantees">Keeps every guarantee:</strong>
-            <strong v-else>Weakens {{ a.weakens.join(', ') }}, needs a manual review:</strong>
+            <strong v-else-if="a.weakens.length > 0"
+              >Weakens {{ a.weakens.join(', ') }}, needs a manual review:</strong
+            >
+            <strong v-else>Needs a manual review:</strong>
             {{ a.description }}
           </li>
         </ul>

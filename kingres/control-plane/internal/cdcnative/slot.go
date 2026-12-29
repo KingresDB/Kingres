@@ -82,7 +82,9 @@ func InsertPublicationName(mirrorID int64) string { return SlotName(mirrorID) + 
 
 // CreatePublicationsSQL makes both publications in the order to run them in one transaction: the first for the tables with a key (every action), the second for the tables with no
 // key (inserts only). Both exist after it, one of them possibly with no table, because the stream is started naming both.
-func CreatePublicationsSQL(mirrorID int64, keyed, keyless [][2]string) ([]string, error) {
+//
+// generated makes both publish the stored generated columns too (PostgreSQL 18 and later: without it the values of such a column never leave the source).
+func CreatePublicationsSQL(mirrorID int64, keyed, keyless [][2]string, generated bool) ([]string, error) {
 	n, err := sqlx.NewIdent(SlotName(mirrorID))
 	if err != nil {
 		return nil, err
@@ -91,9 +93,13 @@ func CreatePublicationsSQL(mirrorID int64, keyed, keyless [][2]string) ([]string
 	if err != nil {
 		return nil, err
 	}
+	gen := ""
+	if generated {
+		gen = ", publish_generated_columns = stored"
+	}
 	out := []string{
-		"CREATE PUBLICATION " + n.String() + " WITH (publish = 'insert, update, delete, truncate')",
-		"CREATE PUBLICATION " + ni.String() + " WITH (publish = 'insert')",
+		"CREATE PUBLICATION " + n.String() + " WITH (publish = 'insert, update, delete, truncate'" + gen + ")",
+		"CREATE PUBLICATION " + ni.String() + " WITH (publish = 'insert'" + gen + ")",
 	}
 	for _, g := range []struct {
 		name   string

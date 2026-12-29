@@ -110,7 +110,7 @@ func BuildGroup(f GroupFacts, now time.Time) GroupRecovery {
 	g.Reference = ref
 	detected := at(f.DetectedAt, sourceRecorded, MDetected)
 	if f.DetectedAt == nil {
-		detected.Detail = "not recorded (a manual failover, or a failover of an older release)"
+		detected.Detail = "a manual failover, or a failover of an older release"
 	}
 	read, write := firstPass(g.Observations, KindClientRead), firstPass(g.Observations, KindClientWrite)
 	var rt, wt *time.Time

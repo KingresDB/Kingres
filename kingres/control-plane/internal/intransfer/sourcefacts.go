@@ -43,6 +43,9 @@ type Selection struct {
 	Tables []string
 	// Publication names a publication that the source's administrator made; empty: the transfer makes its own.
 	Publication string
+	// MirrorPublication names the publication that the stream of a mirror reads: when it publishes stored generated columns (PostgreSQL 18 and later), the
+	// structures of the facts hold them too (ReadSourceFacts sets PublishesGenerated).
+	MirrorPublication string
 }
 
 // SourceColumn is one column of a source table.
@@ -53,6 +56,7 @@ type SourceColumn struct {
 	Type      string // format_type
 	NotNull   bool
 	Generated bool
+	Stored    bool // a generated column that is stored (the only kind that a publication can publish, from PostgreSQL 18)
 	Identity  byte // 0, 'a' or 'd'
 	Hashable  bool // the type has an extended hash function (a candidate for a distribution column)
 }
@@ -69,9 +73,14 @@ type SourceTableFacts struct {
 	Identity     byte // pg_class.relreplident: d, n, f or i
 	HasKey       bool // the stream can find the row of an update or delete: a primary key (identity d) or a replica identity index (identity i)
 	KeyColumns   []string
-	NotOwned     bool // the role neither owns the table nor is a member of its owner
-	Columns      []SourceColumn
-	// Structure is the table as the stream's Relation message will describe it (generated columns are not sent), and Digest is its digest in hex: the stream's
+	PrimaryKey   bool // the table has a primary key, deferrable or not
+	// DeferrableKey: the replica identity is the default and the primary key is deferrable. PostgreSQL does not identify changed rows by such a key, so a table in a
+	// publication that publishes updates and deletes refuses the application's own UPDATE and DELETE.
+	DeferrableKey bool
+	NotOwned      bool // the role neither owns the table nor is a member of its owner
+	Columns       []SourceColumn
+	// Structure is the table as the stream's Relation message will describe it (generated columns are not sent, unless the publication of the stream publishes
+	// the stored ones), and Digest is its digest in hex: the stream's
 	// Relation messages are compared with it (the type names the stream uses come from TypeNamer).
 	Structure *cce.Structure
 	Digest    string
@@ -112,6 +121,8 @@ type SourceFacts struct {
 	PublicationTables []string
 	// PublicationViaRoot and PublicationTruncate are pubviaroot and pubtruncate of the publication.
 	PublicationViaRoot, PublicationTruncate bool
+	// PublishesGenerated: the publication of Selection.MirrorPublication publishes stored generated columns.
+	PublishesGenerated bool
 	// Selected is the list of schema.name of the transfer after the default is applied.
 	Selected []string
 }
@@ -176,6 +187,12 @@ func ReadSourceFacts(ctx context.Context, q Querier, sel Selection) (livetransfe
 	if err := readExtensions(ctx, q, &f); err != nil {
 		return livetransfer.InInput{}, f, err
 	}
+	if sel.MirrorPublication != "" {
+		var err error
+		if f.PublishesGenerated, err = PublicationCarriesGenerated(ctx, q, f.Major, sel.MirrorPublication); err != nil {
+			return livetransfer.InInput{}, f, err
+		}
+	}
 	if err := readTables(ctx, q, &f); err != nil {
 		return livetransfer.InInput{}, f, err
 	}
@@ -226,11 +243,13 @@ func readTables(ctx context.Context, q Querier, f *SourceFacts) error {
 	rows, err := q.Query(ctx, `SELECT c.oid::int8, n.nspname::text, c.relname::text, c.relkind = 'p', c.relpersistence::text, pg_total_relation_size(c.oid), c.reltuples::int8, c.relreplident::text,
  (SELECT pn.nspname || '.' || pc.relname FROM pg_inherits i JOIN pg_class pc ON pc.oid = i.inhparent JOIN pg_namespace pn ON pn.oid = pc.relnamespace
    WHERE i.inhrelid = c.oid AND c.relispartition),
- (c.relreplident = 'd' AND EXISTS (SELECT 1 FROM pg_index x WHERE x.indrelid = c.oid AND x.indisprimary))
-  OR (c.relreplident = 'i' AND EXISTS (SELECT 1 FROM pg_index x WHERE x.indrelid = c.oid AND x.indisreplident)),
+ (c.relreplident = 'd' AND EXISTS (SELECT 1 FROM pg_index x WHERE x.indrelid = c.oid AND x.indisprimary AND x.indimmediate AND x.indisvalid))
+  OR (c.relreplident = 'i' AND EXISTS (SELECT 1 FROM pg_index x WHERE x.indrelid = c.oid AND x.indisreplident AND x.indisvalid)),
  coalesce((SELECT array_agg(a.attname::text ORDER BY k.ord) FROM pg_index x CROSS JOIN LATERAL unnest(x.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
    JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum
-   WHERE x.indrelid = c.oid AND CASE WHEN c.relreplident = 'i' THEN x.indisreplident WHEN c.relreplident = 'd' THEN x.indisprimary ELSE false END), '{}'::text[]),
+   WHERE x.indrelid = c.oid AND CASE WHEN c.relreplident = 'i' THEN x.indisreplident WHEN c.relreplident = 'd' THEN x.indisprimary AND x.indimmediate AND x.indisvalid ELSE false END), '{}'::text[]),
+ EXISTS (SELECT 1 FROM pg_index x WHERE x.indrelid = c.oid AND x.indisprimary),
+ c.relreplident = 'd' AND EXISTS (SELECT 1 FROM pg_index x WHERE x.indrelid = c.oid AND x.indisprimary AND NOT x.indimmediate),
  NOT (pg_has_role(current_user, c.relowner, 'USAGE') OR (SELECT rolsuper FROM pg_roles WHERE rolname = current_user))
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE c.relkind IN ('r', 'p') AND `+userSchemaFilter+` ORDER BY n.nspname, c.relname`)
@@ -243,7 +262,7 @@ WHERE c.relkind IN ('r', 'p') AND `+userSchemaFilter+` ORDER BY n.nspname, c.rel
 		var oid int64
 		var pers, ident string
 		var parent *string
-		if err := rows.Scan(&oid, &t.Schema, &t.Name, &t.Partitioned, &pers, &t.SizeBytes, &t.RowEstimate, &ident, &parent, &t.HasKey, &t.KeyColumns, &t.NotOwned); err != nil {
+		if err := rows.Scan(&oid, &t.Schema, &t.Name, &t.Partitioned, &pers, &t.SizeBytes, &t.RowEstimate, &ident, &parent, &t.HasKey, &t.KeyColumns, &t.PrimaryKey, &t.DeferrableKey, &t.NotOwned); err != nil {
 			rows.Close()
 			return err
 		}
@@ -275,7 +294,7 @@ WHERE c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped AND `+user
 			crows.Close()
 			return err
 		}
-		c.TypeOID, c.Generated, c.Identity = uint32(typ), gen != "", firstByte(ident)
+		c.TypeOID, c.Generated, c.Stored, c.Identity = uint32(typ), gen != "", gen == "s", firstByte(ident)
 		if i, ok := byOID[uint32(rel)]; ok {
 			f.Tables[i].Columns = append(f.Tables[i].Columns, c)
 		}
@@ -285,7 +304,7 @@ WHERE c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped AND `+user
 		return err
 	}
 	for i := range f.Tables {
-		f.Tables[i].Structure = structureOf(f.Tables[i])
+		f.Tables[i].Structure = structureOf(f.Tables[i], f.PublishesGenerated)
 		d := f.Tables[i].Structure.Digest()
 		f.Tables[i].Digest = hex.EncodeToString(d[:])
 	}
@@ -299,9 +318,29 @@ func firstByte(s string) byte {
 	return s[0]
 }
 
-// structureOf builds the structure as the stream's Relation message will give it (pgnative.structure): the columns that are sent (a generated column is not), in
+// PublicationCarriesGenerated says whether a publication publishes stored generated columns (publish_generated_columns = stored, PostgreSQL 18 and later). An older
+// server has no such option and no such column of pg_publication; a publication that does not exist publishes nothing.
+func PublicationCarriesGenerated(ctx context.Context, q interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}, major int, name string) (bool, error) {
+	if major < 18 {
+		return false, nil
+	}
+	var stored bool
+	err := q.QueryRow(ctx, `SELECT pubgencols = 's' FROM pg_catalog.pg_publication WHERE pubname = $1`, name).Scan(&stored)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("intransfer: the publication cannot be read: %w", err)
+	}
+	return stored, nil
+}
+
+// structureOf builds the structure as the stream's Relation message will give it (pgnative.structure): the columns that are sent (a generated column is sent only
+// when it is stored and the publication publishes such columns), in
 // order, numbered from 1, nullable, with the key columns of the identity numbered in column order.
-func structureOf(t SourceTableFacts) *cce.Structure {
+func structureOf(t SourceTableFacts, publishesGenerated bool) *cce.Structure {
 	st := &cce.Structure{Table: cce.TableName{Schema: t.Schema, Name: t.Name}}
 	key := map[string]bool{}
 	for _, k := range t.KeyColumns {
@@ -309,7 +348,7 @@ func structureOf(t SourceTableFacts) *cce.Structure {
 	}
 	n, keyN := 0, 0
 	for _, c := range t.Columns {
-		if c.Generated {
+		if c.Generated && !(c.Stored && publishesGenerated) {
 			continue
 		}
 		n++
@@ -387,7 +426,7 @@ func inputOf(f SourceFacts) livetransfer.InInput {
 		Replication: f.Replication || f.Super, CanLogin: f.CanLogin, Selected: f.Selected, Extensions: f.Extensions, LargeObjects: f.LargeObjects, Publication: f.Publication,
 		NoCreate: f.NoCreate, StructureDigests: map[string]string{}}
 	for _, t := range f.Tables {
-		in.Tables = append(in.Tables, livetransfer.SourceTable{Schema: t.Schema, Name: t.Name, HasKey: t.HasKey, Persistence: t.Persistence, SizeBytes: t.SizeBytes, NotOwned: t.NotOwned})
+		in.Tables = append(in.Tables, livetransfer.SourceTable{Schema: t.Schema, Name: t.Name, HasKey: t.HasKey, DeferrableKey: t.DeferrableKey, Persistence: t.Persistence, SizeBytes: t.SizeBytes, NotOwned: t.NotOwned})
 		in.StructureDigests[t.QName()] = t.Digest
 	}
 	return in

@@ -30,6 +30,7 @@ mockServer.events.on('request:start', async ({ request }) => {
 beforeEach(() => {
   requests.length = 0
   cdcPlant.cutoverFail = null
+  cdcPlant.generatedColumn = false
 })
 const rec = (id: number) => cdcOf(getState()).mirrors.find((x) => x.m.mirrorId === id)!
 const page = async () => within(await screen.findByTestId('cutover-page'))
@@ -125,6 +126,20 @@ describe('the cutover page', () => {
       owner: 'app_rw',
     })
     expect(rec(mirrorId).m.state).toBe('finished')
+  })
+
+  it('names a generated column whose values are not carried and asks for it at every level', async () => {
+    cdcPlant.generatedColumn = true
+    const user = userEvent.setup()
+    const { p } = await planned(user)
+    expect(p.getByTestId('cutover-generated')).toHaveTextContent(
+      /public\.orders\.total: PostgreSQL 17 does not publish it/,
+    )
+    await user.click(p.getByTestId('cutover-next-1'))
+    await p.findByTestId('cutover-start')
+    expect(
+      p.getByText(/acknowledge first: generated_not_carried:public\.orders\.total/i),
+    ).toBeInTheDocument()
   })
 
   it('needs the acknowledgement of a level that only counts rows', async () => {

@@ -51,6 +51,10 @@ func TestAHardFailoverOfTheMapGroupPromotesWithoutAProofAndMarksTheOldLeadersTas
 	if len(w.plannedPins) != 1 || w.plannedPins[0] == nil || w.plannedPins[0].StandbyID != 10 || w.plannedPins[0].Server != "s2" || w.plannedPins[0].Node != 4 {
 		t.Fatalf("the pin that was recorded: %+v", w.plannedPins)
 	}
+	// The event of the promotion is in memory here and holds the timeline as it was given, not as the file would give it back.
+	if !strings.Contains(strings.Join(w.log, "\n"), " timeline=2") {
+		t.Fatalf("the timeline that was recorded:\n%s", strings.Join(w.log, "\n"))
+	}
 	var dl failover.DataLoss
 	if err := json.Unmarshal(w.plannedDL[0], &dl); err != nil || dl.Verdict != failover.VerdictNone {
 		t.Fatalf("the verdict that was recorded: %s (%v)", w.plannedDL[0], err)

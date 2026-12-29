@@ -51,6 +51,8 @@ type call struct {
 	// details are extra audit details a handler sets (never secrets or
 	// statement text).
 	details map[string]any
+	// resourceType and resourceID name the audited resource of an operation whose path does not (a creation); empty: from the path.
+	resourceType, resourceID string
 }
 
 // handlerFunc implements one operation. It writes the success response and
@@ -438,6 +440,9 @@ func (s *Server) recordAudit(c *call, r *http.Request, status int) {
 		ev.Details["originRequestId"] = f.requestID
 	}
 	ev.ResourceType, ev.ResourceID = resourceOf(c.op, r)
+	if c.resourceType != "" {
+		ev.ResourceType, ev.ResourceID = c.resourceType, c.resourceID
+	}
 	s.appendAudit(r, ev, c.op.ID)
 }
 

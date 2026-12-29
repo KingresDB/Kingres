@@ -87,7 +87,7 @@ type StateRequest struct {
 	// Meta also returns the metadata of every parameter (the leader needs it from its own server).
 	Meta bool `json:"meta"`
 	// Names asks for the running and the pending value of these parameters on every running instance (InstanceInfo.Named), and Databases for the
-	// values set for these databases with ALTER DATABASE ... SET on the primary instance (StateResponse.DatabaseValues): the readiness of a change (issue 117).
+	// values set for these databases with ALTER DATABASE ... SET on every running instance (InstanceInfo.DatabaseValues): the readiness of a change (issue 117).
 	Names     []string `json:"names,omitempty"`
 	Databases []string `json:"databases,omitempty"`
 }
@@ -104,6 +104,10 @@ type InstanceInfo struct {
 	Token  string            `json:"token,omitempty"`
 	// Named are the asked parameters of this instance (StateRequest.Names), without the descriptive members; a name the instance does not know is absent.
 	Named map[string]Setting `json:"named,omitempty"`
+	// DatabaseValues are the values set with ALTER DATABASE ... SET that this instance has for the asked databases (database to parameter to text).
+	// A database that does not exist on the instance is absent, one that has none of the asked parameters is empty. Null when nothing was asked,
+	// the values could not be read or the server is of an older build. No omitempty: an empty set is an answer.
+	DatabaseValues map[string]map[string]string `json:"databaseValues"`
 }
 
 // StateResponse is the answer of CallState.
@@ -122,7 +126,8 @@ type StateResponse struct {
 	ConfigHash string `json:"configHash"`
 	// Observed echoes the names of StateRequest.Names that this build looked up; a server of an older build leaves it empty, which tells the leader that the per-instance values were not read.
 	Observed []string `json:"observed,omitempty"`
-	// DatabaseValues are the values set with ALTER DATABASE ... SET for the asked databases (database to parameter to text); a database or a parameter that has none is absent.
+	// DatabaseValues are those of the first primary instance of the server (of instance 1 when it has no primary); a leader of an older build reads
+	// them. InstanceInfo.DatabaseValues has them for every instance.
 	DatabaseValues map[string]map[string]string `json:"databaseValues,omitempty"`
 }
 
@@ -136,6 +141,9 @@ type ApplyRequest struct {
 	// parameters that were set for a database and must be reset.
 	Databases map[string]map[string]string `json:"databases"`
 	Removed   map[string][]string          `json:"removed"`
+	// Leftover are the values that were stored for the removed parameters: only one of them is reset (leftOver). No omitempty:
+	// an empty map is an answer, and its absence means a leader of an older release.
+	Leftover map[string]map[string][]string `json:"leftover"`
 	// Replicas is the cluster's replica count (for the floors).
 	Replicas int `json:"replicas"`
 }
@@ -376,6 +384,9 @@ func (a *Agent) State(ctx context.Context, req StateRequest) (StateResponse, err
 							}
 						}
 					}
+					if len(req.Databases) > 0 {
+						info.DatabaseValues = databaseValues(ctx, c, req.Databases, req.Names)
+					}
 					if id == cluster.NodeID {
 						resp.Reachable = true
 						if !req.Meta {
@@ -386,9 +397,6 @@ func (a *Agent) State(ctx context.Context, req StateRequest) (StateResponse, err
 						}
 						resp.Settings = set
 						_ = c.QueryRow(ctx, "SHOW server_version").Scan(&resp.Version)
-						if len(req.Databases) > 0 {
-							resp.DatabaseValues = databaseValues(ctx, c, req.Databases, req.Names)
-						}
 						if req.Meta {
 							h, herr := hidden(ctx, c, set)
 							if herr != nil {
@@ -406,11 +414,30 @@ func (a *Agent) State(ctx context.Context, req StateRequest) (StateResponse, err
 		}
 		resp.Instances = append(resp.Instances, info)
 	}
+	resp.DatabaseValues = serverDatabaseValues(resp.Instances)
 	resp.Revision, resp.ConfigHash = a.configIdentity()
 	if len(req.Names) > 0 {
 		resp.Observed = append([]string{}, req.Names...)
 	}
 	return resp, nil
+}
+
+// serverDatabaseValues picks the database-level values of a server as a whole: those of a primary, which is where
+// they are written, and without one those of instance 1, which replays them.
+func serverDatabaseValues(instances []InstanceInfo) map[string]map[string]string {
+	var out map[string]map[string]string
+	for _, in := range instances {
+		if in.DatabaseValues == nil {
+			continue
+		}
+		if in.Role == "primary" {
+			return in.DatabaseValues
+		}
+		if in.ID == cluster.NodeID {
+			out = in.DatabaseValues
+		}
+	}
+	return out
 }
 
 // namedOf picks the asked parameters out of the settings of one instance and drops what only the console needs.
@@ -818,23 +845,35 @@ func waitReload(ctx context.Context, c *pgx.Conn, before time.Time) error {
 	}
 }
 
-// applyDatabases sets and resets the database-level values on the primary instance. It returns the
-// parameters that failed with PostgreSQL's text. A database that does not exist here is skipped.
+// applyDatabases sets and resets the database-level values on every running primary instance of this server, and on no
+// standby: a standby is read only and replays the catalog of its primary (V10). Which instance is a primary changes with a
+// switchover or a failover, so the role decides and not the number of the instance. A server with no primary has nothing
+// to do. It returns the parameters that failed with PostgreSQL's text.
 func (a *Agent) applyDatabases(ctx context.Context, req ApplyRequest, meta map[string]Setting, hiddenSet map[string]bool) map[string]string {
 	errs := map[string]string{}
 	if len(req.Databases) == 0 && len(req.Removed) == 0 {
 		return errs
 	}
-	up, _ := a.mgr().Running(ctx, cluster.NodeID)
-	if !up {
-		return errs
+	for _, id := range a.instanceIDs() {
+		if !a.mgr().IsWritable(id) {
+			continue
+		}
+		if up, _ := a.mgr().Running(ctx, id); !up {
+			continue // the leader's loop brings it up to date when it runs (databaseBehind)
+		}
+		c, err := a.conn(ctx, id)
+		if err != nil {
+			errs["(database)"] = fmt.Sprintf("instance %d: %s", id, err)
+			continue
+		}
+		applyDatabaseValues(ctx, c, req, meta, hiddenSet, errs)
+		_ = c.Close(context.WithoutCancel(ctx))
 	}
-	c, err := a.conn(ctx, cluster.NodeID)
-	if err != nil {
-		errs["(database)"] = err.Error()
-		return errs
-	}
-	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	return errs
+}
+
+// applyDatabaseValues sets and resets the values on one primary instance. A database that does not exist there is skipped.
+func applyDatabaseValues(ctx context.Context, c *pgx.Conn, req ApplyRequest, meta map[string]Setting, hiddenSet map[string]bool, errs map[string]string) {
 	exists := func(db string) bool {
 		var ok bool
 		_ = c.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_database WHERE datname = $1)", db).Scan(&ok)
@@ -884,12 +923,19 @@ func (a *Agent) applyDatabases(ctx context.Context, req ApplyRequest, meta map[s
 			if !configNameOK(name) {
 				continue
 			}
+			have := databaseValues(ctx, c, []string{db}, []string{name})
+			if have == nil {
+				errs[name] = "the value of the database could not be read"
+				continue
+			}
+			if got, set := have[db][strings.ToLower(name)]; !set || !leftOver(req, db, name, got) {
+				continue
+			}
 			if err := run(`'ALTER DATABASE %I RESET %I'`, db, name); err != nil {
 				errs[name] = pgText(err)
 			}
 		}
 	}
-	return errs
 }
 
 func configNameOK(n string) bool {

@@ -843,9 +843,14 @@ recover_prepared_with_body(int extra_id, int extra_group, const char *extra_host
 	 * were prepared before this node came to the version that tags them (S7-09),
 	 * and not after: the time is in kingres.dtx_epoch (-infinity when the table is
 	 * not there, which is an SQL script older than the library).
+	 *
+	 * The text is sent to other nodes, whose sessions read dates as ISO, MDY,
+	 * so it must not depend on the DateStyle of this session, database or
+	 * server: to_json() writes a timestamp in ISO 8601 with a numeric offset
+	 * whatever the settings are, and keeps infinity and -infinity.
 	 */
 	if (OidIsValid(kingres_shard_catalog_relid("dtx_epoch")) &&
-		SPI_execute("SELECT old_format_until::pg_catalog.text FROM " KINGRES_SHARD_SCHEMA ".dtx_epoch",
+		SPI_execute("SELECT pg_catalog.to_json(old_format_until) OPERATOR(pg_catalog.#>>) '{}' FROM " KINGRES_SHARD_SCHEMA ".dtx_epoch",
 					true, 1) == SPI_OK_SELECT && SPI_processed == 1)
 		old_format_until = MemoryContextStrdup(callercxt,
 											   SPI_getvalue(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1));

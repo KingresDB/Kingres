@@ -5,6 +5,9 @@ package pgconfig
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
@@ -46,7 +49,11 @@ func (l *Leader) Run(ctx context.Context) {
 			continue
 		}
 		var need []string
-		sn, err := l.snapshot(ctx)
+		names, dbs, err := l.databaseNames(ctx)
+		if err != nil {
+			continue
+		}
+		sn, err := l.snapshotFor(ctx, names, dbs)
 		if err != nil {
 			continue
 		}
@@ -63,13 +70,15 @@ func (l *Leader) Run(ctx context.Context) {
 			if err != nil {
 				continue
 			}
-			if HashOf(text) == st.ConfigHash {
+			// The override file says nothing of the database-level values: they are compared on the primaries, which
+			// may have missed a change while their server was away.
+			if HashOf(text) == st.ConfigHash && !databaseBehind(st, req) {
 				delete(last, s.ID) // up to date: an earlier attempt worked, the next difference is a new matter
 				continue
 			}
 			// The wait between two attempts is for an attempt that did not work: a server that is behind
 			// a configuration that was not tried yet (its group changed since) is brought up to date at once.
-			h := HashOf(text)
+			h := HashOf(text + fmt.Sprint(req.Databases, req.Removed))
 			p, seen := last[s.ID]
 			if seen && p.hash == h && time.Since(p.at) < retryWait(p.tries) {
 				continue
@@ -89,6 +98,74 @@ func (l *Leader) Run(ctx context.Context) {
 			l.Log.Warn("starting the task that brings servers up to date failed", "error", err)
 		}
 	}
+}
+
+// databaseNames are the parameters and the databases that have a database-level value stored or removed.
+func (l *Leader) databaseNames(ctx context.Context) (names, dbs []string, err error) {
+	vals, err := l.st.values(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	removed, err := l.st.removedDatabaseValues(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	nameSet, dbSet := map[string]bool{}, map[string]bool{}
+	for _, v := range vals {
+		if v.Level == LevelDatabase {
+			nameSet[strings.ToLower(v.Name)], dbSet[v.Scope] = true, true
+		}
+	}
+	for db, ns := range removed {
+		dbSet[db] = true
+		for n := range ns {
+			nameSet[strings.ToLower(n)] = true
+		}
+	}
+	return sortedKeys(nameSet), sortedKeys(dbSet), nil
+}
+
+// databaseBehind reports whether a running primary of the server holds other database-level values than req asks for.
+// The values are compared exactly: ALTER DATABASE ... SET keeps the text as it was given. The parameters whose text PostgreSQL rewrites (the quoted lists,
+// such as search_path) are all refused for a database (Dropped). A database that the instance does not have, and a server that reports no values per instance, count as up to date.
+func databaseBehind(st *StateResponse, req ApplyRequest) bool {
+	for _, in := range st.Instances {
+		if in.Role != "primary" || !in.Running {
+			continue
+		}
+		for db, values := range req.Databases {
+			have, ok := in.DatabaseValues[db]
+			if !ok {
+				continue
+			}
+			for n, v := range values {
+				if got, set := have[strings.ToLower(n)]; !Dropped(n) && (!set || got != v) {
+					return true
+				}
+			}
+		}
+		for db, names := range req.Removed {
+			for _, n := range names {
+				if _, stored := req.Databases[db][n]; stored {
+					continue
+				}
+				if got, set := in.DatabaseValues[db][strings.ToLower(n)]; set && leftOver(req, db, n, got) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// leftOver says whether the value that an instance holds for a removed parameter is what the removed setting left there:
+// one of the values that were stored for it. Another value was set by somebody else and is not reset. A request of a leader
+// of an older release does not say what was stored, and its removals are reset as before.
+func leftOver(req ApplyRequest, db, name, got string) bool {
+	if req.Leftover == nil {
+		return true
+	}
+	return slices.Contains(req.Leftover[db][name], got)
 }
 
 // attempt is the last time a server was brought up to date, and the configuration it was brought up to.

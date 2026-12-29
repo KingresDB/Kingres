@@ -1082,6 +1082,7 @@ stage_schemas_on_node(const char *host, int port, MemoryContext keepcxt, List **
 	ListCell   *l4;
 	uint64		i;
 	PGconn	   *conn;
+	int			nest;
 	char	   *err = NULL;
 	PGresult   *res;
 	HTAB	   *done;
@@ -1097,8 +1098,11 @@ stage_schemas_on_node(const char *host, int port, MemoryContext keepcxt, List **
 	*has_progress = false;
 	if (SPI_connect() != SPI_OK_CONNECT)
 		elog(ERROR, "SPI_connect failed");
+	/* The scripts run on the new node, which reads dates as ISO, MDY (see kingres_shard_fetch_ddl()). */
+	nest = kingres_shard_set_transmission_modes();
 	spi_run("SELECT nsp::pg_catalog.text, script, digest, n FROM " KINGRES_SHARD_SCHEMA ".internal_add_node_schemas()",
 			SPI_OK_SELECT, 0, NULL, NULL);
+	kingres_shard_reset_transmission_modes(nest);
 	for (i = 0; i < SPI_processed; i++)
 	{
 		MemoryContext old = MemoryContextSwitchTo(callercxt);

@@ -140,7 +140,7 @@ func TestBuildInInputAndDigest(t *testing.T) {
 func TestStructureAsTheStreamDescribesIt(t *testing.T) {
 	tb := SourceTableFacts{Schema: "s", Name: "t", HasKey: true, KeyColumns: []string{"b", "a"}, Columns: []SourceColumn{
 		{Name: "a", Type: "integer"}, {Name: "g", Type: "integer", Generated: true}, {Name: "b", Type: "text"}, {Name: "c", Type: "text"}}}
-	st := structureOf(tb)
+	st := structureOf(tb, false)
 	if len(st.Columns) != 3 || st.Columns[1].Name != "b" || st.Columns[1].Ordinal != 2 {
 		t.Fatalf("%+v", st.Columns)
 	}

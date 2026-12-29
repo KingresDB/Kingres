@@ -875,8 +875,8 @@ func (r *Runner) makeLeader(ctx context.Context, j journal.Journal) (bool, error
 			var timeline int64
 			for _, e := range cur.Events {
 				if e.Kind == "promoted" {
-					if tl, ok := e.Detail["timeline"].(float64); ok {
-						timeline = int64(tl)
+					if tl, ok := e.Number("timeline"); ok {
+						timeline = tl
 					}
 				}
 			}

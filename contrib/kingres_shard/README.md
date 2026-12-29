@@ -11,7 +11,7 @@ it, and a statement that spans groups is answered by reading the other groups
 (the distributed scan, which stays the fallback of every read, ADR 0022) or, when
 that is cheaper, by running it on the groups (pushdown).
 
-This is version 0.15 (`default_version` of `kingres_shard.control`). It builds on
+This is version 0.16 (`default_version` of `kingres_shard.control`). It builds on
 PostgreSQL 18.7 and 19.0 from one source (ADR 0023; the differences are in
 `src/pg_compat.h`). What it provides:
 
@@ -242,12 +242,12 @@ each of them says so at its start and the wording of its time is kept.
   database, so every node needs a role of that name, and `pg_hba.conf` (and the
   password file, if used) must let the nodes in. Credentials are never stored
   in the catalog. SSL options are set with `kingres_shard.node_conninfo`.
-- `CREATE EXTENSION kingres_shard` installs version 0.15 (the `default_version` of the control file);
-  `ALTER EXTENSION kingres_shard UPDATE` upgrades an installation of any version from 0.1 to 0.14
-  (the files are `kingres_shard--0.1.sql` to `kingres_shard--0.15.sql`, the install scripts of each version, and
-  `kingres_shard--0.1--0.2.sql` to `kingres_shard--0.14--0.15.sql`, one upgrade script for each step; the chain is
-  0.1 -> 0.2 -> ... -> 0.14 -> 0.15, and the catalog is identical to a
-  fresh 0.15 one; the `upgrade` regression test compares the two). Earlier versions were never released: 0.1.0 is the
+- `CREATE EXTENSION kingres_shard` installs version 0.16 (the `default_version` of the control file);
+  `ALTER EXTENSION kingres_shard UPDATE` upgrades an installation of any version from 0.1 to 0.15
+  (the files are `kingres_shard--0.1.sql` to `kingres_shard--0.16.sql`, the install scripts of each version, and
+  `kingres_shard--0.1--0.2.sql` to `kingres_shard--0.15--0.16.sql`, one upgrade script for each step; the chain is
+  0.1 -> 0.2 -> ... -> 0.14 -> 0.15 -> 0.16, and the catalog is identical to a
+  fresh 0.16 one; the `upgrade` regression test compares the two). Earlier versions were never released: 0.1.0 is the
   first release of KingresDB and ships 0.9, so a new installation starts at 0.9 and the older scripts
   exist for the chain and for the test. Transactions that 0.4
   prepared and that are pending at the upgrade are resolved in the old identifier format
@@ -856,7 +856,7 @@ node under the catalog lock; refused with `object_in_use` while a move or a tabl
 
 | Function | What happens |
 |---|---|
-| `kingres.create_partition(parent regclass, partition_name text, bound text, if_not_exists bool default false)` | One leaf `<partition_name>_bNNNN` per bucket, made like the bucket partition (`LIKE ... INCLUDING ALL`, same owner) and attached with the bound, which is the text that follows `FOR VALUES` (`FROM (...) TO (...)`, `IN (...)`) or `DEFAULT`; a bound with `;`, `--` or `/*` is refused; the words `FROM`, `IN`, `WITH` and `DEFAULT` are accepted in any case (the catalog keeps the text as given). `ATTACH` locks each bucket partition `SHARE UPDATE EXCLUSIVE`: readers and writers go on; a default partition is scanned and locked `ACCESS EXCLUSIVE` until the commit, so writers of its rows wait. |
+| `kingres.create_partition(parent regclass, partition_name text, bound text, if_not_exists bool default false)` | One leaf `<partition_name>_bNNNN` per bucket, made like the bucket partition (`LIKE ... INCLUDING ALL`, same owner) and attached with the bound, which is the text that follows `FOR VALUES` (`FROM (...) TO (...)`, `IN (...)`) or `DEFAULT`; a bound with `;`, `--` or `/*` is refused; the words `FROM`, `IN`, `WITH` and `DEFAULT` are accepted in any case (the catalog keeps the bound as a leaf has it, deparsed in ISO form, `timestamptz` in UTC; since 0.16). `ATTACH` locks each bucket partition `SHARE UPDATE EXCLUSIVE`: readers and writers go on; a default partition is scanned and locked `ACCESS EXCLUSIVE` until the commit, so writers of its rows wait. |
 | `kingres.drop_partition(parent regclass, partition_name text, missing_ok bool default false)` | The leaves go on every node, and the row. |
 | `kingres.detach_partition(parent regclass, partition_name text)` | The partition becomes a distributed table of the same group and distribution column (a hash parent `<partition_name>` made like the table, with its owner, its table privileges (with the grant option) and its comment, the leaves moved under it); no row moves. The privileges of columns are not carried. Refused when the table has foreign keys. |
 | `kingres.attach_partition(parent regclass, partition regclass, bound text)` | A distributed table of the same group, on the same distribution column, in the schema of the table, without keys, becomes a partition: its bucket partitions become leaves; no row moves. An ordinary table is not attached by this function: create the partition and insert its rows. The table must be like the partitioned table: a bucket move makes the leaves again from the definition of the partitioned table, so a check constraint, an index (compared by definition), a default, a storage parameter, an owner other than the table's, or privileges that differ from those of the partitioned table would be lost at the first move; the attach is refused naming each of them, and a table with the same privileges as the partitioned table is accepted (P9C-03, P9F-02). |
@@ -3219,6 +3219,9 @@ and for the online table operations (9.3) `table_operation_stalled`, `shadow_tab
 `old_table` and `table_verification_failed` (see "The online variants"); and `ledger_distributed_table` (a table of `kingres_ledger` that the catalog also
 distributes, or a reference table: ledgers cover one node, so such a ledger proves nothing about the whole table; `ledger_enable` cannot make the state,
 a restored cluster or a catalog edited by hand can, `t/272`).
+Since 0.16 also `dist_partition_bound`: the bound of a partition of a distributed table in the catalog is not the one that its leaves have, or the leaves of the
+servers differ or cannot be read; `kingres.repair_partition_bounds()` (superuser, map group primary) writes what every server agrees on, and until then a time
+partition policy does not drop or detach that partition (`t/443`).
 No rows means consistent, in this sense: it is a **structural** check (catalogs, which
 partitions exist where, what a move left behind). It never compares the rows, indexes,
 constraints or replica identity of a partition with its parent, so a copy that diverged

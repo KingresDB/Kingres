@@ -39,6 +39,7 @@
 #include "storage/lmgr.h"
 #include "storage/lock.h"
 #include "utils/builtins.h"
+#include "utils/guc.h"
 #include "utils/json.h"
 #include "utils/jsonb.h"
 #include "utils/lsyscache.h"
@@ -470,6 +471,25 @@ kingres_internal_swap_table(PG_FUNCTION_ARGS)
 }
 
 /*
+ * The statement between the settings that make this session's dates and intervals read the same on the node, and the settings of the
+ * connection (KS_FIXED_SETTINGS_SQL) again.  Only input differs by these two: nothing is added for a session that reads as the connection
+ * does.  Of the interval styles only sql_standard reads a text in another way (a leading minus sign applies to every field).
+ */
+static char *
+with_input_settings(char *sql)
+{
+	const char *datestyle = GetConfigOption("DateStyle", false, false);
+	const char *order = strstr(datestyle, "DMY") != NULL ? "DMY" : strstr(datestyle, "YMD") != NULL ? "YMD" : "MDY";
+	bool		sql_standard = strcmp(GetConfigOption("IntervalStyle", false, false), "sql_standard") == 0;
+
+	if (strcmp(order, "MDY") == 0 && !sql_standard)
+		return sql;
+	return psprintf("SET LOCAL DateStyle = 'ISO, %s'; SET LOCAL IntervalStyle = '%s';\n%s\n;"
+					"SET LOCAL DateStyle = 'ISO, MDY'; SET LOCAL IntervalStyle = 'postgres'",
+					order, sql_standard ? "sql_standard" : "postgres", sql);
+}
+
+/*
  * kingres.internal_branch_scalar(node_id int, sql text) returns text
  *
  * Like internal_branch_exec(), and the first value of the first row that the statement returns (NULL when it
@@ -520,6 +540,11 @@ kingres_internal_branch_scalar(PG_FUNCTION_ARGS)
  * that the commit protocol prepares and commits with the rest): the replay of a chunk deletes keys at
  * the destination in the same transaction that inserts their rows, so that a key that two chunks of one
  * transaction handle is removed and written in order, and a chunk is all or nothing.
+ *
+ * The statement can hold a literal that the user wrote, or text that this session made: a partition bound for one.  Its dates and intervals
+ * are read there with this session's DateOrder and IntervalStyle, as they are on this node; the connection itself reads ISO, MDY, and
+ * '01.03.2027' was another day there.  The output style stays ISO, and both settings are those of the connection again after the statement
+ * (after an error the rollback of the remote transaction or savepoint does that).
  */
 Datum
 kingres_internal_branch_exec(PG_FUNCTION_ARGS)
@@ -541,6 +566,7 @@ kingres_internal_branch_exec(PG_FUNCTION_ARGS)
 				 errmsg("node %d is this node", node_id)));
 	kc = kingres_shard_get_conn(n->host, n->port, false, NULL);
 	kingres_shard_begin_write_xact(kc);
+	sql = with_input_settings(sql);
 	kingres_shard_exec_on_node(kc, sql);
 	PG_RETURN_VOID();
 }

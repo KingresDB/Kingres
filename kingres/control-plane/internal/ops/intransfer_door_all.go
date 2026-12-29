@@ -68,7 +68,7 @@ func (o *Ops) incomingDoorLocal(ctx context.Context, op doorOp) error {
 
 func (o *Ops) instanceShut(ctx context.Context, id int, op doorOp) error {
 	for attempt := 0; ; attempt++ {
-		refused, err := o.Local.LoginRefused(ctx, id, op.Name, op.Role)
+		refused, err := o.Local.LoginRefused(ctx, id, op.Name)
 		if err != nil {
 			return err
 		}

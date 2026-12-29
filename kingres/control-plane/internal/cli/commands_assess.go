@@ -87,7 +87,10 @@ func renderAssessment(w io.Writer, obj map[string]any) {
 				for _, v := range ws0 {
 					ws = append(ws, fmt.Sprint(v))
 				}
-				mark = "WEAKENS " + strings.Join(ws, ", ") + "; needs a manual review"
+				mark = "needs a manual review" // nothing is known to be weakened, and nothing is promised
+				if len(ws) > 0 {
+					mark = "WEAKENS " + strings.Join(ws, ", ") + "; " + mark
+				}
 			}
 			fmt.Fprintf(w, "  option  %s (%s): %s\n", strOf(a, "kind"), mark, strOf(a, "description"))
 		}

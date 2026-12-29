@@ -155,8 +155,8 @@ func outstandingText(m map[string]any) string {
 	if ch, ok := m["changes"].([]any); ok {
 		for _, it := range ch {
 			c, _ := it.(map[string]any)
-			if s := cell(c["supersededBy"], ""); s != "" {
-				parts = append(parts, "change "+cell(c["changeId"], "")+" is superseded by change "+s)
+			if c["supersededBy"] != nil {
+				parts = append(parts, "change "+cell(c["changeId"], "")+" is superseded by change "+cell(c["supersededBy"], ""))
 			}
 		}
 	}

@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"sync"
 	"time"
 
@@ -299,31 +300,71 @@ func SplitAlertID(id int64) (ordinal int, localID int64) { return int(id >> 32),
 // MaxAlertOrdinal is the largest ordinal that keeps alert ids below 2^53.
 const MaxAlertOrdinal = 1<<21 - 1
 
+// AlertIdentity names an alert independently of the server that lists it. The table of the system database is replicated:
+// a server whose instance became a standby of the map group reads the rows that the new primary's server lists too, under
+// its own id. Such a row is the same kind about the same subject, raised at the same time.
+func AlertIdentity(a api.Alert) string {
+	subject, _ := json.Marshal(a.Subject)
+	return a.Kind + " " + strconv.FormatInt(a.RaisedAt.UnixMicro(), 10) + " " + string(subject)
+}
+
+// alertState orders the states of an alert: what has happened to one copy is newer than a copy where it has not.
+func alertState(a api.Alert) int {
+	switch a.State {
+	case "resolved":
+		return 2
+	case "acknowledged":
+		return 1
+	}
+	return 0
+}
+
 // MergeAlerts merges per-server lists into one page of at most limit alerts
-// after the cursor.
-func MergeAlerts(lists [][]api.Alert, after *AlertKey, limit int) ([]api.Alert, *AlertKey) {
+// after the cursor. An alert that several lists have (AlertIdentity) appears
+// once: the copy with the most advanced state, else the one of a list that
+// copied does not mark as a read-only copy (its id can be acknowledged). It
+// stands at the position of the lowest of its ids, so that no other copy of it
+// comes after a cursor that passed it.
+func MergeAlerts(lists [][]api.Alert, after *AlertKey, limit int, copied ...bool) ([]api.Alert, *AlertKey) {
 	if limit <= 0 {
 		return []api.Alert{}, nil
 	}
-	var all []api.Alert
-	for _, l := range lists {
+	type entry struct {
+		a    api.Alert
+		at   AlertKey // the position
+		list int
+		copy bool
+	}
+	var all []entry
+	seen := map[string]int{}
+	for i, l := range lists {
+		isCopy := i < len(copied) && copied[i]
 		for _, a := range l {
 			if after != nil && !after.Before(AlertKey{a.RaisedAt, a.ID}) {
 				continue
 			}
-			all = append(all, a)
+			key := AlertIdentity(a)
+			j, ok := seen[key]
+			if !ok || all[j].list == i {
+				seen[key] = len(all)
+				all = append(all, entry{a: a, at: AlertKey{a.RaisedAt, a.ID}, list: i, copy: isCopy})
+				continue
+			}
+			e := &all[j]
+			e.at.ID = min(e.at.ID, a.ID)
+			if d := alertState(a) - alertState(e.a); d > 0 || d == 0 && e.copy && !isCopy {
+				e.a, e.copy = a, isCopy
+			}
 		}
 	}
-	sort.SliceStable(all, func(i, j int) bool {
-		return AlertKey{all[i].RaisedAt, all[i].ID}.Before(AlertKey{all[j].RaisedAt, all[j].ID})
-	})
+	sort.SliceStable(all, func(i, j int) bool { return all[i].at.Before(all[j].at) })
 	items := []api.Alert{}
-	for i, a := range all {
+	for i, e := range all {
 		if i >= limit {
-			k := AlertKey{all[limit-1].RaisedAt, all[limit-1].ID}
+			k := all[limit-1].at
 			return items, &k
 		}
-		items = append(items, a)
+		items = append(items, e.a)
 	}
 	return items, nil
 }

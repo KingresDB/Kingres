@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -111,7 +112,7 @@ func (d *Driver) openCutSource(ctx context.Context, m cdcstore.Mirror, s cdcstor
 	if err != nil {
 		return nil, fmt.Errorf("the source: %w", err)
 	}
-	return &pgCutoverSource{c: q}, nil
+	return &pgCutoverSource{c: q, mirror: m.ID}, nil
 }
 
 func samePK(key, cols []string) bool {
@@ -159,7 +160,8 @@ func (d *Driver) makePlan(ctx context.Context, m cdcstore.Mirror, src CutoverSou
 	margin := set.Int("cutover.sequenceMargin")
 	p := &cutPlan{Cat: cat, Recs: recs, ByName: map[string]cdcstore.TableRecord{}}
 	p.Plan = cdccutover.Plan{MirrorID: m.ID, Kind: src.Kind(), QuietSeconds: int(set.Int("cutover.quietSeconds")), Margin: margin, Owner: owner,
-		WritersHowTo: cdccutover.WritersHowTo(src.Kind()), NotCarried: cat.NotCarried, DefaultsPlanned: true}
+		WritersHowTo: cdccutover.WritersHowTo(src.Kind()), NotCarried: cat.NotCarried, DefaultsPlanned: true,
+		GeneratedNotCarried: cat.Generated, GeneratedPlanned: true}
 	byQuiet := false
 	if q, ok := src.(QuietWindowSource); ok && q.ByQuietWindow() {
 		byQuiet = true
@@ -170,6 +172,12 @@ func (d *Driver) makePlan(ctx context.Context, m cdcstore.Mirror, src CutoverSou
 		pt := cdccutover.PlanTable{Name: srcName(r), Excluded: r.State == "excluded", Verify: cdccutover.RaiseVerification(cdcmap.LevelKeys, byQuiet), CannotSee: cdccutover.CannotSee(cdccutover.RaiseVerification(cdcmap.LevelKeys, byQuiet)), EstimatedBytes: cat.Bytes[srcName(r)]}
 		if r.State == "released" {
 			continue
+		}
+		// a column that does not come cannot be compared: it is named, acknowledged, and left out (the other kinds keep it in the comparison, which then decides)
+		for _, c := range cat.Shapes[srcName(r)].Columns {
+			if c.NotCarried {
+				pt.NotCompared = append(pt.NotCompared, c.Name)
+			}
 		}
 		p.Plan.Tables = append(p.Plan.Tables, pt)
 	}
@@ -232,6 +240,9 @@ func (d *Driver) cutoverPlan(ctx context.Context, in TaskInput) error {
 	defer src.Close()
 	p, err := d.makePlan(ctx, m, src, in.Owner)
 	if err != nil {
+		return err
+	}
+	if err := d.missingOnTarget(ctx, m, p.Recs, p.Cat); err != nil {
 		return err
 	}
 	dg, err := p.Plan.Digest()
@@ -439,6 +450,9 @@ func (d *Driver) cutoverBegin(ctx context.Context, in TaskInput) error {
 	if !plan.DefaultsPlanned {
 		return problem.New(problem.CutoverNotReady, "This plan was made by an older release and says nothing about the column defaults of the source: make a new plan.")
 	}
+	if !plan.GeneratedPlanned {
+		return problem.New(problem.CutoverNotReady, "This plan was made by an older release and says nothing about the generated columns of the source: make a new plan.")
+	}
 	recs, err := d.Run.ListTables(ctx, m.ID)
 	if err != nil {
 		return err
@@ -632,6 +646,17 @@ func (d *Driver) cutoverVerify(ctx context.Context, in TaskInput) error {
 	cat, err := src.Catalog(ctx, recs)
 	if err != nil {
 		return err
+	}
+	var plan cdccutover.Plan
+	if err := json.Unmarshal(cut.Plan, &plan); err != nil {
+		return err
+	}
+	// a column that does not come and that the confirmed plan does not name (made at the source after the plan, or a cutover that an older release began)
+	if g, ok := unnamedGenerated(plan, cat); ok {
+		return d.failCut(ctx, m.ID, problem.New(problem.CutoverNotReady, "The values of the generated column "+g.Table+"."+g.Column+" are not carried and the plan does not say so: cancel the cutover and make a new plan."))
+	}
+	if err := d.missingOnTarget(ctx, m, recs, cat); err != nil {
+		return d.failCut(ctx, m.ID, err)
 	}
 	tc, err := d.Target(ctx, m.Database)
 	if err != nil {
@@ -1028,6 +1053,9 @@ func (d *Driver) finishProve(ctx context.Context, in TaskInput) error {
 	if n != 1 || d.ownerRefused(in.Owner) {
 		return problem.New(problem.OwnerRoleInvalid, "The role "+in.Owner+" cannot own the tables: it does not exist, or it is a role of the cluster.")
 	}
+	if err := d.finishGenerated(ctx, m, s, cut); err != nil {
+		return err
+	}
 	var p cce.Position
 	if len(cut.LevelTarget) > 0 {
 		if p, err = cdcnative.DecodePosition(string(cut.LevelTarget)); err != nil {
@@ -1058,6 +1086,79 @@ func (d *Driver) finishProve(ctx context.Context, in TaskInput) error {
 	}
 	now := time.Now()
 	return d.Cut.UpdateCutover(ctx, m.ID, cdcstore.CutoverUpdate{LevelTarget: posJSON(pr.P), LevelReached: posJSON(pr.Committed), ProofAt: &now, ClearCode: true})
+}
+
+// unnamedGenerated is a column of the catalog whose values are not carried and that the plan does not name.
+func unnamedGenerated(plan cdccutover.Plan, cat SourceCatalog) (cdccutover.PlanGenerated, bool) {
+	for _, g := range cat.Generated {
+		if !slices.ContainsFunc(plan.GeneratedNotCarried, func(p cdccutover.PlanGenerated) bool { return p.Table == g.Table && p.Column == g.Column }) {
+			return g, true
+		}
+	}
+	return cdccutover.PlanGenerated{}, false
+}
+
+// finishGenerated holds the finish of a cutover when nothing may be removed yet: the source has a generated column whose values are missing and that the confirmed plan does
+// not name (a plan of an older release, or a column made after the plan), or one that the target does not have.
+func (d *Driver) finishGenerated(ctx context.Context, m cdcstore.Mirror, s cdcstore.Source, cut cdcstore.Cutover) error {
+	var plan cdccutover.Plan
+	if len(cut.Plan) > 0 {
+		if err := json.Unmarshal(cut.Plan, &plan); err != nil {
+			return err
+		}
+	}
+	src, err := d.openCutSource(ctx, m, s)
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+	recs, err := d.Run.ListTables(ctx, m.ID)
+	if err != nil {
+		return err
+	}
+	cat, err := src.Catalog(ctx, recs)
+	if err != nil {
+		return err
+	}
+	if g, ok := unnamedGenerated(plan, cat); ok {
+		return d.failCut(ctx, m.ID, problem.New(problem.CutoverNotReady, "The values of the generated column "+g.Table+"."+g.Column+" are not carried and the plan of this cutover does not say so: nothing was removed. Cancel the cutover and make a new plan."))
+	}
+	if err := d.missingOnTarget(ctx, m, recs, cat); err != nil {
+		return d.failCut(ctx, m.ID, err)
+	}
+	return nil
+}
+
+// missingOnTarget refuses a column whose values are not carried and that the target table does not have at all: it was made at the source after the mirror began, and
+// a generated column does not change the structure that the reader watches, so nothing else would notice that the column is lost.
+func (d *Driver) missingOnTarget(ctx context.Context, m cdcstore.Mirror, recs []cdcstore.TableRecord, cat SourceCatalog) error {
+	if len(cat.Generated) == 0 {
+		return nil
+	}
+	tc, err := d.Target(ctx, m.Database)
+	if err != nil {
+		return fmt.Errorf("the target: %w", err)
+	}
+	defer func() { _ = tc.Close(context.WithoutCancel(ctx)) }()
+	for _, g := range cat.Generated {
+		i := slices.IndexFunc(recs, func(r cdcstore.TableRecord) bool { return srcName(r) == g.Table })
+		if i < 0 {
+			continue
+		}
+		q, err := sqlx.QualifiedIdent(recs[i].TargetSchema, recs[i].TargetTable)
+		if err != nil {
+			return err
+		}
+		var there bool
+		if err := tc.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid = pg_catalog.to_regclass($1) AND attname = $2 AND NOT attisdropped)`, q.String(), g.Column).Scan(&there); err != nil {
+			return fmt.Errorf("the columns of the target: %w", err)
+		}
+		if !there {
+			return problem.New(problem.CutoverNotReady, "The target table "+recs[i].TargetSchema+"."+recs[i].TargetTable+" has no column "+g.Column+": the generated column was made at the source after the mirror began, "+
+				"and the column and its values would be lost. Cancel the cutover, stop the mirror and start a new one.")
+		}
+	}
+	return nil
 }
 
 // finishCommit records the point of no return: the state becomes finishing. The runner stops because the state is no longer one it runs in; the next step waits for the end of its

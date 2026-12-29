@@ -292,6 +292,9 @@ func updateExtensions(o *ops.Ops) func(ctx context.Context, in clusterupgrade.In
 		} else if len(behind) > 0 {
 			return fmt.Errorf("the extensions of the system database are not at the version of the package: %v", behind)
 		}
+		// every server is at kingres_shard 0.16: the bounds of the partitions in the catalog are written from the leaves. What is left is reported by check_cluster, and
+		// until then a time partition policy does not retire such a partition, so a failure here does not end the run.
+		o.RepairPartitionBounds(ctx, dbs)
 		return o.UpgradeThirdParty(ctx, dbs)
 	}
 }

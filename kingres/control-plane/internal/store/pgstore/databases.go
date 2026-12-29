@@ -6,7 +6,6 @@ package pgstore
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/importdb"
@@ -16,7 +15,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
@@ -595,17 +593,37 @@ func (s *Store) usableLibcLocales(ctx context.Context, p *pgxpool.Pool, in []api
 		if err != nil {
 			return false, s.wrap("probing the locales", err)
 		}
-		_, err = sp.Exec(ctx, "CREATE COLLATION pg_temp.kingres_locale_probe (provider = libc, locale = "+quoteLiteral(name)+")")
+		usable, err := probeLocale(ctx, sp, name)
 		_ = sp.Rollback(context.WithoutCancel(ctx))
-		var pe *pgconn.PgError
-		if errors.As(err, &pe) && pe.Code == "22023" {
-			return false, nil
-		}
 		if err != nil {
 			return false, s.wrap("probing the locales", err)
 		}
-		return true, nil
+		return usable, nil
 	})
+}
+
+// localeProbeSQL tries the locale named by the setting kingres_probe.locale and leaves yes or no in kingres_probe.usable. The error of a missing locale is caught in the
+// block, so PostgreSQL does not write "could not create locale" to its log for every alias of pg_collation (each server did, after every start).
+const localeProbeSQL = `DO $probe$
+BEGIN
+	EXECUTE pg_catalog.format('CREATE COLLATION pg_temp.kingres_locale_probe (provider = libc, locale = %L)', pg_catalog.current_setting('kingres_probe.locale'));
+	PERFORM pg_catalog.set_config('kingres_probe.usable', 'yes', true);
+EXCEPTION WHEN invalid_parameter_value THEN
+	PERFORM pg_catalog.set_config('kingres_probe.usable', 'no', true);
+END
+$probe$`
+
+// probeLocale says whether the operating system of the instance has the locale. The caller rolls the transaction back, which removes the collation and the settings.
+func probeLocale(ctx context.Context, tx pgx.Tx, name string) (bool, error) {
+	if _, err := tx.Exec(ctx, "SELECT pg_catalog.set_config('kingres_probe.locale', $1, true)", name); err != nil {
+		return false, err
+	}
+	if _, err := tx.Exec(ctx, localeProbeSQL); err != nil {
+		return false, err
+	}
+	var usable string
+	err := tx.QueryRow(ctx, "SELECT pg_catalog.current_setting('kingres_probe.usable')").Scan(&usable)
+	return usable == "yes", err
 }
 
 // localeCache remembers which locale names an instance could use, for one run of that instance (its key).
@@ -642,8 +660,6 @@ func (c *localeCache) filter(key string, in []api.CollationOption, probe func(na
 	}
 	return out, nil
 }
-
-func quoteLiteral(v string) string { return "'" + strings.ReplaceAll(v, "'", "''") + "'" }
 
 // ledgerSummaryTimeout bounds the ledger status read of one database for the database list.
 const ledgerSummaryTimeout = 4 * time.Second

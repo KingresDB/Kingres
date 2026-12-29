@@ -118,6 +118,7 @@ kingres_shard_fetch_ddl(Oid relid, const char *column, bool shadow, DdlSet *ddl,
 	Oid			argtypes[3] = {OIDOID, TEXTOID, BOOLOID};
 	Datum		values[3];
 	uint64		i;
+	int			nest;
 	MemoryContext oldcxt = MemoryContextSwitchTo(cxt);
 
 	initStringInfo(&ddl->local_pre);
@@ -132,6 +133,12 @@ kingres_shard_fetch_ddl(Oid relid, const char *column, bool shadow, DdlSet *ddl,
 	values[0] = ObjectIdGetDatum(relid);
 	values[1] = column != NULL ? CStringGetTextDatum(column) : (Datum) 0;
 	values[2] = BoolGetDatum(shadow);
+	/*
+	 * The statements run on other nodes too, whose sessions read dates as ISO, MDY: the literals in the
+	 * deparsed defaults, constraints and bounds must not be written with the DateStyle or IntervalStyle of
+	 * this session (with a day-first DateStyle 2026-02-01 would arrive as January 2).
+	 */
+	nest = kingres_shard_set_transmission_modes();
 	{
 		char		nulls[3] = {' ', column != NULL ? ' ' : 'n', ' '};
 
@@ -147,6 +154,7 @@ kingres_shard_fetch_ddl(Oid relid, const char *column, bool shadow, DdlSet *ddl,
 								  shadow ? 3 : 2, argtypes, values, nulls, false, 0) < 0)
 			elog(ERROR, "could not read the statements that recreate table %u", relid);
 	}
+	kingres_shard_reset_transmission_modes(nest);
 
 	for (i = 0; i < SPI_processed; i++)
 	{
@@ -234,12 +242,16 @@ kingres_shard_remote_table_script(Oid relid, const char *column)
 		Datum		values[2];
 		char		nulls[2] = {' ', column != NULL ? ' ' : 'n'};
 		MemoryContext old;
+		int			nest;
 
 		values[0] = ObjectIdGetDatum(relid);
 		values[1] = column != NULL ? CStringGetTextDatum(column) : (Datum) 0;
+		/* The script runs on the new node: written independently of the settings of this session, as in fetch_ddl. */
+		nest = kingres_shard_set_transmission_modes();
 		if (SPI_execute_with_args("SELECT " KINGRES_SHARD_SCHEMA ".internal_shell_script($1::pg_catalog.oid::pg_catalog.regclass, $2::pg_catalog.name)",
 								  2, argtypes, values, nulls, false, 0) != SPI_OK_SELECT || SPI_processed != 1)
 			elog(ERROR, "could not read the statements that recreate table %u", relid);
+		kingres_shard_reset_transmission_modes(nest);
 		old = MemoryContextSwitchTo(callercxt);
 		resetStringInfo(&script);
 		script.data = SPI_getvalue(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1);
@@ -778,6 +790,7 @@ kingres_create_distributed_table_body(PG_FUNCTION_ARGS)
 	bool		replica_full;
 	char	   *owner;
 	int64		nread = 0;
+	int			nest;
 	int64		nacked = 0;
 
 	require_current_sql_objects();
@@ -906,6 +919,8 @@ kingres_create_distributed_table_body(PG_FUNCTION_ARGS)
 	 */
 	argtypes[0] = OIDOID;
 	values[0] = ObjectIdGetDatum(relid);
+	/* The bounds run on every node: written independently of the settings of this session, as in fetch_ddl. */
+	nest = kingres_shard_set_transmission_modes();
 	kingres_shard_run_spi("SELECT partby, name::pg_catalog.text, bound, am::pg_catalog.text, opts FROM " KINGRES_SHARD_SCHEMA
 						  ".internal_partition_layout($1::pg_catalog.oid::pg_catalog.regclass) ORDER BY ord",
 						  1, argtypes, values);
@@ -929,6 +944,7 @@ kingres_create_distributed_table_body(PG_FUNCTION_ARGS)
 		}
 		MemoryContextSwitchTo(old);
 	}
+	kingres_shard_reset_transmission_modes(nest);
 	nbuckets = kingres_shard_coloc_nbuckets(placement);	/* the buckets of the group, which a split group has more of than bucket_count */
 	if (partby != NULL && (uint64) nbuckets * (uint64) list_length(leafnames) > (uint64) kingres_shard_max_partition_leaves)
 		ereport(ERROR,

@@ -107,7 +107,7 @@ w AS (
                                    + CASE WHEN c.reltoastrelid <> 0 THEN 2 ELSE 0 END), 0)::pg_catalog.int8 AS need
       FROM t JOIN pg_catalog.pg_class c ON c.oid = t.oid
      WHERE c.relowner <> t.owner
-       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_extension e WHERE e.extname = 'kingres_shard' AND e.extversion = '0.15')),
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_extension e WHERE e.extname = 'kingres_shard' AND e.extversion IN ('0.15', '0.16'))),
 s AS (
     SELECT pg_catalog.current_setting('max_connections')::pg_catalog.int8 + pg_catalog.current_setting('max_prepared_transactions')::pg_catalog.int8 AS sessions,
            pg_catalog.current_setting('max_locks_per_transaction')::pg_catalog.int8 AS per)
@@ -118,7 +118,7 @@ func ownerRepairLocks(ctx context.Context, c *pgx.Conn) ([]string, error) {
 	rows, err := c.Query(ctx, `SELECT n.node_id::text, coalesce(kingres.internal_exec_scalar(n.node_id, $1, 20000), '')
 	                             FROM kingres.node n
 	                            WHERE n.is_active AND n.role = 'primary'
-	                              AND EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'kingres_shard' AND extversion <> '0.15')
+	                              AND EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'kingres_shard' AND extversion NOT IN ('0.15', '0.16'))
 	                            ORDER BY n.node_id`, ownerRepairLocksSQL)
 	if err != nil {
 		return nil, err

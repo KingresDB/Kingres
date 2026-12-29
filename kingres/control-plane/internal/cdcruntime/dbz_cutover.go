@@ -144,6 +144,10 @@ func (c *dbzCutSource) Catalog(ctx context.Context, recs []cdcstore.TableRecord)
 		cat.Bytes[n] = b
 	}
 	cat.NotCarried = append(cat.NotCarried, res.Catalog.NotCarried...)
+	for _, g := range runnerGenerated(res.Catalog.NotCarried) {
+		g.Column = cce.TargetColumnName(cce.Kind(c.kind), c.m.NameCase, g.Column)
+		cat.Generated = append(cat.Generated, g)
+	}
 	cat.NotCarried = append(cat.NotCarried, "comments and column collations of the source are not carried")
 	if res.Catalog.Defaults == nil {
 		cat.NotCarried = append(cat.NotCarried, "column defaults: the runner did not report them (a runner of an older release); compare them by hand")

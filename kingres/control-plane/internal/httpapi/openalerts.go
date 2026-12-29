@@ -28,22 +28,78 @@ import (
 // version that does not count (no member) from zero.
 type gatheredOpenAlerts struct {
 	OpenAlerts *api.OpenAlerts `json:"openAlerts"`
+	// Alerts names the counted ones, so that an alert that two servers hold (gather.AlertIdentity) is counted once. It is
+	// left out when there are very many.
+	Alerts []countedAlert `json:"alerts,omitempty"`
 }
 
-// localOpenAlerts counts the open alerts of this server. A server without a managed instance (or without a way to reach its system database) has no alert store and counts zero.
-func (s *Server) localOpenAlerts(ctx context.Context) (api.OpenAlerts, error) {
+type countedAlert struct {
+	Identity string `json:"identity"`
+	Severity string `json:"severity"`
+}
+
+// maxNamedAlerts bounds the alerts that a gathered count names.
+const maxNamedAlerts = 5000
+
+func namedAlerts(open []api.Alert) []countedAlert {
+	if len(open) > maxNamedAlerts {
+		return nil
+	}
+	out := make([]countedAlert, len(open))
+	for i, a := range open {
+		out[i] = countedAlert{Identity: gather.AlertIdentity(a), Severity: a.Severity}
+	}
+	return out
+}
+
+// dropCounted takes from t the alerts of one server that seen has already, and adds the others to seen.
+func dropCounted(t *api.OpenAlerts, seen map[string]bool, alerts []countedAlert) {
+	for _, a := range alerts {
+		if !seen[a.Identity] {
+			seen[a.Identity] = true
+			continue
+		}
+		var n *int
+		switch a.Severity {
+		case "critical":
+			n = &t.Critical
+		case "warning":
+			n = &t.Warning
+		case "info":
+			n = &t.Info
+		}
+		if n != nil && *n > 0 {
+			*n--
+		}
+	}
+}
+
+// localOpenAlerts counts the open alerts of this server and names them. A server without a managed instance (or without a way to reach its system database) has no alert store and counts zero.
+func (s *Server) localOpenAlerts(ctx context.Context) (api.OpenAlerts, []countedAlert, error) {
 	if s.deps.OpenAlertCounter != nil {
-		return s.deps.OpenAlertCounter(ctx)
+		counts, err := s.deps.OpenAlertCounter(ctx)
+		return counts, nil, err
 	}
-	if s.deps.Ops == nil || s.deps.Ops.Service == nil {
-		return api.OpenAlerts{}, nil
+	var open []api.Alert
+	switch {
+	case s.deps.OpenAlertLister != nil:
+		var err error
+		if open, err = s.deps.OpenAlertLister(ctx); err != nil {
+			return api.OpenAlerts{}, nil, err
+		}
+	case s.deps.Ops == nil || s.deps.Ops.Service == nil:
+		return api.OpenAlerts{}, nil, nil
+	default:
+		conn, err := s.deps.Ops.Service.ServiceConn(ctx, sysdb.Database)
+		if err != nil {
+			return api.OpenAlerts{}, nil, errors.Join(errUnavailable, err)
+		}
+		defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }() //nolint:contextcheck // closing must outlive the request context
+		if open, err = monitor.ListOpen(ctx, conn, s.selfOrdinal(ctx)); err != nil {
+			return api.OpenAlerts{}, nil, err
+		}
 	}
-	conn, err := s.deps.Ops.Service.ServiceConn(ctx, sysdb.Database)
-	if err != nil {
-		return api.OpenAlerts{}, errors.Join(errUnavailable, err)
-	}
-	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }() //nolint:contextcheck // closing must outlive the request context
-	return monitor.CountOpen(ctx, conn, s.selfOrdinal(ctx))
+	return monitor.TallyBounded(open), namedAlerts(open), nil
 }
 
 // clusterOpenAlerts counts the open alerts of the whole cluster. It never fails: what cannot be counted is named as missing.
@@ -57,18 +113,21 @@ func (s *Server) clusterOpenAlerts(c *call, r *http.Request) api.OpenAlerts {
 	// The local count runs while the peers are asked, so the worst case is one bound, not two.
 	type localResult struct {
 		counts api.OpenAlerts
+		named  []countedAlert
 		err    error
 	}
 	localDone := make(chan localResult, 1)
 	go func() {
 		lctx, cancel := context.WithTimeout(ctx, s.gatherTimeout())
 		defer cancel()
-		counts, err := s.localOpenAlerts(lctx)
-		localDone <- localResult{counts, err}
+		counts, named, err := s.localOpenAlerts(lctx)
+		localDone <- localResult{counts, named, err}
 	}()
 	var out []gather.Outcome
+	seen := map[string]bool{}
 	takeLocal := func() {
 		lr := <-localDone
+		defer func() { dropCounted(&total, seen, lr.named) }()
 		switch {
 		case lr.err != nil:
 			s.log.Warn("the open alerts of this server cannot be counted", "request_id", stateOf(r).id, "error", lr.err)
@@ -106,6 +165,7 @@ func (s *Server) clusterOpenAlerts(c *call, r *http.Request) api.OpenAlerts {
 				missing = append(missing, gather.Missing{ServerID: oc.Peer.ID, Reason: gather.ReasonInvalid})
 				continue
 			}
+			dropCounted(&total, seen, ga.Alerts)
 		}
 		missing = append(missing, gather.MissingOf(out)...)
 	}

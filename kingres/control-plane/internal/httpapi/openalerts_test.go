@@ -235,3 +235,21 @@ func (o oldPeerSlow) Ask(ctx context.Context, server string, req internalapi.For
 	<-ctx.Done()
 	return internalapi.ForwardResponse{}, ctx.Err()
 }
+
+// After an old leader came back as a standby of the map group it reads the rows that the new primary's server lists too:
+// each is one alert and is counted once.
+func TestClusterOverviewCountsAnAlertThatTwoServersHoldOnce(t *testing.T) {
+	c := newGCluster(t, []map[int]string{{}, {}}, time.Second)
+	raised := time.Date(2026, 12, 29, 6, 0, 0, 0, time.UTC)
+	shared := api.Alert{ID: 1, Kind: "failoverBlocked", Severity: "critical", State: "open", RaisedAt: raised}
+	own := api.Alert{ID: 2, Kind: "serverDown", Severity: "warning", State: "open", RaisedAt: raised}
+	c.servers[0].env.srv.deps.OpenAlertLister = func(context.Context) ([]api.Alert, error) { return []api.Alert{shared}, nil }
+	c.servers[1].env.srv.deps.OpenAlertLister = func(context.Context) ([]api.Alert, error) { return []api.Alert{shared, own}, nil }
+	for _, s := range c.servers {
+		st, body := s.get("/api/v1/cluster", auth.RoleReadonly)
+		if st != 200 {
+			t.Fatalf("%s: %d %v", s.id, st, body)
+		}
+		wantCounts(t, openAlertsOf(t, body), 1, 1, 0)
+	}
+}

@@ -44,6 +44,7 @@ type Store interface {
 	ResetRowsCopied(ctx context.Context, id int64, schema, table string) error
 	SystemTransition(ctx context.Context, id int64, to cdcmirror.State, code, detail string) (cdcstore.Mirror, error)
 	AppendEvent(ctx context.Context, id int64, code, table string, detail any) error
+	HasEvent(ctx context.Context, id int64, code string) (bool, error)
 	RecordStructure(ctx context.Context, id int64, schema, table, digest string, columns json.RawMessage) (changed bool, old string, err error)
 	SetSummary(ctx context.Context, id int64, lagSeconds *float64, position string) error
 }
@@ -317,6 +318,14 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 		if sess, err = cdcnative.Open(ctx, r.Dial, cdcnative.SessionOptions{MirrorID: r.MirrorID, Tables: all, Copy: copy, Start: start, Resume: resume, ChunkRows: r.ChunkRows,
 			HeartbeatEvery: r.HeartbeatEvery, Log: log}); err == nil {
 			op = nativeOpened(sess)
+			if len(sess.InsertsOnly) > 0 {
+				r.journalLeftOut(ctx, sess.InsertsOnly)
+			}
+			if len(sess.NotCarried) > 0 {
+				// a mirror that an older release started, or one that the person acknowledged: said again at each start, so that nobody takes the NULLs for data
+				r.Log.Warn("the values of generated columns are not carried", "mirror", r.MirrorID, "columns", sess.NotCarried)
+				_ = r.Store.AppendEvent(ctx, r.MirrorID, "generated_columns_not_carried", "", map[string]any{"columns": sess.NotCarried})
+			}
 		}
 	}
 	if err != nil {
@@ -436,6 +445,10 @@ func (r *Runner) settle(ctx context.Context, st *state, err error) error {
 		_ = r.Store.AppendEvent(ctx, r.MirrorID, "anomaly", tbl, map[string]string{"code": code, "error": clip(err.Error())})
 		return r.onAnomaly(ctx, st, tbl, code)
 	}
+	var nk *cdcnative.NoKeyError
+	if errors.As(err, &nk) {
+		return r.blockNoKey(ctx, st, nk.Table)
+	}
 	var ee *cdcnative.ErrRestoreEpoch
 	if errors.As(err, &ee) {
 		_, _ = r.Store.SystemTransition(ctx, r.MirrorID, cdcmirror.Broken, "restore_epoch_changed", coded("restore_epoch_changed", ee.Error()))
@@ -519,9 +532,37 @@ func (r *Runner) onAnomaly(ctx context.Context, s *state, table, code string) er
 	return err
 }
 
+// codeLeftOut is the journal code of the tables whose updates and deletes are not mirrored.
+const codeLeftOut = "updates_deletes_left_out"
+
+// journalLeftOut says once for a mirror that the updates and deletes of its tables without a primary key are left out: a mirror that 0.6.0 started said nothing.
+func (r *Runner) journalLeftOut(ctx context.Context, tables []string) {
+	r.Log.Warn("updates and deletes of tables without a primary key are not mirrored", "mirror", r.MirrorID, "tables", tables)
+	if has, err := r.Store.HasEvent(ctx, r.MirrorID, codeLeftOut); err != nil || has {
+		return
+	}
+	_ = r.Store.AppendEvent(ctx, r.MirrorID, codeLeftOut, "", map[string]any{"tables": tables,
+		"text": "These tables have no primary key: their inserts are mirrored, and their UPDATE and DELETE are left out of the target."})
+}
+
+// CodeNoKey is the code of a table that cannot be copied because it has no key (a mirror that an older release started; the preflight refuses such a table now).
+const CodeNoKey = "tables_without_key"
+
+// blockNoKey blocks a table without a key: no restart can copy it, so the run must not repeat for ever. The mirror pauses (or goes on without the table under
+// onBlockedTable = skip); the table can be excluded, and the mirror can be stopped and removed.
+func (r *Runner) blockNoKey(ctx context.Context, st *state, table string) error {
+	_ = r.Store.AppendEvent(ctx, r.MirrorID, CodeNoKey, table, map[string]string{"error": "The table " + table + " has no key that the copy can use (no primary key, or a deferrable one), so it cannot be copied. Exclude the table and resume the mirror, " +
+		"or stop the mirror, add a primary key at the source and start a new mirror."})
+	return r.onAnomaly(ctx, st, table, CodeNoKey)
+}
+
 // classifyOpen turns the failure of the start into the state it means: a slot that is gone is position_lost (C11), a code of the runner or a refusal of the target is its verdict;
 // anything else is returned for a retry.
 func (r *Runner) classifyOpen(ctx context.Context, st *state, err error) error {
+	var nk *cdcnative.NoKeyError
+	if errors.As(err, &nk) {
+		return r.blockNoKey(ctx, st, nk.Table)
+	}
 	if v, ok := Classify(err); ok {
 		return r.stop(ctx, st, v)
 	}

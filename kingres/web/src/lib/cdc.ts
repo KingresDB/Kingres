@@ -156,6 +156,10 @@ export interface CutoverPlan {
   columnDefaults: { table: string; column: string; expression: string }[]
   /** False for a plan of an older release, which says nothing about the column defaults. */
   defaultsPlanned: boolean
+  /** Generated columns whose values do not reach the target; each needs its acknowledgement at every level. */
+  generatedNotCarried: { table: string; column: string; reason: string }[]
+  /** False for a plan of an older release, which did not look for them. */
+  generatedPlanned: boolean
   notCarried: string[]
   byQuietWindow: boolean
   quietSeconds: number
@@ -195,6 +199,12 @@ export function readPlan(cutover: Pick<CdcCutover, 'plan'>): CutoverPlan {
       expression: asText(obj(x).expression),
     })),
     defaultsPlanned: p.defaultsPlanned === true,
+    generatedNotCarried: asList(p.generatedNotCarried).map((x) => ({
+      table: asText(obj(x).table),
+      column: asText(obj(x).column),
+      reason: asText(obj(x).reason),
+    })),
+    generatedPlanned: p.generatedPlanned === true,
     notCarried: asList(p.notCarried).map(asText),
     byQuietWindow: p.byQuietWindow === true,
     quietSeconds: typeof p.quietSeconds === 'number' ? p.quietSeconds : 0,
