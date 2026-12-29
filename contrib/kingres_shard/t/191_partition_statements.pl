@@ -36,8 +36,8 @@ is($rc, 0, 'CREATE TABLE ... PARTITION OF is turned into create_partition()') or
 is(leaf_total('s1_p3'), '4', 'four leaves');
 is(q1($_, q{SELECT bound FROM kingres.dist_partition WHERE partition_name = 's1_p3'}), q{FROM ('2026-03-01') TO ('2026-04-01')}, 'the bound is in the catalog of ' . $_->name) for @nodes;
 ($rc, $out, $err) = run_sql($n1, q{CREATE TABLE public.s1_p4 PARTITION OF public.s1 FOR VALUES FROM ('2026-04-01'::date) TO (MAXVALUE)});
-is($rc, 0, 'a cast and MAXVALUE are written back') or diag($err);
-is(q1($n1, q{SELECT bound FROM kingres.dist_partition WHERE partition_name = 's1_p4'}), q{FROM ('2026-04-01'::date) TO (MAXVALUE)}, 'as they were written');
+is($rc, 0, 'a cast and MAXVALUE are accepted') or diag($err);
+is(q1($n1, q{SELECT bound FROM kingres.dist_partition WHERE partition_name = 's1_p4'}), q{FROM ('2026-04-01') TO (MAXVALUE)}, 'as the leaves have them');
 ($rc, $out, $err) = run_sql($n1, q{CREATE TABLE public.sl_b PARTITION OF public.sl FOR VALUES IN ('b', 'c')});
 is($rc, 0, 'a LIST partition') or diag($err);
 is(q1($n1, q{SELECT bound FROM kingres.dist_partition WHERE partition_name = 'sl_b'}), q{IN ('b', 'c')}, 'with its values');

@@ -775,7 +775,9 @@ SELECT COALESCE(kingres.internal_schema_pinned(p_colocation), (SELECT CASE
          WHEN c.relpersistence OPERATOR(pg_catalog.<>) 'p' THEN pg_catalog.format('table %s is not logged: it is not replicated', c.oid::pg_catalog.regclass)
          WHEN c.relreplident OPERATOR(pg_catalog.=) 'n' OR (c.relreplident OPERATOR(pg_catalog.=) 'd'
               AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indrelid OPERATOR(pg_catalog.=) c.oid AND i.indisprimary AND i.indimmediate AND i.indisvalid))
-              THEN pg_catalog.format('table %s has no primary key that replication can use (a deferrable one cannot) and no full replica identity: make the key NOT DEFERRABLE or set REPLICA IDENTITY FULL', c.oid::pg_catalog.regclass)
+              THEN pg_catalog.format(CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indrelid OPERATOR(pg_catalog.=) c.oid AND i.indisprimary AND NOT i.indimmediate)
+                   THEN 'table %s has a deferrable primary key, which logical replication cannot use as the replica identity: make the key NOT DEFERRABLE or set REPLICA IDENTITY FULL'
+                   ELSE 'table %s has no primary key and no full replica identity' END, c.oid::pg_catalog.regclass)
        END
   FROM kingres.dist_table d
   JOIN pg_catalog.pg_class c ON c.oid OPERATOR(pg_catalog.=) d.relid::pg_catalog.oid
