@@ -18,7 +18,7 @@ func TestDatabaseBehind(t *testing.T) {
 		}
 		return &StateResponse{Instances: []InstanceInfo{{ID: 1, Role: "standby", Running: true}, in}}
 	}
-	set := ApplyRequest{Databases: map[string]map[string]string{"app": {"work_mem": "7MB", "search_path": "a, b"}}}
+	set := ApplyRequest{Databases: map[string]map[string]string{"app": {"work_mem": "7MB", "application_name": "a, b"}}}
 	gone := ApplyRequest{Removed: map[string][]string{"app": {"work_mem"}}}
 	for _, c := range []struct {
 		name string
@@ -26,9 +26,9 @@ func TestDatabaseBehind(t *testing.T) {
 		req  ApplyRequest
 		want bool
 	}{
-		{"holds the values, a list as PostgreSQL quotes it", st("primary", map[string]string{"work_mem": "7MB", "search_path": `"a, b"`}), set, false},
-		{"lacks a value", st("primary", map[string]string{"search_path": "a, b"}), set, true},
-		{"another value", st("primary", map[string]string{"work_mem": "4MB", "search_path": "a, b"}), set, true},
+		{"holds the values", st("primary", map[string]string{"work_mem": "7MB", "application_name": "a, b"}), set, false},
+		{"lacks a value", st("primary", map[string]string{"application_name": "a, b"}), set, true},
+		{"another value", st("primary", map[string]string{"work_mem": "4MB", "application_name": "a, b"}), set, true},
 		{"a standby replays", st("standby", map[string]string{}), set, false},
 		{"the database is not there", st("primary", nil), set, false},
 		{"a removed value is still set", st("primary", map[string]string{"work_mem": "7MB"}), gone, true},
@@ -86,5 +86,34 @@ func TestRemovedDatabaseValueIsResetOnlyWhereItIsLeftOver(t *testing.T) {
 	req.Leftover = nil
 	if !databaseBehind(st("9MB"), req) {
 		t.Error("a request without the stored values resets as before")
+	}
+}
+
+// Spaces and quotes are part of a value.
+func TestDatabaseValuesAreComparedExactly(t *testing.T) {
+	for _, c := range []struct {
+		name, held, stored string
+		behind             bool
+	}{
+		{"application_name", "myapp", "my app", true},
+		{"application_name", `"myapp"`, "myapp", true},
+		{"application_name", "my app", "my app", false},
+		{"application_name", `my "app"`, `my "app"`, false},
+	} {
+		st := &StateResponse{Instances: []InstanceInfo{{ID: 1, Role: "primary", Running: true, DatabaseValues: map[string]map[string]string{"app": {c.name: c.held}}}}}
+		if got := databaseBehind(st, ApplyRequest{Databases: map[string]map[string]string{"app": {c.name: c.stored}}}); got != c.behind {
+			t.Errorf("%+v: behind %v", c, got)
+		}
+	}
+}
+
+// The exact comparison rests on this: PostgreSQL rewrites the text of a value only for the quoted list parameters
+// (GUC_LIST_QUOTE in guc_parameters.dat), and none of them can be set for a database.
+func TestNoDatabaseSettingIsRewrittenByPostgreSQL(t *testing.T) {
+	for _, n := range []string{"local_preload_libraries", "oauth_validator_libraries", "output_plugin_libraries", "search_path",
+		"session_preload_libraries", "shared_preload_libraries", "temp_tablespaces", "unix_socket_directories"} {
+		if !Dropped(n) {
+			t.Errorf("%s can be set: compare it as PostgreSQL stores it", n)
+		}
 	}
 }

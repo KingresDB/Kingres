@@ -488,7 +488,7 @@ func readDatabaseRow(item *api.ConfigReadinessItem, sn *snapshot, st *StateRespo
 	}
 	for _, vals := range sets {
 		got, set := vals[lname]
-		if want == nil && !set || want != nil && set && sameDatabaseValue(got, *want) {
+		if want == nil && !set || want != nil && set && got == *want {
 			continue
 		}
 		item.State = ItemWaiting

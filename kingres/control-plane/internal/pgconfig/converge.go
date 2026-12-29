@@ -126,7 +126,8 @@ func (l *Leader) databaseNames(ctx context.Context) (names, dbs []string, err er
 }
 
 // databaseBehind reports whether a running primary of the server holds other database-level values than req asks for.
-// A database that the instance does not have, and a server that reports no values per instance, count as up to date.
+// The values are compared exactly: ALTER DATABASE ... SET keeps the text as it was given. The parameters whose text PostgreSQL rewrites (the quoted lists,
+// such as search_path) are all refused for a database (Dropped). A database that the instance does not have, and a server that reports no values per instance, count as up to date.
 func databaseBehind(st *StateResponse, req ApplyRequest) bool {
 	for _, in := range st.Instances {
 		if in.Role != "primary" || !in.Running {
@@ -138,7 +139,7 @@ func databaseBehind(st *StateResponse, req ApplyRequest) bool {
 				continue
 			}
 			for n, v := range values {
-				if got, set := have[strings.ToLower(n)]; !Dropped(n) && (!set || !sameDatabaseValue(got, v)) {
+				if got, set := have[strings.ToLower(n)]; !Dropped(n) && (!set || got != v) {
 					return true
 				}
 			}
@@ -164,14 +165,7 @@ func leftOver(req ApplyRequest, db, name, got string) bool {
 	if req.Leftover == nil {
 		return true
 	}
-	return slices.ContainsFunc(req.Leftover[db][name], func(v string) bool { return sameDatabaseValue(got, v) })
-}
-
-// sameDatabaseValue compares a value of pg_db_role_setting with a stored one. PostgreSQL keeps the text as it was
-// given, except for lists such as search_path, whose elements it quotes.
-func sameDatabaseValue(got, want string) bool {
-	plain := strings.NewReplacer(`"`, "", " ", "")
-	return got == want || plain.Replace(got) == plain.Replace(want)
+	return slices.Contains(req.Leftover[db][name], got)
 }
 
 // attempt is the last time a server was brought up to date, and the configuration it was brought up to.
