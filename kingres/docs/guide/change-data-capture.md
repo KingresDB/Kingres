@@ -185,7 +185,28 @@ While the mirror runs, its tables have the columns, the types, `NOT NULL` and th
 
 On a **reference table** only constants are set: an `INSERT` there that leaves out a column with `now()`, `gen_random_uuid()` or the like is refused, because every server has to write the same row. Such a default is listed; give the value in the `INSERT`. A default is also not set when the target column has a default or identity already (it is kept), or when the target cannot read the constant for the type of the column. The text of a source's default is never run on the target as it is: the product reads it and writes the statement again. Columns that draw from a sequence of the source become identity columns (above) and are not defaults.
 
-**Also not carried, and listed by name:** indexes other than the primary key, unique, check and exclusion constraints, generated expressions (the column is an ordinary column), comments and column collations (for a PostgreSQL source each is named; for the other sources one line says that comments and collations are not carried), row level security policies, and `ON UPDATE CURRENT_TIMESTAMP`. Foreign keys have their own list. Make what you need on the target after `cdc finish`.
+**Also not carried, and listed by name:** indexes other than the primary key, unique, check and exclusion constraints, generated expressions (the column is an ordinary column; for its **values** see [Generated columns](#generated-columns) below), comments and column collations (for a PostgreSQL source each is named; for the other sources one line says that comments and collations are not carried), row level security policies, and `ON UPDATE CURRENT_TIMESTAMP`. Foreign keys have their own list. Make what you need on the target after `cdc finish`.
+
+#### Generated columns
+
+A generated column of the source is an ordinary column on the target: the expression is not made there. Whether its **values** arrive depends on the source:
+
+| Source | Values of a generated column |
+|---|---|
+| PostgreSQL 18 and 19, `STORED` | carried, in the first copy and in the stream (the mirror's publications are made with `publish_generated_columns = stored`; from 0.6.1) |
+| PostgreSQL 15, 16 and 17, `STORED` | **not carried**: these versions cannot publish them |
+| PostgreSQL 18 and 19, `VIRTUAL` | **not carried**: PostgreSQL publishes no virtual column |
+| MySQL, MariaDB, SQL Server, Oracle, Db2 | **not shown to be carried** (not tried; Microsoft documents that the change tables of SQL Server hold `NULL` for a computed column). The cutover asks for each column; compare them yourself |
+
+A column whose values are not carried is never left out silently:
+
+- The preflight of a PostgreSQL source has one item for each, `generated_not_carried:<schema.table>.<column>`, which the start acknowledges. The column of the target takes `NULL` even if the source's is `NOT NULL`. A table whose **key** holds such a column is refused (`type_refused:generated_key`).
+- The cutover plan lists each in `generatedNotCarried`, and the request acknowledges each by the same code, **at every verification level**. For a PostgreSQL source these columns are left out of the comparison, which could only fail; for the other kinds they stay in it, so `checksums` reports a value that did not arrive. Leave such a column out of the mirror, or cut over with `keys` or `counts` and compute it afterwards.
+- A running mirror of a PostgreSQL source writes the journal event `generated_columns_not_carried` each time its reader starts.
+
+After `cdc finish`, compute the values on the target (`UPDATE <table> SET <column> = <expression>`) after you have checked that the expression means the same there.
+
+**A mirror started by 0.6.0 or older** has publications without this option, whatever the version of the source: every generated column of it is `NULL` on the target, in the rows copied first and in the rows changed since. Copying a table again does not change that. [Start over](#starting-over-with-a-new-mirror) to get the values, or acknowledge them at the cutover and compute them. A plan stored by the older release is refused (plan again), and a cutover that the older release had already begun is not finished while the source has such a column: cancel it and plan again. **A mirror that is finished already** has `NULL` in these columns: list the generated columns of the source (`SELECT attrelid::regclass, attname FROM pg_attribute WHERE attgenerated <> ''`) and compute them on the target.
 
 **Triggers are listed and never created.** A trigger runs a function, often in another language (T-SQL, PL/SQL), that the product cannot translate or check; on a distributed table `CREATE TRIGGER` is refused ([limitations.md](limitations.md)). If a trigger of the source does something your application needs (an audit row, an `updated_at`), do it in the application, or make it again by hand after `cdc finish` where the table allows a trigger.
 

@@ -71,7 +71,7 @@ func (r *Runner) pollOnce(ctx context.Context, st *state) error {
 	if err := cdcnative.PrepareSession(ctx, conn); err != nil {
 		return err
 	}
-	_, facts, err := intransfer.ReadSourceFacts(ctx, conn, intransfer.Selection{Tables: tables})
+	_, facts, err := intransfer.ReadSourceFacts(ctx, conn, intransfer.Selection{Tables: tables, MirrorPublication: cdcnative.SlotName(r.MirrorID)})
 	if err != nil {
 		return err
 	}

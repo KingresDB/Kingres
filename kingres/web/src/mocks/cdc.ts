@@ -28,6 +28,8 @@ type Table = S['CdcMirrorTable']
 export const cdcPlant = {
   blocker: null as string | null,
   cutoverFail: null as null | 'writers_active' | 'verification_failed',
+  /** A generated column of the source whose values are not carried (the plan names it). */
+  generatedColumn: false,
 }
 
 interface MirrorRec {
@@ -176,6 +178,10 @@ function plan(rec: MirrorRec, source: S['CdcSource']): Record<string, unknown> {
     foreignKeys: [{ name: 'orders_customer_fk', disposition: 'create', validate: true }],
     columnDefaults: [{ table: 'public.orders', column: 'status', expression: "'new'::text" }],
     defaultsPlanned: true,
+    generatedNotCarried: cdcPlant.generatedColumn
+      ? [{ table: 'public.orders', column: 'total', reason: 'PostgreSQL 17 does not publish it' }]
+      : [],
+    generatedPlanned: true,
     notCarried: ['view public.order_totals', 'trigger orders_audit'],
     quietSeconds: 30,
     sequenceMargin: 1000,
@@ -854,7 +860,10 @@ export function cdcHandlers(): Partial<Record<OperationId, Handler>> {
         throw problem('plan_stale', 'The plan changed: plan again.')
       if (!c.s.roles.some((r) => r.name === b.owner))
         throw problem('owner_role_invalid', `The role ${b.owner} does not exist.`)
-      for (const a of requiredCutoverAcks(b.verification))
+      for (const a of [
+        ...requiredCutoverAcks(b.verification),
+        ...(cdcPlant.generatedColumn ? ['generated_not_carried:public.orders.total'] : []),
+      ])
         if (!(b.acknowledge ?? []).includes(a))
           throw problem('ack_required', `The acknowledgement ${a} is required.`)
       const cut = rec.cutover

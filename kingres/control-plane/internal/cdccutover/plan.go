@@ -53,6 +53,19 @@ type PlanDefault struct {
 	Expression string `json:"expression"`
 }
 
+// PlanGenerated is a generated column of the source whose values are not carried to the target (or are not shown to be): the request of the cutover names each.
+type PlanGenerated struct {
+	// Table is the source table "schema.table".
+	Table  string `json:"table"`
+	Column string `json:"column"`
+	Reason string `json:"reason"`
+}
+
+// GeneratedAck is the acknowledgement of one such column.
+func GeneratedAck(table, column string) string {
+	return "generated_not_carried:" + table + "." + column
+}
+
 // Plan is the report of planCdcCutover: a read-only task that changes no state. Its Digest is what cutoverCdcMirror must carry, so that the administrator confirms
 // the plan that was shown and not another.
 type Plan struct {
@@ -67,6 +80,10 @@ type Plan struct {
 	DefaultsPlanned bool `json:"defaultsPlanned,omitempty"`
 	// Listed by name and never made: the source's other indexes and constraints, triggers, the defaults that do not mean the same on the target, and the rest.
 	NotCarried []string `json:"notCarried,omitempty"`
+	// GeneratedNotCarried are the generated columns whose values do not reach the target, at every verification level.
+	GeneratedNotCarried []PlanGenerated `json:"generatedNotCarried,omitempty"`
+	// GeneratedPlanned says that this plan looked for them. A plan stored by an older release does not have it and cannot be confirmed.
+	GeneratedPlanned bool `json:"generatedPlanned,omitempty"`
 	// ByQuietWindow is set when the kind cannot prove the level and the fallback is used (acknowledge level_by_quiet_window).
 	ByQuietWindow bool   `json:"byQuietWindow,omitempty"`
 	QuietSeconds  int    `json:"quietSeconds"`
@@ -83,6 +100,9 @@ func (p Plan) RequiredAcks() []string {
 		if s.NeedsAck != "" {
 			set[s.NeedsAck] = true
 		}
+	}
+	for _, g := range p.GeneratedNotCarried {
+		set[GeneratedAck(g.Table, g.Column)] = true
 	}
 	for _, f := range p.FKs {
 		if f.NeedsAck != "" {
@@ -131,6 +151,10 @@ func (p *Plan) Normalize() error {
 	sort.Slice(p.Sequences, func(i, j int) bool { return p.Sequences[i].Name < p.Sequences[j].Name })
 	sort.Slice(p.FKs, func(i, j int) bool { return p.FKs[i].Name < p.FKs[j].Name })
 	sort.Strings(p.NotCarried)
+	sort.Slice(p.GeneratedNotCarried, func(i, j int) bool {
+		a, b := p.GeneratedNotCarried[i], p.GeneratedNotCarried[j]
+		return a.Table < b.Table || a.Table == b.Table && a.Column < b.Column
+	})
 	sort.Slice(p.Defaults, func(i, j int) bool {
 		a, b := p.Defaults[i], p.Defaults[j]
 		return a.Table < b.Table || a.Table == b.Table && a.Column < b.Column

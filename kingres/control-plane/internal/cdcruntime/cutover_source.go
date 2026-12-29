@@ -16,12 +16,34 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcmap"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcnative"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/intransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 )
 
 // The source side of a cutover (design section 6). The task code asks a CutoverSource; the native PostgreSQL reader is one (below), the runner of the Debezium kinds is another.
 // Everything a CutoverSource does on the source is a read, except the one logical message of the level of PostgreSQL (a message of the kind the mirror's own marks already
 // are: the decision of the level, recorded in the design).
+
+// The line of notCarried of a generated column, "<schema.table>: generated expression of column <name> (the target column is an ordinary column)". The runner writes the
+// same text (CutoverCatalog, CutoverReads), and runnerGenerated reads it.
+const (
+	generatedLine    = ": generated expression of column "
+	generatedLineEnd = " (the target column is an ordinary column)"
+)
+
+// runnerGenerated finds the generated and computed columns that the runner of a Debezium kind listed. The product does not show that the runner carries their values (the
+// change tables of SQL Server hold NULL for a computed column), so the cutover asks for each by name; they stay in the comparison.
+func runnerGenerated(lines []string) []cdccutover.PlanGenerated {
+	var out []cdccutover.PlanGenerated
+	for _, l := range lines {
+		table, rest, ok := strings.Cut(l, generatedLine)
+		column, ok2 := strings.CutSuffix(rest, generatedLineEnd)
+		if ok && ok2 {
+			out = append(out, cdccutover.PlanGenerated{Table: table, Column: column, Reason: "the reader of this kind of source is not shown to carry the values of a generated or computed column"})
+		}
+	}
+	return out
+}
 
 // SourceSeq is a sequence of the source with the column that owns it.
 type SourceSeq struct {
@@ -38,6 +60,8 @@ type SourceCatalog struct {
 	FKs       []cdccutover.SourceFK
 	// NotCarried lists, by name, the indexes, constraints and triggers of the mirrored tables that the cutover does not make.
 	NotCarried []string
+	// Generated are the generated columns whose values are not carried (or, for the kinds of the runner, not shown to be).
+	Generated []cdccutover.PlanGenerated
 	// Defaults are the columns of the mirrored tables that have a default on the source.
 	Defaults []SourceColumnDefault
 	// Bytes is the size of each mirrored table on the source (the downtime estimate of the plan).
@@ -71,6 +95,8 @@ type CutoverSource interface {
 
 type pgCutoverSource struct {
 	c *pgx.Conn
+	// mirror is the id of the mirror, which names the publication
+	mirror int64
 }
 
 func (p *pgCutoverSource) Kind() cdcmap.Kind { return cdcmap.Postgres }
@@ -108,6 +134,14 @@ func (p *pgCutoverSource) Writers(ctx context.Context) ([]string, error) {
 func (p *pgCutoverSource) Catalog(ctx context.Context, recs []cdcstore.TableRecord) (SourceCatalog, error) {
 	cat := SourceCatalog{Shapes: map[string]cdcnative.TableShape{}, Bytes: map[string]int64{}}
 	mirrored := map[string]bool{}
+	var num int
+	if err := p.c.QueryRow(ctx, `SELECT current_setting('server_version_num')::int`).Scan(&num); err != nil {
+		return cat, err
+	}
+	published, err := intransfer.PublicationCarriesGenerated(ctx, p.c, num/10000, cdcnative.SlotName(p.mirror))
+	if err != nil {
+		return cat, err
+	}
 	for _, r := range recs {
 		if r.State == "excluded" || r.State == "released" {
 			continue
@@ -117,14 +151,28 @@ func (p *pgCutoverSource) Catalog(ctx context.Context, recs []cdcstore.TableReco
 		if err != nil {
 			return cat, err
 		}
+		sh.MarkGenerated(published)
 		cat.Shapes[srcName(r)] = sh
+		for _, c := range sh.Columns {
+			if !c.NotCarried {
+				continue
+			}
+			why := "the publication of this mirror does not publish generated columns (the mirror was started by an older release)"
+			switch {
+			case c.Generated == 'v':
+				why = "a virtual generated column is not published by PostgreSQL"
+			case num/10000 < cdcnative.GeneratedPublishedMajor:
+				why = fmt.Sprintf("PostgreSQL %d does not publish generated columns (%d and later do)", num/10000, cdcnative.GeneratedPublishedMajor)
+			}
+			cat.Generated = append(cat.Generated, cdccutover.PlanGenerated{Table: srcName(r), Column: c.Name, Reason: why})
+		}
 		defs, err := cdcnative.ReadDefaults(ctx, p.c, r.SourceSchema, r.SourceTable)
 		if err != nil {
 			return cat, err
 		}
 		for _, df := range defs {
 			if df.Generated {
-				cat.NotCarried = append(cat.NotCarried, srcName(r)+": generated expression of column "+df.Column+" (the target column is an ordinary column)")
+				cat.NotCarried = append(cat.NotCarried, srcName(r)+generatedLine+df.Column+generatedLineEnd)
 				continue
 			}
 			cat.Defaults = append(cat.Defaults, SourceColumnDefault{Table: srcName(r), Column: df.Column, Source: cdcmap.DefaultSource{Expression: df.Expression}, UserObject: df.UserObject})
@@ -264,9 +312,11 @@ func digestColumns(level cdcmap.VerifyLevel, sh cdcnative.TableShape) []string {
 			return sh.Key
 		}
 	}
-	cols := make([]string, len(sh.Columns))
-	for i, c := range sh.Columns {
-		cols[i] = c.Name
+	cols := make([]string, 0, len(sh.Columns))
+	for _, c := range sh.Columns {
+		if !c.NotCarried {
+			cols = append(cols, c.Name)
+		}
 	}
 	return cols
 }

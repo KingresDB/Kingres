@@ -317,6 +317,11 @@ func (r *Runner) Run(parent context.Context) (retErr error) {
 		if sess, err = cdcnative.Open(ctx, r.Dial, cdcnative.SessionOptions{MirrorID: r.MirrorID, Tables: all, Copy: copy, Start: start, Resume: resume, ChunkRows: r.ChunkRows,
 			HeartbeatEvery: r.HeartbeatEvery, Log: log}); err == nil {
 			op = nativeOpened(sess)
+			if len(sess.NotCarried) > 0 {
+				// a mirror that an older release started, or one that the person acknowledged: said again at each start, so that nobody takes the NULLs for data
+				r.Log.Warn("the values of generated columns are not carried", "mirror", r.MirrorID, "columns", sess.NotCarried)
+				_ = r.Store.AppendEvent(ctx, r.MirrorID, "generated_columns_not_carried", "", map[string]any{"columns": sess.NotCarried})
+			}
 		}
 	}
 	if err != nil {

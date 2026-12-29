@@ -120,6 +120,8 @@ const required = computed(() => {
   const set = new Set<string>()
   if (level.value === 'counts') set.add('verification_counts_only')
   if (plan.value?.byQuietWindow) set.add('level_by_quiet_window')
+  for (const g of plan.value?.generatedNotCarried ?? [])
+    set.add(`generated_not_carried:${g.table}.${g.column}`)
   for (const s of plan.value?.sequences ?? []) if (s.needsAck) set.add(s.needsAck)
   for (const f of plan.value?.foreignKeys ?? []) if (f.needsAck) set.add(f.needsAck)
   return [...set].sort()
@@ -299,6 +301,18 @@ const canCancel = computed(() => m.value?.state === 'cutover')
                 <SafeName :value="d.expression" :max="120" />
               </li>
               <li v-if="plan.columnDefaults.length === 0" class="muted">None.</li>
+            </ul>
+            <h3>Generated columns whose values are not carried</h3>
+            <p v-if="!plan.generatedPlanned" class="notice tone-warn" role="status">
+              This plan was made by an older release and did not look for generated columns. Make a
+              new plan.
+            </p>
+            <ul v-else data-testid="cutover-generated">
+              <li v-for="g in plan.generatedNotCarried" :key="`${g.table}.${g.column}`">
+                <SafeName :value="`${g.table}.${g.column}`" :max="120" />: {{ g.reason }}. Compute
+                it on the target after the finish.
+              </li>
+              <li v-if="plan.generatedNotCarried.length === 0" class="muted">None.</li>
             </ul>
             <h3>What is not carried</h3>
             <ul>

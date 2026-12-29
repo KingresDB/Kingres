@@ -69,7 +69,7 @@ func TestIncrementalSnapshotWhileTheSourceWrites(t *testing.T) {
 
 	const mirror = int64(7)
 	tables := [][2]string{{"public", "ia"}, {"public", "ib"}, {"public", "ic"}}
-	pubs, err := cdcnative.CreatePublicationsSQL(mirror, tables, nil)
+	pubs, err := cdcnative.CreatePublicationsSQL(mirror, tables, nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}

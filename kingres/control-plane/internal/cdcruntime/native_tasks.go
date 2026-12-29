@@ -23,6 +23,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcmirror"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcnative"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/intransfer"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 )
@@ -177,7 +178,11 @@ func (d *Driver) prepareSource(ctx context.Context, in TaskInput) (err error) {
 			keyed = append(keyed, t)
 		}
 	}
-	pubs, err := cdcnative.CreatePublicationsSQL(m.ID, keyed, keyless)
+	var num int
+	if err := q.QueryRow(ctx, `SELECT current_setting('server_version_num')::int`).Scan(&num); err != nil {
+		return err
+	}
+	pubs, err := cdcnative.CreatePublicationsSQL(m.ID, keyed, keyless, num/10000 >= cdcnative.GeneratedPublishedMajor)
 	if err != nil {
 		return err
 	}
@@ -297,8 +302,19 @@ func (d *Driver) prepareTables(ctx context.Context, in TaskInput) (err error) {
 			return fmt.Errorf("the source: %w", err)
 		}
 		defer q.Close(context.Background())
+		// what the publication of the mirror publishes, not the version of the server: the target column of a value that does not come must take NULL
+		var num int
+		if err := q.QueryRow(ctx, `SELECT current_setting('server_version_num')::int`).Scan(&num); err != nil {
+			return err
+		}
+		published, err := intransfer.PublicationCarriesGenerated(ctx, q, num/10000, cdcnative.SlotName(m.ID))
+		if err != nil {
+			return err
+		}
 		shapeOf = func(r cdcstore.TableRecord) (cdcnative.TableShape, error) {
-			return cdcnative.ReadShape(ctx, q, r.SourceSchema, r.SourceTable)
+			sh, err := cdcnative.ReadShape(ctx, q, r.SourceSchema, r.SourceTable)
+			sh.MarkGenerated(published)
+			return sh, err
 		}
 	}
 	spec := cdckeeper.SpecOf(m, d.ServiceRole)

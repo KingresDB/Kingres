@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -39,6 +40,9 @@ const (
 	ItemNoEmit         = "source_not_ready:emit_message_privilege"
 	ItemRetentionCap   = "retention_by_cap"
 	ItemNotTested      = "managed_services_untested"
+	// ItemGenerated: the values of a generated column are not carried. The subject is schema.table.column. ItemGeneratedKey: such a column is part of the key.
+	ItemGenerated    = "generated_not_carried"
+	ItemGeneratedKey = "type_refused:generated_key"
 	// ItemTargetMissing: the target database of the mirror does not exist (a blocker, added by the driver, which owns the target session).
 	ItemTargetMissing = "target_not_ready:database_missing"
 )
@@ -150,6 +154,25 @@ func PGPreflight(f intransfer.SourceFacts, req PreflightRequest) Report {
 			add(ItemInsertOnly, SevAcknowledge, q, "The table has no key: only its inserts can be mirrored, and its updates and deletes would be left out.")
 			r.Methods[q] = "initial"
 			continue
+		}
+		var lost []string
+		for _, c := range t.Columns {
+			if !c.Generated || c.Stored && f.Major >= GeneratedPublishedMajor {
+				continue
+			}
+			lost = append(lost, c.Name)
+			why := "a virtual generated column is not published by PostgreSQL"
+			if c.Stored {
+				why = fmt.Sprintf("PostgreSQL %d does not publish generated columns (%d and later do)", f.Major, GeneratedPublishedMajor)
+			}
+			add(ItemGenerated, SevAcknowledge, q+"."+c.Name, "The values of the generated column "+c.Name+" of "+q+" are not carried: "+why+
+				". The column of the target is made as an ordinary column and stays NULL; compute it on the target after the finish.")
+		}
+		for _, k := range t.KeyColumns {
+			if slices.Contains(lost, k) {
+				add(ItemGeneratedKey, SevBlocker, q, "The key of the table holds the generated column "+k+", whose values are not carried, so no row could be found by its key.")
+				break
+			}
 		}
 		m := "initial"
 		switch req.SnapshotMode {

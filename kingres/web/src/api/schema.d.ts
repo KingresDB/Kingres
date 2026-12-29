@@ -20641,7 +20641,11 @@ export interface components {
              * @description The plan as it was shown and is confirmed by its digest. `columnDefaults` (from 0.6.0) lists the column defaults that the cutover sets on the target after the
              *     verification, each with `table` ("schema.table" of the source), `column` and `expression` (written again from the source's text, never that text). Every default that is not
              *     set is a line of `notCarried`. `defaultsPlanned` is true when the plan decided about the defaults: a plan without it was made by an older release and is refused
-             *     by cutoverCdcMirror.
+             *     by cutoverCdcMirror. From 0.6.1 `generatedNotCarried` lists the generated columns of the source whose values do not reach the target (PostgreSQL before 18,
+             *     virtual generated columns, a mirror started by an older release) or are not shown to (the other kinds), each with `table`, `column` and `reason`; the
+             *     request of cutoverCdcMirror acknowledges each as `generated_not_carried:<schema.table>.<column>`, at every verification level. `generatedPlanned` is true
+             *     when the plan looked for them: a plan without it is refused by cutoverCdcMirror. The preflight of a PostgreSQL source asks for the same codes before the
+             *     start (items `generated_not_carried`) and blocks a table whose key holds such a column (`type_refused:generated_key`).
              */
             plan: {
                 [key: string]: unknown;

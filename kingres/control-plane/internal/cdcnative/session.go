@@ -48,7 +48,9 @@ type Session struct {
 	Source *pgnative.Source
 	Emit   PGEmitter
 	Level  *LevelTracker
-	closes []func()
+	// NotCarried are the generated columns (schema.table.column) of the tables of the mirror whose values the stream does not bring.
+	NotCarried []string
+	closes     []func()
 }
 
 // Close ends the connections.
@@ -85,9 +87,17 @@ func Open(ctx context.Context, d Dialer, o SessionOptions) (*Session, error) {
 		return fail(fmt.Errorf("cdcnative: the session of the marks: %w", err))
 	}
 	s.closes = append(s.closes, func() { _ = ec.Close(context.Background()) })
-	_, facts, err := intransfer.ReadSourceFacts(ctx, rc, intransfer.Selection{Tables: o.Tables})
+	_, facts, err := intransfer.ReadSourceFacts(ctx, rc, intransfer.Selection{Tables: o.Tables, MirrorPublication: SlotName(o.MirrorID)})
 	if err != nil {
 		return fail(err)
+	}
+	for _, name := range o.Tables {
+		tf, _ := facts.Table(name)
+		for _, c := range tf.Columns {
+			if c.Generated && !(c.Stored && facts.PublishesGenerated) {
+				s.NotCarried = append(s.NotCarried, name+"."+c.Name)
+			}
+		}
 	}
 	rpc, err := d.Replication(ctx)
 	if err != nil {

@@ -43,6 +43,9 @@ type Selection struct {
 	Tables []string
 	// Publication names a publication that the source's administrator made; empty: the transfer makes its own.
 	Publication string
+	// MirrorPublication names the publication that the stream of a mirror reads: when it publishes stored generated columns (PostgreSQL 18 and later), the
+	// structures of the facts hold them too (ReadSourceFacts sets PublishesGenerated).
+	MirrorPublication string
 }
 
 // SourceColumn is one column of a source table.
@@ -53,6 +56,7 @@ type SourceColumn struct {
 	Type      string // format_type
 	NotNull   bool
 	Generated bool
+	Stored    bool // a generated column that is stored (the only kind that a publication can publish, from PostgreSQL 18)
 	Identity  byte // 0, 'a' or 'd'
 	Hashable  bool // the type has an extended hash function (a candidate for a distribution column)
 }
@@ -71,7 +75,8 @@ type SourceTableFacts struct {
 	KeyColumns   []string
 	NotOwned     bool // the role neither owns the table nor is a member of its owner
 	Columns      []SourceColumn
-	// Structure is the table as the stream's Relation message will describe it (generated columns are not sent), and Digest is its digest in hex: the stream's
+	// Structure is the table as the stream's Relation message will describe it (generated columns are not sent, unless the publication of the stream publishes
+	// the stored ones), and Digest is its digest in hex: the stream's
 	// Relation messages are compared with it (the type names the stream uses come from TypeNamer).
 	Structure *cce.Structure
 	Digest    string
@@ -112,6 +117,8 @@ type SourceFacts struct {
 	PublicationTables []string
 	// PublicationViaRoot and PublicationTruncate are pubviaroot and pubtruncate of the publication.
 	PublicationViaRoot, PublicationTruncate bool
+	// PublishesGenerated: the publication of Selection.MirrorPublication publishes stored generated columns.
+	PublishesGenerated bool
 	// Selected is the list of schema.name of the transfer after the default is applied.
 	Selected []string
 }
@@ -175,6 +182,12 @@ func ReadSourceFacts(ctx context.Context, q Querier, sel Selection) (livetransfe
 	}
 	if err := readExtensions(ctx, q, &f); err != nil {
 		return livetransfer.InInput{}, f, err
+	}
+	if sel.MirrorPublication != "" {
+		var err error
+		if f.PublishesGenerated, err = PublicationCarriesGenerated(ctx, q, f.Major, sel.MirrorPublication); err != nil {
+			return livetransfer.InInput{}, f, err
+		}
 	}
 	if err := readTables(ctx, q, &f); err != nil {
 		return livetransfer.InInput{}, f, err
@@ -275,7 +288,7 @@ WHERE c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped AND `+user
 			crows.Close()
 			return err
 		}
-		c.TypeOID, c.Generated, c.Identity = uint32(typ), gen != "", firstByte(ident)
+		c.TypeOID, c.Generated, c.Stored, c.Identity = uint32(typ), gen != "", gen == "s", firstByte(ident)
 		if i, ok := byOID[uint32(rel)]; ok {
 			f.Tables[i].Columns = append(f.Tables[i].Columns, c)
 		}
@@ -285,7 +298,7 @@ WHERE c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped AND `+user
 		return err
 	}
 	for i := range f.Tables {
-		f.Tables[i].Structure = structureOf(f.Tables[i])
+		f.Tables[i].Structure = structureOf(f.Tables[i], f.PublishesGenerated)
 		d := f.Tables[i].Structure.Digest()
 		f.Tables[i].Digest = hex.EncodeToString(d[:])
 	}
@@ -299,9 +312,29 @@ func firstByte(s string) byte {
 	return s[0]
 }
 
-// structureOf builds the structure as the stream's Relation message will give it (pgnative.structure): the columns that are sent (a generated column is not), in
+// PublicationCarriesGenerated says whether a publication publishes stored generated columns (publish_generated_columns = stored, PostgreSQL 18 and later). An older
+// server has no such option and no such column of pg_publication; a publication that does not exist publishes nothing.
+func PublicationCarriesGenerated(ctx context.Context, q interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}, major int, name string) (bool, error) {
+	if major < 18 {
+		return false, nil
+	}
+	var stored bool
+	err := q.QueryRow(ctx, `SELECT pubgencols = 's' FROM pg_catalog.pg_publication WHERE pubname = $1`, name).Scan(&stored)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("intransfer: the publication cannot be read: %w", err)
+	}
+	return stored, nil
+}
+
+// structureOf builds the structure as the stream's Relation message will give it (pgnative.structure): the columns that are sent (a generated column is sent only
+// when it is stored and the publication publishes such columns), in
 // order, numbered from 1, nullable, with the key columns of the identity numbered in column order.
-func structureOf(t SourceTableFacts) *cce.Structure {
+func structureOf(t SourceTableFacts, publishesGenerated bool) *cce.Structure {
 	st := &cce.Structure{Table: cce.TableName{Schema: t.Schema, Name: t.Name}}
 	key := map[string]bool{}
 	for _, k := range t.KeyColumns {
@@ -309,7 +342,7 @@ func structureOf(t SourceTableFacts) *cce.Structure {
 	}
 	n, keyN := 0, 0
 	for _, c := range t.Columns {
-		if c.Generated {
+		if c.Generated && !(c.Stored && publishesGenerated) {
 			continue
 		}
 		n++
