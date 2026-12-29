@@ -210,6 +210,8 @@ After `cdc finish`, compute the values on the target (`UPDATE <table> SET <colum
 
 **A generated column added at the source while the mirror runs** changes nothing that the mirror watches when its values are not carried (PostgreSQL 15 to 17, a virtual column, a mirror started by an older release): the target table does not get the column. The cutover plan, the verification and the finish refuse and name it. Cancel the cutover, stop the mirror and start a new one.
 
+**`ALTER TABLE ... ALTER COLUMN ... SET EXPRESSION` at a PostgreSQL 18 or 19 source** rewrites the values of a published generated column without sending any change, so the target keeps the old values and nothing reports it. After such a change, cut over with `checksums`, which finds the difference, or stop the mirror and start a new one.
+
 **Triggers are listed and never created.** A trigger runs a function, often in another language (T-SQL, PL/SQL), that the product cannot translate or check; on a distributed table `CREATE TRIGGER` is refused ([limitations.md](limitations.md)). If a trigger of the source does something your application needs (an audit row, an `updated_at`), do it in the application, or make it again by hand after `cdc finish` where the table allows a trigger.
 
 **A mirror made by an older release** gets the defaults from a **new plan** of this release, which sets and lists the same things; a plan stored by the older release is refused, so plan again. A runner of an older release does not report the defaults of MySQL, MariaDB, SQL Server, Oracle and Db2; the plan says so.
