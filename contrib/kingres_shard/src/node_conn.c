@@ -2767,7 +2767,8 @@ kingres_shard_report_error(KsConn *kc, PGresult *res, const char *sql)
 
 		if (theirs != NULL && theirs[0] == '\0')
 			theirs = NULL;
-		if (theirs == NULL || strcmp(theirs, KINGRES_SHARD_EXT_VERSION) != 0)
+		/* with a version that this library can work with, the refusal is not about the version: the node's own error is said below */
+		if (theirs == NULL || !kingres_shard_ext_version_compatible(theirs))
 			ereport(ERROR,
 					(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
 					 theirs ?

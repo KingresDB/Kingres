@@ -23,6 +23,18 @@
 
 /* The version of the extension this library belongs to (the SQL objects of every node must match). */
 #define KINGRES_SHARD_EXT_VERSION "0.16"
+
+/*
+ * Whether a node whose SQL objects are at this version can be worked with by the statements of this library.  An upgrade replaces the
+ * libraries of all nodes first and runs ALTER EXTENSION after that, node by node; statements must keep working in between.
+ *
+ * A version may be listed only when the statement protocol with it is this library's own: every function that the library calls on
+ * another node while it runs a statement (the placement question, atomic visibility, the two-phase commit and its recovery) is there
+ * with the same signature, result and meaning, the placement hash and the partition identity numbers are computed alike, and a node
+ * at that version can be called by one at this version and the other way round.  The list starts again, with this version alone, at
+ * the next change of the protocol.  Table operations, moves and add_node() do not ask here: they need every node at one version.
+ */
+extern bool kingres_shard_ext_version_compatible(const char *version);
 #include "nodes/params.h"
 #include "nodes/parsenodes.h"
 #include "nodes/plannodes.h"

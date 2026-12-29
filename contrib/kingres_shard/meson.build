@@ -456,6 +456,7 @@ tests += {
       't/441_ddl_datestyle.pl',
       't/442_partition_bounds_datestyle.pl',
       't/443_partition_bound_repair.pl',
+      't/444_rolling_extension_update.pl',
     ],
   },
 }

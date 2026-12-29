@@ -26106,7 +26106,7 @@ DECLARE
 BEGIN
     SELECT * INTO r FROM kingres.internal_partition_bounds(p_parent, p_name);
     IF r.problem IS NOT NULL OR r.agreed IS DISTINCT FROM r.stored THEN
-        RAISE EXCEPTION 'partition_bound_unverified: a time partition policy does not drop or detach partition "%" of table "%": %', p_name, p_parent,
+        RAISE EXCEPTION 'partition_bound_unverified: partition "%" of table "%" is not dropped or detached by a time partition policy, and its leaves are not converted: %', p_name, p_parent,
               COALESCE(r.detail, pg_catalog.format('the catalog has %s, the leaves have %s', r.stored, r.agreed))
               USING ERRCODE = 'object_not_in_prerequisite_state',
                     HINT = 'See kingres.check_cluster(), and run SELECT * FROM kingres.repair_partition_bounds() on the map group primary.';
@@ -26613,6 +26613,66 @@ SELECT COALESCE(kingres.internal_schema_pinned(p_colocation), (SELECT CASE
 $$;
 
 -- ---------------------------------------------------------------------------
+-- Leaves are converted only of a partition whose bound is verified
+-- ---------------------------------------------------------------------------
+--
+-- A columnar policy chooses the partitions by the bound in the catalog, and a columnar partition refuses UPDATE and DELETE.  The claim of a
+-- conversion is taken over a session of its own, which does not show who asks: the check is made for every conversion.
+
+CREATE OR REPLACE FUNCTION kingres.begin_leaf_conversion(parent regclass, partition_name text, target text DEFAULT 'columnar', holder_pid int DEFAULT NULL)
+    RETURNS bigint
+    LANGUAGE plpgsql
+    SET search_path = pg_catalog, kingres, pg_temp
+    AS $$
+DECLARE
+    v_dt kingres.dist_table%ROWTYPE;
+    v_id pg_catalog.int8;
+    v_op pg_catalog.int8;
+BEGIN
+    PERFORM kingres.internal_require_superuser();
+    PERFORM kingres.internal_require_map_group();
+    PERFORM kingres.internal_require_version((SELECT e.extversion FROM pg_catalog.pg_extension e WHERE e.extname OPERATOR(pg_catalog.=) 'kingres_shard'));
+    PERFORM pg_catalog.set_config('lock_timeout', '5s', true);
+    LOCK TABLE kingres.map_version IN EXCLUSIVE MODE;
+    SELECT * INTO v_dt FROM kingres.dist_table d WHERE d.relid OPERATOR(pg_catalog.=) begin_leaf_conversion.parent;
+    IF NOT FOUND OR v_dt.partition_method IS NULL THEN
+        RAISE EXCEPTION 'table "%" is not a user-partitioned distributed table', parent USING ERRCODE = 'wrong_object_type';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM kingres.dist_partition p WHERE p.parent OPERATOR(pg_catalog.=) begin_leaf_conversion.parent AND p.partition_name OPERATOR(pg_catalog.=) begin_leaf_conversion.partition_name) THEN
+        RAISE EXCEPTION 'partition "%" of table "%" does not exist', partition_name, parent USING ERRCODE = 'undefined_table';
+    END IF;
+    PERFORM kingres.internal_require_verified_bound(parent, partition_name::pg_catalog.name);
+    IF target IS NULL OR target NOT IN ('columnar', 'heap') THEN
+        RAISE EXCEPTION 'the storage of a leaf is columnar or heap, not "%"', target USING ERRCODE = 'invalid_parameter_value';
+    END IF;
+    -- a claim of a conversion that stopped without releasing it
+    FOR v_op IN SELECT l.op_id FROM kingres.table_operation_lock l JOIN kingres.table_operation o ON o.op_id OPERATOR(pg_catalog.=) l.op_id
+                 WHERE l.colocation_id OPERATOR(pg_catalog.=) v_dt.colocation_id AND o.kind OPERATOR(pg_catalog.=) 'convert_leaf'
+                   AND (o.updated_at OPERATOR(pg_catalog.<) (pg_catalog.clock_timestamp() OPERATOR(pg_catalog.-) interval '6 hours')
+                        OR COALESCE(kingres.internal_leaf_holder_gone(o.op_id), false))
+    LOOP
+        PERFORM kingres.end_leaf_conversion(v_op, 'the claim was not renewed for six hours, or its session is gone');
+    END LOOP;
+    IF EXISTS (SELECT 1 FROM kingres.table_operation_lock l WHERE l.colocation_id OPERATOR(pg_catalog.=) v_dt.colocation_id)
+       OR EXISTS (SELECT 1 FROM kingres.bucket_move m WHERE m.colocation_id OPERATOR(pg_catalog.=) v_dt.colocation_id AND m.phase IN ('preparing', 'copying', 'catching_up', 'switching'))
+       OR EXISTS (SELECT 1 FROM kingres.bucket_map b WHERE b.colocation_id OPERATOR(pg_catalog.=) v_dt.colocation_id AND b.state OPERATOR(pg_catalog.<>) 'active') THEN
+        RAISE EXCEPTION 'colocation group % is busy: a table operation or a bucket move uses it', v_dt.colocation_id USING ERRCODE = 'object_in_use',
+              HINT = 'See kingres.table_operations and kingres.bucket_move: a bucket move is cancelled with kingres.cancel_bucket_move(), a table operation with kingres.cancel_table_operation(), and a claim of a conversion that nobody runs any more with kingres.end_leaf_conversion().';
+    END IF;
+    INSERT INTO kingres.table_operation (kind, mode, phase, spec, detail, colocation_id, started_at, updated_at)
+    VALUES ('convert_leaf', 'online', 'done',
+            pg_catalog.jsonb_build_object('relid', parent::pg_catalog.oid, 'table', parent::pg_catalog.text, 'partition', partition_name, 'target', target,
+                                          'holder_pid', holder_pid,
+                                          'holder_start', (SELECT a.backend_start FROM pg_catalog.pg_stat_activity a WHERE a.pid OPERATOR(pg_catalog.=) begin_leaf_conversion.holder_pid)),
+            pg_catalog.format('the leaves of partition %s are converted to %s', partition_name, target),
+            v_dt.colocation_id, pg_catalog.clock_timestamp(), pg_catalog.clock_timestamp())
+    RETURNING op_id INTO v_id;
+    INSERT INTO kingres.table_operation_lock (colocation_id, op_id) VALUES (v_dt.colocation_id, v_id);
+    RETURN v_id;
+END;
+$$;
+
+-- ---------------------------------------------------------------------------
 -- Definitions that are compared between nodes, or run on another node, are written in one form
 -- ---------------------------------------------------------------------------
 --
@@ -26620,28 +26680,24 @@ $$;
 
 ALTER FUNCTION kingres.internal_table_ddl(regclass, name, bool, name) SET datestyle = 'ISO, MDY';
 ALTER FUNCTION kingres.internal_table_ddl(regclass, name, bool, name) SET intervalstyle = 'postgres';
-ALTER FUNCTION kingres.internal_table_ddl(regclass, name, bool, name) SET timezone = 'UTC';
 ALTER FUNCTION kingres.internal_move_tree(oid) SET datestyle = 'ISO, MDY';
 ALTER FUNCTION kingres.internal_move_tree(oid) SET intervalstyle = 'postgres';
-ALTER FUNCTION kingres.internal_move_tree(oid) SET timezone = 'UTC';
 ALTER FUNCTION kingres.internal_view_capture(regclass[]) SET datestyle = 'ISO, MDY';
 ALTER FUNCTION kingres.internal_view_capture(regclass[]) SET intervalstyle = 'postgres';
-ALTER FUNCTION kingres.internal_view_capture(regclass[]) SET timezone = 'UTC';
 ALTER FUNCTION kingres.internal_table_structure(regclass) SET datestyle = 'ISO, MDY';
 ALTER FUNCTION kingres.internal_table_structure(regclass) SET intervalstyle = 'postgres';
-ALTER FUNCTION kingres.internal_table_structure(regclass) SET timezone = 'UTC';
 ALTER FUNCTION kingres.internal_schema_structure(regnamespace) SET datestyle = 'ISO, MDY';
 ALTER FUNCTION kingres.internal_schema_structure(regnamespace) SET intervalstyle = 'postgres';
-ALTER FUNCTION kingres.internal_schema_structure(regnamespace) SET timezone = 'UTC';
 ALTER FUNCTION kingres.internal_table_definition(regclass) SET datestyle = 'ISO, MDY';
 ALTER FUNCTION kingres.internal_table_definition(regclass) SET intervalstyle = 'postgres';
-ALTER FUNCTION kingres.internal_table_definition(regclass) SET timezone = 'UTC';
 ALTER FUNCTION kingres.internal_index_def_on(oid, name, text) SET datestyle = 'ISO, MDY';
 ALTER FUNCTION kingres.internal_index_def_on(oid, name, text) SET intervalstyle = 'postgres';
-ALTER FUNCTION kingres.internal_index_def_on(oid, name, text) SET timezone = 'UTC';
 ALTER FUNCTION kingres.internal_partition_layout(regclass) SET datestyle = 'ISO, MDY';
 ALTER FUNCTION kingres.internal_partition_layout(regclass) SET intervalstyle = 'postgres';
-ALTER FUNCTION kingres.internal_partition_layout(regclass) SET timezone = 'UTC';
 ALTER FUNCTION kingres.internal_table_change_report_base(text, regclass, jsonb) SET datestyle = 'ISO, MDY';
 ALTER FUNCTION kingres.internal_table_change_report_base(text, regclass, jsonb) SET intervalstyle = 'postgres';
-ALTER FUNCTION kingres.internal_table_change_report_base(text, regclass, jsonb) SET timezone = 'UTC';
+-- The bounds that this one reads are stored in the catalog and compared with those of the leaves (internal_canonical_bound): one form.
+-- It runs on this node alone.
+ALTER FUNCTION kingres.internal_partition_layout(regclass) SET timezone = 'UTC';
+ALTER FUNCTION kingres.internal_partition_layout(regclass) SET extra_float_digits = 3;
+ALTER FUNCTION kingres.internal_partition_layout(regclass) SET bytea_output = 'hex';

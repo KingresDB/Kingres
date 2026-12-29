@@ -126,6 +126,10 @@ isnt($rc, 0, 'drop_old_time_partitions() is refused');
 like($err, qr/partition_bound_unverified/, 'for the unverified bound');
 diag($err) if $ENV{KINGRES_TEST_LC_MESSAGES};
 is($rows->(), '100', 'and no row was dropped by it');
+# The claim of a conversion, which the columnar step of a policy takes, looks at the same text.
+($rc, $out, $err) = run_sql($n1, q{SELECT kingres.begin_leaf_conversion('public.tp', 'tp_oct')});
+like($err, qr/partition_bound_unverified/, 'no leaf of an unverified partition is converted');
+is($n1->safe_psql('postgres', q{SELECT count(*) FROM kingres.table_operation WHERE kind = 'convert_leaf'}), '0', 'and no claim is left');
 my $said = $policy->();
 like($said, qr/tp_nov failed .*partition_bound_unverified/, 'the policy says why it does not drop tp_nov');
 is($rows->(), '100', 'before the repair: no row was dropped');
