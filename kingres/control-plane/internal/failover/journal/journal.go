@@ -150,6 +150,20 @@ func (s *Store) saveLocked() error {
 	return pki.WriteFile(s.path, append(b, '\n'), 0o600)
 }
 
+// Number reads a whole number of the detail of an event. An event that this process wrote holds the value it was given (an int or an
+// int64); one that was read from the file holds a float64.
+func (e Event) Number(key string) (int64, bool) {
+	switch v := e.Detail[key].(type) {
+	case int:
+		return int64(v), true
+	case int64:
+		return v, true
+	case float64:
+		return int64(v), true
+	}
+	return 0, false
+}
+
 // Begin starts a bootstrap, or returns the one in progress (a restart: the same old server and term). A journal of a
 // finished bootstrap of a lower term is replaced; one of a higher term refuses (ErrNewerTerm).
 func (s *Store) Begin(id, oldServer string, term int64, trigger, requestedBy string, allowDataLoss bool) (Journal, error) {

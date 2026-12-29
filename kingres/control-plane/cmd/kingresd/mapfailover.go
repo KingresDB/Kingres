@@ -808,11 +808,11 @@ func (p *mapPorts) RecordTask(ctx context.Context, j journal.Journal) (int64, er
 				dl.Message = m
 			}
 		case "promoted":
-			if tl, ok := e.Detail["timeline"].(float64); ok {
-				rec.Timeline = int64(tl)
+			if tl, ok := e.Number("timeline"); ok {
+				rec.Timeline = tl
 			}
 		case "leaseHeld":
-			if w, ok := e.Detail["waitMs"].(float64); ok {
+			if w, ok := e.Number("waitMs"); ok {
 				rec.LeaseWaitMs = int(w)
 			}
 		}
