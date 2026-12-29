@@ -172,8 +172,16 @@ func (o *Ops) othersLackVersion(ctx context.Context, ext, def string) string {
 	return ""
 }
 
+// shardLibraryServes says whether the library of kingres_shard at version library runs statements with a node whose extension is at version installed (the list of
+// kingres_shard_ext_version_compatible in contrib/kingres_shard/src/placement_check.c, which a test compares with this one).
+func shardLibraryServes(library, installed string) bool {
+	return library == "0.16" && installed == "0.15"
+}
+
 // UpdateExtensionOnConn updates extension ext (one of KingresDB) on the connection c to the default version of the package, when it is installed there at another
-// version: the same check of the schema (extguard) and the same advisory lock as the extension steps. It does nothing when the extension is absent or current, and
+// version: the same check of the schema (extguard) and the same advisory lock as the extension steps. It does nothing when the extension is absent or current, or
+// when the library works with the version that is there: a failover in the middle of an upgrade must not move kingres_shard ahead of the servers that still run the
+// release before, whose library refuses the newer version (the last step of the upgrade updates it everywhere). In all these cases it returns "" and "", else
 // it returns the version it had and the one it has. The failover of the map group uses it on the promoted instance, which is writable, before kingres.promote_node
 // compares the version of the extension of that node with the library. It waits at most 10 s for a lock and 60 s for a statement (SET LOCAL), so that it cannot hold the failover.
 func UpdateExtensionOnConn(ctx context.Context, c *pgx.Conn, ext string) (from, to string, err error) {
@@ -194,7 +202,7 @@ func UpdateExtensionOnConn(ctx context.Context, c *pgx.Conn, ext string) (from, 
 			}
 			return err
 		}
-		if cur == def {
+		if cur == def || ext == ExtShard && shardLibraryServes(def, cur) {
 			return nil
 		}
 		if err := (pgExt{}).installIn(ctx, tx, ext); err != nil {

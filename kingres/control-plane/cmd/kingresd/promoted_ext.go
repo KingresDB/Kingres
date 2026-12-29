@@ -45,7 +45,7 @@ func promotionBlocker(server string, here, there shardPackage) string {
 
 // ensureShardCurrentAt brings kingres_shard of database db on the promoted primary at host:port to the version that kingres.promote_node, run over here, expects of it: the
 // default version of the package of here's server, and only when the promoted server's package has that same default (a server of another release is left as it is, and
-// promote_node says why it refuses it).
+// promote_node says why it refuses it). A version that the library works with is left as it is (ops.UpdateExtensionOnConn).
 func ensureShardCurrentAt(ctx context.Context, svc *cluster.Service, here *pgx.Conn, db, host string, port int) (from, to string, err error) {
 	h, err := readShardPackage(ctx, here)
 	if err != nil {
