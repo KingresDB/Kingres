@@ -30,7 +30,7 @@ Before you begin: back up ([operator-guide.md](operator-guide.md), section 7), a
 4. **What else may change for you.** A value stored for a database (`database@NAME:parameter`) is now written on the primary instances, and the manager leader writes it again where it is missing or different, **also where it was changed by hand** with `ALTER DATABASE`. Look at such hand changes before you upgrade.
 5. **Check at the end:** the alert list has no `versionMismatch`; `SELECT * FROM kingres.check_cluster()` on the map group primary is clean; the Servers page shows every server at 0.6.1.
 
-**The automatic upgrade.** Because 0.6.1 has no new migration of the system database, the preflight of 0.6.0 has no reason to refuse it for that (check P4), and the upgrade from the console, with `kingres-cli upgrade start` and by the Kubernetes operator is expected to work; it is being tried only now: @PENDING@.
+**The automatic upgrade.** 0.6.1 has no new migration of the system database, so the upgrade from the console, with `kingres-cli upgrade start` and by the Kubernetes operator can take a 0.6.0 cluster to it (preflight check P4 has no reason to refuse it). It updates `kingres_shard` and writes the partition bounds after the last server runs 0.6.1.
 
 **On Kubernetes** upgrade the operator chart first (`kingres-operator` 0.6.1; the CRD does not change), then the cluster, by the operator ("Upgrade by the operator" in the [Kubernetes guide](kubernetes.md), see the sentence above) or by the manual procedure there. With `cdc.enabled` the server and the runner sidecar of a pod must be one version: give the digest of the 0.6.1 runner image too (`update.approve.runnerImageDigest` for the operator, `cdc.runner.digest` in the chart).
 
