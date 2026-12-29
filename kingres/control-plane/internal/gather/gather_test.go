@@ -168,8 +168,8 @@ func TestMergeLogsWhenAServerIsMissingTheOthersStillPage(t *testing.T) {
 }
 
 func TestAlertMergeAndKeys(t *testing.T) {
-	a := []api.Alert{{ID: 1<<32 | 5, RaisedAt: ts(9)}, {ID: 1<<32 | 2, RaisedAt: ts(4)}}
-	b := []api.Alert{{ID: 2<<32 | 1, RaisedAt: ts(9)}, {ID: 2<<32 | 7, RaisedAt: ts(6)}}
+	a := []api.Alert{{ID: 1<<32 | 5, Kind: "serverDown", RaisedAt: ts(9)}, {ID: 1<<32 | 2, Kind: "serverDown", RaisedAt: ts(4)}}
+	b := []api.Alert{{ID: 2<<32 | 1, Kind: "failoverBlocked", RaisedAt: ts(9)}, {ID: 2<<32 | 7, Kind: "failoverBlocked", RaisedAt: ts(6)}}
 	items, next := MergeAlerts([][]api.Alert{a, b}, nil, 3)
 	if len(items) != 3 || next == nil {
 		t.Fatalf("%v %v", items, next)

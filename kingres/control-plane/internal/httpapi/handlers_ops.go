@@ -660,12 +660,12 @@ func (s *Server) cancelTask(_ *call, w http.ResponseWriter, r *http.Request) err
 func (s *Server) getClusterSummary(c *call, w http.ResponseWriter, r *http.Request) error {
 	if gatheredOf(r) != nil {
 		// Asked by another server for its part of the open-alert counts (openalerts.go).
-		local, err := s.localOpenAlerts(r.Context())
+		local, named, err := s.localOpenAlerts(r.Context())
 		if err != nil {
 			s.log.Warn("the open alerts of this server cannot be counted", "request_id", stateOf(r).id, "error", err)
 			return problem.New(problem.ServiceUnavailable, "The open alerts of this server cannot be counted now.").WithRetryAfter(5)
 		}
-		s.writeJSON(w, r, http.StatusOK, gatheredOpenAlerts{OpenAlerts: &local})
+		s.writeJSON(w, r, http.StatusOK, gatheredOpenAlerts{OpenAlerts: &local, Alerts: named})
 		return nil
 	}
 	// A follower answers with the leader's summary: the heartbeats and the settings that the health is judged from are the leader's (issue 126).

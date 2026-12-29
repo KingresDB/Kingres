@@ -351,6 +351,8 @@ func (s *Server) selfOrdinal(ctx context.Context) int {
 
 type gatheredAlerts struct {
 	Items []api.Alert `json:"items"`
+	// Copy says that the answering server reads its alert table on a standby: its rows are replicated from another server, which lists them itself.
+	Copy bool `json:"copy,omitempty"`
 }
 
 func cleanPeerAlerts(p gather.Peer, in []api.Alert, max int) []api.Alert {
@@ -417,11 +419,16 @@ func (s *Server) listAlerts(c *call, w http.ResponseWriter, r *http.Request) err
 		s.log.Error("listing alerts", "request_id", stateOf(r).id, "error", err)
 		return problem.New(problem.InternalError, "The alerts could not be read.")
 	}
+	var onStandby bool
+	if err := conn.QueryRow(r.Context(), "SELECT pg_catalog.pg_is_in_recovery()").Scan(&onStandby); err != nil {
+		s.log.Error("listing alerts", "request_id", stateOf(r).id, "error", err)
+		return problem.New(problem.InternalError, "The alerts could not be read.")
+	}
 	if gatheredOf(r) != nil {
-		s.writeJSON(w, r, http.StatusOK, gatheredAlerts{Items: local})
+		s.writeJSON(w, r, http.StatusOK, gatheredAlerts{Items: local, Copy: onStandby})
 		return nil
 	}
-	lists := [][]api.Alert{local}
+	lists, copied := [][]api.Alert{local}, []bool{onStandby}
 	var missing []gather.Missing
 	if s.deps.Gatherer != nil {
 		self := s.localServerID(r.Context())
@@ -439,11 +446,11 @@ func (s *Server) listAlerts(c *call, w http.ResponseWriter, r *http.Request) err
 				missing = append(missing, gather.Missing{ServerID: oc.Peer.ID, Reason: gather.ReasonInvalid})
 				continue
 			}
-			lists = append(lists, cleanPeerAlerts(oc.Peer, ga.Items, page.Limit+1))
+			lists, copied = append(lists, cleanPeerAlerts(oc.Peer, ga.Items, page.Limit+1)), append(copied, ga.Copy)
 		}
 		missing = append(missing, gather.MissingOf(out)...)
 	}
-	items, next := gather.MergeAlerts(lists, after, page.Limit)
+	items, next := gather.MergeAlerts(lists, after, page.Limit, copied...)
 	res := api.AlertPage{Items: items, Partial: len(missing) > 0, MissingServers: missingToAPI(missing)}
 	if next != nil {
 		cur := gather.EncodeAlertCursor(*next)

@@ -355,6 +355,8 @@ An alert's id is `ordinal << 32 | local id`: the ordinal is the number the leade
 cluster, below 2^53 (what a browser holds in a JSON number), and tells the receiving server which server holds
 the alert, so `acknowledgeAlert` goes straight to it (it audits the acknowledgement, once).
 
+The alert table is replicated, so two servers can hold the same alert (same kind, subject and time of raising). The answer to `listAlerts` says `copy` when the server reads its table on a standby, and the gathered `getClusterSummary` names the alerts it counts (`alerts`, with `identity` and `severity`). The asking server shows and counts such an alert once.
+
 ## Extensions and database settings (phase 12)
 
 Four more closed kinds of `POST /internal/v1/apply` (leader only, parameters are structured values, never SQL): `extension.check` (`{database, extension, version?, preload?}`:

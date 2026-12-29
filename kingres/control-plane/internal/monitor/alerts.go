@@ -433,12 +433,20 @@ func TallyOpen(alerts []api.Alert) api.OpenAlerts {
 // state "open": the table without the alerts that the local store replaces, plus the local store (ADR 0065). It is not a second query, so the
 // count and the list cannot disagree.
 func CountOpen(ctx context.Context, c *pgx.Conn, ordinal int) (api.OpenAlerts, error) {
-	open, err := ListAfter(ctx, c, "open", "", nil, maxOpenCounted, ordinal)
+	open, err := ListOpen(ctx, c, ordinal)
 	if err != nil {
 		return api.OpenAlerts{}, err
 	}
-	return tallyBounded(open, maxOpenCounted), nil
+	return TallyBounded(open), nil
 }
+
+// ListOpen returns the alerts that CountOpen counts.
+func ListOpen(ctx context.Context, c *pgx.Conn, ordinal int) ([]api.Alert, error) {
+	return ListAfter(ctx, c, "open", "", nil, maxOpenCounted, ordinal)
+}
+
+// TallyBounded counts the alerts of ListOpen.
+func TallyBounded(open []api.Alert) api.OpenAlerts { return tallyBounded(open, maxOpenCounted) }
 
 // tallyBounded counts the alerts read under a bound of max. When the read reached the bound the count may be truncated, so the result is marked
 // Partial (the caller names this server as not completely counted) instead of being presented as complete.
