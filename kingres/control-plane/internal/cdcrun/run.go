@@ -441,6 +441,10 @@ func (r *Runner) settle(ctx context.Context, st *state, err error) error {
 		_ = r.Store.AppendEvent(ctx, r.MirrorID, "anomaly", tbl, map[string]string{"code": code, "error": clip(err.Error())})
 		return r.onAnomaly(ctx, st, tbl, code)
 	}
+	var nk *cdcnative.NoKeyError
+	if errors.As(err, &nk) {
+		return r.blockNoKey(ctx, st, nk.Table)
+	}
 	var ee *cdcnative.ErrRestoreEpoch
 	if errors.As(err, &ee) {
 		_, _ = r.Store.SystemTransition(ctx, r.MirrorID, cdcmirror.Broken, "restore_epoch_changed", coded("restore_epoch_changed", ee.Error()))
@@ -524,9 +528,24 @@ func (r *Runner) onAnomaly(ctx context.Context, s *state, table, code string) er
 	return err
 }
 
+// CodeNoKey is the code of a table that cannot be copied because it has no key (a mirror that an older release started; the preflight refuses such a table now).
+const CodeNoKey = "tables_without_key"
+
+// blockNoKey blocks a table without a key: no restart can copy it, so the run must not repeat for ever. The mirror pauses (or goes on without the table under
+// onBlockedTable = skip); the table can be excluded, and the mirror can be stopped and removed.
+func (r *Runner) blockNoKey(ctx context.Context, st *state, table string) error {
+	_ = r.Store.AppendEvent(ctx, r.MirrorID, CodeNoKey, table, map[string]string{"error": "The table " + table + " has no primary key, so it cannot be copied. Exclude the table and resume the mirror, " +
+		"or stop the mirror, add a primary key at the source and start a new mirror."})
+	return r.onAnomaly(ctx, st, table, CodeNoKey)
+}
+
 // classifyOpen turns the failure of the start into the state it means: a slot that is gone is position_lost (C11), a code of the runner or a refusal of the target is its verdict;
 // anything else is returned for a retry.
 func (r *Runner) classifyOpen(ctx context.Context, st *state, err error) error {
+	var nk *cdcnative.NoKeyError
+	if errors.As(err, &nk) {
+		return r.blockNoKey(ctx, st, nk.Table)
+	}
 	if v, ok := Classify(err); ok {
 		return r.stop(ctx, st, v)
 	}

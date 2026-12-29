@@ -6,7 +6,9 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcmirror"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcnative"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcruntime"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsource"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcstore"
@@ -43,6 +46,8 @@ type CdcRuntime interface {
 	// RequireHost refuses a source kind that needs a runner where none can run (422 not_available_in_container: a cluster of the Kubernetes chart or operator without the sidecar) or where the
 	// runner has no memory for one more (503 runner_memory_unavailable); a postgres source is never refused. Asked where a mirror is started and a source is tested.
 	RequireHost(ctx context.Context, sourceKind string, runnerRunning bool) error
+	// TablesWithoutKey returns the tables ("schema.table") of a PostgreSQL source that have no key and cannot be mirrored; empty when the source cannot be read now.
+	TablesWithoutKey(ctx context.Context, sourceID int64, tables []string) []string
 	// CheckStart makes the check of the start in the request: 409 preflight_stale, 422 preflight_failed (with the blockers) or ack_required (with every open acknowledgement).
 	CheckStart(ctx context.Context, mirrorID int64, req map[string]any) error
 }
@@ -508,6 +513,9 @@ func (s *Server) createCdcMirror(c *call, w http.ResponseWriter, r *http.Request
 	if err := s.checkMirrorOptions(r.Context(), rec, req.SourceID, req.Options); err != nil {
 		return err
 	}
+	if err := s.checkTableKeys(r.Context(), req.SourceID, req.Tables); err != nil {
+		return err
+	}
 	var opts json.RawMessage
 	if len(req.Options) > 0 {
 		opts, _ = json.Marshal(req.Options)
@@ -574,6 +582,9 @@ func (s *Server) updateCdcMirror(c *call, w http.ResponseWriter, r *http.Request
 			nc = *req.NameCase
 		}
 		if tabs, err = tableInputs(*req.Tables, nc); err != nil {
+			return err
+		}
+		if err := s.checkTableKeys(r.Context(), cur.SourceID, *req.Tables); err != nil {
 			return err
 		}
 	}
@@ -1205,6 +1216,28 @@ func (s *Server) requireCdcCapability(ctx context.Context, rec cdcstore.Records,
 		return cdcsource.Problem(err)
 	}
 	return s.deps.Cdc.RequireCapability(ctx, src.Kind)
+}
+
+// checkTableKeys refuses a list of tables that holds a table of a PostgreSQL source without a key, with insertOnly or without, before the mirror is recorded.
+func (s *Server) checkTableKeys(ctx context.Context, sourceID int64, tables []api.CdcMirrorTableSpec) error {
+	if s.deps.Cdc == nil {
+		return nil
+	}
+	names := make([]string, len(tables))
+	for i, t := range tables {
+		names[i] = t.SourceSchema + "." + t.SourceTable
+	}
+	noKey := s.deps.Cdc.TablesWithoutKey(ctx, sourceID, names)
+	var errs []problem.FieldError
+	for i, n := range names {
+		if slices.Contains(noKey, n) {
+			errs = append(errs, problem.FieldError{Field: fmt.Sprintf("/tables/%d", i), Message: cdcnative.NoKeyText(n), Code: cdcnative.ItemNoKey})
+		}
+	}
+	if len(errs) == 0 {
+		return nil
+	}
+	return problem.Validation("The mirror is not valid: a table without a primary key cannot be mirrored.", errs...)
 }
 
 // reservedTargetSchema says whether a target schema is one of the control schemas of the cluster or of PostgreSQL: a mirror table must never land in them (review of phase 25 L1).

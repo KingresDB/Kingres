@@ -95,6 +95,12 @@ const (
 	MaxMajor = 19
 )
 
+// NoKeyText says why a table of a PostgreSQL source without a key is refused and what to do.
+func NoKeyText(table string) string {
+	return "The table " + table + " has no primary key that the copy and the changes can use, and a table without one cannot be mirrored (also not as insert-only). " +
+		"Add a primary key at the source (with the default replica identity) and run the preflight again, or leave the table out of the mirror."
+}
+
 // PGPreflight makes the report. The tables are the selected ones of the facts (f.Selected).
 func PGPreflight(f intransfer.SourceFacts, req PreflightRequest) Report {
 	var r Report
@@ -164,9 +170,9 @@ func PGPreflight(f intransfer.SourceFacts, req PreflightRequest) Report {
 			add(ItemIdentityFull, SevBlocker, q, "REPLICA IDENTITY FULL is not supported (the key of a row is the key of the table).")
 			continue
 		case !t.HasKey:
-			// rule T-key: no key, no update or delete can be matched; the table can only be mirrored insert-only, by a named acknowledgement
-			add(ItemInsertOnly, SevAcknowledge, q, "The table has no key: only its inserts can be mirrored, and its updates and deletes would be left out.")
-			r.Methods[q] = "initial"
+			// rule T-key: the first copy reads a table in chunks in the order of its key, so a table without one cannot be copied, not even as insert-only. HasKey is the
+			// key the reader uses: the primary key under the default replica identity, or the index named by REPLICA IDENTITY USING INDEX.
+			add(ItemNoKey, SevBlocker, q, NoKeyText(q))
 			continue
 		}
 		for _, k := range t.KeyColumns {

@@ -334,6 +334,8 @@ type Runtime struct {
 	Capability func(ctx context.Context) ([]string, error)
 	// CheckStartFn is the check of the start made in the request (Driver.CheckStart).
 	CheckStartFn func(ctx context.Context, mirrorID int64, req map[string]any) error
+	// TablesWithoutKeyFn is the check of the keys made where a mirror is created or its tables are changed (Driver.TablesWithoutKey); nil: no check there.
+	TablesWithoutKeyFn func(ctx context.Context, sourceID int64, tables []string) []string
 	// Container says that the cluster was formed by the Kubernetes chart or operator (orchestrator: kubernetes); Sidecar says that this server has the runner sidecar (the chart value
 	// cdc.enabled; KINGRES_CDC_SOCKET is set). Without it a source of a Debezium kind is refused there (RequireHost); a PostgreSQL source is not.
 	Container, Sidecar bool
@@ -489,4 +491,12 @@ func (r *Runtime) RequireHost(ctx context.Context, sourceKind string, runnerRunn
 		}
 	}
 	return nil
+}
+
+// TablesWithoutKey implements the handler's interface.
+func (r *Runtime) TablesWithoutKey(ctx context.Context, sourceID int64, tables []string) []string {
+	if r.TablesWithoutKeyFn == nil {
+		return nil
+	}
+	return r.TablesWithoutKeyFn(ctx, sourceID, tables)
 }

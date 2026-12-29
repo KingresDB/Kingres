@@ -122,6 +122,7 @@ func wireCdc(sched *scheduler.Scheduler, o *ops.Ops, sys func(ctx context.Contex
 	runMetrics := &cdcrun.Metrics{}
 	runtime := &cdcruntime.Runtime{Records: records, StartFn: o.StartTask, Container: container, Sidecar: sidecar}
 	runtime.CheckStartFn = driver.CheckStart
+	runtime.TablesWithoutKeyFn = driver.TablesWithoutKey
 	runtime.Capability = func(ctx context.Context) ([]string, error) { no, _, err := o.CdcCapability(ctx); return no, err }
 	if o.Creds != nil {
 		guard := &transferconn.Guard{ClusterAddrs: func(ctx context.Context) ([]netip.Addr, error) { return transferconn.ClusterAddrs(ctx, pg.Servers) }}

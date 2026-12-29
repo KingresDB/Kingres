@@ -36,7 +36,7 @@ func TestPGPreflight(t *testing.T) {
 			t.Errorf("%s is not a blocker: %v", want, ids(r))
 		}
 	}
-	// tables: keyless needs the named acknowledgement, unlogged and identity full are refused
+	// tables: keyless, unlogged and identity full are refused
 	f = goodFacts()
 	f.Tables = append(f.Tables,
 		intransfer.SourceTableFacts{Schema: "public", Name: "nokey", Persistence: 'p', Identity: 'd'},
@@ -44,12 +44,20 @@ func TestPGPreflight(t *testing.T) {
 		intransfer.SourceTableFacts{Schema: "public", Name: "full", Persistence: 'p', Identity: 'f'})
 	f.Selected = []string{"public.a", "public.nokey", "public.u", "public.full"}
 	r = PGPreflight(f, PreflightRequest{})
-	if b, o := r.Blockers(); b != 2 || o != 1 {
+	if b, o := r.Blockers(); b != 3 || o != 0 || ids(r)[ItemNoKey+"|public.nokey"] != SevBlocker {
 		t.Errorf("tables: %d blockers, %d open: %v", b, o, ids(r))
 	}
+	// no acknowledgement and no insert-only declaration lets a table without a key pass: the copy cannot read it
 	r = PGPreflight(f, PreflightRequest{Acknowledged: map[string]bool{"insert_only:public.nokey": true}})
-	if _, o := r.Blockers(); o != 0 {
-		t.Errorf("the acknowledgement was not taken: %v", r.Items)
+	if b, _ := r.Blockers(); b != 3 || ids(r)[ItemInsertOnly+"|public.nokey"] != "" {
+		t.Errorf("the acknowledgement removed the blocker: %v", r.Items)
+	}
+	// the key of REPLICA IDENTITY USING INDEX is a key, also without a primary key
+	ri := goodFacts()
+	ri.Tables = append(ri.Tables, intransfer.SourceTableFacts{Schema: "public", Name: "ri", Persistence: 'p', Identity: 'i', HasKey: true, KeyColumns: []string{"id"}})
+	ri.Selected = []string{"public.ri"}
+	if got := PGPreflight(ri, PreflightRequest{CanEmitMessage: true}); ids(got)[ItemNoKey+"|public.ri"] != "" {
+		t.Errorf("a replica identity index is refused: %v", got.Items)
 	}
 	// a large table: incremental needs the privilege and the acknowledgement; without it the initial copy
 	f = goodFacts()
