@@ -5,6 +5,8 @@ package pgconfig
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
@@ -46,7 +48,11 @@ func (l *Leader) Run(ctx context.Context) {
 			continue
 		}
 		var need []string
-		sn, err := l.snapshot(ctx)
+		names, dbs, err := l.databaseNames(ctx)
+		if err != nil {
+			continue
+		}
+		sn, err := l.snapshotFor(ctx, names, dbs)
 		if err != nil {
 			continue
 		}
@@ -63,13 +69,15 @@ func (l *Leader) Run(ctx context.Context) {
 			if err != nil {
 				continue
 			}
-			if HashOf(text) == st.ConfigHash {
+			// The override file says nothing of the database-level values: they are compared on the primaries, which
+			// may have missed a change while their server was away.
+			if HashOf(text) == st.ConfigHash && !databaseBehind(st, req) {
 				delete(last, s.ID) // up to date: an earlier attempt worked, the next difference is a new matter
 				continue
 			}
 			// The wait between two attempts is for an attempt that did not work: a server that is behind
 			// a configuration that was not tried yet (its group changed since) is brought up to date at once.
-			h := HashOf(text)
+			h := HashOf(text + fmt.Sprint(req.Databases, req.Removed))
 			p, seen := last[s.ID]
 			if seen && p.hash == h && time.Since(p.at) < retryWait(p.tries) {
 				continue
@@ -89,6 +97,70 @@ func (l *Leader) Run(ctx context.Context) {
 			l.Log.Warn("starting the task that brings servers up to date failed", "error", err)
 		}
 	}
+}
+
+// databaseNames are the parameters and the databases that have a database-level value stored or removed.
+func (l *Leader) databaseNames(ctx context.Context) (names, dbs []string, err error) {
+	vals, err := l.st.values(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	removed, err := l.st.removedDatabaseNames(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	nameSet, dbSet := map[string]bool{}, map[string]bool{}
+	for _, v := range vals {
+		if v.Level == LevelDatabase {
+			nameSet[strings.ToLower(v.Name)], dbSet[v.Scope] = true, true
+		}
+	}
+	for db, ns := range removed {
+		dbSet[db] = true
+		for _, n := range ns {
+			nameSet[strings.ToLower(n)] = true
+		}
+	}
+	return sortedKeys(nameSet), sortedKeys(dbSet), nil
+}
+
+// databaseBehind reports whether a running primary of the server holds other database-level values than req asks for.
+// A database that the instance does not have, and a server that reports no values per instance, count as up to date.
+func databaseBehind(st *StateResponse, req ApplyRequest) bool {
+	for _, in := range st.Instances {
+		if in.Role != "primary" || !in.Running {
+			continue
+		}
+		for db, values := range req.Databases {
+			have, ok := in.DatabaseValues[db]
+			if !ok {
+				continue
+			}
+			for n, v := range values {
+				if got, set := have[strings.ToLower(n)]; !Dropped(n) && (!set || !sameDatabaseValue(got, v)) {
+					return true
+				}
+			}
+		}
+		for db, names := range req.Removed {
+			for _, n := range names {
+				if _, stored := req.Databases[db][n]; stored {
+					continue
+				}
+				if _, set := in.DatabaseValues[db][strings.ToLower(n)]; set {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// sameDatabaseValue compares a value of pg_db_role_setting with a stored one. PostgreSQL keeps the text as it was
+// given, except for lists such as search_path, whose elements it quotes.
+func sameDatabaseValue(got, want string) bool {
+	plain := strings.NewReplacer(`"`, "", " ", "")
+	return got == want || plain.Replace(got) == plain.Replace(want)
 }
 
 // attempt is the last time a server was brought up to date, and the configuration it was brought up to.

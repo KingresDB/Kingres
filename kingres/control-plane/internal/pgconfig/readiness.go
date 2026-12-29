@@ -444,16 +444,6 @@ func readDatabaseRow(item *api.ConfigReadinessItem, sn *snapshot, st *StateRespo
 	if r.New != nil {
 		item.RequestedValue = r.New
 	}
-	vals, ok := st.DatabaseValues[r.Scope]
-	if !ok {
-		item.State = ItemUnknown
-		item.Detail = strp("the database values were not read on this server (the database is missing there, or the server is of an older build)")
-		return
-	}
-	got, set := vals[lname]
-	if set {
-		item.EffectiveValue = strp(got)
-	}
 	// What the stored configuration wants for this database now.
 	var want *string
 	for _, v := range sn.values {
@@ -462,14 +452,52 @@ func readDatabaseRow(item *api.ConfigReadinessItem, sn *snapshot, st *StateRespo
 			want = &w
 		}
 	}
-	switch {
-	case want == nil && !set:
-		item.State = ItemEffective
-	case want != nil && set && *want == got:
-		item.State = ItemEffective
-	default:
+	// Every running instance counts: a connection to any of them sees what its catalog holds, and a standby may be
+	// behind its primary. A server of an older build reports one set for the server (st.DatabaseValues).
+	var sets []map[string]string
+	perInstance, primaryDown := false, false
+	for _, primary := range []bool{true, false} {
+		for _, in := range st.Instances {
+			if (in.Role == "primary") != primary {
+				continue
+			}
+			if in.DatabaseValues != nil {
+				perInstance = true
+				if v, ok := in.DatabaseValues[r.Scope]; ok {
+					sets = append(sets, v)
+				}
+			} else if primary && !in.Running {
+				primaryDown = true
+			}
+		}
+	}
+	if !perInstance {
+		if v, ok := st.DatabaseValues[r.Scope]; ok {
+			sets = append(sets, v)
+		}
+	}
+	if len(sets) == 0 || primaryDown {
+		item.State = ItemUnknown
+		item.Detail = strp("the database values were not read on this server (the database is missing there, or the server is of an older build)")
+		return
+	}
+	// The value shown is that of the first set, or that of the instance which does not hold the stored one.
+	item.State = ItemEffective
+	if got, set := sets[0][lname]; set {
+		item.EffectiveValue = strp(got)
+	}
+	for _, vals := range sets {
+		got, set := vals[lname]
+		if want == nil && !set || want != nil && set && sameDatabaseValue(got, *want) {
+			continue
+		}
 		item.State = ItemWaiting
 		item.Detail = strp("the value set for the database on this server is not the stored one yet")
+		item.EffectiveValue = nil
+		if set {
+			item.EffectiveValue = strp(got)
+		}
+		return
 	}
 }
 
