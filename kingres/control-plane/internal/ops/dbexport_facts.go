@@ -141,6 +141,11 @@ func readDBFacts(ctx context.Context, tx pgx.Tx) (*dbFacts, error) {
 	if _, err := tx.Exec(ctx, "SET LOCAL search_path = pg_catalog"); err != nil {
 		return nil, err
 	}
+	// Dates, intervals and floats that are read as text here (partition bounds, the intervals of a time partition policy) go into the archive and are read on another
+	// server: they are written in one form, not in the DateStyle and IntervalStyle of the database or of the role.
+	if _, err := tx.Exec(ctx, "SET LOCAL datestyle = 'ISO, MDY'; SET LOCAL intervalstyle = 'postgres'; SET LOCAL extra_float_digits = 3"); err != nil {
+		return nil, err
+	}
 	f := &dbFacts{byOID: map[int64]*dbTable{}, Colocs: map[int]*dbColoc{}, UserPart: map[int64][]dbPartition{}, PartKey: map[int64]string{}, Buckets: map[int64]bool{}, Hash: map[string]dumpnorm.HashTable{}}
 	if err := tx.QueryRow(ctx, `SELECT pg_encoding_to_char(encoding), datcollate, datctype, CASE datlocprovider WHEN 'c' THEN 'libc' WHEN 'b' THEN 'builtin' WHEN 'i' THEN 'icu' ELSE 'libc' END,
 			(current_setting('server_version_num')::int / 10000)
