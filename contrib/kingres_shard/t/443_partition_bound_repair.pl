@@ -110,6 +110,22 @@ my $found = $n1->safe_psql('postgres', $findings);
 like($found, qr/tp_nov .*repair_partition_bounds/, 'check_cluster names the text that differs from the leaves');
 like($found, qr/tp_oct the leaves differ between nodes: .*node 2 has FROM \('2020-01-10'\)/, 'and the leaves that differ, with the nodes');
 unlike($found, qr/tp_old/, 'not the partition that was right');
+# The check looks at the caller in PG_CONTEXT, whose words are translated: with KINGRES_TEST_LC_MESSAGES set to a locale that the
+# server has messages for (a build with NLS), the retention steps run with translated ones.
+if (my $lc = $ENV{KINGRES_TEST_LC_MESSAGES})
+{
+	$n1->safe_psql('postgres', "ALTER SYSTEM SET lc_messages = '$lc'");
+	$n1->reload;
+	my (undef, undef, $context) = run_sql($n1, "DO \$\$ BEGIN PERFORM 1/0; END \$\$");
+	diag("the context of the server: $context");
+	unlike($context, qr/PL\/pgSQL function /, 'the context of the server is translated');
+}
+# Run by a person, drop_old_time_partitions() reads the same text of the catalog.
+($rc, $out, $err) = run_sql($n1, "SELECT kingres.drop_old_time_partitions('public.tp', now() - interval '$keep')");
+isnt($rc, 0, 'drop_old_time_partitions() is refused');
+like($err, qr/partition_bound_unverified/, 'for the unverified bound');
+diag($err) if $ENV{KINGRES_TEST_LC_MESSAGES};
+is($rows->(), '100', 'and no row was dropped by it');
 my $said = $policy->();
 like($said, qr/tp_nov failed .*partition_bound_unverified/, 'the policy says why it does not drop tp_nov');
 is($rows->(), '100', 'before the repair: no row was dropped');
@@ -119,7 +135,7 @@ is($has->(), 'tp_nov,tp_oct', 'before the repair: the verified old partition was
 ($rc, $out, $err) = run_sql($n1, 'SELECT partition_name, result FROM kingres.repair_partition_bounds() ORDER BY 1');
 is($rc, 0, 'the repair runs') or diag($err);
 is($out, "tp_nov|repaired\ntp_oct|left", 'one repaired, one left');
-like($err, qr/WARNING: .*tp_oct.*left as it is/, 'with a warning');
+like($err, qr/tp_oct.*left as it is/, 'with a warning');
 is($n1->safe_psql('postgres', "SELECT bound FROM kingres.dist_partition WHERE partition_name = 'tp_nov'"),
 	"FROM ('2020-11-01') TO ('2020-12-01')", 'the bound of the leaves is in the catalog');
 $found = $n1->safe_psql('postgres', $findings);
@@ -130,8 +146,19 @@ unlike($said, qr/tp_nov/, 'after the repair the policy leaves tp_nov alone: it i
 like($said, qr/tp_oct failed .*partition_bound_unverified/, 'and refuses tp_oct');
 is($rows->(), '100', 'after the repair: no row was dropped');
 
-# A person can still drop the partition by name.
+if ($ENV{KINGRES_TEST_LC_MESSAGES})
+{
+	$n1->safe_psql('postgres', 'ALTER SYSTEM RESET lc_messages');
+	$n1->reload;
+}
+
+# A person can still drop the partition by name, also from a function, and in a table whose name is like one of the policy functions.
 sql(q{SELECT kingres.drop_partition('public.tp', 'tp_oct')});
+sql(q{CREATE TABLE public.timepart_log (id int, d date NOT NULL, PRIMARY KEY (id, d)) PARTITION BY RANGE (d);
+	SELECT kingres.create_distributed_table('public.timepart_log', 'id', bucket_count => 3);
+	SELECT kingres.create_partition('public.timepart_log', 'timepart_log_a', 'FROM (''2020-01-01'') TO (''2020-02-01'')')});
+$n1->safe_psql('postgres', "UPDATE kingres.dist_partition SET bound = 'FROM (''01.01.2020'') TO (''01.02.2020'')' WHERE partition_name = 'timepart_log_a'");
+sql(q{DO $$ BEGIN PERFORM kingres.drop_partition('public.timepart_log', 'timepart_log_a'); END $$});
 
 # A new partition under German holds the bound in ISO form, whatever node holds it.
 sql($german . "SET timezone = 'Asia/Tehran';\n" . q{CREATE TABLE public.tz (id int, t timestamptz NOT NULL, PRIMARY KEY (id, t)) PARTITION BY RANGE (t);

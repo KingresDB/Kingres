@@ -6,7 +6,9 @@ package ops
 import (
 	"context"
 	"errors"
+	"fmt"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extguard"
@@ -15,7 +17,8 @@ import (
 // RepairPartitionBounds runs kingres.repair_partition_bounds() (kingres_shard 0.16) in the databases of dbs that have user partitions of distributed tables: the
 // catalog held the bound as the user wrote it, and a session with another DateStyle read another day in it. It is called after the extensions are updated on every
 // server. It is best effort and idempotent: a partition that cannot be repaired stays as it is, is a finding of kingres.check_cluster() and is not retired by a
-// time partition policy; the function can be run again by hand on the map group primary.
+// time partition policy; the function can be run again by hand on the map group primary. The server that runs the upgrade need not hold that primary (a switchover or
+// a failover may have moved it): it is then reached where the catalog names it.
 func (o *Ops) RepairPartitionBounds(ctx context.Context, dbs []string) {
 	if o.Service == nil {
 		return
@@ -28,14 +31,11 @@ func (o *Ops) RepairPartitionBounds(ctx context.Context, dbs []string) {
 }
 
 func (o *Ops) repairPartitionBounds(ctx context.Context, db string) error {
-	c, err := o.Service.ServiceConn(ctx, db)
-	if err != nil {
+	c, err := o.mapGroupConn(ctx, db)
+	if err != nil || c == nil {
 		return err
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
-	if ok, err := extUsable(ctx, c, extguard.Shard); err != nil || !ok {
-		return err
-	}
 	var has bool
 	if err := c.QueryRow(ctx, `SELECT pg_catalog.to_regprocedure('kingres.repair_partition_bounds()') IS NOT NULL AND EXISTS (SELECT 1 FROM kingres.dist_partition)`).Scan(&has); err != nil {
 		// a database that has the extension but no catalog of partitions
@@ -65,4 +65,42 @@ func (o *Ops) repairPartitionBounds(ctx context.Context, db string) error {
 		}
 	}
 	return rows.Err()
+}
+
+// mapGroupConn connects to database db of the map group primary: through the connection of this server when that is the primary, to the host and port that its
+// catalog names otherwise. It answers nil and no error where there is nothing to repair: the database has no usable sharding extension, or its catalog names no
+// map group primary (a database that is not sharded).
+func (o *Ops) mapGroupConn(ctx context.Context, db string) (*pgx.Conn, error) {
+	c, err := o.Service.ServiceConn(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			_ = c.Close(context.WithoutCancel(ctx))
+		}
+	}()
+	if ok, err := extUsable(ctx, c, extguard.Shard); err != nil || !ok {
+		return nil, err
+	}
+	var here bool
+	var host string
+	var port int
+	err = c.QueryRow(ctx, `SELECT NOT pg_catalog.pg_is_in_recovery() AND EXISTS (SELECT 1 FROM kingres.local_node l WHERE l.node_id OPERATOR(pg_catalog.=) n.node_id), n.host::pg_catalog.text, n.port
+		FROM kingres.node n WHERE n.group_id OPERATOR(pg_catalog.=) 0 AND n.role OPERATOR(pg_catalog.=) 'primary' AND n.is_active`).Scan(&here, &host, &port)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	case here:
+		keep = true
+		return c, nil
+	}
+	rc, ok := o.Service.(remoteConnector)
+	if !ok {
+		return nil, fmt.Errorf("the map group primary is %s:%d, which cannot be reached from here", host, port)
+	}
+	return rc.RemoteConn(ctx, host, port, db)
 }

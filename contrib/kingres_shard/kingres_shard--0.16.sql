@@ -26213,8 +26213,10 @@ $$;
 -- ---------------------------------------------------------------------------
 --
 -- Every version of kingres_timepart takes the bounds of a distributed table from the catalog, so the check is here, in the two functions
--- that a policy calls, right before anything is changed.  A call by a person, not from a function of kingres_timepart, is not checked: it
--- names the partition.
+-- that a policy and drop_old_time_partitions() call, right before anything is changed.  A call by a person, not from a function of
+-- kingres_timepart, is not checked: it names the partition.  The caller is found by its signature in PG_CONTEXT (timepart_...( or
+-- drop_old_time_partitions(), which is not translated: the words around it are (lc_messages), so nothing else of the line is looked at.
+-- A false match, such as a function of a user with such a name, only asks for the check: a verified partition is dropped all the same.
 
 CREATE OR REPLACE FUNCTION kingres.drop_partition(parent regclass, partition_name text, missing_ok bool DEFAULT false)
     RETURNS void
@@ -26229,7 +26231,7 @@ BEGIN
     SELECT * INTO c FROM kingres.internal_partition_context(parent);
     PERFORM kingres.internal_fault_point('partition_after_lock');
     GET DIAGNOSTICS v_context = PG_CONTEXT;
-    IF v_context OPERATOR(pg_catalog.~) 'PL/pgSQL function (kingres\.)?timepart_[a-z0-9_]*\(' AND EXISTS (SELECT 1 FROM kingres.dist_partition p
+    IF v_context OPERATOR(pg_catalog.~) '(timepart_[a-z0-9_]*|drop_old_time_partitions)\(' AND EXISTS (SELECT 1 FROM kingres.dist_partition p
             WHERE p.parent OPERATOR(pg_catalog.=) drop_partition.parent AND p.partition_name OPERATOR(pg_catalog.=) drop_partition.partition_name) THEN
         PERFORM kingres.internal_require_verified_bound(parent, partition_name::pg_catalog.name);
     END IF;
@@ -26259,7 +26261,7 @@ BEGIN
     SELECT * INTO c FROM kingres.internal_partition_context(parent);
     PERFORM kingres.internal_fault_point('partition_after_lock');
     GET DIAGNOSTICS v_context = PG_CONTEXT;
-    IF v_context OPERATOR(pg_catalog.~) 'PL/pgSQL function (kingres\.)?timepart_[a-z0-9_]*\(' AND EXISTS (SELECT 1 FROM kingres.dist_partition p
+    IF v_context OPERATOR(pg_catalog.~) '(timepart_[a-z0-9_]*|drop_old_time_partitions)\(' AND EXISTS (SELECT 1 FROM kingres.dist_partition p
             WHERE p.parent OPERATOR(pg_catalog.=) detach_partition.parent AND p.partition_name OPERATOR(pg_catalog.=) detach_partition.partition_name) THEN
         PERFORM kingres.internal_require_verified_bound(parent, partition_name::pg_catalog.name);
     END IF;
