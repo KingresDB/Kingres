@@ -12,9 +12,11 @@ import (
 	"os/user"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
@@ -63,6 +65,10 @@ func (a *Agent) createLocked(ctx context.Context, e Entry) (res CreateResponse, 
 		// The record of an earlier standby of this group in the first instance is over: the directory is taken for the new one.
 		if merr == nil && m.ID != e.ID && !(id == cluster.NodeID && a.firstInstanceStandbyOf(e.Group)) {
 			return CreateResponse{}, ErrConflict
+		}
+		// A rebuild call that failed leaves the record "rebuilding" and the next step is a create: see rebuildWith.
+		if a.stuckForGood(ctx, id, e) {
+			return a.copyAgain(ctx, id, e, false)
 		}
 		switch {
 		case merr == nil && m.ID == e.ID && a.cutOffCopy(id):
@@ -180,6 +186,11 @@ func (a *Agent) startExisting(ctx context.Context, id int, e Entry) (CreateRespo
 	}
 	if err := a.startStandbyInstance(ctx, id, e); err != nil {
 		return CreateResponse{}, fmt.Errorf("standby: starting the standby instance: %w", err)
+	}
+	// A postmaster that runs already counts as started, also when it never became consistent (the start of an earlier
+	// call ran out of time): such a standby is not reported as made.
+	if a.notConsistent(ctx, id) {
+		return CreateResponse{}, fmt.Errorf("%w: instance %d of shard group %d runs and does not accept connections yet", ErrStandbyNotConsistent, id, e.Group)
 	}
 	mk, err := a.mgr().Managed(id) // after the start: it may have chosen another port
 	if err != nil {
@@ -323,8 +334,17 @@ func (a *Agent) rebuildWith(ctx context.Context, e Entry, diverged bool, term in
 		// ST-03: the call is repeated when its answer was lost. A standby that is of the generation asked for was
 		// rebuilt by the first execution: a second one is a no-op (it only makes sure the instance runs).
 		if m, err := a.metaOf(id); err == nil && m.ID == e.ID && m.Generation >= e.Generation {
-			return a.startExisting(ctx, id, m)
+			if !a.stuckForGood(ctx, id, e) {
+				res, err := a.startExisting(ctx, id, m)
+				if err == nil && id == cluster.NodeID {
+					res.InstanceID = id // the answer of the first call was lost or never came: the record may not know the directory
+				}
+				return res, err
+			}
 		}
+	}
+	if a.mgr().Exists(id) && a.stuckForGood(ctx, id, e) {
+		return a.copyAgain(ctx, id, e, diverged)
 	}
 	if a.mgr().Exists(id) {
 		// The old primary of the group is a primary on disk: it is rebuilt only when it is proved to be one (a role file
@@ -363,6 +383,216 @@ func (a *Agent) rebuildWith(ctx context.Context, e Entry, diverged bool, term in
 	}
 	a.audit(ctx, "standbyInstanceRebuilt", strconv.FormatInt(e.ID, 10), audit.OutcomeSuccess, map[string]any{"group": e.Group, "server": a.Self, "method": "base backup"})
 	return res, nil
+}
+
+// ErrStandbyNotConsistent means that a standby instance runs and has not reached a consistent state.
+var ErrStandbyNotConsistent = errors.New("standby: the standby is not consistent")
+
+// sqlstateCannotConnectNow is what a server in recovery answers before it is consistent.
+const sqlstateCannotConnectNow = "57P03"
+
+// notConsistent says whether the running instance of directory id refuses connections because it is not consistent.
+// Any other failure to ask it says nothing.
+func (a *Agent) notConsistent(ctx context.Context, id int) bool {
+	_, err := a.askRecovery(ctx, id)
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && pg.Code == sqlstateCannotConnectNow
+}
+
+// stuckForGood says whether directory id holds this standby, runs without being consistent and can never become so.
+func (a *Agent) stuckForGood(ctx context.Context, id int, e Entry) bool {
+	if m, err := a.metaOf(id); err != nil || m.ID != e.ID || a.cutOffCopy(id) {
+		return false
+	}
+	return a.notConsistent(ctx, id) && a.lostItsWAL(ctx, id, e)
+}
+
+// lostItsWAL says whether the recovery of the standby of directory id can never get past a hole in the WAL: the first
+// segment from where the recovery starts that its own pg_wal does not hold is one that its primary has removed (after a
+// failover the new primary recycles the segment of the fork at its first checkpoints, and no slot keeps it for a server
+// that was down). A healthy standby that replays its own WAL after a crash is not consistent either, and its primary has
+// usually removed the segment the replay starts from: that alone proves nothing. Anything that cannot be read or asked
+// means "not proved", and nothing is done.
+func (a *Agent) lostItsWAL(ctx context.Context, id int, e Entry) bool {
+	missing, err := a.firstSegmentNotHeld(ctx, id)
+	if err != nil {
+		a.Log.Warn("standby: reading the WAL of a standby that is not consistent", "group", e.Group, "error", err)
+		return false
+	}
+	gone, err := a.primaryRemoved(ctx, e, missing)
+	if err != nil {
+		a.Log.Warn("standby: asking the primary for the WAL of a standby that is not consistent", "group", e.Group, "error", err)
+		return false
+	}
+	if gone {
+		a.Log.Warn("standby: neither the standby nor its primary holds a WAL segment that the recovery needs", "group", e.Group, "standby", e.ID, "segment", missing)
+	}
+	return gone
+}
+
+// firstSegmentNotHeld is the first segment (the last 16 characters of the file name) from the start of the recovery of
+// directory id that its pg_wal does not hold.
+func (a *Agent) firstSegmentNotHeld(ctx context.Context, id int) (string, error) {
+	data, err := a.mgr().DataDir(id)
+	if err != nil {
+		return "", err
+	}
+	cd, err := a.mgr().ControlData(ctx, id)
+	if err != nil {
+		return "", err
+	}
+	start := cd["Latest checkpoint's REDO WAL file"]
+	// While there is a backup_label the recovery starts where it says: pg_rewind leaves the control file of the source,
+	// whose checkpoint is newer.
+	label, err := os.ReadFile(filepath.Join(data, "backup_label")) //nolint:gosec // fixed name below the manager root
+	switch {
+	case err == nil:
+		// START WAL LOCATION: 0/B004180 (file 00000001000000000000000B)
+		first, _, _ := strings.Cut(string(label), "\n")
+		_, file, ok := strings.Cut(first, "(file ")
+		if !ok || !strings.HasPrefix(first, "START WAL LOCATION:") {
+			return "", errors.New("standby: backup_label does not name its first WAL file")
+		}
+		start = strings.TrimSuffix(strings.TrimSpace(file), ")")
+	case !errors.Is(err, os.ErrNotExist):
+		return "", err
+	}
+	size, err := strconv.ParseUint(cd["Bytes per WAL segment"], 10, 64)
+	if err != nil {
+		return "", fmt.Errorf("standby: the size of a WAL segment: %w", err)
+	}
+	return firstMissingSegment(filepath.Join(data, "pg_wal"), start, size)
+}
+
+// firstMissingSegment walks from the segment of the file start through the files of walDir to the first segment that is
+// not there. A file counts when its timeline is the one that the newest history file of walDir gives for the end of the
+// segment, or a later one: the older file of a segment in which the timeline changed ends where it changed. A recycled
+// file that waits for WAL still to come counts too, which can only hide a hole.
+func firstMissingSegment(walDir, start string, size uint64) (string, error) {
+	if size < 1<<20 || size > 1<<30 || size&(size-1) != 0 || len(start) != 24 {
+		return "", fmt.Errorf("standby: no WAL position: file %q, segment size %d", start, size)
+	}
+	perLog := uint64(1<<32) / size
+	number := func(name string) (uint64, error) {
+		hi, err := strconv.ParseUint(name[8:16], 16, 32)
+		if err != nil {
+			return 0, err
+		}
+		lo, err := strconv.ParseUint(name[16:24], 16, 32)
+		return hi*perLog + lo, err
+	}
+	n, err := number(start)
+	if err != nil {
+		return "", fmt.Errorf("standby: the WAL file name %q: %w", start, err)
+	}
+	entries, err := os.ReadDir(walDir)
+	if err != nil {
+		return "", err
+	}
+	held := map[uint64]uint64{} // segment number: the latest timeline of a file of it
+	newest := ""
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasSuffix(name, ".history") {
+			newest = max(newest, name) // the timeline in the name is of fixed width
+			continue
+		}
+		if len(name) != 24 {
+			continue
+		}
+		tli, terr := strconv.ParseUint(name[:8], 16, 32)
+		at, serr := number(name)
+		if terr != nil || serr != nil {
+			continue
+		}
+		held[at] = max(held[at], tli)
+	}
+	type change struct{ tli, at uint64 }
+	var changes []change
+	last := uint64(1)
+	if newest != "" {
+		if last, err = strconv.ParseUint(strings.TrimSuffix(newest, ".history"), 16, 32); err != nil {
+			return "", fmt.Errorf("standby: the history file %q: %w", newest, err)
+		}
+		b, err := os.ReadFile(filepath.Join(walDir, newest)) //nolint:gosec // a name read from the directory
+		if err != nil {
+			return "", err
+		}
+		for line := range strings.Lines(string(b)) {
+			f := strings.Fields(line)
+			if len(f) < 2 || strings.HasPrefix(f[0], "#") {
+				continue
+			}
+			tli, terr := strconv.ParseUint(f[0], 10, 32)
+			hi, lo, ok := strings.Cut(f[1], "/")
+			h, herr := strconv.ParseUint(hi, 16, 32)
+			l, lerr := strconv.ParseUint(lo, 16, 32)
+			if terr != nil || !ok || herr != nil || lerr != nil {
+				return "", fmt.Errorf("standby: the history file %q has a line that cannot be read", newest)
+			}
+			changes = append(changes, change{tli, h<<32 | l})
+		}
+	}
+	for ; ; n++ {
+		need := last
+		for _, c := range changes {
+			if c.at >= (n+1)*size {
+				need = c.tli
+				break
+			}
+		}
+		if tli, ok := held[n]; !ok || tli < need {
+			return fmt.Sprintf("%08X%08X", n/perLog, n%perLog), nil
+		}
+	}
+}
+
+// primaryRemoved says whether the primary no longer holds the segment (the last 16 characters of the file name) on any
+// timeline, and has written past it: a segment that is not written yet is not lost. A server that is in recovery proves
+// nothing (a test sets Agent.PrimaryRemoved or Agent.PrimaryConn).
+func (a *Agent) primaryRemoved(ctx context.Context, e Entry, segment string) (bool, error) {
+	if a.PrimaryRemoved != nil {
+		return a.PrimaryRemoved(ctx, e, segment)
+	}
+	dial := a.PrimaryConn
+	if dial == nil {
+		dial = func(ctx context.Context, e Entry) (*pgx.Conn, error) {
+			return a.Svc.RemoteConn(ctx, e.PrimaryServer, e.PrimaryPort, "postgres")
+		}
+	}
+	c, err := dial(ctx, e)
+	if err != nil {
+		return false, connectError(e, err)
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	var gone bool
+	err = c.QueryRow(ctx, `SELECT CASE WHEN pg_catalog.pg_is_in_recovery() THEN false ELSE
+		NOT EXISTS (SELECT 1 FROM pg_catalog.pg_ls_waldir() WHERE length(name) = 24 AND substr(name, 9) = $1::text)
+		AND $1::text COLLATE "C" < substr(pg_catalog.pg_walfile_name(pg_catalog.pg_current_wal_lsn()), 9) END`, segment).Scan(&gone)
+	return gone, err
+}
+
+// copyAgain replaces the data of a standby that lost the WAL it needs by a new base backup, inside a rebuild that the
+// leader asked for. Only a directory that is proved by its files to be a standby of the group is touched: the role file
+// says so and standby.signal is there (the instance cannot be asked), and the primary is another server.
+func (a *Agent) copyAgain(ctx context.Context, id int, e Entry, diverged bool) (CreateResponse, error) {
+	r, exists, err := a.mgr().RoleOf(id)
+	if err != nil || !exists || !r.IsStandby() || r.Group != e.Group || e.PrimaryServer == a.Self {
+		return CreateResponse{}, fmt.Errorf("%w: instance %d is not proved to be a standby of shard group %d", ErrNotProvedStandby, id, e.Group)
+	}
+	data, err := a.mgr().DataDir(id)
+	if err != nil {
+		return CreateResponse{}, err
+	}
+	if _, err := os.Stat(filepath.Join(data, "standby.signal")); err != nil {
+		return CreateResponse{}, fmt.Errorf("%w: instance %d has no standby.signal", ErrNotProvedStandby, id)
+	}
+	a.Log.Warn("standby: the primary no longer holds the WAL this standby needs to become consistent; its data are copied again", "group", e.Group, "standby", e.ID, "instance", id)
+	res, err := a.rebuildFormerLocked(ctx, id, e, 0, false, true)
+	if err == nil && diverged {
+		res.OldPrimary = &OldPrimaryInfo{Method: "baseBackup", Message: "The new primary no longer held the WAL the rewound instance needed, so its data were copied again by a new base backup."}
+	}
+	return res, err
 }
 
 // superviseStandbys keeps the standby instances of this server running and in
