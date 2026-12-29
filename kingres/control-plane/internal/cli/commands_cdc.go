@@ -123,7 +123,7 @@ func init() {
 				bf("options", "options", "json", "options of the mirror, a JSON document or @file"),
 				bf("heartbeat-table", "options.heartbeatTable", "string", "Db2: the heartbeat table the connector updates, SCHEMA.TABLE in upper case (made by the administrator of the source, with capture on; needs the acknowledgement connector_writes:db2 at the start)"),
 				bf("heartbeat-seconds", "options.heartbeatTableSeconds", "int", "Db2: seconds between two heartbeat rows, 1 to 300 (default 5)"),
-				bf("tables", "tables", "json", "the tables and their targets, a JSON list or @file (sourceSchema, sourceTable, targetSchema, targetTable, kind, distribution, insertOnly, onTruncate)")}},
+				bf("tables", "tables", "json", "the tables and their targets, a JSON list or @file (sourceSchema, sourceTable, targetSchema, targetTable, kind, distribution, insertOnly, onTruncate; a table of a PostgreSQL source needs a primary key)")}},
 		Spec{Name: "cdc mirror update", Short: "change a mirror that is a draft, ready or paused", Op: "updateCdcMirror", Args: []ArgSpec{cdcMirrorArg},
 			Flags: []FlagSpec{bf("name-case", "nameCase", "string", "lower or exact"), bf("on-blocked-table", "onBlockedTable", "string", "pause or skip"),
 				bf("snapshot-mode", "snapshotMode", "string", "auto, initial or incremental"), bf("options", "options", "json", "options of the mirror, a JSON document or @file"),
