@@ -84,6 +84,7 @@ pg_controldata)
   echo "Latest checkpoint's TimeLineID:       $(cat "$ROOT/old-tli" 2>/dev/null || echo 1)"
   echo "max_connections setting:              $(cat "$ROOT/old-maxconn" 2>/dev/null || echo 100)"
   echo "max_worker_processes setting:         8"; echo "max_wal_senders setting:              10"
+  echo "Latest checkpoint's REDO WAL file:    000000020000000000000006"
   echo "max_prepared_xacts setting:           100"; echo "max_locks_per_xact setting:           64"; exit 0 ;;
 esac
 exit 0

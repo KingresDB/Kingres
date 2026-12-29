@@ -370,10 +370,25 @@ func (s *Service) startWritable(ctx context.Context) error {
 				gated = err
 				continue
 			}
+			if s.standbyStillStarting(ctx, id) {
+				// pg_ctl gave up waiting and the standby runs on: it replays, or it lost the WAL it needs and the leader has it
+				// copied again. A kingresd that ended here could never be asked to do that, and would start over for ever.
+				s.log.Warn("the local standby does not accept connections yet; kingresd goes on", "instance", id, "reason", err)
+				continue
+			}
 			return err
 		}
 	}
 	return gated
+}
+
+// standbyStillStarting says whether directory id is a standby whose postmaster runs.
+func (s *Service) standbyStillStarting(ctx context.Context, id int) bool {
+	if !s.mgr.MustRole(id).IsStandby() {
+		return false
+	}
+	up, err := s.mgr.Running(ctx, id)
+	return err == nil && up
 }
 
 // SystemInstance is the instance SystemConn reads: the primary of the map group

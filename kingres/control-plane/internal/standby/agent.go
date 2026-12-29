@@ -72,6 +72,8 @@ type Agent struct {
 	DropSlot func(ctx context.Context, e Entry, slot string) error
 	// PrimaryFacts reads the timeline and the settings of the new primary for the decision to skip pg_rewind (nil: ask its database); a test replaces it.
 	PrimaryFacts func(ctx context.Context, e Entry) (PrimaryFacts, error)
+	// PrimaryHasSegment replaces the question whether the primary still holds a WAL segment (nil: ask its database); a test replaces it.
+	PrimaryHasSegment func(ctx context.Context, e Entry, segment string) (bool, error)
 	// AskRecovery asks the running instance of directory id whether it is in recovery (nil: ask the database);
 	// a test replaces it.
 	AskRecovery func(ctx context.Context, id int) (bool, error)
