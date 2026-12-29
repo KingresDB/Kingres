@@ -175,7 +175,7 @@ func weightOf(w *float64) float64 {
 // forwardedReads are reads that a server asks the leader for, as part of its
 // own answer, although the public operation is answered by the server asked
 // (see completeServers); the leader accepts them over the forward call only.
-var forwardedReads = map[string]bool{"listServers": true, "listDatabases": true, "getDatabase": true, "listLedgerStatus": true, "getLedgerStatus": true}
+var forwardedReads = map[string]bool{"getClusterSummary": true, "listServers": true, "listDatabases": true, "getDatabase": true, "listLedgerStatus": true, "getLedgerStatus": true}
 
 // completeServers adds to servers what this server cannot read itself. The
 // manager leader reads the groups, the fingerprint recorded at the first

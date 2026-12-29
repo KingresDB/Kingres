@@ -11,6 +11,7 @@ The release script ([packaging/release/release.sh](packaging/release/release.sh)
 ### Fixed
 
 - **Change data capture lost the values of generated columns of a PostgreSQL source without a word** (present in 0.5.x and 0.6.0). A stored generated column arrived as `NULL`, in the first copy and in the stream, while the cutover with the level `keys` or `counts` succeeded and `cdc finish` left the values missing. From a PostgreSQL 18 or 19 source a stored generated column is now carried (the mirror's publications publish it). Where it cannot be (PostgreSQL 15 to 17, virtual columns, a mirror started by an older release, and the generated and computed columns of the other source kinds, which are not shown to be carried) the preflight and the cutover ask for an acknowledgement that names each column (`generated_not_carried:<schema.table>.<column>`), at every verification level. **A mirror that already runs** keeps its publications and stays without these values: start over to get them; a finished migration has `NULL` there and the values must be computed on the target ([guide](docs/guide/change-data-capture.md#generated-columns)).
+- **A healthy cluster was reported as degraded by every server but the manager leader** (0.6.0). `GET /cluster/summary` on such a server said `degraded` with the reason "the manager leader did not answer", because the leader refused the question the server passed on to it. The leader now answers it. A server whose leader is really gone says so as before.
 
 ## [0.6.0] - 2026-12-29
 
