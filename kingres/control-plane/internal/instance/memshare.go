@@ -115,8 +115,11 @@ func NewInstanceShare(in ShareInput) (shareMB int, constrained bool) {
 // place (an unfinished copy that is made again): it keeps its own memory fields, the share, the profile, the staged record and its own lines of the
 // memory settings. For a new instance on a server the phase has touched, shareMB is the computed share and the lines of the memory settings that the
 // setup wrote are dropped, so that the share and the profile derive its values; on a plain server (shareMB 0) the copy is as in 0.2.0.
+// The block of the WAL archive is never taken over: it names the instance it belongs to (the helper's --instance), and an instance that carried the block of another one
+// would push its WAL into the other's lineage. The start of the new instance stages its own (enable.Provision).
 func (s ManagedSettings) ForNewInstance(old *ManagedSettings, shareMB int) ManagedSettings {
 	out := s
+	out.Backup = nil
 	out.Staged = nil
 	out.WalToken = "" // the new instance makes its own directory below the WAL root and its own token (InitStandby)
 	out.Extra = map[string]string{}

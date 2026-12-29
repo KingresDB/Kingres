@@ -36,7 +36,15 @@ type LocalInstance struct {
 	Role instance.Role
 	// Unfinished is true while the copy that makes the instance is not complete (instance.Manager.CopyUnfinished).
 	Unfinished bool
+	// StandbySignal is true while the data directory holds standby.signal.
+	StandbySignal bool
 }
+
+// ActsAsPrimary is instance.ActsAsPrimary of the directory.
+func (l LocalInstance) ActsAsPrimary() bool { return instance.ActsAsPrimary(l.Role, l.StandbySignal) }
+
+// Unpromoted says that the role file says primary and the directory would start as a standby.
+func (l LocalInstance) Unpromoted() bool { return l.Role.Writable() && !l.ActsAsPrimary() }
 
 // HomeID is the directory id of the home instance.
 func (s *Service) HomeID() int { return NodeID }
@@ -48,7 +56,7 @@ func (s *Service) LocalInstances() []LocalInstance {
 	}
 	var out []LocalInstance
 	for _, id := range s.mgr.IDs() {
-		li := LocalInstance{ID: id, Role: s.mgr.MustRole(id), Unfinished: s.mgr.CopyUnfinished(id)}
+		li := LocalInstance{ID: id, Role: s.mgr.MustRole(id), Unfinished: s.mgr.CopyUnfinished(id), StandbySignal: s.mgr.StandbySignal(id)}
 		if mk, err := s.mgr.Managed(id); err == nil {
 			li.Port = mk.Port
 		}
@@ -97,7 +105,8 @@ func (s *Service) WritableIDs() []int {
 // catalog row has not been read since the role file was added) stands in for any
 // group when it is the only writable instance.
 func (s *Service) PrimaryOf(group int32) (LocalInstance, bool) {
-	w := s.WritableInstances()
+	// A directory that would start as a standby is nobody's primary (ADR 0091).
+	w := slices.DeleteFunc(s.WritableInstances(), LocalInstance.Unpromoted)
 	var found []LocalInstance
 	for _, li := range w {
 		if li.Role.Group == group {
@@ -141,6 +150,8 @@ func (s *Service) Unattributed(group int32) []LocalInstance {
 			if li.Port == 0 || slices.Contains(ports, li.Port) {
 				out = append(out, li)
 			}
+		case li.Unpromoted():
+			continue
 		case li.Role.Writable() && li.Role.Group == group:
 			claims = append(claims, li)
 		case li.Role.Writable() && li.Role.Group != group && li.Role.Group != instance.GroupUnknown && slices.Contains(ports, li.Port):
@@ -149,6 +160,18 @@ func (s *Service) Unattributed(group int32) []LocalInstance {
 	}
 	if len(claims) > 1 {
 		out = append(out, claims...)
+	}
+	return out
+}
+
+// UnpromotedOf are the directories of the group whose role file says primary and that would start as a standby: PrimaryOf does not name
+// them, and a fence of the group still stops them, because a promotion that is still running would make them writable.
+func (s *Service) UnpromotedOf(group int32) []LocalInstance {
+	var out []LocalInstance
+	for _, li := range s.LocalInstances() {
+		if li.Role.Group == group && li.Unpromoted() {
+			out = append(out, li)
+		}
 	}
 	return out
 }
@@ -385,7 +408,7 @@ func (s *Service) GateInfo(id int) (group int32, primary bool) {
 			s.mu.Unlock()
 		}
 	}
-	return r.Group, !r.IsStandby()
+	return r.Group, !r.IsStandby() && !(r.Writable() && s.mgr.StandbySignal(id))
 }
 
 // RejectLdapRules turns the ldap rules of every instance that holds rules into reject rules in the file in force (and in the copy that a held instance keeps), without
@@ -492,4 +515,21 @@ func (s *Service) EachWritableSkippingMissing(ctx context.Context, db string, f 
 		}
 	}
 	return skipped, nil
+}
+
+// AllLocalInstances is LocalInstances for a caller that draws a conclusion from what is missing: an error when the list may not be complete
+// (instance.Manager.AllIDs).
+func (s *Service) AllLocalInstances() ([]LocalInstance, error) {
+	if !s.Enabled() {
+		return nil, ErrDisabled
+	}
+	ids, err := s.mgr.AllIDs()
+	if err != nil {
+		return nil, err
+	}
+	var out []LocalInstance
+	for _, id := range ids {
+		out = append(out, LocalInstance{ID: id, Role: s.mgr.MustRole(id), Unfinished: s.mgr.CopyUnfinished(id), StandbySignal: s.mgr.StandbySignal(id)})
+	}
+	return out, nil
 }

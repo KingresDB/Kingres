@@ -12,6 +12,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/api"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/extregistry"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/partsched"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 )
 
 // The alerts of extension management (contract 0.35.0): extensionDiffers, extensionUnmanaged and preloadDiffers. The manager leader reads every server with the
@@ -69,6 +70,15 @@ func (o *Ops) extFindings(ctx context.Context) (out []extFinding, unreadDB map[s
 			}
 		}
 	}
+	// The system database is not one of those: its copy on the primary of every shard group is read from the catalog, and reported when it is behind its package.
+	behind, unreadSys, berr := o.SystemExtensionsBehind(ctx)
+	if berr != nil {
+		o.Log.Debug("the system database of a primary could not be read", "error", berr)
+	}
+	if unreadSys {
+		unreadDB[sysdb.Database] = true
+	}
+	out = append(out, systemBehindFindings(behind)...)
 	g := o.gather(ctx, "postgres", nil)
 	preloadUnread = len(g.missing) > 0 || len(g.reachable()) == 0
 	out = append(out, o.preloadFindings(ctx, g)...)

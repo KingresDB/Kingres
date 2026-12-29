@@ -36,12 +36,23 @@ func (f *fakeStopper) ControlData(context.Context, int) (map[string]string, erro
 	return map[string]string{"Database cluster state": f.state, "Latest checkpoint location": "0/6000028"}, nil
 }
 
-type fakeLeases struct{ holdBack, relinquish, release int }
+// fakeLeases counts the calls; outside counts those that came without a hand-over said to run, which a retake needs in order to leave the mark alone.
+type fakeLeases struct{ holdBack, relinquish, release, running, outside int }
 
-func (f *fakeLeases) HoldBack(int32) error   { f.holdBack++; return nil }
-func (f *fakeLeases) Relinquish(int32) error { f.relinquish++; return nil }
+func (f *fakeLeases) HandOver(int32) func() {
+	f.running++
+	return func() { f.running-- }
+}
+func (f *fakeLeases) call(n *int) {
+	*n++
+	if f.running == 0 {
+		f.outside++
+	}
+}
+func (f *fakeLeases) HoldBack(int32) error   { f.call(&f.holdBack); return nil }
+func (f *fakeLeases) Relinquish(int32) error { f.call(&f.relinquish); return nil }
 func (f *fakeLeases) ReleaseGroup(context.Context, int32) (lease.TransferResult, error) {
-	f.release++
+	f.call(&f.release)
 	return lease.TransferResult{Granted: 2, Need: 2}, nil
 }
 
@@ -65,6 +76,9 @@ func TestTheRenewalEndsOnEveryEndOfTheCleanStop(t *testing.T) {
 		ans, err := cleanStop(context.Background(), c.st, lm, nil, log, 1, 0)
 		if lm.holdBack != 1 || lm.relinquish != c.relinquish || lm.release != c.release || (err != nil) != c.wantErr {
 			t.Errorf("%s: holdBack %d relinquish %d release %d err %v (want relinquish %d release %d err %v)", c.name, lm.holdBack, lm.relinquish, lm.release, err, c.relinquish, c.release, c.wantErr)
+		}
+		if lm.outside != 0 || lm.running != 0 {
+			t.Errorf("%s: %d calls outside a hand-over, %d still running", c.name, lm.outside, lm.running)
 		}
 		if a, ok := ans.(failover.DemoteAnswer); c.name == "clean" && (!ok || !a.Stopped || !a.Released || a.Checkpoint == "") {
 			t.Errorf("clean: %+v", ans)

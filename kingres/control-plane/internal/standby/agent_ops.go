@@ -42,31 +42,68 @@ func (a *Agent) Create(ctx context.Context, e Entry) (CreateResponse, error) {
 	return a.createLocked(ctx, e)
 }
 
-func (a *Agent) createLocked(ctx context.Context, e Entry) (CreateResponse, error) {
+func (a *Agent) createLocked(ctx context.Context, e Entry) (res CreateResponse, err error) {
 	var replaced *instance.ManagedSettings
-	if !a.Svc.Enabled() || !a.mgr().Exists(cluster.NodeID) {
-		return CreateResponse{}, errors.New("standby: this server has no instance")
+	if err := a.firstInstance(); err != nil {
+		return CreateResponse{}, err
 	}
-	id := e.dir()
+	id := a.dirFor(e, false)
+	if id != cluster.NodeID && !a.mgr().Exists(id) && a.firstInstanceStandbyOf(e.Group) {
+		// The first instance is a standby of this group already: it is used, not left behind next to a second copy. The
+		// answer names it, and the leader stores it in the record.
+		id = cluster.NodeID
+	}
+	defer func() {
+		if err == nil && id == cluster.NodeID {
+			res.InstanceID = id
+		}
+	}()
 	if a.mgr().Exists(id) {
-		if m, err := a.metaOf(id); err == nil {
-			if m.ID != e.ID {
-				return CreateResponse{}, ErrConflict
+		m, merr := a.metaOf(id)
+		// The record of an earlier standby of this group in the first instance is over: the directory is taken for the new one.
+		if merr == nil && m.ID != e.ID && !(id == cluster.NodeID && a.firstInstanceStandbyOf(e.Group)) {
+			return CreateResponse{}, ErrConflict
+		}
+		switch {
+		case merr == nil && m.ID == e.ID && a.cutOffCopy(id):
+			// A rebuild in place that did not finish: it is finished, the directory is not started as it is.
+			return a.rebuildFormerLocked(ctx, id, e, 0, false, true)
+		case merr == nil && m.ID == e.ID && m.Generation >= e.Generation:
+			// The first instance can have been promoted since: it keeps the metadata of a standby and is none.
+			if id == cluster.NodeID {
+				if err := a.provedStandby(ctx, id, false); err != nil {
+					return CreateResponse{}, err
+				}
 			}
 			return a.startExisting(ctx, id, m)
+		case merr == nil && instance.IsStandbyDirID(id):
+			// A rebuild was asked for (the generation grew) and did not happen: it is done now. The data as they are
+			// must not be reported as the new standby.
+			if err := a.removeLocked(ctx, e); err != nil {
+				return CreateResponse{}, err
+			}
+		case !instance.IsStandbyDirID(id):
+			// The first instance of a server cannot be made again, so it is never removed: it is copied in place.
+			if err := a.standbyOfGroup(ctx, id, e); err != nil {
+				return CreateResponse{}, err
+			}
+			return a.rebuildFormerLocked(ctx, id, e, 0, false, true)
+		default:
+			// Not a complete standby: remove it (the slot stays, it is reused below) when it is an unfinished copy by the
+			// positive mark of InitStandby (F2-08) or a standby proved by its role file and standby.signal (FO-04); anything else stays.
+			if err := a.provedStandby(ctx, id, a.mgr().CopyUnfinished(id)); err != nil {
+				return CreateResponse{}, err
+			}
+			// The instance that is made again keeps its own memory fields (phase 20, design 13.3): its share, profile and staged record.
+			if o, err := a.mgr().Settings(id); err == nil {
+				replaced = &o
+			}
+			if err := a.mgr().Remove(ctx, id); err != nil {
+				return CreateResponse{}, fmt.Errorf("standby: removing an unfinished copy: %w", err)
+			}
 		}
-		// Not a complete standby: remove it (the slot stays, it is reused below) when it is an unfinished copy by the
-		// positive mark of InitStandby (F2-08) or a standby proved by its role file and standby.signal (FO-04); anything else stays.
-		if err := a.provedStandby(ctx, id, a.mgr().CopyUnfinished(id)); err != nil {
-			return CreateResponse{}, err
-		}
-		// The instance that is made again keeps its own memory fields (phase 20, design 13.3): its share, profile and staged record.
-		if o, err := a.mgr().Settings(id); err == nil {
-			replaced = &o
-		}
-		if err := a.mgr().Remove(ctx, id); err != nil {
-			return CreateResponse{}, fmt.Errorf("standby: removing an unfinished copy: %w", err)
-		}
+	} else if !instance.IsStandbyDirID(id) {
+		return CreateResponse{}, fmt.Errorf("%w (instance %d)", ErrNoFirstInstance, id)
 	} else if err := a.removeHalfMade(id); err != nil {
 		return CreateResponse{}, err
 	}
@@ -228,8 +265,14 @@ func (a *Agent) Remove(ctx context.Context, e Entry) error {
 }
 
 func (a *Agent) removeLocked(ctx context.Context, e Entry) error {
-	id := e.dir()
-	if a.mgr().Exists(id) {
+	id := a.dirFor(e, false)
+	if a.mgr().Exists(id) && !instance.IsStandbyDirID(id) {
+		// The first instance of the server is never deleted, and it is left as it is: its catalog copy is what the
+		// server reads the leader from, so it goes on following its primary. It goes when the server is removed, and the
+		// leader asks for this only then, so the call never fails and never holds up the other work of the leader.
+		a.Log.Warn("standby: the standby is in the first instance of this server, which is kept", "standby", e.ID, "group", e.Group)
+		return nil
+	} else if a.mgr().Exists(id) {
 		m, merr := a.metaOf(id)
 		if merr == nil && m.ID != e.ID {
 			return ErrConflict // the directory holds another standby: not this one's to remove
@@ -276,7 +319,7 @@ func (a *Agent) rebuildWith(ctx context.Context, e Entry, diverged bool, term in
 	a.opMu.Lock()
 	defer a.opMu.Unlock()
 	id := a.dirFor(e, diverged)
-	if a.mgr().Exists(id) && e.Generation > 0 {
+	if a.mgr().Exists(id) && e.Generation > 0 && !a.cutOffCopy(id) {
 		// ST-03: the call is repeated when its answer was lost. A standby that is of the generation asked for was
 		// rebuilt by the first execution: a second one is a no-op (it only makes sure the instance runs).
 		if m, err := a.metaOf(id); err == nil && m.ID == e.ID && m.Generation >= e.Generation {
@@ -291,7 +334,8 @@ func (a *Agent) rebuildWith(ctx context.Context, e Entry, diverged bool, term in
 			return CreateResponse{}, err
 		}
 		if former {
-			return a.rebuildFormerLocked(ctx, id, e, term, switchoverProved)
+			// A standby that is only behind (diverged=false) is copied: pg_rewind cannot bring back what its slot lost.
+			return a.rebuildFormerLocked(ctx, id, e, term, switchoverProved, !diverged && !instance.IsStandbyDirID(id))
 		}
 		if err := a.provedStandby(ctx, id, a.mgr().CopyUnfinished(id)); err != nil {
 			return CreateResponse{}, err
@@ -300,7 +344,15 @@ func (a *Agent) rebuildWith(ctx context.Context, e Entry, diverged bool, term in
 	if diverged && a.mgr().Exists(id) {
 		// A standby that is ahead of its new primary or on another timeline: the same steps as the old primary, with
 		// the proof of a standby (the role file and the recovery or standby.signal).
-		return a.rebuildFormerLocked(ctx, id, e, term, false)
+		return a.rebuildFormerLocked(ctx, id, e, term, false, false)
+	}
+	if a.mgr().Exists(id) && !instance.IsStandbyDirID(id) {
+		// The first instance of the server: removed, it could not be made again, so it is copied in place.
+		return a.rebuildFormerLocked(ctx, id, e, term, false, true)
+	}
+	// Nothing is deleted when the standby could not be made again afterwards.
+	if err := a.firstInstance(); err != nil {
+		return CreateResponse{}, err
 	}
 	if err := a.removeLocked(ctx, e); err != nil {
 		return CreateResponse{}, err
@@ -340,7 +392,7 @@ func (a *Agent) superviseStandbys(ctx context.Context) {
 		}
 		// A standby the list does not name was removed while this server could not be
 		// reached (or by an administrator's task that this server missed): it goes.
-		if plan.Version > 0 && !in[e.ID] {
+		if plan.Version > 0 && !in[e.ID] && instance.IsStandbyDirID(id) {
 			if err := a.removeLocked(ctx, e); err != nil {
 				a.Log.Warn("standby: removing a standby that is not in the list", "standby", e.ID, "error", err)
 			}
@@ -669,4 +721,49 @@ func (a *Agent) removeHalfMade(id int) error {
 		a.Log.Warn("removed the leftover of a standby creation that was cut off", "instance", id)
 	}
 	return nil
+}
+
+// ErrNoFirstInstance means that the directory of the first instance of this server is gone. A server cannot make it
+// again (versions up to 0.5.6 could delete it in a rebuild), so no standby is made or removed for it.
+var ErrNoFirstInstance = errors.New("standby: this server has no instance: its first instance is gone and no call makes it again; remove the server from the cluster and add it again")
+
+// firstInstance refuses when this server has lost its first instance.
+func (a *Agent) firstInstance() error {
+	if !a.Svc.Enabled() {
+		return errors.New("standby: this server has no instance")
+	}
+	if !a.mgr().Exists(cluster.NodeID) {
+		return ErrNoFirstInstance
+	}
+	return nil
+}
+
+// cutOffCopy says whether a copy into the existing directory id was cut off, so that its data must not be started.
+func (a *Agent) cutOffCopy(id int) bool {
+	if !a.mgr().CopyUnfinished(id) {
+		return false
+	}
+	switch a.mgr().CopyStep(id) {
+	case instance.CopyBackup, instance.CopyRewinding, instance.CopyRewound:
+		return true
+	}
+	return !instance.IsStandbyDirID(id)
+}
+
+// standbyOfGroup proves that directory id is a standby of the group of e.
+func (a *Agent) standbyOfGroup(ctx context.Context, id int, e Entry) error {
+	r, exists, err := a.mgr().RoleOf(id)
+	if err != nil || !exists || r.Group != e.Group {
+		return fmt.Errorf("%w: instance %d is not a standby of shard group %d", ErrNotProvedStandby, id, e.Group)
+	}
+	return a.provedStandby(ctx, id, a.mgr().CopyUnfinished(id))
+}
+
+// firstInstanceStandbyOf says whether the first instance of this server is a standby of the group.
+func (a *Agent) firstInstanceStandbyOf(group int32) bool {
+	if !a.mgr().Exists(cluster.NodeID) {
+		return false
+	}
+	r, exists, err := a.mgr().RoleOf(cluster.NodeID)
+	return err == nil && exists && r.IsStandby() && r.Group == group
 }

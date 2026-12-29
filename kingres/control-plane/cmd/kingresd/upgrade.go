@@ -283,6 +283,15 @@ func updateExtensions(o *ops.Ops) func(ctx context.Context, in clusterupgrade.In
 		if err := o.UpgradeExtensions(ctx, dbs, ops.UpgradeExtensionOrder); err != nil {
 			return err
 		}
+		// the system database of every primary is not among dbs; the run does not end before it is at the version too (the next switchover promotes by it)
+		if _, err := o.UpdateSystemExtensions(ctx); err != nil {
+			o.Log.Warn("updating the extensions of the system database failed", "error", err)
+		}
+		if behind, _, err := o.SystemExtensionsBehind(ctx); err != nil {
+			return fmt.Errorf("the system database of a primary cannot be read: %w", err)
+		} else if len(behind) > 0 {
+			return fmt.Errorf("the extensions of the system database are not at the version of the package: %v", behind)
+		}
 		return o.UpgradeThirdParty(ctx, dbs)
 	}
 }
@@ -345,6 +354,19 @@ func fromImage(orchestrator string) bool {
 // of containerd or CRI-O has neither file, and a server of this orchestrator is always an image; without this the operator's upgrade reported NotAllImage).
 func fromImageOf(orchestrator string, exists func(string) bool) bool {
 	return orchestrator == "kubernetes" || exists("/.dockerenv") || exists("/run/.containerenv")
+}
+
+// imageServer is this server as the Upgrade page shows it when it is a container deployment (the official image, or a pod of Kubernetes), else nil. It serves a
+// server that has no upgrade service, so that the status still says what it runs and how it is upgraded.
+func imageServer(serverHost, version, orchestrator string, official bool) *upgradesvc.ServerState {
+	if !official && orchestrator != "kubernetes" {
+		return nil
+	}
+	platform := ""
+	if b, err := os.ReadFile("/etc/os-release"); err == nil {
+		platform, _ = upgradepeer.PlatformFromOSRelease(string(b), runtime.GOARCH)
+	}
+	return &upgradesvc.ServerState{ServerID: serverHost, Name: serverHost, Version: version, Platform: platform, Packages: []string{}, FromImage: true, Orchestrator: orchestrator}
 }
 
 // newUpgradeParts builds the upgrade of this server. It returns nil where the feature has no backend: no internal API, or a platform without Unix sockets.

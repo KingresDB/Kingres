@@ -142,7 +142,7 @@ sub as_role
 	# S5-06: the wording.
 	($rc, $out, $err) = run_sql($n1, q{ALTER TABLE public.r ADD COLUMN c timestamptz DEFAULT 'now'});
 	like($err, qr/ALTER TABLE is not supported on reference tables yet/, 'S5-06: the refusal on a reference table says so');
-	($rc, $out, $err) = run_sql($n1, q{ALTER TABLE public.d ALTER COLUMN v TYPE bigint});
+	($rc, $out, $err) = run_sql($n1, q{ALTER TABLE public.d ALTER COLUMN v SET STATISTICS 10});
 	like($err, qr/ALTER TABLE is not supported on distributed tables yet/, 'and the one on a distributed table too');
 
 	# S5-06: a node without the secret is named.
@@ -213,7 +213,7 @@ sub as_role
 	$n2->safe_psql('postgres', q{SET kingres_shard.enable_routing = off; UPDATE kingres.cluster_secret SET secret = decode(repeat('ab', 40), 'hex')});
 	my ($rc, $out, $err) = run_sql($n1, q{SELECT count(*) FROM public.d}, extra_params => [ '-U', 'alice' ]);
 	isnt($rc, 0, 'a scan that needs the node fails');
-	like($err, qr/node \S+:\d+ runs kingres_shard 0\.3, this node runs 0.14/, 'S5-02: and the message names the version of the node');
+	like($err, qr/node \S+:\d+ runs kingres_shard 0\.3, this node runs 0.15/, 'S5-02: and the message names the version of the node');
 }
 
 # ---------------------------------------------------------------------------

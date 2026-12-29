@@ -30,6 +30,17 @@ func hasAuthorityAlert(n *clustertest.Node) bool {
 	return false
 }
 
+func hasOpenAlert(n *clustertest.Node, kind string) bool {
+	body := n.Expect(200, "GET", "/alerts?state=open", nil)
+	items, _ := body["items"].([]any)
+	for _, it := range items {
+		if a, _ := it.(map[string]any); a["kind"] == kind {
+			return true
+		}
+	}
+	return false
+}
+
 func escrowStatus(t *testing.T, n *clustertest.Node) map[string]any {
 	t.Helper()
 	return n.Expect(200, "GET", "/certificate-authority/escrow", nil)
@@ -68,7 +79,11 @@ func TestCAEscrowMapGroupFailover(t *testing.T) {
 	// Certificates that live 30 minutes and are renewed when 90 percent of the lifetime is left: every server asks the leader for a new one
 	// every few minutes, so the renewals after the failover are done by the job, not by a request.
 	m := newMapClusterWith(t, "-certificate-lifetime", "30m", "-certificate-renew-fraction", "0.9", "-certificate-check-interval", "5s", "-certificate-retry-interval", "5s")
+	// Issue 123: a cluster of several servers is told that no other server has the key, and the warning goes once the escrow is on.
+	mapLogin(t, m.old)
+	until(t, 3*time.Minute, "the alert that the CA key is not escrowed", func() bool { return hasOpenAlert(m.old, "certificateAuthorityNotEscrowed") })
 	switchEscrowOn(t, m.old, m.cand)
+	until(t, 3*time.Minute, "the alert to end once the escrow is on", func() bool { return !hasOpenAlert(m.old, "certificateAuthorityNotEscrowed") })
 	// Only the standby's server holds a copy; the key is not readable in the file, and the new leader does not hold ca.key yet.
 	if !fileExists(escrowFile(m.cand, pki.EscrowBlobFile)) {
 		t.Fatal("the standby's server holds no sealed copy")

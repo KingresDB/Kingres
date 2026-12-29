@@ -21,6 +21,12 @@ type SyncInput struct {
 	Streaming map[string]bool
 	// Applied is the synchronous_standby_names the primary has now.
 	Applied string
+	// Members is how many standbys the group has that have been part of it (registered or rebuilt, see isMember; not one that is only being
+	// created). With members and an empty list the group runs without a synchronous standby whatever the reason.
+	Members int
+	// AllGone says that the server of every member was declared gone (a failover of that server): the group is then without its standby for a known
+	// reason, and it is reported at once, without the grace (design ha-phase5-part2.md, F0b).
+	AllGone bool
 	// Frozen is true while a failover of the group is being decided: the setting is
 	// never cleared then (removing the last streaming standby from the list while a
 	// failover is decided could make the old primary acknowledge commits the new
@@ -34,8 +40,8 @@ type SyncInput struct {
 type SyncDecision struct {
 	// Set is the new synchronous_standby_names, nil when it stays as it is.
 	Set *string
-	// WithoutSynchronousStandby is true while the group has standbys that do not
-	// stream for longer than the grace period: commits are acknowledged by the
+	// WithoutSynchronousStandby is true while the group has standbys and none has been
+	// synchronous for longer than the grace period: commits are acknowledged by the
 	// primary alone (the alert groupWithoutSynchronousStandby).
 	WithoutSynchronousStandby bool
 }
@@ -43,6 +49,8 @@ type SyncDecision struct {
 // SyncState remembers, between evaluations, since when no standby has streamed.
 type SyncState struct {
 	noneSince *time.Duration
+	// emptySince is since when the list has been empty although the group has standbys.
+	emptySince *time.Duration
 }
 
 // Names renders the setting for the planned standbys: ANY 1 (a, b), or "" for none.
@@ -77,6 +85,25 @@ func (s *SyncState) Decide(in SyncInput) SyncDecision {
 	// The time without a streaming standby is still counted, so that the grace has passed when the freeze lapses.
 	if in.Frozen {
 		d.Set = nil
+	}
+	// The state is visible whatever keeps the list empty (issue 122): standbys that stream and are not named (a freeze, a name that could not be checked),
+	// or none that can be named.
+	applied := in.Applied
+	if d.Set != nil {
+		applied = *d.Set
+	}
+	switch {
+	case applied != "" || in.Members == 0:
+		s.emptySince = nil
+	case in.AllGone:
+		now := in.Now - in.Grace
+		s.emptySince = &now
+		d.WithoutSynchronousStandby = true
+	case s.emptySince == nil:
+		now := in.Now
+		s.emptySince = &now
+	case in.Now-*s.emptySince > in.Grace:
+		d.WithoutSynchronousStandby = true
 	}
 	return d
 }

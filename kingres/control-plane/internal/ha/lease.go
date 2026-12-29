@@ -18,6 +18,10 @@ type LeaseInfo struct {
 	// Enforced tells whether losing the lease stops the instance (a group with a
 	// standby) or only raises an alert (a group without one).
 	Enforced bool `json:"enforced"`
+	// Protected tells, for a group whose primary this server runs, that the primary has an epoch: an old primary that comes back stays
+	// stopped (ADR 0091). ProtectionWaitsFor names, while it has none, the servers that do not answer as keeping epochs.
+	Protected          bool     `json:"protected,omitempty"`
+	ProtectionWaitsFor []string `json:"protectionWaitsFor,omitempty"`
 }
 
 // Leases is the lease manager of this server.

@@ -54,6 +54,8 @@
 #include "write_from.h"
 #include "repartition.h"
 #include "fanout.h"
+#include "owner_exec.h"
+#include "user_code.h"
 #include "forward_auth.h"
 #include "bucket_move.h"
 #include "ha.h"
@@ -531,6 +533,8 @@ _PG_init(void)
 	kingres_shard_ctl_init();
 	kingres_shard_recovery_init();
 	kingres_shard_fanout_init();
+	kingres_shard_owner_exec_init();
+	kingres_shard_user_code_init();
 	/* the reader of atomic visibility: installed after the hooks that start the statements it covers, so it runs first */
 	kingres_shard_av_read_init();
 	kingres_shard_dist_scan_init();

@@ -14,7 +14,7 @@ import RoleNote from '@/components/RoleNote.vue'
 import MirrorSetup from './MirrorSetup.vue'
 import { endpoints } from '@/api/endpoints'
 import { keys } from '@/api/queries'
-import { CDC_CONFIRM } from '@/lib/cdc'
+import { CDC_CONFIRM, NEW_MIRROR_WAY } from '@/lib/cdc'
 import type { CdcMirror, CdcMirrorTable } from '@/api/types'
 
 const props = defineProps<{
@@ -22,6 +22,8 @@ const props = defineProps<{
   tables: CdcMirrorTable[]
   /** The tables to copy again (`schema.table`), or an empty list for all; null while no dialog is open for it. */
   resnapshot: string[] | null
+  /** Whether the source's kind can copy a table again. */
+  copyable: boolean
 }>()
 const emit = defineEmits<{ 'update:resnapshot': [v: string[] | null] }>()
 
@@ -138,6 +140,7 @@ const deleteWaits = computed(() => !canDelete.value && canStop.value)
         Stop
       </GateButton>
       <GateButton
+        v-if="copyable"
         op="resnapshotCdcMirror"
         :disabled="!['streaming', 'degraded', 'paused'].includes(state)"
         data-testid="ma-resnapshot"
@@ -178,11 +181,14 @@ const deleteWaits = computed(() => !canDelete.value && canStop.value)
       Delete waits: stop the mirror first. Only a mirror that was never started, that failed or that
       was stopped can be deleted.
     </p>
+    <p v-if="!copyable" class="muted" data-testid="ma-no-copy">{{ NEW_MIRROR_WAY }}</p>
     <p class="muted">
       A paused mirror keeps its place and the source keeps the log it needs. Stopping asks what
-      happens to the tables; copying again empties each table and then fills it, so readers see it
-      empty and then partial. The guard keeps the tables read-only for every role but the mirror's
-      own applier; "release tables" removes the guard of tables whose mirror no longer exists.
+      happens to the tables<template v-if="copyable"
+        >; copying again empties each table and then fills it, so readers see it empty and then
+        partial</template
+      >. The guard keeps the tables read-only for every role but the mirror's own applier; "release
+      tables" removes the guard of tables whose mirror no longer exists.
     </p>
   </section>
 

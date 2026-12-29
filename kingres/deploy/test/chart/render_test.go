@@ -364,8 +364,12 @@ func TestPodSecurityAndBehaviour(t *testing.T) {
 					if at(sc, "privileged") != false {
 						t.Errorf("%s/%s: privileged", k, n)
 					}
-					if at(sc, "runAsNonRoot") != true || at(sc, "runAsUser") != 10001 {
-						t.Errorf("%s/%s: not non-root 10001", k, n)
+					wantUser := 10001 // the runner sidecar and its init container have their own user (design cdc-kubernetes.md, section 3)
+					if n == "cdc-runner" || n == "fetch-cdc-drivers" {
+						wantUser = 10002
+					}
+					if at(sc, "runAsNonRoot") != true || at(sc, "runAsUser") != wantUser || at(sc, "runAsGroup") != wantUser {
+						t.Errorf("%s/%s: not non-root %d", k, n, wantUser)
 					}
 					drop, _ := at(sc, "capabilities", "drop").([]any)
 					if len(drop) != 1 || drop[0] != "ALL" {
@@ -479,7 +483,7 @@ func TestEnvironment(t *testing.T) {
 				if at(e, "valueFrom", "secretKeyRef") != nil && n != "KINGRES_METRICS_TOKEN" {
 					t.Errorf("%s comes from a Secret: only the metrics token may", n)
 				}
-				if secretish.MatchString(n) && at(e, "value") != nil && n != "KINGRES_TLS_KEY_FILE" {
+				if secretish.MatchString(n) && at(e, "value") != nil && n != "KINGRES_TLS_KEY_FILE" && n != "KINGRES_SECRETS_KEY_FILE" { // the last is a path, not a secret
 					t.Errorf("%s holds a value in plain text", n)
 				}
 			}
@@ -534,6 +538,12 @@ func TestMajorIsTheSameEverywhere(t *testing.T) {
 			images := map[string]bool{}
 			for _, c := range containers(spec) {
 				img := str(c, "image")
+				if n := str(c, "name"); n == "cdc-runner" || n == "fetch-cdc-drivers" {
+					if !strings.Contains(img, "/kingres/cdc-runner:0.6.0") && !strings.Contains(img, "kingres/cdc-runner:0.6.0") {
+						t.Errorf("the runner image %q is not of the version of the chart", img)
+					}
+					continue
+				}
 				images[img] = true
 				if !regexp.MustCompile(`:[^:@]*-pg` + major + `(-full)?(@sha256:[0-9a-f]{64})?$`).MatchString(img) {
 					t.Errorf("the image %q does not carry -pg%s", img, major)
@@ -557,8 +567,8 @@ func TestMajorIsTheSameEverywhere(t *testing.T) {
 				t.Errorf("the output mentions -pg%s", other)
 			}
 			// The default tag is the app version with the major.
-			if !strings.Contains(raw2, "kingres/kingres:0.5.6-pg"+major) && !strings.Contains(name, "variant") {
-				t.Errorf("the default image tag is not 0.5.6-pg%s", major)
+			if !strings.Contains(raw2, "kingres/kingres:0.6.0-pg"+major) && !strings.Contains(name, "variant") {
+				t.Errorf("the default image tag is not 0.6.0-pg%s", major)
 			}
 		})
 	}

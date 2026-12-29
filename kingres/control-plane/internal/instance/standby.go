@@ -135,7 +135,7 @@ func (m *Manager) InitStandby(ctx context.Context, s StandbySpec) (err error) {
 	}
 	defer func() {
 		if err != nil {
-			if rmErr := os.RemoveAll(dir); rmErr != nil {
+			if rmErr := m.removeTree(dir); rmErr != nil {
 				m.log.Error("removing failed standby directory", "dir", dir, "error", rmErr)
 			}
 			_ = os.RemoveAll(sock)
@@ -182,6 +182,9 @@ func (m *Manager) InitStandby(ctx context.Context, s StandbySpec) (err error) {
 		return fmt.Errorf("instance: pg_basebackup: %w: %s", runErr, out)
 	}
 	if err := removeMovedWalDirs(data); err != nil {
+		return err
+	}
+	if err := endCopiedHold(data); err != nil {
 		return err
 	}
 	if s.PickPort != nil {
@@ -312,6 +315,9 @@ func (m *Manager) syncAccessLocked(from, to int, osUser, src, dst string) (bool,
 		}
 		changed = true
 	}
+	if !m.IsWritable(to) {
+		dropHold(dst) // a standby has no hold; copies made by releases up to 0.5.6 can have the file of a held primary
+	}
 	// The record of the transfer rules goes with the text: a standby that is promoted writes pg_hba.conf from its own record, and a record that it never had would
 	// drop the rules of the transfers at the first write.
 	if from != to {
@@ -320,6 +326,65 @@ func (m *Manager) syncAccessLocked(from, to int, osUser, src, dst string) (bool,
 			return changed, err
 		}
 		changed = changed || c
+	}
+	return changed, nil
+}
+
+// EnsureCopyAccess makes the access files of a data directory that was put into the instance (a restore) let kingresd in, when the instance is a copy of another server's
+// data: its service role has that server's password, so kingresd logs in by peer authentication, and a directory that was taken from the instance while it was an
+// original has neither the rule nor the line of pg_ident.conf. The rules of a held directory are changed behind the hold and in it. It does nothing for an instance
+// that is not a copy (the peer rule of a directory that was taken from a copy lets the original in as well, by the same operating system user). A directory without a
+// readable pg_hba.conf or pg_ident.conf is an error. It reports whether it changed anything and reloads a running instance then.
+func (m *Manager) EnsureCopyAccess(ctx context.Context, id int, osUser string) (bool, error) {
+	if !m.IsCopy(id) {
+		return false, nil
+	}
+	data, err := m.DataDir(id)
+	if err != nil {
+		return false, err
+	}
+	changed, err := ensureCopyAccessLocked(data, osUser)
+	if err != nil || !changed {
+		return false, err
+	}
+	if up, _ := m.Running(ctx, id); up {
+		return true, m.Reload(ctx, id)
+	}
+	return true, nil
+}
+
+func ensureCopyAccessLocked(data, osUser string) (bool, error) {
+	defer hbaLock(data)()
+	if _, err := hbaName(osUser); err != nil {
+		return false, err
+	}
+	rules, err := rulesAt(data)
+	if err != nil {
+		return false, fmt.Errorf("instance: reading pg_hba.conf: %w", err)
+	}
+	active, err := os.ReadFile(filepath.Join(data, "pg_hba.conf")) //nolint:gosec // fixed names below the manager root
+	if err != nil {
+		return false, fmt.Errorf("instance: reading pg_hba.conf: %w", err)
+	}
+	identPath := filepath.Join(data, "pg_ident.conf")
+	ident, err := os.ReadFile(identPath) //nolint:gosec // fixed names below the manager root
+	if err != nil {
+		return false, fmt.Errorf("instance: reading pg_ident.conf: %w", err)
+	}
+	want := withStandbyAccessRule(string(rules), true)
+	want = withBackupAccessRule(want, strings.Contains(want, backupAccessLine) || strings.Contains(want, copyBackupAccessLine), true)
+	changed := false
+	if want != string(rules) || !strings.Contains(string(active), "peer map="+StandbyIdentMap) {
+		if err := writeRulesAt(data, want); err != nil {
+			return false, err
+		}
+		changed = true
+	}
+	if wantIdent := withStandbyIdentLine(string(ident), osUser, true); wantIdent != string(ident) {
+		if err := writeAtomic(identPath, []byte(wantIdent)); err != nil {
+			return false, err
+		}
+		changed = true
 	}
 	return changed, nil
 }
@@ -346,6 +411,9 @@ func (m *Manager) Rewind(ctx context.Context, id int, conninfo string) (string, 
 	out, err := m.run(ctx, "pg_rewind", "--progress", "--target-pgdata="+data, "--source-server="+conninfo)
 	if err != nil {
 		return out, fmt.Errorf("instance: pg_rewind: %w: %s", err, out)
+	}
+	if err := endCopiedHold(data); err != nil {
+		return out, err
 	}
 	return out, os.WriteFile(filepath.Join(data, "standby.signal"), nil, 0o600)
 }
@@ -428,7 +496,7 @@ func (m *Manager) RebaseStandby(ctx context.Context, id int, s StandbySpec) erro
 	if err := m.moveGuard(ctx, id, opRebuild); err != nil {
 		return err
 	}
-	if up, err := m.Running(ctx, id); err != nil || up {
+	if up, err := m.RunningOrUnfinishedCopy(ctx, id); err != nil || up {
 		if err != nil {
 			return err
 		}
@@ -473,6 +541,9 @@ func (m *Manager) RebaseStandby(ctx context.Context, id int, s StandbySpec) erro
 		return fmt.Errorf("instance: pg_basebackup: %w: %s", runErr, out)
 	}
 	if err := removeMovedWalDirs(data); err != nil {
+		return err
+	}
+	if err := endCopiedHold(data); err != nil {
 		return err
 	}
 	// The list is read after the copy (see InitStandby): a change during the copy must reach the standby.
@@ -553,4 +624,55 @@ func (m *Manager) seedStandbyOverride(data string) error {
 		_ = os.Remove(filepath.Join(data, ConfigFileName+suffix))
 	}
 	return nil
+}
+
+// keptConfigName is the copy of the override file of an instance that is rebuilt, next to its data directory.
+const keptConfigName = "kingres-config.kept"
+
+// KeepOwnConfig puts the override file of instance id aside before its data directory is rewound or replaced. A copy
+// that is there already stays: it is the one of an attempt that did not finish, and the data directory may hold the
+// primary's file by now.
+func (m *Manager) KeepOwnConfig(id int) error {
+	dir, err := m.Dir(id)
+	if err != nil {
+		return err
+	}
+	kept := filepath.Join(dir, keptConfigName)
+	if _, err := os.Stat(kept); err == nil || !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	text := []byte(EmptyConfigText)
+	b, err := os.ReadFile(filepath.Join(dir, "pgdata", ConfigFileName)) //nolint:gosec // fixed names below the manager root
+	switch {
+	case err == nil:
+		text = b
+	case !errors.Is(err, os.ErrNotExist):
+		return err
+	}
+	return writeAtomic(kept, text)
+}
+
+// RestoreOwnConfig writes the file that KeepOwnConfig put aside into the data directory, and removes the files that
+// belong to the instance that was copied.
+func (m *Manager) RestoreOwnConfig(id int) error {
+	dir, err := m.Dir(id)
+	if err != nil {
+		return err
+	}
+	kept := filepath.Join(dir, keptConfigName)
+	b, err := os.ReadFile(kept) //nolint:gosec // fixed name below the manager root
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	data := filepath.Join(dir, "pgdata")
+	if err := writeAtomic(filepath.Join(data, ConfigFileName), b); err != nil {
+		return err
+	}
+	for _, suffix := range []string{".good", ".prev", ".rolledback"} {
+		_ = os.Remove(filepath.Join(data, ConfigFileName+suffix))
+	}
+	return os.Remove(kept)
 }

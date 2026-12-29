@@ -312,8 +312,32 @@ func TestRestoreToTheEndOfTheArchive(t *testing.T) {
 	if _, err := r.rs.StartPaused(ctx, p); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.rs.Promote(ctx, p); err != nil {
+	// down between the replay and the promotion: the promotion cannot be made until the instance was started again, and the start replays to the pause once more
+	if err := r.host.Stop(ctx, p.InstanceID); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := r.rs.Promote(ctx, p); err == nil {
+		t.Fatal("an instance that is down was promoted")
+	}
+	if _, err := r.rs.StartPaused(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	tl, err := r.rs.Promote(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := r.rs.Promote(ctx, p); err != nil || again != tl {
+		t.Fatalf("a second promotion: %d %v, want %d", again, err, tl)
+	}
+	// a restore that goes on after a kingresd was started again asks for the start once more: the promoted instance, which went down with it, runs again
+	if err := r.host.Stop(ctx, p.InstanceID); err != nil {
+		t.Fatal(err)
+	}
+	if reached, err := r.rs.StartPaused(ctx, p); err != nil || reached != "promoted" {
+		t.Fatalf("%q %v", reached, err)
+	}
+	if up, err := r.host.Running(ctx, p.InstanceID); err != nil || !up {
+		t.Fatalf("the promoted instance does not run: %v %v", up, err)
 	}
 	c := r.conn()
 	// everything archived is back (rows up to 2200), what was not archived (the last 100) is the bound of an instance restore

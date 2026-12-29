@@ -149,6 +149,12 @@ type LevelUnprovable struct {
 	Reason string
 }
 
+// Journal is something the runner did to the data that the mirror's journal must show; not part of the stream. Today: the first zero date of a NOT NULL column that it
+// wrote as 0001-01-01 (code zero_date_converted; Table is "database.table" of the source).
+type Journal struct {
+	Code, Table, Column string
+}
+
 // Alive is the runner's life sign every 5 s; not part of the stream.
 type Alive struct {
 	RSSBytes       int64
@@ -387,6 +393,19 @@ func Decode(payload []byte) (Frame, error) {
 			return nil, err
 		}
 		return &LevelReached{Nonce: x.Nonce, ReadPosition: x.ReadPosition}, nil
+	case "journal":
+		var x struct {
+			Code   string `json:"code"`
+			Table  string `json:"table"`
+			Column string `json:"column"`
+		}
+		if err := json.Unmarshal(payload, &x); err != nil {
+			return nil, err
+		}
+		if x.Code != "zero_date_converted" {
+			return nil, fmt.Errorf("cdcframe: unknown journal code %q", x.Code)
+		}
+		return &Journal{Code: x.Code, Table: x.Table, Column: x.Column}, nil
 	case "levelUnprovable":
 		var x struct {
 			Nonce  string `json:"nonce"`

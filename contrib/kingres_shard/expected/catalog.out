@@ -29,6 +29,7 @@ SELECT c.relname
  extension_registry
  local_node
  map_version
+ move_grant
  move_marker
  node
  pending_node
@@ -37,7 +38,7 @@ SELECT c.relname
  table_operation
  table_operation_item
  table_operation_lock
-(28 rows)
+(29 rows)
 
 SELECT conrelid::regclass AS tbl, conname, contype
   FROM pg_constraint
@@ -86,6 +87,7 @@ SELECT conrelid::regclass AS tbl, conname, contype
  dtx_unconfirmed      | dtx_unconfirmed_pkey            | p
  extension_registry   | extension_registry_pkey         | p
  extension_registry   | extension_registry_state_check  | c
+ move_grant           | move_grant_pkey                 | p
  move_marker          | move_marker_pkey                | p
  node                 | node_group_id_check             | c
  node                 | node_host_port_key              | u
@@ -106,7 +108,7 @@ SELECT conrelid::regclass AS tbl, conname, contype
  table_operation      | table_operation_phase_check     | c
  table_operation      | table_operation_pkey            | p
  table_operation      | table_operation_verified_check  | c
-(61 rows)
+(62 rows)
 
 -- Nothing is created outside the kingres schema.
 SELECT count(*) AS tables_outside_kingres

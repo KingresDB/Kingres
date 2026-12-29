@@ -534,7 +534,7 @@ func TestSetupOperationsGetTheirTokenFromAFileAndNoBearer(t *testing.T) {
 	e := newEnv(t, f)
 	tok := filepath.Join(e.dir, "setup-token")
 	os.WriteFile(tok, []byte("one-time\n"), 0o600)
-	code, out, errs := e.run("api", "call", "checkSetupToken", "--secret-header", "X-Setup-Token="+tok)
+	code, out, errs := e.run("api", "call", "checkSetupToken", "--secret-header", "X-Setup-Token="+tok, "--yes")
 	if code != 0 {
 		t.Fatalf("exit %d %s", code, errs)
 	}
@@ -719,6 +719,8 @@ func TestCommandsCallTheOperationsTheyClaim(t *testing.T) {
 		check(t, "config preview", f)
 		e.run("config", "apply", "--set", "cluster:work_mem=1MB")
 		check(t, "config apply", f)
+		e.run("config", "ready", "--change", "7")
+		check(t, "config ready", f)
 		e.run("ledger", "proof", "d", "--schema", "s", "--table", "t", "--key", "id=1")
 		check(t, "ledger proof", f)
 		e.run("query", "--database", "d", "select 1")
@@ -740,11 +742,11 @@ func TestCommandsCallTheOperationsTheyClaim(t *testing.T) {
 	// ones above are the commands that are code. A code command added without a scenario here
 	// must be added to this list.
 	covered := map[string]bool{"login": true, "logout": true, "task wait": true, "table import": true, "table export": true, "export download": true,
-		"database export": true, "database import": true, "database validate-archive": true, "config preview": true, "config apply": true,
+		"database export": true, "database import": true, "database validate-archive": true, "config preview": true, "config apply": true, "config ready": true,
 		"ledger proof": true, "query": true, "api call": true, "api list": true, "version": true, "upgrade upload add": true,
 		"settings trusted-owners list": true, "settings trusted-owners add": true, "settings trusted-owners remove": true, "openapi": true,
-		// the local exits of the archive call no operation: they run the server binary on this host (backup archive abandon, backup summaries off, backup restore rollback-local)
-		"backup archive abandon": true, "backup summaries off": true, "backup restore rollback-local": true,
+		// the local exits of the archive call no operation: they run the server binary on this host (backup archive abandon, backup summaries off, backup restore rollback-local and resume-local)
+		"backup archive abandon": true, "backup summaries off": true, "backup restore rollback-local": true, "backup restore resume-local": true,
 		// the pair of keys of a public-key repository is made on this machine and calls no operation
 		"backup key generate": true,
 		// stop-all lists the mirrors and stops each active one with stopCdcMirror

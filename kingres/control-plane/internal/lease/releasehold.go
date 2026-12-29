@@ -15,6 +15,9 @@ import (
 // ErrNotHeldBack is returned by ReleaseHold when the lease directory holds no hand-over marker of the group.
 var ErrNotHeldBack = errors.New("lease: the primary of the group is not held back for a hand-over")
 
+// ErrNotWaiting is returned by DeclareHeldLost when the primary of the group is not held back waiting for its lease.
+var ErrNotWaiting = errors.New("lease: the primary of the group is not held back waiting for its lease on this server")
+
 // ReleaseHold is the offline end of the hold of a primary that a planned hand-over left behind, for the case that no server can end it (the operator's local command
 // of kingresd, with kingresd stopped; nothing else calls it). dir is the lease directory of the data directory. It needs the hand-over marker of the group, and refuses
 // when the hand-over was recorded for another server than lost: the declaration must name the server the group was handed to (or the hold has no record). It writes the

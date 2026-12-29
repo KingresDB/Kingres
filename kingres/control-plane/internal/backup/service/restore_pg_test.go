@@ -166,8 +166,11 @@ func TestPlanAndStartOfATableRestoreOnTheSystemDatabase(t *testing.T) {
 	if len(g.Backups) != 1 || g.Backups[0] != label || !g.ArchiveComplete || g.WALRange.Count != 5 || g.Target.Kind != "name" || g.Target.Value != "rp-1" || plan.Digest == "" {
 		t.Fatalf("the plan: %+v", plan)
 	}
-	if !g.EstimateInputs.DownloadMeasured || g.EstimateInputs.DownloadMegabytesPerSecond != 50 {
-		t.Errorf("the estimate did not use the probe: %+v", g.EstimateInputs)
+	// The repository is a directory: the rate of its probe (50 MB/s here) is a read of the page cache, so the plan shows no download rate and the estimate is the replay alone
+	// (TestPlanReadRateIgnoresTheProbeOfADirectory has the other kinds).
+	replayOnly := int64(float64(g.EstimateInputs.WALBytes)/(g.EstimateInputs.ReplayMegabytesPerSecond*1e6)) + 1
+	if g.EstimateInputs.DownloadMeasured || g.EstimateInputs.DownloadMegabytesPerSecond != 0 || g.EstimatedSeconds != replayOnly {
+		t.Errorf("the estimate of a directory repository counts a download: %d s, %+v", g.EstimatedSeconds, g.EstimateInputs)
 	}
 	if len(plan.Servers) != 1 || plan.Servers[0].ServerID != "a" || plan.Servers[0].DiskFreeBytes <= 0 {
 		t.Errorf("the servers: %+v", plan.Servers)

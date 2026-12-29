@@ -11,7 +11,7 @@ it, and a statement that spans groups is answered by reading the other groups
 (the distributed scan, which stays the fallback of every read, ADR 0022) or, when
 that is cheaper, by running it on the groups (pushdown).
 
-This is version 0.9 (`default_version` of `kingres_shard.control`). It builds on
+This is version 0.15 (`default_version` of `kingres_shard.control`). It builds on
 PostgreSQL 18.7 and 19.0 from one source (ADR 0023; the differences are in
 `src/pg_compat.h`). What it provides:
 
@@ -242,12 +242,12 @@ each of them says so at its start and the wording of its time is kept.
   database, so every node needs a role of that name, and `pg_hba.conf` (and the
   password file, if used) must let the nodes in. Credentials are never stored
   in the catalog. SSL options are set with `kingres_shard.node_conninfo`.
-- `CREATE EXTENSION kingres_shard` installs version 0.9 (the `default_version` of the control file);
-  `ALTER EXTENSION kingres_shard UPDATE` upgrades a 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7 or 0.8 installation
-  (the files are `kingres_shard--0.1.sql` to `kingres_shard--0.9.sql`, the install scripts of each version, and
-  `kingres_shard--0.1--0.2.sql` to `kingres_shard--0.8--0.9.sql`, one upgrade script for each step; the chain is
-  0.1 -> 0.2 -> 0.3 -> 0.4 -> 0.5 -> 0.6 -> 0.7 -> 0.8 -> 0.9, and the catalog is identical to a
-  fresh 0.9 one; the `upgrade` regression test compares the two). Earlier versions were never released: 0.1.0 is the
+- `CREATE EXTENSION kingres_shard` installs version 0.15 (the `default_version` of the control file);
+  `ALTER EXTENSION kingres_shard UPDATE` upgrades an installation of any version from 0.1 to 0.14
+  (the files are `kingres_shard--0.1.sql` to `kingres_shard--0.15.sql`, the install scripts of each version, and
+  `kingres_shard--0.1--0.2.sql` to `kingres_shard--0.14--0.15.sql`, one upgrade script for each step; the chain is
+  0.1 -> 0.2 -> ... -> 0.14 -> 0.15, and the catalog is identical to a
+  fresh 0.15 one; the `upgrade` regression test compares the two). Earlier versions were never released: 0.1.0 is the
   first release of KingresDB and ships 0.9, so a new installation starts at 0.9 and the older scripts
   exist for the chain and for the test. Transactions that 0.4
   prepared and that are pending at the upgrade are resolved in the old identifier format
@@ -603,7 +603,7 @@ and the sequence `colocation_id_seq`. Node-local and never synchronised: `local_
 `table_operation`, `table_operation_item`, `table_operation_lock`, `table_old_copy` and `add_node_progress`.
 
 `create_distributed_table` takes an ordinary, permanent, table (or one partitioned by RANGE or LIST: see "User-partitioned tables")
-that may hold rows, without inheritance, triggers, rules, row-level security (enabled, forced or with a
+that may hold rows, without inheritance, triggers (on the table or on a partition), rules, row-level security (enabled, forced or with a
 policy) or exclusion constraints, on a type with a default hash operator
 class and extended hash function. Every unique constraint or unique index must
 include the distribution column; the error names the offending object. The
@@ -611,6 +611,7 @@ table is recreated as a hash-partitioned table with the same columns,
 defaults, identity and generated columns, `NOT NULL`, check, unique and foreign key
 constraints and indexes, the sequences owned by its columns (each node's state is raised to the largest value of the
 column on that node, and the state of this node is kept when it is higher), its
+Extended statistics are not carried to the new table: each is named in a warning, to be created again.
 owner, its table and column privileges and its comments, and its rows are
 moved to the groups that own their buckets. The colocation group is the one of
 `colocate_with`, else an existing group with the same type, collation and
@@ -876,8 +877,10 @@ reports `dist_partition_mismatch` (node, leaf) for a leaf that the catalog lists
 **Moving a bucket of a user-partitioned table.** The bucket partition `<table>_bNNNN` is a tree, and the move moves the tree: the copy on the target is
 made with the same key and one leaf per user partition, each with its bound, its owner and its access method (read from the source, so a leaf that was
 converted keeps its format); the check that makes the attach at the switch free of a scan is on the root and is inherited by the leaves; the publication
-of the source names the bucket partition and publishes through it (`publish_via_partition_root`, only when a table of the group is user-partitioned),
-so the number of table-sync workers does not grow with the number of leaves; the switch attaches and detaches the root as before. The orphan that the
+of the source names the bucket partition and publishes its leaves under their own names (`publish_via_partition_root = false`; the copy on the target has
+leaves of the same names), so every table of the copy is read with a plain `COPY <table> TO`, which plans nothing and so runs no function of an index or
+a constraint on the source; each leaf is a table of the subscription with a table synchronization of its own (at most
+`max_sync_workers_per_subscription` at a time), and the move waits for every one; generated columns are not sent, the target computes them; the switch attaches and detaches the root as before. The orphan that the
 source keeps is the detached tree: its leaves and their indexes get names of the orphan and go to schema `kingres` with it, so that a bucket that comes
 back finds the names `<partition>_bNNNN` free, and dropping the orphan drops them. `kingres.buckets.partition_size` is the size of all the leaves. A
 partition that is created while a move runs is refused by the guard of the group. `check_cluster()` does not list an orphan that is a partitioned table
@@ -1317,15 +1320,39 @@ distributed or reference table is handled by the ProcessUtility hook:
   that includes the distribution column, foreign key from a distributed table to
   a reference table or to a colocated distributed table on the distribution
   column, or between reference tables; no exclusion, no `USING INDEX`), `DROP
-  CONSTRAINT`, `VALIDATE CONSTRAINT`, `OWNER TO`; `RENAME COLUMN` (not the
+  CONSTRAINT`, `VALIDATE CONSTRAINT`, `OWNER TO`, `ALTER COLUMN ... TYPE`
+  (below); `RENAME COLUMN` (not the
   distribution column) and `RENAME TO` (the bucket partitions are renamed on
   every node); `CREATE INDEX` and `DROP INDEX` (not `CONCURRENTLY`); `DROP
   TABLE`; `TRUNCATE`; `GRANT` and `REVOKE` on named tables; `COMMENT` on the
   table and its columns.
+- **`ALTER COLUMN ... TYPE`**: every node rewrites its own partitions (or its
+  copy of a reference table) in the same two-phase transaction, so it is all or
+  nothing; the table is locked (`ACCESS EXCLUSIVE`) for the whole rewrite on
+  every node, one node after another, and it waits or is refused like the other
+  statements during a bucket move and when a node is down. PostgreSQL treats
+  indexes, defaults, checks, generated columns and foreign keys as usual (a key
+  whose types can no longer be compared is refused). Refused: the distribution
+  column (the rows would belong to other buckets); a `USING` expression that
+  uses anything but the columns of the table, constants and built-in immutable
+  functions and operators on built-in types (not a function of your own, not
+  `random()` or `now()`, not a text such as `'now'` or a table name, not a
+  conversion of stored text to a date or time); without `USING`, a conversion
+  from or to `money` and one through a cast function that no extension owns.
+  A conversion that depends on `TimeZone`, `DateStyle` or `IntervalStyle`
+  (`timestamp` to `timestamptz`) is done with the settings of your session on
+  every node. A table under `kingres_ledger` is refused by the ledger.
+- **Ownership.** The bucket partitions belong to the table's owner, and
+  `OWNER TO` moves them along. A table distributed by a release before 0.6.0 is
+  repaired by the first `ALTER TABLE`, `RENAME` or `CREATE INDEX` of the owner,
+  on every node.
+- **Copies of rows** that the extension makes run as the owner of the table
+  (`owner_exec.c`): the expressions of the table are evaluated as that owner.
+  The privileges of the copy statement are those of the superuser that runs it.
 - **Local** (they act on one node by nature): `VACUUM`, `ANALYZE`, `REINDEX`,
   `LOCK`, `EXPLAIN`.
 - **Refused** with `<statement> is not supported on distributed tables yet`:
-  everything else, among them `ALTER COLUMN ... TYPE`, `SET SCHEMA`, `ATTACH`
+  everything else, among them `SET SCHEMA`, `ATTACH`
   and `DETACH PARTITION` of a table that is not user-partitioned (see "User-partitioned tables"), triggers, rules, policies, statistics objects,
   `CLUSTER`, `CREATE INDEX CONCURRENTLY`, `COPY ... FROM` into a reference table or a bucket partition (into a distributed table it is routed, see "Bulk writes through the row router"), row-level security,
   storage parameters, `ALTER INDEX`.
@@ -2799,8 +2826,8 @@ A bucket of a columnar distributed table moves like any other (design 9.3 and 11
   library preloaded, as for any columnar write; the target must have `kingres_columnar` (its parent table is columnar, so the access method is there).
 - **What is checked:** the installed `kingres_columnar` is 0.2 or later on the source (otherwise the refusal above), the access method is columnar (another one is refused),
   and the target can make the table (its parent has the access method).
-- The switch, the old copy kept until `move_cleanup_delay` and `check_cluster` are the same as for a heap bucket.  The switch of a user-partitioned bucket publishes the root with
-  `publish_via_partition_root`; a columnar leaf is delivered to the target's tree like a heap leaf (`t/274`: rows inserted during the move into both kinds of leaf).
+- The switch, the old copy kept until `move_cleanup_delay` and `check_cluster` are the same as for a heap bucket.  A move of a user-partitioned bucket publishes every leaf
+  under its own name; a columnar leaf is delivered to the leaf of the target's tree like a heap leaf (`t/274`: rows inserted during the move into both kinds of leaf).
 
 Limit: the design has the move call `columnar_compact` on the copy before the switch, to merge the small stripes that the apply worker makes; version 0.9 does not
 (the stripes of the initial copy are full; the stripes of the changes of the move are as many as the source transactions: run `kingres.columnar_compact` on the bucket partition

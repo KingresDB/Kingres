@@ -48,6 +48,9 @@ type Ports interface {
 	Promote(ctx context.Context, server string, r failover.PromoteRequest) (failover.PromoteAnswer, error)
 	// FreezeLocal marks group 0 frozen on this server (the synchronous list is not emptied while it lasts).
 	FreezeLocal(ctx context.Context, ttl time.Duration) error
+	// UnfreezeLocal lifts the freeze that FreezeLocal made (not one of a failover task): the standby is promoted, or this server is no longer the one that
+	// promotes it.
+	UnfreezeLocal(ctx context.Context) error
 	// Continue asks another candidate to resume the bootstrap at B4 with the same journal (the lease was handed to it).
 	Continue(ctx context.Context, server string, j journal.Journal) error
 	// Catalog is the extension's side on the promoted instance of this server (valid from B5 on).
@@ -334,7 +337,13 @@ func (r *Runner) resume(ctx context.Context, j journal.Journal) (Result, error) 
 		}
 		// The freeze of B2 lapses (ten minutes) and is memory of the agent that a restart may have lost: every step after it asks for it again,
 		// so a bootstrap that waits long (the old lease, a promoted instance that starts) or that a restart interrupted never runs without it.
-		if s.name != journal.StepDecide && s.name != journal.StepFreeze && r.Journal.IsDone(journal.StepFreeze) {
+		// Once the standby is promoted the freeze is lifted, and at once: the list of the new primary names its standbys as soon as they stream (issue 122). A
+		// resumed run lifts it too: the freeze is kept on disk.
+		if r.Journal.IsDone(journal.StepPromote) {
+			if err := r.P.UnfreezeLocal(ctx); err != nil {
+				r.logf("the freeze of the map group could not be lifted; it lapses by itself: %v", err)
+			}
+		} else if s.name != journal.StepDecide && s.name != journal.StepFreeze && r.Journal.IsDone(journal.StepFreeze) {
 			if err := r.P.FreezeLocal(ctx, dur(r.FreezeTTL, 10*time.Minute)); err != nil {
 				return res, err
 			}
@@ -346,6 +355,9 @@ func (r *Runner) resume(ctx context.Context, j journal.Journal) (Result, error) 
 		}
 		if stop {
 			// handed over to another candidate: this server is done and the journal says so
+			if err := r.P.UnfreezeLocal(ctx); err != nil {
+				r.logf("the freeze of the map group could not be lifted; it lapses by itself: %v", err)
+			}
 			cur, _ = r.Journal.Current()
 			return Result{HandedTo: handedTo(cur)}, nil
 		}
@@ -548,8 +560,9 @@ func (r *Runner) pin(ctx context.Context, j journal.Journal) (bool, error) {
 		return false, failover.Fail(failover.CodeNoCandidate, true, "no standby of the map group can be promoted: %s", ch.Message)
 	}
 	if !failover.Accepts(ch.Verdict, j.AllowDataLoss) {
-		r.P.Alert(ctx, "failoverNeedsDecision", "critical", "group:0", "The failover of the map group could lose data: "+ch.Message, true)
-		reason := fmt.Sprintf("The failover of the map group could lose data (%s): %s Repeat the request with allowDataLoss set to true if you accept it.", ch.Verdict, ch.Message)
+		r.P.Alert(ctx, "failoverNeedsDecision", "critical", "group:0", "The failover of the map group could lose data: "+ch.Message+" Bring server "+j.OldServer+" back and give up the move (kingres-cli failover abandon --reason TEXT), which loses nothing; accept the loss only when it is lost for good.", true)
+		// The way that gives up nothing comes first: an operator who reads only that data could be lost must not take that for the only way on.
+		reason := fmt.Sprintf("The failover of the map group could lose data (%s): %s Nothing is lost when server %s is brought back and this move is given up (abandonMapGroupBootstrap: \"Give up the move of the manager\" in the console, or kingres-cli failover abandon --reason TEXT). Only when that server is lost for good, repeat the request with allowDataLoss set to true.", ch.Verdict, ch.Message, j.OldServer)
 		if j.Planned != nil && j.Planned.Hard {
 			// The old leader is stopped and its task cannot take a request: the one that runs this bootstrap does.
 			reason += " Send the request to server " + r.P.Self() + ", which runs the bootstrap; the old leader was stopped."
@@ -763,22 +776,34 @@ func (r *Runner) catalogFollows(ctx context.Context, j journal.Journal) (bool, e
 		if id == 0 {
 			return false, failover.Fail(failover.CodeBadPromoteTarget, false, "the catalog of database %s does not have the standby of the map group (%s:%d)", db, newN.Host, newN.Port)
 		}
-		if u, ok := cat.(catalogExtensionUpdater); ok {
-			// the version of the extension of the promoted instance must be the library's before promote_node; a failure (a time-out included: the update must not hold the
-			// failover while a session of the new primary holds a lock that promote_node itself would release) is told and left to promote_node's own answer
+		// the version of the extension of the promoted instance must be the library's before promote_node: asked before each call until it has succeeded once. A failure
+		// (a time-out included: the update must not hold the failover while a session of the new primary holds a lock that promote_node itself would release) is told,
+		// once per cause, and left to promote_node's own answer.
+		updated, why := false, ""
+		update := func(ctx context.Context) {
+			u, ok := cat.(catalogExtensionUpdater)
+			if !ok || updated {
+				return
+			}
 			uctx, ucancel := context.WithTimeout(ctx, dur(r.ExtensionWait, 90*time.Second))
+			defer ucancel()
 			from, to, uerr := u.EnsureExtensionCurrent(uctx, db)
-			ucancel()
-			switch {
-			case uerr != nil:
-				_ = r.Journal.Event(journal.StepCatalog, "extensionUpdateFailed", map[string]any{"database": db, "error": uerr.Error()})
-			case to != "":
+			if uerr != nil {
+				if uerr.Error() != why {
+					why = uerr.Error()
+					_ = r.Journal.Event(journal.StepCatalog, "extensionUpdateFailed", map[string]any{"database": db, "error": why})
+				}
+				return
+			}
+			updated, why = true, ""
+			if to != "" {
 				_ = r.Journal.Event(journal.StepCatalog, "extensionUpdated", map[string]any{"database": db, "extension": "kingres_shard", "from": from, "to": to})
 			}
 		}
 		for {
 			o := r.PromoteNodeOp
 			o.NewNode, o.Group, o.DB = id, Group, db
+			o.BeforeCall = update
 			o.Event = func(kind string, d map[string]any) { _ = r.Journal.Event(journal.StepCatalog, kind, d) }
 			out, err := failover.RunPromoteNode(ctx, cat, o)
 			if err == nil {
@@ -788,6 +813,9 @@ func (r *Runner) catalogFollows(ctx context.Context, j journal.Journal) (bool, e
 			var pe *failover.PauseError
 			if !errors.As(err, &pe) {
 				return false, err
+			}
+			if why != "" {
+				pe.Reason += "; kingres_shard on the new primary could not be updated: " + why
 			}
 			if r.now().Sub(started) > dur(r.CatalogWait, 10*time.Minute) {
 				return false, err
@@ -908,12 +936,37 @@ func (r *Runner) openGate(ctx context.Context, j journal.Journal) (bool, error) 
 	if ok, err := r.P.CheckAuthority(ctx); err == nil && !ok {
 		r.P.Alert(ctx, AlertAuthority, "critical", "cluster", AuthorityMessage, true)
 		_ = r.Journal.Event(journal.StepGateOpen, "certificateAuthorityMissing", nil)
+		// The report rows were written at B7, so the warning is added to them here (issue 123): the failover ends "completedWithWarnings" and names it.
+		if w, ok := r.P.(runWarner); ok && r.taskID(j) > 0 {
+			if werr := w.WarnRun(ctx, r.taskID(j), journal.StepGateOpen, "certificateAuthorityMissing", map[string]any{"message": AuthorityMessage}); werr != nil {
+				_ = r.Journal.Event(journal.StepGateOpen, "certificateAuthorityWarningNotRecorded", map[string]any{"error": werr.Error()})
+			}
+		}
 	} else if err == nil {
 		r.P.Alert(ctx, AlertAuthority, "critical", "cluster", "", false)
 	}
 	// The bootstrap is over: a warning that it raised while it waited (no majority, a lease still held by the old leader) is not true any more.
 	r.P.Alert(ctx, "failoverBlocked", "warning", "group:0", "", false)
 	return false, r.Journal.Event(journal.StepGateOpen, "gateOpened", nil)
+}
+
+// runWarner is what the ports may offer besides Ports: adding an event to the report of the run of a task.
+type runWarner interface {
+	WarnRun(ctx context.Context, taskID int64, step, kind string, detail map[string]any) error
+}
+
+// taskID is the task whose report this bootstrap writes: the one it recorded, or the old leader's task of a planned switchover.
+func (r *Runner) taskID(j journal.Journal) int64 {
+	if cur, ok := r.Journal.Current(); ok {
+		j = cur
+	}
+	if j.TaskID > 0 {
+		return j.TaskID
+	}
+	if j.Planned != nil {
+		return j.Planned.TaskID
+	}
+	return 0
 }
 
 // AlertAuthority is the alert of a new leader that has no key of the certificate authority.

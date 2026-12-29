@@ -312,3 +312,20 @@ func TestCdcMirrorStopAll(t *testing.T) {
 		t.Fatalf("exit %d stops %d\n%s%s", code, stops, out, errs)
 	}
 }
+
+// "cdc cutover show" prints the column defaults that the cutover will set (issue 121).
+func TestCutoverShowPrintsTheColumnDefaults(t *testing.T) {
+	f := newFake(t, func(w http.ResponseWriter, r *http.Request, body []byte) {
+		writeJSONBody(w, 200, `{"mirrorId":4,"phase":"plan","plan":{"columnDefaults":[{"table":"app.orders","column":"status","expression":"'new'::text"}],"defaultsPlanned":true,"notCarried":["app.orders: default of column x (f()): no"]}}`)
+	})
+	e := newEnv(t, f)
+	code, out, errs := e.run("cdc", "cutover", "show", "4")
+	if code != 0 {
+		t.Fatalf("exit %d %q", code, errs)
+	}
+	for _, want := range []string{"plan.columnDefaults", `"column":"status"`, "default of column x"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in\n%s", want, out)
+		}
+	}
+}

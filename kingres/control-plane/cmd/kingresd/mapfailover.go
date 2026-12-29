@@ -29,6 +29,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover/mapgroup"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fwdproof"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/lease"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/membership"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pki"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
@@ -78,6 +79,9 @@ type mapFailover struct {
 	// inRecovery asks the instance of the standby that this server would promote whether it is still in recovery (nil: it cannot be asked, and a promotion that was begun is
 	// then never given up).
 	inRecovery func(ctx context.Context) (bool, error)
+	// releaseFails is the fault that makes a give-up leave the lease of its bootstrap held and renewed (nil: none).
+	releaseFails func() bool
+	dropAdoption func() // forgets the adoption of a bootstrap that is given up (nil: none)
 	// lifecycleLock takes the standby agent's lifecycle lock, which the promoting call holds across pg_promote (nil: none is taken, a test without an agent); resumeOldLeader
 	// asks the old leader's server to end the hold of its primary (F6-01, F6-02).
 	lifecycleLock   func(ctx context.Context) (func(), error)
@@ -94,8 +98,12 @@ type mapFailover struct {
 	memberList      func(ctx context.Context) ([]string, error)
 	candidateOf     func(ctx context.Context) (string, error) // the server that runs the bootstrap (nil: chosen from the standbys of the map group)
 	heldBack        func() bool
-	endHold         func(ctx context.Context) error
+	epochHeld       func() bool // the primary of the map group waits because a newer epoch is recorded, with no hand-over marker (nil: the lease manager)
+	endHold         func(ctx context.Context, proven lease.EpochRecord, unpromoted, without []string) error
+	topEpoch        func(ctx context.Context) (int64, string, error) // the highest epoch of the map group (nil: read by the peers)
+	reverter        lease.Reverter                                   // the instances an abandon ends a pending promotion in (nil: this server's)
 	queryInRec      func(ctx context.Context, id int) (bool, error)
+	localInstances  func() ([]cluster.LocalInstance, error) // every instance of this server (nil: the service's)
 	controlDataOf   func(ctx context.Context, id int) (map[string]string, error)
 	// adoptCA makes this server the holder of the CA from its sealed copy of the key (escrow of the CA key); nil: no escrow.
 	adoptCA func(ctx context.Context) (bool, error)
@@ -115,6 +123,9 @@ type mapFailover struct {
 	// heldWhy is why the hold of this server's primary of the map group cannot be resolved (empty: it can, or there is none); heldWarned is when it was last named in the log.
 	heldWhy    string
 	heldWarned time.Time
+	// retakeAt and retakeWait are when the loop asks again for a map group that a newer epoch keeps from this server; only the loop uses them.
+	retakeAt   time.Time
+	retakeWait time.Duration
 }
 
 func newMapFailover(dataDir string, svc *cluster.Service, self string, log *slog.Logger, fd *failoverDeps, peers *foPeers, cat *foCatalog, pl *foPlanner, rr *failover.Runner,
@@ -139,18 +150,41 @@ func newMapFailover(dataDir string, svc *cluster.Service, self string, log *slog
 		}
 	}
 	m.releaseFence = m.releaseOwnLease
+	m.releaseFails = func() bool { return faultErr != nil && faultErr("abandonRelease") != nil }
 	m.tellOldLeader = func(ctx context.Context, oldServer string, taskID int64, reason string) error {
 		return m.peers.do(ctx, oldServer, http.MethodPost, "/failover/map/refused", mapRefusedBody{Reason: reason, TaskID: taskID}, nil)
 	}
+	// Asked when a bootstrap is given up after its promoting call began: the standby is stopped, so that nothing is left to promote it, and looked at.
 	m.inRecovery = func(ctx context.Context) (bool, error) {
 		cur, ok := m.journal.Current()
 		if !ok || cur.Pin == nil {
 			return true, nil // nothing is pinned: nothing was promoted
 		}
-		return m.instanceInRecovery(ctx, cur.Pin.Instance)
+		rv := m.reverter
+		if rv == nil {
+			d := m.fd.get()
+			if d == nil || d.Svc == nil || testInstanceUnreachable.Load() {
+				return false, errors.New("the instance cannot be reached")
+			}
+			rv = unpromotedDirs{d}
+		}
+		return endPendingPromotion(ctx, rv, cur.Pin.Instance, m.log)
+	}
+	// The adoption of a bootstrap that is given up goes under the same lock: what would be asked of the lease manager afterwards waits for that lock.
+	m.dropAdoption = func() {
+		if m.releaseFails() {
+			return
+		}
+		if d := m.fd.get(); d != nil && d.LeaseMgr != nil {
+			d.LeaseMgr.Unadopt(0)
+		}
 	}
 	m.lifecycleLock = func(ctx context.Context) (func(), error) {
-		if d := m.fd.d; d != nil && d.Standby != nil {
+		d := m.fd.get()
+		if d == nil {
+			return nil, errNotReady
+		}
+		if d.Standby != nil {
 			return d.Standby.agent.LockLifecycle(ctx)
 		}
 		return func() {}, nil
@@ -329,7 +363,7 @@ func (m *mapFailover) resumeInBackground() {
 	}
 	m.running, m.pausedFor = true, ""
 	m.mu.Unlock()
-	d := m.fd.d
+	d := m.fd.get()
 	bg := context.Background()
 	if d != nil && d.BG != nil {
 		bg = d.BG
@@ -446,9 +480,13 @@ func (m *mapFailover) Status() (failover.Status, bool) {
 		return m.heldStatus()
 	}
 	j, _ := m.journal.Current()
-	phase := "running"
+	phase := "bootstrap" // the contract's phase of the map group: the console offers to give the move up by it
+	group := "running"
+	if !j.Done[journal.StepPromote].IsZero() {
+		group = "promoted"
+	}
 	st := failover.Status{State: "running", Phase: &phase, ServerID: &j.OldServer, StartedAt: &j.StartedAt, NeedsDecision: []failover.Blocker{},
-		Groups: []failover.GroupProgress{{ShardGroupID: 0, State: "running", FromServerID: j.OldServer}}}
+		Groups: []failover.GroupProgress{{ShardGroupID: 0, State: group, FromServerID: j.OldServer}}}
 	kind, trig := "failover", j.Trigger
 	st.Kind, st.Trigger = &kind, &trig
 	if j.Pin != nil {
@@ -466,7 +504,9 @@ func (m *mapFailover) Status() (failover.Status, bool) {
 		// The bootstrap waits for an operator: the status says so and lists the decision, so that it can be answered through any server (issue 83).
 		g0 := int32(0)
 		st.State, st.PausedReason = "paused", &why
-		st.Groups[0].State = "paused"
+		if group != "promoted" {
+			st.Groups[0].State = "paused"
+		}
 		st.NeedsDecision = []failover.Blocker{{Code: "failoverNeedsDecision", ShardGroupID: &g0, Message: why}}
 	}
 	m.mu.Unlock()
@@ -571,7 +611,7 @@ func (p *mapPorts) Members(ctx context.Context) ([]string, error) {
 		// After a restart the instance of the map group is the promoted one and it is not started until the lease is held again,
 		// which is what B3 obtains: the members are then the servers of the peer directory (the catalog of the cluster adds none that
 		// the directory lacks).
-		if d := p.m.fd.d; d != nil && d.Peers != nil {
+		if d := p.m.fd.get(); d != nil && d.Peers != nil {
 			set := map[string]bool{p.m.self: true}
 			for _, pe := range d.Peers.All() {
 				set[pe.ServerID] = true
@@ -607,7 +647,7 @@ func (p *mapPorts) Live(ctx context.Context, s string) string { return p.m.pl.Li
 // Standbys reads the plan file of this server (what the leader last told it): the system database is not writable, and its
 // copy may be older than the plan.
 func (p *mapPorts) Standbys(context.Context) ([]failover.StandbyRec, error) {
-	d := p.m.fd.d
+	d := p.m.fd.get()
 	if d == nil || d.Standby == nil {
 		return nil, errors.New("the standby agent is not running")
 	}
@@ -634,7 +674,7 @@ func (p *mapPorts) Facts(ctx context.Context) (failover.GroupFacts, error) {
 
 func (p *mapPorts) Position(ctx context.Context, s string) (failover.Position, error) {
 	// A test: the position of this server's own standby cannot be read when the bootstrap ranks the standbys (the verdict is then unknown and the bootstrap pauses).
-	if d := p.m.fd.d; d != nil && s == p.m.self && d.Fault.FailoverInjection("pin:unreadable") == "fail" {
+	if d := p.m.fd.get(); d != nil && s == p.m.self && d.Fault.FailoverInjection("pin:unreadable") == "fail" {
 		return failover.Position{}, errors.New("the position cannot be read (injected)")
 	}
 	return p.m.peers.Position(ctx, s, 0)
@@ -655,11 +695,28 @@ func (p *mapPorts) Promote(ctx context.Context, s string, r failover.PromoteRequ
 }
 
 func (p *mapPorts) FreezeLocal(_ context.Context, ttl time.Duration) error {
-	d := p.m.fd.d
+	d := p.m.fd.get()
 	if d == nil || d.Standby == nil {
 		return errors.New("the standby agent is not running")
 	}
 	return d.Standby.agent.FreezeBy(0, ttl, 0, 0)
+}
+
+func (p *mapPorts) UnfreezeLocal(context.Context) error { return p.m.unfreezeLocal() }
+
+// unfreezeLocal lifts the freeze of group 0 that the bootstrap made on this server.
+func (m *mapFailover) unfreezeLocal() error {
+	if m.fd == nil {
+		return nil
+	}
+	d := m.fd.get()
+	if d == nil {
+		return errNotReady
+	}
+	if d.Standby == nil {
+		return nil
+	}
+	return d.Standby.agent.UnfreezeBootstrap(0)
 }
 
 func (p *mapPorts) Continue(ctx context.Context, server string, j journal.Journal) error {
@@ -676,6 +733,23 @@ func (p *mapPorts) PauseRebalance(ctx context.Context) (int, error) {
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
 	return rebalance.PauseForMapGroupFailover(ctx, c)
+}
+
+// WarnRun adds an event to the failover report of a task (mapgroup.runWarner); once per kind.
+func (p *mapPorts) WarnRun(ctx context.Context, taskID int64, step, kind string, detail map[string]any) error {
+	c, err := p.m.sysConn(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	b, err := json.Marshal(detail)
+	if err != nil {
+		return err
+	}
+	_, err = c.Exec(ctx, `INSERT INTO kingres_cp.failover_event (task_id, seq, group_id, step, kind, detail)
+		SELECT $1, coalesce(max(seq), 0) + 1, 0, $2, $3, $4 FROM kingres_cp.failover_event WHERE task_id = $1
+		HAVING count(*) FILTER (WHERE kind = $3) = 0`, taskID, step, kind, b)
+	return err
 }
 
 // RecordTask records the task of the failover from the journal, on the promoted instance: group 0 first, then the ordinary groups
@@ -749,7 +823,7 @@ func (p *mapPorts) RecordTask(ctx context.Context, j journal.Journal) (int64, er
 		return 0, err
 	}
 	if j.Trigger == "automatic" {
-		p.m.pl.Alert(ctx, "autoFailoverTriggered", "info", "cluster", "An automatic failover of server "+j.OldServer+" ended: the map group was promoted.", true)
+		p.m.pl.Alert(ctx, "autoFailoverTriggered", "info", "cluster", "An automatic failover of server "+j.OldServer+" is in progress: the map group was promoted and the remaining steps follow (see the failover report).", true)
 	}
 	return id, nil
 }
@@ -849,8 +923,19 @@ func (m *mapFailover) abandonLocal(ctx context.Context, reason string) (bool, er
 	return ans.Abandoned, err
 }
 
+// abandonWork bounds a give-up once it has begun.
+const abandonWork = 2 * time.Minute
+
+// abandonContext is the context a give-up runs in: a client that goes away, or stops waiting, does not leave it half done (issue 120: the lease of the bootstrap
+// stayed held and was renewed).
+func abandonContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), abandonWork)
+}
+
 // abandonLocalFull is abandonLocal with what else it did: for a planned switchover it asks the old leader's server to end the hold of its primary.
 func (m *mapFailover) abandonLocalFull(ctx context.Context, reason string) (mapAbandonAnswer, error) {
+	ctx, cancel := abandonContext(ctx)
+	defer cancel()
 	if !m.journal.Active() {
 		// A bootstrap that was given up and whose lease could not be let go of: the repeat of the abandon finishes the release (F7-02).
 		if cur, ok := m.journal.Current(); ok && !cur.Abandoned.IsZero() && m.releasePending.Load() {
@@ -886,7 +971,11 @@ func (m *mapFailover) abandonLocalFull(ctx context.Context, reason string) (mapA
 	err := m.journal.Abandon(reason)
 	if errors.Is(err, journal.ErrPromoted) && cur.Done[journal.StepPromote].IsZero() && m.inRecovery != nil {
 		// The call that promotes was begun and its answer is not recorded (F5-03): the bootstrap is given up only when the standby is asked and is still in recovery.
-		if rec, rerr := m.inRecovery(ctx); rerr == nil && rec {
+		rec, rerr := m.inRecovery(ctx)
+		if rerr != nil {
+			return mapAbandonAnswer{}, problem.New(problem.Conflict, "The standby of the map group was asked to be promoted and cannot be shown to be a standby still: "+rerr.Error()+". The map group may stay without a primary until the call is repeated, because this server does not start that instance by itself. Repeat the call once the instance has stopped or answers again: it is then made a standby, started within a few seconds, and the old leader takes the map group again.")
+		}
+		if rec {
 			err = m.journal.AbandonUnpromoted(reason)
 		}
 	}
@@ -897,6 +986,12 @@ func (m *mapFailover) abandonLocalFull(ctx context.Context, reason string) (mapA
 		return mapAbandonAnswer{}, err
 	}
 	m.log.Warn("the bootstrap of the map group was given up", "reason", reason)
+	if m.dropAdoption != nil {
+		m.dropAdoption()
+	}
+	if uerr := m.unfreezeLocal(); uerr != nil {
+		m.log.Warn("the freeze of the map group could not be lifted; it lapses by itself", "error", uerr)
+	}
 	// What the bootstrap holds goes with it (F5-02): the fence and holder lease would otherwise be renewed for a bootstrap that no longer runs, and an old primary
 	// that is stopped could not win its lease again. A lease that cannot be let go of fails the abandon (F7-02): the call answers that it must be repeated and the old
 	// leader is not asked to resume; the repeat finishes the release (the journal is marked, and the promoting call refuses a journal that was given up).
@@ -921,6 +1016,9 @@ func (m *mapFailover) noteRelease(server string, r failover.LeaseRequest, ans fa
 // primary is not let go of) is not a release: it is an error, as it is for the runner of the bootstrap, so that the abandon does not go on to ask the old leader to
 // resume while the lease still guards a promoted primary.
 func (m *mapFailover) releaseOwnLease(ctx context.Context) error {
+	if m.releaseFails != nil && m.releaseFails() {
+		return errors.New("the release of the lease of the map group fails (injected by a test)")
+	}
 	ans, err := m.peers.Lease(ctx, m.self, failover.LeaseRequest{Group: 0, Role: failover.LeaseRelease})
 	if err != nil {
 		return err
@@ -983,6 +1081,8 @@ func promoteBlockedByJournal(mf *mapFailover, group int32) error {
 // must be a member; the old leader then ends its hold without the word of that server, and a new request may choose another standby. What the server may have promoted
 // before it was lost is accepted by the operator with the declaration.
 func (m *mapFailover) Abandon(ctx context.Context, actor string, id internalapi.ForwardIdentity, reason, lostServer string) (failover.MapAbandonResult, error) {
+	ctx, cancel := abandonContext(ctx)
+	defer cancel()
 	reason = "given up by " + actor + ": " + reason
 	if lostServer != "" {
 		// Positive evidence of silence is needed (phase 5 review M2): "dead" is a silence of the failure timeout since the later of this server's start and the last
@@ -993,11 +1093,18 @@ func (m *mapFailover) Abandon(ctx context.Context, actor string, id internalapi.
 		reason += " (server " + lostServer + " declared lost)"
 		m.log.Warn("a server that the map group was handed to is declared lost", "server", lostServer, "by", actor)
 	}
-	if ans, err := m.abandonLocalFull(ctx, reason); ans.Abandoned || err != nil {
-		return failover.MapAbandonResult{Abandoned: ans.Abandoned, ResumedServer: ans.ResumedServer}, err
+	// This server's own bootstrap is given up first. The others are asked all the same: a second request to another server may have begun a
+	// bootstrap here that holds nothing, while the one that holds the lease of the map group runs elsewhere.
+	local, err := m.abandonLocalFull(ctx, reason)
+	if err != nil {
+		return failover.MapAbandonResult{Abandoned: local.Abandoned, ResumedServer: local.ResumedServer}, err
 	}
+	res := failover.MapAbandonResult{Abandoned: local.Abandoned, ResumedServer: local.ResumedServer}
 	members, err := m.members(ctx)
 	if err != nil {
+		if res.Abandoned {
+			return res, nil
+		}
 		return failover.MapAbandonResult{}, problem.New(problem.ServiceUnavailable, "The servers of the cluster cannot be read now.").WithRetryAfter(5)
 	}
 	var asked, failed int
@@ -1022,11 +1129,17 @@ func (m *mapFailover) Abandon(ctx context.Context, actor string, id internalapi.
 			continue
 		}
 		if out.Abandoned {
-			return failover.MapAbandonResult{Abandoned: true, ResumedServer: out.ResumedServer}, nil
+			res.Abandoned = true
+			if res.ResumedServer == "" {
+				res.ResumedServer = out.ResumedServer
+			}
 		}
 	}
 	if busy != "" {
 		return failover.MapAbandonResult{}, problem.New(problem.ServiceUnavailable, "A server could not give up its bootstrap of the map group now ("+busy+"); repeat the call.").WithRetryAfter(5)
+	}
+	if res.Abandoned {
+		return res, nil
 	}
 	if asked > 0 && failed == asked {
 		return failover.MapAbandonResult{}, problem.New(problem.ServiceUnavailable, "No other server of the cluster answered, so it is not known whether a bootstrap of the map group is in progress there.").WithRetryAfter(5)
@@ -1034,8 +1147,8 @@ func (m *mapFailover) Abandon(ctx context.Context, actor string, id internalapi.
 	if lostServer != "" {
 		return m.declareLost(ctx, id, lostServer)
 	}
-	// No bootstrap is in progress: a held-back old leader that nothing owns is started again (this server too).
-	var res failover.MapAbandonResult
+	// A held-back old leader that nothing owns is started again (this server too).
+	// No bootstrap is in progress anywhere.
 	for _, s := range members {
 		var out mapResumeAnswer
 		if s == m.self {
@@ -1505,23 +1618,37 @@ func handleMapStatus(_ context.Context, d *haDeps, _ string, _ []byte) (any, err
 	return mapStatusAnswer{Found: ok, Status: st}, nil
 }
 
-// RemoteStatus answers GET /failover on a server that does not run the bootstrap of the map group while the server that the catalog names as its primary is
-// not heard: the status comes from the candidate that runs it (issue 83). It answers false (the request goes on as before) when the primary is heard, when this
-// server is the candidate (Status has answered) or when the candidate does not answer.
+// RemoteStatus answers GET /failover on a server that does not run the bootstrap of the map group: the status comes from the server that does (issue 83). While
+// the server that the catalog names as the primary of the group is not heard, any bootstrap found there is answered. While it is heard (it may be back and held,
+// issue 120: the bootstrap then still waits for a decision) or is this server, only one that waits for a decision is. It answers false (the request goes on as
+// before) when no server has one to answer.
 func (m *mapFailover) RemoteStatus(ctx context.Context) (failover.Status, bool) {
 	primary, err := m.oldLeaderOfTheMapGroup(ctx)
-	if err != nil || primary == "" || primary == m.self || m.liveState(ctx, primary) == "live" {
+	if err != nil || primary == "" {
 		return failover.Status{}, false
 	}
+	heard := primary == m.self || m.liveState(ctx, primary) == "live"
+	var order []string
 	cand, err := m.candidate(ctx)
-	if err != nil || cand == "" || cand == m.self {
-		return failover.Status{}, false
+	if err == nil && cand != "" && cand != m.self {
+		order = append(order, cand)
+	}
+	members, _ := m.members(ctx)
+	for _, s := range members {
+		if s != m.self && s != cand && m.liveState(ctx, s) == "live" {
+			order = append(order, s)
+		}
 	}
 	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	var ans mapStatusAnswer
-	if err := m.call(cctx, cand, http.MethodGet, "/failover/map/status", nil, &ans); err != nil || !ans.Found {
-		return failover.Status{}, false
+	for _, s := range order {
+		var ans mapStatusAnswer
+		if err := m.call(cctx, s, http.MethodGet, "/failover/map/status", nil, &ans); err != nil || !ans.Found {
+			continue
+		}
+		if !heard || ans.Status.State == "paused" {
+			return ans.Status, true
+		}
 	}
-	return ans.Status, true
+	return failover.Status{}, false
 }

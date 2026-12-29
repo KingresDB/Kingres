@@ -38,8 +38,18 @@ type SourceCatalog struct {
 	FKs       []cdccutover.SourceFK
 	// NotCarried lists, by name, the indexes, constraints and triggers of the mirrored tables that the cutover does not make.
 	NotCarried []string
+	// Defaults are the columns of the mirrored tables that have a default on the source.
+	Defaults []SourceColumnDefault
 	// Bytes is the size of each mirrored table on the source (the downtime estimate of the plan).
 	Bytes map[string]int64
+}
+
+// SourceColumnDefault is the default of one column: Table is the source table "schema.table" and Column the target column.
+type SourceColumnDefault struct {
+	Table, Column string
+	Source        cdcmap.DefaultSource
+	// UserObject says that the source knows the default to depend on an object of the user.
+	UserObject bool
 }
 
 // CutoverSource is the source of the cutover.
@@ -108,6 +118,17 @@ func (p *pgCutoverSource) Catalog(ctx context.Context, recs []cdcstore.TableReco
 			return cat, err
 		}
 		cat.Shapes[srcName(r)] = sh
+		defs, err := cdcnative.ReadDefaults(ctx, p.c, r.SourceSchema, r.SourceTable)
+		if err != nil {
+			return cat, err
+		}
+		for _, df := range defs {
+			if df.Generated {
+				cat.NotCarried = append(cat.NotCarried, srcName(r)+": generated expression of column "+df.Column+" (the target column is an ordinary column)")
+				continue
+			}
+			cat.Defaults = append(cat.Defaults, SourceColumnDefault{Table: srcName(r), Column: df.Column, Source: cdcmap.DefaultSource{Expression: df.Expression}, UserObject: df.UserObject})
+		}
 		var n int64
 		if err := p.c.QueryRow(ctx, `SELECT coalesce(pg_total_relation_size(to_regclass($1)), 0)`, pgx.Identifier{r.SourceSchema, r.SourceTable}.Sanitize()).Scan(&n); err != nil {
 			return cat, err
@@ -198,7 +219,11 @@ WHERE con.contype = 'f' ORDER BY cn.nspname, c.relname, con.conname, k.ord`)
 	for _, n := range names {
 		nrows, err := p.c.Query(ctx, `SELECT 'index ' || ic.relname FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid WHERE i.indrelid = to_regclass($1) AND NOT i.indisprimary
 UNION ALL SELECT 'constraint ' || conname FROM pg_constraint WHERE conrelid = to_regclass($1) AND contype IN ('u', 'c', 'x')
-UNION ALL SELECT 'trigger ' || tgname FROM pg_trigger WHERE tgrelid = to_regclass($1) AND NOT tgisinternal ORDER BY 1`, quoteQualified(n))
+UNION ALL SELECT 'trigger ' || tgname FROM pg_trigger WHERE tgrelid = to_regclass($1) AND NOT tgisinternal
+UNION ALL SELECT 'row level security policy ' || polname FROM pg_policy WHERE polrelid = to_regclass($1)
+UNION ALL SELECT CASE WHEN d.objsubid = 0 THEN 'comment on the table' ELSE 'comment on column ' || a.attname END FROM pg_description d LEFT JOIN pg_attribute a ON a.attrelid = d.objoid AND a.attnum = d.objsubid WHERE d.classoid = 'pg_class'::regclass AND d.objoid = to_regclass($1)
+UNION ALL SELECT 'collation of column ' || a.attname FROM pg_attribute a JOIN pg_type t ON t.oid = a.atttypid WHERE a.attrelid = to_regclass($1) AND a.attnum > 0 AND NOT a.attisdropped AND a.attcollation <> t.typcollation
+ORDER BY 1`, quoteQualified(n))
 		if err != nil {
 			return cat, err
 		}

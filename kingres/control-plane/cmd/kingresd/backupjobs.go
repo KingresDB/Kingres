@@ -109,7 +109,11 @@ func newBackupParts(svc *cluster.Service, node *setup.Manager, opsSvc *ops.Ops, 
 		}}
 	p.starter = &jobs.Starter{Engine: opsSvc.Engine, BG: p.background, Log: log.With("component", "backup-tasks")}
 	p.switcher = &switcher.Switcher{Host: serverHost, Helper: eng.Helper(), DataDir: dataDir, S: switchServer{Manager: svc.Manager(), svc: svc}, Pending: pendingSettings(svc),
-		SharedWAL: sharedWAL(svc), WalSpace: walSpace(serverHost, opsSvc)}
+		SharedWAL: sharedWAL(svc), WalSpace: walSpace(serverHost, opsSvc), Log: log.With("component", "backup"),
+		Busy: func(id int) bool {
+			_, restoring := svc.Manager().Restoring(id)
+			return restoring || svc.Manager().UnderMove(id)
+		}}
 	p.worker.Switch = p.switcher
 	p.tasks.Restorer = &tablerestore.Runner{Eng: eng, BinDir: binDir, ScratchRoot: filepath.Join(dataDir, "restore-scratch")}
 	p.tasks.RoleConn = restoreRoleConn(opsSvc)
@@ -324,7 +328,7 @@ func restoreRoleConn(o *ops.Ops) jobs.RoleConnector {
 		if o.Roles == nil {
 			return nil, errors.New("this server cannot act as the signed-in database role")
 		}
-		c, err := o.Roles.Connect(ctx, database, role)
+		c, err := o.ConnectClient(ctx, database, role)
 		if err != nil {
 			return nil, fmt.Errorf("connecting as the role %s to the database %s: %w", role, database, err)
 		}
@@ -375,11 +379,14 @@ func (p *backupParts) continueRestore(ctx context.Context, wg *sync.WaitGroup, l
 			ran, err := p.tasks.ContinueWindow(jobs.WithHeld(ctx))
 			if err == nil {
 				if ran {
-					log.Info("a cluster restore was continued from its journal")
+					log.Info("a restore was continued from its journal, or ended because it was rolled back")
 				}
 				return
 			}
-			log.Error("continuing a cluster restore from its journal", "error", err)
+			// another server ends a restore that was rolled back: this one asks again, in silence, in case it becomes the leader
+			if !errors.Is(err, jobs.ErrEndsOnTheLeader) {
+				log.Error("continuing a cluster restore from its journal", "error", err)
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -387,6 +394,17 @@ func (p *backupParts) continueRestore(ctx context.Context, wg *sync.WaitGroup, l
 			}
 		}
 	}()
+}
+
+// leaderTerm is the term of this server as the manager leader, from the scheduler that is wired later (false while there is none).
+func leaderTerm(o *ops.Ops) func() (int64, bool) {
+	return func() (int64, bool) {
+		if o == nil || o.LedgerTerm == nil {
+			return 0, false
+		}
+		t, ok := o.LedgerTerm()
+		return int64(t), ok
+	}
 }
 
 // secretServers reads which servers hold the active generation of a secret of the shared credential store, for the task backup.repository.credentials.

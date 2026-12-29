@@ -80,7 +80,23 @@ func TestEnforcementOfIgnoresAGrantRecord(t *testing.T) {
 		t.Error("a grant record is not the primary's own record")
 	}
 	infos = append(infos, ha.LeaseInfo{Group: 2, Holder: "b", State: "none", Enforced: true})
-	if enf, known := enforcementOf(infos, 2, "b"); !known || !enf {
-		t.Errorf("own record: enforced=%v known=%v", enf, known)
+	if li, known := enforcementOf(infos, 2, "b"); !known || !li.Enforced {
+		t.Errorf("own record: enforced=%v known=%v", li.Enforced, known)
+	}
+}
+
+// Whether a returning old primary is refused is what the server that runs the primary says.
+func TestLeaseViewsShowTheProtection(t *testing.T) {
+	cat := deadServerCatalog()
+	reg := ha.NewRegistry()
+	reg.SetLeases(fakeLeases{infos: []ha.LeaseInfo{{Group: 1, Holder: "b", State: "granted"}}})
+	reg.SetPeerLeases("a", func(context.Context, string) ([]ha.LeaseInfo, error) {
+		return []ha.LeaseInfo{{Group: 1, Holder: "b", State: "held", ProtectionWaitsFor: []string{"c"}}}, nil
+	})
+	s := &Store{}
+	s.opts.HA = reg
+	l := s.leaseViews(context.Background(), cat, []int32{1}, nil)[1]
+	if l == nil || l.OldPrimaryRefused == nil || *l.OldPrimaryRefused || len(l.OldPrimaryWaitsFor) != 1 {
+		t.Fatalf("%+v", l)
 	}
 }

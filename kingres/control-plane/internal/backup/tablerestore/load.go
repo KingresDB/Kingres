@@ -48,6 +48,8 @@ type TableReport struct {
 	// Indexes and Constraints count what was made again.
 	Indexes     int `json:"indexes"`
 	Constraints int `json:"constraints"`
+	// LeftOut is what was not made because of who owns its code; it is part of NotRestored.
+	LeftOut []string `json:"-"`
 }
 
 // Errors.
@@ -60,7 +62,10 @@ var (
 type column struct {
 	name, typ, def, generated, identity string
 	notNull                             bool
+	typOID, defOID                      uint32
 }
+
+func usesSequence(def string) bool { return strings.Contains(strings.ToLower(def), "nextval(") }
 
 func fixedNotes(r *Report) {
 	r.NotRestored = []string{"owners and grants", "functions, procedures and triggers", "sequences and the defaults that use them (a column that took its value from a sequence is a plain column)", "foreign keys",
@@ -98,7 +103,7 @@ func inspect(ctx context.Context, src *pgx.Conn, o Object) (oid uint32, cols []c
 	if kind != "r" || partitioned {
 		return 0, nil, fmt.Errorf("%w: %s is not one (or it is partitioned, or a partition)", ErrNotTable, o)
 	}
-	rows, err := src.Query(ctx, `SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull, coalesce(pg_get_expr(d.adbin, d.adrelid), ''), a.attgenerated::text, a.attidentity::text
+	rows, err := src.Query(ctx, `SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull, coalesce(pg_get_expr(d.adbin, d.adrelid), ''), a.attgenerated::text, a.attidentity::text, a.atttypid, coalesce(d.oid, 0::oid)
 		FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
 		WHERE a.attrelid = $1 AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum`, oid)
 	if err != nil {
@@ -107,7 +112,7 @@ func inspect(ctx context.Context, src *pgx.Conn, o Object) (oid uint32, cols []c
 	defer rows.Close()
 	for rows.Next() {
 		var c column
-		if err := rows.Scan(&c.name, &c.typ, &c.notNull, &c.def, &c.generated, &c.identity); err != nil {
+		if err := rows.Scan(&c.name, &c.typ, &c.notNull, &c.def, &c.generated, &c.identity, &c.typOID, &c.defOID); err != nil {
 			return 0, nil, err
 		}
 		cols = append(cols, c)
@@ -126,7 +131,7 @@ func createSQL(to Object, cols []column, notes *[]string) string {
 			p += " GENERATED ALWAYS AS (" + c.def + ") STORED"
 		case c.identity != "":
 			*notes = append(*notes, "the identity column "+c.name+" is a plain column in the new table")
-		case c.def != "" && strings.Contains(strings.ToLower(c.def), "nextval("):
+		case c.def != "" && usesSequence(c.def):
 			// the sequence is not restored: the column keeps its values and loses the default
 		case c.def != "":
 			p += " DEFAULT " + c.def
@@ -178,10 +183,19 @@ func copyData(ctx context.Context, src, dst *pgx.Conn, from, to Object, cols []c
 }
 
 // Table restores one table of the scratch connection src into the connection dst as the new table to, in one transaction. The new schema must exist and the new name
-// must be free. It returns what it made.
+// must be free. It returns what it made. When the role of dst is a superuser, what reaches code of a role that is not one is left out (TableReport.LeftOut).
 func Table(ctx context.Context, src, dst *pgx.Conn, from, to Object) (TableReport, []string, error) {
+	var super bool
+	if err := dst.QueryRow(ctx, `SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user`).Scan(&super); err != nil {
+		return TableReport{}, nil, err
+	}
+	return load(ctx, src, dst, from, to, super)
+}
+
+// load is Table; guarded says that the code behind each expression is looked at (guard.go).
+func load(ctx context.Context, src, dst *pgx.Conn, from, to Object, guarded bool) (TableReport, []string, error) {
 	var notes []string
-	_, cols, err := inspect(ctx, src, from)
+	oid, cols, err := inspect(ctx, src, from)
 	if err != nil {
 		return TableReport{}, nil, err
 	}
@@ -205,8 +219,70 @@ func Table(ctx context.Context, src, dst *pgx.Conn, from, to Object) (TableRepor
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	rep := TableReport{From: from, To: to}
+	var owner string
+	if guarded {
+		if err := src.QueryRow(ctx, `SELECT pg_get_userbyid(relowner) FROM pg_class WHERE oid = $1`, oid).Scan(&owner); err != nil {
+			return TableReport{}, nil, err
+		}
+		if err := plainTypes(ctx, src, tx, oid, cols, &rep.LeftOut, to); err != nil {
+			return TableReport{}, nil, err
+		}
+		if err := checkExpressions(ctx, src, tx, oid, cols, to, owner, &rep.LeftOut); err != nil {
+			return TableReport{}, nil, err
+		}
+	}
 	if _, err := tx.Exec(ctx, createSQL(to, cols, &notes)); err != nil {
 		return TableReport{}, nil, fmt.Errorf("creating %s: %w", to, err)
+	}
+	var newOID uint32
+	if err := tx.QueryRow(ctx, `SELECT $1::pg_catalog.text::pg_catalog.regclass::pg_catalog.oid`, to.quoted()).Scan(&newOID); err != nil {
+		return TableReport{}, nil, err
+	}
+	// made looks at an object of the new table as it was recorded
+	made := func(class, object, sql string) error {
+		if !guarded {
+			return nil
+		}
+		rows, err := tx.Query(ctx, sql, newOID)
+		if err != nil {
+			return err
+		}
+		oids, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
+		if err != nil {
+			return err
+		}
+		for _, id := range oids {
+			what, err := codeBehind(ctx, tx, class, id, newOID)
+			if err != nil {
+				return err
+			}
+			if what != "" {
+				return changedWhileLoading(object)
+			}
+		}
+		return nil
+	}
+	if err := made(classDefault, "an expression of a column", `SELECT oid FROM pg_catalog.pg_attrdef WHERE adrelid = $1`); err != nil {
+		return TableReport{}, nil, err
+	}
+	// keep looks, in the scratch instance and then in the live database, at what a constraint or an index reaches
+	keep := func(class string, id, index uint32, exprs []string) (string, error) {
+		what, err := codeBehind(ctx, src, class, id, oid)
+		if err != nil || what != "" {
+			return what, err
+		}
+		if what, err = codeBehind(ctx, src, classIndex, index, oid); err != nil || what != "" {
+			return what, err
+		}
+		for _, e := range exprs {
+			if e == "" {
+				continue
+			}
+			if what, err = probe(ctx, tx, to, e); err != nil || what != "" {
+				return what, err
+			}
+		}
+		return "", nil
 	}
 	if rep.Rows, err = copyData(ctx, src, dst, from, to, cols); err != nil {
 		return TableReport{}, nil, err
@@ -218,17 +294,22 @@ func Table(ctx context.Context, src, dst *pgx.Conn, from, to Object) (TableRepor
 	if err := checkRows(from, srcRows, rep.Rows); err != nil {
 		return TableReport{}, nil, err
 	}
-	oid, _, _ := inspect(ctx, src, from)
 	// constraints (not the foreign keys: they name other tables), then the indexes that no constraint owns
-	crows, err := src.Query(ctx, `SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = $1 AND contype IN ('p', 'u', 'c', 'x') ORDER BY contype, conname`, oid)
+	crows, err := src.Query(ctx, `SELECT k.conname, pg_get_constraintdef(k.oid), k.oid, coalesce(i.indexrelid, 0::oid), coalesce(pg_get_expr(k.conbin, k.conrelid), ''),
+			coalesce(pg_get_expr(i.indexprs, i.indrelid), ''), coalesce(pg_get_expr(i.indpred, i.indrelid), '')
+		FROM pg_constraint k LEFT JOIN pg_index i ON i.indexrelid = k.conindid AND i.indrelid = k.conrelid WHERE k.conrelid = $1 AND k.contype IN ('p', 'u', 'c', 'x') ORDER BY k.contype, k.conname`, oid)
 	if err != nil {
 		return TableReport{}, nil, err
 	}
-	type def struct{ name, sql string }
+	type def struct {
+		name, sql         string
+		oid, index        uint32
+		check, expr, pred string
+	}
 	var cons []def
 	for crows.Next() {
 		var d def
-		if err := crows.Scan(&d.name, &d.sql); err != nil {
+		if err := crows.Scan(&d.name, &d.sql, &d.oid, &d.index, &d.check, &d.expr, &d.pred); err != nil {
 			crows.Close()
 			return TableReport{}, nil, err
 		}
@@ -238,12 +319,26 @@ func Table(ctx context.Context, src, dst *pgx.Conn, from, to Object) (TableRepor
 	for _, d := range cons {
 		// the index of a primary key or a unique constraint is named like the constraint, and an index name is taken in its schema: the new table gives its own
 		name := truncate63(to.Table + "_" + d.name)
-		if _, err := tx.Exec(ctx, "ALTER TABLE "+to.quoted()+" ADD CONSTRAINT "+pgx.Identifier{name}.Sanitize()+" "+d.sql); err != nil {
+		stmt := "ALTER TABLE " + to.quoted() + " ADD CONSTRAINT " + pgx.Identifier{name}.Sanitize() + " " + d.sql
+		if guarded {
+			what, err := keep(classConstraint, d.oid, d.index, []string{d.check, d.expr, d.pred})
+			if err != nil {
+				return TableReport{}, nil, fmt.Errorf("the constraint %s: %w", d.name, err)
+			}
+			if what != "" {
+				rep.LeftOut = append(rep.LeftOut, fmt.Sprintf("the constraint %s of %s: %s. %s", d.name, to, because(what), addIt(to, owner, stmt)))
+				continue
+			}
+		}
+		if _, err := tx.Exec(ctx, stmt); err != nil {
 			return TableReport{}, nil, fmt.Errorf("the constraint %s: %w", d.name, err)
 		}
 		rep.Constraints++
 	}
-	irows, err := src.Query(ctx, `SELECT c.relname, pg_get_indexdef(i.indexrelid) FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+	if err := made(classConstraint, "a constraint", `SELECT oid FROM pg_catalog.pg_constraint WHERE conrelid = $1`); err != nil {
+		return TableReport{}, nil, err
+	}
+	irows, err := src.Query(ctx, `SELECT c.relname, pg_get_indexdef(i.indexrelid), i.indexrelid, coalesce(pg_get_expr(i.indexprs, i.indrelid), ''), coalesce(pg_get_expr(i.indpred, i.indrelid), '') FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
 		WHERE i.indrelid = $1 AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conindid = i.indexrelid) ORDER BY c.relname`, oid)
 	if err != nil {
 		return TableReport{}, nil, err
@@ -251,7 +346,7 @@ func Table(ctx context.Context, src, dst *pgx.Conn, from, to Object) (TableRepor
 	var idx []def
 	for irows.Next() {
 		var d def
-		if err := irows.Scan(&d.name, &d.sql); err != nil {
+		if err := irows.Scan(&d.name, &d.sql, &d.index, &d.expr, &d.pred); err != nil {
 			irows.Close()
 			return TableReport{}, nil, err
 		}
@@ -265,10 +360,23 @@ func Table(ctx context.Context, src, dst *pgx.Conn, from, to Object) (TableRepor
 			continue
 		}
 		stmt := m[1] + pgx.Identifier{truncate63(to.Table + "_" + d.name)}.Sanitize() + m[3] + to.quoted() + m[5]
+		if guarded {
+			what, err := keep(classIndex, d.index, 0, []string{d.expr, d.pred})
+			if err != nil {
+				return TableReport{}, nil, fmt.Errorf("the index %s: %w", d.name, err)
+			}
+			if what != "" {
+				rep.LeftOut = append(rep.LeftOut, fmt.Sprintf("the index %s of %s: %s. %s", d.name, to, because(what), addIt(to, owner, stmt)))
+				continue
+			}
+		}
 		if _, err := tx.Exec(ctx, stmt); err != nil {
 			return TableReport{}, nil, fmt.Errorf("the index %s: %w", d.name, err)
 		}
 		rep.Indexes++
+	}
+	if err := made(classIndex, "an index", `SELECT indexrelid FROM pg_catalog.pg_index WHERE indrelid = $1`); err != nil {
+		return TableReport{}, nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return TableReport{}, nil, err

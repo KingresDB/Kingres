@@ -193,7 +193,9 @@ var titles = map[string]string{
 	"replicationLagHigh": "Replication lag high", "certificateExpiring": "Certificate expiring",
 	"ledgerPendingTooOld": "Ledger entries pending for too long", "versionMismatch": "KingresDB versions differ",
 	"certificateRenewalFailed": "Certificate renewal failed", "replicationPending": "A server is behind on role and grant changes", "leaseLost": "A group lease was lost",
-	"groupWithoutSynchronousStandby": "A shard group runs without a synchronous standby", "groupUnderReplicated": "A shard group has too few standbys", "unavailableBuckets": "A shard group has no primary that answers", "clockDifference": "A server's clock is off", "transferStagingLow": "The staging area of the data transfer is nearly full",
+	// The key of the certificate authority (issue 123); raised by internal/membership.
+	"certificateAuthorityNotEscrowed": "No copy of the CA key outside the manager leader",
+	"groupWithoutSynchronousStandby":  "A shard group runs without a synchronous standby", "groupUnderReplicated": "A shard group has too few standbys", "unavailableBuckets": "A shard group has no primary that answers", "clockDifference": "A server's clock is off", "transferStagingLow": "The staging area of the data transfer is nearly full",
 	"clusterSlotMissing": "A slot that the cluster needs is missing", "slotHeadroomLow": "A server is short of replication slots", "foreignSlotRetainsWal": "A slot of another user holds back WAL",
 	"transferSlotUntracked": "A slot looks like one of a transfer but belongs to none", "liveTransferStructureChanged": "A published table of a transfer changed", "liveTransferConnectionHint": "A transfer needs its connection updated",
 	"liveTransferBehind": "A live transfer lags", "liveTransferSlotBehind": "A slot of a live transfer holds back WAL", "liveTransferBroken": "A live transfer is broken",
@@ -201,7 +203,7 @@ var titles = map[string]string{
 	"liveTransferUnusedLogin": "A target connection is not used", "liveTransferSecretUnsealed": "A server cannot hold a secret of the live transfer",
 	"walMoveIncomplete": "The move of the WAL of an instance is not finished", "walDirectoryUnrecognised": "The WAL directory of an instance is not recognised",
 	"extensionSchemaUntrusted": "The schema of a KingresDB extension cannot be trusted", "extensionSkipped": "An extension was not installed in a database on a server",
-	"oldPrimaryNotStopped": "An old primary could not be stopped", "oldPrimaryRunning": "An old primary is running", "oldPrimaryNotRebuilt": "An old primary has not been turned into a standby",
+	"primaryHeldBack": "A primary is held back", "oldPrimaryNotStopped": "An old primary could not be stopped", "oldPrimaryRunning": "An old primary is running", "oldPrimaryNotRebuilt": "An old primary has not been turned into a standby",
 	"ledgerPublicationAltered": "The published ledger was altered", "ledgerPublicationBehind": "The ledger publication is behind the database", "ledgerPublicationUnreadable": "The audit of the ledger publication cannot read it",
 	// Phase 8, atomic visibility (contract 0.51.0, not released); raised by internal/atomicvis, which keeps the same list.
 	"dtxMemberBacklog": "The evidence table of distributed transactions is growing", "atomicVisibilityWaitHigh": "Reads wait long for distributed transactions",

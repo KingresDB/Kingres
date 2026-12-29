@@ -166,6 +166,7 @@ func RenderHBAForBuildPolicy(rules []HBARule, tlsRequired bool, nodes NodeTrust,
 	// Roles that signed in are mapped to the operating system user of
 	// kingresd (pg_ident.conf, see Manager.WriteIdent) so that kingresd can
 	// open connections as them over the unix socket without their password.
+	sb.WriteString(pol.Transfer.closedLines())
 	fmt.Fprintf(&sb, "local   all  all  peer map=%s\n", IdentMap)
 	sb.WriteString(pol.Transfer.hbaLines())
 	for i, r := range rules {

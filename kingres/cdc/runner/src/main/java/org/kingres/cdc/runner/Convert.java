@@ -234,7 +234,9 @@ final class Convert {
     static ArrayNode row(Struct row, List<Field> columns) {
         ArrayNode a = Frames.JSON.createArrayNode();
         for (Field f : columns) {
-            Object v = row.get(f);
+            // getWithoutDefault, never get: Struct.get answers a NULL with the default of the schema, which the connector takes from the column's default at the source, so a NULL of
+            // the source would arrive as the default (found with issue 121)
+            Object v = row.getWithoutDefault(f.name());
             if (isUnavailable(v)) { // a LOB the log did not carry (Oracle without the LOB mode): the marker, never a value (rule E5)
                 a.addObject().put("unavailable", true);
                 continue;

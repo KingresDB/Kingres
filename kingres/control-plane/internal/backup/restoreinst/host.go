@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/user"
 
 	"github.com/jackc/pgx/v5"
 
@@ -26,7 +27,10 @@ type ManagerHost struct {
 	Dial func(ctx context.Context, id int) (*pgx.Conn, error)
 }
 
-var _ Host = (*ManagerHost)(nil)
+var (
+	_ Host           = (*ManagerHost)(nil)
+	_ accessPreparer = (*ManagerHost)(nil)
+)
 
 // DataDir implements Host.
 func (h *ManagerHost) DataDir(id int) (string, error) { return h.Manager.DataDir(id) }
@@ -66,6 +70,16 @@ func (h *ManagerHost) Conn(ctx context.Context, id int) (*pgx.Conn, error) {
 		return nil, errors.New("this host has no way to open a session")
 	}
 	return h.Dial(ctx, id)
+}
+
+// PrepareAccess makes the access files of the restored data directory of the instance let kingresd in (see instance.Manager.EnsureCopyAccess).
+func (h *ManagerHost) PrepareAccess(ctx context.Context, id int) error {
+	u, err := user.Current()
+	if err != nil {
+		return err
+	}
+	_, err = h.Manager.EnsureCopyAccess(ctx, id, u.Username)
+	return err
 }
 
 // StageArchive implements Host. The state file is written first (a block without a state file would make the helper fail every segment), then the managed file is

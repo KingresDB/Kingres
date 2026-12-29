@@ -28,6 +28,7 @@
 
 #include "access/htup_details.h"
 #include "access/xact.h"
+#include "catalog/pg_class.h"
 #include "catalog/pg_type_d.h"
 #include "executor/spi.h"
 #include "fmgr.h"
@@ -40,12 +41,14 @@
 #include "utils/guc.h"
 #include "utils/lsyscache.h"
 #include "utils/snapmgr.h"
+#include "utils/syscache.h"
 
 #include "batch_sender.h"
 #include "catalog.h"
 #include "copy_routed.h"
 #include "kingres_shard.h"
 #include "node_conn.h"
+#include "owner_exec.h"
 
 PG_FUNCTION_INFO_V1(kingres_internal_copy_routed);
 
@@ -98,8 +101,10 @@ kingres_shard_copy_routed_ex(Oid source, const char *dest_schema, const char *de
 	KsDestination dest;
 	KsBatchSpec spec;
 	KsBatchSender *sender;
-	SPIPlanPtr	plan;
 	Portal		portal;
+	Oid		   *after_types = NULL;
+	Datum	   *after_values = NULL;
+	int			nafter = 0;
 	Datum	   *values;
 	bool	   *nulls;
 	int			ncols;
@@ -218,6 +223,7 @@ kingres_shard_copy_routed_ex(Oid source, const char *dest_schema, const char *de
 			PQclear(res);
 		}
 	}
+	dest.as_owner = true;
 	sender = kingres_shard_batch_begin(&dest, &spec);
 
 	initStringInfo(&query);
@@ -243,27 +249,45 @@ kingres_shard_copy_routed_ex(Oid source, const char *dest_schema, const char *de
 		{
 			StringInfoData lhs;
 			StringInfoData rhs;
+			HeapTuple	reltup;
+			Oid			owner;
+			Oid			save_userid;
+			int			save_sec;
+			int			key_nest;
 			int			k;
 
 			initStringInfo(&lhs);
 			initStringInfo(&rhs);
+			after_types = palloc(sizeof(Oid) * opts->nkeys);
+			after_values = palloc(sizeof(Datum) * opts->nkeys);
+			reltup = SearchSysCache1(RELOID, ObjectIdGetDatum(source));
+			if (!HeapTupleIsValid(reltup))
+				elog(ERROR, "cache lookup failed for relation %u", source);
+			owner = ((Form_pg_class) GETSTRUCT(reltup))->relowner;
+			ReleaseSysCache(reltup);
 			for (k = 0; k < opts->nkeys; k++)
 			{
-				Oid			kargtypes[2] = {OIDOID, TEXTOID};
-				Datum		kvalues[2];
+				AttrNumber	attnum = get_attnum(source, opts->keycols[k]);
+				Oid			infunc;
+				Oid			ioparam;
 
-				kvalues[0] = ObjectIdGetDatum(source);
-				kvalues[1] = CStringGetTextDatum(opts->keycols[k]);
-				if (SPI_execute_with_args("SELECT pg_catalog.format_type(a.atttypid, a.atttypmod) FROM pg_catalog.pg_attribute a "
-										  "WHERE a.attrelid OPERATOR(pg_catalog.=) $1 AND a.attname OPERATOR(pg_catalog.=) $2::pg_catalog.name "
-										  "AND NOT a.attisdropped",
-										  2, kargtypes, kvalues, NULL, true, 1) != SPI_OK_SELECT || SPI_processed != 1)
+				if (attnum == InvalidAttrNumber)
 					ereport(ERROR,
 							(errcode(ERRCODE_UNDEFINED_COLUMN),
 							 errmsg("key column \"%s\" is not a column of table \"%s\"", opts->keycols[k], src_table)));
+				after_types[k] = get_atttype(source, attnum);
+				getTypeInputInfo(after_types[k], &infunc, &ioparam);
+				/* reading a value runs the checks of its type: as the owner of the table (owner_exec.c) */
+				key_nest = NewGUCNestLevel();
+				GetUserIdAndSecContext(&save_userid, &save_sec);
+				SetUserIdAndSecContext(owner, save_sec | SECURITY_LOCAL_USERID_CHANGE | SECURITY_RESTRICTED_OPERATION);
+				after_values[k] = OidInputFunctionCall(infunc, opts->after[k], ioparam, -1);
+				/* what a check of the type set for the session ends here */
+				AtEOXact_GUC(false, key_nest);
+				SetUserIdAndSecContext(save_userid, save_sec);
+				nafter++;
 				appendStringInfo(&lhs, "%s%s", k ? ", " : "", quote_identifier(opts->keycols[k]));
-				appendStringInfo(&rhs, "%s%s::%s", k ? ", " : "", quote_literal_cstr(opts->after[k]),
-								 SPI_getvalue(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1));
+				appendStringInfo(&rhs, "%s$%d", k ? ", " : "", k + 1);
 			}
 			appendStringInfo(&query, " %s ROW(%s) > ROW(%s)", first ? "WHERE" : "AND", lhs.data, rhs.data);
 		}
@@ -278,18 +302,13 @@ kingres_shard_copy_routed_ex(Oid source, const char *dest_schema, const char *de
 	}
 	if (opts != NULL && opts->limit > 0)
 		appendStringInfo(&query, " LIMIT " INT64_FORMAT, opts->limit);
-	plan = SPI_prepare(query.data, 0, NULL);
-	if (plan == NULL)
-		elog(ERROR, "could not prepare the read of table \"%s\"", src_table);
 	/*
 	 * A read-only cursor reads with the active snapshot, which a caller that waited for a lock took before the
 	 * wait: a row that a transaction committed meanwhile would be missed or read in its old version.  A fresh
 	 * snapshot is taken here (READ COMMITTED; the callers refuse the other levels).
 	 */
 	PushActiveSnapshot(GetTransactionSnapshot());
-	portal = SPI_cursor_open(NULL, plan, NULL, NULL, true);
-	if (portal == NULL)
-		elog(ERROR, "could not open a cursor on table \"%s\"", src_table);
+	portal = kingres_shard_owner_cursor_open(source, query.data, nafter, after_types, after_values);
 
 	values = palloc(sizeof(Datum) * ncols);
 	nulls = palloc(sizeof(bool) * ncols);
@@ -345,7 +364,6 @@ kingres_shard_copy_routed_ex(Oid source, const char *dest_schema, const char *de
 	acked = kingres_shard_batch_finish(sender);
 	SPI_cursor_close(portal);
 	PopActiveSnapshot();
-	SPI_freeplan(plan);
 	kingres_shard_batch_end(sender);
 	AtEOXact_GUC(true, guc_nest);
 	SPI_finish();

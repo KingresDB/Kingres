@@ -81,6 +81,9 @@ type Config struct {
 	// another group than the catalog): the lease fails closed for them (F2-06). A fence stops them, a hand-over of
 	// the lease is refused while one runs.
 	Unattributed func(group int32) []Instance
+	// FenceAlso returns the instances that a fence of the group stops as well, although they are not its primary and do not hold back a
+	// hand-over: directories whose promotion may still be running (ADR 0091).
+	FenceAlso func(group int32) []Instance
 	// Enforced tells whether losing the lease of the group stops the instance (a
 	// group with a standby). It is asked at the moment of the decision.
 	Enforced func(group int32) bool
@@ -98,6 +101,22 @@ type Config struct {
 	// EnsureWatchdog makes sure the watchdog runs next to the instance; called
 	// after a successful renewal of an enforced group.
 	EnsureWatchdog func()
+	// Epoch is the epoch in the role file of this server's primary of the group, and SetEpoch writes it there, flushed (epoch.go). Both nil: no epochs.
+	Epoch    func(group int32) int64
+	SetEpoch func(group int32, epoch int64) error
+	// ForgetEpoch takes the epoch out of that role file, after a rollback to a version without epochs (rollback.go).
+	ForgetEpoch func(group int32) error
+	// Directories are the groups of which this server has a primary directory with an epoch: they wait for and renew their lease whatever
+	// the catalog copy says, so that the directory and its epoch decide, and not a cache.
+	Directories func() []int32
+	// Activate says that the epoch rule may be switched on for the group: every member runs 0.6.0 and the group has a standby.
+	Activate func(group int32) bool
+	// ActivationWaits names the servers that are not known to keep epochs (nil: not told).
+	ActivationWaits func() []string
+	// AdoptionIdle replaces the lifetime of an idle holder adoption (0: AdoptionIdle).
+	AdoptionIdle time.Duration
+	// Now is the clock of the claims (nil: the system clock).
+	Now func() time.Time
 	// Audit records an audited event (nil: none).
 	Audit func(ctx context.Context, action string, group int32, detail string)
 	Log   *slog.Logger
@@ -124,6 +143,11 @@ type groupState struct {
 	// and how long it took (monotonic), how many grantors answered yes, and when a round last reached a majority.
 	lastStart, lastTook, lastOKStart time.Duration
 	lastGranted                      int
+	// data and epoch say what the last round that reached a majority was made for: a data directory, and its epoch.
+	data  bool
+	epoch int64
+	// quietUntil: no round before it, after a refusal for a higher epoch.
+	quietUntil time.Duration
 }
 
 // Manager is the holder side of the lease protocol. It implements ha.Leases.
@@ -183,6 +207,24 @@ type Manager struct {
 	relinq  map[int32]bool
 	// ambWarned is when the warning about an unattributed instance of the group was last logged.
 	ambWarned map[int32]time.Duration
+	// heldWhy is, per group, why the epochs keep the primary of this server back ("" when they do not).
+	heldWhy map[int32]string
+	// retakeWhy is why a held primary was not given its group back (RetakeUnused).
+	retakeWhy map[int32]string
+	// markMu orders the writers of the hand-over marks with the retake that ends one; markGen tells a mark that was written again from the one that was read.
+	// handing counts the hand-overs of a group that run now (guarded by markMu too).
+	markMu  sync.Mutex
+	markGen map[int32]uint64
+	handing map[int32]int
+	atStep  func(string) // tests only
+	// claimWhy is, per group, why a claim waits or was dropped; it is shown before heldWhy.
+	claimWhy map[int32]string
+	// restored is, per group, since when a claim of a restore is still to be made.
+	restored map[int32]time.Time
+	// started is when the manager was made, on the clock of the claims.
+	started time.Time
+	// startAnyRound switches off the guard that nothing starts under a lease without a data directory; only the model test sets it.
+	startAnyRound bool
 	// fenceFail is the set of groups whose last fence could not stop an instance (the alert oldPrimaryNotStopped, F2-05).
 	fenceFail map[int32]bool
 }
@@ -209,6 +251,7 @@ func New(c Config) (*Manager, error) {
 		return nil, fmt.Errorf("lease: creating %s: %w", c.Dir, err)
 	}
 	m := &Manager{c: c, rmus: map[int32]*sync.Mutex{}, rsem: newFairSem(maxParallelRounds), renewing: map[int32]bool{}, groups: map[int32]*groupState{}, starting: map[int32]bool{}, fencing: map[int32]bool{}, fenceRun: map[int32]bool{}, adopted: map[int32]*adoption{}, relinq: map[int32]bool{}, base: uint64(time.Now().UnixNano())}
+	m.started = m.now()
 	m.loadRelinquished()
 	if b, err := os.ReadFile(filepath.Join(c.Dir, topologyFile)); err == nil {
 		var t Topology
@@ -322,7 +365,7 @@ func (m *Manager) dropStatesOfOtherServers() {
 	}
 	m.mu.Unlock()
 	for _, g := range cands {
-		if _, have := m.instance(g); have || len(m.unattributed(g)) > 0 {
+		if len(m.instancesOf(g)) > 0 {
 			continue
 		}
 		m.mu.Lock()
@@ -335,7 +378,7 @@ func (m *Manager) dropStatesOfOtherServers() {
 
 // servesLocked says that the group is this server's to judge: the catalog names it, or it is adopted, given up, or a start or a fence of it runs.
 func (m *Manager) servesLocked(g int32) bool {
-	if slices.Contains(m.topo.Groups, g) || m.adopted[g] != nil || m.relinq[g] || m.starting[g] || m.fencing[g] || m.fenceRun[g] {
+	if slices.Contains(m.directories(), g) || slices.Contains(m.topo.Groups, g) || m.adopted[g] != nil || m.relinq[g] || m.starting[g] || m.fencing[g] || m.fenceRun[g] {
 		return true
 	}
 	return false
@@ -396,7 +439,7 @@ func (m *Manager) renewOne(ctx context.Context, g int32) {
 	// held, which ReleaseGroup waits for.
 	m.warnUnattributed(g)
 	if t, ok := m.topologyNow(); ok && m.mayRenew(g, t) {
-		m.round(ctx, g, t.Members)
+		m.round(ctx, g, m.memberList())
 	}
 	rl.Unlock()
 	// A group that is not enforced keeps its watchdog file fresh whether or not the round succeeded (FO-01).
@@ -429,12 +472,22 @@ func (m *Manager) mayRenew(g int32, t Topology) bool {
 	if m.relinq[g] {
 		return false
 	}
+	if st := m.groups[g]; st != nil && st.quietUntil > m.c.Clock.Mono() && m.adopted[g] == nil && !markerExists(m.c.Dir, ClaimMarker, g) {
+		return false
+	}
 	for _, x := range t.Groups {
 		if x == g {
 			return true
 		}
 	}
-	return m.adopted[g] != nil
+	return m.adopted[g] != nil || slices.Contains(m.directories(), g)
+}
+
+func (m *Manager) directories() []int32 {
+	if m.c.Directories == nil {
+		return nil
+	}
+	return m.c.Directories()
 }
 
 func sameTopology(a, b Topology) bool {
@@ -478,7 +531,7 @@ func (m *Manager) saveTopology(seq uint64, b []byte) {
 func (m *Manager) round(ctx context.Context, group int32, members []string) {
 	start := m.c.Clock.Mono()
 	need := majority(members)
-	req := Request{Group: group, DurationMs: m.c.Duration.Milliseconds()}
+	req := m.roundRequest(ctx, group, members)
 	rctx, cancel := context.WithTimeout(ctx, m.c.Duration-m.c.Margin)
 	defer cancel()
 	type vote struct {
@@ -492,7 +545,7 @@ func (m *Manager) round(ctx context.Context, group int32, members []string) {
 		go func() {
 			defer m.fl.done(group)
 			if s == m.c.Self {
-				r, err := m.c.Grantor.Grant(group, m.c.Self, m.c.Duration, false)
+				r, err := m.c.Grantor.Decide(m.c.Self, req, m.c.Duration)
 				results <- vote{s, err == nil && r.Granted, r}
 				return
 			}
@@ -504,8 +557,19 @@ func (m *Manager) round(ctx context.Context, group int32, members []string) {
 	ok := false
 	refused := map[string]string{}
 	var waits []int64
+	var higher Reply
+	blank, rolled := 0, 0
 	for i := 0; i < len(members); i++ {
 		v := <-results
+		if v.reply.Epoch > higher.Epoch {
+			higher = v.reply
+		}
+		if v.reply.Blank && !v.granted {
+			blank++
+		}
+		if v.reply.RolledBack && !v.granted {
+			rolled++
+		}
 		if v.granted {
 			granted++
 		} else if v.reply.Holder != "" {
@@ -534,6 +598,9 @@ func (m *Manager) round(ctx context.Context, group int32, members []string) {
 		st.refused, st.waitMs = refused, waitMs
 	}
 	wasLost := st.lost
+	if ok {
+		st.data, st.epoch = !req.NoData, req.Epoch
+	}
 	if ok && start+m.c.Duration > st.validUntil {
 		st.validUntil, st.have = start+m.c.Duration, true
 	}
@@ -543,14 +610,22 @@ func (m *Manager) round(ctx context.Context, group int32, members []string) {
 		delete(m.fenceFail, group) // the lease is held again: nothing to stop
 	}
 	m.mu.Unlock()
-	if !ok || !valid {
+	if !ok {
+		m.refused(ctx, group, req, higher, blank, rolled)
 		return
 	}
-	m.acquired(ctx, group, wasLost)
+	m.setHeld(group, "")
+	if !valid {
+		return
+	}
+	if !req.NoData {
+		m.wonData(ctx, group, req)
+	}
+	m.acquired(ctx, group, wasLost, req.NoData && !m.startAnyRound)
 }
 
 // acquired runs after a round that left a valid lease.
-func (m *Manager) acquired(ctx context.Context, group int32, wasLost bool) {
+func (m *Manager) acquired(ctx context.Context, group int32, wasLost, noData bool) {
 	m.writeWatchdogFile(group)
 	enforced := m.enforced(group)
 	m.recordEnforced(group, enforced)
@@ -565,7 +640,7 @@ func (m *Manager) acquired(ctx context.Context, group int32, wasLost bool) {
 		m.mu.Unlock()
 		return
 	}
-	if Waiting(m.c.Dir, group) {
+	if Waiting(m.c.Dir, group) && !noData {
 		// The primary was fenced, or kingresd found it stopped at its start while the
 		// lease is enforced: the lease is held, so it may start. This runs beside the
 		// next rounds: a start with crash recovery can take longer than a lease.
@@ -589,6 +664,7 @@ func (m *Manager) startPrimary(ctx context.Context, group int32, wasLost bool) {
 	defer func() { m.mu.Lock(); delete(m.starting, group); m.mu.Unlock() }()
 	m.op.Lock()
 	marks := map[string]bool{}
+	byWatchdog := fencedByWatchdog(m.c.Dir, group)
 	for _, n := range []string{FencedMarker, WaitMarker} {
 		if markerExists(m.c.Dir, n, group) {
 			marks[MarkerPath(m.c.Dir, n, group)] = true
@@ -600,6 +676,8 @@ func (m *Manager) startPrimary(ctx context.Context, group int32, wasLost bool) {
 		var err error
 		if !have {
 			err = fmt.Errorf("no instance of this server serves shard group %d", group)
+		} else if !m.startAnyRound && !m.leaseIsForDirectory(group) {
+			err = fmt.Errorf("the lease of shard group %d was not won for the epoch of this directory", group)
 		} else {
 			err = inst.Start(ctx)
 		}
@@ -626,6 +704,9 @@ func (m *Manager) startPrimary(ctx context.Context, group int32, wasLost bool) {
 			}
 			m.op.Unlock()
 			return
+		}
+		if byWatchdog {
+			m.c.Log.Warn("the primary instance had been stopped by the lease watchdog and was started again: the lease file was not refreshed in time (a stalled disk or machine, or kingresd was not running)", "group", group)
 		}
 		m.c.Log.Info("the group lease is held: the primary instance was started", "group", group)
 	}
@@ -742,11 +823,7 @@ func (m *Manager) refence(ctx context.Context, group int32) {
 	if busy || !m.enforced(group) {
 		return
 	}
-	var insts []Instance
-	if inst, have := m.instance(group); have {
-		insts = append(insts, inst)
-	}
-	insts = append(insts, m.unattributed(group)...)
+	insts := m.instancesOf(group)
 	anyUp := false
 	for _, inst := range insts {
 		if up, err := inst.Running(ctx); err != nil || up {
@@ -778,7 +855,7 @@ func (m *Manager) lose(ctx context.Context, group int32) {
 	// Nothing runs here that the lease protects: no instance serves the group and none may be its primary. The group is
 	// still in the cached topology of a server whose old primary was rebuilt as a standby while its catalog could not be
 	// read; a marker written now would hold the next primary of the group back for ever.
-	if _, have := m.instance(group); !have && len(m.unattributed(group)) == 0 {
+	if len(m.instancesOf(group)) == 0 {
 		m.c.Log.Warn("a group lease was lost and no instance of this server serves the group: nothing to fence", "group", group)
 		return
 	}
@@ -815,11 +892,7 @@ func (m *Manager) Fence(ctx context.Context, group int32) error {
 		return fmt.Errorf("writing the fence marker: %w", err)
 	}
 	// The instance that serves the group, and every instance that may (F2-06): all of them are stopped.
-	var insts []Instance
-	if inst, have := m.instance(group); have {
-		insts = append(insts, inst)
-	}
-	insts = append(insts, m.unattributed(group)...)
+	insts := m.instancesOf(group)
 	var first error
 	stopped := false
 	for _, inst := range insts {
@@ -868,6 +941,25 @@ func (m *Manager) FenceFailures() []int32 {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
 	return out
+}
+
+// instancesOf are all the instances a fence of the group has to stop: its primary, those that may be it (F2-06) and those whose promotion
+// may still be under way. Everything that decides whether there is something to stop asks here.
+func (m *Manager) instancesOf(group int32) []Instance {
+	var insts []Instance
+	if inst, have := m.instance(group); have {
+		insts = append(insts, inst)
+	}
+	insts = append(insts, m.unattributed(group)...)
+	return append(insts, m.fenceAlso(group)...)
+}
+
+// fenceAlso is Config.FenceAlso, nil-safe.
+func (m *Manager) fenceAlso(group int32) []Instance {
+	if m.c.FenceAlso == nil {
+		return nil
+	}
+	return m.c.FenceAlso(group)
 }
 
 // unattributed is Config.Unattributed, nil-safe.
@@ -982,6 +1074,11 @@ func (m *Manager) Info() []ha.LeaseInfo {
 	// Enforced asks the standby registry and the lease directory: not under m.mu.
 	for g, li := range byGroup {
 		li.Enforced = m.enforced(g)
+		if m.c.Epoch != nil && li.State != StateNone {
+			if li.Protected = m.c.Epoch(g) > 0; !li.Protected && m.c.ActivationWaits != nil {
+				li.ProtectionWaitsFor = m.c.ActivationWaits()
+			}
+		}
 		byGroup[g] = li
 	}
 	if m.c.Grantor != nil {
@@ -1011,6 +1108,10 @@ var _ ha.Leases = (*Manager)(nil)
 // the round is done the instance may disappear at any moment, so the API must not
 // sign anybody in against it (the window is at most one round, duration minus
 // margin).
+//
+// A group none of whose primary instances runs here counts for nothing: there is nothing the watchdog could fence. Without this a group that was
+// handed to another server, while the catalog (the cached topology) still names this one as its primary, would keep every sign-in out until the
+// catalog followed, and a failover that pauses before that step can only be resumed by someone who is signed in.
 //
 // It is not true while a renewal fails but the lease still holds: the instance
 // runs until the lease ends, and a follower that lost its leader for a few seconds
@@ -1047,7 +1148,19 @@ func (m *Manager) Confirming() bool {
 		if v.held {
 			continue
 		}
-		if m.enforced(v.g) || (!v.have && slices.Contains(readEnforced(m.c.Dir).Groups, v.g)) {
+		if (m.enforced(v.g) || (!v.have && slices.Contains(readEnforced(m.c.Dir).Groups, v.g))) && m.anyRuns(v.g) {
+			return true
+		}
+	}
+	return false
+}
+
+// anyRuns says that an instance that serves the group, or may, runs on this server. One that cannot be asked counts as running.
+func (m *Manager) anyRuns(group int32) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, inst := range m.instancesOf(group) {
+		if up, err := inst.Running(ctx); err != nil || up {
 			return true
 		}
 	}
@@ -1108,12 +1221,7 @@ func (m *Manager) warnUnattributed(group int32) {
 // fenceUnattached stops the instance that this server runs as the primary of a group whose adopted lease (the holder of a promotion) was lost before it was attached
 // (phase 5 review L1), whether the group is enforced or not. Nothing is written when none runs.
 func (m *Manager) fenceUnattached(ctx context.Context, group int32) {
-	var insts []Instance
-	if inst, have := m.instance(group); have {
-		insts = append(insts, inst)
-	}
-	insts = append(insts, m.unattributed(group)...)
-	for _, inst := range insts {
+	for _, inst := range m.instancesOf(group) {
 		if up, err := inst.Running(ctx); err != nil || up {
 			m.c.Log.Error("the lease of a promotion was lost before it was attached: the instance is stopped", "group", group)
 			if err := m.Fence(ctx, group); err != nil {
@@ -1168,6 +1276,9 @@ func (m *Manager) startAllowed(group int32) error {
 	}
 	if m.enforced(group) && !m.Holds(group) {
 		return fmt.Errorf("%w: the lease of the group is not held", instance.ErrLeaseRequired)
+	}
+	if m.enforced(group) && !m.startAnyRound && !m.leaseIsForDirectory(group) {
+		return fmt.Errorf("%w: the lease of the group was not won for the epoch of this directory", instance.ErrLeaseRequired)
 	}
 	return nil
 }

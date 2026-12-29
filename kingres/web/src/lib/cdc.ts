@@ -153,6 +153,9 @@ export interface CutoverPlan {
     needsAck: string
   }[]
   foreignKeys: { name: string; disposition: string; needsAck: string }[]
+  columnDefaults: { table: string; column: string; expression: string }[]
+  /** False for a plan of an older release, which says nothing about the column defaults. */
+  defaultsPlanned: boolean
   notCarried: string[]
   byQuietWindow: boolean
   quietSeconds: number
@@ -186,6 +189,12 @@ export function readPlan(cutover: Pick<CdcCutover, 'plan'>): CutoverPlan {
       disposition: asText(obj(x).disposition),
       needsAck: asText(obj(x).needsAck),
     })),
+    columnDefaults: asList(p.columnDefaults).map((x) => ({
+      table: asText(obj(x).table),
+      column: asText(obj(x).column),
+      expression: asText(obj(x).expression),
+    })),
+    defaultsPlanned: p.defaultsPlanned === true,
     notCarried: asList(p.notCarried).map(asText),
     byQuietWindow: p.byQuietWindow === true,
     quietSeconds: typeof p.quietSeconds === 'number' ? p.quietSeconds : 0,
@@ -260,3 +269,7 @@ function readItemsReport(p: Record<string, unknown>, digest: string): PreflightR
     estimates: { copyBytes: null, seconds: null },
   }
 }
+
+/** What a mirror of a source other than PostgreSQL does instead of copying a table again. */
+export const NEW_MIRROR_WAY =
+  'A mirror of this source cannot copy a table again. Stop the mirror, drop or rename its target tables (a new mirror refuses a table that exists), and create and start a new mirror.'

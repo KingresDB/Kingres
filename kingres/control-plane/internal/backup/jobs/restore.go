@@ -199,12 +199,23 @@ func (t *Tasks) restoreObjectStep(ctx context.Context, env *task.Env) error {
 	if err := t.Sys(ctx, func(c *pgx.Conn) error { return catalog.FinishRestore(ctx, c, in.RestoreID, "completed", result) }); err != nil {
 		return fmt.Errorf("recording the restore: %w", err)
 	}
-	rows := int64(0)
+	_ = env.SetDetail(ctx, restoredDetail(rep, ref.Label, in.RestoreID))
+	return nil
+}
+
+// restoredDetail is what the task says of a restore that completed; it names the number of objects that were left out because of who owns their code, and where the
+// report lists them.
+func restoredDetail(rep tablerestore.Report, backup string, restoreID int64) string {
+	rows, leftOut := int64(0), 0
 	for _, tr := range rep.Tables {
 		rows += tr.Rows
+		leftOut += len(tr.LeftOut)
 	}
-	_ = env.SetDetail(ctx, fmt.Sprintf("restored %d table(s), %d rows, from %s", len(rep.Tables), rows, ref.Label))
-	return nil
+	d := fmt.Sprintf("restored %d table(s), %d rows, from %s", len(rep.Tables), rows, backup)
+	if leftOut > 0 {
+		d += fmt.Sprintf("; %d object(s) were NOT made again, the report of restore %d lists them with the reason and the statement that adds each (kingres-cli backup restore show %d)", leftOut, restoreID, restoreID)
+	}
+	return d
 }
 
 // restoreOnFail records the end of a restore that failed or was cancelled: the scratch place and the new object were removed by the step itself.

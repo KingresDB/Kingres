@@ -198,7 +198,7 @@ var safeOps = map[string]bool{
 	// plans, previews and checks that read the cluster only
 	"checkPreloadLibraries": true, "computeMemoryAdvice": true, "getUpgradePreflight": true,
 	"planDatabaseExtensionSwitch": true, "planPartitionPolicy": true, "planPreloadLibraries": true,
-	"previewBucketSplit": true, "previewConfigChange": true, "previewRebalancePlan": true, "previewTableChange": true,
+	"previewBucketSplit": true, "previewConfigChange": true, "previewRebalancePlan": true, "previewTableChange": true, "assessDistribution": true,
 	"previewWarmPolicy": true, "refreshHostReport": true, "refreshWarmupReport": true, "validateDatabaseArchive": true,
 	// proofs and warming runs that only read or add a record inside the cluster
 	"createInclusionProof": true, "startWarmupRun": true, "resumeWarmupRun": true,

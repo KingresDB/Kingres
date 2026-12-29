@@ -140,5 +140,5 @@ func (a *Agent) handleMoveSync(_ context.Context, body []byte) (any, error) {
 // move of its WAL. A frozen group keeps its list exactly as it is, so a release does not apply to it (the list of a group whose failover is decided
 // is never changed).
 func (a *Agent) plannedForList(e Entry, gone map[string]bool, frozen bool) bool {
-	return !dropGoneEntry(e, gone, frozen) && !(a.isReleased(e.ID) && !frozen)
+	return !e.Async && !dropGoneEntry(e, gone, frozen) && !(a.isReleased(e.ID) && !frozen)
 }

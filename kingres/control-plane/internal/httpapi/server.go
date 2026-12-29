@@ -64,8 +64,13 @@ type Deps struct {
 	// that change the cluster (nil makes them answer "not supported").
 	Proxy RoleConnector
 	Ops   *ops.Ops
+	// HeldBack says why the primary of a shard group is held back on this server ("" when none is; nil: never): /readyz names it.
+	HeldBack func() string
 	// Upgrade is the service of the tag Upgrade (phase 19); nil makes its operations answer "not supported".
 	Upgrade *upgradesvc.Service
+	// ImageServer is this server when it runs from the container image and has no Upgrade service (no internal API): getUpgradeStatus then answers
+	// with it, and the other operations of the tag say how a container is upgraded. Nil otherwise.
+	ImageServer *upgradesvc.ServerState
 	// SetupService creates the cluster; nil or disabled makes initCluster answer
 	// "not supported".
 	SetupService SetupService
@@ -112,6 +117,8 @@ type Deps struct {
 	Rebalance Rebalancer
 	// Failover serves the Failover operations; nil makes them answer "not supported".
 	Failover Failoverer
+	// Recovery serves the recovery drill reports (issue 118); nil makes them answer "not supported".
+	Recovery Recoverer
 	// MapFailover answers the operations about the failover of the map group while the manager leader is gone; nil: none.
 	MapFailover MapFailoverer
 	// LedgerPublication serves the aggregates and the state of the publication of the ledger (phase 7); nil makes them answer "not supported".

@@ -9,14 +9,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/archive"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/enable"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/jobs"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 )
 
 // Local is one instance directory of this server.
@@ -54,7 +59,13 @@ type Switcher struct {
 	// the allowance of backup. nil means the room is not read (the leader then cannot judge the allowance and does not refuse for it).
 	WalSpace func(ctx context.Context, onDevice []Local) (WalSpace, error)
 	// Stat is os.Stat (a test replaces it).
-	Stat func(string) (os.FileInfo, error)
+	Stat   func(string) (os.FileInfo, error)
+	owed   sync.Map    // instance id -> true: its block was written and the reload is owed (Heal)
+	healed atomic.Bool // the first pass of Heal has run
+	// Busy says whether something else is at work on the instance (a restore, a move of its WAL), so that Heal leaves it alone; nil means never.
+	Busy func(id int) bool
+	// Log gets a line for every block that named another instance; nil means none is written.
+	Log *slog.Logger
 }
 
 // WalSpace is the reading of the shared WAL device of a server.
@@ -214,6 +225,9 @@ func (s *Switcher) Enable(ctx context.Context, req jobs.EnableRequest) (jobs.Swi
 	if err != nil {
 		return jobs.SwitchReply{}, err
 	}
+	if err := s.removeOrphanStates(); err != nil {
+		return jobs.SwitchReply{}, err
+	}
 	// a server with no finished instance yet is switched on as well: its file is written, and the instances it gets later are staged from it (design 9.3)
 	cfg := enable.Config{Helper: s.Helper, DataDir: s.DataDir, ClusterID: req.Repo.ClusterID, Settings: req.Settings,
 		Repository: archive.RepoRef{Kind: req.Repo.Kind, Path: req.Repo.Directory, S3: req.Repo.S3, RepositoryID: req.Repo.ID, Encryption: req.Repo.Encryption, Refs: req.Repo.Refs}}
@@ -254,16 +268,11 @@ func (s *Switcher) Disable(ctx context.Context) (jobs.SwitchReply, error) {
 	return s.reply(locals, res, nil), nil
 }
 
-// Provision stages the archive of an instance that is about to start and has none (design 9.3: an instance made after the switch-on gets the block from its first start).
-// It does nothing while the server has no file of the switch-on, for an instance whose copy is not complete, and for an instance that has a state file already. An
-// instance whose group is not known yet, or whose system identifier cannot be read, is refused: starting it would leave a primary whose WAL is not archived.
+// Provision makes the archive of an instance that is about to start belong to it (design 9.3: an instance made after the switch-on gets the block from its first start;
+// enable.Ensure). It does nothing for an instance whose copy is not complete. An instance whose group is not known yet is armed in the state awaitGroup: it archives
+// nothing and keeps every segment until CompleteGroup. While the feature is on, an instance whose system identifier cannot be read is refused: starting it would leave a
+// primary whose WAL is not archived.
 func (s *Switcher) Provision(ctx context.Context, id int) error {
-	if _, err := enable.ReadServerConfig(s.DataDir); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
 	for _, l := range s.S.Locals() {
 		if l.ID != id {
 			continue
@@ -271,14 +280,91 @@ func (s *Switcher) Provision(ctx context.Context, id int) error {
 		if l.Unfinished {
 			return nil
 		}
-		sid, err := s.S.SystemIdentifier(ctx, id)
-		if err != nil {
-			return fmt.Errorf("instance %d: the system identifier: %w", id, err)
-		}
-		// An instance whose group the catalog has not named (the home instance of a server that joins) is armed in the state awaitGroup: it archives nothing and keeps
-		// every segment until CompleteGroup, so no WAL is lost for a restore to a point in time.
-		_, err = enable.Provision(ctx, s.S, s.DataDir, enable.Instance{ID: id, Primary: l.Primary, GroupUnknown: l.Group < 0, Lineage: repo.Lineage{GroupID: max(l.Group, 0), SystemIdentifier: sid}})
+		_, err := s.ensure(ctx, l)
 		return err
+	}
+	return nil
+}
+
+func (s *Switcher) ensure(ctx context.Context, l Local) (enable.Change, error) {
+	_, cerr := enable.ReadServerConfig(s.DataDir)
+	on := cerr == nil
+	if cerr != nil && !errors.Is(cerr, os.ErrNotExist) {
+		return enable.Change{}, cerr
+	}
+	sid, err := s.S.SystemIdentifier(ctx, l.ID)
+	if err != nil {
+		if on {
+			return enable.Change{}, fmt.Errorf("instance %d: the system identifier: %w", l.ID, err)
+		}
+		sid = "" // the feature is off: the identifier is only needed for the state of a switch-off
+	}
+	c, err := enable.Ensure(ctx, s.S, s.DataDir, enable.Instance{ID: l.ID, Primary: l.Primary, GroupUnknown: l.Group < 0, Lineage: repo.Lineage{GroupID: max(l.Group, 0), SystemIdentifier: sid}})
+	if c.Block {
+		s.owed.Store(l.ID, true)
+	}
+	if c.WasInstance >= 0 && s.Log != nil {
+		s.Log.Warn("the archive settings of an instance named another instance, so its WAL went into the other's archive; they were corrected", "instance", l.ID, "namedInstance", c.WasInstance, "group", l.Group)
+	}
+	return c, err
+}
+
+// Heal is Provision for every finished instance of this server, the running ones included: releases up to 0.5.6 gave an instance that was made again the archive
+// block of another one. A running instance whose block changed is reloaded; nothing is restarted. It returns the instances that it changed.
+func (s *Switcher) Heal(ctx context.Context) ([]int, error) {
+	var done []int
+	var first error
+	// The first pass after a start reloads every running instance once: the kingresd before may have written a block and not come to the reload.
+	if !s.healed.Swap(true) {
+		for _, l := range s.S.Locals() {
+			if !l.Unfinished {
+				s.owed.Store(l.ID, true)
+			}
+		}
+	}
+	for _, l := range s.S.Locals() {
+		if l.Unfinished || s.Busy != nil && s.Busy(l.ID) {
+			continue
+		}
+		c, err := s.ensure(ctx, l)
+		// a reload stays owed until it succeeds or the instance is not running (a start reads the settings anew)
+		if _, owed := s.owed.Load(l.ID); owed {
+			if rerr := s.S.Reload(ctx, l.ID); rerr != nil && !errors.Is(rerr, instance.ErrNotRunning) {
+				if err == nil {
+					err = fmt.Errorf("instance %d: reload: %w", l.ID, rerr)
+				}
+			} else {
+				s.owed.Delete(l.ID)
+			}
+		}
+		if c.Any() {
+			done = append(done, l.ID)
+		}
+		if err != nil && first == nil {
+			first = err
+		}
+	}
+	return done, first
+}
+
+// removeOrphanStates removes the state files of instance numbers that this server does not have: a switch-on starts every archive anew, and what an earlier switch-off or
+// abandon left for a removed instance must not reach the next one that gets its number.
+func (s *Switcher) removeOrphanStates() error {
+	have := map[string]bool{}
+	for _, l := range s.S.Locals() {
+		have[filepath.Base(archive.StatePath(s.DataDir, false, l.ID))] = true
+	}
+	files, err := filepath.Glob(filepath.Join(filepath.Dir(archive.StatePath(s.DataDir, false, 0)), "*.json"))
+	if err != nil {
+		return err
+	}
+	for _, p := range files {
+		if have[filepath.Base(p)] {
+			continue
+		}
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
 	return nil
 }

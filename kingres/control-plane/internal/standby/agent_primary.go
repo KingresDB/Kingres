@@ -54,6 +54,12 @@ func (a *Agent) maintainPrimaries(ctx context.Context) error {
 			delete(a.slotWarn, g)
 		}
 	}
+	// Nor does it keep since when the list was empty: a group that comes back later starts its grace again.
+	for g := range a.syncs {
+		if !served[g] {
+			delete(a.syncs, g)
+		}
+	}
 	a.rounds++
 	a.mu.Unlock()
 	return first
@@ -146,7 +152,14 @@ func (a *Agent) maintainPrimary(ctx context.Context, lp localPrimary) error {
 	needs := map[int64]bool{}
 	var names []string
 	streamingIDs := map[int64]bool{}
+	members, goneMembers := 0, 0
 	for _, e := range entries {
+		if isMember(e) {
+			members++
+			if dropGoneEntry(e, gone, frozen) {
+				goneMembers++
+			}
+		}
 		name := SlotName(e.ID)
 		s, have := slots[name]
 		if dg, dropped := st.Dropped[e.ID]; dropped && dg >= e.Generation {
@@ -214,7 +227,7 @@ func (a *Agent) maintainPrimary(ctx context.Context, lp localPrimary) error {
 		ss = &SyncState{}
 		a.syncs[g] = ss
 	}
-	d := ss.Decide(SyncInput{Now: a.Clock.Mono(), Planned: names, Streaming: streaming, Applied: applied, Frozen: frozen, Grace: a.Grace})
+	d := ss.Decide(SyncInput{Now: a.Clock.Mono(), Planned: names, Streaming: streaming, Applied: applied, Members: members, AllGone: members > 0 && goneMembers == members, Frozen: frozen, Grace: a.Grace})
 	a.mu.Unlock()
 	if d.Set != nil {
 		err := a.mgr().Modify(lp.Dir, func(s *instance.ManagedSettings) error {
@@ -264,7 +277,7 @@ func (a *Agent) Probe(_ context.Context, _ time.Time) ([]monitor.Condition, map[
 		if ps.Without {
 			conds = append(conds, monitor.Condition{Kind: "groupWithoutSynchronousStandby", Severity: "critical",
 				Subject: fmt.Sprintf("server:%s|group:%d", a.Self, g),
-				Message: fmt.Sprintf("Shard group %d is running without a synchronous standby: its standbys have not streamed for longer than the grace period, so commits are acknowledged by the primary on server %s alone and a failure of that server now loses them.", g, a.Self)})
+				Message: fmt.Sprintf("Shard group %d is running without a synchronous standby: none of its standbys has been a synchronous standby for longer than the grace period (they do not stream, or they are not yet named), so commits are acknowledged by the primary on server %s alone and a failure of that server now loses them.", g, a.Self)})
 		}
 		for id, bytesRetained := range a.slotWarn[g] {
 			conds = append(conds, monitor.Condition{Kind: "replicationLagHigh", Severity: "warning",
@@ -313,3 +326,8 @@ func (a *Agent) nameMatchesInDatabase(ctx context.Context, dir int, name string)
 	err = c.QueryRow(ctx, `SELECT kingres.standby_name_matches($1)`, name).Scan(&ok)
 	return ok, err
 }
+
+// isMember says whether a standby has been part of its group: it was registered in the catalog, or it was rebuilt (the record of an old primary starts there).
+// A standby that is ready and not yet registered is still being created: the registration is the last step of the task that creates the standbys of every
+// group, and the group had no synchronous standby before it either.
+func isMember(e Entry) bool { return !e.Async && (e.CatalogNode != 0 || e.Generation > 0) }

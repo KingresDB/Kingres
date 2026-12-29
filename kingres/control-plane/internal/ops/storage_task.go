@@ -659,6 +659,9 @@ func (o *Ops) stepStorageConvert(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return err
 	}
+	if o.copyHook != nil {
+		o.copyHook("beforeConvert")
+	}
 	return storageSQLError(o.withLockRetry(ctx, env, "convert the table", func() error {
 		tx, err := c.Begin(ctx)
 		if err != nil {
@@ -679,11 +682,42 @@ func (o *Ops) stepStorageConvert(ctx context.Context, env *task.Env) error {
 				return err
 			}
 		}
+		// read again under the lock that the rewrite takes: the owner cannot change between this and the statement
+		if _, err := tx.Exec(ctx, "LOCK TABLE "+qi.String()+" IN ACCESS EXCLUSIVE MODE"); err != nil {
+			return err
+		}
+		if err := o.convertOwnersTrusted(ctx, tx, p); err != nil {
+			return storageTaskError(err)
+		}
 		if err := run(ctx, tx, stmt().Text("ALTER TABLE").ID(qi).Text("SET ACCESS METHOD").ID(sqlx.MustIdent(p.AccessMethod))); err != nil {
 			return err
 		}
 		return tx.Commit(ctx)
 	}))
+}
+
+// convertOwnersTrusted refuses the conversion of the table p.Table when its owner, or the owner of a partition below it, is not trusted.
+func (o *Ops) convertOwnersTrusted(ctx context.Context, tx pgx.Tx, p storageParams) error {
+	w, err := tableOwnerOf(ctx, tx, p.Schema, p.Table)
+	if err != nil {
+		return err
+	}
+	owners := []ownerInfo{w}
+	desc, err := partitionOwners(ctx, tx, p.Schema, p.Table)
+	if err != nil {
+		return err
+	}
+	for _, d := range desc {
+		owners = append(owners, d.Owner)
+	}
+	t, err := o.ownerTrust(ctx)
+	if err != nil {
+		return err
+	}
+	if u, bad := untrustedOwner(t, owners...); bad {
+		return conversionRefused([]api.TableBlocker{{Code: t.ownerBlockerCode(u), Object: p.Schema + "." + p.Table, Message: t.ownerNotTrustedText(u), Owner: u.Name}})
+	}
+	return nil
 }
 
 func nullStr(s string) any {

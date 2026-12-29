@@ -18,6 +18,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcmirror"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcnaming"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 )
 
 // NameRE is the shape of the name of a source and of a mirror; the tables of both have it as a CHECK, so a name outside it is refused here with a 400 and never reaches
@@ -282,6 +284,9 @@ type Mirror struct {
 	UpdatedAt time.Time  `json:"updatedAt"`
 	StartedAt *time.Time `json:"startedAt,omitempty"`
 	StoppedAt *time.Time `json:"stoppedAt,omitempty"`
+	// NameTag and ReplicaID are the names at the source chosen when the mirror was made (kingres_cp.cdc_mirror.name_tag, replica_id); empty and 0 for a mirror made before 0.6.0, which keeps the old names.
+	NameTag   string `json:"-"`
+	ReplicaID int64  `json:"-"`
 }
 
 // MirrorInput is the request of createCdcMirror (the tables are added by AddTables).
@@ -309,12 +314,15 @@ func orDefault(v, d string, allowed ...string) (string, error) {
 }
 
 const mirrorCols = `mirror_id, name, source_id, database_name, state, coalesce(state_detail,''), name_case, on_truncate, on_blocked_table, snapshot_mode, options, progress, preflight, term, restore_epoch, record_seq,
-	created_by, created_at, updated_at, started_at, stopped_at`
+	created_by, created_at, updated_at, started_at, stopped_at, coalesce(name_tag, ''), coalesce(replica_id, 0)`
 
 func scanMirror(r pgx.Row) (Mirror, error) {
 	var m Mirror
 	err := r.Scan(&m.ID, &m.Name, &m.SourceID, &m.Database, &m.State, &m.StateDetail, &m.NameCase, &m.OnTruncate, &m.OnBlockedTable, &m.SnapshotMode, &m.Options, &m.Progress, &m.Preflight, &m.Term, &m.RestoreEpoch, &m.RecordSeq,
-		&m.CreatedBy, &m.CreatedAt, &m.UpdatedAt, &m.StartedAt, &m.StoppedAt)
+		&m.CreatedBy, &m.CreatedAt, &m.UpdatedAt, &m.StartedAt, &m.StoppedAt, &m.NameTag, &m.ReplicaID)
+	if err == nil {
+		cdcnaming.Remember(m.ID, m.NameTag, m.ReplicaID) // the names at the source are a stored fact of the mirror (ADR 0086)
+	}
 	return m, err
 }
 
@@ -344,6 +352,9 @@ func (r Records) CreateMirror(ctx context.Context, in MirrorInput, who Actor) (M
 	if len(opts) == 0 {
 		opts = json.RawMessage(`{}`)
 	}
+	if err := cdcnaming.ValidTag(); err != nil {
+		return Mirror{}, problem.New(problem.ServiceUnavailable, "The cluster id is not known yet, so the names of a new mirror at its source cannot be chosen. Try again in a moment.").WithRetryAfter(10)
+	}
 	var out Mirror
 	err = r.Run(ctx, func(tx pgx.Tx) error {
 		var ok bool
@@ -362,7 +373,22 @@ func (r Records) CreateMirror(ctx context.Context, in MirrorInput, who Actor) (M
 		var e error
 		out, e = scanMirror(tx.QueryRow(ctx, `INSERT INTO kingres_cp.cdc_mirror (name, source_id, database_name, state, name_case, on_truncate, on_blocked_table, snapshot_mode, options, created_by, created_by_oid)
 			VALUES ($1,$2,$3,'draft',$4,$5,$6,$7,$8,$9,$10) RETURNING `+mirrorCols, in.Name, in.SourceID, in.Database, nc, ot, ob, sm, opts, who.Name, who.OID))
-		return e
+		if e != nil {
+			return e
+		}
+		// the names at the source are chosen here and stored in the same transaction; with no cluster id the mirror is not made
+		tag, replica, e := cdcnaming.NewNames(out.ID)
+		if e != nil {
+			return problem.New(problem.ServiceUnavailable, "The cluster id is not known yet, so the names of a new mirror at its source cannot be chosen. Try again in a moment.").WithRetryAfter(10)
+		}
+		if tag != "" {
+			if _, e := tx.Exec(ctx, `UPDATE kingres_cp.cdc_mirror SET name_tag = $2, replica_id = $3 WHERE mirror_id = $1`, out.ID, tag, replica); e != nil {
+				return e
+			}
+			out.NameTag, out.ReplicaID = tag, replica
+			cdcnaming.Remember(out.ID, tag, replica)
+		}
+		return nil
 	})
 	return out, err
 }

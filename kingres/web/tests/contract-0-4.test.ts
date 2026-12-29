@@ -89,6 +89,7 @@ describe('contract 0.4.0', () => {
       '0.59.0', // the patch release 0.5.3: the value kingres-cdc of InstalledPackage.name (additive)
       '0.60.0', // the patch release 0.5.5: keyColumns of an incoming table, texts of the logs and of the restore estimate (additive)
       '0.61.0', // the patch release 0.5.6: repairRestoredTableLedger, FailoverPlan.warnings, BackupOverview.runReadiness, two problem codes (additive)
+      '0.62.0', // release 0.6.0: seven operations (assessment, configuration readiness, recovery drill reports), new fields and values (additive)
     ]).toContain(spec.info.version)
     // 0.8.0 added the eleven operations of the Configuration tag: 100. 0.10.0 added four (getFailoverStatus,
     // listFailoverReports, getFailoverReport, resetAutoFailoverCounter): 104. 0.11.0 added the 28 operations of the ledger of
@@ -149,6 +150,7 @@ describe('contract 0.4.0', () => {
       '0.59.0': 398,
       '0.60.0': 398,
       '0.61.0': 399,
+      '0.62.0': 406,
     }
     expect(Object.keys(operations)).toHaveLength(operationsOf[spec.info.version]!)
   })

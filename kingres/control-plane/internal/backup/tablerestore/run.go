@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/archive"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/native"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
@@ -69,12 +70,12 @@ func (r *Runner) scratchAt(ctx context.Context, lin engine.Lineage, ref engine.B
 		return nil, err
 	}
 	dir := filepath.Join(base, "pgdata")
-	if err := r.Eng.Restore(ctx, lin, ref, target, dir, engine.RestoreOpts{BinDir: r.BinDir, RestoreID: restoreID(base), Scratch: true, WorkDir: filepath.Join(base, "chain")}); err != nil {
-		return nil, dropScratch(ctx, base, err)
+	if err := r.Eng.Restore(ctx, lin, ref, target, dir, engine.RestoreOpts{BinDir: r.BinDir, Scratch: true, WorkDir: filepath.Join(base, "chain")}); err != nil {
+		return nil, r.drop(ctx, base, err)
 	}
 	sc, err := r.Eng.StartScratch(ctx, dir, r.BinDir)
 	if err != nil {
-		return nil, dropScratch(ctx, base, err)
+		return nil, r.drop(ctx, base, err)
 	}
 	timeout := r.Timeout
 	if timeout == 0 {
@@ -82,7 +83,7 @@ func (r *Runner) scratchAt(ctx context.Context, lin engine.Lineage, ref engine.B
 	}
 	if err := sc.WaitPaused(ctx, timeout); err != nil {
 		_ = sc.Stop(ctx)
-		return nil, dropScratch(ctx, base, err)
+		return nil, r.drop(ctx, base, err)
 	}
 	return sc, nil
 }
@@ -96,12 +97,17 @@ func dropScratch(ctx context.Context, base string, err error) error {
 	return err
 }
 
-func restoreID(base string) int {
-	h := 0
-	for _, c := range base {
-		h = (h*31 + int(c)) % 1000003
+// drop is dropScratch, after which the state files of scratch directories that are gone go too.
+func (r *Runner) drop(ctx context.Context, base string, err error) error {
+	err = dropScratch(ctx, base, err)
+	r.sweepStates()
+	return err
+}
+
+func (r *Runner) sweepStates() {
+	if d := r.Eng.DataDir(); d != "" {
+		_, _ = archive.SweepRestoreStates(d, true)
 	}
-	return 2000000 + h
 }
 
 // cleanup stops the scratch instance and removes its directory. A restore that failed keeps the directory when restore.keepScratchOnFailure is set (the limits of the
@@ -123,7 +129,7 @@ func (r *Runner) RestoreTable(ctx context.Context, lin engine.Lineage, ref engin
 	if err != nil {
 		return rep, err
 	}
-	defer func() { cleanup(ctx, sc, &retErr) }()
+	defer func() { cleanup(ctx, sc, &retErr); r.sweepStates() }()
 	src, err := sc.Conn(ctx, db)
 	if err != nil {
 		return rep, err
@@ -139,6 +145,7 @@ func (r *Runner) RestoreTable(ctx context.Context, lin engine.Lineage, ref engin
 		return rep, err
 	}
 	rep.Tables, rep.Notes = []TableReport{tr}, append(rep.Notes, notes...)
+	rep.NotRestored = append(rep.NotRestored, tr.LeftOut...)
 	ledgerNote(ctx, src, &rep)
 	return rep, nil
 }
@@ -164,7 +171,7 @@ func (r *Runner) RestoreDatabase(ctx context.Context, lin engine.Lineage, ref en
 	if err != nil {
 		return rep, err
 	}
-	defer func() { cleanup(ctx, sc, &retErr) }()
+	defer func() { cleanup(ctx, sc, &retErr); r.sweepStates() }()
 	src, err := sc.Conn(ctx, db)
 	if err != nil {
 		return rep, err
@@ -209,7 +216,7 @@ func (r *Runner) RestoreDatabase(ctx context.Context, lin engine.Lineage, ref en
 		}
 	}
 	for _, o := range tables {
-		tr, notes, err := Table(ctx, src, d, o, o)
+		tr, notes, err := load(ctx, src, d, o, o, false)
 		if err != nil {
 			_ = d.Close(ctx)
 			drop()

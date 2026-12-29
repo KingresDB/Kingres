@@ -13,6 +13,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorestate"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 )
 
@@ -77,6 +78,8 @@ type StepRequest struct {
 	// Hold puts the hold rules (no client but the service role) on the restored instance as soon as it is the data directory (StepSwap): a restore of a cluster holds the clients
 	// out until it ends, and the restored directory carries the rules that its backup was taken with, which let every client in.
 	Hold bool
+	// Network is the network rules in force when the restore began; they replace those of the backup in the restored directory (nil: left as they are).
+	Network *restorestate.NetworkSnapshot
 }
 
 // StepReply is what a step answers.
@@ -99,8 +102,16 @@ type StepReply struct {
 // ErrNoInstance is returned for a group that has no instance of the right role on this server.
 var ErrNoInstance = errors.New("no instance of this group runs on this server")
 
+// ErrRolledBack refuses a step of a restore that was rolled back on this server with the local rollback: it would touch the data directory that the rollback put back.
+var ErrRolledBack = errors.New("this restore was rolled back on this server with rollback-local and is not continued")
+
 // ErrNoRoom is returned by the preflight for a file system that cannot hold what the plan counted.
 var ErrNoRoom = errors.New("not enough free space for the restore")
+
+// walChecker is an engine that can say, without restoring anything, whether the first WAL segment that a backup needs is in the archive of its own lineage.
+type walChecker interface {
+	CheckFirstWAL(ctx context.Context, lin engine.Lineage, label string) error
+}
 
 // Server runs the steps on one server.
 type Server struct {
@@ -115,6 +126,8 @@ type Server struct {
 	// AdoptDefaults completes the managed settings that StepAdopt makes an instance from (the task knows the port of the node in the catalogue; the listen address, the
 	// name of the cluster and the certificates are this server's): nil leaves the settings as the request has them.
 	AdoptDefaults func(instance.ManagedSettings) (instance.ManagedSettings, error)
+	// Adopted is called after StepAdopt made the directory of a group's primary again: a new directory has no epoch of the group (ADR 0091; nil: nothing).
+	Adopted func(ctx context.Context, group int32)
 	// Quiesce puts the hold rules on an instance (default: Manager.QuiesceKeepingNodes, the rules that keep the other nodes of the extension in); a test sets it.
 	Quiesce func(ctx context.Context, id int) error
 }
@@ -150,6 +163,16 @@ func primaryOf(all []Located) (Located, bool) {
 // Run runs one step.
 func (s *Server) Run(ctx context.Context, req StepRequest) (StepReply, error) {
 	rep := StepReply{Server: s.Name}
+	switch req.Step {
+	case StepAdopt, StepStop, StepPrepare, StepSwap, StepStart, StepPromote, StepSettle:
+		j, ok, err := restorestate.ReadJournal(s.DataDir)
+		if err != nil {
+			return rep, err
+		}
+		if ok && j.RestoreID == req.RestoreID && j.RolledBack() {
+			return rep, fmt.Errorf("%w (restore %d, step %s)", ErrRolledBack, req.RestoreID, req.Step)
+		}
+	}
 	all, err := s.group(req)
 	if err != nil {
 		return rep, err
@@ -187,6 +210,11 @@ func (s *Server) Run(ctx context.Context, req StepRequest) (StepReply, error) {
 		}
 		rep.FreeBytes = int64(fi.FreeBytes) //nolint:gosec // a file system is smaller than 8 EiB
 		rep.Instances = []int{p.ID}
+		if c, ok := s.Restorer.Engine.(walChecker); ok && req.Label != "" {
+			if err := c.CheckFirstWAL(ctx, req.Lineage, req.Label); err != nil {
+				return rep, fmt.Errorf("group %d: %w", req.Group, err)
+			}
+		}
 		if req.NeedBytes > 0 && rep.FreeBytes < req.NeedBytes {
 			return rep, fmt.Errorf("%w: the plan counted %d bytes and %d are free", ErrNoRoom, req.NeedBytes, rep.FreeBytes)
 		}
@@ -206,6 +234,9 @@ func (s *Server) Run(ctx context.Context, req StepRequest) (StepReply, error) {
 		}
 		if err := s.Manager.Adopt(ctx, instance.AdoptSpec{ID: req.Adopt.InstanceID, Group: int32(req.Group), Role: instance.RolePrimary, Settings: settings}); err != nil { //nolint:gosec // a group is small
 			return rep, fmt.Errorf("making the instance directory of group %d: %w", req.Group, err)
+		}
+		if s.Adopted != nil {
+			s.Adopted(ctx, int32(req.Group)) //nolint:gosec // a group is small
 		}
 		rep.Instances, rep.Made = []int{req.Adopt.InstanceID}, true
 	case StepPromotedCheck:
@@ -239,6 +270,12 @@ func (s *Server) Run(ctx context.Context, req StepRequest) (StepReply, error) {
 			err = s.Restorer.Prepare(ctx, params(p))
 		case StepSwap:
 			err = s.Restorer.Swap(ctx, params(p), lin)
+			if err == nil {
+				// before the hold, which keeps the rules that it finds and puts them back when the restore ends
+				if aerr := s.applyNetwork(p.ID, req.Network); aerr != nil {
+					err = fmt.Errorf("applying the network access rules to the restored instance %d: %w", p.ID, aerr)
+				}
+			}
 			if err == nil && req.Hold {
 				// the restored directory is the data directory now, with the rules of its backup: the clients are held out of it again before it starts
 				if herr := s.hold(ctx, p.ID); herr != nil {

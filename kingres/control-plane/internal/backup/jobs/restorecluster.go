@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/clusterhooks"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreinst"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreledger"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreplan"
@@ -47,6 +49,9 @@ type ClusterHooks interface {
 	// restore itself), moves the schedules to the future, records this restore (with the id announced at the start) in the restored system database, and writes the row of the
 	// restore's own task there (the database is the one of the restore point, which was written before the task existed). It is repeatable.
 	Reconcile(ctx context.Context, restoreID int64, own *clusterhooks.OwnTask) error
+	// StoreNetwork stores the network access rules in force when the restore began in the restored system database, before any kingresd restarts and writes the
+	// stored rules to its instances (nil: nothing). It is repeatable.
+	StoreNetwork(ctx context.Context, n *restorestate.NetworkSnapshot) error
 	// FirstPoint takes a restore point inline and returns its name.
 	FirstPoint(ctx context.Context) (string, error)
 }
@@ -80,6 +85,8 @@ type rcRun struct {
 	j      restorestate.Journal
 	hooks  ClusterHooks
 	env    *task.Env
+	// resumed says that the run goes on from the journal after kingresd was started again (ContinueWindow).
+	resumed bool
 }
 
 const mapGroup = 0
@@ -133,6 +140,8 @@ func (r *rcRun) own(current string) *clusterhooks.OwnTask {
 }
 
 func (t *Tasks) rcLoad(ctx context.Context, env *task.Env) (*rcRun, error) {
+	// before anything: the claim by the poll loop writes its own detail over the note
+	logLocalResume(env)
 	if err := checkHeld(ctx); err != nil {
 		return nil, err
 	}
@@ -167,6 +176,21 @@ func (t *Tasks) rcLoad(ctx context.Context, env *task.Env) (*rcRun, error) {
 		r.j = restorestate.Journal{RestoreID: in.RestoreID, TaskID: env.Task.ID, Kind: "cluster", Executor: t.Self, Input: env.Task.Input}
 	}
 	return r, nil
+}
+
+// LocalResumeNote starts the detail of a restore task that was resumed on a server without a sign-in (kingresd -resume-restore); who and why follow.
+const LocalResumeNote = "resumed on the server by "
+
+// logLocalResume writes into the log of the kingresd that runs the task that it was resumed on a server: there was no sign-in and no audit event.
+func logLocalResume(env *task.Env) {
+	if !strings.HasPrefix(env.Task.Detail, LocalResumeNote) {
+		return
+	}
+	var in struct {
+		RestoreID int64 `json:"restoreId"`
+	}
+	_ = json.Unmarshal(env.Task.Input, &in)
+	slog.Warn("a paused restore was resumed on a server, without a sign-in", "restore", in.RestoreID, "task", env.Task.ID, "note", env.Task.Detail)
 }
 
 func (r *rcRun) marker() *restorestate.Marker {
@@ -231,7 +255,7 @@ func (r *rcRun) saveStrict(ctx context.Context) error {
 // req makes the request of a step for one group: the chain, the named point on its timeline, and the LSN that the replay must reach.
 func (r *rcRun) req(g restoreplan.GroupPlan, step string, spec RepoSpec) RestoreStepRequest {
 	return RestoreStepRequest{Step: step, RestoreID: r.in.RestoreID, Group: g.GroupID, Repo: spec, SystemIdentifier: g.SystemIdentifier, Label: g.Backups[len(g.Backups)-1],
-		Target: RestoreTarget{Kind: g.Target.Kind, Value: g.Target.Value, Timeline: g.Target.Timeline}, WantLSN: g.RestoreLSN, Hold: step == restoreinst.StepSwap}
+		Target: RestoreTarget{Kind: g.Target.Kind, Value: g.Target.Value, Timeline: g.Target.Timeline}, WantLSN: g.RestoreLSN, Hold: step == restoreinst.StepSwap, Network: r.j.Network}
 }
 
 func (r *rcRun) servers(ctx context.Context) (map[int]string, error) {
@@ -325,6 +349,16 @@ func (t *Tasks) rcPreflight(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return err
 	}
+	// again, now that the marker keeps every primary where it is: a switchover may have come after the plan, and nothing is stopped yet
+	if err := r.placement(ctx, prim); err != nil {
+		return err
+	}
+	// the rules of now, read while the system database is that of now: the restored one and the restored directories carry older ones
+	if r.j.Network == nil {
+		if r.j.Network, err = t.networkInForce(ctx); err != nil {
+			return err
+		}
+	}
 	need := int64(0)
 	for _, sp := range r.in.Plan.Servers {
 		if sp.DiskNeededBytes > need {
@@ -335,10 +369,60 @@ func (t *Tasks) rcPreflight(ctx context.Context, env *task.Env) error {
 		q := r.req(g, restoreinst.StepPreflight, spec)
 		q.NeedBytes = need
 		if _, err := t.Restore.RestoreStep(ctx, prim[g.GroupID], q); err != nil {
+			if isFirstWAL(err) {
+				return fail(engine.CodeWALMissing, "server %s cannot restore group %d, and nothing was stopped: %s", prim[g.GroupID], g.GroupID, err.Error())
+			}
 			return fail("scratch_no_room", "server %s cannot take the restore of group %d: %s", prim[g.GroupID], g.GroupID, err.Error())
 		}
 	}
 	return r.save(ctx, "preflight", "")
+}
+
+// placement refuses a restore to a point at which a primary ran on another server than it does now (restoreplan.Placement).
+func (r *rcRun) placement(ctx context.Context, now map[int]string) error {
+	id := r.in.Plan.Request.Target.RestorePointID
+	if id == nil {
+		return nil
+	}
+	return r.t.Sys(ctx, func(c *pgx.Conn) error {
+		point, err := catalog.GetRestorePoint(ctx, c, *id)
+		if errors.Is(err, catalog.ErrNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var nodes []restoreplan.PointNode
+		if len(point.Nodes) > 0 {
+			if err := json.Unmarshal(point.Nodes, &nodes); err != nil {
+				return fmt.Errorf("the nodes of restore point %d cannot be read: %w", point.ID, err)
+			}
+		}
+		moved, uncertain, members, err := catalog.Placement(ctx, c, point.TakenAt, nodes, now)
+		if err != nil {
+			return fmt.Errorf("reading where the primaries ran at the restore point: %w", err)
+		}
+		if len(moved) > 0 {
+			return fail(restoreplan.CodeTopologyChanged, "%s", restoreplan.MovedRefusalText(point.Name, moved, members))
+		}
+		if len(uncertain) > 0 {
+			// not a refusal, and not silent: the last thing that is said before the clients are held
+			_ = r.env.SetDetail(ctx, restoreplan.UncertainPlacementNote(uncertain))
+		}
+		return nil
+	})
+}
+
+// networkInForce reads the network access rules of the system database.
+func (t *Tasks) networkInForce(ctx context.Context) (n *restorestate.NetworkSnapshot, err error) {
+	err = t.Sys(ctx, func(c *pgx.Conn) error {
+		n, err = catalog.NetworkInForce(ctx, c)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("reading the network access rules: %w", err)
+	}
+	return n, nil
 }
 
 // seqFile is where the readings of the sequences are kept beside the journal (a separate file of its own: it can be large and it is not part of the journal's contract).
@@ -407,6 +491,12 @@ func (t *Tasks) rcHold(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return fmt.Errorf("reading the sequences: %w", err)
 	}
+	// a preflight of an earlier build did not read the rules: the system database is still that of now
+	if r.j.Network == nil {
+		if r.j.Network, err = t.networkInForce(ctx); err != nil {
+			return err
+		}
+	}
 	if err := t.writeSeq(r.in.RestoreID, "first", first); err != nil {
 		return err
 	}
@@ -463,6 +553,9 @@ func (t *Tasks) rcClaim(ctx context.Context, env *task.Env) error {
 	}
 	if err := r.hooks.Claim(ctx, mapGroup, prim[mapGroup]); err != nil {
 		return fmt.Errorf("claiming the map group in the catalogue: %w", err)
+	}
+	if err := r.hooks.StoreNetwork(ctx, r.j.Network); err != nil {
+		return fmt.Errorf("storing the network access rules in the restored system database: %w", err)
 	}
 	if mr, ok := r.hooks.(ManagerRestarter); ok {
 		if !r.j.Done(stepOthersRestarted) {
@@ -566,19 +659,31 @@ func (t *Tasks) rcStandbys(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return err
 	}
+	if err := r.rebuildStandbys(ctx, servers, spec); err != nil {
+		return err
+	}
+	return r.save(ctx, "standbys", "")
+}
+
+// rebuildStandbys releases the standbys of every group before it rebuilds the first. A server answers for its standbys only while its first instance runs, and that
+// instance can be the standby of a group that comes later (after a switchover or a failover): released group by group, the rebuild of an earlier group waited for a server
+// that waited for the release of a later one, and the restore paused.
+func (r *rcRun) rebuildStandbys(ctx context.Context, servers []string, spec RepoSpec) error {
 	for _, g := range r.groups {
 		q := r.req(g, restoreinst.StepRelease, spec)
 		q.StandbysOnly = true
 		for _, s := range servers {
-			if _, err := t.restoreStepWait(ctx, s, q); err != nil && !strings.Contains(err.Error(), "no_instance_here") {
+			if _, err := r.t.restoreStepWait(ctx, s, q); err != nil && !strings.Contains(err.Error(), "no_instance_here") {
 				return fmt.Errorf("releasing the standbys of group %d on %s: %w", g.GroupID, s, err)
 			}
 		}
+	}
+	for _, g := range r.groups {
 		if err := r.hooks.RebuildStandbys(ctx, g.GroupID); err != nil {
 			return fmt.Errorf("rebuilding the standbys of group %d: %w", g.GroupID, err)
 		}
 	}
-	return r.save(ctx, "standbys", "")
+	return nil
 }
 
 func (t *Tasks) rcArchive(ctx context.Context, env *task.Env) error {
@@ -642,9 +747,11 @@ type clusterReport struct {
 	Resolved     *ResolveReport `json:"resolved,omitempty"`
 	FirstPoint   string         `json:"firstRestorePoint,omitempty"`
 	FirstBackup  int64          `json:"firstBackupTask,omitempty"`
-	OldDirs      []oldDir       `json:"oldDirectories"`
-	Notes        []string       `json:"notes"`
-	LedgerOpen   []string       `json:"ledgerOpen,omitempty"`
+	// FirstBackupPending says that the restore still owes its first full backup (StartFirstBackups).
+	FirstBackupPending bool     `json:"firstBackupPending,omitempty"`
+	OldDirs            []oldDir `json:"oldDirectories"`
+	Notes              []string `json:"notes"`
+	LedgerOpen         []string `json:"ledgerOpen,omitempty"`
 	// Ledger is what each ledger chain recorded after the point (design 16); absent when the hooks cannot read the chains.
 	Ledger *restoreledger.Report `json:"ledger,omitempty"`
 }
@@ -683,6 +790,9 @@ func (t *Tasks) rcFinish(ctx context.Context, env *task.Env) error {
 		"The sequences were raised above what the clients had been given; in an empty cluster the values after the point would be issued again.",
 		"The ledger chains went back to the point: the publisher refuses to sign until an administrator accepts the restore (see the ledger alert); this restore does not write that acceptance.",
 		"The old data directories are kept until backup.restore.cleanup removes them."}
+	if r.j.Network == nil {
+		rep.Notes = append(rep.Notes, "The network access rules in force are those of the restore point: check them and save the rules that you want again.")
+	}
 	rep.Ledger, rep.LedgerOpen = ledgerOf(ctx, r.hooks)
 	// the clients come back before the fence ends, and the first point and the first backup are the last acts
 	if err := r.hooks.Release(ctx); err != nil {
@@ -693,11 +803,8 @@ func (t *Tasks) rcFinish(ctx context.Context, env *task.Env) error {
 	} else {
 		rep.FirstPoint = name
 	}
-	if id, err := r.hooks.FirstBackup(ctx, rep.Groups, "restore:"+strconv.FormatInt(r.in.RestoreID, 10)); err != nil {
-		rep.Notes = append(rep.Notes, "The first full backup after the restore did not start: "+err.Error()+". Until a full backup of every group is complete the cluster cannot be restored to a point before this restore.")
-	} else {
-		rep.FirstBackup = id
-	}
+	rep.FirstBackupPending = true // it is refused while this task is active: StartFirstBackups starts it afterwards
+	rep.Notes = append(rep.Notes, fmt.Sprintf(firstBackupNotYet, "the cluster"))
 	for _, g := range r.groups {
 		q := r.req(g, restoreinst.StepRelease, spec)
 		for _, s := range servers {

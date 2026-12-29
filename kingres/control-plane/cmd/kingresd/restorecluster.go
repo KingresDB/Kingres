@@ -202,6 +202,18 @@ func (h *restoreHooks) RestartSelf(ctx context.Context) error {
 	return h.cluster.RestartSelf(ctx)
 }
 
+func (h *restoreHooks) StoreNetwork(ctx context.Context, n *restorestate.NetworkSnapshot) error {
+	if n == nil {
+		return nil
+	}
+	c, err := mapSession(ctx, h.svc)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	return clusterhooks.StoreNetwork(ctx, c, n)
+}
+
 // restoreInput reads the input of the cluster restore that this server is the executor of, from its journal (the system database it would be read from is the one that was
 // replaced).
 func (h *restoreHooks) restoreInput(restoreID int64) (jobs.RestoreClusterInput, error) {
@@ -226,6 +238,10 @@ func (h *restoreHooks) Reconcile(ctx context.Context, restoreID int64, own *clus
 	if err != nil {
 		return err
 	}
+	j, _, err := restorestate.ReadJournal(h.parts.tasks.DataDir)
+	if err != nil {
+		return err
+	}
 	c, err := h.svc.SystemConn(ctx)
 	if err != nil {
 		return fmt.Errorf("connecting to the restored system database: %w", err)
@@ -233,7 +249,7 @@ func (h *restoreHooks) Reconcile(ctx context.Context, restoreID int64, own *clus
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
 	target, _ := json.Marshal(in.Plan.Request)
 	plan, _ := json.Marshal(in.Plan)
-	_, err = clusterhooks.Reconcile(ctx, c, clusterhooks.ReconcileInput{RestoreID: restoreID, Kind: "cluster", Target: target, Plan: plan, Digest: in.Plan.Digest, Actor: in.Role, Own: own})
+	_, err = clusterhooks.Reconcile(ctx, c, clusterhooks.ReconcileInput{RestoreID: restoreID, Kind: "cluster", Target: target, Plan: plan, Digest: in.Plan.Digest, Actor: in.Role, Own: own, Network: j.Network})
 	return err
 }
 

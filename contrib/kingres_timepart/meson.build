@@ -13,6 +13,8 @@ install_data(
   'kingres_timepart--0.4.sql',
   'kingres_timepart--0.4--0.5.sql',
   'kingres_timepart--0.5.sql',
+  'kingres_timepart--0.5--0.6.sql',
+  'kingres_timepart--0.6.sql',
   'kingres_timepart.control',
   kwargs: contrib_data_args,
 )
@@ -65,6 +67,7 @@ tests += {
       't/012_install_script_current.pl',
       't/013_default_partition_locks.pl',
       't/014_gap_corpus.pl',
+      't/015_dump_as_admin.pl',
     ],
   },
 }

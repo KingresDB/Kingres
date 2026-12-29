@@ -61,8 +61,8 @@ type Tunables struct {
 	HardFloorPercent int `json:"hardFloorPercentFree,omitempty"`
 }
 
-// State is the state file of one instance (<data-dir>/backup/instances/<id>.json) or of one restore (<data-dir>/backup/restores/<id>.json), written by kingresd with a
-// rename. The helper takes everything it needs from it and nothing from its command line but the instance id and the file.
+// State is the state file of one instance (<data-dir>/backup/instances/<id>.json) or of one restored instance (<data-dir>/backup/restores/<restore>-<instance>.json, see
+// RestoreStatePath), written by kingresd with a rename. The helper takes everything it needs from it and nothing from its command line but the ids and the file.
 type State struct {
 	Format          int          `json:"format"`
 	Instance        int          `json:"instance"`
@@ -82,6 +82,8 @@ type State struct {
 	// SummariesOff is set by the local exit for a summarizer that holds WAL back (design 9.5, exit 2a): the monitor then leaves summarize_wal off in the primary,
 	// whatever its role says, until the next full backup (or a new switch-on) clears it.
 	SummariesOff bool `json:"summariesOff,omitempty"`
+	// ScratchDir is set in the state file of a scratch restore: the directory that it restores into, so that the file goes when the directory does (SweepRestoreStates).
+	ScratchDir string `json:"scratchDir,omitempty"`
 }
 
 // DroppedPath is the file that keeps what an off state let go, one segment name a line, only ever appended to: the helper that drops a segment and the abandon that writes the
@@ -304,7 +306,9 @@ type Helper struct {
 	// PrivateKeyFile is the file that holds the private key of a public-key repository for a fetch (--private-key-file); never an environment value.
 	PrivateKeyFile string
 	Stderr         io.Writer
-	Now            func() time.Time
+	// Stdout is where check-archive writes its list (nil: os.Stdout).
+	Stdout io.Writer
+	Now    func() time.Time
 }
 
 func (h *Helper) now() time.Time {
@@ -317,7 +321,7 @@ func (h *Helper) now() time.Time {
 // Main runs the helper with the arguments after the program name and returns its exit status:
 //
 //	push  --instance N [--data-dir D] PATH       the archive_command (PATH is PostgreSQL's %p, relative to the data directory the archiver runs in)
-//	fetch --restore N  [--data-dir D] NAME DEST  the restore_command (NAME is %f and DEST is %p); only ever given as a start option of a restore
+//	fetch --restore N [--instance M] [--data-dir D] NAME DEST  the restore_command (NAME is %f and DEST is %p) of the restored instance M; only given by a restore
 //
 // A push exits 0 only after the repository confirmed the object, and 1 otherwise (PostgreSQL retries it). A fetch exits 0 for a file it fetched and checked, 1 only
 // when the repository answered authoritatively that the file does not exist, and 126 for everything else (design 9.2, P14).
@@ -326,13 +330,13 @@ func (h *Helper) Main(ctx context.Context, args []string) int {
 		h.Stderr = io.Discard
 	}
 	if len(args) == 0 {
-		fmt.Fprintln(h.Stderr, "usage: kingres-backup push --instance N PATH | fetch --restore N NAME DEST")
+		fmt.Fprintln(h.Stderr, "usage: kingres-backup push --instance N PATH | fetch --restore N NAME DEST | check-archive --instance N")
 		return 2
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	fs.SetOutput(h.Stderr)
 	dataDir := fs.String("data-dir", "", "the data directory of kingresd")
-	inst := fs.Int("instance", -1, "the instance id (push)")
+	inst := fs.Int("instance", -1, "the instance id (push; fetch: the restored instance)")
 	rst := fs.Int("restore", -1, "the restore id (fetch)")
 	pkf := fs.String("private-key-file", "", "the file of the private key of a public-key repository (fetch)")
 	if err := fs.Parse(args[1:]); err != nil {
@@ -362,7 +366,14 @@ func (h *Helper) Main(ctx context.Context, args []string) int {
 			fmt.Fprintln(h.Stderr, "usage: kingres-backup fetch --restore N NAME DEST")
 			return ExitFatal
 		}
-		return h.Fetch(ctx, *rst, fs.Arg(0), fs.Arg(1))
+		return h.FetchFor(ctx, *rst, max(*inst, 0), fs.Arg(0), fs.Arg(1))
+	}
+	if args[0] == "check-archive" {
+		if *inst < 0 || fs.NArg() != 0 {
+			fmt.Fprintln(h.Stderr, "usage: kingres-backup check-archive --instance N [--data-dir D]")
+			return 2
+		}
+		return h.CheckArchive(ctx, *inst)
 	}
 	fmt.Fprintf(h.Stderr, "unknown command %q\n", args[0])
 	return 2
@@ -404,6 +415,12 @@ func (h *Helper) Push(ctx context.Context, id int, path string) int {
 		h.logf(id, "push %s: dropped (the archive was abandoned)", name)
 		return 0
 	}
+	// A segment of another database system must never reach the archive of this lineage (a restore would end there, and the lineage's own segment of that name could never
+	// be archived). The first page names its writer; history files name none and are not judged here.
+	if sid, ok := FileSystemIdentifier(path, name); ok && sid != st.Lineage.SystemIdentifier {
+		h.logf(id, "push %s: refused: the segment was written by the database system %s and this instance archives into the lineage of %s (shard group %d): the archive settings of the instance are wrong; kingresd corrects them when it starts and every five minutes", name, sid, st.Lineage.SystemIdentifier, st.Lineage.GroupID)
+		return 1
+	}
 	a, _, err := st.OpenIn(h.DataDir)
 	if err != nil {
 		h.logf(id, "push %s: %v", name, err)
@@ -441,14 +458,64 @@ func (h *Helper) Push(ctx context.Context, id int, path string) int {
 	res, err := a.Push(c, path, name)
 	if err != nil {
 		h.logf(id, "push %s: %v", name, err)
+		if errors.Is(err, repo.ErrConflict) {
+			// the last segment of a timeline that was left: what the archive holds may be all that any history takes from it
+			at, covered, cerr := a.CoveredUpToSwitch(c, path, name, filepath.Join(h.DataDir, "backup"))
+			if cerr != nil {
+				h.logf(id, "push %s: comparing with the archive up to the switch of its timeline: %v", name, cerr)
+			}
+			if covered {
+				h.clearConflict(id)
+				h.logf(id, "push %s: not stored: the archive holds the segment with the same content up to %s, where its timeline was left; what differs after it belongs to no recorded timeline", name, repo.FormatLSN(at))
+				return 0
+			}
+			h.noteConflict(c, a, st, id, name)
+		}
 		return 1
 	}
+	h.clearConflict(id)
 	if res.AlreadyThere {
 		h.logf(id, "push %s: already in the repository with the same content", name)
 	} else {
 		h.logf(id, "push %s: stored %d bytes as %s", name, res.Bytes, res.Key)
 	}
 	return 0
+}
+
+// ConflictPath is the file that says why the last push of an instance met an object of its name with other content.
+func ConflictPath(dataDir string, id int) string {
+	return filepath.Join(dataDir, "backup", "instances", fmt.Sprintf("%d.conflict", id))
+}
+
+// noteConflict writes what stands in the way of a segment or history file, for the alert of the archiver (package archmon) and the log.
+func (h *Helper) noteConflict(ctx context.Context, a Archive, st State, id int, name string) {
+	text := fmt.Sprintf("The archive of the lineage %s already holds %s with other content, so this server cannot archive past it.", st.Lineage.Dir(), name)
+	if w, err := repo.ParseWALName(name); err == nil && w.Kind == repo.WALHistory {
+		text = fmt.Sprintf("The archive of the lineage %s already holds the timeline history file %s with other content, so this server cannot archive past it. A history file names no writer, so it cannot be told here which database system wrote the one in the archive (see the backup guide, \"WAL of another database system in an archive\").", st.Lineage.Dir(), name)
+	} else if w, err := repo.ParseWALName(name); err == nil {
+		if oi, err := a.existing(ctx, w); err == nil {
+			if sid, ok, err := a.ObjectSystemIdentifier(ctx, oi.Key); err == nil && ok && sid != st.Lineage.SystemIdentifier {
+				text = fmt.Sprintf("The object %s of the archive was written by the database system %s, not by %s: it is foreign to this lineage and blocks the archive (see the backup guide, \"WAL of another database system in an archive\").", oi.Key, sid, st.Lineage.SystemIdentifier)
+			} else if err == nil && ok {
+				text = fmt.Sprintf("The object %s of the archive differs from the file of this server, and the same database system wrote both (see the backup guide, \"An archive object with other content\").", oi.Key)
+			} else {
+				text = fmt.Sprintf("The object %s of the archive differs from the file of this server, and it could not be read to tell which database system wrote it (a server cannot read a repository that is encrypted to a public key; see the backup guide, \"An archive object with other content\").", oi.Key)
+			}
+		}
+	}
+	h.logf(id, "push %s: %s", name, text)
+	_ = os.WriteFile(ConflictPath(h.DataDir, id), []byte(text), 0o600)
+}
+
+func (h *Helper) clearConflict(id int) { _ = os.Remove(ConflictPath(h.DataDir, id)) }
+
+// ReadConflict is the text of the last unresolved conflict of an instance, "" when there is none.
+func ReadConflict(dataDir string, id int) string {
+	b, err := os.ReadFile(ConflictPath(dataDir, id)) //nolint:gosec // below the data directory of kingresd
+	if err != nil {
+		return ""
+	}
+	return string(b)
 }
 
 // belowFloor says, in words, why a push is refused for lack of room: the repository is a directory on the file system of this server's data directory (the instances) and
@@ -473,9 +540,67 @@ func (h *Helper) belowFloor(st State) string {
 	return fmt.Sprintf("the repository shares the file system of the instances and only %.1f percent of it is free (repository.hardFloorPercentFree is %d)", pct, st.HardFloorPercent)
 }
 
-// Fetch is the restore command of restore id for the file name, to be written at dest.
+// CheckArchive lists the objects of the lineage of instance id that another database system wrote, and its history files. It only reads. It exits 0 when no segment is
+// foreign or unreadable, 3 when one is and 1 when the archive cannot be read.
+func (h *Helper) CheckArchive(ctx context.Context, id int) int {
+	st, err := ReadState(StatePath(h.DataDir, false, id))
+	if err != nil {
+		fmt.Fprintf(h.Stderr, "check-archive: %v\n", err)
+		return 1
+	}
+	a, _, err := st.OpenIn(h.DataDir)
+	if err != nil {
+		fmt.Fprintf(h.Stderr, "check-archive: %v\n", err)
+		return 1
+	}
+	found, n, err := a.Foreigners(ctx)
+	if err != nil {
+		fmt.Fprintf(h.Stderr, "check-archive: %v\n", err)
+		return 1
+	}
+	code := 0
+	for _, f := range found {
+		switch {
+		case f.History:
+			fmt.Fprintf(h.out(), "history  %s\n", f.Key)
+		case f.Unread:
+			fmt.Fprintf(h.out(), "unread   %s\n", f.Key)
+			code = 3
+		default:
+			fmt.Fprintf(h.out(), "foreign  %s  written by %s\n", f.Key, f.SystemIdentifier)
+			code = 3
+		}
+	}
+	if st.Repository.Kind == "directory" {
+		left, err := repo.OrphanSidecars(st.Repository.Path, repo.ArchivePrefix(st.Lineage))
+		if err != nil {
+			fmt.Fprintf(h.Stderr, "check-archive: %v\n", err)
+			return 1
+		}
+		for _, k := range left {
+			fmt.Fprintf(h.out(), "sidecar  %s  has no object\n", k)
+		}
+	}
+	fmt.Fprintf(h.out(), "lineage %s: %d segments read\n", st.Lineage.Dir(), n)
+	return code
+}
+
+func (h *Helper) out() io.Writer {
+	if h.Stdout != nil {
+		return h.Stdout
+	}
+	return os.Stdout
+}
+
+// Fetch is FetchFor without an instance: a scratch restore, or a restore that was started by a release up to 0.5.6.
 func (h *Helper) Fetch(ctx context.Context, id int, name, dest string) int {
-	st, err := ReadState(StatePath(h.DataDir, true, id))
+	return h.FetchFor(ctx, id, 0, name, dest)
+}
+
+// FetchFor is the restore command of restore id, for its restored instance, for the file name, to be written at dest. A segment that another database system than that of
+// the lineage wrote is never handed to PostgreSQL: the fetch fails and recovery stops.
+func (h *Helper) FetchFor(ctx context.Context, id, instance int, name, dest string) int {
+	st, err := ReadState(RestoreStatePath(h.DataDir, id, instance))
 	if err != nil {
 		h.logf(id, "fetch %s: %v", name, err)
 		return ExitFatal
@@ -497,6 +622,14 @@ func (h *Helper) Fetch(ctx context.Context, id int, name, dest string) int {
 		}
 	}
 	code := FetchExit(err)
+	if code == ExitOK && st.Lineage.SystemIdentifier != "" {
+		// history files name no writer and are not judged; neither is a file whose first bytes are not the first page of a segment
+		if sid, ok := FileSystemIdentifier(dest, name); ok && sid != st.Lineage.SystemIdentifier {
+			_ = os.Remove(dest)
+			h.logf(id, "fetch %s: refused: the segment in the archive of the lineage %s (shard group %d) was written by the database system %s, not by %s: the archive or the state file of this restore is wrong; roll the restore back", name, st.Lineage.Dir(), st.Lineage.GroupID, sid, st.Lineage.SystemIdentifier)
+			return ExitFatal
+		}
+	}
 	switch code {
 	case ExitOK:
 		h.logf(id, "fetch %s: ok", name)

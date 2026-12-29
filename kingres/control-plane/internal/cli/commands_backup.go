@@ -76,10 +76,10 @@ var backupSpecs = []Spec{
 		Cols: []Col{{Head: "id", Path: "id"}, {Head: "label", Path: "label"}, {Head: "kind", Path: "kind"}, {Head: "parent", Path: "parentLabel"}, {Head: "state", Path: "state"}, {Head: "size", Path: "sizeBytes"}, {Head: "stored", Path: "storedBytes"}}},
 	{Name: "backup show", Short: "one backup", Op: "getBackup", Args: []ArgSpec{{Name: "BACKUP", Path: "backupId"}}},
 	{Name: "backup run", Short: "take a full or an incremental backup of every group (starts a task)", Op: "startBackupRun", Async: true,
-		Long: "While an instance still waits for the restart that switches archive_mode on, the run is refused (409 backup_archive_waiting, with the instances): restart them first (config restarts, or the restart card of the Backup page), then run again. 'backup status' says beforehand whether a run can start.",
+		Long: "While an instance still waits for the restart that switches archive_mode on, the run is refused (409 backup_archive_waiting, with the instances): restart them first (config restarts, or the restart card of the Backup page), then run again. 'backup status' says beforehand whether a run can start. The answer follows a restart with a delay of up to about a minute (the servers report once a minute): after 'config restart --wait' wait until runReadiness.ready is true ('backup status --json').",
 		Flags: []FlagSpec{{Name: "kind", Body: "kind", Kind: "string", Help: "full or incremental", Required: true}, bf("repository", "repositoryId", "int", "the repository (the default repository when left out)"),
 			bf("groups", "groups", "intlist", "the shard groups to back up (every group when left out)"), bf("fallback-to-full", "fallbackToFull", "bool", "take a failed incremental backup again as a full one")}},
-	{Name: "backup expire", Short: "expire old backups and WAL of a repository by its retention policy (kingres_admin: it deletes for good); --dry-run only says what would go", Op: "expireBackups", Soft: true, Confirm: "expire the backups and WAL of the repository %s by its retention policy: they are deleted for good", Async: true, Args: []ArgSpec{repoArg},
+	{Name: "backup expire", Short: "expire old backups and WAL of a repository by its retention policy (kingres_admin: it deletes for good); --dry-run only says what would go", Op: "expireBackups", Confirm: "expire the backups and WAL of the repository %s by its retention policy: they are deleted for good", Async: true, Args: []ArgSpec{repoArg},
 		Flags: []FlagSpec{{Name: "dry-run", Query: "dryRun", Kind: "bool", Help: "only say what would be expired"}}},
 	{Name: "backup retention show", Short: "the retention policy of a repository: full backups kept, days, incremental backups per full, WAL and restore points", Op: "getBackupRetention", Args: []ArgSpec{repoArg}},
 	{Name: "backup retention set", Short: "replace the retention policy of a repository (give all five numbers; nothing is deleted until the next expiry, and --dry-run of backup expire shows it)", Op: "setBackupRetention", Args: []ArgSpec{repoArg},
@@ -145,7 +145,10 @@ var backupSpecs = []Spec{
 		Fixed: map[string]any{"confirm": "cleanup"}, Async: true, Confirm: "remove the old data directories of restore %s"},
 	{Name: "backup restore list", Short: "the restores, newest first", Op: "listRestores", Items: "items", Paged: true,
 		Cols: []Col{{Head: "id", Path: "id"}, {Head: "kind", Path: "kind"}, {Head: "state", Path: "state"}, {Head: "requested by", Path: "requestedBy"}, {Head: "started", Path: "startedAt"}, {Head: "finished", Path: "finishedAt"}}},
-	{Name: "backup restore show", Short: "one restore with its plan and, when it ended, its report", Op: "getRestore", Args: []ArgSpec{{Name: "RESTORE", Path: "restoreId"}}},
+	{Name: "backup restore drill", Short: "the drill report of a restore: the point asked for, the point restored, the last confirmed transaction, the checks and one status (a verified backup alone is untested)", Op: "getRestoreDrill", Args: []ArgSpec{{Name: "RESTORE", Path: "restoreId"}}},
+	{Name: "backup restore drills", Short: "the drill reports of the restores, newest first", Op: "listRestoreDrills", Items: "items", Paged: true,
+		Cols: []Col{{Head: "restore", Path: "restoreId"}, {Head: "kind", Path: "kind"}, {Head: "state", Path: "state"}, {Head: "status", Path: "status"}, {Head: "finished", Path: "finishedAt"}}},
+	{Name: "backup restore show", Short: "one restore with its plan and, when it ended, its report", Op: "getRestore", Args: []ArgSpec{{Name: "RESTORE", Path: "restoreId"}}, Detail: renderRestore},
 }
 
 var scheduleArg = ArgSpec{Name: "SCHEDULE", Path: "scheduleId"}

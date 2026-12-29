@@ -77,6 +77,29 @@ final class Props {
         return java.nio.file.Files.deleteIfExists(historyFile(stateDir, mirrorId));
     }
 
+    /** True when the schema history file of a mirror is missing or empty (a new pod or a new leader on Kubernetes, a wiped state directory). */
+    static boolean historyMissing(String stateDir, String mirrorId) {
+        java.nio.file.Path f = historyFile(stateDir, mirrorId);
+        try {
+            return !java.nio.file.Files.isRegularFile(f) || java.nio.file.Files.size(f) == 0;
+        } catch (java.io.IOException e) {
+            return true;
+        }
+    }
+
+    /**
+     * The snapshot mode to start the connector with. A start with no token takes what was asked for. A start with a token resumes from the committed position and the connector replays
+     * its schema history: when that file is intact the plain mode is kept (an ordinary restart rebuilds nothing). Only when the history is missing or empty is the mode "recovery", which
+     * rebuilds the history from the source's CURRENT structure; a DDL that was committed after the last shutdown can then be decoded with the new structure, and the mirror's own
+     * structure check blocks the changed table until it is copied again (ADR 0086). The decision is the runner's: it is the one that sees the file.
+     */
+    static String snapshotModeFor(String requested, boolean hasToken, boolean historyMissing) {
+        if (hasToken && historyMissing && "initial".equals(requested)) {
+            return "recovery";
+        }
+        return requested;
+    }
+
     /** Builds the connector's property map; stateDir is where the schema history lives (a cache, never read for a position). */
     static Properties build(String kind, String mirrorId, JsonNode spec, String stateDir) {
         return build(kind, mirrorId, spec, stateDir, true);
@@ -108,6 +131,13 @@ final class Props {
         p.put("include.schema.changes", "true");
         p.put("skipped.operations", "none"); // truncates are skipped by default; rule E4 needs them
         p.put("event.processing.failure.handling.mode", "fail");
+        // a value that cannot be converted ends the mirror; with the default (warn) the column would be left out and arrive as NULL
+        p.put("event.converting.failure.handling.mode", "fail");
+        if ("mysql".equals(kind) || "mariadb".equals(kind)) {
+            p.put("converters", "zerodates"); // zero dates: NULL or 0001-01-01, never the column's default or 1970-01-01 (see ZeroDates)
+            p.put("zerodates.type", ZeroDates.class.getName());
+            p.put("enable.time.adjuster", "false"); // the adjuster adds 1900 or 2000 to a year under 100: the value of the source is kept
+        }
         p.put("errors.max.retries", "0");
         p.put("decimal.handling.mode", "string");
         p.put("bigint.unsigned.handling.mode", "precise");

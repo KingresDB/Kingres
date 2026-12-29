@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/engine"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/native"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreinst"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreledger"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreplan"
@@ -50,7 +52,8 @@ type RestoreHooks interface {
 	Resolve(ctx context.Context) (ResolveReport, error)
 	// RebuildStandbys makes the standbys of the group again from the restored primary.
 	RebuildStandbys(ctx context.Context, group int) error
-	// FirstBackup starts the full backup of the groups as the last act of the restore (trigger afterRestore) and returns the id of its task.
+	// FirstBackup starts the full backup of the groups after the restore (trigger afterRestore) and returns the id of its task. It is refused while the restore task is
+	// active, so StartFirstBackups calls it afterwards.
 	FirstBackup(ctx context.Context, groups []int, actor string) (int64, error)
 }
 
@@ -83,9 +86,11 @@ type restoreReport struct {
 	Lost        string         `json:"lost"`
 	Resolve     *ResolveReport `json:"resolved,omitempty"`
 	FirstBackup int64          `json:"firstBackupTask,omitempty"`
-	OldDirs     []oldDir       `json:"oldDirectories"`
-	Notes       []string       `json:"notes,omitempty"`
-	LedgerOpen  []string       `json:"ledgerOpen,omitempty"`
+	// FirstBackupPending says that the restore still owes its first full backup (StartFirstBackups).
+	FirstBackupPending bool     `json:"firstBackupPending,omitempty"`
+	OldDirs            []oldDir `json:"oldDirectories"`
+	Notes              []string `json:"notes,omitempty"`
+	LedgerOpen         []string `json:"ledgerOpen,omitempty"`
 	// Ledger is what each ledger chain recorded after the point (design 16); absent when the hooks cannot read the chains.
 	Ledger       *restoreledger.Report `json:"ledger,omitempty"`
 	StepsOmitted []string              `json:"stepsLeftOut,omitempty"`
@@ -137,6 +142,8 @@ type riRun struct {
 }
 
 func (t *Tasks) riLoad(ctx context.Context, env *task.Env) (*riRun, error) {
+	// before anything: the claim by the poll loop writes its own detail over the note
+	logLocalResume(env)
 	if err := checkHeld(ctx); err != nil {
 		return nil, err
 	}
@@ -229,7 +236,7 @@ func (r *riRun) marker() *restorestate.Marker {
 // stepReq makes the request of a step for the group.
 func (r *riRun) stepReq(step string, spec RepoSpec) RestoreStepRequest {
 	tgt, _ := r.target()
-	return RestoreStepRequest{Step: step, RestoreID: r.in.RestoreID, Group: r.in.GroupID, Repo: spec, SystemIdentifier: r.gp.SystemIdentifier, Label: r.gp.Backups[len(r.gp.Backups)-1], Target: tgt}
+	return RestoreStepRequest{Step: step, RestoreID: r.in.RestoreID, Group: r.in.GroupID, Repo: spec, SystemIdentifier: r.gp.SystemIdentifier, Label: r.gp.Backups[len(r.gp.Backups)-1], Target: tgt, Network: r.j.Network}
 }
 
 // target is the end of an instance restore: the end of the archive on its timeline, or the point the plan names.
@@ -342,6 +349,11 @@ func (t *Tasks) riAdopt(ctx context.Context, env *task.Env) error {
 	return r.save(ctx, "adopt", detail)
 }
 
+// isFirstWAL says whether a preflight refused because of the first WAL segment (the answer of a peer is text).
+func isFirstWAL(err error) bool {
+	return errors.Is(err, native.ErrFirstWAL) || strings.Contains(err.Error(), native.ErrFirstWAL.Error())
+}
+
 func (t *Tasks) riPreflight(ctx context.Context, env *task.Env) error {
 	r, err := t.riLoad(ctx, env)
 	if err != nil {
@@ -355,6 +367,11 @@ func (t *Tasks) riPreflight(ctx context.Context, env *task.Env) error {
 	if err != nil {
 		return err
 	}
+	if r.j.Network == nil {
+		if r.j.Network, err = t.networkInForce(ctx); err != nil {
+			return err
+		}
+	}
 	req := r.stepReq(restoreinst.StepPreflight, spec)
 	for _, sp := range r.in.Plan.Servers {
 		if sp.DiskNeededBytes > req.NeedBytes {
@@ -363,6 +380,9 @@ func (t *Tasks) riPreflight(ctx context.Context, env *task.Env) error {
 	}
 	rep, err := t.Restore.RestoreStep(ctx, server, req)
 	if err != nil {
+		if isFirstWAL(err) {
+			return fail(engine.CodeWALMissing, "server %s cannot restore, and nothing was stopped: %s", server, err.Error())
+		}
 		return fail("scratch_no_room", "server %s cannot take the restore: %s", server, err.Error())
 	}
 	_ = env.SetDetail(ctx, fmt.Sprintf("server %s has %d bytes free", server, rep.FreeBytes))
@@ -373,6 +393,12 @@ func (t *Tasks) riStop(ctx context.Context, env *task.Env) error {
 	r, err := t.riLoad(ctx, env)
 	if err != nil {
 		return err
+	}
+	// a preflight of an earlier build did not read the rules; a restore of one instance keeps the system database, so they can be read at any step before the swap
+	if r.j.Network == nil {
+		if r.j.Network, err = t.networkInForce(ctx); err != nil {
+			return err
+		}
 	}
 	// the point of no return: from the mark on, a failure pauses the task and never fails it
 	if err := env.SetMark(ctx, MarkCommitted); err != nil {
@@ -454,6 +480,20 @@ func (t *Tasks) riPromote(ctx context.Context, env *task.Env) error {
 	server, err := r.server(ctx)
 	if err != nil {
 		return err
+	}
+	return r.promote(ctx, server, spec)
+}
+
+// promote starts the restored instance and promotes it. The start comes first: the instance may be down since its replay (a kingresd that was started again can have taken
+// it down with it, as in a container), and nothing else starts an instance that a restore holds. One that cannot start stops the run before the promotion mark, so that the
+// rollback stays open; after a mark it may be past its replay (promoted, and the run ended before it noted that) and is left to the promotion to judge.
+func (r *riRun) promote(ctx context.Context, server string, spec RepoSpec) error {
+	t := r.t
+	if _, err := t.restoreStepWait(ctx, server, r.stepReq(restoreinst.StepStart, spec)); err != nil {
+		if !r.j.IsPromoted(r.in.GroupID) {
+			return fmt.Errorf("starting the restored instance on %s: %w", server, err)
+		}
+		slog.Warn("a restored instance did not answer as a paused one when it was started again", "group", r.in.GroupID, "error", err)
 	}
 	// the journal says the group is promoted before the call returns: a rollback is refused from the moment the call is made, not from the moment it is answered, and on every
 	// server: a mark that a server did not take stops the promotion before it is made
@@ -628,12 +668,8 @@ func (t *Tasks) riFinish(ctx context.Context, env *task.Env) error {
 		}
 	}
 	if t.Hooks != nil {
-		id, err := t.Hooks.FirstBackup(ctx, []int{r.in.GroupID}, "restore:"+strconv.FormatInt(r.in.RestoreID, 10))
-		if err != nil {
-			rep.Notes = append(rep.Notes, "The first full backup after the restore did not start: "+err.Error()+". Until a full backup of this group is complete the group cannot be restored to a point before this restore.")
-		} else {
-			rep.FirstBackup = id
-		}
+		rep.FirstBackupPending = true // it is refused while this task is active: StartFirstBackups starts it afterwards
+		rep.Notes = append(rep.Notes, fmt.Sprintf(firstBackupNotYet, "this group"))
 	}
 	rep.Ledger, rep.LedgerOpen = ledgerOf(ctx, t.Hooks)
 	rep.OldDirs = []oldDir{{Server: server}}
@@ -695,8 +731,6 @@ func (t *Tasks) restoreInstanceOnFail(ctx context.Context, tk task.Task) {
 		return catalog.FinishRestore(ctx, c, in.RestoreID, state, map[string]any{"error": reason})
 	})
 }
-
-var _ = errors.New
 
 // ---------------------------------------------------------------- backup.restore.rollback and backup.restore.cleanup
 

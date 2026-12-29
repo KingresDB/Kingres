@@ -422,3 +422,13 @@ func TestStartFrameCarriesToken(t *testing.T) {
 		t.Fatal("a first start has no token")
 	}
 }
+
+func TestAJournalFrameIsDecodedAndItsCodesAreClosed(t *testing.T) {
+	j := decode(t, `{"t":"journal","code":"zero_date_converted","table":"src.items","column":"d"}`).(*Journal)
+	if j.Code != "zero_date_converted" || j.Table != "src.items" || j.Column != "d" {
+		t.Errorf("%+v", j)
+	}
+	if _, err := Decode([]byte(`{"t":"journal","code":"anything","table":"a","column":"b"}`)); err == nil {
+		t.Error("an unknown journal code is refused")
+	}
+}

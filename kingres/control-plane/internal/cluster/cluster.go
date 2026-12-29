@@ -290,7 +290,7 @@ func (s *Service) Resume(bg context.Context) error {
 			if errors.Is(err, instance.ErrLeaseRequired) {
 				// The instance fenced itself (lease lost) and may not run as a primary
 				// until the lease manager holds a lease again; it starts it then.
-				s.log.Warn("the local instance is not started: its group lease was lost or is not held yet; it starts when the lease is held")
+				s.log.Warn("the local instance is not started: it is held back; a primary starts when its lease is held, an unfinished copy when its rebuild has finished", "reason", err)
 				s.publishDSN()
 				return nil
 			}

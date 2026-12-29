@@ -85,6 +85,7 @@ final class CutoverReads {
         ArrayNode seqs = o.putArray("sequences");
         ObjectNode sizes = o.putObject("sizes");
         ArrayNode notCarried = o.putArray("notCarried");
+        ArrayNode defaults = o.putArray("defaults");
         try (Statement s = c.createStatement()) {
             s.execute("SET SESSION information_schema_stats_expiry = 0"); // MySQL 8 caches AUTO_INCREMENT and the sizes for a day
         } catch (SQLException e) {
@@ -174,6 +175,7 @@ final class CutoverReads {
             if ("mariadb".equals(kind)) {
                 mariaSequences(c, t, sp, seqs, notCarried);
             }
+            myDefaults(c, t, sp, defaults, notCarried);
             // what the cutover does not make: indexes other than the primary key, triggers
             try (PreparedStatement ps = c.prepareStatement("SELECT DISTINCT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME <> 'PRIMARY' ORDER BY 1")) {
                 ps.setString(1, sp[0]);
@@ -253,6 +255,41 @@ final class CutoverReads {
                 q.put("columnType", col[2] == null ? "" : col[2]);
             } catch (SQLException e) {
                 notCarried.add(t + ": default " + col[0] + " uses sequence " + sch + "." + name + " that was not read (" + e.getMessage() + ")");
+            }
+        }
+    }
+
+    /**
+     * The column defaults of a MySQL or MariaDB table. MySQL gives a constant default as the value itself and an expression with DEFAULT_GENERATED in EXTRA; MariaDB
+     * gives the expression text. A default that draws from a sequence is read as a sequence.
+     */
+    private void myDefaults(Connection c, String t, String[] sp, ArrayNode defaults, ArrayNode notCarried) throws SQLException {
+        try (PreparedStatement ps = c.prepareStatement("SELECT COLUMN_NAME, COLUMN_DEFAULT, EXTRA FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION")) {
+            ps.setString(1, sp[0]);
+            ps.setString(2, sp[1]);
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    String column = rs.getString(1);
+                    String value = rs.getString(2);
+                    String extra = rs.getString(3) == null ? "" : rs.getString(3).toUpperCase(java.util.Locale.ROOT);
+                    if (extra.contains("VIRTUAL GENERATED") || extra.contains("STORED GENERATED")) {
+                        notCarried.add(t + ": generated expression of column " + column + " (the target column is an ordinary column)");
+                        continue;
+                    }
+                    if (extra.contains("ON UPDATE")) {
+                        notCarried.add(t + ": ON UPDATE CURRENT_TIMESTAMP of column " + column);
+                    }
+                    if (value == null) {
+                        continue;
+                    }
+                    if (value.toLowerCase(java.util.Locale.ROOT).contains("nextval(") && !("mysql".equals(kind) && !extra.contains("DEFAULT_GENERATED"))) {
+                        if (CutoverCatalog.sequenceInsideExpression(value)) {
+                            notCarried.add(t + ": default of column " + column + ": it draws from a sequence inside a larger expression");
+                        }
+                        continue;
+                    }
+                    CutoverCatalog.def(defaults, t, column, value, "mysql".equals(kind) && !extra.contains("DEFAULT_GENERATED"));
+                }
             }
         }
     }

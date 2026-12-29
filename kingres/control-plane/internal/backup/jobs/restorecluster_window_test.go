@@ -172,3 +172,43 @@ func TestAStepOfAClusterRestoreWaitsForTheLeaseOfTheGroup(t *testing.T) {
 		t.Fatal("an error that time does not mend is waited for")
 	}
 }
+
+// promotedStart refuses the start of group 1, as an instance that left recovery before it was noted does.
+type promotedStart struct{ fakeRestore }
+
+func (p *promotedStart) RestoreStep(ctx context.Context, server string, req RestoreStepRequest) (restoreinst.StepReply, error) {
+	if req.Step == restoreinst.StepStart && req.Group == 1 {
+		return restoreinst.StepReply{}, errors.New("the restored instance left recovery without a pause")
+	}
+	return p.fakeRestore.RestoreStep(ctx, server, req)
+}
+
+// A kingresd that is started again after the replay can have taken the restored instances down with it: they are started again before the promotion. An instance that
+// does not start as a paused one stops the run before any promotion mark, and is left to the promotion after it.
+func TestAKingresdStartedAgainAfterTheReplayStartsTheInstancesAgain(t *testing.T) {
+	replayed := func(j *restorestate.Journal) {
+		for _, s := range []string{restoreinst.StepPrepare, restoreinst.StepSwap, stepReplayed} {
+			j.Mark(s, "", timeNow())
+		}
+	}
+	tk, fr, _, _ := windowFixture(t, replayed)
+	if ran, err := tk.ContinueWindow(context.Background()); err != nil || !ran {
+		t.Fatalf("ran %v: %v", ran, err)
+	}
+	want := strings.Join([]string{restoreinst.StepStart + "@a", restoreinst.StepStart + "@b", restoreinst.StepPromote + "@b", restoreinst.StepPromote + "@a"}, ",")
+	if got := strings.Join(fr.steps, ","); got != want {
+		t.Fatalf("the steps were asked as\n%s\nwant\n%s", got, want)
+	}
+	tk, _, _, _ = windowFixture(t, replayed)
+	p := &promotedStart{}
+	tk.Restore = p
+	if _, err := tk.ContinueWindow(context.Background()); err == nil || strings.Contains(strings.Join(p.steps, ","), restoreinst.StepPromote) {
+		t.Fatalf("a group that did not start was passed over before any promotion: %v %v", err, p.steps)
+	}
+	tk, _, _, _ = windowFixture(t, func(j *restorestate.Journal) { replayed(j); j.MarkPromoted(0); j.MarkPromoted(1) })
+	p = &promotedStart{}
+	tk.Restore = p
+	if ran, err := tk.ContinueWindow(context.Background()); err != nil || !ran || !strings.Contains(strings.Join(p.steps, ","), restoreinst.StepPromote+"@a") {
+		t.Fatalf("ran %v: %v %v", ran, err, p.steps)
+	}
+}

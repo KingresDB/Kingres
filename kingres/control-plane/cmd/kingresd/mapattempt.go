@@ -222,9 +222,11 @@ func (m *mapFailover) deliverOnce(ctx context.Context) {
 		return
 	}
 	leader := ""
-	if m.fd != nil && m.fd.d != nil && m.fd.d.Leaders != nil {
-		if id, lerr := m.fd.d.Leaders.Get(ctx); lerr == nil {
-			leader = id
+	if m.fd != nil {
+		if d := m.fd.get(); d != nil && d.Leaders != nil {
+			if id, lerr := d.Leaders.Get(ctx); lerr == nil {
+				leader = id
+			}
 		}
 	}
 	if leader == "" {

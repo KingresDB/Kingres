@@ -47,6 +47,9 @@ func (s *Server) handlers() map[string]handlerFunc {
 	for k, v := range s.schemaHandlers() {
 		m[k] = v
 	}
+	for k, v := range s.recoveryHandlers() {
+		m[k] = v
+	}
 	for k, v := range s.failoverHandlers() {
 		m[k] = v
 	}
@@ -185,7 +188,12 @@ func (s *Server) getReadiness(_ *call, w http.ResponseWriter, r *http.Request) e
 		// start of the instance and answers the probes, so it stays ready.
 		check.Detail = "the instance was stopped with stopThisServerInstance"
 	} else if !check.OK && state != setup.Uninitialized {
-		return problem.New(problem.ServiceUnavailable, "The local PostgreSQL instance is not reachable.").WithRetryAfter(5)
+		msg := "The local PostgreSQL instance is not reachable."
+		// The reason names servers, and this call needs no session: it is in the log.
+		if s.deps.HeldBack != nil && s.deps.HeldBack() != "" {
+			msg += " A primary is held back by the epoch of its group; the log of kingresd says why."
+		}
+		return problem.New(problem.ServiceUnavailable, msg).WithRetryAfter(5)
 	}
 	s.writeJSON(w, r, http.StatusOK, api.ReadinessStatus{
 		Status: "ready", NodeState: string(state), Checks: []api.ReadinessCheck{check},

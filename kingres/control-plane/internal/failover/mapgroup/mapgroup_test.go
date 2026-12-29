@@ -20,6 +20,7 @@ import (
 // world models three servers: s1 ran the primary of the map group and the leader (it is dead), s2 (this server) and s3 host the
 // standbys 10 and 11 of group 0 (nodes 4 and 5).
 type world struct {
+	lateRefusals              int
 	mu                        sync.Mutex
 	pulls                     int
 	pullCheckpoint, pullState string
@@ -210,6 +211,7 @@ func (p ports) FreezeLocal(context.Context, time.Duration) error {
 	}
 	return nil
 }
+func (p ports) UnfreezeLocal(context.Context) error { p.w.rec("unfreeze-local"); return nil }
 func (p ports) Continue(_ context.Context, s string, j journal.Journal) error {
 	p.w.rec("continue %s id=%s", s, j.ID)
 	return p.w.continueErr
@@ -544,8 +546,8 @@ func TestAFinishedStepIsNotRepeatedAfterACrash(t *testing.T) {
 		point, marker string
 		want          int
 	}{
-		// B2 asks once; each of the six steps after it asks again (the freeze is renewed, and redone after a restart)
-		{journal.StepFreeze + ":after", "freeze", 7},
+		// B2 asks once; each of the three steps after it up to the promotion asks again (the freeze is renewed, and redone after a restart); after the promotion it is lifted (issue 122)
+		{journal.StepFreeze + ":after", "freeze", 4},
 		{journal.StepCatalog + ":after", "promote_node", 1},
 	} {
 		w := newWorld()
@@ -1184,5 +1186,73 @@ func TestAStuckExtensionUpdateIsBoundedAndPromoteNodeGoesOn(t *testing.T) {
 	}
 	if !told {
 		t.Error("the failed update is not in the journal")
+	}
+}
+
+// Issue 122: the freeze of the bootstrap is lifted once the standby is promoted, and it is not made again afterwards; a freeze that nothing lifts kept the
+// synchronous list of the new primary of the map group empty for its ten minutes.
+func TestTheFreezeIsLiftedOnceTheStandbyIsPromoted(t *testing.T) {
+	w := newWorld()
+	r, _ := w.runner(t)
+	if _, err := r.Run(context.Background(), req()); err != nil {
+		t.Fatal(err)
+	}
+	promote, unfreeze := w.index("promote s2"), w.index("unfreeze-local")
+	if promote < 0 || unfreeze < promote {
+		t.Fatalf("the freeze must be lifted after the promotion: %v", w.log)
+	}
+	for _, l := range w.log[unfreeze:] {
+		if l == "freeze" {
+			t.Fatalf("the group was frozen again after the freeze was lifted: %v", w.log)
+		}
+	}
+}
+
+// lateExt is a promoted instance whose first update of the extension fails; promote_node refuses it while it is not updated.
+type lateExt struct {
+	fcat
+	tries *int
+}
+
+func (c lateExt) EnsureExtensionCurrent(context.Context, string) (string, string, error) {
+	*c.tries++
+	if *c.tries == 1 {
+		return "", "", errors.New("the instance does not accept a connection yet")
+	}
+	return "0.14", "0.15", nil
+}
+
+func (c lateExt) PromoteNode(ctx context.Context, db string, id int32) (failover.PromoteResult, error) {
+	if *c.tries < 2 {
+		c.w.mu.Lock()
+		c.w.lateRefusals++
+		n := c.w.lateRefusals
+		c.w.mu.Unlock()
+		if n > 20 { // without the repeated update this never ends: fail the run and not the test binary
+			return failover.PromoteResult{}, &failover.SQLError{Code: failover.StateNoSuchNode, Text: "refused for good"}
+		}
+		return failover.PromoteResult{}, &failover.SQLError{Code: "55000", Text: "node runs another version of kingres_shard"}
+	}
+	return c.fcat.PromoteNode(ctx, db, id)
+}
+
+type portsLate struct {
+	ports
+	tries *int
+}
+
+func (p portsLate) Catalog() failover.Catalog { return lateExt{fcat{p.w}, p.tries} }
+
+// An update that failed is made again before the next call of promote_node.
+func TestTheExtensionUpdateIsMadeAgainBeforeALaterCallOfPromoteNode(t *testing.T) {
+	w := newWorld()
+	r, js := w.runner(t)
+	r.P = portsLate{ports{w}, new(int)}
+	r.CatalogPause, r.CatalogWait = time.Millisecond, 2*time.Second
+	if _, err := r.Run(context.Background(), req()); err != nil {
+		t.Fatalf("%v\n%s", err, strings.Join(w.log, "\n"))
+	}
+	if !js.Gate() {
+		t.Error("the promotion did not finish")
 	}
 }

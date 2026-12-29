@@ -48,10 +48,12 @@
 #include "postgres.h"
 
 #include "access/xact.h"
+#include "catalog/namespace.h"
 #include "catalog/pg_type_d.h"
 #include "executor/spi.h"
 #include "fmgr.h"
 #include "lib/stringinfo.h"
+#include "nodes/makefuncs.h"
 #include "libpq/libpq-be-fe-helpers.h"
 #include "miscadmin.h"
 #include "utils/builtins.h"
@@ -60,6 +62,7 @@
 #include "utils/wait_classes.h"
 
 #include "batch_sender.h"
+#include "owner_exec.h"
 #include "catalog.h"
 #include "fanout.h"
 #include "hashing.h"
@@ -109,6 +112,7 @@ struct KsBatchSender
 	FmgrInfo   *outfuncs;
 	char	   *sql_remote_body;	/* the statement without the marker */
 	char	   *sql_local;
+	bool		as_owner;
 	bool		returning;
 	TupleDesc	returning_desc;
 	Tuplestorestate *returning_rows;
@@ -323,6 +327,8 @@ kingres_shard_batch_begin(const KsDestination *dest, const KsBatchSpec *spec)
 	s->key_attno = dest->key_attno;
 	s->expect_placement = dest->expect_placement;
 	s->check_identity = dest->check_identity;
+	s->as_owner = dest->as_owner;
+	Assert(!s->as_owner || spec->returning_sql == NULL);
 	s->search_path = dest->search_path != NULL ? pstrdup(dest->search_path) : NULL;
 	s->ncols = list_length(spec->columns);
 	s->coltypes = palloc(sizeof(Oid) * Max(s->ncols, 1));
@@ -506,7 +512,8 @@ account_result(KsBatchSender *s, KsBatchDest *d, PGresult *res)
 	(void) d;
 	PG_TRY();
 	{
-		s->processed += strtoll(PQcmdTuples(res), NULL, 10);
+		/* kingres.internal_as_owner() answers with the number of rows */
+		s->processed += strtoll(s->as_owner ? PQgetvalue(res, 0, 0) : PQcmdTuples(res), NULL, 10);
 		if (s->returning)
 		{
 			int			ntup = PQntuples(res);
@@ -738,7 +745,26 @@ send_batch(KsBatchSender *s, KsBatchDest *d)
 	d->batch_no++;
 	s->nbatches++;
 	kingres_shard_fault_point("bulk_before_send");
-	sent = kingres_shard_conn_send_params(d->kc, sql, s->ncols, values);
+	if (s->as_owner)
+	{
+		/* one parameter: the arrays of the columns as the rows of a two-dimensional array */
+		StringInfoData all;
+		char	   *wrapped;
+		const char *one[1];
+
+		initStringInfo(&all);
+		for (i = 0; i < s->ncols; i++)
+			appendStringInfo(&all, "%c%s", i > 0 ? ',' : '{', values[i]);
+		appendStringInfoChar(&all, '}');
+		wrapped = psprintf("SELECT %s.internal_as_owner(%s::pg_catalog.regclass, %s, $1::pg_catalog.text[])",
+						   KINGRES_SHARD_SCHEMA, quote_literal_cstr(s->qualified), quote_literal_cstr(sql));
+		one[0] = all.data;
+		sent = kingres_shard_conn_send_params(d->kc, wrapped, 1, one);
+		pfree(all.data);
+		pfree(wrapped);
+	}
+	else
+		sent = kingres_shard_conn_send_params(d->kc, sql, s->ncols, values);
 	buffers_reset(d);
 	pfree(values);
 	pfree(sql);
@@ -795,7 +821,26 @@ run_local(KsBatchSender *s, KsBatchDest *d)
 	if (SPI_connect() != SPI_OK_CONNECT)
 		elog(ERROR, "SPI_connect failed");
 	nest = kingres_shard_set_transmission_modes();
-	ret = kingres_shard_spi_local_part(s->sql_remote_body, s->ncols, types, values, nulls);
+	if (s->as_owner)
+	{
+		KsOwnerExec st;
+		Oid			target = OidIsValid(s->relid) ? s->relid :
+			RangeVarGetRelid(makeRangeVar(s->schema, s->table, -1), NoLock, false);
+
+		kingres_shard_owner_exec_begin(&st, target, s->sql_remote_body);
+		PG_TRY();
+		{
+			ret = kingres_shard_spi_local_part(s->sql_remote_body, s->ncols, types, values, nulls);
+			kingres_shard_owner_exec_check();
+		}
+		PG_FINALLY();
+		{
+			kingres_shard_owner_exec_end(&st);
+		}
+		PG_END_TRY();
+	}
+	else
+		ret = kingres_shard_spi_local_part(s->sql_remote_body, s->ncols, types, values, nulls);
 	kingres_shard_reset_transmission_modes(nest);
 	if (ret != SPI_OK_INSERT && ret != SPI_OK_INSERT_RETURNING)
 		elog(ERROR, "the local batch of a bulk insert failed (%d)", ret);

@@ -6,8 +6,8 @@ Security fixes are made for the newest release line only. A fix is made on the d
 
 | Version | PostgreSQL | Supported |
 |---|---|---|
-| 0.5.x | 18 and 19 | Yes. Fixes come as 0.5.x patch releases, from the maintenance branches `kingres-18-0.5` and `kingres-19-0.5` |
-| older than 0.5.0 | 18 and 19 | No. Upgrade to the newest 0.5.x release |
+| 0.6.x | 18 and 19 | Yes. Fixes come as 0.6.x patch releases, from the maintenance branches `kingres-18-0.6` and `kingres-19-0.6` |
+| older than 0.6.0 | 18 and 19 | No. Upgrade to the newest 0.6.x release |
 
 The releases and their signed packages and images are listed on the [releases page](https://github.com/KingresDB/Kingres/releases). When a new release line starts, this table moves to it.
 
@@ -15,7 +15,7 @@ The releases and their signed packages and images are listed on the [releases pa
 |---|---|---|
 | `kingres-18` | 18 | Development branch and default branch. Fixes are made here first |
 | `kingres-19` | 19 | Receives the KingresDB code from `kingres-18` by synchronisation |
-| `kingres-18-0.5`, `kingres-19-0.5` | 18, 19 | Maintenance branches of the 0.5 line; the patch releases are made from them |
+| `kingres-18-0.6`, `kingres-19-0.6` | 18, 19 | Maintenance branches of the 0.6 line; the patch releases are made from them |
 
 The project states openly which parts are built but not yet independently reviewed; see [`kingres/README.md`](../kingres/README.md) for the state of every phase. Assume that a part described there as not reviewed, or as having open findings, is not safe to rely on.
 

@@ -18,6 +18,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/config"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover/journal"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/lease"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/standby"
 )
@@ -143,7 +144,21 @@ func releaseMapHold(cfg config.Config, r releaseHoldArgs, log *slog.Logger, out 
 	if completed && !freezeCleared && rerr == nil {
 		rerr = lease.ErrNotHeldBack // the hold is gone and there was no freeze left to lift: nothing to do
 	}
-	details := map[string]any{"lostServerId": r.lost, "serverId": self, "acceptDataLoss": true, "recordedCandidate": candidate, "freezeCleared": freezeCleared, "completedEarlierRun": completed}
+	// The hold rules of the switchover go with the hold: the primary would otherwise come up closed to every client, with nobody to open it.
+	restored := false
+	if rerr == nil {
+		var dirs []string
+		if dirs, rerr = primaryDirectories(cfg.DataDir, group); rerr == nil {
+			for _, d := range dirs {
+				var one bool
+				if one, rerr = instance.RestoreHeldRules(d); rerr != nil {
+					break
+				}
+				restored = restored || one
+			}
+		}
+	}
+	details := map[string]any{"lostServerId": r.lost, "serverId": self, "acceptDataLoss": true, "recordedCandidate": candidate, "freezeCleared": freezeCleared, "completedEarlierRun": completed, "restoredAccessRules": restored}
 	if u, uerr := user.Current(); uerr == nil {
 		details["osUser"] = u.Username
 	}

@@ -201,6 +201,9 @@ func newStandbyDir(t *testing.T, m *Manager, port int, neverStarted bool) int {
 	if err := os.MkdirAll(data, 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(data, "standby.signal"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	mk, _ := json.Marshal(Marker{NodeID: id, Port: port, CreatedAt: time.Now().UTC(), Magic: markerMagic})
 	if err := os.WriteFile(filepath.Join(dir, MarkerName), mk, 0o600); err != nil {
 		t.Fatal(err)

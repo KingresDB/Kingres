@@ -16,6 +16,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cce"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcframe"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcnaming"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcrun"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcruntime"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsettings"
@@ -49,10 +50,6 @@ func dialCdcRunner(ctx context.Context) (io.ReadWriteCloser, error) {
 // cdcMirrorRunnerID is the id the runner knows a mirror by (letters, digits, dash and underscore).
 func cdcMirrorRunnerID(id int64) string { return fmt.Sprint(id) }
 
-// cdcServerIDBase starts the range of replica ids that the product gives to its binlog readers (MySQL and MariaDB: two readers with one id disconnect each other); a mirror
-// takes base + its id.
-const cdcServerIDBase = 4_000_000_000
-
 // checkSourceHost applies the address rule of the live transfer to the host of a source of a Debezium kind each time a runner is given the stored login, not only when the
 // source was made or its address changed: the runner resolves the name itself, so a name that pointed to a public address then and now points to the metadata service of
 // the cloud host, the loopback or a server of this cluster is refused here (a name that changes between this check and the runner's own lookup is the remaining window; the
@@ -85,7 +82,7 @@ func (d *cdcDialers) cdcSpec(ctx context.Context, m cdcstore.Mirror, tables []st
 	}
 	switch src.Kind {
 	case "mysql", "mariadb":
-		p["serverId"] = int64(cdcServerIDBase) + m.ID
+		p["serverId"] = cdcnaming.ReplicaID(m.ID)
 	case "sqlserver":
 		p["databaseNames"] = src.Database
 	case "oracle":
@@ -150,7 +147,7 @@ func newDebezium(d *cdcDialers, records cdcstore.Records, settings func(ctx cont
 		stateDir = v
 	}
 	return &cdcrun.Debezium{Config: cdcrun.DebeziumConfig{
-		Dial: dialCdcRunner, Log: log, SpoolLimits: limits,
+		Dial: dialCdcRunner, Log: log, SpoolLimits: limits, Journal: records.AppendEvent,
 		FrameMax: func(ctx context.Context) int {
 			if settings != nil {
 				if s, err := settings(ctx); err == nil {
@@ -167,7 +164,7 @@ func newDebezium(d *cdcDialers, records cdcstore.Records, settings func(ctx cont
 				}
 			}
 			acks := cdcruntime.MirrorAcks(m)
-			src, props, err := d.cdcSpec(ctx, m, tables, "initial", hb, acks)
+			src, props, err := d.cdcSpec(ctx, m, tables, "initial", hb, acks) // the runner turns it into "recovery" for a resume whose schema history file is gone (Props.snapshotModeFor)
 			if err != nil {
 				return cdcframe.StartFrame{}, err
 			}

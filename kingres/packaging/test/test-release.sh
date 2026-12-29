@@ -307,6 +307,10 @@ printf 'package instance\n\nconst PreloadLibraries = "kingres_shard,kingres_ledg
 echo "# KINGRES_SKIP_SHLIBDEPS is known here" >"${repo}/kingres/packaging/build/build.sh"
 # the packaging scripts are executable in the repository, as test-modes.sh requires of a release (the hook of gate 4b)
 chmod +x "${repo}"/kingres/packaging/rpm/*.sh "${repo}"/kingres/packaging/deb/*.sh "${repo}"/kingres/packaging/build/*.sh
+# test-modes.sh also reads kingres/cdc/runner (the archive of the release); the stand-in has its build script, executable
+mkdir -p "${repo}/kingres/cdc/runner"
+echo "stand-in" >"${repo}/kingres/cdc/runner/build-runner.sh"
+chmod +x "${repo}/kingres/cdc/runner/build-runner.sh"
 # the heading of the release carries the date that release.sh takes by default (the local date of the machine): it must equal --date (gate 6c)
 today="$(date +%Y-%m-%d)"
 cat >"${repo}/kingres/CHANGELOG.md" <<'CL'
@@ -875,6 +879,10 @@ check "the GitHub Packages step copies the operator image" has "docker buildx im
 check "the GitHub Packages step pushes the charts as OCI" has "helm push kingres-cluster-0.1.0.tgz oci://ghcr.io/kingresdb/charts"
 check "the GitHub Packages step logs out" has "docker logout ghcr.io"
 check "the operator image step makes the multi-architecture tag" has "docker buildx imagetools create -t kingres/operator:0.1.0 kingres/operator:0.1.0-amd64 kingres/operator:0.1.0-arm64"
+check "the runner image step builds and pushes kingres/cdc-runner" has "docker push kingres/cdc-runner:0.1.0"
+check "the runner image step builds from a checkout of the tag with its revision" has "build-cdc-runner-image.sh --deb"
+check "the runner image step says where the revision label comes from" has "the revision label is the HEAD of this checkout"
+check "the GitHub Packages step copies the runner image" has "docker buildx imagetools create -t ghcr.io/kingresdb/cdc-runner:0.1.0 kingres/cdc-runner:0.1.0"
 check "nothing was pushed" remote_empty
 
 note "a second run into the same directory, and with the tags present"

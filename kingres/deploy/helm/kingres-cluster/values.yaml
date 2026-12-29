@@ -211,3 +211,37 @@ metrics:
 # listen address, setup values, the orchestrator, trusted proxies, the standby
 # port range) are refused.
 extraEnv: []
+
+# ---------------------------------------------------------------------------
+# Change data capture on Kubernetes (design docs/design/cdc-kubernetes.md, ADR 0086; from 0.6.0)
+# ---------------------------------------------------------------------------
+# The runner of the Debezium sources (MySQL, MariaDB, SQL Server, Oracle, Db2) is a sidecar container of every server pod, in its own image. Off by default: with
+# cdc.enabled false the pod is the pod of 0.5.x, byte for byte. A native PostgreSQL mirror needs no sidecar. The product's own switch cdc.enabled (console, REST) is the
+# administrator's and is never set by this chart.
+cdc:
+  enabled: false
+  runner:
+    image: kingres/cdc-runner       # the repository; the tag is cdc.runner.tag or the appVersion (the version of the server image: one version for both)
+    tag: ""
+    digest: ""                      # REQUIRED with cdc.enabled: sha256:... (a tag alone is refused)
+    heapMB: 512                     # 128 to 1024
+    maxRunners: 2                   # 1 to 16: the most runners (one JVM per mirror) in one pod; kingresd clamps cdc.maxMirrors to it
+    resources:
+      memory: ""                    # default and floor: maxRunners x (heapMB + 512Mi) + 128Mi (2176Mi with the defaults), Mi or Gi
+      cpu: 500m                     # the request; no limit (a limit throttles a JVM)
+    stateSize: 512Mi                # the size limit of the cache volume of the runner
+  # JDBC drivers that an init container downloads (https only) and checks against the SHA-256 given here before the pod starts: a file that differs fails the init container, so the
+  # pod does not start. Entries: {kind: oracle|db2|mysql, url: https://..., sha256: <64 hex>, authSecret: <a Secret with username and password, for a private mirror>}. At most 6, one per
+  # kind and file name. The other path is a derived runner image (guide).
+  drivers: []
+  egress:
+    # true adds an egress section to the NetworkPolicy: the servers among themselves, the cluster DNS, networkPolicy.egress and the destinations of allow; nothing else leaves the pod
+    # (anchors and backup targets must be listed too). false changes nothing.
+    restrict: false
+    allow: []                       # [{cidr: 10.20.0.0/24, ports: [3306]}]: no network wider than /8 (IPv4) or /32 (IPv6)
+
+secrets:
+  # Name of a Secret with the key `key`: the root key of the credential store (the sealed passwords of the sources of change data capture). It is mounted read-only (0400) into kingresd only and becomes
+  # the setting secrets-key-file. Empty: the key is a file beside the sealed files on the data volume, so a copy of the claim carries both. A Secret that is missing leaves the stored
+  # credentials unreadable; the store never makes a new key.
+  keySecret: ""

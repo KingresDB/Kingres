@@ -22,6 +22,8 @@ type reqState struct {
 	id        string
 	operation string
 	actor     string
+	// task is the task that the answer of the request (202) carries, 0 for none.
+	task int64
 }
 
 type ctxKey int

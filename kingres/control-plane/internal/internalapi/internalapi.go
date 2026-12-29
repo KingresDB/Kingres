@@ -69,6 +69,10 @@ const (
 	// system database stopped nobody can read the catalog, so no server knows the leader, and the executor that was started again in the middle of the restore (it goes on from
 	// its journal) is the only server that can make the calls of the restore.
 	LeaderOrRestoreExecutor
+	// LeaderOrClusterRestoreExecutor: as LeaderOrRestoreExecutor, for a restore of the cluster only. These are the calls that the restore makes to every server after
+	// it has started the managers again, when the first instance of a server can still be a standby that the restore holds until it rebuilds the standbys: that server
+	// cannot read its catalog and answers every other leader call "not yet".
+	LeaderOrClusterRestoreExecutor
 	// Bootstrap: no client certificate. The first contact of a join, before
 	// the two sides share a CA: authenticated by the new server's setup token
 	// or by administrator credentials, over TLS whose certificate the caller
@@ -128,6 +132,8 @@ var Calls = map[string]Policy{
 	// The package state of this server (phase 16): build options, optional packages, keytab, PAM service file, LDAP TLS setting; the leader reads every server.
 	"POST /host/facts": LeaderOnly,
 	"POST /host/cdc":   LeaderOnly,
+	// The longest authentication_timeout of the instances of a server, for a private database that is being shut (incoming transfer).
+	"POST /door/logins": LeaderOnly,
 	// The sealed store of the stored LDAP bind password (phase 16, design 4.3a A.3): the leader stages, promotes and deletes on every server; any server reads the
 	// generations of another and fetches a slot from a holder (a server that joins or comes back brings itself up to date by generation). The body of a call that
 	// carries a slot holds the password and is never logged.
@@ -194,18 +200,22 @@ var Calls = map[string]Policy{
 
 	// High availability, part 1 (internal-api.md, "Heartbeats", "Leases", "Standbys"). Heartbeats
 	// and leases are between any two servers; the standby calls come from the leader.
-	"POST /heartbeat":       AnyPeer,
-	"POST /lease/grant":     AnyPeer,
+	"POST /heartbeat":   AnyPeer,
+	"POST /lease/grant": AnyPeer,
+	// The leader gives the epochs of the shard groups to every server of a new set of the members (ADR 0091).
+	"POST /lease/learn":     LeaderOrJoining,
 	"GET /lease/state":      AnyPeer,
 	"POST /standby/plan":    LeaderOrHeldBack,
-	"POST /standby/create":  LeaderOnly,
+	"POST /standby/create":  LeaderOrHeldBack,
 	"POST /standby/remove":  LeaderOnly,
 	"POST /standby/rebuild": LeaderOrHeldBack,
 	"GET /standby/status":   LeaderOrHeldBack,
 
 	// The read calls and the freeze of the failover (internal-api.md, "Failover groundwork").
 	"GET /failover/position": AnyPeer,
-	"GET /liveness":          AnyPeer,
+	// What a held-back primary asks the owner of a newer epoch before it claims the group again (ADR 0091): a read.
+	"GET /failover/unpromoted": AnyPeer,
+	"GET /liveness":            AnyPeer,
 	// The calls that a switchover or a failover makes to the old primary's server after the promotion (the check that its primary does not run, the
 	// end of the hold, the end of the freeze) are "leader or held back": that server's instance is stopped and may not start before it is a
 	// standby, so once the leader it last verified is forgotten it cannot read the catalog, and the end of the freeze, which the rebuild waits for,
@@ -240,7 +250,10 @@ var Calls = map[string]Policy{
 	"POST /failover/mark":      LeaderOnly,
 	"POST /failover/verify":    LeaderOnly,
 	"POST /failover/resume":    LeaderOnly,
-	"POST /standby/repoint":    LeaderOnly,
+	// The leader tells a primary that is held back for an epoch to look whether that promotion happened. Its server cannot read its catalog, so
+	// the call is "leader or held back"; it only claims, after asking the owner of the epoch itself, and starts nothing.
+	"POST /failover/retake": LeaderOrHeldBack,
+	"POST /standby/repoint": LeaderOnly,
 
 	// Configuration from the console (phase 13): the leader reads and sets the parameters of every
 	// server; any server answers the clock probe.
@@ -284,8 +297,8 @@ var Calls = map[string]Policy{
 	"POST /backup/state/put": LeaderOrJoining,
 	// The keys of a repository: the leader gives each server the sealed file of the access keys and of the key of an encrypted repository, and asks which generation it holds.
 	// The restore of a cluster: the sequences of a primary, and the exit of a kingresd (step 10). Both carry the fence header of the task run.
-	"POST /backup/restore/sequences":      LeaderOnly,
-	"POST /backup/restore/exit":           LeaderOnly,
+	"POST /backup/restore/sequences":      LeaderOrClusterRestoreExecutor,
+	"POST /backup/restore/exit":           LeaderOrClusterRestoreExecutor,
 	"POST /backup/credentials/put":        LeaderOnly,
 	"POST /backup/credentials/generation": LeaderOnly,
 	// What the archive monitor of a server found, to the leader, which alone can write the alerts and the readings of the system database.
@@ -318,18 +331,18 @@ var handled = map[string]bool{
 	"POST /leave-cluster": true, "POST /leave-status": true,
 	"POST /add-server": true, "GET /instance/status": true, "POST /instance/create": true, "POST /instance/start": true,
 	"POST /instance/stop": true, "POST /instance/remove": true, "POST /instance/trust": true, "POST /pki/install": true,
-	"POST /peers/refresh": true, "POST /peers": true, "POST /globals/apply": true, "POST /node/finish": true, "POST /node/reset": true, "POST /apply": true, "POST /preload/instances": true, "POST /warmup/inspect": true, "POST /warmup/slice": true, "POST /warmup/stop": true, "POST /warmup/install": true, "POST /memory/stage": true, "POST /warmup/autoprewarm/stop": true, "POST /wal/check": true, "POST /wal/prepare": true, "POST /wal/move": true, "POST /wal/state": true, "POST /standby/move-sync": true, "POST /host/report": true, "POST /host/facts": true, "POST /host/cdc": true,
+	"POST /peers/refresh": true, "POST /peers": true, "POST /globals/apply": true, "POST /node/finish": true, "POST /node/reset": true, "POST /apply": true, "POST /door/logins": true, "POST /preload/instances": true, "POST /warmup/inspect": true, "POST /warmup/slice": true, "POST /warmup/stop": true, "POST /warmup/install": true, "POST /memory/stage": true, "POST /warmup/autoprewarm/stop": true, "POST /wal/check": true, "POST /wal/prepare": true, "POST /wal/move": true, "POST /wal/state": true, "POST /standby/move-sync": true, "POST /host/report": true, "POST /host/facts": true, "POST /host/cdc": true,
 	"POST /database/inspect": true, "POST /member/check": true, "POST /secret/state": true, "POST /secret/fetch": true, "POST /secret/install": true, "POST /secret/promote": true, "POST /secret/delete": true,
 	"POST /secrets/put": true, "POST /secrets/promote": true, "POST /secrets/discard": true, "POST /secrets/delete": true, "POST /secrets/forget": true, "POST /secrets/wipe": true, "POST /secrets/report": true, "POST /secrets/rekey": true,
 	"POST /storage/report": true, "POST /clone/step": true,
 	"POST /pki/renew": true, "GET /pki/csr": true,
 	"POST /pki/escrow/offer": true, "POST /pki/escrow/store": true, "POST /pki/escrow/drop": true,
-	"POST /heartbeat": true, "POST /lease/grant": true, "GET /lease/state": true, "POST /standby/plan": true,
+	"POST /heartbeat": true, "POST /lease/grant": true, "POST /lease/learn": true, "GET /lease/state": true, "POST /standby/plan": true,
 	"POST /standby/create": true, "POST /standby/remove": true, "POST /standby/rebuild": true, "GET /standby/status": true,
-	"GET /failover/position": true, "GET /liveness": true, "GET /catalog/nodes": true, "POST /failover/map/start": true, "POST /failover/map/continue": true, "POST /failover/map/abandon": true, "POST /failover/map/proof": true, "POST /failover/map/refused": true, "POST /failover/map/attempt": true, "GET /failover/map/checkpoint": true, "GET /failover/map/bootstrap": true, "GET /failover/map/held": true, "GET /failover/map/status": true, "POST /failover/map/resume": true, "GET /failover/state": true, "POST /failover/freeze": true,
+	"GET /failover/position": true, "GET /failover/unpromoted": true, "GET /liveness": true, "GET /catalog/nodes": true, "POST /failover/map/start": true, "POST /failover/map/continue": true, "POST /failover/map/abandon": true, "POST /failover/map/proof": true, "POST /failover/map/refused": true, "POST /failover/map/attempt": true, "GET /failover/map/checkpoint": true, "GET /failover/map/bootstrap": true, "GET /failover/map/held": true, "GET /failover/map/status": true, "POST /failover/map/resume": true, "GET /failover/state": true, "POST /failover/freeze": true,
 	"POST /failover/unfreeze": true, "POST /failover/standbys-gone": true,
 	"POST /failover/lease": true, "POST /failover/demote": true, "POST /failover/promote": true, "POST /failover/prepared": true, "POST /standby/repoint": true,
-	"POST /failover/quiesce": true, "POST /failover/unquiesce": true, "POST /failover/mark": true, "POST /failover/verify": true, "POST /failover/resume": true,
+	"POST /failover/quiesce": true, "POST /failover/unquiesce": true, "POST /failover/mark": true, "POST /failover/verify": true, "POST /failover/resume": true, "POST /failover/retake": true,
 	"POST /ledger/key/install": true, "POST /ledger/key/remove": true, "POST /ledger/key/list": true,
 	"POST /ledger/anchor/credentials/install": true, "POST /ledger/anchor/credentials/remove": true, "POST /ledger/anchor/credentials/list": true, "POST /ledger/anchor/credentials/fetch": true,
 	"POST /ledger/state/get": true, "POST /ledger/state/merge": true,
@@ -551,6 +564,10 @@ type Backend struct {
 	// know the leader (nil: never). Such a server answers 503 service_unavailable with Retry-After,
 	// not 403 not_leader, and task steps wait for it.
 	Unavailable func() bool
+	// CatalogLeader is the leader as this server's own catalog (or its memory of it) names it, without what other servers or the
+	// leases say (nil: Leader). Whether this server is held back is judged by it: a held-back server stays one, with the rules for
+	// it, whatever leader is known from elsewhere.
+	CatalogLeader func() string
 	// PeerLeader asks the other members of the cluster who the manager leader is, for a server that cannot read its own
 	// catalog (nil: it cannot); "" when they do not agree or do not answer. Only the calls of policy LeaderOrHeldBack
 	// use it, and only while the server is held back.
@@ -558,6 +575,8 @@ type Backend struct {
 	// RestoreExecutor is the server that the journal of a restore on this server names as its executor, "" without a restore (nil: no restore). Only the calls of policy
 	// LeaderOrRestoreExecutor use it.
 	RestoreExecutor func() string
+	// ClusterRestoreExecutor is RestoreExecutor for a restore of the cluster only (LeaderOrClusterRestoreExecutor).
+	ClusterRestoreExecutor func() string
 	// Diagnose describes, for the log line of a not_leader refusal, what this server knows about the leader and about its instance
 	// (the leader remembered, how old it is, whether the instance is down or waits for its lease); nil: nothing is added. It must be cheap.
 	Diagnose func() string
@@ -664,8 +683,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	executorCalls := policy == LeaderOrRestoreExecutor && s.be.RestoreExecutor != nil && s.be.RestoreExecutor() == peer && peer != ""
-	if (policy == LeaderOnly || policy == LeaderOrJoining || policy == LeaderOrHeldBack || policy == LeaderOrRestoreExecutor) && !executorCalls {
+	var executor func() string
+	switch policy {
+	case LeaderOrRestoreExecutor:
+		executor = s.be.RestoreExecutor
+	case LeaderOrClusterRestoreExecutor:
+		executor = s.be.ClusterRestoreExecutor
+	}
+	executorCalls := executor != nil && peer != "" && executor() == peer
+	// The fence of the run is not compared for the executor (it goes on from its journal under a new run), but a call that needs a run still has to name one.
+	if executorCalls && r.Header.Get(fence.Header) == "" && fenceRequired[key] && s.be.Fence != nil && policy == LeaderOrClusterRestoreExecutor {
+		fail(w, http.StatusBadRequest, "bad_request", "The call must carry the fence header of the task run it is made for.")
+		return
+	}
+	if (policy == LeaderOnly || policy == LeaderOrJoining || policy == LeaderOrHeldBack || policy == LeaderOrRestoreExecutor || policy == LeaderOrClusterRestoreExecutor) && !executorCalls {
 		joining := policy == LeaderOrJoining && s.be.Joining != nil && s.be.Joining()
 		heldBack := policy == LeaderOrHeldBack && s.be.PeerLeader != nil && s.notReady(r.Context())
 		// A joining server has no catalog and knows no leader: it is not asked (and not waited for).
@@ -935,7 +966,11 @@ func (s *Server) leader(ctx context.Context) string {
 // notReady tells whether the server cannot know the leader because it is held back (see
 // Backend.Unavailable): only then is an unknown leader "not yet" instead of "not you".
 func (s *Server) notReady(ctx context.Context) bool {
-	if s.be.Unavailable == nil || s.be.Leader() != "" {
+	known := s.be.Leader
+	if s.be.CatalogLeader != nil {
+		known = s.be.CatalogLeader
+	}
+	if s.be.Unavailable == nil || known() != "" {
 		return false
 	}
 	return s.be.Unavailable()

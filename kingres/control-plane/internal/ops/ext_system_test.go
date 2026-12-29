@@ -7,7 +7,9 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -115,12 +117,15 @@ func TestUpdateSystemExtensionsWaitsWhenTheServerListCannotBeRead(t *testing.T) 
 
 // applyFanout records the operations that were sent to other servers.
 type applyFanout struct {
+	mu sync.Mutex
 	sysListFanout
 	applied []string
 	fail    string
 }
 
 func (f *applyFanout) Apply(_ context.Context, server, kind string, _ any) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.applied = append(f.applied, kind+" "+server)
 	if server == f.fail {
 		return errors.New("unreachable")
@@ -136,6 +141,7 @@ func TestUpdateSystemExtensionsAsksTheOtherServersWhenThisOneHoldsNoSystemPrimar
 	af := &applyFanout{sysListFanout: sysListFanout{ids: []string{"b", "c"}}, fail: "c"}
 	o := &Ops{ServerHost: "a", Service: svc, extBackendOverride: fe, Fanout: af, Log: slog.New(slog.DiscardHandler)}
 	_, err := o.UpdateSystemExtensions(context.Background())
+	slices.Sort(af.applied)
 	if len(af.applied) != 2 || af.applied[0] != ApplySystemExtensions+" b" || af.applied[1] != ApplySystemExtensions+" c" {
 		t.Fatalf("asked: %v", af.applied)
 	}
@@ -149,5 +155,20 @@ func TestUpdateSystemExtensionsAsksTheOtherServersWhenThisOneHoldsNoSystemPrimar
 	}
 	if err := o2.ApplyLocal(context.Background(), ApplySystemExtensions, []byte(`{"x":1}`)); err == nil {
 		t.Fatal("unknown parameters were accepted")
+	}
+}
+
+// Every group has its own system database, so the other servers are asked on every pass, also when this one holds the map group's primary and updated it.
+func TestUpdateSystemExtensionsAsksTheOtherServersAfterUpdatingItsOwn(t *testing.T) {
+	o, fe, _ := systemUpdateOps(t, "0.12", map[string]string{"b": "0.13", "c": "0.13"})
+	af := &applyFanout{sysListFanout: sysListFanout{ids: []string{"b", "c"}}}
+	o.Fanout = af
+	res, err := o.UpdateSystemExtensions(context.Background())
+	if err != nil || fe.installed[ExtShard] != "0.13" || len(res.Updated) != 1 {
+		t.Fatalf("%+v %v", res, err)
+	}
+	slices.Sort(af.applied)
+	if len(af.applied) != 2 || af.applied[0] != ApplySystemExtensions+" b" || af.applied[1] != ApplySystemExtensions+" c" {
+		t.Fatalf("asked: %v", af.applied)
 	}
 }

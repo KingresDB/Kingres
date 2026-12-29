@@ -52,7 +52,7 @@ func init() {
 		{id: StepInRecheck, name: "Check that the report is current"},
 		{id: StepInPrivate, name: "Make the private database and install the extensions"},
 		{id: StepInRules, name: "Close the private database to the requesting role"},
-		{id: StepInStructure, name: "Make the structure as the requesting role"},
+		{id: StepInStructure, name: "Make the structure as the requesting role", interruptible: true}, // it may wait up to authentication_timeout
 		{id: StepInDistribute, name: "Distribute the empty tables"},
 		{id: StepInSource, name: "Create the publication and the slot on the source", nonIdempotent: true},
 		{id: StepInProgress, name: "Create the progress row"},

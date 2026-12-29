@@ -209,11 +209,26 @@ func (o *Ops) tsCopyDistributed(ctx context.Context, c *pgx.Conn, in tableSnapIn
 	if _, err := c.Exec(ctx, `TRUNCATE TABLE `+snap); err != nil {
 		return 0, closureErr(problem.Unprocessable, true, "the snapshot table could not be emptied before the copy: %v", firstSentence(err))
 	}
-	var rows int64
-	err := c.QueryRow(ctx, `SELECT coalesce(sum(rows_copied), 0)::pg_catalog.int8 FROM kingres.copy_table_cut($1::pg_catalog.text::pg_catalog.regclass, $2::pg_catalog.text::pg_catalog.regclass, 3)`,
-		sourceTableName(in.Schema, in.Table), snap).Scan(&rows) // copy_table_cut(source, target, attempts): the snapshot table is the empty target
+	watch, err := o.Service.ServiceConn(ctx, in.Database)
 	if err != nil {
-		return 0, cutError(err)
+		return 0, closureErr(problem.ServerUnreachable, true, "the service role cannot connect to the database now")
+	}
+	defer func() { _ = watch.Close(context.WithoutCancel(ctx)) }()
+	var rows int64
+	if err := o.tsCopyChecked(ctx, c, in, func(tx pgx.Tx) error {
+		stop := watchStalledCut(ctx, watch, sourceTableName(in.Schema, in.Table), c.PgConn().PID())
+		// copy_table_cut(source, target, attempts): the snapshot table is the empty target
+		if err := tx.QueryRow(ctx, `SELECT coalesce(sum(rows_copied), 0)::pg_catalog.int8 FROM kingres.copy_table_cut($1::pg_catalog.text::pg_catalog.regclass, $2::pg_catalog.text::pg_catalog.regclass, 3)`,
+			sourceTableName(in.Schema, in.Table), snap).Scan(&rows); err != nil {
+			if stop() {
+				return closureErr(problem.SourceBusy, true, "a statement that needs %s.%s for itself waited behind the copy, and reading and writing sessions behind that statement; the copy was stopped so that they run, and is taken again", in.Schema, in.Table)
+			}
+			return cutError(err)
+		}
+		stop()
+		return nil
+	}); err != nil {
+		return 0, err
 	}
 	return rows, nil
 }

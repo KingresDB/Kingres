@@ -94,6 +94,7 @@ case "${fault}" in
     ;;
   P2)
     fault_ns="$(date +%s%N)"
+    victim_ip="$(kgb_ip_of "${victim}")"; [ -n "${victim_ip}" ] || die "no address of ${victim} on ${KGB_NET}"
     docker network disconnect "${KGB_NET}" "${victim}"
     ;;
   P3)
@@ -114,7 +115,7 @@ case "${fault}" in
 esac
 note "fault applied at ${fault_ns}"
 case "${fault}" in
-  P2) sleep "${heal}"; docker network connect "${KGB_NET}" "${victim}" || true ;;
+  P2) sleep "${heal}"; kgb_reconnect "${victim}" "${victim_ip}" ;;
   P4) sleep "${heal}"; docker exec "${victim}" kill -CONT "${pid}" || true ;;
 esac
 

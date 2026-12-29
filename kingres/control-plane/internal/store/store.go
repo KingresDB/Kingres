@@ -116,8 +116,13 @@ type ClusterSummary struct {
 	// stopping (a stopped one is not running).
 	// UnderReplicatedGroups is the number of shard groups with a live primary and fewer live standbys than the replica count (also when no bucket is in them).
 	UnderReplicatedGroups int
-	RebalanceRunning      bool
-	RebalanceTaskID       *int64
+	// StandbyCounts is, for every shard group with a live primary, the number of standbys that run and stream from it (the number the catalog names when the primary could
+	// not be read). UnderReplicatedGroups counts those below the replica target.
+	StandbyCounts []int
+	// HealthReasons says why Health is not healthy, one sentence per reason; empty when it is healthy.
+	HealthReasons    []string
+	RebalanceRunning bool
+	RebalanceTaskID  *int64
 }
 
 // Store is everything the handlers read. Every method may return

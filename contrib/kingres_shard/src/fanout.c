@@ -66,6 +66,7 @@
 #include "utils/varlena.h"
 
 #include "fanout.h"
+#include "owner_exec.h"
 #include "forward_auth.h"
 #include "kingres_shard.h"
 #include "merge.h"
@@ -309,8 +310,13 @@ kingres_shard_spi_local_part_cursor(const char *sql, int nargs, Oid *argtypes, D
 static bool
 in_refwrite_fragment(void)
 {
-	return kingres_shard_session_forwarded() && debug_query_string != NULL &&
-		strncmp(debug_query_string, KS_REFWRITE_MARKER, strlen(KS_REFWRITE_MARKER)) == 0;
+	/* a copy runs its statement inside kingres.internal_as_owner() */
+	const char *query = kingres_shard_owner_exec_statement();
+
+	if (query == NULL)
+		query = debug_query_string;
+	return kingres_shard_session_forwarded() && query != NULL &&
+		strncmp(query, KS_REFWRITE_MARKER, strlen(KS_REFWRITE_MARKER)) == 0;
 }
 
 /*

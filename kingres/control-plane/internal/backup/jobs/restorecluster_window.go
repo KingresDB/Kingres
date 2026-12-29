@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -87,6 +88,10 @@ func (r *rcRun) window(ctx context.Context) error {
 		if err := r.replay(ctx); err != nil {
 			return err
 		}
+	} else if r.resumed {
+		if err := r.startAgain(ctx); err != nil {
+			return err
+		}
 	}
 	return r.promote(ctx)
 }
@@ -125,6 +130,21 @@ func (r *rcRun) replay(ctx context.Context) error {
 	return r.save(ctx, stepReplayed, strings.Join(reached, ","))
 }
 
+// startAgain starts the restored instances of a run that goes on from the journal: a kingresd that was started again can have taken them down with it (a container does),
+// and the promotion, and the list of the servers that it mirrors its mark to, need them. After a promotion mark an instance that is past its replay (promoted, and the run
+// ended before it noted that) is left to the promotion to judge.
+func (r *rcRun) startAgain(ctx context.Context) error {
+	for _, g := range r.groups {
+		if err := r.forEach(ctx, []restoreplan.GroupPlan{g}, restoreinst.StepStart, nil); err != nil {
+			if len(r.j.Promoted) == 0 {
+				return err
+			}
+			slog.Warn("a restored instance did not answer as a paused one when it was started again", "group", g.GroupID, "error", err)
+		}
+	}
+	return nil
+}
+
 func (r *rcRun) promote(ctx context.Context) error {
 	if !r.j.Done(stepPromoted) {
 		// every server must hold the mark before any group is promoted
@@ -152,15 +172,27 @@ func (r *rcRun) promote(ctx context.Context) error {
 	return r.save(ctx, stepReconciled, "")
 }
 
+// WindowOpen says that the journal is that of a cluster restore in the part in which the system database does not answer or has no row of its task: stopped, and not yet
+// reconciled. Such a restore has no task to resume; the kingresd of its executor goes on from the journal when it is started (ContinueWindow).
+func WindowOpen(j restorestate.Journal) bool {
+	return j.Kind == "cluster" && j.Done(stepStopped) && !j.Done(stepReconciled)
+}
+
 // ContinueWindow goes on with the part of a cluster restore in which the system database does not answer, from the journal of this server, after kingresd was started again in
 // the middle of it (design 13.3: the executor continues from the journal; the task engine cannot, its store is stopped). It does nothing, and says so, when the journal shows
 // that there is no such part to go on with: no restore, a restore of another kind, one that was not stopped yet (the task engine goes on with it from the system database,
 // which answers), one that is past the part, or one whose executor is another server. When it has written the task of the restore into the restored system database, the
 // leader that takes the task over after the lease goes on with the steps that follow.
+//
+// A restore that was rolled back with rollback-local is never continued: it is ended instead, once every server is rolled back (endRolledBack), and true then says that this
+// call ended it.
 func (t *Tasks) ContinueWindow(ctx context.Context) (bool, error) {
 	j, ok, err := restorestate.ReadJournal(t.DataDir)
 	if err != nil || !ok {
 		return false, err
+	}
+	if handled, ended, err := t.endRolledBack(ctx, j); handled || err != nil {
+		return ended, err
 	}
 	if j.Kind != "cluster" || j.TaskID == 0 || j.Executor != t.Self || !j.Done(stepStopped) || j.Done(stepReconciled) {
 		return false, nil
@@ -175,7 +207,7 @@ func (t *Tasks) ContinueWindow(ctx context.Context) (bool, error) {
 	}
 	tk := task.Task{ID: j.TaskID, Kind: KindRestoreCluster, Input: j.Input, State: task.Running, Mark: MarkCommitted}
 	env := task.NewDetachedEnv(tk, task.Lease{Holder: "restore-continue-" + t.Self, Epoch: 1})
-	r := &rcRun{t: t, in: in, groups: append([]restoreplan.GroupPlan(nil), in.Plan.Groups...), j: j, hooks: h, env: env}
+	r := &rcRun{t: t, in: in, groups: append([]restoreplan.GroupPlan(nil), in.Plan.Groups...), j: j, hooks: h, env: env, resumed: true}
 	sort.Slice(r.groups, func(i, k int) bool { return r.groups[i].GroupID < r.groups[k].GroupID })
 	return true, r.window(WithHeld(ctx))
 }

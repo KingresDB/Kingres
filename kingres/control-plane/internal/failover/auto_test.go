@@ -276,3 +276,31 @@ func TestANewLoopEndsTheAlertsOfStartsThatAreNotWanted(t *testing.T) {
 		t.Fatalf("expected the clear of s2 and s3 only: %v %v", w.cleared, w.subjects)
 	}
 }
+
+// noteFake is autoFake that also hears how long the server had been silent (issue 118).
+type noteFake struct {
+	*autoFake
+	silence    time.Duration
+	detectedAt time.Time
+}
+
+func (n *noteFake) NoteSilence(_ string, silence time.Duration, detectedAt time.Time) {
+	n.silence, n.detectedAt = silence, detectedAt
+}
+
+// The detection time is the start of the silence at the moment it was measured; it does not move with the wait for the rebalance to stop.
+func TestTheDetectionTimeIsTakenWhereTheSilenceIsMeasured(t *testing.T) {
+	v := autoView()
+	d := Evaluate(v)
+	if want := v.Now.Add(-40 * time.Second); d.Start != "s1" || !d.DetectedAt.Equal(want) || d.Silence != 40*time.Second {
+		t.Fatalf("%+v want detected at %v", d, want)
+	}
+	f := &noteFake{autoFake: &autoFake{v: autoView(), stopOK: true}}
+	a := &Auto{P: f}
+	if _, err := a.Step(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if dt := time.Since(f.detectedAt) - 40*time.Second; dt < 0 || dt > 5*time.Second || f.silence != 40*time.Second {
+		t.Errorf("the start heard %v after %v", f.detectedAt, f.silence)
+	}
+}

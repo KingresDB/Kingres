@@ -66,6 +66,10 @@ exit 0
 	if err := a.writeMeta(id, have); err != nil {
 		t.Fatal(err)
 	}
+	// A standby that was made has standby.signal; without it the directory would start as a primary and is refused (issue 120).
+	if err := os.WriteFile(filepath.Join(data, "standby.signal"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	ctx := context.Background()
 
 	// The generation asked for is the one the standby is of: nothing is rebuilt, the instance is only made to run.
@@ -97,9 +101,19 @@ exit 0
 	if err := m.Stop(ctx, id); err != nil {
 		t.Fatal(err)
 	}
+	// The server has its first instance: without it nothing is removed, since nothing could be made again.
+	first, _ := m.Dir(1)
+	if err := os.MkdirAll(first, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	one, _ := json.Marshal(instance.Marker{NodeID: 1, Port: 5431, CreatedAt: time.Now(), Magic: "kingresd-instance-v1"})
+	if err := os.WriteFile(filepath.Join(first, instance.MarkerName), one, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	next := have
 	next.Generation = 4
-	_, _ = a.Rebuild(ctx, next, false)
+	// The create with which the leader resumes a rebuild that did not happen does not take the old data for the new ones.
+	_, _ = a.Create(ctx, next)
 	if m.Exists(id) {
 		t.Fatal("a standby of an older generation was not rebuilt")
 	}

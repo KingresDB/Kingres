@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/codereach"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sqlx"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/transfer"
 )
@@ -284,35 +285,9 @@ seed(classid, objid) AS (
   UNION ALL SELECT 'pg_catalog.pg_trigger'::pg_catalog.regclass::pg_catalog.oid, g.oid FROM pg_catalog.pg_trigger g JOIN tree t ON g.tgrelid = t.oid WHERE NOT g.tgisinternal
   UNION ALL SELECT 'pg_catalog.pg_policy'::pg_catalog.regclass::pg_catalog.oid, p.oid FROM pg_catalog.pg_policy p JOIN tree t ON p.polrelid = t.oid
   UNION ALL SELECT 'pg_catalog.pg_rewrite'::pg_catalog.regclass::pg_catalog.oid, w.oid FROM pg_catalog.pg_rewrite w JOIN tree t ON w.ev_class = t.oid),
-reach(classid, objid) AS (
-    SELECT classid, objid FROM seed
-  UNION
-    SELECT x.classid, x.objid FROM reach r CROSS JOIN LATERAL (
-        SELECT d.refclassid, d.refobjid FROM pg_catalog.pg_depend d
-         WHERE d.classid = r.classid AND d.objid = r.objid AND d.deptype <> 'e' AND d.refclassid <> 'pg_catalog.pg_extension'::pg_catalog.regclass
-        UNION ALL
-        SELECT 'pg_catalog.pg_constraint'::pg_catalog.regclass::pg_catalog.oid, c.oid FROM pg_catalog.pg_constraint c
-         WHERE r.classid = 'pg_catalog.pg_type'::pg_catalog.regclass::pg_catalog.oid AND c.contypid = r.objid
-        -- A composite type has no dependency record on the class row that holds its attributes: the row is reached here, and its attributes then lead to their types.
-        UNION ALL
-        SELECT 'pg_catalog.pg_class'::pg_catalog.regclass::pg_catalog.oid, ty.typrelid FROM pg_catalog.pg_type ty
-         WHERE r.classid = 'pg_catalog.pg_type'::pg_catalog.regclass::pg_catalog.oid AND ty.oid = r.objid AND ty.typtype = 'c' AND ty.typrelid <> 0
-        -- An array reaches its element; a range reaches its subtype, its operator class and its canonical and difference functions; a multirange reaches its range.
-        UNION ALL
-        SELECT 'pg_catalog.pg_type'::pg_catalog.regclass::pg_catalog.oid, ty.typelem FROM pg_catalog.pg_type ty
-         WHERE r.classid = 'pg_catalog.pg_type'::pg_catalog.regclass::pg_catalog.oid AND ty.oid = r.objid AND ty.typelem <> 0
-        UNION ALL
-        SELECT 'pg_catalog.pg_type'::pg_catalog.regclass::pg_catalog.oid, g.rngsubtype FROM pg_catalog.pg_range g
-         WHERE r.classid = 'pg_catalog.pg_type'::pg_catalog.regclass::pg_catalog.oid AND g.rngtypid = r.objid
-        UNION ALL
-        SELECT 'pg_catalog.pg_type'::pg_catalog.regclass::pg_catalog.oid, g.rngtypid FROM pg_catalog.pg_range g
-         WHERE r.classid = 'pg_catalog.pg_type'::pg_catalog.regclass::pg_catalog.oid AND g.rngmultitypid = r.objid
-        UNION ALL
-        SELECT 'pg_catalog.pg_opclass'::pg_catalog.regclass::pg_catalog.oid, g.rngsubopc FROM pg_catalog.pg_range g
-         WHERE r.classid = 'pg_catalog.pg_type'::pg_catalog.regclass::pg_catalog.oid AND g.rngtypid = r.objid
-        UNION ALL
-        SELECT 'pg_catalog.pg_proc'::pg_catalog.regclass::pg_catalog.oid, f.fn FROM pg_catalog.pg_range g CROSS JOIN LATERAL (VALUES (g.rngcanonical::pg_catalog.oid), (g.rngsubdiff::pg_catalog.oid)) f(fn)
-         WHERE r.classid = 'pg_catalog.pg_type'::pg_catalog.regclass::pg_catalog.oid AND g.rngtypid = r.objid AND f.fn <> 0) x(classid, objid))
+`
+
+var reachQueryHead = reachHead + codereach.CTE("") + `
 SELECT pg_catalog.pg_describe_object(r.classid, r.objid, 0)
 FROM reach r
 WHERE r.objid <> 0 AND (`
@@ -327,7 +302,7 @@ func reachSQL() string {
 	for _, c := range noOwner {
 		no = append(no, "'pg_catalog."+c+"'::pg_catalog.regclass")
 	}
-	return reachHead + strings.Join([]string{
+	return reachQueryHead + strings.Join([]string{
 		own("pg_catalog.pg_proc", "proowner", "pg_catalog.pg_proc"),
 		own("pg_catalog.pg_operator", "oprowner", "pg_catalog.pg_operator"),
 		own("pg_catalog.pg_opclass", "opcowner", "pg_catalog.pg_opclass"),
@@ -342,13 +317,18 @@ func reachSQL() string {
 
 // reachFinding walks the dependencies of the table and returns the description of the first object that carries code and is not trusted, or "".
 func reachFinding(ctx context.Context, tx pgx.Tx, rel string) (string, error) {
+	return reachFindingFrom(ctx, tx, "SELECT pg_catalog.to_regclass($1::pg_catalog.text)::pg_catalog.oid", rel)
+}
+
+// reachFindingFrom is reachFinding from the tables that the query tables selects, with arg as its parameter $1.
+func reachFindingFrom(ctx context.Context, tx pgx.Tx, tables, arg string) (string, error) {
 	exts := []string{"plpgsql"}
 	for e := range exprExtensions {
 		exts = append(exts, e)
 	}
 	sort.Strings(exts)
 	var what *string
-	err := tx.QueryRow(ctx, reachSQL(), rel, exts).Scan(&what)
+	err := tx.QueryRow(ctx, strings.Replace(reachSQL(), "SELECT pg_catalog.to_regclass($1::pg_catalog.text)::pg_catalog.oid", tables, 1), arg, exts).Scan(&what)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}

@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (c) 2026, RooyeKhat Media Co
+#
+# The read-out of the settings of S3 and S4 after the common settings were applied through the product's configuration path (PROOF=1 only, a short W9 cell each).
+wl s3 w9 cfg 1 -- --wallets 1200 --buckets 12 --clients 4 --seconds 30 --rate-per-client 5
+wl s4 w9 cfg 1 -- --wallets 1200 --buckets 12 --clients 4 --seconds 30 --rate-per-client 5

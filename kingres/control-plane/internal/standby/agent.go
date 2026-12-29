@@ -52,6 +52,9 @@ type Agent struct {
 	// returns nil only when this server does not hold the lease of the group, is not adopting it and has the markers
 	// of a hand-over, a fence or a wait on disk (nil: no former primary is ever touched).
 	FormerPrimary func(group int32) error
+	// GroupEpoch is the epoch of the group that this server's grantor has recorded, and the server it recorded it for (nil or 0: none,
+	// ADR 0091).
+	GroupEpoch func(group int32) (int64, string)
 	// FailRewind makes pg_rewind count as failed (the fault hook of the tests; nil: never).
 	FailRewind func() bool
 	// CreateDelay is the pause before the copy of a new standby begins (the fault hook of the tests; nil: none).
@@ -65,6 +68,8 @@ type Agent struct {
 	// the cluster service and the primary's own database).
 	Conninfo   func(host string, port int, app, db string) (string, error)
 	EnsureSlot func(ctx context.Context, e Entry, slot string) error
+	// DropSlot replaces the drop of the old slot before a standby is copied again (nil: on the primary).
+	DropSlot func(ctx context.Context, e Entry, slot string) error
 	// PrimaryFacts reads the timeline and the settings of the new primary for the decision to skip pg_rewind (nil: ask its database); a test replaces it.
 	PrimaryFacts func(ctx context.Context, e Entry) (PrimaryFacts, error)
 	// AskRecovery asks the running instance of directory id whether it is in recovery (nil: ask the database);

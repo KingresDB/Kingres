@@ -115,6 +115,11 @@ func TestForNewInstance(t *testing.T) {
 	if base.Extra["shared_buffers"] != "1024MB" {
 		t.Error("the settings of the copied instance were changed")
 	}
+	// the archive block of the copied instance is never taken over: it names that instance
+	with := ManagedSettings{Backup: &BackupBlock{Instance: 1}}
+	if got := with.ForNewInstance(nil, 0); got.Backup != nil || with.Backup == nil {
+		t.Errorf("the backup block: %+v", got.Backup)
+	}
 	// an instance made again in place keeps its own memory fields
 	old := ManagedSettings{MemoryShareMB: 3000, Profile: ProfileAnalytic, Staged: &StagedMemory{MemoryState: MemoryState{MemoryMegabytes: 9999}}, Extra: map[string]string{"work_mem": "16MB"}}
 	got = base.ForNewInstance(&old, 1024)

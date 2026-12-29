@@ -127,8 +127,8 @@ func TestServerSettingsMatchTheContract(t *testing.T) {
 	if doc.Servers["a"]["rateLimitMegabytesPerSecond"] != 20 || len(doc.Servers) != 1 {
 		t.Fatalf("the settings do not show the override: %s", w.Body.String())
 	}
-	if !forwardsToLeader(operationOf(t, "setServerBackupSettings")) || forwardsToLeader(operationOf(t, "getServerBackupSettings")) {
-		t.Error("the change must be forwarded to the leader and the read must not")
+	if !forwardsToLeader(operationOf(t, "setServerBackupSettings")) || !forwardsToLeader(operationOf(t, "getServerBackupSettings")) {
+		t.Error("the change and the read must be forwarded to the leader, which has the records")
 	}
 	var audited bool
 	for _, ev := range e.audit.Events() {

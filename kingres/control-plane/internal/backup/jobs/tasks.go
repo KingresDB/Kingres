@@ -74,6 +74,8 @@ type Tasks struct {
 	Hooks       RestoreHooks
 	Self        string
 	ArchiveWait time.Duration
+	// LeaderTerm is the term of this server as the manager leader (false: it is not the leader); nil where there is only one server to speak of.
+	LeaderTerm func() (int64, bool)
 	// CancelTask ends a task by cancelling it (the engine's Cancel); the rollback of a restore ends the paused restore with it.
 	CancelTask func(ctx context.Context, id int64) error
 	// Alerts raises and clears the alerts of the feature that the tasks own (restorePointFailing); nil raises none.
@@ -478,8 +480,10 @@ func (t *Tasks) startRunStep(ctx context.Context, env *task.Env) error {
 		} else if !errors.Is(err, catalog.ErrNotFound) {
 			return err
 		}
+		// a run is recorded as a schedule's or as one that was asked for (backup_run and the contract know no other): the first backup after a restore is asked for by the
+		// restore, which the actor names
 		trigger := in.Trigger
-		if trigger == "" {
+		if trigger != "schedule" {
 			trigger = "manual"
 		}
 		id := env.Task.ID

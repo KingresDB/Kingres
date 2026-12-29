@@ -45,7 +45,7 @@ var notCovered = map[string]string{
 	"getThisServer": reasonLocal, "getThisServerResources": reasonLocal,
 	"listThisServerLogs": reasonLocal, "leaveCluster": reasonLocal + " (a server leaves the cluster with its own wizard or is removed with 'server remove')",
 	// Interactive or visual.
-	"listLogs": reasonConsole, "queryMetrics": reasonConsole, "cancelStatement": reasonConsole, "getDatabaseCreateOptions": reasonConsole,
+	"listLogs": reasonConsole, "queryMetrics": reasonConsole, "cancelStatement": reasonConsole,
 	// Downloads.
 	"downloadLedgerAnchor": "streams a file (the anchor evidence); save it with 'api call downloadLedgerAnchor --out FILE'",
 	"getLedgerBundle":      "streams a file (the bundle for offline verification); save it with 'api call getLedgerBundle --out FILE'",

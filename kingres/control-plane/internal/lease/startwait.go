@@ -177,6 +177,14 @@ func (m *Manager) recordEnforced(group int32, enforced bool) {
 	}
 }
 
+func readTopology(dir string) Topology {
+	var t Topology
+	if b, err := os.ReadFile(filepath.Join(dir, topologyFile)); err == nil {
+		_ = json.Unmarshal(b, &t)
+	}
+	return t
+}
+
 // PrepareStart runs once when kingresd starts, before it starts the instances.
 // For every group of the cached topology whose primary is not running (running
 // says so, per group) and whose lease was enforced when the lease manager last
@@ -191,16 +199,17 @@ func (m *Manager) recordEnforced(group int32, enforced bool) {
 // ended, while its standby may have been promoted. Only the record or the list
 // adds a wait, nothing removes one; a nil standbyEnforced judges by the record
 // alone. It returns whether any instance must wait.
-func PrepareStart(dir string, running func(group int32) bool, standbyEnforced func(group int32) bool) (bool, error) {
-	var topo Topology
-	if b, err := os.ReadFile(filepath.Join(dir, topologyFile)); err == nil {
-		_ = json.Unmarshal(b, &topo)
-	}
+// withEpoch are the groups with a primary directory that has an epoch (ADR 0091): such a directory always waits for the lease of its epoch,
+// also when the cached topology does not name its group.
+func PrepareStart(dir string, running func(group int32) bool, standbyEnforced func(group int32) bool, withEpoch ...int32) (bool, error) {
+	topo := readTopology(dir)
 	migrateLegacyMarkers(dir, topo.Groups)
 	rec := readEnforced(dir)
 	waiting := false
-	for _, g := range topo.Groups {
-		if running(g) || !(slices.Contains(rec.Groups, g) || (standbyEnforced != nil && standbyEnforced(g))) {
+	groups := slices.Concat(topo.Groups, withEpoch)
+	slices.Sort(groups)
+	for _, g := range slices.Compact(groups) {
+		if running(g) || !(slices.Contains(withEpoch, g) || slices.Contains(rec.Groups, g) || (standbyEnforced != nil && standbyEnforced(g))) {
 			if err := os.Remove(MarkerPath(dir, WaitMarker, g)); err != nil && !errors.Is(err, os.ErrNotExist) {
 				return false, err
 			}

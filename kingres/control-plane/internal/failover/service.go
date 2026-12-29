@@ -12,9 +12,11 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/audit"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
@@ -38,6 +40,9 @@ type Service struct {
 	BGFn       func() context.Context
 	Audit      func(ctx context.Context, ev audit.Event)
 	Log        *slog.Logger
+
+	// releaseMu serializes the declarations of lost standbys with the records that rely on them (recordReleasing).
+	releaseMu sync.Mutex
 }
 
 func (s *Service) log() *slog.Logger {
@@ -309,7 +314,19 @@ func (s *Service) Start(ctx context.Context, actor, server string, req Request) 
 	if a != nil {
 		return s.resume(ctx, eng, a, actor, in)
 	}
-	t, err := eng.Submit(ctx, KindFailover, task.Subject{Type: SubjectType, ID: server}, in, actor)
+	var t task.Task
+	record := func(ctx context.Context) (err error) {
+		began := time.Now()
+		t, err = eng.Submit(ctx, KindFailover, task.Subject{Type: SubjectType, ID: server}, in, actor)
+		s.noteSlowRecord(server, began)
+		return err
+	}
+	// Only a hard failover takes a server for lost (ReleaseStandbys).
+	if in.Mode == ModeHard {
+		err = s.recordReleasing(ctx, server, s.probeSubmit(server, in, actor), record)
+	} else {
+		err = record(ctx)
+	}
 	if errors.Is(err, task.ErrSubjectBusy) {
 		return nil, nil, problem.New(problem.FailoverInProgress, "A failover of this server is already running.")
 	}
@@ -322,6 +339,145 @@ func (s *Service) Start(ctx context.Context, actor, server string, req Request) 
 	}
 	s.run(eng, t.ID)
 	return &t, nil, nil
+}
+
+// releaseTTL is how long the standbys of a lost server stay declared gone by ReleaseStandbys. It is short because the step F0b of the task declares
+// them gone again for its own time; a declaration that no task follows lapses soon.
+const releaseTTL = time.Minute
+
+// ReleaseStandbys is the part of step F0b that cannot wait for the task (ADR 0060): it declares the standbys of a server that is not live gone on THIS
+// server, the one that runs the system database (the manager leader). The system database commits synchronously, and its synchronous standby may be on
+// the lost server: a standby that vanished stays "streaming" until wal_sender_timeout (60 s) and in the list for standby-sync-grace (30 s) after that, and
+// until then every commit of the system database waits, the insert of the failover task included, so that F0b, a step of that task, never gets to run.
+// It does nothing for this server or a server that is live; a call that fails is logged (the list is then emptied by its own grace). Only the lists of
+// groups whose primary runs here change, and only for the standbys on that server.
+func (s *Service) ReleaseStandbys(ctx context.Context, server string) {
+	s.releaseMu.Lock()
+	defer s.releaseMu.Unlock()
+	if s.lost(ctx, server) {
+		s.release(ctx, server)
+	}
+}
+
+// lost says whether the standbys of server are to be released for a failover of it: not this server, and not one that the tracker calls live.
+func (s *Service) lost(ctx context.Context, server string) bool {
+	return server != s.Runner.Plan.Self() && s.Runner.Plan.Live(ctx, server) != "live"
+}
+
+// release declares the standbys of server gone here and says whether this call made the declaration (false: one was in force, or the call failed).
+func (s *Service) release(ctx context.Context, server string) bool {
+	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	made, err := s.Runner.Peers.DeclareGone(cctx, s.Runner.Plan.Self(), server, releaseTTL)
+	if err != nil {
+		s.log().Warn("failover: the standbys of the lost server could not be declared gone here; commits of the system database may wait for the synchronous grace",
+			"server", server, "error", err)
+		return false
+	}
+	s.log().Info("failover: the standbys of the lost server are declared gone here, so that the records of the failover do not wait for them", "server", server)
+	return made
+}
+
+// undoRelease takes back a declaration that release made for a failover that was then not recorded. It leaves it while a failover is unfinished (that one
+// needs it) or when this cannot be read; a declaration that stays lapses after releaseTTL.
+func (s *Service) undoRelease(ctx context.Context, server string) {
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	a, err := s.active(cctx)
+	switch {
+	case err != nil:
+		s.log().Warn("failover: the standbys of a server stay declared gone until the declaration lapses: the failovers cannot be read", "server", server, "error", err)
+	case a != nil:
+	default:
+		if err := s.Runner.Peers.ClearGone(cctx, s.Runner.Plan.Self(), server); err != nil {
+			s.log().Warn("failover: the standbys of a server stay declared gone until the declaration lapses: it could not be taken back", "server", server, "error", err)
+			return
+		}
+		s.log().Info("failover: the failover was not recorded; the standbys of the server are taken back", "server", server)
+	}
+}
+
+// recordReleasing runs record, the commit that records (or resumes) a failover of server. When the server is lost the standbys are released first, because
+// that commit may wait for them. probe is the same statement in a transaction that is rolled back (a rollback waits for no standby): a failover that would
+// be refused changes no list. A record that fails after all takes back what this call declared. The calls are serialized, so that one call cannot take back
+// the declaration that another one relies on.
+func (s *Service) recordReleasing(ctx context.Context, server string, probe, record func(context.Context) error) error {
+	s.releaseMu.Lock()
+	defer s.releaseMu.Unlock()
+	if !s.lost(ctx, server) {
+		return record(ctx)
+	}
+	if err := probe(ctx); err != nil {
+		var pe *pgconn.PgError
+		// 55P03, the lock of the exclusions is held: perhaps by a commit that waits for the lost standby, so the answer is found by record.
+		if !errors.As(err, &pe) || pe.Code != "55P03" {
+			return err
+		}
+	}
+	made := s.release(ctx, server)
+	err := record(ctx)
+	if err != nil && made {
+		s.undoRelease(ctx, server)
+	}
+	return err
+}
+
+// rolledBack runs f in a transaction of the system database that is rolled back, with a short wait for a lock.
+func (s *Service) rolledBack(ctx context.Context, f func(tx pgx.Tx) error) error {
+	return s.sys(ctx, func(c *pgx.Conn) error {
+		tx, err := c.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+		if _, err := tx.Exec(ctx, `SET LOCAL lock_timeout = '2s'`); err != nil {
+			return err
+		}
+		return f(tx)
+	})
+}
+
+// probeSubmit says what recording a new failover task of server would be refused with: the errors of task.Engine.Submit that the database gives.
+func (s *Service) probeSubmit(server string, in Input, actor string) func(context.Context) error {
+	return func(ctx context.Context) error {
+		raw, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		return s.rolledBack(ctx, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `INSERT INTO kingres_cp.task (kind, state, subject_type, subject_id, input, progress, created_at, updated_at, created_by)
+				VALUES ($1, 'pending', $2, $3, $4, '{}', now(), now(), $5)`, KindFailover, SubjectType, server, raw, actor)
+			var pe *pgconn.PgError
+			if errors.As(err, &pe) && pe.Code == "23505" {
+				return task.ErrSubjectBusy
+			}
+			return resumeExclusion(KindFailover, err)
+		})
+	}
+}
+
+// StopRebalanceFirst is the automatic loop stopping a rebalance before a failover of server: the request to stop is a write of the system database, so with
+// a rebalance that runs the standbys of the lost server are released first. The server is dead by the majority here, and the checks of F0 come later.
+func (s *Service) StopRebalanceFirst(ctx context.Context, server string, running, stop func(context.Context) (bool, error)) (bool, error) {
+	yes, err := running(ctx)
+	if err != nil {
+		return false, err
+	}
+	if yes {
+		s.ReleaseStandbys(ctx, server)
+	}
+	return stop(ctx)
+}
+
+// slowRecord is how long the record of a failover task may take before it is logged as slow.
+const slowRecord = 5 * time.Second
+
+// noteSlowRecord logs a task record that took long (the commit of the system database waited).
+func (s *Service) noteSlowRecord(server string, began time.Time) {
+	if took := time.Since(began); took > slowRecord {
+		s.log().Warn("failover: recording the task was slow (the system database may wait for a synchronous standby)", "server", server,
+			"took", took.Round(time.Millisecond).String())
+	}
 }
 
 func groupText(g *int32) string {
@@ -354,12 +510,7 @@ func (s *Service) active(ctx context.Context) (*activeRun, error) {
 // to pending and the change of the options are one transaction.
 func (s *Service) resume(ctx context.Context, eng *task.Engine, a *activeRun, actor string, in Input) (*task.Task, *Plan, error) {
 	opts, _ := json.Marshal(in)
-	err := s.sys(ctx, func(c *pgx.Conn) error {
-		tx, err := c.Begin(ctx)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	apply := func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `UPDATE kingres_cp.task SET state = 'pending', cancel_requested = false, updated_at = clock_timestamp()
 			WHERE id = $1 AND state = 'paused'`, a.ID)
 		if err != nil {
@@ -368,11 +519,30 @@ func (s *Service) resume(ctx context.Context, eng *task.Engine, a *activeRun, ac
 		if tag.RowsAffected() != 1 {
 			return task.ErrNotPaused
 		}
-		if _, err := tx.Exec(ctx, `UPDATE kingres_cp.failover_run SET options = $2 WHERE task_id = $1`, a.ID, opts); err != nil {
-			return err
-		}
-		return tx.Commit(ctx)
-	})
+		_, err = tx.Exec(ctx, `UPDATE kingres_cp.failover_run SET options = $2 WHERE task_id = $1`, a.ID, opts)
+		return err
+	}
+	record := func(ctx context.Context) error {
+		return s.sys(ctx, func(c *pgx.Conn) error {
+			tx, err := c.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+			if err := apply(ctx, tx); err != nil {
+				return err
+			}
+			return tx.Commit(ctx)
+		})
+	}
+	var err error
+	if in.Mode == ModeHard {
+		err = s.recordReleasing(ctx, a.Server, func(ctx context.Context) error {
+			return s.rolledBack(ctx, func(tx pgx.Tx) error { return apply(ctx, tx) })
+		}, record)
+	} else {
+		err = record(ctx)
+	}
 	var x *task.ExcludedError
 	switch {
 	case errors.Is(err, task.ErrNotPaused):
@@ -833,6 +1003,11 @@ func liveOldPrimary(ctx context.Context, c *pgx.Conn, g GroupRow) string {
 // ask the request-time question of the data-loss rule: the task starts and F4 asks (the task pauses and raises
 // failoverNeedsDecision). The preflight still refuses what cannot start (no replica, no quorum, lease settings that differ, a rebalance).
 func (s *Service) StartAutomatic(ctx context.Context, server string) (*task.Task, error) {
+	return s.StartAutomaticAfter(ctx, server, 0, time.Time{})
+}
+
+// StartAutomaticAfter is StartAutomatic that records how long the server had been silent (0: not known), for the recovery report of issue 118.
+func (s *Service) StartAutomaticAfter(ctx context.Context, server string, silence time.Duration, detectedAt time.Time) (*task.Task, error) {
 	eng := s.Engine()
 	if eng == nil {
 		return nil, problem.New(problem.ServiceUnavailable, "The task engine is not running yet.").WithRetryAfter(5)
@@ -842,6 +1017,10 @@ func (s *Service) StartAutomatic(ctx context.Context, server string) (*task.Task
 		return nil, err
 	}
 	in.Trigger = "automatic"
+	if silence > 0 && !detectedAt.IsZero() {
+		d := detectedAt.UTC()
+		in.DetectedAt, in.SilenceSeconds = &d, int64(silence.Seconds())
+	}
 	if a, err := s.active(ctx); err != nil {
 		return nil, err
 	} else if a != nil {
@@ -850,7 +1029,13 @@ func (s *Service) StartAutomatic(ctx context.Context, server string) (*task.Task
 	if ref := s.Runner.Preflight(ctx, in); ref != nil {
 		return nil, refusalProblem(ref)
 	}
-	t, err := eng.Submit(ctx, KindFailover, task.Subject{Type: SubjectType, ID: server}, in, "system")
+	var t task.Task
+	err = s.recordReleasing(ctx, server, s.probeSubmit(server, in, "system"), func(ctx context.Context) (err error) {
+		began := time.Now()
+		t, err = eng.Submit(ctx, KindFailover, task.Subject{Type: SubjectType, ID: server}, in, "system")
+		s.noteSlowRecord(server, began)
+		return err
+	})
 	var x *task.ExcludedError
 	if errors.As(err, &x) {
 		return nil, x.Problem()
@@ -866,6 +1051,38 @@ func (s *Service) StartAutomatic(ctx context.Context, server string) (*task.Task
 func (s *Service) Unfinished(ctx context.Context) (bool, error) {
 	a, err := s.active(ctx)
 	return a != nil, err
+}
+
+// Busy says which groups the unfinished tasks of the failover class have (the repair leaves those alone).
+func (s *Service) Busy(ctx context.Context) (BusyGroups, error) {
+	var out BusyGroups
+	err := s.sys(ctx, func(c *pgx.Conn) error {
+		out = BusyGroups{}
+		rows, err := c.Query(ctx, `SELECT kind, input FROM kingres_cp.task WHERE kind IN ($1, $2) AND state IN ('pending', 'running', 'paused')`, KindFailover, KindRestore)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var kind string
+			var input []byte
+			if err := rows.Scan(&kind, &input); err != nil {
+				return err
+			}
+			out.add(kind, input)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+// LastTaskOf is the last failover task that had the group (0: none, or it cannot be read).
+func (s *Service) LastTaskOf(ctx context.Context, group int32) int64 {
+	var id int64
+	_ = s.sys(ctx, func(c *pgx.Conn) error {
+		return c.QueryRow(ctx, `SELECT coalesce(max(task_id), 0) FROM kingres_cp.failover_group WHERE group_id = $1`, group).Scan(&id)
+	})
+	return id
 }
 
 // LastEnded gives, per group, when the last finished failover of the group ended (the cool-down of the automatic failover).

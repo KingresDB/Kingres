@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/fwdproof"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/lease"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
 )
 
@@ -99,14 +101,24 @@ func handleMapBootstrap(ctx context.Context, d *haDeps, caller string, body []by
 	return out, nil
 }
 
-// localStandbyState is the state of the instances of the map group that are not the primary this server holds.
+// localStandbyState is the state of the instances of the map group that are not the primary this server holds. "none" is said only by a
+// server that knows all of its instances: a server that is starting, or cannot read one, says "unknown" (issue 120).
 func (m *mapFailover) localStandbyState(ctx context.Context) string {
-	d := m.fd.d
-	if d == nil || d.Svc == nil {
-		return "none"
+	all := m.localInstances
+	if all == nil {
+		d := m.fd.get()
+		if d == nil || d.Svc == nil {
+			return "unknown"
+		}
+		all = d.Svc.AllLocalInstances
+	}
+	instances, err := all()
+	if err != nil {
+		m.logUnknownInstances(err)
+		return "unknown"
 	}
 	state := "none"
-	for _, li := range d.Svc.LocalInstances() {
+	for _, li := range instances {
 		if li.Role.Group != 0 {
 			continue
 		}
@@ -116,8 +128,13 @@ func (m *mapFailover) localStandbyState(ctx context.Context) string {
 			if state == "none" {
 				state = "unknown"
 			}
-		case rec:
+		case rec && li.Role.Writable():
+			// The role file is written before pg_promote: the request may still be pending in an instance that is in recovery now.
 			if state != "primary" {
+				state = "unknown"
+			}
+		case rec:
+			if state == "none" {
 				state = "in_recovery"
 			}
 		default:
@@ -224,7 +241,7 @@ func (m *mapFailover) candidateOfTheHold() string {
 	if m.candidateRecord != nil {
 		return m.candidateRecord()
 	}
-	if d := m.fd.d; d != nil && d.LeaseMgr != nil {
+	if d := m.fd.get(); d != nil && d.LeaseMgr != nil {
 		return d.LeaseMgr.Candidate(0)
 	}
 	return ""
@@ -242,8 +259,17 @@ func (m *mapFailover) candidateOfTheHold() string {
 //
 // The lease stays the final authority for who may run: the primary starts again only when this server wins it.
 func (m *mapFailover) resolveHeldBack(ctx context.Context, strict bool, lost string) (bool, string) {
-	if !m.isHeldBack() {
-		return false, "the primary of the map group is not held back for a hand-over on this server"
+	marked := m.isHeldBack()
+	if !marked {
+		if !m.isEpochHeld() {
+			return false, "the primary of the map group is not held back for a hand-over on this server"
+		}
+		// The hand-over marker is gone and a newer epoch keeps the primary back (the claim that followed the end of the hold was voided, or never made). The group is asked
+		// for again on the same proof, always with the word of every server.
+		if m.journal.Active() {
+			return false, "a bootstrap of the map group is active on this server"
+		}
+		strict = true
 	}
 	if lost != "" {
 		// P2: the operator declared the server lost. It has to be the one the hold was made for (or the hold has no record), and this server must not hear it.
@@ -265,7 +291,16 @@ func (m *mapFailover) resolveHeldBack(ctx context.Context, strict bool, lost str
 		cand = "" // its word is not asked for; every other server has to answer (below)
 	}
 	all := strict || cand == ""
+	// Read before the first question: the answers say nothing about an epoch that is taken afterwards, so only this one is taken back.
+	provenEpoch, provenOwner, err := m.readTopEpoch(ctx)
+	if err != nil {
+		return false, "the epoch of the map group cannot be read from a majority: " + err.Error()
+	}
 	proven, candidateProven := 0, false
+	var standbys, without []string
+	if lost != "" {
+		without = append(without, lost) // the operator accepts that whatever it promoted is lost
+	}
 	for _, s := range members {
 		if s == m.self {
 			continue
@@ -306,11 +341,14 @@ func (m *mapFailover) resolveHeldBack(ctx context.Context, strict bool, lost str
 			return false, "the standby of the map group on " + s + " cannot be read"
 		case st.Standby == "in_recovery":
 			proven++
+			standbys = append(standbys, s)
 			if s == cand {
 				candidateProven = true
 			}
 		case s == cand:
 			return false, "the server " + s + ", to which the map group was handed, hosts no standby of it"
+		case st.Standby == "none":
+			without = append(without, s) // it keeps no instance of the group, so it promoted none that it still has
 		}
 	}
 	if cand != "" && !candidateProven {
@@ -325,10 +363,14 @@ func (m *mapFailover) resolveHeldBack(ctx context.Context, strict bool, lost str
 			return false, "the server " + lost + " is not seen dead by this server any more (it is " + st + ")"
 		}
 	}
-	if err := m.endTheHold(ctx); err != nil {
+	if err := m.endTheHold(ctx, lease.EpochRecord{Epoch: provenEpoch, Owner: provenOwner}, standbys, without); err != nil {
 		return false, err.Error()
 	}
-	m.log.Warn("the primary of the map group was held back for a switchover that nothing owns any more; it is started again")
+	if marked {
+		m.log.Warn("the primary of the map group was held back for a switchover that nothing owns any more; it is started again")
+	} else {
+		m.log.Warn("no server promoted the map group with the newer epoch that keeps its primary back here; the group is asked for again")
+	}
 	return true, ""
 }
 
@@ -358,13 +400,63 @@ const heldBackWarnEvery = time.Minute
 func (m *mapFailover) watchOnce(ctx context.Context, now time.Time) {
 	if !m.isHeldBack() {
 		m.setHeldWhy("", now)
+		m.retakeEpochHeld(ctx, now)
 		return
 	}
+	m.retakeAt, m.retakeWait = time.Time{}, 0
 	if ok, why := m.resolveHeldBack(ctx, false, ""); ok {
 		m.setHeldWhy("", now)
 	} else {
 		m.setHeldWhy(why, now)
 	}
+}
+
+// retakeMostWait is the longest wait between two times the loop asks for a map group that a newer epoch keeps from this server.
+const retakeMostWait = 2 * time.Minute
+
+// retakeEpochHeld asks again, with growing waits, for a map group whose primary here waits for a newer epoch and has no hand-over marker (issue 120): nothing else
+// does. The repair of the leader leaves the map group alone, and without its primary there may be no leader. A refusal is named by the lease manager.
+func (m *mapFailover) retakeEpochHeld(ctx context.Context, now time.Time) {
+	if !m.isEpochHeld() {
+		m.retakeAt, m.retakeWait = time.Time{}, 0
+		return
+	}
+	if now.Before(m.retakeAt) {
+		return
+	}
+	if ok, why := m.resolveHeldBack(ctx, true, ""); !ok {
+		m.log.Debug("the map group is not asked for again yet", "why", why)
+	}
+	m.retakeWait = min(max(2*m.retakeWait, heldBackEvery), retakeMostWait)
+	m.retakeAt = now.Add(m.retakeWait)
+}
+
+// readTopEpoch is the highest epoch of the map group and its owner before the servers are asked about it.
+func (m *mapFailover) readTopEpoch(ctx context.Context) (int64, string, error) {
+	if m.topEpoch != nil {
+		return m.topEpoch(ctx)
+	}
+	return m.peers.TopEpoch(ctx, 0)
+}
+
+// epochsAlone says that the epochs, and no hand-over marker, keep the primary of the map group back.
+func epochsAlone(l interface {
+	HandOverMarked(int32) bool
+	Held() []lease.HeldPrimary
+}) bool {
+	return !l.HandOverMarked(0) && slices.ContainsFunc(l.Held(), func(h lease.HeldPrimary) bool { return h.Group == 0 })
+}
+
+// isEpochHeld says that the primary of the map group on this server waits because of the epochs, and no hand-over marker is left.
+func (m *mapFailover) isEpochHeld() bool {
+	if m.epochHeld != nil {
+		return m.epochHeld()
+	}
+	if m.fd == nil {
+		return false
+	}
+	d := m.fd.get()
+	return d != nil && d.LeaseMgr != nil && epochsAlone(d.LeaseMgr)
 }
 
 func (m *mapFailover) setHeldWhy(why string, now time.Time) {
@@ -390,7 +482,8 @@ func (m *mapFailover) heldStatus() (failover.Status, bool) {
 		return failover.Status{}, false
 	}
 	reason := "The primary of the map group is held back for a switchover that nothing owns, and it cannot be started again yet: " + why + ". abandonMapGroupBootstrap asks every server to try again."
-	return failover.Status{State: "paused", PausedReason: &reason, NeedsDecision: []failover.Blocker{}, Groups: []failover.GroupProgress{}}, true
+	phase := "bootstrap"
+	return failover.Status{State: "paused", Phase: &phase, PausedReason: &reason, NeedsDecision: []failover.Blocker{}, Groups: []failover.GroupProgress{}}, true
 }
 
 // resumeOldLeaderOf asks the old leader's server to resolve its hold (a planned bootstrap that was given up): best effort; the loop of that server does it as well.
@@ -440,17 +533,17 @@ func (m *mapFailover) isHeldBack() bool {
 	if m.heldBack != nil {
 		return m.heldBack()
 	}
-	d := m.fd.d
+	d := m.fd.get()
 	return d != nil && d.LeaseMgr != nil && d.LeaseMgr.HandOverMarked(0)
 }
 
 // endTheHold ends the hold of the primary: the same two calls as the rollback of a switchover. The hand-over marker ends and the primary starts when the lease is
 // won; the hold rules of the writes end.
-func (m *mapFailover) endTheHold(ctx context.Context) error {
+func (m *mapFailover) endTheHold(ctx context.Context, proven lease.EpochRecord, unpromoted, without []string) error {
 	if m.endHold != nil {
-		return m.endHold(ctx)
+		return m.endHold(ctx, proven, unpromoted, without)
 	}
-	if err := m.peers.Resume(ctx, m.self, failover.ResumeRequest{Group: 0, ExpectedTerm: -1}); err != nil {
+	if err := m.peers.Resume(ctx, m.self, failover.ResumeRequest{Group: 0, ExpectedTerm: -1, Unpromoted: unpromoted, NoInstance: without, ProvenEpoch: proven.Epoch, ProvenOwner: proven.Owner}); err != nil {
 		return fmt.Errorf("the hold of the primary could not be ended: %w", err)
 	}
 	if err := m.peers.Unquiesce(ctx, m.self, failover.QuiesceRequest{Group: 0, ExpectedTerm: -1}); err != nil {
@@ -492,4 +585,11 @@ func handleMapHeld(_ context.Context, d *haDeps, _ string, _ []byte) (any, error
 		return nil, notStarted
 	}
 	return mapHeldAnswer{Held: mf.isHeldBack()}, nil
+}
+
+// logUnknownInstances says which instance keeps this server from answering what it keeps of the map group.
+func (m *mapFailover) logUnknownInstances(err error) {
+	if m.log != nil {
+		m.log.Warn("the instances of this server are not all known", "error", err)
+	}
 }

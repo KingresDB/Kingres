@@ -104,28 +104,29 @@ func TestConfigSettingsThatStopTheServerAreNotSettable(t *testing.T) {
 	}
 }
 
-// P13R-02 (the restart): a value that every check accepts but the host cannot honour (a shared memory that does not
-// exist) stops the instance from starting. The restart task fails, the previous file is put back, the instance runs
+// P13R-02 (the restart): a value that every check accepts (with a warning) but with which PostgreSQL does not start (more reserved connections
+// than max_connections; the postmaster refuses it before it allocates anything) stops the instance from starting. The restart task fails, the previous file is put back, the instance runs
 // again with the old value, and the change can be reverted.
 func TestConfigRestartThatCannotStartRollsBack(t *testing.T) {
 	c := sharedCluster(t)
 	leader, n2 := c.Nodes[0], c.Nodes[2]
-	before := show(t, n2, "postgres", "shared_buffers")
-	cfgApplyDone(t, leader, cfgChange("shared_buffers", "server", n2.Host, "4000GB"))
+	// Never use a memory size for this: with vm.overcommit_memory = 1 the kernel grants any size and the server takes it.
+	before := show(t, n2, "postgres", "reserved_connections")
+	cfgApplyDone(t, leader, cfgChange("reserved_connections", "server", n2.Host, "200000"))
 	// A second change before the restart: the file that it replaces (the previous one) holds the bad value (P13S-01).
 	cfgApplyDone(t, leader, cfgChange("geqo_threshold", "server", n2.Host, "16"))
 	t.Cleanup(func() { cfgApplyDone(t, leader, cfgChange("geqo_threshold", "server", n2.Host, nil)) })
 	removed := false
 	t.Cleanup(func() {
 		if !removed {
-			cfgApplyDone(t, leader, cfgChange("shared_buffers", "server", n2.Host, nil))
+			cfgApplyDone(t, leader, cfgChange("reserved_connections", "server", n2.Host, nil))
 		}
 	})
 	body := leader.Expect(202, "POST", "/config/restarts", map[string]any{"acknowledgeDowntime": true, "serverIds": []string{n2.Host}})
 	done := leader.WaitTask(clustertest.TaskID(body), 8*time.Minute)
 	if done["state"] != "failed" || !strings.Contains(fmt.Sprint(done["error"]), "previous file was put back") {
 		if done["state"] == "done" {
-			t.Fatalf("the host accepted 4000GB of shared memory; the test cannot cause the failure: %v", done)
+			t.Fatalf("PostgreSQL started with more reserved connections than max_connections; the test cannot cause the failure: %v", done)
 		}
 		t.Fatalf("restart task: %v %v", done["state"], done["error"])
 	}
@@ -137,13 +138,13 @@ func TestConfigRestartThatCannotStartRollsBack(t *testing.T) {
 		}
 		defer func() { _ = conn.Close(context.Background()) }()
 		var v string
-		return conn.QueryRow(context.Background(), "SELECT current_setting('shared_buffers')").Scan(&v) == nil && v == before
+		return conn.QueryRow(context.Background(), "SELECT current_setting('reserved_connections')").Scan(&v) == nil && v == before
 	})
-	if strings.Contains(overrideFile(t, n2), "4000GB") {
+	if strings.Contains(overrideFile(t, n2), "200000") {
 		t.Error("the override file still holds the value that stopped the instance")
 	}
 	// Revert: the stored value is removed, and the server is healthy.
-	cfgApplyDone(t, leader, cfgChange("shared_buffers", "server", n2.Host, nil))
+	cfgApplyDone(t, leader, cfgChange("reserved_connections", "server", n2.Host, nil))
 	removed = true
 	until(t, 2*time.Minute, "the server to be applied", func() bool {
 		for _, s := range items(t, leader.Expect(200, "GET", "/config/servers", nil)) {

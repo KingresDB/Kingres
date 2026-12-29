@@ -8,6 +8,7 @@ package main
 // response is validated against the schemas of the contract.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -705,11 +706,12 @@ func TestZSecretsNeverLeak(t *testing.T) {
 		files[name] = string(b)
 	}
 	// The task table itself, not only the API view of it.
-	st, q, _ := e.call("POST", "/query", map[string]any{"database": "kingres_system", "sql": "select input::text, progress::text, error::text from kingres_cp.task"}, nil)
-	if st == 200 {
-		b, _ := json.Marshal(q)
-		files["task table"] = string(b)
+	var tasks string
+	sys := e.serviceConn(t, "kingres_system")
+	if err := sys.QueryRow(context.Background(), "select coalesce(string_agg(concat_ws(' ', input::text, progress::text, error::text), ' '), '') from kingres_cp.task").Scan(&tasks); err != nil {
+		t.Fatal(err)
 	}
+	files["task table"] = tasks
 	for _, secret := range []string{markerPassword, adminPass, "Passw0rd-", "Reader-Passw0rd", "Remote-Passw0rd", "Another-Passw0rd"} {
 		for name, content := range files {
 			if strings.Contains(content, secret) {

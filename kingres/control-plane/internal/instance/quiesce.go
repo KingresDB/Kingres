@@ -112,6 +112,14 @@ func dropHold(data string) {
 	_ = os.Remove(filepath.Join(data, hbaBackupName))
 }
 
+// endCopiedHold ends the hold in a directory that was just copied from a primary (a base backup or pg_rewind copies every file, the backup of the rules
+// included): the copy gets the rules in force of the primary and is not held. A backup that stayed would be put over the rules of this instance after its
+// promotion, without the rule that lets kingresd in, and would make a later hold do nothing.
+func endCopiedHold(data string) error {
+	_, err := putRulesBack(data)
+	return err
+}
+
 // Quiesce replaces the access rules of the instance by the hold rules and reloads it; the rules in force are kept for Unquiesce. It is
 // idempotent: a second call leaves the first backup alone.
 func (m *Manager) Quiesce(ctx context.Context, id int) error { return m.quiesce(ctx, id, false) }
@@ -192,7 +200,8 @@ func (m *Manager) unholdLocked(id int, data string) (bool, error) {
 		dropHold(data)
 		return false, nil
 	}
-	if err := writeAtomic(filepath.Join(data, "pg_hba.conf"), cur); err != nil {
+	// A backup that came with the copy of a held primary lacks the rule that lets kingresd into a copy.
+	if err := writeAtomic(filepath.Join(data, "pg_hba.conf"), []byte(withStandbyAccessRule(string(cur), m.IsCopy(id)))); err != nil {
 		return false, err
 	}
 	if err := os.Remove(backup); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -209,4 +218,31 @@ func (m *Manager) Quiesced(id int) bool {
 	}
 	_, err = os.Stat(filepath.Join(data, hbaBackupName))
 	return err == nil
+}
+
+// RestoreHeldRules puts the access rules of a primary back in the instance directory dir while nothing serves it: the operator's commands
+// that end the hold of a primary do it, because no switchover is left that would. It reports whether there was anything to put back. The
+// instance reads the rules when it starts.
+func RestoreHeldRules(dir string) (bool, error) {
+	return putRulesBack(filepath.Join(dir, "pgdata"))
+}
+
+// putRulesBack puts the backup of the rules back in place of the hold rules; it reports whether there was one.
+func putRulesBack(data string) (bool, error) {
+	defer hbaLock(data)()
+	backup := filepath.Join(data, hbaBackupName)
+	cur, err := os.ReadFile(backup) //nolint:gosec // fixed names below the instance directory
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := writeAtomic(filepath.Join(data, "pg_hba.conf"), cur); err != nil {
+		return false, err
+	}
+	if err := os.Remove(backup); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	return true, nil
 }

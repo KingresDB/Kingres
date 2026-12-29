@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/catalog"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorestate"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
@@ -149,6 +152,9 @@ type ReconcileInput struct {
 	// Own is the task that runs the restore. It is not ended with the others, and its row is written into the restored system database (which was made before the task
 	// existed) with the lease the run holds, so that the run and the leader that comes after the managers were restarted go on with it; nil writes none.
 	Own *OwnTask
+	// Network is the network access rules that were in force before the restore; they are stored in place of those of the restore point, so that nothing that writes
+	// the stored rules to a server brings the old ones back (nil: left as they are).
+	Network *restorestate.NetworkSnapshot
 }
 
 // OwnTask is the restore's own task as the run holds it.
@@ -205,6 +211,9 @@ func Reconcile(ctx context.Context, db catalog.DB, in ReconcileInput) (Reconcile
 			return res, fmt.Errorf("recording the task of the restore: %w", err)
 		}
 	}
+	if err := StoreNetwork(ctx, db, in.Network); err != nil {
+		return res, fmt.Errorf("storing the network access rules: %w", err)
+	}
 	tag, err = db.Exec(ctx, `UPDATE kingres_cp.backup_schedule SET next_run_at = $1, updated_at = now() WHERE enabled`, now.Add(grace))
 	if err != nil {
 		return res, fmt.Errorf("moving the schedules: %w", err)
@@ -231,6 +240,71 @@ func Reconcile(ctx context.Context, db catalog.DB, in ReconcileInput) (Reconcile
 		}
 	}
 	return res, nil
+}
+
+// StoreNetwork is storeNetwork in one transaction (when db can begin one).
+func StoreNetwork(ctx context.Context, db catalog.DB, n *restorestate.NetworkSnapshot) error {
+	b, ok := db.(interface {
+		Begin(context.Context) (pgx.Tx, error)
+	})
+	if !ok {
+		return storeNetwork(ctx, db, n)
+	}
+	tx, err := b.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := storeNetwork(ctx, tx, n); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// storeNetwork puts the rules of n, those in force before the restore, in the place of the ones of the restored system database. The same rules and TLS
+// requirement change nothing, so a second call changes nothing. Other rules are stored under a revision that only goes up: that of n when it is above the restored
+// one, else the restored one plus 1 (revisions are not unique over restores, so an equal or higher number says nothing about the rules).
+func storeNetwork(ctx context.Context, db catalog.DB, n *restorestate.NetworkSnapshot) error {
+	if n == nil {
+		return nil
+	}
+	cur, err := catalog.NetworkInForce(ctx, db)
+	if err != nil {
+		return err
+	}
+	if cur == nil {
+		return errors.New("the restored system database has no network rules to replace")
+	}
+	if cur.TLSRequired == n.TLSRequired && sameRules(cur.Rules, n.Rules) {
+		return nil
+	}
+	rev := n.Revision
+	if cur.Revision >= rev {
+		rev = cur.Revision + 1
+	}
+	if _, err := db.Exec(ctx, `DELETE FROM kingres_cp.network_rule WHERE revision = $1`, rev); err != nil {
+		return err
+	}
+	for i, r := range n.Rules {
+		if _, err := db.Exec(ctx, `INSERT INTO kingres_cp.network_rule (revision, position, rule) VALUES ($1, $2, $3)`, rev, i, string(r)); err != nil {
+			return err
+		}
+	}
+	// the revisions that the leader recorded as applied on the servers are those of the restore point: without them a server counts as holding the stored revision,
+	// which it does (its restored instances got these rules, and every kingresd writes the stored ones at its start)
+	if _, err := db.Exec(ctx, `DELETE FROM kingres_cp.cluster_setting WHERE key = 'network.applied'`); err != nil {
+		return err
+	}
+	_, err = db.Exec(ctx, `UPDATE kingres_cp.network_revision SET revision = $1, tls_required = $2, updated_at = now(), updated_by = $3`, rev, n.TLSRequired, n.UpdatedBy)
+	return err
+}
+
+// sameRules compares two lists of rules by their content, not by their spelling.
+func sameRules(a, b []json.RawMessage) bool {
+	return slices.EqualFunc(a, b, func(x, y json.RawMessage) bool {
+		var v, w any
+		return json.Unmarshal(x, &v) == nil && json.Unmarshal(y, &w) == nil && reflect.DeepEqual(v, w)
+	})
 }
 
 func nonNull(b json.RawMessage) json.RawMessage {

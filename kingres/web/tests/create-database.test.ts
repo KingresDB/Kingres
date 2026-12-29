@@ -84,6 +84,27 @@ describe('Create database dialog', () => {
     )
   })
 
+  it('offers the locale, says what it changes and that every server needs it, and sends the choice', async () => {
+    const { user, dialog } = await openDialog()
+    const note = within(dialog).getByTestId('locale-note')
+    expect(note).toHaveTextContent(/sorts by byte value/i)
+    expect(note).toHaveTextContent(/upper\(\) and lower\(\)/i)
+    expect(note).toHaveTextContent(/every server of the cluster needs the locale/i)
+    const locale = within(dialog).getByLabelText(/^collation/i)
+    const names = within(locale as HTMLElement)
+      .getAllByRole('option')
+      .map((o) => o.textContent)
+    expect(names.some((n) => n?.startsWith('C'))).toBe(true)
+    expect(names.some((n) => n?.startsWith('en_US.UTF-8'))).toBe(true)
+    await user.type(within(dialog).getByLabelText(/^name/i), 'sorted')
+    await user.selectOptions(locale, 'C')
+    await user.click(within(dialog).getByRole('button', { name: /^create database$/i }))
+    expect(await within(dialog).findByText('Finished.')).toBeInTheDocument()
+    const made = getState().databases.find((d) => d.info.name === 'sorted')
+    expect(made?.info.general.lcCollate).toBe('C')
+    expect(made?.info.general.lcCtype).toBe('C')
+  })
+
   it('shows a failed task with its error message', async () => {
     const { user, dialog } = await openDialog()
     await user.type(within(dialog).getByLabelText(/^name/i), 'failme')

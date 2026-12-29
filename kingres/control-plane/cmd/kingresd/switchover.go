@@ -292,7 +292,7 @@ func handleFailoverResume(ctx context.Context, d *haDeps, body []byte) (any, err
 	if d.LeaseMgr == nil {
 		return nil, notStarted
 	}
-	if err := d.LeaseMgr.Resume(ctx, r.Group); err != nil {
+	if err := resumeGroup(ctx, d.LeaseMgr, r.Group, lease.EpochRecord{Epoch: r.ProvenEpoch, Owner: r.ProvenOwner}, r.Unpromoted, r.NoInstance); err != nil {
 		return nil, err
 	}
 	return struct{}{}, nil
@@ -353,6 +353,7 @@ type stopManager interface {
 }
 
 type stopLeases interface {
+	HandOver(group int32) func()
 	HoldBack(group int32) error
 	Relinquish(group int32) error
 	ReleaseGroup(ctx context.Context, group int32) (lease.TransferResult, error)
@@ -362,6 +363,7 @@ type stopLeases interface {
 func cleanStop(ctx context.Context, mgr stopManager, lm stopLeases, fh *fault.Hook, log *slog.Logger, id int, group int32) (any, error) {
 	// The primary is held back from starting, but the lease is renewed until the stop is over: a slow clean stop must not run into the end of the lease and
 	// be fenced (it would then not be a clean one). A stop that does not end cleanly stops the renewal below, and the lease lapses and fences as before.
+	defer lm.HandOver(group)()
 	if err := lm.HoldBack(group); err != nil {
 		return nil, err
 	}
@@ -430,6 +432,7 @@ func registerSwitchoverCallee(reg func(key string, h func(ctx context.Context, d
 	reg(callFailoverMark, handleFailoverMark)
 	reg(callFailoverVerify, handleFailoverVerify)
 	reg(callFailoverResume, handleFailoverResume)
+	reg(callFailoverRetake, handleFailoverRetake)
 }
 
 // primaryRuns says that the instance of the primary of the group on this server runs: its catalog can then be read, and a term that

@@ -251,7 +251,11 @@ type Ops struct {
 	// (phase 16; nil: an empty state, as for an installation without the files). SystemAudit writes an event of the system actor (nil: none).
 	HostFacts func() api.ServerPackageState
 	// CdcHost is this server's report for change data capture (the answer of POST /host/cdc; nil: a server that reports nothing).
-	CdcHost     func() api.CdcServer
+	CdcHost func() api.CdcServer
+	// CdcSidecar says that the runner of this server is the sidecar container of the pod (orchestrator kubernetes with KINGRES_CDC_SOCKET set); CdcVersion is the version a
+	// sidecar must report to be ready (the version of this server).
+	CdcSidecar  bool
+	CdcVersion  string
 	SystemAudit func(ctx context.Context, action string, details map[string]any)
 	// ActorAudit writes an audit event for the role that made a request (the events of an untrusted language, phase 16; nil: none); revokeOverride replaces the
 	// revoke of USAGE from PUBLIC (tests).
@@ -264,12 +268,15 @@ type Ops struct {
 	// its secrets to a new root key (this server or another one over the internal API).
 	Creds *credsvc.Service
 	// CredOwners is the registry that the owners of the secrets (phases 22, 24 and 16) register their providers in.
-	CredOwners            *credsvc.OwnerRegistry
-	CredRekey             func(ctx context.Context, server string) error
-	Alerts                partsched.Alerts
-	secretMu              sync.Mutex
-	ldap                  ldapTLS
-	ldapGuardOverride     LdapGuard
+	CredOwners        *credsvc.OwnerRegistry
+	CredRekey         func(ctx context.Context, server string) error
+	Alerts            partsched.Alerts
+	secretMu          sync.Mutex
+	ldap              ldapTLS
+	ldapGuardOverride LdapGuard
+	// RestoreUnderWay says that a restore holds this server (its marker): the rules of the stored record are then not written back into pg_hba.conf, since the record
+	// that answers may be the one of the restore point. nil: never.
+	RestoreUnderWay       func() (bool, error)
 	refUsedOverride       func(ref string) bool
 	loginRolesOverride    func(ctx context.Context) ([]string, error)
 	secretRecordsOverride secretRecords
@@ -330,6 +337,8 @@ type Ops struct {
 	storageReportOverride func(ctx context.Context, db string) ([]clonesnap.InstanceStorage, error)
 	// reloadHook, when set (tests), is called at the stages of the reload transaction of a going back of a table: "locked" after the lock is held, "beforeCommit" before COMMIT.
 	reloadHook func(stage string)
+	// copyHook, in a test, runs before the transaction of a table snapshot copy ("beforeLock") and after its lock and check ("locked").
+	copyHook func(stage string)
 	// reloadRateOverride, when set (tests), is the assumed bytes per second of the estimate of a going back of a table.
 	reloadRateOverride      int64
 	storageReporterOverride StorageReporter
@@ -394,6 +403,9 @@ func (o *Ops) asRole(ctx context.Context, db, role string, f func(tx pgx.Tx) err
 	}
 	if o.Roles == nil {
 		return problem.New(problem.UnsupportedOp, "This server cannot act as the signed-in role (no managed instance).")
+	}
+	if err := ClientDatabase(db); err != nil {
+		return err
 	}
 	c, err := o.Roles.Connect(ctx, db, role)
 	if err != nil {

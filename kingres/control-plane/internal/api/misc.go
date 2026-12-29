@@ -317,6 +317,8 @@ type ClusterSettings struct {
 	LiveTransfer *LiveTransferSettings `json:"liveTransfer,omitempty"`
 	// Cdc holds the settings of change data capture (contract 0.55.0): the nested document of internal/cdcsettings.
 	Cdc map[string]any `json:"cdc,omitempty"`
+	// Warnings are things the administrator should know about the settings as they are (read only; absent when there is none). None refuses a change.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // AnalyticsSettings are the analytics settings of the cluster.
@@ -476,6 +478,10 @@ type GroupLease struct {
 	// EnforcedBy is the server whose answer Enforced is: the server that runs the primary of the group (contract 0.56.0).
 	// null when that server could not be asked, then Enforced is false and means "not known".
 	EnforcedBy *string `json:"enforcedBy"`
+	// OldPrimaryRefused says that an old primary of the group that comes back stays stopped (contract 0.62.0, ADR 0091); absent when the
+	// server that runs the primary could not be asked. OldPrimaryWaitsFor names, while it is false, the servers it waits for.
+	OldPrimaryRefused  *bool    `json:"oldPrimaryRefused,omitempty"`
+	OldPrimaryWaitsFor []string `json:"oldPrimaryWaitsFor,omitempty"`
 }
 
 // FailoverBlocker is why a failover cannot proceed as asked.

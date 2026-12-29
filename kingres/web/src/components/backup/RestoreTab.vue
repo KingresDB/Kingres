@@ -20,6 +20,7 @@ import RemedyLink from '@/components/RemedyLink.vue'
 import RoleNote from '@/components/RoleNote.vue'
 import TaskActionDialog from '@/components/TaskActionDialog.vue'
 import RestoreEnds from './RestoreEnds.vue'
+import RestoreDrillDialog from './RestoreDrillDialog.vue'
 import { endpoints } from '@/api/endpoints'
 import { keys, useRestorePoints, useRestores, useTopology } from '@/api/queries'
 import { groupTitle } from '@/lib/failover'
@@ -33,6 +34,7 @@ type Req = components['schemas']['BackupRestoreRequest']
 type Plan = components['schemas']['RestorePlan']
 
 const session = useSessionStore()
+const drillId = ref<number | null>(null)
 const points = useRestorePoints()
 const restores = useRestores()
 const form = ref({
@@ -74,6 +76,9 @@ const pickGroup = computed(() => !isInstance.value && groupChoices.value.length 
 const transferRefusal = computed(
   () => plan.value?.refusals.some((r) => r.code === 'transfer_active') ?? false,
 )
+// what a finished restore did not make again, as its report says it
+const leftOut = (r: { report?: Record<string, unknown> | null }): string[] =>
+  (r.report?.report as { notRestored?: string[] } | undefined)?.notRestored ?? []
 const blockingRefusals = computed(
   () => plan.value?.refusals.filter((r) => r.code !== 'transfer_active') ?? [],
 )
@@ -564,6 +569,22 @@ const duration = (s: number): string =>
               <td>{{ r.finishedAt ?? '-' }}</td>
               <td>
                 <RestoreEnds :restore="r" @act="(what) => (endAction = { id: r.id, what })" />
+                <button
+                  type="button"
+                  class="btn"
+                  :aria-label="`Drill report of restore ${r.id}`"
+                  @click="drillId = r.id"
+                >
+                  Drill report
+                </button>
+                <details v-if="leftOut(r).length" :data-testid="`restore-left-${r.id}`">
+                  <summary>Not restored ({{ leftOut(r).length }})</summary>
+                  <ul>
+                    <li v-for="n in leftOut(r)" :key="n">
+                      <SafeName :value="n" kind="text" :max="1000" />
+                    </li>
+                  </ul>
+                </details>
               </td>
             </tr>
           </tbody>
@@ -581,6 +602,7 @@ const duration = (s: number): string =>
       </button>
     </QueryBoundary>
 
+    <RestoreDrillDialog v-if="drillId !== null" :restore-id="drillId" @close="drillId = null" />
     <TaskActionDialog
       v-if="endAction"
       :title="endTitle[endAction.what] ?? ''"

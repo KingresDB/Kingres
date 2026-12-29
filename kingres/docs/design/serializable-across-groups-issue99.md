@@ -2,7 +2,9 @@
 <!-- Copyright (c) 2026, RooyeKhat Media Co -->
 # SERIALIZABLE across shard groups (issue 99): group gates with epoch validation
 
-Status: design, revision 2 (2026-12-20, after an independent review), for release 0.6.0. Nothing here is built. The owner decided on 2026-12-20 to design first and then build an **opt-in mode of the existing setting** `kingres_shard.serializable_across_groups`; the default stays `warn` (ADR 0064, cluster-only since 0.5.5). The test plan is [serializable-across-groups-issue99-tests.md](serializable-across-groups-issue99-tests.md); the decision record is the proposed [ADR 0085](../adr/0085-serializable-across-shard-groups-is-kept-by-group-gates-and-an-epoch-check-in-an-opt-in-mode.md). Section 14 lists the review findings and where each is resolved.
+**Not in release 0.6.0** (see "Outcome in 0.6.0" in [ADR 0085](../adr/0085-serializable-across-shard-groups-is-kept-by-group-gates-and-an-epoch-check-in-an-opt-in-mode.md)): the test bound was not reached, and the value `enforce` does not exist in this release.
+
+Status: design, revision 2 (2026-12-20, after an independent review), for release 0.6.0; **decided on 2026-12-22**: the owner accepted every recommendation of section 11 (ADR 0085 is Accepted). The owner decided on 2026-12-20 to design first and then build an **opt-in mode of the existing setting** `kingres_shard.serializable_across_groups`; the default stays `warn` (ADR 0064, cluster-only since 0.5.5). The test plan is [serializable-across-groups-issue99-tests.md](serializable-across-groups-issue99-tests.md); the decision record is the proposed [ADR 0085](../adr/0085-serializable-across-shard-groups-is-kept-by-group-gates-and-an-epoch-check-in-an-opt-in-mode.md). Section 14 lists the review findings and where each is resolved.
 
 Kinds of statements: **[Fact]** (read in the repository, in the two PostgreSQL trees, or measured by the throwaway experiments of section 2.3), **[Recommendation]**, **[Needs verification]**. "PG18" is PostgreSQL 18.7, "PG19" is the tree of `kingres-19` (the experiments ran on 19rc2).
 
@@ -335,3 +337,13 @@ The complete scan stays the fallback; `warn` stays the default; no core patch; t
 | A1 wording; T2 summarisation | 3.1, 6.1, 6.7; T2 variant is a hard gate. |
 
 **Still open, and why:** the real `begin_xact` batch (S1), the detector over `LOCK TABLE` (S4), F3 and T2 are verification items that need the extension code or a cluster; the bucket-move cut-over (6.7 item 4) is design-only; the owner's questions 1 to 11 are not decided.
+
+## 15. Spike results (the build of 0.6.0, PostgreSQL 18.7 and 19.0)
+
+- **S1, a fresh gate on the real `BEGIN` batch of a remote branch: works.** The gate (`LOCK TABLE kingres.xg_gate_lock IN EXCLUSIVE MODE; SELECT kingres.xg_enter()`) appended to the batch of the branch takes the snapshot after the lock; a transaction that waited at the gate sees what the holder committed (`t/400`).
+- **S2, the hint on the local group: works after one finding.** Loading the catalog with `GetLatestSnapshot()` took the `SERIALIZABLE` snapshot before the gate; the catalog is now loaded with the catalog snapshot while a transaction is being gated. The late check also needs the active snapshot, not `GetTransactionSnapshot()`, for a statement in `READ COMMITTED` (a move).
+- **S3, subtransactions: works as designed.** A savepoint rolled back at or below the level that reached a gate dooms the transaction: `40001` to every later statement, only `ROLLBACK` allowed (`t/401`).
+- **S4, opposite gate orders across nodes: the bound ends it.** Two transactions that take the gates of two groups in opposite orders wait for each other on two nodes; no node sees the cycle. `kingres_shard.xg_gate_timeout` ends the wait with `40001` for at least one of them, no gate stays held, and the next cross-group transaction runs (`t/403`, two rounds). The deadlock detector over `LOCK TABLE` was not needed.
+- **S5, two roles to one node: refused with `0A000`** as designed (`t/401`).
+
+A statement that reaches every group (a reference table write, a scan, a fan-out write) takes the gates in ascending group order (`t/404`; the local gate, by the hint, first). `ungated_begins` stays 0 for the statements tested.

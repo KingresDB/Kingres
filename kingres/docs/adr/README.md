@@ -91,7 +91,13 @@ An ADR records one decision: the context, the decision, its consequences and the
 | [0082](0082-the-comparison-campaign-of-0-5-0-runs-on-the-developer-machine-and-every-figure-says-so.md) | The comparison campaign of 0.5.0 runs on the developer machine, and every figure says so | Accepted | 2026-12-13 | changes 0056 (P17-B1) for 0.5.0 |
 | [0083](0083-the-key-of-the-image-files-is-recorded-when-every-server-lists-it.md) | The key of the image files is recorded as trusted when every server lists it | Accepted | 2026-12-15 | amends 0080 (issues 88, 89) |
 | [0084](0084-ai-agents-work-through-an-mcp-server-of-kingres-cli-with-the-sign-in-of-the-person.md) | AI agents work through an MCP server of kingres-cli, with the sign-in of the person | Proposed | 2026-12-16 | |
-| [0085](0085-serializable-across-shard-groups-is-kept-by-group-gates-and-an-epoch-check-in-an-opt-in-mode.md) | SERIALIZABLE across shard groups is kept by group gates and an epoch check, in an opt-in mode | Proposed | 2026-12-20 | |
+| [0085](0085-serializable-across-shard-groups-is-kept-by-group-gates-and-an-epoch-check-in-an-opt-in-mode.md) | SERIALIZABLE across shard groups is kept by group gates and an epoch check, in an opt-in mode | Accepted, not in 0.6.0 | 2026-12-22 | issue 99 |
+| [0086](0086-the-change-data-capture-runner-runs-as-a-sidecar-container-of-every-server-pod.md) | The change data capture runner runs as a sidecar container of every server pod | Accepted | 2026-12-22 | change data capture on Kubernetes |
+| [0087](0087-a-migration-assessment-reads-the-per-table-report-for-a-set-of-proposed-keys-and-the-planned-statements-and-changes-nothing.md) | A migration assessment reads the per-table report for a set of proposed keys and the planned statements, and changes nothing | Accepted | 2026-12-22 | issue 115 |
+| [0088](0088-a-configuration-change-has-a-read-only-readiness-result-that-never-certifies-from-a-stale-observation.md) | A configuration change has a read-only readiness result that never certifies from a stale observation | Accepted | 2026-12-22 | issue 117 |
+| [0089](0089-a-recovery-drill-report-keeps-service-recovery-restored-redundancy-and-data-verification-apart.md) | A recovery drill report keeps service recovery, restored redundancy and data verification apart | Accepted | 2026-12-22 | issue 118 |
+| [0090](0090-the-comparison-of-issue-119-is-a-reproducible-tool-with-a-transfer-workload-that-checks-every-balance-and-the-project-publishes-no-figures.md) | The comparison of issue 119 is a reproducible tool with a transfer workload that checks every balance, and the project publishes no figures | Accepted | 2026-12-22 | phase 17; issue 119; builds on 0082 |
+| [0091](0091-a-primary-runs-only-under-a-lease-of-its-epoch.md) | A primary runs only under a lease of its epoch | Accepted | 2026-12-28 | issue 120 |
 "Open decision #" refers to the table "Open decisions" in architecture.md.
 
 ## Statuses

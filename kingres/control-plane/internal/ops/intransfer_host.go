@@ -144,13 +144,37 @@ func (o *Ops) IncomingAccess(ctx context.Context, name, role string, allow bool)
 	return nil
 }
 
-// IncomingRoleConn opens a session of the requesting role in the private database through the router (the service session after SET ROLE, as the import's).
-// The caller closes it.
-func (o *Ops) IncomingRoleConn(ctx context.Context, name, role string) (*pgx.Conn, error) {
+// IncomingLoginConn opens a login of the requesting role in the private database through the router, which works until the database is shut: the structure is made in
+// it, so that the statements of the source run with no more than the role's rights. The role must have signed in on this server. The caller closes it.
+func (o *Ops) IncomingLoginConn(ctx context.Context, name, role string) (*pgx.Conn, error) {
 	if err := o.refuseDangerousImporter(ctx, role); err != nil {
 		return nil, err
 	}
 	return o.importRoleConn(ctx, name, role)
+}
+
+// IncomingRoleConn opens a service session in the private database that acts as the requesting role (SET ROLE), for the steps after the structure: it needs no
+// sign-in of the role. It is used only on a database that IncomingCheckDoor has accepted, where nothing but the control plane can have made an object since. The
+// caller closes it.
+func (o *Ops) IncomingRoleConn(ctx context.Context, name, role string) (*pgx.Conn, error) {
+	if err := o.refuseDangerousImporter(ctx, role); err != nil {
+		return nil, err
+	}
+	r, err := sqlx.NewIdent(role)
+	if err != nil {
+		return nil, err
+	}
+	c, err := o.serviceConnFor(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range append([]string{"SET ROLE " + r.String()}, importSession...) {
+		if _, err := c.Exec(ctx, s); err != nil {
+			_ = c.Close(context.WithoutCancel(ctx))
+			return nil, transfer.SafeError(err)
+		}
+	}
+	return c, nil
 }
 
 // IncomingServiceConn opens a service session in the private database (search_path pinned). The caller closes it.
@@ -165,8 +189,15 @@ func (o *Ops) IncomingRunStatements(ctx context.Context, conn *pgx.Conn, priv, n
 	if strings.Trim(sql, "; \t\r\n") == "" {
 		return 0, nil // nothing to run (an empty list of statements joined)
 	}
+	if err := incomingPhase(name, sql); err != nil {
+		return 0, err
+	}
 	if err := o.IncomingCheckFunctions(ctx, priv, sql); err != nil {
 		return 0, err
+	}
+	// the statements were read with standard strings; the server must read them the same way, whatever a setting of the role or of the database says
+	if _, err := conn.Exec(ctx, "SET standard_conforming_strings = on"); err != nil {
+		return 0, transfer.SafeError(err)
 	}
 	n := 0
 	err := sqlshape.Each(strings.NewReader(sql), name, sqlshape.Hints{}, func(st sqlshape.Statement, text string) error {
@@ -212,12 +243,9 @@ type IncomingTable struct {
 	BucketCount  int
 }
 
-// IncomingDistribute distributes the tables, in order, in the private database as the service role (the requesting role is out of the database while it
-// runs: nobody changes an object between the check and the call). Every table is locked and checked as the import does.
+// IncomingDistribute distributes the tables, in order, in the private database as the service role (the database is shut to every login by then: nobody changes an
+// object between the check and the call). Every table is locked and checked as the import does.
 func (o *Ops) IncomingDistribute(ctx context.Context, name, role string, tables []IncomingTable) error {
-	if err := o.IncomingAccess(ctx, name, role, false); err != nil {
-		return err
-	}
 	c, err := o.serviceConnFor(ctx, name)
 	if err != nil {
 		return err
@@ -284,7 +312,7 @@ func (o *Ops) IncomingDistribute(ctx context.Context, name, role string, tables 
 			return err
 		}
 	}
-	return o.IncomingAccess(ctx, name, role, true)
+	return nil
 }
 
 // IncomingDropPrivate drops the private database on this server and on every other, each only when it carries the marker of the transfer and is owned by the
@@ -413,4 +441,31 @@ func (o *Ops) IncomingCheckFunctions(ctx context.Context, priv, sql string) erro
 // sequences, creation, setup) work in. A clone or a snapshot database has its own prefix and its own calls (review M8).
 func importOrTransferName(name string) bool {
 	return strings.HasPrefix(name, importdb.Prefix) || strings.HasPrefix(name, importdb.TransferPrefix)
+}
+
+// incomingPhases are the steps that run statements of the source in a service session, and the one kind of statement that each of them accepts.
+var incomingPhases = map[string]struct{ kind, constraint string }{
+	"indexes":      {kind: "CREATE INDEX"},
+	"foreign keys": {kind: "ALTER TABLE ADD CONSTRAINT", constraint: "FOREIGN KEY"},
+}
+
+// incomingPhase refuses, before anything runs, the statements of such a step when one of them is not of its kind.
+func incomingPhase(name, sql string) error {
+	want, ok := incomingPhases[name]
+	if !ok {
+		return nil
+	}
+	plan, err := sqlshape.ParseFile(strings.NewReader(sql), name, sqlshape.Hints{})
+	if err != nil {
+		return errors.New("the structure could not be read as statements")
+	}
+	if len(plan.Refused) > 0 {
+		return refusedError(plan.Refused)
+	}
+	for i, st := range plan.Statements {
+		if st.Kind != want.kind || st.Constraint != want.constraint {
+			return fmt.Errorf("statement %d of the %s is not of the kind that this step runs", i+1, name)
+		}
+	}
+	return nil
 }

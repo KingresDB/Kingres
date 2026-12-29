@@ -18,6 +18,7 @@ import { archiveHandlers } from './transfer-archive'
 import { importHandlers } from './transfer-import'
 import { extensionHandlers, withFeatureLocks } from './extensions'
 import { backupHandlers } from './backup'
+import { recoveryHandlers } from './recovery'
 import { need as needWarmup, warmupHandlers } from './warmup'
 import { profileValues } from './memory'
 import { ldapSecretHandlers } from './ldapsecrets'
@@ -96,6 +97,7 @@ import {
   columnDefsOf,
   previewChange,
   relatedPlan,
+  assessMigration,
   startAlter,
   startDistribute,
   startPartition,
@@ -1499,6 +1501,7 @@ const MOCK_CONTRACT_REVISION = '0.47.0'
 export function createHandlers(): HttpHandler[] {
   const h: Partial<Record<OperationId, Handler>> = {
     ...configHandlers(),
+    ...recoveryHandlers(),
     ...ledgerHandlers(),
     ...elasticityHandlers(),
     ...analyticsHandlers(),
@@ -2674,6 +2677,13 @@ paths: {}
         throw problem('unprocessable', 'The table is already distributed or a reference table.')
       return ok(relatedPlan(rec, t, c.url.searchParams.get('distributionColumn')))
     },
+    assessDistribution: (c) => {
+      const rec = db(c.s, c.params.databaseName ?? '')
+      const b = body<S['DistributionAssessmentRequest']>(c)
+      if (!Array.isArray(b.tables) || b.tables.length === 0)
+        throw validationFailed([{ field: 'tables', message: 'Propose at least one table.' }])
+      return ok(assessMigration(c.s, rec, b))
+    },
     previewTableChange: (c) => {
       const { s, rec, t } = tableOf(c)
       const b = body<S['TableChangeRequest']>(c)
@@ -2824,6 +2834,22 @@ paths: {}
       if (rec.info.ledger.mode === 'off' || rec.info.ledger.mode === null)
         rec.info.ledger.mode = 'optIn'
       return ok(t)
+    },
+    repairRestoredTableLedger: (c) => {
+      const s = c.s
+      const t = db(s, c.params.databaseName ?? '').tables.find(
+        (x) => x.schema === c.params.schemaName && x.name === c.params.tableName,
+      )
+      if (!t) throw problem('not_found', 'Table does not exist.')
+      const b = body<S['RepairRestoredTableLedgerRequest']>(c)
+      if (b.acknowledgeLedgerRestart !== true)
+        throw validationFailed([
+          { field: 'acknowledgeLedgerRestart', message: 'Must be true: a new chain starts.' },
+        ])
+      if (t.ledger)
+        throw problem('conflict', 'The table is registered as a ledger table. Nothing was changed.')
+      // No table of the demo comes from a restored dump, so there are no leftover triggers to repair.
+      throw problem('conflict', 'The table has no ledger triggers left over from a restore.')
     },
     listColocationGroups: (c) => ok({ items: db(c.s, c.params.databaseName ?? '').colocations }),
     listBuckets: (c) => {

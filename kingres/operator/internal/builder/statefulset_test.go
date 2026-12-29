@@ -25,7 +25,7 @@ func cluster(mut func(*v1.KingresCluster)) *v1.KingresCluster {
 	kc := &v1.KingresCluster{
 		ObjectMeta: metav1.ObjectMeta{Name: "rel", Namespace: "db"},
 		Spec: v1.KingresClusterSpec{
-			Servers: 3, PostgresMajor: 18, Version: "0.5.6",
+			Servers: 3, PostgresMajor: 18, Version: "0.6.0",
 			Image:       v1.ImageSpec{Repository: "kingres/kingres", Variant: "plain", PullPolicy: "IfNotPresent"},
 			Resources:   v1.ResourcesSpec{Memory: "8Gi", CPU: "1"},
 			Storage:     v1.StorageSpec{Size: "100Gi", AccessModes: []string{"ReadWriteOnce"}},
@@ -161,6 +161,27 @@ func TestStatefulSetEqualsTheChart(t *testing.T) {
 			c.Spec.Replication.StandbysPerGroup = 0
 			c.Spec.Scheduling.TopologySpread = true
 		})},
+		{"cdc-minimal.golden.yaml", cluster(func(c *v1.KingresCluster) {
+			c.Spec.Cdc.Enabled = true
+			c.Spec.Cdc.Runner.Digest = "sha256:" + strings.Repeat("1", 64)
+		})},
+		{"cdc-full.golden.yaml", cluster(func(c *v1.KingresCluster) {
+			c.Spec.PostgresMajor = 19
+			c.Spec.Resources = v1.ResourcesSpec{Memory: "16Gi", CPU: "1"}
+			c.Spec.Storage.Size = "200Gi"
+			c.Spec.Cdc = v1.CdcSpec{
+				Enabled: true,
+				Runner: v1.CdcRunnerSpec{
+					Image: "registry.example/kingres/cdc-runner", Digest: "sha256:" + strings.Repeat("2", 64), HeapMB: 768, MaxRunners: 3, StateSize: "1Gi",
+					Resources: v1.CdcResourcesSpec{Memory: "5Gi", CPU: "1"},
+				},
+				Drivers: []v1.CdcDriverSpec{
+					{Kind: "oracle", URL: "https://mirror.example/drivers/ojdbc11-23.5.0.24.07.jar", SHA256: strings.Repeat("3", 64), AuthSecret: "mirror-login"},
+					{Kind: "mysql", URL: "https://mirror.example/drivers/mysql-connector-j-9.1.0.jar", SHA256: strings.Repeat("4", 64)},
+				},
+			}
+			c.Spec.Secrets.KeySecret = "kdb-store-key"
+		})},
 		{"ingress-traefik.golden.yaml", cluster(func(c *v1.KingresCluster) {
 			c.Spec.PostgresMajor = 19
 			c.Spec.Services.Console.Ingress = v1.IngressSpec{Enabled: true, TrustedProxyRanges: []string{"10.42.0.0/16"}}
@@ -199,7 +220,7 @@ func TestBuilderDecisions(t *testing.T) {
 	if got := Image(cluster(func(c *v1.KingresCluster) {
 		c.Spec.Image.Variant = "full"
 		c.Spec.Image.Digest = "sha256:" + strings.Repeat("0", 64)
-	})); got != "kingres/kingres:0.5.6-pg18-full@sha256:"+strings.Repeat("0", 64) {
+	})); got != "kingres/kingres:0.6.0-pg18-full@sha256:"+strings.Repeat("0", 64) {
 		t.Errorf("image %s", got)
 	}
 	if _, err := StatefulSet(cluster(func(c *v1.KingresCluster) { c.Spec.Resources.Memory = "8G" })); err == nil {

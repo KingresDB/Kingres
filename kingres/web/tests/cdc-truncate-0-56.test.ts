@@ -11,6 +11,7 @@ import userEvent from '@testing-library/user-event'
 import { getState } from '@/mocks/http'
 import { cdcOf, plantGuardBroken, plantTruncate, seedMirror } from '@/mocks/cdc'
 import { mockServer } from '@/mocks/server'
+import { endpoints } from '@/api/endpoints'
 import { renderApp } from './helpers'
 
 const requests: { method: string; path: string; body: unknown }[] = []
@@ -211,6 +212,23 @@ describe('a table blocked by a truncate', () => {
       confirm: 'copy the tables again',
       acknowledge: ['table_unavailable:public.orders'],
     })
+  })
+})
+
+describe('a source that cannot copy a table again', () => {
+  it('offers no copy again, names the new mirror instead, and the server refuses the request', async () => {
+    const { mirrorId } = seedMirror(getState(), { kind: 'mysql' })
+    await renderApp(`/mirrors/${mirrorId}`)
+    expect(await screen.findByTestId('ma-no-copy')).toHaveTextContent(/new mirror/i)
+    expect(screen.queryByTestId('ma-resnapshot')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('mt-resnapshot-public.orders')).not.toBeInTheDocument()
+    await expect(
+      endpoints.resnapshotCdcMirror(mirrorId, {
+        confirm: 'copy the tables again',
+        acknowledge: [],
+      }),
+    ).rejects.toMatchObject({ code: 'runner_unavailable' })
+    expect(rec(mirrorId).m.state).toBe('streaming')
   })
 })
 

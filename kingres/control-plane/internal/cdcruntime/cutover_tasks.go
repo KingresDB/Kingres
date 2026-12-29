@@ -159,7 +159,7 @@ func (d *Driver) makePlan(ctx context.Context, m cdcstore.Mirror, src CutoverSou
 	margin := set.Int("cutover.sequenceMargin")
 	p := &cutPlan{Cat: cat, Recs: recs, ByName: map[string]cdcstore.TableRecord{}}
 	p.Plan = cdccutover.Plan{MirrorID: m.ID, Kind: src.Kind(), QuietSeconds: int(set.Int("cutover.quietSeconds")), Margin: margin, Owner: owner,
-		WritersHowTo: cdccutover.WritersHowTo(src.Kind()), NotCarried: cat.NotCarried}
+		WritersHowTo: cdccutover.WritersHowTo(src.Kind()), NotCarried: cat.NotCarried, DefaultsPlanned: true}
 	byQuiet := false
 	if q, ok := src.(QuietWindowSource); ok && q.ByQuietWindow() {
 		byQuiet = true
@@ -173,7 +173,12 @@ func (d *Driver) makePlan(ctx context.Context, m cdcstore.Mirror, src CutoverSou
 		}
 		p.Plan.Tables = append(p.Plan.Tables, pt)
 	}
+	nullable, err := d.nullableSequenceColumns(ctx, m, p)
+	if err != nil {
+		return nil, err
+	}
 	for _, sq := range cat.Sequences {
+		sq.Nullable = nullable[sq.Table+"|"+sq.Column]
 		disp, why := cdccutover.ClassifySequence(sq.SourceSequence)
 		ps := cdccutover.PlanSequence{Name: sq.Name, Disposition: disp, Reason: why, Value: sq.LastUsed()}
 		if disp == cdccutover.DispReported {
@@ -183,6 +188,10 @@ func (d *Driver) makePlan(ctx context.Context, m cdcstore.Mirror, src CutoverSou
 		}
 		p.Seqs = append(p.Seqs, seqDecision{sq, disp})
 		p.Plan.Sequences = append(p.Plan.Sequences, ps)
+		// the default is lost with the identity: say so (planDefaults leaves these columns to this line)
+		if rec, ok := p.ByName[sq.Table]; ok && why == "nullable_column" && rec.State != "excluded" && rec.State != "released" {
+			p.Plan.NotCarried = append(p.Plan.NotCarried, defaultNote(sq.Table, sq.Column, "next value of "+sq.Name, "the column takes NULL, so it cannot be made an identity column; make the sequence and the default by hand"))
+		}
 	}
 	fkc := cdccutover.FKContext{Kind: src.Kind(),
 		Mirrored:     func(t string) bool { _, ok := cat.Shapes[t]; return ok },
@@ -194,6 +203,9 @@ func (d *Driver) makePlan(ctx context.Context, m cdcstore.Mirror, src CutoverSou
 		dec := cdccutover.ClassifyFK(fk, fkc)
 		p.FKs = append(p.FKs, dec)
 		p.Plan.FKs = append(p.Plan.FKs, cdccutover.PlanFK{Name: fk.Name, Disposition: dec.Disposition, Validate: dec.Validate && dec.Disposition == cdccutover.FKCreate, NeedsAck: dec.NeedsAck})
+	}
+	if err := d.planDefaults(ctx, m, p); err != nil {
+		return nil, err
 	}
 	if err := p.Plan.Normalize(); err != nil {
 		return nil, err
@@ -423,6 +435,9 @@ func (d *Driver) cutoverBegin(ctx context.Context, in TaskInput) error {
 			}
 		}
 		return d.dropForeignKeys(ctx, m, tc)
+	}
+	if !plan.DefaultsPlanned {
+		return problem.New(problem.CutoverNotReady, "This plan was made by an older release and says nothing about the column defaults of the source: make a new plan.")
 	}
 	recs, err := d.Run.ListTables(ctx, m.ID)
 	if err != nil {
@@ -747,7 +762,7 @@ func (d *Driver) provenQuiet(ctx context.Context, m cdcstore.Mirror, cut cdcstor
 
 // cutoverSequences makes the owning columns identity columns and sets the sequence on every server to greatest(source, max(column)) + margin.
 func (d *Driver) cutoverSequences(ctx context.Context, in TaskInput) error {
-	m, s, _, opts, err := d.inCutover(ctx, in)
+	m, s, cut, opts, err := d.inCutover(ctx, in)
 	if err != nil {
 		return err
 	}
@@ -774,6 +789,10 @@ func (d *Driver) cutoverSequences(ctx context.Context, in TaskInput) error {
 		if sd.Disp == cdccutover.DispSet {
 			todo = append(todo, sd)
 		}
+	}
+	// the defaults of the confirmed plan: the verification is done, and no replicated row is inserted without its values from here on
+	if err := d.cutoverDefaults(ctx, m, cut, pl); err != nil {
+		return err
 	}
 	if len(todo) == 0 {
 		return d.Cut.UpdateCutover(ctx, m.ID, cdcstore.CutoverUpdate{Phase: "foreign_keys"})
@@ -936,6 +955,9 @@ func (d *Driver) cutoverCancel(ctx context.Context, in TaskInput) error {
 	}
 	defer func() { _ = tc.Close(context.WithoutCancel(ctx)) }()
 	if err := d.dropForeignKeys(ctx, m, tc); err != nil {
+		return err
+	}
+	if err := d.dropDefaults(ctx, m, tc); err != nil {
 		return err
 	}
 	ids, err := d.Cut.ListObjects(ctx, m.ID, "identity")
@@ -1225,4 +1247,47 @@ func (d *Driver) CutoverWritersActive(ctx context.Context, mirrorID int64) error
 // the finish drops) and the service role (review of phase 25 L7).
 func (d *Driver) ownerRefused(owner string) bool {
 	return strings.HasPrefix(strings.ToLower(owner), "kingres_") || (d.ServiceRole != "" && owner == d.ServiceRole)
+}
+
+// nullableSequenceColumns are the columns "schema.table|column" that a sequence belongs to, take NULL on the source and are no identity column on the target: PostgreSQL makes an identity
+// only of a NOT NULL column. A target column that is one already (a mirror made by an older release) is left as it is and its sequence is set.
+func (d *Driver) nullableSequenceColumns(ctx context.Context, m cdcstore.Mirror, p *cutPlan) (map[string]bool, error) {
+	out := map[string]bool{}
+	var tc *pgx.Conn
+	defer func() {
+		if tc != nil {
+			_ = tc.Close(context.WithoutCancel(ctx))
+		}
+	}()
+	for _, sq := range p.Cat.Sequences {
+		rec, ok := p.ByName[sq.Table]
+		if !ok || rec.State == "excluded" || rec.State == "released" {
+			continue
+		}
+		for _, col := range p.Cat.Shapes[sq.Table].Columns {
+			if col.Name != sq.Column || col.NotNull || col.Identity {
+				continue
+			}
+			if tc == nil {
+				var err error
+				if tc, err = d.Target(ctx, m.Database); err != nil {
+					return nil, fmt.Errorf("the target: %w", err)
+				}
+			}
+			tq, err := sqlx.QualifiedIdent(rec.TargetSchema, rec.TargetTable)
+			if err != nil {
+				return nil, err
+			}
+			var identity bool
+			err = tc.QueryRow(ctx, `SELECT attidentity <> '' FROM pg_catalog.pg_attribute WHERE attrelid = $1::pg_catalog.text::pg_catalog.regclass AND attname = $2 AND attnum > 0 AND NOT attisdropped`, tq.String(), sq.Column).Scan(&identity)
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue // the column is not on the target
+			}
+			if err != nil {
+				return nil, fmt.Errorf("the column %s of %s: %w", sq.Column, tq, err)
+			}
+			out[sq.Table+"|"+sq.Column] = !identity
+		}
+	}
+	return out, nil
 }

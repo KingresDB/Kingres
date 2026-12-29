@@ -156,6 +156,8 @@ type Service struct {
 	ClusterName func() string
 	// RestorePeers reaches the other servers for the takeover of a restore (the journals they hold); nil on a server that cannot.
 	RestorePeers jobs.RestorePeers
+	// LeaderTerm is the term of this server as the manager leader, which fences the calls of a takeover (the servers take them from the leader with its fence only).
+	LeaderTerm func() (int64, bool)
 	// OnSettings is called after a change of the settings was committed (the compression, the deadline of the helper, the push parallelism and the floor of free room reach
 	// the servers through it); nil does nothing. A failure is the caller's to log: the settings are saved whatever it does.
 	OnSettings func(ctx context.Context, st settings.Settings)

@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -51,9 +52,18 @@ const (
 // failoverDeps is filled once the high-availability features exist (they are made after the
 // service that needs them).
 type failoverDeps struct {
-	d  *haDeps
-	mf *mapFailover
+	published atomic.Pointer[haDeps]
+	mf        *mapFailover
 }
+
+// get is what the high-availability features have, or nil while they are not all made. A caller takes nil as "not ready, try again", never as "nothing to
+// wait for": some of its readers run before the features do.
+func (fd *failoverDeps) get() *haDeps { return fd.published.Load() }
+
+// publish makes d readable. d is complete: nothing writes it afterwards.
+func (fd *failoverDeps) publish(d *haDeps) { fd.published.Store(d) }
+
+var errNotReady = errors.New("this server is still starting; try again")
 
 // newFailover builds the failover service of the manager leader: the ports of the task over
 // the peer client, the extension's functions and the records of the leader.
@@ -61,7 +71,12 @@ func newFailover(svc *cluster.Service, o *ops.Ops, m *membership.Manager, stby *
 	dataDir string, log *slog.Logger, auditFn func(context.Context, audit.Event), fd *failoverDeps) *failover.Service {
 	cat := &foCatalog{svc: svc, log: log, fh: fh}
 	pl := &foPlanner{svc: svc, self: self, reg: reg, stby: stby, cat: cat, log: log, audit: auditFn, calls: calls, client: m.Client}
-	peers := &foPeers{self: self, calls: calls, client: m.Client}
+	peers := &foPeers{self: self, calls: calls, client: m.Client, top: func(ctx context.Context, group int32) (lease.EpochRecord, error) {
+		if d := fd.get(); d != nil && d.LeaseMgr != nil {
+			return d.LeaseMgr.Top(ctx, group)
+		}
+		return lease.EpochRecord{}, errors.New("the lease manager does not run yet")
+	}}
 	r := &failover.Runner{Peers: peers, Cat: cat, Plan: pl, Log: log, Inject: fh.FailoverInjection,
 		NewRows: func(id int64) failover.Rows { return &failover.PGRows{Conns: svc, TaskID: id} }}
 	fs := &failover.Service{Runner: r, Conns: svc, Engine: o.Engine, Log: log, Audit: auditFn}
@@ -71,6 +86,8 @@ func newFailover(svc *cluster.Service, o *ops.Ops, m *membership.Manager, stby *
 		case "exit":
 			log.Warn("the bootstrap of the map group ends kingresd at a crash point (injected by a test)", "point", point)
 			os.Exit(137)
+		case "fail":
+			return errors.New("injected failure at " + point)
 		case "hold":
 			log.Warn("the bootstrap of the map group holds at a point (injected by a test)", "point", point)
 			for fh.FailoverInjection("map:"+point) == "hold" {
@@ -94,6 +111,17 @@ type foPeers struct {
 	self   string
 	calls  *callTable
 	client *peerclient.Client
+	// top reads the highest epoch of a group with this server's lease manager (nil: none).
+	top func(context.Context, int32) (lease.EpochRecord, error)
+}
+
+// TopEpoch is failover.Peers.
+func (p *foPeers) TopEpoch(ctx context.Context, group int32) (int64, string, error) {
+	if p.top == nil {
+		return 0, "", errors.New("the epochs of the shard groups cannot be read on this server yet")
+	}
+	r, err := p.top(ctx, group)
+	return r.Epoch, r.Owner, err
 }
 
 // do makes a call to a server; this server's own is answered by its own handler.
@@ -198,6 +226,16 @@ func (p *foPeers) Unfreeze(ctx context.Context, server string, group int32) erro
 
 func (p *foPeers) StandbysGone(ctx context.Context, server, gone string, ttl time.Duration) error {
 	return p.do(ctx, server, "POST", "/failover/standbys-gone", standby.GoneRequest{Server: gone, TTLMs: ttl.Milliseconds()}, nil)
+}
+
+func (p *foPeers) DeclareGone(ctx context.Context, server, gone string, ttl time.Duration) (bool, error) {
+	var out standby.GoneAnswer
+	err := p.do(ctx, server, "POST", "/failover/standbys-gone", standby.GoneRequest{Server: gone, TTLMs: ttl.Milliseconds()}, &out)
+	return out.Made, err
+}
+
+func (p *foPeers) ClearGone(ctx context.Context, server, gone string) error {
+	return p.do(ctx, server, "POST", "/failover/standbys-gone", standby.GoneRequest{Server: gone, Clear: true}, nil)
 }
 
 func (p *foPeers) Demote(ctx context.Context, server string, r failover.DemoteRequest) (failover.DemoteAnswer, error) {
@@ -753,7 +791,8 @@ func (p *foPlanner) Alert(ctx context.Context, kind, severity, subject, message 
 			return err
 		}
 		_, err := c.Exec(ctx, `INSERT INTO kingres_cp.alert (severity, kind, subject, message, raised_at)
-			VALUES ($1, $2, $3, $4, now()) ON CONFLICT (kind, subject) WHERE cleared_at IS NULL DO UPDATE SET message = $4, severity = $1`, severity, kind, subject, message)
+			VALUES ($1, $2, $3, $4, now()) ON CONFLICT (kind, subject) WHERE cleared_at IS NULL DO UPDATE SET message = $4, severity = $1,
+				raised_at = CASE WHEN alert.kind = 'autoFailoverTriggered' AND alert.message <> $4 THEN now() ELSE alert.raised_at END`, severity, kind, subject, message)
 		return err
 	})
 	if err != nil {
@@ -887,6 +926,14 @@ func handleFailoverLease(ctx context.Context, d *haDeps, body []byte) (any, erro
 	if r.Role == failover.LeaseRelease {
 		// F3-01: the adoption of a promoted primary (attached) is not released by a failed task: the lease guards a
 		// running primary, and forgetting it would let the lease run out and the watchdog stop the only promoted copy.
+		// The adoption of a promotion that may still be running is ended only after its instance was stopped and seen to be a standby.
+		if kind, attached, ok := d.LeaseMgr.Adopted(r.Group); ok && !attached && kind == lease.AdoptHolder && d.Standby != nil {
+			ended, err := d.LeaseMgr.EndHolder(ctx, unpromotedDirs{d}, r.Group)
+			if err != nil {
+				d.Log.Warn("failover: ending the lease of a promotion that was given up", "group", r.Group, "error", err)
+			}
+			return failover.LeaseAnswer{Held: !ended}, nil
+		}
 		if !d.LeaseMgr.Unadopt(r.Group) {
 			return failover.LeaseAnswer{Held: true}, nil
 		}
@@ -964,6 +1011,7 @@ type fenceLeases interface {
 	RecordCandidate(group int32, server string) error
 	Candidate(group int32) string
 	ForgetCandidate(group int32)
+	HandOver(group int32) func()
 	Relinquish(group int32) error
 	Transfer(ctx context.Context, group int32, to string) (lease.TransferResult, error)
 }
@@ -974,6 +1022,7 @@ type fenceLeases interface {
 // instance is stopped with an immediate shutdown. (4) Only when it is seen stopped is the lease handed to the server the call names: a primary that is still running
 // keeps a lease that is no longer renewed, which runs out and takes the primary with it (the watchdog), and nobody else holds it before that.
 func fencedStop(ctx context.Context, mgr immediateManager, lm fenceLeases, fh *fault.Hook, log *slog.Logger, id int, r failover.DemoteRequest) (any, error) {
+	defer lm.HandOver(r.Group)()
 	wrote := false
 	if r.Group == 0 && r.Candidate != "" {
 		wrote = lm.Candidate(0) == ""
@@ -1023,6 +1072,7 @@ func handleFailoverPromote(ctx context.Context, d *haDeps, body []byte) (any, er
 	if d.LeaseMgr == nil || d.Standby == nil {
 		return nil, notStarted
 	}
+	d.LeaseMgr.Touch(r.Group)
 	// Tests of the planned switchover of the map group: the call answers "unavailable" for as long as the fault is in force (a candidate that never promotes),
 	// or holds for 20 s before it does anything (an abandon that arrives while the call is in flight).
 	// A test (F6-01): the standby's instance cannot be reached at all, neither by the promoting call nor by the question whether it is still in recovery (the answer of its control
@@ -1144,33 +1194,46 @@ func handleFailoverPromote(ctx context.Context, d *haDeps, body []byte) (any, er
 	if r.ReapplyList {
 		return failover.PromoteAnswer{Status: "already"}, nil
 	}
-	// 2. The role file says primary before the instance is one, so that from the moment it is writable nothing treats it as
-	//    a standby (it could be deleted or rebuilt); a crash between the two leaves a standby that runs without a lease
-	//    and is stopped by the lease manager, which is the safe direction.
 	term := int64(0)
 	if r.ExpectedTerm > 0 {
 		term = r.ExpectedTerm
 	}
-	if err := d.Svc.Manager().WriteRole(li.ID, instance.Role{Group: r.Group, Role: instance.RolePrimary, Origin: instance.OriginCopy, Term: term}); err != nil {
+	// 2. to 4. The epoch, the role file, the lease and pg_promote, in that order (promoteInOrder).
+	if err := promoteInOrder(ctx, promoteSteps{
+		takeEpoch: func(ctx context.Context) (int64, error) {
+			epoch, err := d.LeaseMgr.TakeEpoch(ctx, r.Group)
+			if err != nil {
+				d.Log.Warn("failover: the epoch of the group could not be taken", "group", r.Group, "error", err)
+				return 0, &internalapi.CallError{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "A majority of the servers did not record the new epoch of the shard group; repeat the call."}
+			}
+			return epoch, nil
+		},
+		writePrimary: func(epoch int64) error {
+			if err := d.Svc.Manager().WriteRole(li.ID, instance.Role{Group: r.Group, Role: instance.RolePrimary, Origin: instance.OriginCopy, Term: term, Epoch: epoch}); err != nil {
+				return err
+			}
+			// A test ends the call here (the role file is written, pg_promote was not called): the repeat must finish the promotion (F3-05).
+			if d.Fault.FailoverInjectionOnce("promote:afterRoleFile") == "fail" {
+				d.Log.Warn("failover: the promote call ends between the role file and pg_promote (injected by a test)", "group", r.Group)
+				return &internalapi.CallError{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "The call ended between the role file and the promotion (injected by a test)."}
+			}
+			return nil
+		},
+		holds: func() bool { return d.Registry.Leases().Holds(r.Group) },
+		// The instance is still a standby and no primary of the group runs here.
+		restoreRole: func() { _ = d.Svc.Manager().WriteRole(li.ID, li.Role) },
+		promote: func(ctx context.Context) error {
+			var promoted bool
+			if err := c.QueryRow(ctx, `SELECT pg_promote(true, 60)`).Scan(&promoted); err != nil || !promoted {
+				// The promotion may still be going on: the repeat asks the instance.
+				return &internalapi.CallError{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "The promotion did not finish within its bound; repeat the call."}
+			}
+			return nil
+		},
+	}); err != nil {
 		return nil, err
 	}
-	// A test ends the call here (the role file is written, pg_promote was not called): the repeat must finish the promotion (F3-05).
-	if d.Fault.FailoverInjectionOnce("promote:afterRoleFile") == "fail" {
-		d.Log.Warn("failover: the promote call ends between the role file and pg_promote (injected by a test)", "group", r.Group)
-		return nil, &internalapi.CallError{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "The call ended between the role file and the promotion (injected by a test)."}
-	}
-	// 3. The lease, checked as the last thing before the promotion with nothing slow between the two.
-	if !d.Registry.Leases().Holds(r.Group) {
-		// Put the role back: this instance is still a standby and no primary of the group runs here.
-		_ = d.Svc.Manager().WriteRole(li.ID, li.Role)
-		return nil, &internalapi.CallError{Status: http.StatusConflict, Code: "lease_not_held", Message: "This server does not hold the lease of the shard group."}
-	}
-	var promoted bool
-	if err := c.QueryRow(ctx, `SELECT pg_promote(true, 60)`).Scan(&promoted); err != nil || !promoted {
-		// The promotion may still be going on: the repeat asks the instance.
-		return nil, &internalapi.CallError{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: "The promotion did not finish within its bound; repeat the call."}
-	}
-	// 4. The lease guards the instance from now on, and the watchdog covers it.
+	// 5. The lease guards the instance from now on, and the watchdog covers it.
 	if err := attachPromotedInjected(d, r.Group); err != nil {
 		d.Log.Warn("failover: attaching the lease to the promoted instance", "group", r.Group, "error", err)
 		return nil, err
@@ -1180,7 +1243,7 @@ func handleFailoverPromote(ctx context.Context, d *haDeps, body []byte) (any, er
 
 func promoteAnswer(ctx context.Context, c *pgx.Conn, status string, started time.Time) failover.PromoteAnswer {
 	out := failover.PromoteAnswer{Status: status, TookMs: time.Since(started).Milliseconds()}
-	_ = c.QueryRow(ctx, `SELECT (SELECT timeline_id FROM pg_control_checkpoint())::bigint, pg_current_wal_lsn()::text`).Scan(&out.Timeline, &out.Lsn)
+	_ = c.QueryRow(ctx, `SELECT ('x' || substr(pg_walfile_name(pg_current_wal_insert_lsn()), 1, 8))::bit(32)::bigint, pg_current_wal_lsn()::text`).Scan(&out.Timeline, &out.Lsn)
 	return out
 }
 

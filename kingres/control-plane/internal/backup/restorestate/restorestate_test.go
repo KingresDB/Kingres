@@ -104,8 +104,39 @@ func TestJournalSequenceAndMirror(t *testing.T) {
 	}
 	other := got
 	other.RestoreID = 9
+	// the restore of the journal that is there still holds this server: the journal of another restore is refused
+	if err := WriteMarker(e, Marker{RestoreID: 8, Scope: ScopeCluster}); err != nil {
+		t.Fatal(err)
+	}
 	if err := StoreMirror(e, other); !errors.Is(err, ErrOtherRestore) {
-		t.Fatalf("a mirror of another restore is refused: %v", err)
+		t.Fatalf("a mirror of another restore is refused while the first one holds the server: %v", err)
+	}
+	// it has ended (its marker is gone, the journal was kept): the next restore's journal takes its place
+	if err := RemoveMarker(e, 8); err != nil {
+		t.Fatal(err)
+	}
+	if err := StoreMirror(e, other); err != nil {
+		t.Fatalf("the journal of an ended restore gives way: %v", err)
+	}
+	if cur, _, err := ReadJournal(e); err != nil || cur.RestoreID != 9 {
+		t.Fatalf("%+v %v", cur, err)
+	}
+	// a late copy of the earlier restore's journal does not take the newer one's place; a lower number that is newer does
+	late := got
+	late.UpdatedAt = got.UpdatedAt.Add(-time.Hour)
+	if err := StoreMirror(e, late); !errors.Is(err, ErrOlderJournal) {
+		t.Fatalf("a late mirror of an older restore: %v", err)
+	}
+	again := got
+	again.RestoreID, again.UpdatedAt = 7, got.UpdatedAt.Add(time.Hour)
+	if err := StoreMirror(e, again); err != nil {
+		t.Fatalf("a lower number that is newer: %v", err)
+	}
+	if err := RemoveJournal(e, 7); err != nil {
+		t.Fatal(err)
+	}
+	if err := StoreMirror(e, got); err != nil {
+		t.Fatal(err)
 	}
 	if err := RemoveJournal(e, 9); err != nil {
 		t.Fatal(err)
@@ -188,4 +219,42 @@ func TestTheMarkerForbidsTheKindsOfTheExclusionRows(t *testing.T) {
 	if r := ForbidsTask(dir, "database.create", nil); r.Refused {
 		t.Errorf("a marker that cannot be read refuses a kind that is in no set: %+v", r)
 	}
+}
+
+// The server that may make the calls of the restore under way without being known as the leader: the executor of the journal, only while the marker of the same restore
+// is here, and for the calls of a cluster restore only while the marker is one of the cluster.
+func TestTheExecutorOfTheRestoreUnderWay(t *testing.T) {
+	d := t.TempDir()
+	check := func(name, group, cluster string) {
+		t.Helper()
+		if g, c := Executor(d, false), Executor(d, true); g != group || c != cluster {
+			t.Errorf("%s: %q and %q (want %q and %q)", name, g, c, group, cluster)
+		}
+	}
+	check("nothing", "", "")
+	if err := WriteJournal(d, &Journal{RestoreID: 1, Kind: "cluster", Executor: "s1"}, time.Unix(100, 0)); err != nil {
+		t.Fatal(err)
+	}
+	check("a journal that was left behind", "", "")
+	m := Marker{RestoreID: 2, Scope: ScopeCluster, Since: time.Unix(100, 0)}
+	if err := WriteMarker(d, m); err != nil {
+		t.Fatal(err)
+	}
+	check("the journal of another restore", "", "")
+	if err := os.Remove(MarkerPath(d)); err != nil {
+		t.Fatal(err)
+	}
+	m.RestoreID = 1
+	if err := WriteMarker(d, m); err != nil {
+		t.Fatal(err)
+	}
+	check("cluster", "s1", "s1")
+	if err := os.Remove(MarkerPath(d)); err != nil {
+		t.Fatal(err)
+	}
+	m.Scope, m.GroupID = ScopeGroup, 1
+	if err := WriteMarker(d, m); err != nil {
+		t.Fatal(err)
+	}
+	check("one group", "s1", "")
 }

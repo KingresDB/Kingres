@@ -93,6 +93,7 @@ type Manager struct {
 	startTO             time.Duration
 	stopTO              time.Duration
 	held                holds
+	roleMu              sync.Mutex           // guards the read and write of a role file (WriteRole keeps the epoch)
 	serviceStopping     atomic.Bool          // StopForShutdown was called: no start follows a wait for a shutdown
 	stopTOHook          func() time.Duration // tests only (SetStopTimeoutHook)
 	serviceStopCheck    func() bool          // SetServiceStopCheck
@@ -106,9 +107,11 @@ type Manager struct {
 	// runner replaces the execution of the PostgreSQL programs in a test (nil: run them).
 	runner func(ctx context.Context, prog string, args ...string) (string, error)
 	// fsLstat and fsReadDir replace os.Lstat and os.ReadDir in the proofs of RemoveHalfMadeStandby in a test (nil: the os functions).
-	fsLstat    func(string) (os.FileInfo, error)
-	fsReadDir  func(string) ([]os.DirEntry, error)
-	fsReadlink func(string) (string, error)
+	fsLstat   func(string) (os.FileInfo, error)
+	fsReadDir func(string) ([]os.DirEntry, error)
+	// fsRemoveAll replaces os.RemoveAll in removeTree in a test.
+	fsRemoveAll func(string) error
+	fsReadlink  func(string) (string, error)
 	// secrets and ldapVerified are the render policy of this server (SetRenderPolicy): the secrets of its own store and the verification of the LDAP TLS.
 	secrets      SecretResolver
 	hookLibrary  func() bool // nil: look in the library directory of pg_config (a test sets it)
@@ -281,7 +284,7 @@ func (m *Manager) Init(ctx context.Context, s Spec) (err error) {
 	defer func() {
 		if err != nil {
 			// Only our own fresh directory is removed.
-			if rmErr := os.RemoveAll(dir); rmErr != nil {
+			if rmErr := m.removeTree(dir); rmErr != nil {
 				m.log.Error("removing failed instance directory", "dir", dir, "error", rmErr)
 			}
 		}
@@ -494,6 +497,9 @@ func (m *Manager) startInstance(ctx context.Context, id int) error {
 			return err
 		}
 	}
+	if err := m.startableData(id); err != nil {
+		return err
+	}
 	// The WAL directory is recognised again at every start by its marker (phase 20): an instance that has a WalRoot, or a move under way, is not started
 	// when the directory is not the one its settings name (a device that is not mounted); the retry is the caller's, every 30 seconds.
 	if err := m.checkWalAtStart(id); err != nil {
@@ -636,6 +642,45 @@ type startOptionsKey struct{}
 func startOptionsOf(ctx context.Context) string {
 	s, _ := ctx.Value(startOptionsKey{}).(string)
 	return s
+}
+
+// StartsAsStandby reports whether the directory holds the file that makes PostgreSQL start as a standby.
+func (m *Manager) StartsAsStandby(id int) bool {
+	data, err := m.DataDir(id)
+	if err != nil {
+		return false
+	}
+	for _, f := range []string{"standby.signal", "recovery.signal"} {
+		if _, err := os.Stat(filepath.Join(data, f)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// startableData refuses the start of a directory that would come up as a primary although it is not one (issue 120): an unfinished copy, and a standby by its role
+// file whose data directory has neither standby.signal nor recovery.signal. Both are what an interrupted rebuild of an old primary leaves: the role file already
+// says standby, so the lease and the start gate do not look at it, while the data are still those of the old primary. The leader's next rebuild finishes it.
+// The refusal wraps ErrLeaseRequired: the instance is held back, which is no error of the start of kingresd.
+func (m *Manager) startableData(id int) error {
+	if m.CopyUnfinished(id) {
+		return fmt.Errorf("%w: instance %d holds an unfinished copy; it is started when its rebuild has finished", ErrLeaseRequired, id)
+	}
+	if !m.MustRole(id).IsStandby() {
+		return nil
+	}
+	data, err := m.DataDir(id)
+	if err != nil {
+		return err
+	}
+	for _, f := range []string{"standby.signal", "recovery.signal"} {
+		if _, err := os.Stat(filepath.Join(data, f)); err == nil {
+			return nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return fmt.Errorf("%w: instance %d is a standby without standby.signal, it would start as a primary", ErrLeaseRequired, id)
 }
 
 // StartWithOptions is the start that the restore of an instance makes (it is the only one that a restoring mark lets through), with settings given on the command line of the postmaster (pg_ctl -o, each as -c name=value): they act for this run only and are

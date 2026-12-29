@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/archive"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/repo"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restoreplan"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/backup/restorestate"
@@ -27,7 +28,7 @@ import (
 // task that would roll it back lives in the database that the restore stopped.
 
 // LocalRollbackStep is the step that the local rollback writes in the journal of the server.
-const LocalRollbackStep = "rolled-back-locally"
+const LocalRollbackStep = restorestate.StepRolledBackLocally
 
 // Errors of the local rollback.
 var (
@@ -229,6 +230,11 @@ func LocalRollback(ctx context.Context, dataDir string, rs *Restorer, inst Local
 		mine = append(mine, localGroup{plan: g, located: held})
 		rep.Groups = append(rep.Groups, g.GroupID)
 	}
+	// written before anything is touched: from here the restore is never continued on this server, also when this run stops half way
+	j.Mark(restorestate.StepRollingBackLocally, "", now)
+	if err := restorestate.WriteJournal(dataDir, &j, now); err != nil {
+		return rep, fmt.Errorf("writing the journal before the rollback: %w", err)
+	}
 	// 1. every old directory back (the restored instance is stopped first by Rollback); 2. the old instances started, the hold rules lifted, the marks cleared
 	for _, lg := range mine {
 		lin := repo.Lineage{GroupID: lg.plan.GroupID, SystemIdentifier: lg.plan.SystemIdentifier}
@@ -285,6 +291,9 @@ func LocalRollback(ctx context.Context, dataDir string, rs *Restorer, inst Local
 	j.Mark(LocalRollbackStep, string(detail), now)
 	if err := restorestate.WriteJournal(dataDir, &j, now); err != nil {
 		return rep, fmt.Errorf("the old instances run but the journal could not be written: %w", err)
+	}
+	if err := archive.RemoveRestoreStates(dataDir, j.RestoreID); err != nil {
+		return rep, fmt.Errorf("the old instances run but the state files of the restore could not be removed: %w", err)
 	}
 	if err := restorestate.RemoveMarker(dataDir, j.RestoreID); err != nil {
 		return rep, fmt.Errorf("the old instances run but the marker could not be lifted: %w", err)

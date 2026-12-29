@@ -230,7 +230,7 @@ kingres_internal_shadow_script(PG_FUNCTION_ARGS)
 					 errmsg("a distributed shadow needs a colocation group")));
 		placement = kingres_shard_load_placement(colocation_id);
 		/* a table that is rebuilt while the old one is in use cannot have its partitions under the final names yet */
-		kingres_shard_append_partitions(&script, nspname, partbase != NULL ? partbase : relname, shadow, placement, group, with_clause, replica_full, columnar_args);
+		kingres_shard_append_partitions(&script, nspname, partbase != NULL ? partbase : relname, shadow, placement, group, with_clause, replica_full, columnar_args, kingres_shard_table_owner(relid));
 	}
 	PG_RETURN_TEXT_P(cstring_to_text(script.data));
 }

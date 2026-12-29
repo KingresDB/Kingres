@@ -10,20 +10,24 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover/journal"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/problem"
 )
 
 func abandonRig(t *testing.T) (*mapFailover, *journal.Store) {
 	t.Helper()
-	js, err := journal.Open(t.TempDir())
+	js, err := journal.Open(tempDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &mapFailover{journal: js, log: slog.New(slog.NewTextHandler(io.Discard, nil)), self: "s2"}, js
+	m := &mapFailover{journal: js, log: slog.New(slog.NewTextHandler(io.Discard, nil)), self: "s2"}
+	m.topEpoch = func(context.Context) (int64, string, error) { return 0, "", nil }
+	return m, js
 }
 
 // F4-06. An operator gives up a bootstrap that did not reach the promotion: it ends at once, nothing is in progress after it, and a second call
@@ -292,5 +296,53 @@ func TestAGivenUpPlannedSwitchoverIsNotStartedAgainByTheSameTask(t *testing.T) {
 	callErr(t, err, 409, "conflict")
 	if js.Active() {
 		t.Fatal("the same task began a second bootstrap")
+	}
+}
+
+// Issue 120: two servers can hold a bootstrap of the map group (the operator asked a second one while the first waited). One call gives up all of them: the
+// server that is asked gives up its own and still asks the others, so that no success is answered while another server keeps the group's lease.
+func TestOneAbandonCallReachesEveryServer(t *testing.T) {
+	ctx := context.Background()
+	m, js := abandonRig(t)
+	if _, err := js.Begin("b1", "s1", 3, "manual", "alice", false); err != nil {
+		t.Fatal(err)
+	}
+	m.memberList = func(context.Context) ([]string, error) { return []string{"s1", "s2", "s3"}, nil }
+	var asked []string
+	m.callPeer = func(_ context.Context, server, method, path string, _, out any) error {
+		asked = append(asked, server+" "+path)
+		if server == "s1" {
+			return errors.New("not reachable")
+		}
+		b, _ := json.Marshal(mapAbandonAnswer{Abandoned: true})
+		return json.Unmarshal(b, out)
+	}
+	res, err := m.Abandon(ctx, "alice", internalapi.ForwardIdentity{}, "stuck", "")
+	if err != nil || !res.Abandoned || js.Active() {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if got := strings.Join(asked, ", "); got != "s1 /failover/map/abandon, s3 /failover/map/abandon" {
+		t.Fatalf("asked %q", got)
+	}
+}
+
+// The adoption of a bootstrap that is given up goes under the lifecycle lock: the release that follows would wait for that lock.
+func TestTheAdoptionIsDroppedUnderTheLockOfTheGiveUp(t *testing.T) {
+	m, js := abandonRig(t)
+	if _, err := js.Begin("b1", "s1", 3, "manual", "alice", false); err != nil {
+		t.Fatal(err)
+	}
+	var did []string
+	m.lifecycleLock = func(context.Context) (func(), error) {
+		did = append(did, "lock")
+		return func() { did = append(did, "unlock") }, nil
+	}
+	m.dropAdoption = func() { did = append(did, "drop") }
+	m.releaseFence = func(context.Context) error { did = append(did, "release"); return nil }
+	if _, err := m.abandonLocal(context.Background(), "stuck"); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(did, " "); got != "lock drop release unlock" {
+		t.Fatalf("%q", got)
 	}
 }

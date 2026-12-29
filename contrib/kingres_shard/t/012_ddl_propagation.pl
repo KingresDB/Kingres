@@ -97,7 +97,7 @@ is(same_all(columns_of('d1'), 'DROP COLUMN'), 'id:integer,a:text,b:integer,y:tex
 ddl_refused($n1, 'ALTER TABLE public.d1 DROP COLUMN id', qr/ALTER TABLE is not supported on distributed tables yet.*distribution column/s, 'the distribution column cannot be dropped');
 ddl_refused($n1, 'ALTER TABLE public.d1 DROP COLUMN b CASCADE', qr/CASCADE/, 'DROP COLUMN CASCADE is refused');
 ddl_refused($n1, 'ALTER TABLE public.d1 ALTER COLUMN id TYPE bigint', qr/not supported on distributed tables yet/, 'the type of the distribution column cannot change');
-ddl_refused($n1, 'ALTER TABLE public.d1 ALTER COLUMN b TYPE bigint', qr/ALTER TABLE is not supported on distributed tables yet/, 'ALTER COLUMN TYPE is refused');
+ddl_refused($n1, 'ALTER TABLE public.d1 ALTER COLUMN b TYPE bigint USING (random() * 10)::bigint', qr/this change of the type of column "b" is not supported/, 'ALTER COLUMN TYPE with a volatile USING is refused');
 
 ddl_ok($n1, "ALTER TABLE public.d1 ALTER COLUMN b SET DEFAULT 77", 'SET DEFAULT');
 is(same_all("SELECT pg_get_expr(adbin, adrelid) FROM pg_attrdef WHERE adrelid = 'public.d1'::regclass AND adnum = 3", 'SET DEFAULT'), '77', 'the default is set');

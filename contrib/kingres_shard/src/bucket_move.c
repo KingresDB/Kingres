@@ -83,10 +83,12 @@
 
 #include "bucket_move.h"
 #include "catalog.h"
+#include "dist_table.h"
 #include "forward_auth.h"
 #include "kingres_shard.h"
 #include "node_admin.h"
 #include "node_conn.h"
+#include "owner_exec.h"
 #include "utility.h"
 
 PG_FUNCTION_INFO_V1(kingres_internal_node_exec);
@@ -1914,6 +1916,33 @@ move_parent(Oid parent, char **nsp, char **rel, char **part, int bucket)
 }
 
 /*
+ * A statement on the table of a role that is not a superuser runs as that
+ * role: opening its indexes and constraints evaluates its expressions.
+ */
+static void
+table_stmt(Oid table, const char *sql)
+{
+	KsOwnerExec st;
+
+	if (superuser_arg(get_role_oid(kingres_shard_table_owner(table), false)))
+	{
+		spi_stmt(sql);
+		return;
+	}
+	kingres_shard_owner_exec_begin(&st, table, sql);
+	PG_TRY();
+	{
+		spi_stmt(sql);
+		kingres_shard_owner_exec_check();
+	}
+	PG_FINALLY();
+	{
+		kingres_shard_owner_exec_end(&st);
+	}
+	PG_END_TRY();
+}
+
+/*
  * kingres.internal_attach_bucket(parent regclass, bucket int, bucket_count int)
  * (the third argument is the modulus of the bucket: see kingres_shard_bucket_modulus())
  *
@@ -1944,7 +1973,7 @@ kingres_internal_attach_bucket(PG_FUNCTION_ARGS)
 	kingres_shard_internal_ddl_enter();
 	PG_TRY();
 	{
-		spi_stmt(sql.data);
+		table_stmt(parent, sql.data);
 		/*
 		 * The check that spared the validation scan has done its work.  The
 		 * table is a bucket partition now, so this statement is one for the
@@ -1953,13 +1982,46 @@ kingres_internal_attach_bucket(PG_FUNCTION_ARGS)
 		resetStringInfo(&sql);
 		appendStringInfo(&sql, "ALTER TABLE %s.%s DROP CONSTRAINT IF EXISTS ks_bucket_check",
 						 quote_identifier(nsp), quote_identifier(part));
-		spi_stmt(sql.data);
+		table_stmt(parent, sql.data);
 	}
 	PG_FINALLY();
 	{
 		kingres_shard_internal_ddl_leave();
 	}
 	PG_END_TRY();
+	/*
+	 * The partition gets the owner of the table, as the other partitions have.  (A
+	 * move or a split may have been running during the update.)
+	 */
+	{
+		char	   *owner = kingres_shard_table_owner(parent);
+		List	   *leaves = find_all_inheritors(get_relname_relid(part, get_rel_namespace(parent)),
+												 AccessExclusiveLock, NULL);
+		ListCell   *lc;
+
+		kingres_shard_internal_ddl_enter();
+		PG_TRY();
+		{
+			foreach(lc, leaves)
+			{
+				Oid			leaf = lfirst_oid(lc);
+
+				if (strcmp(kingres_shard_table_owner(leaf), owner) == 0)
+					continue;
+				resetStringInfo(&sql);
+				appendStringInfo(&sql, "ALTER TABLE %s.%s OWNER TO %s",
+								 quote_identifier(get_namespace_name(get_rel_namespace(leaf))),
+								 quote_identifier(get_rel_name(leaf)),
+								 quote_identifier(owner));
+				spi_stmt(sql.data);
+			}
+		}
+		PG_FINALLY();
+		{
+			kingres_shard_internal_ddl_leave();
+		}
+		PG_END_TRY();
+	}
 	SPI_finish();
 	PG_RETURN_VOID();
 }
@@ -2062,6 +2124,15 @@ kingres_internal_detach_bucket(PG_FUNCTION_ARGS)
 	}
 
 	/*
+	 * What ANALYZE of the leftover, which gets another owner below, would still evaluate goes.  The lists below are read with a new snapshot, so
+	 * that they do not name what was dropped here.
+	 */
+	resetStringInfo(&sql);
+	appendStringInfo(&sql, "SELECT " KINGRES_SHARD_SCHEMA ".internal_strip_expressions(%s::pg_catalog.regclass)",
+					 quote_literal_cstr(quote_qualified_identifier(nsp, part)));
+	spi_stmt(sql.data);
+
+	/*
 	 * A user-partitioned bucket partition: its leaves keep the names <partition>_bNNNN, which a bucket that
 	 * comes back to this node needs again, and so do the names of their indexes.  They get names of the
 	 * orphan and go to schema kingres with it; dropping the orphan drops them.
@@ -2076,7 +2147,7 @@ kingres_internal_detach_bucket(PG_FUNCTION_ARGS)
 		if (SPI_execute_with_args("SELECT c.oid::pg_catalog.regclass::pg_catalog.text FROM pg_catalog.pg_inherits i "
 								  "JOIN pg_catalog.pg_class c ON c.oid OPERATOR(pg_catalog.=) i.inhrelid "
 								  "WHERE i.inhparent OPERATOR(pg_catalog.=) $1 ORDER BY c.relname",
-								  1, argtypes, values, NULL, true, 0) != SPI_OK_SELECT)
+								  1, argtypes, values, NULL, false, 0) != SPI_OK_SELECT)
 			elog(ERROR, "could not list the leaves of \"%s\"", part);
 		for (i = 0; i < SPI_processed; i++)
 			leaves = lappend(leaves, pstrdup(SPI_getvalue(SPI_tuptable->vals[i], SPI_tuptable->tupdesc, 1)));
@@ -2091,7 +2162,7 @@ kingres_internal_detach_bucket(PG_FUNCTION_ARGS)
 
 			resetStringInfo(&sql);
 			appendStringInfo(&sql, "SELECT %s::pg_catalog.regclass::pg_catalog.oid", quote_literal_cstr(leaf));
-			if (SPI_execute(sql.data, true, 1) != SPI_OK_SELECT || SPI_processed != 1)
+			if (SPI_execute(sql.data, false, 1) != SPI_OK_SELECT || SPI_processed != 1)
 				elog(ERROR, "could not find the leaf \"%s\"", leaf);
 			{
 				bool		isnull;
@@ -2101,7 +2172,7 @@ kingres_internal_detach_bucket(PG_FUNCTION_ARGS)
 			values[0] = ObjectIdGetDatum(leafoid);
 			if (SPI_execute_with_args("SELECT i.indexrelid::pg_catalog.regclass::pg_catalog.text FROM pg_catalog.pg_index i "
 									  "WHERE i.indrelid OPERATOR(pg_catalog.=) $1 ORDER BY i.indexrelid",
-									  1, argtypes, values, NULL, true, 0) != SPI_OK_SELECT)
+									  1, argtypes, values, NULL, false, 0) != SPI_OK_SELECT)
 				elog(ERROR, "could not list the indexes of \"%s\"", leaf);
 			for (i = 0; i < SPI_processed; i++)
 				lidx = lappend(lidx, pstrdup(SPI_getvalue(SPI_tuptable->vals[i], SPI_tuptable->tupdesc, 1)));
@@ -2145,7 +2216,7 @@ kingres_internal_detach_bucket(PG_FUNCTION_ARGS)
 		values[0] = ObjectIdGetDatum(partoid);
 		if (SPI_execute_with_args("SELECT i.indexrelid::pg_catalog.regclass::pg_catalog.text FROM pg_catalog.pg_index i "
 								  "WHERE i.indrelid OPERATOR(pg_catalog.=) $1 ORDER BY i.indexrelid",
-								  1, argtypes, values, NULL, true, 0) != SPI_OK_SELECT)
+								  1, argtypes, values, NULL, false, 0) != SPI_OK_SELECT)
 			elog(ERROR, "could not list the indexes of \"%s\"", part);
 		for (i = 0; i < SPI_processed; i++)
 			indexes = lappend(indexes, pstrdup(SPI_getvalue(SPI_tuptable->vals[i], SPI_tuptable->tupdesc, 1)));

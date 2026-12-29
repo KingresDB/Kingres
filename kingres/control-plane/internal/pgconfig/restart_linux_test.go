@@ -57,6 +57,10 @@ exit 0
 	if err := os.WriteFile(filepath.Join(dir, instance.MarkerName), mk, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// instance 101 is a standby: without standby.signal its start is refused (issue 120)
+	if err := os.WriteFile(filepath.Join(data, "standby.signal"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	pending := false
 	a := &Agent{Svc: svc, Self: "s1", needed: func(context.Context, int) bool { return pending }}
 	calls := func() string { b, _ := os.ReadFile(log); return string(b) }

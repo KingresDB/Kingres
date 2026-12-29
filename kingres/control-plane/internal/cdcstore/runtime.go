@@ -231,3 +231,12 @@ func (r Records) SetSummary(ctx context.Context, id int64, lagSeconds *float64, 
 		return err
 	})
 }
+
+// ResetRowsCopied sets the rows-copied counter of a table to zero: a snapshot that starts again from the first row (a kind that the runner process reads, started with no token)
+// must not add its rows to those of the attempts before it (ADR 0086, trial K-T3: 3 rows showed as 21).
+func (r Records) ResetRowsCopied(ctx context.Context, id int64, schema, table string) error {
+	return r.Run(ctx, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE kingres_cp.cdc_mirror_table SET rows_copied = 0 WHERE mirror_id = $1 AND source_schema = $2 AND source_table = $3 AND state = 'snapshotting'`, id, schema, table)
+		return err
+	})
+}

@@ -58,7 +58,12 @@ func (o *Ops) upgradeExtensionEverywhere(ctx context.Context, db, ext string) []
 		bad = append(bad, fmt.Sprintf("%s: %v", o.ServerHost, err))
 	}
 	if o.Fanout != nil {
-		for _, s := range o.others(ctx) {
+		// not o.others(): a list that cannot be read must not leave the other servers out without a word
+		servers, err := o.Fanout.Others(ctx)
+		if err != nil {
+			bad = append(bad, fmt.Sprintf("the other servers cannot be listed: %v", err))
+		}
+		for _, s := range servers {
 			if err := o.Fanout.Apply(ctx, s.ID, ApplyExtensionUpgrade, op); err != nil {
 				bad = append(bad, fmt.Sprintf("%s: %v", s.ID, err))
 			}

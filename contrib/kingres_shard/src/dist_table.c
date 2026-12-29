@@ -36,7 +36,10 @@
  */
 #include "postgres.h"
 
+#include "access/htup_details.h"
+#include "access/table.h"
 #include "catalog/pg_class.h"
+#include "catalog/pg_inherits.h"
 #include "catalog/pg_am_d.h"
 #include "catalog/pg_type_d.h"
 #include "executor/spi.h"
@@ -44,11 +47,15 @@
 #include "lib/stringinfo.h"
 #include "miscadmin.h"
 #include "storage/lmgr.h"
+#include "utils/array.h"
 #include "utils/builtins.h"
+#include "utils/fmgroids.h"
 #include "utils/guc.h"
 #include "utils/inval.h"
 #include "utils/lsyscache.h"
 #include "utils/memutils.h"
+#include "utils/rel.h"
+#include "utils/relcache.h"
 #include "utils/snapmgr.h"
 #include "utils/syscache.h"
 #include "utils/typcache.h"
@@ -60,6 +67,7 @@
 #include "dist_table.h"
 #include "node_admin.h"
 #include "node_conn.h"
+#include "owner_exec.h"
 #include "utility.h"
 
 PG_FUNCTION_INFO_V1(kingres_create_distributed_table);
@@ -213,13 +221,50 @@ kingres_shard_remote_table_script(Oid relid, const char *column)
 	MemoryContext callercxt = CurrentMemoryContext;
 	DdlSet		ddl;
 	StringInfoData script;
+	Oid			owner;
 
 	if (SPI_connect() != SPI_OK_CONNECT)
 		elog(ERROR, "SPI_connect failed");
+	initStringInfo(&script);
+	if (SPI_execute("SELECT pg_catalog.to_regprocedure('" KINGRES_SHARD_SCHEMA ".internal_shell_script(pg_catalog.regclass, pg_catalog.name)') IS NOT NULL", true, 0) != SPI_OK_SELECT)
+		elog(ERROR, "could not look for a function");
+	if (strcmp(SPI_getvalue(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1), "t") == 0)
+	{
+		Oid			argtypes[2] = {OIDOID, TEXTOID};
+		Datum		values[2];
+		char		nulls[2] = {' ', column != NULL ? ' ' : 'n'};
+		MemoryContext old;
+
+		values[0] = ObjectIdGetDatum(relid);
+		values[1] = column != NULL ? CStringGetTextDatum(column) : (Datum) 0;
+		if (SPI_execute_with_args("SELECT " KINGRES_SHARD_SCHEMA ".internal_shell_script($1::pg_catalog.oid::pg_catalog.regclass, $2::pg_catalog.name)",
+								  2, argtypes, values, nulls, false, 0) != SPI_OK_SELECT || SPI_processed != 1)
+			elog(ERROR, "could not read the statements that recreate table %u", relid);
+		old = MemoryContextSwitchTo(callercxt);
+		resetStringInfo(&script);
+		script.data = SPI_getvalue(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1);
+		MemoryContextSwitchTo(old);
+		SPI_finish();
+		return script.data;
+	}
+	/* objects of an older version: only the table of a superuser can be made this way */
+	{
+		HeapTuple	tup = SearchSysCache1(RELOID, ObjectIdGetDatum(relid));
+
+		if (!HeapTupleIsValid(tup))
+			elog(ERROR, "cache lookup failed for relation %u", relid);
+		owner = ((Form_pg_class) GETSTRUCT(tup))->relowner;
+		ReleaseSysCache(tup);
+	}
+	if (!superuser_arg(owner))
+		ereport(ERROR,
+				(errcode(ERRCODE_OBJECT_NOT_IN_PREREQUISITE_STATE),
+				 errmsg("the kingres_shard objects of this database are older than the library"),
+				 errhint("Run ALTER EXTENSION kingres_shard UPDATE on every node.")));
 	kingres_shard_fetch_ddl(relid, column, false, &ddl, callercxt);
 	SPI_finish();
 
-	initStringInfo(&script);
+	resetStringInfo(&script);
 	appendStringInfoString(&script, ddl.remote_pre.data);
 	appendStringInfoString(&script, ddl.both.data);
 	return script.data;
@@ -246,6 +291,30 @@ kingres_shard_remote_fk_script(Oid relid, const char *column)
 }
 
 /*
+ * The bucket partitions belong to the owner of their table (issue 124).
+ */
+static void
+append_owner(StringInfo buf, const char *nsp, const char *name, const char *owner)
+{
+	appendStringInfo(buf, "ALTER TABLE %s.%s OWNER TO %s;\n",
+					 quote_identifier(nsp), quote_identifier(name), quote_identifier(owner));
+}
+
+/* The name of the owner of a table. */
+char *
+kingres_shard_table_owner(Oid relid)
+{
+	HeapTuple	tp = SearchSysCache1(RELOID, ObjectIdGetDatum(relid));
+	Oid			owner;
+
+	if (!HeapTupleIsValid(tp))
+		elog(ERROR, "cache lookup failed for relation %u", relid);
+	owner = ((Form_pg_class) GETSTRUCT(tp))->relowner;
+	ReleaseSysCache(tp);
+	return GetUserNameFromId(owner, false);
+}
+
+/*
  * append_partitions
  *
  * Append the CREATE TABLE ... PARTITION OF statements for the buckets that
@@ -255,7 +324,7 @@ kingres_shard_remote_fk_script(Oid relid, const char *column)
 void
 kingres_shard_append_partitions(StringInfo buf, const char *nsp, const char *prefix, const char *parent,
 				  const KsColocation *coloc, int group, const char *with_clause,
-				  bool replica_full, const char *columnar_args)
+				  bool replica_full, const char *columnar_args, const char *owner)
 {
 	int			i;
 
@@ -278,6 +347,7 @@ kingres_shard_append_partitions(StringInfo buf, const char *nsp, const char *pre
 		if (columnar_args != NULL)
 			appendStringInfo(buf, "SELECT " KINGRES_SHARD_SCHEMA ".columnar_set_options(%s::pg_catalog.regclass, %s);\n",
 							 quote_literal_cstr(psprintf("%s.%s", quote_identifier(nsp), quote_identifier(part))), columnar_args);
+		append_owner(buf, nsp, part, owner);
 		pfree(part);
 	}
 }
@@ -365,7 +435,8 @@ kingres_shard_uses_non_heap_am(Oid relid)
 void
 kingres_shard_append_partition_tree(StringInfo buf, const char *nsp, const char *prefix, const char *parent,
 									const KsColocation *coloc, int group, const char *partby,
-									List *leafnames, List *leafbounds, List *leafams, List *leafopts)
+									List *leafnames, List *leafbounds, List *leafams, List *leafopts,
+									const char *owner)
 {
 	int			i;
 
@@ -386,6 +457,7 @@ kingres_shard_append_partition_tree(StringInfo buf, const char *nsp, const char 
 						 quote_identifier(nsp), quote_identifier(part),
 						 quote_identifier(nsp), quote_identifier(parent),
 						 kingres_shard_bucket_modulus(coloc, b), b, partby);
+		append_owner(buf, nsp, part, owner);
 		forfour(ln, leafnames, lb, leafbounds, la, leafams, lo, leafopts)
 		{
 			char	   *leaf = psprintf("%s_b%04d", (char *) lfirst(ln), b);
@@ -403,6 +475,7 @@ kingres_shard_append_partition_tree(StringInfo buf, const char *nsp, const char 
 			if (lfirst(lo) != NULL)
 				appendStringInfo(buf, "SELECT " KINGRES_SHARD_SCHEMA ".columnar_set_options(%s::pg_catalog.regclass, %s);\n",
 								 quote_literal_cstr(psprintf("%s.%s", quote_identifier(nsp), quote_identifier(leaf))), (char *) lfirst(lo));
+			append_owner(buf, nsp, leaf, owner);
 			pfree(leaf);
 		}
 		pfree(part);
@@ -629,6 +702,33 @@ check_table_for_sharding_mode(Oid relid, bool hash)
 }
 
 /*
+ * The partitions and the indexes, under the table's lock: an index, a trigger
+ * or a NOT NULL of a partition and ALTER INDEX ... SET do not lock the table.
+ */
+static void
+lock_partitions_and_indexes(Oid relid)
+{
+	List	   *tables = find_all_inheritors(relid, ExclusiveLock, NULL);
+	ListCell   *lc;
+
+	foreach(lc, tables)
+	{
+		Relation	rel = try_table_open(lfirst_oid(lc), NoLock);
+		List	   *indexes;
+		ListCell   *ic;
+
+		if (rel == NULL)
+			continue;
+		indexes = RelationGetIndexList(rel);
+		foreach(ic, indexes)
+			LockRelationOid(lfirst_oid(ic), ExclusiveLock);
+		list_free(indexes);
+		table_close(rel, NoLock);
+	}
+	list_free(tables);
+}
+
+/*
  * kingres.create_distributed_table(relation regclass, dist_column name,
  *									 colocate_with regclass, bucket_count int)
  *
@@ -676,6 +776,7 @@ kingres_create_distributed_table_body(PG_FUNCTION_ARGS)
 	List	   *leafopts = NIL;
 	char	   *columnar_args = NULL;
 	bool		replica_full;
+	char	   *owner;
 	int64		nread = 0;
 	int64		nacked = 0;
 
@@ -697,6 +798,7 @@ kingres_create_distributed_table_body(PG_FUNCTION_ARGS)
 	 */
 	require_read_committed();
 	LockRelationOid(relid, ExclusiveLock);
+	lock_partitions_and_indexes(relid);
 	relname = get_rel_name(relid);
 	if (relname == NULL)
 		ereport(ERROR,
@@ -716,6 +818,16 @@ kingres_create_distributed_table_body(PG_FUNCTION_ARGS)
 	/* 0. Every node must run this version (review finding S4-05). */
 	kingres_shard_run_spi("SELECT " KINGRES_SHARD_SCHEMA ".internal_require_version('" KINGRES_SHARD_EXT_VERSION "')",
 			0, NULL, NULL);
+
+	/* What GRANT and ALTER INDEX change, which no lock of the table stops: the catalog rows are locked before anything is read. */
+	if (superuser())
+	{
+		Oid			locktype = OIDOID;
+		Datum		lockrel = ObjectIdGetDatum(relid);
+
+		kingres_shard_run_spi("SELECT " KINGRES_SHARD_SCHEMA ".internal_lock_definition($1::pg_catalog.oid::pg_catalog.regclass)",
+							  1, &locktype, &lockrel);
+	}
 
 	/* 1. Validate the table and the column: the blockers of the report. */
 	memset(nulls, ' ', sizeof(nulls));
@@ -832,6 +944,9 @@ kingres_create_distributed_table_body(PG_FUNCTION_ARGS)
 	/* The storage parameters of the table: the bucket partitions get them (a partitioned table cannot have them). */
 	with_clause = kingres_shard_with_clause(relid, &reloptions, callercxt);
 
+	/* The bucket partitions get the owner of the table. */
+	owner = kingres_shard_table_owner(relid);
+
 	/* 3. The statements that recreate the table (before it is replaced). */
 	kingres_shard_fetch_ddl(relid, column, true, &ddl, callercxt);
 
@@ -848,9 +963,9 @@ kingres_create_distributed_table_body(PG_FUNCTION_ARGS)
 	resetStringInfo(&script);
 	appendStringInfoString(&script, ddl.both.data);
 	if (partby != NULL)
-		kingres_shard_append_partition_tree(&script, nspname, relname, shadow, placement, local_group, partby, leafnames, leafbounds, leafams, leafopts);
+		kingres_shard_append_partition_tree(&script, nspname, relname, shadow, placement, local_group, partby, leafnames, leafbounds, leafams, leafopts, owner);
 	else
-		kingres_shard_append_partitions(&script, nspname, relname, shadow, placement, local_group, with_clause, replica_full, columnar_args);
+		kingres_shard_append_partitions(&script, nspname, relname, shadow, placement, local_group, with_clause, replica_full, columnar_args, owner);
 	kingres_shard_run_spi(script.data, 0, NULL, NULL);
 
 	/*
@@ -871,9 +986,9 @@ kingres_create_distributed_table_body(PG_FUNCTION_ARGS)
 		appendStringInfoString(&script, ddl.remote_pre.data);
 		appendStringInfoString(&script, ddl.both.data);
 		if (partby != NULL)
-			kingres_shard_append_partition_tree(&script, nspname, relname, shadow, placement, n->group_id, partby, leafnames, leafbounds, leafams, leafopts);
+			kingres_shard_append_partition_tree(&script, nspname, relname, shadow, placement, n->group_id, partby, leafnames, leafbounds, leafams, leafopts, owner);
 		else
-			kingres_shard_append_partitions(&script, nspname, relname, shadow, placement, n->group_id, with_clause, replica_full, columnar_args);
+			kingres_shard_append_partitions(&script, nspname, relname, shadow, placement, n->group_id, with_clause, replica_full, columnar_args, owner);
 		kingres_shard_exec_on_node(kc, script.data);
 	}
 	kingres_shard_fault_point("distribute_after_shadow");
@@ -1051,6 +1166,7 @@ kingres_shard_copy_table_rows(Oid relid, List *conns)
 	char	   *rel = get_rel_name(relid);
 	StringInfoData collist;
 	StringInfoData query;
+	char	   *qualified;
 	Oid			argtypes[1] = {OIDOID};
 	Datum		values[1];
 	int			ncols;
@@ -1058,7 +1174,6 @@ kingres_shard_copy_table_rows(Oid relid, List *conns)
 	Portal		portal;
 	int			rows_per_batch;
 	int			nest;
-	SPIPlanPtr	plan;
 	MemoryContext batchcxt;
 	MemoryContext oldcxt;
 
@@ -1080,18 +1195,19 @@ kingres_shard_copy_table_rows(Oid relid, List *conns)
 	}
 	initStringInfo(&collist);
 	for (i = 0; i < SPI_processed; i++)
-		appendStringInfo(&collist, "%s%s", i ? ", " : "",
-						 SPI_getvalue(SPI_tuptable->vals[i], SPI_tuptable->tupdesc, 1));
+	{
+		char	   *name = SPI_getvalue(SPI_tuptable->vals[i], SPI_tuptable->tupdesc, 1);
+
+		appendStringInfo(&collist, "%s%s", i ? ", " : "", name);
+	}
+	qualified = pstrdup(quote_qualified_identifier(nsp, rel));
 
 	initStringInfo(&query);
 	appendStringInfo(&query, "SELECT %s FROM %s.%s", collist.data,
 					 quote_identifier(nsp), quote_identifier(rel));
-	plan = SPI_prepare(query.data, 0, NULL);
-	if (plan == NULL)
-		elog(ERROR, "could not prepare the copy of table \"%s\"", rel);
 	/* a fresh snapshot: the caller's was taken before the wait for the lock (copy_routed.c) */
 	PushActiveSnapshot(GetTransactionSnapshot());
-	portal = SPI_cursor_open(NULL, plan, NULL, NULL, true);
+	portal = kingres_shard_owner_cursor_open(relid, query.data, 0, NULL, NULL);
 
 	rows_per_batch = Max(1, 20000 / ncols);
 	batchcxt = AllocSetContextCreate(CurrentMemoryContext, "kingres_shard row copy batch",
@@ -1103,11 +1219,16 @@ kingres_shard_copy_table_rows(Oid relid, List *conns)
 	for (;;)
 	{
 		StringInfoData sql;
-		const char **params;
+		StringInfoData stmt;
+		Datum	   *elems;
+		bool	   *elemnulls;
+		int			dims[1];
+		int			lbs[1] = {1};
 		int			nrows;
 		int			r;
 		int			c;
 		ListCell   *lc;
+		const char *param[1];
 
 		SPI_cursor_fetch(portal, true, rows_per_batch);
 		if (SPI_processed == 0)
@@ -1115,27 +1236,38 @@ kingres_shard_copy_table_rows(Oid relid, List *conns)
 		nrows = (int) SPI_processed;
 
 		oldcxt = MemoryContextSwitchTo(batchcxt);
-		params = palloc(sizeof(char *) * nrows * ncols);
-		initStringInfo(&sql);
-		appendStringInfo(&sql, "%sINSERT INTO %s.%s (%s) OVERRIDING SYSTEM VALUE VALUES ",
-						 KS_REFWRITE_MARKER, quote_identifier(nsp), quote_identifier(rel), collist.data);
+		elems = palloc(sizeof(Datum) * nrows * ncols);
+		elemnulls = palloc(sizeof(bool) * nrows * ncols);
+		initStringInfo(&stmt);
+		appendStringInfo(&stmt, "%sINSERT INTO %s (%s) OVERRIDING SYSTEM VALUE VALUES ",
+						 KS_REFWRITE_MARKER, qualified, collist.data);
 		for (r = 0; r < nrows; r++)
 		{
-			appendStringInfo(&sql, "%s(", r ? ", " : "");
+			appendStringInfo(&stmt, "%s(", r ? ", " : "");
 			for (c = 0; c < ncols; c++)
 			{
-				appendStringInfo(&sql, "%s$%d", c ? ", " : "", r * ncols + c + 1);
-				params[r * ncols + c] = SPI_getvalue(SPI_tuptable->vals[r],
-													 SPI_tuptable->tupdesc, c + 1);
+				char	   *v = SPI_getvalue(SPI_tuptable->vals[r], SPI_tuptable->tupdesc, c + 1);
+
+				appendStringInfo(&stmt, "%s$%d", c ? ", " : "", r * ncols + c + 1);
+				elemnulls[r * ncols + c] = (v == NULL);
+				elems[r * ncols + c] = v != NULL ? CStringGetTextDatum(v) : (Datum) 0;
 			}
-			appendStringInfoChar(&sql, ')');
+			appendStringInfoChar(&stmt, ')');
 		}
+		dims[0] = nrows * ncols;
+		param[0] = OidOutputFunctionCall(F_ARRAY_OUT,
+										 PointerGetDatum(construct_md_array(elems, elemnulls, 1, dims, lbs,
+																			TEXTOID, -1, false, TYPALIGN_INT)));
+		initStringInfo(&sql);
+		/* the rows are written as the owner of the table (owner_exec.c) */
+		appendStringInfo(&sql, "SELECT " KINGRES_SHARD_SCHEMA ".internal_as_owner(%s::pg_catalog.regclass, %s, $1::pg_catalog.text[])",
+						 quote_literal_cstr(qualified), quote_literal_cstr(stmt.data));
 		MemoryContextSwitchTo(oldcxt);
 
 		foreach(lc, conns)
 		{
 			PGresult   *res = kingres_shard_exec_params((KsConn *) lfirst(lc), sql.data,
-														 nrows * ncols, NULL, params, true);
+														 1, NULL, param, true);
 
 			PQclear(res);
 		}

@@ -31,12 +31,13 @@ const (
 	CodePlanError       = "plan_error"             // the plan of a transaction cannot be made (a table without a key, an event of a structure that was not announced)
 	CodeRunnerFailing   = "runner_failing"         // the runner failed more often than cdc.runnerMaxRestarts in an hour
 	CodePositionLost    = "position_lost"
+	CodeSchemaHistory   = "schema_history_failed" // the connector cannot process a DDL statement of the source (a lost schema history that cannot replay it, or a statement its parser cannot read)
 )
 
 // runnerPauses are the codes of the runner (cdcframe.Error) that are decided by the setup or by a value and are the same at every start; position_lost and txn_incomplete
 // stop the mirror as broken, the others as paused.
 var runnerPauses = map[string]bool{
-	"unrepresentable_value": true, "conversion_failed": true, CodeRowTooLarge: true, "bad_start": true, "property_rejected": true, "runner_incompatible": true,
+	"unrepresentable_value": true, "conversion_failed": true, "zero_date_in_key": true, CodeRowTooLarge: true, "bad_start": true, "property_rejected": true, "runner_incompatible": true,
 	"conversion_selftest_failed": true, "driver_digest_mismatch": true, "peer_refused": true, "signal_refused": true, "unknown_frame": true, "bad_frame": true,
 }
 
@@ -54,6 +55,11 @@ func Classify(err error) (Verdict, bool) {
 			return Verdict{cdcmirror.Paused, fe.Code, clip(fe.Message + " (raise cdc.frameMaxBytes, at most 64 MiB, and the frame bound of the runner's own unit, or exclude the column from the mirror, then resume)")}, true
 		case runnerPauses[fe.Code]:
 			return Verdict{cdcmirror.Paused, fe.Code, clip(fe.Message)}, true
+		case fe.Code == "engine_failed" && strings.Contains(fe.Message, "ParsingException"):
+			// The connector could not replay a DDL statement of the source against the schema history it has. It happens when the history was lost (a pod that moved on Kubernetes) and the
+			// source changed a column while the mirror was down (a rename or a drop): the same statement fails at every start, so a restart does not cure it, and the mirror would otherwise
+			// stay "streaming" and retry for ever without moving.
+			return Verdict{cdcmirror.Paused, CodeSchemaHistory, clip(fe.Message + " (the connector could not process a DDL statement of the source; two causes are possible. If the schema history was lost (on Kubernetes after the pod moved) and a column was renamed or dropped while the mirror was down, the statement cannot be replayed: stop the mirror, drop or rename its target tables (a new mirror refuses a table that exists), and start a new mirror. If the statement is one the connector's parser cannot read, it fails again at every start: change or avoid that statement at the source, then resume the mirror)")}, true
 		}
 		return Verdict{}, false
 	}
