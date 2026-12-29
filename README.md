@@ -17,7 +17,7 @@ directory; the rest of this tree is the PostgreSQL source it is based on.  It
 is built for PostgreSQL 19 (this branch) and for PostgreSQL 18 (branch
 `kingres-18`), from one source of each extension.
 
-**Status.**  The current release is 0.6.0 (@DATE@), tagged
+**Status.**  The current release is 0.6.0 (2026-12-29), tagged
 `kingres-0.6.0-pg18` and `kingres-0.6.0-pg19`; the GitHub releases
 [kingres-0.6.0-pg18](https://github.com/KingresDB/Kingres/releases/tag/kingres-0.6.0-pg18)
 and

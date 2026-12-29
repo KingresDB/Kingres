@@ -26,7 +26,7 @@ Also useful: [../../CHANGELOG.md](../../CHANGELOG.md) (what changed), [../../REA
 
 ## How to read the markers
 
-The guide describes release 0.6.0 (@DATE@, tags `kingres-0.6.0-pg18` and `kingres-0.6.0-pg19`; REST contract 0.62.0, `kingres_shard` 0.15, `kingres_timepart` 0.6, `kingres_ledger` 0.3, `kingres_columnar` 0.2, `kingres_sketch` 1.0), checked against its code. It is the current release ([install.md](install.md) names it). The releases 0.1.0, 0.1.1 (2026-11-28), 0.2.0 (2026-11-30), 0.2.1 and 0.2.2 (both 2026-12-02), 0.2.3 (2026-12-04), 0.3.0 (2026-12-05), 0.3.1 (2026-12-07), 0.4.0 (2026-12-12), 0.4.1 (2026-12-13), 0.5.0 (2026-12-15), 0.5.1 (2026-12-16), 0.5.2 (2026-12-17), 0.5.3 and 0.5.4 (both 2026-12-19), 0.5.5 (2026-12-20) and 0.5.6 (2026-12-21) are superseded. A boundary that the design leaves open carries the word **Open**. Do not rely on it in production.
+The guide describes release 0.6.0 (2026-12-29, tags `kingres-0.6.0-pg18` and `kingres-0.6.0-pg19`; REST contract 0.62.0, `kingres_shard` 0.15, `kingres_timepart` 0.6, `kingres_ledger` 0.3, `kingres_columnar` 0.2, `kingres_sketch` 1.0), checked against its code. It is the current release ([install.md](install.md) names it). The releases 0.1.0, 0.1.1 (2026-11-28), 0.2.0 (2026-11-30), 0.2.1 and 0.2.2 (both 2026-12-02), 0.2.3 (2026-12-04), 0.3.0 (2026-12-05), 0.3.1 (2026-12-07), 0.4.0 (2026-12-12), 0.4.1 (2026-12-13), 0.5.0 (2026-12-15), 0.5.1 (2026-12-16), 0.5.2 (2026-12-17), 0.5.3 and 0.5.4 (both 2026-12-19), 0.5.5 (2026-12-20) and 0.5.6 (2026-12-21) are superseded. A boundary that the design leaves open carries the word **Open**. Do not rely on it in production.
 
 ## KingresDB in one page
 
