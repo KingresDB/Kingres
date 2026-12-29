@@ -35,6 +35,7 @@ const (
 	ItemInsertOnly     = "insert_only"
 	ItemUnlogged       = "type_refused:unlogged_table"
 	ItemIdentityFull   = "type_refused:replica_identity_full"
+	ItemDeferrableKey  = "type_refused:deferrable_key"
 	ItemReservedSchema = "name_refused:reserved_schema"
 	ItemLogMessage     = "source_log_message"
 	ItemNoEmit         = "source_not_ready:emit_message_privilege"
@@ -87,6 +88,8 @@ type PreflightRequest struct {
 	IncrementalMinBytes int64
 	// CanEmitMessage is whether the source's role has EXECUTE on pg_logical_emit_message (read from the catalog, never by trying: trial X8).
 	CanEmitMessage bool
+	// InsertOnly are the tables ("schema.table") that the request declares append-only.
+	InsertOnly map[string]bool
 }
 
 // MinMajor and MaxMajor are the supported majors of a PostgreSQL source.
@@ -94,6 +97,38 @@ const (
 	MinMajor = 15
 	MaxMajor = 19
 )
+
+// NoKeyText says why a table of a PostgreSQL source without a key is refused and what to do.
+func NoKeyText(table string) string {
+	return "The table " + table + " has no primary key that the copy and the changes can use, and a table without one cannot be mirrored (also not as insert-only). " +
+		"Add a primary key at the source (with the default replica identity) and run the preflight again, or leave the table out of the mirror."
+}
+
+// NoPrimaryKeyText refuses a table that has a replica identity index and no primary key and is not declared append-only: its start would fail.
+func NoPrimaryKeyText(table string) string {
+	return "The table " + table + " has a replica identity index and no primary key: it can be mirrored only as append-only (insertOnly), and its UPDATE and DELETE are then left out. " +
+		"Add a primary key at the source, declare the table insertOnly, or leave it out of the mirror."
+}
+
+// DeferrableKeyText refuses a table whose primary key is deferrable.
+func DeferrableKeyText(table string) string {
+	return "The primary key of the table " + table + " is deferrable, and the source does not identify changed rows by such a key: publishing the table would make the application's own UPDATE and DELETE on it fail. " +
+		"Make the key NOT DEFERRABLE (drop the constraint and add it again) or leave the table out of the mirror."
+}
+
+// TableRefusal is a blocker about the key of one table.
+type TableRefusal struct{ Table, Code, Text string }
+
+// KeyRefusals returns the blockers that the preflight has about the keys of the tables of the facts; insertOnly is by table ("schema.table").
+func KeyRefusals(f intransfer.SourceFacts, insertOnly map[string]bool) []TableRefusal {
+	var out []TableRefusal
+	for _, it := range PGPreflight(f, PreflightRequest{CanEmitMessage: true, InsertOnly: insertOnly}).Items {
+		if it.Severity == SevBlocker && (it.ID == ItemNoKey || it.ID == ItemDeferrableKey) {
+			out = append(out, TableRefusal{it.Subject, it.ID, it.Text})
+		}
+	}
+	return out
+}
 
 // PGPreflight makes the report. The tables are the selected ones of the facts (f.Selected).
 func PGPreflight(f intransfer.SourceFacts, req PreflightRequest) Report {
@@ -163,11 +198,22 @@ func PGPreflight(f intransfer.SourceFacts, req PreflightRequest) Report {
 		case t.Identity == 'f':
 			add(ItemIdentityFull, SevBlocker, q, "REPLICA IDENTITY FULL is not supported (the key of a row is the key of the table).")
 			continue
-		case !t.HasKey:
-			// rule T-key: no key, no update or delete can be matched; the table can only be mirrored insert-only, by a named acknowledgement
-			add(ItemInsertOnly, SevAcknowledge, q, "The table has no key: only its inserts can be mirrored, and its updates and deletes would be left out.")
-			r.Methods[q] = "initial"
+		case t.DeferrableKey:
+			add(ItemDeferrableKey, SevBlocker, q, DeferrableKeyText(q))
 			continue
+		case !t.HasKey:
+			// rule T-key: the first copy reads a table in chunks in the order of its key, so a table without one cannot be copied, not even as insert-only. HasKey is the
+			// key the reader uses: the primary key under the default replica identity, or the index named by REPLICA IDENTITY USING INDEX.
+			add(ItemNoKey, SevBlocker, q, NoKeyText(q))
+			continue
+		}
+		// a replica identity index without a primary key: the table of the target has no key to match an update or a delete by, so only inserts are carried
+		if t.Identity == 'i' && !t.PrimaryKey {
+			if !req.InsertOnly[q] {
+				add(ItemNoKey, SevBlocker, q, NoPrimaryKeyText(q))
+				continue
+			}
+			add(ItemInsertOnly, SevAcknowledge, q, "The table "+q+" has no primary key, only a replica identity index: its inserts are mirrored, and its UPDATE and DELETE are left out of the target.")
 		}
 		for _, k := range t.KeyColumns {
 			if slices.Contains(lost, k) {

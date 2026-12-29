@@ -399,3 +399,11 @@ func hasUnavailable(r cce.Row) bool {
 
 // ErrNoKey is returned for a table that has no key: it cannot be copied in chunks (rule T-key).
 var ErrNoKey = errors.New("cdcnative: the table has no key")
+
+// NoKeyError is ErrNoKey with the table ("schema.table" of the source).
+type NoKeyError struct{ Table string }
+
+func (e *NoKeyError) Error() string { return ErrNoKey.Error() + ": " + e.Table }
+
+// Unwrap keeps errors.Is(err, ErrNoKey) true.
+func (e *NoKeyError) Unwrap() error { return ErrNoKey }

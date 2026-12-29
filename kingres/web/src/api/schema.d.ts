@@ -8201,7 +8201,7 @@ export interface paths {
          * Create a mirror (draft)
          * @description Added in 0.56.0 (phase 25, change data capture). Records a mirror in the state `draft`: the source, the target database, the tables and their targets,
          *     `nameCase`, `onTruncate` (default `block`, with a per-table override), `onBlockedTable` (default `pause`) and `snapshotMode`. Nothing is connected or
-         *     made. 409 `already_exists`: the name is taken. 400 `validation_failed`. A Db2 mirror names its heartbeat table in `options` (`heartbeatTable`, `heartbeatTableSeconds`, see `CdcMirrorOptions`); the members are checked here (400 on the member `/options/heartbeatTable`, a table for a source that is not Db2 included) and the table is checked at the source by the preflight. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over
+         *     made. A table of a PostgreSQL source is refused (400 `validation_failed` on `/tables/<n>`) without a primary key or a replica identity index (code `tables_without_key`, also with `insertOnly`), with a replica identity index and no primary key unless `insertOnly` (`tables_without_key`), and with a deferrable primary key as its replica identity (`type_refused:deferrable_key`); a source that cannot be read at that moment leaves this to the preflight. 409 `already_exists`: the name is taken. 400 `validation_failed`. A Db2 mirror names its heartbeat table in `options` (`heartbeatTable`, `heartbeatTableSeconds`, see `CdcMirrorOptions`); the members are checked here (400 on the member `/options/heartbeatTable`, a table for a source that is not Db2 included) and the table is checked at the source by the preflight. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over
          *     TLS.
          */
         post: operations["createCdcMirror"];
@@ -8231,13 +8231,15 @@ export interface paths {
          * Change a mirror
          * @description Added in 0.56.0 (phase 25, change data capture). Changes `nameCase`, `onBlockedTable`, `snapshotMode`, the options or the tables, while the mirror is
          *     `draft`, `ready` or `paused`. 409 `mirror_active` otherwise. `onTruncate` is changed by `updateCdcMirrorSettings`, which also works on a running
-         *     mirror. `options` replaces the whole object; its heartbeat members are checked as at the creation (422). Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
+         *     mirror. `options` replaces the whole object; its heartbeat members are checked as at the creation (422). A list of tables is checked for keys as at the creation. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
          */
         put: operations["updateCdcMirror"];
         post?: never;
         /**
          * Delete a mirror
-         * @description Added in 0.56.0 (phase 25, change data capture). Starts the task `cdc.abandon` (subject type `cdc`, id the mirror): removes what the mirror made. Only
+         * @description Added in 0.56.0 (phase 25, change data capture). Starts the task `cdc.abandon` (subject type `cdc`, id the mirror): removes what the mirror made. A target
+         *     table that the mirror still guards and that holds no row (a start that failed in the middle) is dropped; one that holds rows is kept, and the task fails and
+         *     names it until it is released. Only
          *     for a mirror in `draft`, `ready`, `failed` or `stopped`. 409 `cutover_open` in `cutover`, 409 `finish_committed` in `finishing`, 409 `mirror_active`
          *     otherwise. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request over TLS.
          */
@@ -8616,8 +8618,8 @@ export interface paths {
         put?: never;
         /**
          * Release orphan tables
-         * @description Added in 0.56.0 (phase 25, change data capture). Starts the task `cdc.release`: removes the guard of tables whose mirror no longer exists (an orphan
-         *     guard after a restore or a deleted record). Body: the database and the tables. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request
+         * @description Added in 0.56.0 (phase 25, change data capture). Starts the task `cdc.release`: removes the guard of tables that no active mirror uses: a mirror that is gone (an orphan
+         *     guard after a restore or a deleted record), or one that failed or stopped. The tables keep their rows and go to the requesting role. Body: the database and the tables. Needs `cdc.enabled` (403 `cdc_disabled` while it is off) and a request
          *     over TLS.
          */
         post: operations["releaseCdcMirrorTables"];
@@ -20419,7 +20421,10 @@ export interface components {
             distribution?: {
                 [key: string]: unknown;
             };
-            /** @default false */
+            /**
+             * @description The table is append-only. A table of a PostgreSQL source with a replica identity index and no primary key is accepted only so, and its updates and deletes are left out. A table without any such key is refused also with it.
+             * @default false
+             */
             insertOnly?: boolean;
             /**
              * @default inherit
@@ -20496,7 +20501,7 @@ export interface components {
             /** @enum {string} */
             state: "pending" | "snapshotting" | "mirrored" | "blocked" | "failed" | "excluded" | "released";
             insertOnly: boolean;
-            /** @description Why the table is blocked, for example `truncate_seen` or `structure_changed`. */
+            /** @description Why the table is blocked, for example `truncate_seen`, `structure_changed` or `tables_without_key` (a table without a key in a mirror that 0.6.0 started). */
             blockedCode: string | null;
             /** Format: int64 */
             skippedEvents: number;

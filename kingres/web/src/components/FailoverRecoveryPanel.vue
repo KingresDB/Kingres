@@ -26,7 +26,6 @@ const MILESTONE: Record<string, string> = {
 const SOURCE: Record<string, string> = {
   recorded: 'recorded by KingresDB',
   external: 'reported by a client',
-  unknown: 'not recorded',
 }
 const DURATION: Record<string, string> = {
   detected: '',
@@ -85,9 +84,14 @@ const DURATION: Record<string, string> = {
                   <span v-else class="muted">unknown</span>
                 </td>
                 <td>
-                  {{ SOURCE[m.source] ?? m.source }}
+                  <!-- The time column already says "not recorded": here only the reason follows, if there is one. -->
+                  <template v-if="m.source !== 'unknown'">{{
+                    SOURCE[m.source] ?? m.source
+                  }}</template>
+                  <template v-else-if="!m.detail">none</template>
                   <template v-if="m.detail"
-                    >: <SafeName :value="m.detail" kind="text" :max="200"
+                    ><template v-if="m.source !== 'unknown'">: </template
+                    ><SafeName :value="m.detail" kind="text" :max="200"
                   /></template>
                 </td>
               </tr>

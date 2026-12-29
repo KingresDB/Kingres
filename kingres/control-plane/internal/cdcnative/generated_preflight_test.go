@@ -61,7 +61,7 @@ func TestPreflightAsksForGeneratedColumnsOfATableWithoutAKey(t *testing.T) {
 	for _, it := range r.Items {
 		got[it.ID] = it.Subject
 	}
-	if got[ItemGenerated] != "public.log.g" || got[ItemInsertOnly] != "public.log" {
+	if got[ItemGenerated] != "public.log.g" || got[ItemNoKey] != "public.log" {
 		t.Errorf("%+v", r.Items)
 	}
 }

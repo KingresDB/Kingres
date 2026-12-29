@@ -73,8 +73,12 @@ type SourceTableFacts struct {
 	Identity     byte // pg_class.relreplident: d, n, f or i
 	HasKey       bool // the stream can find the row of an update or delete: a primary key (identity d) or a replica identity index (identity i)
 	KeyColumns   []string
-	NotOwned     bool // the role neither owns the table nor is a member of its owner
-	Columns      []SourceColumn
+	PrimaryKey   bool // the table has a primary key, deferrable or not
+	// DeferrableKey: the replica identity is the default and the primary key is deferrable. PostgreSQL does not identify changed rows by such a key, so a table in a
+	// publication that publishes updates and deletes refuses the application's own UPDATE and DELETE.
+	DeferrableKey bool
+	NotOwned      bool // the role neither owns the table nor is a member of its owner
+	Columns       []SourceColumn
 	// Structure is the table as the stream's Relation message will describe it (generated columns are not sent, unless the publication of the stream publishes
 	// the stored ones), and Digest is its digest in hex: the stream's
 	// Relation messages are compared with it (the type names the stream uses come from TypeNamer).
@@ -239,11 +243,13 @@ func readTables(ctx context.Context, q Querier, f *SourceFacts) error {
 	rows, err := q.Query(ctx, `SELECT c.oid::int8, n.nspname::text, c.relname::text, c.relkind = 'p', c.relpersistence::text, pg_total_relation_size(c.oid), c.reltuples::int8, c.relreplident::text,
  (SELECT pn.nspname || '.' || pc.relname FROM pg_inherits i JOIN pg_class pc ON pc.oid = i.inhparent JOIN pg_namespace pn ON pn.oid = pc.relnamespace
    WHERE i.inhrelid = c.oid AND c.relispartition),
- (c.relreplident = 'd' AND EXISTS (SELECT 1 FROM pg_index x WHERE x.indrelid = c.oid AND x.indisprimary))
-  OR (c.relreplident = 'i' AND EXISTS (SELECT 1 FROM pg_index x WHERE x.indrelid = c.oid AND x.indisreplident)),
+ (c.relreplident = 'd' AND EXISTS (SELECT 1 FROM pg_index x WHERE x.indrelid = c.oid AND x.indisprimary AND x.indimmediate AND x.indisvalid))
+  OR (c.relreplident = 'i' AND EXISTS (SELECT 1 FROM pg_index x WHERE x.indrelid = c.oid AND x.indisreplident AND x.indisvalid)),
  coalesce((SELECT array_agg(a.attname::text ORDER BY k.ord) FROM pg_index x CROSS JOIN LATERAL unnest(x.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord)
    JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum
-   WHERE x.indrelid = c.oid AND CASE WHEN c.relreplident = 'i' THEN x.indisreplident WHEN c.relreplident = 'd' THEN x.indisprimary ELSE false END), '{}'::text[]),
+   WHERE x.indrelid = c.oid AND CASE WHEN c.relreplident = 'i' THEN x.indisreplident WHEN c.relreplident = 'd' THEN x.indisprimary AND x.indimmediate AND x.indisvalid ELSE false END), '{}'::text[]),
+ EXISTS (SELECT 1 FROM pg_index x WHERE x.indrelid = c.oid AND x.indisprimary),
+ c.relreplident = 'd' AND EXISTS (SELECT 1 FROM pg_index x WHERE x.indrelid = c.oid AND x.indisprimary AND NOT x.indimmediate),
  NOT (pg_has_role(current_user, c.relowner, 'USAGE') OR (SELECT rolsuper FROM pg_roles WHERE rolname = current_user))
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE c.relkind IN ('r', 'p') AND `+userSchemaFilter+` ORDER BY n.nspname, c.relname`)
@@ -256,7 +262,7 @@ WHERE c.relkind IN ('r', 'p') AND `+userSchemaFilter+` ORDER BY n.nspname, c.rel
 		var oid int64
 		var pers, ident string
 		var parent *string
-		if err := rows.Scan(&oid, &t.Schema, &t.Name, &t.Partitioned, &pers, &t.SizeBytes, &t.RowEstimate, &ident, &parent, &t.HasKey, &t.KeyColumns, &t.NotOwned); err != nil {
+		if err := rows.Scan(&oid, &t.Schema, &t.Name, &t.Partitioned, &pers, &t.SizeBytes, &t.RowEstimate, &ident, &parent, &t.HasKey, &t.KeyColumns, &t.PrimaryKey, &t.DeferrableKey, &t.NotOwned); err != nil {
 			rows.Close()
 			return err
 		}
@@ -420,7 +426,7 @@ func inputOf(f SourceFacts) livetransfer.InInput {
 		Replication: f.Replication || f.Super, CanLogin: f.CanLogin, Selected: f.Selected, Extensions: f.Extensions, LargeObjects: f.LargeObjects, Publication: f.Publication,
 		NoCreate: f.NoCreate, StructureDigests: map[string]string{}}
 	for _, t := range f.Tables {
-		in.Tables = append(in.Tables, livetransfer.SourceTable{Schema: t.Schema, Name: t.Name, HasKey: t.HasKey, Persistence: t.Persistence, SizeBytes: t.SizeBytes, NotOwned: t.NotOwned})
+		in.Tables = append(in.Tables, livetransfer.SourceTable{Schema: t.Schema, Name: t.Name, HasKey: t.HasKey, DeferrableKey: t.DeferrableKey, Persistence: t.Persistence, SizeBytes: t.SizeBytes, NotOwned: t.NotOwned})
 		in.StructureDigests[t.QName()] = t.Digest
 	}
 	return in

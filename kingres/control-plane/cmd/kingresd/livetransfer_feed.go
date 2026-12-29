@@ -142,14 +142,15 @@ func (f liveFeed) Report(ctx context.Context, req livetransfer.StartRequest) (li
 const groupFactsSQL = `SELECT current_setting('wal_level'), current_setting('max_replication_slots'), (SELECT count(*) FROM pg_catalog.pg_replication_slots)::text,
 	current_setting('max_wal_senders'), (SELECT count(*) FROM pg_catalog.pg_stat_replication)::text, (SELECT count(*) FROM pg_catalog.pg_largeobject_metadata)::text`
 
-// leavesSQL lists the leaves of one published table on a group with what the replica identity needs: the setting, whether there is a primary key, and whether the
-// chosen index is unique, immediate and over NOT NULL columns.
+// leavesSQL lists the leaves of one published table on a group with what the replica identity needs: the setting, whether there is a primary key that PostgreSQL identifies rows by (immediate and valid), and whether the
+// chosen index is unique, immediate, valid and over NOT NULL columns. pg_partition_tree gives no row for a table that is neither partitioned nor a partition, so a plain table (a
+// reference table for one) is its own leaf here.
 const leavesSQL = `SELECT n.nspname::text, c.relname::text, c.relreplident::text,
-	EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indrelid = c.oid AND i.indisprimary)::text,
-	EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indrelid = c.oid AND i.indisreplident AND i.indisunique AND i.indimmediate
+	EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indrelid = c.oid AND i.indisprimary AND i.indimmediate AND i.indisvalid)::text,
+	EXISTS (SELECT 1 FROM pg_catalog.pg_index i WHERE i.indrelid = c.oid AND i.indisreplident AND i.indisunique AND i.indimmediate AND i.indisvalid
 		AND NOT EXISTS (SELECT 1 FROM unnest(i.indkey) k JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = k WHERE NOT a.attnotnull))::text
-	FROM pg_catalog.pg_partition_tree($1::text::regclass) pt JOIN pg_catalog.pg_class c ON c.oid = pt.relid JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-	WHERE pt.isleaf ORDER BY 1, 2`
+	FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+	WHERE (c.oid = $1::text::regclass AND c.relkind = 'r') OR c.oid IN (SELECT pt.relid FROM pg_catalog.pg_partition_tree($1::text::regclass) pt WHERE pt.isleaf) ORDER BY 1, 2`
 
 func (f liveFeed) readGroup(ctx context.Context, db string, g livetransfer.GroupPlan, tables []livetransfer.Table) (livetransfer.GroupFacts, []livetransfer.LeafFacts, int, []livetransfer.TableDependency, error) {
 	gf := livetransfer.GroupFacts{Group: g.Group, Major: g.Major}

@@ -1485,7 +1485,7 @@ const entries: Record<ProblemCode, Entry> = {
   tables_without_key: {
     tone: 'warning',
     heading: 'A table has no key',
-    message: 'A table without a primary key or a unique key cannot be mirrored.',
+    message: 'A table without a primary key cannot be mirrored (a unique index counts only as the replica identity, and then only as append-only).',
     withDetail: true,
   },
   name_collision: {

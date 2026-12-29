@@ -20,6 +20,7 @@ import (
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdccutover"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcguard"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdckeeper"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcnative"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcrun"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsettings"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cdcsource"
@@ -218,6 +219,9 @@ func (d *Driver) abandon(ctx context.Context, in TaskInput) error {
 	if err := d.clearSourceLeftovers(ctx, in.MirrorID); err != nil {
 		return err
 	}
+	if err := d.clearTargetTables(ctx, in.MirrorID); err != nil {
+		return err
+	}
 	if err := d.clearTargetProgress(ctx, in.MirrorID); err != nil {
 		return err
 	}
@@ -334,6 +338,8 @@ type Runtime struct {
 	Capability func(ctx context.Context) ([]string, error)
 	// CheckStartFn is the check of the start made in the request (Driver.CheckStart).
 	CheckStartFn func(ctx context.Context, mirrorID int64, req map[string]any) error
+	// KeyRefusalsFn is the check of the keys made where a mirror is created or its tables are changed (Driver.KeyRefusals); nil: no check there.
+	KeyRefusalsFn func(ctx context.Context, sourceID int64, insertOnly map[string]bool) []cdcnative.TableRefusal
 	// Container says that the cluster was formed by the Kubernetes chart or operator (orchestrator: kubernetes); Sidecar says that this server has the runner sidecar (the chart value
 	// cdc.enabled; KINGRES_CDC_SOCKET is set). Without it a source of a Debezium kind is refused there (RequireHost); a PostgreSQL source is not.
 	Container, Sidecar bool
@@ -489,4 +495,12 @@ func (r *Runtime) RequireHost(ctx context.Context, sourceKind string, runnerRunn
 		}
 	}
 	return nil
+}
+
+// KeyRefusals implements the handler's interface.
+func (r *Runtime) KeyRefusals(ctx context.Context, sourceID int64, insertOnly map[string]bool) []cdcnative.TableRefusal {
+	if r.KeyRefusalsFn == nil {
+		return nil
+	}
+	return r.KeyRefusalsFn(ctx, sourceID, insertOnly)
 }

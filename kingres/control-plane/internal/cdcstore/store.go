@@ -722,6 +722,14 @@ func (r Records) AppendEvent(ctx context.Context, id int64, code, table string, 
 	return r.Run(ctx, func(tx pgx.Tx) error { return journal(ctx, tx, id, code, table, detail) })
 }
 
+// HasEvent says whether the journal of the mirror has an entry with the code.
+func (r Records) HasEvent(ctx context.Context, id int64, code string) (has bool, err error) {
+	err = r.Run(ctx, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM kingres_cp.cdc_mirror_event WHERE mirror_id = $1 AND code = $2)`, id, code).Scan(&has)
+	})
+	return has, err
+}
+
 // ListEvents returns up to limit entries older than before (0: the newest), newest first.
 func (r Records) ListEvents(ctx context.Context, id int64, before int64, limit int) ([]Event, error) {
 	if limit < 1 || limit > 500 {

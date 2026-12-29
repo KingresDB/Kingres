@@ -125,6 +125,8 @@ func TestFormat(t *testing.T) {
 		{sharedBuf, "16384", "128MB"}, {sharedBuf, "16", "128kB"}, {workMem, "4096", "4MB"}, {workMem, "65", "65kB"},
 		{stmtTO, "0", "0"}, {stmtTO, "60000", "1min"}, {stmtTO, "1500", "1500ms"}, {stmtTO, "-1", "-1"}, {naptime, "60", "1min"},
 		{naptime, "3600", "1h"}, {maxConn, "100", "100"}, {seqscan, "on", "on"}, {workMem, "1048576", "1GB"},
+		// the text of a stored value, with its own unit
+		{workMem, "8MB", "8MB"}, {workMem, "8192kB", "8MB"}, {sharedBuf, "1GB", "1GB"}, {stmtTO, "5min", "5min"}, {stmtTO, "60s", "1min"}, {workMem, "8XB", "8XB"},
 	}
 	for _, c := range cases {
 		if got := Format(c.s, c.in); got != c.want {
