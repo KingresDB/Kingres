@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/apidoc"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/auth"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/contract"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/mcpcatalog"
@@ -850,5 +851,20 @@ func TestWaitDeadlineDuringTransient503(t *testing.T) {
 	text, isErr := c.tool(toolWait, map[string]any{"taskId": 12, "timeoutSeconds": 3})
 	if isErr || !strings.Contains(text, "it goes on") || strings.Contains(text, "stopped") {
 		t.Fatalf("wait at the deadline: error=%v %q", isErr, text)
+	}
+}
+
+// The guide names the revision of the contract that the server was built from; it said 0.59.0 for two releases.
+func TestTheGuideNamesTheRevisionOfTheContract(t *testing.T) {
+	rev, err := apidoc.Revision()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "guide", "mcp.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "same contract revision (" + rev + ","; !strings.Contains(string(b), want) {
+		t.Errorf("docs/guide/mcp.md does not say %q", want)
 	}
 }

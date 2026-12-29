@@ -104,7 +104,7 @@ See [limitations.md](limitations.md), "Live transfer of a database". In short: a
 
 ## The incoming direction
 
-Reading from another PostgreSQL (15 to 19) into a new database of this cluster works end to end on this branch: **it is not in any release yet** (the first release that will carry it is not decided). Everything below is checked in code, and by cluster tests on PostgreSQL 18 and 19 clusters; the sources the tests used are named in "What was tested".
+Reading from another PostgreSQL (15 to 19) into a new database of this cluster works end to end, **since release 0.5.0**. Everything below is checked in code, and by cluster tests on PostgreSQL 18 and 19 clusters; the sources the tests used are named in "What was tested".
 
 ### The steps
 
