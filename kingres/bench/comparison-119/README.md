@@ -23,7 +23,7 @@ echo "smoke run, <your name>, <date>" > ~/.kingres-bench-go   # an accident guar
 PROOF=1 bash kingres/bench/campaign-run.sh --image "$KGB_IMAGE" --out "$HOME/kgb-smoke" kingres/bench/campaigns/smoke119.plan
 ```
 
-**How long:** about 30 to 40 minutes after the images are there (an estimate from one 24-CPU machine).
+**How long:** about 15 minutes after the images are there on one 24-CPU machine; allow 30 to 40 on a smaller one (an estimate).
 
 **What a correct result looks like.** The command ends with `draft report: .../report.md`. Then:
 
@@ -166,7 +166,7 @@ The invariant check itself needs the database rows and is not recomputed from `o
 
 ## 9. What has been tried, and what has not
 
-Trial runs on one WSL2 machine showed that the load, the read-back, the checks, the failover cells and the rebalance cells run from end to end, and led to fixes of the tool. **The full plan has not been run.** The changes of the last review (the handling of violations and restarts, the checks of the machine, the label, the direct and inferred acknowledgements and the HAProxy client setup of S2 P4) are tested against stubs and by unit tests.
+Trial runs on one WSL2 machine showed that the load, the read-back, the checks, the failover cells and the rebalance cells run from end to end, and led to fixes of the tool. On 2026-12-29 the smoke profile and the longer check `campaigns/smoke119r2.plan` (the faults P2, P3 and P4 on S2 and S4, S2 P4 with both client setups) ran from end to end on a release candidate of 0.6.0 for PostgreSQL 18; the smoke profile gave the result of section 6 on every system. Both ran with `PROOF=1`, so they show that the tool works and are not results. **The full plan has not been run.** The checks of the machine (which `PROOF=1` leaves out) and the continuing of a stopped run are tested against stubs and by unit tests only.
 
 Two limits found in trial runs stay:
 
