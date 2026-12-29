@@ -58,9 +58,27 @@ func (s *Service) RunningInstances(ctx context.Context) ([]int, error) {
 // ReloadInstance makes an instance of this server read its configuration files again.
 func (s *Service) ReloadInstance(ctx context.Context, id int) error { return s.mgr.Reload(ctx, id) }
 
-// LoginRefused tries to log the role in to the database over the socket of the instance and says whether pg_hba.conf rejected it: proof that the postmaster of
-// the instance has read a reject rule that covers it. A login that fails in any other way is not such a proof.
-func (s *Service) LoginRefused(ctx context.Context, id int, db, role string) (bool, error) {
+// DoorCheckRole is the user name of the logins that prove a private database shut. No role of the name is needed: the rules refuse the login before the role is
+// looked up. The refusal is written into the PostgreSQL log of the instance, and the name says there that it is this check and not somebody who tried to get in.
+const DoorCheckRole = "kingres_shut_check"
+
+type doorKey struct {
+	id int
+	db string
+}
+
+// LoginRefused tries to log in to the database over the socket of the instance, as DoorCheckRole, and says whether pg_hba.conf rejected it: proof that the
+// postmaster of the instance has read a reject rule that covers it. A login that fails in any other way is not such a proof.
+//
+// Every step and every pass of an incoming transfer asks for the proof, a failing stream every few seconds. A proof that was made is not made again while the
+// postmaster and the pg_hba.conf of the instance are the same (instance.Manager.DoorStamp), so the log of the instance does not fill with refusals.
+func (s *Service) LoginRefused(ctx context.Context, id int, db string) (bool, error) {
+	key := doorKey{id: id, db: db}
+	stamp, stamped := s.mgr.DoorStamp(id, db)
+	if had, ok := s.doorProved.Load(key); stamped && ok && had == stamp {
+		return true, nil
+	}
+	s.doorProved.Delete(key)
 	sock, err := s.mgr.SocketDir(id)
 	if err != nil {
 		return false, err
@@ -69,7 +87,7 @@ func (s *Service) LoginRefused(ctx context.Context, id int, db, role string) (bo
 	if err != nil {
 		return false, err
 	}
-	cfg.Host, cfg.Port, cfg.Database, cfg.User = filepath.ToSlash(sock), uint16(s.portOf(id)), db, role //nolint:gosec // port validated by the configuration
+	cfg.Host, cfg.Port, cfg.Database, cfg.User = filepath.ToSlash(sock), uint16(s.portOf(id)), db, DoorCheckRole //nolint:gosec // port validated by the configuration
 	cfg.Password, cfg.TLSConfig, cfg.Fallbacks = "", nil, nil
 	cfg.ConnectTimeout = 10 * time.Second
 	c, err := pgx.ConnectConfig(ctx, cfg)
@@ -82,5 +100,10 @@ func (s *Service) LoginRefused(ctx context.Context, id int, db, role string) (bo
 		return false, fmt.Errorf("cluster: trying a login on instance %d: %w", id, err)
 	}
 	// a rejecting line is reported by ClientAuthentication itself; a method that fails is reported by auth_failed, whatever the language of the message
-	return pe.Code == "28000" && pe.Routine == "ClientAuthentication", nil
+	refused := pe.Code == "28000" && pe.Routine == "ClientAuthentication"
+	// kept only when nothing moved while the login was tried
+	if after, ok := s.mgr.DoorStamp(id, db); refused && stamped && ok && after == stamp {
+		s.doorProved.Store(key, stamp)
+	}
+	return refused, nil
 }

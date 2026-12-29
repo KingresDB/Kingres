@@ -92,6 +92,8 @@ type Service struct {
 
 	pki      pkiState
 	memberMu sync.Mutex
+	// doorProved keeps, for an instance and a private database, what its last proof of the shut door was made against (LoginRefused).
+	doorProved sync.Map // doorKey -> instance.Manager.DoorStamp
 	// trustMu serialises the writers of the node rules: ApplyTrust and the refresh of
 	// the addresses of peers (K21-C3).
 	trustMu sync.Mutex
