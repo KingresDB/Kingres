@@ -450,6 +450,7 @@ tests += {
       't/437_owner_function_kinds.pl',
       't/438_step_robustness.pl',
       't/439_owner_repair.pl',
+      't/440_recovery_datestyle.pl',
     ],
   },
 }
