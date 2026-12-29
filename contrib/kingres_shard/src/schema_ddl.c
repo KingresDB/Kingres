@@ -1251,13 +1251,17 @@ kingres_shard_schema_fingerprint_local(Oid relid)
 	Datum		values[1];
 	char	   *result = NULL;
 	int			ret;
+	int			nest;
 	MemoryContext callercxt = CurrentMemoryContext;
 
 	if (SPI_connect() != SPI_OK_CONNECT)
 		elog(ERROR, "SPI_connect failed");
 	values[0] = ObjectIdGetDatum(relid);
+	/* Compared with the text of other nodes, which write dates as ISO: not with the settings of this session. */
+	nest = kingres_shard_set_transmission_modes();
 	ret = SPI_execute_with_args("SELECT " KINGRES_SHARD_SCHEMA ".internal_table_fingerprint($1::pg_catalog.oid::pg_catalog.regclass)",
 								1, argtypes, values, NULL, false, 1);
+	kingres_shard_reset_transmission_modes(nest);
 	if (ret == SPI_OK_SELECT && SPI_processed == 1)
 	{
 		char	   *v = SPI_getvalue(SPI_tuptable->vals[0], SPI_tuptable->tupdesc, 1);
@@ -1284,10 +1288,12 @@ kingres_shard_schema_structure_local(Oid relid)
 	Datum		values[1];
 	char	   *result = NULL;
 	MemoryContext callercxt = CurrentMemoryContext;
+	int			nest;
 
 	if (SPI_connect() != SPI_OK_CONNECT)
 		return NULL;
 	values[0] = ObjectIdGetDatum(relid);
+	nest = kingres_shard_set_transmission_modes();
 	if (SPI_execute_with_args("SELECT " KINGRES_SHARD_SCHEMA ".internal_table_structure($1::pg_catalog.oid::pg_catalog.regclass)",
 							  1, argtypes, values, NULL, false, 1) == SPI_OK_SELECT && SPI_processed == 1)
 	{
@@ -1301,6 +1307,7 @@ kingres_shard_schema_structure_local(Oid relid)
 			MemoryContextSwitchTo(cur);
 		}
 	}
+	kingres_shard_reset_transmission_modes(nest);
 	SPI_finish();
 	return result;
 }

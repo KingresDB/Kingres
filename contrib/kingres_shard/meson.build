@@ -451,6 +451,7 @@ tests += {
       't/438_step_robustness.pl',
       't/439_owner_repair.pl',
       't/440_recovery_datestyle.pl',
+      't/441_ddl_datestyle.pl',
     ],
   },
 }

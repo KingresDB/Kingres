@@ -8,7 +8,7 @@ Before you begin: back up ([operator-guide.md](operator-guide.md), section 7), a
 
 ## From 0.6.0 to 0.6.1
 
-0.6.1 is the first patch release of the 0.6 line. What it changes is in the `[0.6.1]` section of the [CHANGELOG](../../CHANGELOG.md). It changes the control plane, the console, the documents and one fault in the C source of `kingres_shard` (recovery of distributed transactions with a day-first `DateStyle`); the new library is loaded at the restart that the upgrade does anyway. Every extension keeps its version (`kingres_shard` 0.15, `kingres_timepart` 0.6, `kingres_ledger` 0.3, `kingres_columnar` 0.2, `kingres_sketch` 1.0), so there is no `ALTER EXTENSION` to run; there is no new migration of the system database; and the REST contract stays 0.62.0.
+0.6.1 is the first patch release of the 0.6 line. What it changes is in the `[0.6.1]` section of the [CHANGELOG](../../CHANGELOG.md). It changes the control plane, the console, the documents and faults with a day-first `DateStyle` in the C source of `kingres_shard` (recovery of distributed transactions, and tables made on other nodes; tables that exist already are not repaired, see the CHANGELOG); the new library is loaded at the restart that the upgrade does anyway. Every extension keeps its version (`kingres_shard` 0.15, `kingres_timepart` 0.6, `kingres_ledger` 0.3, `kingres_columnar` 0.2, `kingres_sketch` 1.0), so there is no `ALTER EXTENSION` to run; there is no new migration of the system database; and the REST contract stays 0.62.0.
 
 **Do not create or start mirrors (change data capture) while the servers run different releases.** A mirror that a 0.6.1 leader made and a 0.6.0 leader then runs pauses with `structure_changed`. Upgrade every server first.
 
