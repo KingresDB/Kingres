@@ -28,7 +28,7 @@ func (sysListFanout) Register(context.Context, string, OtherServer) error { retu
 func systemUpdateOps(t *testing.T, local string, others map[string]string) (*Ops, *fakeExt, *fakeCP) {
 	t.Helper()
 	fe := newFakeExt()
-	fe.available[ExtShard] = "0.13"
+	fe.available = map[string]string{ExtShard: "0.13"} // the only extension that the packages of the fake servers have
 	fe.installed[ExtShard] = local
 	cp := newFakeCP()
 	var ids []string
@@ -139,7 +139,9 @@ func TestUpdateSystemExtensionsAsksTheOtherServersWhenThisOneHoldsNoSystemPrimar
 	svc := &systemOnlyService{primaryOnlyService: primaryOnlyService{writable: true}}
 	fe := newFakeExt()
 	af := &applyFanout{sysListFanout: sysListFanout{ids: []string{"b", "c"}}, fail: "c"}
-	o := &Ops{ServerHost: "a", Service: svc, extBackendOverride: fe, Fanout: af, Log: slog.New(slog.DiscardHandler)}
+	_, _, cp := systemUpdateOps(t, "", map[string]string{"b": "0.13", "c": "0.13"})
+	fe.available = map[string]string{ExtShard: "0.13"}
+	o := &Ops{ServerHost: "a", Service: svc, extBackendOverride: fe, extReaderOverride: cp, Fanout: af, Log: slog.New(slog.DiscardHandler)}
 	_, err := o.UpdateSystemExtensions(context.Background())
 	slices.Sort(af.applied)
 	if len(af.applied) != 2 || af.applied[0] != ApplySystemExtensions+" b" || af.applied[1] != ApplySystemExtensions+" c" {
@@ -150,7 +152,7 @@ func TestUpdateSystemExtensionsAsksTheOtherServersWhenThisOneHoldsNoSystemPrimar
 	}
 	// the receiving server runs the local pass (a server with the primary updates; the fake backend stands for it)
 	o2, fe2, _ := systemUpdateOps(t, "0.12", nil)
-	if err := o2.ApplyLocal(context.Background(), ApplySystemExtensions, []byte(`{}`)); err != nil || fe2.installed[ExtShard] != "0.13" {
+	if err := o2.ApplyLocal(context.Background(), ApplySystemExtensions, []byte(`{"versions":{"kingres_shard":"0.13"}}`)); err != nil || fe2.installed[ExtShard] != "0.13" {
 		t.Fatalf("the local pass: %v, installed %q", err, fe2.installed[ExtShard])
 	}
 	if err := o2.ApplyLocal(context.Background(), ApplySystemExtensions, []byte(`{"x":1}`)); err == nil {
@@ -170,5 +172,26 @@ func TestUpdateSystemExtensionsAsksTheOtherServersAfterUpdatingItsOwn(t *testing
 	slices.Sort(af.applied)
 	if len(af.applied) != 2 || af.applied[0] != ApplySystemExtensions+" b" || af.applied[1] != ApplySystemExtensions+" c" {
 		t.Fatalf("asked: %v", af.applied)
+	}
+}
+
+// The server that is asked never decides by itself: it does not have the list of the servers. A request without versions (a manager leader of 0.6.0), and one with
+// another version than its package has, updates nothing: a group whose system database is ahead of a server with the old package cannot fail over to it.
+func TestARequestWithoutTheAgreedVersionUpdatesNoSystemExtension(t *testing.T) {
+	for _, raw := range []string{`{}`, `{"versions":{"kingres_shard":"0.12"}}`, `{"versions":{"kingres_timepart":"0.13"}}`} {
+		o, fe, _ := systemUpdateOps(t, "0.12", nil) // no other server is known here
+		if err := o.ApplyLocal(context.Background(), ApplySystemExtensions, []byte(raw)); err != nil || fe.installed[ExtShard] != "0.12" || fe.installs != 0 {
+			t.Errorf("%s: installed %q, %v", raw, fe.installed[ExtShard], err)
+		}
+	}
+}
+
+// While one server has the old package no server is asked for an update.
+func TestUpdateSystemExtensionsAsksNobodyWhileThePackagesDiffer(t *testing.T) {
+	o, fe, _ := systemUpdateOps(t, "0.12", map[string]string{"b": "0.12", "c": "0.13"})
+	af := &applyFanout{sysListFanout: sysListFanout{ids: []string{"b", "c"}}}
+	o.Fanout = af
+	if res, err := o.UpdateSystemExtensions(context.Background()); err != nil || len(af.applied) != 0 || fe.installs != 0 || len(res.Waiting) != 1 {
+		t.Fatalf("asked %v, %+v %v", af.applied, res, err)
 	}
 }
