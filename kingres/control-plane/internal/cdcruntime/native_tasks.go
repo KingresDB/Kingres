@@ -800,7 +800,7 @@ func (d *Driver) clearTargetProgress(ctx context.Context, mirrorID int64) error 
 			return errors.New("the progress row cannot be removed: no session on the target is available")
 		}
 		stmts := []string{fmt.Sprintf(`DELETE FROM kingres_mirror.progress WHERE mirror_id = %d`, mirrorID)}
-		if err := d.Nodes.Router(ctx, m.Database, stmts); err != nil && !(o.State == "planned" && provesNothingMade(err)) {
+		if err := d.Nodes.Router(ctx, m.Database, stmts); err != nil && !(o.State == "planned" && provesNothingMade(err)) && !noSuchDatabase(err) {
 			return fmt.Errorf("the progress row: %w", err)
 		}
 		if err := d.Run.PutObject(ctx, mirrorID, "target", o.Kind, o.Name, "dropped"); err != nil {
