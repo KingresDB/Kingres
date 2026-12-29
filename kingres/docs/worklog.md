@@ -6,6 +6,11 @@ The dated record of what was done on KingresDB, how it was verified, and what
 is still open. Newest entry first. The required content of an entry is defined
 in [dev/documentation.md](dev/documentation.md).
 ---
+## 2026-12-29 (branch ds61): kingres_shard 0.16, the bounds of distributed partitions (0.6.1)
+
+- **Fault** (found by the independent review): `kingres.dist_partition.bound` held the user's text, which a time partition policy read month first; with a day-first `DateStyle` retention dropped a partition that was inside it.
+- **Fix.** Bounds are recorded from a leaf in ISO form; `check_cluster()` compares them with every leaf; `repair_partition_bounds()` (run by the control plane after the extension update) writes what every node agrees on; a policy drops or detaches only a verified partition. Also: `DateStyle` and `IntervalStyle` set in the functions that make text for other nodes, and moves refuse a deferrable primary key. 0.6.1 therefore ships a new SQL version of `kingres_shard`.
+
 ## 2026-12-29 (branch ds61): recovery of distributed transactions with a day-first DateStyle (0.6.1)
 
 - **Fault** (present since 0.1.0, found by the trial of the 0.6.1 fixes). `src/recovery.c` of `kingres_shard` read `kingres.dtx_epoch.old_format_until` as text under the local `DateStyle` and sent it to the other nodes, whose sessions read `ISO, MDY`: with `German, DMY` or `SQL, DMY` no node could be listed and in-doubt transactions stayed prepared.

@@ -95,6 +95,8 @@ install_data(
   'kingres_shard--0.14.sql',
   'kingres_shard--0.14--0.15.sql',
   'kingres_shard--0.15.sql',
+  'kingres_shard--0.15--0.16.sql',
+  'kingres_shard--0.16.sql',
   kwargs: contrib_data_args,
 )
 
@@ -453,6 +455,7 @@ tests += {
       't/440_recovery_datestyle.pl',
       't/441_ddl_datestyle.pl',
       't/442_partition_bounds_datestyle.pl',
+      't/443_partition_bound_repair.pl',
     ],
   },
 }

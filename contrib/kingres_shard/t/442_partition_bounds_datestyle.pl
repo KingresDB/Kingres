@@ -192,22 +192,25 @@ is($n2->safe_psql('postgres', 'SELECT d FROM public.read_as'), '2027-03-01',
 # The query that the CHANGELOG gives to find tables made with other values: the nodes agree.
 my $find = q{
 		SET datestyle = 'ISO'; SET intervalstyle = 'postgres'; SET timezone = 'UTC';
-		SELECT DISTINCT n.nspname, regexp_replace(c.relname, '_b[0-9]{4}$', '') AS table_name, d.what, d.definition
-		  FROM pg_class c
-		  JOIN pg_namespace n ON n.oid = c.relnamespace
-		 CROSS JOIN LATERAL (
-		        SELECT 'bound' AS what, pg_get_expr(c.relpartbound, c.oid) AS definition
-		         WHERE c.relispartition AND pg_get_expr(c.relpartbound, c.oid) NOT LIKE 'FOR VALUES WITH%'
-		        UNION ALL
-		        SELECT 'default of ' || a.attname, pg_get_expr(f.adbin, f.adrelid)
+		WITH RECURSIVE t(root, rel) AS (
+		    SELECT d.relid::oid, d.relid::oid FROM kingres.dist_table d
+		    UNION
+		    SELECT t.root, i.inhrelid FROM t JOIN pg_inherits i ON i.inhparent = t.rel)
+		SELECT DISTINCT t.root::regclass::text AS table_name, x.what, x.definition
+		  FROM t CROSS JOIN LATERAL (
+		        SELECT 'default of ' || a.attname AS what, pg_get_expr(f.adbin, f.adrelid) AS definition
 		          FROM pg_attrdef f JOIN pg_attribute a ON a.attrelid = f.adrelid AND a.attnum = f.adnum
-		         WHERE f.adrelid = c.oid
+		         WHERE f.adrelid = t.rel
 		        UNION ALL
-		        SELECT 'constraint ' || k.conname, pg_get_constraintdef(k.oid)
-		          FROM pg_constraint k
-		         WHERE k.conrelid = c.oid AND k.contype = 'c') d
-		 WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'kingres')
-		 ORDER BY 1, 2, 3, 4;
+		        SELECT 'constraint', pg_get_constraintdef(k.oid)
+		          FROM pg_constraint k WHERE k.conrelid = t.rel AND k.contype IN ('c', 'x')
+		        UNION ALL
+		        SELECT 'index condition', pg_get_expr(y.indpred, y.indrelid)
+		          FROM pg_index y WHERE y.indrelid = t.rel AND y.indpred IS NOT NULL
+		        UNION ALL
+		        SELECT 'index expression', pg_get_expr(y.indexprs, y.indrelid)
+		          FROM pg_index y WHERE y.indrelid = t.rel AND y.indexprs IS NOT NULL) x
+		 ORDER BY 1, 2, 3;
 };
 is($n2->safe_psql('postgres', $find), $n1->safe_psql('postgres', $find), 'the query of the CHANGELOG finds no difference');
 
