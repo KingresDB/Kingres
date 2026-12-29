@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -24,7 +25,16 @@ func (o *Ops) RepairPartitionBounds(ctx context.Context, dbs []string) {
 		return
 	}
 	for _, db := range dbs {
-		if err := o.repairPartitionBounds(ctx, db); err != nil {
+		err := o.repairPartitionBounds(ctx, db)
+		// the function waits a few seconds for its locks: a statement that held one is given time to end
+		for try := 1; err != nil && try < 4 && ctx.Err() == nil; try++ {
+			select {
+			case <-ctx.Done():
+			case <-time.After(5 * time.Second):
+				err = o.repairPartitionBounds(ctx, db)
+			}
+		}
+		if err != nil {
 			o.Log.Warn("the bounds of the partitions in the catalog could not be checked; run kingres.repair_partition_bounds() on the map group primary", "database", db, "error", err)
 		}
 	}

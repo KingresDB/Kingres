@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"sort"
@@ -42,13 +43,22 @@ func (u upgradeDatabases) Databases(ctx context.Context) ([]string, error) {
 	return u.o.UpgradeDatabases(ctx)
 }
 
-// CheckCluster runs kingres.check_cluster() where the shard extension is installed (a database without it has nothing to check); every row it returns is a problem.
+// boundFinding is the finding of kingres.check_cluster() (from kingres_shard 0.16) that names a partition whose bound in the catalog is not the one of its leaves.
+const boundFinding = "dist_partition_bound"
+
+// CheckCluster runs kingres.check_cluster() where the shard extension is installed (a database without it has nothing to check); every row it returns is a problem
+// for an upgrade. A row boundFinding is not: the partition was made so by an older release, no upgrade changes it or is harmed by it, only the administrator can
+// correct it, and until then no policy retires it. It is logged and does not stop a run that has updated the servers already.
 func (u upgradeDatabases) CheckCluster(ctx context.Context, db string) ([]string, error) {
 	c, err := u.svc.ServiceConn(ctx, db)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
+	return checkClusterLines(ctx, c, db, u.o.Log)
+}
+
+func checkClusterLines(ctx context.Context, c *pgx.Conn, db string, log *slog.Logger) ([]string, error) {
 	var has bool
 	if err := c.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'kingres_shard')`).Scan(&has); err != nil || !has {
 		return nil, err
@@ -63,6 +73,11 @@ func (u upgradeDatabases) CheckCluster(ctx context.Context, db string) ([]string
 		var name, node, object, detail string
 		if err := rows.Scan(&name, &node, &object, &detail); err != nil {
 			return nil, err
+		}
+		if name == boundFinding {
+			log.Warn("a partition of a distributed table has other bounds on some servers or in the catalog; it does not stop the upgrade, and no time partition policy retires it until it is corrected",
+				"database", db, "node", node, "partition", object, "detail", detail)
+			continue
 		}
 		line := name
 		if node != "" {
