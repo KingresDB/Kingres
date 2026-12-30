@@ -12,6 +12,7 @@ import (
 	"strconv"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/ha"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/internalapi"
@@ -141,7 +142,7 @@ func failoverPosition(ctx context.Context, d *haDeps, group int32) (any, error) 
 	defer func() { _ = c.Close(context.WithoutCancel(ctx)) }()
 	out := PositionAnswer{Server: d.ServerHost, Group: group, InstanceID: li.ID, Role: li.Role.Role}
 	err = c.QueryRow(ctx, `SELECT pg_is_in_recovery(),
-			coalesce((SELECT received_tli FROM pg_stat_wal_receiver LIMIT 1), (SELECT timeline_id FROM pg_control_checkpoint()))::bigint,
+			`+failover.StandbyTimelineSQL+`,
 			coalesce(CASE WHEN pg_is_in_recovery() THEN pg_last_wal_receive_lsn() ELSE pg_current_wal_flush_lsn() END::text, ''),
 			coalesce(pg_last_wal_replay_lsn()::text, ''),
 			coalesce((SELECT status FROM pg_stat_wal_receiver LIMIT 1), ''),

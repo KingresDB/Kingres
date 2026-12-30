@@ -108,6 +108,30 @@ func TestVerdicts(t *testing.T) {
 	}
 }
 
+// The standby that streamed synchronously reports an older timeline (a server of an earlier release does, for minutes after it followed its primary to a new
+// one): the best of the others is not called free of loss.
+func TestASynchronousStandbyThatIsRuledOutIsNotForgotten(t *testing.T) {
+	for _, state := range []string{"sync", "quorum", "potential", "async", ""} {
+		older := cand(1, "a", "0/99", "0/99", func(c *Candidate) { c.Pos.Timeline, c.SyncState = 2, state })
+		in := ChooseInput{Candidates: []Candidate{older, cand(2, "b", "0/10", "0/10", nil)}, Facts: goodFacts}
+		want := VerdictNone
+		if state == "sync" || state == "quorum" {
+			want = VerdictUnknown
+		}
+		ch := Choose(in)
+		if ch.Chosen == nil || ch.Chosen.StandbyID != 2 || ch.Verdict != want {
+			t.Errorf("%q: chose %+v, verdict %s (%s), want %s", state, ch.Chosen, ch.Verdict, ch.Message, want)
+		}
+		if want == VerdictUnknown && !strings.Contains(ch.Message, "a streamed synchronously at the last check and is ruled out now (it is on an older timeline)") {
+			t.Errorf("%q: %s", state, ch.Message)
+		}
+		in.Target = "a"
+		if ch := Choose(in); ch.Chosen != nil || !strings.HasSuffix(ch.Message, "is not an eligible candidate: it is on an older timeline") {
+			t.Errorf("%q as the target: %+v %s", state, ch.Chosen, ch.Message)
+		}
+	}
+}
+
 func TestNoEligibleStandby(t *testing.T) {
 	ch := Choose(ChooseInput{Candidates: []Candidate{{StandbyID: 1, Server: "a"}}, Facts: goodFacts})
 	if ch.Chosen != nil || ch.Verdict != VerdictUnknown {
