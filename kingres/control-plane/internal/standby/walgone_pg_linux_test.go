@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/cluster"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/failover"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/instance"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgtest"
 )
@@ -406,5 +407,57 @@ func TestRealAnOldPrimaryRewoundIntoAHoleIsCopiedAgain(t *testing.T) {
 	r.wait(r.port, "SELECT (pg_last_wal_replay_lsn() >= '"+lsn+"')::text", "true")
 	if a, b := r.one(r.port, "SELECT count(*)::text || md5(string_agg(v, ',' ORDER BY i)) FROM t"), r.one(r.otherPort, "SELECT count(*)::text || md5(string_agg(v, ',' ORDER BY i)) FROM t"); a != b {
 		t.Errorf("the standby differs: %s %s", a, b)
+	}
+}
+
+// A standby that followed its primary to a new timeline and has had no restartpoint since: once that primary is gone too, the control file alone says the old
+// timeline. The answer is the new one, before and after a restart of the standby, and a standby of the first timeline keeps saying that.
+func TestRealTheTimelineOfAStandbyThatFollowedAPromotion(t *testing.T) {
+	r := newWALRig(t)
+	r.initdb(r.data)
+	r.own(instance.RolePrimary, map[string]string{"shared_buffers": "16MB", "wal_keep_size": "64MB"})
+	if err := r.m.Start(context.Background(), 1); err != nil {
+		t.Fatal(err)
+	}
+	third, thirdPort := filepath.Join(r.root, "third"), pgtest.FreePort(t)
+	t.Cleanup(func() { _ = exec.Command(filepath.Join(r.bin, "pg_ctl"), "stop", "-D", third, "-m", "immediate").Run() }) //nolint:gosec // test programs
+	r.must(r.port, "CREATE TABLE t (i int)")
+	for _, d := range []string{r.other, third} {
+		r.run("pg_basebackup", "-D", d, "-d", fmt.Sprintf("host=127.0.0.1 port=%d user=%s", r.port, instance.ServiceRole), "-R", "-X", "stream", "--no-sync", "-c", "fast")
+	}
+	r.startOther()
+	startThird := func() {
+		r.run("pg_ctl", "start", "-w", "-D", third, "-l", third+".log", "-o", fmt.Sprintf("-p %d -k %s -c port=%d -c checkpoint_timeout=1d", thirdPort, filepath.Join(r.root, "s"), thirdPort))
+	}
+	startThird()
+	timeline := func() string { return r.one(thirdPort, "SELECT ("+failover.StandbyTimelineSQL+")::text") }
+	control := func() string { return r.one(thirdPort, "SELECT timeline_id::text FROM pg_control_checkpoint()") }
+	r.must(r.port, "INSERT INTO t VALUES (1)")
+	r.wait(r.otherPort, "SELECT count(*)::text FROM t", "1")
+	r.wait(thirdPort, "SELECT count(*)::text FROM t", "1")
+	if got := timeline(); got != "1" {
+		t.Errorf("before the promotion: %s", got)
+	}
+	r.run("pg_ctl", "stop", "-D", r.data, "-m", "immediate")
+	if got := timeline(); got != "1" {
+		t.Errorf("without a primary: %s", got)
+	}
+	r.must(r.otherPort, "SELECT pg_promote()")
+	r.must(thirdPort, fmt.Sprintf("ALTER SYSTEM SET primary_conninfo = 'host=127.0.0.1 port=%d user=%s'", r.otherPort, instance.ServiceRole), "SELECT pg_reload_conf()")
+	r.wait(r.otherPort, "SELECT pg_is_in_recovery()::text", "false")
+	r.must(r.otherPort, "INSERT INTO t VALUES (2)")
+	r.wait(thirdPort, "SELECT count(*)::text FROM t", "2")
+	r.run("pg_ctl", "stop", "-D", r.other, "-m", "immediate")
+	r.wait(thirdPort, "SELECT count(*)::text FROM pg_stat_wal_receiver", "0")
+	if got := control(); got != "1" {
+		t.Fatalf("the control file says %s: this is not the state of the fault", got)
+	}
+	if got := timeline(); got != "2" {
+		t.Errorf("after the second primary is gone: %s", got)
+	}
+	r.run("pg_ctl", "stop", "-D", third, "-m", "immediate")
+	startThird()
+	if got := timeline(); got != "2" {
+		t.Errorf("after a restart (control file %s): %s", control(), got)
 	}
 }

@@ -71,7 +71,7 @@ func judgeUnpromoted(adopted bool, instances []unpromotedFacts) failover.Unpromo
 // unpromotedQuery asks a standby what it is: whether it is in recovery, the timeline it receives (or has checkpointed), the timeline that a
 // promotion wrote before the first checkpoint on it (0 otherwise), and its system.
 const unpromotedQuery = `SELECT pg_is_in_recovery(),
-	coalesce((SELECT received_tli FROM pg_stat_wal_receiver LIMIT 1), (SELECT timeline_id FROM pg_control_checkpoint()))::bigint,
+	` + failover.StandbyTimelineSQL + `,
 	(SELECT min_recovery_end_timeline FROM pg_control_recovery())::bigint,
 	(SELECT system_identifier::text FROM pg_control_system())`
 

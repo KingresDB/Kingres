@@ -135,6 +135,11 @@ func Choose(in ChooseInput) Choice {
 		if !found {
 			out.Verdict = VerdictUnknown
 			out.Message = fmt.Sprintf("the requested standby on %s is not an eligible candidate", in.Target)
+			for _, c := range rest {
+				if c.Server == in.Target {
+					out.Message += ": " + out.Ineligible[c.StandbyID]
+				}
+			}
 			return out
 		}
 	} else if len(eligible) > 0 {
@@ -210,6 +215,13 @@ func judge(in ChooseInput, c Choice) (string, string) {
 	if c.ChosenLsn < c.BestLsn {
 		return VerdictPossible, fmt.Sprintf("the requested standby is %d bytes behind the best (%s against %s); the difference is lost",
 			c.BestLsn-c.ChosenLsn, FormatLSN(c.ChosenLsn), FormatLSN(c.BestLsn))
+	}
+	// A standby that streamed synchronously at the last check was on the timeline of the primary then. If it is ruled out now, the best of the others is
+	// not proved to hold what was acknowledged: the position it reports is not compared with theirs.
+	for _, s := range in.Candidates {
+		if why, ok := c.Ineligible[s.StandbyID]; ok && syncRank(s.SyncState) == 0 {
+			return VerdictUnknown, fmt.Sprintf("the standby on %s streamed synchronously at the last check and is ruled out now (%s); it may hold commits that the chosen one lacks", s.Server, why)
+		}
 	}
 	f := in.Facts
 	if !f.SyncStreaming {
