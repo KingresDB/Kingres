@@ -154,6 +154,15 @@ type Status struct {
 	// Rounds counts the passes of the agent over this server's primaries since it started; a test
 	// or a step that waits for "the agent has looked again" compares two readings.
 	Rounds int64 `json:"rounds"`
+	// FormerPrimaries are the stopped primaries of groups that another server took over, which no standby record of the leader may name any more
+	// (their server was away for longer than the replace-after time). A server of an earlier version sends none.
+	FormerPrimaries []FormerPrimary `json:"formerPrimaries,omitempty"`
+}
+
+// FormerPrimary is a directory whose role file says primary of a group that is proved to be another server's now.
+type FormerPrimary struct {
+	Group      int32 `json:"group"`
+	InstanceID int   `json:"instanceId"`
 }
 
 // dir is the instance directory id of the standby on its server.

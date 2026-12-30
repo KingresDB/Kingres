@@ -136,6 +136,34 @@ func (s store) setState(ctx context.Context, id int64, state string, port int) e
 	}))
 }
 
+// ensureFormer inserts the record of a former primary whose record was given up while its server was away: rebuilding and diverged, as the failover
+// writes it (AfterPromotion). Nothing is inserted when there is a record of (group, server), or when the group has another primary by now.
+func (s store) ensureFormer(ctx context.Context, group int32, server, primary string, instanceID int) (bool, error) {
+	done := false
+	err := s.sys(ctx, func(c *pgx.Conn) error {
+		tag, err := c.Exec(ctx, `WITH r AS (INSERT INTO kingres_cp.standby (group_id, server_id, primary_server, instance_id, slot_name, state, needs_rebuild, diverged, generation)
+			SELECT $1, $2, $3, $4, 'pending', 'rebuilding', true, true, 1
+			WHERE EXISTS (SELECT 1 FROM kingres.node WHERE group_id = $1 AND host = $3 AND role = 'primary' AND is_active)
+			ON CONFLICT (group_id, server_id) DO NOTHING RETURNING 1) SELECT 1 FROM r`, group, server, primary, instanceID)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		done = true
+		_, err = c.Exec(ctx, `UPDATE kingres_cp.standby SET slot_name = $3 || standby_id::text WHERE group_id = $1 AND server_id = $2`, group, server, slotPrefix)
+		return err
+	})
+	return done, wrapErr("recording a former primary", err)
+}
+
+// markFormer says of a standby that is not ready that its directory holds the former primary of the group: it is rebuilt as one.
+func (s store) markFormer(ctx context.Context, id int64) error {
+	return wrapErr("marking a former primary", s.sys(ctx, func(c *pgx.Conn) error {
+		_, err := c.Exec(ctx, `UPDATE kingres_cp.standby SET state = 'rebuilding', needs_rebuild = true, diverged = true, updated_at = now()
+			WHERE standby_id = $1 AND state NOT IN ('ready', 'removing')`, id)
+		return err
+	}))
+}
+
 // bumpGeneration starts a rebuild: the generation grows and the standby leaves the
 // ready state.
 func (s store) bumpGeneration(ctx context.Context, id int64) (Record, error) {
