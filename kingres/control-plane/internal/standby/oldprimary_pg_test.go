@@ -5,6 +5,7 @@ package standby
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/pgtest"
 	"github.com/KingresDB/Kingres/kingres/control-plane/internal/sysdb"
+	"github.com/KingresDB/Kingres/kingres/control-plane/internal/task"
 )
 
 // systemDB is a system database with every migration, and a Leader whose service connection and system access go to it.
@@ -311,5 +313,54 @@ func TestTheLeaderTakesBackAFormerPrimaryWhoseRecordIsGone(t *testing.T) {
 	}
 	if recs := adopt(says(1), 2); len(recs) != 0 {
 		t.Fatalf("%+v", recs)
+	}
+}
+
+// The primary's server drops a slot that belongs to no standby of its list, so it gets a list with the former primary before the rebuild makes the slot;
+// when it does not take the list, nothing is rebuilt yet.
+func TestThePrimaryKnowsAFormerPrimaryBeforeItIsRebuilt(t *testing.T) {
+	c, l := systemDB(t)
+	ctx := context.Background()
+	for _, q := range []string{"CREATE SCHEMA IF NOT EXISTS kingres",
+		"CREATE TABLE IF NOT EXISTS kingres.node (group_id int, node_id int, host text, port int, role text, is_active bool, server_group text)",
+		"CREATE TABLE IF NOT EXISTS kingres.catalog_status (term bigint)", "INSERT INTO kingres.catalog_status VALUES (3)",
+		"INSERT INTO kingres.node VALUES (0, 1, 'a', 5000, 'primary', true, ''), (2, 2, 'b', 5002, 'primary', true, ''), (2, 3, 'c', 5002, 'standby', true, '')"} {
+		if _, err := c.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insertOld(t, c, 85, 2, "c", stateRebuilding, true, 0)
+	var calls []string
+	refuse := true
+	l.Call = func(_ context.Context, server, method, path string, in, _ any) error {
+		if p, ok := in.(PlanRequest); ok && server == "b" {
+			for _, e := range p.Standbys {
+				if e.ID == 85 && !e.Ready {
+					calls = append(calls, "list to b")
+				}
+			}
+			if refuse {
+				return errors.New("refused")
+			}
+		}
+		if method+" "+path == CallRebuild {
+			calls = append(calls, "rebuild on "+server)
+			return errors.New("that is far enough")
+		}
+		return nil
+	}
+	l.Self = "a" // the leader's own server takes its lists through the agent
+	var err error
+	if l.Agent, err = NewAgent(&Agent{DataDir: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"[list to b]", "[list to b list to b rebuild on c]"} {
+		if err := l.rebuildStandby(ctx, &task.Env{}, Entry{ID: 85, Group: 2, Server: "c", InstanceID: 1}); err == nil {
+			t.Fatal("no error")
+		}
+		if got := fmt.Sprint(calls); got != want {
+			t.Fatalf("calls %s, want %s", got, want)
+		}
+		refuse = false
 	}
 }

@@ -188,6 +188,11 @@ func (a *Agent) startExisting(ctx context.Context, id int, e Entry) (CreateRespo
 	if _, err := a.mgr().Managed(id); err != nil {
 		return CreateResponse{}, err
 	}
+	// Without its slot on the primary the standby cannot stream, and a rewound one never becomes consistent: a slot that is gone since the earlier call is
+	// made again. If the WAL that the standby needs is gone as well, that is found by lostItsWAL.
+	if err := a.slotOnPrimary(ctx, e, SlotName(e.ID)); err != nil {
+		a.Log.Warn("standby: the slot of a standby could not be checked on its primary", "group", e.Group, "standby", e.ID, "error", err)
+	}
 	if err := a.startStandbyInstance(ctx, id, e); err != nil {
 		return CreateResponse{}, fmt.Errorf("standby: starting the standby instance: %w", err)
 	}
