@@ -225,9 +225,8 @@ Outside MIT, BSD, Apache-2.0 and ISC:
 - **MPL-2.0, development only:** `axe-core` 4.14.0 (accessibility tests). Not installed with `--omit=dev`, not in `dist/`.
 - **0BSD, production tree (optional):** `tslib` 2.9.1, needed by `@emnapi/*` and `@tybys/wasm-util`, which are the
   WebAssembly fallback of the `rolldown` build tool. 0BSD is a permissive licence with no conditions. Not in `dist/`.
-- **BlueOak-1.0.0, development only (9 packages):** `glob` 13.0.7, `minimatch` 11.0.12 and the copies 10.2.6 under
-  `@typescript-eslint/typescript-estree`, `editorconfig` and `glob`, `lru-cache` 11.5.3, `minipass` 7.1.3,
-  `path-scurry` 2.0.2 and `@isaacs/nonrecursive-glob-match` 1.1.0. The Blue Oak Model License is a plain permissive
+- **BlueOak-1.0.0, development only (6 packages):** `glob` 14.0.7, `minimatch` 11.0.31, `lru-cache` 11.5.3,
+  `minipass` 7.1.3, `path-scurry` 3.0.3 and `@isaacs/nonrecursive-glob-match` 1.1.14. The Blue Oak Model License is a plain permissive
   licence (use, copy, modify and distribute with the notice). They are used by ESLint, `typescript-eslint` and
   `js-beautify` on the developer's machine and are not in `dist/`.
 - **Python-2.0, development only:** `argparse` 2.0.1 (used by `js-yaml` in the lint tools). A permissive licence
@@ -237,16 +236,8 @@ Outside MIT, BSD, Apache-2.0 and ISC:
 ## Known vulnerabilities (`npm audit`)
 
 - `npm audit --omit=dev` (what is installed for a build of the shipped panel): **0 vulnerabilities**.
-- `npm audit` (with the development tools): 11 moderate findings, all development-only and all from two advisories
-  that are denial of service through crafted glob patterns: `minimatch` 7.0.0 to 11.0.0
-  (GHSA-g3hv-75wg-m249; the copies 10.2.6 under `@typescript-eslint/typescript-estree` and `editorconfig`) and `glob`
-  9.0.0 to 14.0.1 (GHSA-3g3m-2fjr-6pw4, used by `js-beautify`, which `@vue/test-utils` uses to format HTML in
-  failure messages). The affected tools only ever read patterns from this repository (the ESLint configuration and the
-  test files), never from the network or from a user, and none of them is part of `dist/`. The only fix npm offers is a
-  downgrade of `typescript-eslint` to 8.36.0 (a breaking change that loses rules), and an `overrides` entry that forces
-  `minimatch` 11 was tried and not accepted by npm for `@typescript-eslint/typescript-estree` (its own range is
-  `^10`). Accepted as development-only until `typescript-eslint` and `@vue/test-utils` release versions that depend on
-  the fixed packages; `npm audit` is re-run whenever the lockfile changes.
+- `npm audit` (with the development tools): **0 vulnerabilities** (2026-12-30, with `minimatch` 11.0.31). It is run
+  again whenever the lockfile changes.
 
 ## Brand assets
 
