@@ -286,3 +286,18 @@ func TestWireSilentPeerIsDroppedQuickly(t *testing.T) {
 		t.Fatalf("the silent connection lasted %v", d)
 	}
 }
+
+// The sums of a release of 0.5.0 and later come in parts: the part of the packages and the part of the manifest go over the socket in one request, for a verify and for an install.
+func TestWireTakesTheFurtherPartsOfARelease(t *testing.T) {
+	e, sock := wireEnv(t, os.Getuid())
+	r := e.goodRelease()
+	other := e.release(e.signer, map[string][]byte{"kingres_0.2.0+pg19-1_amd64.deb": []byte("the package of the other major")})
+	pkgs := e.release(e.signer, map[string][]byte{debName: r.files[debName]})
+	req := Request{Op: OpVerify, Files: []string{debName}, Sums: other.sums, Note: other.note, More: []SignedSums{{Sums: pkgs.sums, Note: pkgs.note}}}
+	mustCode(t, call(t, sock, frameOf(t, req), e.open(r.files[debName])), CodeOK)
+	req.Op, req.RequestKey = OpInstall, "task-1-server-b"
+	mustCode(t, call(t, sock, frameOf(t, req), e.open(r.files[debName])), CodeOK)
+	if e.run.installCalls() != 1 {
+		t.Fatal(e.run.commands())
+	}
+}
