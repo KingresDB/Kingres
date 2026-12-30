@@ -377,6 +377,20 @@ func TestRealAnOldPrimaryRewoundIntoAHoleIsCopiedAgain(t *testing.T) {
 	label, _ := os.ReadFile(filepath.Join(r.data, "backup_label"))
 	t.Logf("missing %s %v; pg_wal %v; backup_label %q; the primary's oldest %s", missing, merr, names, strings.SplitN(string(label), "\n", 2)[0],
 		r.one(r.otherPort, "SELECT min(name) FROM pg_ls_waldir() WHERE length(name) = 24"))
+	// Files that the source had recycled come with the rewind: they have the names of the segments of the hole and beyond, and none of their WAL.
+	old, err := os.ReadFile(filepath.Join(r.data, "pg_wal", names[len(names)-1]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for n := 0x0E; n < 0x60; n++ {
+		name := filepath.Join(r.data, "pg_wal", fmt.Sprintf("0000000200000000%08X", n))
+		if _, err := os.Stat(name); err != nil {
+			r.write(name, string(old))
+		}
+	}
+	if again, err := r.a.firstSegmentNotHeld(ctx, 1); err != nil || again != missing {
+		t.Errorf("with recycled files the first segment that is missing is %s, not %s: %v", again, missing, err)
+	}
 	// (A marker written before the rewind would be gone: pg_rewind removes what the source does not have.)
 	r.write(filepath.Join(r.data, "lw61-marker"), "the rewound directory")
 	if _, err := r.a.rebuild(ctx, r.e, true, 3); err != nil {
