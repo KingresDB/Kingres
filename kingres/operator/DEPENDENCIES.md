@@ -17,7 +17,7 @@ Licences were read from the LICENSE file of each module version in the module ca
 | `k8s.io/apiextensions-apiserver` | v0.37.3 | Apache-2.0 | Test only: the CRD validation, the schema defaulting and the CEL validator of the API server, so that the CEL rules of the CRD are compiled, costed and run without a cluster. |
 | `k8s.io/apiserver` | v0.37.3 | Apache-2.0 | Test only: the CEL cost budget of the API server (dependency of the CEL validator). |
 
-## Linked into the `kingres-operator` binary (63 modules, with the operator itself)
+## Linked into the `kingres-operator` binary (64 modules, with the operator itself)
 
 Every one is a dependency of controller-runtime and client-go (the Kubernetes API machinery, the JSON and YAML libraries, the logging and metrics libraries).
 
@@ -56,18 +56,19 @@ Every one is a dependency of controller-runtime and client-go (the Kubernetes AP
 | `github.com/prometheus/client_golang` | v1.24.0 | Apache-2.0 |
 | `github.com/prometheus/client_model` | v0.6.2 | Apache-2.0 |
 | `github.com/prometheus/common` | v0.70.0 | Apache-2.0 |
+| `github.com/prometheus/procfs` | v0.21.1 | Apache-2.0 |
 | `github.com/spf13/pflag` | v1.0.10 | BSD-3-Clause |
 | `github.com/x448/float16` | v0.8.4 | MIT |
 | `go.uber.org/multierr` | v1.11.0 | MIT |
 | `go.uber.org/zap` | v1.27.1 | MIT |
 | `go.yaml.in/yaml/v2` | v2.4.4 | Apache-2.0 |
-| `go.yaml.in/yaml/v3` | v3.0.5 | Apache-2.0 |
-| `golang.org/x/net` | v0.60.0 | BSD-3-Clause |
+| `go.yaml.in/yaml/v3` | v3.0.6 | Apache-2.0 |
+| `golang.org/x/net` | v0.63.0 | BSD-3-Clause |
 | `golang.org/x/oauth2` | v0.36.0 | BSD-3-Clause |
-| `golang.org/x/sync` | v0.23.0 | BSD-3-Clause |
-| `golang.org/x/sys` | v0.48.0 | BSD-3-Clause |
-| `golang.org/x/term` | v0.46.0 | BSD-3-Clause |
-| `golang.org/x/text` | v0.42.0 | BSD-3-Clause |
+| `golang.org/x/sync` | v0.25.0 | BSD-3-Clause |
+| `golang.org/x/sys` | v0.50.0 | BSD-3-Clause |
+| `golang.org/x/term` | v0.48.0 | BSD-3-Clause |
+| `golang.org/x/text` | v0.44.0 | BSD-3-Clause |
 | `golang.org/x/time` | v0.15.0 | BSD-3-Clause |
 | `gomodules.xyz/jsonpatch/v2` | v2.4.0 | Apache-2.0 |
 | `google.golang.org/protobuf` | v1.36.12 | BSD-3-Clause |
@@ -92,30 +93,30 @@ Pulled in by the tests (the fake client, the CRD validation with CEL, the test f
 
 | Module | Version | Licence |
 |---|---|---|
-| `cel.dev/expr` | v0.25.2 | Apache-2.0 |
+| `cel.dev/expr` | v0.25.3 | Apache-2.0 |
 | `github.com/antlr4-go/antlr/v4` | v4.13.1 | BSD-2-Clause |
 | `github.com/blang/semver/v4` | v4.0.0 | MIT |
-| `github.com/cenkalti/backoff/v5` | v5.0.3 | MIT |
+| `github.com/cenkalti/backoff/v7` | v7.0.3 | MIT |
 | `github.com/felixge/httpsnoop` | v1.1.0 | MIT |
 | `github.com/go-logr/stdr` | v1.2.2 | Apache-2.0 |
 | `github.com/google/cel-go` | v0.29.2 | Apache-2.0 |
-| `github.com/grpc-ecosystem/grpc-gateway/v2` | v2.30.0 | BSD-3-Clause |
+| `github.com/grpc-ecosystem/grpc-gateway/v2` | v2.34.0 | BSD-3-Clause |
 | `github.com/inconshreveable/mousetrap` | v1.1.0 | Apache-2.0 |
 | `github.com/spf13/cobra` | v1.10.2 | Apache-2.0 |
-| `go.opentelemetry.io/auto/sdk` | v1.2.1 | Apache-2.0 |
+| `go.opentelemetry.io/auto/sdk` | v1.2.2 | Apache-2.0 |
 | `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp` | v0.70.0 | Apache-2.0 |
-| `go.opentelemetry.io/otel` | v1.47.0 | Apache-2.0 |
-| `go.opentelemetry.io/otel/exporters/otlp/otlptrace` | v1.47.0 | Apache-2.0 |
-| `go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc` | v1.47.0 | Apache-2.0 |
-| `go.opentelemetry.io/otel/log` | v1.47.0 | Apache-2.0 |
-| `go.opentelemetry.io/otel/metric` | v1.47.0 | Apache-2.0 |
-| `go.opentelemetry.io/otel/sdk` | v1.47.0 | Apache-2.0 |
-| `go.opentelemetry.io/otel/trace` | v1.47.0 | Apache-2.0 |
+| `go.opentelemetry.io/otel` | v1.48.0 | Apache-2.0 |
+| `go.opentelemetry.io/otel/exporters/otlp/otlptrace` | v1.48.0 | Apache-2.0 |
+| `go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc` | v1.48.0 | Apache-2.0 |
+| `go.opentelemetry.io/otel/log` | v1.48.0 | Apache-2.0 |
+| `go.opentelemetry.io/otel/metric` | v1.48.0 | Apache-2.0 |
+| `go.opentelemetry.io/otel/sdk` | v1.48.0 | Apache-2.0 |
+| `go.opentelemetry.io/otel/trace` | v1.48.0 | Apache-2.0 |
 | `go.opentelemetry.io/proto/otlp` | v1.11.0 | Apache-2.0 |
-| `golang.org/x/exp` | v0.0.0-20260410095643-746e56fc9e2f | BSD-3-Clause |
-| `google.golang.org/genproto/googleapis/api` | v0.0.0-20260928230214-8a89bd6388cc | Apache-2.0 |
-| `google.golang.org/genproto/googleapis/rpc` | v0.0.0-20260928230214-8a89bd6388cc | Apache-2.0 |
-| `google.golang.org/grpc` | v1.83.2 | Apache-2.0 |
+| `golang.org/x/exp` | v0.0.0-20261113113407-e3970619a1a4 | BSD-3-Clause |
+| `google.golang.org/genproto/googleapis/api` | v0.0.0-20261202194610-22e8acf14972 | Apache-2.0 |
+| `google.golang.org/genproto/googleapis/rpc` | v0.0.0-20261202194610-22e8acf14972 | Apache-2.0 |
+| `google.golang.org/grpc` | v1.85.0 | Apache-2.0 |
 | `k8s.io/apiserver` | v0.37.3 | Apache-2.0 |
 | `k8s.io/component-base` | v0.37.3 | Apache-2.0 |
 | `sigs.k8s.io/apiserver-network-proxy/konnectivity-client` | v0.36.0 | Apache-2.0 |
