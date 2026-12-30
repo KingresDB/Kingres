@@ -411,22 +411,8 @@ func newUpgradeParts(configFile, dataDir, serverHost, version, orchestrator stri
 	if fo != nil {
 		op.Primaries = upgradePrimaries{fo: fo, tasks: tasks}
 	}
-	trusted := func(ctx context.Context) ([]upgradestore.Key, error) {
-		recs, err := repo.Keys(ctx)
-		if err != nil {
-			return nil, err
-		}
-		var out []upgradestore.Key
-		for _, k := range recs {
-			if k.State != "trusted" {
-				continue
-			}
-			if pk, err := upgradestore.ParseKeyString(k.KeyString); err == nil {
-				out = append(out, pk)
-			}
-		}
-		return out, nil
-	}
+	var keysOf *upgradesvc.Service // set below; the parts call trusted only after that
+	trusted := func(ctx context.Context) ([]upgradestore.Key, error) { return keysOf.TrustedKeys(ctx) }
 	obs.Release = func(ctx context.Context, v string) (upgradebackend.Release, error) {
 		major, err := mem.Major(ctx)
 		if err != nil {
@@ -446,6 +432,7 @@ func newUpgradeParts(configFile, dataDir, serverHost, version, orchestrator stri
 		Op: op}
 	p.svc = &upgradesvc.Service{Repo: repo, Topo: upgradebackend.Topology{Members: mem, Peers: peers, Repo: repo}, Tasks: tasks, Source: gh, Restore: restoreOf(fo),
 		Keys: upgradebackend.Keys{Members: mem, Peers: peers}, Planner: planner, Uploads: &upgradesvc.Uploads{Root: filepath.Join(storeDir, "uploads"), Reserve: upgradeReserve, Free: upgradeFreeSource(dataDir)}, Store: store}
+	keysOf = p.svc
 	p.svc.WireUploads()
 	p.svc.FinalCheck = obs.Consistency
 	p.svc.RestoreRouting = p.cluster.RestoreRouting

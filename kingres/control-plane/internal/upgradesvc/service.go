@@ -568,10 +568,21 @@ func (s *Service) RestorePrimaries(ctx context.Context, actor string) (task.Task
 
 // ---- keys
 
-func (s *Service) trustedKeys(ctx context.Context) ([]upgradestore.Key, error) {
+// TrustedKeys are the release keys that the cluster trusts now. When a key is pending, the servers are asked first: every one of them may list it by now (it was just added, or a
+// manager leader of an older version took the trust away while a server was being installed), and the pass of the job that would find it comes only once a minute.
+func (s *Service) TrustedKeys(ctx context.Context) ([]upgradestore.Key, error) {
 	recs, err := s.Repo.Keys(ctx)
 	if err != nil {
 		return nil, err
+	}
+	for _, k := range recs {
+		if k.State == "pending" {
+			s.reconcileKeys(ctx)
+			if recs, err = s.Repo.Keys(ctx); err != nil {
+				return nil, err
+			}
+			break
+		}
 	}
 	var out []upgradestore.Key
 	for _, k := range recs {

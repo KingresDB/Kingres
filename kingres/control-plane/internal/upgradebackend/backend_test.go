@@ -451,6 +451,25 @@ func TestKeyStatesAreReadFromEveryHelper(t *testing.T) {
 	}
 }
 
+// While a run installs on a server its helper refuses the status (E_HALF_INSTALLED) and the answer has no keys: that server did not answer, it does not lack the key. A helper that
+// answers with an empty key set does lack it.
+func TestAHelperThatRefusesTheStatusSaysNothingAboutItsKeys(t *testing.T) {
+	r := newRemote("10.0.0.1", "10.0.0.2", "10.0.0.3")
+	r.servers["10.0.0.1"].status.Keys = []helperclient.KeyInfo{{Fingerprint: "aa"}}
+	r.servers["10.0.0.2"].status = upgradepeer.StatusResult{Platform: "deb-amd64", HelperPresent: true}
+	got, err := (Keys{Members: threeMembers(), Peers: r}).States(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s []string
+	for _, x := range got["aa"] {
+		s = append(s, x.ServerID+"="+x.State)
+	}
+	if strings.Join(s, ",") != "10.0.0.1=trusted,10.0.0.3=absent" || len(got) != 1 {
+		t.Errorf("%v", got)
+	}
+}
+
 // A file that the helper finds damaged on a server is sent again with the order to replace it, and the set is verified again; a second refusal ends the step.
 func TestADamagedFileOnAServerIsReplacedOnce(t *testing.T) {
 	f := newFx(t)
