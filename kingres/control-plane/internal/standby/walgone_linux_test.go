@@ -39,6 +39,7 @@ func rewoundAndStuck(t *testing.T, primaryHas bool, asked *[]string) *formerRig 
 func TestAStandbyThatIsNotConsistentIsNotReportedAsRebuilt(t *testing.T) {
 	var asked []string
 	r := rewoundAndStuck(t, true, &asked)
+	r.slots = 0
 	_, err := r.a.rebuild(context.Background(), r.e, true, 3)
 	if !errors.Is(err, ErrStandbyNotConsistent) {
 		t.Fatalf("got %v", err)
@@ -48,6 +49,9 @@ func TestAStandbyThatIsNotConsistentIsNotReportedAsRebuilt(t *testing.T) {
 	}
 	if len(asked) != 1 || asked[0] != "0000000000000006" {
 		t.Errorf("asked for %v", asked)
+	}
+	if r.slots != 1 {
+		t.Errorf("the slot was looked at %d times: without it the instance never becomes consistent", r.slots)
 	}
 }
 

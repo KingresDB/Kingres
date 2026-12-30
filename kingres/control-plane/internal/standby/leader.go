@@ -1097,6 +1097,11 @@ func (l *Leader) rebuildStandby(ctx context.Context, env *task.Env, e Entry) err
 			return terr
 		}
 		req.Term = term
+		// The primary's server must know the standby before its slot is made: it drops a slot that belongs to no standby of its list, and the
+		// list may be older than the record (adoptFormer writes one without a failover that would send it).
+		if err := l.publish(ctx, g.Primary); err != nil {
+			return err
+		}
 	}
 	if err := l.call(ctx, rec.Server, CallRebuild, req, &res); err != nil {
 		l.audit(ctx, env, "standbyRebuilt", entry, audit.OutcomeFailure, nil)
