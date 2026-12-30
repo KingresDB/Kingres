@@ -470,16 +470,20 @@ func (a *Agent) firstSegmentNotHeld(ctx context.Context, id int) (string, error)
 	if err != nil {
 		return "", fmt.Errorf("standby: the size of a WAL segment: %w", err)
 	}
-	return firstMissingSegment(filepath.Join(data, "pg_wal"), start, size)
+	page, err := strconv.ParseUint(cd["WAL block size"], 10, 64)
+	if err != nil {
+		return "", fmt.Errorf("standby: the size of a WAL page: %w", err)
+	}
+	return firstMissingSegment(filepath.Join(data, "pg_wal"), start, size, page)
 }
 
 // firstMissingSegment walks from the segment of the file start through the files of walDir to the first segment that is
 // not there. A file counts when its timeline is the one that the newest history file of walDir gives for the end of the
-// segment, or a later one: the older file of a segment in which the timeline changed ends where it changed. A recycled
-// file that waits for WAL still to come counts too, which can only hide a hole.
-func firstMissingSegment(walDir, start string, size uint64) (string, error) {
-	if size < 1<<20 || size > 1<<30 || size&(size-1) != 0 || len(start) != 24 {
-		return "", fmt.Errorf("standby: no WAL position: file %q, segment size %d", start, size)
+// segment, or a later one: the older file of a segment in which the timeline changed ends where it changed. It must also
+// hold the WAL of the whole segment (segmentWritten): a recycled file has the name of a segment and none of its WAL.
+func firstMissingSegment(walDir, start string, size, page uint64) (string, error) {
+	if size < 1<<20 || size > 1<<30 || size&(size-1) != 0 || page < 1<<10 || page > 1<<16 || page&(page-1) != 0 || len(start) != 24 {
+		return "", fmt.Errorf("standby: no WAL position: file %q, segment size %d, page size %d", start, size, page)
 	}
 	perLog := uint64(1<<32) / size
 	number := func(name string) (uint64, error) {
@@ -550,8 +554,18 @@ func firstMissingSegment(walDir, start string, size uint64) (string, error) {
 				break
 			}
 		}
-		if tli, ok := held[n]; !ok || tli < need {
-			return fmt.Sprintf("%08X%08X", n/perLog, n%perLog), nil
+		segment := fmt.Sprintf("%08X%08X", n/perLog, n%perLog)
+		tli, ok := held[n]
+		if !ok || tli < need {
+			return segment, nil
+		}
+		// The recovery reads the file of the newest timeline.
+		written, err := segmentWritten(filepath.Join(walDir, fmt.Sprintf("%08X", tli)+segment), n*size, size, page)
+		if err != nil {
+			return "", err
+		}
+		if !written {
+			return segment, nil
 		}
 	}
 }

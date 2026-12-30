@@ -7,9 +7,11 @@ package standby
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -165,6 +167,113 @@ func TestTheWALOfTheBackupLabelIsAskedFor(t *testing.T) {
 	}
 }
 
+// walFile writes a WAL file: the first written bytes of it are pages with the position of the segment at, the next stale bytes pages of an older segment, and the
+// rest is zeros.
+func walFile(t *testing.T, path string, at, size, written, stale uint64) {
+	t.Helper()
+	const page = 8192
+	b := make([]byte, size)
+	for o := uint64(0); o < written+stale; o += page {
+		pos := at*size + o
+		if o >= written {
+			pos -= 3 * size
+		}
+		binary.NativeEndian.PutUint16(b[o:], 0xD118)
+		binary.NativeEndian.PutUint32(b[o+4:], 1)
+		binary.NativeEndian.PutUint64(b[o+8:], pos)
+		b[o+100] = 7 // a part of a record
+	}
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// numberOf is the number of the segment in the name of a WAL file.
+func numberOf(t *testing.T, name string, size uint64) uint64 {
+	t.Helper()
+	hi, herr := strconv.ParseUint(name[8:16], 16, 32)
+	lo, lerr := strconv.ParseUint(name[16:24], 16, 32)
+	if herr != nil || lerr != nil {
+		t.Fatalf("%s: %v %v", name, herr, lerr)
+	}
+	return hi*(1<<32/size) + lo
+}
+
+// A file counts for what its pages hold, not for its name: PostgreSQL gives old files the names of segments to come.
+func TestAWALFileCountsForItsPages(t *testing.T) {
+	const size, page = 1 << 20, 8192
+	record := func(info, rmgr byte, offset int) func([]byte) {
+		return func(b []byte) {
+			clear(b[13*page+walPageHeader : 14*page])
+			r := b[13*page+offset:]
+			binary.NativeEndian.PutUint32(r, 24)
+			binary.NativeEndian.PutUint64(r[8:], 0x5000028)
+			r[16], r[17] = info, rmgr
+			binary.NativeEndian.PutUint32(r[20:], 0xC0FFEE00)
+		}
+	}
+	for _, tc := range []struct {
+		name           string
+		written, stale uint64
+		change         func([]byte)
+		cut            int64
+		want           bool
+	}{
+		{name: "whole", written: size, want: true},
+		{name: "recycled", stale: size},
+		{name: "recycled and written in part", written: 14 * page, stale: size - 14*page},
+		{name: "all but the last page", written: size - page, stale: page},
+		{name: "new and not written"},
+		{name: "new and written in part", written: 14 * page},
+		{name: "a WAL switch", written: 14 * page, change: record(0x40, 0, 200), want: true},
+		{name: "a WAL switch at the end of a page", written: 14 * page, change: record(0x40, 0, page-24), want: true},
+		{name: "another record of the same kind number", written: 14 * page, change: record(0x40, 10, 200)},
+		{name: "a checkpoint", written: 14 * page, change: record(0x10, 0, 200)},
+		{name: "old pages behind a WAL switch", written: 14 * page, stale: page, change: record(0x40, 0, 200)},
+		{name: "a short file", written: size, cut: size - page},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "000000010000000000000005")
+			walFile(t, path, 5, size, tc.written, tc.stale)
+			if tc.change != nil {
+				b, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tc.change(b)
+				if err := os.WriteFile(path, b, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.cut != 0 {
+				if err := os.Truncate(path, tc.cut); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got, err := segmentWritten(path, 5*size, size, page); err != nil || got != tc.want {
+				t.Errorf("got %v %v, want %v", got, err, tc.want)
+			}
+		})
+	}
+	if _, err := segmentWritten(filepath.Join(t.TempDir(), "gone"), 0, size, page); err == nil {
+		t.Error("a file that is not there is no answer")
+	}
+}
+
+// The state of the fault: the segment of the rewind is written up to a point, and recycled files have the names of the segments after it.
+func TestRecycledFilesDoNotHideAHole(t *testing.T) {
+	const size = 1 << 20
+	dir := t.TempDir()
+	walFile(t, filepath.Join(dir, "00000001000000000000004D"), 0x4D, size, size, 0)
+	walFile(t, filepath.Join(dir, "00000001000000000000004E"), 0x4E, size, 30*8192, size-30*8192)
+	for _, n := range []uint64{0x4F, 0x50, 0x51} {
+		walFile(t, filepath.Join(dir, "0000000100000000000000"+strings.ToUpper(strconv.FormatUint(n, 16))), n, size, 0, size)
+	}
+	if got, err := firstMissingSegment(dir, "00000001000000000000004D", size, 8192); err != nil || got != "000000000000004E" {
+		t.Errorf("got %q %v", got, err)
+	}
+}
+
 // The walk through pg_wal: from where recovery starts to the first segment that is not there.
 func TestTheFirstMissingSegment(t *testing.T) {
 	const mb = 1 << 20
@@ -191,16 +300,14 @@ func TestTheFirstMissingSegment(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			for _, f := range tc.files {
-				if err := os.WriteFile(filepath.Join(dir, f), nil, 0o600); err != nil {
-					t.Fatal(err)
-				}
+				walFile(t, filepath.Join(dir, f), numberOf(t, f, tc.size), tc.size, tc.size, 0)
 			}
 			if tc.history != "" {
 				if err := os.WriteFile(filepath.Join(dir, "00000002.history"), []byte(tc.history), 0o600); err != nil {
 					t.Fatal(err)
 				}
 			}
-			got, err := firstMissingSegment(dir, tc.start, tc.size)
+			got, err := firstMissingSegment(dir, tc.start, tc.size, 8192)
 			if err != nil || got != tc.want {
 				t.Errorf("got %q %v, want %q", got, err, tc.want)
 			}
@@ -238,9 +345,7 @@ func TestAStandbyThatReplaysItsOwnWALIsLeftAlone(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, f := range []string{"000000020000000000000006", "000000020000000000000007"} {
-				if err := os.WriteFile(filepath.Join(data, "pg_wal", f), nil, 0o600); err != nil {
-					t.Fatal(err)
-				}
+				walFile(t, filepath.Join(data, "pg_wal", f), numberOf(t, f, 16<<20), 16<<20, 16<<20, 0)
 			}
 			_, err := r.a.rebuild(context.Background(), r.e, true, 3)
 			copied := strings.Contains(r.calls(), "pg_basebackup")

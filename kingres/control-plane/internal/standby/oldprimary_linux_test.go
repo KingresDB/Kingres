@@ -86,6 +86,7 @@ pg_controldata)
   echo "max_worker_processes setting:         8"; echo "max_wal_senders setting:              10"
   echo "Latest checkpoint's REDO WAL file:    000000020000000000000006"
   echo "Bytes per WAL segment:                16777216"
+  echo "WAL block size:                       8192"
   echo "max_prepared_xacts setting:           100"; echo "max_locks_per_xact setting:           64"; exit 0 ;;
 esac
 exit 0
