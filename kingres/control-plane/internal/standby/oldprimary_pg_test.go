@@ -236,3 +236,80 @@ func TestTheProofOfASwitchoverIsOfTheNewestRunAndIsUsedOnce(t *testing.T) {
 		t.Error("the proof of the older run was removed")
 	}
 }
+
+// A server that was away for longer than the replace-after time comes back with the stopped former primary: its record was removed. The leader writes
+// it again; a standby that an earlier release made next to it is removed first; a directory that is not the first instance is taken back only when
+// the group needs a standby.
+func TestTheLeaderTakesBackAFormerPrimaryWhoseRecordIsGone(t *testing.T) {
+	c, l := systemDB(t)
+	ctx := context.Background()
+	for _, q := range []string{"CREATE SCHEMA IF NOT EXISTS kingres", "CREATE TABLE IF NOT EXISTS kingres.node (group_id int, host text, role text, is_active bool)",
+		"INSERT INTO kingres.node (group_id, host, role, is_active) VALUES (2, 'b', 'primary', true)"} {
+		if _, err := c.Exec(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	top := topology{ring: []Server{{ID: "a"}, {ID: "b"}, {ID: "c"}}, groups: []groupInfo{{ID: 2, Primary: "b", Port: 5002}}}
+	says := func(instance int) map[string]Status {
+		return map[string]Status{"c": {Server: "c", FormerPrimaries: []FormerPrimary{{Group: 2, InstanceID: instance}}}}
+	}
+	adopt := func(st map[string]Status, replicas int) []Record {
+		t.Helper()
+		tt := top
+		if err := l.adoptFormer(ctx, &tt, mustList(t, l), st, replicas); err != nil {
+			t.Fatal(err)
+		}
+		if len(tt.former[2]) != 1 {
+			t.Fatalf("former %+v", tt.former)
+		}
+		return mustList(t, l)
+	}
+	// 1. No record: written as a failover writes it, once, and the check that follows rebuilds it.
+	for range 2 {
+		recs := adopt(says(1), 2)
+		if len(recs) != 1 || !recs[0].Diverged || !recs[0].NeedsRebuild || recs[0].State != stateRebuilding || recs[0].InstanceID != 1 || recs[0].PrimaryServer != "b" || recs[0].Server != "c" {
+			t.Fatalf("%+v", recs)
+		}
+		if w := l.diff(top, recs, 2); len(w.Rebuild) != 1 || len(w.Remove) != 0 {
+			t.Fatalf("%+v", w)
+		}
+	}
+	// 2. A ready standby in another directory of the server is removed first.
+	if _, err := c.Exec(ctx, "UPDATE kingres_cp.standby SET state = 'ready', diverged = false, needs_rebuild = false, instance_id = 102"); err != nil {
+		t.Fatal(err)
+	}
+	if recs := adopt(says(1), 2); len(recs) != 1 || recs[0].State != stateRemoving {
+		t.Fatalf("%+v", recs)
+	}
+	if recs := adopt(says(1), 2); len(recs) != 1 || recs[0].State != stateRemoving {
+		t.Fatalf("while it is removed: %+v", recs)
+	}
+	// 3. A record of that very directory that is not ready becomes the one of a former primary.
+	if _, err := c.Exec(ctx, "UPDATE kingres_cp.standby SET state = 'creating'"); err != nil {
+		t.Fatal(err)
+	}
+	if recs := adopt(says(102), 2); len(recs) != 1 || recs[0].State != stateRebuilding || !recs[0].Diverged {
+		t.Fatalf("%+v", recs)
+	}
+	// 4. Not the first instance, and the group has its standbys elsewhere: nothing is written. The first instance is taken back all the same.
+	if _, err := c.Exec(ctx, "DELETE FROM kingres_cp.standby"); err != nil {
+		t.Fatal(err)
+	}
+	insertOld(t, c, 90, 2, "a", stateReady, false, 0)
+	if recs := adopt(says(102), 1); len(recs) != 1 {
+		t.Fatalf("%+v", recs)
+	}
+	if recs := adopt(says(1), 1); len(recs) != 2 {
+		t.Fatalf("%+v", recs)
+	}
+	// 5. The group moved meanwhile (the topology is old): nothing is written.
+	if _, err := c.Exec(ctx, "DELETE FROM kingres_cp.standby"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Exec(ctx, "UPDATE kingres.node SET host = 'c'"); err != nil {
+		t.Fatal(err)
+	}
+	if recs := adopt(says(1), 2); len(recs) != 0 {
+		t.Fatalf("%+v", recs)
+	}
+}

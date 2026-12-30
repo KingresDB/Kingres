@@ -35,6 +35,10 @@ var ErrOldPrimaryRunning = errors.New("standby: the old primary of the group run
 // of the group, so it is not touched.
 var ErrNotFormerPrimary = fmt.Errorf("%w: the instance is a primary that is not proved to be the former primary of the group", ErrNotProvedStandby)
 
+// ErrFormerPrimaryHere means that this server still holds the stopped former primary of the group: that directory becomes the standby, a second copy
+// next to it is not made. (With one the server would stay unready: its instance waits for a lease that it never gets.)
+var ErrFormerPrimaryHere = errors.New("standby: this server holds the former primary of the group, which has to become its standby")
+
 // OldPrimaryInfo is what the rebuild of an old primary found out and did; the leader keeps it for the report.
 type OldPrimaryInfo struct {
 	// Method is "clean" (a plain start as a standby: nothing to rewind), "pgRewind" or "baseBackup".
@@ -282,6 +286,30 @@ func (a *Agent) enterFormer(ctx context.Context, id int, e Entry, term int64) (b
 		return false, fmt.Errorf("%w: %w", ErrNotFormerPrimary, err)
 	}
 	return true, nil
+}
+
+// formerPrimaries are the directories of this server that are proved to be former primaries by the same checks that the rebuild of one makes
+// (enterFormer), with the epochs alone: without a newer epoch in the grantor's record nothing is reported. The leader may have given up the record
+// of such a directory while the server was away (Leader.watchOldPrimaries); this is how it learns that the directory is still there.
+func (a *Agent) formerPrimaries(ctx context.Context) []FormerPrimary {
+	if a.GroupEpoch == nil {
+		return nil
+	}
+	var out []FormerPrimary
+	for _, id := range a.mgr().IDs() {
+		r, exists, err := a.mgr().RoleOf(id)
+		if err != nil || !exists || !r.Writable() || r.Group < 0 {
+			continue
+		}
+		if only, ok := a.formerPrimaryDir(r.Group); !ok || only != id {
+			continue
+		}
+		_, owner := a.GroupEpoch(r.Group)
+		if former, err := a.enterFormer(ctx, id, Entry{Group: r.Group, PrimaryServer: owner}, 0); err == nil && former {
+			out = append(out, FormerPrimary{Group: r.Group, InstanceID: id})
+		}
+	}
+	return out
 }
 
 // superseded says whether something newer than the directory of a former primary exists. With epochs (ADR 0091) the answer is the epoch this

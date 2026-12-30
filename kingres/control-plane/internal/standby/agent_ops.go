@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -41,6 +42,9 @@ func (a *Agent) Create(ctx context.Context, e Entry) (CreateResponse, error) {
 	}
 	a.opMu.Lock()
 	defer a.opMu.Unlock()
+	if slices.ContainsFunc(a.formerPrimaries(ctx), func(f FormerPrimary) bool { return f.Group == e.Group }) {
+		return CreateResponse{}, ErrFormerPrimaryHere
+	}
 	return a.createLocked(ctx, e)
 }
 
@@ -717,6 +721,7 @@ func (a *Agent) Status(ctx context.Context) Status {
 		st.Primary = &p
 	}
 	a.mu.Unlock()
+	st.FormerPrimaries = a.formerPrimaries(ctx)
 	return st
 }
 

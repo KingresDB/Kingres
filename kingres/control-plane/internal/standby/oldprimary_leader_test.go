@@ -104,3 +104,18 @@ func TestOnlyAShutDownDirectoryHasItsCheckpointAsTheEndOfTheWal(t *testing.T) {
 		}
 	}
 }
+
+// A server that holds the stopped former primary of a group is no place for a second copy of the group: without a record of the former primary the
+// standby goes elsewhere (or is not made), with one the former primary is rebuilt.
+func TestDiffMakesNoSecondCopyNextToAFormerPrimary(t *testing.T) {
+	l := NewLeader(&Leader{})
+	top := topology{ring: []Server{{ID: "a"}, {ID: "b"}, {ID: "c"}}, groups: []groupInfo{{ID: 1, Primary: "a", Port: 5001}}, former: map[int32][]string{1: {"b"}}}
+	if got := servers(l.diff(top, nil, 2).Add); len(got) != 1 || got[0] != "c" {
+		t.Errorf("placed on %v, want c alone", got)
+	}
+	recs := []Record{{ID: 5, Group: 1, Server: "b", PrimaryServer: "a", InstanceID: 1, State: stateRebuilding, Diverged: true, NeedsRebuild: true}}
+	w := l.diff(top, recs, 1)
+	if len(w.Rebuild) != 1 || w.Rebuild[0].ID != 5 || len(w.Add)+len(w.Remove)+len(w.Resume) != 0 {
+		t.Errorf("%+v", w)
+	}
+}

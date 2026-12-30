@@ -92,6 +92,8 @@ func mapErr(err error) error {
 		return &internalapi.CallError{Status: http.StatusConflict, Code: "wal_move_in_progress", Message: "The primary of the group is moving its WAL; the standby is made when the move has ended."}
 	case errors.Is(err, ErrOldPrimaryRunning):
 		return &internalapi.CallError{Status: http.StatusConflict, Code: "old_primary_running", Message: "The old primary of the group runs on this server; it has to be stopped first."}
+	case errors.Is(err, ErrFormerPrimaryHere):
+		return &internalapi.CallError{Status: http.StatusConflict, Code: "former_primary_here", Message: "This server still holds the former primary of the group; that instance is turned into the standby."}
 	case errors.Is(err, ErrNotFormerPrimary):
 		return &internalapi.CallError{Status: http.StatusConflict, Code: "not_former_primary", Message: "The instance is a primary that is not proved to be the former primary of the group, so it is not rebuilt."}
 	case errors.Is(err, ErrNotProvedStandby):

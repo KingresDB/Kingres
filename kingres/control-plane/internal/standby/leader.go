@@ -151,6 +151,8 @@ type topology struct {
 	groups []groupInfo
 	// drained are the servers of the cluster that are taken out of the ring by a drain.
 	drained []string
+	// former are, by group, the servers that hold the stopped former primary of the group: no second copy of the group is made next to it.
+	former map[int32][]string
 }
 
 // member says whether the server is one of the cluster: in the ring, or taken out of it by a drain.
@@ -358,6 +360,9 @@ func (l *Leader) diff(t topology, recs []Record, replicas int) work {
 			}
 			cand = alive
 		}
+		cand = slices.DeleteFunc(slices.Clone(cand), func(s string) bool {
+			return slices.Contains(t.former[g.ID], s) && !slices.Contains(existing, s)
+		})
 		add, remove := Plan(cand, existing, replicas, fixed...)
 		remove = l.keepReady(cand, byGroup[g.ID], remove, replicas)
 		for _, s := range add {
@@ -542,6 +547,9 @@ func (l *Leader) round(ctx context.Context) error {
 		}
 	}
 	l.watchOldPrimaries(ctx, recs, statuses)
+	if err := l.adoptFormer(ctx, &t, recs, statuses, replicas); err != nil {
+		return err
+	}
 	recs, err = l.st.list(ctx)
 	if err != nil {
 		return err
@@ -1241,6 +1249,61 @@ func (l *Leader) watchOldPrimaries(ctx context.Context, recs []Record, statuses 
 			l.Log.Warn("standby: updating the alert of an old primary that is not rebuilt", "server", s, "error", err)
 		}
 	}
+}
+
+// adoptFormer takes back the former primaries that no record names any more: their server was silent for ReplaceAfter, its record was removed
+// (watchOldPrimaries), and it came back with the stopped primary in its directory. That directory gets the record a failover would write, and the
+// ordinary rebuild makes it a standby. Left alone it would be held for ever, and a server whose first instance is held answers no call, so a failover
+// of any group to it fails. A standby that was made next to it (releases before 0.6.1 did that) goes first; the next check then writes the record.
+// A directory that is not the first instance of its server is taken back only when the group needs another standby.
+func (l *Leader) adoptFormer(ctx context.Context, t *topology, recs []Record, statuses map[string]Status, replicas int) error {
+	t.former = map[int32][]string{}
+	for server, st := range statuses {
+		for _, f := range st.FormerPrimaries {
+			g, ok := t.group(f.Group)
+			if !ok || g.Primary == server || !t.member(server) {
+				continue
+			}
+			t.former[f.Group] = append(t.former[f.Group], server)
+			others := 0
+			var own *Record
+			for i, r := range recs {
+				switch {
+				case r.Group != f.Group || r.State == stateRemoving && r.Server != server:
+				case r.Server == server:
+					own = &recs[i]
+				default:
+					others++
+				}
+			}
+			switch {
+			case own != nil && (own.Diverged || own.State == stateRemoving):
+				// The rebuild, or the removal, is on its way.
+			case own != nil && own.InstanceID == f.InstanceID:
+				// The record names this directory and says nothing of a primary in it.
+				if err := l.st.markFormer(ctx, own.ID); err != nil {
+					return err
+				}
+			case f.InstanceID != cluster.NodeID && (others >= replicas || slices.Contains(t.drained, server)):
+				// The standbys of the group are elsewhere, and the server does not depend on this directory.
+			case own != nil:
+				l.Log.Warn("standby: the standby next to the former primary of its group is removed, the former primary becomes the standby",
+					"standby", own.ID, "group", f.Group, "server", server)
+				if err := l.st.markRemoving(ctx, own.ID); err != nil {
+					return err
+				}
+			default:
+				done, err := l.st.ensureFormer(ctx, f.Group, server, g.Primary, f.InstanceID)
+				if err != nil {
+					return err
+				}
+				if done {
+					l.Log.Info("standby: a server came back with the former primary of a group; it is rebuilt as a standby", "group", f.Group, "server", server)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (l *Leader) groupOf(ctx context.Context, id int32) (groupInfo, error) {

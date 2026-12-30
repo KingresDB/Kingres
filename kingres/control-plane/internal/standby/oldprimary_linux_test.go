@@ -641,3 +641,44 @@ func TestTheOldPrimaryJoinsWithoutARewindOnlyWhenEveryConditionHolds(t *testing.
 		})
 	}
 }
+
+// A server says that it holds a stopped former primary only when a newer epoch of the group is recorded for another server and the proof of the
+// rebuild holds; then it makes no second copy of the group next to it, and its status names the directory.
+func TestAServerReportsItsFormerPrimaryAndMakesNoCopyNextToIt(t *testing.T) {
+	r := newFormerRig(t)
+	ctx := context.Background()
+	if got := r.a.Status(ctx).FormerPrimaries; len(got) != 0 {
+		t.Fatalf("without epochs: %+v", got)
+	}
+	epoch, owner := int64(0), ""
+	r.a.GroupEpoch = func(int32) (int64, string) { return epoch, owner }
+	if err := r.m.WriteRole(1, instance.Role{Group: 1, Role: instance.RolePrimary, Origin: instance.OriginOwn, Epoch: 3}); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		epoch int64
+		owner string
+		holds error
+		want  int
+	}{{0, "", nil, 0}, {3, "s1", nil, 0}, {4, "s1", nil, 0}, {4, "s2", errors.New("the lease is held"), 0}, {4, "s2", nil, 1}} {
+		epoch, owner, r.holds = c.epoch, c.owner, c.holds
+		if got := r.a.Status(ctx).FormerPrimaries; len(got) != c.want || c.want == 1 && got[0] != (FormerPrimary{Group: 1, InstanceID: 1}) {
+			t.Errorf("epoch %d of %q (%v): %+v", c.epoch, c.owner, c.holds, got)
+		}
+	}
+	e := r.e
+	e.InstanceID = 0
+	if _, err := r.a.Create(ctx, e); !errors.Is(err, ErrFormerPrimaryHere) {
+		t.Fatalf("a second copy next to the former primary: %v", err)
+	}
+	if strings.Contains(r.calls(), "pg_basebackup") {
+		t.Fatal("something was copied")
+	}
+	// The rebuild makes it the standby, and nothing is reported any more.
+	if _, err := r.a.rebuild(ctx, r.e, true, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.a.Status(ctx).FormerPrimaries; len(got) != 0 || r.role(t).Role != instance.RoleStandby {
+		t.Fatalf("after the rebuild: %+v, role %+v", got, r.role(t))
+	}
+}
