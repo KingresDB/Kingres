@@ -46,6 +46,9 @@
  */
 #include "postgres.h"
 
+#include <sys/stat.h>
+#include <time.h>
+
 #include "access/heapam.h"
 #include "access/htup_details.h"
 #include "access/table.h"
@@ -53,6 +56,7 @@
 #include "access/transam.h"
 #include "access/xact.h"
 #include "access/xlog.h"
+#include "access/xlog_internal.h"
 #include "catalog/pg_database.h"
 #include "catalog/pg_type_d.h"
 #include "commands/extension.h"
@@ -736,6 +740,30 @@ participant_confirmed(KsConn *kc, int node_id, int nids, TimestampTz listed_at, 
 	return confirmed;
 }
 
+/* How long the marks of participants are kept after a promotion of this server, and otherwise (beyond decision_retention). */
+#define APPLIED_MARGIN_PROMOTED	3600
+#define APPLIED_MARGIN			60
+
+/*
+ * Was this server promoted less than an hour ago?  A promotion writes the history file of the new
+ * timeline.  A copy of the data directory may give the file a later time, which only keeps the marks
+ * longer; a file that cannot be looked at counts as an old one.
+ */
+static bool
+promoted_recently(TimeLineID current_tli)
+{
+	char		path[MAXPGPATH];
+	struct stat st;
+	time_t		now = time(NULL);
+
+	if (current_tli <= 1)
+		return false;
+	TLHistoryFilePath(path, current_tli);
+	if (stat(path, &st) != 0)
+		return false;
+	return st.st_mtime > now - APPLIED_MARGIN_PROMOTED;
+}
+
 /*
  * kingres_shard_recover_prepared
  *
@@ -1292,13 +1320,19 @@ recover_prepared_with_body(int extra_id, int extra_group, const char *extra_host
 	 * The marks of participants (S7-07) are kept as long as the origin keeps the
 	 * decision they are compared with: decision_retention (set the same on every node),
 	 * and a minute more.  An index on applied_at serves the delete (S8-06).
+	 *
+	 * On a server that was promoted in the last hour they are kept for an hour more: the
+	 * origins compare them with their decisions only after the failover, whose duration
+	 * takes up the minute, and a mark that this pass removes before an origin has looked
+	 * makes a transaction that is there look lost (participant_lost).
 	 */
 	if (OidIsValid(kingres_shard_catalog_relid("dtx_applied")))
 	{
 		char	   *sql = psprintf("DELETE FROM " KINGRES_SHARD_SCHEMA ".dtx_applied "
 								   "WHERE applied_at OPERATOR(pg_catalog.<) (pg_catalog.clock_timestamp() "
 								   "OPERATOR(pg_catalog.-) pg_catalog.make_interval(secs => %d))",
-								   kingres_shard_decision_retention + 60);
+								   kingres_shard_decision_retention +
+								   (promoted_recently(current_tli) ? APPLIED_MARGIN_PROMOTED : APPLIED_MARGIN));
 
 		if (SPI_execute(sql, false, 0) != SPI_OK_DELETE)
 			elog(ERROR, "could not clean kingres.dtx_applied");
