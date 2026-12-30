@@ -355,6 +355,9 @@ func TestRealAnOldPrimaryRewoundIntoAHoleIsCopiedAgain(t *testing.T) {
 	r.wait(r.otherPort, "SELECT count(*)::text FROM t", "20001")
 	r.must(r.otherPort, "SELECT pg_promote()")
 	r.wait(r.otherPort, "SELECT pg_is_in_recovery()::text", "false")
+	// The -R of the copy above left the address of the old primary in postgresql.auto.conf, which the product never writes. The rewind and the new
+	// copy would bring it to the old primary, which would then stream from itself.
+	r.must(r.otherPort, "ALTER SYSTEM RESET primary_conninfo")
 	// The old primary writes on alone and dies; the new one writes on and checkpoints, as after every failover.
 	r.must(r.port, "UPDATE t SET v = 'lost' WHERE i < 5000")
 	r.run("pg_ctl", "stop", "-D", r.data, "-m", "immediate")
@@ -383,6 +386,8 @@ func TestRealAnOldPrimaryRewoundIntoAHoleIsCopiedAgain(t *testing.T) {
 		t.Error("the directory was not copied again")
 	}
 	r.wait(r.port, "SELECT pg_is_in_recovery()::text", "true")
+	// Written after the copy: it arrives only when the standby really streams from the new primary.
+	r.must(r.otherPort, "INSERT INTO t VALUES (20002, 'after the copy')")
 	lsn := r.one(r.otherPort, "SELECT pg_current_wal_lsn()::text")
 	r.wait(r.port, "SELECT (pg_last_wal_replay_lsn() >= '"+lsn+"')::text", "true")
 	if a, b := r.one(r.port, "SELECT count(*)::text || md5(string_agg(v, ',' ORDER BY i)) FROM t"), r.one(r.otherPort, "SELECT count(*)::text || md5(string_agg(v, ',' ORDER BY i)) FROM t"); a != b {
