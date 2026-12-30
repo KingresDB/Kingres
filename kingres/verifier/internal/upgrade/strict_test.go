@@ -3,7 +3,11 @@
 
 package upgrade
 
-import "testing"
+import (
+	"reflect"
+	"strings"
+	"testing"
+)
 
 func TestDecodeRequestIsStrict(t *testing.T) {
 	good := `{"op":"status"}`
@@ -46,5 +50,43 @@ func TestTheWireDecoderKnowsTheCheck(t *testing.T) {
 	}
 	if _, err := DecodeRequest([]byte(`{"op":"verify","check":true,"check":false}`)); err == nil {
 		t.Error("a name twice was accepted")
+	}
+}
+
+// Every field of the struct is in the list of names. A field that is in the struct only is refused on the wire although the tests that build a request in memory pass: that
+// happened to "check" once and to "more" (the further signed sums of a release of 0.5.0 and later), which stopped every automatic upgrade of packages to such a release.
+func TestTheWireDecoderKnowsEveryFieldOfARequest(t *testing.T) {
+	names := func(v any) map[string]bool {
+		out := map[string]bool{}
+		for i, ty := 0, reflect.TypeOf(v); i < ty.NumField(); i++ {
+			n, _, _ := strings.Cut(ty.Field(i).Tag.Get("json"), ",")
+			out[n] = true
+		}
+		return out
+	}
+	if got := names(Request{}); !reflect.DeepEqual(got, requestFields) {
+		t.Errorf("the fields of a request are %v, the wire knows %v", got, requestFields)
+	}
+	if got := names(SignedSums{}); !reflect.DeepEqual(got, moreFields) {
+		t.Errorf("the fields of a further part are %v, the wire knows %v", got, moreFields)
+	}
+}
+
+func TestTheWireDecoderIsStrictInTheFurtherParts(t *testing.T) {
+	r, err := DecodeRequest([]byte(`{"op":"verify","files":["a"],"sums":"YQ==","note":"Yg==","more":[{"sums":"Yw==","note":"ZA=="}]}`))
+	if err != nil || len(r.More) != 1 || string(r.More[0].Sums) != "c" || string(r.More[0].Note) != "d" {
+		t.Fatalf("%+v %v", r, err)
+	}
+	for name, more := range map[string]string{
+		"an unknown field":           `[{"sums":"Yw==","note":"ZA==","path":"/etc/shadow"}]`,
+		"a field name in mixed case": `[{"Sums":"Yw==","note":"ZA=="}]`,
+		"a field twice":              `[{"sums":"Yw==","sums":"YQ==","note":"ZA=="}]`,
+		"not a list":                 `{"sums":"Yw==","note":"ZA=="}`,
+		"not an object in the list":  `["Yw=="]`,
+		"null in the list":           `[null]`,
+	} {
+		if _, err := DecodeRequest([]byte(`{"op":"verify","more":` + more + `}`)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -218,7 +219,7 @@ func (u *Uploads) Create(req CreateUploadRequest) (Upload, error) {
 	}
 	// one open upload for a name: a second would race for the same file
 	ents, _ := os.ReadDir(u.Root)
-	next := int64(0)
+	next, replaced := int64(0), false
 	for _, e := range ents {
 		if m, err := u.read(e.Name()); err == nil {
 			if id, _ := strconv.ParseInt(m.ID, 10, 64); id > next {
@@ -228,9 +229,23 @@ func (u *Uploads) Create(req CreateUploadRequest) (Upload, error) {
 				if m.Complete {
 					// a completed upload of this name belongs to a release that is stored: the new file is the one of the next release, so the old record goes
 					_ = os.RemoveAll(u.dir(m.ID))
+					replaced = true
 					continue
 				}
 				return Upload{}, problem.New(problem.Conflict, "An upload of this file exists: continue or delete it.")
+			}
+		}
+	}
+	if replaced && (kind == "sums" || kind == "note") {
+		// the sums files of every release have the same names, so the other half of the old pair goes with it: kept, it would be compared with the new half, which does not match
+		// it, and the files of the next release would be refused
+		other := upgradestore.NoteOf(req.FileName)
+		if kind == "note" {
+			other = strings.TrimSuffix(req.FileName, ".note")
+		}
+		for _, e := range ents {
+			if m, err := u.read(e.Name()); err == nil && m.Complete && m.FileName == other {
+				_ = os.RemoveAll(u.dir(m.ID))
 			}
 		}
 	}
