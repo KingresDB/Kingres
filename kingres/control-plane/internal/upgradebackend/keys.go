@@ -112,6 +112,11 @@ func (k Keys) States(ctx context.Context) (map[string][]upgradesvc.KeyServer, er
 			if err != nil || (!st.HelperPresent && !(st.FromImage && len(st.Keys) > 0)) {
 				return
 			}
+			// A helper that refused the status (a package of KingresDB is half installed, as it is for some seconds while a run installs on that server) told nothing about its keys: it
+			// did not answer. Read as "absent" it would take the trust from the key in the middle of a run.
+			if st.HelperPresent && st.HelperVersion == "" && len(st.Keys) == 0 {
+				return
+			}
 			reads[i].ok, reads[i].known = true, map[string]string{}
 			for _, ki := range st.Keys {
 				state := "trusted"

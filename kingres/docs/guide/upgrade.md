@@ -47,6 +47,8 @@ The upgrade helper of 0.5.0 to 0.6.0 refuses the checksums of a release when the
    - Upload the four files from the page of your major: `kingres-cli upgrade upload add kingres-SHA256SUMS kingres-SHA256SUMS.note kingres-upgrade-0.6.1.json PACKAGE`.
    - `kingres-cli upgrade release fetch 0.6.1` gives the stored files to the other servers. Then `upgrade preflight 0.6.1` and `upgrade start` as in "The rolling upgrade from the console and `kingres-cli`" below.
 
+**If the upload is refused with `the trusted keys are none`** right after `upgrade key add`: run `kingres-cli upgrade key list` until the key is `trusted` (seconds), then upload the note again. **If the run pauses with `this server knows 0 trusted release keys`:** the servers and the data are fine; 0.6.0 took the trust from the key while it installed on one of the servers. Run `kingres-cli upgrade key list`, which asks the servers again, and when the key is `trusted`, `kingres-cli upgrade resume TASK` with the number of the task.
+
 The second way was run for this release on a cluster of three servers with the Ubuntu package of PostgreSQL 19, under load.
 
 ## From 0.5.6 to 0.6.0

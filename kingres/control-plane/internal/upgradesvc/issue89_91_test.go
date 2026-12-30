@@ -69,6 +69,33 @@ func TestTheKeyOfTheImageFilesIsRecordedWhenEveryServerListsIt(t *testing.T) {
 	}
 }
 
+// The final check of a run, an upload or a preflight that comes before the next pass of the job asks the servers itself about a pending key; a key that a server lacks, or that was
+// retired, is still not used.
+func TestTheTrustedKeysAskTheServersAboutAPendingKey(t *testing.T) {
+	ctx := context.Background()
+	all := []KeyServer{{ServerID: "a", State: "trusted"}, {ServerID: "b", State: "trusted"}, {ServerID: "c", State: "trusted"}}
+	lacks := []KeyServer{all[0], all[1], {ServerID: "c", State: "absent"}}
+	for name, tc := range map[string]struct {
+		state string
+		list  []KeyServer
+		want  int
+	}{
+		"every server lists it": {"pending", all, 1},
+		"two of three answer":   {"pending", all[:2], 0},
+		"one server lacks it":   {"pending", lacks, 0},
+		"retired":               {"retired", all, 0},
+		"trusted, two answer":   {"trusted", all[:2], 1},
+	} {
+		s, _, _, repo, _ := jobService(t)
+		s.Topo = forcedTopo{} // three servers
+		_ = repo.PutKey(ctx, KeyRec{Fingerprint: projectFP, KeyString: projectKey, State: tc.state, AddedBy: "t"})
+		s.Keys = statesKeys{states: map[string][]KeyServer{projectFP: tc.list}}
+		if got, err := s.TrustedKeys(ctx); err != nil || len(got) != tc.want {
+			t.Errorf("%s: %d keys, want %d (%v)", name, len(got), tc.want, err)
+		}
+	}
+}
+
 // Issue 91 (4): servers that run different versions are a mixed cluster although no run recorded it; the recorded target stays empty.
 func TestServersOfDifferentVersionsAreAMixedCluster(t *testing.T) {
 	ctx := context.Background()

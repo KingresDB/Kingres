@@ -79,7 +79,7 @@ func (s *Service) signed(ctx context.Context) (entries []upgradestore.Entry, sig
 	if len(parts) == 0 {
 		return nil, "", false
 	}
-	keys, err := s.trustedKeys(ctx)
+	keys, err := s.TrustedKeys(ctx)
 	if err != nil {
 		return nil, "", false
 	}
@@ -154,7 +154,7 @@ func (s *Service) sink(ctx context.Context, f UploadFile) error {
 		if kind == "note" {
 			sums, note = ob, mine
 		}
-		keys, err := s.trustedKeys(ctx)
+		keys, err := s.TrustedKeys(ctx)
 		if err != nil {
 			return err
 		}
