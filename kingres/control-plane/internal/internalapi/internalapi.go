@@ -63,7 +63,9 @@ const (
 	// catalog and does not know the leader), the server that the other members name as the leader. The old primary of a
 	// failover is in that state when it is rebuilt: its instance is stopped and may not start before it is a standby, and
 	// the leader has to be able to tell it so; the end of the freeze, the end of the hold and the state of a failover
-	// are made to it in that state too. The call proves what it needs itself (the rebuild of an old primary does).
+	// are made to it in that state too. The call proves what it needs itself (the rebuild of an old
+	// primary does, and the removal of a standby, which goes before that rebuild when an earlier release made one next to it: only a
+	// directory that is proved to be a standby, and never the first instance, is deleted).
 	LeaderOrHeldBack
 	// LeaderOrRestoreExecutor: the leader, and also the server that this server's journal of a restore names as the executor of the restore. While a cluster restore has the
 	// system database stopped nobody can read the catalog, so no server knows the leader, and the executor that was started again in the middle of the restore (it goes on from
@@ -207,7 +209,7 @@ var Calls = map[string]Policy{
 	"GET /lease/state":      AnyPeer,
 	"POST /standby/plan":    LeaderOrHeldBack,
 	"POST /standby/create":  LeaderOrHeldBack,
-	"POST /standby/remove":  LeaderOnly,
+	"POST /standby/remove":  LeaderOrHeldBack,
 	"POST /standby/rebuild": LeaderOrHeldBack,
 	"GET /standby/status":   LeaderOrHeldBack,
 

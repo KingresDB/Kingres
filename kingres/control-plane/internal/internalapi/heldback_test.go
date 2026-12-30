@@ -30,7 +30,7 @@ func heldBackRequest(s *Server, method, path string) *httptest.ResponseRecorder 
 	return w
 }
 
-// The leader of a server that is held back: the four standby calls are accepted from the server the other members name
+// The leader of a server that is held back: the standby calls are accepted from the server the other members name
 // as the leader, and refused with the usual 503 when they name nobody or another server; every other leader call of the
 // same server stays 503. Without the policy the rebuild of an old primary, whose instance may not start before it is a
 // standby, could never reach it.
@@ -47,7 +47,7 @@ func TestAHeldBackServerAcceptsTheStandbyCallsFromTheLeaderTheOthersName(t *test
 		},
 	}
 	s := New(fakeVerifier{peer: "s1"}, be, nil, nil)
-	for _, c := range []struct{ method, path string }{{http.MethodPost, "/standby/rebuild"}, {http.MethodPost, "/standby/plan"}, {http.MethodGet, "/standby/status"}, {http.MethodPost, "/standby/create"}} {
+	for _, c := range []struct{ method, path string }{{http.MethodPost, "/standby/rebuild"}, {http.MethodPost, "/standby/plan"}, {http.MethodGet, "/standby/status"}, {http.MethodPost, "/standby/create"}, {http.MethodPost, "/standby/remove"}} {
 		handled = ""
 		if w := heldBackRequestFenced(s, c.method, c.path, "5:1"); w.Code != 200 || !strings.Contains(handled, c.path) {
 			t.Errorf("%s %s from the leader the others name: %d %s (handled %q)", c.method, c.path, w.Code, w.Body.String(), handled)
